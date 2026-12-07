@@ -6,7 +6,7 @@ signal confirmed_peace(tag: String, provinces: PackedInt64Array)
 var _tag := ""
 var _opened := false
 var _was_paused := false
-var _backend: AugustusMap
+var _backend: AugustusSession
 var _checks: Array[CheckBox] = []
 var _score: Label
 var _battle: Label
@@ -64,7 +64,7 @@ func _ready() -> void:
 	hide()
 
 
-func open_for_country(backend: AugustusMap, tag: String) -> String:
+func open_for_country(backend: AugustusSession, tag: String) -> String:
 	var info := backend.get_peace_info(tag)
 	if not info.get("ok", false):
 		return str(info.get("reason", "双方没有进行中的战争"))

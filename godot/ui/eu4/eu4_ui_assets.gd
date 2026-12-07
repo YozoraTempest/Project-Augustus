@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
-var backend: AugustusMap
+var backend: AugustusAssetBridge
 var failures: PackedStringArray = PackedStringArray()
 var _cache: Dictionary = {}
 
@@ -9,6 +9,10 @@ var _cache: Dictionary = {}
 func texture_from_file(path: String) -> Texture2D:
 	if path.is_empty() or not FileAccess.file_exists(path):
 		return null
+	if backend != null:
+		var cached: Texture2D = backend.load_texture(path)
+		if cached != null:
+			return cached
 	var image: Image = _uncompressed_dds(path) if path.to_lower().ends_with(".dds") else Image.load_from_file(path)
 	if image == null or image.is_empty():
 		failures.append("无法读取纹理：" + path)

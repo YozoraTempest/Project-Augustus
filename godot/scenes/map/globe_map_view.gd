@@ -25,12 +25,12 @@ func _ready() -> void:
 	update_camera.call_deferred()
 
 
-func show_map(backend: AugustusMap) -> void:
+func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
 	_map_size = backend.get_map_size()
-	surface_material.set_shader_parameter("province_ids", backend.get_map_texture())
-	surface_material.set_shader_parameter("owner_ids", backend.get_owner_texture())
-	surface_material.set_shader_parameter("political_colors", backend.get_political_texture())
-	ProvinceMapView.apply_terrain(surface_material, backend)
+	surface_material.set_shader_parameter("province_ids", renderer.get_map_texture())
+	surface_material.set_shader_parameter("owner_ids", renderer.get_owner_texture())
+	surface_material.set_shader_parameter("political_colors", renderer.get_political_texture())
+	ProvinceMapView.apply_terrain(surface_material, backend, renderer)
 	reset_view()
 
 

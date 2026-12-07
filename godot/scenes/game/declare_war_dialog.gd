@@ -15,7 +15,7 @@ func _ready() -> void:
 			_restore_processing())
 
 
-func open_for_country(backend: AugustusMap, tag: String) -> String:
+func open_for_country(backend: AugustusSession, tag: String) -> String:
 	var info := backend.get_country_info(tag)
 	if info.is_empty():
 		return "请选择有效的国家"

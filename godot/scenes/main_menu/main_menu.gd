@@ -104,10 +104,9 @@ func _dress_from_eu4() -> void:
 		directory = AppSettings.eu4_directory.strip_edges()
 	if directory.is_empty() or not DirAccess.dir_exists_absolute(directory):
 		return
-	var session := AugustusMap.new()
 	var gui = GUI_FILE.new()
 	host.add_child(gui)
-	if not gui.open(directory, "interface/frontend.gui", session):
+	if not gui.open(directory, "interface/frontend.gui", GameSession.assets):
 		return
 	gui.show_window("mainmenu")
 	# 没有新内容时整张卡片不画。主菜单该显示的底栏和社交按钮留在文件坐标上。
@@ -126,7 +125,7 @@ func _show_menu_map() -> void:
 	map_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(map_view)
 	move_child(map_view, 0)
-	map_view.show_map(GameSession.backend)
+	map_view.show_map(GameSession.session, GameSession.renderer)
 	map_view.present_for_country_pick()
 	map_view.frame_frontend_camera.call_deferred(FRONTEND_LOOK, FRONTEND_POS)
 

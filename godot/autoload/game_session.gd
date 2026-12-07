@@ -5,11 +5,15 @@ signal clock_changed
 signal world_changed
 
 # 会话由 Autoload 持有，页面切换不会重建 Rust 世界和地图纹理。
-var backend: AugustusMap
+var session: AugustusSession
+var renderer: AugustusMapRenderer
+var assets: AugustusAssetBridge
+var backend: AugustusSession
 var game_directory := ""
 var startup_country := ""
 var map_projection := MapMode.ViewType.FLAT
 var _startup_requested := false
+var _loaded := false
 var _last_tick_usec := 0
 # 与 augustus mcp 的 screenshot.rs 使用同一组文件：heartbeat、request.json、result.json、shot.png。
 var debug_directory := ""
@@ -19,6 +23,12 @@ var _debug_capture_queued := false
 
 
 func _ready() -> void:
+	session = AugustusSession.new()
+	renderer = AugustusMapRenderer.new()
+	assets = AugustusAssetBridge.new()
+	renderer.bind_session(session)
+	assets.bind_session(session)
+	backend = session
 	var arguments := OS.get_cmdline_user_args()
 	var index := arguments.find("--game-dir")
 	if index >= 0 and index + 1 < arguments.size():
@@ -50,8 +60,11 @@ func _advance_clock() -> void:
 	# 使用单调时钟，日期推进不受 Engine.time_scale 或渲染帧率影响。
 	var now := Time.get_ticks_usec()
 	if _last_tick_usec != 0 and is_started():
-		if backend.advance_time(now - _last_tick_usec):
+		var result: Dictionary = session.advance_time(now - _last_tick_usec)
+		if result.get("advanced", false):
 			clock_changed.emit()
+		if result.get("control_changed", false):
+			world_changed.emit()
 	_last_tick_usec = now
 
 
@@ -118,7 +131,7 @@ func cancel_recruitment(province_id: int, order_id: int) -> String:
 
 
 func has_game() -> bool:
-	return backend != null
+	return _loaded
 
 
 func move_army(army_id: int, destination: int) -> String:
@@ -221,14 +234,14 @@ func start_game(country: String) -> String:
 
 
 func load_game(directory: String) -> String:
-	var candidate := AugustusMap.new()
-	var error := candidate.load_map(directory)
+	var error := session.load_map(directory)
 	if error.is_empty():
-		# 只在载入成功后替换会话，失败时保留之前可用的数据。
-		backend = candidate
+		_loaded = true
 		game_directory = directory
 		map_projection = MapMode.ViewType.FLAT
 		_last_tick_usec = 0
+		renderer.bind_session(session)
+		assets.bind_session(session)
 	return error
 
 
@@ -243,13 +256,14 @@ func save_game(path: String) -> String:
 
 
 func load_saved_game(path: String) -> String:
-	var candidate := AugustusMap.new()
-	var error := candidate.load_saved_game(ProjectSettings.globalize_path(path))
+	var error := session.load_saved_game(ProjectSettings.globalize_path(path))
 	if error.is_empty():
-		backend = candidate
-		game_directory = backend.get_game_directory()
+		_loaded = true
+		game_directory = session.get_game_directory()
 		map_projection = MapMode.ViewType.FLAT
 		_last_tick_usec = 0
+		renderer.bind_session(session)
+		assets.bind_session(session)
 		clock_changed.emit()
 		world_changed.emit()
 	return error
@@ -297,7 +311,11 @@ func _write_debug_file(file_name: String, text: String) -> void:
 
 
 func clear_game() -> void:
-	backend = null
+	_loaded = false
+	session = AugustusSession.new()
+	renderer.bind_session(session)
+	assets.bind_session(session)
+	backend = session
 	map_projection = MapMode.ViewType.FLAT
 	_last_tick_usec = 0
 	clock_changed.emit()

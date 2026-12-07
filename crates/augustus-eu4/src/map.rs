@@ -14,7 +14,10 @@ use std::{
     path::Path,
 };
 
-use crate::{Error, content::ContentRoot};
+use crate::{
+    Error,
+    content::{ContentRoot, ContentStack},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapSummary {
@@ -43,7 +46,11 @@ pub struct ProvinceMap {
 impl ProvinceMap {
     /// 从游戏目录读取地图配置，并按配置中的引用加载省份定义和位图。
     pub fn load(game_dir: impl AsRef<Path>) -> Result<Self, Error> {
-        let content = ContentRoot::new(game_dir);
+        Self::load_from_stack(&ContentStack::single_base(game_dir.as_ref().to_path_buf()))
+    }
+
+    pub(crate) fn load_from_stack(stack: &ContentStack) -> Result<Self, Error> {
+        let content = ContentRoot::from_stack(stack.clone());
         let config = config::MapConfig::parse(&content.read("map/default.map")?)?;
         let definitions = definitions::Definitions::parse(
             &content.read(&config.definitions)?,
