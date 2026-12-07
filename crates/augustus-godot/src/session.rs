@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,
+    sync::{Arc, RwLock},
     time::Duration,
 };
 
@@ -15,7 +16,7 @@ use godot::{
 
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
-struct AugustusMap {
+pub(crate) struct AugustusSession {
     world: Option<OpeningWorld>,
     texture: Option<Gd<ImageTexture>>,
     political_texture: Option<Gd<ImageTexture>>,
@@ -33,14 +34,44 @@ struct AugustusMap {
     player_country: Option<String>,
     simulation: Option<Simulation>,
     game_directory: String,
-    ui_sessions: Vec<crate::interface::UiSession>,
     // 军队标签的上次指纹。跨日只为变了的军队重建字典。
     army_marker_fp: HashMap<u32, u64>,
+    shared: Arc<RwLock<SessionSharedState>>,
+}
+
+#[derive(Debug, Default)]
+struct SessionSharedState {
+    game_directory: String,
 }
 
 #[godot_api]
-impl AugustusMap {
-    /// 成功时返回空字符串；失败时返回原因，并保留当前地图。
+impl AugustusSession {
+    #[func]
+    fn load_opening(&mut self, game_dir: GString) -> GString {
+        self.load_map(game_dir)
+    }
+
+    #[func]
+    fn validate_eu4_dir(&self, dir: GString) -> VarDictionary {
+        let validation = augustus_eu4::assets::install::validate_eu4_install(Path::new(
+            dir.to_string().as_str(),
+        ));
+        let mut result = VarDictionary::new();
+        result.set("valid", validation.valid);
+        result.set("root", validation.root.display().to_string().as_str());
+        let mut missing = Array::<GString>::new();
+        for path in validation.missing {
+            missing.push(path.display().to_string().as_str());
+        }
+        let mut errors = Array::<GString>::new();
+        for error in validation.errors {
+            errors.push(error.as_str());
+        }
+        result.set("missing", &missing);
+        result.set("errors", &errors);
+        result
+    }
+
     #[func]
     fn load_map(&mut self, game_dir: GString) -> GString {
         let world = match OpeningWorld::load(game_dir.to_string()) {
@@ -138,16 +169,21 @@ impl AugustusMap {
         GString::new()
     }
 
-    /// 只传入单调时钟的实际经过时间；返回是否跨日，避免每帧刷新界面。
+    /// 只传入单调时钟的实际经过时间，返回推进与渲染刷新信息。
     #[func]
-    fn advance_time(&mut self, elapsed_usec: i64) -> bool {
+    fn advance_time(&mut self, elapsed_usec: i64) -> VarDictionary {
+        let mut result = VarDictionary::new();
+        result.set("advanced", false);
+        result.set("control_changed", false);
+        let dirty_provinces = PackedInt64Array::new();
+        result.set("dirty_provinces", &dirty_provinces);
         let Ok(elapsed) = u64::try_from(elapsed_usec) else {
-            return false;
+            return result;
         };
         let player = self.player_country.clone();
         let (advanced, control_changed) = {
             let (Some(simulation), Some(world)) = (&mut self.simulation, &mut self.world) else {
-                return false;
+                return result;
             };
             // 玩家标签只用来排除本人。敌国命令仍走核心里的招募、行军与和谈接口。
             let advanced = simulation.advance_one_day_for(
@@ -162,7 +198,9 @@ impl AugustusMap {
             self.refresh_political_texture();
             self.refresh_owner_texture();
         }
-        advanced
+        result.set("advanced", advanced);
+        result.set("control_changed", control_changed);
+        result
     }
 
     #[func]
@@ -794,60 +832,31 @@ impl AugustusMap {
             Err(_) => -1,
         }
     }
-
-    /// 按颜色名取界面颜色。`colors.txt` 用十进制下标，文字颜色名来自 `textcolors`。
-    #[func]
-    fn resolve_interface_color(&self, name: GString) -> VarDictionary {
-        let mut color = VarDictionary::new();
-        if let Some(rgb) =
-            crate::interface::resolve_color(&self.ui_sessions, name.to_string().as_str())
-        {
-            color.set("r", i64::from(rgb.r));
-            color.set("g", i64::from(rgb.g));
-            color.set("b", i64::from(rgb.b));
-        }
-        color
-    }
-
-    /// 界面占位文本。键是 gui 控件名，值是占位字符串。没有的控件不在表里。
-    #[func]
-    fn gui_placeholders(&self) -> VarDictionary {
-        let mut values = VarDictionary::new();
-        for &(name, value) in augustus_eu4::interface::gui_placeholders() {
-            values.set(name, value);
-        }
-        values
-    }
-
-    /// 从玩家目录读取一个界面文件。成功时 `json` 是文档，失败时 `error` 带来源路径。
-    #[func]
-    fn load_eu4_ui_document(&mut self, root: GString, relative: GString) -> VarDictionary {
-        crate::interface::load_document(
-            &mut self.ui_sessions,
-            root.to_string().as_str(),
-            relative.to_string().as_str(),
-        )
-    }
-
-    #[func]
-    fn get_eu4_ui_window(&self, index: i64, name: GString) -> GString {
-        crate::interface::window_document(&self.ui_sessions, index, name.to_string().as_str())
-    }
-
-    #[func]
-    fn resolve_eu4_sprite(&self, name: GString) -> VarDictionary {
-        crate::interface::resolve_sprite(&self.ui_sessions, name.to_string().as_str())
-    }
-
-    #[func]
-    fn localise_eu4(&self, key: GString) -> GString {
-        crate::interface::localise(&self.ui_sessions, key.to_string().as_str())
-            .as_str()
-            .into()
-    }
 }
 
-impl AugustusMap {
+impl AugustusSession {
+    pub(crate) fn content_root(&self) -> Option<&str> {
+        (!self.game_directory.is_empty()).then_some(self.game_directory.as_str())
+    }
+
+    pub(crate) fn texture_snapshot(&self) -> [Option<Gd<ImageTexture>>; 9] {
+        [
+            self.texture.clone(),
+            self.political_texture.clone(),
+            self.owner_texture.clone(),
+            self.terrain_color.clone(),
+            self.terrain_atlas.clone(),
+            self.terrain_index.clone(),
+            self.water_color.clone(),
+            self.water_detail.clone(),
+            self.country_border.clone(),
+        ]
+    }
+
+    pub(crate) fn province_border_texture(&self) -> Option<Gd<ImageTexture>> {
+        self.province_border.clone()
+    }
+
     fn restore_saved_game(&mut self, path: &Path) -> Result<(), String> {
         let save = crate::save::SaveFile::read(path)?;
         let mut world = OpeningWorld::load(&save.game_directory).map_err(|error| {
@@ -933,7 +942,10 @@ impl AugustusMap {
             .as_ref()
             .and_then(|item| item.province_border.clone());
         self.country_render_ids = country_render_ids;
-        self.game_directory = game_directory;
+        self.game_directory = game_directory.clone();
+        if let Ok(mut shared) = self.shared.write() {
+            shared.game_directory = game_directory;
+        }
         self.player_country = None;
         self.simulation = None;
         self.army_marker_fp.clear();

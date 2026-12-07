@@ -11,7 +11,7 @@ const Eu4Type := preload("res://ui/eu4/eu4_type.gd")
 
 @onready var map_view: ProvinceMapView = %MapView
 
-var _backend: AugustusMap
+var _backend: AugustusSession
 var _gui
 var _chosen_country := ""
 var _chrome: Control
@@ -39,7 +39,7 @@ func _ready() -> void:
 	if not is_inside_tree() or _backend == null:
 		return
 	map_view.present_for_country_pick()
-	map_view.show_map(_backend)
+	map_view.show_map(_backend, GameSession.renderer)
 	var pending := GameSession.startup_country
 	GameSession.startup_country = ""
 	if pending.is_empty():
@@ -53,7 +53,7 @@ func _build_chrome() -> void:
 	var directory := str(_backend.get_game_directory())
 	var gui = GUI_FILE.new()
 	add_child(gui)
-	if not gui.open(directory, "interface/frontend.gui", _backend):
+	if not gui.open(directory, "interface/frontend.gui", GameSession.assets):
 		return
 	gui.show_window("lobby")
 	_gui = gui
@@ -109,7 +109,7 @@ func _block_lobby_clicks(node: Node) -> void:
 
 # 年份数字按 vic_22s 的基线落进编辑框上沿的字盒，不压住框下沿的箭头。
 func _seat_year(edit: LineEdit) -> void:
-	var info: Dictionary = _backend.resolve_eu4_sprite("vic_22s")
+	var info: Dictionary = GameSession.assets.resolve_eu4_sprite("vic_22s")
 	var fnt_path := str(info.get("absolute_path", ""))
 	var page_path := str(info.get("absolute_path_1", ""))
 	if fnt_path.is_empty() or page_path.is_empty():
@@ -550,10 +550,10 @@ func _read_bookmarks() -> Array:
 			stamp = int(parts[0]) * 10000 + int(parts[1]) * 100 + int(parts[2])
 		var title_key := _quoted_field(text, "name")
 		var desc_key := _quoted_field(text, "desc")
-		var title := str(_backend.localise_eu4(title_key))
+		var title := str(GameSession.assets.localise_eu4(title_key))
 		if title.is_empty():
 			title = title_key
-		var body := str(_backend.localise_eu4(desc_key))
+		var body := str(GameSession.assets.localise_eu4(desc_key))
 		if body.is_empty():
 			body = desc_key
 		found.append({
@@ -577,7 +577,7 @@ func _english_date(date: String) -> String:
 	var month_name := parts[1]
 	if month >= 1 and month <= 12:
 		month_name = months[month - 1]
-	var localised := str(_backend.localise_eu4(month_name))
+	var localised := str(GameSession.assets.localise_eu4(month_name))
 	if not localised.is_empty():
 		month_name = localised
 	return "%02d %s %s" % [int(parts[2]), month_name, parts[0]]
@@ -670,11 +670,11 @@ func _sprite_key(text: String) -> String:
 
 func _sprite_frame(sprite_name: String, frame_number: int) -> Texture2D:
 	var assets = ASSETS_SCRIPT.new()
-	assets.backend = _backend
+	assets.backend = GameSession.assets
 	var full: Texture2D = assets.texture_for(sprite_name)
 	if full == null:
 		return null
-	var info: Dictionary = _backend.resolve_eu4_sprite(sprite_name)
+	var info: Dictionary = GameSession.assets.resolve_eu4_sprite(sprite_name)
 	var raw: Variant = info.get("frames")
 	var frames := 1
 	if raw is int or raw is float:
@@ -690,7 +690,7 @@ func _sprite_frame(sprite_name: String, frame_number: int) -> Texture2D:
 
 
 func _ui_font(sprite_name: String) -> Font:
-	var info: Dictionary = _backend.resolve_eu4_sprite(sprite_name)
+	var info: Dictionary = GameSession.assets.resolve_eu4_sprite(sprite_name)
 	var fnt_path := str(info.get("absolute_path", ""))
 	var page_path := str(info.get("absolute_path_1", ""))
 	if fnt_path.is_empty() or page_path.is_empty():
@@ -796,7 +796,7 @@ func _refresh_selection() -> void:
 		return
 	_show_panel_flag(tag)
 	_set_texts(_nation_labels, str(info.name))
-	var provinces := str(_backend.localise_eu4("PROVINCES"))
+	var provinces := str(GameSession.assets.localise_eu4("PROVINCES"))
 	if provinces.is_empty():
 		provinces = "PROVINCES"
 	_set_texts(_detail_labels, "%s %d" % [provinces, int(info.province_count)])
@@ -811,7 +811,7 @@ func _refresh_selection() -> void:
 		_clear_national_ideas()
 		if _start:
 			_start.disabled = true
-		var empty := str(_backend.localise_eu4("FE_NO_COUNTRY_SELECTED"))
+		var empty := str(GameSession.assets.localise_eu4("FE_NO_COUNTRY_SELECTED"))
 		_set_texts(_nation_labels, empty if not empty.is_empty() else "FE_NO_COUNTRY_SELECTED")
 		_set_texts(_detail_labels, "")
 		return
@@ -1201,7 +1201,7 @@ func _sync_diplomacy_scrollbar(list: ScrollContainer, column: Control) -> void:
 func _diplomacy_item_document() -> Dictionary:
 	if _backend == null:
 		return {}
-	var loaded: Dictionary = _backend.load_eu4_ui_document(str(_backend.get_game_directory()), "interface/countrydiplomacyview.gui")
+	var loaded: Dictionary = GameSession.assets.load_eu4_ui_document(str(_backend.get_game_directory()), "interface/countrydiplomacyview.gui")
 	if loaded.get("ok", false) != true:
 		return {}
 	var parsed: Variant = JSON.parse_string(str(loaded.get("json", "")))
@@ -1212,7 +1212,7 @@ func _diplomacy_row(document: Dictionary, entry: Dictionary) -> Control:
 	if document.is_empty():
 		return null
 	var assets = ASSETS_SCRIPT.new()
-	assets.backend = _backend
+	assets.backend = GameSession.assets
 	var builder = preload("res://ui/eu4/eu4_ui_builder.gd").new()
 	builder.assets = assets
 	builder.plain_windows = true
@@ -1269,11 +1269,11 @@ func _sprite_or_dds(sprite_name: String) -> Texture2D:
 	if sprite_name.is_empty() or _backend == null:
 		return null
 	var assets = ASSETS_SCRIPT.new()
-	assets.backend = _backend
+	assets.backend = GameSession.assets
 	var texture := assets.texture_for(sprite_name)
 	if texture:
 		return texture
-	var info: Dictionary = _backend.resolve_eu4_sprite(sprite_name)
+	var info: Dictionary = GameSession.assets.resolve_eu4_sprite(sprite_name)
 	var path := str(info.get("absolute_path", ""))
 	if path.to_lower().ends_with(".tga"):
 		return assets.texture_from_file(path.substr(0, path.length() - 4) + ".dds")
@@ -1424,7 +1424,7 @@ func _flag_texture(tag: String, shield_sprite: String = "GFX_shield_thin") -> Te
 
 
 func _compose_shield(flag: Image, shield_sprite: String = "GFX_shield_thin") -> Texture2D:
-	var info: Dictionary = _backend.resolve_eu4_sprite(shield_sprite)
+	var info: Dictionary = GameSession.assets.resolve_eu4_sprite(shield_sprite)
 	var assets = ASSETS_SCRIPT.new()
 	var mask: Image
 	var overlay: Image
@@ -1490,7 +1490,7 @@ func _clear_country() -> void:
 		_start.disabled = true
 	if _flag:
 		_flag.texture = null
-	var empty := str(_backend.localise_eu4("FE_NO_COUNTRY_SELECTED")) if _backend else ""
+	var empty := str(GameSession.assets.localise_eu4("FE_NO_COUNTRY_SELECTED")) if _backend else ""
 	_set_texts(_nation_labels, empty)
 	_set_texts(_detail_labels, "")
 

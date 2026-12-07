@@ -6,33 +6,6 @@ extends RefCounted
 # OpeningWorld.load 会读取这里列出的文件；缺任何一项时，载入会在读内容阶段失败。
 const EU4_APP_ID := "236850"
 const EU4_FOLDER_NAME := "Europa Universalis IV"
-const DEFINES_KEYS := [
-	"INFANTRY_COST",
-	"SUPPLYLIMIT_BASE_MULTIPLIER",
-	"STARTING_ARMY_SIZE",
-	"STARTING_ARMY_SIZE_AT_WAR",
-	"BASE_COMBAT_WIDTH",
-]
-const REQUIRED_MAP_KEYS := [
-	"width",
-	"height",
-	"max_provinces",
-	"definitions",
-	"provinces",
-	"terrain",
-	"rivers",
-	"terrain_definition",
-	"tree_definition",
-]
-const OPTIONAL_MAP_FILES := ["adjacencies", "climate"]
-const TEXT_DIRECTORIES := [
-	"common/country_tags",
-	"common/static_modifiers",
-	"common/tradegoods",
-	"common/units",
-	"history/provinces",
-]
-
 
 static func normalize_path(path: String) -> String:
 	var cleaned := path.strip_edges().replace("\\", "/")
@@ -45,18 +18,11 @@ static func is_loadable(directory: String) -> bool:
 	var root := normalize_path(directory)
 	if root.is_empty() or not DirAccess.dir_exists_absolute(root):
 		return false
-	if not _map_files_present(root):
+	if not ClassDB.class_exists("AugustusSession"):
 		return false
-	if not _file_contains(root.path_join("common/defines.lua"), DEFINES_KEYS):
-		return false
-	if not _file_contains(root.path_join("common/technologies/mil.txt"), ["technology"]):
-		return false
-	if not _file_contains(root.path_join("common/technology.txt"), ["groups"]):
-		return false
-	for relative in TEXT_DIRECTORIES:
-		if not _has_txt(root.path_join(relative)):
-			return false
-	return true
+	var validation: Dictionary = AugustusSession.new().validate_eu4_dir(root)
+	return bool(validation.get("valid", false))
+
 
 
 # Steam 的 libraryfolders、默认 common 目录，以及其他固定的常见安装位置。
@@ -264,93 +230,6 @@ static func _read_text(path: String) -> String:
 	return bytes.get_string_from_utf8()
 
 
-static func _map_files_present(root: String) -> bool:
-	var path := root.path_join("map/default.map")
-	if not FileAccess.file_exists(path):
-		return false
-	var fields := {}
-	var seen := {}
-	for raw_line in FileAccess.get_file_as_string(path).split("\n"):
-		var parsed := _assignment(raw_line)
-		if parsed.is_empty():
-			continue
-		var key := str(parsed.key)
-		if seen.has(key) and (key in REQUIRED_MAP_KEYS or key in OPTIONAL_MAP_FILES):
-			return false
-		seen[key] = true
-		fields[key] = str(parsed.value)
-	for key in REQUIRED_MAP_KEYS:
-		if not fields.has(key):
-			return false
-	if not _positive_int(str(fields.width), 1) or not _positive_int(str(fields.height), 1):
-		return false
-	if not _positive_int(str(fields.max_provinces), 2):
-		return false
-	for key in REQUIRED_MAP_KEYS:
-		if key in ["width", "height", "max_provinces"]:
-			continue
-		if not _map_file_exists(root, str(fields[key])):
-			return false
-	for key in OPTIONAL_MAP_FILES:
-		if fields.has(key) and not _map_file_exists(root, str(fields[key])):
-			return false
-	return true
-
-
-static func _assignment(raw_line: String) -> Dictionary:
-	var line := raw_line.strip_edges()
-	var comment := line.find("#")
-	if comment >= 0:
-		line = line.substr(0, comment).strip_edges()
-	var separator := line.find("=")
-	if separator <= 0:
-		return {}
-	var key := line.substr(0, separator).strip_edges()
-	var value := line.substr(separator + 1).strip_edges()
-	if key.is_empty() or value.is_empty() or value.begins_with("{"):
-		return {}
-	if value.begins_with('"'):
-		var end := value.rfind('"')
-		if end > 0:
-			value = value.substr(1, end - 1)
-		else:
-			value = value.trim_prefix('"')
-	if value.is_empty():
-		return {}
-	return {"key": key, "value": value}
-
-
-static func _positive_int(value: String, minimum: int) -> bool:
-	return value.is_valid_int() and value.to_int() >= minimum
-
-
-static func _map_file_exists(root: String, relative: String) -> bool:
-	var name := relative.replace("\\", "/").strip_edges()
-	if name.is_empty() or name.begins_with("/") or name.contains("..") or name.contains(":") or name.is_absolute_path():
-		return false
-	return FileAccess.file_exists(root.path_join("map").path_join(name))
-
-
-static func _file_contains(path: String, keys: Array) -> bool:
-	if not FileAccess.file_exists(path):
-		return false
-	var text := FileAccess.get_file_as_string(path)
-	if text.is_empty():
-		return false
-	for key in keys:
-		if not text.contains(key):
-			return false
-	return true
-
-
-static func _has_txt(directory: String) -> bool:
-	var folder := DirAccess.open(directory)
-	if folder == null:
-		return false
-	for file_name in folder.get_files():
-		if file_name.get_extension().to_lower() == "txt":
-			return true
-	return false
 
 
 static func _env_dir(name: String, fallback: String) -> String:

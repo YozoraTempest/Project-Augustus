@@ -24,7 +24,7 @@ const SESSION_TOPBAR := preload("res://scenes/game/session_topbar.gd")
 @onready var war_dialog: ConfirmationDialog = $DeclareWarDialog
 @onready var peace_dialog: Window = $PeaceDialog
 
-var backend: AugustusMap
+var backend: AugustusSession
 var _session_topbar: Control
 
 
@@ -64,7 +64,7 @@ func _ready() -> void:
 	save_button.pressed.connect(_open_save_dialog)
 	save_dialog.file_selected.connect(_save_game)
 	# 复用开局页已生成的纹理，进入游戏无需再次读取游戏文件。
-	map_view.show_map(backend)
+	map_view.show_map(backend, GameSession.renderer)
 	map_view.set_projection(GameSession.map_projection)
 	_session_topbar = SESSION_TOPBAR.new()
 	add_child(_session_topbar)

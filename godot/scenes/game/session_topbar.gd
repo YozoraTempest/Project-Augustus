@@ -19,10 +19,10 @@ func setup(directory: String) -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	if GameSession.backend == null:
 		return
-	_placeholders = GameSession.backend.gui_placeholders()
+	_placeholders = GameSession.assets.gui_placeholders()
 	var gui = GUI_FILE.new()
 	add_child(gui)
-	if not gui.open(directory, "interface/topbar.gui", GameSession.backend):
+	if not gui.open(directory, "interface/topbar.gui", GameSession.assets):
 		return
 	gui.show_window("topbar")
 	# 政体图标和属国自由欲望叠在同一点，普通独立君主国只留正统和力量投射。
@@ -73,7 +73,7 @@ func _show_gold_frame(frame_number: int) -> void:
 		icon.set_meta("eu4_gold_sheet", icon.texture)
 		full = icon.texture
 	var sprite := str(icon.get_meta("eu4_sprite", "GFX_icon_gold_strip"))
-	var info: Dictionary = GameSession.backend.resolve_eu4_sprite(sprite)
+	var info: Dictionary = GameSession.assets.resolve_eu4_sprite(sprite)
 	var frames := int(info.get("frames", 1))
 	if frames < 1:
 		frames = 1

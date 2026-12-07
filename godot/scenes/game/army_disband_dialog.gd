@@ -15,7 +15,7 @@ func _ready() -> void:
 			_restore_processing())
 
 
-func open_for_army(backend: AugustusMap, army_id: int) -> String:
+func open_for_army(backend: AugustusSession, army_id: int) -> String:
 	var info := backend.get_army_disband_info(army_id)
 	if not info.error.is_empty():
 		return info.error

@@ -26,7 +26,8 @@ var _draw_armies := true
 var selected_province := 0
 var selected_country := ""
 var selected_army := 0
-var _backend: AugustusMap
+var _backend: AugustusSession
+var _renderer: AugustusMapRenderer
 var _dragging := false
 var _frontend_look := Vector3.ZERO
 var _frontend_eye := Vector3.ZERO
@@ -93,10 +94,10 @@ func select_country(tag: String) -> void:
 	_update_selection()
 
 
-static func apply_terrain(material: ShaderMaterial, backend: AugustusMap) -> void:
-	var color: Texture2D = backend.get_terrain_color_texture()
-	var atlas: Texture2D = backend.get_terrain_atlas_texture()
-	var indices: Texture2D = backend.get_terrain_index_texture()
+static func apply_terrain(material: ShaderMaterial, backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
+	var color: Texture2D = renderer.get_terrain_color_texture()
+	var atlas: Texture2D = renderer.get_terrain_atlas_texture()
+	var indices: Texture2D = renderer.get_terrain_index_texture()
 	var ready := color != null and atlas != null and indices != null
 	material.set_shader_parameter("use_terrain", ready)
 	material.set_shader_parameter("terrain_ready", ready)
@@ -109,16 +110,16 @@ static func apply_terrain(material: ShaderMaterial, backend: AugustusMap) -> voi
 	material.set_shader_parameter("terrain_ids", indices)
 	var map_size: Vector2i = backend.get_map_size()
 	material.set_shader_parameter("terrain_map_size", Vector2(map_size))
-	var sea: Texture2D = backend.get_water_color_texture()
-	var bed: Texture2D = backend.get_water_detail_texture()
+	var sea: Texture2D = renderer.get_water_color_texture()
+	var bed: Texture2D = renderer.get_water_detail_texture()
 	var water := sea != null and bed != null
 	material.set_shader_parameter("water_ready", water)
 	material.set_shader_parameter("use_water", water and material.get_shader_parameter("use_terrain"))
 	if water:
 		material.set_shader_parameter("water_color", sea)
 		material.set_shader_parameter("water_detail", bed)
-	var country_edge: Texture2D = backend.get_country_border_texture()
-	var province_edge: Texture2D = backend.get_province_border_texture()
+	var country_edge: Texture2D = renderer.get_country_border_texture()
+	var province_edge: Texture2D = renderer.get_province_border_texture()
 	var borders := country_edge != null and province_edge != null
 	material.set_shader_parameter("use_borders", borders)
 	if borders:
@@ -126,16 +127,17 @@ static func apply_terrain(material: ShaderMaterial, backend: AugustusMap) -> voi
 		material.set_shader_parameter("province_border", province_edge)
 
 
-func show_map(backend: AugustusMap) -> void:
+func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
 	_backend = backend
-	map_sprite.texture = backend.get_map_texture()
-	map_sprite.material.set_shader_parameter("province_ids", backend.get_map_texture())
-	map_sprite.material.set_shader_parameter("owner_ids", backend.get_owner_texture())
-	map_sprite.material.set_shader_parameter("political_colors", backend.get_political_texture())
-	apply_terrain(map_sprite.material, backend)
+	_renderer = renderer
+	map_sprite.texture = renderer.get_map_texture()
+	map_sprite.material.set_shader_parameter("province_ids", renderer.get_map_texture())
+	map_sprite.material.set_shader_parameter("owner_ids", renderer.get_owner_texture())
+	map_sprite.material.set_shader_parameter("political_colors", renderer.get_political_texture())
+	apply_terrain(map_sprite.material, backend, renderer)
 	_terrain_available = map_sprite.material.get_shader_parameter("use_terrain")
 	_water_available = map_sprite.material.get_shader_parameter("use_water")
-	globe_view.show_map(backend)
+	globe_view.show_map(backend, renderer)
 	set_surface_terrain(surface_terrain)
 	refresh_armies()
 	clear_selection()

@@ -219,10 +219,13 @@ pub(crate) struct ContentRoot {
 }
 
 impl ContentRoot {
+    #[allow(dead_code)]
     pub fn new(root: impl AsRef<Path>) -> Self {
-        Self {
-            stack: ContentStack::single_base(root.as_ref().to_path_buf()),
-        }
+        Self::from_stack(ContentStack::single_base(root.as_ref().to_path_buf()))
+    }
+
+    pub fn from_stack(stack: ContentStack) -> Self {
+        Self { stack }
     }
 
     pub fn path(&self) -> &Path {

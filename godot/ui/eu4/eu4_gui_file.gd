@@ -13,7 +13,7 @@ var focus: Node
 var diagnostics: PackedStringArray = PackedStringArray()
 
 
-func open(directory: String, relative: String, backend: AugustusMap) -> bool:
+func open(directory: String, relative: String, backend: AugustusAssetBridge) -> bool:
 	source_file = relative
 	focus = self
 	set_anchors_preset(Control.PRESET_FULL_RECT)

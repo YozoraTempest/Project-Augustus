@@ -11,7 +11,6 @@ mod geography;
 mod great_projects;
 mod history;
 mod ideas;
-mod localisation;
 mod manpower;
 mod military;
 mod navigation;
@@ -27,7 +26,12 @@ use std::{
 use augustus_core::{Country, GameDate, Province, ProvinceKind, World};
 use jomini::common::{Date, PdsDate};
 
-use crate::{Error, content::ContentRoot, map::ProvinceMap};
+use crate::{
+    Error,
+    content::{ContentRoot, ContentStack},
+    interface::InterfaceSource,
+    map::ProvinceMap,
+};
 
 pub const START_DATE: &str = "1444.11.11";
 
@@ -73,8 +77,13 @@ pub struct CountrySummary {
 
 impl OpeningWorld {
     pub fn load(game_dir: impl AsRef<Path>) -> Result<Self, Error> {
-        let content = ContentRoot::new(game_dir.as_ref());
-        let map = ProvinceMap::load(game_dir)?;
+        let stack = ContentStack::single_base(game_dir.as_ref().to_path_buf());
+        Self::load_from_stack(&stack)
+    }
+
+    pub fn load_from_stack(stack: &ContentStack) -> Result<Self, Error> {
+        let content = ContentRoot::from_stack(stack.clone());
+        let map = ProvinceMap::load_from_stack(stack)?;
         let mut countries = countries::load(&content)?;
         let buildings = buildings::load(&content)?;
         let monument_garrisons = great_projects::load(&content)?;
@@ -135,71 +144,8 @@ impl OpeningWorld {
         // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();
-        let mut wanted: BTreeSet<String> = state.countries().keys().cloned().collect();
-        wanted.extend(
-            state
-                .building_definitions()
-                .keys()
-                .map(|id| format!("building_{id}")),
-        );
-        wanted.extend(
-            map.defined_province_ids()
-                .iter()
-                .map(|id| format!("PROV{id}")),
-        );
-        for country in state.countries().values() {
-            wanted.extend(
-                country
-                    .primary_culture
-                    .iter()
-                    .chain(country.religion.iter())
-                    .cloned(),
-            );
-        }
-        for ideas in national_ideas.values() {
-            wanted.insert(ideas.id.clone());
-            for idea in &ideas.ideas {
-                wanted.insert(idea.id.clone());
-            }
-        }
-        for province in state.provinces().values() {
-            wanted.extend(
-                province
-                    .culture
-                    .iter()
-                    .chain(province.religion.iter())
-                    .chain(province.trade_good.iter())
-                    .cloned(),
-            );
-        }
-        let mut descriptions = BTreeSet::new();
-        for country in state.countries().values() {
-            if let Some(military) = &country.military {
-                descriptions.insert(military.technology_group.clone());
-            }
-            if let Some(presentation) = country_presentations.get(country.tag()) {
-                if let Some(government) = &presentation.government {
-                    descriptions.insert(format!("{government}_name"));
-                }
-                descriptions.extend(presentation.government_reforms.iter().cloned());
-                for tie in &presentation.diplomacy {
-                    descriptions.insert(tie.label.clone());
-                }
-            }
-        }
-        for ideas in national_ideas.values() {
-            for idea in &ideas.ideas {
-                descriptions.insert(format!("{}_desc", idea.id));
-                for modifier in &idea.modifiers {
-                    let upper = modifier.key.to_uppercase();
-                    descriptions.insert(format!("MODIFIER_{upper}"));
-                    descriptions.insert(upper);
-                    descriptions.insert(modifier.key.clone());
-                }
-            }
-        }
-        let mut names = localisation::load(&content, &wanted)?;
-        names.extend(localisation::load_descriptions(&content, &descriptions)?);
+        let localisation = InterfaceSource::open(content.path()).load_localisation()?;
+        let names = localisation.values.clone();
         Ok(Self {
             map,
             state,
