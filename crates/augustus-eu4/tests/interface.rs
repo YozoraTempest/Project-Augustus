@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use augustus_eu4::interface::{
     GuiNodeKind, InterfaceSource, LocalisationCatalog, UiOperator, UiScalar, UiValue,
-    format_eu4_text, format_eu4_text_with, parse_gfx_bytes, parse_gui_bytes, parse_localisation_bytes,
+    format_eu4_text, format_eu4_text_with, parse_gfx_bytes, parse_gui_bytes,
+    parse_localisation_bytes,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -96,9 +97,9 @@ fn nested_window_keeps_geometry_duplicates_and_unknowns() {
     assert_eq!(button.button_text.as_deref(), Some("BUILD_TAX"));
     assert_eq!(button.click_sound.as_deref(), Some("click"));
     let unknown = body.find("mystery").expect("unknown");
-    assert!(matches!(unknown.kind, GuiNodeKind::Unknown(ref key) if key == "checkboxType"));
+    assert_eq!(unknown.kind, GuiNodeKind::CheckBox);
     assert!(unknown.properties.iter().any(|field| field.key == "foo"));
-    assert_eq!(document.unknown_node_count(), 1);
+    assert_eq!(document.unknown_node_count(), 0);
     assert!(document.unknown_field_count() >= 2);
 }
 
@@ -203,7 +204,7 @@ fn inspect_text_lists_window_sprite_key_and_unknown_node() {
         "PROVINCE_NAME",
         "Provence",
         "checkboxType",
-        "unknown_nodes: 1",
+        "unknown_nodes: 0",
     ] {
         assert!(report.contains(expected), "{report}");
     }
@@ -306,19 +307,34 @@ fn installed_interface_files_parse() {
     assert!(loaded.sprites.resolve("GFX_topbar_bg").is_some());
     assert!(loaded.sprites.resolve("GFX_lobby_left_bg").is_some());
     let font = loaded.sprites.resolve("vic_18").expect("vic_18");
-    assert_eq!(
-        font.texture_file.as_deref(),
-        Some("gfx/fonts/vic_18.fnt")
-    );
-    assert_eq!(
-        font.texture_file_1.as_deref(),
-        Some("gfx/fonts/vic_18.tga")
-    );
+    assert_eq!(font.texture_file.as_deref(), Some("gfx/fonts/vic_18.fnt"));
+    assert_eq!(font.texture_file_1.as_deref(), Some("gfx/fonts/vic_18.tga"));
     let shield = loaded.sprites.resolve("GFX_shield_thin").expect("shield");
-    assert!(shield.texture_file_2.as_deref().unwrap_or("").contains("mask"));
-    assert!(shield.texture_file_1.as_deref().unwrap_or("").contains("frame"));
-    assert!(loaded.message_types.iter().any(|item| item.name == "SLACKEN"));
-    assert!(loaded.colors.entries.len() > 100, "{}", loaded.colors.entries.len());
+    assert!(
+        shield
+            .texture_file_2
+            .as_deref()
+            .unwrap_or("")
+            .contains("mask")
+    );
+    assert!(
+        shield
+            .texture_file_1
+            .as_deref()
+            .unwrap_or("")
+            .contains("frame")
+    );
+    assert!(
+        loaded
+            .message_types
+            .iter()
+            .any(|item| item.name == "SLACKEN")
+    );
+    assert!(
+        loaded.colors.entries.len() > 100,
+        "{}",
+        loaded.colors.entries.len()
+    );
     assert_eq!(loaded.colors.resolve("W").map(|color| color.r), Some(255));
 }
 
@@ -349,16 +365,28 @@ fn window_positions_stay_separate_and_container_copies_position() {
     let panel = document.find("panel").expect("panel");
     assert_eq!(panel.fullscreen, Some(true));
     assert_eq!(panel.position.as_ref().unwrap().x, UiScalar::Integer(1));
-    assert_eq!(panel.show_position.as_ref().unwrap().x, UiScalar::Integer(3));
-    assert_eq!(panel.hide_position.as_ref().unwrap().x, UiScalar::Integer(5));
+    assert_eq!(
+        panel.show_position.as_ref().unwrap().x,
+        UiScalar::Integer(3)
+    );
+    assert_eq!(
+        panel.hide_position.as_ref().unwrap().x,
+        UiScalar::Integer(5)
+    );
     let year = document.find("year").expect("year");
     assert_eq!(year.kind, GuiNodeKind::EditBox);
     assert!(year.fullscreen.is_none());
     assert!(year.show_position.is_none());
     let copied = document.find("copied").expect("copied");
     assert_eq!(copied.position.as_ref().unwrap().x, UiScalar::Integer(7));
-    assert_eq!(copied.hide_position.as_ref().unwrap().x, UiScalar::Integer(7));
-    assert_eq!(copied.show_position.as_ref().unwrap().x, UiScalar::Integer(9));
+    assert_eq!(
+        copied.hide_position.as_ref().unwrap().x,
+        UiScalar::Integer(7)
+    );
+    assert_eq!(
+        copied.show_position.as_ref().unwrap().x,
+        UiScalar::Integer(9)
+    );
 }
 
 #[test]
@@ -375,10 +403,7 @@ fn bitmap_font_path_is_not_taken_from_the_deprecated_name() {
     let catalog = parse_gfx_bytes(Path::new("interface/core.gfx"), bytes).expect("gfx");
     let font = catalog.resolve("vic_18").expect("font");
     assert_eq!(font.texture_file.as_deref(), Some("gfx/fonts/vic_18.fnt"));
-    assert_eq!(
-        font.texture_file_1.as_deref(),
-        Some("gfx/fonts/vic_18.tga")
-    );
+    assert_eq!(font.texture_file_1.as_deref(), Some("gfx/fonts/vic_18.tga"));
     assert!(catalog.resolve("Vic_18").is_none());
     assert!(catalog.resolve("Garamond").is_none());
 }
@@ -420,8 +445,40 @@ fn loads_colors_and_message_types_but_not_credits() {
     assert_eq!(message.option, Some(false));
     assert_eq!(message.channels[0].audience, "to_me");
     assert_eq!(message.channels[0].log, Some(true));
-    let formatted = format_eu4_text_with("§WHello", |code| {
-        loaded.colors.resolve(&code.to_string())
-    });
+    let formatted =
+        format_eu4_text_with("§WHello", |code| loaded.colors.resolve(&code.to_string()));
     assert!(formatted.contains("#ffffff"), "{formatted}");
+}
+
+#[test]
+fn gui_control_kinds_are_case_insensitive_and_preserve_common_fields() {
+    let bytes = br#"guiTypes = {
+        OVERLAPPINGELEMENTSBOXTYPE = { name = "overlap" }
+        CHECKBOXTYPE = { name = "check" clipping = yes frame = 2 shortcut = "x" scale = 1.5 slotsize = { x = 4 y = 5 } max_slots_horizontal = 2 max_slots_vertical = 3 spacing = 6 }
+        EXTENDEDSCROLLBARTYPE = { name = "scroll" }
+        scROllBarTyPe = { name = "scroll2" }
+    }"#;
+    let document = parse_gui_bytes(Path::new("interface/controls.gui"), bytes).expect("gui");
+    assert_eq!(
+        document.find("overlap").expect("overlap").kind,
+        GuiNodeKind::OverlappingElementsBox
+    );
+    let check = document.find("check").expect("check");
+    assert_eq!(check.kind, GuiNodeKind::CheckBox);
+    assert_eq!(check.clipping, Some(true));
+    assert_eq!(check.frame, Some(UiScalar::Integer(2)));
+    assert_eq!(check.shortcut.as_deref(), Some("x"));
+    assert_eq!(check.scale, Some(UiScalar::Decimal("1.5".to_owned())));
+    assert_eq!(
+        check.slot_size.as_ref().map(|size| (&size.x, &size.y)),
+        Some((&UiScalar::Integer(4), &UiScalar::Integer(5)))
+    );
+    assert_eq!(
+        document.find("scroll").expect("scroll").kind,
+        GuiNodeKind::Scrollbar
+    );
+    assert_eq!(
+        document.find("scroll2").expect("scroll2").kind,
+        GuiNodeKind::Scrollbar
+    );
 }

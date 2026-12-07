@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeMap, path::Path};
 
-use crate::{Error, content::ContentRoot};
+use crate::{Error, content::ContentStack};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalisationCatalog {
@@ -22,15 +22,27 @@ impl LocalisationCatalog {
         }
     }
 
-    pub fn get(&self, key: &str) -> Option<&str> {
+    pub fn raw(&self, key: &str) -> Option<&str> {
         self.values.get(key).map(String::as_str)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.raw(key)
     }
 
     pub fn format_key(&self, key: &str) -> Option<String> {
         self.get(key).map(format_eu4_text)
     }
 
-    pub fn format_key_with(&self, key: &str, colors: &super::colors::InterfaceColors) -> Option<String> {
+    pub fn formatted(&self, key: &str) -> Option<String> {
+        self.format_key(key)
+    }
+
+    pub fn format_key_with(
+        &self,
+        key: &str,
+        colors: &super::colors::InterfaceColors,
+    ) -> Option<String> {
         self.get(key)
             .map(|text| format_eu4_text_with(text, |code| colors.resolve(&code.to_string())))
     }
@@ -91,30 +103,15 @@ fn color_code(code: char) -> Option<&'static str> {
     }
 }
 
-pub(super) fn load(content: &ContentRoot) -> Result<LocalisationCatalog, Error> {
+pub fn from_content_stack(content: &ContentStack) -> Result<LocalisationCatalog, Error> {
     let mut catalog = LocalisationCatalog::english();
-    for directory in ["localisation", "localisation/replace"] {
-        let files = match content.files(directory, "yml") {
-            Ok(files) => files,
-            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        for path in files
-            .into_iter()
-            .filter(|path| path.to_string_lossy().ends_with("_l_english.yml"))
-        {
-            let file = match content.read(&path) {
-                Ok(file) => file,
-                Err(error) => {
-                    catalog.errors.push(error.to_string());
-                    continue;
-                }
-            };
-            if let Err(error) = parse_localisation_bytes(&file.path, &file.bytes, &mut catalog) {
-                catalog.errors.push(error.to_string());
-            }
+    for path in content.list_files("localisation", "yml", true)? {
+        if !path.to_string_lossy().ends_with("_l_english.yml") {
+            continue;
+        }
+        let file = content.read(&path)?;
+        if let Err(error) = parse_localisation_bytes(&file.path, &file.bytes, &mut catalog) {
+            catalog.errors.push(error.to_string());
         }
     }
     Ok(catalog)

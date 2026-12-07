@@ -4,14 +4,14 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::{Error, content::ContentRoot};
+use crate::{Error, content::ContentStack};
 
 use super::colors::{InterfaceColors, absorb_text_colors, parse_colors_bytes};
 use super::gfx::parse_gfx_bytes;
 use super::gui::parse_gui_bytes;
 use super::localisation::{self, LocalisationCatalog};
 use super::messages::{MessageType, parse_message_types_bytes};
-use super::model::{ContentStack, GfxCatalog, GuiDocument};
+use super::model::{GfxCatalog, GuiDocument};
 
 /// 一次读完安装目录里的界面定义。纹理仍留在原处。
 pub struct InterfaceLoad {
@@ -27,22 +27,25 @@ pub struct InterfaceLoad {
 }
 
 pub struct InterfaceSource {
-    content: ContentRoot,
+    content: ContentStack,
 }
 
 impl InterfaceSource {
     pub fn open(root: impl AsRef<Path>) -> Self {
         Self {
-            content: ContentRoot::new(root),
+            content: ContentStack::single_base(root.as_ref().to_path_buf()),
         }
     }
 
     pub fn root(&self) -> &Path {
-        self.content.path()
+        self.content
+            .layers()
+            .first()
+            .map_or(Path::new(""), |layer| layer.root.as_path())
     }
 
     pub fn content_stack(&self) -> ContentStack {
-        ContentStack::single(self.content.path())
+        self.content.clone()
     }
 
     pub fn load_gui(&self, relative: impl AsRef<Path>) -> Result<GuiDocument, Error> {
@@ -57,7 +60,7 @@ impl InterfaceSource {
 
     pub fn load_gfx_catalog(&self) -> Result<GfxCatalog, Error> {
         let mut catalog = GfxCatalog::new();
-        let files = match self.content.files_under("interface", "gfx") {
+        let files = match self.content.list_files("interface", "gfx", true) {
             Ok(files) => files,
             Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(catalog);
@@ -82,14 +85,14 @@ impl InterfaceSource {
 
     /// 读取 `interface` 下全部 `.gui` 和 `.gfx`，再读英文界面文本。
     pub fn load_interface(&self) -> Result<InterfaceLoad, Error> {
-        let gui_files = match self.content.files_under("interface", "gui") {
+        let gui_files = match self.content.list_files("interface", "gui", true) {
             Ok(files) => files,
             Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
                 Vec::new()
             }
             Err(error) => return Err(error),
         };
-        let gfx_files = match self.content.files_under("interface", "gfx") {
+        let gfx_files = match self.content.list_files("interface", "gfx", true) {
             Ok(files) => files,
             Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
                 Vec::new()
@@ -156,11 +159,11 @@ impl InterfaceSource {
     }
 
     pub fn load_localisation(&self) -> Result<LocalisationCatalog, Error> {
-        localisation::load(&self.content)
+        localisation::from_content_stack(&self.content_stack())
     }
 
     pub fn resolve_texture(&self, texture_file: &str) -> Result<PathBuf, Error> {
-        resolve_texture_path(self.content.path(), texture_file)
+        resolve_texture_path(self.root(), texture_file)
     }
 }
 

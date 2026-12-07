@@ -96,6 +96,14 @@ fn normalize_widget(type_key: &str, fields: Vec<UiField>, source: &ContentSource
         always_transparent: None,
         tooltip: None,
         click_sound: None,
+        clipping: None,
+        frame: None,
+        shortcut: None,
+        scale: None,
+        slot_size: None,
+        max_slots_horizontal: None,
+        max_slots_vertical: None,
+        spacing: None,
         properties: Vec::new(),
         children: Vec::new(),
         source: source.clone(),
@@ -119,10 +127,11 @@ fn normalize_widget(type_key: &str, fields: Vec<UiField>, source: &ContentSource
 /// 以 `Type` 结尾的对象是控件。`spriteType` 在 `.gui` 里是精灵名，不是子控件。
 /// `eu3dialogtype` 不带大写 Type，但仍是窗口。
 fn is_widget_key(key: &str) -> bool {
-    if key.eq_ignore_ascii_case("eu3dialogtype") {
+    let lower = key.to_ascii_lowercase();
+    if lower == "eu3dialogtype" {
         return true;
     }
-    key.ends_with("Type") && key != "spriteType" && key != "quadTextureSprite"
+    lower.ends_with("type") && lower != "spritetype" && lower != "quadtexturesprite"
 }
 
 fn is_widget_object(field: &UiField) -> bool {
@@ -135,11 +144,12 @@ fn apply_known(node: &mut GuiNode, field: &UiField) -> bool {
         "name" => take_text(&mut node.name, &field.value),
         "position" => {
             let stored = take_vec2(&mut node.position, &field.value);
-            if stored && matches!(node.kind, GuiNodeKind::ContainerWindow) {
-                if let Some(position) = node.position.clone() {
-                    node.show_position = Some(position.clone());
-                    node.hide_position = Some(position);
-                }
+            if stored
+                && matches!(node.kind, GuiNodeKind::ContainerWindow)
+                && let Some(position) = node.position.clone()
+            {
+                node.show_position = Some(position.clone());
+                node.hide_position = Some(position);
             }
             stored
         }
@@ -162,6 +172,14 @@ fn apply_known(node: &mut GuiNode, field: &UiField) -> bool {
         "alwaystransparent" => take_flag(&mut node.always_transparent, &field.value, false),
         "tooltip" => take_text(&mut node.tooltip, &field.value),
         "clicksound" => take_text(&mut node.click_sound, &field.value),
+        "clipping" => take_flag(&mut node.clipping, &field.value, false),
+        "frame" => take_scalar(&mut node.frame, &field.value),
+        "shortcut" => take_text(&mut node.shortcut, &field.value),
+        "scale" => take_scalar(&mut node.scale, &field.value),
+        "slotsize" => put_vec2(&mut node.slot_size, &field.value),
+        "maxslotshorizontal" => take_scalar(&mut node.max_slots_horizontal, &field.value),
+        "maxslotsvertical" => take_scalar(&mut node.max_slots_vertical, &field.value),
+        "spacing" => take_scalar(&mut node.spacing, &field.value),
         _ => false,
     }
 }
