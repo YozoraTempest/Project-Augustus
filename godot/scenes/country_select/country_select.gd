@@ -171,7 +171,7 @@ func _refresh_selection() -> void:
 
 func _country_summary(info: Dictionary) -> String:
 	var pieces := PackedStringArray()
-	var provinces := info.get("provinces", info.get("province_count", null))
+	var provinces: Variant = info.get("provinces", info.get("province_count", null))
 	if provinces != null:
 		pieces.append("%s %s" % [str(provinces), _localise("PROVINCES")])
 	var capital := str(info.get("capital", ""))

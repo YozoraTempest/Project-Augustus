@@ -87,8 +87,8 @@ func _layout_topbar_binder() -> void:
 	_topbar_binder.scale = Vector2.ONE
 	var bar_height := maxf(_topbar_binder.size.y, 108.0)
 	var panel_height := 232.0
-	.offset_top = bar_height + 24.0
-	.offset_bottom = bar_height + 24.0 + panel_height
+	_topbar_binder.offset_top = bar_height + 24.0
+	_topbar_binder.offset_bottom = bar_height + 24.0 + panel_height
 
 
 func _return_to_menu() -> void:
