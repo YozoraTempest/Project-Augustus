@@ -5,7 +5,7 @@ const MAIN_MENU := "res://scenes/main_menu/main_menu.tscn"
 const LAUNCHER := "res://scenes/launcher/launcher.tscn"
 const COUNTRY_SELECT := "res://scenes/country_select/country_select.tscn"
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
-const SESSION_TOPBAR := preload("res://scenes/game/session_topbar.gd")
+const TOPBAR_BINDER := preload("res://scenes/game/binders/topbar_binder.gd")
 
 @onready var map_view: ProvinceMapView = %MapView
 @onready var info_panel: ProvinceInfoPanel = %InfoPanel
@@ -25,7 +25,7 @@ const SESSION_TOPBAR := preload("res://scenes/game/session_topbar.gd")
 @onready var peace_dialog: Window = $PeaceDialog
 
 var backend: AugustusSession
-var _session_topbar: Control
+var _topbar_binder: TopbarBinder
 
 
 func _ready() -> void:
@@ -66,11 +66,13 @@ func _ready() -> void:
 	# 复用开局页已生成的纹理，进入游戏无需再次读取游戏文件。
 	map_view.show_map(backend, GameSession.renderer)
 	map_view.set_projection(GameSession.map_projection)
-	_session_topbar = SESSION_TOPBAR.new()
-	add_child(_session_topbar)
-	_session_topbar.setup(str(backend.get_game_directory()))
-	resized.connect(_layout_session_topbar)
-	_layout_session_topbar()
+	_topbar_binder = TOPBAR_BINDER.new()
+	add_child(_topbar_binder)
+	move_child(_topbar_binder, 1)
+	_topbar_binder.setup(str(backend.get_game_directory()))
+	info_panel.setup_ui(str(backend.get_game_directory()))
+	resized.connect(_layout_topbar_binder)
+	_layout_topbar_binder()
 	var modes := ProvinceMapView.add_surface_modes($TopBar/Top/Header, str(backend.get_game_directory()), map_view)
 	modes.alignment = BoxContainer.ALIGNMENT_CENTER
 	_refresh_projection()
@@ -79,18 +81,14 @@ func _ready() -> void:
 	player_country_label.tooltip_text = player_country_label.text
 
 
-func _layout_session_topbar() -> void:
-	if _session_topbar == null:
+func _layout_topbar_binder() -> void:
+	if _topbar_binder == null:
 		return
-	# 顶栏保持 topbar.gui 的原始像素，不按窗口宽度放大。
-	_session_topbar.scale = Vector2.ONE
-	_session_topbar.position = Vector2.ZERO
-	var bar_height := _session_topbar.size.y
-	if bar_height < 1.0:
-		bar_height = 160.0
+	_topbar_binder.scale = Vector2.ONE
+	var bar_height := maxf(_topbar_binder.size.y, 108.0)
 	var panel_height := 232.0
-	$TopBar.offset_top = bar_height + 8.0
-	$TopBar.offset_bottom = bar_height + 8.0 + panel_height
+	.offset_top = bar_height + 24.0
+	.offset_bottom = bar_height + 24.0 + panel_height
 
 
 func _return_to_menu() -> void:

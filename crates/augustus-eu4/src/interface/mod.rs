@@ -8,7 +8,6 @@ mod gfx;
 mod gui;
 mod localisation;
 mod messages;
-mod mock;
 mod model;
 mod report;
 mod value;
@@ -22,9 +21,9 @@ pub use localisation::{
     LocalisationCatalog, format_eu4_text, format_eu4_text_with, parse_localisation_bytes,
 };
 pub use messages::{MessageType, parse_message_types_bytes};
-pub use mock::{UnboundSlot, gui_placeholder, gui_placeholders, unbound_slots};
 pub use model::{
     ContentSource, GfxCatalog, GuiDocument, GuiNode, GuiNodeKind, SpriteDefinition, UiField,
     UiOperator, UiOrientation, UiScalar, UiValue, UiVec2,
 };
+pub use report::{UnboundSlot, unbound_slots};
 pub use report::{document_json, inspect_gfx, inspect_gui, inspect_window, window_json};

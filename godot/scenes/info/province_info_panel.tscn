@@ -1,8 +1,9 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=6 format=3]
 
 [ext_resource type="Script" path="res://scenes/info/province_info_panel.gd" id="1_script"]
 [ext_resource type="PackedScene" path="res://scenes/info/construction_panel.tscn" id="2_construction"]
 [ext_resource type="PackedScene" path="res://scenes/info/military_panel.tscn" id="3_military"]
+[ext_resource type="Script" path="res://scenes/game/binders/province_view_binder.gd" id="4_province_binder"]
 
 [sub_resource type="StyleBoxFlat" id="Style_info"]
 content_margin_left = 14.0
@@ -32,6 +33,14 @@ horizontal_scroll_mode = 0
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 16
+
+[node name="ProvinceViewBinder" type="Control" parent="Tabs/省份/Content"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 338)
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("4_province_binder")
+
 
 [node name="ProvinceTitle" type="Label" parent="Tabs/省份/Content"]
 unique_name_in_owner = true
