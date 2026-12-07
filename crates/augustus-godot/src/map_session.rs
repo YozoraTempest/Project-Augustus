@@ -435,10 +435,8 @@ impl AugustusMap {
             country: country.clone(),
             army_id: id,
         };
-        match {
-            let date = world.start_date();
-            world.state_mut().execute(command, date)
-        } {
+        let date = world.start_date();
+        match world.state_mut().execute(command, date) {
             Ok(_) => GString::new(),
             Err(error) => crate::error_text::command(&error).as_str().into(),
         }
@@ -472,10 +470,8 @@ impl AugustusMap {
             country: country.clone(),
             army_id: id,
         };
-        match {
-            let date = world.start_date();
-            world.state_mut().execute(command, date)
-        } {
+        let date = world.start_date();
+        match world.state_mut().execute(command, date) {
             Ok(_) => GString::new(),
             Err(error) => crate::error_text::command(&error).as_str().into(),
         }
@@ -508,10 +504,8 @@ impl AugustusMap {
             target,
             sources,
         };
-        match {
-            let date = world.start_date();
-            world.state_mut().execute(command, date)
-        } {
+        let date = world.start_date();
+        match world.state_mut().execute(command, date) {
             Ok(_) => GString::new(),
             Err(error) => crate::error_text::command(&error).as_str().into(),
         }
@@ -530,10 +524,8 @@ impl AugustusMap {
                 army_id: id,
                 count,
             };
-            match {
-                let date = world.start_date();
-                world.state_mut().execute(command, date)
-            } {
+            let date = world.start_date();
+            match world.state_mut().execute(command, date) {
                 Ok(CommandOutcome::ArmySplit { new_army_id }) => Ok(new_army_id),
                 Ok(CommandOutcome::Applied) => Err("军队拆分结果无效".to_owned()),
                 Err(error) => Err(crate::error_text::command(&error)),

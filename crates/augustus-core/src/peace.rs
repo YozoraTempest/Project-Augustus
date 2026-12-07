@@ -230,6 +230,18 @@ pub enum PeaceError {
     DateOutOfRange,
 }
 
+impl PeaceError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::UnknownCountry => "peace.unknown_country",
+            Self::NotAtWar => "peace.not_at_war",
+            Self::NotCession => "peace.not_cession",
+            Self::InsufficientScore { .. } => "peace.insufficient_score",
+            Self::DateOutOfRange => "peace.date_out_of_range",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -269,17 +281,5 @@ mod tests {
         let signed = GameDate::new(1444, 11, 11).unwrap();
         assert_eq!(truce_expiry(signed, 0), GameDate::new(1449, 12, 2));
         assert_eq!(truce_expiry(signed, 100), GameDate::new(1459, 12, 2));
-    }
-}
-
-impl PeaceError {
-    pub fn error_code(&self) -> &'static str {
-        match self {
-            Self::UnknownCountry => "peace.unknown_country",
-            Self::NotAtWar => "peace.not_at_war",
-            Self::NotCession => "peace.not_cession",
-            Self::InsufficientScore { .. } => "peace.insufficient_score",
-            Self::DateOutOfRange => "peace.date_out_of_range",
-        }
     }
 }

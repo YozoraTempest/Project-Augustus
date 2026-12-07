@@ -413,8 +413,8 @@ mod tests {
 
     use augustus_core::{
         BuildingDefinition, CombatRules, Country, Development, GameDate, LandConnection,
-        ManpowerRules, MilitaryRules, Money, Province, ProvinceKind, SaveCodec, SaveCodecError,
-        Simulation, World, SAVE_SCHEMA_VERSION,
+        ManpowerRules, MilitaryRules, Money, Province, ProvinceKind, SAVE_SCHEMA_VERSION,
+        SaveCodec, SaveCodecError, Simulation, World,
     };
 
     use super::{country_report, declare_war, move_army};

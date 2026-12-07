@@ -271,10 +271,10 @@ pub(crate) fn country_info(
             if desc != desc_key {
                 tip.set("desc", desc.as_str());
             }
-            if let Some(lines) = effects.get(index) {
-                if !lines.is_empty() {
-                    tip.set("effects", lines.join("\n").as_str());
-                }
+            if let Some(lines) = effects.get(index)
+                && !lines.is_empty()
+            {
+                tip.set("effects", lines.join("\n").as_str());
             }
             tips.push(&tip);
         }

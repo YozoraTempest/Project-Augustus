@@ -59,7 +59,7 @@ impl World {
             .collect();
         for id in &self.active_provinces {
             if let Some(tag) = self.province_tax_country(*id) {
-                *tax.get_mut(tag).expect("收税国家已注册") +=
+                *tax.get_mut(tag).expect("tax country is registered") +=
                     self.province_annual_tax(*id).expect("core_text");
             }
         }
