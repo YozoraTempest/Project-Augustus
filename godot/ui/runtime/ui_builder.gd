@@ -261,7 +261,7 @@ func _apply_meta(control: Control, data: Dictionary) -> void:
 	control.set_meta("eu4_hide_position", data.get("hide_position", {}))
 	var kind := str(data.get("kind", ""))
 	var sprite := _sprite_name(data)
-	var has_surface := not data.get("always_transparent", false) and not data.get("fullscreen", false) and kind in ["button", "list_box", "edit_box", "check_box"]
+	var has_surface: bool = not bool(data.get("always_transparent", false)) and not bool(data.get("fullscreen", false)) and kind in ["button", "list_box", "edit_box", "check_box"]
 	if kind == "window" and not plain_windows and not sprite.is_empty():
 		has_surface = true
 	control.set_meta("eu4_has_surface", has_surface)
@@ -566,7 +566,7 @@ func _apply_format(label: RichTextLabel, format: String) -> void:
 
 func _font_size(font_name: String) -> int:
 	if assets != null and assets.font_cache != null:
-		var bitmap := assets.font_cache.font_for(font_name)
+		var bitmap: Variant = assets.font_cache.font_for(font_name)
 		if bitmap != null:
 			return int(bitmap.get_meta("eu4_line_height", bitmap.get_height()))
 	var digits := ""
@@ -580,7 +580,7 @@ func _font_size(font_name: String) -> int:
 func _attach_bitmap_font(control: Control, font_name: String) -> void:
 	if font_name.is_empty() or assets == null or assets.font_cache == null:
 		return
-	var bitmap := assets.font_cache.font_for(font_name)
+	var bitmap: Variant = assets.font_cache.font_for(font_name)
 	if bitmap == null:
 		return
 	control.set_meta("eu4_bitmap_font", bitmap)

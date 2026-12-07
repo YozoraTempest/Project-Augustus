@@ -22,3 +22,4 @@ func bind_scroll(target: ScrollContainer) -> void:
 	target.get_v_scroll_bar().value_changed.connect(func(next: float) -> void:
 		if is_inside_tree():
 			set_value_no_signal(next)
+)
