@@ -72,7 +72,10 @@ fn direct_icon(
         script::equal(file, operator, "icon")?;
         let parsed = icon_frame(file, &value)?;
         if frame.replace(parsed).is_some() {
-            return Err(Error::invalid(&file.path, "religion icon is specified twice"));
+            return Err(Error::invalid(
+                &file.path,
+                "religion icon is specified twice",
+            ));
         }
     }
     Ok(frame)

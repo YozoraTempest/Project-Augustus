@@ -84,15 +84,33 @@ pub(crate) fn resolve_sprite(sessions: &[UiSession], name: &str) -> VarDictionar
             Some(frames) => info.set("frames", i64::from(frames)),
             None => info.set("frames", &Variant::nil()),
         }
-        set_texture_slot(&mut info, &session.root, "1", sprite.texture_file_1.as_deref());
-        set_texture_slot(&mut info, &session.root, "2", sprite.texture_file_2.as_deref());
-        set_texture_slot(&mut info, &session.root, "3", sprite.texture_file_3.as_deref());
+        set_texture_slot(
+            &mut info,
+            &session.root,
+            "1",
+            sprite.texture_file_1.as_deref(),
+        );
+        set_texture_slot(
+            &mut info,
+            &session.root,
+            "2",
+            sprite.texture_file_2.as_deref(),
+        );
+        set_texture_slot(
+            &mut info,
+            &session.root,
+            "3",
+            sprite.texture_file_3.as_deref(),
+        );
         return info;
     }
     info
 }
 
-pub(crate) fn resolve_color(sessions: &[UiSession], name: &str) -> Option<augustus_eu4::interface::Rgb> {
+pub(crate) fn resolve_color(
+    sessions: &[UiSession],
+    name: &str,
+) -> Option<augustus_eu4::interface::Rgb> {
     sessions
         .iter()
         .rev()
@@ -104,10 +122,7 @@ pub(crate) fn localise(sessions: &[UiSession], key: &str) -> String {
         return String::new();
     }
     for session in sessions.iter().rev() {
-        if let Some(text) = session
-            .localisation
-            .format_key_with(key, &session.colors)
-        {
+        if let Some(text) = session.localisation.format_key_with(key, &session.colors) {
             return text;
         }
     }
@@ -149,7 +164,12 @@ fn session_mut<'a>(
 }
 
 /// 声明的扩展名经常和磁盘上的文件不一致，例如 `.tga` 实际是 `.dds`。
-fn set_texture_slot(info: &mut VarDictionary, root: &std::path::Path, slot: &str, texture: Option<&str>) {
+fn set_texture_slot(
+    info: &mut VarDictionary,
+    root: &std::path::Path,
+    slot: &str,
+    texture: Option<&str>,
+) {
     let Some(texture) = texture.filter(|text| !text.is_empty()) else {
         return;
     };

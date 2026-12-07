@@ -187,6 +187,35 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, BuildingDef
         .collect()
 }
 
+fn whole_u32(
+    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    file: &ContentFile,
+    label: &str,
+) -> Result<u32, Error> {
+    value
+        .read_scalar()
+        .ok()
+        .and_then(|value| value.to_u64().ok())
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| {
+            Error::invalid(
+                &file.path,
+                format!("{label} must be a non-negative integer"),
+            )
+        })
+}
+
+fn decimal(
+    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    file: &ContentFile,
+) -> Result<Money, Error> {
+    value
+        .read_string()
+        .map_err(|error| Error::invalid(&file.path, error.to_string()))?
+        .parse()
+        .map_err(|error| Error::invalid(&file.path, format!("invalid building decimal: {error}")))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -275,33 +304,4 @@ temple = {
         assert_eq!(temple.regiment_recruit_speed, Money::new(-2, 1));
         assert_eq!(temple.tax_modifier, Money::new(4, 1));
     }
-}
-
-fn whole_u32(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
-    file: &ContentFile,
-    label: &str,
-) -> Result<u32, Error> {
-    value
-        .read_scalar()
-        .ok()
-        .and_then(|value| value.to_u64().ok())
-        .and_then(|value| u32::try_from(value).ok())
-        .ok_or_else(|| {
-            Error::invalid(
-                &file.path,
-                format!("{label} must be a non-negative integer"),
-            )
-        })
-}
-
-fn decimal(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
-    file: &ContentFile,
-) -> Result<Money, Error> {
-    value
-        .read_string()
-        .map_err(|error| Error::invalid(&file.path, error.to_string()))?
-        .parse()
-        .map_err(|error| Error::invalid(&file.path, format!("invalid building decimal: {error}")))
 }

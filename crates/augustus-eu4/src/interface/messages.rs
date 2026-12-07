@@ -32,7 +32,8 @@ pub struct MessageType {
 }
 
 pub fn parse_message_types_bytes(path: &Path, bytes: &[u8]) -> Result<Vec<MessageType>, Error> {
-    let tape = TextTape::from_slice(bytes).map_err(|error| Error::invalid(path, error.to_string()))?;
+    let tape =
+        TextTape::from_slice(bytes).map_err(|error| Error::invalid(path, error.to_string()))?;
     let mut context = Context::new(path);
     let fields = value::read_root_fields(&tape, &mut context)?;
     let mut types = Vec::new();

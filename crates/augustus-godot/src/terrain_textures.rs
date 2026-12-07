@@ -145,7 +145,7 @@ fn write_block(
     };
     let colors = dxt_colors(color);
     let indices = u32::from_le_bytes(color[4..8].try_into().expect("颜色索引四字节"));
-    for pixel in 0..16 {
+    for (pixel, alpha) in alphas.iter().enumerate() {
         let color_index = ((indices >> (pixel * 2)) & 3) as usize;
         let x = origin_x + pixel % 4;
         let y = origin_y + pixel / 4;
@@ -154,7 +154,7 @@ fn write_block(
         pixels[at] = red;
         pixels[at + 1] = green;
         pixels[at + 2] = blue;
-        pixels[at + 3] = alphas[pixel];
+        pixels[at + 3] = *alpha;
     }
 }
 
@@ -184,8 +184,8 @@ fn dxt5_alphas(block: &[u8]) -> [u8; 16] {
         bits |= u64::from(*byte) << (place * 8);
     }
     let mut alphas = [0; 16];
-    for pixel in 0..16 {
-        alphas[pixel] = palette[((bits >> (pixel * 3)) & 7) as usize];
+    for (pixel, alpha) in alphas.iter_mut().enumerate() {
+        *alpha = palette[((bits >> (pixel * 3)) & 7) as usize];
     }
     alphas
 }
