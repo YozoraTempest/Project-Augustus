@@ -230,15 +230,6 @@ impl AugustusAssetBridge {
         result.set("glyphs", &glyphs);
         result
     }
-
-    #[func]
-    fn gui_placeholders(&self) -> VarDictionary {
-        let mut values = VarDictionary::new();
-        for &(name, value) in augustus_eu4::interface::gui_placeholders() {
-            values.set(name, value);
-        }
-        values
-    }
 }
 
 pub(crate) struct UiSession {

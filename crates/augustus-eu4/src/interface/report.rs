@@ -275,3 +275,36 @@ fn value_json(value: &UiValue) -> Value {
         }),
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnboundSlot {
+    pub control_name: &'static str,
+    pub feature_milestone: &'static str,
+}
+
+const UNBOUND_SLOTS: &[UnboundSlot] = &[
+    UnboundSlot {
+        control_name: "text_ADM",
+        feature_milestone: "M1",
+    },
+    UnboundSlot {
+        control_name: "text_DIP",
+        feature_milestone: "M1",
+    },
+    UnboundSlot {
+        control_name: "text_MIL",
+        feature_milestone: "M1",
+    },
+    UnboundSlot {
+        control_name: "text_stability",
+        feature_milestone: "M1",
+    },
+    UnboundSlot {
+        control_name: "text_prestige",
+        feature_milestone: "M1",
+    },
+];
+
+pub fn unbound_slots() -> &'static [UnboundSlot] {
+    UNBOUND_SLOTS
+}

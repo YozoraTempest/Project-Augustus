@@ -30,6 +30,7 @@ signal peace_requested(tag: String)
 @onready var building_hint: Label = %BuildingHint
 @onready var military_panel: ProvinceMilitaryPanel = %MilitaryPanel
 @onready var military_hint: Label = %MilitaryHint
+@onready var province_view_binder: ProvinceViewBinder = %ProvinceViewBinder
 
 var _country_tag := ""
 
@@ -50,7 +51,12 @@ func _ready() -> void:
 	show_info({}, {})
 
 
+func setup_ui(directory: String) -> void:
+	province_view_binder.setup(directory)
+
+
 func show_info(province: Dictionary, country: Dictionary, construction: Dictionary = {}, military: Dictionary = {}, selected_army: int = 0, organization: Dictionary = {}) -> void:
+	province_view_binder.show_info(province)
 	construction_panel.show_province(0 if province.is_empty() else province.id, construction)
 	building_hint.visible = not construction_panel.visible
 	military_panel.show_province(0 if province.is_empty() else province.id, military, selected_army, organization)

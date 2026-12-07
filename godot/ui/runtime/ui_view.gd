@@ -154,3 +154,12 @@ func _template(template_name: String, parent: Node) -> Control:
 		if str(child.get_meta("eu4_name", "")) == template_name:
 			return child.duplicate() as Control
 	return null
+
+func set_button_text(name: String, text: String) -> void:
+	var control := _require(name)
+	if control == null:
+		return
+	if control is BaseButton:
+		(control as BaseButton).text = text
+	else:
+		diagnostics.skipped_binding(name)
