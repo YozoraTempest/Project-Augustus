@@ -22,7 +22,18 @@ var _start: Button
 var _bookmarks: Array = []
 var _bookmark_rows: Array[Button] = []
 var _shield_row: Control
+var _displayed_shields := {}
+var _chrome_nodes := {}
+var _flag_cache := {}
+var _shield_layers := {}
+const DATE_BUTTONS := ["year_up1", "year_up2", "year_up3", "year_down1", "year_down2", "year_down3", "month_up", "month_down", "day_up", "day_down"]
+const MONTH_LENGTHS := [31,28,31,30,31,30,31,31,30,31,30,31]
+var _date := ""
+var _center_province := 0
+var _preview_cache := {}
+var _dip_document := {}
 var _idea_tip: Control
+var _diplomacy_bar: DiplomacyBar
 
 
 func _ready() -> void:
@@ -32,6 +43,9 @@ func _ready() -> void:
 		return
 	AppSettings.apply_game_window()
 	_backend = GameSession.backend
+	$SaveDialog.file_selected.connect(_load_saved_game)
+	_date = GameSession.requested_date if GameSession.scenario_pending() else _backend.get_start_date()
+	GameSession.scenario_finished.connect(_scenario_finished)
 	_build_chrome()
 	map_view.selection_changed.connect(_refresh_selection)
 	_clear_country()
@@ -40,6 +54,7 @@ func _ready() -> void:
 		return
 	map_view.present_for_country_pick()
 	map_view.show_map(_backend, GameSession.renderer)
+	_center_bookmark()
 	var pending := GameSession.startup_country
 	GameSession.startup_country = ""
 	if pending.is_empty():
@@ -53,10 +68,12 @@ func _build_chrome() -> void:
 	var directory := str(_backend.get_game_directory())
 	var gui = GUI_FILE.new()
 	add_child(gui)
-	if not gui.open(directory, "interface/frontend.gui", GameSession.assets):
+	if not gui.open(directory, "interface/frontend.gui", GameSession.assets, true):
 		return
 	gui.show_window("lobby")
 	_gui = gui
+	_fit_lobby()
+	resized.connect(_fit_lobby)
 	# 单人：说明板要留着。聊天、设计器提示、联机页签、观察模式和调试地图按钮不画。
 	for hidden in ["nation_designer_bottom_panel", "random_new_world_loading_window", "save_games", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
 		gui.set_named_visible(hidden, false)
@@ -69,16 +86,18 @@ func _build_chrome() -> void:
 		_start.disabled = true
 	_nation_labels = _collect_named(_chrome, "selected_nation_label")
 	_detail_labels = _collect_named(_chrome, "selected_fog")
-	var parts := str(_backend.get_start_date()).split(".")
-	var year_box := _find_named(_chrome, "year")
-	if year_box is LineEdit and not parts.is_empty():
-		year_box.text = parts[0]
+	var year_box := _find_named(_chrome, "year") as LineEdit
+	if year_box:
+		year_box.editable = true
+		year_box.max_length = 4
+		year_box.focus_mode = Control.FOCUS_CLICK
+		year_box.text_submitted.connect(_submit_year)
+		year_box.focus_exited.connect(func(): _submit_year(year_box.text))
 		_seat_year(year_box)
-	var date_label := _find_named(_chrome, "daymonth")
-	if date_label is RichTextLabel and parts.size() >= 3:
-		date_label.text = "%s.%s" % [parts[1], parts[2]]
+	_show_date()
 	_attach_flag()
 	_paint_loaded_text(_chrome)
+	_show_date()
 	_fill_lobby()
 	_raise_lobby_over_map()
 
@@ -92,17 +111,21 @@ func _raise_lobby_over_map() -> void:
 	_block_lobby_clicks(chrome)
 
 
+func _fit_lobby() -> void:
+	var fit := minf(1.0, minf(size.x / 1600.0, size.y / 960.0))
+	if fit > 0.0:
+		_gui.fit_window(size, fit)
+
+
 func _block_lobby_clicks(node: Node) -> void:
-	if node is Control and node != _gui:
-		var control := node as Control
-		var box: Vector2 = control.get_meta("eu4_box", Vector2.ZERO)
-		var covers_screen := box.x >= 1919.0 and box.y >= 1079.0
-		# top 没有底图，声明高 500，下半截盖住黑海北岸。横幅、按钮和那行字自己接点击。
-		var banner_window := str(control.get_meta("eu4_name", "")) == "top"
-		if banner_window or covers_screen:
-			control.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		else:
-			control.mouse_filter = Control.MOUSE_FILTER_STOP
+	if node is Control:
+		var key := str(node.get_meta("eu4_name", ""))
+		if node is ScrollContainer or key in ["left_sidepanel", "right_sidepanel", "chatpanel", "frontend_banner2"]:
+			node.mouse_filter = Control.MOUSE_FILTER_STOP
+		if node is Button and node.has_meta("eu4_name") and key not in DATE_BUTTONS and key not in ["button", "bookmark", "play_button", "back_button", "mapmode_terrain", "mapmode_political", "option_button"]:
+			node.disabled = true
+			node.focus_mode = Control.FOCUS_NONE
+			node.self_modulate = Color(0.55, 0.55, 0.55)
 	for child in node.get_children():
 		_block_lobby_clicks(child)
 
@@ -149,54 +172,49 @@ func _fill_lobby() -> void:
 
 
 func _fill_start_tabs() -> void:
-	# OverlappingElementsBoxType 的大小写和解析器不一致，控件没有建出来。
-	# 页签仍放在文件坐标 (32, 49)、250×50 的那一块里，不挪左栏。
-	var left := _find_named(_chrome, "left") as Control
-	if left == null:
+	var slot := _find_named(_chrome, "start_type_options") as Control
+	if slot == null:
 		return
-	var selected := _sprite_frame("GFX_start_type_option_bg", 1)
-	var idle := _sprite_frame("GFX_start_type_option_bg", 2)
-	var bookmarks_icon := _sprite_frame("GFX_start_type_option_icon", 1)
-	var saves_icon := _sprite_frame("GFX_start_type_option_icon", 2)
-	var tab_w := 80.0
-	var gap := 2.0
-	var origin := Vector2(32, 49) + Vector2((250.0 - tab_w * 2.0 - gap) * 0.5, 7)
-	var bookmarks_tab := _tab_button(selected, bookmarks_icon, origin)
-	var saves_tab := _tab_button(idle, saves_icon, origin + Vector2(tab_w + gap, 0))
-	left.add_child(bookmarks_tab)
-	left.add_child(saves_tab)
-	bookmarks_tab.pressed.connect(func() -> void:
-		_gui.set_named_visible("bookmarks", true)
-		_gui.set_named_visible("save_games", false)
-		_set_tab_style(bookmarks_tab, selected)
-		_set_tab_style(saves_tab, idle)
-	)
-	saves_tab.pressed.connect(func() -> void:
-		_gui.set_named_visible("bookmarks", false)
-		_gui.set_named_visible("save_games", true)
-		_set_tab_style(bookmarks_tab, idle)
-		_set_tab_style(saves_tab, selected)
-	)
+	var tabs: Array[Control] = []
+	var gap := float(slot.get_meta("spacing", 0.0))
+	for i in 2:
+		var item: Control = _gui.instance_template("start_type_option", slot)
+		if item == null:
+			return
+		tabs.append(item)
+		var button := _find_named(item, "button") as Button
+		var icon := _find_named(item, "icon") as TextureRect
+		if button:
+			_set_tab_style(button, _sprite_frame(str(button.get_meta("eu4_sprite")), i + 1))
+			if i == 1:
+				button.tooltip_text = "读取存档"
+				button.pressed.connect(_open_save_picker)
+		if icon:
+			icon.texture = _sprite_frame(str(icon.get_meta("eu4_sprite")), i + 1)
+	var width := tabs[0].size.x + tabs[1].size.x + gap
+	var x := (slot.size.x - width) * 0.5 if slot.get_meta("alignment") in ["center", "centre"] else 0.0
+	for tab in tabs:
+		tab.position = Vector2(x, (slot.size.y - tab.size.y) * 0.5)
+		x += tab.size.x + gap
 
 
-func _tab_button(background: Texture2D, icon: Texture2D, at: Vector2) -> Button:
-	var button := Button.new()
-	button.position = at
-	button.size = Vector2(80, 35)
-	button.custom_minimum_size = Vector2(80, 35)
-	button.focus_mode = Control.FOCUS_NONE
-	button.flat = false
-	button.z_index = 2
-	_set_tab_style(button, background)
-	if icon:
-		var mark := TextureRect.new()
-		mark.texture = icon
-		mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		mark.set_anchors_preset(Control.PRESET_FULL_RECT)
-		mark.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		mark.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		button.add_child(mark)
-	return button
+func _open_save_picker() -> void:
+	var error := $SaveDialog.open_for_loading() as String
+	if not error.is_empty():
+		_show_save_error(error)
+
+
+func _load_saved_game(path: String) -> void:
+	var error := GameSession.load_saved_game(path)
+	if error.is_empty():
+		get_tree().change_scene_to_file(GAME_SCENE)
+	else:
+		_show_save_error(error)
+
+
+func _show_save_error(message: String) -> void:
+	$SaveError.dialog_text = message
+	$SaveError.popup_centered()
 
 
 func _set_tab_style(button: Button, texture: Texture2D) -> void:
@@ -220,20 +238,33 @@ func _fill_bookmarks() -> void:
 	items.add_theme_constant_override("separation", 0)
 	_bookmarks = _read_bookmarks()
 	_bookmark_rows.clear()
-	var background := _sprite_frame("GFX_lobby_list_entry", 1)
-	var face := _ui_font("vic_18")
-	var chosen := 0
 	for index in _bookmarks.size():
 		var entry: Dictionary = _bookmarks[index]
-		if bool(entry.get("default", false)):
-			chosen = index
-		var row := _bookmark_row(entry, background, face)
+		var template: Control = _gui.instance_template("bookmark_entry", items)
+		if template == null:
+			return
+		template.custom_minimum_size.y = template.size.y
+		var row := _find_named(template, "bookmark") as Button
+		(_find_named(template, "title") as RichTextLabel).text = str(entry.get("title", ""))
+		(_find_named(template, "date") as RichTextLabel).text = str(entry.get("when", ""))
+		var hit_title := _find_named(template,"title") as Control
+		var hit_date := _find_named(template,"date") as Control
+		hit_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hit_date.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		row.focus_mode = Control.FOCUS_NONE
+		var normal := row.get_theme_stylebox("normal") as StyleBoxTexture
+		if normal:
+			var pressed := normal.duplicate() as StyleBoxTexture
+			pressed.modulate_color = Color(.74,.74,.74)
+			row.add_theme_stylebox_override("pressed", pressed)
 		var captured := index
 		row.pressed.connect(func() -> void: _select_bookmark(captured))
-		items.add_child(row)
 		_bookmark_rows.append(row)
 	if not _bookmarks.is_empty():
-		_select_bookmark(chosen)
+		if GameSession.bookmark_index < 0:
+			GameSession.bookmark_index = _period_for(_date)
+		_display_period()
 	if list is ScrollContainer:
 		_apply_bookmark_scrollbar(list)
 
@@ -426,79 +457,217 @@ func _sync_bookmark_scrollbar(list: ScrollContainer, overlay: Control) -> void:
 	overlay.queue_redraw()
 
 
-func _bookmark_row(entry: Dictionary, background: Texture2D, face: Font) -> Button:
-	var row := Button.new()
-	row.flat = false
-	row.focus_mode = Control.FOCUS_NONE
-	row.custom_minimum_size = Vector2(240, 40)
-	row.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	if background:
-		var style := StyleBoxTexture.new()
-		style.texture = background
-		for state in ["normal", "hover", "pressed", "focus"]:
-			row.add_theme_stylebox_override(state, style)
-	var title := _bookmark_label(str(entry.get("title", "")), face, Vector2(8, 1))
-	var when := _bookmark_label(str(entry.get("when", "")), face, Vector2(8, 18))
-	row.add_child(title)
-	row.add_child(when)
-	return row
-
-
-func _bookmark_label(text: String, face: Font, at: Vector2) -> Label:
-	var label := Label.new()
-	label.text = text
-	label.position = at
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	label.add_theme_color_override("font_color", Color(0.93, 0.9, 0.8))
-	if face:
-		label.add_theme_font_override("font", face)
-		var size := int(face.get_meta("eu4_face", 18))
-		label.add_theme_font_size_override("font_size", size)
-	return label
+func _period_for(date: String) -> int:
+	var parts := date.split(".")
+	var stamp := int(parts[0])*10000 + int(parts[1])*100 + int(parts[2])
+	var chosen := 0
+	for i in _bookmarks.size():
+		var entry: Dictionary = _bookmarks[i]
+		if int(entry.stamp) > stamp:
+			break
+		if int(entry.stamp) > int(_bookmarks[chosen].stamp) or bool(entry.get("default",false)):
+			chosen = i
+	return chosen
 
 
 func _select_bookmark(index: int) -> void:
 	if index < 0 or index >= _bookmarks.size():
 		return
-	for row in _bookmark_rows:
-		row.modulate = Color(0.78, 0.78, 0.78)
-	if index < _bookmark_rows.size():
-		_bookmark_rows[index].modulate = Color.WHITE
+	GameSession.bookmark_index = index
+	GameSession.custom_date = false
+	if not map_view.selected_country.is_empty():
+		map_view.clear_selection()
+	_request_date(_bookmarks[index].date)
+	_display_period()
+	_center_bookmark()
+
+
+func _display_period() -> void:
+	var index := GameSession.bookmark_index
+	if index < 0 or index >= _bookmarks.size():
+		return
 	var entry: Dictionary = _bookmarks[index]
+	_center_province = 0 if GameSession.custom_date else int(entry.center)
 	var description := _find_named(_chrome, "scenario_description") as RichTextLabel
 	if description:
-		description.text = str(entry.get("body", ""))
-	_show_bookmark_shields(entry.get("countries", []))
+		var panel := description.get_parent_control()
+		var inset := description.position
+		description.size = panel.size - inset * 2.0
+		description.scroll_active = true
+		description.mouse_filter = Control.MOUSE_FILTER_STOP
+		description.text = "" if GameSession.custom_date else str(entry.get("body", ""))
+		description.scroll_to_line(0)
+	if not GameSession.scenario_pending():
+		GameSession.applied_bookmark = index
+		GameSession.applied_custom_date = GameSession.custom_date
+	var countries: Dictionary = entry.countries
+	if GameSession.custom_date:
+		countries = {}
+		var landed: Variant = GameSession.preview_landed if GameSession.preview_active else _backend.get_landed_country_tags()
+		for tag: String in entry.countries:
+			if tag in landed:
+				countries[tag] = false
+	if _shield_row == null or countries != _displayed_shields:
+		_displayed_shields = countries
+		_show_bookmark_shields(countries)
 
 
-func _show_bookmark_shields(countries: Array) -> void:
+func _center_bookmark() -> void:
+	if map_view._backend == null or GameSession.custom_date:
+		return
+	var id := _center_province
+	if id <= 0 and GameSession.bookmark_index >= 0:
+		var tags: Array = _bookmarks[GameSession.bookmark_index].countries.keys()
+		if not tags.is_empty():
+			var info: Dictionary = _backend.get_country_preview(tags[0])
+			id = int(info.get("capital", 0)) if info.get("capital") != null else 0
+			if GameSession.preview_active and (id == 0 or _backend.get_province_owner(id) != str(tags[0])):
+				id = int(GameSession.preview_landed.get(tags[0],0))
+	if id > 0:
+		var point := _backend.get_province_position(id)
+		if point.x >= 0:
+			map_view.camera.position = point
+			map_view._update_camera()
+
+
+func _show_date() -> void:
+	var parts := _date.split(".")
+	var title := _find_named(_chrome,"year_label") as RichTextLabel
+	if title:
+		title.text = str(GameSession.assets.localise_eu4("FE_THE_WORLD_1453")).replace("1453",parts[0])
+	var year := _find_named(_chrome,"year") as LineEdit
+	var label := _find_named(_chrome,"daymonth") as RichTextLabel
+	if year:
+		year.text = parts[0]
+	if label:
+		label.text = _english_date(_date).trim_suffix(" " + parts[0])
+	var hint := _find_named(_chrome,"select_label") as RichTextLabel
+	if hint:
+		var text := str(GameSession.assets.localise_eu4("CREATING_THE_WORLD" if GameSession.scenario_pending() else "FE_SELECT_NATION"))
+		hint.text = text
+	if _start:
+		_start.disabled = GameSession.scenario_pending() or _chosen_country.is_empty()
+		_start.tooltip_text = "正在读取 %s 的历史…" % _date if GameSession.scenario_pending() else ""
+
+
+func _submit_year(value: String) -> void:
+	var bits := _date.split(".")
+	if value.is_valid_int() and int(value) != int(bits[0]):
+		_custom_date(int(value), int(bits[1]), int(bits[2]))
+	else:
+		_show_date()
+
+
+func _step_date(key: String) -> void:
+	var parts := _date.split(".")
+	var y := int(parts[0])
+	var m := int(parts[1])
+	var d := int(parts[2])
+	var step := 1 if key.contains("up") else -1
+	if key.begins_with("year"):
+		y += step * int([100,10,1][int(key.right(1))-1])
+	elif key.begins_with("month"):
+		m += step
+	else:
+		d += step
+		if d < 1:
+			m -= 1
+			d = MONTH_LENGTHS[posmod(m-1,12)]
+		elif d > int(MONTH_LENGTHS[m-1]):
+			m += 1
+			d = 1
+	if m < 1 or m > 12:
+		y += -1 if m < 1 else 1
+		m = posmod(m-1,12)+1
+	_custom_date(y,m,d)
+
+
+func _custom_date(y: int, m: int, d: int) -> void:
+	d = mini(d,MONTH_LENGTHS[m-1])
+	var stamp := y*10000+m*100+d
+	var date := "%d.%d.%d" % [y,m,d]
+	if stamp < 14441111:
+		date = "1444.11.11"
+	elif stamp > 18210101:
+		date = "1821.1.1"
+	if date == _date:
+		_show_date()
+		return
+	GameSession.bookmark_index = _period_for(date)
+	GameSession.custom_date = true
+	_request_date(date)
+	_display_period()
+
+
+func _request_date(date: String) -> void:
+	_date = date
+	GameSession.choose_date(date)
+	if GameSession.preview_active and not map_view.selected_country.is_empty():
+		_refresh_selection()
+	_show_date()
+
+
+func _scenario_finished(error: String) -> void:
+	_date = _backend.get_start_date()
+	_preview_cache.clear()
+	_chosen_country = ""
+	_display_period()
+	if not error.is_empty():
+		_center_bookmark()
+		_show_save_error(error)
+	_refresh_selection()
+	_show_date()
+
+
+func _show_bookmark_shields(countries: Dictionary) -> void:
 	var bottom := _find_named(_chrome, "bottom") as Control
 	if bottom == null:
 		return
-	if _shield_row == null:
-		_shield_row = Control.new()
-		_shield_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		bottom.get_parent().add_child(_shield_row)
-	for child in _shield_row.get_children():
-		child.queue_free()
-	var shield := 64.0
-	var gap := 6.0
-	var count := countries.size()
-	if count == 0:
+	if _shield_row != null:
+		_shield_row.free()
+	_shield_row = Control.new()
+	_shield_row.name = "BookmarkShields"
+	_shield_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bottom.add_child(_shield_row)
+	if countries.is_empty():
 		return
-	var row_w := count * shield + float(count - 1) * gap
-	var panel_w := bottom.size.x if bottom.size.x > 1.0 else 760.0
-	_shield_row.position = Vector2(bottom.position.x + (panel_w - row_w) * 0.5, bottom.position.y - shield - 8.0)
-	for index in count:
-		var mark := TextureRect.new()
-		mark.texture = _flag_texture(str(countries[index]), "GFX_shield_medium")
-		mark.position = Vector2(index * (shield + gap), 0)
-		mark.size = Vector2(shield, shield)
-		mark.custom_minimum_size = Vector2(shield, shield)
-		mark.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		mark.stretch_mode = TextureRect.STRETCH_SCALE
-		mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var glow: Texture2D = _sprite_frame("GFX_shield_thin_glow", 1)
+	var glow_template := _gui.find_named("shield_thin_glow", _gui) as Control
+	var glow_offset := glow_template.position if glow_template else Vector2(8, -5)
+	var spacing := 74.0
+	var magnification := 1.22
+	var index := 0
+	for tag: String in countries:
+		var texture := _flag_texture(tag, "GFX_shield_thin")
+		if texture == null:
+			continue
+		var x := index * spacing
+		if countries[tag] and glow:
+			var light := TextureRect.new()
+			light.name = "Glow_" + tag
+			light.texture = glow
+			light.position = Vector2(x, 0) + glow_offset
+			light.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_shield_row.add_child(light)
+			var pulse := light.create_tween().set_loops().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+			pulse.tween_property(light, "self_modulate:a", 0.22, 1.1)
+			pulse.tween_property(light, "self_modulate:a", 1.0, 1.1)
+		var mark := TextureButton.new()
+		mark.name = tag
+		mark.texture_normal = texture
+		mark.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		mark.focus_mode = Control.FOCUS_NONE
+		var hit := BitMap.new()
+		hit.create_from_image_alpha(texture.get_image())
+		mark.texture_click_mask = hit
+		mark.tooltip_text = str(GameSession.assets.localise_eu4(tag))
+		mark.position = Vector2(x, 0)
+		mark.pressed.connect(map_view.select_country.bind(tag))
 		_shield_row.add_child(mark)
+		index += 1
+		_shield_row.size = Vector2(x + texture.get_width(), texture.get_height())
+	_shield_row.scale = Vector2.ONE * magnification
+	_shield_row.position = Vector2((bottom.size.x - _shield_row.size.x * magnification) * 0.5, -_shield_row.size.y * magnification - 5.0)
 
 
 func _fill_dlc_icons() -> void:
@@ -559,6 +728,8 @@ func _read_bookmarks() -> Array:
 		found.append({
 			"title": title,
 			"when": _english_date(date),
+			"date": "%d.%d.%d" % [int(parts[0]), int(parts[1]), int(parts[2])],
+			"center": int(_plain_field(text, "center")),
 			"body": body,
 			"default": text.contains("default = yes"),
 			"countries": _bookmark_countries(text),
@@ -583,15 +754,17 @@ func _english_date(date: String) -> String:
 	return "%02d %s %s" % [int(parts[2]), month_name, parts[0]]
 
 
-func _bookmark_countries(text: String) -> Array:
-	var tags: Array = []
+func _bookmark_countries(text: String) -> Dictionary:
+	var countries := {}
 	for raw_line in text.split("\n"):
-		var line := raw_line.strip_edges()
-		if line.begins_with("country") and not line.begins_with("easy_country"):
-			var tag := _plain_field(line, "country")
-			if not tag.is_empty():
-				tags.append(tag)
-	return tags
+		var fields := raw_line.get_slice("#", 0).split("=", true, 1)
+		if fields.size() != 2:
+			continue
+		var key := fields[0].strip_edges()
+		if key in ["country", "easy_country"]:
+			var tag := fields[1].strip_edges().trim_prefix('"').trim_suffix('"')
+			countries[tag] = key == "easy_country" or countries.get(tag, false)
+	return countries
 
 
 func _quoted_field(text: String, key: String) -> String:
@@ -706,9 +879,16 @@ func _ui_font(sprite_name: String) -> Font:
 
 
 func _on_gui_action(eu4_name: String, _properties: Dictionary) -> void:
+	if eu4_name in DATE_BUTTONS:
+		_step_date(eu4_name)
+		return
 	match eu4_name:
 		"play_button":
 			_enter_game()
+		"option_button":
+			var settings := preload("res://scenes/settings/settings_dialog.tscn").instantiate()
+			add_child(settings)
+			settings.popup_centered()
 		"back_button":
 			_return_to_menu()
 		"mapmode_terrain":
@@ -738,25 +918,29 @@ func _paint_loaded_text(node: Node) -> void:
 	if node is RichTextLabel:
 		var size: int = node.get_theme_font_size("normal_font_size")
 		Eu4Type.paint_rich_text(node, size)
-	elif node is LineEdit:
-		var size: int = node.get_theme_font_size("font_size")
-		node.add_theme_font_override("font", Eu4Type.face_of(node))
-		node.add_theme_font_size_override("font_size", size)
-	elif node is Button:
-		var size: int = node.get_theme_font_size("font_size")
-		node.add_theme_font_override("font", Eu4Type.face_of(node))
-		node.add_theme_font_size_override("font_size", size)
+	elif node is LineEdit or node is Button:
+		var face := Eu4Type.face_of(node)
+		if face != null:
+			node.add_theme_font_override("font", face)
 	for child in node.get_children():
 		_paint_loaded_text(child)
 
 
 func _find_named(node: Node, eu4_name: String) -> Node:
+	if node == _chrome and node != null:
+		if not _chrome_nodes.has(eu4_name):
+			_chrome_nodes[eu4_name] = _search_named(node, eu4_name)
+		return _chrome_nodes[eu4_name]
+	return _search_named(node, eu4_name)
+
+
+func _search_named(node: Node, eu4_name: String) -> Node:
 	if node != null and str(node.get_meta("eu4_name", "")) == eu4_name:
 		return node
 	if node == null:
 		return null
 	for child in node.get_children():
-		var found := _find_named(child, eu4_name)
+		var found := _search_named(child, eu4_name)
 		if found:
 			return found
 	return null
@@ -790,7 +974,17 @@ func _refresh_selection() -> void:
 	if tag.is_empty():
 		_clear_country()
 		return
-	var info := _backend.get_country_info(tag)
+	if tag == _chosen_country and not GameSession.preview_active:
+		return
+	if GameSession.preview_active:
+		_clear_country()
+		if tag in GameSession.preview_landed:
+			_show_panel_flag(tag)
+			_set_texts(_nation_labels,str(GameSession.assets.localise_eu4(tag)))
+		return
+	if not _preview_cache.has(tag):
+		_preview_cache[tag] = _backend.get_country_preview(tag)
+	var info: Dictionary = _preview_cache[tag]
 	if info.is_empty():
 		_clear_country()
 		return
@@ -824,7 +1018,7 @@ func _refresh_selection() -> void:
 	_fill_national_ideas(info)
 	_show_country_panel(true)
 	if _start:
-		_start.disabled = false
+		_start.disabled = GameSession.scenario_pending()
 
 
 func _fill_national_ideas(info: Dictionary) -> void:
@@ -1050,11 +1244,16 @@ func _fill_diplomacy(info: Dictionary) -> void:
 		return
 	items.add_theme_constant_override("separation", 1)
 	var document := _diplomacy_item_document()
-	for entry in lines:
-		if entry is Dictionary:
-			var row := _diplomacy_row(document, entry)
-			if row:
-				items.add_child(row)
+	var groups := {}
+	for entry: Dictionary in lines:
+		var key := str(entry.icon) + ":" + str(entry.relation)
+		if not groups.has(key):
+			groups[key] = []
+		groups[key].append(entry)
+	for group: Array in groups.values():
+		var row := _diplomacy_row(document, group)
+		if row:
+			items.add_child(row)
 	var list := _find_named(_chrome, "diplomatic_listbox") as ScrollContainer
 	if list:
 		list.clip_contents = true
@@ -1125,90 +1324,46 @@ func _apply_diplomacy_scrollbar(list: ScrollContainer) -> void:
 	bar.custom_minimum_size = Vector2(BookmarkScrollbar.BUTTON, 0.0)
 	bar.modulate = Color(1, 1, 1, 0)
 	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	list.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
+	list.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	list.clip_contents = true
-	# 挂到选国家根上，盖过后面画的界面。放不下的行留在名单里，靠这条滚动。
-	var column := get_node_or_null("diplomacy_scrollbar") as DiplomacyBar
-	if column == null:
-		column = DiplomacyBar.new()
-		column.name = "diplomacy_scrollbar"
-		column.mouse_filter = Control.MOUSE_FILTER_STOP
-		column.z_as_relative = false
-		column.z_index = 4095
-		add_child(column)
-		list.resized.connect(_sync_diplomacy_scrollbar.bind(list, column))
-		bar.value_changed.connect(_redraw_diplomacy_scrollbar.bind(list, column))
-	column.visible = true
-	column.host = list
-	column.move_to_front()
-	_sync_diplomacy_scrollbar(list, column)
-	_sync_diplomacy_scrollbar.call_deferred(list, column)
+	if _diplomacy_bar == null:
+		_diplomacy_bar = DiplomacyBar.new()
+		_diplomacy_bar.name = "diplomacy_scrollbar"
+		_diplomacy_bar.host = list
+		_diplomacy_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+		_diplomacy_bar.z_index = 50
+		list.get_parent().add_child(_diplomacy_bar)
+		list.item_rect_changed.connect(_sync_diplomacy_scrollbar.bind(list))
+		bar.value_changed.connect(func(_value: float) -> void: _sync_diplomacy_scrollbar(list))
+		bar.changed.connect(_sync_diplomacy_scrollbar.bind(list))
+	_sync_diplomacy_scrollbar(list)
 
 
-func _redraw_diplomacy_scrollbar(_value: float, list: ScrollContainer, column: Control) -> void:
-	_sync_diplomacy_scrollbar(list, column)
-
-
-func _diplomacy_list_screen_rect(list: ScrollContainer) -> Rect2:
-	var rect := list.get_global_rect()
-	var origin := rect.position
-	var width := rect.size.x
-	var height := rect.size.y
-	if width < 8.0:
-		width = list.offset_right - list.offset_left
-	if height < 8.0:
-		height = list.offset_bottom - list.offset_top
-	if width < 8.0 or height < 8.0:
-		var items := list.get_node_or_null("Items") as Control
-		if items != null and items.get_child_count() > 0 and items.get_child(0) is Control:
-			var row := items.get_child(0) as Control
-			var row_rect := row.get_global_rect()
-			if row_rect.size.y >= 1.0:
-				origin = row_rect.position
-				if width < 8.0:
-					width = 200.0
-				if height < 8.0:
-					height = 120.0
-	if width < 8.0:
-		width = 200.0
-	if height < 8.0:
-		height = 120.0
-	return Rect2(origin, Vector2(width, height))
-
-
-func _sync_diplomacy_scrollbar(list: ScrollContainer, column: Control) -> void:
-	if not is_instance_valid(list) or not is_instance_valid(column):
-		return
-	list.clip_contents = true
-	# 内容放得下也画整列：上箭头、12 像素轨道、16×16 滑块、下箭头。滑块不拉伸。
-	var rect := _diplomacy_list_screen_rect(list)
-	var host := column.get_parent() as Control
-	column.visible = true
-	column.z_as_relative = false
-	column.z_index = 4095
-	if host == null:
-		column.global_position = rect.position + Vector2(rect.size.x - BookmarkScrollbar.BUTTON, 0.0)
-	else:
-		var local: Vector2 = host.get_global_transform().affine_inverse() * rect.position
-		column.position = local + Vector2(rect.size.x - BookmarkScrollbar.BUTTON, 0.0)
-	column.size = Vector2(BookmarkScrollbar.BUTTON, rect.size.y)
-	var bar := column as DiplomacyBar
-	if bar != null:
-		bar.image = _bake_diplomacy_scrollbar(list, int(rect.size.y))
-		bar.queue_redraw()
+func _sync_diplomacy_scrollbar(list: ScrollContainer) -> void:
+	_diplomacy_bar.position = list.position + Vector2(list.size.x - BookmarkScrollbar.BUTTON, 0)
+	_diplomacy_bar.size = Vector2(BookmarkScrollbar.BUTTON, list.size.y)
+	var bar := list.get_v_scroll_bar()
+	_diplomacy_bar.visible = bar.max_value > bar.page + 0.5
+	if _diplomacy_bar.visible and list.size.y > 0:
+		_diplomacy_bar.image = _bake_diplomacy_scrollbar(list, int(list.size.y))
+		_diplomacy_bar.queue_redraw()
 
 
 func _diplomacy_item_document() -> Dictionary:
+	if not _dip_document.is_empty():
+		return _dip_document
 	if _backend == null:
 		return {}
 	var loaded: Dictionary = GameSession.assets.load_eu4_ui_document(str(_backend.get_game_directory()), "interface/countrydiplomacyview.gui")
 	if loaded.get("ok", false) != true:
 		return {}
 	var parsed: Variant = JSON.parse_string(str(loaded.get("json", "")))
-	return parsed if parsed is Dictionary else {}
+	_dip_document = parsed if parsed is Dictionary else {}
+	return _dip_document
 
 
-func _diplomacy_row(document: Dictionary, entry: Dictionary) -> Control:
+func _diplomacy_row(document: Dictionary, group: Array) -> Control:
+	var entry: Dictionary = group[0]
 	if document.is_empty():
 		return null
 	var assets = ASSETS_SCRIPT.new()
@@ -1235,33 +1390,36 @@ func _diplomacy_row(document: Dictionary, entry: Dictionary) -> Control:
 	var box := _find_in(row, "box") as Control
 	if box:
 		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var shield := TextureRect.new()
-	shield.name = "CountryShield"
-	shield.texture = _flag_texture(str(entry.get("tag", "")), "GFX_shield_small")
-	shield.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	shield.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	shield.stretch_mode = TextureRect.STRETCH_SCALE
-	shield.z_index = 4
-	var icon_right := 34.0
-	if icon:
-		icon_right = icon.position.x + maxf(icon.size.x, maxf(icon.custom_minimum_size.x, 33.0))
-	shield.position = Vector2(icon_right + 2.0, 3.0)
-	shield.size = Vector2(32, 32)
-	shield.custom_minimum_size = Vector2(32, 32)
-	shield.visible = shield.texture != null
-	row.add_child(shield)
-	var text := _find_in(row, "infotext") as RichTextLabel
+	var text := _find_in(row, "infotext") as Control
 	if text:
-		text.text = str(entry.get("name", ""))
-		text.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		text.z_index = 3
-		text.position.x = shield.position.x + shield.size.x + 4.0
-		text.size.x = maxf(200.0 - text.position.x - 18.0, 40.0)
-	row.set_meta("idea_tip_title", str(entry.get("relation", "")))
-	row.set_meta("idea_tip_body", str(entry.get("name", "")))
-	row.set_meta("idea_tip_effects", "")
-	row.mouse_entered.connect(_show_idea_tip.bind(row))
-	row.mouse_exited.connect(_hide_idea_tip)
+		text.hide()
+	if box:
+		var step := minf(17.0, (row.custom_minimum_size.x - box.position.x - 36.0) / maxi(group.size() - 1, 1))
+		for index in group.size():
+			var member: Dictionary = group[index]
+			var shield := TextureRect.new()
+			shield.texture = _flag_texture(str(member.tag), "GFX_shield_small")
+			shield.position = Vector2(index * step, 3.0)
+			shield.mouse_filter = Control.MOUSE_FILTER_STOP
+			shield.set_meta("idea_tip_title", str(member.name))
+			shield.set_meta("idea_tip_body", str(member.relation))
+			# 只改变绘制层级；相邻盾牌原有的窄命中区不移动。
+			shield.mouse_entered.connect(func():
+				shield.z_index = 1
+				_show_idea_tip(shield))
+			shield.mouse_exited.connect(func():
+				shield.z_index = 0
+				_hide_idea_tip())
+			box.add_child(shield)
+	if icon:
+		icon.mouse_filter = Control.MOUSE_FILTER_STOP
+		icon.set_meta("idea_tip_title", str(entry.relation))
+		var members := PackedStringArray()
+		for member: Dictionary in group:
+			members.append(str(member.name))
+		icon.set_meta("idea_tip_body", ", ".join(members))
+		icon.mouse_entered.connect(_show_idea_tip.bind(icon))
+		icon.mouse_exited.connect(_hide_idea_tip)
 	return row
 
 
@@ -1293,9 +1451,8 @@ func _find_in(node: Node, eu4_name: String) -> Node:
 
 
 func _clear_diplomacy() -> void:
-	var overlay := get_node_or_null("diplomacy_scrollbar") as CanvasItem
-	if overlay:
-		overlay.visible = false
+	if _diplomacy_bar:
+		_diplomacy_bar.hide()
 	var items := _list_items("diplomatic_listbox")
 	if items == null:
 		return
@@ -1413,6 +1570,9 @@ func _show_panel_flag(tag: String) -> void:
 
 
 func _flag_texture(tag: String, shield_sprite: String = "GFX_shield_thin") -> Texture2D:
+	var key := tag + ":" + shield_sprite
+	if _flag_cache.has(key):
+		return _flag_cache[key]
 	var directory := str(_backend.get_game_directory())
 	var path := directory.path_join("gfx/flags").path_join(tag + ".tga")
 	if not FileAccess.file_exists(path):
@@ -1420,26 +1580,34 @@ func _flag_texture(tag: String, shield_sprite: String = "GFX_shield_thin") -> Te
 	var image := Image.new()
 	if image.load(path) != OK:
 		return null
-	return _compose_shield(image, shield_sprite)
+	# 旗面是不透明布纹；16 位 RLE TGA 的属性位不是旗面的透明遮罩。
+	image.convert(Image.FORMAT_RGB8)
+	_flag_cache[key] = _compose_shield(image, shield_sprite)
+	return _flag_cache[key]
 
 
 func _compose_shield(flag: Image, shield_sprite: String = "GFX_shield_thin") -> Texture2D:
-	var info: Dictionary = GameSession.assets.resolve_eu4_sprite(shield_sprite)
-	var assets = ASSETS_SCRIPT.new()
 	var mask: Image
 	var overlay: Image
-	for key in ["absolute_path", "absolute_path_1", "absolute_path_2", "absolute_path_3"]:
-		var texture_path := str(info.get(key, ""))
-		if texture_path.is_empty():
-			continue
-		var loaded := _load_interface_image(assets, texture_path)
-		if loaded == null:
-			continue
-		var file_name := texture_path.get_file().to_lower()
-		if file_name.contains("mask"):
-			mask = loaded
-		elif file_name.contains("overlay") or file_name.contains("frame"):
-			overlay = loaded
+	if not _shield_layers.has(shield_sprite):
+		var info: Dictionary = GameSession.assets.resolve_eu4_sprite(shield_sprite)
+		var assets = ASSETS_SCRIPT.new()
+		for key in ["absolute_path", "absolute_path_1", "absolute_path_2", "absolute_path_3"]:
+			var texture_path := str(info.get(key, ""))
+			if texture_path.is_empty():
+				continue
+			var loaded := _load_interface_image(assets, texture_path)
+			if loaded == null:
+				continue
+			var file_name := texture_path.get_file().to_lower()
+			if file_name.contains("mask"):
+				mask = loaded
+			elif file_name.contains("overlay") or file_name.contains("frame"):
+				overlay = loaded
+		_shield_layers[shield_sprite] = [mask,overlay]
+	else:
+		mask = _shield_layers[shield_sprite][0]
+		overlay = _shield_layers[shield_sprite][1]
 	if mask == null:
 		return ImageTexture.create_from_image(flag)
 	# 旗帜只铺在遮罩上，用遮罩 alpha 裁成盾形。框保持自己的像素尺寸，居中盖住旗帜，不放大去包住溢出。
@@ -1454,17 +1622,8 @@ func _compose_shield(flag: Image, shield_sprite: String = "GFX_shield_thin") -> 
 	source.resize(mask.get_width(), mask.get_height(), Image.INTERPOLATE_NEAREST)
 	var image := Image.create(canvas_w, canvas_h, false, Image.FORMAT_RGBA8)
 	image.fill(Color(0, 0, 0, 0))
-	for y in mask.get_height():
-		for x in mask.get_width():
-			var cover: Color = mask.get_pixel(x, y)
-			if cover.a <= 0.0:
-				continue
-			var pixel: Color = source.get_pixel(x, y)
-			var dx := origin.x + x
-			var dy := origin.y + y
-			if dx < 0 or dy < 0 or dx >= canvas_w or dy >= canvas_h:
-				continue
-			image.set_pixel(dx, dy, Color(pixel.r, pixel.g, pixel.b, pixel.a * cover.a))
+	source.convert(Image.FORMAT_RGBA8)
+	image.blit_rect_mask(source, mask, Rect2i(Vector2i.ZERO,mask.get_size()),origin)
 	if overlay != null:
 		image.blend_rect(overlay, Rect2i(0, 0, overlay.get_width(), overlay.get_height()), Vector2i.ZERO)
 	return ImageTexture.create_from_image(image)

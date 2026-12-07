@@ -9,6 +9,7 @@ var diagnostics: PackedStringArray = PackedStringArray()
 var plain_windows := false
 # 主菜单、选国家和对局顶栏按 1920×1080 归位。其它界面文件仍走原来的摆法。
 var baseline_layout := false
+var responsive_layout := false
 const BASELINE_SIZE := Vector2(1920, 1080)
 
 
@@ -55,7 +56,7 @@ func _build_node(data: Dictionary, parent: Control) -> Control:
 			control = _icon(data)
 		"instant_text_box", "text_box":
 			control = _text(data)
-		"button":
+		"button", "check_box":
 			control = _button(data)
 		"grid_box":
 			var grid := GridContainer.new()
@@ -74,6 +75,9 @@ func _build_node(data: Dictionary, parent: Control) -> Control:
 		_:
 			diagnostics.append("已跳过控件：" + kind)
 			return null
+	if kind == "overlapping_elements_box":
+		control.set_meta("spacing", _scalar(data.get("spacing")))
+		control.set_meta("alignment", _string(data.get("format")).to_lower())
 	_apply_meta(control, data)
 	_apply_geometry(control, data, parent)
 	if data.get("dont_render") == true:
@@ -325,12 +329,32 @@ func _apply_baseline_geometry(control: Control, data: Dictionary, parent: Node) 
 			visual.x = _scalar(data.get("max_width"))
 		if visual.y <= 0.0:
 			visual.y = _scalar(data.get("max_height"))
-	var picture_scale := _property_number(data, "scale")
+	var picture_scale := _scalar(data.get("scale"))
 	if str(data.get("kind", "")) == "icon" and picture_scale > 0.0 and not is_equal_approx(picture_scale, 1.0):
 		visual *= picture_scale
 	var orientation := _string(data.get("orientation")).to_upper()
 	if orientation.is_empty():
 		orientation = "UPPER_LEFT"
+	if responsive_layout:
+		var overrides: Array = []
+		for field: Dictionary in data.get("properties", []):
+			if field.get("key") == "if_resolution":
+				overrides.append(_resolution_fields(field.value))
+		if not overrides.is_empty():
+			control.set_meta("eu4_resolution_rules", overrides)
+			control.set_meta("eu4_base_position", Vector2(x, y))
+			control.set_meta("eu4_base_size", visual)
+		var anchor := _baseline_reference(orientation, Vector2.ONE)
+		control.anchor_left = anchor.x
+		control.anchor_top = anchor.y
+		control.anchor_right = anchor.x + (1.0 if fullscreen else 0.0)
+		control.anchor_bottom = anchor.y + (1.0 if fullscreen else 0.0)
+		control.offset_left = x
+		control.offset_top = y
+		control.offset_right = x + (0.0 if fullscreen else visual.x)
+		control.offset_bottom = y + (0.0 if fullscreen else visual.y)
+		control.set_meta("eu4_box", box)
+		return
 	var reference := _baseline_reference(orientation, parent_box)
 	var left := reference.x + x
 	var top := reference.y + y
@@ -341,6 +365,14 @@ func _apply_baseline_geometry(control: Control, data: Dictionary, parent: Node) 
 	control.offset_bottom = top + visual.y
 	control.clip_contents = false
 	control.set_meta("eu4_box", box)
+
+
+func _resolution_fields(object: Dictionary) -> Dictionary:
+	var values := {}
+	for field: Dictionary in object.value:
+		var value: Dictionary = field.value
+		values[field.key] = _resolution_fields(value) if value.type == "object" else value.value
+	return values
 
 
 func _baseline_reference(orientation: String, box: Vector2) -> Vector2:
@@ -370,20 +402,8 @@ func _axis(value: Variant, axis: String) -> float:
 
 
 func _frame_number(data: Dictionary) -> int:
-	var frame := int(_property_number(data, "frame"))
+	var frame := int(_scalar(data.get("frame")))
 	return frame if frame >= 1 else 1
-
-
-func _property_number(data: Dictionary, key: String) -> float:
-	var properties: Variant = data.get("properties", [])
-	if not properties is Array:
-		return 0.0
-	for field: Variant in properties:
-		if field is Dictionary and str(field.get("key", "")).to_lower() == key:
-			var value: Variant = field.get("value", null)
-			if value is Dictionary:
-				return _number(value.get("value"))
-	return 0.0
 
 
 func _full_texture(sprite: String) -> Texture2D:
@@ -542,7 +562,7 @@ func _bitmap_line_height(font_name: String) -> int:
 
 func _default_width(kind: String) -> float:
 	match kind:
-		"button":
+		"button", "check_box":
 			return 88.0
 		"icon":
 			return 32.0
@@ -554,7 +574,7 @@ func _default_width(kind: String) -> float:
 
 func _default_height(kind: String) -> float:
 	match kind:
-		"button":
+		"button", "check_box":
 			return 28.0
 		"icon":
 			return 32.0

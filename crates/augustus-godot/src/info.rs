@@ -168,12 +168,7 @@ pub(crate) fn province_info(world: &OpeningWorld, id: u32) -> VarDictionary {
     info
 }
 
-pub(crate) fn country_info(
-    world: &OpeningWorld,
-    tag: &str,
-    player: Option<&str>,
-    date: GameDate,
-) -> VarDictionary {
+pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary {
     let mut info = VarDictionary::new();
     let Some(country) = world.state().country(tag) else {
         return info;
@@ -307,6 +302,17 @@ pub(crate) fn country_info(
         diplomacy.push(&row);
     }
     info.set("diplomacy", &diplomacy);
+    info
+}
+
+pub(crate) fn country_info(
+    world: &OpeningWorld,
+    tag: &str,
+    player: Option<&str>,
+    date: GameDate,
+) -> VarDictionary {
+    let mut info = country_preview(world, tag);
+    let Some(country) = world.state().country(tag) else { return info; };
     info.extend_dictionary(&country_finances(world, tag), true);
     info.set("manpower", &crate::manpower::info(world, tag));
     if let Some(military) = &country.military {

@@ -68,7 +68,7 @@ pub enum WorldError {
     InvalidSiege { province: u32 },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct World {
     countries: BTreeMap<String, Country>,
     provinces: BTreeMap<u32, Province>,

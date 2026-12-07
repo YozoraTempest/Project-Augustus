@@ -8,12 +8,13 @@ const BUILDER_SCRIPT := preload("res://ui/eu4/eu4_ui_builder.gd")
 const ASSETS_SCRIPT := preload("res://ui/eu4/eu4_ui_assets.gd")
 
 var source_file := ""
+var _conditional: Array[Control] = []
 # 画面要看的那一棵窗口。查找名字时从这里往下，避免命中文件里另一个同名控件。
 var focus: Node
 var diagnostics: PackedStringArray = PackedStringArray()
 
 
-func open(directory: String, relative: String, backend: AugustusAssetBridge) -> bool:
+func open(directory: String, relative: String, backend: AugustusAssetBridge, responsive := false) -> bool:
 	source_file = relative
 	focus = self
 	set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -36,9 +37,13 @@ func open(directory: String, relative: String, backend: AugustusAssetBridge) -> 
 	var builder = BUILDER_SCRIPT.new()
 	builder.assets = assets
 	builder.plain_windows = true
-	builder.baseline_layout = relative == "interface/frontend.gui" or relative == "interface/topbar.gui"
+	builder.responsive_layout = responsive
+	builder.baseline_layout = relative in ["interface/frontend.gui", "interface/topbar.gui", "interface/load_screen.gui"]
 	builder.action_requested.connect(_relay_action)
 	builder.build_document(parsed, self)
+	if responsive:
+		set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		_collect_conditional(self)
 	diagnostics = builder.diagnostics
 	_pass_clicks(self)
 	return true
@@ -71,9 +76,9 @@ func _set_named_visible(node: Node, eu4_name: String, shown: bool) -> void:
 		_set_named_visible(child, eu4_name, shown)
 
 
-func find_named(eu4_name: String) -> Node:
-	var root: Node = focus if focus != null else self
-	return _search(root, eu4_name)
+func find_named(eu4_name: String, within: Node = null) -> Node:
+	var root: Node = within if within != null else focus
+	return _search(root if root != null else self, eu4_name)
 
 
 func _relay_action(eu4_name: String, properties: Dictionary) -> void:
@@ -103,6 +108,45 @@ func _keep_path(node: Node, on_path: Dictionary, target: Node) -> void:
 			_keep_path(child, on_path, target)
 		else:
 			item.visible = false
+
+
+## 让脚本锚点跟随当前窗口；if_resolution 按窗口像素选择偏移和尺寸。
+func fit_window(view: Vector2, factor: float) -> void:
+	scale = Vector2.ONE * factor
+	size = view / factor
+	for control in _conditional:
+		var pos: Vector2 = control.get_meta("eu4_base_position")
+		var box: Vector2 = control.get_meta("eu4_base_size")
+		for rule: Dictionary in control.get_meta("eu4_resolution_rules"):
+			if view.x < rule.get("min_width", 0) or view.x > rule.get("max_width", INF) or view.y < rule.get("min_height", 0) or view.y > rule.get("max_height", INF):
+				continue
+			if rule.has("position"):
+				pos = Vector2(rule.position.get("x", pos.x), rule.position.get("y", pos.y))
+			if rule.has("size"):
+				box = Vector2(rule.size.get("x", box.x), rule.size.get("y", box.y))
+		control.offset_left = pos.x
+		control.offset_top = pos.y
+		control.offset_right = pos.x + box.x
+		control.offset_bottom = pos.y + box.y
+
+
+func _collect_conditional(node: Control) -> void:
+	if node.has_meta("eu4_resolution_rules"):
+		_conditional.append(node)
+	for child in node.get_children():
+		if child is Control:
+			_collect_conditional(child)
+
+
+## 克隆模板的布局与底图；实际条目各自绑定业务动作。
+func instance_template(template_name: String, parent: Control) -> Control:
+	for source in get_children():
+		if source is Control and source.get_meta("eu4_name", "") == template_name:
+			var item := source.duplicate(0) as Control
+			parent.add_child(item)
+			item.show()
+			return item
+	return null
 
 
 func _pass_clicks(node: Node) -> void:

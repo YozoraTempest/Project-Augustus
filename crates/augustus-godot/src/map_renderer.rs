@@ -97,4 +97,10 @@ impl AugustusMapRenderer {
     fn get_province_border_texture(&self) -> Option<Gd<ImageTexture>> {
         self.province_border.clone()
     }
+
+    /// 返回共享地图着色器所用的增强地表纹理；原版资源不齐时返回空字典。
+    #[func]
+    fn get_surface_details(&self) -> VarDictionary {
+        self.session.as_ref().map_or_else(VarDictionary::new, |session| session.bind().surface_details())
+    }
 }

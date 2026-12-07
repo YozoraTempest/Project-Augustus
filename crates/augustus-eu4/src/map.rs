@@ -4,6 +4,11 @@
 
 mod adjacency;
 mod anchors;
+mod lettering;
+mod lakes;
+pub mod seasons;
+pub use lakes::apply_lake_levels;
+pub use lettering::InkPath;
 mod bitmap;
 mod config;
 mod definitions;
@@ -18,6 +23,32 @@ use crate::{
     Error,
     content::{ContentRoot, ContentStack},
 };
+
+/// 读取 area.txt 一级区域里的省份编号；嵌套的 color 数组不属于省份名单。
+pub fn province_areas(bytes: &[u8]) -> Result<BTreeMap<u32, u32>, String> {
+    use jomini::{TextTape, TextToken};
+    let tape = TextTape::from_slice(bytes).map_err(|e| e.to_string())?;
+    let mut areas = BTreeMap::new();
+    let (mut depth, mut area) = (0, 0);
+    for token in tape.tokens() {
+        match token {
+            TextToken::Array { .. } | TextToken::Object { .. } => {
+                if depth == 0 {
+                    area += 1;
+                }
+                depth += 1;
+            }
+            TextToken::End(_) => depth -= 1,
+            TextToken::Unquoted(s) if depth == 1 => {
+                if let Some(id) = s.to_u64().ok().and_then(|v| u32::try_from(v).ok()) {
+                    areas.insert(id, area);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(areas)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapSummary {
@@ -39,6 +70,8 @@ pub struct ProvinceMap {
     names: BTreeMap<u32, String>,
     // 按行保存省份编号，行内从左到右；0 表示该像素没有对应省份。
     pixels: Vec<u32>,
+    ink_bounds: Vec<[i32; 4]>,
+    nearby: Vec<(u32, u32)>,
     anchors: BTreeMap<u32, [u32; 2]>,
     neighbors: BTreeSet<(u32, u32)>,
 }
@@ -76,6 +109,12 @@ impl ProvinceMap {
                 unassigned_pixels: raster.unassigned_pixels,
             },
             anchors: anchors::calculate(&raster.pixels, config.width),
+            nearby: lettering::nearby(&raster.pixels, config.width as usize),
+            ink_bounds: lettering::bounds(
+                &raster.pixels,
+                config.width,
+                config.max_provinces as usize,
+            ),
             pixels: raster.pixels,
             defined_ids: definitions.ids,
             mapped_ids: raster.mapped_ids,
@@ -137,4 +176,10 @@ impl ProvinceMap {
 pub fn palette_indices(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let image = indexed::read_indexed(bytes)?;
     Ok((image.width, image.height, image.indices))
+}
+
+/// 从原版 BMP 返回宽、高和顶行在前的 RGB 字节；拒绝不受支持的 BMP 格式。
+pub fn bitmap_rgb(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let image = indexed::read_rgb(bytes)?;
+    Ok((image.width, image.height, image.pixels.into_flattened()))
 }

@@ -57,6 +57,7 @@ pub(super) struct PooledAdvisor {
 
 pub(super) fn apply_countries(
     content: &ContentRoot,
+    at: Date,
     countries: &mut BTreeMap<String, Country>,
 ) -> Result<CountryHistory, Error> {
     let files = match content.text_files("history/countries") {
@@ -77,7 +78,6 @@ pub(super) fn apply_countries(
     let mut groups = BTreeMap::new();
     let mut flags = BTreeMap::new();
     let mut presentations = BTreeMap::new();
-    let at = Date::parse(super::START_DATE).expect("固定开局日期必须有效");
     for path in files {
         let file = content.read(path)?;
         let tag = history_id(&file)?;
@@ -103,7 +103,11 @@ pub(super) fn apply_countries(
                     } else {
                         &mut country.heir
                     };
-                    apply_court_person(&file, &value, slot)?;
+                    if let Some(dynasty) = apply_court_person(&file, &value, slot)? {
+                        if name == "monarch" {
+                            presentation.dynasty = dynasty;
+                        }
+                    }
                     continue;
                 }
                 if !matches!(
@@ -235,14 +239,98 @@ pub(super) fn apply_countries(
     })
 }
 
+/// 每省只保存改变归属或控制权的历史节点。开局时建立一次，切日期时直接二分。
+#[derive(Debug)]
+pub(super) struct PoliticalTimeline {
+    entries: Vec<Vec<(Date, u32, u32)>>,
+    pub(super) tags: Vec<String>,
+    colors: Vec<[u8; 3]>,
+}
+
+impl PoliticalTimeline {
+    pub(super) fn read(
+        content: &ContentRoot,
+        definitions: &BTreeMap<String, [u8; 3]>,
+        max_id: u32,
+    ) -> Result<Self, Error> {
+        let tags: Vec<_> = std::iter::once(String::new())
+            .chain(definitions.keys().cloned())
+            .collect();
+        let colors = std::iter::once([170, 164, 145])
+            .chain(definitions.values().copied())
+            .collect();
+        let ids: BTreeMap<_, _> = tags
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.as_str(), i as u32))
+            .collect();
+        let mut entries = vec![Vec::new(); max_id as usize + 1];
+        for path in content.text_files("history/provinces")? {
+            let file = content.read(path)?;
+            let id = history_id(&file)?
+                .parse::<usize>()
+                .map_err(|_| Error::invalid(&file.path, "invalid province ID"))?;
+            let line = entries
+                .get_mut(id)
+                .ok_or_else(|| Error::invalid(&file.path, "unknown province"))?;
+            let tape = script::parse(&file)?;
+            let mut owner = 0;
+            let mut controller = None;
+            for (date, block) in
+                std::iter::once((Date::from_ymd(1, 1, 1), tape.windows1252_reader()))
+                    .chain(script::dated_blocks(&file, &tape)?)
+            {
+                if date > Date::from_ymd(1821, 1, 1) {
+                    break;
+                }
+                let old = (owner, controller);
+                for (key, op, value) in block.fields() {
+                    let key = key.read_str();
+                    if !matches!(key.as_ref(), "owner" | "controller") {
+                        continue;
+                    }
+                    script::equal(&file, op, &key)?;
+                    let tag = optional_text(&value, &file)?;
+                    let n = tag
+                        .as_deref()
+                        .and_then(|t| ids.get(t))
+                        .copied()
+                        .unwrap_or(0);
+                    if key == "owner" {
+                        owner = n;
+                    } else {
+                        controller = Some(n);
+                    }
+                }
+                if (owner, controller) != old {
+                    let paint = controller.filter(|&c| c != 0).unwrap_or(owner);
+                    line.push((date, owner, paint));
+                }
+            }
+        }
+        Ok(Self {
+            entries,
+            tags,
+            colors,
+        })
+    }
+
+    pub(super) fn sample(&self, id: usize, at: Date) -> (u32, [u8; 3]) {
+        let line = &self.entries[id];
+        let n = line.partition_point(|e| e.0 <= at);
+        let (_, owner, paint) = if n > 0 { line[n - 1] } else { (at, 0, 0) };
+        (owner, self.colors[paint as usize])
+    }
+}
+
 pub(super) fn apply_provinces(
     content: &ContentRoot,
+    at: Date,
     countries: &BTreeMap<String, [u8; 3]>,
     provinces: &mut BTreeMap<u32, Province>,
     buildings: &BTreeMap<String, BuildingDefinition>,
 ) -> Result<BTreeSet<u32>, Error> {
     let mut loaded = BTreeSet::new();
-    let at = Date::parse(super::START_DATE).expect("固定开局日期必须有效");
     for path in content.text_files("history/provinces")? {
         let file = content.read(path)?;
         let id = history_id(&file)?
@@ -459,10 +547,11 @@ fn apply_court_person(
     file: &ContentFile,
     value: &jomini::text::ValueReader<'_, '_, jomini::Windows1252Encoding>,
     slot: &mut Option<CourtPerson>,
-) -> Result<(), Error> {
+) -> Result<Option<Option<String>>, Error> {
     let object = value
         .read_object()
         .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+    let mut dynasty = None;
     let mut name = None;
     let mut adm = None;
     let mut dip = None;
@@ -471,10 +560,11 @@ fn apply_court_person(
         let field = key.read_str();
         let kind = field.to_ascii_lowercase();
         match kind.as_str() {
-            "name" | "adm" | "dip" | "mil" => script::equal(file, operator, &field)?,
+            "name" | "dynasty" | "adm" | "dip" | "mil" => script::equal(file, operator, &field)?,
             _ => continue,
         }
         match kind.as_str() {
+            "dynasty" => dynasty = Some(text_value(file, &value, "dynasty")?),
             "name" => name = Some(text_value(file, &value, "name")?),
             "adm" => adm = Some(whole(file, &value, "adm")?),
             "dip" => dip = Some(whole(file, &value, "dip")?),
@@ -489,7 +579,7 @@ fn apply_court_person(
             dip: dip.ok_or_else(|| Error::invalid(&file.path, "person is missing dip"))?,
             mil: mil.ok_or_else(|| Error::invalid(&file.path, "person is missing mil"))?,
         });
-        return Ok(());
+        return Ok(Some(dynasty));
     }
     // 摄政只改能力，不另造一个没有名字的人。
     if let Some(person) = slot.as_mut() {
@@ -503,7 +593,7 @@ fn apply_court_person(
             person.mil = value;
         }
     }
-    Ok(())
+    Ok(dynasty.map(Some))
 }
 
 fn text_value(
@@ -621,7 +711,12 @@ mod tests {
         )
         .unwrap();
         let mut countries = BTreeMap::from([("FRA".to_owned(), Country::new("FRA"))]);
-        let history = apply_countries(&ContentRoot::new(&root), &mut countries).unwrap();
+        let history = apply_countries(
+            &ContentRoot::new(&root),
+            jomini::common::Date::from_ymd(1444, 11, 11),
+            &mut countries,
+        )
+        .unwrap();
         let _ = fs::remove_dir_all(&root);
         let groups = history.groups.get("FRA").unwrap();
         assert_eq!(groups.technology_group.as_deref(), Some("eastern"));
@@ -650,7 +745,12 @@ mod tests {
         )
         .unwrap();
         let mut countries = BTreeMap::from([("HMI".to_owned(), Country::new("HMI"))]);
-        apply_countries(&ContentRoot::new(&root), &mut countries).unwrap();
+        apply_countries(
+            &ContentRoot::new(&root),
+            jomini::common::Date::from_ymd(1444, 11, 11),
+            &mut countries,
+        )
+        .unwrap();
         let _ = fs::remove_dir_all(&root);
         let country = countries.get("HMI").unwrap();
         assert_eq!(country.religion.as_deref(), Some("tengri_pagan_reformed"));
@@ -685,7 +785,12 @@ mod tests {
         )
         .unwrap();
         let mut countries = BTreeMap::from([("TUR".to_owned(), Country::new("TUR"))]);
-        apply_countries(&ContentRoot::new(&root), &mut countries).unwrap();
+        apply_countries(
+            &ContentRoot::new(&root),
+            jomini::common::Date::from_ymd(1444, 11, 11),
+            &mut countries,
+        )
+        .unwrap();
         let _ = fs::remove_dir_all(&root);
         let country = countries.get("TUR").unwrap();
         let monarch = country.monarch.as_ref().unwrap();
@@ -717,7 +822,12 @@ mod tests {
         )
         .unwrap();
         let mut countries = BTreeMap::from([("TUR".to_owned(), Country::new("TUR"))]);
-        let history = apply_countries(&ContentRoot::new(&root), &mut countries).unwrap();
+        let history = apply_countries(
+            &ContentRoot::new(&root),
+            jomini::common::Date::from_ymd(1444, 11, 11),
+            &mut countries,
+        )
+        .unwrap();
         let _ = fs::remove_dir_all(&root);
         let presentation = history.presentations.get("TUR").unwrap();
         assert_eq!(presentation.government.as_deref(), Some("monarchy"));

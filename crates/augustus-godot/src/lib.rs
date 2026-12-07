@@ -4,17 +4,21 @@
 
 mod asset_bridge;
 mod construction;
+mod border_field;
 mod error_text;
 mod info;
+mod ink_fit;
 mod manpower;
 mod map_renderer;
 mod military;
 mod military_overview;
 mod movement;
 mod organization;
+mod river_field;
 mod save;
 mod session;
 mod terrain_textures;
+mod relief_light;
 
 use godot::prelude::*;
 

@@ -44,18 +44,34 @@ pub struct DiplomaticTie {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CountryPresentation {
+    pub dynasty: Option<String>,
     pub government: Option<String>,
     pub government_reforms: Vec<String>,
     pub diplomacy: Vec<DiplomaticTie>,
 }
 
 #[derive(Debug)]
-pub struct OpeningWorld {
+pub struct ScenarioGeography {
     map: ProvinceMap,
+    timeline: history::PoliticalTimeline,
+    country_defs: countries::CountryDefinitions,
+    provinces: BTreeMap<u32, Province>,
+    names: BTreeMap<String, String>,
+}
+
+impl ScenarioGeography {
+    pub fn ink_paths(&self, owners: Option<&[u32]>) -> Vec<crate::map::InkPath> {
+        self.map.ink_paths(owners)
+    }
+}
+
+#[derive(Debug)]
+pub struct OpeningWorld {
+    geography: std::sync::Arc<ScenarioGeography>,
+    opening_date: GameDate,
     state: World,
     // 内容中的国家颜色单独保存，核心状态不依赖任何绘图接口。
     country_colors: BTreeMap<String, [u8; 3]>,
-    names: BTreeMap<String, String>,
     country_history_conflicts: BTreeSet<String>,
     country_presentations: BTreeMap<String, CountryPresentation>,
     religion_icons: BTreeMap<String, u32>,
@@ -82,26 +98,84 @@ impl OpeningWorld {
     }
 
     pub fn load_from_stack(stack: &ContentStack) -> Result<Self, Error> {
+        Self::load_stack_at(stack, START_DATE)
+    }
+
+    /// 从指定目录读取该历史日期的世界。
+    pub fn load_at(game_dir: impl AsRef<Path>, date: &str) -> Result<Self, Error> {
+        Self::load_stack_at(
+            &ContentStack::single_base(game_dir.as_ref().to_path_buf()),
+            date,
+        )
+    }
+
+    fn load_stack_at(stack: &ContentStack, date: &str) -> Result<Self, Error> {
         let content = ContentRoot::from_stack(stack.clone());
         let map = ProvinceMap::load_from_stack(stack)?;
-        let mut countries = countries::load(&content)?;
-        let buildings = buildings::load(&content)?;
-        let monument_garrisons = great_projects::load(&content)?;
-        let mut provinces: BTreeMap<_, _> = map
+        let mut provinces = map
             .defined_province_ids()
             .iter()
             .map(|&id| (id, Province::new(ProvinceKind::Land)))
             .collect();
         geography::apply(&content, &mut provinces)?;
         terrain::apply(&content, &map, &mut provinces)?;
-        let country_history = history::apply_countries(&content, &mut countries.states)?;
+        let names = InterfaceSource::open(content.path())
+            .load_localisation()?
+            .values;
+        let country_defs = countries::load(&content)?;
+        let timeline = history::PoliticalTimeline::read(
+            &content,
+            &country_defs.colors,
+            map.defined_province_ids().last().copied().unwrap_or(0),
+        )?;
+        Self::from_geography(
+            stack,
+            std::sync::Arc::new(ScenarioGeography {
+                map,
+                provinces,
+                names,
+                timeline,
+                country_defs,
+            }),
+            date,
+        )
+    }
+
+    /// 同一安装的书签共享地表、地理类型、省份编号与本地化文本。
+    pub fn shared_geography(&self) -> std::sync::Arc<ScenarioGeography> {
+        self.geography.clone()
+    }
+
+    pub fn from_geography(
+        stack: &ContentStack,
+        geography: std::sync::Arc<ScenarioGeography>,
+        date: &str,
+    ) -> Result<Self, Error> {
+        let at = Date::parse(date).map_err(|_| Error::invalid("opening date", date))?;
+        let opening_date = GameDate::new(at.year(), at.month(), at.day())
+            .ok_or_else(|| Error::invalid("opening date", date))?;
+        if at < Date::from_ymd(1444, 11, 11) || at >= Date::from_ymd(1821, 1, 2) {
+            return Err(Error::invalid("opening date", date));
+        }
+        let content = ContentRoot::from_stack(stack.clone());
+        let map = &geography.map;
+        let mut countries = geography.country_defs.clone();
+        let buildings = buildings::load(&content)?;
+        let monument_garrisons = great_projects::load(&content, at)?;
+        let mut provinces = geography.provinces.clone();
+        let country_history = history::apply_countries(&content, at, &mut countries.states)?;
         let religion_icons = religions::load(&content)?;
         let national_ideas = ideas::load(&content, &countries.states, &country_history)?;
         let country_history_conflicts = country_history.conflicts;
         let mut country_presentations = country_history.presentations;
-        diplomacy::apply(&content, &mut countries.states, &mut country_presentations)?;
+        diplomacy::apply(
+            &content,
+            at,
+            &mut countries.states,
+            &mut country_presentations,
+        )?;
         let histories =
-            history::apply_provinces(&content, &countries.colors, &mut provinces, &buildings)?;
+            history::apply_provinces(&content, at, &countries.colors, &mut provinces, &buildings)?;
         // 已绘制的陆地必须有历史文件；缺失内容不能被误当成未殖民省份。
         for id in map.mapped_province_ids() {
             if provinces
@@ -120,7 +194,7 @@ impl OpeningWorld {
         let (legacy_group, legacy_units) = france_legacy(&country_history.groups, &historical)?;
         let military_rules = military::load(&content, &legacy_group, legacy_units)?;
         let opening_military = combat::OpeningMilitary::load(&content)?;
-        let tech_tables = technologies::load(&content)?;
+        let tech_tables = technologies::load(&content, at.year())?;
         let advisors = history::load_advisors(&content)?;
         assign_opening_military(
             &opening_military,
@@ -144,13 +218,11 @@ impl OpeningWorld {
         // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();
-        let localisation = InterfaceSource::open(content.path()).load_localisation()?;
-        let names = localisation.values.clone();
         Ok(Self {
-            map,
+            opening_date,
+            geography,
             state,
             country_colors: countries.colors,
-            names,
             country_history_conflicts,
             country_presentations,
             religion_icons,
@@ -160,8 +232,51 @@ impl OpeningWorld {
         })
     }
 
+    /// 按省 ID 填充当日所有者和政治色；首项为地图背景，国家编号顺序同国家定义。
+    pub fn political_preview(&self, date: &str) -> Result<(Vec<u32>, Vec<[u8; 4]>), Error> {
+        let at = Date::parse(date).map_err(|_| Error::invalid("opening date", date))?;
+        let n = self
+            .map()
+            .defined_province_ids()
+            .last()
+            .copied()
+            .unwrap_or(0) as usize
+            + 1;
+        let mut owners = vec![0; n];
+        let mut colors = vec![[15, 20, 26, 255]; n];
+        for (&id, p) in &self.geography.provinces {
+            let (owner, land) = self.geography.timeline.sample(id as usize, at);
+            owners[id as usize] = owner;
+            let rgb = match p.kind {
+                ProvinceKind::Sea => [48, 78, 108],
+                ProvinceKind::Lake => [63, 98, 130],
+                ProvinceKind::Wasteland => [83, 80, 72],
+                ProvinceKind::Land => land,
+            };
+            colors[id as usize] = [
+                rgb[0],
+                rgb[1],
+                rgb[2],
+                match p.kind {
+                    ProvinceKind::Sea | ProvinceKind::Lake => 0,
+                    ProvinceKind::Wasteland => 254,
+                    ProvinceKind::Land => 255,
+                },
+            ];
+        }
+        Ok((owners, colors))
+    }
+
+    pub fn historical_tag(&self, render_id: u32) -> &str {
+        self.geography
+            .timeline
+            .tags
+            .get(render_id as usize)
+            .map_or("", String::as_str)
+    }
+
     pub fn map(&self) -> &ProvinceMap {
-        &self.map
+        &self.geography.map
     }
 
     pub fn state(&self) -> &World {
@@ -177,8 +292,7 @@ impl OpeningWorld {
     }
 
     pub fn start_date(&self) -> GameDate {
-        let date = Date::parse(START_DATE).expect("固定开局日期必须有效");
-        GameDate::new(date.year(), date.month(), date.day()).expect("开局日期必须在游戏历法内")
+        self.opening_date
     }
 
     /// GFX_icon_religion 的帧号，从 1 起。对照来自 common/religions。
@@ -242,7 +356,8 @@ impl OpeningWorld {
     }
 
     pub fn display_name(&self, key: &str) -> String {
-        self.names
+        self.geography
+            .names
             .get(key)
             .cloned()
             .unwrap_or_else(|| key.to_owned())
@@ -250,7 +365,7 @@ impl OpeningWorld {
 
     /// 已载入的英文界面文本。没有这个键就空着，不退回键名本身。
     pub fn loaded_text(&self, key: &str) -> Option<&str> {
-        self.names.get(key).map(String::as_str)
+        self.geography.names.get(key).map(String::as_str)
     }
 
     /// 选国家外交名单。关系名来自已载入的英文，后面是对方国名。
@@ -277,17 +392,19 @@ impl OpeningWorld {
     }
 
     pub fn building_name(&self, id: &str) -> String {
-        self.names
+        self.geography
+            .names
             .get(&format!("building_{id}"))
             .cloned()
             .unwrap_or_else(|| id.to_owned())
     }
 
     pub fn province_name(&self, id: u32) -> String {
-        self.names
+        self.geography
+            .names
             .get(&format!("PROV{id}"))
             .cloned()
-            .or_else(|| self.map.definition_name(id).map(str::to_owned))
+            .or_else(|| self.geography.map.definition_name(id).map(str::to_owned))
             .unwrap_or_else(|| format!("#{id}"))
     }
 
@@ -307,7 +424,7 @@ impl OpeningWorld {
             development: Some(0),
             fort_level: 0,
         };
-        for id in self.map.mapped_province_ids() {
+        for id in self.geography.map.mapped_province_ids() {
             let province = &self.state.provinces()[id];
             if province.owner.as_deref() == Some(tag) {
                 summary.provinces += 1;
@@ -324,7 +441,7 @@ impl OpeningWorld {
 
     /// 只统计开局持有省份的国家；注册但尚未出现的国家不计入此数。
     pub fn landed_country_count(&self) -> usize {
-        self.map
+        self.map()
             .mapped_province_ids()
             .iter()
             .filter_map(|id| self.state.province_owner(*id))
@@ -416,20 +533,10 @@ fn assign_opening_military(
             .clone()
             .unwrap_or_else(|| technology_group.clone());
         let units = historical.get(tag).map(Vec::as_slice).unwrap_or(&[]);
-        let resolved = military.resolve(tag, &technology_group, &unit_group, units)?;
-        let start = technologies.start_level(&technology_group)?;
-        if resolved.level != start {
-            return Err(Error::invalid(
-                Path::new("common/technology.txt"),
-                format!(
-                    "{tag} military level {} is not start_level {start}",
-                    resolved.level
-                ),
-            ));
-        }
-        // 1444 没有单独改三项等级的指令。军事沿用已经算好的等级。
-        country.adm_tech = Some(start);
-        country.dip_tech = Some(start);
+        let [adm, dip, mil] = technologies.levels(&technology_group)?;
+        let resolved = military.resolve(tag, &technology_group, &unit_group, units, mil)?;
+        country.adm_tech = Some(adm);
+        country.dip_tech = Some(dip);
         country.mil_tech = Some(resolved.level);
         country.military = Some(resolved);
     }
@@ -446,6 +553,17 @@ mod tests {
     };
 
     use super::OpeningWorld;
+
+    #[test]
+    fn american_independence_bookmark_starts_with_landed_usa() {
+        let Ok(dir) = std::env::var("AUGUSTUS_EU4_DIR") else {
+            return;
+        };
+        let world = OpeningWorld::load_at(dir, "1776.7.4").unwrap();
+        assert_eq!(world.start_date().to_string(), "1776.7.4");
+        assert!(world.country_summary("USA").unwrap().provinces > 0);
+        assert!(world.state().country("USA").unwrap().mil_tech.unwrap() > 20);
+    }
 
     #[test]
     fn opening_ottoman_tech_and_ruler_when_the_game_directory_is_set() {
@@ -468,7 +586,22 @@ mod tests {
         assert_eq!(world.national_idea_group("LIT"), Some("LIT_ideas"));
         assert_eq!(world.national_idea_icons("LIT").len(), 7);
         assert_eq!(world.display_name("LIT_ideas"), "Lithuanian Ideas");
-        assert_eq!(world.national_idea_group("AMG"), Some("default_ideas"));
+        assert_eq!(
+            world.national_idea_group("AMG"),
+            Some("french_culture_ideas")
+        );
+        for (tag, first) in [
+            ("WAL", "cunning_diplomacy"),
+            ("HAB", "imperial_ambitions"),
+            ("STY", "imperial_ambitions"),
+            ("FRA", "fra_taille"),
+        ] {
+            assert_eq!(
+                world.national_idea_ids(tag).first().copied(),
+                Some(first),
+                "{tag}"
+            );
+        }
         assert_eq!(world.display_name("default_ideas"), "National Ideas");
         assert!(
             world

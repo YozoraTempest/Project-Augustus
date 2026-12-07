@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 从欧陆安装目录读取地形贴图。文件留在原处，不复制进仓库。
+//! 在工作线程从 EU4 安装目录读取地表图层，在 Godot 主线程上传。
 
 use std::path::Path;
 
+use augustus_eu4::{
+    assets::decode_dds_bytes,
+    map::{bitmap_rgb, palette_indices},
+};
 use godot::{
     classes::{Image, ImageTexture, image::Format},
     prelude::*,
@@ -17,97 +21,362 @@ pub struct TerrainTextures {
     pub water_detail: Gd<ImageTexture>,
     pub country_border: Option<Gd<ImageTexture>>,
     pub province_border: Option<Gd<ImageTexture>>,
+    pub details: Option<SurfaceTextures>,
 }
 
-/// 欧陆地形着色用的三张图：季节色、图集、地形序号。
-pub fn load(game_directory: &str) -> Result<TerrainTextures, String> {
-    let root = Path::new(game_directory);
-    let color = texture_from_dds(&root.join("map/terrain/colormap_summer.dds"), true)?;
-    let atlas = texture_from_dds(&root.join("map/terrain/atlas0.dds"), true)?;
-    let indices = index_texture(&root.join("map/terrain.bmp"))?;
-    // 水面着色：水色铺满海面，海底贴图按地图尺寸重复。
-    let water_color = texture_from_dds(&root.join("map/terrain/colormap_water.dds"), true)?;
-    let water_detail = texture_from_dds(&root.join("map/terrain/underwater_terrain.dds"), true)?;
-    // 政治地图的国界和省界。缺了不影响地形。
-    let country_border = match texture_from_dds(&root.join("map/terrain/border0.dds"), true) {
-        Ok(texture) => Some(texture),
-        Err(error) => {
-            godot_print!("国界纹理未载入：{error}");
-            None
+pub struct TerrainImages {
+    color: Pixels,
+    atlas: Pixels,
+    indices: Pixels,
+    water_color: Pixels,
+    water_detail: Pixels,
+    country_border: Option<Pixels>,
+    province_border: Option<Pixels>,
+    details: Result<SurfaceImages, String>,
+}
+
+struct SurfaceImages {
+    border_lines: Pixels,
+    border_segments: Pixels,
+    border_links: Pixels,
+    height_coast: Pixels,
+    world_normal: Pixels,
+    light_field: Pixels,
+    atlas_normal: Pixels,
+    water_noise: Option<Pixels>,
+    foam: Option<Pixels>,
+    rivers: Option<Pixels>,
+    forest: Option<Pixels>,
+    seasons: Vec<(augustus_eu4::map::seasons::Season, Option<Pixels>)>,
+    border_tint: Option<Pixels>,
+    clouds: Option<Pixels>,
+    river_bed: Option<Pixels>,
+    river_surface: Option<Pixels>,
+    river_normal: Option<Pixels>,
+}
+
+pub struct SurfaceTextures {
+    layers: VarDictionary,
+}
+
+impl SurfaceTextures {
+    /// 返回以着色器参数名为键的已上传纹理。
+    pub fn shader_parameters(&self) -> VarDictionary {
+        self.layers.clone()
+    }
+}
+
+impl TerrainImages {
+    /// 解码与指定地图尺寸一致的地表；新增图层缺失时保留基础地形。
+    pub fn read(
+        root: &Path,
+        dimensions: (u32, u32),
+        political: &[u8],
+        ids: &[u32],
+    ) -> Result<Self, String> {
+        std::thread::scope(|scope| {
+            let land = scope.spawn(|| {
+                Ok::<_, String>((dds(root, "colormap_summer.dds")?, dds(root, "atlas0.dds")?))
+            });
+            let water = scope.spawn(|| {
+                Ok::<_, String>((
+                    dds(root, "colormap_water.dds")?,
+                    dds(root, "underwater_terrain.dds")?,
+                    dds(root, "border7.dds").ok(),
+                    dds(root, "border1.dds").ok(),
+                ))
+            });
+            let indices = read_indices(&root.join("map/terrain.bmp"))?;
+            let details = SurfaceImages::read(root, dimensions, &indices, political, ids);
+            let (color, atlas) = land.join().map_err(|_| "陆地纹理解码线程意外退出")??;
+            let (water_color, water_detail, country_border, province_border) =
+                water.join().map_err(|_| "水面纹理解码线程意外退出")??;
+            Ok(Self {
+                color,
+                atlas,
+                indices,
+                water_color,
+                water_detail,
+                country_border,
+                province_border,
+                details,
+            })
+        })
+    }
+
+    /// 在渲染线程创建资源。基础地表失败时返回原因，新增图层则独立回退。
+    pub fn upload(self) -> Result<TerrainTextures, String> {
+        let details = match self.details.and_then(SurfaceImages::upload) {
+            Ok(surface) => Some(surface),
+            Err(error) => {
+                godot_print!("增强地表未载入：{error}");
+                None
+            }
+        };
+        Ok(TerrainTextures {
+            color: self.color.upload(true)?,
+            atlas: self.atlas.upload(true)?,
+            indices: self.indices.upload(false)?,
+            water_color: self.water_color.upload(true)?,
+            water_detail: self.water_detail.upload(true)?,
+            country_border: self
+                .country_border
+                .and_then(|image| image.upload(true).ok()),
+            province_border: self
+                .province_border
+                .and_then(|image| image.upload(true).ok()),
+            details,
+        })
+    }
+}
+
+impl SurfaceImages {
+    fn read(
+        root: &Path,
+        dimensions: (u32, u32),
+        terrain: &Pixels,
+        political: &[u8],
+        ids: &[u32],
+    ) -> Result<Self, String> {
+        let height = read_indices(&root.join("map/heightmap.bmp"))?;
+        if (height.width, height.height) != dimensions
+            || (terrain.width, terrain.height) != dimensions
+        {
+            return Err("高度图、材质图与省份地图尺寸不同".to_owned());
         }
-    };
-    let province_border = match texture_from_dds(&root.join("map/terrain/border1.dds"), true) {
-        Ok(texture) => Some(texture),
-        Err(error) => {
-            godot_print!("省界纹理未载入：{error}");
-            None
+        let mut layers: Vec<u8> = height
+            .bytes
+            .into_iter()
+            .zip(&terrain.bytes)
+            .zip(political.chunks_exact(4))
+            .flat_map(|((elevation, &tile), province)| {
+                [
+                    elevation,
+                    u8::from(province[3] == 0) * 255,
+                    u8::from(tile == 16) * 255,
+                    if province[3] == 0 {
+                        elevation.max(94)
+                    } else {
+                        elevation
+                    },
+                ]
+            })
+            .collect();
+        let lakes = root.join("map/lakes");
+        if lakes.is_dir() {
+            let mut files = std::fs::read_dir(&lakes)
+                .map_err(|e| e.to_string())?
+                .map(|entry| entry.map(|e| e.path()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            files.sort();
+            for path in files {
+                if path.extension().is_some_and(|ext| ext == "txt") {
+                    augustus_eu4::map::apply_lake_levels(
+                        &read(&path)?,
+                        dimensions.0 as usize,
+                        &mut layers,
+                    )?;
+                }
+            }
         }
-    };
-    Ok(TerrainTextures {
-        color,
-        atlas,
-        indices,
-        water_color,
-        water_detail,
-        country_border,
-        province_border,
+        let areas = match std::fs::read(root.join("map/area.txt")) {
+            Ok(bytes) => augustus_eu4::map::province_areas(&bytes)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(e) => return Err(e.to_string()),
+        };
+        let field = crate::border_field::bake(
+            ids,
+            political,
+            dimensions.0 as usize,
+            dimensions.1 as usize,
+            &areas,
+        )?;
+        let normal_path = root.join("map/world_normal.bmp");
+        let (width, height, bytes) = bitmap_rgb(&read(&normal_path)?)?;
+        let climate = match std::fs::read(root.join("map/climate.txt")) {
+            Ok(b) => augustus_eu4::map::seasons::winter(&b)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+            Err(e) => return Err(e.to_string()),
+        };
+        let mut winter = vec![0u8; ids.iter().copied().max().unwrap_or(0) as usize + 1];
+        for (id, strength) in climate {
+            if let Some(slot) = winter.get_mut(id as usize) {
+                *slot = strength;
+            }
+        }
+        let light_field = crate::relief_light::bake(dimensions, &layers, ids, &winter);
+        let seasons = match std::fs::read(root.join("map/seasons.txt")) {
+            Ok(bytes) => augustus_eu4::map::seasons::palette(&bytes)?
+                .into_iter()
+                .map(|s| {
+                    let image = match s.name.as_str() {
+                        "autumn" | "winter" | "spring" => {
+                            dds(root, &format!("colormap_{}.dds", s.name)).ok()
+                        }
+                        _ => None,
+                    };
+                    (s, image)
+                })
+                .collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e.to_string()),
+        };
+        let rivers = read_indices(&root.join("map/rivers.bmp"))
+            .ok()
+            .map(|image| Pixels {
+                bytes: crate::river_field::bake(
+                    &image.bytes,
+                    image.width as usize,
+                    image.height as usize,
+                ),
+                channels: 4,
+                ..image
+            });
+        Ok(Self {
+            border_lines: Pixels {
+                width: dimensions.0.div_ceil(4),
+                height: dimensions.1.div_ceil(4),
+                channels: 4,
+                bytes: field.grid,
+            },
+            border_links: Pixels {
+                width: 1024,
+                height: (field.links.len() / 4096) as u32,
+                channels: 4,
+                bytes: field.links,
+            },
+            border_segments: Pixels {
+                width: 1024,
+                height: (field.segments.len() / 16384) as u32,
+                channels: 16,
+                bytes: field.segments,
+            },
+            height_coast: Pixels {
+                width: dimensions.0,
+                height: dimensions.1,
+                channels: 4,
+                bytes: layers,
+            },
+            world_normal: Pixels {
+                width,
+                height,
+                channels: 3,
+                bytes,
+            },
+            light_field: Pixels {
+                width: dimensions.0.div_ceil(2),
+                height: dimensions.1.div_ceil(2),
+                channels: 4,
+                bytes: light_field,
+            },
+            atlas_normal: dds(root, "atlas_normal0.dds")?,
+            water_noise: dds(root, "fractal_noise.dds").ok(),
+            foam: dds(root, "foam.dds").ok(),
+            rivers,
+            seasons,
+            border_tint: dds(root, "border7data.dds").ok(),
+            clouds: dds(root, "Fogofwar.dds").ok(),
+            river_bed: dds(root, "Riverbottom_Diffuse.dds").ok(),
+            river_surface: dds(root, "RiverSurface_diffuse.dds").ok(),
+            river_normal: dds(root, "RiverSurface_normal.dds").ok(),
+            forest: read_indices(&root.join("map/trees.bmp")).ok(),
+        })
+    }
+
+    fn upload(self) -> Result<SurfaceTextures, String> {
+        let mut layers = VarDictionary::new();
+        layers.set("border_lines", &self.border_lines.upload(false)?);
+        layers.set("border_links", &self.border_links.upload(false)?);
+        layers.set("border_segments", &self.border_segments.upload(false)?);
+        layers.set("height_coast", &self.height_coast.upload(true)?);
+        layers.set("light_field", &self.light_field.upload(true)?);
+        layers.set("world_normal", &self.world_normal.upload(true)?);
+        layers.set("atlas_normal", &self.atlas_normal.upload(true)?);
+        for (name, image, mipmaps) in [
+            ("water_noise", self.water_noise, true),
+            ("foam", self.foam, true),
+            ("rivers", self.rivers, true),
+            ("river_bed", self.river_bed, true),
+            ("river_surface", self.river_surface, true),
+            ("river_normal", self.river_normal, true),
+            ("border_tint", self.border_tint, true),
+            ("clouds", self.clouds, true),
+            ("forest", self.forest, false),
+        ] {
+            if let Some(texture) = image.and_then(|image| image.upload(mipmaps).ok()) {
+                layers.set(name, &texture);
+            }
+        }
+        let mut seasons = VarDictionary::new();
+        for (s, pixels) in self.seasons {
+            let mut entry = VarDictionary::new();
+            entry.set("start", s.start.as_str());
+            entry.set("end", s.end.as_str());
+            for (i, zone) in ["south", "center", "north"].into_iter().enumerate() {
+                let vector = |[x, y, z]: [f32; 3]| Vector3::new(x, y, z);
+                entry.set(format!("hsv_{zone}").as_str(), vector(s.hsv[i]));
+                entry.set(format!("balance_{zone}").as_str(), vector(s.balance[i]));
+            }
+            if let Some(image) = pixels {
+                entry.set("texture", &image.upload(true)?);
+            }
+            seasons.set(s.name.as_str(), &entry);
+        }
+        layers.set("seasons", &seasons);
+        Ok(SurfaceTextures { layers })
+    }
+}
+
+struct Pixels {
+    width: u32,
+    height: u32,
+    channels: u8,
+    bytes: Vec<u8>,
+}
+
+impl Pixels {
+    fn upload(self, mipmaps: bool) -> Result<Gd<ImageTexture>, String> {
+        let width = i32::try_from(self.width).map_err(|_| "图像宽度超出范围")?;
+        let height = i32::try_from(self.height).map_err(|_| "图像高度超出范围")?;
+        let format = match self.channels {
+            1 => Format::R8,
+            3 => Format::RGB8,
+            16 => Format::RGBAF,
+            _ => Format::RGBA8,
+        };
+        let bytes = PackedByteArray::from(self.bytes.as_slice());
+        let mut image = Image::create_from_data(width, height, false, format, &bytes)
+            .ok_or("无法创建地图图像")?;
+        if mipmaps {
+            let _ = image.generate_mipmaps();
+        }
+        ImageTexture::create_from_image(&image).ok_or_else(|| "无法上传地图纹理".to_owned())
+    }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|error| format!("{}：{error}", path.display()))
+}
+
+fn read_indices(path: &Path) -> Result<Pixels, String> {
+    let (width, height, bytes) =
+        palette_indices(&read(path)?).map_err(|error| format!("{}：{error}", path.display()))?;
+    Ok(Pixels {
+        width,
+        height,
+        channels: 1,
+        bytes,
     })
 }
 
-fn texture_from_dds(path: &Path, mipmaps: bool) -> Result<Gd<ImageTexture>, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("{}：{error}", path.display()))?;
-    let (width, height, pixels) = decode_dds(&bytes)?;
-    image_texture(width, height, &pixels, mipmaps)
-        .ok_or_else(|| format!("无法创建纹理 {}", path.display()))
-}
-
-fn index_texture(path: &Path) -> Result<Gd<ImageTexture>, String> {
-    let bytes = std::fs::read(path).map_err(|error| format!("{}：{error}", path.display()))?;
-    let (width, height, indices) = augustus_eu4::map::palette_indices(&bytes)
-        .map_err(|error| format!("{}：{error}", path.display()))?;
-    let mut pixels = Vec::with_capacity(indices.len() * 4);
-    for index in indices {
-        pixels.extend([index, 0, 0, 255]);
-    }
-    image_texture(width, height, &pixels, false)
-        .ok_or_else(|| format!("无法创建地形序号纹理 {}", path.display()))
-}
-
-fn image_texture(
-    width: u32,
-    height: u32,
-    pixels: &[u8],
-    mipmaps: bool,
-) -> Option<Gd<ImageTexture>> {
-    let (Ok(width), Ok(height)) = (i32::try_from(width), i32::try_from(height)) else {
-        return None;
-    };
-    let bytes = PackedByteArray::from(pixels);
-    let mut image = Image::create_from_data(width, height, false, Format::RGBA8, &bytes)?;
-    if mipmaps {
-        let _ = image.generate_mipmaps();
-    }
-    ImageTexture::create_from_image(&image)
-}
-
-fn decode_dds(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let image = augustus_eu4::assets::decode_dds(bytes).map_err(|error| error.to_string())?;
-    Ok((image.width, image.height, image.rgba8))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::decode_dds;
-
-    #[test]
-    fn dxt1_solid_white_block() {
-        let mut bytes = vec![0; 128 + 8];
-        bytes[0..4].copy_from_slice(b"DDS ");
-        bytes[12..16].copy_from_slice(&4u32.to_le_bytes());
-        bytes[16..20].copy_from_slice(&4u32.to_le_bytes());
-        bytes[84..88].copy_from_slice(b"DXT1");
-        bytes[128..130].copy_from_slice(&0xffffu16.to_le_bytes());
-        let (_width, _height, pixels) = decode_dds(&bytes).expect("解码");
-        assert_eq!(&pixels[0..4], &[255, 255, 255, 255]);
-    }
+fn dds(root: &Path, file: &str) -> Result<Pixels, String> {
+    let path = root.join("map/terrain").join(file);
+    let image = decode_dds_bytes(&path, &read(&path)?).map_err(|error| error.to_string())?;
+    Ok(Pixels {
+        width: image.width,
+        height: image.height,
+        channels: 4,
+        bytes: image.rgba8,
+    })
 }

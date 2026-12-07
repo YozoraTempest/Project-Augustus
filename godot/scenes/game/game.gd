@@ -26,6 +26,7 @@ const SESSION_TOPBAR := preload("res://scenes/game/session_topbar.gd")
 
 var backend: AugustusSession
 var _session_topbar: Control
+var _refresh_queued := false
 
 
 func _ready() -> void:
@@ -55,8 +56,8 @@ func _ready() -> void:
 	disband_dialog.army_disband_requested.connect(_disband_army)
 	war_dialog.confirmed_war.connect(_declare_war)
 	peace_dialog.confirmed_peace.connect(_make_peace)
-	GameSession.clock_changed.connect(func(): _refresh_selection(false))
-	GameSession.world_changed.connect(func(): _refresh_selection(false))
+	GameSession.clock_changed.connect(_queue_world_refresh)
+	GameSession.world_changed.connect(_queue_world_refresh)
 	map_view.projection_changed.connect(func(_projection: MapMode.ViewType): _refresh_projection())
 	reset_view_button.pressed.connect(map_view.reset_view)
 	menu_button.pressed.connect(_return_to_menu)
@@ -65,6 +66,7 @@ func _ready() -> void:
 	save_dialog.file_selected.connect(_save_game)
 	# 复用开局页已生成的纹理，进入游戏无需再次读取游戏文件。
 	map_view.show_map(backend, GameSession.renderer)
+	map_view.set_mode(MapMode.Type.PROVINCE)
 	map_view.set_projection(GameSession.map_projection)
 	_session_topbar = SESSION_TOPBAR.new()
 	add_child(_session_topbar)
@@ -137,7 +139,20 @@ func _start_construction(province_id: int, building: String) -> void:
 		info_panel.show_construction_error(error)
 
 
+func _queue_world_refresh() -> void:
+	if _refresh_queued:
+		return
+	_refresh_queued = true
+	_flush_world_refresh.call_deferred()
+
+
+func _flush_world_refresh() -> void:
+	if _refresh_queued and is_inside_tree():
+		_refresh_selection(false)
+
+
 func _refresh_selection(select_tab: bool = true) -> void:
+	_refresh_queued = false
 	if select_tab:
 		_show_military_overview(false)
 	map_view.refresh_armies()

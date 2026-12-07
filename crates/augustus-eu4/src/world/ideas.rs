@@ -47,6 +47,8 @@ pub(super) struct IdeaSubject<'a> {
     pub tag: &'a str,
     pub culture: Option<&'a str>,
     pub religion: Option<&'a str>,
+    pub culture_group: Option<&'a str>,
+    pub dynasty: Option<&'a str>,
     pub government: Option<&'a str>,
     pub reforms: &'a [String],
     pub technology_group: Option<&'a str>,
@@ -62,6 +64,8 @@ enum Cond {
     Flag(String),
     Culture(String),
     Religion(String),
+    CultureGroup(String),
+    Dynasty(String),
     Government(String),
     TechGroup(String),
     Reform(String),
@@ -111,12 +115,34 @@ pub(super) fn load(
             });
         }
     }
+    let mut cultures = BTreeMap::new();
+    let culture_files = match content.text_files("common/cultures") {
+        Ok(files) => files,
+        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    for path in culture_files {
+        let file = content.read(path)?;
+        let tape = script::parse(&file)?;
+        for (key, _, value) in tape.windows1252_reader().fields() {
+            if let Ok(group) = value.read_object() {
+                for (name, _, entry) in group.fields() {
+                    let name = name.read_str();
+                    if !name.ends_with("_names") && entry.read_object().is_ok() {
+                        cultures.insert(name.into_owned(), key.read_str().into_owned());
+                    }
+                }
+            }
+        }
+    }
     let mut assigned = BTreeMap::new();
     let empty_flags = BTreeSet::new();
     for country in countries.values() {
         let subject = IdeaSubject {
             tag: country.tag(),
             culture: country.primary_culture.as_deref(),
+            dynasty: history.presentations.get(country.tag()).and_then(|p| p.dynasty.as_deref()),
+            culture_group: country.primary_culture.as_ref().and_then(|c| cultures.get(c)).map(String::as_str),
             religion: country.religion.as_deref(),
             government: history
                 .presentations
@@ -136,7 +162,7 @@ pub(super) fn load(
         };
         let mut best: Option<usize> = None;
         for (index, group) in groups.iter().enumerate() {
-            if matches_trigger(&group.trigger, &subject) {
+            if matches_trigger(&group.trigger, &subject) == Some(true) {
                 best = Some(index);
                 break;
             }
@@ -228,6 +254,8 @@ fn parse_one(
         "tag" => Ok(Cond::Tag(text(file, value)?)),
         "has_country_flag" => Ok(Cond::Flag(text(file, value)?)),
         "primary_culture" => Ok(Cond::Culture(text(file, value)?)),
+        "culture_group" => Ok(Cond::CultureGroup(text(file, value)?)),
+        "dynasty" => Ok(Cond::Dynasty(text(file, value)?)),
         "religion" => Ok(Cond::Religion(text(file, value)?)),
         "government" => Ok(Cond::Government(text(file, value)?)),
         "technology_group" => Ok(Cond::TechGroup(text(file, value)?)),
@@ -248,11 +276,23 @@ fn parse_one(
     }
 }
 
-fn matches_trigger(cond: &Cond, country: &IdeaSubject<'_>) -> bool {
-    match cond {
-        Cond::All(parts) => parts.iter().all(|part| matches_trigger(part, country)),
-        Cond::Any(parts) => parts.iter().any(|part| matches_trigger(part, country)),
-        Cond::Not(inner) => !matches_trigger(inner, country),
+fn matches_trigger(cond: &Cond, country: &IdeaSubject<'_>) -> Option<bool> {
+    Some(match cond {
+        Cond::All(parts) | Cond::Any(parts) => {
+            let all = matches!(cond, Cond::All(_));
+            let mut result = Some(all);
+            for part in parts {
+                match matches_trigger(part, country) {
+                    Some(value) if value != all => return Some(value),
+                    None => result = None,
+                    _ => {}
+                }
+            }
+            return result;
+        }
+        Cond::Not(inner) => !matches_trigger(inner, country)?,
+        Cond::CultureGroup(group) => country.culture_group == Some(group.as_str()),
+        Cond::Dynasty(name) => country.dynasty == Some(name.as_str()),
         Cond::Tag(tag) => country.tag == tag,
         Cond::Flag(flag) => country.flags.contains(flag),
         Cond::Culture(culture) => country.culture == Some(culture.as_str()),
@@ -262,8 +302,8 @@ fn matches_trigger(cond: &Cond, country: &IdeaSubject<'_>) -> bool {
         Cond::Reform(reform) => country.reforms.iter().any(|owned| owned == reform),
         // 开局还没有革命、殖民或附庸国这类身份。
         Cond::StartFalse(expect_yes) => !expect_yes,
-        Cond::Unknown => false,
-    }
+        Cond::Unknown => return None,
+    })
 }
 
 fn idea_entries(

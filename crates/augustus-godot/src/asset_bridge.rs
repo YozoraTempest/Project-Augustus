@@ -59,6 +59,21 @@ impl AugustusAssetBridge {
             .into()
     }
 
+    /// 返回该安装目录界面词库中实际存在的加载提示，保留原文和换行。
+    #[func]
+    fn loading_tips(&self, root: GString) -> PackedStringArray {
+        let mut tips = PackedStringArray::new();
+        let path = PathBuf::from(root.to_string());
+        if let Some(ui) = self.ui_sessions.iter().find(|ui| ui.root == path) {
+            for (key, text) in &ui.localisation.values {
+                if key.starts_with("LOADING_TIP_") && !text.is_empty() {
+                    tips.push(text.as_str());
+                }
+            }
+        }
+        tips
+    }
+
     #[func]
     fn resolve_color(&self, name: GString) -> VarDictionary {
         let mut result = VarDictionary::new();

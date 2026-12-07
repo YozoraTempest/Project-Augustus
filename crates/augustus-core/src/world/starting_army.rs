@@ -13,23 +13,19 @@ impl World {
     /// 不扣国库，也不扣人力；随后的维护、补给、损耗、拆分合并和补员与招募部队相同。
     /// 国家按标签顺序分配编号。相同的开局状态会得到相同编制。
     pub fn spawn_starting_armies(&mut self) {
-        let tags: Vec<String> = self.countries.keys().cloned().collect();
-        for tag in tags {
+        for (tag, limit) in self.land_force_limits() {
             let fraction = if self.wars_of(&tag).next().is_some() {
                 self.military_rules.starting_army_size_at_war
             } else {
                 self.military_rules.starting_army_size
             };
-            let count = self
-                .country_land_force_limit(&tag)
-                .map(|limit| starting_regiment_count(limit, fraction))
-                .unwrap_or(0);
-            let Some(province) = self.starting_station(&tag) else {
-                continue;
-            };
+            let count = starting_regiment_count(limit, fraction);
             if count == 0 || self.military.next_army_id == u32::MAX {
                 continue;
             }
+            let Some(province) = self.starting_station(&tag) else {
+                continue;
+            };
             let id = self.military.next_army_id;
             self.military.next_army_id += 1;
             // 骑兵比例、火炮和叛军威胁都还没有可核对的开局输入，正规团全部使用步兵。
