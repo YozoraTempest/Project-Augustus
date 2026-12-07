@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::{
+    ArmyOrganizationError, ConstructionError, GameDate, MovementError, PeaceError,
+    RecruitmentError, UnitKind, WarError, World,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    StartConstruction {
+        country: String,
+        province: u32,
+        building: String,
+    },
+    StartRecruitment {
+        country: String,
+        province: u32,
+        kind: UnitKind,
+    },
+    CancelRecruitment {
+        country: String,
+        province: u32,
+        order_id: u64,
+    },
+    MoveArmy {
+        country: String,
+        army_id: u32,
+        destination: u32,
+    },
+    StopArmy {
+        country: String,
+        army_id: u32,
+    },
+    RetreatArmy {
+        country: String,
+        army_id: u32,
+    },
+    MergeArmies {
+        country: String,
+        target: u32,
+        sources: Vec<u32>,
+    },
+    SplitArmy {
+        country: String,
+        army_id: u32,
+        count: usize,
+    },
+    DisbandArmy {
+        country: String,
+        army_id: u32,
+    },
+    DeclareWar {
+        attacker: String,
+        defender: String,
+    },
+    MakePeace {
+        proposer: String,
+        target: String,
+        provinces: Vec<u32>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandOutcome {
+    Applied,
+    ArmySplit { new_army_id: u32 },
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum CommandError {
+    #[error(transparent)]
+    Construction(#[from] ConstructionError),
+    #[error(transparent)]
+    Recruitment(#[from] RecruitmentError),
+    #[error(transparent)]
+    Movement(#[from] MovementError),
+    #[error(transparent)]
+    Organization(#[from] ArmyOrganizationError),
+    #[error(transparent)]
+    War(#[from] WarError),
+    #[error(transparent)]
+    Peace(#[from] PeaceError),
+}
+
+impl CommandError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::Construction(error) => error.error_code(),
+            Self::Recruitment(error) => error.error_code(),
+            Self::Movement(error) => error.error_code(),
+            Self::Organization(error) => error.error_code(),
+            Self::War(error) => error.error_code(),
+            Self::Peace(error) => error.error_code(),
+        }
+    }
+}
+
+impl World {
+    pub fn execute(
+        &mut self,
+        command: Command,
+        date: GameDate,
+    ) -> Result<CommandOutcome, CommandError> {
+        match command {
+            Command::StartConstruction {
+                country,
+                province,
+                building,
+            } => self
+                .start_construction(&country, province, &building, date)
+                .map(|()| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::StartRecruitment {
+                country,
+                province,
+                kind,
+            } => self
+                .start_recruitment(&country, province, kind, date)
+                .map(|()| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::CancelRecruitment {
+                country,
+                province,
+                order_id,
+            } => {
+                let order_id = u32::try_from(order_id)
+                    .map_err(|_| CommandError::Recruitment(RecruitmentError::UnknownOrder))?;
+                self.cancel_recruitment(&country, province, order_id, date)
+                    .map(|_| CommandOutcome::Applied)
+                    .map_err(CommandError::from)
+            }
+            Command::MoveArmy {
+                country,
+                army_id,
+                destination,
+            } => self
+                .move_army(&country, army_id, destination, date)
+                .map(|()| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::StopArmy { country, army_id } => self
+                .stop_army(&country, army_id)
+                .map(|()| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::RetreatArmy { country, army_id } => self
+                .retreat_from_battle(&country, army_id, date)
+                .map(|()| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::MergeArmies {
+                country,
+                target,
+                sources,
+            } => self
+                .merge_armies(&country, target, &sources)
+                .map(|()| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::SplitArmy {
+                country,
+                army_id,
+                count,
+            } => self
+                .split_army(&country, army_id, count)
+                .map(|new_army_id| CommandOutcome::ArmySplit { new_army_id })
+                .map_err(CommandError::from),
+            Command::DisbandArmy { country, army_id } => self
+                .disband_army(&country, army_id)
+                .map(|_| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::DeclareWar { attacker, defender } => self
+                .declare_war(&attacker, &defender, date)
+                .map(|_| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::MakePeace {
+                proposer,
+                target,
+                provinces,
+            } => self
+                .make_peace(&proposer, &target, &provinces, date)
+                .map(|_| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+        }
+    }
+}

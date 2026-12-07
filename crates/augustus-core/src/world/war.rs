@@ -503,7 +503,7 @@ mod tests {
             .unwrap()
             .restore(&world);
         let Err(error) = stripped_result else {
-            panic!("失去战争关系后，进入敌境的行军不能恢复");
+            panic!("core_text，core_text");
         };
         assert!(matches!(error, SaveError::InvalidMilitary));
 
@@ -521,7 +521,7 @@ mod tests {
             .unwrap()
             .restore(&world);
         let Err(error) = duplicated_result else {
-            panic!("同一对国家不能有两场战争");
+            panic!("core_text");
         };
         assert!(matches!(error, SaveError::InvalidWar));
     }

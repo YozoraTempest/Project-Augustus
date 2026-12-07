@@ -73,7 +73,7 @@ impl<'de> Deserialize<'de> for GameDate {
         let date = Date::parse(text.as_bytes())
             .ok()
             .and_then(|date| Self::new(date.year(), date.month(), date.day()));
-        date.ok_or_else(|| de::Error::custom("无效的游戏日期"))
+        date.ok_or_else(|| de::Error::custom("core_text"))
     }
 }
 

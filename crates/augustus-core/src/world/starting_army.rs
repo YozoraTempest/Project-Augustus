@@ -37,7 +37,7 @@ impl World {
             let regiments = std::iter::repeat_with(|| {
                 self.fresh_regiment(&tag, UnitKind::Infantry, REGIMENT_STRENGTH, morale)
             })
-            .take(usize::try_from(count).expect("开局团数在支持范围内"))
+            .take(usize::try_from(count).expect("core_text"))
             .collect();
             self.military.armies.insert(
                 id,
@@ -88,7 +88,7 @@ fn starting_regiment_count(limit: u64, fraction: Money) -> u64 {
     if count <= Money::ZERO {
         return 0;
     }
-    u64::try_from(count).expect("开局团数在支持范围内")
+    u64::try_from(count).expect("core_text")
 }
 
 #[cfg(test)]

@@ -32,7 +32,7 @@ impl World {
     ) -> Result<ArmyDisbandQuote, ArmyOrganizationError> {
         let quote = self.quote_disband_army(country, id)?;
         // 只移除选定军队；已支付的费用和人力、独立的招募项目均保持原状态。
-        self.military.armies.remove(&id).expect("解散军队已检查");
+        self.military.armies.remove(&id).expect("core_text");
         Ok(quote)
     }
 
@@ -57,11 +57,11 @@ impl World {
             }
         }
         for id in sources {
-            let source = self.military.armies.remove(id).expect("合并军队已检查");
+            let source = self.military.armies.remove(id).expect("core_text");
             self.military
                 .armies
                 .get_mut(&target)
-                .expect("目标军队已检查")
+                .expect("core_text")
                 .regiments
                 .extend(source.regiments);
         }
@@ -92,7 +92,7 @@ impl World {
         count: usize,
     ) -> Result<u32, ArmyOrganizationError> {
         self.quote_split_army(country, id, count)?;
-        let army = self.military.armies.get_mut(&id).expect("拆分军队已检查");
+        let army = self.military.armies.get_mut(&id).expect("core_text");
         let new_id = self.military.next_army_id;
         let new_army = Army {
             id: new_id,

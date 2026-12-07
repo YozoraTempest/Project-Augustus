@@ -18,15 +18,18 @@ struct ArmyReinforcement {
 impl ArmyReinforcement {
     fn label(&self) -> String {
         if self.full {
-            return "下月补员：已满编".to_owned();
+            return "core_text：core_text".to_owned();
         }
-        let mut text = format!("下月补员：+{} 人，{:.3} 金币", self.men, self.cost);
+        let mut text = format!(
+            "core_text：+{} core_text，{:.3} core_text",
+            self.men, self.cost
+        );
         let mut reasons = Vec::new();
         if self.short_manpower {
-            reasons.push("人力不足");
+            reasons.push("core_text");
         }
         if self.short_treasury {
-            reasons.push("金币不足");
+            reasons.push("core_text");
         }
         if !reasons.is_empty() {
             text.push('（');
@@ -79,7 +82,7 @@ impl World {
             let manpower = self.countries[&tag]
                 .manpower
                 .as_ref()
-                .expect("国家人力已初始化")
+                .expect("core_text")
                 .available;
             let targets = self.army_states(&tag, None);
             let plan = self.reinforcement_plan(&tag, treasury, manpower, &targets);
@@ -87,17 +90,13 @@ impl World {
                 self.military
                     .armies
                     .get_mut(&army_id)
-                    .expect("补员军队存在")
+                    .expect("core_text")
                     .regiments[index]
                     .strength += men;
             }
-            let country = self.countries.get_mut(&tag).expect("补员国家存在");
+            let country = self.countries.get_mut(&tag).expect("core_text");
             country.finances.spend(plan.cost);
-            country
-                .manpower
-                .as_mut()
-                .expect("国家人力已初始化")
-                .available -= plan.men;
+            country.manpower.as_mut().expect("core_text").available -= plan.men;
         }
     }
 
@@ -107,7 +106,7 @@ impl World {
             .active_provinces
             .iter()
             .filter(|id| self.province_tax_country(**id) == Some(tag))
-            .map(|id| self.province_annual_tax(*id).expect("有效领土具备基础税收"))
+            .map(|id| self.province_annual_tax(*id).expect("core_text"))
             .sum();
         let upkeep = self.country_army_cost(tag, None);
         self.countries[tag].finances.treasury_after_next_settlement(
@@ -119,7 +118,7 @@ impl World {
 
     /// 本月恢复的人力可以当月补进部队。超过上限的储备不再增长。
     fn manpower_before_reinforcement(&self, tag: &str) -> u64 {
-        let summary = self.country_manpower(tag).expect("国家人力已初始化");
+        let summary = self.country_manpower(tag).expect("core_text");
         summary.available + summary.monthly_recovery
     }
 
@@ -244,7 +243,7 @@ impl World {
                 grants.push((
                     army.id,
                     regiment.index,
-                    u32::try_from(affordable).expect("补员人数在团规模内"),
+                    u32::try_from(affordable).expect("core_text"),
                 ));
                 if affordable < by_manpower {
                     report.short_treasury = true;
@@ -276,7 +275,7 @@ impl World {
 
     /// 本国且控制为 100%，无主陆地为 10%，外国或被占领为 50%。
     fn reinforcement_location(&self, province_id: u32, country: &str) -> Money {
-        let province = self.province(province_id).expect("军队所在省份存在");
+        let province = self.province(province_id).expect("core_text");
         if province.owner.as_deref() == Some(country)
             && province.controller.as_deref() == Some(country)
         {
@@ -448,7 +447,7 @@ mod tests {
         let budget = world.country_monthly_budget("AAA").unwrap();
         assert_eq!(
             reinforcement_text(&world, army),
-            "下月补员：+100 人，0.500 金币"
+            "core_text：+100 core_text，0.500 core_text"
         );
 
         world.reinforce_armies();
@@ -462,7 +461,7 @@ mod tests {
         assert_eq!(world.country_monthly_budget("AAA").unwrap(), budget);
         assert_eq!(
             reinforcement_text(&world, army),
-            "下月补员：+100 人，0.500 金币"
+            "core_text：+100 core_text，0.500 core_text"
         );
     }
 
@@ -536,7 +535,7 @@ mod tests {
             world.country_manpower("AAA").unwrap().available,
             10_000 - 21
         );
-        assert_eq!(reinforcement_text(&world, army), "下月补员：已满编");
+        assert_eq!(reinforcement_text(&world, army), "core_text：core_text");
     }
 
     #[test]
@@ -572,11 +571,11 @@ mod tests {
 
         assert_eq!(
             reinforcement_text(&world, first),
-            "下月补员：+150 人，0.750 金币（人力不足）"
+            "core_text：+150 core_text，0.750 core_text（core_text）"
         );
         assert_eq!(
             reinforcement_text(&world, second),
-            "下月补员：+0 人，0.000 金币（人力不足）"
+            "core_text：+0 core_text，0.000 core_text（core_text）"
         );
 
         world.reinforce_armies();
@@ -657,7 +656,7 @@ mod tests {
         );
         assert_eq!(
             reinforcement_text(&world, army),
-            "下月补员：+78 人，0.390 金币（金币不足）"
+            "core_text：+78 core_text，0.390 core_text（core_text）"
         );
 
         let start = GameDate::new(1444, 11, 30).unwrap();
@@ -714,7 +713,7 @@ mod tests {
         // 行军推进会拒绝进入非交战领土，因此这场抵达发生在宣战之后。
         assert_eq!(
             reinforcement_text(&world, army),
-            "下月补员：+50 人，0.250 金币"
+            "core_text：+50 core_text，0.250 core_text"
         );
         world.declare_war("AAA", "BBB", depart).unwrap();
         let mut simulation = Simulation::new(depart);
@@ -743,7 +742,7 @@ mod tests {
         );
         assert_eq!(
             reinforcement_text(&world, army),
-            "下月补员：+100 人，0.500 金币"
+            "core_text：+100 core_text，0.500 core_text"
         );
 
         let start = GameDate::new(1444, 11, 30).unwrap();
@@ -803,14 +802,14 @@ mod tests {
         let taxed = world.country_monthly_budget("AAA").unwrap().tax;
         assert_eq!(
             reinforcement_text(&world, army),
-            "下月补员：+100 人，0.500 金币"
+            "core_text：+100 core_text，0.500 core_text"
         );
 
         world.provinces.get_mut(&4).unwrap().controller = Some("BBB".to_owned());
         assert!(world.country_monthly_budget("AAA").unwrap().tax < taxed);
         assert_eq!(
             reinforcement_text(&world, army),
-            "下月补员：+0 人，0.000 金币（金币不足）"
+            "core_text：+0 core_text，0.000 core_text（core_text）"
         );
     }
 }

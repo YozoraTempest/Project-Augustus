@@ -19,16 +19,6 @@ impl World {
         self.countries.get(tag)?.military.as_ref()
     }
 
-    /// 旧档没有分国配置。全体国家改用读取内容时保留的统一兵种，已有战斗不重新列阵。
-    pub(crate) fn apply_unified_military(&mut self) {
-        let legacy = CountryMilitary::from_shared(&self.military_rules.combat);
-        for country in self.countries.values_mut() {
-            if country.military.is_none() {
-                country.military = Some(legacy.clone());
-            }
-        }
-    }
-
     pub(crate) fn country_morale_milli(&self, tag: &str) -> u32 {
         self.country_military(tag)
             .and_then(CountryMilitary::morale_milli)
@@ -36,7 +26,7 @@ impl World {
                 self.military_rules
                     .combat
                     .morale_milli()
-                    .expect("陆战规则已检查")
+                    .expect("core_text")
             })
     }
 
@@ -139,8 +129,8 @@ impl World {
                 group: military.unit_group.clone(),
                 level: military.level,
                 kind: match kind {
-                    UnitKind::Infantry => "步兵",
-                    UnitKind::Cavalry => "骑兵",
+                    UnitKind::Infantry => "infantry",
+                    UnitKind::Cavalry => "cavalry",
                 }
                 .to_owned(),
             });
@@ -171,11 +161,7 @@ impl World {
             return Err(RecruitmentError::InsufficientFunds { cost, available });
         }
         let manpower = self.military_rules.manpower_cost(kind);
-        let available = country
-            .manpower
-            .as_ref()
-            .expect("国家人力已初始化")
-            .available;
+        let available = country.manpower.as_ref().expect("core_text").available;
         if available < manpower {
             return Err(RecruitmentError::InsufficientManpower {
                 cost: manpower,
@@ -206,13 +192,13 @@ impl World {
         date: GameDate,
     ) -> Result<(), RecruitmentError> {
         let quote = self.quote_recruitment(country, province, kind, date)?;
-        let country_state = self.countries.get_mut(country).expect("招募国家已注册");
+        let country_state = self.countries.get_mut(country).expect("core_text");
         // 金币、人力和军队编号都检查通过后，一次性扣款并创建招募项目。
         country_state.finances.spend(quote.cost);
         country_state
             .manpower
             .as_mut()
-            .expect("国家人力已初始化")
+            .expect("core_text")
             .available -= quote.manpower;
         let army_id = self.military.next_army_id;
         self.military.next_army_id += 1;
@@ -245,7 +231,7 @@ impl World {
                     .military
                     .recruitments
                     .get_mut(&province)
-                    .expect("到期招募队列存在")
+                    .expect("core_text")
                     .remove(0);
                 if self
                     .military
@@ -508,7 +494,7 @@ mod tests {
                 assert_eq!(cost, Money::from(25));
                 assert_eq!(available, Money::from(10));
             }
-            other => panic!("骑兵报价应为余额不足，实际是 {other:?}"),
+            other => panic!("core_text，core_text {other:?}"),
         }
 
         fund(&mut world, 90);
@@ -695,7 +681,7 @@ mod tests {
                 assert_eq!(cost, Money::new(85, 1));
                 assert_eq!(available, Money::ZERO);
             }
-            other => panic!("报价应为余额不足，实际是 {other:?}"),
+            other => panic!("core_text，core_text {other:?}"),
         }
         let legacy_completion = date.checked_add_days(60).unwrap();
         let legacy: MilitaryState = serde_json::from_str(&format!(
@@ -874,7 +860,7 @@ mod tests {
     }
 
     fn sample() -> (World, GameDate) {
-        let date = GameDate::new(1444, 11, 11).expect("日期有效");
+        let date = GameDate::new(1444, 11, 11).expect("core_text");
         let mut world = World::new(
             [Country::new("AAA"), Country::new("BBB")],
             BTreeMap::from([(1, province("AAA")), (2, province("AAA"))]),
@@ -883,12 +869,12 @@ mod tests {
             rules(),
             Vec::<crate::LandConnection>::new(),
         )
-        .expect("世界有效");
+        .expect("core_text");
         for tag in ["AAA", "BBB"] {
             world
                 .countries
                 .get_mut(tag)
-                .expect("国家已注册")
+                .expect("core_text")
                 .finances
                 .refund(Money::from(1_000));
         }
@@ -898,11 +884,11 @@ mod tests {
     fn recruit(world: &mut World, province: u32, date: GameDate) -> u32 {
         world
             .start_recruitment("AAA", province, UnitKind::Infantry, date)
-            .expect("招募成功");
+            .expect("core_text");
         world
             .recruitment_queue(province)
             .last()
-            .expect("订单已入队")
+            .expect("core_text")
             .id()
     }
 
@@ -925,15 +911,15 @@ mod tests {
         assert_eq!(queue[1].progress(date), 0.0);
         assert_eq!(queue[2].progress(date), 0.0);
         assert_eq!(
-            world.country("AAA").expect("国家存在").finances.treasury(),
+            world.country("AAA").expect("core_text").finances.treasury(),
             Money::from(960)
         );
         assert_eq!(
-            world.country_manpower("AAA").expect("人力存在").available,
+            world.country_manpower("AAA").expect("core_text").available,
             16_000
         );
 
-        let day_100 = date.checked_add_days(100).expect("日期有效");
+        let day_100 = date.checked_add_days(100).expect("core_text");
         assert_eq!(queue[1].progress(day_100), 0.0);
         world.complete_recruitments(day_100);
         assert_eq!(
@@ -947,9 +933,9 @@ mod tests {
         assert!(world.recruitment_queue(2).is_empty());
         assert_eq!(world.armies().len(), 2);
 
-        let day_250 = date.checked_add_days(250).expect("日期有效");
+        let day_250 = date.checked_add_days(250).expect("core_text");
         world.complete_recruitments(day_250);
-        let remaining = world.recruitment(1).expect("第三单仍在进行");
+        let remaining = world.recruitment(1).expect("core_text");
         assert_eq!(remaining.id(), third);
         assert_eq!(remaining.progress(day_250), 50.0);
         assert_eq!(
@@ -957,20 +943,20 @@ mod tests {
                 .armies()
                 .values()
                 .find(|army| army.province == 1)
-                .expect("本省军队")
+                .expect("core_text")
                 .regiments
                 .len(),
             2
         );
 
-        world.complete_recruitments(date.checked_add_days(300).expect("日期有效"));
+        world.complete_recruitments(date.checked_add_days(300).expect("core_text"));
         assert!(world.recruitment_queue(1).is_empty());
         assert_eq!(
             world
                 .armies()
                 .values()
                 .find(|army| army.province == 1)
-                .expect("本省军队")
+                .expect("core_text")
                 .regiments
                 .len(),
             3
@@ -984,12 +970,12 @@ mod tests {
         let head = recruit(&mut world, 1, date);
         let middle = recruit(&mut world, 1, date);
         let tail = recruit(&mut world, 1, date);
-        let head_start = world.recruitment(1).expect("队首").started_on;
-        let head_end = world.recruitment(1).expect("队首").completes_on;
+        let head_start = world.recruitment(1).expect("core_text").started_on;
+        let head_end = world.recruitment(1).expect("core_text").completes_on;
 
         world
             .cancel_recruitment("AAA", 1, middle, date)
-            .expect("取消中间订单");
+            .expect("core_text");
         let queue = world.recruitment_queue(1);
         assert_eq!(queue.len(), 2);
         assert_eq!(queue[0].id(), head);
@@ -999,20 +985,20 @@ mod tests {
         assert_eq!(queue[1].started_on, head_end);
         assert_eq!(
             queue[1].completes_on,
-            head_end.checked_add_days(100).expect("日期有效")
+            head_end.checked_add_days(100).expect("core_text")
         );
 
-        let day_40 = date.checked_add_days(40).expect("日期有效");
+        let day_40 = date.checked_add_days(40).expect("core_text");
         world
             .cancel_recruitment("AAA", 1, head, day_40)
-            .expect("取消队首");
+            .expect("core_text");
         let queue = world.recruitment_queue(1);
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].id(), tail);
         assert_eq!(queue[0].started_on, day_40);
         assert_eq!(
             queue[0].completes_on,
-            day_40.checked_add_days(100).expect("日期有效")
+            day_40.checked_add_days(100).expect("core_text")
         );
         assert_eq!(world.military.next_army_id, 4);
         let replacement = recruit(&mut world, 1, day_40);
@@ -1025,27 +1011,27 @@ mod tests {
         let _head = recruit(&mut world, 1, date);
         let queued = recruit(&mut world, 1, date);
         assert_eq!(world.recruitment_queue(1)[1].progress(date), 0.0);
-        let capacity = world.country_manpower("AAA").expect("人力存在").capacity;
+        let capacity = world.country_manpower("AAA").expect("core_text").capacity;
         world
             .countries
             .get_mut("AAA")
-            .expect("国家存在")
+            .expect("core_text")
             .manpower
             .as_mut()
-            .expect("人力已初始化")
+            .expect("core_text")
             .available = capacity;
-        let treasury = world.country("AAA").expect("国家存在").finances.treasury();
+        let treasury = world.country("AAA").expect("core_text").finances.treasury();
         let refund = world
             .cancel_recruitment("AAA", 1, queued, date)
-            .expect("取消排队订单");
+            .expect("core_text");
         assert_eq!(refund.cost, Money::from(10));
         assert_eq!(refund.manpower, 1_000);
         assert_eq!(
-            world.country("AAA").expect("国家存在").finances.treasury(),
+            world.country("AAA").expect("core_text").finances.treasury(),
             treasury + Money::from(10)
         );
         assert_eq!(
-            world.country_manpower("AAA").expect("人力存在").available,
+            world.country_manpower("AAA").expect("core_text").available,
             capacity + 1_000
         );
         assert_eq!(world.recruitment_queue(1).len(), 1);
@@ -1061,17 +1047,17 @@ mod tests {
                 "AAA",
                 1,
                 within,
-                date.checked_add_days(10).expect("日期有效"),
+                date.checked_add_days(10).expect("core_text"),
             )
-            .expect("进度恰好 10%");
+            .expect("core_text 10%");
         let half = world
             .cancel_recruitment(
                 "AAA",
                 2,
                 beyond,
-                date.checked_add_days(11).expect("日期有效"),
+                date.checked_add_days(11).expect("core_text"),
             )
-            .expect("进度超过 10%");
+            .expect("core_text 10%");
         assert_eq!(full.cost, Money::from(10));
         assert_eq!(half.cost, Money::from(5));
         assert_eq!(full.manpower, 1_000);
@@ -1082,14 +1068,14 @@ mod tests {
     fn legacy_zero_manpower_is_not_refunded() {
         let (mut world, date) = sample();
         let order = recruit(&mut world, 1, date);
-        let available = world.country_manpower("AAA").expect("人力存在").available;
-        world.military.recruitments.get_mut(&1).expect("队列")[0].paid_manpower = Some(0);
+        let available = world.country_manpower("AAA").expect("core_text").available;
+        world.military.recruitments.get_mut(&1).expect("core_text")[0].paid_manpower = Some(0);
         let refund = world
             .cancel_recruitment("AAA", 1, order, date)
-            .expect("取消旧订单");
+            .expect("core_text");
         assert_eq!(refund.manpower, 0);
         assert_eq!(
-            world.country_manpower("AAA").expect("人力存在").available,
+            world.country_manpower("AAA").expect("core_text").available,
             available
         );
     }
@@ -1101,12 +1087,11 @@ mod tests {
         recruit(&mut world, 1, date);
         recruit(&mut world, 1, date);
         let saved = SavedGame::capture(&world, &Simulation::new(date), "AAA");
-        let restored = serde_json::from_value::<SavedGame>(
-            serde_json::to_value(&saved).expect("存档可序列化"),
-        )
-        .expect("存档可读取")
-        .restore(&world)
-        .expect("存档可恢复");
+        let restored =
+            serde_json::from_value::<SavedGame>(serde_json::to_value(&saved).expect("core_text"))
+                .expect("core_text")
+                .restore(&world)
+                .expect("core_text");
         let queue = restored.world.recruitment_queue(1);
         assert_eq!(queue.len(), 3);
         assert_eq!(
@@ -1128,30 +1113,28 @@ mod tests {
                     && order.paid_manpower == Some(1_000))
         );
 
-        let mut legacy = serde_json::to_value(&saved).expect("存档可序列化");
+        let mut legacy = serde_json::to_value(&saved).expect("core_text");
         let slot = legacy
             .pointer_mut("/military/recruitments/1")
-            .expect("招募字段");
-        let mut order = slot.as_array_mut().expect("新存档是数组").remove(0);
-        let fields = order.as_object_mut().expect("订单对象");
+            .expect("core_text");
+        let mut order = slot.as_array_mut().expect("core_text").remove(0);
+        let fields = order.as_object_mut().expect("core_text");
         fields.remove("paid_cost");
         fields.remove("paid_manpower");
         *slot = order;
         let loaded = serde_json::from_value::<SavedGame>(legacy)
-            .expect("旧单对象可读取")
+            .expect("core_text")
             .restore(&world)
-            .expect("旧单对象可恢复");
-        let order = loaded.world.recruitment(1).expect("队首");
+            .expect("core_text");
+        let order = loaded.world.recruitment(1).expect("core_text");
         assert_eq!(order.id(), 1);
         assert_eq!(order.paid_cost, Some(Money::from(10)));
         assert_eq!(order.paid_manpower, Some(1_000));
         assert_eq!(loaded.world.recruitment_queue(1).len(), 1);
 
         let mut broken = world.military.clone();
-        broken.recruitments.get_mut(&1).expect("队列")[1].started_on = date;
-        let error = world
-            .restore_military(broken, date)
-            .expect_err("断开的队列无效");
+        broken.recruitments.get_mut(&1).expect("core_text")[1].started_on = date;
+        let error = world.restore_military(broken, date).expect_err("core_text");
         assert!(matches!(error, SaveError::InvalidMilitary));
     }
 
@@ -1159,11 +1142,11 @@ mod tests {
     fn another_country_cannot_append_to_the_queue() {
         let (mut world, date) = sample();
         recruit(&mut world, 1, date);
-        world.provinces.get_mut(&1).expect("省份").owner = Some("BBB".to_owned());
-        world.provinces.get_mut(&1).expect("省份").controller = Some("BBB".to_owned());
+        world.provinces.get_mut(&1).expect("core_text").owner = Some("BBB".to_owned());
+        world.provinces.get_mut(&1).expect("core_text").controller = Some("BBB".to_owned());
         let error = world
             .start_recruitment("BBB", 1, UnitKind::Infantry, date)
-            .expect_err("不能加入他国队列");
+            .expect_err("core_text");
         assert_eq!(error, RecruitmentError::ForeignQueue);
         assert_eq!(world.recruitment_queue(1).len(), 1);
     }

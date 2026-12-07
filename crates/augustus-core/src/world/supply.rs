@@ -63,7 +63,7 @@ impl World {
                 continue;
             }
             for id in ids {
-                let army = self.military.armies.get_mut(&id).expect("待结算的军队仍在");
+                let army = self.military.armies.get_mut(&id).expect("core_text");
                 army.regiments.retain_mut(|regiment| {
                     let loss = regiment_loss(regiment.strength, occupation, limit);
                     regiment.strength = regiment.strength.saturating_sub(loss);
@@ -207,7 +207,7 @@ mod tests {
     use super::supply_limit_value;
 
     fn date(year: i16, month: u8, day: u8) -> GameDate {
-        GameDate::new(year, month, day).expect("日期有效")
+        GameDate::new(year, month, day).expect("core_text")
     }
 
     fn rules(supply_base: u32, infantry_days: u32) -> MilitaryRules {
@@ -265,7 +265,7 @@ mod tests {
             rules(supply_base, 20),
             Vec::<crate::LandConnection>::new(),
         )
-        .expect("世界有效")
+        .expect("core_text")
     }
 
     fn station(world: &mut World, id: u32, province: u32, strengths: &[u32]) {
@@ -329,17 +329,17 @@ mod tests {
     fn cap_leaves_nineteen_and_drops_twenty() {
         let mut world = sample(2, vec![(1, land(0, 0, Some(0), 0))]);
         station(&mut world, 1, 1, &[19, 20, 1_000, 1_000]);
-        let manpower = world.country_manpower("AAA").expect("人力").available;
+        let manpower = world.country_manpower("AAA").expect("core_text").available;
         world.settle_attrition(date(1444, 12, 1));
         assert_eq!(strengths(&world, 1), vec![19, 19, 950, 950]);
         assert_eq!(
-            world.country_manpower("AAA").expect("人力").available,
+            world.country_manpower("AAA").expect("core_text").available,
             manpower
         );
         assert_eq!(
             world
                 .supply_forecast(1, date(1444, 12, 1))
-                .expect("预览")
+                .expect("core_text")
                 .on,
             date(1445, 1, 1)
         );
@@ -361,7 +361,9 @@ mod tests {
         let mut men = vec![1_000; 11];
         men.push(10);
         station(&mut wide, 1, 1, &men);
-        let forecast = wide.supply_forecast(1, date(1444, 11, 11)).expect("预览");
+        let forecast = wide
+            .supply_forecast(1, date(1444, 11, 11))
+            .expect("core_text");
         assert_eq!(forecast.supply_limit, 9);
         assert_eq!(forecast.regiment_count, 12);
         assert_eq!(forecast.loss, 33 * 11);
@@ -385,7 +387,7 @@ mod tests {
             .military
             .armies
             .get_mut(&2)
-            .expect("行军军队")
+            .expect("core_text")
             .movement = Some(ArmyMovement {
             legs: vec![MovementLeg {
                 from: 1,
@@ -396,8 +398,12 @@ mod tests {
             leg_index: 0,
         });
 
-        let stayer = world.supply_forecast(1, date(1444, 11, 11)).expect("预览");
-        let mover = world.supply_forecast(2, date(1444, 11, 11)).expect("预览");
+        let stayer = world
+            .supply_forecast(1, date(1444, 11, 11))
+            .expect("core_text");
+        let mover = world
+            .supply_forecast(2, date(1444, 11, 11))
+            .expect("core_text");
         assert_eq!(stayer.province, 1);
         assert_eq!(stayer.regiment_count, 2);
         assert_eq!(stayer.loss, 0);
@@ -421,16 +427,16 @@ mod tests {
         world
             .countries
             .get_mut("AAA")
-            .expect("国家")
+            .expect("core_text")
             .finances
             .refund(Money::from(100));
         world
             .start_recruitment("AAA", 1, UnitKind::Infantry, date(1444, 11, 11))
-            .expect("招募");
-        let before = world.country_manpower("AAA").expect("人力");
+            .expect("core_text");
+        let before = world.country_manpower("AAA").expect("core_text");
         advance(&mut world, date(1444, 11, 11), 20);
         assert_eq!(strengths(&world, 1), vec![1_000, 1_000]);
-        let after = world.country_manpower("AAA").expect("人力");
+        let after = world.country_manpower("AAA").expect("core_text");
         assert_eq!(after.available, before.available + before.monthly_recovery);
     }
 
@@ -445,7 +451,12 @@ mod tests {
             ],
         );
         station(&mut world, 1, 1, &[1_000; 4]);
-        world.military.armies.get_mut(&1).expect("军队").movement = Some(ArmyMovement {
+        world
+            .military
+            .armies
+            .get_mut(&1)
+            .expect("core_text")
+            .movement = Some(ArmyMovement {
             legs: vec![
                 MovementLeg {
                     from: 1,
@@ -462,7 +473,9 @@ mod tests {
             ],
             leg_index: 0,
         });
-        let forecast = world.supply_forecast(1, date(1444, 11, 15)).expect("预览");
+        let forecast = world
+            .supply_forecast(1, date(1444, 11, 15))
+            .expect("core_text");
         assert_eq!(forecast.province, 3);
         assert_eq!(forecast.loss, 0);
         advance(&mut world, date(1444, 11, 11), 20);
@@ -481,14 +494,21 @@ mod tests {
         assert_eq!(strengths(&world, 1), vec![950; 4]);
 
         let saved = SavedGame::capture(&world, &simulation, "AAA");
-        let mut value = serde_json::to_value(&saved).expect("可序列化");
+        let mut value = serde_json::to_value(&saved).expect("core_text");
         assert!(value["provinces"]["1"].get("terrain_supply").is_none());
         value["provinces"]["1"]["terrain_supply"] = serde_json::json!(99);
         let mut restored = serde_json::from_value::<SavedGame>(value)
-            .expect("旧字段可忽略")
+            .expect("core_text")
             .restore(&world)
-            .expect("可恢复");
-        assert_eq!(restored.world.province(1).expect("省份").terrain_supply, 0);
+            .expect("core_text");
+        assert_eq!(
+            restored
+                .world
+                .province(1)
+                .expect("core_text")
+                .terrain_supply,
+            0
+        );
         assert_eq!(strengths(&restored.world, 1), vec![950; 4]);
 
         restored.simulation.set_paused(false);

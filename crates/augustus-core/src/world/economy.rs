@@ -38,7 +38,7 @@ impl World {
             .active_provinces
             .iter()
             .filter(|id| self.province_tax_country(**id) == Some(tag))
-            .map(|id| self.province_annual_tax(*id).expect("有效领土具备基础税收"))
+            .map(|id| self.province_annual_tax(*id).expect("core_text"))
             .sum();
         let upkeep = self.country_army_cost(tag, None);
         let months = Money::from(12);
@@ -59,8 +59,8 @@ impl World {
             .collect();
         for id in &self.active_provinces {
             if let Some(tag) = self.province_tax_country(*id) {
-                *tax.get_mut(tag).expect("收税国家已注册") +=
-                    self.province_annual_tax(*id).expect("有效领土具备基础税收");
+                *tax.get_mut(tag).expect("tax country is registered") +=
+                    self.province_annual_tax(*id).expect("core_text");
             }
         }
         let upkeep: BTreeMap<_, _> = self
@@ -126,10 +126,7 @@ impl World {
                 landed = true;
                 raw += self.military_rules.base_land_forcelimit;
             }
-            let development = province
-                .development
-                .total()
-                .expect("有效领土具备三项发展度");
+            let development = province.development.total().expect("core_text");
             raw += self.military_rules.development_land_forcelimit * Money::from(development);
             for building in &province.buildings {
                 raw += self.buildings[building].land_forcelimit;
@@ -152,7 +149,7 @@ fn whole_limit(raw: Money) -> u64 {
     if whole <= Money::ZERO {
         return 0;
     }
-    u64::try_from(whole).expect("陆军上限在支持范围内")
+    u64::try_from(whole).expect("core_text")
 }
 
 #[cfg(test)]

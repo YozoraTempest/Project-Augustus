@@ -29,7 +29,7 @@ impl World {
             return Err(RecruitmentError::RecruitmentNotActive);
         }
         let total = Money::from(project.started_on.days_until(project.completes_on));
-        let mut cost = project.paid_cost.expect("招募实付金币已记录");
+        let mut cost = project.paid_cost.expect("core_text");
         // 排队订单进度为零，全额退回实付金币。进行中的订单沿用原版严格大于分界的比较。
         if date >= project.started_on {
             let elapsed = Money::from(project.started_on.days_until(date));
@@ -60,23 +60,23 @@ impl World {
             .military
             .recruitments
             .get_mut(&province)
-            .expect("取消队列已检查");
+            .expect("core_text");
         let index = queue
             .iter()
             .position(|order| order.id() == order_id)
-            .expect("取消订单已检查");
+            .expect("core_text");
         // 移除项目后才能返还资源，同一项目无法重复退款；预留编号不重新使用。
         queue.remove(index);
         reschedule_queue(queue, date);
         if queue.is_empty() {
             self.military.recruitments.remove(&province);
         }
-        let country = self.countries.get_mut(country).expect("招募国家已注册");
+        let country = self.countries.get_mut(country).expect("core_text");
         country.finances.refund(refund.cost);
         country
             .manpower
             .as_mut()
-            .expect("国家人力已初始化")
+            .expect("core_text")
             .refund(refund.manpower);
         Ok(refund)
     }
@@ -90,20 +90,16 @@ fn reschedule_queue(queue: &mut [Recruitment], date: GameDate) {
     if queue[0].started_on > date {
         let duration = order_duration(&queue[0]);
         queue[0].started_on = date;
-        queue[0].completes_on = date
-            .checked_add_days(duration)
-            .expect("前移后的完成日仍在历法内");
+        queue[0].completes_on = date.checked_add_days(duration).expect("core_text");
     }
     for index in 1..queue.len() {
         let duration = order_duration(&queue[index]);
         let started_on = queue[index - 1].completes_on;
         queue[index].started_on = started_on;
-        queue[index].completes_on = started_on
-            .checked_add_days(duration)
-            .expect("前移后的完成日仍在历法内");
+        queue[index].completes_on = started_on.checked_add_days(duration).expect("core_text");
     }
 }
 
 fn order_duration(order: &Recruitment) -> u32 {
-    u32::try_from(order.started_on.days_until(order.completes_on)).expect("招募工期为正")
+    u32::try_from(order.started_on.days_until(order.completes_on)).expect("core_text")
 }

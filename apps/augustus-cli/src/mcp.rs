@@ -323,8 +323,9 @@ impl AugustusDebug {
         Parameters(args): Parameters<ArmyIdArgs>,
     ) -> Result<CallToolResult, McpError> {
         self.play(|game| {
+            let date = game.simulation.clock().date();
             let player = game.player.clone();
-            debug::stop_army(game.opening.state_mut(), &player, args.id)
+            debug::stop_army(game.opening.state_mut(), &player, args.id, date)
         })
         .await
     }

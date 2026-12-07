@@ -131,8 +131,8 @@ impl PhaseKind {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Fire => "火力",
-            Self::Shock => "冲击",
+            Self::Fire => "core_text",
+            Self::Shock => "core_text",
         }
     }
 }

@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use augustus_core::{BuildingDefinition, Country, CourtPerson, DiplomaticTie, Province};
+use augustus_core::{BuildingDefinition, Country, CourtPerson, Province};
+
+use super::{CountryPresentation, DiplomaticTie};
 use jomini::{Windows1252Encoding, common::Date, text::ValueReader};
 
 use crate::{
@@ -17,6 +19,7 @@ pub(super) struct CountryHistory {
     pub groups: BTreeMap<String, CountryGroups>,
     /// 开局日期及之前仍然立着的国家旗。历史没写过的旗不在这里。
     pub flags: BTreeMap<String, BTreeSet<String>>,
+    pub presentations: BTreeMap<String, CountryPresentation>,
 }
 
 pub(super) struct CountryGroups {
@@ -64,6 +67,7 @@ pub(super) fn apply_countries(
                 conflicts: BTreeSet::new(),
                 groups: BTreeMap::new(),
                 flags: BTreeMap::new(),
+                presentations: BTreeMap::new(),
             });
         }
         Err(error) => return Err(error),
@@ -72,6 +76,7 @@ pub(super) fn apply_countries(
     let mut conflicts = BTreeSet::new();
     let mut groups = BTreeMap::new();
     let mut flags = BTreeMap::new();
+    let mut presentations = BTreeMap::new();
     let at = Date::parse(super::START_DATE).expect("固定开局日期必须有效");
     for path in files {
         let file = content.read(path)?;
@@ -83,6 +88,7 @@ pub(super) fn apply_countries(
             )
         })?;
         let mut country = Country::new(&tag);
+        let mut presentation = CountryPresentation::default();
         let mut technology_group = None;
         let mut unit_type = None;
         let tape = script::parse(&file)?;
@@ -134,15 +140,15 @@ pub(super) fn apply_countries(
                         "secondary_religion" => country.secondary_religion = text,
                         "technology_group" => technology_group = text,
                         "unit_type" => unit_type = text,
-                        "government" => country.government = text,
+                        "government" => presentation.government = text,
                         "add_government_reform" => {
                             if let Some(reform) = text {
-                                country.government_reforms.push(reform);
+                                presentation.government_reforms.push(reform);
                             }
                         }
                         "historical_rival" | "add_historical_rival" => {
                             if let Some(other) = text {
-                                country.diplomacy.push(DiplomaticTie {
+                                presentation.diplomacy.push(DiplomaticTie {
                                     label: "historical_rival".to_owned(),
                                     other,
                                     icon: "GFX_rival_indication".to_owned(),
@@ -151,7 +157,7 @@ pub(super) fn apply_countries(
                         }
                         "historical_friend" | "add_historical_friend" => {
                             if let Some(other) = text {
-                                country.diplomacy.push(DiplomaticTie {
+                                presentation.diplomacy.push(DiplomaticTie {
                                     label: "historical_friend".to_owned(),
                                     other,
                                     icon: "GFX_diplomacy_action_relation".to_owned(),
@@ -174,9 +180,7 @@ pub(super) fn apply_countries(
             target.secondary_religion = country.secondary_religion;
             target.monarch = country.monarch;
             target.heir = country.heir;
-            target.government = country.government;
-            target.government_reforms = country.government_reforms;
-            target.diplomacy = country.diplomacy;
+            presentations.insert(tag.clone(), presentation);
             groups.insert(tag.clone(), origin);
             flags.insert(tag.clone(), country_flags);
         } else {
@@ -214,16 +218,11 @@ pub(super) fn apply_countries(
                 target.heir = None;
                 conflicts.insert(tag.clone());
             }
-            if target.government != country.government {
-                target.government = None;
-                conflicts.insert(tag.clone());
-            }
-            if target.government_reforms != country.government_reforms {
-                target.government_reforms.clear();
-                conflicts.insert(tag.clone());
-            }
-            if target.diplomacy != country.diplomacy {
-                target.diplomacy.clear();
+            let previous_presentation = presentations
+                .get_mut(&tag)
+                .expect("duplicate history has an initial presentation");
+            if *previous_presentation != presentation {
+                *previous_presentation = CountryPresentation::default();
                 conflicts.insert(tag);
             }
         }
@@ -232,6 +231,7 @@ pub(super) fn apply_countries(
         conflicts,
         groups,
         flags,
+        presentations,
     })
 }
 
@@ -717,12 +717,12 @@ mod tests {
         )
         .unwrap();
         let mut countries = BTreeMap::from([("TUR".to_owned(), Country::new("TUR"))]);
-        apply_countries(&ContentRoot::new(&root), &mut countries).unwrap();
+        let history = apply_countries(&ContentRoot::new(&root), &mut countries).unwrap();
         let _ = fs::remove_dir_all(&root);
-        let country = countries.get("TUR").unwrap();
-        assert_eq!(country.government.as_deref(), Some("monarchy"));
+        let presentation = history.presentations.get("TUR").unwrap();
+        assert_eq!(presentation.government.as_deref(), Some("monarchy"));
         assert_eq!(
-            country.government_reforms,
+            presentation.government_reforms,
             [
                 "ottoman_government".to_owned(),
                 "feudalism_reform".to_owned()

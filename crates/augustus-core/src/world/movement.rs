@@ -175,7 +175,7 @@ impl World {
         self.military
             .armies
             .get_mut(&id)
-            .expect("移动军队已存在")
+            .expect("core_text")
             .movement = Some(movement);
         Ok(())
     }
@@ -196,7 +196,7 @@ impl World {
             .military
             .armies
             .get_mut(&id)
-            .expect("已确认可指挥的军队存在")
+            .expect("core_text")
             .movement
             .as_mut()
             .ok_or(MovementError::NotMoving)?;
@@ -253,7 +253,7 @@ impl World {
             return true;
         }
         {
-            let army = self.military.armies.get_mut(&id).expect("行军军队存在");
+            let army = self.military.armies.get_mut(&id).expect("core_text");
             army.province = to;
             if finished {
                 army.movement = None;
@@ -265,7 +265,7 @@ impl World {
                     army.exiled = false;
                 }
             } else {
-                army.movement.as_mut().expect("行军尚未结束").leg_index += 1;
+                army.movement.as_mut().expect("core_text").leg_index += 1;
             }
         }
         // 已经走进当前省，后面还有路，但下一段不能进入：先按当前省恢复一次，再清旗。
@@ -273,7 +273,7 @@ impl World {
             let next = self.military.armies[&id]
                 .movement
                 .as_ref()
-                .expect("余路还在")
+                .expect("core_text")
                 .current_leg()
                 .to;
             if !self.can_enter(&country, next) && self.military.armies[&id].is_shattered() {

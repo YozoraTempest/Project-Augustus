@@ -195,21 +195,33 @@ impl WarState {
                 battles: Vec::new(),
             },
         );
-        assert!(replaced.is_none(), "战争编号不可重复");
+        assert!(replaced.is_none(), "core_text");
         id
     }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum WarError {
-    #[error("请选择有效的国家")]
+    #[error("unknown country")]
     UnknownCountry,
-    #[error("不能向自己宣战")]
+    #[error("attacker and defender must differ")]
     SelfTarget,
-    #[error("已与该国交战")]
+    #[error("countries are already at war")]
     AlreadyAtWar,
-    #[error("战争编号已用尽")]
+    #[error("war identifier limit reached")]
     WarLimit,
-    #[error("停战在 {until} 之前有效，不能宣战")]
+    #[error("truce remains active until {until}")]
     Truce { until: GameDate },
+}
+
+impl WarError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::UnknownCountry => "war.unknown_country",
+            Self::SelfTarget => "war.self_target",
+            Self::AlreadyAtWar => "war.already_at_war",
+            Self::WarLimit => "war.limit",
+            Self::Truce { .. } => "war.truce",
+        }
+    }
 }
