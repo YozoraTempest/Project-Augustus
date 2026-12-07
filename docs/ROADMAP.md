@@ -35,9 +35,9 @@ flowchart LR
 3. **`ContentStack` 骨架与内容解析收口**：
    - 在 `crates/augustus-eu4/src/content.rs` 建立统一 `ContentStack`（M0 单目录 Base 层实现 + 预留 DLC/Mod 覆盖层与 `replace_path` 单元测试）。
    - 合并两套本地化解析器、合并 Rust/GDScript 两套 DDS 解码器、将 `.fnt`/书签/DLC/目录校验收归 `augustus-eu4`。
-4. **拆分 `AugustusMap` 与缓存修复**：
+4. **拆分 `旧地图桥接对象` 与缓存修复**：
    - 拆分为 `AugustusSession`、`AugustusMapRenderer`、`AugustusAssetBridge`。
-   - 修复 `UiSession::documents` 无去重内存泄漏、`main_menu.gd` 重复实例化 `AugustusMap.new()` 与 `country_select.gd` 临时纹理缓存失效。
+   - 修复 UiSession::documents 无去重内存泄漏、main_menu.gd 重复创建旧地图桥接对象与 country_select.gd 临时纹理缓存失效。
 5. **通用声明式 UI 运行时 + 薄 Binder + 首批垂直切片**：
    - 补齐 `OverlappingElementsBox` / `CheckBox` / `Scrollbar` / `EditBox` 基线排版 / 点击穿透等通用控件语义，将 `country_select.gd` 从 1,509 行瘦身至 < 400 行。
    - 淘汰 `mock.rs` 假 `"0"`，建立 `UiView` 缺失控件容错协议并预留 `scripted_gui` 挂载钩子。

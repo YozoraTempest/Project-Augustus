@@ -19,7 +19,7 @@ flowchart LR
     end
 
     subgraph Wave2["Wave 2 · 桥接合拢"]
-        WP04["WP-04\n拆分AugustusMap三桥接类\n+ 缓存与统一本地化收口"]
+        WP04["WP-04\n拆分旧地图桥接对象为三桥接类\n+ 缓存与统一本地化收口"]
     end
 
     subgraph Wave3["Wave 3 · 声明式UI运行时"]
@@ -49,7 +49,7 @@ flowchart LR
 | **WP-01** | 清理 128 空壳并立刻恢复对局完整可玩闭环 | 无 | 与 WP-02、WP-03 并行 | 删除 9,509 行空壳脚本；`game.tscn`/`game.gd` 立刻恢复全套对局交互，零孤儿玩法脚本 |
 | **WP-02** | `augustus-core` 去 UI 化、统一 `Command`/错误码与清洁 `SaveCodec` v1 | 无 | 与 WP-01、WP-03 并行 | 剥离 `Country` 展示字段与核心中文文案；建立 `World::execute(Command)`；`SaveCodec` v1 收归 core 并接入 CLI/MCP |
 | **WP-03** | `augustus-eu4` 统一 `ContentStack`、资产解码与声明式 UI IR 补齐 | 无 | 与 WP-01、WP-02 并行 | 统一 `ContentStack`（含 `replace_path` 契约与单测）；补齐纯 Rust DDS/FNT/书签/DLC/目录校验；修复 `.gui` 大小写与控件语义 |
-| **WP-04** | 拆分 `AugustusMap` 为三桥接类并收口缓存与统一本地化 | WP-01, WP-02, WP-03 | 串行合拢 | 拆分为 `AugustusSession` / `AugustusMapRenderer` / `AugustusAssetBridge`；根治 `UiSession` 泄漏与重复加载；合并两套本地化 |
+| **WP-04** | 拆分 `旧地图桥接对象` 为三桥接类并收口缓存与统一本地化 | WP-01, WP-02, WP-03 | 串行合拢 | 拆分为 `AugustusSession` / `AugustusMapRenderer` / `AugustusAssetBridge`；根治 `UiSession` 泄漏与重复加载；合并两套本地化 |
 | **WP-05** | 通用声明式 UI 运行时补齐、薄 Binder 协议与 `country_select.gd` 瘦身 | WP-04 | 串行 | 建立 `godot/ui/runtime/`（含缺失控件容错与 `scripted_gui` 钩子）；清理 GDScript DDS/FNT 解析；`country_select.gd` < 400 行 |
 | **WP-06** | 对局首批垂直切片薄 Binder 替换（顶栏 / 时钟 / 省份主视图） | WP-05 | 串行 | 顶栏、时钟、省份主视图迁至薄 Binder，淘汰 `mock.rs` 假 `"0"`；其余弹窗/军团面板保持可玩，确保零回退 |
 | **WP-07** | 防回归测试护栏（桥接测试 + Godot Headless 冒烟 + 架构守卫 + CI） | WP-06 | 串行出口 | 补齐桥接与存档测试、Godot headless 全流程冒烟脚本、静态越界守卫并接入 `.github/workflows/ci.yml` |
@@ -123,7 +123,7 @@ flowchart LR
 - **允许改动的文件范围**：
   - `crates/augustus-core/src/**`（新增 `command.rs`；修改 `lib.rs`, `country.rs`, `save.rs`, `world.rs`, `building.rs`, `military.rs`, `movement.rs`, `organization.rs`, `peace.rs`, `war.rs`, `province.rs`, `world/{combat.rs,reinforcement.rs,saved_state.rs,ai.rs}`）
   - `crates/augustus-eu4/src/world.rs`、`crates/augustus-eu4/src/world/{history.rs,diplomacy.rs}`（**仅限**将 `CountryPresentation` / `DiplomaticTie` 从 `augustus_core::Country` 移至 `OpeningWorld`）
-  - `crates/augustus-godot/src/{save.rs,info.rs,map_session.rs}`（**仅限**适配 `Command`、`SaveCodec`、`CountryPresentation` 与错误码转中文文案，不拆 `AugustusMap` 类）
+  - `crates/augustus-godot/src/{save.rs,info.rs,map_session.rs}`（**仅限**适配 `Command`、`SaveCodec`、`CountryPresentation` 与错误码转中文文案，不拆 `旧地图桥接对象` 类）
   - `apps/augustus-cli/src/{debug.rs,mcp.rs}`（接入 `World::execute(Command)` 与 `SaveCodec`）
 - **严禁触碰的文件**：
   - `crates/augustus-eu4/src/{lib.rs,content.rs,interface/**}`、`crates/augustus-eu4/tests/**`
@@ -191,18 +191,18 @@ flowchart LR
 
 ---
 
-### WP-04：拆分 `AugustusMap` 为三桥接类并收口缓存与统一本地化
+### WP-04：拆分 `旧地图桥接对象` 为三桥接类并收口缓存与统一本地化
 
-- **目标**：彻底拆除 1,000 行、50 个 `#[func]` 的 `AugustusMap` God Object，拆分为 `AugustusSession` + `AugustusMapRenderer` + `AugustusAssetBridge`；根治 `UiSession` 内存泄漏与 `main_menu.gd` 二次加载；完成 `OpeningWorld` 切换到 `ContentStack` 与统一本地化。
+- **目标**：彻底拆除 1,000 行、50 个 `#[func]` 的 `旧地图桥接对象` God Object，拆分为 `AugustusSession` + `AugustusMapRenderer` + `AugustusAssetBridge`；根治 `UiSession` 内存泄漏与 `main_menu.gd` 二次加载；完成 `OpeningWorld` 切换到 `ContentStack` 与统一本地化。
 - **前置依赖**：`WP-01`、`WP-02`、`WP-03` 全部合入。
 - **允许改动的文件范围**：
   - `crates/augustus-eu4/src/world.rs`、`crates/augustus-eu4/src/world/**`（将 `OpeningWorld` 切换为 `ContentStack::single_base` + 统一 `LocalisationCatalog`，删除重复的 `crates/augustus-eu4/src/world/localisation.rs`）
   - `crates/augustus-godot/src/**`（删除 `map_session.rs` 与旧 `interface.rs`，拆分为 `session.rs`、`map_renderer.rs`、`asset_bridge.rs`；改造 `terrain_textures.rs` 复用 `augustus_eu4::assets::dds`；更新 `lib.rs` 及各快照模块）
   - `godot/autoload/game_session.gd`（分别持有 `session: AugustusSession`、`renderer: AugustusMapRenderer`、`assets: AugustusAssetBridge`）
   - `godot/scenes/launcher/{eu4_install.gd,opening_load.gd,launcher.gd}`（`eu4_install.is_loadable` 委托至 Rust `AugustusSession.validate_eu4_dir`）
-  - `godot/scenes/main_menu/main_menu.gd`（删除 `AugustusMap.new()`，统一复用 `GameSession.assets`）
+  - `godot/scenes/main_menu/main_menu.gd`（删除 `创建旧地图桥接对象`，统一复用 `GameSession.assets`）
   - `godot/scenes/map/{province_map_view.gd,globe_map_view.gd,army_markers.gd}`（切换到 `GameSession.renderer` / `GameSession.session`）
-  - `godot/scenes/game/{game.gd,session_topbar.gd,finance_bar.gd,peace_dialog.gd,declare_war_dialog.gd,army_disband_dialog.gd}`、`godot/scenes/info/**`、`godot/scenes/military/**`、`godot/scenes/country_select/country_select.gd`、`godot/ui/eu4/{eu4_gui_file.gd,eu4_ui_assets.gd}`（**仅限**将 `AugustusMap` 类型注解与调用点机械切换为 `session` / `renderer` / `assets`，不在本包重构 UI 运行时或瘦身 `country_select.gd`）
+  - `godot/scenes/game/{game.gd,session_topbar.gd,finance_bar.gd,peace_dialog.gd,declare_war_dialog.gd,army_disband_dialog.gd}`、`godot/scenes/info/**`、`godot/scenes/military/**`、`godot/scenes/country_select/country_select.gd`、`godot/ui/eu4/{eu4_gui_file.gd,eu4_ui_assets.gd}`（**仅限**将 `旧地图桥接对象` 类型注解与调用点机械切换为 `session` / `renderer` / `assets`，不在本包重构 UI 运行时或瘦身 `country_select.gd`）
 - **严禁触碰的文件**：
   - `crates/augustus-core/**`
   - `crates/augustus-eu4/src/interface/**`
@@ -216,7 +216,7 @@ flowchart LR
   3. **消除重复加载**：`GameSession` 在应用级懒初始化唯一的 `assets: AugustusAssetBridge`，`main_menu.gd`、`country_select.gd`、`session_topbar.gd` 共享同一缓存实例。
 - **验收标准**：
   1. `cargo fmt --all -- --check`、`cargo clippy --workspace --locked -- -D warnings`、`cargo test --workspace --locked` 全绿。
-  2. `crates/augustus-eu4/src/world/localisation.rs` 与 `crates/augustus-godot/src/map_session.rs` 已删除；全仓 0 处引用 `AugustusMap`。
+  2. `crates/augustus-eu4/src/world/localisation.rs` 与 `crates/augustus-godot/src/map_session.rs` 已删除；全仓 0 处引用 `旧地图桥接对象`。
   3. Rust 单元测试验证：`AssetBridge` 对同一 `.gui` 路径重复请求 20 次仅解析 1 次，文档缓存长度恒为 1。
   4. Godot headless 导入全绿；启动器 → 主菜单 → 选国 → 进入对局 → 全部对局操作正常无回归。
 

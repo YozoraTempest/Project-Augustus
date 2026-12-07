@@ -263,9 +263,9 @@ impl SaveCodec {
 - `crates/augustus-godot/src/save.rs` 仅剩极薄的错误映射/调用，彻底删除 v1–v9 迁移分支。
 - `apps/augustus-cli`（含 `mcp`）直接复用 `SaveCodec::read_file` / `write_atomic`，支持无头压力测试的存读档确定性校验。
 
-### 3.3 `AugustusMap` 拆分为三类 GDExtension 桥接组件（`crates/augustus-godot`）
+### 3.3 `旧地图桥接对象` 拆分为三类 GDExtension 桥接组件（`crates/augustus-godot`）
 
-**现状问题**：`crates/augustus-godot/src/map_session.rs` 的 `AugustusMap` 独占 1,000 行、50 个 `#[func]`，身兼世界状态、时钟、10 张地图纹理、存档、UI 会话与本地化；`UiSession::documents` 无去重缓存持续泄漏内存；`main_menu.gd:107` 单独 `AugustusMap.new()` 导致全套 GFX/本地化二次全量加载。
+**现状问题**：`crates/augustus-godot/src/map_session.rs` 的 `旧地图桥接对象` 独占 1,000 行、50 个 `#[func]`，身兼世界状态、时钟、10 张地图纹理、存档、UI 会话与本地化；`UiSession::documents` 无去重缓存持续泄漏内存；`main_menu.gd:107` 单独 `创建旧地图桥接对象` 导致全套 GFX/本地化二次全量加载。
 
 **目标拆分**：由 `godot/autoload/game_session.gd` 分别持有三个职责单一的 `GodotClass` 实例（内部通过 `Arc<RwLock<...>>` 或句柄引用共享只读的 `OpeningWorld` / `ContentStack`，避免数据拷贝）：
 
@@ -273,7 +273,7 @@ impl SaveCodec {
 | --- | --- | --- | --- |
 | **`AugustusSession`** | `session.rs` + `info.rs` + `construction.rs` + `military.rs` + `movement.rs` + `organization.rs` + `manpower.rs` + `military_overview.rs` | 游戏生命周期（`load_opening` / `start_game` / `save_game` / `load_saved_game`）、时钟推进（`advance_time` / `set_paused` / `set_speed`）、统一 `Command` 分发、只读强约定快照查询、目录校验（`validate_eu4_dir`） | 所有命令返回结构化结果 `{ ok: bool, code: String, args: Dictionary }`（或统一包装）；`advance_time` 返回 `{ advanced: bool, control_changed: bool, dirty_provinces: PackedInt64Array }` 驱动渲染刷新 |
 | **`AugustusMapRenderer`** | `map_renderer.rs` + `terrain_textures.rs` | 从 `AugustusSession` 绑定地图数据，管理 10 张地图 `ImageTexture`、`country_render_ids`、政治/归属纹理更新、省份坐标/拾取查询、军队标记指纹差分（`changed_army_markers`） | 调用 `augustus_eu4::assets::decode_dds` 消除重复 DDS 解码器；M0 保持接口整洁并预留 `refresh_dirty_provinces(ids)`，M3 实现局部脏矩形上传替代全图 44 MB 重绘 |
-| **`AugustusAssetBridge`** | `asset_bridge.rs`（重构原 `interface.rs`） | 按 `ContentStack` 键控的**全局缓存资产服务**：`.gui` 通用 UI IR 缓存、`.gfx` 精灵解析、已解码的 `ImageTexture` 缓存（DDS/TGA/PNG/BMP）、已构建的 BMFont 字体数据、颜色表、本地化查询、书签与 DLC 列表查询 | **根治泄漏与重复加载**：① `documents: HashMap<PathBuf, CachedUiDocument>` 按路径去重缓存，不再 `Vec::push`；② `textures: HashMap<PathBuf, Gd<ImageTexture>>` 共享纹理缓存，淘汰 `country_select.gd` 7 处临时 `ASSETS_SCRIPT.new()`；③ `main_menu.gd` 复用 `GameSession.assets`，彻底消除 `AugustusMap.new()` 二次全量加载；④ `.gui` IR 直接转原生 `VarDictionary` 并缓存，避免每次 JSON 序列化/反序列化 |
+| **`AugustusAssetBridge`** | `asset_bridge.rs`（重构原 `interface.rs`） | 按 `ContentStack` 键控的**全局缓存资产服务**：`.gui` 通用 UI IR 缓存、`.gfx` 精灵解析、已解码的 `ImageTexture` 缓存（DDS/TGA/PNG/BMP）、已构建的 BMFont 字体数据、颜色表、本地化查询、书签与 DLC 列表查询 | **根治泄漏与重复加载**：① `documents: HashMap<PathBuf, CachedUiDocument>` 按路径去重缓存，不再 `Vec::push`；② `textures: HashMap<PathBuf, Gd<ImageTexture>>` 共享纹理缓存，淘汰 `country_select.gd` 7 处临时 `ASSETS_SCRIPT.new()`；③ `main_menu.gd` 复用 `GameSession.assets`，彻底消除 `创建旧地图桥接对象` 二次全量加载；④ `.gui` IR 直接转原生 `VarDictionary` 并缓存，避免每次 JSON 序列化/反序列化 |
 
 ### 3.4 通用声明式 UI 运行时 + EU4 `.gui`/`.gfx` 适配器契约
 
