@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+class_name UiBuilder
 extends RefCounted
 
 signal action_requested(eu4_name: String, properties: Dictionary)
@@ -49,8 +50,10 @@ func _build_node(data: Dictionary, parent: Control) -> Control:
 	match kind:
 		"window":
 			control = _window()
-		"container_window", "overlapping_elements_box":
+		"container_window":
 			control = Control.new()
+		"overlapping_elements_box":
+			control = _overlapping(data)
 		"icon":
 			control = _icon(data)
 		"instant_text_box", "text_box":
@@ -58,13 +61,15 @@ func _build_node(data: Dictionary, parent: Control) -> Control:
 		"button":
 			control = _button(data)
 		"grid_box":
-			var grid := GridContainer.new()
-			grid.columns = 1
-			control = grid
+			control = _grid(data)
 		"list_box":
-			control = _list()
+			control = _list(data)
+		"scrollbar":
+			control = _scrollbar(data)
 		"edit_box":
 			control = _edit_box(data)
+		"check_box":
+			control = _checkbox(data)
 		"unknown":
 			if baseline_layout and str(data.get("type_key", "")).to_lower() == "checkboxtype":
 				control = _button(data)
@@ -76,6 +81,7 @@ func _build_node(data: Dictionary, parent: Control) -> Control:
 			return null
 	_apply_meta(control, data)
 	_apply_geometry(control, data, parent)
+	control.clip_contents = data.get("clipping", false) == true
 	if data.get("dont_render") == true:
 		control.visible = false
 	if data.get("always_transparent") == true:
@@ -117,11 +123,19 @@ func _icon(data: Dictionary) -> TextureRect:
 	var texture: Texture2D = _placed_texture(sprite, _frame_number(data)) if baseline_layout else full
 	if texture:
 		rect.texture = texture
+		rect.set_meta("eu4_sprite_sheet", full)
+		rect.set_meta("eu4_sprite_frames", _sprite_frames(sprite))
 		if baseline_layout:
 			rect.stretch_mode = TextureRect.STRETCH_SCALE
 			if full != null and texture != full:
 				rect.set_meta("eu4_gold_sheet", full)
 	rect.set_meta("eu4_sprite", sprite)
+	var scale_value := _property_number(data, "scale")
+	if scale_value > 0.0:
+		rect.scale = Vector2.ONE * scale_value
+	var rotation_value := _property_number(data, "rotation")
+	if rotation_value != 0.0:
+		rect.rotation = deg_to_rad(rotation_value)
 	return rect
 
 
@@ -135,7 +149,7 @@ func _text(data: Dictionary) -> RichTextLabel:
 	label.add_theme_font_size_override("normal_font_size", _font_size(str(data.get("font", ""))))
 	_attach_bitmap_font(label, str(data.get("font", "")))
 	label.add_theme_color_override("default_color", Color(0.95, 0.91, 0.82))
-	label.text = _display_text(data, false)
+	label.text = _to_bbcode(_display_text(data, false))
 	if baseline_layout:
 		# 行顶对齐字盒顶，字形再按基线落下。写了居中才在字盒宽度里居中。
 		label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
@@ -173,9 +187,49 @@ func _button(data: Dictionary) -> Button:
 	var properties := _property_map(data.get("properties", []))
 	var eu4_name := _string(data.get("name"))
 	button.set_meta("eu4_sprite", sprite)
+	button.set_meta("eu4_sprite_sheet", _full_texture(sprite))
+	button.set_meta("eu4_sprite_frames", _sprite_frames(sprite))
+	button.set_meta("eu4_shortcut", _string(data.get("shortcut")))
+	button.set_meta("eu4_clicksound", _string(data.get("click_sound")))
 	button.pressed.connect(func() -> void: action_requested.emit(eu4_name, properties))
 	return button
 
+
+func _checkbox(data: Dictionary) -> CheckButton:
+	var checkbox := CheckButton.new()
+	checkbox.text = _display_text(data, true)
+	checkbox.tooltip_text = _localise(_string(data.get("tooltip")))
+	var sprite := _sprite_name(data)
+	var texture := _full_texture(sprite)
+	if texture != null:
+		checkbox.icon = _placed_texture(sprite, 1)
+		checkbox.expand_icon = true
+		checkbox.set_meta("eu4_sprite_sheet", texture)
+		checkbox.set_meta("eu4_sprite_frames", _sprite_frames(sprite))
+	checkbox.toggled.connect(func(pressed: bool) -> void:
+		if texture != null:
+			checkbox.icon = _placed_texture(sprite, 2 if pressed else 1)
+		var properties := _property_map(data.get("properties", []))
+		properties["checked"] = pressed
+		action_requested.emit(_string(data.get("name")), properties)
+	)
+	return checkbox
+
+func _grid(data: Dictionary) -> GridContainer:
+	var grid := GridContainer.new()
+	grid.columns = maxi(int(_scalar(data.get("max_slots_horizontal"))), 1)
+	grid.add_theme_constant_override("h_separation", int(_scalar(data.get("spacing"))))
+	grid.add_theme_constant_override("v_separation", int(_scalar(data.get("spacing"))))
+	return grid
+
+func _overlapping(data: Dictionary) -> HBoxContainer:
+	var box := HBoxContainer.new()
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_theme_constant_override("separation", int(_scalar(data.get("spacing"))))
+	return box
+
+func _scrollbar(_data: Dictionary) -> UiScrollbar:
+	return preload("res://ui/runtime/ui_scrollbar.gd").new()
 
 func _edit_box(data: Dictionary) -> LineEdit:
 	var edit := LineEdit.new()
@@ -188,10 +242,11 @@ func _edit_box(data: Dictionary) -> LineEdit:
 	return edit
 
 
-func _list() -> ScrollContainer:
+func _list(data: Dictionary) -> ScrollContainer:
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	var items := VBoxContainer.new()
+	items.add_theme_constant_override("separation", int(_scalar(data.get("spacing"))))
 	items.name = "Items"
 	items.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(items)
@@ -202,6 +257,14 @@ func _apply_meta(control: Control, data: Dictionary) -> void:
 	control.set_meta("eu4_name", _string(data.get("name")))
 	control.set_meta("eu4_kind", str(data.get("kind", "")))
 	control.set_meta("eu4_type", str(data.get("type_key", "")))
+	control.set_meta("eu4_show_position", data.get("show_position", data.get("position", {})))
+	control.set_meta("eu4_hide_position", data.get("hide_position", {}))
+	var kind := str(data.get("kind", ""))
+	var sprite := _sprite_name(data)
+	var has_surface := not data.get("always_transparent", false) and not data.get("fullscreen", false) and kind in ["button", "list_box", "edit_box", "check_box"]
+	if kind == "window" and not plain_windows and not sprite.is_empty():
+		has_surface = true
+	control.set_meta("eu4_has_surface", has_surface)
 	var orientation := _string(data.get("orientation"))
 	if not orientation.is_empty() and orientation.to_upper() not in ["UPPER_LEFT", "CENTER", "CENTER_UP", "CENTER_DOWN", "CENTER_LEFT", "CENTER_RIGHT", "LOWER_LEFT", "UPPER_RIGHT", "LOWER_RIGHT"]:
 		control.set_meta("eu4_orientation_unsupported", orientation)
@@ -430,6 +493,28 @@ func _frame_size(control: Control) -> Vector2:
 	return Vector2.ZERO
 
 
+func _to_bbcode(text: String) -> String:
+	var result := ""
+	var index := 0
+	var colors := {
+		"Y": "#f2d35f", "G": "#73c86b", "R": "#e56b64", "B": "#6da8e8",
+		"W": "#f4f0df", "T": "#d7b06a", "L": "#b892d6", "H": "#7bc6c6"
+	}
+	while index < text.length():
+		if text[index] == "§" and index + 1 < text.length():
+			var code := text[index + 1].to_upper()
+			if colors.has(code):
+				result += "[color=%s]" % colors[code]
+				index += 2
+				continue
+			if code == "!":
+				result += "[/color]"
+				index += 2
+				continue
+		result += text[index]
+		index += 1
+	return result
+
 func _display_text(data: Dictionary, button: bool) -> String:
 	var raw := _string(data.get("button_text")) if button else _string(data.get("text"))
 	if raw.is_empty() and button:
@@ -480,9 +565,10 @@ func _apply_format(label: RichTextLabel, format: String) -> void:
 
 
 func _font_size(font_name: String) -> int:
-	var from_file := _bitmap_line_height(font_name)
-	if from_file > 0:
-		return from_file
+	if assets != null and assets.font_cache != null:
+		var bitmap := assets.font_cache.font_for(font_name)
+		if bitmap != null:
+			return int(bitmap.get_meta("eu4_line_height", bitmap.get_height()))
 	var digits := ""
 	for character: String in font_name:
 		if character.is_valid_int():
@@ -491,53 +577,17 @@ func _font_size(font_name: String) -> int:
 			break
 	return clampi(int(digits) if not digits.is_empty() else 17, 12, 28)
 
-
 func _attach_bitmap_font(control: Control, font_name: String) -> void:
-	if font_name.is_empty() or assets == null or assets.backend == null:
+	if font_name.is_empty() or assets == null or assets.font_cache == null:
 		return
-	if not assets.backend.has_method("resolve_eu4_sprite"):
-		return
-	var info: Dictionary = assets.backend.resolve_eu4_sprite(font_name)
-	var fnt_path := str(info.get("absolute_path", ""))
-	var tga_path := str(info.get("absolute_path_1", ""))
-	if not fnt_path.to_lower().ends_with(".fnt") or not tga_path.to_lower().ends_with(".tga"):
-		return
-	var bitmap: Font = preload("res://ui/eu4/eu4_bitmap_font.gd").atlas_font(fnt_path, tga_path)
+	var bitmap := assets.font_cache.font_for(font_name)
 	if bitmap == null:
 		return
 	control.set_meta("eu4_bitmap_font", bitmap)
-	# 文案已经是英文 yml。这里只套 core.gfx 的点阵字，不另挂系统字体。
 	if control is RichTextLabel:
 		control.add_theme_font_override("normal_font", bitmap)
-	elif control is Button or control is LineEdit:
+	elif control is Button or control is LineEdit or control is CheckButton:
 		control.add_theme_font_override("font", bitmap)
-
-
-func _bitmap_line_height(font_name: String) -> int:
-	if font_name.is_empty() or assets == null or assets.backend == null:
-		return 0
-	if not assets.backend.has_method("resolve_eu4_sprite"):
-		return 0
-	var info: Dictionary = assets.backend.resolve_eu4_sprite(font_name)
-	var path := str(info.get("absolute_path", ""))
-	if path.is_empty() or not path.to_lower().ends_with(".fnt"):
-		return 0
-	if not FileAccess.file_exists(path):
-		return 0
-	for raw_line in FileAccess.get_file_as_string(path).split("\n"):
-		var line := raw_line.strip_edges()
-		if not line.begins_with("common "):
-			continue
-		var token := "lineHeight="
-		var start := line.find(token)
-		if start < 0:
-			return 0
-		start += token.length()
-		var end := start
-		while end < line.length() and line[end] != " ":
-			end += 1
-		return int(line.substr(start, end - start))
-	return 0
 
 
 func _default_width(kind: String) -> float:

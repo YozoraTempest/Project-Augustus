@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-3.0-only
+class_name UiFontCache
+extends RefCounted
+
+var backend: AugustusAssetBridge
+var _fonts: Dictionary = {}
+var _textures: Dictionary = {}
+var font_cache: UiFontCache
+
+func _init(asset_backend: AugustusAssetBridge = null) -> void:
+	backend = asset_backend
+	font_cache = self
+
+func texture_from_path(path: String) -> Texture2D:
+	if backend == null or path.is_empty():
+		return null
+	if _textures.has(path):
+		return _textures[path]
+	var texture: Texture2D = backend.load_texture(path)
+	_textures[path] = texture
+	return texture
+
+func texture_for(sprite_name: String) -> Texture2D:
+	if backend == null or sprite_name.is_empty():
+		return null
+	var info: Dictionary = backend.resolve_eu4_sprite(sprite_name)
+	return texture_from_path(str(info.get("absolute_path", "")))
+
+func font_for(font_name: String) -> Font:
+	if font_name.is_empty() or backend == null:
+		return null
+	if _fonts.has(font_name):
+		return _fonts[font_name]
+	var sprite_info: Dictionary = backend.resolve_eu4_sprite(font_name)
+	var font_path := str(sprite_info.get("texture_file", ""))
+	if font_path.is_empty():
+		font_path = font_name
+	var data: Dictionary = backend.load_bitmap_font_data(font_path)
+	if data.is_empty():
+		return null
+	var pages: Array = data.get("pages", [])
+	if pages.is_empty():
+		return null
+	var page_name := str((pages[0] as Dictionary).get("file", ""))
+	var page_path := str(sprite_info.get("absolute_path_1", ""))
+	if page_path.is_empty():
+		page_path = page_name
+	var texture: Texture2D = texture_from_path(page_path) if not page_path.is_empty() else null
+	if texture == null:
+		return null
+	var font := FontFile.new()
+	var face := maxi(int(data.get("size", 17)), 1)
+	var cache_size := Vector2i(face, 0)
+	font.set_texture_image(0, cache_size, 0, texture.get_image())
+	var baseline := maxi(int(data.get("base", data.get("line_height", face))), 0)
+	var line_height := maxi(int(data.get("line_height", face)), 1)
+	font.set_cache_ascent(0, face, float(baseline))
+	font.set_cache_descent(0, face, float(maxi(line_height - baseline, 0)))
+	for glyph_value in data.get("glyphs", []):
+		var glyph: Dictionary = glyph_value
+		var id := int(glyph.get("id", 0))
+		font.set_glyph_texture_idx(0, cache_size, id, 0)
+		font.set_glyph_uv_rect(0, cache_size, id, Rect2(int(glyph.get("x", 0)), int(glyph.get("y", 0)), int(glyph.get("width", 0)), int(glyph.get("height", 0))))
+		font.set_glyph_size(0, cache_size, id, Vector2(int(glyph.get("width", 0)), int(glyph.get("height", 0))))
+		font.set_glyph_offset(0, cache_size, id, Vector2(int(glyph.get("xoffset", 0)), int(glyph.get("yoffset", 0)) - baseline))
+		font.set_glyph_advance(0, face, id, Vector2(int(glyph.get("xadvance", 0)), 0))
+	font.set_meta("eu4_face", face)
+	font.set_meta("eu4_line_height", line_height)
+	_fonts[font_name] = font
+	return font

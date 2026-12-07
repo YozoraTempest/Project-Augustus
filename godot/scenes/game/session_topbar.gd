@@ -2,8 +2,8 @@
 extends Control
 
 # 顶栏挂 topbar.gui 这一个组件。控件树留在组件里，按父子坐标摆，不随窗口放大。
-const GUI_FILE := preload("res://ui/eu4/eu4_gui_file.gd")
-const Eu4Type := preload("res://ui/eu4/eu4_type.gd")
+const GUI_FILE := preload("res://ui/runtime/ui_runtime.gd")
+const Eu4Type := preload("res://ui/runtime/ui_type.gd")
 const CREAM := Color(0.96, 0.91, 0.78)
 const DEBT := Color(0.86, 0.28, 0.24)
 
