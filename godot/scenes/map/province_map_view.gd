@@ -188,8 +188,7 @@ static func _surface_button(directory: String, relative: String, tip: String, gr
 	button.focus_mode = Control.FOCUS_NONE
 	button.tooltip_text = tip
 	button.flat = true
-	var assets = preload("res://ui/eu4/eu4_ui_assets.gd").new()
-	var texture: Texture2D = assets.texture_from_file(directory.path_join(relative))
+	var texture: Texture2D = GameSession.assets.load_texture(directory.path_join(relative))
 	if texture:
 		var shown := texture
 		if texture.get_width() >= texture.get_height() * 2:

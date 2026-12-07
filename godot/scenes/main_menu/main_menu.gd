@@ -5,7 +5,7 @@ extends Control
 const COUNTRY_SELECT := "res://scenes/country_select/country_select.tscn"
 const LOAD_SCENE := preload("res://scenes/launcher/opening_load.tscn")
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
-const GUI_FILE := preload("res://ui/eu4/eu4_gui_file.gd")
+const GUI_FILE := preload("res://ui/runtime/ui_runtime.gd")
 const GAME_SCENE := "res://scenes/game/game.tscn"
 const MAP_SCENE := preload("res://scenes/map/province_map_view.tscn")
 # frontend.gui 整份挂成一个组件。控件留在组件内部，按父子坐标摆，不随窗口放大。
@@ -19,6 +19,7 @@ const FRONTEND_LOOK := Vector3(2958.0, 0.0, 1519.0)
 
 var _loading := false
 var _layout: Control
+var _view: UiView
 
 
 func _ready() -> void:
@@ -112,9 +113,10 @@ func _dress_from_eu4() -> void:
 	# 没有新内容时整张卡片不画。主菜单该显示的底栏和社交按钮留在文件坐标上。
 	gui.set_named_visible("new_content", false)
 	_layout = gui.focus as Control
-	if _layout == null:
+	_view = gui.view
+	if _layout == null or _view == null:
 		return
-	_wire_menu(_layout)
+	_wire_menu()
 
 
 func _show_menu_map() -> void:
@@ -130,42 +132,14 @@ func _show_menu_map() -> void:
 	map_view.frame_frontend_camera.call_deferred(FRONTEND_LOOK, FRONTEND_POS)
 
 
-func _find_named(node: Node, eu4_name: String) -> Node:
-	if node != null and str(node.get_meta("eu4_name", "")) == eu4_name:
-		return node
-	if node == null:
-		return null
-	for child in node.get_children():
-		var found := _find_named(child, eu4_name)
-		if found:
-			return found
-	return null
-
-
-func _wire_menu(node: Node) -> void:
-	if node is BaseButton:
-		var eu4_name := str(node.get_meta("eu4_name", ""))
-		match eu4_name:
-			"single_player_button":
-				node.pressed.connect(_start_game)
-			"multi_player_button":
-				node.pressed.connect(_open_load_dialog)
-			"settings_button":
-				node.pressed.connect(_open_settings)
-			"exit_button":
-				node.pressed.connect(func() -> void: get_tree().quit())
-	for child in node.get_children():
-		_wire_menu(child)
-
+func _wire_menu() -> void:
+	_view.bind_button("single_player_button", _start_game)
+	_view.bind_button("multi_player_button", _open_load_dialog)
+	_view.bind_button("settings_button", _open_settings)
+	_view.bind_button("exit_button", func() -> void: get_tree().quit())
 
 func _set_menu_buttons_disabled(disabled: bool) -> void:
-	_set_named_disabled(host, disabled)
-
-
-func _set_named_disabled(node: Node, disabled: bool) -> void:
-	if node is BaseButton:
-		var eu4_name := str(node.get_meta("eu4_name", ""))
-		if eu4_name in ["single_player_button", "multi_player_button", "settings_button", "exit_button"]:
-			node.disabled = disabled
-	for child in node.get_children():
-		_set_named_disabled(child, disabled)
+	if _view == null:
+		return
+	for name in ["single_player_button", "multi_player_button", "settings_button", "exit_button"]:
+		_view.set_disabled(name, disabled)
