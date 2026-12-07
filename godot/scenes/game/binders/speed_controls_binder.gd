@@ -108,7 +108,7 @@ func _input(event: InputEvent) -> void:
 	var focus := get_viewport().gui_get_focus_owner()
 	if focus is LineEdit or focus is TextEdit:
 		return
-	var node := focus
+	var node: Node = focus
 	while node != null:
 		if node is Window or node is Popup:
 			return
