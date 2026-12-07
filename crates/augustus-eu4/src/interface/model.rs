@@ -16,37 +16,11 @@ impl ContentSource {
     }
 }
 
-/// 单个内容根。后续 DLC 和 Mod 再按优先级覆盖，不在第一版里模拟。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContentMount {
-    pub root: PathBuf,
-    pub priority: i32,
-    pub label: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContentStack {
-    pub mounts: Vec<ContentMount>,
-}
-
-impl ContentStack {
-    pub fn single(root: impl Into<PathBuf>) -> Self {
-        Self {
-            mounts: vec![ContentMount {
-                root: root.into(),
-                priority: 0,
-                label: "base".to_owned(),
-            }],
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiOperator {
     Equal,
     LessThan,
     GreaterThan,
-    /// 保留 jomini 认得、但第一版布局不解释的操作符原文。
     Unknown(String),
 }
 
@@ -174,26 +148,31 @@ pub enum GuiNodeKind {
     ListBox,
     OverlappingElementsBox,
     EditBox,
+    CheckBox,
+    Scrollbar,
     Unknown(String),
 }
 
 impl GuiNodeKind {
     pub fn from_type_key(key: &str) -> Self {
+        let key = key.to_ascii_lowercase();
         // 旧存档对话框写成 eu3dialogtype，和 windowType 是同一类窗口。
         if key.eq_ignore_ascii_case("eu3dialogtype") {
             return Self::Window;
         }
-        match key {
-            "windowType" => Self::Window,
-            "containerWindowType" => Self::ContainerWindow,
-            "guiButtonType" => Self::Button,
-            "iconType" => Self::Icon,
-            "instantTextBoxType" => Self::InstantTextBox,
-            "textBoxType" => Self::TextBox,
-            "gridBoxType" => Self::GridBox,
-            "listboxType" => Self::ListBox,
-            "overlappingElementsBoxType" => Self::OverlappingElementsBox,
-            "editBoxType" => Self::EditBox,
+        match key.as_str() {
+            "windowtype" => Self::Window,
+            "containerwindowtype" => Self::ContainerWindow,
+            "guibuttontype" => Self::Button,
+            "icontype" => Self::Icon,
+            "instanttextboxtype" => Self::InstantTextBox,
+            "textboxtype" => Self::TextBox,
+            "gridboxtype" => Self::GridBox,
+            "listboxtype" => Self::ListBox,
+            "overlappingelementsboxtype" => Self::OverlappingElementsBox,
+            "editboxtype" => Self::EditBox,
+            "checkboxtype" => Self::CheckBox,
+            "scrollbartype" | "extendedscrollbartype" => Self::Scrollbar,
             other => Self::Unknown(other.to_owned()),
         }
     }
@@ -210,6 +189,8 @@ impl GuiNodeKind {
             Self::ListBox => "list_box",
             Self::OverlappingElementsBox => "overlapping_elements_box",
             Self::EditBox => "edit_box",
+            Self::CheckBox => "check_box",
+            Self::Scrollbar => "scrollbar",
             Self::Unknown(_) => "unknown",
         }
     }
@@ -241,6 +222,14 @@ pub struct GuiNode {
     pub always_transparent: Option<bool>,
     pub tooltip: Option<String>,
     pub click_sound: Option<String>,
+    pub clipping: Option<bool>,
+    pub frame: Option<UiScalar>,
+    pub shortcut: Option<String>,
+    pub scale: Option<UiScalar>,
+    pub slot_size: Option<UiVec2>,
+    pub max_slots_horizontal: Option<UiScalar>,
+    pub max_slots_vertical: Option<UiScalar>,
+    pub spacing: Option<UiScalar>,
     pub properties: Vec<UiField>,
     pub children: Vec<GuiNode>,
     pub source: ContentSource,

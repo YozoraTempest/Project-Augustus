@@ -67,7 +67,8 @@ impl Default for InterfaceColors {
 }
 
 pub fn parse_colors_bytes(path: &Path, bytes: &[u8]) -> Result<InterfaceColors, Error> {
-    let tape = TextTape::from_slice(bytes).map_err(|error| Error::invalid(path, error.to_string()))?;
+    let tape =
+        TextTape::from_slice(bytes).map_err(|error| Error::invalid(path, error.to_string()))?;
     let mut context = Context::new(path);
     let fields = value::read_root_fields(&tape, &mut context)?;
     let mut colors = InterfaceColors::new();
@@ -103,10 +104,10 @@ pub(super) fn rgb_from(value: &UiValue) -> Option<Rgb> {
     match value {
         UiValue::Array(items) => channels(items),
         UiValue::Object(fields) => fields.iter().find_map(|field| {
-            if field.key.is_empty() {
-                if let UiValue::Array(items) = &field.value {
-                    return channels(items);
-                }
+            if field.key.is_empty()
+                && let UiValue::Array(items) = &field.value
+            {
+                return channels(items);
             }
             None
         }),
