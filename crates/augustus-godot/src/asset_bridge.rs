@@ -260,7 +260,16 @@ pub(crate) fn load_document(
 ) -> VarDictionary {
     let source = InterfaceSource::open(root);
     let root_path = Path::new(root);
-    let path = normalize_document_path(root_path, relative);
+    let Some(relative_path) = normalize_relative_path(relative) else {
+        return failure("界面路径必须是安全的相对路径".to_owned());
+    };
+    if sessions
+        .first()
+        .is_some_and(|session| session.root != root_path)
+    {
+        sessions.clear();
+    }
+    let path = normalize_document_path(root_path, &relative_path);
     if let Some(session_index) = sessions
         .iter()
         .position(|session| session.root == root_path)
@@ -287,7 +296,7 @@ pub(crate) fn load_document(
         );
         return result;
     }
-    let document = match source.load_gui(relative) {
+    let document = match source.load_gui(&relative_path) {
         Ok(document) => document,
         Err(error) => return failure(error.to_string()),
     };
@@ -514,8 +523,38 @@ fn document_at(sessions: &[UiSession], index: i64) -> Option<&GuiDocument> {
     None
 }
 
-fn normalize_document_path(root: &Path, relative: &str) -> PathBuf {
-    let candidate = root.join(relative.replace('\\', "/"));
+fn normalize_relative_path(relative: &str) -> Option<PathBuf> {
+    let normalized = relative.replace('\\', "/");
+    let has_drive_prefix = normalized.as_bytes().get(1) == Some(&b':')
+        && normalized
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic);
+    let path = Path::new(&normalized);
+    if has_drive_prefix
+        || path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir
+                    | std::path::Component::Prefix(_)
+                    | std::path::Component::RootDir
+            )
+        })
+    {
+        return None;
+    }
+    let mut result = PathBuf::new();
+    for component in path.components() {
+        if let std::path::Component::Normal(value) = component {
+            result.push(value);
+        }
+    }
+    (!result.as_os_str().is_empty()).then_some(result)
+}
+
+fn normalize_document_path(root: &Path, relative: &Path) -> PathBuf {
+    let candidate = root.join(relative);
     std::fs::canonicalize(&candidate).unwrap_or(candidate)
 }
 
@@ -547,20 +586,65 @@ impl<T> AssetCacheCore<T> {
     pub(crate) fn parse_count(&self) -> usize {
         self.parse_count
     }
+
+    pub(crate) fn clear(&mut self) {
+        self.documents.clear();
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::AssetCacheCore;
+    use std::path::Path;
+
+    use super::{AssetCacheCore, normalize_relative_path};
 
     #[test]
     fn repeated_document_requests_are_deduplicated() {
-        let mut cache = AssetCacheCore::default();
+        let mut cache: AssetCacheCore<String> = AssetCacheCore::default();
         for _ in 0..20 {
             let _ =
                 cache.get_or_insert_with("interface/frontend.gui".into(), || "parsed".to_owned());
         }
         assert_eq!(cache.parse_count(), 1);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn distinct_documents_and_normalized_separators_have_stable_entries() {
+        let mut cache: AssetCacheCore<String> = AssetCacheCore::default();
+        let first = normalize_relative_path("interface\\./frontend.gui").expect("safe path");
+        let same = normalize_relative_path("interface/frontend.gui").expect("safe path");
+        let second = normalize_relative_path("interface/ledger.gui").expect("safe path");
+        assert_eq!(first, same);
+        assert_eq!(first, Path::new("interface/frontend.gui"));
+        let _ = cache.get_or_insert_with(first, || "first".to_owned());
+        let _ = cache.get_or_insert_with(same, || "duplicate".to_owned());
+        let _ = cache.get_or_insert_with(second, || "second".to_owned());
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.parse_count(), 2);
+    }
+
+    #[test]
+    fn switching_content_root_clears_old_documents() {
+        let mut cache: AssetCacheCore<String> = AssetCacheCore::default();
+        let path = Path::new("interface/frontend.gui").to_owned();
+        let _ = cache.get_or_insert_with(path.clone(), || "base".to_owned());
+        assert_eq!(cache.len(), 1);
+        cache.clear();
+        let parsed = cache.get_or_insert_with(path, || "mod".to_owned());
+        assert_eq!(parsed, "mod");
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.parse_count(), 2);
+    }
+
+    #[test]
+    fn invalid_or_traversing_paths_are_rejected_without_cache_entries() {
+        let cache: AssetCacheCore<String> = AssetCacheCore::default();
+        assert!(normalize_relative_path("../outside.gui").is_none());
+        assert!(normalize_relative_path("interface/../../outside.gui").is_none());
+        assert!(normalize_relative_path("C:/outside.gui").is_none());
+        assert!(normalize_relative_path("/outside.gui").is_none());
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.parse_count(), 0);
     }
 }
