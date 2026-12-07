@@ -2,6 +2,8 @@
 
 //! 地图资源桥接。地图状态由 AugustusSession 持有，渲染器只缓存 Godot 资源句柄。
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use godot::{classes::ImageTexture, prelude::*};
 
 use crate::session::AugustusSession;
@@ -96,5 +98,104 @@ impl AugustusMapRenderer {
     #[func]
     fn get_province_border_texture(&self) -> Option<Gd<ImageTexture>> {
         self.province_border.clone()
+    }
+}
+
+/// Pure-Rust diff for the small set of army marker data needed by the map.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ArmyMarkerDiff {
+    pub changed: Vec<u32>,
+    pub removed: Vec<u32>,
+}
+
+pub(crate) fn diff_army_markers(
+    previous: &mut BTreeMap<u32, u64>,
+    current: &[(u32, u64)],
+    forced: &BTreeSet<u32>,
+) -> ArmyMarkerDiff {
+    let current_ids: BTreeSet<u32> = current.iter().map(|(id, _)| *id).collect();
+    let changed = current
+        .iter()
+        .filter_map(|(id, fingerprint)| {
+            let changed = previous.get(id).copied() != Some(*fingerprint) || forced.contains(id);
+            previous.insert(*id, *fingerprint);
+            changed.then_some(*id)
+        })
+        .collect();
+    let mut removed = Vec::new();
+    previous.retain(|id, _| {
+        let keep = current_ids.contains(id);
+        if !keep {
+            removed.push(*id);
+        }
+        keep
+    });
+    ArmyMarkerDiff { changed, removed }
+}
+
+pub(crate) fn assign_country_render_ids<'a>(
+    tags: impl IntoIterator<Item = &'a str>,
+) -> BTreeMap<String, u32> {
+    tags.into_iter()
+        .enumerate()
+        .map(|(index, tag)| (tag.to_owned(), index as u32 + 1))
+        .collect()
+}
+
+pub(crate) fn normalize_dirty_provinces(values: &[i64]) -> Option<Vec<u32>> {
+    values
+        .iter()
+        .copied()
+        .map(u32::try_from)
+        .collect::<Result<BTreeSet<_>, _>>()
+        .ok()
+        .map(|ids| ids.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ArmyMarkerDiff, assign_country_render_ids, diff_army_markers, normalize_dirty_provinces,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn marker_diff_only_reports_precise_changes_and_removals() {
+        let mut previous = BTreeMap::from([(1, 10), (2, 20), (3, 30)]);
+        let current = [(1, 10), (2, 21), (4, 40)];
+        let diff = diff_army_markers(&mut previous, &current, &BTreeSet::new());
+        assert_eq!(
+            diff,
+            ArmyMarkerDiff {
+                changed: vec![2, 4],
+                removed: vec![3]
+            }
+        );
+        assert_eq!(previous, BTreeMap::from([(1, 10), (2, 21), (4, 40)]));
+    }
+
+    #[test]
+    fn visible_markers_can_be_forced_even_without_fingerprint_changes() {
+        let mut previous = BTreeMap::from([(1, 10), (2, 20)]);
+        let diff = diff_army_markers(&mut previous, &[(1, 10), (2, 20)], &BTreeSet::from([2]));
+        assert_eq!(diff.changed, vec![2]);
+        assert!(diff.removed.is_empty());
+    }
+
+    #[test]
+    fn country_render_ids_are_one_based_and_follow_tag_order() {
+        let ids = assign_country_render_ids(["AAA", "BBB", "ZZZ"]);
+        assert_eq!(ids["AAA"], 1);
+        assert_eq!(ids["BBB"], 2);
+        assert_eq!(ids["ZZZ"], 3);
+    }
+
+    #[test]
+    fn dirty_provinces_are_sorted_deduplicated_and_reject_invalid_ids() {
+        assert_eq!(
+            normalize_dirty_provinces(&[5, 2, 5, 1]),
+            Some(vec![1, 2, 5])
+        );
+        assert_eq!(normalize_dirty_provinces(&[1, -1]), None);
     }
 }

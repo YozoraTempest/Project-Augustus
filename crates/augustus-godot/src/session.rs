@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
     sync::{Arc, RwLock},
     time::Duration,
@@ -35,7 +35,7 @@ pub(crate) struct AugustusSession {
     simulation: Option<Simulation>,
     game_directory: String,
     // 军队标签的上次指纹。跨日只为变了的军队重建字典。
-    army_marker_fp: HashMap<u32, u64>,
+    army_marker_fp: BTreeMap<u32, u64>,
     shared: Arc<RwLock<SessionSharedState>>,
 }
 
@@ -378,21 +378,27 @@ impl AugustusSession {
             |simulation| simulation.clock().date(),
         );
         let player = self.player_country.clone();
-        let on_screen: HashSet<u32> = visible
+        let on_screen: BTreeSet<u32> = visible
             .iter_shared()
             .filter_map(|id| u32::try_from(id).ok())
             .collect();
+        let current_fingerprints: Vec<_> = world
+            .state()
+            .armies()
+            .values()
+            .map(|army| (army.id(), crate::military::marker_fingerprint(army, date)))
+            .collect();
+        let diff = crate::map_renderer::diff_army_markers(
+            &mut self.army_marker_fp,
+            &current_fingerprints,
+            &on_screen,
+        );
+        let changed: HashSet<u32> = diff.changed.into_iter().collect();
         let mut markers: Array<VarDictionary> = Array::new();
-        let mut seen = HashSet::new();
         for army in world.state().armies().values() {
-            let id = army.id();
-            seen.insert(id);
-            let fingerprint = crate::military::marker_fingerprint(army, date);
-            let changed = self.army_marker_fp.get(&id).copied() != Some(fingerprint);
-            if !changed && !on_screen.contains(&id) {
+            if !changed.contains(&army.id()) {
                 continue;
             }
-            self.army_marker_fp.insert(id, fingerprint);
             markers.push(&crate::military::one_marker(
                 world,
                 army,
@@ -401,13 +407,9 @@ impl AugustusSession {
             ));
         }
         let mut removed = PackedInt64Array::new();
-        self.army_marker_fp.retain(|id, _| {
-            let keep = seen.contains(id);
-            if !keep {
-                removed.push(i64::from(*id));
-            }
-            keep
-        });
+        for id in diff.removed {
+            removed.push(i64::from(id));
+        }
         let mut result = VarDictionary::new();
         result.set("markers", &markers);
         result.set("removed", &removed);
@@ -992,11 +994,7 @@ impl AugustusSession {
 }
 
 fn province_ids(values: &PackedInt64Array) -> Option<Vec<u32>> {
-    let mut ids = Vec::with_capacity(values.len());
-    for value in values.as_slice() {
-        ids.push(u32::try_from(*value).ok()?);
-    }
-    Some(ids)
+    crate::map_renderer::normalize_dirty_provinces(values.as_slice())
 }
 
 fn encode_ids(ids: &[u32]) -> Vec<u8> {
@@ -1005,13 +1003,9 @@ fn encode_ids(ids: &[u32]) -> Vec<u8> {
 }
 
 fn country_render_ids(world: &OpeningWorld) -> BTreeMap<String, u32> {
-    world
-        .state()
-        .countries()
-        .keys()
-        .enumerate()
-        .map(|(index, tag)| (tag.clone(), index as u32 + 1))
-        .collect()
+    crate::map_renderer::assign_country_render_ids(
+        world.state().countries().keys().map(String::as_str),
+    )
 }
 
 fn owner_ids(world: &OpeningWorld, countries: &BTreeMap<String, u32>) -> Vec<u8> {
