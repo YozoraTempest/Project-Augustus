@@ -3,8 +3,8 @@
 //! 把核心世界整理成调试服务使用的 JSON。命令仍调用玩家使用的接口。
 
 use augustus_core::{
-    Army, DayAdvance, GameDate, Money, MonthlyBudget, PeaceSheet, Province, Simulation, UnitKind,
-    War, World, format_warscore_milli,
+    Army, Command, DayAdvance, GameDate, Money, MonthlyBudget, PeaceSheet, Province, Simulation,
+    UnitKind, War, World, format_warscore_milli,
 };
 use serde_json::{Value, json};
 
@@ -163,10 +163,16 @@ pub fn declare_war(
     defender: &str,
     date: GameDate,
 ) -> Result<Value, String> {
-    let id = world
-        .declare_war(player, defender, date)
-        .map_err(|error| error.to_string())?;
-    Ok(json!({ "ok": true, "war_id": id }))
+    world
+        .execute(
+            Command::DeclareWar {
+                attacker: player.to_owned(),
+                defender: defender.to_owned(),
+            },
+            date,
+        )
+        .map_err(|error| format!("{}: {}", error.error_code(), error))?;
+    Ok(json!({ "ok": true }))
 }
 
 pub fn move_army(
@@ -177,15 +183,33 @@ pub fn move_army(
     date: GameDate,
 ) -> Result<Value, String> {
     world
-        .move_army(player, id, destination, date)
-        .map_err(|error| error.to_string())?;
+        .execute(
+            Command::MoveArmy {
+                country: player.to_owned(),
+                army_id: id,
+                destination,
+            },
+            date,
+        )
+        .map_err(|error| format!("{}: {}", error.error_code(), error))?;
     Ok(json!({ "ok": true }))
 }
 
-pub fn stop_army(world: &mut World, player: &str, id: u32) -> Result<Value, String> {
+pub fn stop_army(
+    world: &mut World,
+    player: &str,
+    id: u32,
+    date: GameDate,
+) -> Result<Value, String> {
     world
-        .stop_army(player, id)
-        .map_err(|error| error.to_string())?;
+        .execute(
+            Command::StopArmy {
+                country: player.to_owned(),
+                army_id: id,
+            },
+            date,
+        )
+        .map_err(|error| format!("{}: {}", error.error_code(), error))?;
     Ok(json!({ "ok": true }))
 }
 
@@ -196,8 +220,14 @@ pub fn retreat_army(
     date: GameDate,
 ) -> Result<Value, String> {
     world
-        .retreat_from_battle(player, id, date)
-        .map_err(|error| error.to_string())?;
+        .execute(
+            Command::RetreatArmy {
+                country: player.to_owned(),
+                army_id: id,
+            },
+            date,
+        )
+        .map_err(|error| format!("{}: {}", error.error_code(), error))?;
     Ok(json!({ "ok": true }))
 }
 
@@ -214,8 +244,15 @@ pub fn recruit(
         _ => return Err("请选择步兵或骑兵".to_owned()),
     };
     world
-        .start_recruitment(player, province, kind, date)
-        .map_err(|error| error.to_string())?;
+        .execute(
+            Command::StartRecruitment {
+                country: player.to_owned(),
+                province,
+                kind,
+            },
+            date,
+        )
+        .map_err(|error| format!("{}: {}", error.error_code(), error))?;
     Ok(json!({ "ok": true }))
 }
 
@@ -227,8 +264,15 @@ pub fn cancel_recruitment(
     date: GameDate,
 ) -> Result<Value, String> {
     world
-        .cancel_recruitment(player, province, order_id, date)
-        .map_err(|error| error.to_string())?;
+        .execute(
+            Command::CancelRecruitment {
+                country: player.to_owned(),
+                province,
+                order_id: u64::from(order_id),
+            },
+            date,
+        )
+        .map_err(|error| format!("{}: {}", error.error_code(), error))?;
     Ok(json!({ "ok": true }))
 }
 
@@ -239,10 +283,17 @@ pub fn make_peace(
     provinces: &[u32],
     date: GameDate,
 ) -> Result<Value, String> {
-    let until = world
-        .make_peace(player, enemy, provinces, date)
-        .map_err(|error| error.to_string())?;
-    Ok(json!({ "ok": true, "truce_until": until.to_string() }))
+    world
+        .execute(
+            Command::MakePeace {
+                proposer: player.to_owned(),
+                target: enemy.to_owned(),
+                provinces: provinces.to_owned(),
+            },
+            date,
+        )
+        .map_err(|error| format!("{}: {}", error.error_code(), error))?;
+    Ok(json!({ "ok": true }))
 }
 
 pub fn advance(
@@ -362,7 +413,8 @@ mod tests {
 
     use augustus_core::{
         BuildingDefinition, CombatRules, Country, Development, GameDate, LandConnection,
-        ManpowerRules, MilitaryRules, Money, Province, ProvinceKind, Simulation, World,
+        ManpowerRules, MilitaryRules, Money, Province, ProvinceKind, SaveCodec, SaveCodecError,
+        Simulation, World, SAVE_SCHEMA_VERSION,
     };
 
     use super::{country_report, declare_war, move_army};
@@ -426,6 +478,18 @@ mod tests {
     }
 
     #[test]
+    fn save_codec_rejects_unknown_schema() {
+        let error = SaveCodec::decode_json(br#"{"schema_version":42}"#).unwrap_err();
+        assert!(matches!(
+            error,
+            SaveCodecError::UnsupportedSchemaVersion {
+                found: 42,
+                expected: SAVE_SCHEMA_VERSION
+            }
+        ));
+    }
+
+    #[test]
     fn country_query_and_illegal_commands_do_not_need_eu4_files() {
         let (mut world, simulation) = sample();
         let date = simulation.clock().date();
@@ -436,9 +500,9 @@ mod tests {
         assert!(country_report(&world, "ZZZ", "缺失").is_err());
 
         let error = move_army(&mut world, "AAA", 9, 2, date).unwrap_err();
-        assert_eq!(error, "请选择有效的军队");
+        assert_eq!(error, "movement.unknown_army: unknown army");
         let error = declare_war(&mut world, "AAA", "AAA", date).unwrap_err();
-        assert_eq!(error, "不能向自己宣战");
+        assert_eq!(error, "war.self_target: attacker and defender must differ");
         assert!(world.wars_of("AAA").next().is_none());
     }
 }

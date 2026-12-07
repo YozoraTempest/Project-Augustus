@@ -415,7 +415,7 @@ impl World {
         if self.province_fort_level(id) == 0 {
             return Err(WorldError::InvalidSiege { province: id });
         }
-        let province = self.provinces.get_mut(&id).expect("要塞省份存在");
+        let province = self.provinces.get_mut(&id).expect("core_text");
         province.fort_mothballed = mothballed;
         if mothballed {
             province.garrison = Some(0);
@@ -431,7 +431,7 @@ impl World {
                 continue;
             }
             let permille = province_garrison_permille(self, id);
-            let province = self.provinces.get_mut(&id).expect("要塞省份存在");
+            let province = self.provinces.get_mut(&id).expect("core_text");
             if province.garrison.is_some() {
                 continue;
             }
@@ -476,7 +476,7 @@ impl World {
             let garrison = self
                 .provinces
                 .get_mut(&id)
-                .expect("要塞省份存在")
+                .expect("core_text")
                 .garrison
                 .get_or_insert(0);
             *garrison = garrison.saturating_add(u32::try_from(gain).unwrap_or(u32::MAX));
@@ -502,14 +502,14 @@ impl World {
             self.clear_siege(id);
             return;
         };
-        let owner = self.provinces[&id].owner.clone().expect("要塞省份有所有者");
+        let owner = self.provinces[&id].owner.clone().expect("core_text");
         let men = self.hostile_stopped_men(id, &controller);
         if men.is_empty() {
             self.clear_siege(id);
             return;
         }
         let garrison = self.provinces[&id].garrison.unwrap_or(0);
-        let required = self.siege_required_men(id).expect("要塞省份有所需兵力");
+        let required = self.siege_required_men(id).expect("core_text");
         if garrison < SIEGE_GARRISON_SURRENDER {
             if let Some(side) = self.leading_side(&men, &owner, required) {
                 self.finish_siege(id, &side, date);
@@ -531,7 +531,7 @@ impl World {
             .as_ref()
             .is_some_and(|progress| self.same_war_side(&progress.besieger, &side.lead));
         let previous = if continued {
-            recorded.expect("同一交战方沿用围城")
+            recorded.expect("core_text")
         } else {
             SiegeProgress {
                 besieger: side.lead.clone(),
@@ -547,7 +547,7 @@ impl World {
             self.resolve_siege_phase(id, &side, previous.status, previous.breaches, date);
             return;
         }
-        self.provinces.get_mut(&id).expect("要塞省份存在").siege = Some(SiegeProgress {
+        self.provinces.get_mut(&id).expect("core_text").siege = Some(SiegeProgress {
             besieger: side.lead,
             days,
             status: previous.status,
@@ -584,7 +584,7 @@ impl World {
         }
         let next_breaches = if outcome.result == SiegeRoll::Breach {
             let cap = self.province_garrison_cap(id);
-            let province = self.provinces.get_mut(&id).expect("要塞省份存在");
+            let province = self.provinces.get_mut(&id).expect("core_text");
             let men = province.garrison.unwrap_or(0);
             let left = men.saturating_sub(breach_garrison_loss(men)).min(cap);
             province.garrison = Some(left);
@@ -597,7 +597,7 @@ impl World {
             self.clear_siege(id);
             return;
         }
-        self.provinces.get_mut(&id).expect("要塞省份存在").siege = Some(SiegeProgress {
+        self.provinces.get_mut(&id).expect("core_text").siege = Some(SiegeProgress {
             besieger: side.lead.clone(),
             days: 0,
             status: next_status,
@@ -624,7 +624,7 @@ impl World {
             .collect();
         let mut empty = Vec::new();
         for id in ids {
-            let army = self.military.armies.get_mut(&id).expect("围攻军队存在");
+            let army = self.military.armies.get_mut(&id).expect("core_text");
             army.regiments.retain_mut(|regiment| {
                 regiment.strength = regiment
                     .strength
@@ -672,7 +672,7 @@ impl World {
                 .iter()
                 .copied()
                 .max_by(|left, right| men[*left].cmp(&men[*right]).then_with(|| right.cmp(left)))
-                .expect("一侧至少有一个国家");
+                .expect("core_text");
             let includes_owner = members
                 .iter()
                 .any(|member| *member == owner || self.same_war_side(member, owner));
@@ -690,7 +690,7 @@ impl World {
     }
 
     fn finish_siege(&mut self, id: u32, side: &SiegeSide, date: GameDate) {
-        let owner = self.provinces[&id].owner.clone().expect("要塞省份有所有者");
+        let owner = self.provinces[&id].owner.clone().expect("core_text");
         let next = if side.includes_owner {
             owner
         } else {
@@ -700,10 +700,7 @@ impl World {
         if self.provinces[&id].controller.as_deref() == Some(next.as_str()) {
             return;
         }
-        self.provinces
-            .get_mut(&id)
-            .expect("要塞省份存在")
-            .controller = Some(next.clone());
+        self.provinces.get_mut(&id).expect("core_text").controller = Some(next.clone());
         self.control_changed = true;
         self.cancel_uncontrolled_recruitment(id, &next, date);
     }
@@ -1107,7 +1104,7 @@ mod tests {
             for _ in 0..30 {
                 world.tick_siege(1, date());
             }
-            let progress = world.province_siege(1).expect("围城还在");
+            let progress = world.province_siege(1).expect("core_text");
             assert_eq!(
                 world.province(1).unwrap().controller.as_deref(),
                 Some("AAA")
@@ -1137,7 +1134,7 @@ mod tests {
                 world.tick_siege(1, date());
             }
         }
-        let progress = world.province_siege(1).expect("满三次后围城继续");
+        let progress = world.province_siege(1).expect("core_text");
         assert_eq!(progress.breaches, 3);
         assert_eq!(world.province_garrison(1), Some(frozen));
         assert_eq!(
@@ -1813,7 +1810,7 @@ mod tests {
             .first()
             .unwrap();
         assert_eq!(army.action, "stay");
-        assert_eq!(army.reason, "围攻省份 1");
+        assert_eq!(army.reason, "core_text 1");
 
         world.military.armies.get_mut(&1).unwrap().regiments[0].strength = 2_000;
         let decision = world.direct_war_ai(Some("AAA"), date());
@@ -1824,7 +1821,7 @@ mod tests {
             .armies
             .first()
             .unwrap();
-        assert_ne!(army.reason, "围攻省份 1");
+        assert_ne!(army.reason, "core_text 1");
     }
 
     #[test]

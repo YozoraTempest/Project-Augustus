@@ -48,7 +48,7 @@ impl ArmyMovement {
     }
 
     pub fn destination(&self) -> u32 {
-        self.legs.last().expect("行军路线非空").to
+        self.legs.last().expect("core_text").to
     }
 
     pub fn started_on(&self) -> GameDate {
@@ -56,7 +56,7 @@ impl ArmyMovement {
     }
 
     pub fn arrives_on(&self) -> GameDate {
-        self.legs.last().expect("行军路线非空").arrives_on
+        self.legs.last().expect("core_text").arrives_on
     }
 
     pub fn days_remaining(&self, date: GameDate) -> u32 {
@@ -72,36 +72,59 @@ impl ArmyMovement {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum MovementError {
-    #[error("请选择有效的国家")]
+    #[error("unknown country")]
     UnknownCountry,
-    #[error("请选择有效的军队")]
+    #[error("unknown army")]
     UnknownArmy,
-    #[error("只能指挥本国军队")]
+    #[error("army belongs to another country")]
     NotPlayerArmy,
-    #[error("该军队未在行军")]
+    #[error("army is not moving")]
     NotMoving,
-    #[error("军队已在该省份")]
+    #[error("army is already in the destination province")]
     SameProvince,
-    #[error("只能移动到地图上的陆地省份")]
+    #[error("destination is not an active land province")]
     InvalidDestination,
-    #[error("只能进入本国控制的省份或交战国领土")]
+    #[error("destination is inaccessible")]
     NoAccess,
-    #[error("没有通往目标省份的可通行陆路")]
+    #[error("no traversable land route to destination")]
     NoRoute,
-    #[error("抵达日期超出游戏历法范围")]
+    #[error("arrival date is outside the game calendar")]
     DateOutOfRange,
-    #[error("军队正在交战，不能下达命令")]
+    #[error("army is engaged in battle")]
     InBattle,
-    #[error("军队正在撤退，到达前不能接受命令")]
+    #[error("army is retreating")]
     Retreating,
-    #[error("军队不在战斗中")]
+    #[error("army is not in battle")]
     NotInBattle,
-    #[error("战斗未满十二天，不能主动撤退")]
+    #[error("deliberate retreat is locked before twelve battle days")]
     RetreatLocked,
-    #[error("没有合法的撤退路线")]
+    #[error("no legal retreat route")]
     NoRetreatRoute,
-    #[error("流放军队只能返回本国拥有的省份")]
+    #[error("exiled army must return to an owned province")]
     ExileDestination,
-    #[error("流放军队正在返回，到达前不能取消行军")]
+    #[error("exiled army cannot cancel its return movement")]
     Exiled,
+}
+
+impl MovementError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::UnknownCountry => "movement.unknown_country",
+            Self::UnknownArmy => "movement.unknown_army",
+            Self::NotPlayerArmy => "movement.not_player_army",
+            Self::NotMoving => "movement.not_moving",
+            Self::SameProvince => "movement.same_province",
+            Self::InvalidDestination => "movement.invalid_destination",
+            Self::NoAccess => "movement.no_access",
+            Self::NoRoute => "movement.no_route",
+            Self::DateOutOfRange => "movement.date_out_of_range",
+            Self::InBattle => "movement.in_battle",
+            Self::Retreating => "movement.retreating",
+            Self::NotInBattle => "movement.not_in_battle",
+            Self::RetreatLocked => "movement.retreat_locked",
+            Self::NoRetreatRoute => "movement.no_retreat_route",
+            Self::ExileDestination => "movement.exile_destination",
+            Self::Exiled => "movement.exiled",
+        }
+    }
 }

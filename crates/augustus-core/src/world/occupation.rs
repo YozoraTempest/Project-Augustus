@@ -56,10 +56,7 @@ impl World {
             self.clear_occupation(id);
             return;
         }
-        let owner = self.provinces[&id]
-            .owner
-            .clone()
-            .expect("可占领省份有所有者");
+        let owner = self.provinces[&id].owner.clone().expect("core_text");
         let leading = self.leading_occupier(&men, &owner);
         let recorded = self.provinces[&id].occupation.clone();
         let Some(side) = leading else {
@@ -76,7 +73,7 @@ impl World {
             .as_ref()
             .is_some_and(|progress| self.same_war_side(&progress.occupier, &side.lead));
         let days = if continued {
-            recorded.expect("同一交战方沿用已有进度").days
+            recorded.expect("core_text").days
         } else {
             0
         } + 1;
@@ -84,7 +81,7 @@ impl World {
             self.finish_occupation(id, &side, date);
             return;
         }
-        self.provinces.get_mut(&id).expect("省份存在").occupation = Some(OccupationProgress {
+        self.provinces.get_mut(&id).expect("core_text").occupation = Some(OccupationProgress {
             occupier: side.lead,
             days,
         });
@@ -152,7 +149,7 @@ impl World {
                 .iter()
                 .copied()
                 .max_by(|left, right| men[*left].cmp(&men[*right]).then_with(|| right.cmp(left)))
-                .expect("一侧至少有一个国家");
+                .expect("core_text");
             let includes_owner = members
                 .iter()
                 .any(|member| *member == owner || self.same_war_side(member, owner));
@@ -170,20 +167,17 @@ impl World {
     }
 
     fn finish_occupation(&mut self, id: u32, side: &OccupyingSide, date: GameDate) {
-        let owner = self.provinces[&id]
-            .owner
-            .clone()
-            .expect("可占领省份有所有者");
+        let owner = self.provinces[&id].owner.clone().expect("core_text");
         let next = if side.includes_owner {
             owner
         } else {
             side.lead.clone()
         };
-        self.provinces.get_mut(&id).expect("省份存在").occupation = None;
+        self.provinces.get_mut(&id).expect("core_text").occupation = None;
         if self.provinces[&id].controller.as_deref() == Some(next.as_str()) {
             return;
         }
-        self.provinces.get_mut(&id).expect("省份存在").controller = Some(next.clone());
+        self.provinces.get_mut(&id).expect("core_text").controller = Some(next.clone());
         self.control_changed = true;
         self.cancel_uncontrolled_recruitment(id, &next, date);
     }
@@ -209,7 +203,7 @@ impl World {
             .collect();
         for (country, order_id) in orders.into_iter().rev() {
             self.cancel_recruitment(&country, province, order_id, date)
-                .expect("失去控制时取消尚未交付的招募");
+                .expect("core_text");
         }
     }
 }

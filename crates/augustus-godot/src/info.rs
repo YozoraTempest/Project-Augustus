@@ -238,13 +238,19 @@ pub(crate) fn country_info(
         }
         text(&mut info, "tech_group_name", world.loaded_text(group));
     }
-    let government_name = if let Some(reform) = country.government_reforms.first() {
-        world.loaded_text(reform)
-    } else if let Some(kind) = country.government.as_deref() {
-        world.loaded_text(&format!("{kind}_name"))
-    } else {
-        None
-    };
+    let presentation = world.country_presentation(tag);
+    let government_name = presentation.and_then(|presentation| {
+        presentation
+            .government_reforms
+            .first()
+            .and_then(|reform| world.loaded_text(reform))
+            .or_else(|| {
+                presentation
+                    .government
+                    .as_deref()
+                    .and_then(|kind| world.loaded_text(&format!("{kind}_name")))
+            })
+    });
     text(&mut info, "government_name", government_name);
     if let Some(ruler) = &country.monarch {
         info.set("ruler_name", ruler.name.as_str());
@@ -287,7 +293,9 @@ pub(crate) fn country_info(
     number(&mut info, "development", summary.development);
     info.set("fort_level", i64::from(summary.fort_level));
     let mut diplomacy: Array<VarDictionary> = Array::new();
-    for tie in &country.diplomacy {
+    for tie in presentation.map_or([].as_slice(), |presentation| {
+        presentation.diplomacy.as_slice()
+    }) {
         let Some(relation) = world.loaded_text(&tie.label) else {
             continue;
         };

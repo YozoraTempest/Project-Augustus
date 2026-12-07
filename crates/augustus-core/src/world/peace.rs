@@ -57,16 +57,16 @@ impl World {
         let truce_until =
             truce_expiry(date, cost_milli / 1_000).ok_or(PeaceError::DateOutOfRange)?;
         let reason = if white_peace {
-            format!("白和平可以缔结，停战至 {truce_until} 前")
+            format!("core_text，core_text {truce_until} core_text")
         } else if accepted {
             format!(
-                "可以接受：战争分数 {}，条款 {}，停战至 {truce_until} 前",
+                "core_text：core_text {}，core_text {}，core_text {truce_until} core_text",
                 format_warscore_milli(score.total_milli),
                 format_warscore_milli(cost_milli)
             )
         } else {
             format!(
-                "战争分数不足：现有 {}，条款需要 {}",
+                "core_text：core_text {}，core_text {}",
                 format_warscore_milli(score.total_milli),
                 format_warscore_milli(cost_milli)
             )
@@ -165,7 +165,7 @@ impl World {
         self.war_state
             .active
             .get_mut(&war_id)
-            .expect("战斗所属战争存在")
+            .expect("core_text")
             .record_battle(BattleScore::new(
                 province,
                 on,
@@ -316,7 +316,7 @@ impl World {
             }
             // 已付款的建设继续按完工日建成，不因和约退款。
             if ceded.contains(&id) {
-                let province = self.provinces.get_mut(&id).expect("割让省份存在");
+                let province = self.provinces.get_mut(&id).expect("core_text");
                 province.owner = Some(offerer.clone());
                 province.controller = Some(offerer.clone());
                 province.occupation = None;
@@ -332,14 +332,12 @@ impl World {
                     && (controller.as_deref() == Some(offerer.as_str())
                         || controller.as_deref() == Some(target.as_str()));
                 if held_by_belligerent {
-                    self.provinces
-                        .get_mut(&id)
-                        .expect("归还省份存在")
-                        .controller = Some(owner.clone());
+                    self.provinces.get_mut(&id).expect("core_text").controller =
+                        Some(owner.clone());
                     self.control_changed = true;
                     controllers.push((id, owner));
                 }
-                let province = self.provinces.get_mut(&id).expect("交战省份存在");
+                let province = self.provinces.get_mut(&id).expect("core_text");
                 province.occupation = None;
                 province.siege = None;
             }
@@ -451,11 +449,7 @@ impl World {
                 break;
             }
         }
-        let army = self
-            .military
-            .armies
-            .get_mut(&id)
-            .expect("调整行军的军队存在");
+        let army = self.military.armies.get_mut(&id).expect("core_text");
         if end <= movement.leg_index {
             army.movement = None;
             if army.retreating {
@@ -465,7 +459,7 @@ impl World {
         } else if end < movement.legs.len() {
             army.movement
                 .as_mut()
-                .expect("被截断的行军存在")
+                .expect("core_text")
                 .legs
                 .truncate(end);
         }
@@ -496,11 +490,7 @@ impl World {
             },
         ) {
             Ok(movement) => {
-                let army = self
-                    .military
-                    .armies
-                    .get_mut(&id)
-                    .expect("返回本国的军队存在");
+                let army = self.military.armies.get_mut(&id).expect("core_text");
                 army.movement = Some(movement);
                 army.exiled = true;
                 army.retreating = false;
@@ -886,8 +876,8 @@ mod tests {
             .restore(&world)
         {
             Err(SaveError::InvalidWar) => {}
-            Ok(_) => panic!("重复停战不应读入"),
-            Err(error) => panic!("应为无效战争，实际是 {error}"),
+            Ok(_) => panic!("core_text"),
+            Err(error) => panic!("core_text，core_text {error}"),
         }
     }
 }

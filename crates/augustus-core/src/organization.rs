@@ -12,24 +12,41 @@ pub struct ArmyDisbandQuote {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ArmyOrganizationError {
-    #[error("请选择有效的国家")]
+    #[error("unknown country")]
     UnknownCountry,
-    #[error("请选择有效的军队")]
+    #[error("unknown army")]
     UnknownArmy,
-    #[error("只能操作本国军队")]
+    #[error("army belongs to another country")]
     NotPlayerArmy,
-    #[error("请先让军队驻扎")]
+    #[error("army must be stationary")]
     ArmyMoving,
-    #[error("军队正在交战，不能编组")]
+    #[error("army is engaged in battle")]
     InBattle,
-    #[error("只能合并驻扎在同一省份的军队")]
+    #[error("armies must be stationary in the same province")]
     DifferentProvince,
-    #[error("请选择要合并的军队")]
+    #[error("no source armies selected")]
     NothingToMerge,
-    #[error("合并列表不能包含重复军队或当前军队")]
+    #[error("merge list contains a duplicate or target army")]
     DuplicateArmy,
-    #[error("拆分数量必须至少为 1 团，且原军队至少保留 1 团")]
+    #[error("split count must leave at least one regiment in the original army")]
     InvalidRegimentCount,
-    #[error("军队编号已用尽")]
+    #[error("army identifier limit reached")]
     ArmyLimit,
+}
+
+impl ArmyOrganizationError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::UnknownCountry => "organization.unknown_country",
+            Self::UnknownArmy => "organization.unknown_army",
+            Self::NotPlayerArmy => "organization.not_player_army",
+            Self::ArmyMoving => "organization.army_moving",
+            Self::InBattle => "organization.in_battle",
+            Self::DifferentProvince => "organization.different_province",
+            Self::NothingToMerge => "organization.nothing_to_merge",
+            Self::DuplicateArmy => "organization.duplicate_army",
+            Self::InvalidRegimentCount => "organization.invalid_regiment_count",
+            Self::ArmyLimit => "organization.army_limit",
+        }
+    }
 }

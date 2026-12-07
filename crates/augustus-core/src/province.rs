@@ -87,14 +87,14 @@ pub enum SiegeRoll {
 impl SiegeRoll {
     pub fn label(self) -> &'static str {
         match self {
-            Self::StatusQuo => "没有变化",
-            Self::SuppliesShortage => "补给短缺",
-            Self::FoodShortage => "食物短缺",
-            Self::WaterShortage => "饮水短缺",
-            Self::DefendersDesert => "守军逃亡",
-            Self::Disease => "疾病爆发",
-            Self::Surrender => "投降",
-            Self::Breach => "破墙",
+            Self::StatusQuo => "core_text",
+            Self::SuppliesShortage => "core_text",
+            Self::FoodShortage => "core_text",
+            Self::WaterShortage => "core_text",
+            Self::DefendersDesert => "core_text",
+            Self::Disease => "core_text",
+            Self::Surrender => "core_text",
+            Self::Breach => "core_text",
         }
     }
 }

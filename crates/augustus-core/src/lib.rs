@@ -4,6 +4,7 @@
 
 mod building;
 mod combat;
+mod command;
 mod country;
 mod economy;
 mod manpower;
@@ -24,7 +25,9 @@ pub use combat::{
     Battle, BattleOutcome, BattleReport, CombatRules, CountryMilitary, UNSET_MORALE, UnitCombat,
     UnitPips,
 };
-pub use country::{Country, CourtPerson, DiplomaticTie};
+pub use country::{Country, CourtPerson};
+
+pub use command::{Command, CommandError, CommandOutcome};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{
@@ -41,7 +44,10 @@ pub use province::{
     SiegeRoll,
 };
 pub use rust_decimal::Decimal as Money;
-pub use save::{RestoredGame, SaveError, SavedGame};
+pub use save::{
+    RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SaveError,
+    SavedGame,
+};
 pub use simulation::{DayAdvance, Simulation};
 pub use time::{GameClock, GameDate, GameSpeed};
 pub(crate) use war::WarState;

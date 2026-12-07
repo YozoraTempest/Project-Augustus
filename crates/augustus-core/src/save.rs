@@ -1,31 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
 
 use crate::{
     Country, GameClock, GameDate, GameSpeed, MilitaryState, Province, Simulation, WarState, World,
     WorldError,
 };
 
-/// 只保存可变模拟状态；地图、建筑规则和本地化仍从游戏内容载入。
+/// Save schema version used by every core save envelope.
+pub const SAVE_SCHEMA_VERSION: u32 = 1;
+
 #[derive(Debug, Serialize, Deserialize)]
+pub struct SaveEnvelope {
+    pub schema_version: u32,
+    pub module_id: String,
+    pub content_root: String,
+    pub opening_date: GameDate,
+    pub game: SavedGame,
+}
+
+pub struct SaveCodec;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SaveCodecError {
+    #[error("unsupported save schema version {found}, expected {expected}")]
+    UnsupportedSchemaVersion { found: u32, expected: u32 },
+    #[error("failed to encode save envelope: {0}")]
+    Encode(#[from] serde_json::Error),
+    #[error("failed to decode save envelope: {0}")]
+    Decode(serde_json::Error),
+    #[error("failed to {operation} save file: {source}")]
+    Io {
+        operation: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
     player_country: String,
     clock: SavedClock,
     countries: Vec<Country>,
     provinces: BTreeMap<u32, Province>,
     military: MilitaryState,
-    // 旧档没有战争字段，读入后视为尚未宣战。
     #[serde(default)]
     wars: WarState,
-    /// 第 10 版之前没有分国军事配置。读入后沿用统一兵种，不按各国科技重算。
-    #[serde(default)]
-    uses_unified_military: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedClock {
     date: GameDate,
     speed: u32,
@@ -41,19 +67,19 @@ pub struct RestoredGame {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
-    #[error("存档与当前游戏内容的国家或省份定义不一致")]
+    #[error("save content is incompatible with current country or province definitions")]
     IncompatibleContent,
-    #[error("存档中的玩家国家不存在")]
+    #[error("save player country does not exist")]
     UnknownPlayer,
-    #[error("存档中的游戏速度或日内进度无效")]
+    #[error("save clock speed or intra-day progress is invalid")]
     InvalidClock,
-    #[error("省份 {0} 的建设项目无效")]
+    #[error("save construction state is invalid for province {0}")]
     InvalidConstruction(u32),
-    #[error("存档中的军队、行军、招募项目或军队编号无效")]
+    #[error("save military, movement, recruitment, or army identifiers are invalid")]
     InvalidMilitary,
-    #[error("存档中的战争状态无效")]
+    #[error("save war state is invalid")]
     InvalidWar,
-    #[error("存档中的世界状态无效：{0}")]
+    #[error("save world state is invalid: {0}")]
     InvalidWorld(#[from] WorldError),
 }
 
@@ -71,7 +97,6 @@ impl SavedGame {
             provinces: world.provinces().clone(),
             military: world.military().clone(),
             wars: world.clone_wars(),
-            uses_unified_military: false,
         }
     }
 
@@ -81,10 +106,6 @@ impl SavedGame {
             .filter(|_| self.clock.progress_nanos < 1_000_000_000)
             .ok_or(SaveError::InvalidClock)?;
         let mut world = content.restore_state(self.countries, self.provinces, self.clock.date)?;
-        // 旧档的战斗按保存时的统一配置继续，不按各国科技重算已部署的战线。
-        if self.uses_unified_military {
-            world.apply_unified_military();
-        }
         // 行军是否合法依赖战争关系，必须先恢复战争。
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_military(self.military, self.clock.date)?;
@@ -100,5 +121,163 @@ impl SavedGame {
             )),
             world,
         })
+    }
+}
+
+impl SaveCodecError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::UnsupportedSchemaVersion { .. } => "save.unsupported_schema_version",
+            Self::Encode(_) => "save.encode_failed",
+            Self::Decode(_) => "save.decode_failed",
+            Self::Io { operation, .. } => match *operation {
+                "read" => "save.read_failed",
+                "write" => "save.write_failed",
+                "sync" => "save.sync_failed",
+                "replace" => "save.replace_failed",
+                _ => "save.io_failed",
+            },
+        }
+    }
+}
+
+impl SaveCodec {
+    pub fn encode_json(envelope: &SaveEnvelope) -> Result<Vec<u8>, SaveCodecError> {
+        ensure_schema_version(envelope.schema_version)?;
+        serde_json::to_vec_pretty(envelope).map_err(SaveCodecError::Encode)
+    }
+
+    pub fn decode_json(bytes: &[u8]) -> Result<SaveEnvelope, SaveCodecError> {
+        #[derive(Deserialize)]
+        struct Header {
+            schema_version: u32,
+        }
+        let header: Header = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
+        ensure_schema_version(header.schema_version)?;
+        serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)
+    }
+
+    pub fn write_atomic(path: &Path, envelope: &SaveEnvelope) -> Result<(), SaveCodecError> {
+        let bytes = Self::encode_json(envelope)?;
+        let directory = path.parent().ok_or_else(|| SaveCodecError::Io {
+            operation: "write",
+            source: std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "save path has no parent",
+            ),
+        })?;
+        let mut pending =
+            NamedTempFile::new_in(directory).map_err(|source| SaveCodecError::Io {
+                operation: "write",
+                source,
+            })?;
+        use std::io::Write;
+        pending
+            .write_all(&bytes)
+            .map_err(|source| SaveCodecError::Io {
+                operation: "write",
+                source,
+            })?;
+        pending
+            .as_file()
+            .sync_all()
+            .map_err(|source| SaveCodecError::Io {
+                operation: "sync",
+                source,
+            })?;
+        pending.persist(path).map_err(|error| SaveCodecError::Io {
+            operation: "replace",
+            source: error.error,
+        })?;
+        Ok(())
+    }
+
+    pub fn read_file(path: &Path) -> Result<SaveEnvelope, SaveCodecError> {
+        let bytes = fs::read(path).map_err(|source| SaveCodecError::Io {
+            operation: "read",
+            source,
+        })?;
+        Self::decode_json(&bytes)
+    }
+}
+
+fn ensure_schema_version(found: u32) -> Result<(), SaveCodecError> {
+    if found != SAVE_SCHEMA_VERSION {
+        return Err(SaveCodecError::UnsupportedSchemaVersion {
+            found,
+            expected: SAVE_SCHEMA_VERSION,
+        });
+    }
+    Ok(())
+}
+
+impl SaveError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::IncompatibleContent => "save.incompatible_content",
+            Self::UnknownPlayer => "save.unknown_player",
+            Self::InvalidClock => "save.invalid_clock",
+            Self::InvalidConstruction(_) => "save.invalid_construction",
+            Self::InvalidMilitary => "save.invalid_military",
+            Self::InvalidWar => "save.invalid_war",
+            Self::InvalidWorld(_) => "save.invalid_world",
+        }
+    }
+}
+
+#[cfg(test)]
+mod codec_tests {
+    use std::{collections::BTreeMap, fs};
+
+    use super::{
+        SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SavedClock, SavedGame,
+    };
+    use crate::{GameDate, MilitaryState, WarState};
+
+    fn envelope() -> SaveEnvelope {
+        SaveEnvelope {
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "eu4".to_owned(),
+            content_root: "content".to_owned(),
+            opening_date: GameDate::new(1444, 11, 11).unwrap(),
+            game: SavedGame {
+                player_country: "AAA".to_owned(),
+                clock: SavedClock {
+                    date: GameDate::new(1444, 11, 11).unwrap(),
+                    speed: 1,
+                    progress_nanos: 0,
+                },
+                countries: Vec::new(),
+                provinces: BTreeMap::new(),
+                military: MilitaryState::default(),
+                wars: WarState::default(),
+            },
+        }
+    }
+
+    #[test]
+    fn v1_json_and_atomic_file_round_trip() {
+        let envelope = envelope();
+        let bytes = SaveCodec::encode_json(&envelope).unwrap();
+        let decoded = SaveCodec::decode_json(&bytes).unwrap();
+        assert_eq!(SaveCodec::encode_json(&decoded).unwrap(), bytes);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("save.json");
+        SaveCodec::write_atomic(&path, &envelope).unwrap();
+        let from_file = SaveCodec::read_file(&path).unwrap();
+        assert_eq!(SaveCodec::encode_json(&from_file).unwrap(), bytes);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_non_v1_schema_before_decoding_payload() {
+        let error = SaveCodec::decode_json(br#"{"schema_version":9}"#).unwrap_err();
+        assert!(matches!(
+            error,
+            SaveCodecError::UnsupportedSchemaVersion {
+                found: 9,
+                expected: SAVE_SCHEMA_VERSION
+            }
+        ));
     }
 }

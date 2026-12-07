@@ -94,10 +94,10 @@ impl World {
             completes_on: date
                 .checked_add_months(definition.months)
                 .ok_or(ConstructionError::DateOutOfRange)?,
-            monthly_tax_before: self.province_monthly_tax(id).expect("有效领土具备税收"),
+            monthly_tax_before: self.province_monthly_tax(id).expect("core_text"),
             monthly_tax_after: self
                 .province_monthly_tax_after_building(id, building)
-                .expect("有效建筑可以预览税收"),
+                .expect("core_text"),
         })
     }
 
@@ -111,13 +111,10 @@ impl World {
         let quote = self.quote_construction(country, id, building, date)?;
         self.countries
             .get_mut(country)
-            .expect("建造国家已注册")
+            .expect("core_text")
             .finances
             .spend(quote.cost);
-        self.provinces
-            .get_mut(&id)
-            .expect("建造省份已存在")
-            .construction = Some(Construction {
+        self.provinces.get_mut(&id).expect("core_text").construction = Some(Construction {
             building: building.to_owned(),
             country: country.to_owned(),
             started_on: date,
@@ -129,13 +126,13 @@ impl World {
     /// 已付款的建设不因失去控制而取消或退款，仍按完工日建成。
     pub(crate) fn complete_constructions(&mut self, date: GameDate) {
         for id in &self.active_provinces {
-            let province = self.provinces.get_mut(id).expect("有效省份具有定义");
+            let province = self.provinces.get_mut(id).expect("core_text");
             if province
                 .construction
                 .as_ref()
                 .is_some_and(|project| project.completes_on <= date)
             {
-                let project = province.construction.take().expect("建设项目已到期");
+                let project = province.construction.take().expect("core_text");
                 province.buildings.insert(project.building);
                 remove_obsolete(province, &self.buildings);
             }

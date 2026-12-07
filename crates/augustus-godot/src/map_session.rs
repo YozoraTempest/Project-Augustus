@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use augustus_core::{GameSpeed, ProvinceKind, SavedGame, Simulation};
+use augustus_core::{Command, CommandOutcome, GameSpeed, ProvinceKind, SavedGame, Simulation};
 use augustus_eu4::world::{OpeningWorld, START_DATE};
 use godot::{
     classes::{Image, ImageTexture, image::Format},
@@ -205,14 +205,17 @@ impl AugustusMap {
         let Ok(id) = u32::try_from(id) else {
             return "请选择有效的省份".into();
         };
-        match world.state_mut().start_construction(
-            country,
-            id,
-            &building.to_string(),
-            simulation.clock().date(),
-        ) {
-            Ok(()) => GString::new(),
-            Err(error) => error.to_string().as_str().into(),
+        let command = Command::StartConstruction {
+            country: country.clone(),
+            province: id,
+            building: building.to_string(),
+        };
+        match world
+            .state_mut()
+            .execute(command, simulation.clock().date())
+        {
+            Ok(_) => GString::new(),
+            Err(error) => crate::error_text::command(&error).as_str().into(),
         }
     }
 
@@ -234,14 +237,17 @@ impl AugustusMap {
         let Some(kind) = crate::military::parse_unit_kind(kind.to_string().as_str()) else {
             return "请选择有效的兵种".into();
         };
-        match world.state_mut().start_recruitment(
-            country,
+        let command = Command::StartRecruitment {
+            country: country.clone(),
             province,
             kind,
-            simulation.clock().date(),
-        ) {
-            Ok(()) => GString::new(),
-            Err(error) => error.to_string().as_str().into(),
+        };
+        match world
+            .state_mut()
+            .execute(command, simulation.clock().date())
+        {
+            Ok(_) => GString::new(),
+            Err(error) => crate::error_text::command(&error).as_str().into(),
         }
     }
 
@@ -298,14 +304,17 @@ impl AugustusMap {
         else {
             return "请选择有效的招募订单".into();
         };
-        match world.state_mut().cancel_recruitment(
-            country,
+        let command = Command::CancelRecruitment {
+            country: country.clone(),
             province,
-            order_id,
-            simulation.clock().date(),
-        ) {
+            order_id: u64::from(order_id),
+        };
+        match world
+            .state_mut()
+            .execute(command, simulation.clock().date())
+        {
             Ok(_) => GString::new(),
-            Err(error) => error.to_string().as_str().into(),
+            Err(error) => crate::error_text::command(&error).as_str().into(),
         }
     }
 
@@ -377,12 +386,17 @@ impl AugustusMap {
         let (Ok(id), Ok(destination)) = (u32::try_from(id), u32::try_from(destination)) else {
             return "请选择有效的军队和目标省份".into();
         };
+        let command = Command::MoveArmy {
+            country: country.clone(),
+            army_id: id,
+            destination,
+        };
         match world
             .state_mut()
-            .move_army(country, id, destination, simulation.clock().date())
+            .execute(command, simulation.clock().date())
         {
-            Ok(()) => GString::new(),
-            Err(error) => error.to_string().as_str().into(),
+            Ok(_) => GString::new(),
+            Err(error) => crate::error_text::command(&error).as_str().into(),
         }
     }
 
@@ -396,12 +410,16 @@ impl AugustusMap {
         let Ok(id) = u32::try_from(id) else {
             return "请选择有效的军队".into();
         };
+        let command = Command::RetreatArmy {
+            country: country.clone(),
+            army_id: id,
+        };
         match world
             .state_mut()
-            .retreat_from_battle(country, id, simulation.clock().date())
+            .execute(command, simulation.clock().date())
         {
-            Ok(()) => GString::new(),
-            Err(error) => error.to_string().as_str().into(),
+            Ok(_) => GString::new(),
+            Err(error) => crate::error_text::command(&error).as_str().into(),
         }
     }
 
@@ -413,9 +431,16 @@ impl AugustusMap {
         let Ok(id) = u32::try_from(id) else {
             return "请选择有效的军队".into();
         };
-        match world.state_mut().stop_army(country, id) {
-            Ok(()) => GString::new(),
-            Err(error) => error.to_string().as_str().into(),
+        let command = Command::StopArmy {
+            country: country.clone(),
+            army_id: id,
+        };
+        match {
+            let date = world.start_date();
+            world.state_mut().execute(command, date)
+        } {
+            Ok(_) => GString::new(),
+            Err(error) => crate::error_text::command(&error).as_str().into(),
         }
     }
 
@@ -443,9 +468,16 @@ impl AugustusMap {
         let Ok(id) = u32::try_from(id) else {
             return "请选择有效的军队".into();
         };
-        match world.state_mut().disband_army(country, id) {
+        let command = Command::DisbandArmy {
+            country: country.clone(),
+            army_id: id,
+        };
+        match {
+            let date = world.start_date();
+            world.state_mut().execute(command, date)
+        } {
             Ok(_) => GString::new(),
-            Err(error) => error.to_string().as_str().into(),
+            Err(error) => crate::error_text::command(&error).as_str().into(),
         }
     }
 
@@ -471,9 +503,17 @@ impl AugustusMap {
         let (Ok(target), Ok(sources)) = (u32::try_from(target), sources) else {
             return "请选择有效的军队".into();
         };
-        match world.state_mut().merge_armies(country, target, &sources) {
-            Ok(()) => GString::new(),
-            Err(error) => error.to_string().as_str().into(),
+        let command = Command::MergeArmies {
+            country: country.clone(),
+            target,
+            sources,
+        };
+        match {
+            let date = world.start_date();
+            world.state_mut().execute(command, date)
+        } {
+            Ok(_) => GString::new(),
+            Err(error) => crate::error_text::command(&error).as_str().into(),
         }
     }
 
@@ -485,10 +525,19 @@ impl AugustusMap {
             };
             let id = u32::try_from(id).map_err(|_| "请选择有效的军队".to_owned())?;
             let count = usize::try_from(count).map_err(|_| "请选择有效的团数".to_owned())?;
-            world
-                .state_mut()
-                .split_army(country, id, count)
-                .map_err(|error| error.to_string())
+            let command = Command::SplitArmy {
+                country: country.clone(),
+                army_id: id,
+                count,
+            };
+            match {
+                let date = world.start_date();
+                world.state_mut().execute(command, date)
+            } {
+                Ok(CommandOutcome::ArmySplit { new_army_id }) => Ok(new_army_id),
+                Ok(CommandOutcome::Applied) => Err("军队拆分结果无效".to_owned()),
+                Err(error) => Err(crate::error_text::command(&error)),
+            }
         })();
         crate::organization::split_result(result)
     }
@@ -611,14 +660,18 @@ impl AugustusMap {
         else {
             return "请先开始游戏".into();
         };
-        let changed =
-            match world
-                .state_mut()
-                .make_peace(offerer, &tag, &provinces, simulation.clock().date())
-            {
-                Ok(_) => world.state_mut().take_control_changed(),
-                Err(error) => return error.to_string().as_str().into(),
-            };
+        let command = Command::MakePeace {
+            proposer: offerer.clone(),
+            target: tag,
+            provinces,
+        };
+        let changed = match world
+            .state_mut()
+            .execute(command, simulation.clock().date())
+        {
+            Ok(_) => world.state_mut().take_control_changed(),
+            Err(error) => return crate::error_text::command(&error).as_str().into(),
+        };
         if changed {
             self.refresh_political_texture();
             self.refresh_owner_texture();
@@ -634,12 +687,16 @@ impl AugustusMap {
         else {
             return "请先开始游戏".into();
         };
+        let command = Command::DeclareWar {
+            attacker: attacker.clone(),
+            defender,
+        };
         match world
             .state_mut()
-            .declare_war(attacker, &defender, simulation.clock().date())
+            .execute(command, simulation.clock().date())
         {
             Ok(_) => GString::new(),
-            Err(error) => error.to_string().as_str().into(),
+            Err(error) => crate::error_text::command(&error).as_str().into(),
         }
     }
 
@@ -750,7 +807,9 @@ impl AugustusMap {
     #[func]
     fn resolve_interface_color(&self, name: GString) -> VarDictionary {
         let mut color = VarDictionary::new();
-        if let Some(rgb) = crate::interface::resolve_color(&self.ui_sessions, name.to_string().as_str()) {
+        if let Some(rgb) =
+            crate::interface::resolve_color(&self.ui_sessions, name.to_string().as_str())
+        {
             color.set("r", i64::from(rgb.r));
             color.set("g", i64::from(rgb.g));
             color.set("b", i64::from(rgb.b));

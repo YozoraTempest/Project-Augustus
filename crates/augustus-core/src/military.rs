@@ -164,7 +164,7 @@ impl Army {
             .iter()
             .map(|regiment| rules.speed(regiment.kind))
             .min()
-            .expect("军队至少有一个团")
+            .expect("core_text")
     }
 }
 
@@ -266,9 +266,7 @@ impl MilitaryRules {
         if duration <= Money::ZERO {
             return 1;
         }
-        u32::try_from(duration.ceil())
-            .expect("招募天数在支持范围内")
-            .max(1)
+        u32::try_from(duration.ceil()).expect("core_text").max(1)
     }
 
     pub fn speed(&self, kind: UnitKind) -> Money {
@@ -287,7 +285,7 @@ impl MilitaryRules {
 
     /// 地图距离除以兵种速度，向上取整为完整游戏日。
     pub fn travel_days(distance: u32, speed: Money) -> u32 {
-        u32::try_from((Money::from(distance) / speed).ceil()).expect("行军天数在支持范围内")
+        u32::try_from((Money::from(distance) / speed).ceil()).expect("core_text")
     }
 
     /// 年维护费使用兵种基础费用，不乘招募报价的修正。
@@ -394,31 +392,33 @@ impl Default for MilitaryState {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RecruitmentError {
-    #[error("请选择有效的国家")]
+    #[error("unknown country")]
     UnknownCountry,
-    #[error("只能在地图上的陆地省份招募")]
+    #[error("recruitment requires an active land province")]
     InvalidProvince,
-    #[error("只能在本国拥有并控制的省份招募")]
+    #[error("recruitment requires an owned and controlled province")]
     NotOwnedAndControlled,
-    #[error("该省份已有其他国家的招募")]
+    #[error("province has another country's recruitment queue")]
     ForeignQueue,
-    #[error("该省份没有正在进行的招募")]
+    #[error("province has no active recruitment")]
     NotRecruiting,
-    #[error("找不到该招募订单")]
+    #[error("recruitment order was not found")]
     UnknownOrder,
-    #[error("只能取消本国的招募")]
+    #[error("recruitment belongs to another country")]
     NotPlayerRecruitment,
-    #[error("该招募已完成，无法取消")]
+    #[error("recruitment is already complete")]
     RecruitmentNotActive,
-    #[error("国库不足，需要 {cost} 金币，当前有 {available} 金币")]
+    #[error("insufficient treasury: required {cost}, available {available}")]
     InsufficientFunds { cost: Money, available: Money },
-    #[error("人力不足，需要 {cost} 人，当前可用 {available} 人")]
+    #[error("insufficient manpower: required {cost}, available {available}")]
     InsufficientManpower { cost: u64, available: u64 },
-    #[error("招募完成日期超出游戏历法范围")]
+    #[error("recruitment completion date is outside the game calendar")]
     DateOutOfRange,
-    #[error("军队编号已用尽")]
+    #[error("army identifier limit reached")]
     ArmyLimit,
-    #[error("{country} 的兵种组 {group} 在军事科技 {level} 没有可用{kind}")]
+    #[error(
+        "country {country} has no available {kind} unit in group {group} at technology level {level}"
+    )]
     NoUnit {
         country: String,
         group: String,
@@ -452,4 +452,24 @@ where
             )
         })
         .collect())
+}
+
+impl RecruitmentError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::UnknownCountry => "recruitment.unknown_country",
+            Self::InvalidProvince => "recruitment.invalid_province",
+            Self::NotOwnedAndControlled => "recruitment.not_owned_and_controlled",
+            Self::ForeignQueue => "recruitment.foreign_queue",
+            Self::NotRecruiting => "recruitment.not_recruiting",
+            Self::UnknownOrder => "recruitment.unknown_order",
+            Self::NotPlayerRecruitment => "recruitment.not_player_recruitment",
+            Self::RecruitmentNotActive => "recruitment.not_active",
+            Self::InsufficientFunds { .. } => "recruitment.insufficient_funds",
+            Self::InsufficientManpower { .. } => "recruitment.insufficient_manpower",
+            Self::DateOutOfRange => "recruitment.date_out_of_range",
+            Self::ArmyLimit => "recruitment.army_limit",
+            Self::NoUnit { .. } => "recruitment.no_unit",
+        }
+    }
 }

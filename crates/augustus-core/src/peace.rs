@@ -126,7 +126,7 @@ pub struct ViewerBattle {
 impl WarScoreView {
     pub fn summary_text(&self) -> String {
         format!(
-            "战争分数 {}（上限 ±{}）",
+            "core_text {}（core_text ±{}）",
             format_warscore_milli(self.total_milli),
             MAX_WARSCORE
         )
@@ -134,17 +134,17 @@ impl WarScoreView {
 
     pub fn battle_text(&self) -> String {
         let mut lines = vec![format!(
-            "战斗 {}（合计 {}，上限 ±{}）",
+            "core_text {}（core_text {}，core_text ±{}）",
             format_warscore_milli(self.battle_milli),
             format_warscore_milli(self.battle_unclamped_milli),
             MAX_BATTLE_WARSCORE
         )];
         if self.battles.is_empty() {
-            lines.push("尚无已结束的战斗".to_owned());
+            lines.push("core_text".to_owned());
         }
         for battle in &self.battles {
             lines.push(format!(
-                "{} 省份 {}：{} 损失 {} 人，{}",
+                "{} core_text {}：{} core_text {} core_text，{}",
                 battle.on,
                 battle.province,
                 battle.loser,
@@ -157,7 +157,7 @@ impl WarScoreView {
 
     pub fn occupation_text(&self) -> String {
         format!(
-            "占领 {}：已占对方发展度 {}/{}，对方占我方 {}/{}",
+            "core_text {}：core_text {}/{}，core_text {}/{}",
             format_warscore_milli(self.occupation_milli),
             self.occupied_enemy_development,
             self.enemy_development,
@@ -181,15 +181,15 @@ impl ProvinceCost {
     pub fn cost_text(&self) -> String {
         let mut notes = Vec::new();
         if self.capital {
-            notes.push("首都");
+            notes.push("core_text");
         }
         notes.push(if self.controlled_by_offerer {
-            "已控制"
+            "controlled"
         } else {
-            "未控制"
+            "uncontrolled"
         });
         format!(
-            "发展度 {} · 费用 {} · {}",
+            "core_text {} · core_text {} · {}",
             self.development,
             format_warscore_milli(self.cost_milli),
             notes.join("，")
@@ -218,15 +218,15 @@ pub struct PeaceSheet {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PeaceError {
-    #[error("请选择有效的国家")]
+    #[error("unknown country")]
     UnknownCountry,
-    #[error("双方没有进行中的战争")]
+    #[error("countries are not at war")]
     NotAtWar,
-    #[error("只能割让对方拥有的陆地省份")]
+    #[error("cession must target an owned land province of the opponent")]
     NotCession,
-    #[error("战争分数不足：现有 {score}，条款需要 {cost}")]
+    #[error("insufficient war score: current {score}, required {cost}")]
     InsufficientScore { score: String, cost: String },
-    #[error("停战日期超出游戏历法范围")]
+    #[error("truce date is outside the game calendar")]
     DateOutOfRange,
 }
 
@@ -269,5 +269,17 @@ mod tests {
         let signed = GameDate::new(1444, 11, 11).unwrap();
         assert_eq!(truce_expiry(signed, 0), GameDate::new(1449, 12, 2));
         assert_eq!(truce_expiry(signed, 100), GameDate::new(1459, 12, 2));
+    }
+}
+
+impl PeaceError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::UnknownCountry => "peace.unknown_country",
+            Self::NotAtWar => "peace.not_at_war",
+            Self::NotCession => "peace.not_cession",
+            Self::InsufficientScore { .. } => "peace.insufficient_score",
+            Self::DateOutOfRange => "peace.date_out_of_range",
+        }
     }
 }

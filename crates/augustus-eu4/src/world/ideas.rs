@@ -118,8 +118,16 @@ pub(super) fn load(
             tag: country.tag(),
             culture: country.primary_culture.as_deref(),
             religion: country.religion.as_deref(),
-            government: country.government.as_deref(),
-            reforms: &country.government_reforms,
+            government: history
+                .presentations
+                .get(country.tag())
+                .and_then(|presentation| presentation.government.as_deref()),
+            reforms: history
+                .presentations
+                .get(country.tag())
+                .map_or(&[][..], |presentation| {
+                    presentation.government_reforms.as_slice()
+                }),
             technology_group: history
                 .groups
                 .get(country.tag())
@@ -530,6 +538,7 @@ mod tests {
             conflicts: BTreeSet::new(),
             groups: BTreeMap::new(),
             flags: BTreeMap::new(),
+            presentations: BTreeMap::new(),
         };
         let ideas = load(&ContentRoot::new(&root), &countries, &history).unwrap();
         let mut flags = BTreeMap::new();
@@ -540,6 +549,7 @@ mod tests {
             conflicts: BTreeSet::new(),
             groups: BTreeMap::new(),
             flags,
+            presentations: BTreeMap::new(),
         };
         let with_flag = load(&ContentRoot::new(&root), &countries, &flagged).unwrap();
         let _ = fs::remove_dir_all(&root);
@@ -557,11 +567,35 @@ mod tests {
             ]
         );
         assert_eq!(group.ideas[0].id, "millets");
-        assert!(ideas.get("LIT").is_some_and(|group| group.id == "LIT_ideas"));
-        assert!(with_flag.get("LIT").is_some_and(|group| group.id == "LIT2_ideas"));
-        assert!(ideas.get("PLC").is_some_and(|group| group.id == "default_ideas"));
-        assert!(ideas.get("AAA").is_some_and(|group| group.id == "default_ideas"));
-        assert!(ideas.get("FRA").is_some_and(|group| group.id == "FRA_ideas"));
-        assert!(!ideas.values().any(|group| group.id == "norse_ideas" || group.id == "compatibility_127"));
+        assert!(
+            ideas
+                .get("LIT")
+                .is_some_and(|group| group.id == "LIT_ideas")
+        );
+        assert!(
+            with_flag
+                .get("LIT")
+                .is_some_and(|group| group.id == "LIT2_ideas")
+        );
+        assert!(
+            ideas
+                .get("PLC")
+                .is_some_and(|group| group.id == "default_ideas")
+        );
+        assert!(
+            ideas
+                .get("AAA")
+                .is_some_and(|group| group.id == "default_ideas")
+        );
+        assert!(
+            ideas
+                .get("FRA")
+                .is_some_and(|group| group.id == "FRA_ideas")
+        );
+        assert!(
+            !ideas
+                .values()
+                .any(|group| group.id == "norse_ideas" || group.id == "compatibility_127")
+        );
     }
 }

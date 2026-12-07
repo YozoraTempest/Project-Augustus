@@ -94,8 +94,7 @@ impl CountryFinances {
         self.treasury += tax - army_maintenance;
         let previous_day = settled_on.add_days(-1);
         self.last_settlement = Some(MonthlySettlement {
-            month: GameDate::new(previous_day.year(), previous_day.month(), 1)
-                .expect("结算月份必须有效"),
+            month: GameDate::new(previous_day.year(), previous_day.month(), 1).expect("core_text"),
             settled_on,
             tax,
             army_maintenance,
@@ -115,7 +114,7 @@ impl CountryFinances {
             annual_tax,
             annual_base_maintenance,
             annual_excess_maintenance,
-            GameDate::new(1444, 1, 1).expect("日期有效"),
+            GameDate::new(1444, 1, 1).expect("core_text"),
         );
         finances.treasury()
     }

@@ -8,11 +8,7 @@ use super::World;
 
 impl World {
     pub fn country_manpower(&self, tag: &str) -> Option<ManpowerSummary> {
-        let pool = self
-            .country(tag)?
-            .manpower
-            .as_ref()
-            .expect("国家人力已初始化");
+        let pool = self.country(tag)?.manpower.as_ref().expect("core_text");
         let capacity = self.manpower_capacities()[tag];
         Some(ManpowerSummary {
             available: pool.available,
@@ -47,7 +43,7 @@ impl World {
             country
                 .manpower
                 .as_mut()
-                .expect("国家人力已初始化")
+                .expect("core_text")
                 .recover(capacities[tag], &self.military_rules.manpower);
         }
     }
@@ -62,16 +58,12 @@ impl World {
             if province.kind == ProvinceKind::Land
                 && let Some(tag) = &province.owner
             {
-                let capacity = capacities.get_mut(tag).expect("省份国家已注册");
+                let capacity = capacities.get_mut(tag).expect("core_text");
                 if landed.insert(tag) {
                     *capacity += rules.base_capacity;
                 }
-                *capacity += u64::from(
-                    province
-                        .development
-                        .manpower
-                        .expect("有效领土具备人力发展度"),
-                ) * rules.per_development;
+                *capacity += u64::from(province.development.manpower.expect("core_text"))
+                    * rules.per_development;
             }
         }
         capacities

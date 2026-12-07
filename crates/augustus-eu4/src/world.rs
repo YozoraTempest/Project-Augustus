@@ -31,6 +31,20 @@ use crate::{Error, content::ContentRoot, map::ProvinceMap};
 
 pub const START_DATE: &str = "1444.11.11";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiplomaticTie {
+    pub label: String,
+    pub other: String,
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CountryPresentation {
+    pub government: Option<String>,
+    pub government_reforms: Vec<String>,
+    pub diplomacy: Vec<DiplomaticTie>,
+}
+
 #[derive(Debug)]
 pub struct OpeningWorld {
     map: ProvinceMap,
@@ -39,6 +53,7 @@ pub struct OpeningWorld {
     country_colors: BTreeMap<String, [u8; 3]>,
     names: BTreeMap<String, String>,
     country_history_conflicts: BTreeSet<String>,
+    country_presentations: BTreeMap<String, CountryPresentation>,
     religion_icons: BTreeMap<String, u32>,
     /// 顾问池。没有在职顾问，右栏不画。
     advisors: history::AdvisorBook,
@@ -71,10 +86,11 @@ impl OpeningWorld {
         geography::apply(&content, &mut provinces)?;
         terrain::apply(&content, &map, &mut provinces)?;
         let country_history = history::apply_countries(&content, &mut countries.states)?;
-        diplomacy::apply(&content, &mut countries.states)?;
         let religion_icons = religions::load(&content)?;
         let national_ideas = ideas::load(&content, &countries.states, &country_history)?;
         let country_history_conflicts = country_history.conflicts;
+        let mut country_presentations = country_history.presentations;
+        diplomacy::apply(&content, &mut countries.states, &mut country_presentations)?;
         let histories =
             history::apply_provinces(&content, &countries.colors, &mut provinces, &buildings)?;
         // 已绘制的陆地必须有历史文件；缺失内容不能被误当成未殖民省份。
@@ -161,12 +177,14 @@ impl OpeningWorld {
             if let Some(military) = &country.military {
                 descriptions.insert(military.technology_group.clone());
             }
-            if let Some(government) = &country.government {
-                descriptions.insert(format!("{government}_name"));
-            }
-            descriptions.extend(country.government_reforms.iter().cloned());
-            for tie in &country.diplomacy {
-                descriptions.insert(tie.label.clone());
+            if let Some(presentation) = country_presentations.get(country.tag()) {
+                if let Some(government) = &presentation.government {
+                    descriptions.insert(format!("{government}_name"));
+                }
+                descriptions.extend(presentation.government_reforms.iter().cloned());
+                for tie in &presentation.diplomacy {
+                    descriptions.insert(tie.label.clone());
+                }
             }
         }
         for ideas in national_ideas.values() {
@@ -188,6 +206,7 @@ impl OpeningWorld {
             country_colors: countries.colors,
             names,
             country_history_conflicts,
+            country_presentations,
             religion_icons,
             advisors,
             national_ideas,
@@ -205,6 +224,10 @@ impl OpeningWorld {
 
     pub fn state_mut(&mut self) -> &mut World {
         &mut self.state
+    }
+
+    pub fn country_presentation(&self, tag: &str) -> Option<&CountryPresentation> {
+        self.country_presentations.get(tag)
     }
 
     pub fn start_date(&self) -> GameDate {
@@ -286,10 +309,10 @@ impl OpeningWorld {
 
     /// 选国家外交名单。关系名来自已载入的英文，后面是对方国名。
     pub fn diplomacy_lines(&self, tag: &str) -> Vec<String> {
-        let Some(country) = self.state.country(tag) else {
+        let Some(presentation) = self.country_presentations.get(tag) else {
             return Vec::new();
         };
-        country
+        presentation
             .diplomacy
             .iter()
             .filter_map(|tie| {
@@ -531,10 +554,10 @@ mod tests {
         );
         assert_eq!(world.technology_group_frame("ottoman"), Some(3));
         assert_eq!(world.loaded_text("ottoman"), Some("Anatolian"));
-        let government = world.state().country("TUR").expect("TUR");
-        assert_eq!(government.government.as_deref(), Some("monarchy"));
+        let presentation = world.country_presentation("TUR").expect("TUR presentation");
+        assert_eq!(presentation.government.as_deref(), Some("monarchy"));
         assert_eq!(
-            government.government_reforms,
+            presentation.government_reforms,
             ["ottoman_government".to_owned()]
         );
         assert_eq!(

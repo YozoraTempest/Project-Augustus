@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 
-use augustus_core::{Country, DiplomaticTie};
+use augustus_core::Country;
+
+use super::{CountryPresentation, DiplomaticTie};
 use jomini::common::Date;
 
 use crate::{
@@ -27,6 +29,7 @@ const NAMED_RELATIONS: &[&str] = &[
 pub(super) fn apply(
     content: &ContentRoot,
     countries: &mut BTreeMap<String, Country>,
+    presentations: &mut BTreeMap<String, CountryPresentation>,
 ) -> Result<(), Error> {
     let files = match content.text_files("history/diplomacy") {
         Ok(files) => files,
@@ -96,11 +99,10 @@ pub(super) fn apply(
         }
     }
     for (tag, mut ties) in from_files {
-        let Some(country) = countries.get_mut(&tag) else {
-            continue;
-        };
-        ties.append(&mut country.diplomacy);
-        country.diplomacy = ties;
+        if let Some(presentation) = presentations.get_mut(&tag) {
+            ties.append(&mut presentation.diplomacy);
+            presentation.diplomacy = ties;
+        }
     }
     Ok(())
 }
@@ -204,7 +206,7 @@ mod tests {
 
     use crate::content::ContentRoot;
 
-    use super::apply;
+    use super::{CountryPresentation, apply};
 
     #[test]
     fn start_date_is_included_and_end_date_has_already_ended() {
@@ -236,9 +238,14 @@ mod tests {
             ("MNG".to_owned(), Country::new("MNG")),
             ("DAI".to_owned(), Country::new("DAI")),
         ]);
-        apply(&ContentRoot::new(&root), &mut countries).unwrap();
+        let mut presentations = countries
+            .keys()
+            .cloned()
+            .map(|tag| (tag, CountryPresentation::default()))
+            .collect();
+        apply(&ContentRoot::new(&root), &mut countries, &mut presentations).unwrap();
         let _ = fs::remove_dir_all(&root);
-        let tur: Vec<_> = countries
+        let tur: Vec<_> = presentations
             .get("TUR")
             .unwrap()
             .diplomacy
@@ -247,10 +254,10 @@ mod tests {
             .collect();
         assert_eq!(tur, ["GUARANTEEING"]);
         assert_eq!(
-            countries.get("RAG").unwrap().diplomacy[0].label,
+            presentations.get("RAG").unwrap().diplomacy[0].label,
             "guaranteed"
         );
-        let fra: Vec<_> = countries
+        let fra: Vec<_> = presentations
             .get("FRA")
             .unwrap()
             .diplomacy
@@ -259,13 +266,13 @@ mod tests {
             .collect();
         assert_eq!(fra, ["alliance"]);
         assert_eq!(
-            countries.get("MNG").unwrap().diplomacy[0].label,
+            presentations.get("MNG").unwrap().diplomacy[0].label,
             "tributary_state_title"
         );
         assert_eq!(
-            countries.get("DAI").unwrap().diplomacy[0].label,
+            presentations.get("DAI").unwrap().diplomacy[0].label,
             "DEFAULT_OVERLORD"
         );
-        assert!(countries.get("WAL").unwrap().diplomacy.is_empty());
+        assert!(presentations.get("WAL").unwrap().diplomacy.is_empty());
     }
 }

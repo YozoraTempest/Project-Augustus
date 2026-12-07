@@ -40,20 +40,35 @@ pub struct ConstructionQuote {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ConstructionError {
-    #[error("请选择有效的国家")]
+    #[error("unknown country")]
     UnknownCountry,
-    #[error("只能在地图上的陆地省份建设")]
+    #[error("construction requires an active land province")]
     InvalidProvince,
-    #[error("只能在本国拥有并控制的省份建设")]
+    #[error("construction requires an owned and controlled province")]
     NotOwnedAndControlled,
-    #[error("该建筑当前不可新建")]
+    #[error("building is not constructible")]
     UnavailableBuilding,
-    #[error("该建筑或其升级建筑已经建成")]
+    #[error("building or its upgrade is already built")]
     AlreadyBuilt,
-    #[error("该省份已有建设项目")]
+    #[error("province already has an active construction")]
     AlreadyConstructing,
-    #[error("国库不足，需要 {cost} 金币，当前有 {available} 金币")]
+    #[error("insufficient treasury: required {cost}, available {available}")]
     InsufficientFunds { cost: Money, available: Money },
-    #[error("完工日期超出游戏历法范围")]
+    #[error("construction completion date is outside the game calendar")]
     DateOutOfRange,
+}
+
+impl ConstructionError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::UnknownCountry => "construction.unknown_country",
+            Self::InvalidProvince => "construction.invalid_province",
+            Self::NotOwnedAndControlled => "construction.not_owned_and_controlled",
+            Self::UnavailableBuilding => "construction.unavailable_building",
+            Self::AlreadyBuilt => "construction.already_built",
+            Self::AlreadyConstructing => "construction.already_constructing",
+            Self::InsufficientFunds { .. } => "construction.insufficient_funds",
+            Self::DateOutOfRange => "construction.date_out_of_range",
+        }
+    }
 }
