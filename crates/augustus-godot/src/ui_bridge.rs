@@ -98,7 +98,9 @@ impl SliceKind {
             Self::Finances | Self::Economy => D::TREASURY,
             Self::Politics => D::MONARCH_PWR | D::MODIFIERS,
             Self::Manpower => D::MANPOWER,
-            Self::ProvinceCore => D::PROVINCE_ECO | D::CONSTRUCTION | D::MILITARY | D::MAP_CONTROL,
+            Self::ProvinceCore => {
+                D::PROVINCE_ECO | D::CONSTRUCTION | D::MILITARY | D::MAP_CONTROL | D::MODIFIERS
+            }
             Self::ProvincePolitics => {
                 D::PROVINCE_ECO | D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS
             }
@@ -212,11 +214,13 @@ impl Subscription {
                 .country(view.player)
                 .is_some_and(|tag| change.countries.is_empty() || change.countries.contains(tag)),
             SliceScope::Province(id) => {
+                let owner_domains = match self.kind {
+                    SliceKind::ProvinceCore => D::MODIFIERS,
+                    SliceKind::ProvincePolitics => D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS,
+                    _ => D::EMPTY,
+                };
                 change.provinces.contains(id)
-                    || (self.kind == SliceKind::ProvincePolitics
-                        && change
-                            .domains
-                            .intersects(D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS)
+                    || (change.domains.intersects(owner_domains)
                         && view
                             .world
                             .and_then(|world| world.province(*id))
@@ -638,6 +642,7 @@ fn finances(world: &World, tag: &str, date: GameDate, kind: SliceKind) -> Fields
         ),
     ]);
     if kind == SliceKind::Economy {
+        let rules = world.economy_rules();
         let limit = world.country_loan_limit(tag).unwrap();
         let bankrupt = finances.bankrupt_until().is_some_and(|until| date < until);
         fields.extend([
@@ -676,14 +681,20 @@ fn finances(world: &World, tag: &str, date: GameDate, kind: SliceKind) -> Fields
                 Value::Bool(
                     !bankrupt
                         && finances.loans().len() < limit as usize
-                        && date
-                            .checked_add_months(world.economy_rules().loan_months)
-                            .is_some(),
+                        && date.checked_add_months(rules.loan_months).is_some(),
                 ),
             ),
             (
                 "can_declare_bankruptcy",
-                Value::Bool(!bankrupt && !finances.loans().is_empty()),
+                Value::Bool(
+                    !bankrupt
+                        && !finances.loans().is_empty()
+                        && rules
+                            .bankruptcy_years
+                            .checked_mul(12)
+                            .and_then(|months| date.checked_add_months(months))
+                            .is_some(),
+                ),
             ),
             (
                 "loans",
@@ -1142,6 +1153,7 @@ pub(crate) mod tests {
     pub(crate) fn world(count: u32) -> World {
         let mut aaa = Country::new("AAA");
         aaa.stability = 2;
+        aaa.monarch_power.adm = 300;
         aaa.capital = Some(1);
         set_treasury(&mut aaa, 50);
         let mut bbb = Country::new("BBB");
@@ -1290,6 +1302,68 @@ pub(crate) mod tests {
             .unwrap();
         assert!(third.patches.is_empty());
         assert_eq!(engine.ui_bridge_stats(0).skipped_unchanged_fields, 11);
+    }
+
+    #[test]
+    fn province_core_refreshes_tax_when_owner_stability_changes() {
+        let mut world = world(2);
+        let mut engine = UiSubscriptionEngine::default();
+        register(
+            &mut engine,
+            SliceScope::Province(1),
+            SliceKind::ProvinceCore,
+            RefreshPolicy::Immediate,
+        );
+        let initial = engine
+            .poll_ui_patches(&view(&world), Some(0), 0, 0)
+            .unwrap();
+        let old_tax = &initial.patches["panel"]["monthly_tax"];
+
+        world
+            .execute(
+                Command::BoostStability {
+                    country: "AAA".into(),
+                },
+                date(),
+            )
+            .unwrap();
+        let expected_tax = money(world.province_monthly_tax(1).unwrap());
+        assert_ne!(*old_tax, expected_tax);
+        let change = world.take_change_log();
+        assert!(change.provinces.is_empty());
+        engine.observe(&view(&world), change);
+
+        let batch = engine
+            .poll_ui_patches(&view(&world), Some(initial.revision), 1, 1)
+            .unwrap();
+        assert_eq!(
+            batch.patches["panel"],
+            Fields::from([("monthly_tax", expected_tax)])
+        );
+    }
+
+    #[test]
+    fn economy_disables_bankruptcy_when_its_end_date_is_outside_the_calendar() {
+        let mut world = world(1);
+        world
+            .execute(
+                Command::TakeLoan {
+                    country: "AAA".into(),
+                },
+                date(),
+            )
+            .unwrap();
+        let years = i16::try_from(world.economy_rules().bankruptcy_years).unwrap();
+        let last_allowed = GameDate::new(i16::MAX - years, 12, 31).unwrap();
+        let first_disallowed = last_allowed.checked_add_days(1).unwrap();
+        for (date, expected) in [(last_allowed, true), (first_disallowed, false)] {
+            let view = View {
+                date,
+                ..view(&world)
+            };
+            let fields = project(&view, SliceKind::Economy, &SliceScope::Player);
+            assert_eq!(fields["can_declare_bankruptcy"], Value::Bool(expected));
+        }
     }
 
     #[test]

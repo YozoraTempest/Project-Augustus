@@ -228,15 +228,19 @@ impl World {
         } else {
             province.cores.remove(tag)
         };
+        let owner_core_changed = changed && province.owner.as_deref() == Some(tag);
         if changed || had_project != province.coring.is_some() {
-            self.change_log.province(
-                D::PROVINCE_ECO | D::MODIFIERS,
-                id,
-                province.owner.as_deref(),
-            );
-            self.change_log.country(D::PROVINCE_ECO | D::MODIFIERS, tag);
+            let mut domains = D::PROVINCE_ECO | D::MODIFIERS;
+            if owner_core_changed {
+                domains.insert(D::MANPOWER | D::TREASURY);
+            }
+            self.change_log
+                .province(domains, id, province.owner.as_deref());
+            if province.owner.as_deref() != Some(tag) {
+                self.change_log.country(domains, tag);
+            }
         }
-        if changed && province.owner.as_deref() == Some(tag) {
+        if owner_core_changed {
             self.reindex_owned_land();
         }
     }

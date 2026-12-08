@@ -32,12 +32,6 @@ impl DirtyDomains {
         self.0 |= other.0;
     }
 
-    pub(crate) fn remove(&mut self, other: Self) -> bool {
-        let present = self.intersects(other);
-        self.0 &= !other.0;
-        present
-    }
-
     pub fn is_empty(self) -> bool {
         self == Self::EMPTY
     }
@@ -252,11 +246,24 @@ mod tests {
     #[test]
     fn debug_core_marks_the_province_and_holder() {
         let mut game = Game::new();
-        game.exec("add_core 4 AAA").unwrap();
+        let domains = DirtyDomains::PROVINCE_ECO
+            | DirtyDomains::MODIFIERS
+            | DirtyDomains::MANPOWER
+            | DirtyDomains::TREASURY;
+        for command in ["add_core 4 AAA", "rm_core 4 AAA"] {
+            game.exec(command).unwrap();
+            assert_change(&game.world.take_change_log(), domains, &["AAA"], &[4]);
+        }
+    }
+
+    #[test]
+    fn foreign_core_does_not_change_owner_treasury_or_manpower() {
+        let mut game = Game::new();
+        game.exec("add_core 4 BBB").unwrap();
         assert_change(
             game.world.change_log(),
             DirtyDomains::PROVINCE_ECO | DirtyDomains::MODIFIERS,
-            &["AAA"],
+            &["AAA", "BBB"],
             &[4],
         );
     }
@@ -280,10 +287,29 @@ mod tests {
         assert!(game.world.take_control_changed());
         assert!(!game.world.take_control_changed());
         let drained = game.world.take_change_log();
-        assert!(drained.domains.contains(DirtyDomains::PROVINCE_ECO));
+        assert!(
+            drained
+                .domains
+                .contains(DirtyDomains::MAP_CONTROL | DirtyDomains::PROVINCE_ECO)
+        );
         assert_eq!(drained.revision, revision);
         assert!(game.world.change_log().domains.is_empty());
         assert_eq!(game.world.change_log().revision, revision);
+    }
+
+    #[test]
+    fn draining_the_change_log_preserves_the_map_refresh_flag() {
+        let mut game = Game::new();
+        game.exec("own 3 AAA").unwrap();
+        assert!(
+            game.world
+                .take_change_log()
+                .domains
+                .contains(DirtyDomains::MAP_CONTROL)
+        );
+        assert!(game.world.take_change_log().domains.is_empty());
+        assert!(game.world.take_control_changed());
+        assert!(!game.world.take_control_changed());
     }
 
     #[test]

@@ -103,6 +103,18 @@ impl TooltipDocument {
     }
 
     fn modifiers(&mut self, title: &'static str, breakdown: ModifierBreakdown) {
+        let lower_is_better = matches!(
+            breakdown.key,
+            Some(
+                ModifierKey::GlobalUnrest
+                    | ModifierKey::LocalUnrest
+                    | ModifierKey::InterestRate
+                    | ModifierKey::CoreCreationCost
+                    | ModifierKey::FortMaintenanceModifier
+                    | ModifierKey::MonthlyAutonomyChange
+            )
+        );
+        let benefit = |delta: Money| if lower_is_better { -delta } else { delta };
         self.breakdown(
             title,
             breakdown
@@ -131,12 +143,12 @@ impl TooltipDocument {
                     };
                     match entry.value {
                         ModifierValue::Flat(value) => {
-                            ModifierLine::new(source_label, format!("{value:+.3}"), value)
+                            ModifierLine::new(source_label, format!("{value:+.3}"), benefit(value))
                         }
                         ModifierValue::Permille(value) => ModifierLine::new(
                             source_label,
                             format!("{:+}%", Money::new(value, 1)),
-                            Money::from(value),
+                            benefit(Money::from(value)),
                         ),
                     }
                 })
@@ -547,6 +559,36 @@ mod tests {
                 .any(|row| row.source_label == "稳定度 +2" && row.polarity == Polarity::Positive)
         );
         assert!(doc.blocks.iter().any(|block| matches!(block, TooltipBlock::Paragraph(segments) if segments.iter().any(|segment| matches!(segment, RichSegment::ConceptLink { target_id, .. } if target_id == "concept:monthly_balance")))));
+    }
+
+    #[test]
+    fn stability_tooltip_marks_reduced_unrest_as_beneficial() {
+        let world = world(1);
+        let doc =
+            get_tooltip("country.stability", Some(&world), Some("AAA"), None, date()).unwrap();
+        assert!(rows(&doc).any(|row| row.source_label == "稳定度 +2"
+            && row.delta_text == "-2.000"
+            && row.polarity == Polarity::Positive));
+    }
+
+    #[test]
+    fn loan_tooltip_marks_the_positive_interest_rate_as_costly() {
+        let mut world = world(1);
+        world
+            .execute(
+                augustus_core::Command::TakeLoan {
+                    country: "AAA".into(),
+                },
+                date(),
+            )
+            .unwrap();
+        let loan = &world.country("AAA").unwrap().finances.loans()[0];
+        assert!(loan.annual_interest_permille > 0);
+        let rate = Money::new(i64::from(loan.annual_interest_permille), 1);
+        let doc = get_tooltip("finance.loan", Some(&world), Some("AAA"), None, date()).unwrap();
+        assert!(rows(&doc).any(|row| row.source_label == "基础规则"
+            && row.delta_text == format!("{rate:+}%")
+            && row.polarity == Polarity::Negative));
     }
 
     #[test]

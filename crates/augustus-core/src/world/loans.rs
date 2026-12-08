@@ -404,16 +404,26 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
-        if key == ModifierKey::LandMoraleModifier
-            && self.countries[tag].finances.bankruptcy().is_some()
-        {
-            modifiers.push(ModifierEntry {
-                scope: ModifierScope::Country,
-                source: ModifierSource::Bankruptcy,
-                value: ModifierValue::Permille(
-                    self.economy_rules.bankruptcy_morale_penalty_permille,
-                ),
-            });
+        match key {
+            ModifierKey::InterestRate => modifiers.push(ModifierEntry {
+                scope: ModifierScope::Global,
+                source: ModifierSource::BaseRule,
+                value: ModifierValue::Permille(i64::from(
+                    self.economy_rules.base_interest_permille,
+                )),
+            }),
+            ModifierKey::LandMoraleModifier
+                if self.countries[tag].finances.bankruptcy().is_some() =>
+            {
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: ModifierSource::Bankruptcy,
+                    value: ModifierValue::Permille(
+                        self.economy_rules.bankruptcy_morale_penalty_permille,
+                    ),
+                });
+            }
+            _ => {}
         }
     }
 }
