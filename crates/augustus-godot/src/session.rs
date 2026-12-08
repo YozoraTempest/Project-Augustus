@@ -11,7 +11,10 @@ use std::{
     time::Duration,
 };
 
-use augustus_core::{Command, CommandOutcome, GameSpeed, ProvinceKind, SavedGame, Simulation};
+use augustus_core::{
+    AutonomyAction, Command, CommandOutcome, GameDate, GameSpeed, ProvinceKind, SavedGame,
+    Simulation,
+};
 use augustus_eu4::world::{OpeningWorld, START_DATE};
 use godot::{
     classes::{Image, ImageTexture, image::Format},
@@ -465,7 +468,33 @@ impl AugustusSession {
         self.world
             .as_ref()
             .map_or_else(VarDictionary::new, |world| {
-                crate::info::country_finances(world, &tag.to_string())
+                crate::info::country_finances(world, &tag.to_string(), self.world_date(world))
+            })
+    }
+
+    #[func]
+    fn get_country_economy_info(&self, tag: GString) -> VarDictionary {
+        self.world
+            .as_ref()
+            .map_or_else(VarDictionary::new, |world| {
+                crate::economy::country_economy_info(
+                    world.state(),
+                    &tag.to_string(),
+                    self.world_date(world),
+                )
+            })
+    }
+
+    #[func]
+    fn get_country_politics_info(&self, tag: GString) -> VarDictionary {
+        self.world
+            .as_ref()
+            .map_or_else(VarDictionary::new, |world| {
+                crate::economy::country_politics_info(
+                    world.state(),
+                    &tag.to_string(),
+                    self.world_date(world),
+                )
             })
     }
 
@@ -490,7 +519,7 @@ impl AugustusSession {
             return bridge_command_failure(BridgeCommandError::NotStarted);
         };
         let command = match parse_player_command(&kind.to_string(), country, |name| {
-            dispatch_arg(args.get(name)?)
+            args.get(name).map(dispatch_arg)
         }) {
             Ok(command) => command,
             Err(error) => return bridge_command_failure(error),
@@ -625,14 +654,14 @@ impl AugustusSession {
         else {
             return "请先开始游戏".into();
         };
-        let (Ok(province), Ok(order_id)) = (u32::try_from(province), u32::try_from(order_id))
+        let (Ok(province), Ok(order_id)) = (u32::try_from(province), u64::try_from(order_id))
         else {
             return "请选择有效的招募订单".into();
         };
         let command = Command::CancelRecruitment {
             country: country.clone(),
             province,
-            order_id: u64::from(order_id),
+            order_id,
         };
         match world
             .state_mut()
@@ -948,12 +977,17 @@ impl AugustusSession {
         );
         match world.state().peace_sheet(offerer, &tag, date) {
             Ok(sheet) => crate::info::peace_sheet(&sheet, world, &tag),
-            Err(error) => crate::info::peace_error(&error.to_string()),
+            Err(error) => crate::info::peace_error(&crate::error_text::peace(&error)),
         }
     }
 
     #[func]
-    fn quote_peace(&self, tag: GString, provinces: PackedInt64Array) -> VarDictionary {
+    fn quote_peace(
+        &self,
+        tag: GString,
+        provinces: PackedInt64Array,
+        ducats_loans: i64,
+    ) -> VarDictionary {
         let tag = tag.to_string();
         let (Some(world), Some(offerer)) = (&self.world, &self.player_country) else {
             return crate::info::peace_error("请先开始游戏");
@@ -965,40 +999,33 @@ impl AugustusSession {
             || world.start_date(),
             |simulation| simulation.clock().date(),
         );
-        match world.state().quote_peace(offerer, &tag, &provinces, date) {
+        let Ok(ducats_loans) = u32::try_from(ducats_loans) else {
+            return crate::info::peace_error("赔款份数须为 0 至 5");
+        };
+        match world
+            .state()
+            .quote_peace_with_ducats(offerer, &tag, &provinces, ducats_loans, date)
+        {
             Ok(quote) => crate::info::peace_quote(&quote),
-            Err(error) => crate::info::peace_error(&error.to_string()),
+            Err(error) => crate::info::peace_error(&crate::error_text::peace(&error)),
         }
     }
 
     #[func]
-    fn make_peace(&mut self, tag: GString, provinces: PackedInt64Array) -> GString {
-        let tag = tag.to_string();
-        let Some(provinces) = province_ids(&provinces) else {
-            return "只能割让对方拥有的陆地省份".into();
-        };
-        let (Some(world), Some(simulation), Some(offerer)) =
-            (&mut self.world, &self.simulation, &self.player_country)
-        else {
-            return "请先开始游戏".into();
-        };
-        let command = Command::MakePeace {
-            proposer: offerer.clone(),
-            target: tag,
-            provinces,
-        };
-        let changed = match world
-            .state_mut()
-            .execute(command, simulation.clock().date())
-        {
-            Ok(_) => world.state_mut().take_control_changed(),
-            Err(error) => return crate::error_text::command(&error).as_str().into(),
-        };
-        if changed {
-            self.refresh_political_texture();
-            self.refresh_owner_texture();
-        }
-        GString::new()
+    fn make_peace(
+        &mut self,
+        tag: GString,
+        provinces: PackedInt64Array,
+        ducats_loans: i64,
+    ) -> GString {
+        let mut args = VarDictionary::new();
+        args.set("target", &tag);
+        args.set("provinces", &provinces);
+        args.set("ducats_loans", ducats_loans);
+        self.dispatch_command("make_peace".into(), args)
+            .get("message")
+            .expect("command response includes message")
+            .to()
     }
 
     #[func]
@@ -1181,7 +1208,12 @@ impl AugustusSession {
         let (Some(world), Ok(id)) = (self.world.as_ref(), u32::try_from(id)) else {
             return VarDictionary::new();
         };
-        crate::info::province_info(world, id)
+        crate::info::province_info(
+            world,
+            id,
+            self.player_country.as_deref(),
+            self.world_date(world),
+        )
     }
 
     #[func]
@@ -1296,6 +1328,13 @@ impl AugustusSession {
 }
 
 impl AugustusSession {
+    fn world_date(&self, world: &OpeningWorld) -> GameDate {
+        self.simulation.as_ref().map_or_else(
+            || world.start_date(),
+            |simulation| simulation.clock().date(),
+        )
+    }
+
     pub(crate) fn content_root(&self) -> Option<&str> {
         (!self.game_directory.is_empty()).then_some(self.game_directory.as_str())
     }
@@ -1492,20 +1531,23 @@ fn bridge_command_failure(error: BridgeCommandError) -> VarDictionary {
 
 #[derive(Clone)]
 enum DispatchArg {
+    Invalid,
+    Bool(bool),
     Integer(i64),
     Text(String),
     IdList(Vec<i64>),
 }
 
-fn dispatch_arg(value: Variant) -> Option<DispatchArg> {
+fn dispatch_arg(value: Variant) -> DispatchArg {
     match value.get_type() {
-        VariantType::INT => Some(DispatchArg::Integer(value.to::<i64>())),
-        VariantType::STRING => Some(DispatchArg::Text(value.to::<GString>().to_string())),
-        VariantType::STRING_NAME => Some(DispatchArg::Text(value.to::<StringName>().to_string())),
+        VariantType::BOOL => DispatchArg::Bool(value.to::<bool>()),
+        VariantType::INT => DispatchArg::Integer(value.to::<i64>()),
+        VariantType::STRING => DispatchArg::Text(value.to::<GString>().to_string()),
+        VariantType::STRING_NAME => DispatchArg::Text(value.to::<StringName>().to_string()),
         VariantType::PACKED_INT64_ARRAY => {
-            Some(DispatchArg::IdList(value.to::<PackedInt64Array>().to_vec()))
+            DispatchArg::IdList(value.to::<PackedInt64Array>().to_vec())
         }
-        VariantType::PACKED_INT32_ARRAY => Some(DispatchArg::IdList(
+        VariantType::PACKED_INT32_ARRAY => DispatchArg::IdList(
             value
                 .to::<PackedInt32Array>()
                 .as_slice()
@@ -1513,14 +1555,14 @@ fn dispatch_arg(value: Variant) -> Option<DispatchArg> {
                 .copied()
                 .map(i64::from)
                 .collect(),
-        )),
+        ),
         VariantType::ARRAY => value
             .to::<VarArray>()
             .iter_shared()
             .map(|id| (id.get_type() == VariantType::INT).then(|| id.to::<i64>()))
             .collect::<Option<Vec<_>>>()
-            .map(DispatchArg::IdList),
-        _ => None,
+            .map_or(DispatchArg::Invalid, DispatchArg::IdList),
+        _ => DispatchArg::Invalid,
     }
 }
 
@@ -1533,12 +1575,12 @@ fn parse_player_command(
 ) -> Result<Command, BridgeCommandError> {
     use BridgeCommandError::InvalidArgument;
 
-    let integer = |name, alias: Option<&str>| match get(name).or_else(|| alias.and_then(&get)) {
+    let integer = |name| match get(name) {
         Some(DispatchArg::Integer(value)) => Ok(value),
         _ => Err(InvalidArgument(name)),
     };
-    let id = |name, alias| u32::try_from(integer(name, alias)?).map_err(|_| InvalidArgument(name));
-    let text = |name, alias: Option<&str>| match get(name).or_else(|| alias.and_then(&get)) {
+    let id = |name| u32::try_from(integer(name)?).map_err(|_| InvalidArgument(name));
+    let text = |name| match get(name) {
         Some(DispatchArg::Text(value)) if !value.trim().is_empty() => Ok(value),
         _ => Err(InvalidArgument(name)),
     };
@@ -1547,29 +1589,66 @@ fn parse_player_command(
         _ => Err(InvalidArgument(name)),
     };
     let country = country.to_owned();
-    let province = || id("province_id", Some("province"));
-    let army = || id("army_id", None);
+    let province = || id("province_id");
+    let army = || id("army_id");
     Ok(match kind {
+        "boost_stability" => Command::BoostStability { country },
+        "start_coring" => Command::StartCoring {
+            country,
+            province: province()?,
+        },
+        "cancel_coring" => Command::CancelCoring {
+            country,
+            province: province()?,
+        },
+        "change_autonomy" => Command::ChangeAutonomy {
+            country,
+            province: province()?,
+            action: match text("action")?.as_str() {
+                "raise" => AutonomyAction::Raise,
+                "lower" => AutonomyAction::Lower,
+                _ => return Err(InvalidArgument("action")),
+            },
+        },
+        "set_fort_mothballed" => Command::SetFortMothballed {
+            country,
+            province: province()?,
+            mothballed: match get("mothballed") {
+                Some(DispatchArg::Bool(value)) => value,
+                _ => return Err(InvalidArgument("mothballed")),
+            },
+        },
+        "set_army_maintenance" => Command::SetArmyMaintenance {
+            country,
+            ratio_permille: id("ratio_permille")?,
+        },
+        "take_loan" => Command::TakeLoan { country },
+        "repay_loan" => Command::RepayLoan {
+            country,
+            loan_id: id("loan_id")?,
+        },
+        "declare_bankruptcy" => Command::DeclareBankruptcy { country },
         "start_construction" => Command::StartConstruction {
             country,
             province: province()?,
-            building: text("building", None)?,
+            building: text("building")?,
         },
         "start_recruitment" => Command::StartRecruitment {
             country,
             province: province()?,
-            kind: crate::military::parse_unit_kind(&text("kind", None)?)
+            kind: crate::military::parse_unit_kind(&text("kind")?)
                 .ok_or(InvalidArgument("kind"))?,
         },
         "cancel_recruitment" => Command::CancelRecruitment {
             country,
             province: province()?,
-            order_id: u64::from(id("order_id", None)?),
+            order_id: u64::try_from(integer("order_id")?)
+                .map_err(|_| InvalidArgument("order_id"))?,
         },
         "move_army" => Command::MoveArmy {
             country,
             army_id: army()?,
-            destination: id("destination", None)?,
+            destination: id("destination")?,
         },
         "stop_army" => Command::StopArmy {
             country,
@@ -1581,7 +1660,7 @@ fn parse_player_command(
         },
         "merge_armies" => Command::MergeArmies {
             country,
-            target: id("target", None)?,
+            target: id("target")?,
             sources: list("sources")?
                 .into_iter()
                 .map(u32::try_from)
@@ -1591,8 +1670,7 @@ fn parse_player_command(
         "split_army" => Command::SplitArmy {
             country,
             army_id: army()?,
-            count: usize::try_from(integer("count", None)?)
-                .map_err(|_| InvalidArgument("count"))?,
+            count: usize::try_from(integer("count")?).map_err(|_| InvalidArgument("count"))?,
         },
         "disband_army" => Command::DisbandArmy {
             country,
@@ -1600,14 +1678,31 @@ fn parse_player_command(
         },
         "declare_war" => Command::DeclareWar {
             attacker: country,
-            defender: text("defender", Some("tag"))?,
+            defender: text("defender")?,
         },
-        "make_peace" => Command::MakePeace {
-            proposer: country,
-            target: text("target", Some("tag"))?,
-            provinces: crate::map_renderer::normalize_dirty_provinces(&list("provinces")?)
-                .ok_or(InvalidArgument("provinces"))?,
-        },
+        "make_peace" => {
+            let provinces = match get("provinces") {
+                None => Vec::new(),
+                Some(DispatchArg::IdList(values)) => {
+                    crate::map_renderer::normalize_dirty_provinces(&values)
+                        .ok_or(InvalidArgument("provinces"))?
+                }
+                _ => return Err(InvalidArgument("provinces")),
+            };
+            let ducats_loans = match get("ducats_loans") {
+                None => 0,
+                Some(DispatchArg::Integer(value)) => {
+                    u32::try_from(value).map_err(|_| InvalidArgument("ducats_loans"))?
+                }
+                _ => return Err(InvalidArgument("ducats_loans")),
+            };
+            Command::MakePeaceWithDucats {
+                proposer: country,
+                target: text("target")?,
+                provinces,
+                ducats_loans,
+            }
+        }
         _ => return Err(BridgeCommandError::UnknownCommand),
     })
 }
@@ -1759,7 +1854,7 @@ mod dispatch_tests {
             ("province_id", Integer(13)),
             ("building", Text("temple".into())),
             ("kind", Text("infantry".into())),
-            ("order_id", Integer(11)),
+            ("order_id", Integer(i64::from(u32::MAX) + 1)),
             ("country", Text("ENG".into())),
         ];
         assert_eq!(
@@ -1783,7 +1878,7 @@ mod dispatch_tests {
             Ok(Command::CancelRecruitment {
                 country: "FRA".into(),
                 province: 13,
-                order_id: 11,
+                order_id: u64::from(u32::MAX) + 1,
             })
         );
     }
@@ -1850,9 +1945,84 @@ mod dispatch_tests {
     }
 
     #[test]
+    fn decodes_all_m1_commands() {
+        let country = "FRA".to_owned();
+        let args = [
+            ("province_id", Integer(13)),
+            ("action", Text("lower".into())),
+            ("mothballed", DispatchArg::Bool(true)),
+            ("ratio_permille", Integer(600)),
+            ("loan_id", Integer(2)),
+        ];
+        for (kind, expected) in [
+            (
+                "boost_stability",
+                Command::BoostStability {
+                    country: country.clone(),
+                },
+            ),
+            (
+                "start_coring",
+                Command::StartCoring {
+                    country: country.clone(),
+                    province: 13,
+                },
+            ),
+            (
+                "cancel_coring",
+                Command::CancelCoring {
+                    country: country.clone(),
+                    province: 13,
+                },
+            ),
+            (
+                "change_autonomy",
+                Command::ChangeAutonomy {
+                    country: country.clone(),
+                    province: 13,
+                    action: augustus_core::AutonomyAction::Lower,
+                },
+            ),
+            (
+                "set_fort_mothballed",
+                Command::SetFortMothballed {
+                    country: country.clone(),
+                    province: 13,
+                    mothballed: true,
+                },
+            ),
+            (
+                "set_army_maintenance",
+                Command::SetArmyMaintenance {
+                    country: country.clone(),
+                    ratio_permille: 600,
+                },
+            ),
+            (
+                "take_loan",
+                Command::TakeLoan {
+                    country: country.clone(),
+                },
+            ),
+            (
+                "repay_loan",
+                Command::RepayLoan {
+                    country: country.clone(),
+                    loan_id: 2,
+                },
+            ),
+            ("declare_bankruptcy", Command::DeclareBankruptcy { country }),
+        ] {
+            assert_eq!(parse(kind, &args), Ok(expected));
+        }
+    }
+
+    #[test]
     fn decodes_diplomacy_with_canonical_cession_ids() {
         let args = [
-            ("tag", Text("ENG".into())),
+            ("defender", Text("ENG".into())),
+            ("target", Text("ENG".into())),
+            ("ducats_loans", Integer(2)),
             ("provinces", IdList(vec![7, 4, 7])),
         ];
         assert_eq!(
@@ -1864,10 +2034,11 @@ mod dispatch_tests {
         );
         assert_eq!(
             parse("make_peace", &args),
-            Ok(Command::MakePeace {
+            Ok(Command::MakePeaceWithDucats {
                 proposer: "FRA".into(),
                 target: "ENG".into(),
                 provinces: vec![4, 7],
+                ducats_loans: 2,
             })
         );
     }
@@ -1876,6 +2047,26 @@ mod dispatch_tests {
     fn rejects_unknown_commands_and_invalid_arguments() {
         use BridgeCommandError::{InvalidArgument, UnknownCommand};
         assert_eq!(parse("teleport_army", &[]), Err(UnknownCommand));
+        assert_eq!(
+            parse(
+                "make_peace",
+                &[
+                    ("target", Text("ENG".into())),
+                    ("provinces", DispatchArg::Invalid)
+                ]
+            ),
+            Err(InvalidArgument("provinces"))
+        );
+        assert_eq!(
+            parse(
+                "make_peace",
+                &[
+                    ("target", Text("ENG".into())),
+                    ("ducats_loans", Integer(-1))
+                ]
+            ),
+            Err(InvalidArgument("ducats_loans"))
+        );
         assert_eq!(parse("move_army", &[]), Err(InvalidArgument("army_id")));
         for value in [
             Integer(-1),
@@ -1897,7 +2088,10 @@ mod dispatch_tests {
         assert_eq!(
             parse(
                 "start_recruitment",
-                &[("province", Integer(1)), ("kind", Text("invalid".into()))]
+                &[
+                    ("province_id", Integer(1)),
+                    ("kind", Text("invalid".into()))
+                ]
             ),
             Err(InvalidArgument("kind"))
         );

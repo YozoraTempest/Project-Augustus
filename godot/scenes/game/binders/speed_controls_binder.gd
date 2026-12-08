@@ -57,6 +57,7 @@ func _increase_speed() -> void:
 
 
 func _refresh() -> void:
+	if not is_visible_in_tree(): return
 	var state := GameSession.get_clock_state()
 	var available := not state.is_empty()
 	var date := "日期：—" if not available else "日期：" + str(state.get("date", "—"))

@@ -10,8 +10,10 @@ var root: Control:
 var diagnostics: UiDiagnostics
 var runtime: UiRuntime
 var _resources: UiFontCache
-var _index: Dictionary[String, Control] = {}
-var _indexed_nodes: Array[Node] = []
+var _index: Dictionary[String, Array] = {}
+var _indexed_nodes: Dictionary[Node, String] = {}
+var _aliases: Dictionary[String, String] = {}
+var _templates: Dictionary[String, Control] = {}
 var _index_dirty := true
 var _detached_templates: Dictionary = {}
 var _keyed_lists: Dictionary = {}
@@ -42,38 +44,74 @@ func invalidate_index() -> void:
 func _rebuild_index() -> void:
 	for node in _indexed_nodes:
 		if is_instance_valid(node):
-			node.child_order_changed.disconnect(invalidate_index)
+			node.child_entered_tree.disconnect(_index_subtree)
+			node.child_exiting_tree.disconnect(_unindex_subtree)
 	_indexed_nodes.clear()
 	_index.clear()
-	if is_instance_valid(root):
-		_index_subtree(root)
+	_index_subtree(root)
 	_index_dirty = false
 
 func _index_subtree(node: Node) -> void:
-	if node.is_queued_for_deletion():
+	if node.is_queued_for_deletion() or _indexed_nodes.has(node):
 		return
-	if node is Control and node.has_meta("eu4_name"):
-		var logical_name := str(node.get_meta("eu4_name"))
+	var logical_name := str(node.get_meta("eu4_name", "")) if node is Control else ""
+	_indexed_nodes[node] = logical_name
+	if not logical_name.is_empty():
 		if not _index.has(logical_name):
-			_index[logical_name] = node
-	node.child_order_changed.connect(invalidate_index)
-	_indexed_nodes.append(node)
+			_index[logical_name] = []
+		_index[logical_name].append(node)
+	node.child_entered_tree.connect(_index_subtree)
+	node.child_exiting_tree.connect(_unindex_subtree)
 	for child in node.get_children():
 		_index_subtree(child)
+
+func _unindex_subtree(node: Node) -> void:
+	if not _indexed_nodes.has(node):
+		return
+	for child in node.get_children():
+		_unindex_subtree(child)
+	var logical_name := _indexed_nodes[node]
+	_indexed_nodes.erase(node)
+	if not logical_name.is_empty():
+		var candidates := _index[logical_name]
+		candidates.erase(node)
+		if candidates.is_empty():
+			_index.erase(logical_name)
+	node.child_entered_tree.disconnect(_index_subtree)
+	node.child_exiting_tree.disconnect(_unindex_subtree)
 
 func has_control(name: String) -> bool:
 	return get_control(name) != null
 
+func alias_control(name: String, names: Array[String]) -> void:
+	_aliases[name] = _resolve_alias(names)
+
+func alias_template(name: String, template: Control) -> void:
+	_templates[name] = template
+
 func get_control(name: String) -> Control:
+	name = _aliases.get(name, name)
 	if name.is_empty() or not is_instance_valid(root):
 		return null
+	if not root.is_inside_tree():
+		return _find(root, name)
 	if _index_dirty:
 		_rebuild_index()
-	var control: Variant = _index.get(name)
-	if _index.has(name) and (not is_instance_valid(control) or control.is_queued_for_deletion()):
-		_rebuild_index()
-		control = _index.get(name)
-	return control as Control
+	var first: Control
+	for candidate: Control in _index.get(name, []):
+		if not candidate.is_queued_for_deletion() and (first == null or first.is_greater_than(candidate)):
+			first = candidate
+	return first
+
+func get_control_any(names: Array[String]) -> Control:
+	return get_control(_resolve_alias(names))
+
+func get_control_in_any(within: Control, names: Array[String]) -> Control:
+	for name in names:
+		var control := get_control_in(within, name)
+		if control != null:
+			return control
+	return null
 
 func get_control_in(within: Control, name: String) -> Control:
 	if not is_instance_valid(within) or name.is_empty():
@@ -83,8 +121,13 @@ func get_control_in(within: Control, name: String) -> Control:
 func set_text_any(names: Array[String], text: String, color: Color = Color.TRANSPARENT) -> void:
 	set_text(_resolve_alias(names), text, color)
 
+func set_text_in_any(within: Control, names: Array[String], text: String) -> void:
+	_set_control_text(get_control_in_any(within, names), text, Color.TRANSPARENT)
+
 func set_text(name: String, text: String, color: Color = Color.TRANSPARENT) -> void:
-	var control := _require(name)
+	_set_control_text(_require(name), text, color)
+
+func _set_control_text(control: Control, text: String, color: Color) -> void:
 	if control == null:
 		return
 	var value := [text, color]
@@ -97,11 +140,14 @@ func set_text(name: String, text: String, color: Color = Color.TRANSPARENT) -> v
 	elif control is LineEdit:
 		(control as LineEdit).text = text
 	else:
-		diagnostics.skipped_binding(name)
+		diagnostics.skipped_binding(str(control.get_meta("eu4_name", "")))
 		return
 	if color != Color.TRANSPARENT:
 		control.add_theme_color_override("font_color", color)
 		control.add_theme_color_override("default_color", color)
+	else:
+		control.remove_theme_color_override("font_color")
+		control.remove_theme_color_override("default_color")
 	control.set_meta("_ui_view_text", value)
 
 func set_tooltip_any(names: Array[String], text: String) -> void:
@@ -111,6 +157,25 @@ func set_tooltip(name: String, text: String) -> void:
 	var control := _require(name)
 	if control != null:
 		control.tooltip_text = text
+
+func set_visible_any(names: Array[String], visible: bool) -> void:
+	set_visible(_resolve_alias(names), visible)
+
+func set_disabled_any(names: Array[String], disabled: bool) -> void:
+	set_disabled(_resolve_alias(names), disabled)
+
+func set_disabled_in_any(within: Control, names: Array[String], disabled: bool) -> void:
+	var control := get_control_in_any(within, names) as BaseButton
+	if control != null:
+		control.disabled = disabled
+
+func bind_button_in_any(within: Control, names: Array[String], callback: Callable) -> void:
+	_bind_press(get_control_in_any(within, names), callback)
+
+func set_range_value_any(names: Array[String], value: float) -> void:
+	var control := get_control_any(names) as Range
+	if control != null:
+		control.set_value_no_signal(value)
 
 func set_visible(name: String, visible: bool) -> void:
 	var control := _require(name)
@@ -154,12 +219,14 @@ func bind_button_any(names: Array[String], callback: Callable) -> void:
 	bind_button(_resolve_alias(names), callback)
 
 func bind_button(name: String, callback: Callable) -> void:
-	var control := _require(name)
+	_bind_press(_require(name), callback)
+
+func _bind_press(control: Control, callback: Callable) -> void:
 	if control is BaseButton and callback.is_valid():
 		if not control.pressed.is_connected(callback):
 			control.pressed.connect(callback)
 	elif control != null:
-		diagnostics.skipped_binding(name)
+		diagnostics.skipped_binding(str(control.get_meta("eu4_name", "")))
 
 func bind_checkbox(name: String, callback: Callable) -> void:
 	var control := _require(name)
@@ -229,6 +296,8 @@ func _item_host(name: String) -> Container:
 	return host
 
 func _list_template(host: Container, template_name: String) -> Control:
+	if _templates.has(template_name):
+		return _templates[template_name]
 	var templates: Dictionary = _detached_templates.get(host.get_instance_id(), {})
 	if templates.has(template_name):
 		return templates[template_name]
@@ -295,6 +364,9 @@ func _find(node: Node, name: String) -> Control:
 
 func instance_template(template_name: String, parent: Node) -> Control:
 	return runtime.instance_template(template_name, parent) if runtime != null else null
+
+func set_button_text_any(names: Array[String], text: String) -> void:
+	set_button_text(_resolve_alias(names), text)
 
 func set_button_text(name: String, text: String) -> void:
 	var control := _require(name)

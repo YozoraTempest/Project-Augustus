@@ -135,6 +135,48 @@ guiTypes = {
 			text = "UNIMPLEMENTED"
 			dontRender = yes
 		}
+		instantTextBoxType = {
+			name = "text_ADM"
+			position = { x = 8 y = 82 }
+			size = { x = 64 y = 22 }
+			font = "vic_18"
+			format = left
+		}
+		instantTextBoxType = {
+			name = "text_DIP"
+			position = { x = 76 y = 82 }
+			size = { x = 64 y = 22 }
+			font = "vic_18"
+			format = left
+		}
+		instantTextBoxType = {
+			name = "text_MIL"
+			position = { x = 144 y = 82 }
+			size = { x = 64 y = 22 }
+			font = "vic_18"
+			format = left
+		}
+		instantTextBoxType = {
+			name = "text_stability"
+			position = { x = 214 y = 82 }
+			size = { x = 75 y = 22 }
+			font = "vic_18"
+			format = left
+		}
+		guiButtonType = {
+			name = "boost_stability"
+			position = { x = 300 y = 80 }
+			size = { x = 120 y = 26 }
+			buttonText = "提升稳定度"
+			buttonFont = "vic_18"
+		}
+		guiButtonType = {
+			name = "open_economy"
+			position = { x = 425 y = 80 }
+			size = { x = 80 y = 26 }
+			buttonText = "财政"
+			buttonFont = "vic_18"
+		}
 		checkboxType = {
 			name = "mystery"
 			foo = bar

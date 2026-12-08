@@ -5,7 +5,6 @@ const MAIN_MENU := "res://scenes/main_menu/main_menu.tscn"
 const LAUNCHER := "res://scenes/launcher/launcher.tscn"
 const COUNTRY_SELECT := "res://scenes/country_select/country_select.tscn"
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
-const TOPBAR_BINDER := preload("res://scenes/game/binders/topbar_binder.gd")
 
 @onready var map_view: ProvinceMapView = %MapView
 @onready var info_panel: ProvinceInfoPanel = %InfoPanel
@@ -25,7 +24,8 @@ const TOPBAR_BINDER := preload("res://scenes/game/binders/topbar_binder.gd")
 @onready var peace_dialog: Window = $PeaceDialog
 
 var backend: AugustusSession
-var _topbar_binder: TopbarBinder
+@onready var _topbar_binder: TopbarBinder = %TopbarBinder
+@onready var _economy_view_binder: EconomyViewBinder = %EconomyViewBinder
 var _refresh_queued := false
 
 
@@ -68,10 +68,9 @@ func _ready() -> void:
 	map_view.show_map(backend, GameSession.renderer)
 	map_view.set_mode(MapMode.Type.PROVINCE)
 	map_view.set_projection(GameSession.map_projection)
-	_topbar_binder = TOPBAR_BINDER.new()
-	add_child(_topbar_binder)
-	move_child(_topbar_binder, 1)
-	_topbar_binder.setup(str(backend.get_game_directory()))
+	var directory := str(backend.get_game_directory())
+	_economy_view_binder.setup(directory)
+	_topbar_binder.setup(directory, _economy_view_binder.toggle)
 	info_panel.setup_ui(str(backend.get_game_directory()))
 	resized.connect(_layout_topbar_binder)
 	_layout_topbar_binder()
@@ -89,8 +88,8 @@ func _layout_topbar_binder() -> void:
 	_topbar_binder.scale = Vector2.ONE
 	var bar_height := maxf(_topbar_binder.size.y, 108.0)
 	var panel_height := 232.0
-	_topbar_binder.offset_top = bar_height + 24.0
-	_topbar_binder.offset_bottom = bar_height + 24.0 + panel_height
+	$TopBar.offset_top = bar_height + 24.0
+	$TopBar.offset_bottom = bar_height + 24.0 + panel_height
 
 
 func _return_to_menu() -> void:
@@ -279,8 +278,8 @@ func _open_peace_dialog(tag: String) -> void:
 		info_panel.show_war_error(error)
 
 
-func _make_peace(tag: String, provinces: PackedInt64Array) -> void:
-	var error := GameSession.make_peace(tag, provinces)
+func _make_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int) -> void:
+	var error := GameSession.make_peace(tag, provinces, ducats_loans)
 	_refresh_selection(false)
 	info_panel.tabs.current_tab = 1
 	if not error.is_empty():

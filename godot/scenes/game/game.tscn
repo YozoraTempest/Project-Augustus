@@ -1,4 +1,4 @@
-[gd_scene load_steps=13 format=3]
+[gd_scene load_steps=14 format=3]
 
 [ext_resource type="Script" path="res://scenes/game/game.gd" id="1_script"]
 [ext_resource type="Theme" path="res://ui/main_theme.tres" id="2_theme"]
@@ -11,6 +11,8 @@
 [ext_resource type="Script" path="res://scenes/game/declare_war_dialog.gd" id="10_war"]
 [ext_resource type="Script" path="res://scenes/game/peace_dialog.gd" id="11_peace"]
 [ext_resource type="PackedScene" path="res://scenes/military/military_overview.tscn" id="9_military_overview"]
+
+[ext_resource type="Script" path="res://scenes/game/binders/economy_view_binder.gd" id="12_economy"]
 
 [sub_resource type="StyleBoxFlat" id="Style_hud"]
 content_margin_left = 14.0
@@ -176,6 +178,16 @@ layout_mode = 2
 text = "显示全图"
 
 [node name="SaveDialog" parent="." instance=ExtResource("7_save")]
+
+[node name="EconomyViewBinder" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 0
+offset_left = 16.0
+offset_top = 120.0
+offset_right = 576.0
+offset_bottom = 668.0
+script = ExtResource("12_economy")
 
 [node name="SaveError" type="AcceptDialog" parent="."]
 title = "保存失败"

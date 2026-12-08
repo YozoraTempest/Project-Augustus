@@ -25,6 +25,7 @@ func _run() -> void:
 	_check_runtime_cache()
 	_expect(await _check_declarative_runtime() == true, "declarative runtime assertions ran to completion")
 	await _check_binder_fallbacks()
+	await _check_economy_binder()
 	if _failures.is_empty():
 		print("[HEADLESS_SMOKE] PASS")
 		quit(0)
@@ -68,6 +69,7 @@ func _check_game_contract() -> void:
 		return
 	var required_nodes := {
 		"topbar_binder": "TopbarBinder",
+		"economy_view_binder": "EconomyViewBinder",
 		"speed_controls_binder": "TopbarBinder/SpeedControlsBinder",
 		"province_view_binder": "InfoPanel/Tabs/省份/Content/ProvinceViewBinder",
 		"province_info_panel": "InfoPanel",
@@ -82,6 +84,7 @@ func _check_game_contract() -> void:
 		_expect(node != null, "game.tscn has %s" % label)
 	var required_methods := {
 		"topbar_binder": ["setup"],
+		"economy_view_binder": ["setup", "toggle"],
 		"speed_controls_binder": ["setup"],
 		"province_view_binder": ["setup", "show_info"],
 		"province_info_panel": ["setup_ui", "show_info"],
@@ -219,6 +222,12 @@ func _check_declarative_runtime() -> bool:
 	fixture.remove_child(added)
 	_expect(view.get_control("new_slot") == null, "UiView forgets a detached descendant")
 	added.free()
+	var duplicate := text_manpower.duplicate() as Control
+	fixture.add_child(duplicate)
+	_expect(view.get_control("text_manpower") == text_manpower, "duplicate names initially resolve to the first control")
+	fixture.move_child(duplicate, 0)
+	_expect(view.get_control("text_manpower") == duplicate, "reordering duplicates preserves scene-order lookup")
+	duplicate.free()
 	view.bind_checkbox("checkbox", func(_pressed: bool) -> void: pass)
 	var bind_row := func(row: Control, item: Dictionary, is_new: bool) -> void:
 		_expect(row is Button, "UiView clones the inline Button template")
@@ -313,6 +322,53 @@ func _check_binder_fallbacks() -> void:
 		_expect(province.get_child_count() > 0, "province binder creates fallback without EU4 directory")
 	game.free()
 	await process_frame
+
+
+func _check_economy_binder() -> void:
+	var economy_script: GDScript = load("res://scenes/game/binders/economy_view_binder.gd")
+	var binder: Variant = economy_script.new()
+	root.add_child(binder)
+	binder.setup("")
+	_expect(binder.runtime == null and binder.view.has_control("maintenance_slider"), "economy opens its interactive native UI without an EU4 directory")
+	var loans := binder.view.get_control("loans_list") as ScrollContainer
+	var host := loans.get_node("Items")
+	var first := {"id": 1, "principal": "20.000", "interest_rate_text": "4%", "due_date": "1449.11.11", "can_repay": true}
+	var second := {"id": 2, "principal": "30.000", "interest_rate_text": "4%", "due_date": "1450.11.11", "can_repay": false}
+	binder._render({"loans": [first, second], "army_maintenance_permille": 750})
+	var old_first := host.get_child(0) as Control
+	var old_second := host.get_child(1) as Control
+	var repay := binder.view.get_control_in(old_first, "repay") as Button
+	_expect(not repay.disabled and repay.pressed.get_connections().size() == 1, "new loan row binds its repayment action")
+	first.can_repay = false
+	binder._render({"loans": [second, first], "army_maintenance_permille": 720})
+	_expect(host.get_child(0) == old_second and host.get_child(1) == old_first and repay.disabled, "loan rows follow their keys and refresh action eligibility")
+	_expect(repay.pressed.get_connections().size() == 1, "loan refresh does not duplicate callbacks")
+	var slider := binder.view.get_control("maintenance_slider") as Range
+	_expect(is_equal_approx(slider.value, 720.0), "loan refresh also displays the maintenance ratio from Rust")
+	binder._render({"loans": [first]})
+	await process_frame
+	_expect(host.get_child_count() == 1 and host.get_child(0) == old_first and not is_instance_valid(old_second), "loan refresh removes only the repaid row")
+	binder.free()
+	var original_directory := OS.get_environment("AUGUSTUS_TEST_EU4_DIR")
+	if not original_directory.is_empty():
+		var original: Variant = economy_script.new()
+		root.add_child(original)
+		original.setup(original_directory)
+		_expect(original.runtime != null, "original EU4 economy window binds directly")
+		if original.runtime != null:
+			original._render({"loans": [first], "army_maintenance_permille": 620})
+			var original_view: UiView = original.view
+			var original_slider := original_view.get_control("slider") as HSlider
+			_expect(original_slider != null and is_equal_approx(original_slider.value, 620.0), "original EU4 army slider stays horizontal and displays the snapshot")
+			var loan_row := original_view.get_control("loans_list").get_node("Items").get_child(0) as Control
+			_expect(original_view.get_control_in(loan_row, "pay_button") is BaseButton, "original EU4 loan template exposes its repayment button")
+		original.free()
+	var mod_binder: Variant = economy_script.new()
+	root.add_child(mod_binder)
+	mod_binder.setup(ProjectSettings.globalize_path("res://tests/fixtures/economy_missing_control"))
+	_expect(mod_binder.runtime == null and mod_binder.view.get_control("loans_list") is ScrollContainer, "economy switches to the complete native UI when the Mod omits the repayment button")
+	_expect(mod_binder.view.diagnostics.missing_controls().count("pay_button") == 1, "the missing Mod control is recorded once")
+	mod_binder.free()
 
 
 func _expect(condition: bool, message: String) -> void:

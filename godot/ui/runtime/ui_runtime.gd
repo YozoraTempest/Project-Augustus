@@ -43,8 +43,7 @@ func open(directory: String, relative: String, backend: AugustusAssetBridge, sha
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return false
 	if shared_cache == null:
-		var scene_tree := Engine.get_main_loop() as SceneTree
-		var game_session := scene_tree.root.get_node_or_null("GameSession") if scene_tree != null else null
+		var game_session := get_node_or_null("/root/GameSession") if is_inside_tree() else null
 		if game_session != null:
 			shared_cache = game_session.ui_font_cache
 	font_cache = shared_cache if shared_cache != null and shared_cache.backend == backend else ASSETS_SCRIPT.new(backend)
@@ -185,7 +184,7 @@ func _keep_path(node: Node, on_path: Dictionary, target: Node) -> void:
 func _pass_clicks(node: Node) -> void:
 	if node != self and node is Control:
 		var control := node as Control
-		if control is BaseButton or control is LineEdit or control.get_meta("eu4_has_surface", false):
+		if control is BaseButton or control is Range or control is ScrollContainer or control is LineEdit or control.get_meta("eu4_has_surface", false):
 			control.mouse_filter = Control.MOUSE_FILTER_STOP
 		else:
 			control.mouse_filter = Control.MOUSE_FILTER_IGNORE

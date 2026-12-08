@@ -2,11 +2,19 @@
 
 //! 将核心状态投影为界面数据，不在 Godot 中维护另一份国家或省份状态。
 
-use augustus_core::{GameDate, Money, OCCUPATION_PHASE_DAYS, PeaceQuote, PeaceSheet, ProvinceKind};
+use augustus_core::{
+    GameDate, Money, OCCUPATION_PHASE_DAYS, PeaceQuote, PeaceSheet, ProvinceKind,
+    format_warscore_milli,
+};
 use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
 
-pub(crate) fn province_info(world: &OpeningWorld, id: u32) -> VarDictionary {
+pub(crate) fn province_info(
+    world: &OpeningWorld,
+    id: u32,
+    player: Option<&str>,
+    date: GameDate,
+) -> VarDictionary {
     let mut info = VarDictionary::new();
     let Some(province) = world.state().province(id) else {
         return info;
@@ -70,6 +78,7 @@ pub(crate) fn province_info(world: &OpeningWorld, id: u32) -> VarDictionary {
         world.state().province_monthly_tax(id),
     );
     money(&mut info, "base_monthly_tax", province.monthly_tax());
+    crate::economy::province_politics_info(&mut info, world.state(), id, player, date);
     info.set("fortified", world.state().province_is_fortified(id));
     info.set(
         "fort_level",
@@ -315,7 +324,7 @@ pub(crate) fn country_info(
     let Some(country) = world.state().country(tag) else {
         return info;
     };
-    info.extend_dictionary(&country_finances(world, tag), true);
+    info.extend_dictionary(&country_finances(world, tag, date), true);
     info.set("manpower", &crate::manpower::info(world, tag));
     if let Some(military) = &country.military {
         info.set("has_military", true);
@@ -408,20 +417,64 @@ pub(crate) fn peace_sheet(sheet: &PeaceSheet, world: &OpeningWorld, target: &str
     info.set("ok", true);
     info.set("target", target);
     info.set("target_name", world.display_name(target).as_str());
-    info.set("score_text", sheet.score.summary_text().as_str());
-    info.set("battle_text", sheet.score.battle_text().as_str());
-    info.set("occupation_text", sheet.score.occupation_text().as_str());
+    let score = &sheet.score;
+    info.set(
+        "score_text",
+        format!("战争分数：{}", format_warscore_milli(score.total_milli)).as_str(),
+    );
+    let mut battles = vec![format!(
+        "战斗贡献：{}（原始分数 {}）",
+        format_warscore_milli(score.battle_milli),
+        format_warscore_milli(score.battle_unclamped_milli)
+    )];
+    battles.extend(score.battles.iter().map(|battle| {
+        format!(
+            "{} {}：{} 损失 {} 人，贡献 {}",
+            battle.on,
+            world.province_name(battle.province),
+            world.display_name(&battle.loser),
+            battle.losses,
+            format_warscore_milli(battle.milli)
+        )
+    }));
+    info.set("battle_text", battles.join("\n").as_str());
+    info.set(
+        "occupation_text",
+        format!(
+            "占领贡献：{}（我方占领 {}/{}，对方占领 {}/{}）",
+            format_warscore_milli(score.occupation_milli),
+            score.occupied_enemy_development,
+            score.enemy_development,
+            score.enemy_occupied_development,
+            score.own_development
+        )
+        .as_str(),
+    );
     let mut provinces: Array<VarDictionary> = Array::new();
     for province in &sheet.provinces {
         let mut entry = VarDictionary::new();
         entry.set("id", i64::from(province.province));
         entry.set("name", world.province_name(province.province).as_str());
-        entry.set("cost_text", province.cost_text().as_str());
+        entry.set(
+            "cost_text",
+            format!(
+                "发展度 {} · 花费 {} · {}{}",
+                province.development,
+                format_warscore_milli(province.cost_milli),
+                if province.capital { "首都 · " } else { "" },
+                if province.controlled_by_offerer {
+                    "我方已控制"
+                } else {
+                    "我方未控制"
+                }
+            )
+            .as_str(),
+        );
         provinces.push(&entry);
     }
     info.set("provinces", &provinces);
     info.extend_dictionary(&peace_quote(&sheet.white_peace), true);
-    info.set("white_reason", sheet.white_peace.reason.as_str());
+    info.set("white_reason", peace_reason(&sheet.white_peace).as_str());
     info
 }
 
@@ -429,9 +482,32 @@ pub(crate) fn peace_quote(quote: &PeaceQuote) -> VarDictionary {
     let mut info = VarDictionary::new();
     info.set("ok", true);
     info.set("accepted", quote.accepted);
-    info.set("reason", quote.reason.as_str());
+    info.set("reason", peace_reason(quote).as_str());
     info.set("until", quote.truce_until.to_string().as_str());
+    info.set("ducats_loans", i64::from(quote.ducats_loans));
+    money(&mut info, "ducats", Some(quote.ducats));
+    info.set("score_milli", quote.score_milli);
+    info.set("cost_milli", quote.cost_milli);
+    money(
+        &mut info,
+        "cost_text",
+        Some(Money::new(quote.cost_milli, 3)),
+    );
     info
+}
+
+fn peace_reason(quote: &PeaceQuote) -> String {
+    let until = quote.truce_until;
+    if quote.demands.is_empty() && quote.ducats_loans == 0 {
+        return format!("对方接受白和平，停战至 {until}");
+    }
+    let score = format_warscore_milli(quote.score_milli);
+    let cost = format_warscore_milli(quote.cost_milli);
+    if quote.accepted {
+        format!("对方接受条款：战争分数 {score}，条款花费 {cost}，停战至 {until}")
+    } else {
+        format!("对方拒绝条款：战争分数 {score}，条款花费 {cost}")
+    }
 }
 
 pub(crate) fn peace_error(message: &str) -> VarDictionary {
@@ -465,33 +541,14 @@ fn country_armies(world: &OpeningWorld, tag: &str, player: Option<&str>) -> Arra
     armies
 }
 
-pub(crate) fn country_finances(world: &OpeningWorld, tag: &str) -> VarDictionary {
-    let mut info = VarDictionary::new();
+pub(crate) fn country_finances(world: &OpeningWorld, tag: &str, date: GameDate) -> VarDictionary {
+    let mut info = crate::economy::country_economy_info(world.state(), tag, date);
     let Some(country) = world.state().country(tag) else {
         return info;
     };
-    money(&mut info, "treasury", Some(country.finances.treasury()));
-    let budget = world
-        .state()
-        .country_monthly_budget(tag)
-        .expect("国家已注册");
-    money(&mut info, "monthly_tax", Some(budget.tax));
-    money(&mut info, "army_maintenance", Some(budget.army_maintenance));
-    money(
-        &mut info,
-        "base_army_maintenance",
-        Some(budget.base_army_maintenance),
-    );
-    money(
-        &mut info,
-        "excess_army_maintenance",
-        Some(budget.excess_army_maintenance),
-    );
-    signed_money(&mut info, "monthly_balance", budget.balance());
-    info.set("in_deficit", budget.balance() < Money::ZERO);
-    info.set(
-        "treasury_negative",
-        country.finances.treasury() < Money::ZERO,
+    info.extend_dictionary(
+        &crate::economy::country_politics_info(world.state(), tag, date),
+        true,
     );
     let settlement = country.finances.last_settlement();
     text(
@@ -509,6 +566,21 @@ pub(crate) fn country_finances(world: &OpeningWorld, tag: &str) -> VarDictionary
             .as_deref(),
     );
     money(&mut info, "last_tax", settlement.map(|record| record.tax));
+    money(
+        &mut info,
+        "last_production",
+        settlement.map(|record| record.production),
+    );
+    money(
+        &mut info,
+        "last_fort_maintenance",
+        settlement.map(|record| record.fort_maintenance),
+    );
+    money(
+        &mut info,
+        "last_loan_interest",
+        settlement.map(|record| record.loan_interest),
+    );
     money(
         &mut info,
         "last_maintenance",
@@ -548,7 +620,7 @@ pub(crate) fn text(info: &mut VarDictionary, key: &str, value: Option<&str>) {
     }
 }
 
-fn number(info: &mut VarDictionary, key: &str, value: Option<u64>) {
+pub(crate) fn number(info: &mut VarDictionary, key: &str, value: Option<u64>) {
     match value {
         Some(value) => info.set(key, value as i64),
         None => info.set(key, &Variant::nil()),
@@ -566,6 +638,6 @@ pub(crate) fn money(info: &mut VarDictionary, key: &str, value: Option<Money>) {
     );
 }
 
-fn signed_money(info: &mut VarDictionary, key: &str, value: Money) {
+pub(crate) fn signed_money(info: &mut VarDictionary, key: &str, value: Money) {
     info.set(key, format!("{:+.3}", value.round_dp(3)).as_str());
 }
