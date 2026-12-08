@@ -24,6 +24,8 @@ func _run() -> void:
 	_check_dispatch_contract()
 	_check_runtime_cache()
 	_expect(await _check_declarative_runtime() == true, "declarative runtime assertions ran to completion")
+	await _check_native_ui()
+	await _check_virtual_ui()
 	await _check_binder_fallbacks()
 	await _check_economy_binder()
 	if _failures.is_empty():
@@ -244,7 +246,7 @@ func _check_declarative_runtime() -> bool:
 	_expect(is_instance_valid(template) and template.get_parent() == null, "the inline template survives three list refreshes")
 	_expect(item_host.get_child(0) == row_b and (item_host.get_child(1) as Button).text == "C", "keyed refresh keeps retained rows and inserts cloned rows")
 	await process_frame
-	_expect(not is_instance_valid(row_a), "keyed refresh frees removed rows")
+	_expect(item_host.get_child(1) == row_a and view.list_controller("bookmarks_list").pool_stats().reused == 1, "a removed key supplies the new row through the pool")
 	var legacy := func(row: Control, _item: Dictionary) -> void:
 		_expect(row is Button and (row as Button).text == "Inline template", "legacy bind_list still clones the inline template")
 	view.bind_list("bookmarks_list", "bookmark_entry", [{}], legacy)
@@ -347,7 +349,13 @@ func _check_economy_binder() -> void:
 	_expect(is_equal_approx(slider.value, 720.0), "loan refresh also displays the maintenance ratio from Rust")
 	binder._render({"loans": [first]})
 	await process_frame
-	_expect(host.get_child_count() == 1 and host.get_child(0) == old_first and not is_instance_valid(old_second), "loan refresh removes only the repaid row")
+	_expect(host.get_child_count() == 1 and host.get_child(0) == old_first and old_second.get_parent() == null, "loan refresh removes only the repaid row")
+	var third := first.duplicate()
+	third.id = 3
+	binder._render({"loans": [first, third]})
+	var reused_button := binder.view.get_control_in(old_second, "repay") as Button
+	_expect(host.get_child(1) == old_second and reused_button.pressed.get_connections().size() == 1,
+		"reused loan rows retain exactly the new repayment callback")
 	binder.free()
 	var original_directory := OS.get_environment("AUGUSTUS_TEST_EU4_DIR")
 	if not original_directory.is_empty():
@@ -369,6 +377,167 @@ func _check_economy_binder() -> void:
 	_expect(mod_binder.runtime == null and mod_binder.view.get_control("loans_list") is ScrollContainer, "economy switches to the complete native UI when the Mod omits the repayment button")
 	_expect(mod_binder.view.diagnostics.missing_controls().count("pay_button") == 1, "the missing Mod control is recorded once")
 	mod_binder.free()
+
+
+func _check_native_ui() -> void:
+	var orphan_count := Node.get_orphan_node_ids().size()
+	var runtime := UiRuntime.new()
+	root.add_child(runtime)
+	var bridge := AugustusAssetBridge.new()
+	var cache := UiFontCache.new(bridge)
+	var directory := ProjectSettings.globalize_path("res://ui/eu4/shell")
+	_expect(runtime.open(directory, "interface/topbar.gui", bridge, cache), "native IR opens the EU4 shell topbar")
+	var title := runtime.view.get_control("topbar_title") as RichTextLabel
+	_expect(title != null and title.horizontal_alignment == HORIZONTAL_ALIGNMENT_RIGHT, "EU4 IR keeps the title alignment")
+	_expect(runtime.top_level_template("augustus_topbar") == runtime.view.get_control("augustus_topbar"), "the IR index shares the mounted top-level template")
+	_expect(runtime.open(directory, "interface/./province.gui", bridge, cache), "native IR opens the EU4 shell province through a normalized path")
+	_expect(runtime.view.get_control("province_heading") is RichTextLabel and runtime.view.get_control("topbar_title") == null,
+		"reopening mounts one document with its own tree")
+	var absolute := {"kind": "absolute", "anchor": "UPPER_LEFT", "position": {"x": 10, "y": 20, "properties": []},
+		"show_position": null, "hide_position": null, "size": {"x": 30, "y": 40, "properties": []},
+		"max_size": {}, "fullscreen": false}
+	var rule := {"min_width": 800.0, "max_width": null, "min_height": null, "max_height": null,
+		"offset_override": {"x": 35}, "size_override": {"y": 60}}
+	var spec := UiSpec.document("native://smoke", [
+		UiSpec.panel("card", {"theme_token": "panel.card", "padding": [8, 12, 8, 12]}, [
+			UiSpec.row("header", {"justify": "space_between"}, [
+				UiSpec.text("rich", {"text": "[url=hack]", "theme_token": "text.heading"}),
+				UiSpec.slot_anchor("extension", {"min_size": Vector2(16, 16), "slots": ["injected"]}),
+			]),
+			UiSpec.slider("rate", {"min": 5.0, "max": 15.0, "step": 0.5, "value": 7.5}),
+			UiSpec.progress_bar("progress", {"max": 200.0, "value": 90.0}),
+			UiSpec.grid("tiles", {"columns": 2, "slot_size": Vector2(70, 28), "h_gap": 6.0, "max_rows": 2}),
+			UiSpec.list("rows", {"item_template": UiSpec.button("inline", {"text": "Template"})}),
+		]),
+		UiSpec.slot_anchor("responsive", {"mode": absolute, "responsive_rules": [rule]}),
+	], {"tile": UiSpec.row("tile", {"gap": 3.0}, [UiSpec.text("caption", {"text": "tile"})])})
+	_expect(spec.coordinate_space == "flow_layout" and spec.roots.is_typed() and spec.roots.is_read_only(), "UiSpec emits the typed native document shape")
+	_expect(runtime.open_spec(spec, cache), "UiRuntime mounts UiSpec with a shared asset cache")
+	var view := runtime.view
+	var bind_grid_row := func(row: Control, item: Dictionary) -> void: row.tooltip_text = item.id
+	view.bind_grid("tiles", "tile", [{"id": "A"}, {"id": "B"}, {"id": "C"}], "id", bind_grid_row)
+	var grid := view.get_control("tiles") as GridContainer
+	var old_b := grid.get_child(1) as Control
+	view.bind_grid("tiles", "tile", [{"id": "B"}, {"id": "D"}], "id", bind_grid_row)
+	var grid_stats := view.list_controller("tiles").pool_stats()
+	_expect(grid.columns == 2 and grid.get_theme_constant("h_separation") == 6 and old_b.custom_minimum_size == Vector2(70, 28),
+		"grid renders its declared columns, slot size and horizontal gap")
+	_expect(grid.get_child(0) == old_b and grid_stats.active == 2 and grid_stats.reused == 1, "grid reorder preserves retained rows and reuses removed rows")
+	var writes := [0]
+	var binder := func(row: Control, item: Dictionary) -> void:
+		writes[0] += 1
+		(row as Button).text = item.id
+	view.bind_keyed_list("rows", "inline", [{"id": "A", "_ver": 1}, {"id": "B", "_ver": 1}], "id", binder)
+	view.bind_keyed_list("rows", "inline", [{"id": "B", "_ver": 1}, {"id": "A", "_ver": 1}], "id", binder)
+	_expect(writes[0] == 2, "reorder skips row binder writes for equal fingerprints")
+	view.bind_keyed_list("rows", "inline", [{"id": "B", "_ver": 2}], "id", binder)
+	_expect(writes[0] == 3 and view.list_controller("rows").pool_stats().pooled == 1, "changed fingerprints perform one write and a detached row enters the pool")
+	var overlap := HBoxContainer.new()
+	overlap.set_meta("eu4_name", "stack")
+	overlap.add_theme_constant_override("separation", -8)
+	runtime.add_child(overlap)
+	view.bind_overlapping("stack", [{"id": "A"}, {"id": "B"}], func(row: Control, _item: Dictionary) -> void:
+		row.custom_minimum_size = Vector2(32, 32))
+	var first_icon := overlap.get_child(0) as TextureRect
+	var second_icon := overlap.get_child(1) as TextureRect
+	first_icon.mouse_entered.emit()
+	_expect(first_icon.z_index > second_icon.z_index and overlap.get_theme_constant("separation") < 0, "overlap keeps negative spacing and raises the hovered icon")
+	first_icon.mouse_exited.emit()
+	_expect(first_icon.z_index == second_icon.z_index, "leaving an overlapping icon restores its drawing order")
+	view.bind_overlapping("stack", [{"id": "B"}, {"id": "C"}], Callable())
+	_expect(overlap.get_child(0) == second_icon and overlap.get_child(1) == first_icon, "overlap shares keyed retention and the row pool")
+	var rate := view.get_control("rate") as HSlider
+	var progress := view.get_control("progress") as ProgressBar
+	_expect(rate.min_value == 5.0 and rate.max_value == 15.0 and rate.step == 0.5 and rate.value == 7.5, "slider reads the native range fields")
+	_expect(progress.value == 90.0 and progress.max_value == 200.0, "progress bar reads the native range fields")
+	var rich := view.get_control("rich") as RichTextLabel
+	_expect(rich.get_parsed_text() == "[url=hack]" and UiRichText.escape_bbcode("[url=hack]") == "[lb]url=hack]",
+		"BBCode-like text is shown literally")
+	_expect(rich.get_theme_font_size("normal_font_size") == 22 and view.get_control("card").get_theme_stylebox("panel") is StyleBoxFlat,
+		"built-in heading and panel theme tokens style the native controls")
+	var icon := {"kind": "icon", "sprite": "GFX_augustus_coin", "frame": 1, "height_px": 20}
+	var segments: Array = bridge.compile_rich_text("[url=hack]")
+	segments.append(icon)
+	segments.append({"kind": "concept", "target_id": "finance", "label": "Budget"})
+	view.set_rich_text("rich", segments)
+	var frame := cache.inline_icon("GFX_augustus_coin")
+	_expect(frame != null and frame == cache.inline_icon("GFX_augustus_coin"), "inline sprite lookups reuse the same AtlasTexture including one-frame sprites")
+	_expect(rich.get_parsed_text().contains("Budget") and rich.mouse_filter == Control.MOUSE_FILTER_PASS
+		and rich.get_meta("ui_concepts") == PackedStringArray(["finance"]), "concept links expose the hover channel with readable labels")
+	view.set_rich_text("rich", [icon])
+	await process_frame
+	_expect(rich.get_content_width() > 0, "add_image lays out the inline sprite without surrounding text")
+	view.set_tooltip_ref("rich", "finance", {"country": "FRA"})
+	var slots := view.inspect_slots()
+	_expect(slots.injected.name == "extension" and slots.rich.tooltip_ref.scope_args.country == "FRA", "slot inspection includes explicit names and tooltip arguments")
+	slots.rich.tooltip_ref.scope_args.country = "ENG"
+	var tree := runtime.inspect_tree_snapshot()
+	_expect(tree.source_file == "native://smoke" and tree.slots.rich.tooltip_ref.scope_args.country == "FRA" and tree.tree.children.size() == 3,
+		"tree inspection reports the mounted controls without exposing mutable metadata")
+	var responsive := view.get_control("responsive")
+	runtime.fit_window(Vector2(900, 600), 1.0)
+	_expect(responsive.position == Vector2(35, 20) and responsive.size == Vector2(30, 60), "fit_window applies matching per-axis IR overrides")
+	runtime.fit_window(Vector2(700, 600), 1.0)
+	_expect(responsive.position == Vector2(10, 20) and responsive.size == Vector2(30, 40), "fit_window restores the original geometry outside the rule")
+	await process_frame
+	var header := view.get_control("header")
+	_expect(is_equal_approx(header.position.x, 12.0) and view.get_control("extension").position.x > rich.position.x,
+		"flex lays out padded children along the row (header x=%s)" % header.position.x)
+	runtime.free()
+	_expect(Node.get_orphan_node_ids().size() == orphan_count, "runtime frees detached templates and pooled rows")
+
+
+func _check_virtual_ui() -> void:
+	var orphan_count := Node.get_orphan_node_ids().size()
+	var runtime := UiRuntime.new()
+	root.add_child(runtime)
+	var document := UiSpec.document("native://ledger", [UiSpec.list("ledger", {"min_size": Vector2(300, 560)}),
+		UiSpec.text("plain", {"text": "[url=hack]"})],
+		{"line": UiSpec.button("line", {"text": "row"})})
+	_expect(runtime.open_spec(document), "virtual list mounts from the native specification")
+	runtime.fit_window(Vector2(300, 560), 1.0)
+	var view := runtime.view
+	var plain := view.get_control("plain") as RichTextLabel
+	_expect(plain.get_parsed_text() == "[url=hack]" and plain.text == "[lb]url=hack]",
+		"without the asset bridge RichTextLabel uses the escaped plain-text path")
+	plain.hide()
+	var scroll := view.get_control("ledger") as ScrollContainer
+	var requests: Array[Vector2i] = []
+	var swap_first_visible := [false]
+	var fetch := func(start: int, count: int) -> Array:
+		requests.append(Vector2i(start, count))
+		var items: Array = []
+		for index in range(start, start + count):
+			var id := index
+			if swap_first_visible[0] and index in [3980, 3981]:
+				id = 7961 - index
+			items.append({"id": id, "_ver": 0})
+		return items
+	var bind := func(row: Control, item: Dictionary, index: int) -> void:
+		(row as Button).text = "%d:%d" % [index, item.id]
+	view.bind_virtual_list("ledger", "line", 4000, 28.0, fetch, bind)
+	await process_frame
+	await process_frame
+	var controller := view.list_controller("ledger")
+	var host := scroll.get_node("Items") as VBoxContainer
+	_expect(controller.pool_stats().active <= 35 and host.get_child_count() == controller.pool_stats().active + 2,
+		"4000-row list mounts only its window plus two spacer controls")
+	_expect(host.get_child(0).name == "TopSpacer" and host.get_child(-1).name == "BottomSpacer", "virtual spacers surround the rendered rows")
+	for index in [2000, 3980]:
+		scroll.scroll_vertical = index * 28
+		await process_frame
+		_expect(controller.first_visible_index() == index and requests.back().x == index - 3, "virtual scrolling to %d fetches from the correct overscan boundary" % index)
+		_expect((host.get_child(4) as Button).text == "%d:%d" % [index, index], "virtual scrolling to %d rebinds the first visible row" % index)
+		_expect(controller.pool_stats().active <= 35 and controller.pool_stats().total_created <= 35,
+			"virtual scrolling to %d stays within the physical row budget" % index)
+	var old_first_visible := host.get_child(4) as Button
+	swap_first_visible[0] = true
+	view.bind_virtual_list("ledger", "line", 4000, 28.0, fetch, bind)
+	_expect(host.get_child(5) == old_first_visible and old_first_visible.text == "3981:3980",
+		"reordered virtual data preserves the keyed row and rebinds its changed index")
+	_expect(controller.pool_stats().reused > 0, "virtual list reuses rows across disjoint windows")
+	runtime.free()
+	_expect(Node.get_orphan_node_ids().size() == orphan_count, "destroying the virtual list frees its pool and templates")
 
 
 func _expect(condition: bool, message: String) -> void:

@@ -16,7 +16,7 @@ var _aliases: Dictionary[String, String] = {}
 var _templates: Dictionary[String, Control] = {}
 var _index_dirty := true
 var _detached_templates: Dictionary = {}
-var _keyed_lists: Dictionary = {}
+var _list_controllers: Dictionary[Container, UiListController] = {}
 
 func _init(view_root: Control = null, view_diagnostics: UiDiagnostics = null, host_runtime: UiRuntime = null) -> void:
 	root = view_root
@@ -33,6 +33,9 @@ func _notification(what: int) -> void:
 			template.free()
 
 func release_templates() -> void:
+	for controller in _list_controllers.values():
+		controller.dispose()
+	_list_controllers.clear()
 	for templates: Dictionary in _detached_templates.values():
 		for template: Control in templates.values():
 			template.free()
@@ -136,7 +139,7 @@ func _set_control_text(control: Control, text: String, color: Color) -> void:
 	if control is Label:
 		(control as Label).text = text
 	elif control is RichTextLabel:
-		(control as RichTextLabel).text = text
+		UiRichText.set_source(control, text, _resources)
 	elif control is LineEdit:
 		(control as LineEdit).text = text
 	else:
@@ -225,6 +228,9 @@ func _bind_press(control: Control, callback: Callable) -> void:
 	if control is BaseButton and callback.is_valid():
 		if not control.pressed.is_connected(callback):
 			control.pressed.connect(callback)
+			var callbacks: Array = control.get_meta("ui_bound_presses", [])
+			callbacks.append(callback)
+			control.set_meta("ui_bound_presses", callbacks)
 	elif control != null:
 		diagnostics.skipped_binding(str(control.get_meta("eu4_name", "")))
 
@@ -236,64 +242,65 @@ func bind_checkbox(name: String, callback: Callable) -> void:
 		diagnostics.skipped_binding(name)
 
 func bind_list(name: String, template_name: String, items: Array, row_binder: Callable) -> void:
-	var host := _item_host(name)
-	if host == null:
-		return
-	var template := _list_template(host, template_name)
-	_keyed_lists.erase(host.get_instance_id())
-	_clear_rows(host)
-	for item in items:
-		var row := _add_row(host, template)
-		if row_binder.is_valid():
-			row_binder.call(row, item)
+	var controller := _list_controller(name, template_name, UiListController.Mode.POOLED)
+	if controller != null:
+		# Legacy bind_list starts each bind with fresh template defaults.
+		controller.bind_items([])
+		controller.bind_items(items, "", row_binder)
 
-# Keys are drawn from item dictionaries. The optional third callback argument is true on creation.
 func bind_keyed_list(control_name: String, template_name: String, items: Array, key_field: String, row_binder: Callable) -> void:
-	var host := _item_host(control_name)
-	if host == null:
-		return
-	var template := _list_template(host, template_name)
-	var host_id := host.get_instance_id()
-	var schema := [template_name, key_field]
-	var previous: Dictionary = _keyed_lists.get(host_id, {})
-	var rows: Dictionary = previous.get("rows", {})
-	if previous.get("schema", []) != schema:
-		_clear_rows(host)
-		rows = {}
-	var updated := {}
-	var callback_arity := row_binder.get_argument_count() if row_binder.is_valid() else 0
-	for item in items:
-		if not item is Dictionary or item.get(key_field) == null or updated.has(item[key_field]):
-			diagnostics.skipped_binding(control_name)
-			continue
-		var key: Variant = item[key_field]
-		var row: Variant = rows.get(key)
-		var is_new: bool = not is_instance_valid(row) or row.is_queued_for_deletion() or row.get_parent() != host
-		if is_new:
-			row = _add_row(host, template)
-		if row.get_index() != updated.size():
-			host.move_child(row, updated.size())
-		updated[key] = row
-		if callback_arity == 3:
-			row_binder.call(row, item, is_new)
-		elif callback_arity == 2:
-			row_binder.call(row, item)
-	for key in rows:
-		if not updated.has(key):
-			var row: Variant = rows[key]
-			if is_instance_valid(row) and row.get_parent() == host:
-				host.remove_child(row)
-				row.queue_free()
-	_keyed_lists[host_id] = {"schema": schema, "rows": updated}
+	var controller := _list_controller(control_name, template_name, UiListController.Mode.POOLED, key_field)
+	if controller != null:
+		controller.bind_items(items, key_field, row_binder)
 
-func _item_host(name: String) -> Container:
+func bind_grid(control_name: String, template_name: String, items: Array, key_field: String, row_binder: Callable) -> void:
+	var controller := _list_controller(control_name, template_name, UiListController.Mode.GRID, key_field)
+	if controller != null:
+		controller.bind_items(items, key_field, row_binder)
+
+func bind_virtual_list(control_name: String, template_name: String, total_count: int, row_height: float,
+		range_fetcher: Callable, row_binder: Callable, overscan: int = 3) -> void:
+	var controller := _list_controller(control_name, template_name, UiListController.Mode.VIRTUAL)
+	if controller != null:
+		controller.bind_virtual(total_count, row_height, range_fetcher, row_binder, overscan)
+
+func bind_overlapping(name: String, items: Array, item_binder: Callable) -> void:
+	var controller := _list_controller(name, "", UiListController.Mode.OVERLAPPING)
+	if controller != null:
+		var key_field := "id"
+		for item in items:
+			if not item is Dictionary or item.get("id") == null:
+				key_field = ""
+				break
+		controller.bind_items(items, key_field, item_binder)
+
+func list_controller(name: String) -> UiListController:
+	return _list_controllers.get(_list_host(get_control(name)))
+
+func _list_controller(name: String, template_name: String, mode: UiListController.Mode, key_field := "") -> UiListController:
 	var control := _require(name)
 	if control == null:
 		return null
-	var host := control.get_node_or_null("Items") as Container if control is ScrollContainer else null
-	if host == null:
+	var host := _list_host(control)
+	if host == null or (mode == UiListController.Mode.VIRTUAL and not control is ScrollContainer) or (mode == UiListController.Mode.GRID and not host is GridContainer):
 		diagnostics.skipped_binding(name)
-	return host
+		return null
+	var current: UiListController = _list_controllers.get(host)
+	var schema := [mode, template_name, key_field]
+	if current != null:
+		if host.get_meta("ui_list_schema") == schema:
+			return current
+		current.dispose()
+	var template := _list_template(host, template_name) if not template_name.is_empty() else null
+	for child in host.get_children():
+		child.free()
+	current = UiListController.new(host, mode, template, _resources, diagnostics, name)
+	_list_controllers[host] = current
+	host.set_meta("ui_list_schema", schema)
+	return current
+
+func _list_host(control: Control) -> Container:
+	return control.get_node_or_null("Items") as Container if control is ScrollContainer else control as Container
 
 func _list_template(host: Container, template_name: String) -> Control:
 	if _templates.has(template_name):
@@ -302,42 +309,102 @@ func _list_template(host: Container, template_name: String) -> Control:
 	if templates.has(template_name):
 		return templates[template_name]
 	for child in host.get_children():
-		if child is Control and not child.has_meta("_ui_list_row") and child.get_meta("eu4_name", "") == template_name:
+		if child is Control and child.get_meta("eu4_name", "") == template_name:
 			host.remove_child(child)
 			templates[template_name] = child
 			_detached_templates[host.get_instance_id()] = templates
 			return child
 	return runtime.top_level_template(template_name) if is_instance_valid(runtime) else null
 
-func _clear_rows(host: Container) -> void:
-	for child in host.get_children():
-		host.remove_child(child)
-		child.queue_free()
-
-func _add_row(host: Container, template: Control) -> Control:
-	var row := template.duplicate(0) as Control if template != null else Button.new()
-	row.set_meta("_ui_list_row", true)
-	host.add_child(row)
-	row.show()
-	return row
-
-func bind_overlapping(name: String, items: Array, item_binder: Callable) -> void:
+func set_rich_text(name: String, segments: Array) -> void:
 	var control := _require(name)
-	if control == null:
-		return
-	var host := control as Container
-	if host == null:
+	if control is RichTextLabel:
+		control.remove_meta("_ui_view_text")
+		UiRichText.render(control, segments, _resources)
+	elif control != null:
 		diagnostics.skipped_binding(name)
+
+func set_tooltip_ref(name: String, tooltip_id: String, scope_args: Dictionary = {}) -> void:
+	var control := _require(name)
+	if control != null:
+		if tooltip_id.is_empty():
+			control.remove_meta("ui_tooltip_ref")
+		else:
+			control.set_meta("ui_tooltip_ref", {"tooltip_id": tooltip_id, "scope_args": scope_args.duplicate(true)})
+
+func inspect_slots() -> Dictionary:
+	var slots := {}
+	if is_instance_valid(root):
+		_inspect_slots_in(root, slots)
+	return slots
+
+func _inspect_slots_in(node: Control, slots: Dictionary) -> void:
+	var names: Array = Array(node.get_meta("ui_slots", [])).duplicate()
+	var logical_name: String = node.get_meta("eu4_name", "")
+	if not logical_name.is_empty() and logical_name not in names:
+		names.append(logical_name)
+	for slot: String in names:
+		if not slots.has(slot):
+			slots[slot] = {"name": logical_name, "class": node.get_class(), "path": str(root.get_path_to(node)),
+				"visible": node.visible, "tooltip_ref": node.get_meta("ui_tooltip_ref", {}).duplicate(true)}
+	for child in node.get_children():
+		if child is Control and not child.is_queued_for_deletion():
+			_inspect_slots_in(child, slots)
+
+# Preserve authored children and remove bind-time widgets and connections before rebinding another key.
+static func capture_row_defaults(row: Control) -> void:
+	var defaults := {"min_size": row.custom_minimum_size, "tooltip": row.tooltip_text,
+		"tooltip_ref": row.get_meta("ui_tooltip_ref", {}), "visible": row.visible}
+	if row is Button or row is Label or row is LineEdit or row is RichTextLabel:
+		defaults["text"] = row.text
+	if row is RichTextLabel:
+		defaults["segments"] = row.get_meta("ui_rich_segments", [])
+	if row is BaseButton:
+		defaults["disabled"] = row.disabled
+		defaults["pressed"] = row.button_pressed
+	if row is TextureRect:
+		defaults["texture"] = row.texture
+	if row is Range:
+		defaults["value"] = row.value
+	row.set_meta("ui_row_defaults", defaults)
+	for child in row.get_children():
+		if child is Control:
+			capture_row_defaults(child)
+
+static func reset_pooled_row(row: Control, cache: UiFontCache = null) -> void:
+	row.remove_meta("_ui_view_text")
+	row.remove_meta("_ui_view_frame")
+	row.z_index = 0
+	var defaults: Dictionary = row.get_meta("ui_row_defaults", {})
+	if defaults.is_empty():
 		return
-	for child in host.get_children():
-		child.queue_free()
-	for item in items:
-		var icon := TextureRect.new()
-		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		host.add_child(icon)
-		if item_binder.is_valid():
-			item_binder.call(icon, item)
+	row.custom_minimum_size = defaults.min_size
+	row.tooltip_text = defaults.tooltip
+	row.set_meta("ui_tooltip_ref", null if defaults.tooltip_ref.is_empty() else defaults.tooltip_ref)
+	row.visible = defaults.visible
+	if defaults.has("text"):
+		row.text = defaults.text
+	if row is RichTextLabel:
+		if not defaults.segments.is_empty():
+			UiRichText.render(row, defaults.segments, cache)
+		else:
+			row.remove_meta("ui_rich_segments")
+	if row is BaseButton:
+		for callback: Callable in row.get_meta("ui_bound_presses", []):
+			if row.pressed.is_connected(callback):
+				row.pressed.disconnect(callback)
+		row.remove_meta("ui_bound_presses")
+		row.disabled = defaults.disabled
+		row.set_pressed_no_signal(defaults.pressed)
+	if row is TextureRect:
+		row.texture = defaults.texture
+	if row is Range:
+		row.set_value_no_signal(defaults.value)
+	for child in row.get_children():
+		if child is Control and child.has_meta("ui_row_defaults"):
+			reset_pooled_row(child, cache)
+		else:
+			child.free()
 
 func _resolve_alias(names: Array[String]) -> String:
 	for name in names:

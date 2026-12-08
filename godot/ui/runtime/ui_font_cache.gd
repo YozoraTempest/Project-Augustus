@@ -6,6 +6,7 @@ var backend: AugustusAssetBridge
 var _fonts: Dictionary = {}
 var _textures: Dictionary = {}
 var _atlas_frames: Dictionary = {}
+var _inline_icons: Dictionary = {}
 var _frame_styles: Dictionary = {}
 var _directory := ""
 
@@ -22,6 +23,7 @@ func use_directory(directory: String) -> void:
 	_textures.clear()
 	_atlas_frames.clear()
 	_frame_styles.clear()
+	_inline_icons.clear()
 
 # Shared frames and style boxes are immutable after creation.
 func atlas_frame(sheet: Texture2D, frames: int, index: int) -> AtlasTexture:
@@ -41,6 +43,19 @@ func frame_style(sheet: Texture2D, frames: int, index: int) -> StyleBoxTexture:
 		style.texture = atlas_frame(sheet, frames, index)
 		_frame_styles[key] = style
 	return _frame_styles[key]
+
+func inline_icon(sprite_name: String, frame: int = 1) -> AtlasTexture:
+	if backend == null:
+		return null
+	var key := [sprite_name, frame]
+	if not _inline_icons.has(key):
+		var info := backend.resolve_eu4_sprite(sprite_name)
+		var sheet := texture_from_path(str(info.get("absolute_path", "")))
+		if sheet == null:
+			return null
+		var frames := maxi(1, int(info.frames)) if info.get("frames") != null else 1
+		_inline_icons[key] = atlas_frame(sheet, frames, clampi(frame, 1, frames) - 1)
+	return _inline_icons[key]
 
 func texture_from_path(path: String) -> Texture2D:
 	if backend == null or path.is_empty():
