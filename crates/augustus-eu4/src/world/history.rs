@@ -233,6 +233,10 @@ pub(super) fn apply_countries(
             }
         }
     }
+    // 对历史冲突的国家使用核心层的君主能力回退规则。
+    for tag in &conflicts {
+        countries.get_mut(tag).expect("loaded country").monarch = None;
+    }
     Ok(CountryHistory {
         conflicts,
         groups,
@@ -742,6 +746,33 @@ mod tests {
     use crate::content::ContentRoot;
 
     use super::apply_countries;
+
+    #[test]
+    fn conflicting_country_history_uses_the_fallback_even_if_the_monarch_agrees() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("history/countries");
+        fs::create_dir_all(&directory).unwrap();
+        let monarch = "monarch = { name = Test adm = 1 dip = 2 mil = 6 }";
+        fs::write(
+            directory.join("SOF - First.txt"),
+            format!("capital = 1 {monarch}"),
+        )
+        .unwrap();
+        fs::write(
+            directory.join("SOF - Second.txt"),
+            format!("capital = 2 {monarch}"),
+        )
+        .unwrap();
+        let mut countries = BTreeMap::from([("SOF".into(), Country::new("SOF"))]);
+        let history = apply_countries(
+            &ContentRoot::new(root.path()),
+            jomini::common::Date::parse("1444.11.11").unwrap(),
+            &mut countries,
+        )
+        .unwrap();
+        assert!(history.conflicts.contains("SOF"));
+        assert!(countries["SOF"].monarch.is_none());
+    }
 
     #[test]
     fn unit_type_overrides_technology_group_until_the_start_date() {
