@@ -420,6 +420,7 @@ impl AugustusDebug {
                 "date": game.simulation.clock().date().to_string(),
                 "paused": game.simulation.clock().is_paused(),
                 "decisions": step.decisions,
+                "peace_decisions": step.peace_decisions,
             }))
         })
         .await

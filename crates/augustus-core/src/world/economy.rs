@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    EconomyError, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope,
-    ModifierSource, ModifierValue, Money, MonthlyBudget, Province, ProvinceKind,
+    EconomyError, GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey,
+    ModifierScope, ModifierSource, ModifierValue, Money, MonthlyBudget, Province, ProvinceKind,
     economy::AnnualBudget,
 };
 
@@ -48,6 +48,20 @@ impl World {
         let Some(tag) = self.province_tax_country(id) else {
             return Some(Money::ZERO);
         };
+        self.modified_annual_production(id, province, &self.production_modifier(tag))
+    }
+
+    fn production_modifier(&self, tag: &str) -> ModifierBreakdown {
+        self.country_modifier_breakdown(tag, ModifierKey::ProductionEfficiency)
+            .expect("registered country")
+    }
+
+    fn modified_annual_production(
+        &self,
+        id: u32,
+        province: &Province,
+        country_rate: &ModifierBreakdown,
+    ) -> Option<Money> {
         let development = Money::from(province.development.production?);
         let rules = &self.economy_rules;
         let price = province
@@ -56,18 +70,40 @@ impl World {
             .map_or(rules.default_trade_good_price, |good| {
                 rules.trade_good_price(good)
             });
-        let local = self.province_modifier_breakdown(id, ModifierKey::LocalProductionEfficiency)?;
-        let global = self.country_modifier_breakdown(tag, ModifierKey::ProductionEfficiency)?;
-        let autonomy = self.province_modifier_breakdown(id, ModifierKey::LocalAutonomyEffect)?;
-        let factor =
-            (Money::ONE + local.flat_total + Money::new(global.permille_total, 3)).max(Money::ZERO);
+        let local_rate = ModifierBreakdown::rate(
+            province
+                .buildings
+                .iter()
+                .map(|id| self.buildings[id].local_production_efficiency)
+                .sum(),
+            0,
+        );
+        let rate = local_rate
+            .apply(country_rate.apply(Money::ONE, Money::ZERO), Money::ZERO)
+            .max(Money::ZERO);
         Some(
             development
                 * rules.goods_produced_per_dev
                 * price
-                * factor
-                * autonomy.apply(Money::ONE, Money::ZERO),
+                * rate
+                * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO),
         )
+    }
+
+    pub(super) fn annual_income_gain(&self, id: u32, building: &str, tag: &str) -> Money {
+        let tax = self.country_tax_modifier(tag);
+        let production = self.production_modifier(tag);
+        let income = |province| {
+            self.modified_annual_tax(id, province, &tax)
+                .unwrap_or_default()
+                + self
+                    .modified_annual_production(id, province, &production)
+                    .unwrap_or_default()
+        };
+        let completed = self
+            .province_after_building(id, building)
+            .expect("quoted construction");
+        income(&completed) - income(&self.provinces[&id])
     }
 
     pub(super) fn collect_building_production_modifiers(
@@ -92,11 +128,27 @@ impl World {
         Some(self.country_annual_budget(tag).monthly())
     }
 
-    fn add_province_income(&self, id: u32, budget: &mut AnnualBudget) {
+    fn add_province_income(
+        &self,
+        id: u32,
+        tax: &ModifierBreakdown,
+        production: &ModifierBreakdown,
+        budget: &mut AnnualBudget,
+    ) {
+        let province = &self.provinces[&id];
         budget.tax += self
-            .province_annual_tax(id)
+            .modified_annual_tax(id, province, tax)
             .expect("active province has tax");
-        budget.production += self.province_annual_production(id).unwrap_or_default();
+        if province.kind == ProvinceKind::Land {
+            budget.production += self
+                .modified_annual_production(id, province, production)
+                .unwrap_or_default();
+        }
+    }
+
+    pub fn province_monthly_fort_maintenance(&self, id: u32) -> Option<Money> {
+        self.province(id)?;
+        Some(self.annual_fort_maintenance(id) / Money::from(12))
     }
 
     fn annual_fort_maintenance(&self, id: u32) -> Money {
@@ -117,9 +169,11 @@ impl World {
 
     pub(super) fn country_annual_budget(&self, tag: &str) -> AnnualBudget {
         let mut budget = AnnualBudget::default();
+        let tax = self.country_tax_modifier(tag);
+        let production = self.production_modifier(tag);
         for id in &self.active_provinces {
             if self.province_tax_country(*id) == Some(tag) {
-                self.add_province_income(*id, &mut budget);
+                self.add_province_income(*id, &tax, &production, &mut budget);
             }
             if self.provinces[id].owner.as_deref() == Some(tag) {
                 budget.fort_maintenance += self.annual_fort_maintenance(*id);
@@ -135,19 +189,34 @@ impl World {
         budget.loan_interest = self.country_annual_interest(tag);
     }
 
-    pub(crate) fn settle_monthly_finances(
-        &mut self,
-        date: GameDate,
+    pub(super) fn annual_budgets(
+        &self,
+        limits: &BTreeMap<String, u64>,
     ) -> BTreeMap<String, AnnualBudget> {
         let mut budgets: BTreeMap<_, _> = self
             .countries
             .keys()
             .map(|tag| (tag.clone(), AnnualBudget::default()))
             .collect();
+        let rates: BTreeMap<_, _> = self
+            .countries
+            .keys()
+            .map(|tag| {
+                (
+                    tag.as_str(),
+                    (
+                        self.country_tax_modifier(tag),
+                        self.production_modifier(tag),
+                    ),
+                )
+            })
+            .collect();
         for &id in &self.active_provinces {
             if let Some(tag) = self.province_tax_country(id) {
                 self.add_province_income(
                     id,
+                    &rates[tag].0,
+                    &rates[tag].1,
                     budgets.get_mut(tag).expect("income country is registered"),
                 );
             }
@@ -158,7 +227,6 @@ impl World {
                     .fort_maintenance += self.annual_fort_maintenance(id);
             }
         }
-        let limits = self.land_force_limits();
         for (tag, budget) in &mut budgets {
             self.add_army_and_interest(
                 tag,
@@ -166,6 +234,25 @@ impl World {
                 budget,
             );
         }
+        budgets
+    }
+
+    pub(super) fn refresh_operating_costs(&self, tag: &str, limit: u64, budget: &mut AnnualBudget) {
+        self.add_army_and_interest(tag, self.army_cost_at_limit(tag, None, limit), budget);
+        budget.fort_maintenance = self
+            .owned_land
+            .get(tag)
+            .into_iter()
+            .flatten()
+            .map(|&id| self.annual_fort_maintenance(id))
+            .sum();
+    }
+
+    pub(crate) fn settle_monthly_finances(
+        &mut self,
+        date: GameDate,
+    ) -> BTreeMap<String, AnnualBudget> {
+        let budgets = self.annual_budgets(&self.land_force_limits());
         for (tag, country) in &mut self.countries {
             country.finances.settle(budgets[tag], date);
         }
@@ -244,21 +331,15 @@ impl World {
     }
 
     fn raw_land_force_limit(&self, tag: &str) -> Money {
-        let mut raw = Money::ZERO;
-        let mut landed = false;
-        for id in &self.active_provinces {
-            let province = &self.provinces[id];
-            if province.kind != ProvinceKind::Land || province.owner.as_deref() != Some(tag) {
-                continue;
-            }
-            if !landed {
-                landed = true;
-                raw += self.military_rules.base_land_forcelimit;
-            }
-            raw += self.province_force_limit(province);
-        }
-        raw
+        self.owned_land.get(tag).map_or(Money::ZERO, |ids| {
+            self.military_rules.base_land_forcelimit
+                + ids
+                    .iter()
+                    .map(|id| self.province_force_limit(&self.provinces[id]))
+                    .sum::<Money>()
+        })
     }
+
     fn province_force_limit(&self, province: &crate::Province) -> Money {
         let development = province.development.total().expect("core_text");
         let mut raw = self.military_rules.development_land_forcelimit * Money::from(development);

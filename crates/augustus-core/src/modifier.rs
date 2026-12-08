@@ -88,7 +88,14 @@ impl ModifierAccumulator {
         for entry in &entries {
             match entry.value {
                 ModifierValue::Flat(value) => flat_total += value,
-                ModifierValue::Permille(value) => permille_total += i128::from(value),
+                ModifierValue::Permille(value) => {
+                    permille_total += i128::from(value);
+                    // Legacy monument data uses source-ordered i32 saturation.
+                    if key == ModifierKey::GarrisonSizeModifier {
+                        permille_total =
+                            permille_total.clamp(i128::from(i32::MIN), i128::from(i32::MAX));
+                    }
+                }
             }
         }
         ModifierBreakdown {
@@ -109,6 +116,15 @@ pub struct ModifierBreakdown {
 }
 
 impl ModifierBreakdown {
+    /// Build a rate modifier without allocating diagnostic source entries.
+    pub(crate) fn rate(flat_total: Money, permille_total: i64) -> Self {
+        Self {
+            flat_total,
+            permille_total,
+            ..Self::default()
+        }
+    }
+
     pub fn factor_with_floor(&self, min_factor: Money) -> Money {
         (Money::ONE + Money::new(self.permille_total, 3)).max(min_factor)
     }

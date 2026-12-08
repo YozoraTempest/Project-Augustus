@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     BuildingDefinition, Construction, ConstructionError, ConstructionQuote, GameDate,
-    ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
-    ModifierSource, ModifierValue, Money, Province, ProvinceKind,
+    ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierScope, ModifierSource,
+    ModifierValue, Money, Province, ProvinceKind,
 };
 
 use super::World;
@@ -33,39 +33,68 @@ impl World {
         }
     }
 
-    fn building_tax_breakdown(&self, province: &Province) -> ModifierBreakdown {
-        let mut modifiers = ModifierAccumulator::new(ModifierKey::LocalTaxModifier);
-        self.collect_building_tax_modifiers(province, &mut modifiers);
-        modifiers.finish()
-    }
-
     pub fn province_building_tax_modifier(&self, id: u32) -> Option<Money> {
-        Some(self.building_tax_breakdown(self.province(id)?).flat_total)
+        Some(
+            self.province(id)?
+                .buildings
+                .iter()
+                .map(|id| self.buildings[id].tax_modifier)
+                .sum(),
+        )
     }
 
     pub fn province_annual_tax(&self, id: u32) -> Option<Money> {
-        self.modified_annual_tax(id, self.province(id)?)
+        let country_rate = self.province_tax_modifier(id);
+        self.modified_annual_tax(id, self.province(id)?, &country_rate)
     }
 
     pub fn province_monthly_tax_after_building(&self, id: u32, building: &str) -> Option<Money> {
-        let province = self.province(id)?;
-        let definition = self.buildings.get(building)?;
-        let mut completed = province.clone();
-        completed.buildings.insert(definition.id.clone());
-        remove_obsolete(&mut completed, &self.buildings);
-        Some(self.modified_annual_tax(id, &completed)? / Money::from(12))
+        let completed = self.province_after_building(id, building)?;
+        Some(
+            self.modified_annual_tax(id, &completed, &self.province_tax_modifier(id))?
+                / Money::from(12),
+        )
     }
 
-    fn modified_annual_tax(&self, id: u32, province: &Province) -> Option<Money> {
+    pub(super) fn province_after_building(&self, id: u32, building: &str) -> Option<Province> {
+        let mut completed = self.province(id)?.clone();
+        completed
+            .buildings
+            .insert(self.buildings.get(building)?.id.clone());
+        remove_obsolete(&mut completed, &self.buildings);
+        Some(completed)
+    }
+
+    fn province_tax_modifier(&self, id: u32) -> ModifierBreakdown {
+        self.province(id)
+            .and_then(|_| self.province_tax_country(id))
+            .map_or_else(ModifierBreakdown::default, |tag| {
+                self.country_tax_modifier(tag)
+            })
+    }
+
+    pub(super) fn country_tax_modifier(&self, tag: &str) -> ModifierBreakdown {
+        ModifierBreakdown::rate(Money::ZERO, self.stability_tax_permille(tag))
+    }
+
+    pub(super) fn modified_annual_tax(
+        &self,
+        id: u32,
+        province: &Province,
+        country_rate: &ModifierBreakdown,
+    ) -> Option<Money> {
         let base = province.annual_tax()?;
-        let local_tax = self.building_tax_breakdown(province);
-        let global_tax = self
-            .province_tax_country(id)
-            .and_then(|tag| self.country_modifier_breakdown(tag, ModifierKey::GlobalTaxModifier))
-            .unwrap_or_default();
-        let autonomy = self.province_modifier_breakdown(id, ModifierKey::LocalAutonomyEffect)?;
-        let tax_rate = Money::ONE + local_tax.flat_total + Money::new(global_tax.permille_total, 3);
-        Some(base * tax_rate * autonomy.apply(Money::ONE, Money::ZERO))
+        let local_rate = ModifierBreakdown::rate(
+            province
+                .buildings
+                .iter()
+                .map(|id| self.buildings[id].tax_modifier)
+                .sum(),
+            0,
+        );
+        // Local bonuses add to the national rate. Autonomy independently reduces output.
+        let rate = local_rate.apply(country_rate.apply(Money::ONE, Money::ZERO), Money::ZERO);
+        Some(base * rate * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO))
     }
 
     /// 预览和实际建造共用条件；界面禁用按钮不能替代核心层对命令的检查。
@@ -95,9 +124,9 @@ impl World {
             .get(building)
             .filter(|definition| definition.constructible)
             .ok_or(ConstructionError::UnavailableBuilding)?;
-        let mut completed = province.clone();
-        completed.buildings.insert(building.to_owned());
-        remove_obsolete(&mut completed, &self.buildings);
+        let completed = self
+            .province_after_building(id, building)
+            .expect("validated building and province");
         if province.buildings.contains(building) || !completed.buildings.contains(building) {
             return Err(ConstructionError::AlreadyBuilt);
         }

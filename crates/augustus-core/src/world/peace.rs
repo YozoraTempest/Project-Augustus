@@ -113,14 +113,14 @@ impl World {
             .war_between(offerer, target)
             .ok_or(PeaceError::NotAtWar)?;
         let score = self.score_view(offerer, war.attacker(), war.defender(), war.battles());
-        let mut provinces = Vec::new();
-        for id in &self.active_provinces {
-            if self.province(*id).is_some_and(|province| {
-                province.kind == ProvinceKind::Land && province.owner.as_deref() == Some(target)
-            }) {
-                provinces.extend(self.demand_costs(offerer, target, &[*id])?);
-            }
-        }
+        let ids: Vec<_> = self
+            .owned_land
+            .get(target)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        let provinces = self.demand_costs(offerer, target, &ids)?;
         let white_peace = self.quote_peace(offerer, target, &[], date)?;
         Ok(PeaceSheet {
             score,
@@ -269,13 +269,8 @@ impl World {
     fn occupied_development(&self, owner: &str, occupier: &str) -> (u64, u64) {
         let mut occupied = 0;
         let mut total = 0;
-        for id in &self.active_provinces {
-            let Some(province) = self.province(*id) else {
-                continue;
-            };
-            if province.kind != ProvinceKind::Land || province.owner.as_deref() != Some(owner) {
-                continue;
-            }
+        for id in self.owned_land.get(owner).into_iter().flatten() {
+            let province = &self.provinces[id];
             let development = province.development.total().unwrap_or(0);
             total += development;
             if province.controller.as_deref() == Some(occupier) {
@@ -386,6 +381,9 @@ impl World {
         }
         for (id, controller) in controllers {
             self.cancel_uncontrolled_recruitment(id, &controller, date);
+        }
+        if !ceded.is_empty() {
+            self.reindex_owned_land();
         }
         self.ensure_owned_capital(&offerer);
         self.ensure_owned_capital(&target);

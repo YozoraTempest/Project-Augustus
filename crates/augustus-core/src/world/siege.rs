@@ -36,8 +36,8 @@ use std::collections::BTreeMap;
 
 use crate::{
     BuildingDefinition, Country, GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry,
-    ModifierKey, ModifierScope, ModifierSource, ModifierValue, OCCUPATION_PHASE_DAYS, Province,
-    ProvinceKind, REGIMENT_STRENGTH, SiegeProgress, SiegeRoll, WorldError,
+    ModifierKey, ModifierScope, ModifierSource, ModifierValue, Money, OCCUPATION_PHASE_DAYS,
+    Province, ProvinceKind, REGIMENT_STRENGTH, SiegeProgress, SiegeRoll, WorldError,
 };
 
 use super::World;
@@ -133,13 +133,13 @@ pub(super) fn fort_sources(
 /// 人数 = 条数 × `GARRISON_SIZE` × (1000 + 千分比) / 1000，向零截断。
 /// 千分比为负且乘积小于 0 时人数为 0。
 pub(super) fn garrison_cap(regiments: u32, permille: i32) -> u32 {
-    let men =
-        i128::from(GARRISON_SIZE) * i128::from(regiments) * (1_000 + i128::from(permille)) / 1_000;
-    if men <= 0 {
-        0
-    } else {
-        u32::try_from(men).unwrap_or(u32::MAX)
-    }
+    let men = ModifierBreakdown::rate(Money::ZERO, i64::from(permille))
+        .apply(
+            Money::from(GARRISON_SIZE) * Money::from(regiments),
+            Money::ZERO,
+        )
+        .trunc();
+    u32::try_from(men).unwrap_or(u32::MAX)
 }
 
 /// Country-wide contributions follow the current owner of the monument province.
@@ -174,25 +174,10 @@ pub(super) fn garrison_permille_by_owner(
     by_owner
         .into_iter()
         .map(|(owner, modifiers)| {
-            let breakdown = finish_garrison_modifiers(modifiers);
+            let breakdown = modifiers.finish();
             (owner.to_owned(), breakdown.permille_total as i32)
         })
         .collect()
-}
-
-pub(super) fn finish_garrison_modifiers(modifiers: ModifierAccumulator) -> ModifierBreakdown {
-    let mut breakdown = modifiers.finish();
-    // Preserve the siege rule's per-source i32 saturation in province order.
-    let mut total = 0_i64;
-    for entry in &breakdown.entries {
-        if let ModifierValue::Permille(value) = entry.value {
-            total = total
-                .saturating_add(value)
-                .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
-        }
-    }
-    breakdown.permille_total = total;
-    breakdown
 }
 
 fn province_garrison_permille(world: &World, id: u32) -> i32 {
@@ -355,18 +340,18 @@ fn next_status(status: u32, bonus: u32, fort_level: u32) -> u32 {
 
 /// 所需满员团数换成人数。驻军为 0 时是 1 个团。否则先按等级截断团数，再乘 `GARRISON_SIZE`。
 fn required_men(level: u32, garrison: u32, permille: i32) -> u64 {
-    let regiments = if garrison == 0 {
+    let regiments: u64 = if garrison == 0 {
         1
     } else {
-        let count = i128::from(level)
-            * i128::from(SIEGE_FORCE_NEEDED_MULTIPLIER)
-            * (1_000 + i128::from(permille))
-            / 1_000;
-        if count <= 0 { 0 } else { count }
+        let count = ModifierBreakdown::rate(Money::ZERO, i64::from(permille))
+            .apply(
+                Money::from(level) * Money::from(SIEGE_FORCE_NEEDED_MULTIPLIER),
+                Money::ZERO,
+            )
+            .trunc();
+        u64::try_from(count).unwrap_or(u64::MAX)
     };
-    u64::try_from(regiments)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(u64::from(GARRISON_SIZE))
+    regiments.saturating_mul(u64::from(GARRISON_SIZE))
 }
 
 /// 疾病扣除的是最大兵力的百分之五，不是当前兵力。不足这一数额时扣到 0。
