@@ -502,6 +502,8 @@ func refresh_country_labels() -> void:
 
 
 func _poll_labels() -> void:
+	if cartographic_font == null:
+		return
 	if _ink_level >= 0:
 		if _ink_level == 0 and _label_dirty:
 			_ink_level = -1
