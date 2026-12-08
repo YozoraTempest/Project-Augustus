@@ -159,6 +159,8 @@ fn serve(
     queue: &SyncSender<Request>,
     stop: &AtomicBool,
 ) -> io::Result<()> {
+    // Windows can inherit the listener's nonblocking mode on accepted sockets.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut reader = BufReader::new(&mut *stream);
@@ -202,7 +204,7 @@ fn serve(
         return reject(reader, "413 Content Too Large");
     }
     let mut body = Vec::with_capacity(length);
-    let mut limited = reader.take(length as u64);
+    let mut limited = (&mut reader).take(length as u64);
     let started = Instant::now();
     while limited.limit() > 0 && started.elapsed() < IO_TIMEOUT {
         let mut buffer = [0; 8192];
@@ -219,7 +221,7 @@ fn serve(
         Ok(Some(rpc)) => rpc,
         _ => {
             return write_http(
-                stream,
+                reader,
                 "200 OK",
                 &rpc_error(Value::Null, -32700, "Parse error"),
             );
@@ -232,7 +234,7 @@ fn serve(
         rpc["jsonrpc"] == "2.0" && (id.is_string() || id.is_number()) && params.is_object()
     }) else {
         return write_http(
-            stream,
+            reader,
             "200 OK",
             &rpc_error(Value::Null, -32600, "Invalid request"),
         );
@@ -247,7 +249,7 @@ fn serve(
         .is_err()
     {
         return write_http(
-            stream,
+            reader,
             "200 OK",
             &rpc_error(id, -32000, "Game request queue is full"),
         );
@@ -257,7 +259,7 @@ fn serve(
         match response.recv_timeout(Duration::from_millis(25)) {
             Ok(result) => {
                 return write_http(
-                    stream,
+                    reader,
                     "200 OK",
                     &json!({"jsonrpc":"2.0", "id":id, "result":result}),
                 );
@@ -267,14 +269,25 @@ fn serve(
         }
     }
     write_http(
-        stream,
+        reader,
         "200 OK",
         &rpc_error(id, -32000, "Game did not reply"),
     )
 }
 
-fn reject(mut reader: BufReader<&mut TcpStream>, status: &str) -> io::Result<()> {
-    write_http(reader.get_mut(), status, &Value::Null)?;
+fn reject(reader: BufReader<&mut TcpStream>, status: &str) -> io::Result<()> {
+    write_http(reader, status, &Value::Null)
+}
+
+fn write_http(mut reader: BufReader<&mut TcpStream>, status: &str, body: &Value) -> io::Result<()> {
+    let bytes = serde_json::to_vec(body)?;
+    let stream = reader.get_mut();
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    )?;
+    stream.write_all(&bytes)?;
     // Closing a socket with unread request bytes can reset the connection before
     // the client reads the response. Finish sending first, then drain briefly.
     reader.get_ref().shutdown(Shutdown::Write)?;
@@ -293,16 +306,6 @@ fn reject(mut reader: BufReader<&mut TcpStream>, status: &str) -> io::Result<()>
 
 fn rpc_error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code, "message":message}})
-}
-
-fn write_http(stream: &mut TcpStream, status: &str, body: &Value) -> io::Result<()> {
-    let bytes = serde_json::to_vec(body)?;
-    write!(
-        stream,
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        bytes.len()
-    )?;
-    stream.write_all(&bytes)
 }
 
 #[cfg(unix)]
@@ -372,6 +375,10 @@ mod tests {
             }
             write!(connection, "\r\n").unwrap();
             if token != Some("wrong") {
+                if path == "/" && token.is_some() {
+                    // The request body can arrive after the server starts reading.
+                    thread::sleep(Duration::from_millis(25));
+                }
                 connection.write_all(body.as_bytes()).unwrap();
             }
             let mut response = String::new();
