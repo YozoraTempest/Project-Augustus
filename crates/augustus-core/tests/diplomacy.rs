@@ -951,7 +951,7 @@ fn an_army_keeps_passage_if_another_treaty_still_allows_it() {
 }
 
 #[test]
-fn access_revoked_during_battle_preserves_battle_in_save_then_sends_army_home() {
+fn peace_with_another_country_after_access_revoked_preserves_battle_then_sends_army_home() {
     let mut world = world_with(seeds(), true);
     access(&mut world);
     world
@@ -963,15 +963,17 @@ fn access_revoked_during_battle_preserves_battle_in_save_then_sends_army_home() 
             opening(),
         )
         .unwrap();
-    world
-        .execute(
-            Command::DeclareWar {
-                attacker: "AAA".into(),
-                defender: "CCC".into(),
-            },
-            opening(),
-        )
-        .unwrap();
+    for defender in ["CCC", "DDD"] {
+        world
+            .execute(
+                Command::DeclareWar {
+                    attacker: "AAA".into(),
+                    defender: defender.into(),
+                },
+                opening(),
+            )
+            .unwrap();
+    }
     let army = army_of(&world, "AAA");
     let enemy = army_of(&world, "CCC");
     order_march(&mut world, "AAA", army, 2, opening());
@@ -989,14 +991,32 @@ fn access_revoked_during_battle_preserves_battle_in_save_then_sends_army_home() 
         .unwrap();
     assert_eq!(world.armies()[&army].battle_id(), Some(battle));
     assert!(!world.armies()[&army].is_exiled());
+    assert!(world.at_war("AAA", "DDD"));
+    world
+        .execute(
+            Command::MakePeace {
+                proposer: "AAA".into(),
+                target: "DDD".into(),
+                provinces: Vec::new(),
+            },
+            simulation.clock().date(),
+        )
+        .unwrap();
+    assert!(!world.at_war("AAA", "DDD"));
+    assert!(world.at_war("AAA", "CCC"));
+    assert!(world.battle(battle).is_some());
     let bytes = SaveCodec::encode_json(&save(&world, &simulation)).unwrap();
     let mut restored = SaveCodec::decode_json(&bytes)
         .unwrap()
         .game
         .restore(&world)
         .unwrap();
+    assert!(!restored.world.at_war("AAA", "DDD"));
+    assert!(restored.world.at_war("AAA", "CCC"));
     assert!(restored.world.battle(battle).is_some());
     assert_eq!(restored.world.armies()[&army].battle_id(), Some(battle));
+    assert_eq!(restored.world.armies()[&enemy].battle_id(), Some(battle));
+    assert!(!restored.world.armies()[&army].is_exiled());
     for _ in 0..60 {
         if restored.world.armies()[&army].battle_id().is_none() {
             break;

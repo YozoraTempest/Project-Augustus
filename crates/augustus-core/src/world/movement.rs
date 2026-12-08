@@ -373,10 +373,7 @@ impl World {
             let army = &self.armies()[&id];
             let country = &army.country;
             if !self.has_territorial_passage(country, army.province) {
-                // Stay in the battle. The movement tick will send the army home when it ends.
-                if army.battle_id().is_none() {
-                    self.send_army_home(id, date);
-                }
+                self.send_army_home(id, date);
             } else if army.movement.as_ref().is_some_and(|movement| {
                 movement.legs[movement.leg_index..]
                     .iter()
@@ -394,6 +391,11 @@ impl World {
         let Some(army) = self.military.armies.get(&id) else {
             return;
         };
+        // A separate war may still have this army in combat. The movement tick
+        // can send it home once the battle ends if passage is still closed.
+        if army.battle_id().is_some() {
+            return;
+        }
         let country = army.country.clone();
         let from = army.province;
         let speed = army.march_speed(&self.military_rules);
@@ -421,7 +423,6 @@ impl World {
                 army.exiled = true;
                 army.retreating = false;
                 army.retreat_shattered = Some(false);
-                army.battle_id = None;
             }
             Err(_) => {
                 self.change_log.country(D::TREASURY, &country);
