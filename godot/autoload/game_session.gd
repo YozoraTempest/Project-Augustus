@@ -43,6 +43,10 @@ var forest: RefCounted
 var renderer: AugustusMapRenderer
 var assets: AugustusAssetBridge
 var ui_font_cache: UiFontCache
+var ui_root_context: UiDataContext
+var ui_feedback_bus: UiFeedbackBus
+var ui_tooltip_manager: UiTooltipManager
+var _ui_revision := -1
 var backend: AugustusSession
 var game_directory := ""
 var startup_country := ""
@@ -64,6 +68,10 @@ func _ready() -> void:
 	renderer.bind_session(session)
 	assets.bind_session(session)
 	ui_font_cache = UiFontCache.new(assets)
+	ui_root_context = UiDataContext.new(session)
+	ui_feedback_bus = UiFeedbackBus.new()
+	ui_tooltip_manager = UiTooltipManager.new(session, ui_root_context, ui_font_cache)
+	add_child(ui_tooltip_manager)
 	backend = session
 	var arguments := OS.get_cmdline_user_args()
 	var index := arguments.find("--game-dir")
@@ -81,11 +89,19 @@ func _ready() -> void:
 		debug_directory = arguments[index + 1]
 
 
-func _process(delta: float) -> void:
+func _process(_delta: float) -> void:
 	_poll_labels()
 	_poll_scenario()
 	_advance_clock()
+	var batch := session.poll_ui_patches(_ui_revision, Time.get_ticks_msec())
+	if not batch.is_empty():
+		_ui_revision = batch.revision
+		ui_root_context.route_patches(batch.patches)
 	_serve_debug_screenshot()
+
+
+func _exit_tree() -> void:
+	ui_root_context.dispose()
 
 
 func _notification(what: int) -> void:

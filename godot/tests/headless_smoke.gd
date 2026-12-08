@@ -26,6 +26,10 @@ func _run() -> void:
 	_expect(await _check_declarative_runtime() == true, "declarative runtime assertions ran to completion")
 	await _check_native_ui()
 	await _check_virtual_ui()
+	_check_data_context()
+	_check_binding_sheet()
+	await _check_tooltips()
+	await _check_reactive_session()
 	await _check_binder_fallbacks()
 	await _check_economy_binder()
 	if _failures.is_empty():
@@ -538,6 +542,332 @@ func _check_virtual_ui() -> void:
 	_expect(controller.pool_stats().reused > 0, "virtual list reuses rows across disjoint windows")
 	runtime.free()
 	_expect(Node.get_orphan_node_ids().size() == orphan_count, "destroying the virtual list frees its pool and templates")
+
+
+class ReactiveBackend extends RefCounted:
+	var subscriptions: Dictionary = {}
+	var tooltip_requests := 0
+	var amount := "5.00"
+
+	func subscribe_slice(id: String, scope: String, slice: String, policy: String, query: Dictionary) -> bool:
+		subscriptions[id] = {"scope": scope, "slice": slice, "policy": policy, "query": query, "active": true}
+		return true
+
+	func rebind_subscription(id: String, scope: String, query: Dictionary) -> bool:
+		subscriptions[id].scope = scope
+		subscriptions[id].query = query
+		return true
+
+	func set_subscription_active(id: String, active: bool) -> void:
+		subscriptions[id].active = active
+
+	func unsubscribe_slice(id: String) -> void:
+		subscriptions.erase(id)
+
+	func get_tooltip(id: String, _args: Dictionary) -> Dictionary:
+		tooltip_requests += 1
+		return {"id": id, "title": [{"kind": "plain", "text": id}],
+			"subtitle": [{"kind": "plain", "text": amount}], "lockable": id != "short",
+			"subscribe_scope": "country:AAA" if id == "finance.treasury" else null,
+			"blocks": [{"kind": "paragraph", "segments": [{"kind": "concept", "label": "Loan", "target_id": "concept:loan"}]},
+				{"kind": "divider"}, {"kind": "breakdown_table", "title": "Budget", "rows": [
+					{"source_label": "Tax", "delta_text": "+3", "polarity": "positive"},
+					{"source_label": "Interest", "delta_text": "-1", "polarity": "negative"}]},
+				{"kind": "action_hint", "segments": [{"kind": "plain", "text": "Check the ledger"}]}]}
+
+
+func _check_data_context() -> void:
+	var backend := ReactiveBackend.new()
+	var context := UiDataContext.new(backend)
+	var province := context.create_child("selection")
+	var row := province.create_child("row")
+	var seen: Array = []
+	var watcher := row.watch("province.core.name", func(value: Variant) -> void: seen.append(value))
+	context.apply_patch("clock", {"paused": true})
+	_expect(row.resolve("clock.paused") == true, "data context resolves across multiple parents")
+	_expect(row.resolve("unknown.path", "fallback") == "fallback", "missing fields use the requested default")
+	var id := province.subscribe("province.core", "province:1", "throttled", {"start": 3})
+	_expect(not id.is_empty() and backend.subscriptions[id].query.start == 3, "context passes the policy and query to its backend")
+	context.route_patches({id: {"name": "Paris", "data": {"value": 7}}, "unmatched": {"name": "other"}})
+	_expect(seen == ["Paris"] and row.resolve("province.core.data.value") == 7, "patch routing resolves dotted slices and nested fields")
+	seen.clear()
+	_expect(province.apply_patch("province.core", {"name": "Paris", "data": {"value": 7}}) == 0 and seen.is_empty(),
+		"equal repeated fields, including dictionaries, trigger zero callbacks")
+	province.rebind_entity("province.core", "province:2")
+	_expect(backend.subscriptions.size() == 1 and backend.subscriptions[id].scope == "province:2", "rebind retains the existing subscription")
+	_expect(province.apply_patch("province.core", {"name": "London"}) == 1 and seen == ["London"], "rebind keeps existing child watchers live")
+	row.apply_patch("province.core", {"name": "Local"})
+	seen.clear()
+	province.apply_patch("province.core", {"name": "Rome"})
+	_expect(row.resolve("province.core.name") == "Local" and seen.is_empty(), "local values shadow inherited notifications")
+	var snapshot := province.debug_snapshot()
+	snapshot.values["province.core"].data.value = 99
+	_expect(province.resolve("province.core.data.value") == 7 and snapshot.scope == "selection", "context inspection is a detached copy")
+	row.unwatch(watcher)
+	row.apply_patch("province.core", {"name": "Row"})
+	_expect(seen.is_empty(), "unwatch detaches the named watcher")
+	var row_id := row.subscribe("finances", "country:AAA")
+	province.set_active(false)
+	_expect(not backend.subscriptions[id].active and not backend.subscriptions[row_id].active,
+		"inactivity propagates through registered child scopes")
+	row.set_active(false)
+	province.set_active(true)
+	_expect(backend.subscriptions[id].active and not backend.subscriptions[row_id].active, "a locally hidden child stays asleep")
+	context.dispose()
+	_expect(backend.subscriptions.is_empty() and not row.debug_snapshot().active, "disposing a parent recursively unsubscribes")
+
+
+func _check_binding_sheet() -> void:
+	var orphan_count := Node.get_orphan_node_ids().size()
+	var backend := ReactiveBackend.new()
+	var context := UiDataContext.new(backend)
+	var runtime := UiRuntime.new()
+	root.add_child(runtime)
+	var nodes: Array[Dictionary] = []
+	for name: String in ["not", "eq", "ne", "gt", "lt", "in", "money", "signed", "percent", "ratio", "integer", "raw", "bad", "predicate", "styled"]:
+		nodes.append(UiSpec.text(name))
+	nodes.append_array([UiSpec.text("rich", {"rich_text": true}), UiSpec.button("buy"),
+		UiSpec.checkbox("flag"), UiSpec.icon("sprite"), UiSpec.slider("scale", {"extensions": [{"key": "step", "value": 0.0}]}), UiSpec.grid("grid", {"columns": 2}), UiSpec.list("list")])
+	_expect(runtime.open_spec(UiSpec.document("native://reactive", nodes)), "reactive bindings mount on the existing UI runtime")
+	var sprite := runtime.view.get_control("sprite") as TextureRect
+	var atlas := ImageTexture.create_from_image(Image.create_empty(16, 8, false, Image.FORMAT_RGBA8))
+	sprite.set_meta("eu4_sprite_sheet", atlas)
+	sprite.set_meta("eu4_sprite_frames", 2)
+	context.apply_patch("data", {"value": "-2.25", "fraction": 0.125, "current": 2, "total": 8, "enabled": true,
+		"rows": [{"id": 1}, {"id": 2}], "tag": "AAA", "key": 4})
+	var calls: Array = []
+	var feedback := UiFeedbackBus.new()
+	var observed: Array = []
+	var consumer := feedback.register_consumer("buy", func(code: String, message: String) -> void: observed.append([code, message]))
+	feedback.feedback_emitted.connect(func(channel: String, code: String, _message: String) -> void: observed.append([channel, code]))
+	feedback.register_consumer("", func(code: String, _message: String) -> void: observed.append(code))
+	var dispatch := func(command: String, args: Dictionary) -> Dictionary:
+		calls.append([command, args])
+		return {"ok": command != "buy", "code": "cannot_buy", "message": "Unavailable"}
+	var sheet := {"BINDINGS": {
+		"not": {"visible": {"not": "data.enabled"}},
+		"eq": {"visible": {"path": "data.tag", "predicate": "eq", "operand": "AAA"}},
+		"ne": {"visible": {"path": "data.tag", "predicate": "ne", "operand": "BBB"}},
+		"gt": {"visible": {"path": "data.current", "predicate": "gt", "operand": 1}},
+		"lt": {"visible": {"path": "data.current", "predicate": "lt", "operand_path": "data.total"}},
+		"in": {"visible": {"path": "data.tag", "predicate": "in", "operand": ["AAA", "BBB"]}},
+		"money": {"text": {"path": "data.value", "fmt": "money"}},
+		"signed": {"text": {"path": "data.current", "fmt": "signed_money"}},
+		"percent": {"text": {"path": "data.fraction", "fmt": "percent_1"}},
+		"ratio": {"text": {"fmt": "ratio", "args": ["data.current", "data.total"]}},
+		"integer": {"text": {"path": "data.value", "fmt": "int"}},
+		"raw": {"text": "data.tag"},
+		"bad": {"text": {"path": "data.value", "fmt": "unlisted"}},
+		"predicate": {"visible": {"path": "data.enabled", "predicate": "unlisted"}},
+		"missing": {"text": "data.tag"},
+		"sprite": {"sprite_frame": {"frame_if": "data.enabled", "true": 2, "false": 1}},
+		"styled": {"color_token": {"if_true": "data.enabled", "true": "positive", "false": "debt"}},
+		"buy_alias": {"aliases": ["old_buy", "buy"], "button_text": "data.tag", "tooltip_ref": {"id": "concept:loan"}},
+		"scale": {"range_value": "data.fraction"}, "list": {"list_items": "data.rows"}, "grid": {"grid_items": "data.rows"},
+		"rich": {"rich_text": {"value": [{"kind": "plain", "text": "Rich [literal]"}]}},
+	}, "ACTIONS": {
+		"buy_alias": {"aliases": ["buy"], "trigger": "click", "command": "buy",
+			"args": {"country": "@data.tag", "mode": "loan", "id": {"path": "data.key"}},
+			"disabled": {"not": "data.enabled"}, "feedback_channel": "buy"},
+		"flag": {"on_toggle": {"command": "toggle", "arg_key": "enabled"}},
+		"scale": {"on_commit": {"command": "set_scale", "arg_key": "ratio"}},
+	}}
+	var handle := runtime.bind_sheet(sheet, context, dispatch, feedback)
+	var view := runtime.view
+	var predicates := {"not": false, "eq": true, "ne": true, "gt": true, "lt": true, "in": true}
+	for name: String in predicates:
+		_expect(view.get_control(name).visible == predicates[name], "binding evaluates the %s predicate" % name)
+	var formats := {"money": "-2.25", "signed": "+2.00", "percent": "12.5%", "ratio": "2 / 8", "integer": "-2", "raw": "AAA"}
+	for name: String in formats:
+		_expect((view.get_control(name) as RichTextLabel).get_parsed_text() == formats[name], "binding applies the %s formatter" % name)
+	_expect(runtime.missing_controls() == PackedStringArray(["missing"]) and runtime.skipped_bindings().size() == 2,
+		"missing controls and unlisted transforms only record diagnostics")
+	_expect((sprite.texture as AtlasTexture).region == Rect2(8, 0, 8, 8), "sprite_frame selects the one-based atlas frame")
+	_expect(view.get_control("styled").self_modulate == UiSpec.THEME_TOKENS.positive.color, "color tokens use the native theme catalog")
+	_expect(view.inspect_slots().buy.tooltip_ref.tooltip_id == "concept:loan", "sheet sets lazy tooltip reference metadata")
+	_expect((view.get_control("rich") as RichTextLabel).get_parsed_text() == "Rich [literal]", "rich binding consumes structured segments as literal text")
+	_expect(view.list_controller("list").pool_stats().active == 2 and view.list_controller("grid").pool_stats().active == 2,
+		"list and grid targets share the keyed row controller")
+	var buy := view.get_control("buy") as Button
+	var flag := view.get_control("flag") as BaseButton
+	var slider := view.get_control("scale") as Slider
+	_expect(buy.text == "AAA" and not buy.disabled and is_equal_approx(slider.value, 0.125), "button and range bindings apply before actions dispatch")
+	flag.toggled.emit(true)
+	slider.drag_ended.emit(false)
+	slider.drag_started.emit()
+	slider.value = 0.25
+	_expect(calls.size() == 1, "dragging a range updates its value without dispatching until commit")
+	slider.drag_ended.emit(true)
+	slider.value = 0.5
+	_expect(calls == [["toggle", {"enabled": true}], ["set_scale", {"ratio": 0.25}], ["set_scale", {"ratio": 0.5}]] and observed.is_empty(),
+		"toggle and commit carry signal values, and a successful result emits no feedback")
+	context.apply_patch("data", {"tag": "BBB", "key": 12, "total": 1})
+	buy.pressed.emit()
+	_expect(calls.back() == ["buy", {"country": "BBB", "mode": "loan", "id": 12}] and buy.text == "BBB",
+		"click resolves dynamic paths at dispatch time and preserves static arguments")
+	_expect(not view.get_control("eq").visible and not view.get_control("ne").visible and not view.get_control("lt").visible,
+		"predicate bindings refresh when either operand changes")
+	_expect(observed == [["cannot_buy", "Unavailable"], ["buy", "cannot_buy"]], "command failure reaches the named consumer and public signal")
+	feedback.unregister_consumer("buy", consumer)
+	feedback.report_command_result("buy", {"ok": false, "code": "fallback"})
+	_expect(observed.slice(-2) == ["fallback", ["buy", "fallback"]], "unregistered channels use the default consumer")
+	context.apply_patch("data", {"enabled": false})
+	_expect(buy.disabled and view.get_control("not").visible, "disabled and visible bindings respond to changes")
+	_expect((sprite.texture as AtlasTexture).region.position.x == 0.0, "frame_if switches the existing atlas-backed control")
+	handle.unbind()
+	var count := calls.size()
+	buy.pressed.emit()
+	context.apply_patch("data", {"tag": "CCC"})
+	_expect(calls.size() == count and buy.text == "BBB", "unbinding disconnects actions and field watchers")
+	runtime.bind_sheet(sheet, context, dispatch, feedback)
+	runtime.bind_sheet(sheet, context, dispatch, feedback)
+	buy.pressed.emit()
+	_expect(calls.size() == count + 1 and buy.text == "CCC", "replacing a live sheet connects each action once")
+	runtime.free()
+	_expect(Node.get_orphan_node_ids().size() == orphan_count, "reactive runtime frees its pooled rows and controls")
+
+
+func _check_tooltips() -> void:
+	var orphan_count := Node.get_orphan_node_ids().size()
+	var backend := ReactiveBackend.new()
+	var context := UiDataContext.new(backend)
+	var manager := UiTooltipManager.new(backend, context)
+	root.add_child(manager)
+	manager.set_process(false)
+	var source := Control.new()
+	source.set_meta("eu4_name", "tip")
+	source.position = Vector2(35, 35)
+	source.size = Vector2(60, 60)
+	root.add_child(source)
+	var view := UiView.new(source, null, null, manager)
+	view.set_tooltip_ref("tip", "finance.treasury", {"scope": "country:AAA"})
+	var pointer := Vector2(42, 42)
+	source.mouse_entered.emit()
+	manager.step_clock_ms(219, pointer)
+	_expect(manager.stack_depth() == 0 and backend.tooltip_requests == 0, "hover does not resolve the document before 220 ms")
+	manager.step_clock_ms(1, pointer)
+	_expect(manager.stack_depth() == 1 and not manager.is_top_locked() and manager.layer == 100, "220 ms opens an unlocked tooltip above the view")
+	var layer := manager.stack_snapshot()[0]
+	_expect(layer.tooltip_id == "finance.treasury" and layer.depth == 0 and layer.rect is Rect2, "stack inspection includes identity, depth, state and rectangle")
+	layer.locked = true
+	_expect(not manager.is_top_locked(), "stack snapshots leave real lock state unchanged")
+	manager.step_clock_ms(599, pointer)
+	_expect(not manager.is_top_locked(), "lock waits 600 ms after opening")
+	manager.step_clock_ms(1, pointer)
+	_expect(manager.is_top_locked() and backend.subscriptions.size() == 1, "auto-lock starts one lightweight live subscription")
+	var sub_id: String = backend.subscriptions.keys()[0]
+	var requests := backend.tooltip_requests
+	backend.amount = "6.00"
+	context.route_patches({sub_id: {"treasury": "6.00"}})
+	_expect(backend.tooltip_requests == requests + 1 and manager.is_top_locked(), "a live patch refreshes the locked document without reopening it")
+	context.route_patches({sub_id: {"treasury": "6.00"}})
+	_expect(backend.tooltip_requests == requests + 1, "unchanged tooltip fields do not requery its document")
+	await process_frame
+	var parent_card: Control = manager.get_child(0)
+	var anchor := (manager.stack_snapshot()[0].rect as Rect2).position + Vector2(20, 20)
+	var concept: RichTextLabel
+	for label: RichTextLabel in parent_card.find_children("*", "RichTextLabel", true, false):
+		if "concept:loan" in label.get_meta("ui_concepts"):
+			concept = label
+			break
+	_expect(concept != null, "tooltip paragraphs contain rich concept links")
+	if concept != null:
+		concept.meta_hover_started.emit({"tooltip_id": "concept:loan"})
+		manager.step_clock_ms(220, anchor)
+	_expect(manager.stack_depth() == 2 and manager.stack_snapshot()[1].tooltip_id == "concept:loan",
+		"a locked card opens its nested concept from the rich-text hover signal")
+	_expect(manager.lock_top(), "manual lock works before the automatic delay")
+	manager.begin_hover(source, "concept.loan", {}, 2)
+	manager.step_clock_ms(220, anchor)
+	_expect(manager.stack_depth() == 2, "the same concept under its alternate ID cannot recur")
+	manager.begin_hover(source, "third", {}, 2)
+	manager.step_clock_ms(220, pointer)
+	manager.lock_top()
+	manager.begin_hover(source, "fourth", {}, 3)
+	manager.step_clock_ms(220, pointer)
+	manager.lock_top()
+	manager.begin_hover(source, "fifth", {}, 4)
+	manager.step_clock_ms(220, pointer)
+	_expect(manager.stack_depth() == 4 and manager.stack_snapshot()[3].depth == 3, "the tooltip stack is capped at four cards")
+	manager.step_clock_ms(179, Vector2(-100, -100))
+	_expect(manager.stack_depth() == 4, "leaving the source and card keeps the stack during grace")
+	manager.step_clock_ms(1, Vector2(-100, -100))
+	_expect(manager.stack_depth() == 3, "180 ms outside closes only the highest layer")
+	manager.step_clock_ms(180, Vector2(-100, -100))
+	_expect(manager.stack_depth() == 2, "each additional layer has its own grace interval")
+	manager.step_clock_ms(360, Vector2(-100, -100))
+	_expect(manager.stack_snapshot().is_empty() and backend.subscriptions.is_empty(), "closing all layers releases the live subscription")
+	var bounds := UiTooltipManager.FALLBACK_VIEWPORT
+	for corner: Vector2 in [Vector2(20, 20), Vector2(bounds.x - 20, 20),
+			Vector2(20, bounds.y - 20), bounds - Vector2(20, 20)]:
+		source.position = corner - Vector2(5, 5)
+		source.size = Vector2(12, 12)
+		manager.begin_hover(source, "short", {})
+		manager.step_clock_ms(220, corner)
+		var rect: Rect2 = manager.stack_snapshot()[0].rect
+		var correct_side := (rect.end.x < corner.x if corner.x > bounds.x / 2 else rect.position.x > corner.x)
+		correct_side = correct_side and (rect.end.y < corner.y if corner.y > bounds.y / 2 else rect.position.y > corner.y)
+		_expect(Rect2(Vector2.ZERO, bounds).encloses(rect) and correct_side, "tooltip flips safely for corner %s" % corner)
+		_expect(not manager.lock_top(), "short documents stay unlocked")
+		manager.close_all()
+	source.position = Vector2(35, 35)
+	source.size = Vector2(60, 60)
+	source.mouse_entered.emit()
+	manager.step_clock_ms(220, pointer)
+	var middle := InputEventMouseButton.new()
+	middle.button_index = MOUSE_BUTTON_MIDDLE
+	middle.pressed = true
+	source.gui_input.emit(middle)
+	_expect(manager.is_top_locked(), "UiView forwards the middle mouse button from its source")
+	view.set_tooltip_ref("tip", "")
+	_expect(manager.stack_depth() == 0 and backend.subscriptions.is_empty(), "clearing a tooltip reference closes its active card")
+	manager.free()
+	source.free()
+	context.dispose()
+	_expect(Node.get_orphan_node_ids().size() == orphan_count, "disposing the manager frees all pooled tooltip cards")
+
+
+func _check_reactive_session() -> void:
+	var game := root.get_node("GameSession")
+	var backend: AugustusSession = game.session
+	var context: UiDataContext = game.ui_root_context.create_child("clock_panel")
+	var runtime := UiRuntime.new()
+	root.add_child(runtime)
+	runtime.attach_context(context)
+	var active_before: int = backend.ui_bridge_stats().active_subscriptions
+	var inactive_before: int = backend.ui_bridge_stats().inactive_subscriptions
+	var id := context.subscribe("clock", "root")
+	_expect(not id.is_empty() and backend.ui_bridge_stats().active_subscriptions == active_before + 1,
+		"runtime attaches a real AugustusSession clock subscription")
+	await process_frame
+	await process_frame
+	var clock: Dictionary = context.resolve("clock", {})
+	_expect(clock.has("speed") and clock.has("date"), "GameSession pumps the Rust patch batch into the owning scope")
+	runtime.hide()
+	context.apply_patch("clock", {"speed": -1})
+	var changes: Array = []
+	context.watch("clock.speed", func(value: Variant) -> void: changes.append(value))
+	_expect(backend.ui_bridge_stats().inactive_subscriptions == inactive_before + 1 and not context.debug_snapshot().active,
+		"hiding UiRuntime puts the real FFI subscription to sleep")
+	var projections: int = backend.ui_bridge_stats().total_projections
+	var original_speed: int = clock.speed
+	var revision := backend.get_world_revision()
+	backend.return_to_opening()
+	_expect(backend.get_world_revision() > revision, "the real bridge advances revision on scenario reset")
+	await process_frame
+	await process_frame
+	_expect(backend.ui_bridge_stats().total_projections == projections and changes.is_empty(), "hidden subscribers project zero slices after a world revision change")
+	runtime.show()
+	await process_frame
+	await process_frame
+	_expect(changes == [original_speed] and context.resolve("clock.speed") == original_speed, "the next frame resynchronizes a woken subscription")
+	_expect(backend.ui_bridge_stats().total_projections == projections + 1, "waking projects the clock once and then stays idle")
+	root.remove_child(runtime)
+	_expect(backend.ui_bridge_stats().active_subscriptions == active_before and context.debug_snapshot().subscriptions.is_empty(),
+		"tree exit unsubscribes immediately even when the runtime is retained")
+	runtime.free()
+	var doc := backend.get_tooltip("concept:loan", {})
+	_expect(not doc.is_empty() and doc.id == "concept:loan" and not doc.title.is_empty(), "the real bridge returns typed tooltip segments without a loaded scenario")
 
 
 func _expect(condition: bool, message: String) -> void:

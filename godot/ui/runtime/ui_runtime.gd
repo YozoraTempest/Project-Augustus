@@ -22,14 +22,52 @@ var _template_nodes: Dictionary = {}
 var _template_host: Control
 var _builder: UiBuilder
 var _dynamic_overlays: Dictionary = {}
+var _context: UiDataContext
+var _bindings: UiBindingEngine
 
 func _init() -> void:
 	diagnostics = DIAGNOSTICS_SCRIPT.new()
 	resized.connect(_on_runtime_resized)
+	visibility_changed.connect(_sync_context_visibility)
+	tree_entered.connect(_sync_context_visibility)
+	tree_exited.connect(_release_context)
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_PREDELETE and view != null:
-		view.release_templates()
+	if what == NOTIFICATION_PREDELETE:
+		_release_context()
+		if view != null:
+			view.release_templates()
+
+func attach_context(ctx: UiDataContext) -> void:
+	if _context != ctx:
+		_release_context()
+		_context = ctx
+	_sync_context_visibility()
+
+func bind_sheet(sheet: Dictionary, ctx: UiDataContext, dispatch: Callable = Callable(),
+		feedback: UiFeedbackBus = null) -> UiBindingEngine:
+	attach_context(ctx)
+	_release_bindings()
+	if view == null:
+		view = VIEW_SCRIPT.new(self, diagnostics, self)
+	_bindings = UiBindingEngine.new()
+	_bindings.bind_sheet(view, sheet, ctx, dispatch, feedback)
+	return _bindings
+
+func _sync_context_visibility() -> void:
+	if _context != null:
+		_context.set_active(is_visible_in_tree())
+
+func _release_bindings() -> void:
+	if _bindings != null:
+		_bindings.unbind()
+		_bindings = null
+
+func _release_context() -> void:
+	_release_bindings()
+	if _context != null:
+		_context.dispose()
+		_context = null
 
 func open(directory: String, relative: String, backend: AugustusAssetBridge, shared_cache: UiFontCache = null) -> bool:
 	if directory.is_empty() or backend == null:
@@ -54,6 +92,7 @@ func open_spec(spec_doc: Dictionary, shared_cache: UiFontCache = null) -> bool:
 	return true
 
 func _mount_document(document: Dictionary, cache: UiFontCache) -> void:
+	_release_bindings()
 	if view != null:
 		view.release_templates()
 	for node in _mounted:
