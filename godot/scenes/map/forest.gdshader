@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 shader_type spatial;
 render_mode unshaded, cull_disabled, world_vertex_coords, alpha_to_coverage;
+stencil_mode write, 1;
 uniform sampler2D leaves : filter_linear_mipmap_anisotropic, repeat_disable;
 uniform sampler2D leaf_normal : filter_linear_mipmap, repeat_disable;
 uniform sampler2D tree_tint : filter_linear, repeat_enable;

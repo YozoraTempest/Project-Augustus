@@ -13,15 +13,25 @@ use crate::{
 pub(super) fn apply(
     content: &ContentRoot,
     provinces: &mut BTreeMap<u32, Province>,
-) -> Result<(), Error> {
+) -> Result<crate::map::regions::LabelRegions, Error> {
     let file = content.read("map/default.map")?;
     let tape = script::parse(&file)?;
     let mut climate = None;
+    let (mut area, mut region) = ("area.txt".to_owned(), "region.txt".to_owned());
     for (key, operator, value) in tape.windows1252_reader().fields() {
         let name = key.read_str();
         let kind = match name.as_ref() {
             "sea_starts" => ProvinceKind::Sea,
             "lakes" => ProvinceKind::Lake,
+            "area" | "region" => {
+                script::equal(&file, operator, &name)?;
+                *(if name == "area" {
+                    &mut area
+                } else {
+                    &mut region
+                }) = script::content_path(&value, &file)?;
+                continue;
+            }
             "climate" => {
                 script::equal(&file, operator, &name)?;
                 if climate
@@ -57,7 +67,12 @@ pub(super) fn apply(
             }
         }
     }
-    Ok(())
+    crate::map::regions::LabelRegions::load(
+        content,
+        &area,
+        &region,
+        provinces.keys().next_back().copied().unwrap_or(0) as usize + 1,
+    )
 }
 
 fn classify(

@@ -10,14 +10,14 @@ const FIGURES := {
 	"selected_nation_status_label": "government_name",
 }
 
-static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, map_view: ProvinceMapView, directory: String) -> Control:
+static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, map_view: ProvinceMapView, directory: String, bind_tip: Callable) -> Control:
 	if host == null:
 		return null
 	var row := Control.new()
 	row.name = "BookmarkShields"
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	host.add_child(row)
-	var glow := _sprite("GFX_shield_thin_glow", flags.assets, directory)
+	var glow := GameSession.ui_font_cache.texture_for("GFX_shield_thin_glow")
 	var x := 0.0
 	var height := 0.0
 	for tag: String in countries:
@@ -40,7 +40,7 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 		var hit := BitMap.new()
 		hit.create_from_image_alpha(texture.get_image())
 		mark.texture_click_mask = hit
-		mark.tooltip_text = str(flags.assets.localise_eu4(tag))
+		bind_tip.call(mark, str(flags.assets.localise_eu4(tag)), tag)
 		mark.position.x = x
 		mark.pressed.connect(map_view.select_country.bind(tag))
 		row.add_child(mark)
@@ -52,7 +52,7 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 	row.position = Vector2((host.size.x - x * 1.22) / 2.0, -height * 1.22 - 5.0)
 	return row
 
-static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory: String) -> void:
+static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory: String, bind_tip: Callable = Callable()) -> void:
 	var host := _list_host(view, "diplomatic_listbox")
 	if host == null:
 		return
@@ -68,15 +68,17 @@ static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory:
 		var row := Control.new()
 		row.custom_minimum_size = Vector2(200, 38)
 		host.add_child(row)
-		var icon := _icon(_sprite(str(first.icon), flags.assets, directory), Vector2(32, 32))
-		icon.tooltip_text = str(first.relation)
+		var icon := _icon(GameSession.ui_font_cache.texture_for(str(first.icon)), Vector2(32, 32))
+		if bind_tip.is_valid():
+			bind_tip.call(icon, str(first.relation))
 		row.add_child(icon)
 		var step := minf(17.0, 128.0 / maxi(1, group.size() - 1))
 		for i in group.size():
 			var entry: Dictionary = group[i]
 			var flag := _icon(flags.get_flag(directory, str(entry.tag), "GFX_shield_small"), Vector2(36, 36))
 			flag.position = Vector2(35.0 + i * step, 1.0)
-			flag.tooltip_text = "%s · %s" % [entry.name, entry.relation]
+			if bind_tip.is_valid():
+				bind_tip.call(flag, "%s · %s" % [entry.name, entry.relation], str(entry.tag))
 			flag.mouse_entered.connect(_raise.bind(flag, 1))
 			flag.mouse_exited.connect(_raise.bind(flag, 0))
 			row.add_child(flag)
@@ -115,7 +117,7 @@ static func national_ideas(view: UiView, info: Dictionary, directory: String) ->
 			continue
 		var texture: Texture2D
 		if index < paths.size():
-			texture = GameSession.assets.load_texture(directory.path_join(str(paths[index])))
+			texture = GameSession.ui_font_cache.texture_from_path(directory.path_join(str(paths[index])))
 		slot.texture = texture if texture != null else empty
 		var tip: Dictionary = tips[index] if index < tips.size() else {}
 		var lines := PackedStringArray()
@@ -127,22 +129,7 @@ static func national_ideas(view: UiView, info: Dictionary, directory: String) ->
 		slot.mouse_filter = Control.MOUSE_FILTER_STOP if not lines.is_empty() else Control.MOUSE_FILTER_IGNORE
 
 static func _frame(sprite: String, frame: int) -> Texture2D:
-	var metadata := GameSession.assets.resolve_eu4_sprite(sprite)
-	var path := str(metadata.get("absolute_path", ""))
-	if path.is_empty():
-		return null
-	var sheet := GameSession.assets.load_texture(path)
-	if sheet == null:
-		return null
-	var declared: Variant = metadata.get("frames")
-	var count := maxi(int(declared), 1) if declared != null else 1
-	if count == 1:
-		return sheet
-	var width := float(sheet.get_width()) / count
-	var atlas := AtlasTexture.new()
-	atlas.atlas = sheet
-	atlas.region = Rect2((clampi(frame, 1, count) - 1) * width, 0, width, sheet.get_height())
-	return atlas
+	return GameSession.ui_font_cache.inline_icon(sprite, frame)
 
 static func dlcs(view: UiView, entries: Array) -> void:
 	for column in 2:
@@ -184,12 +171,6 @@ static func _clear(host: Node) -> void:
 	for child in host.get_children():
 		host.remove_child(child)
 		child.queue_free()
-
-static func _sprite(name: String, assets: AugustusAssetBridge, directory: String) -> Texture2D:
-	var path := str(assets.resolve_eu4_sprite(name).get("absolute_path", ""))
-	if path.is_empty() and not name.is_empty():
-		path = directory.path_join("gfx/interface").path_join(name.trim_prefix("GFX_") + ".dds")
-	return assets.load_texture(path) if not path.is_empty() else null
 
 static func _icon(texture: Texture2D, size: Vector2) -> TextureRect:
 	var icon := TextureRect.new()

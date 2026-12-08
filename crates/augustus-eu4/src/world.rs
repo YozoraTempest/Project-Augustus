@@ -35,6 +35,8 @@ use crate::{
     map::ProvinceMap,
 };
 
+pub use terrain::TerrainLayers;
+
 pub const START_DATE: &str = "1444.11.11";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,12 +60,75 @@ pub struct ScenarioGeography {
     timeline: history::PoliticalTimeline,
     country_defs: countries::CountryDefinitions,
     provinces: BTreeMap<u32, Province>,
+    wasteland_neighbors: BTreeMap<u32, Vec<u32>>,
     names: BTreeMap<String, String>,
 }
 
 impl ScenarioGeography {
     pub fn ink_paths(&self, owners: Option<&[u32]>) -> Vec<crate::map::InkPath> {
-        self.map.ink_paths(owners)
+        self.ink_paths_near(owners, &BTreeMap::new())
+    }
+
+    pub fn ink_paths_near(
+        &self,
+        owners: Option<&[u32]>,
+        capitals: &BTreeMap<u32, u32>,
+    ) -> Vec<crate::map::InkPath> {
+        self.label_layout(owners, capitals).paths
+    }
+
+    pub fn label_layout(
+        &self,
+        owners: Option<&[u32]>,
+        capitals: &BTreeMap<u32, u32>,
+    ) -> crate::map::InkLayout {
+        self.map.letter_paths(owners, capitals, |id, region| {
+            let text = if owners.is_some() {
+                let tag = self
+                    .timeline
+                    .tags
+                    .get(id as usize)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let regional = region.and_then(|key| {
+                    let adjective = self
+                        .names
+                        .get(&format!("{tag}_ADJ"))
+                        .filter(|s| !s.is_empty())?;
+                    let place = self
+                        .names
+                        .get(&format!("{key}_name"))
+                        .or_else(|| self.names.get(key))
+                        .filter(|s| !s.is_empty())?;
+                    Some(format!("{adjective} {place}"))
+                });
+                regional.unwrap_or_else(|| {
+                    self.names
+                        .get(tag)
+                        .cloned()
+                        .unwrap_or_else(|| tag.to_owned())
+                })
+            } else {
+                self.province_name(id)
+            };
+            let aspect = text
+                .chars()
+                .map(|c| match c {
+                    'i' | 'l' | 'I' | ' ' => 0.47,
+                    'm' | 'w' | 'M' | 'W' => 1.24,
+                    _ => 0.88,
+                })
+                .sum();
+            (text, aspect)
+        })
+    }
+
+    fn province_name(&self, id: u32) -> String {
+        self.names
+            .get(&format!("PROV{id}"))
+            .cloned()
+            .or_else(|| self.map.definition_name(id).map(str::to_owned))
+            .unwrap_or_else(|| format!("#{id}"))
     }
 }
 
@@ -112,15 +177,44 @@ impl OpeningWorld {
     }
 
     fn load_stack_at(stack: &ContentStack, date: &str) -> Result<Self, Error> {
+        Self::load_with_terrain(stack, date, None).map(|(world, _)| world)
+    }
+
+    /// 解析场景并将已经读取的地形图层交给渲染端。
+    pub fn load_with_terrain(
+        stack: &ContentStack,
+        date: &str,
+        cache_dir: Option<&Path>,
+    ) -> Result<(Self, TerrainLayers), Error> {
         let content = ContentRoot::from_stack(stack.clone());
-        let map = ProvinceMap::load_from_stack(stack)?;
+        let mut map = ProvinceMap::load_cached(stack, cache_dir)?;
         let mut provinces = map
             .defined_province_ids()
             .iter()
             .map(|&id| (id, Province::new(ProvinceKind::Land)))
             .collect();
-        geography::apply(&content, &mut provinces)?;
-        terrain::apply(&content, &map, &mut provinces)?;
+        map.regions = geography::apply(&content, &mut provinces)?;
+        let mut water =
+            vec![false; map.defined_province_ids().last().copied().unwrap_or(0) as usize + 1];
+        for (&id, province) in &provinces {
+            water[id as usize] = matches!(province.kind, ProvinceKind::Sea | ProvinceKind::Lake);
+        }
+        map.prepare_ink_straits(water);
+        let mut wasteland_neighbors = BTreeMap::<u32, Vec<u32>>::new();
+        for &(a, b) in map.contacts() {
+            for (w, land) in [(a, b), (b, a)] {
+                if provinces
+                    .get(&w)
+                    .is_some_and(|p| p.kind == ProvinceKind::Wasteland)
+                    && provinces
+                        .get(&land)
+                        .is_some_and(|p| p.kind == ProvinceKind::Land)
+                {
+                    wasteland_neighbors.entry(w).or_default().push(land);
+                }
+            }
+        }
+        let layers = terrain::apply(&content, &map, &mut provinces)?;
         let names = InterfaceSource::open(content.path())
             .load_localisation()?
             .values;
@@ -135,12 +229,14 @@ impl OpeningWorld {
             std::sync::Arc::new(ScenarioGeography {
                 map,
                 provinces,
+                wasteland_neighbors,
                 names,
                 timeline,
                 country_defs,
             }),
             date,
         )
+        .map(|world| (world, layers))
     }
 
     /// 同一安装的书签共享地表、地理类型、省份编号与本地化文本。
@@ -268,6 +364,18 @@ impl OpeningWorld {
             ];
         }
         Ok((owners, colors))
+    }
+
+    /// 根据相邻陆地的真实所有者返回荒地的显示归属。无主陆地参与分母，海和湖不投票。
+    pub fn wasteland_fills<T: Copy + Ord>(
+        &self,
+        owner: impl Fn(u32) -> Option<T>,
+    ) -> Vec<(u32, T)> {
+        self.geography
+            .wasteland_neighbors
+            .iter()
+            .filter_map(|(&id, land)| strict_majority(land, &owner).map(|tag| (id, tag)))
+            .collect()
     }
 
     pub fn historical_tag(&self, render_id: u32) -> &str {
@@ -544,6 +652,20 @@ fn assign_opening_military(
         country.military = Some(resolved);
     }
     Ok(())
+}
+
+fn strict_majority<T: Copy + Ord>(land: &[u32], owner: impl Fn(u32) -> Option<T>) -> Option<T> {
+    let mut votes = BTreeMap::<T, usize>::new();
+    for &id in land {
+        if let Some(tag) = owner(id) {
+            let count = votes.entry(tag).or_default();
+            *count += 1;
+            if *count > land.len() / 2 {
+                return Some(tag);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

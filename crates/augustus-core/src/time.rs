@@ -141,6 +141,11 @@ impl GameClock {
         self.speed
     }
 
+    /// Elapsed fraction of the current simulation day for visual interpolation.
+    pub fn day_fraction(&self) -> f64 {
+        f64::from(self.progress.subsec_nanos()) / 1_000_000_000.0
+    }
+
     pub(crate) fn progress(&self) -> Duration {
         self.progress
     }

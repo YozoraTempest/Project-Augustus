@@ -85,17 +85,15 @@ func font_for(font_name: String) -> Font:
 	if data.is_empty():
 		return null
 	var pages: Array = data.get("pages", [])
-	if pages.is_empty():
-		return null
-	var page_name := str((pages[0] as Dictionary).get("file", ""))
 	var page_path := str(sprite_info.get("absolute_path_1", ""))
-	if page_path.is_empty():
-		page_path = page_name
+	if page_path.is_empty() and not pages.is_empty():
+		page_path = font_path.get_base_dir().path_join(str((pages[0] as Dictionary).get("file", "")))
 	var texture: Texture2D = texture_from_path(page_path) if not page_path.is_empty() else null
 	if texture == null:
 		return null
 	var font := FontFile.new()
-	var face := maxi(int(data.get("size", 17)), 1)
+	var face := maxi(absi(int(data.get("size", 17))), 1)
+	font.fixed_size = face
 	var cache_size := Vector2i(face, 0)
 	font.set_texture_image(0, cache_size, 0, texture.get_image())
 	var baseline := maxi(int(data.get("base", data.get("line_height", face))), 0)

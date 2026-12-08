@@ -24,20 +24,18 @@ var _default_opening_date := ""
 var session: AugustusSession
 var sea_reflection: Cubemap
 var relief: RefCounted
-var country_ink: Array[MultiMesh] = []
-var province_ink: Array[MultiMesh] = []
+var ink_tiles := [{}, {}]
+var settlement_library: RefCounted
 var ink_counts := [0,0]
 var _glyphs := {}
 signal map_names_changed(level: int)
 var _ink_job := -1
 var _label_dirty := false
-var _ink_rows := []
-var _ink_level := -1
-var _ink_cursor := 0
-var _ink_letters := {}
-var _ink_batches: Array[MultiMesh] = []
+var _discard_country_job := false
 var _territory_changed := false
 var cartographic_font: Font
+var map_font_atlas: ImageTexture
+var _map_fallback := SystemFont.new()
 var map_frame: Array[MultiMesh] = []
 var forest: RefCounted
 var renderer: AugustusMapRenderer
@@ -133,6 +131,7 @@ func _advance_clock() -> void:
 		if result.get("advanced", false):
 			clock_changed.emit()
 		if result.get("control_changed", false):
+			_refresh_forest_ownership()
 			world_changed.emit()
 	_last_tick_usec = now
 
@@ -363,6 +362,7 @@ func _poll_scenario() -> void:
 			_end_preview()
 			requested_date = ""
 			if error.is_empty():
+				refresh_country_labels()
 				applied_bookmark = bookmark_index
 				applied_custom_date = custom_date
 			else:
@@ -467,79 +467,74 @@ func _prepare_landscape() -> void:
 	sea_reflection = _load_reflection(game_directory, "map/terrain/reflection.dds")
 	relief = null
 	forest = null
-	var details := renderer.get_surface_details()
+	settlement_library = null
+	ink_tiles = [{}, {}]
+	ink_counts = [0, 0]
+	var details := session.landscape_images()
 	if not details.has("height_coast"):
 		return
 	relief = preload("res://scenes/map/relief_field.gd").new()
 	var dimensions := Vector2(session.get_map_size())
-	relief.build(details.height_coast.get_image(), dimensions)
+	relief.build(details.height_coast, dimensions)
 	session.set_ink_ground(relief.cells,dimensions,relief.heights)
 	map_frame = preload("res://scenes/map/forest.gd").build_frames(game_directory,dimensions)
 	_glyphs.clear()
 	_lettering_palette.clear()
 	preview_palette = null
-	province_ink.clear()
-	country_ink.clear()
-	_ink_rows.clear()
-	_ink_batches.clear()
-	_ink_letters.clear()
-	ink_counts = [0,0]
-	_ink_level = -1
 	_ink_job = 1
 	_label_dirty = true
+	_discard_country_job = false
 	session.begin_lettering(false)
-	var book := SystemFont.new()
-	book.font_names = PackedStringArray(["Palatino Linotype", "Georgia", "Microsoft YaHei"])
-	cartographic_font = book
+	_map_fallback.font_names = PackedStringArray(["Palatino Linotype", "Georgia", "Microsoft YaHei"])
+	cartographic_font = ui_font_cache.font_for("tahoma_60")
+	map_font_atlas = null
+	if cartographic_font is FontFile:
+		var face := (cartographic_font as FontFile).fixed_size
+		var page := (cartographic_font as FontFile).get_texture_image(0, Vector2i(face, 0), 0)
+		if page.is_compressed():
+			page.decompress()
+		page.generate_mipmaps()
+		map_font_atlas = ImageTexture.create_from_image(page)
+	else:
+		cartographic_font = _map_fallback
 	if details.has("forest"):
 		forest = preload("res://scenes/map/forest.gd").new()
-		forest.build(game_directory, details.forest.get_image(), dimensions, relief)
+		forest.build(game_directory, details.forest, dimensions, relief)
+
+
+func _refresh_forest_ownership() -> void:
+	if forest != null:
+		forest.refresh_ownership()
+
+
+func _publish_labels(rows: Array, level: int) -> void:
+	ink_tiles[level] = preload("res://scenes/map/map_names.gd").index_tiles(rows)
+	ink_counts[level] = rows.size()
+	map_names_changed.emit(level)
 
 
 func refresh_country_labels() -> void:
+	_refresh_forest_ownership()
 	_label_dirty = true
-	# 旧国名仍按最新归属裁切；新布局整批替换，不因快速连点反复清屏。
+	_discard_country_job = _ink_job == 0
 
 
 func _poll_labels() -> void:
-	if cartographic_font == null:
+	if relief == null:
 		return
-	if _ink_level >= 0:
-		if _ink_level == 0 and _label_dirty:
-			_ink_level = -1
-		else:
-			var end := mini(_ink_rows.size(),_ink_cursor + 96)
-			var writer := preload("res://scenes/map/map_names.gd")
-			writer.typeset(_ink_rows.slice(_ink_cursor,end),cartographic_font,_glyphs,_ink_level == 0,_ink_letters)
-			if end == _ink_rows.size() or end%576 == 0:
-				_ink_batches.append_array(writer.batches_for(_ink_letters,_glyphs))
-				_ink_letters.clear()
-			_ink_cursor = end
-			if end < _ink_rows.size():
-				return
-			ink_counts[_ink_level] = _ink_rows.size()
-			if _ink_level == 1:
-				province_ink = _ink_batches
-			else:
-				country_ink = _ink_batches
-			map_names_changed.emit(_ink_level)
-			_ink_level = -1
-		_ink_batches = []
-		_ink_letters.clear()
-		_ink_rows = []
 	if _ink_job >= 0:
 		if not session.lettering_ready():
 			return
-		var rows := session.finish_lettering(_ink_job == 0)
-		if _ink_job == 1 or not _label_dirty:
-			_ink_level = _ink_job
-			_ink_rows = rows
-			_ink_cursor = 0
+		var countries := _ink_job == 0
+		var discard := countries and _discard_country_job
+		var rows := session.finish_lettering(countries, discard)
+		if not discard:
+			_publish_labels(rows, _ink_job)
 		_ink_job = -1
-		return
 	if _label_dirty:
-		_ink_job = 0
 		_label_dirty = false
+		_discard_country_job = false
+		_ink_job = 0
 		session.begin_lettering(true)
 
 

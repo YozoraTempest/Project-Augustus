@@ -2,11 +2,13 @@
 
 //! 在工作线程从 EU4 安装目录读取地表图层，在 Godot 主线程上传。
 
+use augustus_eu4::{map::settlements::Settlements, world::OpeningWorld};
 use std::path::Path;
 
 use augustus_eu4::{
     assets::decode_dds_bytes,
-    map::{bitmap_rgb, palette_indices},
+    map::{IndexedBitmap, bitmap_rgb, palette_indices},
+    world::TerrainLayers,
 };
 use godot::{
     classes::{Image, ImageTexture, image::Format},
@@ -36,6 +38,7 @@ pub struct TerrainImages {
 }
 
 struct SurfaceImages {
+    settlements: Result<Settlements, augustus_eu4::Error>,
     border_lines: Pixels,
     border_segments: Pixels,
     border_links: Pixels,
@@ -46,7 +49,7 @@ struct SurfaceImages {
     water_noise: Option<Pixels>,
     foam: Option<Pixels>,
     rivers: Option<Pixels>,
-    forest: Option<Pixels>,
+    forest: Pixels,
     seasons: Vec<(augustus_eu4::map::seasons::Season, Option<Pixels>)>,
     border_tint: Option<Pixels>,
     clouds: Option<Pixels>,
@@ -56,7 +59,9 @@ struct SurfaceImages {
 }
 
 pub struct SurfaceTextures {
+    pub(crate) settlements: Settlements,
     layers: VarDictionary,
+    pub(crate) landscape_images: VarDictionary,
 }
 
 impl SurfaceTextures {
@@ -70,10 +75,12 @@ impl TerrainImages {
     /// 解码与指定地图尺寸一致的地表；新增图层缺失时保留基础地形。
     pub fn read(
         root: &Path,
-        dimensions: (u32, u32),
+        world: &OpeningWorld,
         political: &[u8],
-        ids: &[u32],
+        layers: TerrainLayers,
     ) -> Result<Self, String> {
+        let summary = world.map().summary();
+        let dimensions = (summary.width, summary.height);
         std::thread::scope(|scope| {
             let land = scope.spawn(|| {
                 Ok::<_, String>((dds(root, "colormap_summer.dds")?, dds(root, "atlas0.dds")?))
@@ -86,8 +93,27 @@ impl TerrainImages {
                     dds(root, "border1.dds").ok(),
                 ))
             });
-            let indices = read_indices(&root.join("map/terrain.bmp"))?;
-            let details = SurfaceImages::read(root, dimensions, &indices, political, ids);
+            let rivers = scope.spawn(|| {
+                layers.rivers.map(Pixels::from).map(|image| Pixels {
+                    bytes: crate::river_field::bake(
+                        &image.bytes,
+                        image.width as usize,
+                        image.height as usize,
+                    ),
+                    channels: 4,
+                    ..image
+                })
+            });
+            let indices = Pixels::from(layers.terrain);
+            let details = SurfaceImages::read(
+                root,
+                dimensions,
+                &indices,
+                political,
+                world,
+                layers.trees.into(),
+                || rivers.join().expect("river layer worker"),
+            );
             let (color, atlas) = land.join().map_err(|_| "陆地纹理解码线程意外退出")??;
             let (water_color, water_detail, country_border, province_border) =
                 water.join().map_err(|_| "水面纹理解码线程意外退出")??;
@@ -136,8 +162,12 @@ impl SurfaceImages {
         dimensions: (u32, u32),
         terrain: &Pixels,
         political: &[u8],
-        ids: &[u32],
+        world: &OpeningWorld,
+        forest: Pixels,
+        rivers: impl FnOnce() -> Option<Pixels>,
     ) -> Result<Self, String> {
+        let map = world.map();
+        let ids = map.province_ids();
         let height = read_indices(&root.join("map/heightmap.bmp"))?;
         if (height.width, height.height) != dimensions
             || (terrain.width, terrain.height) != dimensions
@@ -180,17 +210,12 @@ impl SurfaceImages {
                 }
             }
         }
-        let areas = match std::fs::read(root.join("map/area.txt")) {
-            Ok(bytes) => augustus_eu4::map::province_areas(&bytes)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
-            Err(e) => return Err(e.to_string()),
-        };
         let field = crate::border_field::bake(
             ids,
             political,
             dimensions.0 as usize,
             dimensions.1 as usize,
-            &areas,
+            map.province_areas(),
         )?;
         let normal_path = root.join("map/world_normal.bmp");
         let (width, height, bytes) = bitmap_rgb(&read(&normal_path)?)?;
@@ -199,7 +224,8 @@ impl SurfaceImages {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
             Err(e) => return Err(e.to_string()),
         };
-        let mut winter = vec![0u8; ids.iter().copied().max().unwrap_or(0) as usize + 1];
+        let mut winter =
+            vec![0u8; map.mapped_province_ids().last().copied().unwrap_or(0) as usize + 1];
         for (id, strength) in climate {
             if let Some(slot) = winter.get_mut(id as usize) {
                 *slot = strength;
@@ -222,18 +248,15 @@ impl SurfaceImages {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e.to_string()),
         };
-        let rivers = read_indices(&root.join("map/rivers.bmp"))
-            .ok()
-            .map(|image| Pixels {
-                bytes: crate::river_field::bake(
-                    &image.bytes,
-                    image.width as usize,
-                    image.height as usize,
-                ),
-                channels: 4,
-                ..image
-            });
+        let rivers = rivers();
+        let settlements = Settlements::read(
+            root,
+            world,
+            &layers,
+            rivers.as_ref().map(|r| r.bytes.as_slice()),
+        );
         Ok(Self {
+            settlements,
             border_lines: Pixels {
                 width: dimensions.0.div_ceil(4),
                 height: dimensions.1.div_ceil(4),
@@ -280,7 +303,7 @@ impl SurfaceImages {
             river_bed: dds(root, "Riverbottom_Diffuse.dds").ok(),
             river_surface: dds(root, "RiverSurface_diffuse.dds").ok(),
             river_normal: dds(root, "RiverSurface_normal.dds").ok(),
-            forest: read_indices(&root.join("map/trees.bmp")).ok(),
+            forest,
         })
     }
 
@@ -289,7 +312,13 @@ impl SurfaceImages {
         layers.set("border_lines", &self.border_lines.upload(false)?);
         layers.set("border_links", &self.border_links.upload(false)?);
         layers.set("border_segments", &self.border_segments.upload(false)?);
-        layers.set("height_coast", &self.height_coast.upload(true)?);
+        let mut landscape_images = VarDictionary::new();
+        let height = self.height_coast.into_image(true)?;
+        layers.set("height_coast", &texture_from_image(&height)?);
+        landscape_images.set("height_coast", &height);
+        if let Ok(forest) = self.forest.into_image(false) {
+            landscape_images.set("forest", &forest);
+        }
         layers.set("light_field", &self.light_field.upload(true)?);
         layers.set("world_normal", &self.world_normal.upload(true)?);
         layers.set("atlas_normal", &self.atlas_normal.upload(true)?);
@@ -302,7 +331,6 @@ impl SurfaceImages {
             ("river_normal", self.river_normal, true),
             ("border_tint", self.border_tint, true),
             ("clouds", self.clouds, true),
-            ("forest", self.forest, false),
         ] {
             if let Some(texture) = image.and_then(|image| image.upload(mipmaps).ok()) {
                 layers.set(name, &texture);
@@ -324,7 +352,14 @@ impl SurfaceImages {
             seasons.set(s.name.as_str(), &entry);
         }
         layers.set("seasons", &seasons);
-        Ok(SurfaceTextures { layers })
+        Ok(SurfaceTextures {
+            settlements: self.settlements.unwrap_or_else(|e| {
+                godot_warn!("省份模型数据未载入：{e}");
+                Default::default()
+            }),
+            layers,
+            landscape_images,
+        })
     }
 }
 
@@ -335,8 +370,27 @@ struct Pixels {
     bytes: Vec<u8>,
 }
 
+impl From<IndexedBitmap> for Pixels {
+    fn from(image: IndexedBitmap) -> Self {
+        Self {
+            width: image.width,
+            height: image.height,
+            channels: 1,
+            bytes: image.indices,
+        }
+    }
+}
+
+fn texture_from_image(image: &Gd<Image>) -> Result<Gd<ImageTexture>, String> {
+    ImageTexture::create_from_image(image).ok_or_else(|| "无法上传地图纹理".to_owned())
+}
+
 impl Pixels {
     fn upload(self, mipmaps: bool) -> Result<Gd<ImageTexture>, String> {
+        texture_from_image(&self.into_image(mipmaps)?)
+    }
+
+    fn into_image(self, mipmaps: bool) -> Result<Gd<Image>, String> {
         let width = i32::try_from(self.width).map_err(|_| "图像宽度超出范围")?;
         let height = i32::try_from(self.height).map_err(|_| "图像高度超出范围")?;
         let format = match self.channels {
@@ -351,7 +405,7 @@ impl Pixels {
         if mipmaps {
             let _ = image.generate_mipmaps();
         }
-        ImageTexture::create_from_image(&image).ok_or_else(|| "无法上传地图纹理".to_owned())
+        Ok(image)
     }
 }
 
