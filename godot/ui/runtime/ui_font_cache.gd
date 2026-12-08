@@ -5,9 +5,42 @@ extends RefCounted
 var backend: AugustusAssetBridge
 var _fonts: Dictionary = {}
 var _textures: Dictionary = {}
+var _atlas_frames: Dictionary = {}
+var _frame_styles: Dictionary = {}
+var _directory := ""
 
 func _init(asset_backend: AugustusAssetBridge = null) -> void:
 	backend = asset_backend
+
+# The shared cache belongs to one bridge. Changing the active install drops lookups,
+# while resources already assigned to windows continue to live with those windows.
+func use_directory(directory: String) -> void:
+	if directory == _directory:
+		return
+	_directory = directory
+	_fonts.clear()
+	_textures.clear()
+	_atlas_frames.clear()
+	_frame_styles.clear()
+
+# Shared frames and style boxes are immutable after creation.
+func atlas_frame(sheet: Texture2D, frames: int, index: int) -> AtlasTexture:
+	var key := [sheet.get_instance_id(), frames, index]
+	if not _atlas_frames.has(key):
+		var width := float(sheet.get_width()) / float(frames)
+		var frame := AtlasTexture.new()
+		frame.atlas = sheet
+		frame.region = Rect2(index * width, 0, width, sheet.get_height())
+		_atlas_frames[key] = frame
+	return _atlas_frames[key]
+
+func frame_style(sheet: Texture2D, frames: int, index: int) -> StyleBoxTexture:
+	var key := [sheet.get_instance_id(), frames, index]
+	if not _frame_styles.has(key):
+		var style := StyleBoxTexture.new()
+		style.texture = atlas_frame(sheet, frames, index)
+		_frame_styles[key] = style
+	return _frame_styles[key]
 
 func texture_from_path(path: String) -> Texture2D:
 	if backend == null or path.is_empty():

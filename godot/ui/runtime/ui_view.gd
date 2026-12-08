@@ -2,29 +2,93 @@
 class_name UiView
 extends RefCounted
 
-var root: Control
+var root: Control:
+	set(value):
+		if root != value:
+			root = value
+			invalidate_index()
 var diagnostics: UiDiagnostics
 var runtime: UiRuntime
+var _resources: UiFontCache
+var _index: Dictionary[String, Control] = {}
+var _indexed_nodes: Array[Node] = []
+var _index_dirty := true
+var _detached_templates: Dictionary = {}
+var _keyed_lists: Dictionary = {}
 
 func _init(view_root: Control = null, view_diagnostics: UiDiagnostics = null, host_runtime: UiRuntime = null) -> void:
 	root = view_root
 	runtime = host_runtime if host_runtime != null else view_root as UiRuntime
 	diagnostics = view_diagnostics if view_diagnostics != null else UiDiagnostics.new()
+	_resources = runtime.font_cache if runtime != null else UiFontCache.new()
+
+func _notification(what: int) -> void:
+	if what != NOTIFICATION_PREDELETE:
+		return
+	# A RefCounted cannot call its own methods once its reference count reaches zero.
+	for templates: Dictionary in _detached_templates.values():
+		for template: Control in templates.values():
+			template.free()
+
+func release_templates() -> void:
+	for templates: Dictionary in _detached_templates.values():
+		for template: Control in templates.values():
+			template.free()
+	_detached_templates.clear()
+
+func invalidate_index() -> void:
+	_index_dirty = true
+
+func _rebuild_index() -> void:
+	for node in _indexed_nodes:
+		if is_instance_valid(node):
+			node.child_order_changed.disconnect(invalidate_index)
+	_indexed_nodes.clear()
+	_index.clear()
+	if is_instance_valid(root):
+		_index_subtree(root)
+	_index_dirty = false
+
+func _index_subtree(node: Node) -> void:
+	if node.is_queued_for_deletion():
+		return
+	if node is Control and node.has_meta("eu4_name"):
+		var logical_name := str(node.get_meta("eu4_name"))
+		if not _index.has(logical_name):
+			_index[logical_name] = node
+	node.child_order_changed.connect(invalidate_index)
+	_indexed_nodes.append(node)
+	for child in node.get_children():
+		_index_subtree(child)
 
 func has_control(name: String) -> bool:
 	return get_control(name) != null
 
 func get_control(name: String) -> Control:
-	return get_control_in(root, name)
+	if name.is_empty() or not is_instance_valid(root):
+		return null
+	if _index_dirty:
+		_rebuild_index()
+	var control: Variant = _index.get(name)
+	if _index.has(name) and (not is_instance_valid(control) or control.is_queued_for_deletion()):
+		_rebuild_index()
+		control = _index.get(name)
+	return control as Control
 
 func get_control_in(within: Control, name: String) -> Control:
-	if within == null or name.is_empty():
+	if not is_instance_valid(within) or name.is_empty():
 		return null
-	return _find(within, name)
+	return get_control(name) if within == root else _find(within, name)
+
+func set_text_any(names: Array[String], text: String, color: Color = Color.TRANSPARENT) -> void:
+	set_text(_resolve_alias(names), text, color)
 
 func set_text(name: String, text: String, color: Color = Color.TRANSPARENT) -> void:
 	var control := _require(name)
 	if control == null:
+		return
+	var value := [text, color]
+	if control.get_meta("_ui_view_text", []) == value:
 		return
 	if control is Label:
 		(control as Label).text = text
@@ -38,6 +102,10 @@ func set_text(name: String, text: String, color: Color = Color.TRANSPARENT) -> v
 	if color != Color.TRANSPARENT:
 		control.add_theme_color_override("font_color", color)
 		control.add_theme_color_override("default_color", color)
+	control.set_meta("_ui_view_text", value)
+
+func set_tooltip_any(names: Array[String], text: String) -> void:
+	set_tooltip(_resolve_alias(names), text)
 
 func set_tooltip(name: String, text: String) -> void:
 	var control := _require(name)
@@ -58,32 +126,38 @@ func set_disabled(name: String, disabled: bool) -> void:
 	elif control != null:
 		diagnostics.skipped_binding(name)
 
+func set_sprite_frame_any(names: Array[String], frame: int) -> void:
+	set_sprite_frame(_resolve_alias(names), frame)
+
 func set_sprite_frame(name: String, frame: int) -> void:
 	var control := _require(name)
 	if control == null:
 		return
-	var sheet: Texture2D = control.get_meta("eu4_sprite_sheet", null)
-	var frames := maxi(int(control.get_meta("eu4_sprite_frames", 1)), 1)
-	if sheet == null or not (control is TextureRect or control is Button):
+	if not (control is TextureRect or control is Button) or not control.has_meta("eu4_sprite_sheet"):
 		diagnostics.skipped_binding(name)
 		return
+	var sheet: Texture2D = control.get_meta("eu4_sprite_sheet")
+	var frames := maxi(int(control.get_meta("eu4_sprite_frames", 1)), 1)
 	var index := clampi(frame, 1, frames) - 1
-	var width := float(sheet.get_width()) / float(frames)
-	var region := AtlasTexture.new()
-	region.atlas = sheet
-	region.region = Rect2(index * width, 0, width, sheet.get_height())
+	var key := [sheet.get_instance_id(), frames, index]
+	if control.get_meta("_ui_view_frame", []) == key:
+		return
 	if control is TextureRect:
-		(control as TextureRect).texture = region
+		(control as TextureRect).texture = _resources.atlas_frame(sheet, frames, index)
 	else:
-		var style := StyleBoxTexture.new()
-		style.texture = region
+		var style := _resources.frame_style(sheet, frames, index)
 		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 			(control as Button).add_theme_stylebox_override(state, style)
+	control.set_meta("_ui_view_frame", key)
+
+func bind_button_any(names: Array[String], callback: Callable) -> void:
+	bind_button(_resolve_alias(names), callback)
 
 func bind_button(name: String, callback: Callable) -> void:
 	var control := _require(name)
 	if control is BaseButton and callback.is_valid():
-		(control as BaseButton).pressed.connect(callback)
+		if not control.pressed.is_connected(callback):
+			control.pressed.connect(callback)
 	elif control != null:
 		diagnostics.skipped_binding(name)
 
@@ -95,35 +169,88 @@ func bind_checkbox(name: String, callback: Callable) -> void:
 		diagnostics.skipped_binding(name)
 
 func bind_list(name: String, template_name: String, items: Array, row_binder: Callable) -> void:
-	var control := _require(name)
-	if control == null:
+	var host := _item_host(name)
+	if host == null:
 		return
-	var list := control as ScrollContainer
-	if list == null:
-		diagnostics.skipped_binding(name)
-		return
-	var item_host := list.get_node_or_null("Items") as Container
-	if item_host == null:
-		diagnostics.skipped_binding(name)
-		return
-	var template: Control = null
-	for child in item_host.get_children():
-		if str(child.get_meta("eu4_name", "")) == template_name:
-			template = child as Control
-			break
-	if template == null and runtime != null:
-		template = runtime.top_level_template(template_name)
-	for child in item_host.get_children():
-		item_host.remove_child(child)
-		child.queue_free()
+	var template := _list_template(host, template_name)
+	_keyed_lists.erase(host.get_instance_id())
+	_clear_rows(host)
 	for item in items:
-		var row := template.duplicate(0) as Control if template != null else null
-		if row == null:
-			row = Button.new()
-		item_host.add_child(row)
-		row.show()
+		var row := _add_row(host, template)
 		if row_binder.is_valid():
 			row_binder.call(row, item)
+
+# Keys are drawn from item dictionaries. The optional third callback argument is true on creation.
+func bind_keyed_list(control_name: String, template_name: String, items: Array, key_field: String, row_binder: Callable) -> void:
+	var host := _item_host(control_name)
+	if host == null:
+		return
+	var template := _list_template(host, template_name)
+	var host_id := host.get_instance_id()
+	var schema := [template_name, key_field]
+	var previous: Dictionary = _keyed_lists.get(host_id, {})
+	var rows: Dictionary = previous.get("rows", {})
+	if previous.get("schema", []) != schema:
+		_clear_rows(host)
+		rows = {}
+	var updated := {}
+	var callback_arity := row_binder.get_argument_count() if row_binder.is_valid() else 0
+	for item in items:
+		if not item is Dictionary or item.get(key_field) == null or updated.has(item[key_field]):
+			diagnostics.skipped_binding(control_name)
+			continue
+		var key: Variant = item[key_field]
+		var row: Variant = rows.get(key)
+		var is_new: bool = not is_instance_valid(row) or row.is_queued_for_deletion() or row.get_parent() != host
+		if is_new:
+			row = _add_row(host, template)
+		if row.get_index() != updated.size():
+			host.move_child(row, updated.size())
+		updated[key] = row
+		if callback_arity == 3:
+			row_binder.call(row, item, is_new)
+		elif callback_arity == 2:
+			row_binder.call(row, item)
+	for key in rows:
+		if not updated.has(key):
+			var row: Variant = rows[key]
+			if is_instance_valid(row) and row.get_parent() == host:
+				host.remove_child(row)
+				row.queue_free()
+	_keyed_lists[host_id] = {"schema": schema, "rows": updated}
+
+func _item_host(name: String) -> Container:
+	var control := _require(name)
+	if control == null:
+		return null
+	var host := control.get_node_or_null("Items") as Container if control is ScrollContainer else null
+	if host == null:
+		diagnostics.skipped_binding(name)
+	return host
+
+func _list_template(host: Container, template_name: String) -> Control:
+	var templates: Dictionary = _detached_templates.get(host.get_instance_id(), {})
+	if templates.has(template_name):
+		return templates[template_name]
+	for child in host.get_children():
+		if child is Control and not child.has_meta("_ui_list_row") and child.get_meta("eu4_name", "") == template_name:
+			host.remove_child(child)
+			templates[template_name] = child
+			_detached_templates[host.get_instance_id()] = templates
+			return child
+	return runtime.top_level_template(template_name) if is_instance_valid(runtime) else null
+
+func _clear_rows(host: Container) -> void:
+	for child in host.get_children():
+		host.remove_child(child)
+		child.queue_free()
+
+func _add_row(host: Container, template: Control) -> Control:
+	var row := template.duplicate(0) as Control if template != null else Button.new()
+	row.set_meta("_ui_list_row", true)
+	host.add_child(row)
+	row.show()
+	return row
 
 func bind_overlapping(name: String, items: Array, item_binder: Callable) -> void:
 	var control := _require(name)
@@ -143,13 +270,21 @@ func bind_overlapping(name: String, items: Array, item_binder: Callable) -> void
 		if item_binder.is_valid():
 			item_binder.call(icon, item)
 
+func _resolve_alias(names: Array[String]) -> String:
+	for name in names:
+		if has_control(name):
+			return name
+	return names[0] if not names.is_empty() else ""
+
 func _require(name: String) -> Control:
 	var control := get_control(name)
-	if control == null:
+	if control == null and not name.is_empty():
 		diagnostics.missing_control(name)
 	return control
 
 func _find(node: Node, name: String) -> Control:
+	if node.is_queued_for_deletion():
+		return null
 	if str(node.get_meta("eu4_name", "")) == name and node is Control:
 		return node as Control
 	for child in node.get_children():

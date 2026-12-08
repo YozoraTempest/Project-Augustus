@@ -40,6 +40,7 @@ var map_frame: Array[MultiMesh] = []
 var forest: RefCounted
 var renderer: AugustusMapRenderer
 var assets: AugustusAssetBridge
+var ui_font_cache: UiFontCache
 var backend: AugustusSession
 var game_directory := ""
 var startup_country := ""
@@ -60,6 +61,7 @@ func _ready() -> void:
 	assets = AugustusAssetBridge.new()
 	renderer.bind_session(session)
 	assets.bind_session(session)
+	ui_font_cache = UiFontCache.new(assets)
 	backend = session
 	var arguments := OS.get_cmdline_user_args()
 	var index := arguments.find("--game-dir")
@@ -124,6 +126,19 @@ func set_game_speed(multiplier: int) -> void:
 		push_error(error)
 		return
 	clock_changed.emit()
+
+
+func dispatch_command(kind: String, args: Dictionary = {}) -> Dictionary:
+	if not is_started():
+		return {"ok": false, "code": "session.not_started", "message": "请先开始游戏", "outcome": {}}
+	_advance_clock()
+	var result := session.dispatch_command(kind, args)
+	if result.ok:
+		if kind == "make_peace" and not args.provinces.is_empty():
+			_territory_changed = true
+			refresh_country_labels()
+		world_changed.emit()
+	return result
 
 
 func start_construction(province_id: int, building: String) -> String:

@@ -135,6 +135,31 @@ pub(crate) fn save(error: &SaveCodecError) -> String {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum BridgeCommandError {
+    NotStarted,
+    UnknownCommand,
+    InvalidArgument(&'static str),
+}
+
+impl BridgeCommandError {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::NotStarted => "session.not_started",
+            Self::UnknownCommand => "command.unknown_kind",
+            Self::InvalidArgument(_) => "command.invalid_argument",
+        }
+    }
+
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::NotStarted => "请先开始游戏".to_owned(),
+            Self::UnknownCommand => "不支持的游戏命令".to_owned(),
+            Self::InvalidArgument(name) => format!("命令参数无效：{name}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use augustus_core::{
@@ -142,7 +167,31 @@ mod tests {
         PeaceError, RecruitmentError, SaveCodecError, WarError,
     };
 
-    use super::{command, save};
+    use super::{BridgeCommandError, command, save};
+
+    #[test]
+    fn bridge_errors_have_stable_codes_and_player_text() {
+        for (error, code, message) in [
+            (
+                BridgeCommandError::NotStarted,
+                "session.not_started",
+                "请先开始游戏",
+            ),
+            (
+                BridgeCommandError::UnknownCommand,
+                "command.unknown_kind",
+                "不支持的游戏命令",
+            ),
+            (
+                BridgeCommandError::InvalidArgument("provinces"),
+                "command.invalid_argument",
+                "命令参数无效：provinces",
+            ),
+        ] {
+            assert_eq!(error.code(), code);
+            assert_eq!(error.message(), message);
+        }
+    }
 
     fn assert_player_text(error: CommandError, code: &str, context: &str) {
         assert_eq!(error.error_code(), code);
