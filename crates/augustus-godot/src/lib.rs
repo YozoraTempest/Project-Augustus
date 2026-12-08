@@ -5,6 +5,7 @@
 mod asset_bridge;
 mod border_field;
 mod construction;
+mod economy;
 mod error_text;
 mod info;
 mod ink_fit;

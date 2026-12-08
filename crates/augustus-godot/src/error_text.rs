@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use augustus_core::{
-    ArmyOrganizationError, CommandError, ConstructionError, MovementError, PeaceError,
-    RecruitmentError, SaveCodecError, WarError,
+    ArmyOrganizationError, CommandError, ConstructionError, EconomyError, MonarchPowerKind,
+    MovementError, PeaceError, PoliticsError, RecruitmentError, SaveCodecError, WarError,
 };
 
 pub(crate) fn command(error: &CommandError) -> String {
@@ -13,8 +13,55 @@ pub(crate) fn command(error: &CommandError) -> String {
         CommandError::Organization(error) => organization(error),
         CommandError::War(error) => war(error),
         CommandError::Peace(error) => peace(error),
-        CommandError::Politics(error) => error.to_string(),
-        CommandError::Economy(error) => error.to_string(),
+        CommandError::Politics(error) => politics(error),
+        CommandError::Economy(error) => economy(error),
+    }
+}
+
+fn politics(error: &PoliticsError) -> String {
+    match error {
+        PoliticsError::UnknownCountry => "请选择有效的国家".to_owned(),
+        PoliticsError::InvalidProvince => "只能在地图上的陆地省份操作".to_owned(),
+        PoliticsError::NotOwnedAndControlled => "只能在本国拥有并控制的省份操作".to_owned(),
+        PoliticsError::AlreadyMaxStability => "稳定度已达上限".to_owned(),
+        PoliticsError::InsufficientMonarchPower {
+            kind,
+            required,
+            available,
+        } => {
+            let name = match kind {
+                MonarchPowerKind::Adm => "行政",
+                MonarchPowerKind::Dip => "外交",
+                MonarchPowerKind::Mil => "军事",
+            };
+            format!("{name}点数不足，需要 {required}，当前只有 {available}")
+        }
+        PoliticsError::AlreadyCore => "该省份已是本国核心".to_owned(),
+        PoliticsError::AlreadyCoring => "该省份正在造核".to_owned(),
+        PoliticsError::NotCoring => "该省份没有进行中的造核项目".to_owned(),
+        PoliticsError::CoringBlockedByWar => "与该省份的核心持有国交战期间无法造核".to_owned(),
+        PoliticsError::AutonomyAtLimit => "该省份的自治度无法继续向该方向调整".to_owned(),
+        PoliticsError::AutonomyOnCooldown { until } => format!("自治度须等到 {until} 才能再次调整"),
+        PoliticsError::DateOutOfRange => "内政操作日期超出游戏历法范围".to_owned(),
+    }
+}
+
+fn economy(error: &EconomyError) -> String {
+    match error {
+        EconomyError::UnknownCountry => "请选择有效的国家".to_owned(),
+        EconomyError::InvalidProvince => "只能在地图上的陆地省份操作".to_owned(),
+        EconomyError::NotOwnedAndControlled => "只能在本国拥有并控制的省份操作".to_owned(),
+        EconomyError::NoMaintainableFort => "该省份没有可停用的要塞建筑".to_owned(),
+        EconomyError::InvalidMaintenanceRatio { .. } => "陆军维护比例须为 0% 至 100%".to_owned(),
+        EconomyError::LoanLimitReached { max_loans } => format!("贷款已达 {max_loans} 笔上限"),
+        EconomyError::UnknownLoan { loan_id } => format!("找不到第 {loan_id} 笔贷款"),
+        EconomyError::InsufficientFunds {
+            required,
+            available,
+        } => format!("国库不足，需要 {required}，当前只有 {available}"),
+        EconomyError::AlreadyBankrupt => "国家仍处于破产状态".to_owned(),
+        EconomyError::NoLoansToBankrupt => "没有未偿还的贷款，无法宣布破产".to_owned(),
+        EconomyError::DateOutOfRange => "财政操作日期超出游戏历法范围".to_owned(),
     }
 }
 
@@ -108,7 +155,7 @@ fn war(error: &WarError) -> String {
     }
 }
 
-fn peace(error: &PeaceError) -> String {
+pub(crate) fn peace(error: &PeaceError) -> String {
     match error {
         PeaceError::UnknownCountry => "请选择有效的国家".to_owned(),
         PeaceError::NotAtWar => "双方没有进行中的战争".to_owned(),
@@ -173,6 +220,80 @@ mod tests {
     };
 
     use super::{BridgeCommandError, command, save};
+
+    #[test]
+    fn politics_errors_have_player_text() {
+        use augustus_core::{MonarchPowerKind, PoliticsError::*};
+
+        let until = GameDate::new(1450, 1, 1).unwrap();
+        for (error, expected) in [
+            (UnknownCountry, "请选择有效的国家".to_owned()),
+            (InvalidProvince, "只能在地图上的陆地省份操作".to_owned()),
+            (
+                NotOwnedAndControlled,
+                "只能在本国拥有并控制的省份操作".to_owned(),
+            ),
+            (AlreadyMaxStability, "稳定度已达上限".to_owned()),
+            (
+                InsufficientMonarchPower {
+                    kind: MonarchPowerKind::Adm,
+                    required: 100,
+                    available: 20,
+                },
+                "行政点数不足，需要 100，当前只有 20".to_owned(),
+            ),
+            (AlreadyCore, "该省份已是本国核心".to_owned()),
+            (AlreadyCoring, "该省份正在造核".to_owned()),
+            (NotCoring, "该省份没有进行中的造核项目".to_owned()),
+            (
+                CoringBlockedByWar,
+                "与该省份的核心持有国交战期间无法造核".to_owned(),
+            ),
+            (
+                AutonomyAtLimit,
+                "该省份的自治度无法继续向该方向调整".to_owned(),
+            ),
+            (
+                AutonomyOnCooldown { until },
+                format!("自治度须等到 {until} 才能再次调整"),
+            ),
+            (DateOutOfRange, "内政操作日期超出游戏历法范围".to_owned()),
+        ] {
+            assert_eq!(command(&CommandError::Politics(error)), expected);
+        }
+    }
+
+    #[test]
+    fn economy_errors_have_player_text() {
+        use augustus_core::{EconomyError::*, Money};
+
+        for (error, expected) in [
+            (UnknownCountry, "请选择有效的国家"),
+            (InvalidProvince, "只能在地图上的陆地省份操作"),
+            (NotOwnedAndControlled, "只能在本国拥有并控制的省份操作"),
+            (NoMaintainableFort, "该省份没有可停用的要塞建筑"),
+            (
+                InvalidMaintenanceRatio {
+                    ratio_permille: 1001,
+                },
+                "陆军维护比例须为 0% 至 100%",
+            ),
+            (LoanLimitReached { max_loans: 5 }, "贷款已达 5 笔上限"),
+            (UnknownLoan { loan_id: 4 }, "找不到第 4 笔贷款"),
+            (
+                InsufficientFunds {
+                    required: Money::TEN,
+                    available: Money::ONE,
+                },
+                "国库不足，需要 10，当前只有 1",
+            ),
+            (AlreadyBankrupt, "国家仍处于破产状态"),
+            (NoLoansToBankrupt, "没有未偿还的贷款，无法宣布破产"),
+            (DateOutOfRange, "财政操作日期超出游戏历法范围"),
+        ] {
+            assert_eq!(command(&CommandError::Economy(error)), expected);
+        }
+    }
 
     #[test]
     fn bridge_errors_have_stable_codes_and_player_text() {

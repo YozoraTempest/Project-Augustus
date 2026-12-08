@@ -94,6 +94,8 @@ func _build_node(data: Dictionary, parent: Control) -> Control:
 		control.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(control)
 	var child_parent := control
+	if control is HSlider:
+		return control
 	if kind == "list_box":
 		child_parent = control.get_node("Items")
 		if control.has_meta("eu4_box"):
@@ -234,7 +236,10 @@ func _overlapping(data: Dictionary) -> HBoxContainer:
 	box.add_theme_constant_override("separation", int(_scalar(data.get("spacing"))))
 	return box
 
-func _scrollbar(_data: Dictionary) -> UiScrollbar:
+func _scrollbar(data: Dictionary) -> Range:
+	var horizontal: String = _property_map(data.get("properties")).get("horizontal", "0")
+	if horizontal in ["1", "1.0", "true", "yes"]:
+		return HSlider.new()
 	return preload("res://ui/runtime/ui_scrollbar.gd").new()
 
 func _edit_box(data: Dictionary) -> LineEdit:

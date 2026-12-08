@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Window
 
-signal confirmed_peace(tag: String, provinces: PackedInt64Array)
+signal confirmed_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int)
 
 var _tag := ""
 var _opened := false
@@ -15,6 +15,7 @@ var _options: VBoxContainer
 var _reason: Label
 var _white: Button
 var _cede: Button
+var _ducats_loans: SpinBox
 
 
 func _ready() -> void:
@@ -46,13 +47,21 @@ func _ready() -> void:
 	_options = VBoxContainer.new()
 	_options.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(_options)
+	var reparations := HBoxContainer.new()
+	root.add_child(reparations)
+	_line(reparations).text = "赔款份数（按对方贷款额度）"
+	_ducats_loans = SpinBox.new()
+	_ducats_loans.min_value = 0
+	_ducats_loans.max_value = 5
+	_ducats_loans.value_changed.connect(func(_shares: float): _refresh_quote())
+	reparations.add_child(_ducats_loans)
 	_reason = _line(root)
 	var actions := HBoxContainer.new()
 	root.add_child(actions)
 	_white = Button.new()
 	_white.text = "白和平"
 	_cede = Button.new()
-	_cede.text = "割让所选省份"
+	_cede.text = "提出和谈条款"
 	var cancel := Button.new()
 	cancel.text = "取消"
 	actions.add_child(_white)
@@ -84,9 +93,8 @@ func open_for_country(backend: AugustusSession, tag: String) -> String:
 		box.toggled.connect(func(_on: bool): _refresh_quote())
 		_options.add_child(box)
 		_checks.append(box)
-	_reason.text = str(info.white_reason)
-	_white.disabled = false
-	_cede.disabled = true
+	_ducats_loans.set_value_no_signal(0)
+	_refresh_quote()
 	_was_paused = get_tree().paused
 	_opened = true
 	get_tree().paused = true
@@ -113,26 +121,22 @@ func _refresh_quote() -> void:
 	if _backend == null or _tag.is_empty():
 		return
 	var selected := _selected()
-	if selected.is_empty():
-		var info := _backend.get_peace_info(_tag)
-		_reason.text = str(info.get("white_reason", ""))
-		_cede.disabled = true
-		return
-	var quote := _backend.quote_peace(_tag, selected)
+	var shares := int(_ducats_loans.value)
+	var quote := _backend.quote_peace(_tag, selected, shares)
 	_reason.text = str(quote.get("reason", ""))
-	_cede.disabled = not bool(quote.get("ok", false)) or not bool(quote.get("accepted", false))
+	if shares > 0 and quote.get("ok", false):
+		_reason.text += "\n赔款：%s 金币" % quote.ducats
+	_white.disabled = selected.is_empty() and shares == 0 and not quote.get("accepted", false)
+	_cede.disabled = (selected.is_empty() and shares == 0) or not quote.get("accepted", false)
 
 
 func _confirm_white() -> void:
-	confirmed_peace.emit(_tag, PackedInt64Array())
+	confirmed_peace.emit(_tag, PackedInt64Array(), 0)
 	hide()
 
 
 func _confirm_cede() -> void:
-	var selected := _selected()
-	if selected.is_empty():
-		return
-	confirmed_peace.emit(_tag, selected)
+	confirmed_peace.emit(_tag, _selected(), int(_ducats_loans.value))
 	hide()
 
 

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Node
 
+const NOT_STARTED_MESSAGE := "请先开始游戏"
+
 signal clock_changed
 signal world_changed
 signal scenario_finished(error: String)
@@ -130,11 +132,11 @@ func set_game_speed(multiplier: int) -> void:
 
 func dispatch_command(kind: String, args: Dictionary = {}) -> Dictionary:
 	if not is_started():
-		return {"ok": false, "code": "session.not_started", "message": "请先开始游戏", "outcome": {}}
+		return {"ok": false, "code": "session.not_started", "message": NOT_STARTED_MESSAGE, "outcome": {}}
 	_advance_clock()
 	var result := session.dispatch_command(kind, args)
 	if result.ok:
-		if kind == "make_peace" and not args.provinces.is_empty():
+		if kind == "make_peace" and not args.get("provinces", []).is_empty():
 			_territory_changed = true
 			refresh_country_labels()
 		world_changed.emit()
@@ -143,7 +145,7 @@ func dispatch_command(kind: String, args: Dictionary = {}) -> Dictionary:
 
 func start_construction(province_id: int, building: String) -> String:
 	if not is_started():
-		return "请先开始游戏"
+		return NOT_STARTED_MESSAGE
 	_advance_clock()
 	var error := backend.start_construction(province_id, building)
 	if error.is_empty():
@@ -161,7 +163,7 @@ func consume_startup_request() -> bool:
 
 func start_recruitment(province_id: int, kind: String) -> String:
 	if not is_started():
-		return "请先开始游戏"
+		return NOT_STARTED_MESSAGE
 	_advance_clock()
 	var error := backend.start_recruitment(province_id, kind)
 	if error.is_empty():
@@ -171,7 +173,7 @@ func start_recruitment(province_id: int, kind: String) -> String:
 
 func cancel_recruitment(province_id: int, order_id: int) -> String:
 	if not is_started():
-		return "请先开始游戏"
+		return NOT_STARTED_MESSAGE
 	_advance_clock()
 	var error := backend.cancel_recruitment(province_id, order_id)
 	if error.is_empty():
@@ -185,7 +187,7 @@ func has_game() -> bool:
 
 func move_army(army_id: int, destination: int) -> String:
 	if not is_started():
-		return "请先开始游戏"
+		return NOT_STARTED_MESSAGE
 	_advance_clock()
 	var error := backend.move_army(army_id, destination)
 	if error.is_empty():
@@ -195,7 +197,7 @@ func move_army(army_id: int, destination: int) -> String:
 
 func stop_army(army_id: int) -> String:
 	if not is_started():
-		return "请先开始游戏"
+		return NOT_STARTED_MESSAGE
 	_advance_clock()
 	var error := backend.stop_army(army_id)
 	if error.is_empty():
@@ -205,7 +207,7 @@ func stop_army(army_id: int) -> String:
 
 func retreat_army(army_id: int) -> String:
 	if not is_started():
-		return "请先开始游戏"
+		return NOT_STARTED_MESSAGE
 	_advance_clock()
 	var error := backend.retreat_army(army_id)
 	if error.is_empty():
@@ -215,7 +217,7 @@ func retreat_army(army_id: int) -> String:
 
 func merge_armies(target: int, sources: PackedInt64Array) -> String:
 	if not is_started():
-		return "请先开始游戏"
+		return NOT_STARTED_MESSAGE
 	_advance_clock()
 	var error := backend.merge_armies(target, sources)
 	if error.is_empty():
@@ -225,7 +227,7 @@ func merge_armies(target: int, sources: PackedInt64Array) -> String:
 
 func split_army(army_id: int, count: int) -> Dictionary:
 	if not is_started():
-		return {"army_id": 0, "error": "请先开始游戏"}
+		return {"army_id": 0, "error": NOT_STARTED_MESSAGE}
 	_advance_clock()
 	var result := backend.split_army(army_id, count)
 	if result.error.is_empty():
@@ -235,7 +237,7 @@ func split_army(army_id: int, count: int) -> Dictionary:
 
 func declare_war(tag: String) -> String:
 	if not is_started():
-		return "请先开始游戏"
+		return NOT_STARTED_MESSAGE
 	_advance_clock()
 	var error := backend.declare_war(tag)
 	if error.is_empty():
@@ -243,22 +245,12 @@ func declare_war(tag: String) -> String:
 	return error
 
 
-func make_peace(tag: String, provinces: PackedInt64Array) -> String:
-	if not is_started():
-		return "请先开始游戏"
-	_advance_clock()
-	var error := backend.make_peace(tag, provinces)
-	if error.is_empty() and not provinces.is_empty():
-		_territory_changed = true
-		refresh_country_labels()
-	if error.is_empty():
-		world_changed.emit()
-	return error
-
+func make_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int = 0) -> String:
+	return dispatch_command("make_peace", {"target": tag, "provinces": provinces, "ducats_loans": ducats_loans}).message
 
 func disband_army(army_id: int) -> String:
 	if not is_started():
-		return "请先开始游戏"
+		return NOT_STARTED_MESSAGE
 	_advance_clock()
 	var error := backend.disband_army(army_id)
 	if error.is_empty():
@@ -401,7 +393,7 @@ func _complete_opening(directory: String, error: String) -> String:
 
 func save_game(path: String) -> String:
 	if not is_started():
-		return "请先开始游戏"
+		return NOT_STARTED_MESSAGE
 	_advance_clock()
 	var error := backend.save_game(ProjectSettings.globalize_path(path))
 	# 文件读写耗时不作为下一帧的模拟时间。

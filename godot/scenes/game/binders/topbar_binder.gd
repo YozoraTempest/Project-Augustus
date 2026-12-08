@@ -2,164 +2,169 @@
 class_name TopbarBinder
 extends Control
 
-const UI_RUNTIME_SCRIPT := preload("res://ui/runtime/ui_runtime.gd")
-const CREAM := Color(0.96, 0.91, 0.78)
-const DEBT := Color(0.86, 0.28, 0.24)
+const SLOTS := {
+	"treasury": ["text_gold", "treasury"],
+	"monthly_balance": ["text_monthly_balance", "monthly_balance"],
+	"monthly_tax": ["monthly_tax"],
+	"army_maintenance": ["army_maintenance"],
+	"available": ["text_manpower", "manpower"],
+	"adm": ["text_ADM", "admin_power"],
+	"dip": ["text_DIP", "diplomatic_power"],
+	"mil": ["text_MIL", "military_power"],
+	"stability": ["text_stability", "stability"],
+}
+const UNBOUND_SLOTS := ["text_prestige", "text_merchants", "text_sailors", "text_diplomats", "text_missionaries"]
+const ECONOMY_BUTTON: Array[String] = ["open_economy"]
+const STABILITY_BUTTON: Array[String] = ["boost_stability"]
 
 var runtime: UiRuntime
 var view: UiView
-var _directory := ""
-var _fallback_finance: Label
-var _fallback_manpower: Label
-var _fallback_panel: PanelContainer
-var _speed_controls: SpeedControlsBinder
 
 
-func setup(directory: String) -> void:
-	_directory = directory
-	_speed_controls = get_node_or_null("SpeedControlsBinder") as SpeedControlsBinder
-	if GameSession.backend == null or GameSession.assets == null or directory.is_empty():
-		_build_fallback()
-		_setup_speed_controls()
+func setup(directory: String, toggle_economy: Callable = Callable()) -> void:
+	if view != null:
 		return
-	runtime = UI_RUNTIME_SCRIPT.new()
-	runtime.mouse_filter = Control.MOUSE_FILTER_PASS
-	runtime.size = Vector2(748, 108)
-	add_child(runtime)
-	if not runtime.open(directory, "interface/topbar.gui", GameSession.assets) or not _show_window():
-		runtime.queue_free()
-		runtime = null
-		_build_fallback()
-	else:
-		view = runtime.view
-		_bind_named_controls()
-	_setup_speed_controls()
-	if not GameSession.clock_changed.is_connected(_refresh):
-		GameSession.clock_changed.connect(_refresh)
-	if not GameSession.world_changed.is_connected(_refresh):
-		GameSession.world_changed.connect(_refresh)
+	if not directory.is_empty() and GameSession.assets != null:
+		runtime = UiRuntime.new()
+		add_child(runtime)
+		if runtime.open(directory, "interface/topbar.gui", GameSession.assets):
+			for window_name in ["topbar", "augustus_topbar"]:
+				if runtime.view.has_control(window_name):
+					runtime.show_window(window_name)
+					view = runtime.view
+					break
+		if view == null:
+			remove_child(runtime)
+			runtime.queue_free()
+			runtime = null
+	_build_missing_slots()
+	view.bind_button_any(ECONOMY_BUTTON, toggle_economy)
+	view.bind_button_any(STABILITY_BUTTON, _boost_stability)
+	view.set_button_text_any(ECONOMY_BUTTON, "财政")
+	view.set_button_text_any(STABILITY_BUTTON, "提升稳定度")
+	for name in UNBOUND_SLOTS:
+		view.set_text_any([name], "—")
+		view.set_tooltip_any([name], "M2 待接入")
+	var speed_controls := get_node_or_null("SpeedControlsBinder") as SpeedControlsBinder
+	if speed_controls != null:
+		speed_controls.setup(runtime, runtime.view if runtime != null else null)
+	GameSession.clock_changed.connect(_refresh)
+	GameSession.world_changed.connect(_refresh)
+	visibility_changed.connect(_refresh)
 	_refresh()
 
 
-func _show_window() -> bool:
-	if runtime == null or runtime.view == null:
-		return false
-	for window_name in ["topbar", "augustus_topbar"]:
-		if runtime.view.has_control(window_name):
-			runtime.show_window(window_name)
-			return true
-	return false
-
-
-func _setup_speed_controls() -> void:
-	if _speed_controls != null:
-		_speed_controls.setup(runtime, view)
-
-
-func _bind_named_controls() -> void:
-	for name in ["admin_power", "text_ADM", "diplomatic_power", "text_DIP", "military_power", "text_MIL", "text_stability", "text_prestige", "text_merchants", "text_sailors", "text_diplomats", "text_missionaries"]:
-		if view.has_control(name):
-			view.set_text(name, "—")
-			view.set_tooltip(name, "M1/M2 待接入")
-			view.set_visible(name, true)
-
-
 func _refresh() -> void:
-	var country := GameSession.get_player_country()
-	if country.is_empty() or GameSession.backend == null:
-		if _fallback_finance != null:
-			_fallback_finance.text = "国库：—"
-		if _fallback_manpower != null:
-			_fallback_manpower.text = "人力：—"
+	if not is_visible_in_tree(): return
+	if view == null:
 		return
-	var finances: Dictionary = GameSession.backend.get_country_finances(country)
-	var manpower: Dictionary = GameSession.backend.get_country_manpower(country)
-	var treasury := _value(finances, "treasury")
-	var negative := bool(finances.get("treasury_negative", false))
-	var finance_tooltip := _finance_tooltip(finances)
-	_set_text(["text_gold", "treasury"], treasury, DEBT if negative else CREAM)
-	_set_tooltip(["text_gold", "treasury"], finance_tooltip)
-	_set_sprite_frame(["icon_gold", "treasury_icon"], 2 if negative else 1)
-	_set_tooltip(["icon_gold", "treasury_icon"], finance_tooltip)
-	var available := _value(manpower, "available")
-	var manpower_tooltip := "可用人力：%s\n人力上限：%s\n每月恢复：+%s" % [available, _value(manpower, "capacity"), _value(manpower, "monthly_recovery")]
-	_set_text(["text_manpower", "manpower"], available, CREAM)
-	_set_tooltip(["text_manpower", "manpower"], manpower_tooltip)
-	if _fallback_finance != null:
-		_fallback_finance.text = "国库：%s" % treasury
-		_fallback_finance.tooltip_text = finance_tooltip
-	if _fallback_manpower != null:
-		_fallback_manpower.text = "人力：%s / %s" % [available, _value(manpower, "capacity")]
-		_fallback_manpower.tooltip_text = manpower_tooltip
+	var country := GameSession.get_player_country()
+	var finances := {}
+	var manpower := {}
+	if not country.is_empty() and GameSession.backend != null:
+		finances = GameSession.backend.get_country_finances(country)
+		manpower = GameSession.backend.get_country_manpower(country)
+	for key: String in SLOTS:
+		var names := _names(key)
+		var data := manpower if key == "available" else finances
+		var color := Color.TRANSPARENT
+		if key == "treasury" or key == "monthly_balance":
+			var negative: bool = data.get("treasury_negative" if key == "treasury" else "in_deficit", false)
+			color = _color("R" if negative else "G")
+		view.set_text_any(names, _value(data, key), color)
+	view.set_sprite_frame_any(["icon_gold", "treasury_icon"], 2 if finances.get("treasury_negative", false) else 1)
+	view.set_sprite_frame_any(["monthly_balance_icon"], 2 if finances.get("in_deficit", false) else 1)
+	view.set_tooltip_any(_names("treasury"), _format_finance_tooltip(finances))
+	view.set_tooltip_any(["icon_gold", "treasury_icon"], _format_finance_tooltip(finances))
+	view.set_tooltip_any(_names("monthly_balance"), _format_finance_tooltip(finances))
+	view.set_tooltip_any(_names("available"), _format_manpower_tooltip(manpower))
+	for key in ["adm", "dip", "mil"]:
+		view.set_tooltip_any(_names(key), _format_power_tooltip({"pool": finances, "kind": key}))
+	var stability_tooltip := _format_stability_tooltip(finances)
+	view.set_tooltip_any(_names("stability"), stability_tooltip)
+	view.set_tooltip_any(STABILITY_BUTTON, stability_tooltip)
+	view.set_disabled_any(STABILITY_BUTTON, not finances.get("can_boost_stability", false))
+	view.set_disabled_any(ECONOMY_BUTTON, country.is_empty())
 
 
-func _finance_tooltip(finances: Dictionary) -> String:
-	return "国库：%s\n月度税收：+%s\n基础军费：-%s\n超额军费：-%s\n月度净收支：%s\n最近月结：%s\n最近结算明细：税收 +%s，基础军费 -%s，超额军费 -%s，净收支 %s\n结算日期：%s" % [
-		_value(finances, "treasury"),
-		_value(finances, "monthly_tax"),
-		_value(finances, "base_army_maintenance"),
-		_value(finances, "excess_army_maintenance"),
-		_value(finances, "monthly_balance"),
-		_value(finances, "last_settlement_month"),
-		_value(finances, "last_tax"),
-		_value(finances, "last_base_maintenance"),
-		_value(finances, "last_excess_maintenance"),
-		_value(finances, "last_balance"),
-		_value(finances, "last_settlement_date"),
-	]
+func _boost_stability() -> void:
+	var result := GameSession.dispatch_command("boost_stability")
+	if not result.ok:
+		view.set_tooltip_any(STABILITY_BUTTON, result.message)
 
 
-func _value(values: Dictionary, key: String) -> String:
-	var value: Variant = values.get(key, null)
+func _build_missing_slots() -> void:
+	var panel := PanelContainer.new()
+	add_child(panel)
+	var rows := VBoxContainer.new()
+	panel.add_child(rows)
+	var summary := HBoxContainer.new()
+	var actions := HBoxContainer.new()
+	rows.add_child(summary)
+	rows.add_child(actions)
+	if view == null:
+		view = UiView.new(self)
+	var labels := {"treasury": "国库", "monthly_balance": "月净收支", "available": "人力", "adm": "行政", "dip": "外交", "mil": "军事", "stability": "稳定度"}
+	for key: String in labels:
+		if view.get_control_any(_names(key)) != null:
+			continue
+		var group := HBoxContainer.new()
+		summary.add_child(group)
+		var caption := Label.new()
+		caption.text = labels[key]
+		group.add_child(caption)
+		var label := Label.new()
+		label.text = "—"
+		label.set_meta("eu4_name", _names(key)[0])
+		group.add_child(label)
+	for names: Array[String] in [ECONOMY_BUTTON, STABILITY_BUTTON]:
+		if view.get_control_any(names) == null:
+			var button := Button.new()
+			button.set_meta("eu4_name", names[0])
+			actions.add_child(button)
+	if runtime != null:
+		panel.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE)
+		view = UiView.new(self, runtime.diagnostics, runtime)
+	panel.visible = summary.get_child_count() > 0 or actions.get_child_count() > 0
+
+
+static func _names(key: String) -> Array[String]:
+	return Array(SLOTS[key], TYPE_STRING, "", null)
+
+
+static func _value(data: Dictionary, key: String) -> String:
+	var value: Variant = data.get(key)
 	return "—" if value == null else str(value)
 
 
-func _set_text(names: Array, text: String, color: Color = Color.TRANSPARENT) -> void:
-	if view == null:
-		return
-	for name: String in names:
-		if view.has_control(name):
-			view.set_text(name, text, color)
-			return
+static func _format_finance_tooltip(data: Dictionary) -> String:
+	return "国库 %s 金币\n月税收 +%s · 生产 +%s\n陆军 -%s · 要塞 -%s · 利息 -%s\n月净收支 %s\n最近月结 %s · 净收支 %s" % [
+		_value(data, "treasury"), _value(data, "monthly_tax"), _value(data, "monthly_production"),
+		_value(data, "army_maintenance"), _value(data, "fort_maintenance"), _value(data, "loan_interest"),
+		_value(data, "monthly_balance"), _value(data, "last_settlement_month"), _value(data, "last_balance"),
+	]
 
 
-func _set_tooltip(names: Array, text: String) -> void:
-	if view == null:
-		return
-	for name: String in names:
-		if view.has_control(name):
-			view.set_tooltip(name, text)
-			return
+static func _format_manpower_tooltip(data: Dictionary) -> String:
+	return "可用人力 %s / %s\n每月恢复 +%s" % [_value(data, "available"), _value(data, "capacity"), _value(data, "monthly_recovery")]
 
 
-func _set_sprite_frame(names: Array, frame: int) -> void:
-	if view == null:
-		return
-	for name: String in names:
-		if view.has_control(name):
-			view.set_sprite_frame(name, frame)
+static func _format_power_tooltip(data: Dictionary) -> String:
+	var pool: Dictionary = data.pool
+	var kind: String = data.kind
+	return "%s / %s · 每月 +%s\n君主 %s · 能力 %s" % [_value(pool, kind), _value(pool, "power_cap"), _value(pool, kind + "_gain"), _value(pool, "ruler_name"), _value(pool, "ruler_" + kind)]
 
 
-func _build_fallback() -> void:
-	if _fallback_panel != null:
-		return
-	_fallback_panel = PanelContainer.new()
-	_fallback_panel.custom_minimum_size = Vector2(748, 72)
-	add_child(_fallback_panel)
-	var rows := VBoxContainer.new()
-	rows.add_theme_constant_override("separation", 4)
-	_fallback_panel.add_child(rows)
-	var finance_row := HBoxContainer.new()
-	finance_row.add_theme_constant_override("separation", 18)
-	rows.add_child(finance_row)
-	_fallback_finance = Label.new()
-	_fallback_finance.text = "国库：—"
-	_fallback_finance.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	finance_row.add_child(_fallback_finance)
-	_fallback_manpower = Label.new()
-	_fallback_manpower.text = "人力：—"
-	finance_row.add_child(_fallback_manpower)
-	var note := Label.new()
-	note.text = "顶栏资产不可用，已切换为最小状态条"
-	note.tooltip_text = "缺少 EU4 安装目录或界面资源"
-	rows.add_child(note)
+static func _format_stability_tooltip(data: Dictionary) -> String:
+	var description := "稳定度 %s · 过度扩张 %s\n提升所需行政点数 %s" % [_value(data, "stability"), _value(data, "overextension_text"), _value(data, "boost_stability_cost")]
+	if data.get("bankrupt", false):
+		description += "\n破产持续至 %s" % _value(data, "bankrupt_until")
+	return description
+
+
+func _color(name: String) -> Color:
+	if GameSession.assets != null:
+		var channels := GameSession.assets.resolve_color(name)
+		if not channels.is_empty():
+			return Color8(channels.r, channels.g, channels.b)
+	return Color.TRANSPARENT
