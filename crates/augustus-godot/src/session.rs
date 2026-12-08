@@ -13,7 +13,7 @@ use std::{
 };
 
 use augustus_core::debug::{
-    DebugContext,
+    DebugContext, MAX_ADVANCE_DAYS,
     protocol::{
         Failure, Reply, Result as DebugResult, SessionEvents, SessionRead, command_args::Args,
         debug_failure, event_types, state_reports,
@@ -1749,11 +1749,17 @@ impl AugustusSession {
         let (Some(world), Some(simulation)) = (&mut self.world, &mut self.simulation) else {
             return Err(Failure::not_started());
         };
+        let days = u32::try_from(days).map_err(|_| {
+            Failure::new(
+                "advance.invalid_days",
+                format!("Advance accepts 0 to {MAX_ADVANCE_DAYS} days"),
+            )
+        })?;
         let mut reply = history.advance(
             world.state_mut(),
             simulation,
             self.player_country.as_deref(),
-            u32::try_from(days).unwrap_or(0),
+            days,
             &event_types(stop_on)?,
         )?;
         let control_changed = world.state_mut().take_control_changed();

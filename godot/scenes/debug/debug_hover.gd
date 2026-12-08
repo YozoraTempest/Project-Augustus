@@ -37,8 +37,15 @@ func _province_detail(scene: Node) -> String:
 	var info: Dictionary = map._backend.get_province_info(id)
 	if info.is_empty():
 		return ""
-	return "#%d  %s\n%s / %s\nFort %s · Garrison %s/%s" % [id, info.get("name", ""), info.get("owner", "—"),
-		info.get("controller", "—"), info.get("fort_level", 0), info.get("garrison", 0), info.get("garrison_cap", 0)]
+	var owner: Variant = info.get("owner")
+	var controller: Variant = info.get("controller")
+	var fort_level: Variant = info.get("fort_level")
+	var garrison: Variant = info.get("garrison")
+	var garrison_cap: Variant = info.get("garrison_cap")
+	return "#%d  %s\n%s / %s\nFort %s · Garrison %s/%s" % [id, info.get("name", ""),
+		"—" if owner == null else owner, "—" if controller == null else controller,
+		0 if fort_level == null else fort_level, 0 if garrison == null else garrison,
+		0 if garrison_cap == null else garrison_cap]
 
 func _ui_detail() -> String:
 	var node := get_viewport().gui_get_hovered_control() as Node

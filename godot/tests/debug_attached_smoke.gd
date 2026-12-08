@@ -2,6 +2,9 @@
 extends RefCounted
 
 static func run(tree: SceneTree, expect: Callable) -> bool:
+	# The preceding smoke checks queue node deletion at the end of the frame.
+	await tree.process_frame
+	var orphan_count := Node.get_orphan_node_ids().size()
 	var host := tree.root.get_node("GameSession")
 	var session: AugustusSession = host.session
 	var directory := ProjectSettings.globalize_path("user://debug-test-%s-%s" % [OS.get_process_id(), Time.get_ticks_usec()])
@@ -24,6 +27,11 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 	var text := LineEdit.new()
 	text.text_changed.connect(func(value: String) -> void: changes.append(value))
 	_add(panel, text, "text")
+	var rich_text := RichTextLabel.new()
+	rich_text.clear()
+	rich_text.add_text("Treasury: ")
+	rich_text.add_text("500")
+	_add(panel, rich_text, "treasury")
 	var list := ItemList.new()
 	list.add_item("France")
 	list.set_item_metadata(0, "FRA")
@@ -34,6 +42,8 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 	expect.call(UiInspector.ui_list_panels(scene).size() == 1, "active debug panel is listed")
 	var inspection := UiInspector.ui_inspect(scene, ".", "take_loan")
 	expect.call(inspection.get("control", {}).get("name") == "take_loan", "UI inspector resolves eu4_name")
+	var treasury := UiInspector.ui_inspect(scene, ".", "treasury")
+	expect.call(treasury.get("control", {}).get("text") == "Treasury: 500", "UI inspector reads the rendered rich text")
 	for operation: Array in [["take_loan", "click", null], ["toggle", "toggle", true], ["range", "set_range", 15], ["text", "set_text", "FRA"], ["country_list", "select_list_item", "FRA"]]:
 		expect.call(UiDriver.ui_action(scene, ".", operation[0], operation[1], operation[2]).ok, "UI driver " + operation[1])
 	expect.call(clicks == ["click"] and changes == [true, 15.0, "FRA", 0], "UI driver emits the real control signals")
@@ -53,6 +63,11 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 	expect.call(load_error.is_empty(), "debug opening loads: " + load_error)
 	if load_error.is_empty():
 		expect.call(session.start_game("FRA").is_empty(), "debug opening starts")
+		var date_before: String = session.get_clock_state().get("date", "")
+		for days: int in [-1, 5_000_000_000]:
+			var invalid := session.advance_days(days, PackedStringArray())
+			expect.call(not invalid.ok and invalid.get("error_code") == "advance.invalid_days", "debug advance rejects %d days" % days)
+		expect.call(session.get_clock_state().get("date") == date_before, "invalid debug advance leaves the date unchanged")
 		var before: Dictionary = session.get_country_finances("FRA")
 		var cash: Dictionary = host.exec_debug_line("cash 500")
 		var adm: Dictionary = session.dispatch_debug_command("add_power", {"kind": "adm", "amount": 30})
@@ -67,6 +82,8 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 	if discovery is Dictionary:
 		var unauthorized := await _rpc(tree, discovery, "debug_exec", {"line":"help"}, false)
 		expect.call(unauthorized.get("http") == 401, "Godot IPC rejects requests without a token: %s" % unauthorized)
+		var invalid_advance := await _rpc(tree, discovery, "advance", {"days": -1})
+		expect.call(invalid_advance.get("ok") == false and invalid_advance.get("error_code") == "advance.invalid_days", "Godot IPC rejects negative days")
 		var command := await _rpc(tree, discovery, "debug_exec", {"line":"help"})
 		expect.call(command.get("ok") == true, "Godot frame pump dispatches debug_exec: %s" % command)
 		var inspect := await _rpc(tree, discovery, "ui_inspect", {"panel_id":".", "control_name":"take_loan"})
@@ -92,6 +109,7 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 	panel.free()
 	await tree.process_frame
 	_remove_test_directory(directory)
+	expect.call(Node.get_orphan_node_ids().size() == orphan_count, "attached debug test frees all nodes")
 	return true
 
 static func _add(panel: UiRuntime, control: Control, logical_name: String) -> void:

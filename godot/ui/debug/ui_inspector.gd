@@ -51,10 +51,15 @@ static func describe(control: Control, fallback: String) -> Dictionary:
 		value = control.value
 	elif control is ItemList:
 		value = Array(control.get_selected_items())
+	var text := ""
+	if control is RichTextLabel:
+		text = control.get_parsed_text()
+	elif "text" in control:
+		text = str(control.get("text"))
 	return {"name": str(control.get_meta("eu4_name", fallback)),
 		"kind": str(control.get_meta("eu4_kind", control.get_class())),
 		"visible": control.is_visible_in_tree(), "disabled": is_disabled(control),
-		"text": str(control.get("text")) if "text" in control else "", "value": value,
+		"text": text, "value": value,
 		"tooltip_ref": control.get_meta("ui_tooltip_ref", {}),
 		"rect": {"x": rect.position.x, "y": rect.position.y, "w": rect.size.x, "h": rect.size.y}}
 

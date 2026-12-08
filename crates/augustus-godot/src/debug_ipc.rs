@@ -168,7 +168,7 @@ fn serve(
     loop {
         let count = limited.read_until(b'\n', &mut headers)?;
         if count == 0 || started.elapsed() > IO_TIMEOUT {
-            return write_http(stream, "400 Bad Request", &Value::Null);
+            return reject(reader, "400 Bad Request");
         }
         if headers.ends_with(b"\r\n\r\n") {
             break;
@@ -192,7 +192,7 @@ fn serve(
         return reject(reader, "405 Method Not Allowed");
     }
     if request_line.next() != Some("/") || request_line.next() != Some("HTTP/1.1") {
-        return write_http(stream, "400 Bad Request", &Value::Null);
+        return reject(reader, "400 Bad Request");
     }
     let Some(length) = header("Content-Length").and_then(|value| value.parse::<usize>().ok())
     else {
@@ -357,13 +357,13 @@ mod tests {
         let token = discovery["token"].as_str().unwrap().to_owned();
         assert_eq!(token.len(), 64);
         let port = u16::try_from(discovery["port"].as_u64().unwrap()).unwrap();
-        let call = move |token: Option<&str>| {
+        let call = move |path: &str, token: Option<&str>| {
             let mut connection = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
             connection.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
             let body = r#"{"jsonrpc":"2.0","id":7,"method":"debug_exec","params":{"line":"help"}}"#;
             write!(
                 connection,
-                "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n",
+                "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n",
                 body.len()
             )
             .unwrap();
@@ -378,9 +378,10 @@ mod tests {
             connection.read_to_string(&mut response).unwrap();
             response
         };
-        assert!(call(None).starts_with("HTTP/1.1 401"));
-        assert!(call(Some("wrong")).starts_with("HTTP/1.1 401"));
-        let client = thread::spawn(move || call(Some(&token)));
+        assert!(call("/", None).starts_with("HTTP/1.1 401"));
+        assert!(call("/", Some("wrong")).starts_with("HTTP/1.1 401"));
+        assert!(call("/invalid", Some(&token)).starts_with("HTTP/1.1 400"));
+        let client = thread::spawn(move || call("/", Some(&token)));
         let request = server.requests.recv_timeout(IO_TIMEOUT).unwrap();
         assert_eq!(request.method, "debug_exec");
         assert_eq!(request.params["line"], "help");
