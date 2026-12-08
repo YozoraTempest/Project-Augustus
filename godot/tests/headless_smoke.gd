@@ -2,6 +2,7 @@
 extends SceneTree
 
 const CORE_SCENES := [
+	"res://scenes/launcher/opening_load.tscn",
 	"res://scenes/launcher/launcher.tscn",
 	"res://scenes/main_menu/main_menu.tscn",
 	"res://scenes/country_select/country_select.tscn",
@@ -20,8 +21,8 @@ func _init() -> void:
 func _run() -> void:
 	_check_core_scenes()
 	_check_game_contract()
-	_check_declarative_runtime()
-	_check_binder_fallbacks()
+	await _check_declarative_runtime()
+	await _check_binder_fallbacks()
 	if _failures.is_empty():
 		print("[HEADLESS_SMOKE] PASS")
 		quit(0)
@@ -131,6 +132,15 @@ func _check_declarative_runtime() -> void:
 	sprite.set_meta("eu4_sprite_sheet", ImageTexture.create_from_image(image))
 	sprite.set_meta("eu4_sprite_frames", 2)
 	fixture.add_child(sprite)
+	var detached_template := Button.new()
+	detached_template.text = "Top-level template"
+	detached_template.set_meta("eu4_name", "external_entry")
+	runtime.add_child(detached_template)
+	detached_template.hide()
+	runtime.fit_window(Vector2(960, 540), 0.5)
+	_expect(runtime.size.is_equal_approx(Vector2(1920, 1080)), "UiRuntime fit_window uses scaled layout coordinates")
+	var cloned := runtime.instance_template("external_entry", fixture) as Button
+	_expect(cloned != null and cloned.visible and cloned.text == detached_template.text, "UiRuntime instantiates a top-level template")
 	var diagnostics := UiDiagnostics.new()
 	runtime.diagnostics = diagnostics
 	runtime.view = UiView.new(runtime, diagnostics)
@@ -143,6 +153,10 @@ func _check_declarative_runtime() -> void:
 	view.bind_button("play_button", func() -> void: pass)
 	view.bind_checkbox("checkbox", func(_pressed: bool) -> void: pass)
 	view.bind_list("bookmarks_list", "bookmark_entry", [{"name": "1444"}], func(_row: Control, _item: Dictionary) -> void: pass)
+	view.root = fixture
+	view.bind_list("bookmarks_list", "external_entry", [{"name": "1453"}], func(row: Control, _item: Dictionary) -> void:
+		_expect(row is Button and row.text == detached_template.text, "UiView binds list rows from runtime templates")
+	)
 	view.bind_overlapping("overlap_host", [{"id": 1}], func(_row: Control, _item: Dictionary) -> void: pass)
 	view.set_text("text_gold", "—")
 	view.set_text("text_gold", "—")

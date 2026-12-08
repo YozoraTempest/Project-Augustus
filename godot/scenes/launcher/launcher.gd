@@ -42,6 +42,7 @@ func _begin_game(directory: String) -> void:
 		_open_directory_settings()
 		_show_error("请先选择或扫描安装目录，再开始游戏。")
 		return
+	AppSettings.apply_game_window()
 	_loading = true
 	play_button.disabled = true
 	settings_button.disabled = true
@@ -56,6 +57,7 @@ func _begin_game(directory: String) -> void:
 	play_button.disabled = false
 	settings_button.disabled = false
 	if not error.is_empty():
+		AppSettings.apply_launcher_window()
 		_show_error(error)
 		return
 	get_tree().change_scene_to_file(MAIN_MENU)

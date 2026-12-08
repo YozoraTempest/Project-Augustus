@@ -1,8 +1,7 @@
-[gd_scene load_steps=4 format=3]
+[gd_scene load_steps=3 format=3]
 
 [ext_resource type="Script" path="res://scenes/main_menu/main_menu.gd" id="1_script"]
 [ext_resource type="Theme" path="res://ui/main_theme.tres" id="2_theme"]
-[ext_resource type="PackedScene" path="res://scenes/save/save_dialog.tscn" id="3_save"]
 
 [node name="MainMenu" type="Control"]
 layout_mode = 3
@@ -37,5 +36,3 @@ offset_right = -24.0
 offset_bottom = -8.0
 horizontal_alignment = 1
 autowrap_mode = 2
-
-[node name="SaveDialog" parent="." instance=ExtResource("3_save")]

@@ -28,6 +28,7 @@ const NAMED_RELATIONS: &[&str] = &[
 
 pub(super) fn apply(
     content: &ContentRoot,
+    at: Date,
     countries: &mut BTreeMap<String, Country>,
     presentations: &mut BTreeMap<String, CountryPresentation>,
 ) -> Result<(), Error> {
@@ -38,7 +39,6 @@ pub(super) fn apply(
         }
         Err(error) => return Err(error),
     };
-    let at = Date::parse(super::START_DATE).expect("固定开局日期必须有效");
     let mut from_files: BTreeMap<String, Vec<DiplomaticTie>> = BTreeMap::new();
     for path in files {
         let file = content.read(path)?;
@@ -243,7 +243,13 @@ mod tests {
             .cloned()
             .map(|tag| (tag, CountryPresentation::default()))
             .collect();
-        apply(&ContentRoot::new(&root), &mut countries, &mut presentations).unwrap();
+        apply(
+            &ContentRoot::new(&root),
+            jomini::common::Date::from_ymd(1444, 11, 11),
+            &mut countries,
+            &mut presentations,
+        )
+        .unwrap();
         let _ = fs::remove_dir_all(&root);
         let tur: Vec<_> = presentations
             .get("TUR")

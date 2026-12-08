@@ -22,6 +22,7 @@ pub struct Bookmark {
     pub center: Option<u32>,
     pub default: bool,
     pub countries: Vec<String>,
+    pub easy_countries: Vec<String>,
 }
 
 pub fn parse_bookmarks(bytes: &[u8]) -> Result<BookmarkCatalog, Error> {
@@ -68,6 +69,7 @@ fn parse_bookmark(
     let mut center = None;
     let mut default = false;
     let mut countries = Vec::new();
+    let mut easy_countries = Vec::new();
     for (key, operator, value) in object.fields() {
         let key_name = key.read_str().into_owned();
         require_equal(path, operator, &key_name)?;
@@ -78,6 +80,7 @@ fn parse_bookmark(
             "center" => center = Some(read_u32(path, &value, "center")?),
             "default" => default = read_bool(path, &value, "default")?,
             "country" => countries.push(read_country(path, &value)?),
+            "easy_country" => easy_countries.push(read_country(path, &value)?),
             _ => {}
         }
     }
@@ -89,6 +92,7 @@ fn parse_bookmark(
         center,
         default,
         countries,
+        easy_countries,
     })
 }
 
@@ -161,13 +165,20 @@ mod tests {
 
     #[test]
     fn parses_bookmark_fields_and_country_list() {
-        let input = br#"bookmark = { name = "BOOKMARK" desc = "DESC" date = 1444.11.11 center = 183 default = yes country = FRA country = { tag = ENG } }"#;
+        let input = br#"bookmark = { name = "BOOKMARK" desc = "DESC" date = 1444.11.11 center = 183 default = yes country = FRA country = { tag = ENG } easy_country = TAG }"#;
         let catalog = parse_bookmarks(input).expect("bookmark");
         let bookmark = &catalog.bookmarks[0];
         assert_eq!(bookmark.name, "BOOKMARK");
         assert_eq!(bookmark.date, "1444.11.11");
         assert_eq!(bookmark.countries, ["FRA", "ENG"]);
+        assert_eq!(bookmark.easy_countries, ["TAG"]);
         assert!(bookmark.default);
+    }
+
+    #[test]
+    fn parses_easy_country_entries() {
+        let catalog = parse_bookmarks(br#"bookmark = { name = "BOOKMARK" date = 1444.11.11 easy_country = FRA easy_country = { tag = ENG } }"#).expect("bookmark");
+        assert_eq!(catalog.bookmarks[0].easy_countries, ["FRA", "ENG"]);
     }
 
     #[test]

@@ -11,8 +11,8 @@ shader_parameter/wrap_horizontal = true
 [sub_resource type="SphereMesh" id="Mesh_globe"]
 radius = 1.0
 height = 2.0
-radial_segments = 256
-rings = 128
+radial_segments = 384
+rings = 192
 
 [sub_resource type="Environment" id="Environment_globe"]
 background_mode = 1
@@ -47,10 +47,12 @@ own_world_3d = true
 handle_input_locally = false
 size = Vector2i(1, 1)
 msaa_3d = 2
+screen_space_aa = 1
 
 [node name="Globe" type="MeshInstance3D" parent="ViewportContainer/GlobeViewport"]
 mesh = SubResource("Mesh_globe")
 material_override = SubResource("Material_globe")
+extra_cull_margin = 0.04
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="ViewportContainer/GlobeViewport"]
 environment = SubResource("Environment_globe")

@@ -70,6 +70,21 @@ pub(crate) fn history_blocks<'data, 'tokens>(
     tape: &'tokens TextTape<'data>,
     at: Date,
 ) -> Result<Vec<ObjectReader<'data, 'tokens, Windows1252Encoding>>, Error> {
+    let mut blocks = vec![tape.windows1252_reader()];
+    blocks.extend(
+        dated_blocks(file, tape)?
+            .into_iter()
+            .take_while(|(date, _)| *date <= at)
+            .map(|(_, b)| b),
+    );
+    Ok(blocks)
+}
+
+/// 保留同日的书写顺序，供历史世界与即时地图按同一顺序应用日期块。
+pub(crate) fn dated_blocks<'data, 'tokens>(
+    file: &ContentFile,
+    tape: &'tokens TextTape<'data>,
+) -> Result<Vec<(Date, ObjectReader<'data, 'tokens, Windows1252Encoding>)>, Error> {
     let root = tape.windows1252_reader();
     let mut dated = Vec::new();
     for (key, operator, value) in root.fields() {
@@ -80,17 +95,13 @@ pub(crate) fn history_blocks<'data, 'tokens>(
         equal(file, operator, &name)?;
         let date = Date::parse(name.as_bytes())
             .map_err(|_| Error::invalid(&file.path, format!("invalid history date: {name}")))?;
-        if date <= at {
-            dated.push((
-                date,
-                value
-                    .read_object()
-                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?,
-            ));
-        }
+        dated.push((
+            date,
+            value
+                .read_object()
+                .map_err(|error| Error::invalid(&file.path, error.to_string()))?,
+        ));
     }
     dated.sort_by_key(|(date, _)| *date);
-    let mut blocks = vec![root];
-    blocks.extend(dated.into_iter().map(|(_, block)| block));
-    Ok(blocks)
+    Ok(dated)
 }

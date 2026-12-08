@@ -59,6 +59,21 @@ impl AugustusAssetBridge {
             .into()
     }
 
+    /// 返回该安装目录界面词库中实际存在的加载提示，保留原文和换行。
+    #[func]
+    fn loading_tips(&self, root: GString) -> PackedStringArray {
+        let mut tips = PackedStringArray::new();
+        let path = PathBuf::from(root.to_string());
+        if let Some(ui) = self.ui_sessions.iter().find(|ui| ui.root == path) {
+            for (key, text) in &ui.localisation.values {
+                if key.starts_with("LOADING_TIP_") && !text.is_empty() {
+                    tips.push(text.as_str());
+                }
+            }
+        }
+        tips
+    }
+
     #[func]
     fn resolve_color(&self, name: GString) -> VarDictionary {
         let mut result = VarDictionary::new();
@@ -99,6 +114,11 @@ impl AugustusAssetBridge {
                 countries.push(country.as_str());
             }
             item.set("countries", &countries);
+            let mut easy_countries = Array::<GString>::new();
+            for country in bookmark.easy_countries {
+                easy_countries.push(country.as_str());
+            }
+            item.set("easy_countries", &easy_countries);
             result.push(&item);
         }
         result
@@ -161,6 +181,19 @@ impl AugustusAssetBridge {
         let texture = ImageTexture::create_from_image(&image)?;
         self.textures.insert(path, texture.clone());
         Some(texture)
+    }
+
+    #[func]
+    fn read_content_text(&self, root: GString, relative: GString) -> GString {
+        let text = read_content_text(root.to_string().as_str(), relative.to_string().as_str())
+            .unwrap_or_default();
+        GString::from(&text)
+    }
+
+    #[func]
+    fn read_content_bytes(&self, root: GString, relative: GString) -> PackedByteArray {
+        read_content_bytes(root.to_string().as_str(), relative.to_string().as_str())
+            .map_or_else(PackedByteArray::new, PackedByteArray::from)
     }
 
     #[func]
@@ -544,6 +577,17 @@ fn normalize_relative_path(relative: &str) -> Option<PathBuf> {
     (!result.as_os_str().is_empty()).then_some(result)
 }
 
+fn read_content_bytes(root: &str, relative: &str) -> Option<Vec<u8>> {
+    let relative = normalize_relative_path(relative)?;
+    let stack = augustus_eu4::content::ContentStack::single_base(root);
+    stack.read(relative).ok().map(|file| file.bytes)
+}
+
+fn read_content_text(root: &str, relative: &str) -> Option<String> {
+    let bytes = read_content_bytes(root, relative)?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn normalize_document_path(root: &Path, relative: &Path) -> PathBuf {
     let candidate = root.join(relative);
     std::fs::canonicalize(&candidate).unwrap_or(candidate)
@@ -626,6 +670,40 @@ mod tests {
         assert_eq!(parsed, "mod");
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.parse_count(), 2);
+    }
+
+    #[test]
+    fn reads_content_bytes_and_rejects_traversal() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let base = directory.path().join("game");
+        std::fs::create_dir_all(base.join("map")).expect("map directory");
+        std::fs::write(base.join("map/example.mesh"), [0, 255, 1]).expect("mesh");
+        std::fs::write(directory.path().join("outside.mesh"), b"outside").expect("outside file");
+        let root = base.to_str().expect("root");
+        assert_eq!(
+            super::read_content_bytes(root, r"map\.\example.mesh"),
+            Some(vec![0, 255, 1])
+        );
+        assert_eq!(super::read_content_bytes(root, "../outside.mesh"), None);
+    }
+
+    #[test]
+    fn reads_content_text_and_rejects_traversal() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let base = directory.path().join("game");
+        std::fs::create_dir(&base).expect("game directory");
+        std::fs::write(
+            base.join("launcher-settings.json"),
+            "{\"rawVersion\":\"1.37\"}",
+        )
+        .expect("text");
+        std::fs::write(directory.path().join("outside.txt"), "outside").expect("outside file");
+        let root = base.to_str().expect("root");
+        assert_eq!(
+            super::read_content_text(root, "launcher-settings.json").as_deref(),
+            Some("{\"rawVersion\":\"1.37\"}")
+        );
+        assert_eq!(super::read_content_text(root, "../outside.txt"), None);
     }
 
     #[test]

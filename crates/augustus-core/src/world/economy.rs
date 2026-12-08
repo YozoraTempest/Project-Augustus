@@ -63,10 +63,16 @@ impl World {
                     self.province_annual_tax(*id).expect("core_text");
             }
         }
+        let limits = self.land_force_limits();
         let upkeep: BTreeMap<_, _> = self
             .countries
             .keys()
-            .map(|tag| (tag.clone(), self.country_army_cost(tag, None)))
+            .map(|tag| {
+                (
+                    tag.clone(),
+                    self.army_cost_at_limit(tag, None, limits.get(tag).copied().unwrap_or(0)),
+                )
+            })
             .collect();
         for (tag, country) in &mut self.countries {
             let cost = &upkeep[tag];
@@ -82,6 +88,19 @@ impl World {
         tag: &str,
         exclude_army: Option<u32>,
     ) -> CountryArmyCost {
+        self.army_cost_at_limit(
+            tag,
+            exclude_army,
+            whole_limit(self.raw_land_force_limit(tag)),
+        )
+    }
+
+    fn army_cost_at_limit(
+        &self,
+        tag: &str,
+        exclude_army: Option<u32>,
+        limit: u64,
+    ) -> CountryArmyCost {
         let mut base_annual = Money::ZERO;
         let mut regiments = 0_u64;
         for army in self
@@ -96,7 +115,6 @@ impl World {
                 .map(|regiment| self.military_rules.annual_maintenance(regiment.kind))
                 .sum::<Money>();
         }
-        let limit = whole_limit(self.raw_land_force_limit(tag));
         CountryArmyCost {
             excess_annual: self.military_rules.excess_annual_maintenance(
                 base_annual,
@@ -126,21 +144,45 @@ impl World {
                 landed = true;
                 raw += self.military_rules.base_land_forcelimit;
             }
-            let development = province.development.total().expect("core_text");
-            raw += self.military_rules.development_land_forcelimit * Money::from(development);
-            for building in &province.buildings {
-                raw += self.buildings[building].land_forcelimit;
-            }
-            if let Some(good) = &province.trade_good {
-                raw += self
-                    .military_rules
-                    .goods_land_forcelimit
-                    .get(good)
-                    .copied()
-                    .unwrap_or(Money::ZERO);
-            }
+            raw += self.province_force_limit(province);
         }
         raw
+    }
+    fn province_force_limit(&self, province: &crate::Province) -> Money {
+        let development = province.development.total().expect("core_text");
+        let mut raw = self.military_rules.development_land_forcelimit * Money::from(development);
+        for building in &province.buildings {
+            raw += self.buildings[building].land_forcelimit;
+        }
+        if let Some(good) = &province.trade_good {
+            raw += self
+                .military_rules
+                .goods_land_forcelimit
+                .get(good)
+                .copied()
+                .unwrap_or(Money::ZERO);
+        }
+        raw
+    }
+
+    /// 批量结算按所有者累加有效陆地，各国只加一次基础上限；所有省份相加后再取整。
+    pub(super) fn land_force_limits(&self) -> BTreeMap<String, u64> {
+        let mut amounts: BTreeMap<&str, Money> = BTreeMap::new();
+        for id in &self.active_provinces {
+            let p = &self.provinces[id];
+            if p.kind == ProvinceKind::Land
+                && let Some(owner) = p.owner.as_deref()
+            {
+                *amounts
+                    .entry(owner)
+                    .or_insert(self.military_rules.base_land_forcelimit) +=
+                    self.province_force_limit(p);
+            }
+        }
+        amounts
+            .into_iter()
+            .map(|(tag, n)| (tag.to_owned(), whole_limit(n)))
+            .collect()
     }
 }
 

@@ -6,5 +6,5 @@ render_mode unshaded;
 #include "res://scenes/map/map_colors.gdshaderinc"
 
 void fragment() {
-    COLOR = vec4(map_color(UV, fwidth(UV) * 2.0), 1.0);
+    COLOR = vec4(map_color(UV, dFdx(UV), dFdy(UV), vec3(0.0, 0.0, 1.0)), 1.0);
 }

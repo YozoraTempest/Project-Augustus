@@ -11,26 +11,26 @@ pub(super) struct TechTables {
     start_levels: BTreeMap<String, u32>,
     /// `groups` 的书写顺序。帧号从 1 起，不按字母排序。
     group_order: Vec<String>,
-    adm_levels: u32,
-    dip_levels: u32,
-    mil_levels: u32,
+    tables: [(u32, u32); 3],
 }
 
 impl TechTables {
-    pub(super) fn start_level(&self, group: &str) -> Result<u32, Error> {
+    pub(super) fn levels(&self, group: &str) -> Result<[u32; 3], Error> {
         let level = self.start_levels.get(group).copied().ok_or_else(|| {
             Error::invalid(
                 "common/technology.txt",
                 format!("{group} has no start_level"),
             )
         })?;
-        if level >= self.adm_levels || level >= self.dip_levels || level >= self.mil_levels {
+        if self.tables.iter().any(|(count, _)| level >= *count) {
             return Err(Error::invalid(
                 "common/technologies",
                 format!("start_level {level} is outside the technology tables"),
             ));
         }
-        Ok(level)
+        Ok(self
+            .tables
+            .map(|(count, gained)| (level + gained).min(count - 1)))
     }
 
     pub(super) fn group_order(&self) -> &[String] {
@@ -38,14 +38,16 @@ impl TechTables {
     }
 }
 
-pub(super) fn load(content: &ContentRoot) -> Result<TechTables, Error> {
+pub(super) fn load(content: &ContentRoot, year: i16) -> Result<TechTables, Error> {
     let (start_levels, group_order) = start_levels(content)?;
     Ok(TechTables {
         start_levels,
         group_order,
-        adm_levels: level_count(content, "common/technologies/adm.txt")?,
-        dip_levels: level_count(content, "common/technologies/dip.txt")?,
-        mil_levels: level_count(content, "common/technologies/mil.txt")?,
+        tables: [
+            table(content, "adm", year)?,
+            table(content, "dip", year)?,
+            table(content, "mil", year)?,
+        ],
     })
 }
 
@@ -100,8 +102,9 @@ fn start_levels(content: &ContentRoot) -> Result<(BTreeMap<String, u32>, Vec<Str
     Ok((levels, order))
 }
 
-fn level_count(content: &ContentRoot, relative: &str) -> Result<u32, Error> {
-    let file = content.read(relative)?;
+fn table(content: &ContentRoot, field: &str, year: i16) -> Result<(u32, u32), Error> {
+    let file = content.read(format!("common/technologies/{field}.txt"))?;
+    let mut gained = 0;
     let tape = script::parse(&file)?;
     let mut count = 0u32;
     for (key, operator, value) in tape.windows1252_reader().fields() {
@@ -109,9 +112,16 @@ fn level_count(content: &ContentRoot, relative: &str) -> Result<u32, Error> {
             continue;
         }
         script::equal(&file, operator, "technology")?;
-        value
+        let tech = value
             .read_object()
             .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+        for (key, _, value) in tech.fields() {
+            if key.read_str() == "year" {
+                let reached = whole(&file, &value, "year")?;
+                gained += u32::from(reached > 1444 && reached <= year as u32);
+                break;
+            }
+        }
         count = count
             .checked_add(1)
             .ok_or_else(|| Error::invalid(&file.path, "too many technology levels"))?;
@@ -119,7 +129,7 @@ fn level_count(content: &ContentRoot, relative: &str) -> Result<u32, Error> {
     if count == 0 {
         return Err(Error::invalid(&file.path, "technology table is empty"));
     }
-    Ok(count)
+    Ok((count, gained))
 }
 
 fn whole(
@@ -165,14 +175,14 @@ mod tests {
         for name in ["adm.txt", "dip.txt", "mil.txt"] {
             fs::write(root.join("common/technologies").join(name), table).unwrap();
         }
-        let tables = load(&ContentRoot::new(&root)).unwrap();
+        let tables = load(&ContentRoot::new(&root), 1444).unwrap();
         let _ = fs::remove_dir_all(&root);
-        assert_eq!(tables.start_level("western").unwrap(), 1);
-        assert_eq!(tables.start_level("ottoman").unwrap(), 3);
+        assert_eq!(tables.levels("western").unwrap(), [1; 3]);
+        assert_eq!(tables.levels("ottoman").unwrap(), [3; 3]);
         assert_eq!(
             tables.group_order(),
             ["western".to_owned(), "ottoman".to_owned()]
         );
-        assert!(tables.start_level("missing").is_err());
+        assert!(tables.levels("missing").is_err());
     }
 }

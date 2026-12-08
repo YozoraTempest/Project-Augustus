@@ -8,10 +8,7 @@
 //! 步兵和骑兵按兵种组筛选：`unit_type` 与该组相同，没写 `unit_type` 则各组都能用。
 //! 同一兵种有多个时，用历史兵种名单里最后一项已经启用的；名单没有就用该级最后一项 `enable`。
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::Path,
-};
+use std::{collections::BTreeSet, path::Path};
 
 use augustus_core::{CombatRules, CountryMilitary, Money, UnitCombat, UnitKind};
 
@@ -180,7 +177,6 @@ pub(super) struct OpeningMilitary {
     base_width: u32,
     levels: Vec<TechLevel>,
     units: Vec<LoadedUnit>,
-    start_levels: BTreeMap<String, u32>,
 }
 
 impl OpeningMilitary {
@@ -222,7 +218,6 @@ impl OpeningMilitary {
             )?,
             levels,
             units: load_units(content, &names)?,
-            start_levels: start_levels(content)?,
         })
     }
 
@@ -233,17 +228,8 @@ impl OpeningMilitary {
         technology_group: &str,
         unit_group: &str,
         historical_units: &[impl AsRef<str>],
+        level: u32,
     ) -> Result<CountryMilitary, Error> {
-        let level = self
-            .start_levels
-            .get(technology_group)
-            .copied()
-            .ok_or_else(|| {
-                Error::invalid(
-                    Path::new("common/technology.txt"),
-                    format!("{tag} technology group {technology_group} has no start_level"),
-                )
-            })?;
         let last = u32::try_from(self.levels.len() - 1).unwrap_or(0);
         if level > last {
             return Err(Error::invalid(
@@ -385,65 +371,6 @@ fn read_levels(content: &ContentRoot) -> Result<Vec<TechLevel>, Error> {
             }
         }
         levels.push(level);
-    }
-    Ok(levels)
-}
-
-fn start_levels(content: &ContentRoot) -> Result<BTreeMap<String, u32>, Error> {
-    let file = content.read("common/technology.txt")?;
-    let tape = script::parse(&file)?;
-    let mut groups = None;
-    for (key, operator, value) in tape.windows1252_reader().fields() {
-        if key.read_str() != "groups" {
-            continue;
-        }
-        script::equal(&file, operator, "groups")?;
-        if groups.is_some() {
-            return Err(Error::invalid(&file.path, "duplicate technology groups"));
-        }
-        groups = Some(
-            value
-                .read_object()
-                .map_err(|error| Error::invalid(&file.path, error.to_string()))?,
-        );
-    }
-    let Some(groups) = groups else {
-        return Err(Error::invalid(&file.path, "missing technology groups"));
-    };
-    let mut levels = BTreeMap::new();
-    for (key, operator, value) in groups.fields() {
-        let name = key.read_str().to_string();
-        script::equal(&file, operator, &name)?;
-        let object = value
-            .read_object()
-            .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-        let mut start = None;
-        for (key, operator, value) in object.fields() {
-            if key.read_str() != "start_level" {
-                continue;
-            }
-            script::equal(&file, operator, "start_level")?;
-            if start.is_some() {
-                return Err(Error::invalid(
-                    &file.path,
-                    format!("duplicate start_level for {name}"),
-                ));
-            }
-            let number = value
-                .read_scalar()
-                .map_err(|error| Error::invalid(&file.path, error.to_string()))?
-                .to_i64()
-                .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-            start = Some(u32::try_from(number).map_err(|_| {
-                Error::invalid(&file.path, format!("invalid start_level for {name}"))
-            })?);
-        }
-        let start = start
-            .ok_or_else(|| Error::invalid(&file.path, format!("missing start_level for {name}")))?;
-        levels.insert(name, start);
-    }
-    if levels.is_empty() {
-        return Err(Error::invalid(&file.path, "missing technology groups"));
     }
     Ok(levels)
 }
@@ -1045,6 +972,7 @@ mod tests {
                 "western",
                 "western",
                 &["western_infantry", "western_cavalry"],
+                3,
             )
             .unwrap();
         assert_eq!(western.level, 3);
@@ -1058,7 +986,7 @@ mod tests {
         assert_eq!(western.infantry.offensive_shock, 1);
 
         let meso = opening
-            .resolve("AZT", "mesoamerican", "mesoamerican", &["meso_infantry"])
+            .resolve("AZT", "mesoamerican", "mesoamerican", &["meso_infantry"], 1)
             .unwrap();
         assert_eq!(meso.level, 1);
         assert_eq!(meso.width, 15);
@@ -1067,7 +995,7 @@ mod tests {
         assert!(meso.cavalry.is_none());
 
         let error = opening
-            .resolve("LIT", "eastern", "eastern", NO_HISTORY)
+            .resolve("LIT", "eastern", "eastern", NO_HISTORY, 3)
             .unwrap_err();
         let _ = fs::remove_dir_all(&root);
         let message = error.to_string();

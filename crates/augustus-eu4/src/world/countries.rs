@@ -10,6 +10,7 @@ use crate::{
     script,
 };
 
+#[derive(Debug, Clone)]
 pub(super) struct CountryDefinitions {
     pub states: BTreeMap<String, Country>,
     pub colors: BTreeMap<String, [u8; 3]>,

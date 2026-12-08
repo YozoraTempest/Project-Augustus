@@ -14,6 +14,7 @@ var has_custom_resolution := false
 var game_resolution := Vector2i.ZERO
 var eu4_directory := ""
 var _config_error := OK
+var _game_window_active := false
 
 
 func _ready() -> void:
@@ -59,7 +60,7 @@ func save_and_apply(mode: Window.Mode, enable_vsync: bool, resolution: Vector2i)
 	vsync_enabled = enable_vsync
 	has_custom_resolution = resolution.x > 0 and resolution.y > 0
 	game_resolution = resolution if has_custom_resolution else Vector2i.ZERO
-	apply_game_window()
+	apply_game_window(true)
 	return OK
 
 
@@ -110,6 +111,7 @@ func resolved_game_size() -> Vector2i:
 
 
 func apply_launcher_window() -> void:
+	_game_window_active = false
 	var window := get_window()
 	if window == null:
 		return
@@ -119,7 +121,10 @@ func apply_launcher_window() -> void:
 	_center_on_current_screen(window, LAUNCHER_SIZE)
 
 
-func apply_game_window() -> void:
+func apply_game_window(force := false) -> void:
+	if _game_window_active and not force:
+		return
+	_game_window_active = true
 	var window := get_window()
 	if window == null:
 		return

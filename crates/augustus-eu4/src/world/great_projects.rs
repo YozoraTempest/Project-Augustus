@@ -20,7 +20,7 @@ use crate::{
     script,
 };
 
-pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<u32, i32>, Error> {
+pub(super) fn load(content: &ContentRoot, opening: Date) -> Result<BTreeMap<u32, i32>, Error> {
     let files = match content.text_files("common/great_projects") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
@@ -28,7 +28,6 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<u32, i32>, Error> {
         }
         Err(error) => return Err(error),
     };
-    let opening = Date::parse(super::START_DATE.as_bytes()).expect("固定开局日期必须有效");
     let mut seen = BTreeSet::new();
     let mut by_province = BTreeMap::new();
     for path in files {
@@ -232,7 +231,10 @@ late_incomplete = {
 ",
         )
         .unwrap();
-        let loaded = load(&ContentRoot::new(&root));
+        let loaded = load(
+            &ContentRoot::new(&root),
+            jomini::common::Date::from_ymd(1444, 11, 11),
+        );
         let _ = fs::remove_dir_all(&root);
         let loaded = loaded.unwrap();
         assert_eq!(loaded.get(&1841).copied(), Some(150));
@@ -275,7 +277,10 @@ province_only = {
 ",
         )
         .unwrap();
-        let loaded = load(&ContentRoot::new(&root));
+        let loaded = load(
+            &ContentRoot::new(&root),
+            jomini::common::Date::from_ymd(1444, 11, 11),
+        );
         let _ = fs::remove_dir_all(&root);
         let loaded = loaded.unwrap();
         assert_eq!(loaded.get(&12).copied(), Some(159));
@@ -312,7 +317,10 @@ shared = {
 ",
         )
         .unwrap();
-        let loaded = load(&ContentRoot::new(&root));
+        let loaded = load(
+            &ContentRoot::new(&root),
+            jomini::common::Date::from_ymd(1444, 11, 11),
+        );
         let _ = fs::remove_dir_all(&root);
         let message = loaded.unwrap_err().to_string();
         assert!(
@@ -337,7 +345,10 @@ broken = {
 ",
         )
         .unwrap();
-        let loaded = load(&ContentRoot::new(&root));
+        let loaded = load(
+            &ContentRoot::new(&root),
+            jomini::common::Date::from_ymd(1444, 11, 11),
+        );
         let _ = fs::remove_dir_all(&root);
         let message = loaded.unwrap_err().to_string();
         assert!(message.contains("broken is missing tier_2"), "{message}");
@@ -365,7 +376,10 @@ second = {
 ",
         )
         .unwrap();
-        let loaded = load(&ContentRoot::new(&root));
+        let loaded = load(
+            &ContentRoot::new(&root),
+            jomini::common::Date::from_ymd(1444, 11, 11),
+        );
         let _ = fs::remove_dir_all(&root);
         assert_eq!(loaded.unwrap().get(&10).copied(), Some(150));
     }
@@ -374,7 +388,10 @@ second = {
     fn missing_directory_is_empty() {
         let root = root();
         fs::create_dir_all(&root).unwrap();
-        let loaded = load(&ContentRoot::new(&root));
+        let loaded = load(
+            &ContentRoot::new(&root),
+            jomini::common::Date::from_ymd(1444, 11, 11),
+        );
         let _ = fs::remove_dir_all(&root);
         assert!(loaded.unwrap().is_empty());
     }

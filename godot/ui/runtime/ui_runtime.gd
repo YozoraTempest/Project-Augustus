@@ -10,9 +10,11 @@ const DIAGNOSTICS_SCRIPT := preload("res://ui/runtime/ui_diagnostics.gd")
 const VIEW_SCRIPT := preload("res://ui/runtime/ui_view.gd")
 
 var source_file := ""
+var responsive := false
 var focus: Control
 var view: UiView
 var diagnostics: UiDiagnostics
+var _conditional: Array[Control] = []
 var _dynamic_overlays: Dictionary = {}
 
 func _init() -> void:
@@ -39,19 +41,25 @@ func open(directory: String, relative: String, backend: AugustusAssetBridge) -> 
 	var builder := BUILDER_SCRIPT.new()
 	builder.assets = assets
 	builder.plain_windows = true
-	builder.baseline_layout = relative == "interface/frontend.gui" or relative == "interface/topbar.gui"
+	builder.baseline_layout = relative in ["interface/frontend.gui", "interface/topbar.gui", "interface/load_screen.gui"]
+	builder.responsive_layout = responsive
 	builder.action_requested.connect(_relay_action)
 	builder.build_document(parsed, self)
 	for entry in builder.diagnostics:
 		diagnostics.skipped_binding(str(entry))
-	view = VIEW_SCRIPT.new(self, diagnostics)
+	if responsive:
+		set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		_collect_conditional(self)
+	view = VIEW_SCRIPT.new(self, diagnostics, self)
 	_pass_clicks(self)
 	return true
 
 func show_window(window_name: String) -> void:
-	var target := view.get_control(window_name) if view != null else _search(self, window_name)
+	var target := _search(self, window_name)
 	if target == null:
 		focus = self
+		if view != null:
+			view.root = self
 		return
 	focus = target
 	var on_path: Dictionary = {}
@@ -68,8 +76,54 @@ func set_named_visible(eu4_name: String, shown: bool) -> void:
 	if target != null:
 		target.visible = shown
 
-func find_named(eu4_name: String) -> Control:
-	return view.get_control(eu4_name) if view != null else _search(self, eu4_name)
+func find_named(eu4_name: String, within: Control = null) -> Control:
+	return _search(within if within != null else (focus if focus != null else self), eu4_name)
+
+func fit_window(view_size: Vector2, factor: float) -> void:
+	if view_size.x <= 0.0 or view_size.y <= 0.0 or factor <= 0.0:
+		return
+	scale = Vector2.ONE * factor
+	size = view_size / factor
+	for control in _conditional:
+		if not is_instance_valid(control):
+			continue
+		var pos: Vector2 = control.get_meta("eu4_base_position")
+		var box: Vector2 = control.get_meta("eu4_base_size")
+		for rule: Dictionary in control.get_meta("eu4_resolution_rules"):
+			if view_size.x < float(rule.get("min_width", 0)) or view_size.x > float(rule.get("max_width", INF)):
+				continue
+			if view_size.y < float(rule.get("min_height", 0)) or view_size.y > float(rule.get("max_height", INF)):
+				continue
+			var position_rule: Dictionary = rule.get("position", {})
+			var size_rule: Dictionary = rule.get("size", {})
+			pos = Vector2(float(position_rule.get("x", pos.x)), float(position_rule.get("y", pos.y)))
+			box = Vector2(float(size_rule.get("x", box.x)), float(size_rule.get("y", box.y)))
+		control.offset_left = pos.x
+		control.offset_top = pos.y
+		control.offset_right = pos.x + box.x
+		control.offset_bottom = pos.y + box.y
+
+func _collect_conditional(node: Control) -> void:
+	if node.has_meta("eu4_resolution_rules"):
+		_conditional.append(node)
+	for child in node.get_children():
+		if child is Control:
+			_collect_conditional(child)
+
+func top_level_template(template_name: String) -> Control:
+	for child in get_children():
+		if child is Control and child.get_meta("eu4_name", "") == template_name:
+			return child
+	return null
+
+func instance_template(template_name: String, parent: Node) -> Control:
+	var template := top_level_template(template_name)
+	if template == null:
+		return null
+	var instance := template.duplicate(0) as Control
+	parent.add_child(instance)
+	instance.show()
+	return instance
 
 func register_dynamic_overlay(host_window: String, overlay_id: String, scope_provider: Callable) -> void:
 	_dynamic_overlays[overlay_id] = {"host_window": host_window, "scope_provider": scope_provider}

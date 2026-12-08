@@ -29,8 +29,14 @@ pub fn decode_dds_bytes(path: &Path, bytes: &[u8]) -> Result<DecodedImage, Error
     let pixel_flags =
         read_u32(bytes, 80).ok_or_else(|| Error::invalid(path, "missing pixel format flags"))?;
     let fourcc = &bytes[84..88];
-    if fourcc == b"DXT1" || fourcc == b"DXT5" {
-        return decode_block_compressed(path, bytes, width, height, fourcc == b"DXT5");
+    let format = match fourcc {
+        b"DXT1" => Some(BlockFormat::Dxt1),
+        b"DXT3" => Some(BlockFormat::Dxt3),
+        b"DXT5" => Some(BlockFormat::Dxt5),
+        _ => None,
+    };
+    if let Some(format) = format {
+        return decode_block_compressed(path, bytes, width, height, format);
     }
     let bits = read_u32(bytes, 88).ok_or_else(|| Error::invalid(path, "missing RGB bit count"))?;
     if pixel_flags & 0x40 == 0 || (bits != 24 && bits != 32) {
@@ -39,16 +45,27 @@ pub fn decode_dds_bytes(path: &Path, bytes: &[u8]) -> Result<DecodedImage, Error
     decode_uncompressed(path, bytes, width, height, bits)
 }
 
+#[derive(Clone, Copy)]
+enum BlockFormat {
+    Dxt1,
+    Dxt3,
+    Dxt5,
+}
+
 fn decode_block_compressed(
     path: &Path,
     bytes: &[u8],
     width: u32,
     height: u32,
-    dxt5: bool,
+    format: BlockFormat,
 ) -> Result<DecodedImage, Error> {
     let blocks_x = width.div_ceil(4) as usize;
     let blocks_y = height.div_ceil(4) as usize;
-    let block_size = if dxt5 { 16 } else { 8 };
+    let block_size = if matches!(format, BlockFormat::Dxt1) {
+        8
+    } else {
+        16
+    };
     let needed = 128usize
         .checked_add(
             blocks_x
@@ -72,7 +89,7 @@ fn decode_block_compressed(
             cursor += block_size;
             write_block(
                 block,
-                dxt5,
+                format,
                 &mut rgba8,
                 BlockTarget {
                     width: width as usize,
@@ -101,8 +118,12 @@ fn decode_uncompressed(
     let row_bytes = (width as usize)
         .checked_mul(bytes_per_pixel)
         .ok_or_else(|| Error::invalid(path, "DDS row size overflow"))?;
-    let pitch = read_u32(bytes, 20).unwrap_or(row_bytes as u32) as usize;
-    let row_stride = pitch.max(row_bytes);
+    const DDSD_PITCH: u32 = 0x8;
+    let row_stride = if read_u32(bytes, 8).unwrap_or(0) & DDSD_PITCH != 0 {
+        (read_u32(bytes, 20).unwrap_or(0) as usize).max(row_bytes)
+    } else {
+        row_bytes
+    };
     let needed = 128usize
         .checked_add(
             row_stride
@@ -120,6 +141,23 @@ fn decode_uncompressed(
         read_u32(bytes, 100).unwrap_or(0x000000ff),
         read_u32(bytes, 104).unwrap_or(if bits == 32 { 0xff000000 } else { 0 }),
     ];
+    // EU4 的原画和波纹图使用 BGRA8；按行交换通道，同时跳过行尾填充。
+    if bits == 32 && masks == [0xff0000, 0xff00, 0xff, 0xff000000] {
+        for (row, target) in bytes[128..needed]
+            .chunks_exact(row_stride)
+            .zip(rgba8.chunks_exact_mut(row_bytes))
+        {
+            target.copy_from_slice(&row[..row_bytes]);
+            for pixel in target.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
+        return Ok(DecodedImage {
+            width,
+            height,
+            rgba8,
+        });
+    }
     for y in 0..height as usize {
         let source_row = 128 + y * row_stride;
         for x in 0..width as usize {
@@ -170,13 +208,16 @@ struct BlockTarget {
     origin_y: usize,
 }
 
-fn write_block(block: &[u8], dxt5: bool, pixels: &mut [u8], target: BlockTarget) {
-    let (alphas, color) = if dxt5 {
-        (dxt5_alphas(block), &block[8..16])
-    } else {
-        ([255; 16], block)
+fn write_block(block: &[u8], format: BlockFormat, pixels: &mut [u8], target: BlockTarget) {
+    let (alphas, color) = match format {
+        BlockFormat::Dxt1 => ([255; 16], block),
+        BlockFormat::Dxt3 => {
+            let alphas = std::array::from_fn(|i| ((block[i / 2] >> (4 * (i % 2))) & 15) * 17);
+            (alphas, &block[8..16])
+        }
+        BlockFormat::Dxt5 => (dxt5_alphas(block), &block[8..16]),
     };
-    let colors = dxt_colors(color, !dxt5);
+    let colors = dxt_colors(color, matches!(format, BlockFormat::Dxt1));
     let indices = u32::from_le_bytes(color[4..8].try_into().expect("DXT color indices"));
     for (pixel, alpha) in alphas.iter().enumerate() {
         let x = target.origin_x + pixel % 4;
@@ -286,12 +327,45 @@ mod tests {
     }
 
     #[test]
+    fn decodes_dxt3_border_alpha_nibbles() {
+        let mut bytes = header(4, 4, b"DXT3");
+        bytes.extend_from_slice(&[0xf0, 0x81, 0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&[0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        let image = decode_dds(&bytes).unwrap();
+        assert_eq!(
+            &image.rgba8[..16],
+            &[
+                170, 170, 170, 0, 170, 170, 170, 255, 170, 170, 170, 17, 170, 170, 170, 136
+            ]
+        );
+    }
+
+    #[test]
     fn decodes_dxt5_alpha() {
         let mut bytes = header(4, 4, b"DXT5");
         bytes.extend_from_slice(&[0, 255, 0, 0, 0, 0, 0, 0]);
         bytes.extend_from_slice(&[0xff, 0xff, 0, 0, 0, 0, 0, 0]);
         let image = decode_dds(&bytes).expect("DXT5");
         assert_eq!(image.rgba8[3], 0);
+    }
+
+    #[test]
+    fn rgb_rows_obey_pitch_only_when_declared() {
+        for (flags, field, padding) in [(0x80000u32, 6u32, 0), (0x8, 4, 1)] {
+            let mut bytes = header(1, 2, &[0; 4]);
+            bytes[8..12].copy_from_slice(&flags.to_le_bytes());
+            bytes[20..24].copy_from_slice(&field.to_le_bytes());
+            bytes[80..84].copy_from_slice(&0x40u32.to_le_bytes());
+            bytes[88..92].copy_from_slice(&24u32.to_le_bytes());
+            for pixel in [[1, 2, 3], [4, 5, 6]] {
+                bytes.extend(pixel);
+                bytes.extend(std::iter::repeat_n(0, padding));
+            }
+            assert_eq!(
+                decode_dds(&bytes).unwrap().rgba8,
+                [3, 2, 1, 255, 6, 5, 4, 255]
+            );
+        }
     }
 
     #[test]

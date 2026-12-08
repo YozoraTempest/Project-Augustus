@@ -4,18 +4,23 @@ extends RefCounted
 
 var root: Control
 var diagnostics: UiDiagnostics
+var runtime: UiRuntime
 
-func _init(view_root: Control = null, view_diagnostics: UiDiagnostics = null) -> void:
+func _init(view_root: Control = null, view_diagnostics: UiDiagnostics = null, host_runtime: UiRuntime = null) -> void:
 	root = view_root
+	runtime = host_runtime if host_runtime != null else view_root as UiRuntime
 	diagnostics = view_diagnostics if view_diagnostics != null else UiDiagnostics.new()
 
 func has_control(name: String) -> bool:
 	return get_control(name) != null
 
 func get_control(name: String) -> Control:
-	if root == null or name.is_empty():
+	return get_control_in(root, name)
+
+func get_control_in(within: Control, name: String) -> Control:
+	if within == null or name.is_empty():
 		return null
-	return _find(root, name)
+	return _find(within, name)
 
 func set_text(name: String, text: String, color: Color = Color.TRANSPARENT) -> void:
 	var control := _require(name)
@@ -106,13 +111,17 @@ func bind_list(name: String, template_name: String, items: Array, row_binder: Ca
 		if str(child.get_meta("eu4_name", "")) == template_name:
 			template = child as Control
 			break
+	if template == null and runtime != null:
+		template = runtime.top_level_template(template_name)
 	for child in item_host.get_children():
+		item_host.remove_child(child)
 		child.queue_free()
 	for item in items:
-		var row := template.duplicate() as Control if template != null else null
+		var row := template.duplicate(0) as Control if template != null else null
 		if row == null:
 			row = Button.new()
 		item_host.add_child(row)
+		row.show()
 		if row_binder.is_valid():
 			row_binder.call(row, item)
 
@@ -141,7 +150,7 @@ func _require(name: String) -> Control:
 	return control
 
 func _find(node: Node, name: String) -> Control:
-	if node != root and str(node.get_meta("eu4_name", "")) == name and node is Control:
+	if str(node.get_meta("eu4_name", "")) == name and node is Control:
 		return node as Control
 	for child in node.get_children():
 		var found := _find(child, name)
@@ -149,11 +158,8 @@ func _find(node: Node, name: String) -> Control:
 			return found
 	return null
 
-func _template(template_name: String, parent: Node) -> Control:
-	for child in parent.get_children():
-		if str(child.get_meta("eu4_name", "")) == template_name:
-			return child.duplicate() as Control
-	return null
+func instance_template(template_name: String, parent: Node) -> Control:
+	return runtime.instance_template(template_name, parent) if runtime != null else null
 
 func set_button_text(name: String, text: String) -> void:
 	var control := _require(name)

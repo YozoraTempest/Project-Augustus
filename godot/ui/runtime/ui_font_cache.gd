@@ -5,11 +5,9 @@ extends RefCounted
 var backend: AugustusAssetBridge
 var _fonts: Dictionary = {}
 var _textures: Dictionary = {}
-var font_cache: UiFontCache
 
 func _init(asset_backend: AugustusAssetBridge = null) -> void:
 	backend = asset_backend
-	font_cache = self
 
 func texture_from_path(path: String) -> Texture2D:
 	if backend == null or path.is_empty():

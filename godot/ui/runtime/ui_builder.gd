@@ -10,6 +10,7 @@ var diagnostics: PackedStringArray = PackedStringArray()
 var plain_windows := false
 # 主菜单、选国家和对局顶栏按 1920×1080 归位。其它界面文件仍走原来的摆法。
 var baseline_layout := false
+var responsive_layout := false
 const BASELINE_SIZE := Vector2(1920, 1080)
 
 
@@ -69,7 +70,9 @@ func _build_node(data: Dictionary, parent: Control) -> Control:
 		"edit_box":
 			control = _edit_box(data)
 		"check_box":
-			control = _checkbox(data)
+			control = _button(data) if baseline_layout else _checkbox(data)
+			if baseline_layout:
+				(control as Button).toggle_mode = true
 		"unknown":
 			if baseline_layout and str(data.get("type_key", "")).to_lower() == "checkboxtype":
 				control = _button(data)
@@ -79,6 +82,9 @@ func _build_node(data: Dictionary, parent: Control) -> Control:
 		_:
 			diagnostics.append("已跳过控件：" + kind)
 			return null
+	if kind == "overlapping_elements_box":
+		control.set_meta("spacing", _scalar(data.get("spacing")))
+		control.set_meta("alignment", _string(data.get("format")).to_lower())
 	_apply_meta(control, data)
 	_apply_geometry(control, data, parent)
 	control.clip_contents = data.get("clipping", false) == true
@@ -131,7 +137,7 @@ func _icon(data: Dictionary) -> TextureRect:
 				rect.set_meta("eu4_gold_sheet", full)
 	rect.set_meta("eu4_sprite", sprite)
 	var scale_value := _property_number(data, "scale")
-	if scale_value > 0.0:
+	if not baseline_layout and scale_value > 0.0:
 		rect.scale = Vector2.ONE * scale_value
 	var rotation_value := _property_number(data, "rotation")
 	if rotation_value != 0.0:
@@ -261,7 +267,7 @@ func _apply_meta(control: Control, data: Dictionary) -> void:
 	control.set_meta("eu4_hide_position", data.get("hide_position", {}))
 	var kind := str(data.get("kind", ""))
 	var sprite := _sprite_name(data)
-	var has_surface: bool = not bool(data.get("always_transparent", false)) and not bool(data.get("fullscreen", false)) and kind in ["button", "list_box", "edit_box", "check_box"]
+	var has_surface: bool = data.get("always_transparent") != true and data.get("fullscreen") != true and kind in ["button", "list_box", "edit_box", "check_box"]
 	if kind == "window" and not plain_windows and not sprite.is_empty():
 		has_surface = true
 	control.set_meta("eu4_has_surface", has_surface)
@@ -394,6 +400,26 @@ func _apply_baseline_geometry(control: Control, data: Dictionary, parent: Node) 
 	var orientation := _string(data.get("orientation")).to_upper()
 	if orientation.is_empty():
 		orientation = "UPPER_LEFT"
+	if responsive_layout:
+		var overrides: Array = []
+		for field: Dictionary in data.get("properties", []):
+			if field.get("key") == "if_resolution":
+				overrides.append(_resolution_fields(field.value))
+		if not overrides.is_empty():
+			control.set_meta("eu4_resolution_rules", overrides)
+			control.set_meta("eu4_base_position", Vector2(x, y))
+			control.set_meta("eu4_base_size", visual)
+		var anchor := _baseline_reference(orientation, Vector2.ONE)
+		control.anchor_left = anchor.x
+		control.anchor_top = anchor.y
+		control.anchor_right = anchor.x + (1.0 if fullscreen else 0.0)
+		control.anchor_bottom = anchor.y + (1.0 if fullscreen else 0.0)
+		control.offset_left = x
+		control.offset_top = y
+		control.offset_right = x + (0.0 if fullscreen else visual.x)
+		control.offset_bottom = y + (0.0 if fullscreen else visual.y)
+		control.set_meta("eu4_box", box)
+		return
 	var reference := _baseline_reference(orientation, parent_box)
 	var left := reference.x + x
 	var top := reference.y + y
@@ -404,6 +430,14 @@ func _apply_baseline_geometry(control: Control, data: Dictionary, parent: Node) 
 	control.offset_bottom = top + visual.y
 	control.clip_contents = false
 	control.set_meta("eu4_box", box)
+
+
+func _resolution_fields(object: Dictionary) -> Dictionary:
+	var values := {}
+	for field: Dictionary in object.value:
+		var value: Dictionary = field.value
+		values[field.key] = _resolution_fields(value) if value.type == "object" else value.value
+	return values
 
 
 func _baseline_reference(orientation: String, box: Vector2) -> Vector2:
@@ -432,21 +466,23 @@ func _axis(value: Variant, axis: String) -> float:
 	return _number(value.get(axis)) if value is Dictionary else 0.0
 
 
-func _frame_number(data: Dictionary) -> int:
-	var frame := int(_property_number(data, "frame"))
-	return frame if frame >= 1 else 1
-
-
 func _property_number(data: Dictionary, key: String) -> float:
+	if data.get(key) != null:
+		return _scalar(data[key])
 	var properties: Variant = data.get("properties", [])
 	if not properties is Array:
 		return 0.0
 	for field: Variant in properties:
-		if field is Dictionary and str(field.get("key", "")).to_lower() == key:
+		if field is Dictionary and str(field.get("key", "")).to_lower() == key.to_lower():
 			var value: Variant = field.get("value", null)
 			if value is Dictionary:
 				return _number(value.get("value"))
 	return 0.0
+
+
+func _frame_number(data: Dictionary) -> int:
+	var frame := int(_property_number(data, "frame"))
+	return frame if frame >= 1 else 1
 
 
 func _full_texture(sprite: String) -> Texture2D:
@@ -565,8 +601,8 @@ func _apply_format(label: RichTextLabel, format: String) -> void:
 
 
 func _font_size(font_name: String) -> int:
-	if assets != null and assets.font_cache != null:
-		var bitmap: Variant = assets.font_cache.font_for(font_name)
+	if assets != null:
+		var bitmap: Variant = assets.font_for(font_name)
 		if bitmap != null:
 			return int(bitmap.get_meta("eu4_line_height", bitmap.get_height()))
 	var digits := ""
@@ -578,9 +614,9 @@ func _font_size(font_name: String) -> int:
 	return clampi(int(digits) if not digits.is_empty() else 17, 12, 28)
 
 func _attach_bitmap_font(control: Control, font_name: String) -> void:
-	if font_name.is_empty() or assets == null or assets.font_cache == null:
+	if font_name.is_empty() or assets == null:
 		return
-	var bitmap: Variant = assets.font_cache.font_for(font_name)
+	var bitmap: Variant = assets.font_for(font_name)
 	if bitmap == null:
 		return
 	control.set_meta("eu4_bitmap_font", bitmap)
@@ -592,7 +628,7 @@ func _attach_bitmap_font(control: Control, font_name: String) -> void:
 
 func _default_width(kind: String) -> float:
 	match kind:
-		"button":
+		"button", "check_box":
 			return 88.0
 		"icon":
 			return 32.0
@@ -604,7 +640,7 @@ func _default_width(kind: String) -> float:
 
 func _default_height(kind: String) -> float:
 	match kind:
-		"button":
+		"button", "check_box":
 			return 28.0
 		"icon":
 			return 32.0
