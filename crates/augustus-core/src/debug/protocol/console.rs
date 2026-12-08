@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use augustus_core::Money;
-use augustus_core::debug::{
-    DebugCommand, DebugError, InspectTarget, PowerKind, parse_console_line,
-};
+use crate::Money;
+use crate::debug::{DebugCommand, DebugError, InspectTarget, PowerKind, parse_console_line};
 use serde_json::{Map, Value};
 
+use super::command_args::Args;
 use super::{Result, debug_failure};
-use crate::command_args::Args;
 
 /// Structured names and fields mirror the core DebugCommand variants.
-pub(super) fn decode(kind: &str, values: &Map<String, Value>) -> Result<DebugCommand> {
+pub fn decode(kind: &str, values: &Map<String, Value>) -> Result<DebugCommand> {
     use DebugCommand::*;
     let args = Args::new(values, "debug.invalid_argument");
     let country = || args.optional::<String>("country");

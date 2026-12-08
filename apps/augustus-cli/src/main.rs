@@ -2,11 +2,10 @@
 
 use std::{path::PathBuf, process::ExitCode};
 
-mod command_args;
+mod attached;
 mod debug;
 mod mcp;
 mod screenshot;
-mod state_reports;
 mod ui;
 
 use augustus_cli::{HeadlessRun, HeadlessStart, read_headless_save};

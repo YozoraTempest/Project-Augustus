@@ -2,13 +2,13 @@
 
 use std::collections::BTreeSet;
 
-use augustus_core::{AutonomyAction, Command, UnitKind};
+use crate::{AutonomyAction, Command, UnitKind};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use crate::debug::Failure;
+use super::Failure;
 
-pub(crate) struct Args<'a> {
+pub struct Args<'a> {
     values: &'a Map<String, Value>,
     code: &'static str,
 }
@@ -33,6 +33,7 @@ impl<'a> Args<'a> {
     pub fn optional<T: DeserializeOwned>(&self, field: &str) -> Result<Option<T>, Failure> {
         self.values
             .get(field)
+            .filter(|value| !value.is_null())
             .map(|value| T::deserialize(value).map_err(|_| self.invalid(field)))
             .transpose()
     }
@@ -48,11 +49,7 @@ pub(crate) fn unit_kind(kind: &str) -> Option<UnitKind> {
 
 /// Mirrors Godot's dispatch_command schema, including signed-64-bit integers and
 /// sorted, deduplicated peace provinces. The caller supplies the active country.
-pub(crate) fn decode(
-    kind: &str,
-    values: &Map<String, Value>,
-    country: &str,
-) -> Result<Command, Failure> {
+pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<Command, Failure> {
     let args = Args::new(values, "command.invalid_argument");
     let invalid = |field| args.invalid(field);
     let integer = |field| args.required::<i64>(field);

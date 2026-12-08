@@ -8,8 +8,8 @@ use std::{
 };
 
 use augustus_core::{
-    EventSink, EventType, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, Money,
-    RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, World,
+    EventType, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, Money, RestoredGame,
+    SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, World,
 };
 
 #[derive(Debug, Default)]
@@ -229,11 +229,7 @@ pub fn read_headless_save(
 /// Size the buffer to the world's provinces, countries and current armies. This includes
 /// simultaneous completions across the map and the monthly economy/AI transitions.
 #[doc(hidden)]
-pub fn daily_events(world: &World) -> EventSink {
-    let capacity =
-        4 * world.provinces().len() + 8 * world.countries().len() + 4 * world.armies().len();
-    EventSink::new(capacity.max(512))
-}
+pub use augustus_core::debug::protocol::daily_events;
 
 /// Army maintenance changes have no core event. Only this statistic needs a daily comparison.
 struct ArmyMaintenance(BTreeMap<String, u32>);

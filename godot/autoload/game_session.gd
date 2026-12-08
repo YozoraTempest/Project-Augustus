@@ -59,6 +59,8 @@ var debug_directory := ""
 var _debug_heartbeat_usec := 0
 var _debug_shot_id := ""
 var _debug_capture_queued := false
+var _debug_console: CanvasLayer
+var _debug_ipc_active := false
 
 
 func _ready() -> void:
@@ -87,12 +89,23 @@ func _ready() -> void:
 	index = arguments.find("--debug-dir")
 	if index >= 0 and index + 1 < arguments.size():
 		debug_directory = arguments[index + 1]
+	if "--debug" in arguments or "--debug-ipc" in arguments:
+		session.set_debug_enabled(true)
+	if "--debug-ipc" in arguments and not debug_directory.is_empty():
+		var error := start_debug_ipc(debug_directory)
+		if not error.is_empty():
+			push_error("Debug IPC: " + error)
+	if session.is_debug_enabled() and DisplayServer.get_name() != "headless":
+		mount_debug_console()
 
 
 func _process(_delta: float) -> void:
 	_poll_labels()
 	_poll_scenario()
 	_advance_clock()
+	if _debug_ipc_active:
+		for request in session.poll_ipc_requests():
+			preload("res://scenes/debug/debug_ipc_router.gd").run(self, request)
 	var batch := session.poll_ui_patches(_ui_revision, Time.get_ticks_msec())
 	if not batch.is_empty():
 		_ui_revision = batch.revision
@@ -101,6 +114,8 @@ func _process(_delta: float) -> void:
 
 
 func _exit_tree() -> void:
+	if _debug_ipc_active:
+		stop_debug_ipc()
 	ui_root_context.dispose()
 
 
@@ -280,7 +295,7 @@ func get_player_country() -> String:
 
 
 func is_started() -> bool:
-	return not get_player_country().is_empty()
+	return backend != null and backend.has_started_game()
 
 
 ## 退出选国时丢弃这次访问的选择，同时让旧的后台结果失效；地图纹理继续复用。
@@ -434,6 +449,10 @@ func load_saved_game(path: String) -> String:
 		renderer.bind_session(session)
 		assets.bind_session(session)
 		_prepare_landscape()
+		if session.is_debug_tainted() and DisplayServer.get_name() != "headless":
+			mount_debug_console()
+		if _debug_console != null:
+			_debug_console.update_badge()
 		clock_changed.emit()
 		world_changed.emit()
 	return error
@@ -483,6 +502,8 @@ func refresh_country_labels() -> void:
 
 
 func _poll_labels() -> void:
+	if cartographic_font == null:
+		return
 	if _ink_level >= 0:
 		if _ink_level == 0 and _label_dirty:
 			_ink_level = -1
@@ -583,8 +604,49 @@ func _write_debug_file(file_name: String, text: String) -> void:
 
 func clear_game() -> void:
 	session.return_to_opening()
+	if _debug_console != null:
+		_debug_console.update_badge()
 	if _territory_changed:
 		_territory_changed = false
 		refresh_country_labels()
 	map_projection = MapMode.ViewType.FLAT
 	_last_tick_usec = 0
+
+
+func start_debug_ipc(directory: String) -> String:
+	var error := session.start_debug_ipc(ProjectSettings.globalize_path(directory))
+	_debug_ipc_active = error.is_empty() or _debug_ipc_active
+	return error
+
+
+func stop_debug_ipc() -> void:
+	_debug_ipc_active = false
+	session.stop_debug_ipc()
+
+
+func mount_debug_console() -> CanvasLayer:
+	if _debug_console == null:
+		_debug_console = preload("res://scenes/debug/debug_console.gd").new()
+		_debug_console.session_host = self
+		add_child(_debug_console)
+	return _debug_console
+
+
+func exec_debug_line(line: String) -> Dictionary:
+	var result := session.exec_console_line(line)
+	publish_debug_change("debug_exec", result)
+	return result
+
+
+func publish_debug_change(method: String, result: Dictionary) -> void:
+	if not result.ok:
+		return
+	if result.data.get("control_changed", false):
+		_territory_changed = true
+		refresh_country_labels()
+	if _debug_console != null:
+		_debug_console.update_badge()
+	if method in ["debug_exec", "advance"]:
+		_last_tick_usec = Time.get_ticks_usec()
+		clock_changed.emit()
+	world_changed.emit()

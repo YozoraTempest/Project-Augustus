@@ -105,7 +105,9 @@ fn stdio_lists_the_core_tools_and_returns_structured_failures() {
             "execute_command",
             "advance",
             "debug_exec",
-            "screenshot"
+            "screenshot",
+            "ui_inspect",
+            "ui_action"
         ]
         .map(str::to_owned)
         .into_iter()
@@ -118,11 +120,13 @@ fn stdio_lists_the_core_tools_and_returns_structured_failures() {
         json!({"mode":"attached"}),
         "session.invalid_argument",
     );
+    let directory = tempfile::tempdir().unwrap();
     mcp.error(
         "session_start",
-        json!({"mode":"attached","debug_dir":"debug"}),
-        "session.attached_not_implemented",
+        json!({"mode":"attached","debug_dir":directory.path()}),
+        "session.attach_failed",
     );
+    mcp.error("ui_inspect", json!({}), "ui.requires_attached_mode");
     mcp.error("advance", json!({"days":"five"}), "tool.invalid_argument");
     Mcp::start(&["--enable-debug"]).error(
         "debug_exec",

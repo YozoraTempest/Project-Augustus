@@ -29,6 +29,7 @@ func _run() -> void:
 	_check_binding_sheet()
 	await _check_tooltips()
 	await _check_reactive_session()
+	_expect(await preload("res://tests/debug_attached_smoke.gd").run(self, _expect) == true, "attached debug assertions ran to completion")
 	_failures.append_array(await load("res://tests/m15_acceptance_smoke.gd").new().run(self))
 	if _failures.is_empty():
 		print("[HEADLESS_SMOKE] PASS")

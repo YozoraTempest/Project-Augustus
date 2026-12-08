@@ -2,6 +2,8 @@
 
 //! Opt-in session controls, separate from the normal gameplay command dispatcher.
 
+pub mod protocol;
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -11,7 +13,7 @@ use crate::{
     SimulationEvent, World,
 };
 
-const MAX_ADVANCE_DAYS: u32 = 3650;
+pub const MAX_ADVANCE_DAYS: u32 = 3650;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DebugCommand {

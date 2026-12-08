@@ -77,8 +77,13 @@ func _ready() -> void:
 	var modes := ProvinceMapView.add_surface_modes($TopBar/Top/Header, str(backend.get_game_directory()), map_view)
 	modes.alignment = BoxContainer.ALIGNMENT_CENTER
 	_refresh_projection()
-	var player_info := backend.get_country_info(GameSession.get_player_country())
-	player_country_label.text = "玩家国家：" + str(player_info.name)
+	_update_player_label()
+
+
+func _update_player_label() -> void:
+	var country := GameSession.get_player_country()
+	var player_info := backend.get_country_info(country)
+	player_country_label.text = "观战模式" if country.is_empty() else "玩家国家：" + str(player_info.get("name", country))
 	player_country_label.tooltip_text = player_country_label.text
 
 
@@ -145,6 +150,7 @@ func _queue_world_refresh() -> void:
 
 func _flush_world_refresh() -> void:
 	if _refresh_queued and is_inside_tree():
+		_update_player_label()
 		_refresh_selection(false)
 
 func _refresh_selection(select_tab: bool = true) -> void:
