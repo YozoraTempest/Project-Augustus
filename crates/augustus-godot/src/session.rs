@@ -13,7 +13,7 @@ use std::{
 };
 
 use augustus_core::debug::{
-    DebugContext, MAX_ADVANCE_DAYS,
+    DebugContext, MAX_ADVANCE_DAYS, console_commands,
     protocol::{
         Failure, Reply, Result as DebugResult, SessionEvents, SessionRead, command_args::Args,
         debug_failure, event_types, state_reports,
@@ -129,6 +129,20 @@ impl AugustusSession {
     #[func]
     fn is_debug_tainted(&self) -> bool {
         self.debug_tainted
+    }
+
+    #[func]
+    fn complete_debug_command(&self, prefix: GString) -> PackedStringArray {
+        if !self.debug_enabled {
+            return PackedStringArray::new();
+        }
+        let prefix = prefix.to_string();
+        let mut matches: Vec<_> = console_commands()
+            .filter(|name| name.starts_with(&prefix))
+            .collect();
+        matches.sort_unstable();
+        matches.dedup();
+        matches.into_iter().map(GString::from).collect()
     }
 
     #[func]
@@ -711,8 +725,18 @@ impl AugustusSession {
             },
             |simulation| simulation.clock().date(),
         );
+        let tooltip_id = tooltip_id.to_string();
+        if tooltip_id == "debug.province" {
+            return tooltip::godot_encoding::document(if self.debug_enabled {
+                opening
+                    .zip(province)
+                    .and_then(|(world, id)| tooltip::debug_province_tooltip(world, id, date))
+            } else {
+                None
+            });
+        }
         tooltip::godot_encoding::document(tooltip::get_tooltip(
-            &tooltip_id.to_string(),
+            &tooltip_id,
             opening.map(OpeningWorld::state),
             country,
             province,

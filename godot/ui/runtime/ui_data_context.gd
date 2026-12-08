@@ -2,6 +2,8 @@
 class_name UiDataContext
 extends RefCounted
 
+const _MISSING := []
+
 static var _next_subscription_id := 0
 
 var scope_name: String
@@ -42,19 +44,20 @@ func resolve(path: String, default_value: Variant = null) -> Variant:
 		var slice_key := path.left(separator)
 		if _values.has(slice_key):
 			var value: Variant = _values[slice_key]
-			var found := true
 			if separator < path.length():
-				for field in path.substr(separator + 1).split("."):
-					if value is Dictionary and value.has(field):
-						value = value[field]
-					else:
-						found = false
-						break
-			if found:
+				value = _resolve_fields(value, path.substr(separator + 1), _MISSING)
+			if not is_same(value, _MISSING):
 				return value
 		separator = path.rfind(".", separator - 1)
 	var parent := _parent_context()
 	return parent.resolve(path, default_value) if parent != null else default_value
+
+static func _resolve_fields(value: Variant, fields: String, default_value: Variant) -> Variant:
+	for field in fields.split("."):
+		if not value is Dictionary or not value.has(field):
+			return default_value
+		value = value[field]
+	return value
 
 func subscribe(slice_key: String, scope: String, policy: String = "immediate", query: Dictionary = {}) -> String:
 	if _disposed or _backend == null:
@@ -149,13 +152,15 @@ func _collect_watchers(changed: Array[String], affected: Array[Dictionary]) -> v
 	for child in _children:
 		child._collect_watchers(changed, affected)
 
-func route_patches(patches: Dictionary) -> void:
+func route_patches(patches: Dictionary, revision: int = -1) -> void:
 	for id: String in patches:
 		if not _routes.has(id):
 			continue
 		var route := _routes[id]
 		var owner := route.owner.get_ref() as UiDataContext
 		if owner != null and owner._active:
+			if revision >= 0:
+				owner._subscriptions[route.slice].revision = revision
 			owner.apply_patch(route.slice, patches[id])
 
 func dispose() -> void:
@@ -176,6 +181,22 @@ func dispose() -> void:
 	_watch_paths.clear()
 	_values.clear()
 	_parent = null
+
+func debug_binding(path: String) -> Dictionary:
+	var binding := {"path": path, "slice": "", "revision": null}
+	var context := self
+	while context != null:
+		var end := path.length()
+		while end > 0:
+			var slice := path.left(end)
+			if context._values.has(slice) and (end == path.length() or not is_same(
+					_resolve_fields(context._values[slice], path.substr(end + 1), _MISSING), _MISSING)):
+				binding.slice = slice
+				binding.revision = context._subscriptions.get(slice, {}).get("revision")
+				return binding
+			end = path.rfind(".", end - 1)
+		context = context._parent_context()
+	return binding
 
 func debug_snapshot() -> Dictionary:
 	return {"scope": scope_name, "active": _active,

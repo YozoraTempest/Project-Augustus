@@ -109,7 +109,7 @@ func _process(_delta: float) -> void:
 	var batch := session.poll_ui_patches(_ui_revision, Time.get_ticks_msec())
 	if not batch.is_empty():
 		_ui_revision = batch.revision
-		ui_root_context.route_patches(batch.patches)
+		ui_root_context.route_patches(batch.patches, batch.revision)
 	_serve_debug_screenshot()
 
 
@@ -625,8 +625,11 @@ func stop_debug_ipc() -> void:
 
 
 func mount_debug_console() -> CanvasLayer:
+	if not session.is_debug_enabled():
+		return null
 	if _debug_console == null:
 		_debug_console = preload("res://scenes/debug/debug_console.gd").new()
+		_debug_console.name = "DebugConsole"
 		_debug_console.session_host = self
 		add_child(_debug_console)
 	return _debug_console

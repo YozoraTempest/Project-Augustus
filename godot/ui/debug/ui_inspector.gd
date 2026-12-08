@@ -5,7 +5,9 @@ extends RefCounted
 static func ui_list_panels(root: Node) -> Array[Dictionary]:
 	var panels: Array[Dictionary] = []
 	for entry in _panels(root):
-		panels.append({"panel_id": entry.panel_id, "name": str(entry.node.name)})
+		panels.append({"panel_id": entry.panel_id, "name": str(entry.node.name),
+			"source_file": entry.view.runtime.source_file if entry.view.runtime != null else "",
+			"diagnostics": entry.view.diagnostics.snapshot()})
 	return panels
 
 static func ui_inspect(root: Node, panel_id: String, control_name: String = "") -> Dictionary:
@@ -13,7 +15,8 @@ static func ui_inspect(root: Node, panel_id: String, control_name: String = "") 
 	if panel.is_empty():
 		return failure("ui.panel_not_found", panel_id)
 	var view: UiView = panel.view
-	var result := {"ok": true, "panel_id": panel.panel_id, "diagnostics": view.diagnostics.snapshot()}
+	var result := {"ok": true, "panel_id": panel.panel_id, "diagnostics": view.diagnostics.snapshot(),
+		"tooltip_stack": describe_tooltips(root)}
 	var runtime := view.runtime if view.runtime != null else panel.node as UiRuntime
 	if runtime != null and runtime._context != null:
 		result.data_context_snapshot = runtime._context.debug_snapshot()
@@ -21,13 +24,13 @@ static func ui_inspect(root: Node, panel_id: String, control_name: String = "") 
 		var control := view.get_control(control_name)
 		if control == null:
 			return failure("ui.control_not_found", control_name)
-		result.control = describe(control, control_name)
+		result.control = describe(control, control_name, runtime)
 	else:
 		var controls := {}
 		for slot: String in view.inspect_slots():
 			var control := view.get_control(slot)
 			if control != null:
-				controls[slot] = describe(control, slot)
+				controls[slot] = describe(control, slot, runtime)
 		result.controls = controls
 	return result
 
@@ -42,7 +45,7 @@ static func find_panel(root: Node, panel_id: String) -> Dictionary:
 			match_by_name = panel
 	return match_by_name
 
-static func describe(control: Control, fallback: String) -> Dictionary:
+static func describe(control: Control, fallback: String, runtime: UiRuntime = null) -> Dictionary:
 	var rect := control.get_global_rect()
 	var value: Variant = null
 	if control is BaseButton and control.toggle_mode:
@@ -56,12 +59,31 @@ static func describe(control: Control, fallback: String) -> Dictionary:
 		text = control.get_parsed_text()
 	elif "text" in control:
 		text = str(control.get("text"))
+	var bindings := {}
+	if runtime != null and runtime._bindings != null:
+		var paths := runtime._bindings.debug_binding_paths(str(control.get_meta("eu4_name", fallback)))
+		for target: String in paths:
+			var dependencies: Array[Dictionary] = []
+			for path: String in paths[target]:
+				dependencies.append(runtime._context.debug_binding(path))
+			bindings[target] = dependencies
 	return {"name": str(control.get_meta("eu4_name", fallback)),
+		"bindings": bindings,
 		"kind": str(control.get_meta("eu4_kind", control.get_class())),
 		"visible": control.is_visible_in_tree(), "disabled": is_disabled(control),
 		"text": text, "value": value,
 		"tooltip_ref": control.get_meta("ui_tooltip_ref", {}),
 		"rect": {"x": rect.position.x, "y": rect.position.y, "w": rect.size.x, "h": rect.size.y}}
+
+static func describe_tooltips(root: Node) -> Dictionary:
+	var game := root.get_tree().root.get_node_or_null("GameSession")
+	var layers: Array[Dictionary] = []
+	if game != null:
+		for layer: Dictionary in game.ui_tooltip_manager.stack_snapshot():
+			var rect: Rect2 = layer.rect
+			layer.rect = {"x": rect.position.x, "y": rect.position.y, "w": rect.size.x, "h": rect.size.y}
+			layers.append(layer)
+	return {"depth": layers.size(), "layers": layers}
 
 static func is_disabled(control: Control) -> bool:
 	if control is BaseButton:
@@ -77,6 +99,10 @@ static func _panels(root: Node) -> Array[Dictionary]:
 	var panels: Array[Dictionary] = []
 	if is_instance_valid(root) and root.is_inside_tree():
 		_visit(root, root, panels)
+		if root == root.get_tree().current_scene:
+			var overlay := root.get_tree().root.get_node_or_null("GameSession/DebugConsole")
+			if overlay != null:
+				_visit(overlay, root.get_tree().root, panels)
 	return panels
 
 static func _contains_view(panels: Array[Dictionary], view: UiView) -> bool:

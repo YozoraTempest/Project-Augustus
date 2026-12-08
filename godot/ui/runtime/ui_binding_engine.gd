@@ -12,6 +12,7 @@ var _context: UiDataContext
 var _dispatch: Callable
 var _feedback: UiFeedbackBus
 var _watchers: Array[int] = []
+var _binding_paths: Dictionary[String, Dictionary] = {}
 var _connections: Array[Dictionary] = []
 var _tooltip_controls: Array[String] = []
 
@@ -62,6 +63,7 @@ func unbind() -> void:
 	for id in _watchers:
 		_context.unwatch(id)
 	_watchers.clear()
+	_binding_paths.clear()
 	for entry in _connections:
 		var connection: Signal = entry.signal
 		var callback: Callable = entry.callback
@@ -75,6 +77,9 @@ func unbind() -> void:
 	_view = null
 	_dispatch = Callable()
 	_feedback = null
+
+func debug_binding_paths(name: String) -> Dictionary:
+	return _binding_paths.get(name, {})
 
 func _control_name(name: String, entry: Dictionary) -> String:
 	for alias: String in entry.get("aliases", []):
@@ -114,6 +119,10 @@ func _bind_property(name: String, target: String, declaration: Variant) -> void:
 			paths[path] = true
 	for path: String in spec.get("args", []):
 		paths[path] = true
+	if not paths.is_empty():
+		if not _binding_paths.has(name):
+			_binding_paths[name] = {}
+		_binding_paths[name][target] = paths.keys()
 	var state := {}
 	var callback := _apply.bind(name, target, spec, state)
 	for path: String in paths:
