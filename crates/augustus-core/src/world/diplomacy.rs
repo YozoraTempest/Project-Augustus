@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::collections::BTreeMap;
+
+use crate::diplomacy::{
+    AcceptanceFactor, AcceptanceReason, DIPLOMAT_RETURN_DAYS, DiplomacyError, DiplomacyState,
+    DiplomatTask, DiplomaticAction, DiplomaticQuote, IMPROVE_DECAY_MILLI, IMPROVE_LIMIT_MILLI,
+    IMPROVE_MONTHLY_MILLI, OpinionModifier, OpinionModifierKind, SubjectKind, alliance_key,
+};
+use crate::events::{EventKind, EventSink, emit};
+use crate::{DirtyDomains as D, GameDate, World};
+
+impl World {
+    pub fn with_diplomacy(mut self, diplomacy: DiplomacyState) -> Self {
+        self.diplomacy = diplomacy;
+        self
+    }
+
+    pub fn diplomacy(&self) -> &DiplomacyState {
+        &self.diplomacy
+    }
+
+    /// Opinion is directed from the observer towards the target, in thousandths of a point.
+    pub fn opinion_milli(&self, observer: &str, target: &str) -> Option<i32> {
+        let observer_state = self.country(observer)?;
+        let target_state = self.country(target)?;
+        let religion = match (&observer_state.religion, &target_state.religion) {
+            (Some(left), Some(right)) if left == right => 25_000,
+            (Some(_), Some(_)) => -10_000,
+            _ => 0,
+        };
+        let pair = (observer.to_owned(), target.to_owned());
+        let static_milli = religion
+            + 50_000 * i64::from(self.diplomacy.allied(observer, target))
+            + 50_000 * i64::from(self.diplomacy.subject_pair(observer, target))
+            - 200_000 * i64::from(self.at_war(observer, target))
+            + 25_000 * i64::from(self.diplomacy.historical_friends.contains(&pair))
+            - 25_000 * i64::from(self.diplomacy.historical_rivals.contains(&pair));
+        let modifiers: i64 = self
+            .diplomacy
+            .opinion_modifiers(observer, target)
+            .iter()
+            .map(|modifier| i64::from(modifier.value_milli))
+            .sum();
+        Some((static_milli + modifiers).clamp(-200_000, 200_000) as i32)
+    }
+
+    pub fn quote_diplomatic_action(
+        &self,
+        actor: &str,
+        target: &str,
+        action: DiplomaticAction,
+        date: GameDate,
+    ) -> DiplomaticQuote {
+        match self.evaluate_diplomatic_action(actor, target, action, date) {
+            Ok((_, quote)) => quote,
+            Err(error) => DiplomaticQuote {
+                allowed: false,
+                accepted: false,
+                score: 0,
+                reasons: Vec::new(),
+                error_code: Some(error.error_code()),
+            },
+        }
+    }
+
+    fn evaluate_diplomatic_action(
+        &self,
+        actor: &str,
+        target: &str,
+        action: DiplomaticAction,
+        date: GameDate,
+    ) -> Result<(usize, DiplomaticQuote), DiplomacyError> {
+        use DiplomacyError as E;
+        use DiplomaticAction as A;
+        let actor_country = self.country(actor).ok_or(E::UnknownCountry)?;
+        let target_country = self.country(target).ok_or(E::UnknownCountry)?;
+        if actor == target {
+            return Err(E::SameCountry);
+        }
+        let allied = self.diplomacy.allied(actor, target);
+        let access = self.diplomacy.has_military_access(actor, target);
+        let actor_subject = self.diplomacy.subject(actor).is_some();
+        let target_subject = self.diplomacy.subject(target);
+        let pool = self.diplomacy.diplomat_pool(actor);
+        let improving = pool.tasks().iter().position(|task| matches!(task, DiplomatTask::ImprovingRelations { target: assigned } if assigned == target));
+        match action {
+            A::OfferAlliance if actor_subject || target_subject.is_some() => {
+                return Err(E::SubjectRestricted);
+            }
+            A::OfferAlliance if allied => return Err(E::AlreadyAllied),
+            A::BreakAlliance if !allied => return Err(E::NotAllied),
+            A::RequestMilitaryAccess if access => return Err(E::AlreadyHasAccess),
+            A::CancelMilitaryAccess if !access => return Err(E::NoAccess),
+            A::SendImproveRelations if improving.is_some() => return Err(E::AlreadyImproving),
+            A::DemandVassalization if actor_subject => return Err(E::SubjectRestricted),
+            A::DemandVassalization if target_subject.is_some() => return Err(E::AlreadySubject),
+            A::ReleaseSubject if !target_subject.is_some_and(|tie| tie.overlord == actor) => {
+                return Err(E::NotOverlord);
+            }
+            _ => {}
+        }
+        if action != A::SendImproveRelations
+            && date.checked_add_days(DIPLOMAT_RETURN_DAYS).is_none()
+        {
+            return Err(E::ReturnDateOutOfRange);
+        }
+        let slot = if action == A::RecallDiplomat {
+            improving.ok_or(E::NotImproving)?
+        } else {
+            pool.tasks()
+                .iter()
+                .position(|task| {
+                    matches!(task, DiplomatTask::Idle | DiplomatTask::Returning { .. })
+                        && match task {
+                            DiplomatTask::Returning { arrives_on } => *arrives_on <= date,
+                            _ => true,
+                        }
+                })
+                .ok_or(E::NoDiplomat)?
+        };
+
+        use AcceptanceFactor as F;
+        let mut reasons = Vec::new();
+        let mut add = |factor, score| reasons.push(AcceptanceReason { factor, score });
+        let opinion = self.opinion_milli(target, actor).expect("known countries");
+        let same_religion =
+            actor_country.religion.is_some() && actor_country.religion == target_country.religion;
+        let at_war = self.at_war(actor, target);
+        match action {
+            A::OfferAlliance => {
+                let target_alliances = self
+                    .diplomacy
+                    .alliances
+                    .iter()
+                    .filter(|(left, right)| left == target || right == target)
+                    .count() as i32;
+                add(F::Base, -30);
+                add(F::Opinion, opinion / 2_000);
+                add(F::SameReligion, if same_religion { 10 } else { 0 });
+                add(F::ExistingAlliances, -10 * target_alliances);
+                add(
+                    F::TargetAtWar,
+                    if self.wars_of(target).next().is_some() {
+                        -50
+                    } else {
+                        0
+                    },
+                );
+                add(
+                    F::RelativeArmyStrength,
+                    self.relative_army_score(actor, target),
+                );
+                if at_war {
+                    add(F::AtWar, -1_000);
+                }
+            }
+            A::RequestMilitaryAccess => {
+                add(F::Base, -10);
+                add(F::Opinion, opinion / 2_000);
+                add(
+                    F::AlliedOrSubject,
+                    if allied || self.diplomacy.subject_pair(actor, target) {
+                        50
+                    } else {
+                        0
+                    },
+                );
+                add(F::AtWar, if at_war { -1_000 } else { 0 });
+            }
+            A::DemandVassalization => {
+                add(F::Base, -60);
+                add(F::Opinion, opinion / 2_000);
+                add(
+                    F::RelativeArmyStrength,
+                    self.relative_army_score(actor, target),
+                );
+                add(
+                    F::TargetAtWar,
+                    if self.wars_of(target).next().is_some() {
+                        -1_000
+                    } else {
+                        0
+                    },
+                );
+            }
+            _ => add(F::Base, 1),
+        }
+        let score = reasons.iter().map(|reason| reason.score).sum();
+        let accepted = score > 0;
+        Ok((
+            slot,
+            DiplomaticQuote {
+                allowed: true,
+                accepted,
+                score,
+                reasons,
+                error_code: (!accepted).then_some(E::Refused.error_code()),
+            },
+        ))
+    }
+
+    pub(crate) fn apply_diplomatic_action(
+        &mut self,
+        actor: String,
+        target: String,
+        action: DiplomaticAction,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), DiplomacyError> {
+        use DiplomaticAction as A;
+        let (slot, quote) = self.evaluate_diplomatic_action(&actor, &target, action, date)?;
+        if !quote.accepted {
+            return Err(DiplomacyError::Refused);
+        }
+        let task = if action == A::SendImproveRelations {
+            DiplomatTask::ImprovingRelations {
+                target: target.clone(),
+            }
+        } else {
+            DiplomatTask::Returning {
+                arrives_on: date
+                    .checked_add_days(DIPLOMAT_RETURN_DAYS)
+                    .expect("valid return date"),
+            }
+        };
+        self.diplomacy
+            .diplomats
+            .entry(actor.clone())
+            .or_default()
+            .assign(slot, task);
+        self.change_log.country(D::DIPLOMACY, &actor);
+        let domains = match action {
+            A::OfferAlliance => {
+                self.diplomacy.add_alliance(&actor, &target);
+                emit(sink, date, || EventKind::AllianceFormed {
+                    actor: actor.clone(),
+                    target: target.clone(),
+                });
+                D::MONARCH_PWR
+            }
+            A::BreakAlliance => {
+                self.diplomacy
+                    .alliances
+                    .remove(&alliance_key(&actor, &target));
+                emit(sink, date, || EventKind::AllianceBroken {
+                    actor: actor.clone(),
+                    target: target.clone(),
+                });
+                D::MONARCH_PWR
+            }
+            A::RequestMilitaryAccess => {
+                self.diplomacy
+                    .military_access
+                    .insert((actor.clone(), target.clone()));
+                self.change_log
+                    .country(D::DIPLOMACY | D::MONARCH_PWR, &actor);
+                D::DIPLOMACY
+            }
+            A::CancelMilitaryAccess => {
+                self.diplomacy
+                    .military_access
+                    .remove(&(actor.clone(), target.clone()));
+                self.change_log
+                    .country(D::DIPLOMACY | D::MONARCH_PWR, &actor);
+                D::DIPLOMACY
+            }
+            A::DemandVassalization | A::ReleaseSubject => {
+                let kind = if action == A::DemandVassalization {
+                    self.diplomacy
+                        .add_subject(&actor, &target, SubjectKind::Vassal);
+                    Some(SubjectKind::Vassal)
+                } else {
+                    self.diplomacy.subjects.remove(&target);
+                    None
+                };
+                emit(sink, date, || EventKind::SubjectChanged {
+                    overlord: actor.clone(),
+                    subject: target.clone(),
+                    kind,
+                });
+                D::MONARCH_PWR | D::TREASURY
+            }
+            A::SendImproveRelations | A::RecallDiplomat => return Ok(()),
+        };
+        if matches!(
+            action,
+            A::BreakAlliance | A::CancelMilitaryAccess | A::ReleaseSubject
+        ) {
+            self.cancel_routes_without_passage([&actor, &target]);
+        }
+        self.change_log.country(D::DIPLOMACY | domains, &actor);
+        self.change_log.country(D::DIPLOMACY | domains, &target);
+        Ok(())
+    }
+
+    pub(crate) fn settle_diplomat_returns(&mut self, date: GameDate) {
+        for (tag, pool) in &mut self.diplomacy.diplomats {
+            if pool.finish_returns(date) {
+                self.change_log.country(D::DIPLOMACY, tag);
+            }
+        }
+    }
+
+    pub(crate) fn settle_monthly_diplomacy(&mut self, date: GameDate) {
+        if date.month() == 1 {
+            self.diplomacy
+                .opinions
+                .retain(|(observer, target), modifiers| {
+                    for modifier in modifiers.iter_mut() {
+                        let prior = modifier.value_milli;
+                        modifier.decay();
+                        if modifier.value_milli != prior {
+                            self.change_log.country(D::DIPLOMACY, observer);
+                            self.change_log.country(D::DIPLOMACY, target);
+                        }
+                    }
+                    modifiers.retain(|modifier| modifier.value_milli != 0);
+                    !modifiers.is_empty()
+                });
+        }
+        for (actor, pool) in &self.diplomacy.diplomats {
+            for task in pool.tasks() {
+                if let DiplomatTask::ImprovingRelations { target } = task {
+                    let modifiers = self
+                        .diplomacy
+                        .opinions
+                        .entry((target.clone(), actor.clone()))
+                        .or_default();
+                    if let Some(modifier) = modifiers
+                        .iter_mut()
+                        .find(|modifier| modifier.kind == OpinionModifierKind::ImprovedRelations)
+                    {
+                        let prior = modifier.value_milli;
+                        modifier.value_milli = modifier
+                            .value_milli
+                            .saturating_add(IMPROVE_MONTHLY_MILLI)
+                            .min(IMPROVE_LIMIT_MILLI);
+                        if modifier.value_milli == prior {
+                            continue;
+                        }
+                    } else {
+                        modifiers.push(OpinionModifier {
+                            kind: OpinionModifierKind::ImprovedRelations,
+                            value_milli: IMPROVE_MONTHLY_MILLI,
+                            yearly_decay_milli: IMPROVE_DECAY_MILLI as u32,
+                            max_abs_milli: IMPROVE_LIMIT_MILLI as u32,
+                        });
+                    }
+                    self.change_log.country(D::DIPLOMACY, target);
+                    self.change_log.country(D::DIPLOMACY, actor);
+                }
+            }
+        }
+    }
+
+    fn relative_army_score(&self, actor: &str, target: &str) -> i32 {
+        let (mut own, mut other) = (0_i128, 0_i128);
+        for army in self.armies().values() {
+            if army.country == actor {
+                own += i128::from(army.strength());
+            } else if army.country == target {
+                other += i128::from(army.strength());
+            }
+        }
+        if own + other == 0 {
+            0
+        } else {
+            (30 * (own - other) / (own + other)) as i32
+        }
+    }
+
+    pub fn liberty_desire(&self, subject: &str) -> Option<u8> {
+        self.diplomacy.subject(subject)?;
+        self.liberty_desire_with_strength(subject, &self.diplomatic_army_strength())
+    }
+
+    pub(super) fn vassal_tribute_links<'a>(
+        &'a self,
+        participant: Option<&'a str>,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let mut strength = None;
+        self.diplomacy
+            .subjects
+            .iter()
+            .filter_map(move |(subject, tie)| {
+                if tie.kind != SubjectKind::Vassal
+                    || participant.is_some_and(|tag| tag != subject && tag != tie.overlord)
+                {
+                    return None;
+                }
+                let strength = strength.get_or_insert_with(|| self.diplomatic_army_strength());
+                self.liberty_desire_with_strength(subject, strength)
+                    .filter(|desire| *desire < 50)
+                    .map(|_| (subject.as_str(), tie.overlord.as_str()))
+            })
+    }
+
+    fn diplomatic_army_strength(&self) -> BTreeMap<&str, u64> {
+        let mut strength = BTreeMap::new();
+        for army in self.armies().values() {
+            *strength.entry(army.country.as_str()).or_default() += army.strength();
+        }
+        strength
+    }
+
+    fn liberty_desire_with_strength(
+        &self,
+        subject: &str,
+        strength: &BTreeMap<&str, u64>,
+    ) -> Option<u8> {
+        let overlord = &self.diplomacy.subject(subject)?.overlord;
+        let subjects: i128 = self
+            .diplomacy
+            .subjects
+            .iter()
+            .filter(|(_, tie)| tie.overlord == *overlord)
+            .map(|(tag, _)| i128::from(strength.get(tag.as_str()).copied().unwrap_or(0)))
+            .sum();
+        let overlord_strength = i128::from(strength.get(overlord.as_str()).copied().unwrap_or(0));
+        let ratio = match (subjects, overlord_strength) {
+            (0, _) => 0,
+            (_, 0) => 100,
+            _ => 100 * subjects / overlord_strength,
+        };
+        let opinion = i128::from(self.opinion_milli(subject, overlord)?);
+        Some((ratio - opinion / 4_000).clamp(0, 100) as u8)
+    }
+}

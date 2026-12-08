@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 开局当天仍有效的外交关系。只记双方和关系名，不读意见或效果。
+//! 开局当天仍有效的外交关系，以及大厅展示用的标签与图标。
 
 use std::collections::BTreeMap;
 
-use augustus_core::Country;
+use augustus_core::{Country, DiplomacyState, SubjectKind};
 
 use super::{CountryPresentation, DiplomaticTie};
 use jomini::common::Date;
@@ -29,13 +29,28 @@ const NAMED_RELATIONS: &[&str] = &[
 pub(super) fn apply(
     content: &ContentRoot,
     at: Date,
-    countries: &mut BTreeMap<String, Country>,
+    countries: &BTreeMap<String, Country>,
     presentations: &mut BTreeMap<String, CountryPresentation>,
-) -> Result<(), Error> {
+) -> Result<DiplomacyState, Error> {
+    let mut diplomacy = DiplomacyState::default();
+    for (tag, presentation) in presentations.iter() {
+        for tie in &presentation.diplomacy {
+            if tag != &tie.other
+                && countries.contains_key(tag)
+                && countries.contains_key(&tie.other)
+            {
+                match tie.label.as_str() {
+                    "historical_friend" => diplomacy.add_historical_friend(tag, &tie.other),
+                    "historical_rival" => diplomacy.add_historical_rival(tag, &tie.other),
+                    _ => {}
+                }
+            }
+        }
+    }
     let files = match content.text_files("history/diplomacy") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(());
+            return Ok(diplomacy);
         }
         Err(error) => return Err(error),
     };
@@ -78,6 +93,22 @@ pub(super) fn apply(
             if !active(start, end, at) {
                 continue;
             }
+            if first != second && countries.contains_key(&first) && countries.contains_key(&second)
+            {
+                match (kind.as_str(), subject_type.as_deref()) {
+                    ("alliance", _) => diplomacy.add_alliance(&first, &second),
+                    ("vassal", _) | ("dependency", Some("appanage")) => {
+                        diplomacy.add_subject(&first, &second, SubjectKind::Vassal);
+                    }
+                    ("march", _) => diplomacy.add_subject(&first, &second, SubjectKind::March),
+                    ("union", _) => {
+                        diplomacy.add_subject(&first, &second, SubjectKind::PersonalUnion)
+                    }
+                    ("historical_friend", _) => diplomacy.add_historical_friend(&first, &second),
+                    ("historical_rival", _) => diplomacy.add_historical_rival(&first, &second),
+                    _ => {}
+                }
+            }
             let (first_label, second_label) = labels(&kind, subject_type.as_deref());
             let (first_icon, second_icon) = icons(&kind, subject_type.as_deref());
             push(
@@ -104,7 +135,7 @@ pub(super) fn apply(
             presentation.diplomacy = ties;
         }
     }
-    Ok(())
+    Ok(diplomacy)
 }
 
 fn push(
@@ -202,7 +233,7 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use augustus_core::Country;
+    use augustus_core::{Country, SubjectKind};
 
     use crate::content::ContentRoot;
 
@@ -225,11 +256,18 @@ mod tests {
                 alliance = { first = FRA second = CAS start_date = 1444.1.1 end_date = 1450.1.1 }
                 royal_marriage = { first = FRA second = CAS start_date = 1440.1.1 end_date = 1444.11.11 }
                 vassal = { first = TUR second = WAL start_date = 1440.1.1 end_date = 1443.1.1 }
+                march = { first = AAA second = BBB start_date = 1444.11.11 }
+                union = { first = AAA second = CCC start_date = 1444.1.1 }
+                dependency = { subject_type = appanage first = AAA second = DDD start_date = 1444.1.1 }
                 dependency = { subject_type = tributary_state first = MNG second = DAI start_date = 1444.1.1 end_date = 1500.1.1 }
             "#,
         )
         .unwrap();
-        let mut countries = BTreeMap::from([
+        let countries = BTreeMap::from([
+            ("AAA".to_owned(), Country::new("AAA")),
+            ("BBB".to_owned(), Country::new("BBB")),
+            ("CCC".to_owned(), Country::new("CCC")),
+            ("DDD".to_owned(), Country::new("DDD")),
             ("TUR".to_owned(), Country::new("TUR")),
             ("RAG".to_owned(), Country::new("RAG")),
             ("FRA".to_owned(), Country::new("FRA")),
@@ -243,10 +281,10 @@ mod tests {
             .cloned()
             .map(|tag| (tag, CountryPresentation::default()))
             .collect();
-        apply(
+        let diplomacy = apply(
             &ContentRoot::new(&root),
             jomini::common::Date::from_ymd(1444, 11, 11),
-            &mut countries,
+            &countries,
             &mut presentations,
         )
         .unwrap();
@@ -280,5 +318,17 @@ mod tests {
             "DEFAULT_OVERLORD"
         );
         assert!(presentations.get("WAL").unwrap().diplomacy.is_empty());
+        assert!(diplomacy.allied("CAS", "FRA"));
+        assert!(diplomacy.subject("WAL").is_none());
+        assert!(diplomacy.subject("DAI").is_none());
+        for (subject, kind) in [
+            ("BBB", SubjectKind::March),
+            ("CCC", SubjectKind::PersonalUnion),
+            ("DDD", SubjectKind::Vassal),
+        ] {
+            let relation = diplomacy.subject(subject).unwrap();
+            assert_eq!(relation.overlord, "AAA");
+            assert_eq!(relation.kind, kind);
+        }
     }
 }

@@ -320,18 +320,48 @@ impl World {
         })
     }
 
-    /// 所有者始终可以进入自己拥有的陆地，包括被占领之后，以便行军回家并收复。
-    /// 其他国家只能进入交战国拥有的陆地。中立国和无主土地不可进入。
+    /// Foreign territory requires war, an alliance, a subject tie or explicit access.
     pub fn can_enter(&self, country: &str, province: u32) -> bool {
-        let Some(province_state) = self.province(province).filter(|province_state| {
-            self.active_provinces.contains(&province) && province_state.kind == ProvinceKind::Land
-        }) else {
+        self.has_territorial_passage(country, province)
+            && (self.provinces[&province].owner.as_deref() == Some(country)
+                || self
+                    .liberty_desire(country)
+                    .is_none_or(|desire| desire < 50))
+    }
+
+    fn has_territorial_passage(&self, country: &str, province: u32) -> bool {
+        if !self.is_active_land(province) {
+            return false;
+        }
+        let Some(owner) = self.provinces[&province].owner.as_deref() else {
             return false;
         };
-        let Some(owner) = province_state.owner.as_deref() else {
-            return false;
-        };
-        owner == country || self.at_war(country, owner)
+        owner == country
+            || self.at_war(country, owner)
+            || self.diplomacy.allied(country, owner)
+            || self.diplomacy.subject_pair(country, owner)
+            || self.diplomacy.has_military_access(country, owner)
+    }
+
+    pub(super) fn cancel_routes_without_passage(&mut self, countries: [&str; 2]) {
+        let canceled: Vec<_> = self
+            .armies()
+            .values()
+            .filter(|army| {
+                !army.exiled
+                    && countries.contains(&army.country.as_str())
+                    && army.movement.as_ref().is_some_and(|movement| {
+                        movement.legs[movement.leg_index..]
+                            .iter()
+                            .any(|leg| !self.has_territorial_passage(&army.country, leg.to))
+                    })
+            })
+            .map(|army| (army.id(), army.country.clone(), army.retreating))
+            .collect();
+        for (id, country, retreating) in canceled {
+            self.clear_movement(id, retreating);
+            self.change_log.army(D::MILITARY, id, &country);
+        }
     }
 
     pub fn is_active_land(&self, province: u32) -> bool {
@@ -416,7 +446,8 @@ impl World {
         date: GameDate,
         exiled: bool,
     ) -> bool {
-        // 先检查游标，避免把不完整或错位的存档恢复为可执行命令。
+        // Verify that the saved route has a valid cursor, geometry and ongoing passage.
+        // Liberty desire depends on army strength, which is evaluated again on arrival.
         let Some(current) = movement.legs.get(movement.leg_index) else {
             return false;
         };
@@ -428,8 +459,11 @@ impl World {
                     && self
                         .land_neighbors(leg.from)
                         .is_some_and(|neighbors| neighbors.contains_key(&leg.to))
-                    && self.may_transit(country, leg.to, exiled)
             })
+            && (exiled
+                || movement.legs[movement.leg_index..]
+                    .iter()
+                    .all(|leg| self.has_territorial_passage(country, leg.to)))
             && (!exiled
                 || movement.legs.last().is_some_and(|leg| {
                     self.province(leg.to)

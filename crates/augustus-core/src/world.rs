@@ -5,6 +5,7 @@
 mod ai;
 mod combat;
 mod construction;
+mod diplomacy;
 mod economy;
 mod loans;
 mod manpower;
@@ -97,6 +98,7 @@ pub struct World {
     economy_rules: EconomyRules,
     military: MilitaryState,
     war_state: WarState,
+    pub(crate) diplomacy: crate::DiplomacyState,
     land_routes: BTreeMap<u32, BTreeMap<u32, u32>>,
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
     monument_garrison_permille: BTreeMap<u32, i32>,
@@ -317,6 +319,7 @@ impl World {
             economy_rules: EconomyRules::default(),
             military: MilitaryState::default(),
             war_state: WarState::default(),
+            diplomacy: crate::DiplomacyState::default(),
             land_routes,
             monument_garrison_permille,
             change_log: WorldChangeLog::default(),

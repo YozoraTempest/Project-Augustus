@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::GameDate;
+
+pub const BASE_DIPLOMATS: usize = 2;
+pub const BASE_RELATION_SLOTS: usize = 4;
+pub const DIPLOMAT_RETURN_DAYS: u32 = 15;
+
+pub(crate) const IMPROVE_MONTHLY_MILLI: i32 = 3_000;
+pub(crate) const IMPROVE_LIMIT_MILLI: i32 = 100_000;
+pub(crate) const IMPROVE_DECAY_MILLI: i32 = 3_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpinionModifierKind {
+    ImprovedRelations,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpinionModifier {
+    pub kind: OpinionModifierKind,
+    pub value_milli: i32,
+    pub yearly_decay_milli: u32,
+    pub max_abs_milli: u32,
+}
+
+impl OpinionModifier {
+    pub(crate) fn decay(&mut self) {
+        let remaining = self
+            .value_milli
+            .unsigned_abs()
+            .saturating_sub(self.yearly_decay_milli);
+        self.value_milli = (i64::from(remaining) * i64::from(self.value_milli.signum())) as i32;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiplomatTask {
+    Idle,
+    Returning { arrives_on: GameDate },
+    ImprovingRelations { target: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiplomatPool {
+    tasks: [DiplomatTask; BASE_DIPLOMATS],
+}
+
+impl Default for DiplomatPool {
+    fn default() -> Self {
+        Self {
+            tasks: [DiplomatTask::Idle, DiplomatTask::Idle],
+        }
+    }
+}
+
+impl DiplomatPool {
+    pub fn tasks(&self) -> &[DiplomatTask] {
+        &self.tasks
+    }
+
+    pub(crate) fn assign(&mut self, index: usize, task: DiplomatTask) {
+        self.tasks[index] = task;
+    }
+
+    pub(crate) fn finish_returns(&mut self, date: GameDate) -> bool {
+        let mut changed = false;
+        for task in &mut self.tasks {
+            if matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date) {
+                *task = DiplomatTask::Idle;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubjectKind {
+    Vassal,
+    March,
+    PersonalUnion,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubjectRelation {
+    pub overlord: String,
+    pub kind: SubjectKind,
+}
+
+type Pair = (String, String);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiplomacyState {
+    pub(crate) alliances: BTreeSet<Pair>,
+    pub(crate) military_access: BTreeSet<Pair>,
+    pub(crate) subjects: BTreeMap<String, SubjectRelation>,
+    #[serde(with = "opinion_entries")]
+    pub(crate) opinions: BTreeMap<Pair, Vec<OpinionModifier>>,
+    pub(crate) diplomats: BTreeMap<String, DiplomatPool>,
+    pub(crate) historical_friends: BTreeSet<Pair>,
+    pub(crate) historical_rivals: BTreeSet<Pair>,
+}
+
+impl DiplomacyState {
+    pub fn add_alliance(&mut self, left: &str, right: &str) {
+        self.alliances.insert(alliance_key(left, right));
+    }
+
+    pub fn allied(&self, left: &str, right: &str) -> bool {
+        self.alliances.contains(&alliance_key(left, right))
+    }
+
+    pub fn has_military_access(&self, grantee: &str, grantor: &str) -> bool {
+        self.military_access
+            .contains(&(grantee.to_owned(), grantor.to_owned()))
+    }
+
+    pub fn add_subject(&mut self, overlord: &str, subject: &str, kind: SubjectKind) {
+        self.subjects.insert(
+            subject.to_owned(),
+            SubjectRelation {
+                overlord: overlord.to_owned(),
+                kind,
+            },
+        );
+    }
+
+    pub fn subject(&self, tag: &str) -> Option<&SubjectRelation> {
+        self.subjects.get(tag)
+    }
+
+    pub(crate) fn subject_pair(&self, left: &str, right: &str) -> bool {
+        self.subject(left).is_some_and(|tie| tie.overlord == right)
+            || self.subject(right).is_some_and(|tie| tie.overlord == left)
+    }
+
+    pub fn add_historical_friend(&mut self, observer: &str, target: &str) {
+        self.historical_friends
+            .insert((observer.to_owned(), target.to_owned()));
+    }
+
+    pub fn add_historical_rival(&mut self, observer: &str, target: &str) {
+        self.historical_rivals
+            .insert((observer.to_owned(), target.to_owned()));
+    }
+
+    pub fn add_opinion_modifier(
+        &mut self,
+        observer: &str,
+        target: &str,
+        mut modifier: OpinionModifier,
+    ) {
+        let max_abs = i64::from(modifier.max_abs_milli);
+        modifier.value_milli = i64::from(modifier.value_milli).clamp(-max_abs, max_abs) as i32;
+        self.opinions
+            .entry((observer.to_owned(), target.to_owned()))
+            .or_default()
+            .push(modifier);
+    }
+
+    pub fn opinion_modifiers(&self, observer: &str, target: &str) -> &[OpinionModifier] {
+        self.opinions
+            .get(&(observer.to_owned(), target.to_owned()))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn diplomat_pool(&self, tag: &str) -> DiplomatPool {
+        self.diplomats.get(tag).cloned().unwrap_or_default()
+    }
+
+    pub fn used_relation_slots(&self, tag: &str) -> usize {
+        let mut partners = BTreeSet::new();
+        partners.extend(self.alliances.iter().filter_map(|(left, right)| {
+            if left == tag {
+                Some(right.as_str())
+            } else if right == tag {
+                Some(left.as_str())
+            } else {
+                None
+            }
+        }));
+        partners.extend(self.subjects.iter().filter_map(|(subject, tie)| {
+            if subject == tag {
+                Some(tie.overlord.as_str())
+            } else if tie.overlord == tag {
+                Some(subject.as_str())
+            } else {
+                None
+            }
+        }));
+        partners.extend(
+            self.military_access
+                .iter()
+                .filter_map(|(grantee, grantor)| (grantee == tag).then_some(grantor.as_str())),
+        );
+        partners.len()
+    }
+
+    pub fn relation_slot_penalty(&self, tag: &str) -> u32 {
+        self.used_relation_slots(tag)
+            .saturating_sub(BASE_RELATION_SLOTS) as u32
+    }
+}
+
+pub(crate) fn alliance_key(left: &str, right: &str) -> Pair {
+    if left < right {
+        (left.to_owned(), right.to_owned())
+    } else {
+        (right.to_owned(), left.to_owned())
+    }
+}
+
+// JSON object keys cannot represent country pairs. Serialize ordered map entries as a list.
+mod opinion_entries {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        opinions: &BTreeMap<Pair, Vec<OpinionModifier>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(opinions)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<Pair, Vec<OpinionModifier>>, D::Error> {
+        Ok(
+            Vec::<(Pair, Vec<OpinionModifier>)>::deserialize(deserializer)?
+                .into_iter()
+                .collect(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiplomaticAction {
+    OfferAlliance,
+    BreakAlliance,
+    RequestMilitaryAccess,
+    CancelMilitaryAccess,
+    SendImproveRelations,
+    RecallDiplomat,
+    DemandVassalization,
+    ReleaseSubject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcceptanceFactor {
+    Base,
+    Opinion,
+    SameReligion,
+    ExistingAlliances,
+    TargetAtWar,
+    RelativeArmyStrength,
+    AlliedOrSubject,
+    AtWar,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptanceReason {
+    pub factor: AcceptanceFactor,
+    pub score: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiplomaticQuote {
+    pub allowed: bool,
+    pub accepted: bool,
+    pub score: i32,
+    pub reasons: Vec<AcceptanceReason>,
+    pub error_code: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DiplomacyError {
+    #[error("unknown country")]
+    UnknownCountry,
+    #[error("cannot perform a diplomatic action with the same country")]
+    SameCountry,
+    #[error("no diplomat is available")]
+    NoDiplomat,
+    #[error("the diplomat cannot return within the game calendar")]
+    ReturnDateOutOfRange,
+    #[error("the subject cannot perform this action independently")]
+    SubjectRestricted,
+    #[error("these countries are already allies")]
+    AlreadyAllied,
+    #[error("these countries are not allies")]
+    NotAllied,
+    #[error("military access is already granted")]
+    AlreadyHasAccess,
+    #[error("military access has not been granted")]
+    NoAccess,
+    #[error("a diplomat is already improving relations with this country")]
+    AlreadyImproving,
+    #[error("no diplomat is improving relations with this country")]
+    NotImproving,
+    #[error("the target already has an overlord")]
+    AlreadySubject,
+    #[error("the target is not this country's subject")]
+    NotOverlord,
+    #[error("the diplomatic action was refused")]
+    Refused,
+}
+
+impl DiplomacyError {
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::UnknownCountry => "diplomacy_unknown_country",
+            Self::SameCountry => "diplomacy_same_country",
+            Self::NoDiplomat => "diplomacy_no_diplomat",
+            Self::ReturnDateOutOfRange => "diplomacy_return_date_out_of_range",
+            Self::SubjectRestricted => "diplomacy_subject_restricted",
+            Self::AlreadyAllied => "diplomacy_already_allied",
+            Self::NotAllied => "diplomacy_not_allied",
+            Self::AlreadyHasAccess => "diplomacy_already_has_access",
+            Self::NoAccess => "diplomacy_no_access",
+            Self::AlreadyImproving => "diplomacy_already_improving",
+            Self::NotImproving => "diplomacy_not_improving",
+            Self::AlreadySubject => "diplomacy_already_subject",
+            Self::NotOverlord => "diplomacy_not_overlord",
+            Self::Refused => "diplomacy_refused",
+        }
+    }
+}

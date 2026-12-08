@@ -7,6 +7,7 @@ mod combat;
 mod command;
 mod country;
 pub mod debug;
+mod diplomacy;
 mod dirty;
 mod economy;
 pub mod events;
@@ -35,6 +36,11 @@ pub use combat::{
 pub use country::{Country, CourtPerson};
 
 pub use command::{Command, CommandError, CommandOutcome};
+pub use diplomacy::{
+    AcceptanceFactor, AcceptanceReason, BASE_DIPLOMATS, BASE_RELATION_SLOTS, DIPLOMAT_RETURN_DAYS,
+    DiplomacyError, DiplomacyState, DiplomatPool, DiplomatTask, DiplomaticAction, DiplomaticQuote,
+    OpinionModifier, OpinionModifierKind, SubjectKind, SubjectRelation,
+};
 pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
 pub use events::{EventKind, EventSink, EventType, SimulationEvent};

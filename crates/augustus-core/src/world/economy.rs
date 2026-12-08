@@ -24,6 +24,10 @@ impl CountryArmyCost {
     }
 }
 
+fn vassal_tribute(monthly_tax: Money) -> Money {
+    monthly_tax * Money::new(1, 1)
+}
+
 impl World {
     pub fn province_monthly_tax(&self, id: u32) -> Option<Money> {
         if !self.active_provinces.contains(&id) {
@@ -127,7 +131,17 @@ impl World {
 
     pub fn country_monthly_budget(&self, tag: &str) -> Option<MonthlyBudget> {
         self.country(tag)?;
-        Some(self.country_annual_budget(tag).monthly())
+        let mut budget = self.country_annual_budget(tag).monthly();
+        for (subject, overlord) in self.vassal_tribute_links(Some(tag)) {
+            if subject == tag {
+                budget.vassal_fee = vassal_tribute(budget.tax);
+            }
+            if overlord == tag {
+                budget.vassal_income +=
+                    vassal_tribute(self.country_annual_budget(subject).monthly().tax);
+            }
+        }
+        Some(budget)
     }
 
     fn add_province_income(
@@ -258,6 +272,29 @@ impl World {
         for (tag, country) in &mut self.countries {
             country.finances.settle(budgets[tag], date);
             self.change_log.country(D::TREASURY, tag);
+        }
+        let tributes: Vec<_> = self
+            .vassal_tribute_links(None)
+            .map(|(subject, overlord)| {
+                let tax = self.countries[subject]
+                    .finances
+                    .last_settlement()
+                    .expect("monthly finances settled")
+                    .tax;
+                (subject.to_owned(), overlord.to_owned(), vassal_tribute(tax))
+            })
+            .collect();
+        for (subject, overlord, tribute) in tributes {
+            self.countries
+                .get_mut(&subject)
+                .expect("known subject")
+                .finances
+                .settle_tribute(Money::ZERO, tribute);
+            self.countries
+                .get_mut(&overlord)
+                .expect("known overlord")
+                .finances
+                .settle_tribute(tribute, Money::ZERO);
         }
         budgets
     }
