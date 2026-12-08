@@ -18,6 +18,8 @@ use godot::{
     prelude::*,
 };
 
+use crate::error_text::BridgeCommandError;
+
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub(crate) struct AugustusSession {
@@ -477,6 +479,45 @@ impl AugustusSession {
             |simulation| simulation.clock().date(),
         );
         crate::construction::construction_info(world, id, self.player_country.as_deref(), date)
+    }
+
+    /// Commands always act on behalf of the active player.
+    #[func]
+    fn dispatch_command(&mut self, kind: GString, args: VarDictionary) -> VarDictionary {
+        let (Some(world), Some(simulation), Some(country)) =
+            (&mut self.world, &self.simulation, &self.player_country)
+        else {
+            return bridge_command_failure(BridgeCommandError::NotStarted);
+        };
+        let command = match parse_player_command(&kind.to_string(), country, |name| {
+            dispatch_arg(args.get(name)?)
+        }) {
+            Ok(command) => command,
+            Err(error) => return bridge_command_failure(error),
+        };
+        let outcome = match world
+            .state_mut()
+            .execute(command, simulation.clock().date())
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return command_response(
+                    false,
+                    error.error_code(),
+                    &crate::error_text::command(&error),
+                    VarDictionary::new(),
+                );
+            }
+        };
+        if world.state_mut().take_control_changed() {
+            self.refresh_political_texture();
+            self.refresh_owner_texture();
+        }
+        let mut payload = VarDictionary::new();
+        if let CommandOutcome::ArmySplit { new_army_id } = outcome {
+            payload.set("new_army_id", i64::from(new_army_id));
+        }
+        command_response(true, "", "", payload)
     }
 
     #[func]
@@ -1436,6 +1477,141 @@ impl AugustusSession {
     }
 }
 
+fn command_response(ok: bool, code: &str, message: &str, outcome: VarDictionary) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("ok", ok);
+    result.set("code", code);
+    result.set("message", message);
+    result.set("outcome", &outcome);
+    result
+}
+
+fn bridge_command_failure(error: BridgeCommandError) -> VarDictionary {
+    command_response(false, error.code(), &error.message(), VarDictionary::new())
+}
+
+#[derive(Clone)]
+enum DispatchArg {
+    Integer(i64),
+    Text(String),
+    IdList(Vec<i64>),
+}
+
+fn dispatch_arg(value: Variant) -> Option<DispatchArg> {
+    match value.get_type() {
+        VariantType::INT => Some(DispatchArg::Integer(value.to::<i64>())),
+        VariantType::STRING => Some(DispatchArg::Text(value.to::<GString>().to_string())),
+        VariantType::STRING_NAME => Some(DispatchArg::Text(value.to::<StringName>().to_string())),
+        VariantType::PACKED_INT64_ARRAY => {
+            Some(DispatchArg::IdList(value.to::<PackedInt64Array>().to_vec()))
+        }
+        VariantType::PACKED_INT32_ARRAY => Some(DispatchArg::IdList(
+            value
+                .to::<PackedInt32Array>()
+                .as_slice()
+                .iter()
+                .copied()
+                .map(i64::from)
+                .collect(),
+        )),
+        VariantType::ARRAY => value
+            .to::<VarArray>()
+            .iter_shared()
+            .map(|id| (id.get_type() == VariantType::INT).then(|| id.to::<i64>()))
+            .collect::<Option<Vec<_>>>()
+            .map(DispatchArg::IdList),
+        _ => None,
+    }
+}
+
+// Keep the command schema usable without a Godot process. The bridge only reads the fields used
+// by the selected command, and the active country always comes from the session.
+fn parse_player_command(
+    kind: &str,
+    country: &str,
+    get: impl Fn(&str) -> Option<DispatchArg>,
+) -> Result<Command, BridgeCommandError> {
+    use BridgeCommandError::InvalidArgument;
+
+    let integer = |name, alias: Option<&str>| match get(name).or_else(|| alias.and_then(&get)) {
+        Some(DispatchArg::Integer(value)) => Ok(value),
+        _ => Err(InvalidArgument(name)),
+    };
+    let id = |name, alias| u32::try_from(integer(name, alias)?).map_err(|_| InvalidArgument(name));
+    let text = |name, alias: Option<&str>| match get(name).or_else(|| alias.and_then(&get)) {
+        Some(DispatchArg::Text(value)) if !value.trim().is_empty() => Ok(value),
+        _ => Err(InvalidArgument(name)),
+    };
+    let list = |name| match get(name) {
+        Some(DispatchArg::IdList(values)) => Ok(values),
+        _ => Err(InvalidArgument(name)),
+    };
+    let country = country.to_owned();
+    let province = || id("province_id", Some("province"));
+    let army = || id("army_id", None);
+    Ok(match kind {
+        "start_construction" => Command::StartConstruction {
+            country,
+            province: province()?,
+            building: text("building", None)?,
+        },
+        "start_recruitment" => Command::StartRecruitment {
+            country,
+            province: province()?,
+            kind: crate::military::parse_unit_kind(&text("kind", None)?)
+                .ok_or(InvalidArgument("kind"))?,
+        },
+        "cancel_recruitment" => Command::CancelRecruitment {
+            country,
+            province: province()?,
+            order_id: u64::from(id("order_id", None)?),
+        },
+        "move_army" => Command::MoveArmy {
+            country,
+            army_id: army()?,
+            destination: id("destination", None)?,
+        },
+        "stop_army" => Command::StopArmy {
+            country,
+            army_id: army()?,
+        },
+        "retreat_army" => Command::RetreatArmy {
+            country,
+            army_id: army()?,
+        },
+        "merge_armies" => Command::MergeArmies {
+            country,
+            target: id("target", None)?,
+            sources: list("sources")?
+                .into_iter()
+                .map(u32::try_from)
+                .collect::<Result<_, _>>()
+                .map_err(|_| InvalidArgument("sources"))?,
+        },
+        "split_army" => Command::SplitArmy {
+            country,
+            army_id: army()?,
+            count: usize::try_from(integer("count", None)?)
+                .map_err(|_| InvalidArgument("count"))?,
+        },
+        "disband_army" => Command::DisbandArmy {
+            country,
+            army_id: army()?,
+        },
+        "declare_war" => Command::DeclareWar {
+            attacker: country,
+            defender: text("defender", Some("tag"))?,
+        },
+        "make_peace" => Command::MakePeace {
+            proposer: country,
+            target: text("target", Some("tag"))?,
+            provinces: crate::map_renderer::normalize_dirty_provinces(&list("provinces")?)
+                .ok_or(InvalidArgument("provinces"))?,
+        },
+        _ => return Err(BridgeCommandError::UnknownCommand),
+    })
+}
+
 fn province_ids(values: &PackedInt64Array) -> Option<Vec<u32>> {
     crate::map_renderer::normalize_dirty_provinces(values.as_slice())
 }
@@ -1560,4 +1736,170 @@ fn expand_palette(world: &OpeningWorld, table: HashMap<u32, [u8; 4]>) -> Vec<u8>
         out.extend_from_slice(&colors[id as usize]);
     }
     out
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::{BridgeCommandError, Command, DispatchArg, parse_player_command};
+    use crate::military::parse_unit_kind;
+
+    use DispatchArg::{IdList, Integer, Text};
+
+    fn parse(kind: &str, args: &[(&str, DispatchArg)]) -> Result<Command, BridgeCommandError> {
+        parse_player_command(kind, "FRA", |name| {
+            args.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.clone())
+        })
+    }
+
+    #[test]
+    fn decodes_province_commands_for_the_active_country() {
+        let args = [
+            ("province_id", Integer(13)),
+            ("building", Text("temple".into())),
+            ("kind", Text("infantry".into())),
+            ("order_id", Integer(11)),
+            ("country", Text("ENG".into())),
+        ];
+        assert_eq!(
+            parse("start_construction", &args),
+            Ok(Command::StartConstruction {
+                country: "FRA".into(),
+                province: 13,
+                building: "temple".into(),
+            })
+        );
+        assert_eq!(
+            parse("start_recruitment", &args),
+            Ok(Command::StartRecruitment {
+                country: "FRA".into(),
+                province: 13,
+                kind: parse_unit_kind("infantry").unwrap(),
+            })
+        );
+        assert_eq!(
+            parse("cancel_recruitment", &args),
+            Ok(Command::CancelRecruitment {
+                country: "FRA".into(),
+                province: 13,
+                order_id: 11,
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_movement_and_organization_commands() {
+        let args = [
+            ("army_id", Integer(3)),
+            ("destination", Integer(9)),
+            ("target", Integer(3)),
+            ("sources", IdList(vec![7, 4])),
+            ("count", Integer(2)),
+        ];
+        let country = "FRA".to_owned();
+        for (kind, expected) in [
+            (
+                "move_army",
+                Command::MoveArmy {
+                    country: country.clone(),
+                    army_id: 3,
+                    destination: 9,
+                },
+            ),
+            (
+                "stop_army",
+                Command::StopArmy {
+                    country: country.clone(),
+                    army_id: 3,
+                },
+            ),
+            (
+                "retreat_army",
+                Command::RetreatArmy {
+                    country: country.clone(),
+                    army_id: 3,
+                },
+            ),
+            (
+                "merge_armies",
+                Command::MergeArmies {
+                    country: country.clone(),
+                    target: 3,
+                    sources: vec![7, 4],
+                },
+            ),
+            (
+                "split_army",
+                Command::SplitArmy {
+                    country: country.clone(),
+                    army_id: 3,
+                    count: 2,
+                },
+            ),
+            (
+                "disband_army",
+                Command::DisbandArmy {
+                    country,
+                    army_id: 3,
+                },
+            ),
+        ] {
+            assert_eq!(parse(kind, &args), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn decodes_diplomacy_with_canonical_cession_ids() {
+        let args = [
+            ("tag", Text("ENG".into())),
+            ("provinces", IdList(vec![7, 4, 7])),
+        ];
+        assert_eq!(
+            parse("declare_war", &args),
+            Ok(Command::DeclareWar {
+                attacker: "FRA".into(),
+                defender: "ENG".into(),
+            })
+        );
+        assert_eq!(
+            parse("make_peace", &args),
+            Ok(Command::MakePeace {
+                proposer: "FRA".into(),
+                target: "ENG".into(),
+                provinces: vec![4, 7],
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_commands_and_invalid_arguments() {
+        use BridgeCommandError::{InvalidArgument, UnknownCommand};
+        assert_eq!(parse("teleport_army", &[]), Err(UnknownCommand));
+        assert_eq!(parse("move_army", &[]), Err(InvalidArgument("army_id")));
+        for value in [
+            Integer(-1),
+            Integer(i64::from(u32::MAX) + 1),
+            Text("1".into()),
+        ] {
+            assert_eq!(
+                parse("stop_army", &[("army_id", value)]),
+                Err(InvalidArgument("army_id"))
+            );
+        }
+        assert_eq!(
+            parse(
+                "merge_armies",
+                &[("target", Integer(1)), ("sources", IdList(vec![-1]))]
+            ),
+            Err(InvalidArgument("sources"))
+        );
+        assert_eq!(
+            parse(
+                "start_recruitment",
+                &[("province", Integer(1)), ("kind", Text("invalid".into()))]
+            ),
+            Err(InvalidArgument("kind"))
+        );
+    }
 }

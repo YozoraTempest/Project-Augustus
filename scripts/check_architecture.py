@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce the M0 architecture boundaries for Project Augustus."""
+"""Enforce the architecture boundaries for Project Augustus."""
 
 from __future__ import annotations
 
@@ -43,6 +43,88 @@ ASSET_RE = re.compile(
     re.IGNORECASE,
 )
 FORBIDDEN_SYMBOL_RE = re.compile(r"AugustusMap|gui_placeholders")
+
+
+GD_STRING = r'''"""[\s\S]*?"""|\x27\x27\x27[\s\S]*?\x27\x27\x27|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*' '''.strip()
+GD_TOKEN_RE = re.compile(
+    r"#[^\n]*"
+    rf"|(?P<lookup>\bget_node(?:_or_null)?\s*\(\s*\^?(?:{GD_STRING}))"
+    rf"|(?P<shortcut>\$(?:{GD_STRING}|[\w.]+(?:/[\w.]+)*))"
+    rf"|(?:{GD_STRING})"
+)
+RUST_LITERAL_RE = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"')
+RUST_DATA_RE = re.compile(r"\b(enum|struct)\s+(?:r#)?\w+[^;{]*\{")
+RUST_MEMBER_RE = re.compile(
+    r"(?<=[{,])\s*(?:#\[[^\]]*\]\s*)*"
+    r"(?:pub(?:\([^)]*\))?\s+)?(?:r#)?([A-Za-z_]\w*)\s*(?=[:({,}=])"
+)
+UI_MEMBER_RE = re.compile(r"(?:^|_)(?:tooltip|bbcode|sprite|texture_path)(?:_|$)")
+
+
+def mask(text: str) -> str:
+    return re.sub(r"[^\n]", " ", text)
+
+
+def binder_violations(text: str) -> list[tuple[int, int]]:
+    r'''Find deep paths and node disposal in for-loop bodies.
+
+    >>> binder_violations('get_node("Panel/Title")\n$"A/B"\nget_node_or_null("A/B/C")')
+    [(1, 7), (2, 7), (3, 7)]
+    >>> binder_violations('get_node("Panel")\n$Panel\n# $A/B/C\nprint("$A/B")')
+    []
+    >>> binder_violations('for row in rows:\n\tif keep:\n\t\tcontinue\n\trow.queue_free()\nother.queue_free()')
+    [(4, 8)]
+    >>> binder_violations('for row in rows: row.queue_free()\nfor i in ids:\n    host.get_child(i).queue_free()')
+    [(1, 8), (3, 8)]
+    '''
+    violations = []
+
+    def check_path(match: re.Match[str]) -> str:
+        if match.lastgroup and "/" in match[0]:
+            violations.append((text.count("\n", 0, match.start()) + 1, 7))
+        return mask(match[0])
+
+    code = GD_TOKEN_RE.sub(check_path, text)
+    loop_indents = []
+    for number, line in enumerate(code.splitlines(), 1):
+        statement = line.lstrip()
+        if not statement:
+            continue
+        indent = len(line) - len(statement)
+        while loop_indents and indent <= loop_indents[-1]:
+            loop_indents.pop()
+        if re.match(r"for\s+\w+\s+in\b", statement):
+            loop_indents.append(indent)
+        if loop_indents and re.search(r"\.\s*queue_free\s*\(", statement):
+            violations.append((number, 8))
+    return sorted(violations)
+
+
+def core_ui_members(text: str) -> Iterable[tuple[int, str]]:
+    r'''Find UI names in named fields or enum variants, outside comments and strings.
+
+    >>> list(core_ui_members('struct Card { pub tooltip: String, sprite_name: String }\nenum Display { BBCode(String), Entry { texture_path: String } }'))
+    [(1, 'tooltip'), (1, 'sprite_name'), (2, 'BBCode'), (2, 'texture_path')]
+    >>> list(core_ui_members('enum Outcome { Applied }\nfn render() { let tooltip = "sprite"; }\n// struct Draft { tooltip: String }'))
+    []
+    '''
+    code = RUST_LITERAL_RE.sub(lambda match: mask(match[0]), text)
+    for declaration in RUST_DATA_RE.finditer(code):
+        depth = 1
+        start = declaration.end() - 1
+        end = len(code)
+        for brace in re.finditer(r"[{}]", code[start + 1 :]):
+            depth += 1 if brace[0] == "{" else -1
+            if not depth:
+                end = start + 1 + brace.start()
+                break
+        for member in RUST_MEMBER_RE.finditer(code, start, end + 1):
+            name = member[1]
+            if declaration[1] == "struct" and code[member.end()] != ":":
+                continue
+            snake_case = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower()
+            if UI_MEMBER_RE.search(snake_case):
+                yield code.count("\n", 0, member.start(1)) + 1, name
 
 
 def rel(path: Path) -> str:
@@ -152,12 +234,27 @@ def check_file_access(errors: list[str]) -> int:
     return checked
 
 
+def check_binder_rules(errors: list[str]) -> int:
+    files = iter_files("godot/scenes/game/binders", {".gd"})
+    for path in files:
+        for number, rule in binder_violations(read_text(path)):
+            message = (
+                "use UiView names instead of deep node paths" if rule == 7
+                else "use UiView.bind_keyed_list instead of freeing nodes in a for loop"
+            )
+            errors.append(f"{rel(path)}:{number}: rule {rule}: {message}")
+    return len(files)
+
+
 def check_core_purity(errors: list[str]) -> int:
     files = iter_files("crates/augustus-core/src", {".rs"})
     checked = 0
     for path in files:
         checked += 1
-        lines = code_lines_without_comments(read_text(path))
+        text = read_text(path)
+        for number, name in core_ui_members(text):
+            errors.append(f"{rel(path)}:{number}: rule 10: UI member {name!r} in augustus-core")
+        lines = code_lines_without_comments(text)
         for number, line in enumerate(lines, 1):
             if CJK_RE.search(line):
                 errors.append(f"{rel(path)}:{number}: CJK text in augustus-core code")
@@ -200,7 +297,8 @@ def main() -> int:
         "forbidden paths": check_forbidden_paths(errors),
         "orphan scripts": check_orphan_gameplay_scripts(errors),
         "FileAccess rules": check_file_access(errors),
-        "core purity": check_core_purity(errors),
+        "Binder rules 7/8": check_binder_rules(errors),
+        "core purity (rule 10)": check_core_purity(errors),
         "country_select limit": check_country_select_limit(errors),
         "retired symbols": check_retired_symbols(errors),
     }

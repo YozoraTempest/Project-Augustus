@@ -13,6 +13,7 @@ var source_file := ""
 var responsive := false
 var focus: Control
 var view: UiView
+var font_cache := ASSETS_SCRIPT.new()
 var diagnostics: UiDiagnostics
 var _conditional: Array[Control] = []
 var _dynamic_overlays: Dictionary = {}
@@ -20,7 +21,11 @@ var _dynamic_overlays: Dictionary = {}
 func _init() -> void:
 	diagnostics = DIAGNOSTICS_SCRIPT.new()
 
-func open(directory: String, relative: String, backend: AugustusAssetBridge) -> bool:
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE and view != null:
+		view.release_templates()
+
+func open(directory: String, relative: String, backend: AugustusAssetBridge, shared_cache: UiFontCache = null) -> bool:
 	source_file = relative
 	focus = self
 	set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -37,9 +42,17 @@ func open(directory: String, relative: String, backend: AugustusAssetBridge) -> 
 	var parsed: Variant = JSON.parse_string(str(loaded.get("json", "")))
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return false
-	var assets := ASSETS_SCRIPT.new(backend)
+	if shared_cache == null:
+		var scene_tree := Engine.get_main_loop() as SceneTree
+		var game_session := scene_tree.root.get_node_or_null("GameSession") if scene_tree != null else null
+		if game_session != null:
+			shared_cache = game_session.ui_font_cache
+	font_cache = shared_cache if shared_cache != null and shared_cache.backend == backend else ASSETS_SCRIPT.new(backend)
+	font_cache.use_directory(directory)
+	if view != null:
+		view.release_templates()
 	var builder := BUILDER_SCRIPT.new()
-	builder.assets = assets
+	builder.assets = font_cache
 	builder.plain_windows = true
 	builder.baseline_layout = relative in ["interface/frontend.gui", "interface/topbar.gui", "interface/load_screen.gui"]
 	builder.responsive_layout = responsive

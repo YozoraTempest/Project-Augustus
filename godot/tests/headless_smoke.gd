@@ -21,7 +21,9 @@ func _init() -> void:
 func _run() -> void:
 	_check_core_scenes()
 	_check_game_contract()
-	await _check_declarative_runtime()
+	_check_dispatch_contract()
+	_check_runtime_cache()
+	_expect(await _check_declarative_runtime() == true, "declarative runtime assertions ran to completion")
 	await _check_binder_fallbacks()
 	if _failures.is_empty():
 		print("[HEADLESS_SMOKE] PASS")
@@ -98,7 +100,37 @@ func _check_game_contract() -> void:
 	game.free()
 
 
-func _check_declarative_runtime() -> void:
+func _check_dispatch_contract() -> void:
+	var game_session := root.get_node("GameSession")
+	var expected := {"ok": false, "code": "session.not_started", "message": "请先开始游戏", "outcome": {}}
+	var from_autoload: Dictionary = game_session.dispatch_command("move_army")
+	var from_bridge: Dictionary = game_session.session.dispatch_command("move_army", {})
+	_expect(from_autoload == expected, "GameSession dispatch reports the typed not-started result")
+	_expect(from_bridge == expected, "AugustusSession dispatch reports the same result contract")
+	_expect(game_session.ui_font_cache.backend == game_session.assets, "GameSession owns a cache for its asset bridge")
+
+
+func _check_runtime_cache() -> void:
+	var game_session := root.get_node("GameSession")
+	var directory := ProjectSettings.globalize_path("res://ui/eu4/shell")
+	var topbar := UiRuntime.new()
+	var province := UiRuntime.new()
+	var isolated := UiRuntime.new()
+	var independent_bridge := AugustusAssetBridge.new()
+	root.add_child(topbar)
+	root.add_child(province)
+	root.add_child(isolated)
+	_expect(topbar.open(directory, "interface/topbar.gui", game_session.assets), "legacy open builds a window using the session assets")
+	_expect(province.open(directory, "interface/province.gui", game_session.assets, game_session.ui_font_cache), "open accepts the explicit session cache")
+	_expect(topbar.font_cache == game_session.ui_font_cache and province.font_cache == topbar.font_cache, "both versions of open share the cache")
+	_expect(isolated.open(directory, "interface/topbar.gui", independent_bridge, game_session.ui_font_cache), "open supports an independent asset bridge")
+	_expect(isolated.font_cache != game_session.ui_font_cache and isolated.font_cache.backend == independent_bridge, "open does not reuse another asset bridge's cache")
+	topbar.free()
+	province.free()
+	isolated.free()
+
+
+func _check_declarative_runtime() -> bool:
 	var runtime := UiRuntime.new()
 	root.add_child(runtime)
 	var fixture := Control.new()
@@ -120,6 +152,7 @@ func _check_declarative_runtime() -> void:
 	list.add_child(item_host)
 	var template := Button.new()
 	template.set_meta("eu4_name", "bookmark_entry")
+	template.text = "Inline template"
 	item_host.add_child(template)
 	fixture.add_child(list)
 	var overlap := VBoxContainer.new()
@@ -146,17 +179,81 @@ func _check_declarative_runtime() -> void:
 	runtime.view = UiView.new(runtime, diagnostics)
 	var view := runtime.view
 
-	view.set_text("text_manpower", "100")
+	view.set_text_any(["manpower_missing", "text_manpower"], "100", Color.GREEN)
+	_expect(text_manpower.text == "100", "UiView resolves text aliases in order")
+	# Reapplying the same data must leave the control untouched.
+	text_manpower.text = "unchanged by the binder"
+	text_manpower.add_theme_color_override("font_color", Color.BLUE)
+	view.set_text("text_manpower", "100", Color.GREEN)
+	_expect(text_manpower.text == "unchanged by the binder" and text_manpower.get_theme_color("font_color") == Color.BLUE, "UiView skips unchanged text and color writes")
+	view.set_text("text_manpower", "100", Color.RED)
+	_expect(text_manpower.text == "100" and text_manpower.get_theme_color("font_color") == Color.RED, "UiView applies a changed color with the same text")
+	view.set_tooltip_any(["gold_missing", "icon_gold"], "Gold")
+	_expect(sprite.tooltip_text == "Gold", "UiView supports tooltip aliases")
+	view.set_sprite_frame_any(["gold_missing", "icon_gold"], 2)
+	var frame := sprite.texture as AtlasTexture
+	view.set_sprite_frame("icon_gold", 2)
+	_expect(frame != null and sprite.texture == frame, "UiView skips an unchanged sprite frame")
+	view.set_sprite_frame("icon_gold", 1)
+	view.set_sprite_frame("icon_gold", 2)
+	_expect(sprite.texture == frame, "UiView reuses a previously assigned AtlasTexture")
+	var other_runtime := UiRuntime.new()
+	other_runtime.font_cache = runtime.font_cache
+	var other_sprite := sprite.duplicate(0) as TextureRect
+	other_sprite.remove_meta("_ui_view_frame")
+	other_runtime.add_child(other_sprite)
+	var other_view := UiView.new(other_runtime)
+	other_view.set_sprite_frame("icon_gold", 2)
+	_expect(other_sprite.texture == frame, "windows using the same asset cache share AtlasTextures")
+	other_runtime.free()
 	view.set_visible("text_manpower", true)
 	view.set_disabled("play_button", false)
-	view.set_sprite_frame("icon_gold", 2)
-	view.bind_button("play_button", func() -> void: pass)
+	var callback := func() -> void: pass
+	view.bind_button_any(["play_missing", "play_button"], callback)
+	view.bind_button("play_button", callback)
+	_expect(play_button.pressed.get_connections().size() == 1, "UiView connects the same button callback only once")
+	var added := Label.new()
+	added.set_meta("eu4_name", "new_slot")
+	fixture.add_child(added)
+	_expect(view.get_control("new_slot") == added, "UiView indexes a new descendant")
+	fixture.remove_child(added)
+	_expect(view.get_control("new_slot") == null, "UiView forgets a detached descendant")
+	added.free()
 	view.bind_checkbox("checkbox", func(_pressed: bool) -> void: pass)
-	view.bind_list("bookmarks_list", "bookmark_entry", [{"name": "1444"}], func(_row: Control, _item: Dictionary) -> void: pass)
+	var bind_row := func(row: Control, item: Dictionary, is_new: bool) -> void:
+		_expect(row is Button, "UiView clones the inline Button template")
+		_expect(is_new == (item.get("new", false) == true), "UiView reports new and retained rows")
+		(row as Button).text = item.id
+	view.bind_keyed_list("bookmarks_list", "bookmark_entry", [{"id": "A", "new": true}, {"id": "B", "new": true}], "id", bind_row)
+	var row_a := item_host.get_child(0)
+	var row_b := item_host.get_child(1)
+	await process_frame
+	view.bind_keyed_list("bookmarks_list", "bookmark_entry", [{"id": "B"}, {"id": "A"}], "id", bind_row)
+	_expect(item_host.get_child(0) == row_b and item_host.get_child(1) == row_a, "keyed rows keep their instances when reordered")
+	await process_frame
+	view.bind_keyed_list("bookmarks_list", "bookmark_entry", [{"id": "B"}, {"id": "C", "new": true}], "id", bind_row)
+	_expect(is_instance_valid(template) and template.get_parent() == null, "the inline template survives three list refreshes")
+	_expect(item_host.get_child(0) == row_b and (item_host.get_child(1) as Button).text == "C", "keyed refresh keeps retained rows and inserts cloned rows")
+	await process_frame
+	_expect(not is_instance_valid(row_a), "keyed refresh frees removed rows")
+	var legacy := func(row: Control, _item: Dictionary) -> void:
+		_expect(row is Button and (row as Button).text == "Inline template", "legacy bind_list still clones the inline template")
+	view.bind_list("bookmarks_list", "bookmark_entry", [{}], legacy)
+	await process_frame
+	view.bind_list("bookmarks_list", "bookmark_entry", [{}], legacy)
+	runtime.show_window("external_entry")
+	_expect(view.get_control("text_manpower") == null, "changing the focused window invalidates the UiView index")
 	view.root = fixture
-	view.bind_list("bookmarks_list", "external_entry", [{"name": "1453"}], func(row: Control, _item: Dictionary) -> void:
+	var bind_external := func(row: Control, item: Dictionary) -> void:
 		_expect(row is Button and row.text == detached_template.text, "UiView binds list rows from runtime templates")
+		(row as Button).text = item.id
+	view.bind_keyed_list("bookmarks_list", "external_entry", [{"id": "1453"}], "id", bind_external)
+	var external_row := item_host.get_child(0)
+	view.bind_keyed_list("bookmarks_list", "external_entry", [{"id": "1492"}, {"id": "1453"}], "id", func(row: Control, item: Dictionary) -> void:
+		if item.id == "1492":
+			bind_external.call(row, item)
 	)
+	_expect(item_host.get_child(1) == external_row and detached_template.get_parent() == runtime, "keyed lists retain top-level rows without capturing template copies")
 	view.bind_overlapping("overlap_host", [{"id": 1}], func(_row: Control, _item: Dictionary) -> void: pass)
 	view.set_text("text_gold", "—")
 	view.set_text("text_gold", "—")
@@ -186,6 +283,8 @@ func _check_declarative_runtime() -> void:
 	_expect(not runtime.dynamic_overlays().has("smoke_overlay"), "dynamic overlay unregisters")
 	runtime.queue_free()
 	await process_frame
+	_expect(not is_instance_valid(template), "freeing UiRuntime releases its detached list template while the view is retained")
+	return true
 
 
 func _check_binder_fallbacks() -> void:
