@@ -97,7 +97,7 @@ func dispose() -> void:
 	_host = null
 	_scroll = null
 
-func _reconcile(entries: Dictionary, binder: Callable) -> void:
+func _reconcile(entries: Dictionary, binder: Callable, start_index := -1) -> void:
 	for key: Variant in _rows.keys():
 		if not entries.has(key):
 			var row: Control = _rows[key].row
@@ -115,13 +115,14 @@ func _reconcile(entries: Dictionary, binder: Callable) -> void:
 		var row: Control = _checkout() if is_new else previous.row
 		if row.get_index() != position:
 			_host.move_child(row, position)
+		var row_index := start_index + position - 1 if mode == Mode.VIRTUAL else -1
 		position += 1
-		if is_new or version == null or previous.version != version:
+		if is_new or version == null or previous.version != version or previous.index != row_index:
 			if arity == 3:
-				binder.call(row, item, key if mode == Mode.VIRTUAL else is_new)
+				binder.call(row, item, row_index if mode == Mode.VIRTUAL else is_new)
 			elif arity == 2:
 				binder.call(row, item)
-		_rows[key] = {"row": row, "version": version}
+		_rows[key] = {"row": row, "version": version, "index": row_index}
 
 func _checkout() -> Control:
 	var row := _pool.take()
@@ -200,10 +201,15 @@ func _update_window() -> void:
 	var items: Array = _fetch.call(start, end - start) if end > start else []
 	var entries := {}
 	for index in items.size():
-		entries[start + index] = items[index]
+		var item: Variant = items[index]
+		var key: Variant = item.get("id", item.get("key")) if item is Dictionary else null
+		# Positional providers remain usable. A tagged positional key cannot alias a scalar ID.
+		if key == null or entries.has(key):
+			key = ["index", start + index]
+		entries[key] = item
 	_top.custom_minimum_size.y = start * _row_height
 	_bottom.custom_minimum_size.y = (_total_count - start - items.size()) * _row_height
-	_reconcile(entries, _bind_row)
+	_reconcile(entries, _bind_row, start)
 	for entry: Dictionary in _rows.values():
 		if entry.row.custom_minimum_size.y != _row_height:
 			entry.row.custom_minimum_size.y = _row_height

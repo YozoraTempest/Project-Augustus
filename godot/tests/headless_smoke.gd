@@ -503,14 +503,18 @@ func _check_virtual_ui() -> void:
 	plain.hide()
 	var scroll := view.get_control("ledger") as ScrollContainer
 	var requests: Array[Vector2i] = []
+	var swap_first_visible := [false]
 	var fetch := func(start: int, count: int) -> Array:
 		requests.append(Vector2i(start, count))
 		var items: Array = []
 		for index in range(start, start + count):
-			items.append({"id": index, "_ver": 0})
+			var id := index
+			if swap_first_visible[0] and index in [3980, 3981]:
+				id = 7961 - index
+			items.append({"id": id, "_ver": 0})
 		return items
 	var bind := func(row: Control, item: Dictionary, index: int) -> void:
-		(row as Button).text = str(index) if index == item.id else "wrong index"
+		(row as Button).text = "%d:%d" % [index, item.id]
 	view.bind_virtual_list("ledger", "line", 4000, 28.0, fetch, bind)
 	await process_frame
 	await process_frame
@@ -523,9 +527,14 @@ func _check_virtual_ui() -> void:
 		scroll.scroll_vertical = index * 28
 		await process_frame
 		_expect(controller.first_visible_index() == index and requests.back().x == index - 3, "virtual scrolling to %d fetches from the correct overscan boundary" % index)
-		_expect((host.get_child(4) as Button).text == str(index), "virtual scrolling to %d rebinds the first visible row" % index)
+		_expect((host.get_child(4) as Button).text == "%d:%d" % [index, index], "virtual scrolling to %d rebinds the first visible row" % index)
 		_expect(controller.pool_stats().active <= 35 and controller.pool_stats().total_created <= 35,
 			"virtual scrolling to %d stays within the physical row budget" % index)
+	var old_first_visible := host.get_child(4) as Button
+	swap_first_visible[0] = true
+	view.bind_virtual_list("ledger", "line", 4000, 28.0, fetch, bind)
+	_expect(host.get_child(5) == old_first_visible and old_first_visible.text == "3981:3980",
+		"reordered virtual data preserves the keyed row and rebinds its changed index")
 	_expect(controller.pool_stats().reused > 0, "virtual list reuses rows across disjoint windows")
 	runtime.free()
 	_expect(Node.get_orphan_node_ids().size() == orphan_count, "destroying the virtual list frees its pool and templates")
