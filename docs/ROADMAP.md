@@ -1,7 +1,7 @@
 # Project Augustus 分阶段路线图（Roadmap M0–M3）
 
 > **文档状态**：正式基线（v1.0）
-> **配合规范**：架构约束见 [ARCHITECTURE.md](./ARCHITECTURE.md)；M0 原子拆解见 [M0_PLAN.md](./M0_PLAN.md)。
+> **配合规范**：架构约束见 [ARCHITECTURE.md](./ARCHITECTURE.md)；M0 原子拆解见 [M0_PLAN.md](./M0_PLAN.md)；M1 工程拆解见 [M1_PLAN.md](./M1_PLAN.md)。
 > **总体节拍**：**先止血恢复对局可玩性与架构边界（M0） → 打通内政与经济闭环（M1） → 补齐外交/海陆军事/发展差异化深度（M2） → 抽离独立 `augustus-engine` 并开放完整 Mod 与脚本生态（M3）**。
 
 ---
@@ -64,7 +64,7 @@ flowchart LR
 
 ## M1：内政与经济闭环（最小可玩大战略循环）
 
-局内 UI 按 [响应式 UI RFC §7.2 的五条 M1 防返工铁律](./RFC_REACTIVE_UI.md#72-m1-阶段-ui--binder-编写防返工铁律可直接派发给-m1-codex-worker)交付薄 Binder，为 M1.5 迁移保留稳定的绑定与命令接口。
+详细工作包拆解、波次并行计划与已锁定设计决策见 [M1 工程拆解计划（M1_PLAN.md）](./M1_PLAN.md)；局内 UI 按 [响应式 UI RFC §7.2 的五条 M1 防返工铁律](./RFC_REACTIVE_UI.md#72-m1-阶段-ui--binder-编写防返工铁律可直接派发给-m1-codex-worker)交付薄 Binder，为 M1.5 迁移保留稳定的绑定与命令接口。
 
 ### 1. 目标
 在 M0 稳固基线上，将“纯陆战沙盒”升级为**有资源取舍、有和平期建设与战时财政博弈、可稳定连玩数十年的最小完整大战略游戏闭环**。

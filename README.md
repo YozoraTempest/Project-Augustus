@@ -25,4 +25,5 @@ cargo run --locked -- --version
 - [参与贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md)
 - [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)
 - [分阶段路线图（docs/ROADMAP.md）](docs/ROADMAP.md)
+- [M1 工程拆解计划（docs/M1_PLAN.md）](docs/M1_PLAN.md)
 - [响应式声明式 UI RFC（docs/RFC_REACTIVE_UI.md）](docs/RFC_REACTIVE_UI.md)
