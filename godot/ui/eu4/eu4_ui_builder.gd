@@ -4,6 +4,7 @@ extends RefCounted
 signal action_requested(eu4_name: String, properties: Dictionary)
 
 var assets
+var positions := {}
 var diagnostics: PackedStringArray = PackedStringArray()
 # 主菜单的窗口本身没有底图，不能再铺一层占位色块。
 var plain_windows := false
@@ -45,6 +46,10 @@ func _collect_named(node: Dictionary, window_name: String, matches: Array) -> vo
 
 
 func _build_node(data: Dictionary, parent: Control) -> Control:
+	if _string(data.get("type_key")).to_lower() == "positiontype":
+		var point: Variant = data.get("position")
+		positions[_string(data.get("name"))] = Vector2(_axis(point, "x"), _axis(point, "y"))
+		return null
 	var kind := str(data.get("kind", ""))
 	var control: Control = null
 	match kind:
@@ -80,6 +85,10 @@ func _build_node(data: Dictionary, parent: Control) -> Control:
 		control.set_meta("alignment", _string(data.get("format")).to_lower())
 	_apply_meta(control, data)
 	_apply_geometry(control, data, parent)
+<<<<<<< Updated upstream:godot/ui/eu4/eu4_ui_builder.gd
+=======
+	control.clip_contents = control is ScrollContainer or data.get("clipping", false) == true
+>>>>>>> Stashed changes:godot/ui/runtime/ui_builder.gd
 	if data.get("dont_render") == true:
 		control.visible = false
 	if data.get("always_transparent") == true:
@@ -138,8 +147,13 @@ func _text(data: Dictionary) -> RichTextLabel:
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.add_theme_font_size_override("normal_font_size", _font_size(str(data.get("font", ""))))
 	_attach_bitmap_font(label, str(data.get("font", "")))
+<<<<<<< Updated upstream:godot/ui/eu4/eu4_ui_builder.gd
 	label.add_theme_color_override("default_color", Color(0.95, 0.91, 0.82))
 	label.text = _display_text(data, false)
+=======
+	label.add_theme_color_override("default_color", Color.WHITE)
+	label.text = _to_bbcode(_display_text(data, false))
+>>>>>>> Stashed changes:godot/ui/runtime/ui_builder.gd
 	if baseline_layout:
 		# 行顶对齐字盒顶，字形再按基线落下。写了居中才在字盒宽度里居中。
 		label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
@@ -155,7 +169,9 @@ func _button(data: Dictionary) -> Button:
 		# buttonText 留在按钮底图里。旁边的文本框仍是单独的控件，不挪到按钮上。
 		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	button.tooltip_text = _localise(_string(data.get("tooltip")))
-	var button_font := str(data.get("button_font", data.get("font", "")))
+	var button_font := _string(data.get("button_font"))
+	if button_font.is_empty():
+		button_font = _string(data.get("font"))
 	button.add_theme_font_size_override("font_size", _font_size(button_font))
 	_attach_bitmap_font(button, button_font)
 	var sprite := _sprite_name(data)
@@ -177,10 +193,55 @@ func _button(data: Dictionary) -> Button:
 	var properties := _property_map(data.get("properties", []))
 	var eu4_name := _string(data.get("name"))
 	button.set_meta("eu4_sprite", sprite)
+<<<<<<< Updated upstream:godot/ui/eu4/eu4_ui_builder.gd
+=======
+	button.set_meta("eu4_sprite_sheet", _full_texture(sprite))
+	button.set_meta("eu4_sprite_frames", _sprite_frames(sprite, button))
+	button.set_meta("eu4_shortcut", _string(data.get("shortcut")))
+>>>>>>> Stashed changes:godot/ui/runtime/ui_builder.gd
 	button.pressed.connect(func() -> void: action_requested.emit(eu4_name, properties))
 	return button
 
 
+<<<<<<< Updated upstream:godot/ui/eu4/eu4_ui_builder.gd
+=======
+func _checkbox(data: Dictionary) -> CheckButton:
+	var checkbox := CheckButton.new()
+	checkbox.text = _display_text(data, true)
+	checkbox.tooltip_text = _localise(_string(data.get("tooltip")))
+	var sprite := _sprite_name(data)
+	var texture := _full_texture(sprite)
+	if texture != null:
+		checkbox.icon = _placed_texture(sprite, 1)
+		checkbox.expand_icon = true
+		checkbox.set_meta("eu4_sprite_sheet", texture)
+		checkbox.set_meta("eu4_sprite_frames", _sprite_frames(sprite, checkbox))
+	checkbox.toggled.connect(func(pressed: bool) -> void:
+		if texture != null:
+			checkbox.icon = _placed_texture(sprite, 2 if pressed else 1)
+		var properties := _property_map(data.get("properties", []))
+		properties["checked"] = pressed
+		action_requested.emit(_string(data.get("name")), properties)
+	)
+	return checkbox
+
+func _grid(data: Dictionary) -> GridContainer:
+	var grid := GridContainer.new()
+	grid.columns = maxi(int(_scalar(data.get("max_slots_horizontal"))), 1)
+	grid.add_theme_constant_override("h_separation", int(_scalar(data.get("spacing"))))
+	grid.add_theme_constant_override("v_separation", int(_scalar(data.get("spacing"))))
+	return grid
+
+func _overlapping(data: Dictionary) -> HBoxContainer:
+	var box := HBoxContainer.new()
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_theme_constant_override("separation", int(_scalar(data.get("spacing"))))
+	return box
+
+func _scrollbar(_data: Dictionary) -> UiScrollbar:
+	return preload("res://ui/runtime/ui_scrollbar.gd").new()
+
+>>>>>>> Stashed changes:godot/ui/runtime/ui_builder.gd
 func _edit_box(data: Dictionary) -> LineEdit:
 	var edit := LineEdit.new()
 	edit.text = _display_text(data, false)
@@ -188,7 +249,7 @@ func _edit_box(data: Dictionary) -> LineEdit:
 	var edit_font := str(data.get("font", ""))
 	edit.add_theme_font_size_override("font_size", _font_size(edit_font))
 	_attach_bitmap_font(edit, edit_font)
-	edit.add_theme_color_override("font_color", Color(0.96, 0.91, 0.78))
+	edit.add_theme_color_override("font_color", Color.WHITE)
 	return edit
 
 
@@ -199,10 +260,61 @@ func _list() -> ScrollContainer:
 	items.name = "Items"
 	items.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(items)
+	if _property_map(data.get("properties", [])).get("scrollbartype") == "standardlistbox_slider":
+		_skin_list_bar(scroll.get_v_scroll_bar())
 	return scroll
+
+func _skin_list_bar(bar: VScrollBar) -> void:
+	var knob := _full_texture("GFX_scroll_drager")
+	var track := _full_texture("GFX_scroll_track")
+	var up := _full_texture("GFX_scroll_up")
+	var down := _full_texture("GFX_scroll_down")
+	if knob == null or track == null or up == null or down == null:
+		return
+	for suffix in ["", "_highlight", "_pressed"]:
+		bar.add_theme_icon_override("decrement" + suffix, up)
+		bar.add_theme_icon_override("increment" + suffix, down)
+	var empty := StyleBoxEmpty.new()
+	for state in ["scroll", "scroll_focus", "grabber", "grabber_highlight", "grabber_pressed"]:
+		bar.add_theme_stylebox_override(state, empty)
+	# 滚动范围和两端箭头由列表管理；中段使用固定大小的原版滑块贴图。
+	var slider := VSlider.new()
+	slider.name = "ListThumb"
+	slider.focus_mode = Control.FOCUS_NONE
+	slider.mouse_filter = Control.MOUSE_FILTER_PASS
+	slider.scrollable = false
+	slider.step = 1
+	var rail := StyleBoxTexture.new()
+	rail.texture = track
+	for side in [SIDE_LEFT, SIDE_RIGHT]:
+		rail.set_texture_margin(side, track.get_width() / 2.0)
+	for side in [SIDE_TOP, SIDE_BOTTOM]:
+		rail.set_texture_margin(side, 4)
+	slider.add_theme_stylebox_override("slider", rail)
+	for state in ["grabber_area", "grabber_area_highlight"]:
+		slider.add_theme_stylebox_override(state, empty)
+	for state in ["grabber", "grabber_highlight", "grabber_disabled"]:
+		slider.add_theme_icon_override(state, knob)
+	bar.add_child(slider)
+	slider.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	slider.offset_top = up.get_height()
+	slider.offset_bottom = -down.get_height()
+	var sync := func() -> void:
+		slider.set_block_signals(true)
+		slider.max_value = maxf(bar.max_value - bar.page - bar.min_value, 0)
+		slider.value = slider.max_value - (bar.value - bar.min_value)
+		slider.set_block_signals(false)
+	bar.changed.connect(sync)
+	bar.value_changed.connect(sync.unbind(1))
+	slider.value_changed.connect(func(value: float) -> void: bar.value = bar.min_value + slider.max_value - value)
+	sync.call()
 
 
 func _apply_meta(control: Control, data: Dictionary) -> void:
+	if control is BaseButton:
+		var cue := _string(data.get("click_sound"))
+		var silent: bool = _property_map(data.get("properties", [])).get("no_clicksound", "") in ["yes", "true", "1"]
+		control.set_meta("eu4_clicksound", "" if silent else ("click" if cue.is_empty() else cue))
 	control.set_meta("eu4_name", _string(data.get("name")))
 	control.set_meta("eu4_kind", str(data.get("kind", "")))
 	control.set_meta("eu4_type", str(data.get("type_key", "")))
@@ -427,12 +539,14 @@ func _placed_texture(sprite: String, frame_number: int) -> Texture2D:
 	return region
 
 
-func _sprite_frames(sprite: String) -> int:
+func _sprite_frames(sprite: String, button: BaseButton = null) -> int:
 	if assets == null or assets.backend == null or not assets.backend.has_method("resolve_eu4_sprite"):
 		return 1
 	var info: Variant = assets.backend.resolve_eu4_sprite(sprite)
 	if not info is Dictionary:
 		return 1
+	if button != null:
+		button.set_meta("eu4_effect", str(info.get("effect_file", "")).get_file().get_basename().to_lower())
 	# 没写 noOfFrames 时绑定给出的是空值，键仍在，不能当成缺省 1 以外的类型去转。
 	var raw: Variant = (info as Dictionary).get("frames")
 	if raw is int or raw is float:
@@ -450,6 +564,31 @@ func _frame_size(control: Control) -> Vector2:
 	return Vector2.ZERO
 
 
+<<<<<<< Updated upstream:godot/ui/eu4/eu4_ui_builder.gd
+=======
+func _to_bbcode(text: String) -> String:
+	var result := ""
+	var index := 0
+	var colors := {
+		"Y": "#f2d35f", "G": "#73c86b", "R": "#e56b64", "B": "#6da8e8",
+		"W": "#ffffff", "T": "#d7b06a", "L": "#b892d6", "H": "#7bc6c6"
+	}
+	while index < text.length():
+		if text[index] == "§" and index + 1 < text.length():
+			var code := text[index + 1].to_upper()
+			if colors.has(code):
+				result += "[color=%s]" % colors[code]
+				index += 2
+				continue
+			if code == "!":
+				result += "[/color]"
+				index += 2
+				continue
+		result += text[index]
+		index += 1
+	return result
+
+>>>>>>> Stashed changes:godot/ui/runtime/ui_builder.gd
 func _display_text(data: Dictionary, button: bool) -> String:
 	var raw := _string(data.get("button_text")) if button else _string(data.get("text"))
 	if raw.is_empty() and button:
@@ -500,9 +639,16 @@ func _apply_format(label: RichTextLabel, format: String) -> void:
 
 
 func _font_size(font_name: String) -> int:
+<<<<<<< Updated upstream:godot/ui/eu4/eu4_ui_builder.gd
 	var from_file := _bitmap_line_height(font_name)
 	if from_file > 0:
 		return from_file
+=======
+	if assets != null:
+		var bitmap: Variant = assets.font_for(font_name)
+		if bitmap != null:
+			return int(bitmap.get_meta("eu4_face"))
+>>>>>>> Stashed changes:godot/ui/runtime/ui_builder.gd
 	var digits := ""
 	for character: String in font_name:
 		if character.is_valid_int():

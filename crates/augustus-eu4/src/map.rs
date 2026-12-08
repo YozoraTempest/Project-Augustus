@@ -4,11 +4,20 @@
 
 mod adjacency;
 mod anchors;
+<<<<<<< Updated upstream
 mod lettering;
 mod lakes;
+=======
+mod contact_cache;
+mod lakes;
+mod lettering;
+pub(crate) mod regions;
+>>>>>>> Stashed changes
 pub mod seasons;
+pub mod settlements;
+pub use indexed::IndexedBitmap;
 pub use lakes::apply_lake_levels;
-pub use lettering::InkPath;
+pub use lettering::{InkLayout, InkPath};
 mod bitmap;
 mod config;
 mod definitions;
@@ -26,28 +35,7 @@ use crate::{
 
 /// 读取 area.txt 一级区域里的省份编号；嵌套的 color 数组不属于省份名单。
 pub fn province_areas(bytes: &[u8]) -> Result<BTreeMap<u32, u32>, String> {
-    use jomini::{TextTape, TextToken};
-    let tape = TextTape::from_slice(bytes).map_err(|e| e.to_string())?;
-    let mut areas = BTreeMap::new();
-    let (mut depth, mut area) = (0, 0);
-    for token in tape.tokens() {
-        match token {
-            TextToken::Array { .. } | TextToken::Object { .. } => {
-                if depth == 0 {
-                    area += 1;
-                }
-                depth += 1;
-            }
-            TextToken::End(_) => depth -= 1,
-            TextToken::Unquoted(s) if depth == 1 => {
-                if let Some(id) = s.to_u64().ok().and_then(|v| u32::try_from(v).ok()) {
-                    areas.insert(id, area);
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(areas)
+    regions::areas(bytes).map(|(provinces, _)| provinces)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,8 +59,13 @@ pub struct ProvinceMap {
     // 按行保存省份编号，行内从左到右；0 表示该像素没有对应省份。
     pixels: Vec<u32>,
     ink_bounds: Vec<[i32; 4]>,
-    nearby: Vec<(u32, u32)>,
+    ink_straits: lettering::InkStraits,
+    ink_cache: std::sync::Mutex<BTreeMap<(Vec<u32>, u32, Option<u32>, String), InkPath>>,
+    nearby: Vec<(u32, u32, i32)>,
+    sea_crossings: BTreeSet<(u32, u32)>,
+    pub(crate) regions: regions::LabelRegions,
     anchors: BTreeMap<u32, [u32; 2]>,
+    land_contacts: BTreeSet<(u32, u32)>,
     neighbors: BTreeSet<(u32, u32)>,
 }
 
@@ -83,6 +76,13 @@ impl ProvinceMap {
     }
 
     pub(crate) fn load_from_stack(stack: &ContentStack) -> Result<Self, Error> {
+        Self::load_cached(stack, None)
+    }
+
+    pub(crate) fn load_cached(
+        stack: &ContentStack,
+        cache_dir: Option<&Path>,
+    ) -> Result<Self, Error> {
         let content = ContentRoot::from_stack(stack.clone());
         let config = config::MapConfig::parse(&content.read("map/default.map")?)?;
         let definitions = definitions::Definitions::parse(
@@ -95,10 +95,24 @@ impl ProvinceMap {
             config.height,
             &definitions,
         )?;
-        let mut neighbors = adjacency::calculate(&raster.pixels, config.width);
-        if let Some(path) = &config.adjacencies {
-            adjacency::apply_impassable(&mut neighbors, &content.read(path)?)?;
-        }
+        let mut signature =
+            cache_dir.map(|_| contact_cache::Signature::new(config.width, config.height));
+        let anchors = anchors::calculate(&raster.pixels, config.width, |id, y, start, end| {
+            if let Some(key) = &mut signature {
+                key.record(id, y, start, end);
+            }
+        });
+        let calculate = || adjacency::calculate(&raster.pixels, config.width);
+        let land_contacts = match (cache_dir, signature) {
+            (Some(dir), Some(key)) => key.contacts(dir, calculate),
+            _ => calculate(),
+        };
+        let mut neighbors = land_contacts.clone();
+        let sea_crossings = if let Some(path) = &config.adjacencies {
+            adjacency::apply_crossings(&mut neighbors, &content.read(path)?)?
+        } else {
+            BTreeSet::new()
+        };
 
         Ok(Self {
             summary: MapSummary {
@@ -108,7 +122,11 @@ impl ProvinceMap {
                 mapped_provinces: raster.mapped_ids.len(),
                 unassigned_pixels: raster.unassigned_pixels,
             },
-            anchors: anchors::calculate(&raster.pixels, config.width),
+            anchors,
+            sea_crossings,
+            regions: Default::default(),
+            ink_straits: Default::default(),
+            ink_cache: Default::default(),
             nearby: lettering::nearby(&raster.pixels, config.width as usize),
             ink_bounds: lettering::bounds(
                 &raster.pixels,
@@ -119,8 +137,17 @@ impl ProvinceMap {
             defined_ids: definitions.ids,
             mapped_ids: raster.mapped_ids,
             names: definitions.names,
+            land_contacts,
             neighbors,
         })
+    }
+
+    pub(crate) fn contacts(&self) -> &BTreeSet<(u32, u32)> {
+        &self.land_contacts
+    }
+
+    pub fn province_areas(&self) -> &BTreeMap<u32, u32> {
+        &self.regions.areas
     }
 
     pub fn summary(&self) -> &MapSummary {

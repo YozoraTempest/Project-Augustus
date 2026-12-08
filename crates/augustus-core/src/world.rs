@@ -6,6 +6,7 @@ mod ai;
 mod combat;
 mod construction;
 mod economy;
+mod loans;
 mod manpower;
 mod military;
 mod movement;
@@ -23,8 +24,14 @@ mod war;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::{
+<<<<<<< Updated upstream
     BuildingDefinition, Country, LandConnection, MilitaryRules, MilitaryState, Money,
     OCCUPATION_PHASE_DAYS, Province, ProvinceKind, WarState,
+=======
+    BuildingDefinition, Country, EconomyRules, LandConnection, MilitaryRules, MilitaryState,
+    ModifierAccumulator, ModifierBreakdown, ModifierKey, Money, OCCUPATION_PHASE_DAYS,
+    PoliticsRules, Province, ProvinceKind, WarState,
+>>>>>>> Stashed changes
 };
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision};
@@ -66,6 +73,17 @@ pub enum WorldError {
     InvalidOccupation { province: u32 },
     #[error("province {province} has invalid siege or garrison")]
     InvalidSiege { province: u32 },
+<<<<<<< Updated upstream
+=======
+    #[error("country {0} has invalid stability")]
+    InvalidStability(String),
+    #[error("country {0} has invalid finances")]
+    InvalidFinances(String),
+    #[error("province {0} has invalid autonomy")]
+    InvalidAutonomy(u32),
+    #[error("province {0} has invalid coring")]
+    InvalidCoring(u32),
+>>>>>>> Stashed changes
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +94,11 @@ pub struct World {
     active_provinces: BTreeSet<u32>,
     buildings: BTreeMap<String, BuildingDefinition>,
     military_rules: MilitaryRules,
+<<<<<<< Updated upstream
+=======
+    politics_rules: PoliticsRules,
+    economy_rules: EconomyRules,
+>>>>>>> Stashed changes
     military: MilitaryState,
     war_state: WarState,
     land_routes: BTreeMap<u32, BTreeMap<u32, u32>>,
@@ -291,6 +314,11 @@ impl World {
             active_provinces,
             buildings: definitions,
             military_rules,
+<<<<<<< Updated upstream
+=======
+            politics_rules: PoliticsRules::default(),
+            economy_rules: EconomyRules::default(),
+>>>>>>> Stashed changes
             military: MilitaryState::default(),
             war_state: WarState::default(),
             land_routes,
@@ -302,6 +330,31 @@ impl World {
         Ok(world)
     }
 
+<<<<<<< Updated upstream
+=======
+    /// Replaces the scenario's politics rules and applies the configured cap to current pools.
+    pub fn with_politics_rules(mut self, rules: PoliticsRules) -> Self {
+        for country in self.countries.values_mut() {
+            let pool = &mut country.monarch_power;
+            pool.cap = rules.power_cap;
+            pool.adm = pool.adm.min(pool.cap);
+            pool.dip = pool.dip.min(pool.cap);
+            pool.mil = pool.mil.min(pool.cap);
+        }
+        self.politics_rules = rules;
+        self
+    }
+
+    pub fn with_economy_rules(mut self, rules: EconomyRules) -> Self {
+        self.economy_rules = rules;
+        self
+    }
+
+    pub fn economy_rules(&self) -> &EconomyRules {
+        &self.economy_rules
+    }
+
+>>>>>>> Stashed changes
     pub fn countries(&self) -> &BTreeMap<String, Country> {
         &self.countries
     }
@@ -310,6 +363,67 @@ impl World {
         self.countries.get(tag)
     }
 
+<<<<<<< Updated upstream
+=======
+    /// Returns the contributions for a country, including any global rules for this key.
+    pub fn country_modifier_breakdown(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+    ) -> Option<ModifierBreakdown> {
+        self.country(tag)?;
+        let mut modifiers = ModifierAccumulator::new(key);
+        self.collect_country_modifiers(tag, key, &mut modifiers);
+        Some(finish_modifier_breakdown(key, modifiers))
+    }
+
+    /// Returns the province's contributions together with applicable rules of its owner.
+    pub fn province_modifier_breakdown(
+        &self,
+        id: u32,
+        key: ModifierKey,
+    ) -> Option<ModifierBreakdown> {
+        let province = self.province(id)?;
+        let mut modifiers = ModifierAccumulator::new(key);
+        if let Some(owner) = province.owner.as_deref() {
+            self.collect_country_modifiers(owner, key, &mut modifiers);
+        }
+        if key == ModifierKey::LocalTaxModifier {
+            self.collect_building_tax_modifiers(province, &mut modifiers);
+        }
+        if key == ModifierKey::LocalProductionEfficiency {
+            self.collect_building_production_modifiers(province, &mut modifiers);
+        }
+        if matches!(
+            key,
+            ModifierKey::LocalAutonomyEffect | ModifierKey::LocalManpowerModifier
+        ) {
+            self.collect_autonomy_modifiers(id, province, &mut modifiers);
+        }
+        Some(finish_modifier_breakdown(key, modifiers))
+    }
+
+    fn collect_country_modifiers(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+        modifiers: &mut ModifierAccumulator,
+    ) {
+        self.collect_politics_country_modifiers(tag, key, modifiers);
+        self.collect_economy_country_modifiers(tag, key, modifiers);
+        if key == ModifierKey::GarrisonSizeModifier {
+            for (owner, entry) in siege::monument_garrison_modifiers(
+                &self.provinces,
+                &self.monument_garrison_permille,
+            ) {
+                if owner == tag {
+                    modifiers.push(entry);
+                }
+            }
+        }
+    }
+
+>>>>>>> Stashed changes
     pub fn provinces(&self) -> &BTreeMap<u32, Province> {
         &self.provinces
     }

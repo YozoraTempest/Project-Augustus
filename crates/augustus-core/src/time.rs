@@ -145,6 +145,11 @@ impl GameClock {
         self.progress
     }
 
+    /// 返回当前模拟日已走过的比例（0 至 1）；暂停时保持原值，用于插值显示行军位置。
+    pub fn day_fraction(&self) -> f64 {
+        self.progress.as_secs_f64().min(1.)
+    }
+
     pub(crate) fn restore(date: GameDate, speed: GameSpeed, progress: Duration) -> Self {
         Self {
             date,

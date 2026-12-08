@@ -2,9 +2,17 @@
 extends RefCounted
 
 const CANOPY := preload("res://scenes/map/forest.gdshader")
-const CHUNK := 256
+const CHUNK := 128
 var batches: Array[MultiMesh] = []
-var variants: Dictionary = {}
+var _models: Array[Array] = []
+var _provinces: Array[PackedInt32Array] = []
+var _hidden := PackedByteArray()
+var _fill_mask := PackedByteArray()
+var _stands: Array[Array] = []
+var _lod := 4
+var _chunks := {}
+var _ranges: Array = []
+var _political := false
 var canopies: Dictionary = {}
 var season_strip: Texture2D
 var tint: Texture2D
@@ -22,8 +30,17 @@ func build(root: String, trees: Image, size: Vector2, relief: RefCounted) -> voi
 		season_strip = ImageTexture.create_from_image(Image.load_from_file(season_path))
 	var models := RegEx.new()
 	models.compile('name\\s*=\\s*"mapobject_(\\d+)"\\s+file\\s*=\\s*"([^"]+)"')
+<<<<<<< Updated upstream
 	var definitions := FileAccess.get_file_as_string(root.path_join("interface/assets/mapitems.gfx"))
+=======
+	var definitions := GameSession.assets.read_content_text(root, "interface/assets/mapitems.gfx")
+	var paths := {}
+	for hit in models.search_all(definitions):
+		paths[hit.get_string(1).to_int()] = hit.get_string(2).replace("\\", "/").simplify_path()
+>>>>>>> Stashed changes
 	var groups := {}
+	var poses: Array[Transform3D] = []
+	var roots := PackedVector2Array()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 14441111
 	var pixels := trees.get_data()
@@ -42,12 +59,8 @@ func build(root: String, trees: Image, size: Vector2, relief: RefCounted) -> voi
 			var p := (Vector2(cell)+offset)*size/Vector2(w,h)
 			if relief.is_water(p):
 				continue
-			var chunk := Vector2i(p / CHUNK)
-			if not groups.has(id):
-				groups[id] = {}
-			if not groups[id].has(chunk):
-				groups[id][chunk] = []
 			var basis := Basis(Vector3.UP,rng.randf()*TAU).scaled(Vector3.ONE*rng.randf_range(.88,1.12))
+<<<<<<< Updated upstream
 			groups[id][chunk].append(Transform3D(basis,Vector3(p.x,relief.altitude(p),p.y)))
 	for hit in models.search_all(definitions):
 		var id := hit.get_string(1).to_int()
@@ -55,42 +68,153 @@ func build(root: String, trees: Image, size: Vector2, relief: RefCounted) -> voi
 			continue
 		var path := root.path_join(hit.get_string(2))
 		var parts := _parts(FileAccess.get_file_as_bytes(path))
+=======
+			var path: String = paths.get(id, "")
+			if path.is_empty():
+				continue
+			var chunk := Vector2i(p / CHUNK)
+			if not groups.has(path):
+				groups[path] = {}
+			if not groups[path].has(chunk):
+				groups[path][chunk] = []
+			groups[path][chunk].append(poses.size())
+			poses.append(Transform3D(basis,Vector3(p.x,relief.altitude(p),p.y)))
+			roots.append(p)
+	var provinces := GameSession.session.provinces_at_roots(roots)
+	for path: String in groups:
+		var parts := _parts(GameSession.assets.read_content_bytes(root, path))
+>>>>>>> Stashed changes
 		for diffuse: String in parts:
 			var lods: Array = parts[diffuse]
 			var material := _material(path.get_base_dir().path_join(diffuse), path.get_base_dir().path_join(str(lods[0].normal_map)))
 			if material == null:
 				continue
-			var near_mesh := _mesh(lods[0], material)
-			var far_mesh := _mesh(lods[clampi(lods.size() - 2, 0, 2)], material)
-			for chunk: Vector2i in groups[id]:
-				var transforms: Array = groups[id][chunk]
+			var meshes: Array[ArrayMesh] = []
+			var model_bounds: AABB
+			for record: Dictionary in lods:
+				var mesh := _mesh(record, material)
+				model_bounds = mesh.get_aabb() if meshes.is_empty() else model_bounds.merge(mesh.get_aabb())
+				meshes.append(mesh)
+			# 每种树保留原模型的全部细节档；只有最近一档才取完整网格。
+			var levels: Array[ArrayMesh] = [meshes[0]]
+			for level in range(1, 5):
+				var index := clampi(roundi(level * (meshes.size()-1) / 4.0), mini(1, meshes.size()-1), meshes.size()-1)
+				levels.append(meshes[index])
+			var sway := maxf(absf(model_bounds.position.y),absf(model_bounds.end.y))*.25*1.12 + 4.
+			for chunk: Vector2i in groups[path]:
+				var indices: Array = groups[path][chunk]
+				var members := {}
 				var batch := MultiMesh.new()
 				batch.transform_format = MultiMesh.TRANSFORM_3D
-				batch.mesh = far_mesh
-				batch.instance_count = transforms.size()
-				for j in transforms.size():
-					batch.set_instance_transform(j, transforms[j])
-				batch.custom_aabb = AABB(Vector3(chunk.x * CHUNK - 8, -2, chunk.y * CHUNK - 8), Vector3(CHUNK + 16, 104, CHUNK + 16))
+				batch.mesh = levels[_lod]
+				batch.instance_count = indices.size()
+				var bounds: AABB = poses[indices[0]] * model_bounds
+				for j in indices.size():
+					var index: int = indices[j]
+					var pose := poses[index]
+					members[provinces[index]] = true
+					batch.set_instance_transform(j, pose)
+					bounds = bounds.merge(pose * model_bounds)
+				batch.custom_aabb = AABB(bounds.position-Vector3.UP*sway,bounds.size+Vector3.UP*2.*sway)
+				if not _chunks.has(chunk): _chunks[chunk] = []
+				_chunks[chunk].append(batches.size())
 				batches.append(batch)
-				variants[batch] = [far_mesh, near_mesh]
+				_provinces.append(PackedInt32Array(members.keys()))
+				_models.append(levels)
+	_hidden.resize(batches.size())
 
 
 func attach(parent: Node3D) -> void:
-	for batch in batches:
+	var stands: Array[MultiMeshInstance3D] = []
+	for i in batches.size():
 		var stand := MultiMeshInstance3D.new()
-		stand.multimesh = batch
+		stand.multimesh = batches[i]
+		stand.visible = _hidden[i] == 0
 		stand.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		parent.add_child(stand)
+		stands.append(stand)
+	_stands.append(stands)
+	parent.tree_exiting.connect(_stands.erase.bind(stands), CONNECT_ONE_SHOT)
 
 
-func set_close(close: bool) -> void:
-	for batch in batches:
-		batch.mesh = variants[batch][int(close)]
+## ratio 是当前缩放相对最大缩放的比例；平移和同档位内的滚轮动画不改模型。
+func set_zoom(ratio: float, bounds := Rect2(), wrap := 0.) -> void:
+	var level := 4
+	if ratio >= 0.86:
+		level = 0
+	elif ratio >= 0.55:
+		level = 1
+	elif ratio >= 0.31:
+		level = 2
+	elif ratio >= 0.15:
+		level = 3
+	var ranges := []
+	var domain := Rect2(Vector2.ZERO,dimensions)
+	for shift: float in [0.,wrap]:
+		var area := Rect2(bounds.position-Vector2(shift,0),bounds.size).intersection(domain) if bounds.has_area() else domain
+		if not area.has_area(): continue
+		var start := Vector2i((area.position/CHUNK).floor())
+		var region := Rect2i(start,Vector2i((area.end/CHUNK).ceil())-start)
+		if region not in ranges: ranges.append(region)
+	if level == _lod and ranges == _ranges:
+		return
+	var previous := _ranges if level == _lod else []
+	_ranges = ranges
+	_lod = level
+	for region: Rect2i in ranges:
+		for y in range(region.position.y,region.end.y):
+			for x in range(region.position.x,region.end.x):
+				var cell := Vector2i(x,y)
+				if (previous.size()>0 and previous[0].has_point(cell)) or (previous.size()>1 and previous[1].has_point(cell)): continue
+				for i: int in _chunks.get(cell,[]):
+					if _hidden[i] == 0: _apply_lod(i)
+
+
+func _apply_lod(index: int) -> void:
+	var mesh: ArrayMesh = _models[index][_lod]
+	if batches[index].mesh != mesh:
+		batches[index].mesh = mesh
 
 
 func set_political(political: bool) -> void:
+	if political == _political:
+		return
+	_political = political
 	for mat: ShaderMaterial in canopies.values():
 		mat.set_shader_parameter("political", political)
+	if political:
+		refresh_ownership()
+	else:
+		_fill_mask.clear()
+		for i in batches.size():
+			_set_hidden(i, false)
+
+
+## 政治图跳过树根全部落在填色省份内的整批；边缘混合批继续用着色器逐树裁切。
+func refresh_ownership() -> void:
+	if not _political:
+		return
+	var mask := GameSession.session.forest_fill_mask()
+	if mask == _fill_mask:
+		return
+	_fill_mask = mask
+	for i in batches.size():
+		var covered := true
+		for id in _provinces[i]:
+			if id >= mask.size() or mask[id] == 0:
+				covered = false
+				break
+		_set_hidden(i, covered)
+
+
+func _set_hidden(index: int, hidden: bool) -> void:
+	if _hidden[index] == int(hidden):
+		return
+	_hidden[index] = int(hidden)
+	if not hidden:
+		_apply_lod(index)
+	for copy: Array in _stands:
+		copy[index].visible = not hidden
 
 
 func _material(path: String, normal_path: String) -> ShaderMaterial:
@@ -119,40 +243,22 @@ func _material(path: String, normal_path: String) -> ShaderMaterial:
 
 
 ## 从 PDX 二进制网格的各个 mesh 节读取几何、UV 和 diffuse 材质名，按材质保留 LOD 顺序。
-static func _parts(bytes: PackedByteArray) -> Dictionary:
+static func _parts(bytes: PackedByteArray, full_detail_only := false) -> Dictionary:
 	var parts := {}
 	var records: Array[Dictionary] = []
-	if bytes.slice(0, 4).get_string_from_ascii() != "@@b@":
-		return parts
-	var at := 4
-	while at < bytes.size():
-		if bytes[at] == 91:
-			var end := bytes.find(0, at)
-			if end < 0:
-				break
-			if bytes.slice(at, end).get_string_from_ascii() == "[[[mesh":
-				records.append({})
-			at = end + 1
-		elif bytes[at] == 33:
-			var n := int(bytes[at + 1])
-			var key := bytes.slice(at + 2, at + n + 2).get_string_from_ascii()
-			var kind := int(bytes[at + 2 + n])
-			var count := int(bytes.decode_u32(at + 3 + n))
-			at += 7 + n
-			if kind == 115:
-				for k in count:
-					var length := int(bytes.decode_u32(at))
-					at += 4
-					if key in ["diff", "n"] and not records.is_empty():
-						records.back()["normal_map" if key == "n" else key] = bytes.slice(at, at + length - int(length > 0 and bytes[at + length - 1] == 0)).get_string_from_ascii()
-					at += length
-			else:
-				var end := at + 4 * count
-				if not records.is_empty() and key in ["p", "n", "u0", "u1", "ta", "tri"]:
-					records.back()[key] = bytes.slice(at, end)
-				at = end
-		else:
-			break
+	var current: Dictionary
+	var included := true
+	for row in preload("res://scenes/map/pdx_sections.gd").read(bytes,["p","n","u0","u1","ta","tri","diff","spec"]):
+		if row.level <= 3:
+			current = {}
+		if row.level == 2:
+			var shape := str(row.name).to_lower()
+			included = not full_detail_only or not ("lod" in shape and not "lod0" in shape)
+		if included and row.level == 3 and row.name == "mesh":
+			current = row.fields
+			records.append(current)
+		elif row.level == 4 and row.name == "material" and not current.is_empty():
+			current.merge(row.fields)
 	for record in records:
 		if record.has("diff") and record.has("tri"):
 			var key: String = record.diff
@@ -163,6 +269,13 @@ static func _parts(bytes: PackedByteArray) -> Dictionary:
 
 
 static func _mesh(record: Dictionary, mat: Material, mirror_z := false) -> ArrayMesh:
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, _mesh_arrays(record,mirror_z))
+	mesh.surface_set_material(0, mat)
+	return mesh
+
+
+static func _mesh_arrays(record: Dictionary, mirror_z: bool) -> Array:
 	var p: PackedFloat32Array = record.p.to_float32_array()
 	var n: PackedFloat32Array = record.n.to_float32_array()
 	var t: PackedFloat32Array = record.u0.to_float32_array()
@@ -193,16 +306,9 @@ static func _mesh(record: Dictionary, mat: Material, mirror_z := false) -> Array
 				tangents[i+3] *= -1.
 		arrays[Mesh.ARRAY_TANGENT] = tangents
 	var indices: PackedInt32Array = record.tri.to_int32_array()
-	if mirror_z:
-		for i in range(0,indices.size(),3):
-			var swap := indices[i]
-			indices[i] = indices[i+1]
-			indices[i+1] = swap
+	# PDX 正面为逆时针；镜像 Z 后已是 Godot 的顺时针，再交换顶点会把受光的屋顶当成背面。
 	arrays[Mesh.ARRAY_INDEX] = indices
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	mesh.surface_set_material(0, mat)
-	return mesh
+	return arrays
 
 
 ## 使用 ambient_object.txt 的摆位批量绘制南北框架，跨经线副本共享网格。
@@ -226,11 +332,17 @@ static func build_frames(root: String, dimensions: Vector2) -> Array[MultiMesh]:
 			var point := Vector3(x,hit.get_string(2).to_float()-18.74,dimensions.y-hit.get_string(3).to_float())
 			if point not in groups[model]:
 				groups[model].append(point)
+<<<<<<< Updated upstream
 	var folder := root.path_join("gfx/models/Mapitems")
 	var surfaces := {}
+=======
+	var relative_folder := "gfx/models/Mapitems"
+	var surfaces := preload("res://scenes/map/model_materials.gd").new(root)
+>>>>>>> Stashed changes
 	for model: String in groups:
 		var parts := _parts(FileAccess.get_file_as_bytes(folder.path_join(model+".mesh")))
 		for diffuse: String in parts:
+<<<<<<< Updated upstream
 			if not surfaces.has(diffuse):
 				var material := ShaderMaterial.new()
 				material.shader = preload("res://scenes/map/frame.gdshader")
@@ -240,10 +352,13 @@ static func build_frames(root: String, dimensions: Vector2) -> Array[MultiMesh]:
 					material.set_shader_parameter("surface_spec", GameSession.assets.load_texture(folder.path_join(spec)))
 				material.set_shader_parameter("metal",diffuse.contains("metal"))
 				surfaces[diffuse] = material
+=======
+>>>>>>> Stashed changes
 			for record: Dictionary in parts[diffuse]:
+				var material: ShaderMaterial = surfaces.for_surface(relative_folder,record,null)
 				var batch := MultiMesh.new()
 				batch.transform_format = MultiMesh.TRANSFORM_3D
-				batch.mesh = _mesh(record,surfaces[diffuse],true)
+				batch.mesh = _mesh(record,material,true)
 				batch.instance_count = groups[model].size()
 				for i in batch.instance_count:
 					batch.set_instance_transform(i,Transform3D(Basis.IDENTITY,groups[model][i]))

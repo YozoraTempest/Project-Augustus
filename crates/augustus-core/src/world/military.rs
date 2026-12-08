@@ -19,15 +19,41 @@ impl World {
         self.countries.get(tag)?.military.as_ref()
     }
 
-    pub(crate) fn country_morale_milli(&self, tag: &str) -> u32 {
-        self.country_military(tag)
+    pub fn country_morale_milli(&self, tag: &str) -> u32 {
+        let base = self
+            .country_military(tag)
             .and_then(CountryMilitary::morale_milli)
             .unwrap_or_else(|| {
                 self.military_rules
                     .combat
                     .morale_milli()
                     .expect("core_text")
-            })
+            });
+        let Some(country) = self.country(tag) else {
+            return base;
+        };
+        let ratio = u64::from(country.finances.army_maintenance_permille());
+        let min = u64::from(self.economy_rules.min_morale_milli.min(base));
+        let morale = min + (u64::from(base) - min) * ratio / 1_000;
+        let modifiers = self
+            .country_modifier_breakdown(tag, crate::ModifierKey::LandMoraleModifier)
+            .unwrap();
+        let adjusted = modifiers.apply(Money::from(morale), Money::ZERO).floor();
+        u32::try_from(adjusted).unwrap_or(u32::MAX)
+    }
+
+    pub(super) fn clamp_country_army_morale(&mut self, tag: &str) {
+        let max = self.country_morale_milli(tag);
+        for army in self
+            .military
+            .armies
+            .values_mut()
+            .filter(|army| army.country == tag)
+        {
+            for regiment in &mut army.regiments {
+                regiment.morale = regiment.effective_morale(max).min(max);
+            }
+        }
     }
 
     pub(crate) fn fresh_regiment(
@@ -782,6 +808,7 @@ mod tests {
             cost: Money::from(100),
             months: 12,
             tax_modifier: Money::ZERO,
+            local_production_efficiency: Money::ZERO,
             land_forcelimit: Money::ZERO,
             local_regiment_cost: cost_modifier,
             regiment_recruit_speed: time_modifier,

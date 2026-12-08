@@ -15,7 +15,7 @@ use crate::{
     content::{ContentFile, ContentRoot},
     map::{
         ProvinceMap,
-        indexed::{self, IndexedBitmap, RgbBitmap},
+        indexed::{self, ClassifiedBitmap, IndexedBitmap},
     },
     script,
 };
@@ -42,11 +42,18 @@ struct MapPaths {
     trees: PathBuf,
 }
 
+/// 开局规则已读过的三幅位图，交给渲染器消费。24 位河流图只有颜色，没有调色板序号。
+pub struct TerrainLayers {
+    pub terrain: IndexedBitmap,
+    pub trees: IndexedBitmap,
+    pub rivers: Option<IndexedBitmap>,
+}
+
 pub(super) fn apply(
     content: &ContentRoot,
     map: &ProvinceMap,
     provinces: &mut BTreeMap<u32, Province>,
-) -> Result<(), Error> {
+) -> Result<TerrainLayers, Error> {
     let paths = map_paths(&content.read("map/default.map")?)?;
     let definition = content.read(&paths.definition)?;
     let tables = parse_tables(&definition)?;
@@ -54,7 +61,7 @@ pub(super) fn apply(
     let terrain = indexed::read_indexed(&terrain_file.bytes)
         .map_err(|error| Error::invalid(&terrain_file.path, error))?;
     let river_file = content.read(&paths.rivers)?;
-    let rivers = indexed::read_rgb(&river_file.bytes)
+    let rivers = indexed::read_classified(&river_file.bytes, is_river)
         .map_err(|error| Error::invalid(&river_file.path, error))?;
     let tree_file = content.read(&paths.trees)?;
     let trees = indexed::read_indexed(&tree_file.bytes)
@@ -73,12 +80,17 @@ pub(super) fn apply(
             source: &definition.path,
         },
         provinces,
-    )
+    )?;
+    Ok(TerrainLayers {
+        terrain,
+        trees,
+        rivers: rivers.has_palette.then_some(rivers.image),
+    })
 }
 
 struct TerrainMaps<'a> {
     terrain: &'a IndexedBitmap,
-    rivers: &'a RgbBitmap,
+    rivers: &'a ClassifiedBitmap,
     trees: &'a IndexedBitmap,
     province_pixels: &'a [u32],
     width: u32,
@@ -320,9 +332,9 @@ fn assign(
     if terrain.width != width
         || terrain.height != height
         || terrain.indices.len() != province_pixels.len()
-        || rivers.width != width
-        || rivers.height != height
-        || rivers.pixels.len() != province_pixels.len()
+        || rivers.image.width != width
+        || rivers.image.height != height
+        || rivers.image.indices.len() != province_pixels.len()
     {
         return Err(Error::invalid(
             source,
@@ -345,7 +357,7 @@ fn assign(
     }
 
     let mut resolved = BTreeMap::new();
-    let mut voting = BTreeSet::new();
+    let mut ballots: BTreeMap<u32, BTreeMap<u16, (u32, u8)>> = BTreeMap::new();
     for (&id, province) in provinces.iter() {
         if province.kind != ProvinceKind::Land {
             continue;
@@ -353,47 +365,48 @@ fn assign(
         if let Some(&supply) = tables.overrides.get(&id) {
             resolved.insert(id, supply);
         } else if mapped.contains(&id) {
-            voting.insert(id);
+            ballots.insert(id, BTreeMap::new());
         }
     }
 
     let trees = tree_mask(tables, trees, width, height);
-    let mut ballots: BTreeMap<u32, BTreeMap<u16, (u32, u8)>> = BTreeMap::new();
-    for (index, &province) in province_pixels.iter().enumerate() {
-        if !voting.contains(&province) || is_river(rivers.pixels[index]) {
+    let mut end = 0;
+    for run in province_pixels.chunk_by(|a, b| a == b) {
+        let start = end;
+        end += run.len();
+        let Some(votes) = ballots.get_mut(&run[0]) else {
             continue;
-        }
-        let (category, tie) = if let Some(category) = trees[index] {
-            let tie = tables.categories[usize::from(category)]
-                .lowest_index
-                .unwrap_or(u8::MAX);
-            (category, tie)
-        } else {
-            let color = terrain.indices[index];
-            let Some(category) = tables.index_category[usize::from(color)] else {
-                continue;
-            };
-            (category, color)
         };
-        if tables.categories[usize::from(category)].water {
-            continue;
+        for index in start..end {
+            if rivers.classes[usize::from(rivers.image.indices[index])] {
+                continue;
+            }
+            let (category, tie) = if let Some(category) = trees[index] {
+                let tie = tables.categories[usize::from(category)]
+                    .lowest_index
+                    .unwrap_or(u8::MAX);
+                (category, tie)
+            } else {
+                let color = terrain.indices[index];
+                let Some(category) = tables.index_category[usize::from(color)] else {
+                    continue;
+                };
+                (category, color)
+            };
+            if tables.categories[usize::from(category)].water {
+                continue;
+            }
+            let tally = votes.entry(category).or_insert((0, tie));
+            tally.0 = tally.0.saturating_add(1);
+            tally.1 = tally.1.min(tie);
         }
-        let tally = ballots
-            .entry(province)
-            .or_default()
-            .entry(category)
-            .or_insert((0, tie));
-        tally.0 = tally.0.saturating_add(1);
-        tally.1 = tally.1.min(tie);
     }
 
-    for province in voting {
-        let winner = ballots.get(&province).and_then(|votes| {
-            votes
-                .iter()
-                .max_by(|left, right| left.1.0.cmp(&right.1.0).then(right.1.1.cmp(&left.1.1)))
-                .map(|(category, _)| *category)
-        });
+    for (province, votes) in ballots {
+        let winner = votes
+            .iter()
+            .max_by(|left, right| left.1.0.cmp(&right.1.0).then(right.1.1.cmp(&left.1.1)))
+            .map(|(category, _)| *category);
         let Some(category) = winner else {
             return Err(Error::invalid(
                 source,
@@ -548,7 +561,7 @@ mod tests {
     use super::{TerrainMaps, assign, map_paths, parse_tables};
     use crate::{
         content::ContentFile,
-        map::indexed::{IndexedBitmap, RgbBitmap},
+        map::indexed::{ClassifiedBitmap, IndexedBitmap},
     };
 
     const RULES: &str = "
@@ -590,11 +603,20 @@ tree = {
         }
     }
 
-    fn rgb(width: u32, height: u32, pixels: &[[u8; 3]]) -> RgbBitmap {
-        RgbBitmap {
-            width,
-            height,
-            pixels: pixels.to_vec(),
+    fn rgb(width: u32, height: u32, pixels: &[[u8; 3]]) -> ClassifiedBitmap {
+        let mut classes = [false; 256];
+        classes[1] = true;
+        ClassifiedBitmap {
+            image: IndexedBitmap {
+                width,
+                height,
+                indices: pixels
+                    .iter()
+                    .map(|&p| u8::from(super::is_river(p)))
+                    .collect(),
+            },
+            has_palette: false,
+            classes,
         }
     }
 
@@ -633,6 +655,66 @@ tree = {
             &mut states,
         )?;
         Ok(states)
+    }
+
+    #[test]
+    fn renderer_receives_the_same_mod_river_indices_as_terrain_rules() {
+        use crate::content::{ContentLayer, ContentRoot, ContentStack, LayerKind};
+        use crate::map::{ProvinceMap, indexed::tests::encode};
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base");
+        let overlay = dir.path().join("overlay");
+        fs::create_dir_all(base.join("map")).unwrap();
+        fs::create_dir_all(overlay.join("map")).unwrap();
+        fs::write(base.join("map/default.map"), "width=2 height=1 max_provinces=2 definitions=def.csv provinces=p.bmp terrain=t.bmp rivers=custom.bmp tree_definition=wood.bmp terrain_definition=terrain.txt").unwrap();
+        fs::write(base.join("map/def.csv"), "id;r;g;b;name\n1;1;2;3;Land\n").unwrap();
+        fs::write(
+            base.join("map/p.bmp"),
+            encode(2, 1, 24, &[3, 2, 1, 3, 2, 1], &[]),
+        )
+        .unwrap();
+        fs::write(base.join("map/terrain.txt"), RULES).unwrap();
+        let mut palette = [[0; 4]; 9];
+        palette[3] = [255, 200, 0, 0];
+        for (name, indices) in [
+            ("t.bmp", [8, 1]),
+            ("wood.bmp", [0, 0]),
+            ("custom.bmp", [0, 3]),
+        ] {
+            fs::write(
+                base.join("map").join(name),
+                encode(2, 1, 8, &indices, &palette),
+            )
+            .unwrap();
+        }
+        fs::write(
+            overlay.join("map/custom.bmp"),
+            encode(2, 1, 8, &[3, 0], &palette),
+        )
+        .unwrap();
+        let stack = ContentStack::from_layers(vec![
+            ContentLayer {
+                id: "base".into(),
+                kind: LayerKind::Base,
+                root: base,
+                replace_paths: vec![],
+            },
+            ContentLayer {
+                id: "mod".into(),
+                kind: LayerKind::Mod,
+                root: overlay,
+                replace_paths: vec![],
+            },
+        ]);
+        let map = ProvinceMap::load_from_stack(&stack).unwrap();
+        let mut provinces = BTreeMap::from([(1, province(ProvinceKind::Land))]);
+        let layers = super::apply(&ContentRoot::from_stack(stack), &map, &mut provinces).unwrap();
+        assert_eq!(provinces[&1].terrain_supply, 9);
+        assert_eq!(layers.rivers.unwrap().indices, [3, 0]);
+        assert_eq!(layers.terrain.indices, [8, 1]);
+        assert_eq!(layers.trees.indices, [0, 0]);
     }
 
     #[test]

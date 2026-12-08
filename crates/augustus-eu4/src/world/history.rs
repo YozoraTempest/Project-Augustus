@@ -13,7 +13,10 @@ use crate::{
     script,
 };
 
+pub(super) type CapitalHistory = BTreeMap<String, Vec<Vec<(Option<Date>, u32)>>>;
+
 pub(super) struct CountryHistory {
+    pub capitals: CapitalHistory,
     pub conflicts: BTreeSet<String>,
     /// 开局日期及之前最后一次写出的科技组和兵种组。没有历史文件的国家不在这里。
     pub groups: BTreeMap<String, CountryGroups>,
@@ -65,6 +68,7 @@ pub(super) fn apply_countries(
         // 特殊国家和自制内容可以没有国家历史，未提供的属性保留 None。
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             return Ok(CountryHistory {
+                capitals: Default::default(),
                 conflicts: BTreeSet::new(),
                 groups: BTreeMap::new(),
                 flags: BTreeMap::new(),
@@ -73,6 +77,7 @@ pub(super) fn apply_countries(
         }
         Err(error) => return Err(error),
     };
+    let mut capitals = CapitalHistory::new();
     let mut loaded = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
     let mut groups = BTreeMap::new();
@@ -93,9 +98,22 @@ pub(super) fn apply_countries(
         let mut unit_type = None;
         let tape = script::parse(&file)?;
         let country_flags = country_flags(&file, &tape, at)?;
-        for block in script::history_blocks(&file, &tape, at)? {
+        let mut seats = Vec::new();
+        let dated = script::dated_blocks(&file, &tape)?;
+        for (day, block) in std::iter::once((None, tape.windows1252_reader()))
+            .chain(dated.into_iter().map(|(day, block)| (Some(day), block)))
+        {
             for (key, operator, value) in block.fields() {
                 let name = key.read_str();
+                if day.is_some_and(|d| d > at) {
+                    if name == "capital"
+                        && let Ok(id) = integer(&value, &file)
+                        && let Ok(id) = u32::try_from(id)
+                    {
+                        seats.push((day, id));
+                    }
+                    continue;
+                }
                 script::equal(&file, operator, &name)?;
                 if name == "monarch" || name == "heir" {
                     let slot = if name == "monarch" {
@@ -136,6 +154,7 @@ pub(super) fn apply_countries(
                                 Error::invalid(&file.path, "capital must be a positive province ID")
                             })?,
                     );
+                    seats.push((day, country.capital.unwrap()));
                 } else {
                     let text = optional_text(&value, &file)?;
                     match name.as_ref() {
@@ -153,7 +172,9 @@ pub(super) fn apply_countries(
                         "historical_rival" | "add_historical_rival" => {
                             if let Some(other) = text {
                                 presentation.diplomacy.push(DiplomaticTie {
+                                    tooltip: None,
                                     label: "historical_rival".to_owned(),
+                                    allied_or_subject: false,
                                     other,
                                     icon: "GFX_rival_indication".to_owned(),
                                 });
@@ -162,7 +183,9 @@ pub(super) fn apply_countries(
                         "historical_friend" | "add_historical_friend" => {
                             if let Some(other) = text {
                                 presentation.diplomacy.push(DiplomaticTie {
+                                    tooltip: None,
                                     label: "historical_friend".to_owned(),
+                                    allied_or_subject: false,
                                     other,
                                     icon: "GFX_diplomacy_action_relation".to_owned(),
                                 });
@@ -173,6 +196,7 @@ pub(super) fn apply_countries(
                 }
             }
         }
+        capitals.entry(tag.clone()).or_default().push(seats);
         let origin = CountryGroups {
             technology_group,
             unit_type,
@@ -232,6 +256,7 @@ pub(super) fn apply_countries(
         }
     }
     Ok(CountryHistory {
+        capitals,
         conflicts,
         groups,
         flags,
@@ -247,12 +272,15 @@ pub(super) struct PoliticalTimeline {
     colors: Vec<[u8; 3]>,
 }
 
+/// 首次开局临时保留省份文件及其解析结果，时间轴和开局回放共享；换日期仍读取调用方的内容栈。
+pub(super) type ParsedProvince<'a> = (&'a ContentFile, jomini::TextTape<'a>);
+
 impl PoliticalTimeline {
-    pub(super) fn read(
-        content: &ContentRoot,
+    pub(super) fn read<'a>(
+        files: &'a [ContentFile],
         definitions: &BTreeMap<String, [u8; 3]>,
         max_id: u32,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Vec<ParsedProvince<'a>>), Error> {
         let tags: Vec<_> = std::iter::once(String::new())
             .chain(definitions.keys().cloned())
             .collect();
@@ -265,20 +293,20 @@ impl PoliticalTimeline {
             .map(|(i, t)| (t.as_str(), i as u32))
             .collect();
         let mut entries = vec![Vec::new(); max_id as usize + 1];
-        for path in content.text_files("history/provinces")? {
-            let file = content.read(path)?;
-            let id = history_id(&file)?
+        let mut parsed = Vec::with_capacity(files.len());
+        for file in files {
+            let id = history_id(file)?
                 .parse::<usize>()
                 .map_err(|_| Error::invalid(&file.path, "invalid province ID"))?;
             let line = entries
                 .get_mut(id)
                 .ok_or_else(|| Error::invalid(&file.path, "unknown province"))?;
-            let tape = script::parse(&file)?;
+            let tape = script::parse(file)?;
             let mut owner = 0;
             let mut controller = None;
             for (date, block) in
                 std::iter::once((Date::from_ymd(1, 1, 1), tape.windows1252_reader()))
-                    .chain(script::dated_blocks(&file, &tape)?)
+                    .chain(script::dated_blocks(file, &tape)?)
             {
                 if date > Date::from_ymd(1821, 1, 1) {
                     break;
@@ -289,8 +317,8 @@ impl PoliticalTimeline {
                     if !matches!(key.as_ref(), "owner" | "controller") {
                         continue;
                     }
-                    script::equal(&file, op, &key)?;
-                    let tag = optional_text(&value, &file)?;
+                    script::equal(file, op, &key)?;
+                    let tag = optional_text(&value, file)?;
                     let n = tag
                         .as_deref()
                         .and_then(|t| ids.get(t))
@@ -307,12 +335,16 @@ impl PoliticalTimeline {
                     line.push((date, owner, paint));
                 }
             }
+            parsed.push((file, tape));
         }
-        Ok(Self {
-            entries,
-            tags,
-            colors,
-        })
+        Ok((
+            Self {
+                entries,
+                tags,
+                colors,
+            },
+            parsed,
+        ))
     }
 
     pub(super) fn sample(&self, id: usize, at: Date) -> (u32, [u8; 3]) {
@@ -325,29 +357,49 @@ impl PoliticalTimeline {
 
 pub(super) fn apply_provinces(
     content: &ContentRoot,
+    prepared: Option<&[ParsedProvince<'_>]>,
     at: Date,
     countries: &BTreeMap<String, [u8; 3]>,
     provinces: &mut BTreeMap<u32, Province>,
     buildings: &BTreeMap<String, BuildingDefinition>,
 ) -> Result<BTreeSet<u32>, Error> {
     let mut loaded = BTreeSet::new();
-    for path in content.text_files("history/provinces")? {
-        let file = content.read(path)?;
-        let id = history_id(&file)?
-            .parse::<u32>()
-            .map_err(|_| Error::invalid(&file.path, "invalid province history filename"))?;
-        let province = provinces.get_mut(&id).ok_or_else(|| {
-            Error::invalid(
-                &file.path,
-                format!("history references unknown province {id}"),
-            )
-        })?;
-        if !loaded.insert(id) {
-            return Err(Error::invalid(
-                &file.path,
-                format!("duplicate province history: {id}"),
-            ));
+    let mut apply =
+        |file: &ContentFile, parsed: Option<&jomini::TextTape<'_>>| -> Result<(), Error> {
+            let id = history_id(file)?
+                .parse::<u32>()
+                .map_err(|_| Error::invalid(&file.path, "invalid province history filename"))?;
+            let province = provinces.get_mut(&id).ok_or_else(|| {
+                Error::invalid(
+                    &file.path,
+                    format!("history references unknown province {id}"),
+                )
+            })?;
+            if !loaded.insert(id) {
+                return Err(Error::invalid(
+                    &file.path,
+                    format!("duplicate province history: {id}"),
+                ));
+            }
+            let fresh;
+            let tape = match parsed {
+                Some(tape) => tape,
+                None => {
+                    fresh = script::parse(file)?;
+                    &fresh
+                }
+            };
+            replay_province_history(file, tape, at, countries, province, buildings)
+        };
+    if let Some(prepared) = prepared {
+        for (file, tape) in prepared {
+            apply(file, Some(tape))?;
         }
+    } else {
+        for path in content.text_files("history/provinces")? {
+            apply(&content.read(path)?, None)?;
+        }
+<<<<<<< Updated upstream
         let tape = script::parse(&file)?;
         let mut controller_supplied = false;
         for block in script::history_blocks(&file, &tape, at)? {
@@ -370,6 +422,91 @@ pub(super) fn apply_provinces(
                         } else {
                             province.controller = tag;
                             controller_supplied = true;
+=======
+    }
+    Ok(loaded)
+}
+
+fn replay_province_history(
+    file: &ContentFile,
+    tape: &jomini::TextTape<'_>,
+    at: Date,
+    countries: &BTreeMap<String, [u8; 3]>,
+    province: &mut Province,
+    buildings: &BTreeMap<String, BuildingDefinition>,
+) -> Result<(), Error> {
+    let mut controller_supplied = false;
+    for block in script::history_blocks(file, tape, at)? {
+        for (key, operator, value) in block.fields() {
+            let name = key.read_str();
+            match name.as_ref() {
+                "owner" | "controller" => {
+                    script::equal(file, operator, &name)?;
+                    let tag = optional_text(&value, file)?;
+                    if let Some(tag) = &tag
+                        && !countries.contains_key(tag)
+                    {
+                        return Err(Error::invalid(
+                            &file.path,
+                            format!("unknown province {name}: {tag}"),
+                        ));
+                    }
+                    if name == "owner" {
+                        province.owner = tag;
+                    } else {
+                        province.controller = tag;
+                        controller_supplied = true;
+                    }
+                }
+                "add_core" | "remove_core" => {
+                    script::equal(file, operator, &name)?;
+                    let tag = value
+                        .read_string()
+                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                    if tag.len() != 3
+                        || !tag
+                            .bytes()
+                            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+                    {
+                        return Err(Error::invalid(
+                            &file.path,
+                            format!("{name}: invalid country tag {tag}"),
+                        ));
+                    }
+                    if name == "add_core" {
+                        province.cores.insert(tag);
+                    } else {
+                        province.cores.remove(&tag);
+                    }
+                }
+                "local_autonomy" => {
+                    script::equal(file, operator, &name)?;
+                    let text = value
+                        .read_string()
+                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                    province.local_autonomy_milli = parse_local_autonomy(file, &text)?;
+                }
+                "culture" | "religion" | "trade_goods" => {
+                    script::equal(file, operator, &name)?;
+                    let slot = match name.as_ref() {
+                        "culture" => &mut province.culture,
+                        "religion" => &mut province.religion,
+                        _ => &mut province.trade_good,
+                    };
+                    *slot = optional_text(&value, file)?;
+                }
+                "base_tax"
+                | "add_base_tax"
+                | "base_production"
+                | "add_base_production"
+                | "base_manpower"
+                | "add_base_manpower" => {
+                    script::equal(file, operator, &name)?;
+                    let slot = match name.as_ref() {
+                        "base_tax" | "add_base_tax" => &mut province.development.tax,
+                        "base_production" | "add_base_production" => {
+                            &mut province.development.production
+>>>>>>> Stashed changes
                         }
                     }
                     "culture" | "religion" | "trade_goods" => {
@@ -872,3 +1009,126 @@ mod tests {
         assert!(book.types.contains_key("philosopher"));
     }
 }
+<<<<<<< Updated upstream
+=======
+
+#[cfg(test)]
+mod province_politics_tests {
+    use super::*;
+    use augustus_core::ProvinceKind;
+
+    fn replay(script: &str) -> Result<Province, Error> {
+        let file = ContentFile {
+            path: "1 - Province.txt".into(),
+            bytes: script.as_bytes().to_vec(),
+        };
+        let countries = BTreeMap::from([("AAA".into(), [0, 0, 0]), ("BBB".into(), [0, 0, 0])]);
+        let mut province = Province::new(ProvinceKind::Land);
+        replay_province_history(
+            &file,
+            &script::parse(&file)?,
+            Date::parse("1444.11.11").unwrap(),
+            &countries,
+            &mut province,
+            &BTreeMap::new(),
+        )?;
+        Ok(province)
+    }
+
+    #[test]
+    fn shared_province_file_matches_fresh_replay_and_keeps_same_day_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("history/provinces");
+        std::fs::create_dir_all(&folder).unwrap();
+        let body = "owner = AAA base_tax = 2 1450.1.1 = { owner = AAA } 1444.11.11 = { owner = BBB add_base_tax = 3 } 1444.11.11 = { controller = --- add_base_tax = 1 }";
+        std::fs::write(folder.join("1 - Test.txt"), body).unwrap();
+        let root = ContentRoot::new(dir.path());
+        let files = vec![root.read("history/provinces/1 - Test.txt").unwrap()];
+        let countries = BTreeMap::from([("AAA".into(), [1, 2, 3]), ("BBB".into(), [4, 5, 6])]);
+        let at = Date::from_ymd(1444, 11, 11);
+        let (timeline, cached) = PoliticalTimeline::read(&files, &countries, 1).unwrap();
+        let initial = BTreeMap::from([(1, Province::new(ProvinceKind::Land))]);
+        let mut fresh = initial.clone();
+        let mut shared = initial;
+        let buildings = BTreeMap::new();
+        apply_provinces(&root, None, at, &countries, &mut fresh, &buildings).unwrap();
+        apply_provinces(
+            &root,
+            Some(&cached),
+            at,
+            &countries,
+            &mut shared,
+            &buildings,
+        )
+        .unwrap();
+        assert_eq!(shared, fresh);
+        assert_eq!(shared[&1].controller, None);
+        assert_eq!(shared[&1].development.tax, Some(6));
+        assert_eq!(timeline.sample(1, at), (2, [4, 5, 6]));
+        assert_eq!(
+            timeline.sample(1, Date::from_ymd(1450, 1, 1)),
+            (1, [1, 2, 3])
+        );
+    }
+
+    #[test]
+    fn province_core_operations_replay_in_date_and_source_order() {
+        let province = replay(
+            r#"
+            owner = AAA add_core = AAA add_core = BBB
+            1444.11.11 = { remove_core = AAA }
+            1444.1.1 = { remove_core = BBB }
+            1444.11.11 = { add_core = BBB }
+            1444.11.12 = { add_core = AAA }
+        "#,
+        )
+        .unwrap();
+        assert_eq!(province.cores, BTreeSet::from(["BBB".into()]));
+    }
+
+    #[test]
+    fn province_core_history_preserves_empty_and_foreign_sets() {
+        let empty = replay("owner = AAA add_core = AAA remove_core = AAA").unwrap();
+        assert!(empty.cores.is_empty());
+        let missing_at_bookmark = replay("owner = AAA 1492.1.1 = { add_core = AAA }").unwrap();
+        assert!(missing_at_bookmark.cores.is_empty());
+        let foreign = replay("owner = AAA add_core = BBB").unwrap();
+        assert_eq!(foreign.cores, BTreeSet::from(["BBB".into()]));
+    }
+
+    #[test]
+    fn province_core_history_rejects_malformed_tags_and_values() {
+        for input in [
+            "add_core = { AAA }",
+            "remove_core = ---",
+            "add_core = aaa",
+            "remove_core > AAA",
+        ] {
+            assert!(replay(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn province_autonomy_parses_exact_thousandths_and_date_overwrites() {
+        let province = replay("local_autonomy = 9.15 1444.11.11 = { local_autonomy = 63.125 } 1444.11.12 = { local_autonomy = 100 }").unwrap();
+        assert_eq!(province.local_autonomy_milli, 63_125);
+        assert_eq!(
+            replay("local_autonomy = 100").unwrap().local_autonomy_milli,
+            100_000
+        );
+    }
+
+    #[test]
+    fn province_autonomy_rejects_out_of_range_and_fractional_milli_values() {
+        for input in [
+            "local_autonomy = -0.001",
+            "local_autonomy = 100.001",
+            "local_autonomy = 1.0001",
+            "local_autonomy = no",
+            "local_autonomy = { 40 }",
+        ] {
+            assert!(replay(input).is_err(), "{input}");
+        }
+    }
+}
+>>>>>>> Stashed changes

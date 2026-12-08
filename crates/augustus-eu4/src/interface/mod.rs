@@ -18,6 +18,7 @@ pub use assets::{InterfaceLoad, InterfaceSource, resolve_texture_path};
 pub use colors::{InterfaceColors, Rgb, absorb_text_colors, parse_colors_bytes};
 pub use gfx::parse_gfx_bytes;
 pub use gui::parse_gui_bytes;
+pub(crate) use localisation::from_content_stack as load_localisation_from_stack;
 pub use localisation::{
     LocalisationCatalog, format_eu4_text, format_eu4_text_with, parse_localisation_bytes,
 };

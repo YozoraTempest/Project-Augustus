@@ -8,11 +8,26 @@ use godot::prelude::*;
 
 use crate::info::{money, text};
 
-fn stance(world: &OpeningWorld, player: Option<&str>, country: &str) -> &'static str {
+#[derive(Clone, Copy)]
+pub(crate) enum Stance { Own, Ally, Neutral, Enemy }
+
+impl Stance {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Own => "own", Self::Ally => "ally",
+            Self::Neutral => "neutral", Self::Enemy => "enemy",
+        }
+    }
+}
+
+pub(crate) fn stance(world: &OpeningWorld, player: Option<&str>, country: &str) -> Stance {
     match player {
-        Some(player) if player == country => "own",
-        Some(player) if world.state().at_war(player, country) => "enemy",
-        _ => "neutral",
+        Some(player) if player == country => Stance::Own,
+        Some(player) if world.state().at_war(player, country) => Stance::Enemy,
+        Some(player) if world.country_presentation(player).is_some_and(|p|
+            p.diplomacy.iter().any(|tie| tie.other == country && tie.allied_or_subject)
+        ) => Stance::Ally,
+        _ => Stance::Neutral,
     }
 }
 
@@ -60,10 +75,9 @@ pub(crate) fn army_name(world: &OpeningWorld, army: &Army) -> String {
     )
 }
 
-pub(crate) fn army_info(
+pub(crate) fn counter_info(
     world: &OpeningWorld,
     army: &Army,
-    date: GameDate,
     player: Option<&str>,
 ) -> VarDictionary {
     let mut info = VarDictionary::new();
@@ -71,19 +85,33 @@ pub(crate) fn army_info(
     info.set("name", army_name(world, army).as_str());
     info.set("country", army.country.as_str());
     info.set("can_command", player == Some(army.country.as_str()));
-    info.set("stance", stance(world, player, &army.country));
+    info.set("stance", stance(world, player, &army.country).name());
     info.set("country_name", world.display_name(&army.country).as_str());
     info.set("province", i64::from(army.province));
     info.set("province_name", world.province_name(army.province).as_str());
     info.set("position", crate::movement::anchor(world, army.province));
     info.set("strength", army.strength() as i64);
     info.set("regiment_count", army.regiments.len() as i64);
-    let max_morale = world
-        .state()
-        .country_military(&army.country)
-        .and_then(|military| military.morale_milli())
-        .or_else(|| world.state().military_rules().combat.morale_milli())
-        .expect("陆战规则已检查");
+    let max_morale = world.state().country_morale_milli(&army.country);
+    let current_morale = army.average_morale(max_morale);
+    info.set(
+        "morale_ratio",
+        f64::from(current_morale.min(max_morale)) / f64::from(max_morale.max(1)),
+    );
+    info.set("morale", morale_text(current_morale, max_morale).as_str());
+    let combat_status = world.state().army_combat_status(army.id());
+    info.set("combat_status", combat_status.as_str());
+    info.set("composition", &composition(army));
+    info
+}
+
+pub(crate) fn army_info(
+    world: &OpeningWorld,
+    army: &Army,
+    date: GameDate,
+    player: Option<&str>,
+) -> VarDictionary {
+    let mut info = counter_info(world, army, player);
     if let Some(military) = world.state().country_military(&army.country) {
         info.set("military_level", i64::from(military.level));
         info.set("unit_group", military.unit_group.as_str());
@@ -96,12 +124,6 @@ pub(crate) fn army_info(
     info.set("in_battle", in_battle);
     info.set("retreating", retreating);
     info.set("exiled", army.is_exiled());
-    info.set(
-        "morale",
-        morale_text(army.average_morale(max_morale), max_morale).as_str(),
-    );
-    let combat_status = world.state().army_combat_status(army.id());
-    info.set("combat_status", combat_status.as_str());
     let order_block = if in_battle {
         "正在交战，不能下达命令"
     } else if retreating {
@@ -129,7 +151,6 @@ pub(crate) fn army_info(
     } else {
         info.set("supply", &Variant::nil());
     }
-    info.set("composition", &composition(army));
     let mut regiments: Array<VarDictionary> = Array::new();
     for regiment in &army.regiments {
         let mut details = VarDictionary::new();
@@ -213,6 +234,7 @@ pub(crate) fn recruitment_info(
     id: u32,
     player: Option<&str>,
     date: GameDate,
+    selected: Option<&VarDictionary>,
 ) -> VarDictionary {
     let mut info = VarDictionary::new();
     let state = world.state();
@@ -244,8 +266,27 @@ pub(crate) fn recruitment_info(
         info.set("combat_status", combat_status.as_str());
     }
     let mut armies: Array<VarDictionary> = Array::new();
+    let selected_id = selected.and_then(|info| info.get("id")).and_then(|id| id.try_to::<i64>().ok());
     for army in state.armies().values().filter(|army| army.province == id) {
-        armies.push(&army_info(world, army, date, player));
+        match selected {
+            None => armies.push(&army_info(world, army, date, player)),
+            Some(full) if selected_id == Some(i64::from(army.id())) => armies.push(full),
+            Some(_) => {
+                let mut row = VarDictionary::new();
+                row.set("id", i64::from(army.id()));
+                row.set("name", army_name(world, army).as_str());
+                row.set("stance", stance(world, player, &army.country).name());
+                row.set("strength", army.strength() as i64);
+                row.set("in_battle", army.battle_id().is_some());
+                row.set("retreating", army.is_retreating());
+                if army.movement.is_some() {
+                    row.set("movement", &VarDictionary::new());
+                } else {
+                    row.set("movement", &Variant::nil());
+                }
+                armies.push(&row);
+            }
+        }
     }
     info.set("armies", &armies);
     info
@@ -265,7 +306,7 @@ pub(crate) fn recruitment_details(
     details.set("province_name", world.province_name(province).as_str());
     details.set("queued", date < project.started_on);
     details.set("country", project.country.as_str());
-    details.set("stance", stance(world, player, &project.country));
+    details.set("stance", stance(world, player, &project.country).name());
     details.set("kind", unit_label(project.kind));
     details.set("kind_id", project.kind.id());
     details.set("started_on", project.started_on.to_string().as_str());
@@ -320,8 +361,11 @@ pub(crate) fn markers(
 }
 
 /// 地图标签是否要重画。不含省份名和邻省列表，避免为没变化的军队建字典。
-pub(crate) fn marker_fingerprint(army: &Army, date: GameDate) -> u64 {
-    let mut fingerprint = u64::from(army.province);
+pub(crate) fn marker_fingerprint(army: &Army, date: GameDate, max_morale: u32, stance: Stance) -> u64 {
+    let mut fingerprint = u64::from(army.province) | (stance as u64) << 32;
+    fingerprint = fingerprint
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(u64::from(army.average_morale(max_morale)) << 32 | u64::from(max_morale));
     fingerprint = fingerprint
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
         .wrapping_add(army.strength());

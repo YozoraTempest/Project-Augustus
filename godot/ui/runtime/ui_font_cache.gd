@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: GPL-3.0-only
+class_name UiFontCache
+extends RefCounted
+
+var backend: AugustusAssetBridge
+var _fonts: Dictionary = {}
+var _textures: Dictionary = {}
+var _atlas_frames: Dictionary = {}
+var _frame_styles: Dictionary = {}
+var _directory := ""
+
+func _init(asset_backend: AugustusAssetBridge = null) -> void:
+	backend = asset_backend
+
+# The shared cache belongs to one bridge. Changing the active install drops lookups,
+# while resources already assigned to windows continue to live with those windows.
+func use_directory(directory: String) -> void:
+	if directory == _directory:
+		return
+	_directory = directory
+	_fonts.clear()
+	_textures.clear()
+	_atlas_frames.clear()
+	_frame_styles.clear()
+
+# Shared frames and style boxes are immutable after creation.
+func atlas_frame(sheet: Texture2D, frames: int, index: int) -> AtlasTexture:
+	var key := [sheet.get_instance_id(), frames, index]
+	if not _atlas_frames.has(key):
+		var width := float(sheet.get_width()) / float(frames)
+		var frame := AtlasTexture.new()
+		frame.atlas = sheet
+		frame.region = Rect2(index * width, 0, width, sheet.get_height())
+		_atlas_frames[key] = frame
+	return _atlas_frames[key]
+
+func frame_style(sheet: Texture2D, frames: int, index: int) -> StyleBoxTexture:
+	var key := [sheet.get_instance_id(), frames, index]
+	if not _frame_styles.has(key):
+		var style := StyleBoxTexture.new()
+		style.texture = atlas_frame(sheet, frames, index)
+		_frame_styles[key] = style
+	return _frame_styles[key]
+
+func texture_from_path(path: String) -> Texture2D:
+	if backend == null or path.is_empty():
+		return null
+	if _textures.has(path):
+		return _textures[path]
+	var texture: Texture2D = backend.load_texture(path)
+	_textures[path] = texture
+	return texture
+
+func texture_for(sprite_name: String) -> Texture2D:
+	if backend == null or sprite_name.is_empty():
+		return null
+	var info: Dictionary = backend.resolve_eu4_sprite(sprite_name)
+	return texture_from_path(str(info.get("absolute_path", "")))
+
+func font_for(font_name: String) -> Font:
+	if font_name.is_empty() or backend == null:
+		return null
+	if _fonts.has(font_name):
+		return _fonts[font_name]
+	var sprite_info: Dictionary = backend.resolve_eu4_sprite(font_name)
+	var font_path := str(sprite_info.get("absolute_path", ""))
+	if font_path.is_empty():
+		font_path = font_name
+	var data: Dictionary = backend.load_bitmap_font_data(font_path)
+	if data.is_empty():
+		return null
+	var pages: Array = data.get("pages", [])
+	var page_path := str(sprite_info.get("absolute_path_1", ""))
+	if page_path.is_empty() and not pages.is_empty():
+		page_path = font_path.get_base_dir().path_join(str(pages[0].file))
+	var texture: Texture2D = texture_from_path(page_path) if not page_path.is_empty() else null
+	if texture == null:
+		return null
+	var font := FontFile.new()
+	var face := maxi(absi(int(data.get("size", 17))), 1)
+	font.fixed_size = face
+	var cache_size := Vector2i(face, 0)
+	font.set_texture_image(0, cache_size, 0, texture.get_image())
+	var baseline := maxi(int(data.get("base", data.get("line_height", face))), 0)
+	var line_height := maxi(int(data.get("line_height", face)), 1)
+	font.set_cache_ascent(0, face, float(baseline))
+	font.set_cache_descent(0, face, float(maxi(line_height - baseline, 0)))
+	for glyph_value in data.get("glyphs", []):
+		var glyph: Dictionary = glyph_value
+		var id := int(glyph.get("id", 0))
+		font.set_glyph_texture_idx(0, cache_size, id, 0)
+		font.set_glyph_uv_rect(0, cache_size, id, Rect2(int(glyph.get("x", 0)), int(glyph.get("y", 0)), int(glyph.get("width", 0)), int(glyph.get("height", 0))))
+		font.set_glyph_size(0, cache_size, id, Vector2(int(glyph.get("width", 0)), int(glyph.get("height", 0))))
+		font.set_glyph_offset(0, cache_size, id, Vector2(int(glyph.get("xoffset", 0)), int(glyph.get("yoffset", 0)) - baseline))
+		font.set_glyph_advance(0, face, id, Vector2(int(glyph.get("xadvance", 0)), 0))
+	font.set_meta("eu4_text_colors", sprite_info.get("text_colors", {}))
+	font.set_meta("eu4_face", face)
+	font.set_meta("eu4_line_height", line_height)
+	_fonts[font_name] = font
+	return font

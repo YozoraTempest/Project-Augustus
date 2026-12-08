@@ -257,7 +257,7 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
         info.set("idea_group", world.display_name(group).as_str());
         let mut icons: Array<GString> = Array::new();
         let mut tips: Array<VarDictionary> = Array::new();
-        let effects = world.national_idea_effect_lines(tag);
+        let effects = world.national_idea_effects(tag);
         for (index, id) in world.national_idea_ids(tag).iter().enumerate() {
             let mut tip = VarDictionary::new();
             tip.set("name", world.display_name(id).as_str());
@@ -269,7 +269,17 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
             if let Some(lines) = effects.get(index)
                 && !lines.is_empty()
             {
-                tip.set("effects", lines.join("\n").as_str());
+                let mut rows: Array<VarDictionary> = Array::new();
+                for effect in lines {
+                    let mut row = VarDictionary::new();
+                    row.set("name", effect.name.as_str());
+                    row.set("value", effect.value.as_str());
+                    row.set("benefit", i64::from(effect.benefit));
+                    rows.push(&row);
+                }
+                tip.set("effect_rows", &rows);
+                let plain: Vec<_> = lines.iter().map(|e| format!("{}: {}", e.name, e.value)).collect();
+                tip.set("effects", plain.join("\n").as_str());
             }
             tips.push(&tip);
         }
@@ -298,6 +308,9 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
         row.set("tag", tie.other.as_str());
         row.set("name", world.display_name(&tie.other).as_str());
         row.set("relation", relation);
+        if let Some(tooltip) = &tie.tooltip {
+            row.set("tooltip", tooltip.as_str());
+        }
         row.set("icon", tie.icon.as_str());
         diplomacy.push(&row);
     }

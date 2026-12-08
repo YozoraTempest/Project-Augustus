@@ -9,6 +9,7 @@ pub struct BuildingDefinition {
     pub cost: Money,
     pub months: u32,
     pub tax_modifier: Money,
+    pub local_production_efficiency: Money,
     /// 建成后提供的陆军上限，来自建筑 `modifier.land_forcelimit`。
     pub land_forcelimit: Money,
     /// 建成后加入该省招募费用修正。

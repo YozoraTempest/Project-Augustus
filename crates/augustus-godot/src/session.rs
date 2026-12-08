@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::{
+<<<<<<< Updated upstream
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,
+=======
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    path::{Path, PathBuf},
+>>>>>>> Stashed changes
     sync::{
         Arc, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -12,7 +17,10 @@ use std::{
 };
 
 use augustus_core::{Command, CommandOutcome, GameSpeed, ProvinceKind, SavedGame, Simulation};
-use augustus_eu4::world::{OpeningWorld, START_DATE};
+use augustus_eu4::{
+    content::ContentStack,
+    world::{OpeningWorld, START_DATE, TerrainLayers},
+};
 use godot::{
     classes::{Image, ImageTexture, image::Format},
     prelude::*,
@@ -40,10 +48,14 @@ pub(crate) struct AugustusSession {
     recent_openings: std::collections::VecDeque<OpeningWorld>,
     preview_owners: Vec<u32>,
     ink_owners: Vec<u32>,
+    ink_groups: Vec<u32>,
+    bookmark_ink: BTreeMap<String, augustus_eu4::map::InkLayout>,
+    opening_ink: Option<augustus_eu4::map::InkLayout>,
+    preview_date: String,
     ink_ground: crate::ink_fit::Ground,
     preview_pixels: Vec<u8>,
     committed_pixels: Vec<u8>,
-    lettering: Option<JoinHandle<Vec<augustus_eu4::map::InkPath>>>,
+    lettering: Option<JoinHandle<augustus_eu4::map::InkLayout>>,
     opening: Option<JoinHandle<Result<PreparedOpening, String>>>,
     // 渲染编号只在本次载入内使用；核心国家身份仍然是标签。
     country_render_ids: BTreeMap<String, u32>,
@@ -91,7 +103,7 @@ impl AugustusSession {
 
     #[func]
     fn load_map(&mut self, game_dir: GString) -> GString {
-        let prepared = match PreparedOpening::read(game_dir.to_string(), || {}) {
+        let prepared = match PreparedOpening::read(game_dir.to_string(), &map_cache_dir(), || {}) {
             Ok(prepared) => prepared,
             Err(error) => return error.to_string().as_str().into(),
         };
@@ -105,12 +117,15 @@ impl AugustusSession {
             return "已有开局正在载入".into();
         }
         let directory = game_dir.to_string();
+        let cache_dir = map_cache_dir();
         self.preparing_map.store(false, Ordering::Relaxed);
         let preparing_map = Arc::clone(&self.preparing_map);
         match thread::Builder::new()
             .name("eu4-opening".into())
             .spawn(move || {
-                PreparedOpening::read(directory, || preparing_map.store(true, Ordering::Relaxed))
+                PreparedOpening::read(directory, &cache_dir, || {
+                    preparing_map.store(true, Ordering::Relaxed)
+                })
             }) {
             Ok(task) => {
                 self.opening = Some(task);
@@ -118,6 +133,16 @@ impl AugustusSession {
             }
             Err(error) => error.to_string().as_str().into(),
         }
+    }
+
+    /// 移交本次开局或读档的地表高度与树种 Image；地表构建完即可释放 CPU 图像。
+    #[func]
+    fn take_landscape_images(&mut self) -> VarDictionary {
+        self.surface_details
+            .as_mut()
+            .map_or_else(VarDictionary::new, |details| {
+                std::mem::take(&mut details.landscape_images)
+            })
     }
 
     /// 返回后台当前工作的 EU4 本地化键，供启动页按真实阶段更新。
@@ -156,7 +181,7 @@ impl AugustusSession {
         let Some(world) = &self.world else {
             return result;
         };
-        let Ok((owners, colors)) = world.political_preview(&date.to_string()) else {
+        let Ok((owners, mut colors)) = world.political_preview(&date.to_string()) else {
             return result;
         };
         let mut pixels = vec![0u8; (owners.len() * 2).div_ceil(256) * 1024];
@@ -171,10 +196,18 @@ impl AugustusSession {
         for (n, id) in first {
             anchors.set(world.historical_tag(n), id as i64);
         }
-        for ((pixel, owner), color) in pixels.chunks_exact_mut(8).zip(&owners).zip(colors) {
+        let mut display = owners.clone();
+        for (id, n) in world.wasteland_fills(|i| Some(owners[i as usize]).filter(|&n| n != 0)) {
+            display[id as usize] = n;
+            if let Some(rgb) = world.country_color(world.historical_tag(n)) {
+                colors[id as usize][..3].copy_from_slice(&rgb);
+            }
+        }
+        for ((pixel, owner), color) in pixels.chunks_exact_mut(8).zip(&display).zip(colors) {
             pixel[..4].copy_from_slice(&owner.to_le_bytes());
             pixel[4..].copy_from_slice(&color);
         }
+        self.preview_date = date.to_string();
         self.preview_owners = owners;
         result.set("colors", &PackedByteArray::from(pixels.as_slice()));
         result.set("landed", &anchors);
@@ -184,6 +217,7 @@ impl AugustusSession {
 
     #[func]
     fn end_scenario_preview(&mut self) {
+        self.preview_date.clear();
         self.preview_owners.clear();
     }
 
@@ -215,15 +249,10 @@ impl AugustusSession {
                         .map_err(|e| e.to_string())?,
                 };
                 let ids = country_render_ids(&world);
-                let owners = if redraw {
-                    owner_ids(&world, &ids)
+                let (owners, colors, _) = if redraw {
+                    paint_maps(&world, &ids, false)
                 } else {
-                    Vec::new()
-                };
-                let colors = if redraw {
-                    political_colors(&world)
-                } else {
-                    Vec::new()
+                    Default::default()
                 };
                 Ok(Scenario {
                     world,
@@ -305,8 +334,7 @@ impl AugustusSession {
         self.simulation = None;
         self.army_marker_fp.clear();
         if self.map_colors_changed {
-            self.refresh_owner_texture();
-            self.refresh_political_texture();
+            self.refresh_map_colors();
             self.map_colors_changed = false;
         }
     }
@@ -378,6 +406,14 @@ impl AugustusSession {
         state
     }
 
+    /// 供可见行军部队共享，每帧只读一个浮点值，不重建时钟或军队字典。
+    #[func]
+    fn movement_day_fraction(&self) -> f64 {
+        self.simulation
+            .as_ref()
+            .map_or(0., |s| s.clock().day_fraction())
+    }
+
     #[func]
     fn set_game_paused(&mut self, paused: bool) {
         if let Some(simulation) = &mut self.simulation {
@@ -426,8 +462,7 @@ impl AugustusSession {
             (advanced, control_changed)
         };
         if control_changed {
-            self.refresh_political_texture();
-            self.refresh_owner_texture();
+            self.refresh_map_colors();
         }
         result.set("advanced", advanced);
         result.set("control_changed", control_changed);
@@ -464,6 +499,47 @@ impl AugustusSession {
         crate::construction::construction_info(world, id, self.player_country.as_deref(), date)
     }
 
+<<<<<<< Updated upstream
+=======
+    /// Commands always act on behalf of the active player.
+    #[func]
+    fn dispatch_command(&mut self, kind: GString, args: VarDictionary) -> VarDictionary {
+        let (Some(world), Some(simulation), Some(country)) =
+            (&mut self.world, &self.simulation, &self.player_country)
+        else {
+            return bridge_command_failure(BridgeCommandError::NotStarted);
+        };
+        let command = match parse_player_command(&kind.to_string(), country, |name| {
+            dispatch_arg(args.get(name)?)
+        }) {
+            Ok(command) => command,
+            Err(error) => return bridge_command_failure(error),
+        };
+        let outcome = match world
+            .state_mut()
+            .execute(command, simulation.clock().date())
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return command_response(
+                    false,
+                    error.error_code(),
+                    &crate::error_text::command(&error),
+                    VarDictionary::new(),
+                );
+            }
+        };
+        if world.state_mut().take_control_changed() {
+            self.refresh_map_colors();
+        }
+        let mut payload = VarDictionary::new();
+        if let CommandOutcome::ArmySplit { new_army_id } = outcome {
+            payload.set("new_army_id", i64::from(new_army_id));
+        }
+        command_response(true, "", "", payload)
+    }
+
+>>>>>>> Stashed changes
     #[func]
     fn start_construction(&mut self, id: i64, building: GString) -> GString {
         let (Some(world), Some(simulation), Some(country)) =
@@ -529,7 +605,39 @@ impl AugustusSession {
             || world.start_date(),
             |simulation| simulation.clock().date(),
         );
-        crate::military::recruitment_info(world, province, self.player_country.as_deref(), date)
+        crate::military::recruitment_info(world, province, self.player_country.as_deref(), date, None)
+    }
+
+    #[func]
+    fn get_recruitment_panel(&self, province: i64, selected: VarDictionary) -> VarDictionary {
+        let (Some(world), Ok(province)) = (&self.world, u32::try_from(province)) else {
+            return VarDictionary::new();
+        };
+        let date = self.simulation.as_ref().map_or(world.start_date(), |s| s.clock().date());
+        crate::military::recruitment_info(world, province, self.player_country.as_deref(), date, Some(&selected))
+    }
+
+    #[func]
+    fn has_army(&self, id: i64) -> bool {
+        self.world.as_ref().is_some_and(|w| u32::try_from(id).is_ok_and(|id| w.state().armies().contains_key(&id)))
+    }
+
+    #[func]
+    fn get_army_order(&self, id: i64) -> VarDictionary {
+        let mut data = VarDictionary::new();
+        let Some(world) = &self.world else { return data; };
+        let Some(army) = u32::try_from(id).ok().and_then(|id| world.state().armies().get(&id)) else { return data; };
+        data.set("id", id);
+        data.set("position", crate::movement::anchor(world, army.province));
+        data.set("retreating", army.is_retreating());
+        if let Some(m) = &army.movement {
+            let date = self.simulation.as_ref().map_or(world.start_date(), |s| s.clock().date());
+            data.set("movement", &crate::movement::details(world, m, date));
+            data.set("destination_position", crate::movement::anchor(world, m.current_leg().to));
+        } else {
+            data.set("movement", &Variant::nil());
+        }
+        data
     }
 
     #[func]
@@ -588,6 +696,35 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_army_counter(&self, id: i64) -> VarDictionary {
+        let Some(world) = &self.world else { return VarDictionary::new(); };
+        let army = u32::try_from(id).ok().and_then(|id| world.state().armies().get(&id));
+        army.map_or_else(VarDictionary::new, |a| crate::military::counter_info(world, a, self.player_country.as_deref()))
+    }
+
+    #[func]
+    fn army_counter_locations(&self, bounds: Rect2) -> Array<VarDictionary> {
+        let mut rows = Array::new();
+        let Some(world) = &self.world else { return rows; };
+        let width = world.map().summary().width as f32;
+        let half = bounds.size * 0.5;
+        let center = bounds.position + half;
+        for army in world.state().armies().values() {
+            let anchor = crate::movement::anchor(world, army.province);
+            let dx = (anchor.x - center.x + width * 0.5).rem_euclid(width) - width * 0.5;
+            if half.x > 0.0 && (dx.abs() > half.x || (anchor.y - center.y).abs() > half.y) {
+                continue;
+            }
+            let mut row = VarDictionary::new();
+            row.set("id", i64::from(army.id()));
+            row.set("province", i64::from(army.province));
+            row.set("position", anchor);
+            rows.push(&row);
+        }
+        rows
+    }
+
+    #[func]
     fn get_army_markers(&self) -> Array<VarDictionary> {
         self.world.as_ref().map_or_else(Array::new, |world| {
             let date = self.simulation.as_ref().map_or_else(
@@ -613,6 +750,33 @@ impl AugustusSession {
             .iter_shared()
             .filter_map(|id| u32::try_from(id).ok())
             .collect();
+<<<<<<< Updated upstream
+=======
+        let mut status_by_country = BTreeMap::new();
+        let current_fingerprints: Vec<_> = world
+            .state()
+            .armies()
+            .values()
+            .map(|army| {
+                let (max, stance) = *status_by_country
+                    .entry(army.country.as_str())
+                    .or_insert_with(|| (
+                        world.state().country_morale_milli(&army.country),
+                        crate::military::stance(world, player.as_deref(), &army.country),
+                    ));
+                (
+                    army.id(),
+                    crate::military::marker_fingerprint(army, date, max, stance),
+                )
+            })
+            .collect();
+        let diff = crate::map_renderer::diff_army_markers(
+            &mut self.army_marker_fp,
+            &current_fingerprints,
+            &on_screen,
+        );
+        let changed: HashSet<u32> = diff.changed.into_iter().collect();
+>>>>>>> Stashed changes
         let mut markers: Array<VarDictionary> = Array::new();
         let mut seen = HashSet::new();
         for army in world.state().armies().values() {
@@ -937,8 +1101,7 @@ impl AugustusSession {
             Err(error) => return crate::error_text::command(&error).as_str().into(),
         };
         if changed {
-            self.refresh_political_texture();
-            self.refresh_owner_texture();
+            self.refresh_map_colors();
         }
         GString::new()
     }
@@ -1005,7 +1168,9 @@ impl AugustusSession {
         normal: Vector2,
         id: i64,
         countries: bool,
+        #[opt(default = 0)] group: i64,
     ) -> Vector3 {
+<<<<<<< Updated upstream
         let map = self.world.as_ref().unwrap().map();
         let w = map.summary().width as i32;
         self.ink_ground.fit(points.as_slice(), pivot, normal, |p| {
@@ -1020,6 +1185,37 @@ impl AugustusSession {
                 n
             })
         })
+=======
+        let Some(world) = &self.world else {
+            return Vector3::ZERO;
+        };
+        let map = world.map();
+        let width = map.summary().width as usize;
+        let (regions, target) = if group != 0 {
+            (&self.ink_groups, group)
+        } else {
+            (&self.ink_owners, id)
+        };
+        if width == 0 || (countries && regions.is_empty()) {
+            return Vector3::ZERO;
+        }
+        self.ink_ground
+            .fit(points.as_slice(), pivot, normal, countries, |p| {
+                let y = p.y.floor() as i32;
+                if y < 0 || y >= map.summary().height as i32 {
+                    return false;
+                }
+                let x = (p.x.floor() as i64).rem_euclid(width as i64) as usize;
+                let Some(&province) = map.province_ids().get(y as usize * width + x) else {
+                    return false;
+                };
+                if countries {
+                    i64::from(map.ink_region(x, y as usize, regions)) == target
+                } else {
+                    i64::from(province) == id
+                }
+            })
+>>>>>>> Stashed changes
     }
 
     /// 工作线程只持有不可变地理和当次归属；缩放、平移均不提交排版工作。
@@ -1030,32 +1226,22 @@ impl AugustusSession {
         };
         let geo = world.shared_geography();
         let owners = if countries {
-            let mut owners = self.preview_owners.clone();
-            if owners.is_empty() {
-                owners.resize(
-                    world
-                        .map()
-                        .defined_province_ids()
-                        .last()
-                        .copied()
-                        .unwrap_or(0) as usize
-                        + 1,
-                    0,
-                );
-                for &i in world.map().mapped_province_ids() {
-                    owners[i as usize] = world
-                        .state()
-                        .province_owner(i)
-                        .and_then(|c| self.country_render_ids.get(c.tag()).copied())
-                        .unwrap_or(0);
-                }
-            }
+            let owners = label_owners(world, &self.country_render_ids, &self.preview_owners);
             self.ink_owners.clone_from(&owners);
             Some(owners)
         } else {
             None
         };
-        self.lettering = Some(thread::spawn(move || geo.ink_paths(owners.as_deref())));
+        let capitals = owners.as_ref().map_or_else(BTreeMap::new, |owners| {
+            if self.preview_date.is_empty() {
+                current_capitals(world, owners)
+            } else {
+                world.label_capitals(&self.preview_date, owners)
+            }
+        });
+        self.lettering = Some(thread::spawn(move || {
+            geo.label_layout(owners.as_deref(), &capitals)
+        }));
     }
 
     #[func]
@@ -1064,11 +1250,16 @@ impl AugustusSession {
     }
 
     #[func]
-    fn finish_lettering(&mut self, countries: bool) -> Array<VarDictionary> {
+    fn finish_lettering(
+        &mut self,
+        countries: bool,
+        #[opt(default = false)] discard: bool,
+    ) -> Array<VarDictionary> {
         let mut rows = Array::new();
         let Some(job) = self.lettering.take() else {
             return rows;
         };
+<<<<<<< Updated upstream
         let Some(world) = &self.world else {
             return rows;
         };
@@ -1089,11 +1280,45 @@ impl AugustusSession {
             let mut spine = PackedVector2Array::new();
             for [x, y] in path.spine {
                 spine.push(Vector2::new(x, y));
+=======
+        let Ok(layout) = job.join() else {
+            return rows;
+        };
+        if !discard {
+            rows = letter_rows(&layout);
+            if countries {
+                self.ink_groups = layout.groups;
+>>>>>>> Stashed changes
             }
-            row.set("spine", &spine);
-            rows.push(&row);
         }
         rows
+    }
+
+    #[func]
+    fn opening_labels(&mut self) -> Array<VarDictionary> {
+        let Some(layout) = self.opening_ink.take() else {
+            return Array::new();
+        };
+        let rows = letter_rows(&layout);
+        self.ink_groups = layout.groups;
+        rows
+    }
+
+    #[func]
+    fn has_bookmark_labels(&self, date: GString) -> bool {
+        self.bookmark_ink.contains_key(&date.to_string())
+    }
+
+    #[func]
+    fn bookmark_labels(&mut self, date: GString) -> Array<VarDictionary> {
+        let Some(layout) = self.bookmark_ink.get(&date.to_string()) else {
+            return Array::new();
+        };
+        self.ink_groups.clone_from(&layout.groups);
+        if let Some(world) = &self.world {
+            self.ink_owners = label_owners(world, &self.country_render_ids, &self.preview_owners);
+        }
+        letter_rows(layout)
     }
 
     #[func]
@@ -1147,6 +1372,129 @@ impl AugustusSession {
             self.player_country.as_deref(),
             date,
         )
+    }
+
+    /// 返回安装目录中的模型文件及原版比例；按实体名索引，供视图复用网格。
+    #[func]
+    fn settlement_catalog(&self) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        if let Some(d) = &self.surface_details {
+            for (name, model) in &d.settlements.models {
+                let mut entry = VarDictionary::new();
+                entry.set("file", model.file.as_str());
+                entry.set("scale", model.scale);
+                out.set(name.as_str(), &entry);
+            }
+        }
+        out
+    }
+
+    /// 在首次摆放奇观时检查世界坐标占地：半开像素矩形内必须全是本省且不含海、湖或河岸。
+    #[func]
+    fn settlement_plot_dry(&self, province: u32, plot: Rect2i) -> bool {
+        let (Some(world), Some(surface)) = (&self.world, &self.surface_details) else {
+            return false;
+        };
+        let map = world.map();
+        let size = map.summary();
+        let (w, h) = (size.width as i32, size.height as i32);
+        let end = plot.end();
+        if plot.size.x <= 0 || plot.size.y <= 0 || plot.position.y < 0 || end.y > h {
+            return false;
+        }
+        let ids = map.province_ids();
+        (plot.position.y..end.y).all(|y| {
+            (plot.position.x..end.x).all(|x| {
+                let i = y as usize * w as usize + x.rem_euclid(w) as usize;
+                ids[i] == province && surface.settlements.is_dry(i)
+            })
+        })
+    }
+
+    /// 按 128 像素块和类别（堡垒、港口、城市、旗）读取当前世界；无主省和在建堡垒不生成实例。
+    #[func]
+    fn settlement_tile(&self, tile: Vector2i, group: i32) -> Array<VarDictionary> {
+        use augustus_eu4::map::settlements::Kind;
+        let mut out = Array::new();
+        let (Some(world), Some(surface)) = (&self.world, &self.surface_details) else {
+            return out;
+        };
+        let data = &surface.settlements;
+        let Some(sites) = data.tiles.get(&[tile.x, tile.y]) else {
+            return out;
+        };
+        let state = world.state();
+        for s in sites {
+            if !matches!((s.kind, group), (Kind::City, 0 | 2 | 3) | (Kind::Port, 1)) {
+                continue;
+            }
+            let Some(country) = state.province_owner(s.province) else {
+                continue;
+            };
+            let p = state.province(s.province).expect("owner has province");
+            let style = p
+                .culture
+                .as_ref()
+                .and_then(|c| data.styles.get(c))
+                .map_or("westerngfx", String::as_str);
+            let mut row = VarDictionary::new();
+            if group == 1 {
+                row.set("model", format!("{style}_port").as_str());
+            } else if group == 3 {
+                if self.player_country.is_none() {
+                    continue;
+                }
+                row.set("tag", country.tag());
+                row.set("capital", country.capital == Some(s.province));
+            } else {
+                let tier = match p.development.total().unwrap_or(0) {
+                    0..=9 => 1,
+                    10..=19 => 2,
+                    _ => 3,
+                };
+                row.set("tier", tier);
+                let stage = |value: Option<u32>| (value.unwrap_or(0) / 5).min(4) as i32;
+                row.set(
+                    "districts",
+                    Vector3i::new(
+                        stage(p.development.tax),
+                        stage(p.development.production),
+                        stage(p.development.manpower),
+                    ),
+                );
+                row.set("style", style);
+                let mut fort = None;
+                if let Some((key, level)) = p
+                    .buildings
+                    .iter()
+                    .filter_map(|key| {
+                        let level = state.building_definitions().get(key)?.fort_level;
+                        (level > 0).then_some((key, level))
+                    })
+                    .max_by_key(|(_, level)| *level)
+                {
+                    let fallback = format!("fort_{}th", 14 + level.div_ceil(2).clamp(1, 4));
+                    fort = [
+                        format!("{style}_{key}"),
+                        format!("{style}_{fallback}"),
+                        format!("westerngfx_{fallback}"),
+                    ]
+                    .into_iter()
+                    .find(|name| data.models.contains_key(name));
+                }
+                if group == 0 && fort.is_none() {
+                    continue;
+                }
+                row.set("fort", fort.as_deref().unwrap_or(""));
+            }
+            row.set("province", i64::from(s.province));
+            row.set(
+                "site",
+                Vector4::new(s.point[0], s.point[1], s.radius, s.yaw),
+            );
+            out.push(&row);
+        }
+        out
     }
 
     // 返回省份内部的地图像素，列表定位与地图上的部队锚点保持一致。
@@ -1205,6 +1553,41 @@ impl AugustusSession {
             .map_or(0, |world| world.map().summary().mapped_provinces as i64)
     }
 
+    /// 将按地图像素给出的树根坐标批量映射到省份，按输入顺序返回；图外或未定义像素为 0。
+    #[func]
+    fn provinces_at_roots(&self, roots: PackedVector2Array) -> PackedInt32Array {
+        let map = self.world.as_ref().map(OpeningWorld::map);
+        roots
+            .as_slice()
+            .iter()
+            .map(|point| {
+                map.filter(|_| point.x >= 0.0 && point.y >= 0.0)
+                    .and_then(|m| m.province_at(point.x as u32, point.y as u32).ok().flatten())
+                    .unwrap_or(0) as i32
+            })
+            .collect()
+    }
+
+    /// 返回按省份编号索引的政治填色标记（1 有色，0 无色），包括当前预览和投票着色的荒地。
+    #[func]
+    fn forest_fill_mask(&self) -> PackedByteArray {
+        if !self.preview_date.is_empty() {
+            return self
+                .preview_pixels
+                .chunks_exact(8)
+                .map(|pixel| u8::from(pixel[..4] != [0; 4]))
+                .collect();
+        }
+        self.world
+            .as_ref()
+            .map_or_else(PackedByteArray::new, |world| {
+                label_owners(world, &self.country_render_ids, &[])
+                    .into_iter()
+                    .map(|id| u8::from(id != 0))
+                    .collect()
+            })
+    }
+
     /// 返回省份编号；0 表示无省份，-1 表示未载入地图或坐标越界。
     #[func]
     fn province_at(&self, pixel: Vector2i) -> i64 {
@@ -1254,13 +1637,17 @@ impl AugustusSession {
 
     fn restore_saved_game(&mut self, path: &Path) -> Result<(), String> {
         let save = crate::save::SaveFile::read(path)?;
-        let mut world = OpeningWorld::load_at(&save.game_directory, &save.opening_date.to_string())
-            .map_err(|error| {
-                format!(
-                    "无法载入存档使用的游戏目录 {}：{error}",
-                    save.game_directory
-                )
-            })?;
+        let (mut world, layers) = OpeningWorld::load_with_terrain(
+            &ContentStack::single_base(&save.game_directory),
+            &save.opening_date.to_string(),
+            Some(&map_cache_dir()),
+        )
+        .map_err(|error| {
+            format!(
+                "无法载入存档使用的游戏目录 {}：{error}",
+                save.game_directory
+            )
+        })?;
         if save.opening_date != world.start_date() {
             return Err("存档使用的开局日期与当前内容不一致".to_owned());
         }
@@ -1273,7 +1660,7 @@ impl AugustusSession {
         }
         let opening_state = std::mem::replace(world.state_mut(), restored.world);
         // 使用恢复后的省份归属生成政治地图和选中国家纹理。
-        let error = self.install_world(PreparedOpening::new(world, save.game_directory));
+        let error = self.install_world(PreparedOpening::new(world, save.game_directory, layers));
         if !error.is_empty() {
             return Err(error.to_string());
         }
@@ -1286,6 +1673,8 @@ impl AugustusSession {
 
     fn install_world(&mut self, prepared: PreparedOpening) -> GString {
         let PreparedOpening {
+            opening_ink,
+            bookmark_ink,
             world,
             game_directory,
             ids,
@@ -1335,6 +1724,10 @@ impl AugustusSession {
         self.committed_pixels.clear();
         self.preview_pixels.clear();
         self.preview_owners.clear();
+        self.ink_owners = label_owners(&world, &country_render_ids, &[]);
+        self.preview_date.clear();
+        self.opening_ink = Some(opening_ink);
+        self.bookmark_ink = bookmark_ink;
         self.world = Some(world);
         self.opening_state = None;
         self.map_colors_changed = false;
@@ -1364,43 +1757,33 @@ impl AugustusSession {
         GString::new()
     }
 
-    /// 原地更新省份所有者。割让后平面和球面地图共用这一张纹理。
-    fn refresh_owner_texture(&mut self) {
+    /// 同步政治色与真实所有者；两张纹理共用一次荒地投票和像素遍历，原有纹理句柄不变。
+    fn refresh_map_colors(&mut self) {
         self.map_colors_changed = true;
-        let Some(image) = self.owner_image() else {
+        let Some(world) = self.world.as_ref() else {
             return;
         };
-        if let Some(texture) = &mut self.owner_texture {
-            texture.update(&image);
-        }
-    }
-
-    fn owner_image(&self) -> Option<Gd<Image>> {
-        let world = self.world.as_ref()?;
         let summary = world.map().summary();
-        let width = i32::try_from(summary.width).ok()?;
-        let height = i32::try_from(summary.height).ok()?;
-        let bytes = PackedByteArray::from(owner_ids(world, &self.country_render_ids).as_slice());
-        Image::create_from_data(width, height, false, Format::RGBA8, &bytes)
-    }
-
-    /// 原地更新政治填色。平面和球面地图持有同一张纹理，因此一次更新两边一致。
-    fn refresh_political_texture(&mut self) {
-        let Some(image) = self.political_image() else {
+        let (Ok(w), Ok(h)) = (i32::try_from(summary.width), i32::try_from(summary.height)) else {
             return;
         };
-        if let Some(texture) = &mut self.political_texture {
-            texture.update(&image);
+        let (owners, colors, _) = paint_maps(world, &self.country_render_ids, false);
+        for (target, pixels) in [
+            (&mut self.owner_texture, owners),
+            (&mut self.political_texture, colors),
+        ] {
+            if let Some(texture) = target
+                && let Some(image) = Image::create_from_data(
+                    w,
+                    h,
+                    false,
+                    Format::RGBA8,
+                    &PackedByteArray::from(pixels.as_slice()),
+                )
+            {
+                texture.update(&image);
+            }
         }
-    }
-
-    fn political_image(&self) -> Option<Gd<Image>> {
-        let world = self.world.as_ref()?;
-        let summary = world.map().summary();
-        let width = i32::try_from(summary.width).ok()?;
-        let height = i32::try_from(summary.height).ok()?;
-        let bytes = PackedByteArray::from(political_colors(world).as_slice());
-        Image::create_from_data(width, height, false, Format::RGBA8, &bytes)
     }
 }
 
@@ -1421,6 +1804,8 @@ struct Scenario {
 }
 
 struct PreparedOpening {
+    opening_ink: augustus_eu4::map::InkLayout,
+    bookmark_ink: BTreeMap<String, augustus_eu4::map::InkLayout>,
     world: OpeningWorld,
     game_directory: String,
     ids: Vec<u8>,
@@ -1430,26 +1815,72 @@ struct PreparedOpening {
     terrain: Result<crate::terrain_textures::TerrainImages, String>,
 }
 
+fn map_cache_dir() -> PathBuf {
+    PathBuf::from(
+        godot::classes::Os::singleton()
+            .get_user_data_dir()
+            .to_string(),
+    )
+    .join("cache")
+}
+
 impl PreparedOpening {
-    fn read(game_directory: String, world_ready: impl FnOnce()) -> Result<Self, String> {
-        let world = OpeningWorld::load(&game_directory).map_err(|error| error.to_string())?;
+    fn read(
+        game_directory: String,
+        cache_dir: &Path,
+        world_ready: impl FnOnce(),
+    ) -> Result<Self, String> {
+        let (world, layers) = OpeningWorld::load_with_terrain(
+            &ContentStack::single_base(&game_directory),
+            START_DATE,
+            Some(cache_dir),
+        )
+        .map_err(|error| error.to_string())?;
         world_ready();
-        Ok(Self::new(world, game_directory))
+        Ok(Self::new(world, game_directory, layers))
     }
 
-    fn new(world: OpeningWorld, game_directory: String) -> Self {
-        let ids = encode_ids(world.map().province_ids());
-        let political = political_colors(&world);
+    fn new(world: OpeningWorld, game_directory: String, layers: TerrainLayers) -> Self {
         let country_render_ids = country_render_ids(&world);
-        let owners = owner_ids(&world, &country_render_ids);
-        let dimensions = world.map().summary();
-        let terrain = crate::terrain_textures::TerrainImages::read(
-            Path::new(&game_directory),
-            (dimensions.width, dimensions.height),
-            &political,
-            world.map().province_ids(),
-        );
+        let (opening_ink, bookmark_ink, (owners, political, ids), terrain) =
+            thread::scope(|scope| {
+                let names = scope.spawn(|| {
+                    let geo = world.shared_geography();
+                    let owners = label_owners(&world, &country_render_ids, &[]);
+                    let opening =
+                        geo.label_layout(Some(&owners), &current_capitals(&world, &owners));
+                    let mut by_date = BTreeMap::new();
+                    let stack = ContentStack::single_base(&game_directory);
+                    if let Ok(book) = augustus_eu4::assets::load_bookmarks(&stack) {
+                        for date in book
+                            .bookmarks
+                            .into_iter()
+                            .map(|b| b.date)
+                            .collect::<BTreeSet<_>>()
+                        {
+                            let Ok((owners, _)) = world.political_preview(&date) else {
+                                continue;
+                            };
+                            let owners = label_owners(&world, &country_render_ids, &owners);
+                            let caps = world.label_capitals(&date, &owners);
+                            by_date.insert(date, geo.label_layout(Some(&owners), &caps));
+                        }
+                    }
+                    (opening, by_date)
+                });
+                let (owners, political, ids) = paint_maps(&world, &country_render_ids, true);
+                let terrain = crate::terrain_textures::TerrainImages::read(
+                    Path::new(&game_directory),
+                    &world,
+                    &political,
+                    layers,
+                );
+                let (opening, bookmarks) = names.join().expect("opening labels worker");
+                (opening, bookmarks, (owners, political, ids), terrain)
+            });
         Self {
+            opening_ink,
+            bookmark_ink,
             world,
             game_directory,
             ids,
@@ -1461,9 +1892,62 @@ impl PreparedOpening {
     }
 }
 
-fn encode_ids(ids: &[u32]) -> Vec<u8> {
-    // RGBA 四通道保存完整的 32 位编号；使用最近邻采样，禁止颜色插值。
-    ids.iter().flat_map(|id| id.to_le_bytes()).collect()
+fn letter_rows(layout: &augustus_eu4::map::InkLayout) -> Array<VarDictionary> {
+    let mut rows = Array::new();
+    for path in &layout.paths {
+        let mut row = VarDictionary::new();
+        row.set("text", path.text.as_str());
+        row.set("group", path.group as i64);
+        row.set("id", path.id as i64);
+        row.set("height", path.height);
+        let mut spine = PackedVector2Array::new();
+        for &[x, y] in &path.spine {
+            spine.push(Vector2::new(x, y));
+        }
+        row.set("spine", &spine);
+        rows.push(&row);
+    }
+    rows
+}
+
+fn label_owners(world: &OpeningWorld, ids: &BTreeMap<String, u32>, preview: &[u32]) -> Vec<u32> {
+    let mut owners = preview.to_vec();
+    if owners.is_empty() {
+        owners.resize(
+            world
+                .map()
+                .defined_province_ids()
+                .last()
+                .copied()
+                .unwrap_or(0) as usize
+                + 1,
+            0,
+        );
+        for &p in world.map().mapped_province_ids() {
+            owners[p as usize] = world
+                .state()
+                .province_owner(p)
+                .and_then(|c| ids.get(c.tag()).copied())
+                .unwrap_or(0);
+        }
+    }
+    for (p, n) in world.wasteland_fills(|p| Some(owners[p as usize]).filter(|&n| n != 0)) {
+        owners[p as usize] = n;
+    }
+    owners
+}
+
+fn current_capitals(world: &OpeningWorld, owners: &[u32]) -> BTreeMap<u32, u32> {
+    world
+        .state()
+        .countries()
+        .iter()
+        .filter_map(|(tag, c)| {
+            let p = c.capital?;
+            let n = *owners.get(p as usize)?;
+            (n != 0 && world.historical_tag(n) == tag).then_some((n, p))
+        })
+        .collect()
 }
 
 fn country_render_ids(world: &OpeningWorld) -> BTreeMap<String, u32> {
@@ -1476,64 +1960,56 @@ fn country_render_ids(world: &OpeningWorld) -> BTreeMap<String, u32> {
         .collect()
 }
 
-fn owner_ids(world: &OpeningWorld, countries: &BTreeMap<String, u32>) -> Vec<u8> {
-    // 按省份缓存归属，避免逐像素查国家；使用所有者而非控制者。
-    let owners: HashMap<_, _> = world
+/// 从开局或当日世界生成归属与政治色的 RGBA 字节；仅首次建图时附带省份编号图。
+/// 连续同省的一段像素共用一次查表，表只为实际定义的编号分配空间。
+fn paint_maps(
+    world: &OpeningWorld,
+    countries: &BTreeMap<String, u32>,
+    include_ids: bool,
+) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let mut table = HashMap::new();
+    for &id in world
         .map()
         .defined_province_ids()
         .iter()
         .chain(std::iter::once(&0))
-        .map(|&id| {
-            let owner = world
-                .state()
-                .province_owner(id)
-                .map_or(0, |country| countries[country.tag()]);
-            (id, owner)
-        })
-        .collect();
-    expand_palette(
-        world,
-        owners
-            .into_iter()
-            .map(|(id, n)| (id, n.to_le_bytes()))
-            .collect(),
-    )
-}
-
-fn political_colors(world: &OpeningWorld) -> Vec<u8> {
-    // 同一省份只解析一次颜色；编号保持稀疏，不按最大编号分配颜色表。
-    let colors: HashMap<_, _> = world
-        .map()
-        .defined_province_ids()
-        .iter()
-        .chain(std::iter::once(&0))
-        .map(|&id| {
-            let [r, g, b] = world.province_color(id);
-            // pdxmap.shader 在颜色 alpha 低于 0.82 时不叠政治纸面。海和湖走海面着色。
-            let alpha = match world.state().province(id).map(|province| province.kind) {
-                Some(ProvinceKind::Sea | ProvinceKind::Lake) => 0,
-                Some(ProvinceKind::Wasteland) => 254,
-                _ => 255,
-            };
-            (id, [r, g, b, alpha])
-        })
-        .collect();
-    expand_palette(world, colors)
-}
-
-fn expand_palette(world: &OpeningWorld, table: HashMap<u32, [u8; 4]>) -> Vec<u8> {
+    {
+        let owner = world
+            .state()
+            .province_owner(id)
+            .map_or(0, |c| countries[c.tag()]);
+        let [r, g, b] = world.province_color(id);
+        let alpha = match world.state().province(id).map(|p| p.kind) {
+            Some(ProvinceKind::Sea | ProvinceKind::Lake) => 0,
+            Some(ProvinceKind::Wasteland) => 254,
+            _ => 255,
+        };
+        table.insert(id, (owner.to_le_bytes(), [r, g, b, alpha]));
+    }
+    for (id, tag) in world.wasteland_fills(|i| world.state().province_owner(i).map(|c| c.tag())) {
+        let (owner, color) = table.get_mut(&id).expect("defined wasteland");
+        *owner = countries[tag].to_le_bytes();
+        if let Some([r, g, b]) = world.country_color(tag) {
+            *color = [r, g, b, 254];
+        }
+    }
     let pixels = world.map().province_ids();
-    let size = table.keys().max().copied().unwrap_or(0) as usize + 1;
-    if size > table.len() * 4 {
-        return pixels.iter().flat_map(|id| table[id]).collect();
+    let mut owners = Vec::with_capacity(pixels.len());
+    let mut colors = Vec::with_capacity(pixels.len());
+    let mut ids = Vec::with_capacity(if include_ids { pixels.len() } else { 0 });
+    for run in pixels.chunk_by(|a, b| a == b) {
+        let id = run[0];
+        let end = owners.len() + run.len();
+        let (owner, color) = table[&id];
+        owners.resize(end, owner);
+        colors.resize(end, color);
+        if include_ids {
+            ids.resize(end, id.to_le_bytes());
+        }
     }
-    let mut colors = vec![[0u8; 4]; size];
-    for (id, value) in table {
-        colors[id as usize] = value;
-    }
-    let mut out = Vec::with_capacity(pixels.len() * 4);
-    for &id in pixels {
-        out.extend_from_slice(&colors[id as usize]);
-    }
-    out
+    (
+        owners.into_flattened(),
+        colors.into_flattened(),
+        ids.into_flattened(),
+    )
 }

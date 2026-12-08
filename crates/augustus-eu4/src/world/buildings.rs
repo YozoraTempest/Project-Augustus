@@ -15,6 +15,7 @@ struct PendingBuilding {
     cost: Option<Money>,
     months: Option<u32>,
     tax_modifier: Money,
+    local_production_efficiency: Money,
     land_forcelimit: Money,
     local_regiment_cost: Money,
     regiment_recruit_speed: Money,
@@ -45,6 +46,7 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, BuildingDef
             let mut cost = None;
             let mut months = None;
             let mut tax_modifier = Money::ZERO;
+            let mut local_production_efficiency = Money::ZERO;
             let mut land_forcelimit = Money::ZERO;
             let mut local_regiment_cost = Money::ZERO;
             let mut regiment_recruit_speed = Money::ZERO;
@@ -95,6 +97,10 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, BuildingDef
                             .fields()
                         {
                             match key.read_str().as_ref() {
+                                "local_production_efficiency" => {
+                                    script::equal(&file, operator, "local_production_efficiency")?;
+                                    local_production_efficiency = decimal(&value, &file)?;
+                                }
                                 "local_tax_modifier" => {
                                     script::equal(&file, operator, "local_tax_modifier")?;
                                     tax_modifier = decimal(&value, &file)?;
@@ -126,6 +132,7 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, BuildingDef
                 cost,
                 months,
                 tax_modifier,
+                local_production_efficiency,
                 land_forcelimit,
                 local_regiment_cost,
                 regiment_recruit_speed,
@@ -170,12 +177,12 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, BuildingDef
             Ok((
                 id.clone(),
                 BuildingDefinition {
-                    // 首个开放新建的类型是税收建筑；其费用、工期和税收系数来自内容。
-                    constructible: id == "temple",
+                    constructible: matches!(id.as_str(), "temple" | "workshop" | "fort_15th"),
                     id,
                     cost,
                     months,
                     tax_modifier: pending.tax_modifier,
+                    local_production_efficiency: pending.local_production_efficiency,
                     land_forcelimit: pending.land_forcelimit,
                     local_regiment_cost: pending.local_regiment_cost,
                     regiment_recruit_speed: pending.regiment_recruit_speed,
@@ -303,5 +310,24 @@ temple = {
         assert_eq!(temple.local_regiment_cost, Money::new(-1, 1));
         assert_eq!(temple.regiment_recruit_speed, Money::new(-2, 1));
         assert_eq!(temple.tax_modifier, Money::new(4, 1));
+    }
+
+    #[test]
+    fn opens_only_the_three_foundational_buildings_and_loads_workshop_efficiency() {
+        let root = tempfile::tempdir().unwrap();
+        let buildings = root.path().join("common/buildings");
+        fs::create_dir_all(&buildings).unwrap();
+        fs::write(buildings.join("00_buildings.txt"), format!("{BUILDINGS} workshop = {{ cost = 100 time = 12 modifier = {{ local_production_efficiency = 0.5 }} }}")).unwrap();
+        let result = super::load(&ContentRoot::new(root.path())).unwrap();
+        let constructible: Vec<_> = result
+            .values()
+            .filter(|definition| definition.constructible)
+            .map(|definition| definition.id.as_str())
+            .collect();
+        assert_eq!(constructible, ["fort_15th", "temple", "workshop"]);
+        assert_eq!(
+            result["workshop"].local_production_efficiency,
+            Money::new(5, 1)
+        );
     }
 }

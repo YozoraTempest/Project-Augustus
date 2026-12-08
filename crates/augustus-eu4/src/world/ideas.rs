@@ -382,6 +382,29 @@ fn idea_modifiers(
 }
 
 impl IdeaModifier {
+    pub(super) fn benefit(&self) -> i8 {
+        let ModifierAmount::Number(value) = self.amount else { return 0 };
+        let key = self.key.as_str();
+        if value == 0.0 || key == "monthly_piety" || key.ends_with("_influence_modifier") {
+            return 0;
+        }
+        let lower_is_better = key.ends_with("_cost") || key.ends_with("_cost_modifier")
+            || key.ends_with("_damage_received") || key.ends_with("_maintenance_modifier")
+            || matches!(key,
+                "prestige_decay" | "army_tradition_decay" | "navy_tradition_decay" | "land_attrition" | "naval_attrition" |
+                "core_creation" | "ae_impact" | "global_unrest" | "global_autonomy" |
+                "yearly_corruption" | "war_exhaustion" | "interest" | "unjustified_demands" |
+                "build_time" | "envoy_travel_time" | "great_project_upgrade_time" |
+                "years_of_nationalism" | "years_to_integrate_personal_union" | "autonomy_change_time" |
+                "min_autonomy_in_territories" | "stability_cost_to_declare_war" | "warscore_cost_vs_other_religion" |
+                "development_cost_in_primary_culture" | "global_ship_recruit_speed" | "global_regiment_recruit_speed" |
+                "liberty_desire" | "liberty_desire_from_subject_development" | "overextension_impact_modifier" |
+                "gold_depletion_chance_modifier" | "monthly_gold_inflation_modifier" | "native_uprising_chance" |
+                "regiment_manpower_usage" | "estate_interaction_cooldown_modifier" | "landing_penalty" |
+                "sunk_ship_morale_hit_recieved" | "sailor_maintenance_modifer" | "rival_border_fort_maintenance");
+        if (value > 0.0) != lower_is_better { 1 } else { -1 }
+    }
+
     pub(super) fn value_text(&self) -> String {
         match self.amount {
             ModifierAmount::Yes => "Yes".to_owned(),
@@ -416,6 +439,7 @@ fn is_percent(key: &str, value: f64) -> bool {
         "monthly_fervor_increase",
         "diplomatic_reputation",
         "interest",
+        "global_unrest",
     ];
     if FLAT.contains(&key) {
         return false;
@@ -467,7 +491,15 @@ mod tests {
     use crate::content::ContentRoot;
     use crate::world::history::CountryHistory;
 
-    use super::load;
+    use super::{IdeaModifier, ModifierAmount, load};
+
+    #[test]
+    fn effect_color_follows_benefit_not_the_sign() {
+        for (key, amount, benefit) in [("defensiveness", 0.05, 1), ("build_cost", -0.1, 1),
+            ("build_cost", 0.1, -1), ("discipline", -0.05, -1), ("hostile_attrition", 1.0, 1), ("discipline", 0.0, 0)] {
+            assert_eq!(IdeaModifier { key: key.into(), amount: ModifierAmount::Number(amount) }.benefit(), benefit);
+        }
+    }
 
     #[test]
     fn tag_trigger_keeps_idea_order_and_skips_traditions() {
@@ -575,6 +607,7 @@ mod tests {
             countries.insert(tag.to_owned(), Country::new(tag));
         }
         let history = CountryHistory {
+            capitals: Default::default(),
             conflicts: BTreeSet::new(),
             groups: BTreeMap::new(),
             flags: BTreeMap::new(),
@@ -586,6 +619,7 @@ mod tests {
         lit_flag.insert("lit_new_magdeburg_laws".to_owned());
         flags.insert("LIT".to_owned(), lit_flag);
         let flagged = CountryHistory {
+            capitals: Default::default(),
             conflicts: BTreeSet::new(),
             groups: BTreeMap::new(),
             flags,

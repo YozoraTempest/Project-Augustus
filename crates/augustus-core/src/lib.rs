@@ -7,6 +7,7 @@ mod combat;
 mod command;
 mod country;
 mod economy;
+mod loan;
 mod manpower;
 mod military;
 mod movement;
@@ -29,6 +30,7 @@ pub use country::{Country, CourtPerson};
 
 pub use command::{Command, CommandError, CommandOutcome};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
+pub use loan::{BankruptcyState, EconomyError, EconomyRules, Loan};
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{
     Army, MilitaryRules, MilitaryState, REGIMENT_STRENGTH, Recruitment, RecruitmentError,

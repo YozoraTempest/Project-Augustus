@@ -96,7 +96,7 @@ fn color_code(code: char) -> Option<&'static str> {
         'R' => Some("#c44536"),
         'G' => Some("#6fbf73"),
         'B' => Some("#6aa8d6"),
-        'W' => Some("#f4f1ea"),
+        'W' => Some("#ffffff"),
         'g' => Some("#a0a7b0"),
         'b' => Some("#1c1a17"),
         _ => None,

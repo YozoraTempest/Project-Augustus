@@ -3,7 +3,7 @@
 //! 读取 8 位索引和 24 位 BMP。地形图要保留调色板序号，不能先转成 RGB。
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IndexedBitmap {
+pub struct IndexedBitmap {
     pub width: u32,
     pub height: u32,
     /// 从上到下、从左到右的调色板序号。
@@ -55,6 +55,52 @@ pub(crate) fn read_rgb(bytes: &[u8]) -> Result<RgbBitmap, String> {
         width: image.width,
         height: image.height,
         pixels,
+    })
+}
+
+/// 规则按颜色分类，渲染使用原始序号。索引 BMP 只对调色板分类；24 位 BMP 直接生成 0/1 判定图。
+pub(crate) struct ClassifiedBitmap {
+    pub image: IndexedBitmap,
+    pub classes: [bool; 256],
+    pub has_palette: bool,
+}
+
+pub(crate) fn read_classified(
+    bytes: &[u8],
+    classify: impl Fn([u8; 3]) -> bool,
+) -> Result<ClassifiedBitmap, String> {
+    let decoded = decode(bytes)?;
+    let mut classes = [false; 256];
+    let has_palette = decoded.bits == 8;
+    let indices = if has_palette {
+        if decoded.palette.len() < classes.len()
+            && let Some(index) = decoded
+                .indices
+                .iter()
+                .find(|&&i| usize::from(i) >= decoded.palette.len())
+        {
+            return Err(format!("palette index {index} is outside the BMP palette"));
+        }
+        for (slot, color) in classes.iter_mut().zip(decoded.palette) {
+            *slot = classify(color);
+        }
+        decoded.indices
+    } else {
+        classes[1] = true;
+        decoded
+            .indices
+            .chunks_exact(3)
+            .map(|bgr| u8::from(classify([bgr[2], bgr[1], bgr[0]])))
+            .collect()
+    };
+    Ok(ClassifiedBitmap {
+        image: IndexedBitmap {
+            width: decoded.width,
+            height: decoded.height,
+            indices,
+        },
+        classes,
+        has_palette,
     })
 }
 
@@ -162,10 +208,16 @@ fn i32_at(bytes: &[u8], at: usize) -> Result<i32, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{read_indexed, read_rgb};
 
-    fn encode(width: u32, height: i32, bits: u16, rows: &[u8], palette: &[[u8; 4]]) -> Vec<u8> {
+    pub(crate) fn encode(
+        width: u32,
+        height: i32,
+        bits: u16,
+        rows: &[u8],
+        palette: &[[u8; 4]],
+    ) -> Vec<u8> {
         let abs_height = height.unsigned_abs();
         let stride = ((u64::from(width) * u64::from(bits)).div_ceil(32) * 4) as usize;
         let pixel_bytes = usize::from(bits / 8);
@@ -219,11 +271,18 @@ mod tests {
         let mut palette = vec![[0, 0, 0, 0]; 2];
         palette[1] = [10, 20, 30, 0];
         let indexed = encode(1, -1, 8, &[1], &palette);
-        let rgb = read_rgb(&indexed).expect("调色板可展开");
+        let rgb = read_rgb(&indexed).unwrap();
+        let indexed = super::read_classified(&indexed, |rgb| rgb == [30, 20, 10]).unwrap();
+        assert!(indexed.has_palette && indexed.classes[1] && !indexed.classes[0]);
+        assert_eq!(indexed.image.indices, [1]);
         assert_eq!(rgb.pixels, vec![[30, 20, 10]]);
 
         let file = encode(1, 1, 24, &[1, 2, 3], &[]);
-        let rgb = read_rgb(&file).expect("24 位有效");
+        let rgb = read_rgb(&file).unwrap();
+        let classified = super::read_classified(&file, |rgb| rgb == [3, 2, 1]).unwrap();
+        assert!(
+            !classified.has_palette && classified.classes[classified.image.indices[0] as usize]
+        );
         assert_eq!(rgb.pixels, vec![[3, 2, 1]]);
     }
 

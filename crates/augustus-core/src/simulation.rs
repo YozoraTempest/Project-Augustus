@@ -96,9 +96,17 @@ impl Simulation {
 
 /// 进入新游戏日之后的结算。返回值是这一天非玩家交战国的决定。
 fn run_day(world: &mut World, date: GameDate, player: Option<&str>) -> Vec<WarAiDecision> {
+    world.expire_bankruptcies(date);
     if date.day() == 1 {
-        world.settle_monthly_finances(date);
+        let budgets = world.settle_monthly_finances(date);
         world.recover_monthly_manpower();
+<<<<<<< Updated upstream
+=======
+        world.settle_monthly_politics();
+        for (tag, budget) in budgets {
+            world.settle_country_debt(&tag, budget.tax + budget.production, date);
+        }
+>>>>>>> Stashed changes
     }
     // 月初先结算上月收支，再完成当天建设，避免新项目影响上月账目。
     world.complete_constructions(date);

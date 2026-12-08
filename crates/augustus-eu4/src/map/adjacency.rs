@@ -24,10 +24,11 @@ pub(super) fn calculate(pixels: &[u32], width: u32) -> BTreeSet<(u32, u32)> {
     pairs.into_iter().collect()
 }
 
-pub(super) fn apply_impassable(
+pub(super) fn apply_crossings(
     pairs: &mut BTreeSet<(u32, u32)>,
     file: &ContentFile,
-) -> Result<(), Error> {
+) -> Result<BTreeSet<(u32, u32)>, Error> {
+    let mut straits = BTreeSet::new();
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(b';')
         .flexible(true)
@@ -35,17 +36,25 @@ pub(super) fn apply_impassable(
         .from_reader(file.bytes.as_slice());
     for row in reader.byte_records() {
         let row = row.map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-        if row.get(2) != Some(b"impassable".as_slice()) {
-            continue;
-        }
         let id = |index| {
             row.get(index)
                 .and_then(|text| std::str::from_utf8(text).ok())
                 .and_then(|text| text.parse::<u32>().ok())
-                .ok_or_else(|| Error::invalid(&file.path, "invalid impassable province ID"))
         };
-        let (a, b) = (id(0)?, id(1)?);
-        pairs.remove(&(a.min(b), a.max(b)));
+        match row.get(2) {
+            Some(b"impassable") => {
+                let (a, b) = id(0)
+                    .zip(id(1))
+                    .ok_or_else(|| Error::invalid(&file.path, "invalid impassable province ID"))?;
+                pairs.remove(&(a.min(b), a.max(b)));
+            }
+            Some(b"sea") => {
+                if let Some((a, b)) = id(0).zip(id(1)) {
+                    straits.insert((a.min(b), a.max(b)));
+                }
+            }
+            _ => {}
+        }
     }
-    Ok(())
+    Ok(straits)
 }

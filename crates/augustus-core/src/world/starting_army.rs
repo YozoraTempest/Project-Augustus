@@ -267,13 +267,17 @@ mod tests {
             .find(|army| army.country == "FRA")
             .unwrap()
             .id();
+        world.set_army_maintenance("FRA", 0).unwrap();
         let before = world.armies()[&id].strength();
         let saved = SavedGame::capture(&world, &Simulation::new(date()), "FRA");
         let mut simulation = Simulation::new(date());
         simulation.set_paused(false);
         simulation.advance(&mut world, Duration::from_secs(20));
         assert!(world.armies()[&id].strength() < before);
-        assert!(world.country("FRA").unwrap().finances.treasury() < Money::ZERO);
+        let finances = &world.country("FRA").unwrap().finances;
+        assert!(finances.last_settlement().unwrap().army_maintenance > Money::ZERO);
+        assert!(finances.treasury() >= Money::ZERO);
+        assert!(!finances.loans().is_empty());
         let restored = saved.restore(&sample()).unwrap();
         assert_eq!(restored.world.armies()[&id].strength(), before);
         assert_eq!(restored.world.armies().len(), 2);

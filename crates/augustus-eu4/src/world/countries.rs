@@ -16,7 +16,12 @@ pub(super) struct CountryDefinitions {
     pub colors: BTreeMap<String, [u8; 3]>,
 }
 
-pub(super) fn load(content: &ContentRoot) -> Result<CountryDefinitions, Error> {
+pub(super) type HistoricalUnits = BTreeMap<String, Vec<String>>;
+
+pub(super) fn load(
+    content: &ContentRoot,
+) -> Result<(CountryDefinitions, Result<HistoricalUnits, Error>), Error> {
+    let mut units = Ok(HistoricalUnits::new());
     let mut countries = CountryDefinitions {
         states: BTreeMap::new(),
         colors: BTreeMap::new(),
@@ -45,7 +50,17 @@ pub(super) fn load(content: &ContentRoot) -> Result<CountryDefinitions, Error> {
                 ));
             }
             let definition = content.read(Path::new("common").join(relative))?;
-            let color = read_color(&definition)?;
+            let tape = script::parse(&definition)?;
+            let color = read_color(&definition, &tape)?;
+            // 兵种在组装军队时才生效。先保存首个错误，保持颜色与省份历史的校验顺序。
+            if let Ok(table) = &mut units {
+                match read_historical_units(&definition, &tape) {
+                    Ok(list) => {
+                        table.insert(tag.clone(), list);
+                    }
+                    Err(error) => units = Err(error),
+                }
+            }
             if countries.colors.insert(tag.clone(), color).is_some() {
                 return Err(Error::invalid(
                     &file.path,
@@ -61,7 +76,7 @@ pub(super) fn load(content: &ContentRoot) -> Result<CountryDefinitions, Error> {
             "no country definitions",
         ));
     }
-    Ok(countries)
+    Ok((countries, units))
 }
 
 /// 每个国家定义里的历史兵种，按文件顺序。没有该字段时为空名单。
@@ -89,14 +104,19 @@ pub(super) fn all_historical_units(
                 ));
             }
             let definition = content.read(Path::new("common").join(relative))?;
-            units.insert(tag, read_historical_units(&definition)?);
+            units.insert(
+                tag,
+                read_historical_units(&definition, &script::parse(&definition)?)?,
+            );
         }
     }
     Ok(units)
 }
 
-fn read_historical_units(file: &ContentFile) -> Result<Vec<String>, Error> {
-    let tape = script::parse(file)?;
+fn read_historical_units(
+    file: &ContentFile,
+    tape: &jomini::TextTape<'_>,
+) -> Result<Vec<String>, Error> {
     let mut units = None;
     for (key, operator, value) in tape.windows1252_reader().fields() {
         if key.read_str() != "historical_units" {
@@ -124,8 +144,7 @@ fn read_historical_units(file: &ContentFile) -> Result<Vec<String>, Error> {
     Ok(units.unwrap_or_default())
 }
 
-fn read_color(file: &ContentFile) -> Result<[u8; 3], Error> {
-    let tape = script::parse(file)?;
+fn read_color(file: &ContentFile, tape: &jomini::TextTape<'_>) -> Result<[u8; 3], Error> {
     let mut color = None;
     for (key, operator, value) in tape.windows1252_reader().fields() {
         if key.read_str() != "color" {
@@ -166,7 +185,7 @@ mod tests {
 
     use crate::content::ContentRoot;
 
-    use super::all_historical_units;
+    use super::{all_historical_units, load};
 
     #[test]
     fn historical_units_keep_file_order() {
@@ -186,9 +205,15 @@ mod tests {
         .unwrap();
         fs::write(
             root.join("common/countries/France.txt"),
-            "historical_units = { western_medieval_infantry chevauchee }\n",
+            "color = { 1 2 3 }\nhistorical_units = { western_medieval_infantry chevauchee }\n",
         )
         .unwrap();
+        let (definitions, lists) = load(&ContentRoot::new(&root)).unwrap();
+        assert_eq!(definitions.colors["FRA"], [1, 2, 3]);
+        assert_eq!(
+            lists.unwrap(),
+            all_historical_units(&ContentRoot::new(&root)).unwrap()
+        );
         let units = all_historical_units(&ContentRoot::new(&root))
             .unwrap()
             .remove("FRA")

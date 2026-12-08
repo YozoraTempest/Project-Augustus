@@ -26,6 +26,10 @@ pub(crate) fn details(
     info.set("progress", movement.progress(date) * 100.0);
     info.set("leg_index", movement.leg_index() as i64);
     info.set("leg_progress", current.progress(date) * 100.0);
+    info.set(
+        "leg_days",
+        i64::from(current.started_on.days_until(current.arrives_on)),
+    );
     info.set("leg_arrives_on", current.arrives_on.to_string().as_str());
     let mut route: Array<VarDictionary> = Array::new();
     for leg in movement.legs() {

@@ -31,6 +31,7 @@ pub(super) fn apply(
     at: Date,
     countries: &mut BTreeMap<String, Country>,
     presentations: &mut BTreeMap<String, CountryPresentation>,
+    names: &BTreeMap<String, String>,
 ) -> Result<(), Error> {
     let files = match content.text_files("history/diplomacy") {
         Ok(files) => files,
@@ -80,13 +81,16 @@ pub(super) fn apply(
             }
             let (first_label, second_label) = labels(&kind, subject_type.as_deref());
             let (first_icon, second_icon) = icons(&kind, subject_type.as_deref());
+            let allied_or_subject = matches!(kind.as_str(), "alliance" | "vassal" | "march" | "union" | "dependency");
             push(
                 &mut from_files,
                 countries,
                 &first,
                 first_label,
                 first_icon,
+                allied_or_subject,
                 &second,
+                relation_tip(names, &kind, subject_type.as_deref(), &first, &second, true),
             );
             push(
                 &mut from_files,
@@ -94,7 +98,9 @@ pub(super) fn apply(
                 &second,
                 second_label,
                 second_icon,
+                allied_or_subject,
                 &first,
+                relation_tip(names, &kind, subject_type.as_deref(), &first, &second, false),
             );
         }
     }
@@ -113,7 +119,9 @@ fn push(
     tag: &str,
     label: String,
     icon: &str,
+    allied_or_subject: bool,
     other: &str,
+    tooltip: Option<String>,
 ) {
     if tag == other || !countries.contains_key(tag) || !countries.contains_key(other) {
         return;
@@ -122,10 +130,33 @@ fn push(
         .entry(tag.to_owned())
         .or_default()
         .push(DiplomaticTie {
+            allied_or_subject,
             label,
+            tooltip,
             other: other.to_owned(),
             icon: icon.to_owned(),
         });
+}
+
+fn relation_tip(names: &BTreeMap<String, String>, kind: &str, subject_type: Option<&str>, first: &str, second: &str, from_first: bool) -> Option<String> {
+    let first = names.get(first).map(String::as_str).unwrap_or(first);
+    let second = names.get(second).map(String::as_str).unwrap_or(second);
+    let other = if from_first { second } else { first };
+    let (key, subject) = match kind {
+        "vassal" | "march" => ("TAG_IS_LESSER_SUBJECT", Some(kind)),
+        "union" => ("TAG_IS_LESSER_SUBJECT", Some("personal_union")),
+        "dependency" => ("TAG_IS_LESSER_SUBJECT", Some(subject_type?)),
+        "alliance" => ("CW_WARNALLIES2", None),
+        "royal_marriage" => ("DIPIRO_RM_WITH", None),
+        "guarantee" => ("CW_WARNGUARANTEED2", None),
+        _ => return None,
+    };
+    let mut text = names.get(key)?.trim().to_owned();
+    if let Some(subject) = subject {
+        text = text.replace("$SUBJECTTYPE$", names.get(&format!("{subject}_title"))?);
+    }
+    Some(text.replace("$SUBJECT$", second).replace("$OVERLORD$", first)
+        .replace("$NAME$", other).replace("$ENEMY$", second).replace("$COUNTRY$", first))
 }
 
 fn icons(kind: &str, subject_type: Option<&str>) -> (&'static str, &'static str) {
@@ -248,6 +279,11 @@ mod tests {
             jomini::common::Date::from_ymd(1444, 11, 11),
             &mut countries,
             &mut presentations,
+            &BTreeMap::from([
+                ("TAG_IS_LESSER_SUBJECT".into(), "$SUBJECT$ is a $SUBJECTTYPE$ of $OVERLORD$.".into()),
+                ("tributary_state_title".into(), "Tributary State".into()),
+                ("MNG".into(), "Ming".into()), ("DAI".into(), "Dai Viet".into()),
+            ]),
         )
         .unwrap();
         let _ = fs::remove_dir_all(&root);
@@ -271,6 +307,10 @@ mod tests {
             .map(|tie| tie.label.as_str())
             .collect();
         assert_eq!(fra, ["alliance"]);
+        for tag in ["FRA", "CAS", "MNG", "DAI"] {
+            assert!(presentations[tag].diplomacy[0].allied_or_subject);
+        }
+        assert!(!presentations["RAG"].diplomacy[0].allied_or_subject);
         assert_eq!(
             presentations.get("MNG").unwrap().diplomacy[0].label,
             "tributary_state_title"
@@ -279,6 +319,9 @@ mod tests {
             presentations.get("DAI").unwrap().diplomacy[0].label,
             "DEFAULT_OVERLORD"
         );
+        for tag in ["MNG", "DAI"] {
+            assert_eq!(presentations[tag].diplomacy[0].tooltip.as_deref(), Some("Dai Viet is a Tributary State of Ming."));
+        }
         assert!(presentations.get("WAL").unwrap().diplomacy.is_empty());
     }
 }

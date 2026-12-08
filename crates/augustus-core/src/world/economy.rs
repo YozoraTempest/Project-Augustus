@@ -2,7 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::{GameDate, Money, MonthlyBudget, ProvinceKind};
+use crate::{
+    EconomyError, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope,
+    ModifierSource, ModifierValue, Money, MonthlyBudget, Province, ProvinceKind,
+    economy::AnnualBudget,
+};
 
 use super::World;
 
@@ -32,54 +36,157 @@ impl World {
         Some(whole_limit(self.raw_land_force_limit(tag)))
     }
 
-    pub fn country_monthly_budget(&self, tag: &str) -> Option<MonthlyBudget> {
-        self.country(tag)?;
-        let annual_tax: Money = self
-            .active_provinces
-            .iter()
-            .filter(|id| self.province_tax_country(**id) == Some(tag))
-            .map(|id| self.province_annual_tax(*id).expect("core_text"))
-            .sum();
-        let upkeep = self.country_army_cost(tag, None);
-        let months = Money::from(12);
-        Some(MonthlyBudget {
-            tax: annual_tax / months,
-            army_maintenance: upkeep.total_annual() / months,
-            base_army_maintenance: upkeep.base_annual / months,
-            excess_army_maintenance: upkeep.excess_annual / months,
-        })
+    pub fn province_monthly_production(&self, id: u32) -> Option<Money> {
+        Some(self.province_annual_production(id)? / Money::from(12))
     }
 
-    pub(crate) fn settle_monthly_finances(&mut self, date: GameDate) {
-        // 先汇总全年金额，再按国家统一除以十二，避免按省或按军队舍入改变总额。
-        let mut tax: BTreeMap<_, _> = self
+    pub fn province_annual_production(&self, id: u32) -> Option<Money> {
+        let province = self.province(id)?;
+        if !self.active_provinces.contains(&id) || province.kind != ProvinceKind::Land {
+            return None;
+        }
+        let Some(tag) = self.province_tax_country(id) else {
+            return Some(Money::ZERO);
+        };
+        let development = Money::from(province.development.production?);
+        let rules = &self.economy_rules;
+        let price = province
+            .trade_good
+            .as_deref()
+            .map_or(rules.default_trade_good_price, |good| {
+                rules.trade_good_price(good)
+            });
+        let local = self.province_modifier_breakdown(id, ModifierKey::LocalProductionEfficiency)?;
+        let global = self.country_modifier_breakdown(tag, ModifierKey::ProductionEfficiency)?;
+        let autonomy = self.province_modifier_breakdown(id, ModifierKey::LocalAutonomyEffect)?;
+        let factor =
+            (Money::ONE + local.flat_total + Money::new(global.permille_total, 3)).max(Money::ZERO);
+        Some(
+            development
+                * rules.goods_produced_per_dev
+                * price
+                * factor
+                * autonomy.apply(Money::ONE, Money::ZERO),
+        )
+    }
+
+    pub(super) fn collect_building_production_modifiers(
+        &self,
+        province: &Province,
+        modifiers: &mut ModifierAccumulator,
+    ) {
+        for id in &province.buildings {
+            let value = self.buildings[id].local_production_efficiency;
+            if !value.is_zero() {
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Province,
+                    source: ModifierSource::Building { id: id.clone() },
+                    value: ModifierValue::Flat(value),
+                });
+            }
+        }
+    }
+
+    pub fn country_monthly_budget(&self, tag: &str) -> Option<MonthlyBudget> {
+        self.country(tag)?;
+        Some(self.country_annual_budget(tag).monthly())
+    }
+
+    fn add_province_income(&self, id: u32, budget: &mut AnnualBudget) {
+        budget.tax += self
+            .province_annual_tax(id)
+            .expect("active province has tax");
+        budget.production += self.province_annual_production(id).unwrap_or_default();
+    }
+
+    fn annual_fort_maintenance(&self, id: u32) -> Money {
+        let levels = self.building_fort_levels(id);
+        let ratio = if self.provinces[&id].fort_mothballed {
+            Money::new(
+                i64::from(self.economy_rules.mothballed_fort_ratio_permille),
+                3,
+            )
+        } else {
+            Money::ONE
+        };
+        Money::from(levels)
+            * self.economy_rules.fort_maintenance_per_level
+            * ratio
+            * Money::from(12)
+    }
+
+    pub(super) fn country_annual_budget(&self, tag: &str) -> AnnualBudget {
+        let mut budget = AnnualBudget::default();
+        for id in &self.active_provinces {
+            if self.province_tax_country(*id) == Some(tag) {
+                self.add_province_income(*id, &mut budget);
+            }
+            if self.provinces[id].owner.as_deref() == Some(tag) {
+                budget.fort_maintenance += self.annual_fort_maintenance(*id);
+            }
+        }
+        self.add_army_and_interest(tag, self.country_army_cost(tag, None), &mut budget);
+        budget
+    }
+
+    fn add_army_and_interest(&self, tag: &str, upkeep: CountryArmyCost, budget: &mut AnnualBudget) {
+        budget.base_maintenance = upkeep.base_annual;
+        budget.excess_maintenance = upkeep.excess_annual;
+        budget.loan_interest = self.country_annual_interest(tag);
+    }
+
+    pub(crate) fn settle_monthly_finances(
+        &mut self,
+        date: GameDate,
+    ) -> BTreeMap<String, AnnualBudget> {
+        let mut budgets: BTreeMap<_, _> = self
             .countries
             .keys()
-            .map(|tag| (tag.clone(), Money::ZERO))
+            .map(|tag| (tag.clone(), AnnualBudget::default()))
             .collect();
-        for id in &self.active_provinces {
-            if let Some(tag) = self.province_tax_country(*id) {
-                *tax.get_mut(tag).expect("tax country is registered") +=
-                    self.province_annual_tax(*id).expect("core_text");
+        for &id in &self.active_provinces {
+            if let Some(tag) = self.province_tax_country(id) {
+                self.add_province_income(
+                    id,
+                    budgets.get_mut(tag).expect("income country is registered"),
+                );
+            }
+            if let Some(tag) = self.provinces[&id].owner.as_deref() {
+                budgets
+                    .get_mut(tag)
+                    .expect("fort owner is registered")
+                    .fort_maintenance += self.annual_fort_maintenance(id);
             }
         }
         let limits = self.land_force_limits();
-        let upkeep: BTreeMap<_, _> = self
-            .countries
-            .keys()
-            .map(|tag| {
-                (
-                    tag.clone(),
-                    self.army_cost_at_limit(tag, None, limits.get(tag).copied().unwrap_or(0)),
-                )
-            })
-            .collect();
-        for (tag, country) in &mut self.countries {
-            let cost = &upkeep[tag];
-            country
-                .finances
-                .settle(tax[tag], cost.base_annual, cost.excess_annual, date);
+        for (tag, budget) in &mut budgets {
+            self.add_army_and_interest(
+                tag,
+                self.army_cost_at_limit(tag, None, limits.get(tag).copied().unwrap_or(0)),
+                budget,
+            );
         }
+        for (tag, country) in &mut self.countries {
+            country.finances.settle(budgets[tag], date);
+        }
+        budgets
+    }
+
+    pub fn set_army_maintenance(
+        &mut self,
+        tag: &str,
+        ratio_permille: u32,
+    ) -> Result<(), EconomyError> {
+        let country = self
+            .countries
+            .get_mut(tag)
+            .ok_or(EconomyError::UnknownCountry)?;
+        if ratio_permille > 1_000 {
+            return Err(EconomyError::InvalidMaintenanceRatio { ratio_permille });
+        }
+        country.finances.army_maintenance_permille = ratio_permille;
+        self.clamp_country_army_morale(tag);
+        Ok(())
     }
 
     /// `exclude_army` 用于预览解散后的全国维护，上限仍按当前领土计算。
@@ -115,13 +222,17 @@ impl World {
                 .map(|regiment| self.military_rules.annual_maintenance(regiment.kind))
                 .sum::<Money>();
         }
+        let ratio = Money::new(
+            i64::from(500 + self.countries[tag].finances.army_maintenance_permille() / 2),
+            3,
+        );
         CountryArmyCost {
             excess_annual: self.military_rules.excess_annual_maintenance(
                 base_annual,
                 regiments,
                 limit,
-            ),
-            base_annual,
+            ) * ratio,
+            base_annual: base_annual * ratio,
         }
     }
 
@@ -198,6 +309,7 @@ fn whole_limit(raw: Money) -> u64 {
 mod tests {
     use std::collections::BTreeMap;
 
+    use super::AnnualBudget;
     use crate::{
         Army, BuildingDefinition, CombatRules, Country, CountryFinances, Development, GameDate,
         ManpowerRules, MilitaryRules, Money, Province, ProvinceKind, Regiment, SavedGame,
@@ -246,6 +358,7 @@ mod tests {
             cost: Money::from(100),
             months: 12,
             tax_modifier: Money::ZERO,
+            local_production_efficiency: Money::ZERO,
             land_forcelimit: Money::from(limit),
             local_regiment_cost: Money::ZERO,
             regiment_recruit_speed: Money::ZERO,
@@ -458,7 +571,7 @@ mod tests {
 
     #[test]
     fn twelve_settlements_sum_to_annual_cost_and_survive_reload() {
-        let mut world = opened(rules(1, Money::ZERO), province(0, 1, 1), vec![]);
+        let mut world = opened(rules(1, Money::ZERO), province(0, 0, 1), vec![]);
         add_regiments(&mut world, 2, 1_000);
         let mut base_total = Money::ZERO;
         let mut excess_total = Money::ZERO;
@@ -520,7 +633,13 @@ mod tests {
     fn old_finances_without_excess_fields_keep_their_maintenance() {
         let mut finances = CountryFinances::default();
         // 税额为零时每次结算恰好扣 1，用来确认旧档读入后仍继续扣基础维护。
-        finances.settle(Money::ZERO, Money::from(12), Money::ZERO, date());
+        finances.settle(
+            AnnualBudget {
+                base_maintenance: Money::from(12),
+                ..AnnualBudget::default()
+            },
+            date(),
+        );
         let mut value = serde_json::to_value(&finances).unwrap();
         value.as_object_mut().unwrap().remove("excess_remainder");
         value["last_settlement"]
@@ -532,11 +651,258 @@ mod tests {
         assert_eq!(record.excess_maintenance, Money::ZERO);
         assert_eq!(record.base_maintenance(), record.army_maintenance);
         let treasury = restored.treasury();
-        restored.settle(Money::ZERO, Money::from(12), Money::ZERO, date());
+        restored.settle(
+            AnnualBudget {
+                base_maintenance: Money::from(12),
+                ..AnnualBudget::default()
+            },
+            date(),
+        );
         assert_eq!(restored.treasury(), treasury - Money::from(1));
         assert_eq!(
             restored.last_settlement().unwrap().excess_maintenance,
             Money::ZERO
+        );
+    }
+
+    #[test]
+    fn production_uses_price_building_and_autonomy() {
+        let mut workshop = building("workshop", 0, None);
+        workshop.local_production_efficiency = Money::new(5, 1);
+        let mut land = province(0, 5, 0);
+        land.cores.insert("AAA".into());
+        land.trade_good = Some("cloth".into());
+        land.local_autonomy_milli = 20_000;
+        land.buildings.insert("workshop".into());
+        let world = opened(rules(1, Money::ZERO), land, vec![workshop]).with_economy_rules(
+            crate::EconomyRules {
+                trade_good_prices: BTreeMap::from([("cloth".into(), Money::from(3))]),
+                ..crate::EconomyRules::default()
+            },
+        );
+        assert_eq!(world.province_annual_production(1), Some(Money::new(36, 1)));
+        assert_eq!(
+            world.country_monthly_budget("AAA").unwrap().production,
+            Money::new(3, 1)
+        );
+        let breakdown = world
+            .province_modifier_breakdown(1, crate::ModifierKey::LocalProductionEfficiency)
+            .unwrap();
+        assert_eq!(breakdown.entries.len(), 1);
+        assert!(matches!(
+            breakdown.entries[0].source,
+            crate::ModifierSource::Building { .. }
+        ));
+    }
+
+    #[test]
+    fn unknown_trade_good_uses_the_default_price() {
+        let mut land = province(0, 3, 0);
+        land.trade_good = Some("unpriced_good".into());
+        land.cores.insert("AAA".into());
+        let world = opened(rules(1, Money::ZERO), land, vec![]);
+        assert_eq!(world.province_annual_production(1), Some(Money::new(12, 1)));
+    }
+
+    #[test]
+    fn production_flows_to_the_controller() {
+        let mut land = province(0, 3, 0);
+        land.controller = Some("BBB".into());
+        land.cores.insert("AAA".into());
+        let world = opened(rules(1, Money::ZERO), land, vec![]);
+        assert_eq!(
+            world.country_monthly_budget("AAA").unwrap().production,
+            Money::ZERO
+        );
+        assert_eq!(
+            world.country_monthly_budget("BBB").unwrap().production,
+            Money::new(1, 1)
+        );
+    }
+
+    #[test]
+    fn twelve_months_pay_annual_production_exactly() {
+        let mut land = province(0, 1, 0);
+        land.cores.insert("AAA".into());
+        land.trade_good = Some("cloth".into());
+        let mut world =
+            opened(rules(1, Money::ZERO), land, vec![]).with_economy_rules(crate::EconomyRules {
+                trade_good_prices: BTreeMap::from([("cloth".into(), Money::new(2335, 3))]),
+                ..crate::EconomyRules::default()
+            });
+        for month in 0..12 {
+            world.settle_monthly_finances(date().checked_add_months(month).unwrap());
+        }
+        assert_eq!(
+            world.country("AAA").unwrap().finances.treasury(),
+            Money::new(467, 3)
+        );
+    }
+
+    #[test]
+    fn capital_fort_is_free_and_cannot_be_mothballed() {
+        let mut world = opened(rules(1, Money::ZERO), province(0, 0, 0), vec![]);
+        world.countries.get_mut("AAA").unwrap().capital = Some(1);
+        assert_eq!(world.province_fort_level(1), 1);
+        assert_eq!(
+            world
+                .country_monthly_budget("AAA")
+                .unwrap()
+                .fort_maintenance,
+            Money::ZERO
+        );
+        assert_eq!(
+            world.set_country_fort_mothballed("AAA", 1, true),
+            Err(crate::EconomyError::NoMaintainableFort)
+        );
+    }
+
+    fn world_with_fort() -> World {
+        let mut fort = building("fort", 0, None);
+        fort.fort_level = 2;
+        let mut land = province(0, 0, 1);
+        land.buildings.insert("fort".into());
+        opened(rules(1, Money::ZERO), land, vec![fort])
+    }
+
+    #[test]
+    fn capital_with_built_fort_pays_only_built_levels() {
+        let mut world = world_with_fort();
+        world.countries.get_mut("AAA").unwrap().capital = Some(1);
+        assert_eq!(
+            world
+                .country_monthly_budget("AAA")
+                .unwrap()
+                .fort_maintenance,
+            Money::ONE
+        );
+        world.settle_monthly_finances(date());
+        let record = world
+            .country("AAA")
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap();
+        assert_eq!(record.fort_maintenance, Money::ONE);
+        assert_eq!(record.balance(), -Money::ONE);
+    }
+
+    #[test]
+    fn mothballed_fort_costs_half_and_regains_garrison_only_after_reactivation() {
+        let mut world = world_with_fort();
+        assert!(world.province_garrison(1).unwrap() > 0);
+        world
+            .execute(
+                crate::Command::SetFortMothballed {
+                    country: "AAA".into(),
+                    province: 1,
+                    mothballed: true,
+                },
+                date(),
+            )
+            .unwrap();
+        assert_eq!(
+            world
+                .country_monthly_budget("AAA")
+                .unwrap()
+                .fort_maintenance,
+            Money::new(5, 1)
+        );
+        world.reinforce_garrisons();
+        assert_eq!(world.province_garrison(1), Some(0));
+        world.set_country_fort_mothballed("AAA", 1, false).unwrap();
+        assert_eq!(world.province_garrison(1), Some(0));
+        world.reinforce_garrisons();
+        assert!(world.province_garrison(1).unwrap() > 0);
+    }
+
+    #[test]
+    fn occupied_fort_cannot_be_toggled_by_either_country() {
+        let mut world = world_with_fort();
+        world.provinces.get_mut(&1).unwrap().controller = Some("BBB".into());
+        for country in ["AAA", "BBB"] {
+            assert_eq!(
+                world.set_country_fort_mothballed(country, 1, true),
+                Err(crate::EconomyError::NotOwnedAndControlled)
+            );
+        }
+        assert!(!world.province(1).unwrap().fort_mothballed);
+        assert_eq!(
+            world.set_country_fort_mothballed("AAA", 42, true),
+            Err(crate::EconomyError::InvalidProvince)
+        );
+    }
+
+    #[test]
+    fn slider_scales_both_land_costs_and_clamps_existing_regiment_morale() {
+        let mut world = opened(rules(1, Money::ZERO), province(0, 0, 1), vec![]);
+        add_regiments(&mut world, 2, 1_000);
+        let full_morale = world.country_morale_milli("AAA");
+        let full = world.country_army_cost("AAA", None);
+        world.set_army_maintenance("AAA", 500).unwrap();
+        let partial = world.country_army_cost("AAA", None);
+        assert_eq!(partial.base_annual, full.base_annual * Money::new(75, 2));
+        assert_eq!(
+            partial.excess_annual,
+            full.excess_annual * Money::new(75, 2)
+        );
+        assert_eq!(
+            world.country_morale_milli("AAA"),
+            510 + (full_morale - 510) / 2
+        );
+        world.set_army_maintenance("AAA", 0).unwrap();
+        assert_eq!(world.country_morale_milli("AAA"), 510);
+        assert_eq!(
+            world.armies().values().next().unwrap().average_morale(510),
+            510
+        );
+        world.set_army_maintenance("AAA", 1_000).unwrap();
+        assert_eq!(
+            world
+                .armies()
+                .values()
+                .next()
+                .unwrap()
+                .average_morale(full_morale),
+            510
+        );
+    }
+
+    #[test]
+    fn zero_maintenance_disables_reinforcement_and_half_maintenance_halves_it() {
+        let mut military = rules(1, Money::ZERO);
+        military.monthly_reinforce = Money::new(1, 1);
+        let mut world = opened(military, province(0, 0, 1), vec![]);
+        add_regiments(&mut world, 1, 500);
+        let id = *world.armies().keys().next().unwrap();
+        world.set_army_maintenance("AAA", 0).unwrap();
+        world.reinforce_armies();
+        assert_eq!(world.armies()[&id].strength(), 500);
+        world.set_army_maintenance("AAA", 500).unwrap();
+        world.reinforce_armies();
+        assert_eq!(world.armies()[&id].strength(), 550);
+    }
+
+    #[test]
+    fn invalid_slider_value_is_rejected_by_command_dispatch() {
+        let mut world = world_with_fort();
+        let error = world
+            .execute(
+                crate::Command::SetArmyMaintenance {
+                    country: "AAA".into(),
+                    ratio_permille: 1_001,
+                },
+                date(),
+            )
+            .unwrap_err();
+        assert_eq!(error.error_code(), "economy.invalid_maintenance_ratio");
+        assert_eq!(
+            world
+                .country("AAA")
+                .unwrap()
+                .finances
+                .army_maintenance_permille(),
+            1_000
         );
     }
 }
