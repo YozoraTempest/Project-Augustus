@@ -417,10 +417,13 @@ pub fn execute_debug(
         }
         AdvanceDays { days } if days <= MAX_ADVANCE_DAYS => return Ok(advance(ctx, days)),
         AdvanceDays { .. } => return Err(DebugError::InvalidArgument("days")),
-        SetDate { date: target } if target > date => {
-            return Ok(advance(ctx, date.days_until(target) as u32));
+        SetDate { date: target } => {
+            let days = u32::try_from(date.days_until(target))
+                .ok()
+                .filter(|days| (1..=MAX_ADVANCE_DAYS).contains(days))
+                .ok_or(DebugError::InvalidArgument("date"))?;
+            return Ok(advance(ctx, days));
         }
-        SetDate { .. } => return Err(DebugError::InvalidArgument("date")),
         Help { topic } => {
             let normalized = topic.as_ref().map(|name| name.to_ascii_lowercase());
             let usage: Vec<_> = USAGE
@@ -980,6 +983,15 @@ pub(crate) mod tests {
             "debug.invalid_argument"
         );
         assert!(!game.tainted);
+    }
+
+    #[test]
+    fn date_rejects_a_jump_one_day_beyond_the_advance_limit() {
+        let target = date().checked_add_days(MAX_ADVANCE_DAYS + 1).unwrap();
+        assert_eq!(
+            Game::new().exec(&format!("date {target}")).unwrap_err(),
+            DebugError::InvalidArgument("date")
+        );
     }
 
     #[test]
