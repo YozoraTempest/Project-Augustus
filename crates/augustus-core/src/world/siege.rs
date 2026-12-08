@@ -35,8 +35,9 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    BuildingDefinition, Country, GameDate, OCCUPATION_PHASE_DAYS, Province, ProvinceKind,
-    REGIMENT_STRENGTH, SiegeProgress, SiegeRoll, WorldError,
+    BuildingDefinition, Country, GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry,
+    ModifierKey, ModifierScope, ModifierSource, ModifierValue, OCCUPATION_PHASE_DAYS, Province,
+    ProvinceKind, REGIMENT_STRENGTH, SiegeProgress, SiegeRoll, WorldError,
 };
 
 use super::World;
@@ -141,36 +142,63 @@ pub(super) fn garrison_cap(regiments: u32, permille: i32) -> u32 {
     }
 }
 
-/// 同一所有者名下的奇观千分比相加。奇观省份没有所有者时不计入。
+/// Country-wide contributions follow the current owner of the monument province.
+pub(super) fn monument_garrison_modifiers<'a>(
+    provinces: &'a BTreeMap<u32, Province>,
+    monuments: &'a BTreeMap<u32, i32>,
+) -> impl Iterator<Item = (&'a str, ModifierEntry)> {
+    monuments.iter().filter_map(|(&province, &permille)| {
+        let owner = provinces.get(&province)?.owner.as_deref()?;
+        Some((
+            owner,
+            ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::Monument { province },
+                value: ModifierValue::Permille(i64::from(permille)),
+            },
+        ))
+    })
+}
+
 pub(super) fn garrison_permille_by_owner(
     provinces: &BTreeMap<u32, Province>,
     monuments: &BTreeMap<u32, i32>,
 ) -> BTreeMap<String, i32> {
-    let mut totals: BTreeMap<String, i32> = BTreeMap::new();
-    for (province_id, permille) in monuments {
-        let Some(owner) = provinces
-            .get(province_id)
-            .and_then(|province| province.owner.clone())
-        else {
-            continue;
-        };
-        let total = totals.entry(owner).or_insert(0);
-        *total = total.saturating_add(*permille);
+    let mut by_owner = BTreeMap::new();
+    for (owner, entry) in monument_garrison_modifiers(provinces, monuments) {
+        by_owner
+            .entry(owner)
+            .or_insert_with(|| ModifierAccumulator::new(ModifierKey::GarrisonSizeModifier))
+            .push(entry);
     }
-    totals
+    by_owner
+        .into_iter()
+        .map(|(owner, modifiers)| {
+            let breakdown = finish_garrison_modifiers(modifiers);
+            (owner.to_owned(), breakdown.permille_total as i32)
+        })
+        .collect()
+}
+
+pub(super) fn finish_garrison_modifiers(modifiers: ModifierAccumulator) -> ModifierBreakdown {
+    let mut breakdown = modifiers.finish();
+    // Preserve the siege rule's per-source i32 saturation in province order.
+    let mut total = 0_i64;
+    for entry in &breakdown.entries {
+        if let ModifierValue::Permille(value) = entry.value {
+            total = total
+                .saturating_add(value)
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+        }
+    }
+    breakdown.permille_total = total;
+    breakdown
 }
 
 fn province_garrison_permille(world: &World, id: u32) -> i32 {
-    let Some(owner) = world
-        .province(id)
-        .and_then(|province| province.owner.as_deref())
-    else {
-        return 0;
-    };
-    garrison_permille_by_owner(&world.provinces, &world.monument_garrison_permille)
-        .get(owner)
-        .copied()
-        .unwrap_or(0)
+    world
+        .province_modifier_breakdown(id, ModifierKey::GarrisonSizeModifier)
+        .map_or(0, |modifiers| modifiers.permille_total as i32)
 }
 
 /// `SIEGE_MEMORY + trunc(SIEGE_MEMORY_SCALED * level)`。向零截断，1 级是 11。
@@ -1259,6 +1287,27 @@ mod tests {
         assert_eq!(world.province_garrison(1), Some(1_250));
         assert_eq!(world.province_garrison_cap(1), 1_250);
         assert_eq!(world.siege_required_men(1), Some(3_000));
+    }
+
+    #[test]
+    fn garrison_breakdown_keeps_the_legacy_source_order_when_totals_saturate() {
+        let mut country = Country::new("AAA");
+        country.capital = Some(1);
+        let mut capital = land("AAA", 4);
+        capital.garrison = Some(2_000);
+        let world = world_with_monuments(
+            vec![country],
+            vec![(1, capital), (2, land("AAA", 1)), (3, land("AAA", 1))],
+            vec![],
+            BTreeMap::from([(1, i32::MAX), (2, 100), (3, -i32::MAX)]),
+        );
+        let result = world
+            .province_modifier_breakdown(1, crate::ModifierKey::GarrisonSizeModifier)
+            .unwrap();
+        assert_eq!(result.entries.len(), 3);
+        assert_eq!(result.permille_total, 0);
+        assert_eq!(world.province_garrison(1), Some(1_000));
+        assert_eq!(world.province_garrison_cap(1), 1_000);
     }
 
     #[test]

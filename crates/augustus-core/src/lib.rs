@@ -9,6 +9,7 @@ mod country;
 mod economy;
 mod manpower;
 mod military;
+mod modifier;
 mod movement;
 mod organization;
 mod peace;
@@ -16,6 +17,7 @@ mod province;
 mod save;
 mod simulation;
 mod time;
+mod timed_task;
 mod war;
 mod world;
 
@@ -34,6 +36,10 @@ pub use military::{
     Army, MilitaryRules, MilitaryState, REGIMENT_STRENGTH, Recruitment, RecruitmentError,
     RecruitmentQuote, RecruitmentRefund, Regiment, UnitKind,
 };
+pub use modifier::{
+    ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
+    ModifierSource, ModifierValue,
+};
 pub use movement::{ArmyMovement, LandConnection, MovementError, MovementLeg};
 pub use organization::{ArmyDisbandQuote, ArmyOrganizationError};
 pub use peace::{
@@ -50,6 +56,7 @@ pub use save::{
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use time::{GameClock, GameDate, GameSpeed};
+pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
 pub(crate) use war::WarState;
 pub use war::{BattleScore, Truce, War, WarError, WarStatus};
 pub use world::{
