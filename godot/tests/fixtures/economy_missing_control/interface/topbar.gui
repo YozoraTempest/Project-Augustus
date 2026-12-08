@@ -1,0 +1,9 @@
+guiTypes = {
+    windowType = {
+        name = "augustus_topbar"
+        size = { x = 748 y = 108 }
+        instantTextBoxType = { name = "text_gold" }
+        instantTextBoxType = { name = "CurrentDate" }
+        # The Mod omits the manpower display and PauseTime button.
+    }
+}

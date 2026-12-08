@@ -25,13 +25,11 @@ func _run() -> void:
 	_check_runtime_cache()
 	_expect(await _check_declarative_runtime() == true, "declarative runtime assertions ran to completion")
 	await _check_native_ui()
-	await _check_virtual_ui()
 	_check_data_context()
 	_check_binding_sheet()
 	await _check_tooltips()
 	await _check_reactive_session()
-	await _check_binder_fallbacks()
-	await _check_economy_binder()
+	_failures.append_array(await load("res://tests/m15_acceptance_smoke.gd").new().run(self))
 	if _failures.is_empty():
 		print("[HEADLESS_SMOKE] PASS")
 		quit(0)
@@ -302,87 +300,6 @@ func _check_declarative_runtime() -> bool:
 	return true
 
 
-func _check_binder_fallbacks() -> void:
-	var packed := load("res://scenes/game/game.tscn") as PackedScene
-	if packed == null:
-		return
-	var game := packed.instantiate()
-	if game == null:
-		return
-	root.add_child(game)
-	var topbar := game.get_node_or_null("TopbarBinder")
-	var speed := game.get_node_or_null("TopbarBinder/SpeedControlsBinder")
-	var province := game.get_node_or_null("InfoPanel/Tabs/省份/Content/ProvinceViewBinder")
-	_expect(topbar != null, "topbar binder node is available")
-	_expect(speed != null, "speed controls binder node is available")
-	_expect(province != null, "province binder node is available")
-	if topbar != null and topbar.has_method("setup"):
-		topbar.setup("")
-		_expect(topbar.get_child_count() > 0, "topbar binder creates fallback without EU4 directory")
-	if speed != null and speed.has_method("setup"):
-		speed.setup(null, null)
-		_expect(speed.get_child_count() > 0, "speed controls binder creates fallback without EU4 directory")
-	if province != null and province.has_method("setup"):
-		province.setup("")
-		province.show_info({})
-		_expect(province.get_child_count() > 0, "province binder creates fallback without EU4 directory")
-	game.free()
-	await process_frame
-
-
-func _check_economy_binder() -> void:
-	var economy_script: GDScript = load("res://scenes/game/binders/economy_view_binder.gd")
-	var binder: Variant = economy_script.new()
-	root.add_child(binder)
-	binder.setup("")
-	_expect(binder.runtime == null and binder.view.has_control("maintenance_slider"), "economy opens its interactive native UI without an EU4 directory")
-	var loans := binder.view.get_control("loans_list") as ScrollContainer
-	var host := loans.get_node("Items")
-	var first := {"id": 1, "principal": "20.000", "interest_rate_text": "4%", "due_date": "1449.11.11", "can_repay": true}
-	var second := {"id": 2, "principal": "30.000", "interest_rate_text": "4%", "due_date": "1450.11.11", "can_repay": false}
-	binder._render({"loans": [first, second], "army_maintenance_permille": 750})
-	var old_first := host.get_child(0) as Control
-	var old_second := host.get_child(1) as Control
-	var repay := binder.view.get_control_in(old_first, "repay") as Button
-	_expect(not repay.disabled and repay.pressed.get_connections().size() == 1, "new loan row binds its repayment action")
-	first.can_repay = false
-	binder._render({"loans": [second, first], "army_maintenance_permille": 720})
-	_expect(host.get_child(0) == old_second and host.get_child(1) == old_first and repay.disabled, "loan rows follow their keys and refresh action eligibility")
-	_expect(repay.pressed.get_connections().size() == 1, "loan refresh does not duplicate callbacks")
-	var slider := binder.view.get_control("maintenance_slider") as Range
-	_expect(is_equal_approx(slider.value, 720.0), "loan refresh also displays the maintenance ratio from Rust")
-	binder._render({"loans": [first]})
-	await process_frame
-	_expect(host.get_child_count() == 1 and host.get_child(0) == old_first and old_second.get_parent() == null, "loan refresh removes only the repaid row")
-	var third := first.duplicate()
-	third.id = 3
-	binder._render({"loans": [first, third]})
-	var reused_button := binder.view.get_control_in(old_second, "repay") as Button
-	_expect(host.get_child(1) == old_second and reused_button.pressed.get_connections().size() == 1,
-		"reused loan rows retain exactly the new repayment callback")
-	binder.free()
-	var original_directory := OS.get_environment("AUGUSTUS_TEST_EU4_DIR")
-	if not original_directory.is_empty():
-		var original: Variant = economy_script.new()
-		root.add_child(original)
-		original.setup(original_directory)
-		_expect(original.runtime != null, "original EU4 economy window binds directly")
-		if original.runtime != null:
-			original._render({"loans": [first], "army_maintenance_permille": 620})
-			var original_view: UiView = original.view
-			var original_slider := original_view.get_control("slider") as HSlider
-			_expect(original_slider != null and is_equal_approx(original_slider.value, 620.0), "original EU4 army slider stays horizontal and displays the snapshot")
-			var loan_row := original_view.get_control("loans_list").get_node("Items").get_child(0) as Control
-			_expect(original_view.get_control_in(loan_row, "pay_button") is BaseButton, "original EU4 loan template exposes its repayment button")
-		original.free()
-	var mod_binder: Variant = economy_script.new()
-	root.add_child(mod_binder)
-	mod_binder.setup(ProjectSettings.globalize_path("res://tests/fixtures/economy_missing_control"))
-	_expect(mod_binder.runtime == null and mod_binder.view.get_control("loans_list") is ScrollContainer, "economy switches to the complete native UI when the Mod omits the repayment button")
-	_expect(mod_binder.view.diagnostics.missing_controls().count("pay_button") == 1, "the missing Mod control is recorded once")
-	mod_binder.free()
-
-
 func _check_native_ui() -> void:
 	var orphan_count := Node.get_orphan_node_ids().size()
 	var runtime := UiRuntime.new()
@@ -489,59 +406,6 @@ func _check_native_ui() -> void:
 		"flex lays out padded children along the row (header x=%s)" % header.position.x)
 	runtime.free()
 	_expect(Node.get_orphan_node_ids().size() == orphan_count, "runtime frees detached templates and pooled rows")
-
-
-func _check_virtual_ui() -> void:
-	var orphan_count := Node.get_orphan_node_ids().size()
-	var runtime := UiRuntime.new()
-	root.add_child(runtime)
-	var document := UiSpec.document("native://ledger", [UiSpec.list("ledger", {"min_size": Vector2(300, 560)}),
-		UiSpec.text("plain", {"text": "[url=hack]"})],
-		{"line": UiSpec.button("line", {"text": "row"})})
-	_expect(runtime.open_spec(document), "virtual list mounts from the native specification")
-	runtime.fit_window(Vector2(300, 560), 1.0)
-	var view := runtime.view
-	var plain := view.get_control("plain") as RichTextLabel
-	_expect(plain.get_parsed_text() == "[url=hack]" and plain.text == "[lb]url=hack]",
-		"without the asset bridge RichTextLabel uses the escaped plain-text path")
-	plain.hide()
-	var scroll := view.get_control("ledger") as ScrollContainer
-	var requests: Array[Vector2i] = []
-	var swap_first_visible := [false]
-	var fetch := func(start: int, count: int) -> Array:
-		requests.append(Vector2i(start, count))
-		var items: Array = []
-		for index in range(start, start + count):
-			var id := index
-			if swap_first_visible[0] and index in [3980, 3981]:
-				id = 7961 - index
-			items.append({"id": id, "_ver": 0})
-		return items
-	var bind := func(row: Control, item: Dictionary, index: int) -> void:
-		(row as Button).text = "%d:%d" % [index, item.id]
-	view.bind_virtual_list("ledger", "line", 4000, 28.0, fetch, bind)
-	await process_frame
-	await process_frame
-	var controller := view.list_controller("ledger")
-	var host := scroll.get_node("Items") as VBoxContainer
-	_expect(controller.pool_stats().active <= 35 and host.get_child_count() == controller.pool_stats().active + 2,
-		"4000-row list mounts only its window plus two spacer controls")
-	_expect(host.get_child(0).name == "TopSpacer" and host.get_child(-1).name == "BottomSpacer", "virtual spacers surround the rendered rows")
-	for index in [2000, 3980]:
-		scroll.scroll_vertical = index * 28
-		await process_frame
-		_expect(controller.first_visible_index() == index and requests.back().x == index - 3, "virtual scrolling to %d fetches from the correct overscan boundary" % index)
-		_expect((host.get_child(4) as Button).text == "%d:%d" % [index, index], "virtual scrolling to %d rebinds the first visible row" % index)
-		_expect(controller.pool_stats().active <= 35 and controller.pool_stats().total_created <= 35,
-			"virtual scrolling to %d stays within the physical row budget" % index)
-	var old_first_visible := host.get_child(4) as Button
-	swap_first_visible[0] = true
-	view.bind_virtual_list("ledger", "line", 4000, 28.0, fetch, bind)
-	_expect(host.get_child(5) == old_first_visible and old_first_visible.text == "3981:3980",
-		"reordered virtual data preserves the keyed row and rebinds its changed index")
-	_expect(controller.pool_stats().reused > 0, "virtual list reuses rows across disjoint windows")
-	runtime.free()
-	_expect(Node.get_orphan_node_ids().size() == orphan_count, "destroying the virtual list frees its pool and templates")
 
 
 class ReactiveBackend extends RefCounted:
