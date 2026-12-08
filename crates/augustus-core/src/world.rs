@@ -240,7 +240,7 @@ impl World {
             }
         }
         // 国家修正会随奇观省份易主变化。读档时把超上限的驻军截到上限，避免误报。
-        // 对局中易主不立刻改人数。每月恢复只向上补，不把已有人数下调。
+        // 对局中奇观易主不主动裁减其他省份的驻军。每月恢复只向上补。
         let owner_permille =
             siege::garrison_permille_by_owner(&provinces, &monument_garrison_permille);
         for (&id, province) in &mut provinces {

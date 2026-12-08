@@ -176,19 +176,27 @@ impl World {
 
     /// 已付款的建设不因失去控制而取消或退款，仍按完工日建成。
     pub(crate) fn complete_constructions(&mut self, date: GameDate) {
-        for id in &self.active_provinces {
-            let province = self.provinces.get_mut(id).expect("core_text");
-            if province
-                .construction
-                .as_ref()
-                .is_some_and(|project| project.completes_on <= date)
-            {
-                let project = province.construction.take().expect("core_text");
-                province.buildings.insert(project.building);
-                remove_obsolete(province, &self.buildings);
+        let completed: Vec<_> = self
+            .active_provinces
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.provinces[id]
+                    .construction
+                    .as_ref()
+                    .is_some_and(|project| project.completes_on <= date)
+            })
+            .collect();
+        for id in completed {
+            let previous_fort = self.fort_sources_at(id);
+            let province = self.provinces.get_mut(&id).expect("core_text");
+            let project = province.construction.take().expect("core_text");
+            province.buildings.insert(project.building);
+            remove_obsolete(province, &self.buildings);
+            if self.fort_sources_at(id) != previous_fort {
+                self.sync_province_fort(id);
             }
         }
-        self.ensure_garrisons();
     }
 }
 
