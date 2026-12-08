@@ -23,7 +23,6 @@ use godot::{
 #[class(init, base = RefCounted)]
 pub struct AugustusAssetBridge {
     ui_sessions: Vec<UiSession>,
-    ir_root: Option<PathBuf>,
     textures: HashMap<PathBuf, Gd<ImageTexture>>,
     session: Option<Gd<AugustusSession>>,
 }
@@ -38,11 +37,7 @@ impl AugustusAssetBridge {
     #[func]
     fn load_eu4_ui_document(&mut self, root: GString, relative: GString) -> VarDictionary {
         let root = root.to_string();
-        let result = load_document(&mut self.ui_sessions, &root, &relative.to_string());
-        if result.get("ok").is_some_and(|value| value.to::<bool>()) {
-            self.activate_ir_root(Path::new(&root));
-        }
-        result
+        load_document(&mut self.ui_sessions, &root, &relative.to_string())
     }
 
     /// The cached document and all of its nested collections are read-only.
@@ -56,12 +51,9 @@ impl AugustusAssetBridge {
             &relative,
             |doc, relative| ir_variant::document(&lower_gui_document(doc, relative, "base")),
         ) {
-            Ok((document, gfx_errors)) => {
-                self.ir_root = Some(PathBuf::from(root));
-                godot::builtin::vdict! {
-                    "ok" => true, "error" => "", "document" => &document, "gfx_errors" => gfx_errors as i64,
-                }
-            }
+            Ok((document, gfx_errors)) => godot::builtin::vdict! {
+                "ok" => true, "error" => "", "document" => &document, "gfx_errors" => gfx_errors as i64,
+            },
             Err(error) => godot::builtin::vdict! {
                 "ok" => false, "error" => error.as_str(), "document" => &VarDictionary::new(), "gfx_errors" => 0i64,
             },
@@ -70,12 +62,12 @@ impl AugustusAssetBridge {
 
     #[func]
     fn compile_rich_text(&self, text: GString) -> Array<VarDictionary> {
-        ir_variant::segments(&compile_rich(&text.to_string(), self.rich_text_session()))
+        ir_variant::segments(&compile_rich(&text.to_string(), self.ui_sessions.last()))
     }
 
     #[func]
     fn localise_rich_text(&self, key: GString) -> Array<VarDictionary> {
-        let Some(ui) = self.rich_text_session() else {
+        let Some(ui) = self.ui_sessions.last() else {
             return Array::new();
         };
         let key = key.to_string();
@@ -308,21 +300,7 @@ impl AugustusAssetBridge {
     }
 }
 
-impl AugustusAssetBridge {
-    fn activate_ir_root(&mut self, root: &Path) {
-        if self.ir_root.as_deref() != Some(root) {
-            retain_ir_root(&mut self.ui_sessions, root);
-            self.ir_root = Some(root.to_owned());
-        }
-    }
-
-    fn rich_text_session(&self) -> Option<&UiSession> {
-        let root = self.ir_root.as_deref()?;
-        self.ui_sessions.iter().find(|session| session.root == root)
-    }
-}
-
-fn compile_rich(text: &str, session: Option<&UiSession>) -> Vec<RichSegment> {
+fn compile_rich<T>(text: &str, session: Option<&UiSession<T>>) -> Vec<RichSegment> {
     match session {
         Some(ui) => compile_eu4_rich_text(text, &ui.colors, Some(&ui.sprites)),
         None => compile_eu4_rich_text(text, &InterfaceColors::default(), None),
@@ -342,12 +320,6 @@ pub(crate) struct UiSession<T = VarDictionary> {
     message_types: Vec<MessageType>,
 }
 
-fn retain_ir_root<T>(sessions: &mut [UiSession<T>], root: &Path) {
-    for session in sessions.iter_mut().filter(|session| session.root != root) {
-        session.ir_documents.clear();
-    }
-}
-
 fn load_ir<T: Clone>(
     sessions: &mut Vec<UiSession<T>>,
     root: &Path,
@@ -356,7 +328,8 @@ fn load_ir<T: Clone>(
 ) -> Result<(T, usize), String> {
     let relative = normalize_relative_path(relative)
         .ok_or_else(|| "界面路径必须是安全的相对路径".to_owned())?;
-    if let Some(session) = sessions.iter().find(|session| session.root == root)
+    let active = sessions.last().filter(|session| session.root == root);
+    if let Some(session) = active
         && let Some(document) = session.ir_documents.get(&relative)
     {
         return Ok((document.clone(), session.sprites.errors.len()));
@@ -370,9 +343,8 @@ fn load_ir<T: Clone>(
         return Err("界面路径必须位于内容目录内".to_owned());
     }
     let source = InterfaceSource::open(root);
-    let session = session_mut(sessions, &source)?;
     let loaded;
-    let doc = match session.documents.get(&absolute) {
+    let doc = match active.and_then(|session| session.documents.get(&absolute)) {
         Some(doc) => doc,
         None => {
             loaded = source
@@ -382,11 +354,9 @@ fn load_ir<T: Clone>(
         }
     };
     let document = encode(doc, &relative.to_string_lossy());
+    let session = session_mut(sessions, &source)?;
     session.ir_documents.insert(relative, document.clone());
-    let gfx_errors = session.sprites.errors.len();
-    // Keep legacy sessions and their indices intact when the native document root changes.
-    retain_ir_root(sessions, root);
-    Ok((document, gfx_errors))
+    Ok((document, session.sprites.errors.len()))
 }
 
 pub(crate) fn load_document(
@@ -399,12 +369,6 @@ pub(crate) fn load_document(
     let Some(relative_path) = normalize_relative_path(relative) else {
         return failure("界面路径必须是安全的相对路径".to_owned());
     };
-    if sessions
-        .first()
-        .is_some_and(|session| session.root != root_path)
-    {
-        sessions.clear();
-    }
     let path = normalize_document_path(root_path, &relative_path);
     if let Some(session_index) = sessions
         .iter()
@@ -526,7 +490,7 @@ pub(crate) fn resolve_color(
         .find_map(|session| session.colors.resolve(name))
 }
 
-pub(crate) fn localise(sessions: &[UiSession], key: &str) -> String {
+pub(crate) fn localise<T>(sessions: &[UiSession<T>], key: &str) -> String {
     if key.is_empty() {
         return String::new();
     }
@@ -561,6 +525,8 @@ fn session_mut<'a, T>(
     if let Some(error) = message_errors.into_iter().next() {
         return Err(error);
     }
+    // Replace the active root only after the new catalogs load successfully.
+    sessions.clear();
     sessions.push(UiSession {
         root,
         documents: HashMap::new(),
@@ -710,7 +676,7 @@ fn normalize_document_path(root: &Path, relative: &Path) -> PathBuf {
 mod tests {
     use std::path::Path;
 
-    use super::load_ir;
+    use super::{InterfaceSource, RichSegment, compile_rich, load_ir, localise};
 
     fn write_document(root: &Path, name: &str) {
         std::fs::create_dir_all(root.join("interface")).unwrap();
@@ -747,35 +713,130 @@ mod tests {
         assert_eq!(again, first);
     }
 
+    fn write_catalogs(root: &Path, key: &str, label: &str, color: u8) {
+        std::fs::create_dir_all(root.join("localisation")).unwrap();
+        std::fs::write(
+            root.join("localisation/ui_l_english.yml"),
+            format!("l_english:\n LABEL:0 \"{label}\"\n {key}:0 \"present\"\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("interface/ui.gfx"),
+            format!(
+                "spriteTypes = {{
+                spriteType = {{ name = GFX_text_{key} texturefile = {key}.dds }}
+                spriteType = {{ name = GFX_shared texturefile = {key}.dds }}
+            }} bitmapfonts = {{ textcolors = {{ Y = {{ {color} 0 0 }} }} }}"
+            ),
+        )
+        .unwrap();
+    }
+
     #[test]
-    fn switching_native_roots_evicts_the_old_cache() {
+    fn switching_native_roots_replaces_documents_and_resource_catalogs() {
         let base = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         write_document(base.path(), "old");
+        write_catalogs(base.path(), "base", "Base", 1);
         write_document(other.path(), "other");
+        write_catalogs(other.path(), "other", "Other", 2);
         let relative = "interface/frontend.gui";
-        let compile = |doc: &augustus_eu4::interface::GuiDocument, _: &str| {
+        let encode = |doc: &augustus_eu4::interface::GuiDocument, _: &str| {
             doc.roots[0].name.clone().unwrap()
         };
         let mut sessions = Vec::new();
         assert_eq!(
-            load_ir(&mut sessions, base.path(), relative, compile)
+            load_ir(&mut sessions, base.path(), relative, encode)
                 .unwrap()
                 .0,
             "old"
         );
+        // A prior legacy load also caches the parsed document under its absolute path.
+        let absolute = base.path().join(relative).canonicalize().unwrap();
+        let legacy = InterfaceSource::open(base.path())
+            .load_gui(relative)
+            .unwrap();
+        sessions[0].document_order.push(absolute.clone());
+        sessions[0].documents.insert(absolute, legacy);
+
         assert_eq!(
-            load_ir(&mut sessions, other.path(), relative, compile)
+            load_ir(&mut sessions, other.path(), relative, encode)
                 .unwrap()
                 .0,
             "other"
         );
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].root, other.path());
+        assert_eq!(localise(&sessions, "LABEL"), "Other");
+        assert!(localise(&sessions, "base").is_empty());
+
         write_document(base.path(), "updated");
+        write_catalogs(base.path(), "base", "Updated", 3);
         assert_eq!(
-            load_ir(&mut sessions, base.path(), relative, compile)
+            load_ir(&mut sessions, base.path(), relative, encode)
                 .unwrap()
                 .0,
             "updated"
+        );
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].root, base.path());
+        assert!(sessions[0].documents.is_empty());
+        assert!(sessions[0].document_order.is_empty());
+        assert_eq!(sessions[0].ir_documents.len(), 1);
+        assert_eq!(localise(&sessions, "LABEL"), "Updated");
+        assert!(localise(&sessions, "other").is_empty());
+        assert_eq!(
+            sessions[0]
+                .sprites
+                .resolve("GFX_shared")
+                .unwrap()
+                .texture_file
+                .as_deref(),
+            Some("base.dds")
+        );
+        assert_eq!(
+            compile_rich("§Y£base£ £other£§!", sessions.last()),
+            [
+                RichSegment::PushColor(augustus_eu4::interface::Rgb { r: 3, g: 0, b: 0 }),
+                RichSegment::InlineIcon {
+                    sprite: "GFX_text_base".to_owned(),
+                    frame: 1,
+                    height_px: None
+                },
+                RichSegment::Plain(" £other£".to_owned()),
+                RichSegment::PopColor,
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_native_loads_keep_the_active_root_and_cache() {
+        let base = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        write_document(base.path(), "base");
+        write_catalogs(base.path(), "base", "Base", 1);
+        write_document(other.path(), "other");
+        let relative = "interface/frontend.gui";
+        let mut sessions = Vec::new();
+        load_ir(&mut sessions, base.path(), relative, |_, _| "active").unwrap();
+        for invalid in ["../outside.gui", "interface/missing.gui", "interface"] {
+            assert!(
+                load_ir(&mut sessions, other.path(), invalid, |_, _| panic!(
+                    "invalid document"
+                ))
+                .is_err()
+            );
+        }
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].root, base.path());
+        assert_eq!(localise(&sessions, "LABEL"), "Base");
+        assert_eq!(
+            load_ir(&mut sessions, base.path(), relative, |_, _| panic!(
+                "already compiled"
+            ))
+            .unwrap()
+            .0,
+            "active"
         );
     }
 
