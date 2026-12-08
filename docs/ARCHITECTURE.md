@@ -27,6 +27,10 @@
 | 4. M0–M1 范围红线 | M0–M1 搭好 `ContentStack` 叠加接口与插件边界；暂缓多书签（非 1444）与完整 Mod/Trigger-Effect 脚本虚拟机（排入 M3） |
 | 5. 存档策略 | M0 重置一次干净的 `SaveCodec` v1 Schema，卸掉 v1–v10 历史迁移包袱并收归 `augustus-core`，供 Godot 与 CLI/MCP 共用 |
 
+### 1.4 仓库协作与发布流程（GitHub Flow）
+
+仓库统一采用 **GitHub Flow**，`main` 是唯一受保护的主干。日常开发从 `main` 创建特性分支，并通过以 `main` 为目标的 Pull Request 合入。`Check (ubuntu-latest)` 与 `Check (windows-latest)` 均通过后方可合入。合并后 GitHub 自动删除特性分支，版本发布使用 `v*` Tag。
+
 ---
 
 ## 2. 目标分层架构与 Crate 依赖边界
@@ -325,6 +329,23 @@ view.bind_overlapping("dlc_icons", dlcs, _bind_dlc_icon)
 在 `UiRuntime` 上预留通用扩展槽位，M0 仅保留接口签名（零运行时开销），M3 接入最小 Trigger/Effect VM 后直接启用：
 - `UiRuntime.register_dynamic_overlay(host_window: String, overlay_id: String, scope_provider: Callable)`
 - 当目标窗口（如 `provinceview`、`topbar`、`countrydiplomacyview`）打开或 `world_changed` 触发时，运行时按 `scope`（`player` / `selected_province` / `selected_country`）评估挂接的扩展窗口显隐、文本与按钮 Effect 路由。
+
+### 3.5 细粒度响应式声明式 UI 演进规范
+
+2026-12-08 已拍板的演进规范见 [《细粒度响应式声明式 UI 架构 RFC》](./RFC_REACTIVE_UI.md)。M1 按薄 Binder 协议完成内政经济垂直切片，M1.5 落地响应式绑定和增量列表，M2 用重型局内面板验证，M3 将通用 UI 能力沉淀到引擎。
+
+1. M1.5 在 `crates/augustus-eu4/src/interface/ir.rs` 演进**通用 `UiNode` IR**，M3 整体迁入 `crates/augustus-engine`。
+2. **EU4 `.gui` 绑定**在 M1.5 集中放在薄 Binder 顶部的 GDScript 常量中，M3 为第三方 Mod 和 `scripted_gui` 增加外置 JSON 通道。
+3. 所有**局内高频面板**统一走 `UiNode` IR / `UiSpec`，**稳定低频系统弹窗**保留 `.tscn` 并接入统一命令派发。
+4. **跨 FFI 的响应式更新**按 Slice + Revision 批量传输，最多每帧拉取一次。Godot 侧按字段分发，值未变化时跳过控件更新。
+
+**M1 防返工铁律索引**（详见 [RFC §7.2](./RFC_REACTIVE_UI.md#72-m1-阶段-ui--binder-编写防返工铁律可直接派发给-m1-codex-worker)）
+
+1. Binder 不缓存可写业务状态，刷新先检查可见性，数据只读扁平快照。
+2. 写操作走统一命令派发，避免多层信号透传。
+3. 动态列表使用稳定 `key`，禁止全量销毁重建。
+4. 控件访问只经 `UiView` 按逻辑 `name` 绑定，复杂 Tooltip 用独立纯函数格式化。
+5. Binder 顶部集中声明槽位映射，不新增色码解析或直接读取 EU4 目录。
 
 ---
 
