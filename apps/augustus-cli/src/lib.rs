@@ -8,8 +8,8 @@ use std::{
 };
 
 use augustus_core::{
-    Construction, Coring, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, Money,
-    PeaceAiAction, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, World,
+    EventSink, EventType, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, Money,
+    RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, World,
 };
 
 #[derive(Debug, Default)]
@@ -38,6 +38,27 @@ pub struct HeadlessReport {
     pub evolution: Evolution,
 }
 
+/// A checked save and the state restored from it for headless continuation.
+pub struct HeadlessStart {
+    game: RestoredGame,
+    opening_date: GameDate,
+    debug_tainted: bool,
+}
+
+impl HeadlessStart {
+    pub fn restore(save: SaveEnvelope, content: &World) -> Result<Self, augustus_core::SaveError> {
+        Ok(Self {
+            game: save.game.restore(content)?,
+            opening_date: save.opening_date,
+            debug_tainted: save.debug_tainted,
+        })
+    }
+
+    pub fn date(&self) -> GameDate {
+        self.game.simulation.clock().date()
+    }
+}
+
 impl HeadlessRun<'_> {
     /// Run both continuations with the same orders and compare the encoded save bytes.
     pub fn verify(
@@ -46,7 +67,33 @@ impl HeadlessRun<'_> {
         checkpoint_path: &Path,
         orders: impl Fn(u32, &mut World, GameDate),
     ) -> Result<HeadlessReport, Box<dyn Error>> {
+        self.verify_from(content, checkpoint_path, None, orders)
+    }
+
+    /// Resume a previously selected save and verify its next checkpoint in the same way.
+    pub fn verify_from(
+        &self,
+        content: &World,
+        checkpoint_path: &Path,
+        source: Option<HeadlessStart>,
+        orders: impl Fn(u32, &mut World, GameDate),
+    ) -> Result<HeadlessReport, Box<dyn Error>> {
         let started = Instant::now();
+        let debug_tainted = source.as_ref().is_some_and(|save| save.debug_tainted);
+        let opening_date = source
+            .as_ref()
+            .map_or(self.start_date, |save| save.opening_date);
+        let (mut continuous, mut simulation) = if let Some(source) = source {
+            let restored = source.game;
+            if restored.player_country != self.player
+                || restored.simulation.clock().date() != self.start_date
+            {
+                return Err("start date and player must match the loaded save".into());
+            }
+            (restored.world, restored.simulation)
+        } else {
+            (content.clone(), Simulation::new(self.start_date))
+        };
         let days = self
             .compare_on_days
             .last()
@@ -61,34 +108,68 @@ impl HeadlessRun<'_> {
         {
             return Err("checkpoint and comparison days must be in calendar order".into());
         }
-        if !content
+        if !continuous
             .provinces()
             .values()
             .any(|p| p.owner.as_deref() == Some(self.player))
         {
             return Err(format!("{} has no provinces at {}", self.player, self.start_date).into());
         }
-        let mut continuous = content.clone();
-        let mut simulation = Simulation::new(self.start_date);
-        let mut tracker = ActivityTracker::new(&continuous);
+        let mut evolution = Evolution {
+            wars: continuous
+                .countries()
+                .keys()
+                .map(|tag| {
+                    continuous
+                        .wars_of(tag)
+                        .filter(|war| war.attacker() == tag)
+                        .count()
+                })
+                .sum(),
+            ..Evolution::default()
+        };
+        let mut maintenance = ArmyMaintenance::new(&continuous);
         orders(0, &mut continuous, self.start_date);
-        tracker.observe(&continuous);
+        evolution.maintenance_changes += maintenance.observe(&continuous);
+        let save = |world: &World, simulation: &Simulation| SaveEnvelope {
+            debug_tainted,
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "eu4".to_owned(),
+            content_root: self.content_root.to_owned(),
+            opening_date,
+            game: SavedGame::capture(world, simulation, self.player),
+        };
+        let restore_checkpoint =
+            |world: &World, simulation: &Simulation| -> Result<_, Box<dyn Error>> {
+                SaveCodec::write_atomic(checkpoint_path, &save(world, simulation))?;
+                let saved = read_headless_save(checkpoint_path, debug_tainted)?;
+                Ok(saved.game.restore(content)?)
+            };
         let mut resumed = (self.checkpoint_day == 0)
-            .then(|| self.restore_checkpoint(content, checkpoint_path, &continuous, &simulation, 0))
+            .then(|| restore_checkpoint(&continuous, &simulation))
             .transpose()?;
         let mut checkpoint_date = self.start_date;
         let mut bytes = 0;
         for day in 1..=days {
-            let advance = simulation.advance_days(&mut continuous, 1, Some(self.player));
+            let mut events = daily_events(&continuous);
+            simulation.advance_days_with_events(
+                &mut continuous,
+                1,
+                Some(self.player),
+                Some(&mut events),
+            );
+            for event in events.query(0, None, None) {
+                match event.kind.event_type() {
+                    EventType::WarDeclared => evolution.wars += 1,
+                    EventType::CoreCompleted => evolution.cores_completed += 1,
+                    EventType::BuildingCompleted => evolution.buildings_completed += 1,
+                    EventType::BankruptcyDeclared => evolution.bankruptcies += 1,
+                    _ => {}
+                }
+            }
             let date = simulation.clock().date();
             orders(day, &mut continuous, date);
-            tracker.stats.wars += advance
-                .peace_decisions
-                .iter()
-                .flat_map(|decision| &decision.actions)
-                .filter(|action| matches!(action, PeaceAiAction::DeclareWar { .. }))
-                .count();
-            tracker.observe(&continuous);
+            evolution.maintenance_changes += maintenance.observe(&continuous);
             if date.day() == 1 {
                 validate_month(&continuous, date)?;
             }
@@ -105,8 +186,8 @@ impl HeadlessRun<'_> {
                     validate_month(world, date)?;
                 }
                 if self.compare_on_days.contains(&day) {
-                    let expected = SaveCodec::encode_json(&self.save(&continuous, &simulation))?;
-                    let actual = SaveCodec::encode_json(&self.save(world, resumed_simulation))?;
+                    let expected = SaveCodec::encode_json(&save(&continuous, &simulation))?;
+                    let actual = SaveCodec::encode_json(&save(world, resumed_simulation))?;
                     if expected != actual {
                         let offset = expected
                             .iter()
@@ -119,13 +200,7 @@ impl HeadlessRun<'_> {
                 }
             } else if day == self.checkpoint_day {
                 checkpoint_date = date;
-                resumed = Some(self.restore_checkpoint(
-                    content,
-                    checkpoint_path,
-                    &continuous,
-                    &simulation,
-                    day,
-                )?);
+                resumed = Some(restore_checkpoint(&continuous, &simulation)?);
             }
         }
         Ok(HeadlessReport {
@@ -134,120 +209,54 @@ impl HeadlessRun<'_> {
             days,
             bytes,
             elapsed: started.elapsed(),
-            evolution: tracker.stats,
+            evolution,
         })
     }
+}
 
-    fn restore_checkpoint(
-        &self,
-        content: &World,
-        path: &Path,
-        world: &World,
-        simulation: &Simulation,
-        day: u32,
-    ) -> Result<augustus_core::RestoredGame, Box<dyn Error>> {
-        SaveCodec::write_atomic(path, &self.save(world, simulation))?;
-        let saved = SaveCodec::read_file(path)?;
-        let date = simulation.clock().date();
-        Ok(saved
-            .game
-            .restore(content)
-            .map_err(|error| format!("restore checkpoint on {date} (day {day}): {error}"))?)
+pub fn read_headless_save(
+    path: &Path,
+    allow_debug_save: bool,
+) -> Result<SaveEnvelope, Box<dyn Error>> {
+    let save = SaveCodec::read_file(path)?;
+    if save.debug_tainted && !allow_debug_save {
+        return Err("save.debug_tainted: debug-tainted save requires --allow-debug-save".into());
     }
-
-    fn save(&self, world: &World, simulation: &Simulation) -> SaveEnvelope {
-        SaveEnvelope {
-            debug_tainted: false,
-            schema_version: SAVE_SCHEMA_VERSION,
-            module_id: "eu4".to_owned(),
-            content_root: self.content_root.to_owned(),
-            opening_date: self.start_date,
-            game: SavedGame::capture(world, simulation, self.player),
-        }
-    }
+    Ok(save)
 }
 
-#[derive(Default)]
-struct Projects {
-    construction: Option<Construction>,
-    coring: Option<Coring>,
+/// Game-day consumers must see events before the session's smaller history can evict them.
+/// Size the buffer to the world's provinces, countries and current armies. This includes
+/// simultaneous completions across the map and the monthly economy/AI transitions.
+#[doc(hidden)]
+pub fn daily_events(world: &World) -> EventSink {
+    let capacity =
+        4 * world.provinces().len() + 8 * world.countries().len() + 4 * world.armies().len();
+    EventSink::new(capacity.max(512))
 }
 
-#[derive(Default)]
-struct ActivityTracker {
-    stats: Evolution,
-    projects: BTreeMap<u32, Projects>,
-    finances: Vec<(Option<GameDate>, u32)>,
-}
+/// Army maintenance changes have no core event. Only this statistic needs a daily comparison.
+struct ArmyMaintenance(BTreeMap<String, u32>);
 
-impl ActivityTracker {
+impl ArmyMaintenance {
     fn new(world: &World) -> Self {
-        let mut tracker = Self::default();
-        tracker.stats.wars = world
-            .countries()
-            .keys()
-            .map(|tag| {
-                world
-                    .wars_of(tag)
-                    .filter(|war| war.attacker() == tag)
-                    .count()
-            })
-            .sum();
-        tracker.finances = world
-            .countries()
-            .values()
-            .map(|country| {
-                let finances = &country.finances;
-                (
-                    finances.bankrupt_until(),
-                    finances.army_maintenance_permille(),
-                )
-            })
-            .collect();
-        tracker.observe(world);
-        tracker
+        Self(
+            world
+                .countries()
+                .iter()
+                .map(|(tag, country)| (tag.clone(), country.finances.army_maintenance_permille()))
+                .collect(),
+        )
     }
 
-    fn observe(&mut self, world: &World) {
-        for (previous, country) in self.finances.iter_mut().zip(world.countries().values()) {
-            let finances = &country.finances;
-            let current = (
-                finances.bankrupt_until(),
-                finances.army_maintenance_permille(),
-            );
-            self.stats.bankruptcies += usize::from(current.0.is_some() && current.0 != previous.0);
-            self.stats.maintenance_changes += usize::from(current.1 != previous.1);
+    fn observe(&mut self, world: &World) -> usize {
+        let mut changes = 0;
+        for (tag, previous) in &mut self.0 {
+            let current = world.countries()[tag].finances.army_maintenance_permille();
+            changes += usize::from(current != *previous);
             *previous = current;
         }
-        self.projects.retain(|id, projects| {
-            let province = &world.provinces()[id];
-            if let Some(project) = &projects.construction
-                && province.construction.as_ref() != Some(project)
-            {
-                self.stats.buildings_completed +=
-                    usize::from(province.buildings.contains(&project.building));
-                projects.construction = None;
-            }
-            if let Some(project) = &projects.coring
-                && province.coring.as_ref() != Some(project)
-            {
-                self.stats.cores_completed +=
-                    usize::from(province.cores.contains(&project.country));
-                projects.coring = None;
-            }
-            projects.construction.is_some() || projects.coring.is_some()
-        });
-        for (&id, province) in world.provinces() {
-            if province.construction.is_some() || province.coring.is_some() {
-                let projects = self.projects.entry(id).or_default();
-                if projects.construction.is_none() {
-                    projects.construction.clone_from(&province.construction);
-                }
-                if projects.coring.is_none() {
-                    projects.coring.clone_from(&province.coring);
-                }
-            }
-        }
+        changes
     }
 }
 
