@@ -5,7 +5,7 @@
 use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{Ipv4Addr, TcpListener, TcpStream},
+    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -186,20 +186,20 @@ fn serve(
         values.next().filter(|_| values.next().is_none())
     };
     if header("X-Augustus-Token") != Some(token) {
-        return write_http(stream, "401 Unauthorized", &Value::Null);
+        return reject(reader, "401 Unauthorized");
     }
     if request_line.next() != Some("POST") {
-        return write_http(stream, "405 Method Not Allowed", &Value::Null);
+        return reject(reader, "405 Method Not Allowed");
     }
     if request_line.next() != Some("/") || request_line.next() != Some("HTTP/1.1") {
         return write_http(stream, "400 Bad Request", &Value::Null);
     }
     let Some(length) = header("Content-Length").and_then(|value| value.parse::<usize>().ok())
     else {
-        return write_http(stream, "411 Length Required", &Value::Null);
+        return reject(reader, "411 Length Required");
     };
     if length > MAX_BODY {
-        return write_http(stream, "413 Content Too Large", &Value::Null);
+        return reject(reader, "413 Content Too Large");
     }
     let mut body = Vec::with_capacity(length);
     let mut limited = reader.take(length as u64);
@@ -271,6 +271,24 @@ fn serve(
         "200 OK",
         &rpc_error(id, -32000, "Game did not reply"),
     )
+}
+
+fn reject(mut reader: BufReader<&mut TcpStream>, status: &str) -> io::Result<()> {
+    write_http(reader.get_mut(), status, &Value::Null)?;
+    // Closing a socket with unread request bytes can reset the connection before
+    // the client reads the response. Finish sending first, then drain briefly.
+    reader.get_ref().shutdown(Shutdown::Write)?;
+    reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(100)))?;
+    let mut buffer = [0; 8192];
+    let deadline = Instant::now() + Duration::from_millis(100);
+    while Instant::now() < deadline {
+        if !reader.read(&mut buffer).is_ok_and(|count| count != 0) {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn rpc_error(id: Value, code: i32, message: &str) -> Value {
@@ -352,7 +370,10 @@ mod tests {
             if let Some(token) = token {
                 write!(connection, "X-Augustus-Token: {token}\r\n").unwrap();
             }
-            write!(connection, "\r\n{body}").unwrap();
+            write!(connection, "\r\n").unwrap();
+            if token != Some("wrong") {
+                connection.write_all(body.as_bytes()).unwrap();
+            }
             let mut response = String::new();
             connection.read_to_string(&mut response).unwrap();
             response
