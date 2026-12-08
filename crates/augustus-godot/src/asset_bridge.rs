@@ -11,7 +11,8 @@ use crate::session::AugustusSession;
 
 use augustus_eu4::interface::{
     GfxCatalog, GuiDocument, InterfaceColors, InterfaceSource, LocalisationCatalog, MessageType,
-    document_json, resolve_texture_path, window_json,
+    RichSegment, compile_eu4_rich_text, document_json, lower_gui_document, resolve_texture_path,
+    window_json,
 };
 use godot::{
     classes::{Image, ImageTexture},
@@ -35,11 +36,45 @@ impl AugustusAssetBridge {
 
     #[func]
     fn load_eu4_ui_document(&mut self, root: GString, relative: GString) -> VarDictionary {
-        load_document(
+        let root = root.to_string();
+        load_document(&mut self.ui_sessions, &root, &relative.to_string())
+    }
+
+    /// The cached document and all of its nested collections are read-only.
+    #[func]
+    fn load_ui_document(&mut self, root: GString, relative: GString) -> VarDictionary {
+        let root = root.to_string();
+        let relative = relative.to_string();
+        match load_ir(
             &mut self.ui_sessions,
-            root.to_string().as_str(),
-            relative.to_string().as_str(),
-        )
+            Path::new(&root),
+            &relative,
+            |doc, relative| ir_variant::document(&lower_gui_document(doc, relative, "base")),
+        ) {
+            Ok((document, gfx_errors)) => godot::builtin::vdict! {
+                "ok" => true, "error" => "", "document" => &document, "gfx_errors" => gfx_errors as i64,
+            },
+            Err(error) => godot::builtin::vdict! {
+                "ok" => false, "error" => error.as_str(), "document" => &VarDictionary::new(), "gfx_errors" => 0i64,
+            },
+        }
+    }
+
+    #[func]
+    fn compile_rich_text(&self, text: GString) -> Array<VarDictionary> {
+        ir_variant::segments(&compile_rich(&text.to_string(), self.ui_sessions.last()))
+    }
+
+    #[func]
+    fn localise_rich_text(&self, key: GString) -> Array<VarDictionary> {
+        let Some(ui) = self.ui_sessions.last() else {
+            return Array::new();
+        };
+        let key = key.to_string();
+        ui.localisation
+            .raw(&key)
+            .map(|text| ir_variant::segments(&compile_rich(text, Some(ui))))
+            .unwrap_or_default()
     }
 
     #[func]
@@ -265,9 +300,17 @@ impl AugustusAssetBridge {
     }
 }
 
-pub(crate) struct UiSession {
+fn compile_rich<T>(text: &str, session: Option<&UiSession<T>>) -> Vec<RichSegment> {
+    match session {
+        Some(ui) => compile_eu4_rich_text(text, &ui.colors, Some(&ui.sprites)),
+        None => compile_eu4_rich_text(text, &InterfaceColors::default(), None),
+    }
+}
+
+pub(crate) struct UiSession<T = VarDictionary> {
     root: PathBuf,
     documents: HashMap<PathBuf, GuiDocument>,
+    ir_documents: HashMap<PathBuf, T>,
     document_order: Vec<PathBuf>,
     sprites: GfxCatalog,
     localisation: LocalisationCatalog,
@@ -275,6 +318,45 @@ pub(crate) struct UiSession {
     /// 消息类型已解析。界面还没有消息日志，所以暂时只留在会话里。
     #[allow(dead_code)]
     message_types: Vec<MessageType>,
+}
+
+fn load_ir<T: Clone>(
+    sessions: &mut Vec<UiSession<T>>,
+    root: &Path,
+    relative: &str,
+    encode: impl FnOnce(&GuiDocument, &str) -> T,
+) -> Result<(T, usize), String> {
+    let relative = normalize_relative_path(relative)
+        .ok_or_else(|| "界面路径必须是安全的相对路径".to_owned())?;
+    let active = sessions.last().filter(|session| session.root == root);
+    if let Some(session) = active
+        && let Some(document) = session.ir_documents.get(&relative)
+    {
+        return Ok((document.clone(), session.sprites.errors.len()));
+    }
+    let absolute = root
+        .join(&relative)
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    let root_dir = root.canonicalize().map_err(|error| error.to_string())?;
+    if !absolute.starts_with(&root_dir) {
+        return Err("界面路径必须位于内容目录内".to_owned());
+    }
+    let source = InterfaceSource::open(root);
+    let loaded;
+    let doc = match active.and_then(|session| session.documents.get(&absolute)) {
+        Some(doc) => doc,
+        None => {
+            loaded = source
+                .load_gui(&relative)
+                .map_err(|error| error.to_string())?;
+            &loaded
+        }
+    };
+    let document = encode(doc, &relative.to_string_lossy());
+    let session = session_mut(sessions, &source)?;
+    session.ir_documents.insert(relative, document.clone());
+    Ok((document, session.sprites.errors.len()))
 }
 
 pub(crate) fn load_document(
@@ -287,12 +369,6 @@ pub(crate) fn load_document(
     let Some(relative_path) = normalize_relative_path(relative) else {
         return failure("界面路径必须是安全的相对路径".to_owned());
     };
-    if sessions
-        .first()
-        .is_some_and(|session| session.root != root_path)
-    {
-        sessions.clear();
-    }
     let path = normalize_document_path(root_path, &relative_path);
     if let Some(session_index) = sessions
         .iter()
@@ -414,7 +490,7 @@ pub(crate) fn resolve_color(
         .find_map(|session| session.colors.resolve(name))
 }
 
-pub(crate) fn localise(sessions: &[UiSession], key: &str) -> String {
+pub(crate) fn localise<T>(sessions: &[UiSession<T>], key: &str) -> String {
     if key.is_empty() {
         return String::new();
     }
@@ -426,10 +502,10 @@ pub(crate) fn localise(sessions: &[UiSession], key: &str) -> String {
     String::new()
 }
 
-fn session_mut<'a>(
-    sessions: &'a mut Vec<UiSession>,
+fn session_mut<'a, T>(
+    sessions: &'a mut Vec<UiSession<T>>,
     source: &InterfaceSource,
-) -> Result<&'a mut UiSession, String> {
+) -> Result<&'a mut UiSession<T>, String> {
     let root = source.root().to_path_buf();
     if let Some(index) = sessions.iter().position(|session| session.root == root) {
         return Ok(&mut sessions[index]);
@@ -449,9 +525,12 @@ fn session_mut<'a>(
     if let Some(error) = message_errors.into_iter().next() {
         return Err(error);
     }
+    // Replace the active root only after the new catalogs load successfully.
+    sessions.clear();
     sessions.push(UiSession {
         root,
         documents: HashMap::new(),
+        ir_documents: HashMap::new(),
         document_order: Vec::new(),
         sprites,
         localisation,
@@ -593,83 +672,213 @@ fn normalize_document_path(root: &Path, relative: &Path) -> PathBuf {
     std::fs::canonicalize(&candidate).unwrap_or(candidate)
 }
 
-/// Pure-Rust document cache used by the Godot bridge and its regression tests.
-#[cfg(test)]
-#[derive(Debug, Default)]
-pub(crate) struct AssetCacheCore<T> {
-    documents: HashMap<PathBuf, T>,
-    parse_count: usize,
-}
-
-#[cfg(test)]
-impl<T> AssetCacheCore<T> {
-    pub(crate) fn get_or_insert_with<F>(&mut self, path: PathBuf, parse: F) -> &T
-    where
-        F: FnOnce() -> T,
-    {
-        if !self.documents.contains_key(&path) {
-            self.documents.insert(path.clone(), parse());
-            self.parse_count += 1;
-        }
-        self.documents.get(&path).expect("文档缓存条目")
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.documents.len()
-    }
-
-    pub(crate) fn parse_count(&self) -> usize {
-        self.parse_count
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.documents.clear();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::{AssetCacheCore, normalize_relative_path};
+    use super::{InterfaceSource, RichSegment, compile_rich, load_ir, localise};
+
+    fn write_document(root: &Path, name: &str) {
+        std::fs::create_dir_all(root.join("interface")).unwrap();
+        std::fs::write(
+            root.join("interface/frontend.gui"),
+            format!("guiTypes = {{ windowType = {{ name = {name} }} }}"),
+        )
+        .unwrap();
+    }
 
     #[test]
-    fn repeated_document_requests_are_deduplicated() {
-        let mut cache: AssetCacheCore<String> = AssetCacheCore::default();
-        for _ in 0..20 {
-            let _ =
-                cache.get_or_insert_with("interface/frontend.gui".into(), || "parsed".to_owned());
+    fn repeated_native_loads_compile_once_across_normalized_paths() {
+        let base = tempfile::tempdir().unwrap();
+        write_document(base.path(), "panel");
+        let mut sessions = Vec::new();
+        let (first, _) = load_ir(
+            &mut sessions,
+            base.path(),
+            r"interface\.\frontend.gui",
+            |doc, relative| {
+                assert!(doc.find("panel").is_some());
+                relative.replace('\\', "/")
+            },
+        )
+        .unwrap();
+        let (again, _) = load_ir(
+            &mut sessions,
+            base.path(),
+            "./interface/frontend.gui",
+            |_, _| panic!("already compiled"),
+        )
+        .unwrap();
+        assert_eq!(first, "interface/frontend.gui");
+        assert_eq!(again, first);
+    }
+
+    fn write_catalogs(root: &Path, key: &str, label: &str, color: u8) {
+        std::fs::create_dir_all(root.join("localisation")).unwrap();
+        std::fs::write(
+            root.join("localisation/ui_l_english.yml"),
+            format!("l_english:\n LABEL:0 \"{label}\"\n {key}:0 \"present\"\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("interface/ui.gfx"),
+            format!(
+                "spriteTypes = {{
+                spriteType = {{ name = GFX_text_{key} texturefile = {key}.dds }}
+                spriteType = {{ name = GFX_shared texturefile = {key}.dds }}
+            }} bitmapfonts = {{ textcolors = {{ Y = {{ {color} 0 0 }} }} }}"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn switching_native_roots_replaces_documents_and_resource_catalogs() {
+        let base = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        write_document(base.path(), "old");
+        write_catalogs(base.path(), "base", "Base", 1);
+        write_document(other.path(), "other");
+        write_catalogs(other.path(), "other", "Other", 2);
+        let relative = "interface/frontend.gui";
+        let encode = |doc: &augustus_eu4::interface::GuiDocument, _: &str| {
+            doc.roots[0].name.clone().unwrap()
+        };
+        let mut sessions = Vec::new();
+        assert_eq!(
+            load_ir(&mut sessions, base.path(), relative, encode)
+                .unwrap()
+                .0,
+            "old"
+        );
+        // A prior legacy load also caches the parsed document under its absolute path.
+        let absolute = base.path().join(relative).canonicalize().unwrap();
+        let legacy = InterfaceSource::open(base.path())
+            .load_gui(relative)
+            .unwrap();
+        sessions[0].document_order.push(absolute.clone());
+        sessions[0].documents.insert(absolute, legacy);
+
+        assert_eq!(
+            load_ir(&mut sessions, other.path(), relative, encode)
+                .unwrap()
+                .0,
+            "other"
+        );
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].root, other.path());
+        assert_eq!(localise(&sessions, "LABEL"), "Other");
+        assert!(localise(&sessions, "base").is_empty());
+
+        write_document(base.path(), "updated");
+        write_catalogs(base.path(), "base", "Updated", 3);
+        assert_eq!(
+            load_ir(&mut sessions, base.path(), relative, encode)
+                .unwrap()
+                .0,
+            "updated"
+        );
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].root, base.path());
+        assert!(sessions[0].documents.is_empty());
+        assert!(sessions[0].document_order.is_empty());
+        assert_eq!(sessions[0].ir_documents.len(), 1);
+        assert_eq!(localise(&sessions, "LABEL"), "Updated");
+        assert!(localise(&sessions, "other").is_empty());
+        assert_eq!(
+            sessions[0]
+                .sprites
+                .resolve("GFX_shared")
+                .unwrap()
+                .texture_file
+                .as_deref(),
+            Some("base.dds")
+        );
+        assert_eq!(
+            compile_rich("§Y£base£ £other£§!", sessions.last()),
+            [
+                RichSegment::PushColor(augustus_eu4::interface::Rgb { r: 3, g: 0, b: 0 }),
+                RichSegment::InlineIcon {
+                    sprite: "GFX_text_base".to_owned(),
+                    frame: 1,
+                    height_px: None
+                },
+                RichSegment::Plain(" £other£".to_owned()),
+                RichSegment::PopColor,
+            ]
+        );
+    }
+
+    #[test]
+    fn failed_native_loads_keep_the_active_root_and_cache() {
+        let base = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        write_document(base.path(), "base");
+        write_catalogs(base.path(), "base", "Base", 1);
+        write_document(other.path(), "other");
+        let relative = "interface/frontend.gui";
+        let mut sessions = Vec::new();
+        load_ir(&mut sessions, base.path(), relative, |_, _| "active").unwrap();
+        for invalid in ["../outside.gui", "interface/missing.gui", "interface"] {
+            assert!(
+                load_ir(&mut sessions, other.path(), invalid, |_, _| panic!(
+                    "invalid document"
+                ))
+                .is_err()
+            );
         }
-        assert_eq!(cache.parse_count(), 1);
-        assert_eq!(cache.len(), 1);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].root, base.path());
+        assert_eq!(localise(&sessions, "LABEL"), "Base");
+        assert_eq!(
+            load_ir(&mut sessions, base.path(), relative, |_, _| panic!(
+                "already compiled"
+            ))
+            .unwrap()
+            .0,
+            "active"
+        );
     }
 
     #[test]
-    fn distinct_documents_and_normalized_separators_have_stable_entries() {
-        let mut cache: AssetCacheCore<String> = AssetCacheCore::default();
-        let first = normalize_relative_path("interface\\./frontend.gui").expect("safe path");
-        let same = normalize_relative_path("interface/frontend.gui").expect("safe path");
-        let second = normalize_relative_path("interface/ledger.gui").expect("safe path");
-        assert_eq!(first, same);
-        assert_eq!(first, Path::new("interface/frontend.gui"));
-        let _ = cache.get_or_insert_with(first, || "first".to_owned());
-        let _ = cache.get_or_insert_with(same, || "duplicate".to_owned());
-        let _ = cache.get_or_insert_with(second, || "second".to_owned());
-        assert_eq!(cache.len(), 2);
-        assert_eq!(cache.parse_count(), 2);
+    fn native_load_rejects_traversing_and_absolute_paths() {
+        let base = tempfile::tempdir().unwrap();
+        let mut sessions = Vec::new();
+        for relative in [
+            "../outside.gui",
+            r"interface\..\outside.gui",
+            "C:/outside.gui",
+            "C:outside.gui",
+            "/outside.gui",
+            "",
+        ] {
+            let result: Result<(String, usize), _> =
+                load_ir(&mut sessions, base.path(), relative, |_, _| {
+                    panic!("unsafe path")
+                });
+            assert!(result.is_err(), "accepted {relative}");
+        }
+        assert!(sessions.is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
-    fn switching_content_root_clears_old_documents() {
-        let mut cache: AssetCacheCore<String> = AssetCacheCore::default();
-        let path = Path::new("interface/frontend.gui").to_owned();
-        let _ = cache.get_or_insert_with(path.clone(), || "base".to_owned());
-        assert_eq!(cache.len(), 1);
-        cache.clear();
-        let parsed = cache.get_or_insert_with(path, || "mod".to_owned());
-        assert_eq!(parsed, "mod");
-        assert_eq!(cache.len(), 1);
-        assert_eq!(cache.parse_count(), 2);
+    fn native_load_rejects_symlinks_outside_the_root() {
+        let base = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write_document(outside.path(), "outside");
+        std::os::unix::fs::symlink(
+            outside.path().join("interface"),
+            base.path().join("interface"),
+        )
+        .unwrap();
+        let result: Result<(String, usize), _> = load_ir(
+            &mut Vec::new(),
+            base.path(),
+            "interface/frontend.gui",
+            |_, _| panic!("outside path"),
+        );
+        assert!(result.unwrap_err().contains("必须位于内容目录内"));
     }
 
     #[test]
@@ -705,15 +914,253 @@ mod tests {
         );
         assert_eq!(super::read_content_text(root, "../outside.txt"), None);
     }
+}
 
-    #[test]
-    fn invalid_or_traversing_paths_are_rejected_without_cache_entries() {
-        let cache: AssetCacheCore<String> = AssetCacheCore::default();
-        assert!(normalize_relative_path("../outside.gui").is_none());
-        assert!(normalize_relative_path("interface/../../outside.gui").is_none());
-        assert!(normalize_relative_path("C:/outside.gui").is_none());
-        assert!(normalize_relative_path("/outside.gui").is_none());
-        assert_eq!(cache.len(), 0);
-        assert_eq!(cache.parse_count(), 0);
+/// Native wire format for the renderer. Frozen collections keep the cached tree shared.
+mod ir_variant {
+    use augustus_eu4::interface::{RichSegment, UiField, UiScalar, UiValue, UiVec2, ir::*};
+    use godot::{builtin::vdict, prelude::*};
+
+    fn array<T: godot::meta::Element + ToGodot>(items: impl Iterator<Item = T>) -> Array<T> {
+        items.collect::<Array<T>>().into_read_only()
+    }
+
+    fn optional<T: ToGodot>(value: Option<T>) -> Variant {
+        value.map_or_else(Variant::nil, |value| value.to_variant())
+    }
+
+    fn text(value: &Option<String>) -> Variant {
+        optional(value.as_deref().map(GString::from))
+    }
+
+    pub(super) fn document(doc: &UiDocument) -> VarDictionary {
+        let mut templates = VarDictionary::new();
+        for (name, template) in &doc.templates {
+            templates.set(name.as_str(), &node(template));
+        }
+        let coordinate_space = match doc.coordinate_space {
+            UiCoordSpace::Baseline1080 => "baseline_1080",
+            UiCoordSpace::ViewportAnchored => "viewport_anchored",
+            UiCoordSpace::FlowLayout => "flow_layout",
+        };
+        vdict! {
+            "id" => doc.id.as_str(), "source_layer" => doc.source_layer.as_str(),
+            "coordinate_space" => coordinate_space, "roots" => &array(doc.roots.iter().map(node)),
+            "templates" => &templates.into_read_only(), "properties" => &fields(&doc.properties),
+        }
+        .into_read_only()
+    }
+
+    fn node(node: &UiNode) -> VarDictionary {
+        use UiWidgetKind::*;
+        let kind = match &node.kind {
+            Window => "window",
+            Container => "container",
+            Text => "text",
+            Icon => "icon",
+            Button => "button",
+            CheckBox => "check_box",
+            EditBox => "edit_box",
+            Slider => "slider",
+            ProgressBar => "progress_bar",
+            List => "list",
+            Grid => "grid",
+            OverlappingBox => "overlapping_box",
+            Scrollbar => "scrollbar",
+            SlotAnchor => "slot_anchor",
+            Unknown(_) => "unknown",
+        };
+        let interaction = &node.interaction;
+        let interaction = vdict! {
+            "pass_through" => &optional(interaction.pass_through), "moveable" => interaction.moveable,
+            "shortcut" => &text(&interaction.shortcut), "click_sound" => &text(&interaction.click_sound),
+            "tooltip_key" => &text(&interaction.tooltip_key), "tooltip_ref" => &text(&interaction.tooltip_ref),
+        }.into_read_only();
+        let unknown_kind = if let Unknown(name) = &node.kind {
+            Some(GString::from(name.as_str()))
+        } else {
+            None
+        };
+        vdict! {
+            "name" => &text(&node.name), "source_type" => &text(&node.source_type),
+            "kind" => kind, "unknown_kind" => &optional(unknown_kind),
+            "layout" => &layout(&node.layout), "style" => &style(&node.style), "interaction" => &interaction,
+            "bindings" => &array(node.bindings.iter().map(binding)), "actions" => &array(node.actions.iter().map(action)),
+            "slots" => &array(node.slots.iter().map(|name| GString::from(name.as_str()))),
+            "children" => &array(node.children.iter().map(self::node)), "extensions" => &fields(&node.extensions),
+        }.into_read_only()
+    }
+
+    fn layout(spec: &UiLayoutSpec) -> VarDictionary {
+        let mode = match &spec.mode {
+            UiLayoutMode::Absolute(layout) => vdict! {
+                "kind" => "absolute", "anchor" => layout.anchor.as_str(),
+                "position" => &optional(layout.position.as_ref().map(vec2)),
+                "show_position" => &optional(layout.show_position.as_ref().map(vec2)),
+                "hide_position" => &optional(layout.hide_position.as_ref().map(vec2)),
+                "size" => &optional(layout.size.as_ref().map(vec2)), "max_size" => &axes(&layout.max_size),
+                "fullscreen" => layout.fullscreen,
+            },
+            UiLayoutMode::Flex(layout) => vdict! {
+                "kind" => "flex", "direction" => match layout.direction {
+                    FlexDirection::Row => "row", FlexDirection::Column => "column",
+                }, "gap" => layout.gap, "padding" => &array(layout.padding.into_iter()),
+                "align_items" => match layout.align_items {
+                    FlexAlign::Start => "start", FlexAlign::Center => "center", FlexAlign::End => "end", FlexAlign::Stretch => "stretch",
+                }, "justify" => match layout.justify {
+                    FlexJustify::Start => "start", FlexJustify::Center => "center", FlexJustify::End => "end", FlexJustify::SpaceBetween => "space_between",
+                }, "grow" => layout.grow, "min_size" => &optional(layout.min_size.map(|[x, y]| Vector2::new(x, y))),
+            },
+            UiLayoutMode::Grid(layout) => vdict! {
+                "kind" => "grid", "columns" => i64::from(layout.columns), "max_rows" => &optional(layout.max_rows.map(i64::from)),
+                "slot_size" => &optional(layout.slot_size.map(|[x, y]| Vector2::new(x, y))), "h_gap" => layout.h_gap, "v_gap" => layout.v_gap,
+            },
+        }.into_read_only();
+        let items = spec.items.as_ref().map(|items| {
+            vdict! {
+                "spacing" => &optional(items.spacing.as_ref().map(scalar)),
+                "slot_size" => &optional(items.slot_size.as_ref().map(vec2)),
+                "max_columns" => &optional(items.max_columns.as_ref().map(scalar)),
+                "max_rows" => &optional(items.max_rows.as_ref().map(scalar)),
+                "alignment" => &alignment(items.alignment.as_ref()),
+            }
+            .into_read_only()
+        });
+        let rules = array(spec.responsive_rules.iter().map(|rule| {
+            vdict! {
+            "min_width" => &optional(rule.min_width), "max_width" => &optional(rule.max_width),
+            "min_height" => &optional(rule.min_height), "max_height" => &optional(rule.max_height),
+            "offset_override" => &optional(rule.offset_override.as_ref().map(axes)),
+            "size_override" => &optional(rule.size_override.as_ref().map(axes)),
+        }.into_read_only()
+        }));
+        vdict! {
+            "mode" => &mode, "visible" => spec.visible, "clipping" => spec.clipping,
+            "items" => &optional(items), "responsive_rules" => &rules,
+        }
+        .into_read_only()
+    }
+
+    fn style(style: &UiStyleSpec) -> VarDictionary {
+        vdict! {
+            "sprite" => &text(&style.sprite), "frame" => &optional(style.frame.map(i64::from)),
+            "scale" => &optional(style.scale), "rotation_deg" => &optional(style.rotation_deg),
+            "font" => &text(&style.font), "text" => &text(&style.text),
+            "text_align" => &alignment(style.text_align.as_ref()), "theme_token" => &text(&style.theme_token),
+        }.into_read_only()
+    }
+
+    fn alignment(align: Option<&TextAlign>) -> Variant {
+        align.map_or_else(Variant::nil, |align| {
+            GString::from(match align {
+                TextAlign::Left => "left",
+                TextAlign::Center => "center",
+                TextAlign::Right => "right",
+                TextAlign::Fill => "fill",
+                TextAlign::Unknown(raw) => raw,
+            })
+            .to_variant()
+        })
+    }
+
+    fn binding(binding: &UiBinding) -> VarDictionary {
+        use UiBindingTarget::*;
+        let target = match binding.target {
+            Text => "text",
+            Visible => "visible",
+            Disabled => "disabled",
+            SpriteFrame => "sprite_frame",
+            ColorToken => "color_token",
+            Progress => "progress",
+            ContextScope => "context_scope",
+            ListItems => "list_items",
+        };
+        let transform = binding.transform.as_ref().map(|transform| {
+            let mut args = VarDictionary::new();
+            for (key, val) in &transform.args {
+                args.set(key.as_str(), &value(val));
+            }
+            vdict! { "id" => transform.id.as_str(), "args" => &args.into_read_only() }
+                .into_read_only()
+        });
+        vdict! { "target" => target, "source_path" => binding.source_path.as_str(), "transform" => &optional(transform) }.into_read_only()
+    }
+
+    fn action(action: &UiActionBinding) -> VarDictionary {
+        let trigger = match action.trigger {
+            UiActionTrigger::Click => "click",
+            UiActionTrigger::Toggle => "toggle",
+            UiActionTrigger::SliderCommit => "slider_commit",
+            UiActionTrigger::TextSubmit => "text_submit",
+        };
+        let kind = match &action.kind {
+            UiActionKind::Command { id, args_map } => {
+                let mut args = VarDictionary::new();
+                for (key, val) in args_map { args.set(key.as_str(), val.as_str()); }
+                vdict! { "kind" => "command", "id" => id.as_str(), "args_map" => &args.into_read_only() }
+            }
+            UiActionKind::LocalEvent(id) => vdict! { "kind" => "local_event", "id" => id.as_str() },
+            UiActionKind::OpenPanel(id) => vdict! { "kind" => "open_panel", "id" => id.as_str() },
+        }.into_read_only();
+        vdict! { "trigger" => trigger, "kind" => &kind }.into_read_only()
+    }
+
+    fn axes(axes: &UiAxes) -> VarDictionary {
+        let mut result = VarDictionary::new();
+        if let Some(x) = &axes.x {
+            result.set("x", &scalar(x));
+        }
+        if let Some(y) = &axes.y {
+            result.set("y", &scalar(y));
+        }
+        result.into_read_only()
+    }
+
+    fn vec2(vec: &UiVec2) -> VarDictionary {
+        vdict! { "x" => &scalar(&vec.x), "y" => &scalar(&vec.y), "properties" => &fields(&vec.properties) }.into_read_only()
+    }
+
+    fn scalar(scalar: &UiScalar) -> Variant {
+        match scalar {
+            UiScalar::Integer(integer) => integer.to_variant(),
+            UiScalar::Decimal(text) | UiScalar::Atom(text) | UiScalar::String(text) => {
+                GString::from(text.as_str()).to_variant()
+            }
+        }
+    }
+
+    fn fields(fields: &[UiField]) -> Array<VarDictionary> {
+        array(fields.iter().map(|field| vdict! {
+            "key" => field.key.as_str(), "operator" => field.operator.symbol(), "value" => &value(&field.value),
+        }.into_read_only()))
+    }
+
+    fn value(val: &UiValue) -> VarDictionary {
+        let (kind, val) = match val {
+            UiValue::Atom(text) => ("atom", GString::from(text.as_str()).to_variant()),
+            UiValue::String(text) => ("string", GString::from(text.as_str()).to_variant()),
+            UiValue::Decimal(text) => ("decimal", GString::from(text.as_str()).to_variant()),
+            UiValue::Bool(flag) => ("bool", flag.to_variant()),
+            UiValue::Integer(integer) => ("integer", integer.to_variant()),
+            UiValue::Object(object) => ("object", fields(object).to_variant()),
+            UiValue::Array(values) => ("array", array(values.iter().map(value)).to_variant()),
+        };
+        vdict! { "type" => kind, "value" => &val }.into_read_only()
+    }
+
+    pub(super) fn segments(segments: &[RichSegment]) -> Array<VarDictionary> {
+        segments.iter().map(|segment| match segment {
+            RichSegment::Plain(text) => vdict! { "kind" => "plain", "text" => text.as_str() },
+            RichSegment::PushColor(rgb) => vdict! {
+                "kind" => "push_color", "r" => i64::from(rgb.r), "g" => i64::from(rgb.g), "b" => i64::from(rgb.b),
+            },
+            RichSegment::PopColor => vdict! { "kind" => "pop_color" },
+            RichSegment::InlineIcon { sprite, frame, height_px } => vdict! {
+                "kind" => "icon", "sprite" => sprite.as_str(), "frame" => i64::from(*frame), "height_px" => &optional(height_px.map(i64::from)),
+            },
+            RichSegment::ConceptLink { target_id, label } => vdict! {
+                "kind" => "concept", "target_id" => target_id.as_str(), "label" => label.as_str(),
+            },
+        }).collect()
     }
 }
