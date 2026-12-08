@@ -5,6 +5,8 @@ use crate::{
     ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue, Money,
 };
 
+use crate::events::{EventKind, EventSink, emit};
+
 use super::World;
 
 struct CreditTerms {
@@ -59,7 +61,12 @@ impl CreditTerms {
         Ok(true)
     }
 
-    fn service_due_loans(&self, finances: &mut CountryFinances, date: GameDate) {
+    fn service_due_loans(
+        &self,
+        finances: &mut CountryFinances,
+        date: GameDate,
+        mut on_repaid: impl FnMut(u32),
+    ) {
         let mut cash = finances.treasury();
         finances.loans.retain_mut(|loan| {
             if loan.due_on > date {
@@ -72,6 +79,7 @@ impl CreditTerms {
                 return true;
             }
             cash -= loan.principal;
+            on_repaid(loan.id);
             false
         });
         finances.spend(finances.treasury() - cash);
@@ -168,6 +176,15 @@ impl World {
     }
 
     pub fn declare_bankruptcy(&mut self, tag: &str, date: GameDate) -> Result<(), EconomyError> {
+        self.declare_bankruptcy_observed(tag, date, None)
+    }
+
+    pub(crate) fn declare_bankruptcy_observed(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), EconomyError> {
         let finances = &self
             .country(tag)
             .ok_or(EconomyError::UnknownCountry)?
@@ -179,7 +196,7 @@ impl World {
             return Err(EconomyError::NoLoansToBankrupt);
         }
         let until = self.bankruptcy_expiry(date)?;
-        self.apply_bankruptcy(tag, until);
+        self.apply_bankruptcy(tag, date, until, false, sink);
         Ok(())
     }
 
@@ -191,8 +208,16 @@ impl World {
             .ok_or(EconomyError::DateOutOfRange)
     }
 
-    fn apply_bankruptcy(&mut self, tag: &str, until: GameDate) {
+    fn apply_bankruptcy(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        until: GameDate,
+        forced: bool,
+        mut sink: Option<&mut EventSink>,
+    ) {
         let country = self.countries.get_mut(tag).unwrap();
+        let from = country.stability;
         country.finances.clear_for_bankruptcy(until);
         country.stability = MIN_STABILITY;
         country.monarch_power.adm = 0;
@@ -219,6 +244,20 @@ impl World {
             !queue.is_empty()
         });
         self.clamp_country_army_morale(tag);
+        emit(sink.as_deref_mut(), date, || {
+            EventKind::BankruptcyDeclared {
+                country: tag.to_owned(),
+                until,
+                forced,
+            }
+        });
+        if from != MIN_STABILITY {
+            emit(sink, date, || EventKind::StabilityChanged {
+                country: tag.to_owned(),
+                from,
+                to: MIN_STABILITY,
+            });
+        }
     }
 
     pub(crate) fn expire_bankruptcies(&mut self, date: GameDate) {
@@ -252,7 +291,13 @@ impl World {
         Ok(Some(until))
     }
 
-    pub(crate) fn settle_country_debt(&mut self, tag: &str, annual_income: Money, date: GameDate) {
+    pub(crate) fn settle_country_debt(
+        &mut self,
+        tag: &str,
+        annual_income: Money,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
         let current = &self.countries[tag].finances;
         if current.treasury() >= Money::ZERO
             && current.loans().iter().all(|loan| loan.due_on > date)
@@ -261,11 +306,30 @@ impl World {
         }
         let credit = self.credit_terms(tag, annual_income);
         let mut finances = current.clone();
-        credit.service_due_loans(&mut finances, date);
+        if let Some(sink) = sink.as_deref_mut() {
+            credit.service_due_loans(&mut finances, date, |loan_id| {
+                sink.push(
+                    date,
+                    EventKind::LoanRepaid {
+                        country: tag.to_owned(),
+                        loan_id,
+                    },
+                )
+            });
+        } else {
+            credit.service_due_loans(&mut finances, date, |_| {});
+        }
+        let next_loan_id = finances.next_loan_id;
         let bankruptcy = self.resolve_deficit(&credit, &mut finances, date);
+        record_auto_loans(
+            sink.as_deref_mut(),
+            date,
+            tag,
+            next_loan_id..finances.next_loan_id,
+        );
         self.countries.get_mut(tag).unwrap().finances = finances;
         if let Ok(Some(until)) = bankruptcy {
-            self.apply_bankruptcy(tag, until);
+            self.apply_bankruptcy(tag, date, until, true, sink);
         }
     }
 
@@ -279,7 +343,7 @@ impl World {
         };
         let credit = self.credit_terms(tag, budget.tax + budget.production);
         finances.settle(budget, next);
-        credit.service_due_loans(&mut finances, next);
+        credit.service_due_loans(&mut finances, next, |_| {});
         if finances.bankrupt_until().is_some_and(|until| until <= next) {
             finances.bankrupt_until = None;
         }
@@ -293,15 +357,23 @@ impl World {
         payer: &str,
         amount: Money,
         date: GameDate,
+        mut sink: Option<&mut EventSink>,
     ) -> Result<(), EconomyError> {
         let budget = self.country_annual_budget(payer);
         let credit = self.credit_terms(payer, budget.tax + budget.production);
         let mut finances = self.countries[payer].finances.clone();
+        let next_loan_id = finances.next_loan_id;
         finances.spend(amount);
         let bankruptcy = self.resolve_deficit(&credit, &mut finances, date)?;
+        record_auto_loans(
+            sink.as_deref_mut(),
+            date,
+            payer,
+            next_loan_id..finances.next_loan_id,
+        );
         self.countries.get_mut(payer).unwrap().finances = finances;
         if let Some(until) = bankruptcy {
-            self.apply_bankruptcy(payer, until);
+            self.apply_bankruptcy(payer, date, until, true, sink);
         }
         self.countries
             .get_mut(recipient)
@@ -327,6 +399,26 @@ impl World {
                     self.economy_rules.bankruptcy_morale_penalty_permille,
                 ),
             });
+        }
+    }
+}
+
+fn record_auto_loans(
+    sink: Option<&mut EventSink>,
+    date: GameDate,
+    tag: &str,
+    ids: std::ops::Range<u32>,
+) {
+    if let Some(sink) = sink {
+        for loan_id in ids {
+            sink.push(
+                date,
+                EventKind::LoanTaken {
+                    country: tag.to_owned(),
+                    loan_id,
+                    auto: true,
+                },
+            );
         }
     }
 }
@@ -405,7 +497,7 @@ mod tests {
     fn settle(world: &mut World, on: GameDate) {
         world.expire_bankruptcies(on);
         for (tag, budget) in world.settle_monthly_finances(on) {
-            world.settle_country_debt(&tag, budget.tax + budget.production, on);
+            world.settle_country_debt(&tag, budget.tax + budget.production, on, None);
         }
     }
 
@@ -665,6 +757,7 @@ mod tests {
         let on = date().checked_add_months(1).unwrap();
         settle(&mut world, on);
         let save = SaveEnvelope {
+            debug_tainted: false,
             schema_version: crate::SAVE_SCHEMA_VERSION,
             module_id: "test".into(),
             content_root: ".".into(),

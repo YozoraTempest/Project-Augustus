@@ -22,6 +22,10 @@ impl World {
             .find(|war| war.binds(left, right))
     }
 
+    pub fn war(&self, id: u32) -> Option<&War> {
+        self.war_state.active.get(&id)
+    }
+
     pub fn wars_of<'a>(&'a self, country: &'a str) -> impl Iterator<Item = &'a War> + 'a {
         self.war_state
             .active
@@ -36,6 +40,15 @@ impl World {
         defender: &str,
         on: GameDate,
     ) -> Result<(), WarError> {
+        self.check_declaration(attacker, defender, Some(on))
+    }
+
+    fn check_declaration(
+        &self,
+        attacker: &str,
+        defender: &str,
+        enforce_truce_on: Option<GameDate>,
+    ) -> Result<(), WarError> {
         if self.country(attacker).is_none() || self.country(defender).is_none() {
             return Err(WarError::UnknownCountry);
         }
@@ -45,7 +58,8 @@ impl World {
         if self.at_war(attacker, defender) {
             return Err(WarError::AlreadyAtWar);
         }
-        if let Some(truce) = self.truce_between(attacker, defender)
+        if let Some(on) = enforce_truce_on
+            && let Some(truce) = self.truce_between(attacker, defender)
             && truce.active_on(on)
         {
             return Err(WarError::Truce {
@@ -66,6 +80,19 @@ impl World {
     ) -> Result<u32, WarError> {
         self.declaration_error(attacker, defender, started_on)?;
         Ok(self.war_state.insert(attacker, defender, started_on))
+    }
+
+    pub(crate) fn force_war(
+        &mut self,
+        attacker: &str,
+        defender: &str,
+        date: GameDate,
+    ) -> Result<u32, WarError> {
+        self.check_declaration(attacker, defender, None)?;
+        self.war_state
+            .truces
+            .retain(|truce| !truce.binds(attacker, defender));
+        Ok(self.war_state.insert(attacker, defender, date))
     }
 
     pub(crate) fn restore_wars(&mut self, wars: WarState, date: GameDate) -> Result<(), SaveError> {
@@ -439,7 +466,7 @@ mod tests {
             ],
             leg_index: 0,
         });
-        world.complete_movements(date);
+        world.complete_movements(date, None);
         let army = &world.armies()[&1];
         assert_eq!(army.province, 2);
         assert!(army.movement.is_none());

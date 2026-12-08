@@ -9,6 +9,8 @@ use serde::Serialize;
 
 use crate::{Command, GameDate, Money, MonthlyBudget, UnitKind, economy::AnnualBudget};
 
+use crate::EventSink;
+
 use super::World;
 
 /// Domestic and fiscal orders applied for one country on a game date.
@@ -41,7 +43,7 @@ impl PeaceAiDecision {
         }
     }
 
-    fn order(&mut self, world: &mut World, action: PeaceAiAction) {
+    fn order(&mut self, world: &mut World, action: PeaceAiAction, sink: Option<&mut EventSink>) {
         let country = self.country.clone();
         let command = match &action {
             PeaceAiAction::ArmyMaintenance { ratio_permille } => Command::SetArmyMaintenance {
@@ -80,7 +82,7 @@ impl PeaceAiDecision {
                 defender: defender.clone(),
             },
         };
-        if world.execute(command, self.date).is_ok() {
+        if world.execute_with_events(command, self.date, sink).is_ok() {
             self.actions.push(action);
         }
     }
@@ -90,7 +92,7 @@ impl World {
     /// Wartime readiness applies before the day's combat and monthly expenses.
     pub(crate) fn mobilize_war_economies(
         &mut self,
-        player: &str,
+        player: Option<&str>,
         date: GameDate,
     ) -> Vec<PeaceAiDecision> {
         let participants: BTreeSet<_> = self
@@ -98,7 +100,7 @@ impl World {
             .active
             .values()
             .flat_map(|war| [war.attacker(), war.defender()])
-            .filter(|&tag| tag != player)
+            .filter(|&tag| Some(tag) != player)
             .map(str::to_owned)
             .collect();
         participants
@@ -113,9 +115,10 @@ impl World {
 
     pub(crate) fn direct_peace_ai(
         &mut self,
-        player: &str,
+        player: Option<&str>,
         date: GameDate,
         opening: GameDate,
+        mut sink: Option<&mut EventSink>,
     ) -> Vec<PeaceAiDecision> {
         let limits = self.land_force_limits();
         let budgets = self.annual_budgets(&limits);
@@ -126,7 +129,7 @@ impl World {
         let regiments = self.committed_regiments();
         let mut decisions = Vec::new();
         for (tag, mut budget) in budgets {
-            if tag == player || !self.owned_land.contains_key(&tag) {
+            if Some(tag.as_str()) == player || !self.owned_land.contains_key(&tag) {
                 continue;
             }
             let at_war = self.wars_of(&tag).next().is_some();
@@ -134,7 +137,13 @@ impl World {
             let target = limit.saturating_mul(3).div_ceil(5);
             let count = regiments.get(&tag).copied().unwrap_or(0);
             let mut decision = PeaceAiDecision::new(tag.clone(), date);
-            self.manage_domestic_affairs(&mut decision, at_war, limit, &mut budget);
+            self.manage_domestic_affairs(
+                &mut decision,
+                at_war,
+                limit,
+                &mut budget,
+                sink.as_deref_mut(),
+            );
             if !at_war && self.countries[&tag].finances.bankrupt_until().is_none() {
                 let budget = budget.monthly();
                 self.invest_in_production(&mut decision, &budget);
@@ -145,7 +154,11 @@ impl World {
                     && let Some(defender) =
                         self.choose_war_target(&tag, player, date, opening, target, armies)
                 {
-                    decision.order(self, PeaceAiAction::DeclareWar { defender });
+                    decision.order(
+                        self,
+                        PeaceAiAction::DeclareWar { defender },
+                        sink.as_deref_mut(),
+                    );
                     if matches!(
                         decision.actions.last(),
                         Some(PeaceAiAction::DeclareWar { .. })
@@ -167,6 +180,7 @@ impl World {
         at_war: bool,
         limit: u64,
         budget: &mut AnnualBudget,
+        mut sink: Option<&mut EventSink>,
     ) {
         let tag = decision.country.clone();
         if !at_war
@@ -183,7 +197,11 @@ impl World {
             .min_by_key(|loan| (loan.due_on, loan.id))
             && finances.treasury() >= loan.principal + expenses(&budget.monthly()) * Money::from(3)
         {
-            decision.order(self, PeaceAiAction::RepayLoan { loan_id: loan.id });
+            decision.order(
+                self,
+                PeaceAiAction::RepayLoan { loan_id: loan.id },
+                sink.as_deref_mut(),
+            );
             self.refresh_operating_costs(&tag, limit, budget);
         }
 
@@ -203,7 +221,7 @@ impl World {
                 .quote_coring(&tag, province, decision.date)
                 .is_ok_and(|quote| quote.paid_adm <= self.countries[&tag].monarch_power.adm)
             {
-                decision.order(self, PeaceAiAction::StartCoring { province });
+                decision.order(self, PeaceAiAction::StartCoring { province }, None);
             }
         }
         let country = &self.countries[&tag];
@@ -212,7 +230,7 @@ impl World {
                 .quote_stability(&tag)
                 .is_ok_and(|cost| cost <= country.monarch_power.adm)
         {
-            decision.order(self, PeaceAiAction::BoostStability);
+            decision.order(self, PeaceAiAction::BoostStability, sink);
         }
     }
 
@@ -236,7 +254,11 @@ impl World {
             })
             .collect();
         if change_ratio {
-            decision.order(self, PeaceAiAction::ArmyMaintenance { ratio_permille });
+            decision.order(
+                self,
+                PeaceAiAction::ArmyMaintenance { ratio_permille },
+                None,
+            );
         }
         for province in forts {
             decision.order(
@@ -245,6 +267,7 @@ impl World {
                     province,
                     mothballed: economize,
                 },
+                None,
             );
         }
     }
@@ -291,6 +314,7 @@ impl World {
                     province,
                     building: building.to_owned(),
                 },
+                None,
             );
         }
     }
@@ -330,7 +354,7 @@ impl World {
             })
             .min();
         if let Some((_, _, province)) = best {
-            decision.order(self, PeaceAiAction::StartRecruitment { province });
+            decision.order(self, PeaceAiAction::StartRecruitment { province }, None);
         }
     }
 
@@ -347,7 +371,7 @@ impl World {
     fn choose_war_target(
         &self,
         tag: &str,
-        player: &str,
+        player: Option<&str>,
         date: GameDate,
         opening: GameDate,
         target: u64,
@@ -373,7 +397,7 @@ impl World {
         neighbors
             .into_iter()
             .filter_map(|enemy| {
-                if (protect_player && enemy == player)
+                if (protect_player && Some(enemy) == player)
                     || self.declaration_error(tag, enemy, date).is_err()
                 {
                     return None;
@@ -963,6 +987,7 @@ mod tests {
             provinces.get_mut(&2).unwrap().cores.clear();
         });
         let save = |world: &World, simulation: &Simulation| SaveEnvelope {
+            debug_tainted: false,
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "fixture".into(),
             content_root: "fixture".into(),

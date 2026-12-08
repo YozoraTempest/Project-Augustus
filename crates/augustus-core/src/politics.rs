@@ -59,7 +59,7 @@ impl MonarchPowerPool {
         Ok(())
     }
 
-    fn points_mut(&mut self, kind: MonarchPowerKind) -> &mut u32 {
+    pub(crate) fn points_mut(&mut self, kind: MonarchPowerKind) -> &mut u32 {
         match kind {
             MonarchPowerKind::Adm => &mut self.adm,
             MonarchPowerKind::Dip => &mut self.dip,

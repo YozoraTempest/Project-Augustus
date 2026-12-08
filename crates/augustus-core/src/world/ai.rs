@@ -19,6 +19,8 @@ use crate::combat::{UnitPips, enemy_strength_blocks_retreat};
 use crate::military::ArmyPlan;
 use crate::{Command, GameDate, Money, REGIMENT_STRENGTH, UnitKind};
 
+use crate::EventSink;
+
 use super::World;
 
 /// 从本国视角低于这个战争分数时提出白和平。-25 点，单位是千分点。
@@ -96,23 +98,30 @@ pub struct ArmyChoice {
 
 impl World {
     /// 每个新游戏日调用一次。`player` 为空、或该国不在战争中时什么都不做。
+    #[cfg(test)]
     pub(crate) fn direct_war_ai(
         &mut self,
         player: Option<&str>,
         date: GameDate,
     ) -> Vec<WarAiDecision> {
-        let Some(player) = player else {
-            return Vec::new();
-        };
-        if self.country(player).is_none() {
-            return Vec::new();
+        match player.filter(|tag| self.country(tag).is_some()) {
+            Some(player) => self.direct_war_ai_observed(Some(player), date, None),
+            None => Vec::new(),
         }
+    }
+
+    pub(crate) fn direct_war_ai_observed(
+        &mut self,
+        player: Option<&str>,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) -> Vec<WarAiDecision> {
         let tags: BTreeSet<_> = self
             .war_state
             .active
             .values()
             .flat_map(|war| [war.attacker(), war.defender()])
-            .filter(|&tag| tag != player)
+            .filter(|&tag| Some(tag) != player)
             .map(str::to_owned)
             .collect();
         let mut decisions = Vec::new();
@@ -121,7 +130,7 @@ impl World {
             if self.wars_of(&tag).next().is_none() {
                 continue;
             }
-            let peace = self.offer_peace(&tag, date);
+            let peace = self.offer_peace(&tag, date, sink.as_deref_mut());
             // Peace can end battles or bankrupt the payer. Recruitment and moves only issue orders.
             if peace
                 .iter()
@@ -137,7 +146,7 @@ impl World {
                     recruit: RecruitChoice {
                         action: "skip".to_owned(),
                         province: None,
-                        reason: "core_text".to_owned(),
+                        reason: "war_ended".to_owned(),
                     },
                     armies: Vec::new(),
                 });
@@ -159,7 +168,12 @@ impl World {
     }
 
     /// 先按接受判定割让已控制的省份；分数明显不利时才提出白和平。
-    fn offer_peace(&mut self, country: &str, date: GameDate) -> Vec<PeaceChoice> {
+    fn offer_peace(
+        &mut self,
+        country: &str,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) -> Vec<PeaceChoice> {
         let enemies: Vec<String> = self
             .wars_of(country)
             .map(|war| {
@@ -178,7 +192,7 @@ impl World {
                     action: "skip".to_owned(),
                     provinces: Vec::new(),
                     ducats_loans: 0,
-                    reason: "core_text".to_owned(),
+                    reason: "no_active_war".to_owned(),
                 });
                 continue;
             }
@@ -207,10 +221,11 @@ impl World {
                         ducats_loans,
                     }
                 };
-                let (action, reason) = match self.execute(command, date) {
-                    Ok(_) => ("cede", "core_text".to_owned()),
-                    Err(error) => ("failed", error.to_string()),
-                };
+                let (action, reason) =
+                    match self.execute_with_events(command, date, sink.as_deref_mut()) {
+                        Ok(_) => ("cede", "demands_accepted".to_owned()),
+                        Err(error) => ("failed", error.error_code().to_owned()),
+                    };
                 choices.push(PeaceChoice {
                     enemy,
                     action: action.to_owned(),
@@ -223,13 +238,14 @@ impl World {
             let (offer, reason) = self.white_peace_choice(country, &enemy, date);
             if offer {
                 choices.push(
-                    match self.execute(
+                    match self.execute_with_events(
                         Command::MakePeace {
                             proposer: country.to_owned(),
                             target: enemy.clone(),
                             provinces: Vec::new(),
                         },
                         date,
+                        sink.as_deref_mut(),
                     ) {
                         Ok(_) => PeaceChoice {
                             enemy,
@@ -243,7 +259,7 @@ impl World {
                             action: "failed".to_owned(),
                             provinces: Vec::new(),
                             ducats_loans: 0,
-                            reason: error.to_string(),
+                            reason: error.error_code().to_owned(),
                         },
                     },
                 );
@@ -297,13 +313,13 @@ impl World {
     fn white_peace_choice(&self, country: &str, enemy: &str, date: GameDate) -> (bool, String) {
         let quote = match self.quote_peace(country, enemy, &[], date) {
             Ok(quote) => quote,
-            Err(error) => return (false, error.to_string()),
+            Err(error) => return (false, error.error_code().to_owned()),
         };
         if quote.score_milli >= 0 {
-            return (false, "core_text 0".to_owned());
+            return (false, "nonnegative_warscore".to_owned());
         }
         if quote.score_milli <= LOSING_WARSCORE_MILLI {
-            return (true, "core_text -25".to_owned());
+            return (true, "warscore_below_threshold".to_owned());
         }
         let fielded = self
             .armies()
@@ -317,15 +333,15 @@ impl World {
             .flatten()
             .any(|order| order.country == country);
         if fielded == 0 && !recruiting {
-            return (true, "core_text，core_text".to_owned());
+            return (true, "no_army_or_recruitment".to_owned());
         }
-        (false, "core_text，core_text -25".to_owned())
+        (false, "can_continue_war".to_owned())
     }
 
     /// 战争期间在陆军上限内最多保持一笔步兵招募。维护费已经超过税收时不再下单。
     fn recruit_for_war(&mut self, country: &str, date: GameDate) -> RecruitChoice {
         let Some(limit) = self.country_land_force_limit(country) else {
-            return skip_recruit("core_text");
+            return skip_recruit("no_force_limit");
         };
         let queued = self
             .recruitments()
@@ -334,7 +350,7 @@ impl World {
             .filter(|order| order.country == country)
             .count() as u64;
         if queued > 0 {
-            return skip_recruit("core_text");
+            return skip_recruit("recruitment_pending");
         }
         let fielded = self
             .armies()
@@ -343,13 +359,13 @@ impl World {
             .map(|army| army.regiments.len() as u64)
             .sum::<u64>();
         if fielded >= limit {
-            return skip_recruit("core_text");
+            return skip_recruit("force_limit_reached");
         }
         let Some(budget) = self.country_monthly_budget(country) else {
-            return skip_recruit("core_text");
+            return skip_recruit("no_budget");
         };
         if budget.army_maintenance > budget.tax {
-            return skip_recruit("core_text");
+            return skip_recruit("maintenance_exceeds_tax");
         }
         let extra = self.military_rules.annual_maintenance(UnitKind::Infantry) / Money::from(12);
         let treasury = self
@@ -357,7 +373,7 @@ impl World {
             .map(|state| state.finances.treasury())
             .unwrap_or(Money::ZERO);
         if budget.army_maintenance + extra > budget.tax && treasury < extra * Money::from(12) {
-            return skip_recruit("core_text，core_text");
+            return skip_recruit("insufficient_recruitment_reserves");
         }
         let province = self
             .owned_land
@@ -381,22 +397,22 @@ impl World {
                 Ok(_) => RecruitChoice {
                     action: "order".to_owned(),
                     province: Some(province),
-                    reason: "core_text".to_owned(),
+                    reason: "recruitment_ordered".to_owned(),
                 },
                 Err(error) => RecruitChoice {
                     action: "failed".to_owned(),
                     province: Some(province),
-                    reason: error.to_string(),
+                    reason: error.error_code().to_owned(),
                 },
             };
         }
-        skip_recruit("core_text")
+        skip_recruit("no_eligible_recruitment")
     }
 
     fn order_armies(
         &mut self,
         country: &str,
-        player: &str,
+        player: Option<&str>,
         date: GameDate,
         powers: &BTreeMap<u32, u64>,
     ) -> Vec<ArmyChoice> {
@@ -450,7 +466,7 @@ impl World {
     }
 
     /// 军队消失、属于玩家，或国家已经不在战争中时，计划不再保留。
-    fn prune_war_plans(&mut self, player: &str) {
+    fn prune_war_plans(&mut self, player: Option<&str>) {
         let ids: Vec<u32> = self.military.war_plans.keys().copied().collect();
         let mut keep = BTreeSet::new();
         for id in ids {
@@ -462,7 +478,7 @@ impl World {
             else {
                 continue;
             };
-            if country != player && self.wars_of(&country).next().is_some() {
+            if Some(country.as_str()) != player && self.wars_of(&country).next().is_some() {
                 keep.insert(id);
             }
         }
@@ -543,7 +559,7 @@ impl World {
 
     fn war_picture(
         &self,
-        player: &str,
+        player: Option<&str>,
         enemies: &BTreeSet<&str>,
         powers: &BTreeMap<u32, u64>,
     ) -> WarPicture {
@@ -559,13 +575,13 @@ impl World {
                 .map(crate::Battle::province)
                 .collect(),
         };
-        let player_friendly = !enemies.contains(player);
+        let player_friendly = player.is_some_and(|tag| !enemies.contains(tag));
         for (&id, army) in &self.military.armies {
             if army.is_retreating() || army.is_exiled() || army.strength() == 0 {
                 continue;
             }
             let power = powers.get(&id).copied().unwrap_or(0);
-            if player_friendly && army.country == player {
+            if player_friendly && Some(army.country.as_str()) == player {
                 *picture.player_power.entry(army.province).or_default() += power;
             }
             if enemies.contains(army.country.as_str()) {
@@ -624,7 +640,7 @@ impl World {
                         muster: None,
                         destination: target,
                         avoid_hostile: false,
-                        reason: format!("core_text {target}"),
+                        reason: "pursue_enemy".to_owned(),
                     },
                 );
             }
@@ -715,7 +731,7 @@ impl World {
                         muster: None,
                         destination: target,
                         avoid_hostile: false,
-                        reason: format!("core_text {target} core_text"),
+                        reason: "hold_target".to_owned(),
                     },
                 );
             }
@@ -734,11 +750,11 @@ impl World {
                 continue;
             };
             let reason = if pick.threat_added {
-                format!("core_text {target}，core_text")
+                "advance_with_reinforcements".to_owned()
             } else if pick.short_supply {
-                format!("core_text {target}，core_text，core_text")
+                "advance_despite_low_supply".to_owned()
             } else {
-                format!("core_text {target}")
+                "advance_on_target".to_owned()
             };
             for id in pick.ids {
                 put(
@@ -874,7 +890,7 @@ impl World {
                         muster: None,
                         destination: target,
                         avoid_hostile: false,
-                        reason: format!("core_text，core_text {target}"),
+                        reason: "hold_mustered_force".to_owned(),
                     },
                 );
                 continue;
@@ -886,9 +902,9 @@ impl World {
                 continue;
             };
             let reason = if group.destination == target {
-                format!("core_text，core_text {target}")
+                "advance_as_group".to_owned()
             } else {
-                format!("core_text {} core_text，core_text {target}", group.muster)
+                "muster_for_group_attack".to_owned()
             };
             // 全员到齐后目的地改成目标省，这时必须进入敌军所在省，不再绕开。
             let avoid_hostile = group.destination != target;
@@ -1128,7 +1144,7 @@ impl World {
                         muster: None,
                         destination: target,
                         avoid_hostile: false,
-                        reason: format!("core_text {target}"),
+                        reason: "hold_siege".to_owned(),
                     },
                 );
             }
@@ -1169,7 +1185,7 @@ impl World {
                     muster: None,
                     destination,
                     avoid_hostile: false,
-                    reason: format!("core_text，core_text {destination}"),
+                    reason: "move_to_siege".to_owned(),
                 },
             );
         }
@@ -1288,9 +1304,9 @@ impl World {
             let Some(task) = assignments.get(&army.id) else {
                 self.military.war_plans.remove(&army.id);
                 let reason = if army.morale_ready {
-                    "core_text"
+                    "no_legal_target"
                 } else {
-                    "core_text，core_text"
+                    "recover_morale"
                 };
                 choices.push(stay(army.id, reason));
                 continue;
@@ -1337,7 +1353,7 @@ impl World {
                     destination: Some(task.destination),
                     rank: Some(task.priority),
                     role: Some(task.role.to_owned()),
-                    reason: error.to_string(),
+                    reason: error.error_code().to_owned(),
                 },
             };
         }
@@ -1350,7 +1366,7 @@ impl World {
                 destination: Some(task.destination),
                 rank: Some(task.priority),
                 role: Some(task.role.to_owned()),
-                reason: error.to_string(),
+                reason: error.error_code().to_owned(),
             },
         }
     }
@@ -1492,7 +1508,10 @@ fn side_power(ids: &[u32], powers: &BTreeMap<u32, u64>) -> u64 {
 }
 
 fn snap(snaps: &[OwnArmy], id: u32) -> &OwnArmy {
-    snaps.iter().find(|army| army.id == id).expect("core_text")
+    snaps
+        .iter()
+        .find(|army| army.id == id)
+        .expect("assigned army must be in the planning inputs")
 }
 
 fn has_plan(old: &BTreeMap<u32, ArmyPlan>, id: u32, role: &str, target: u32) -> bool {
@@ -2326,7 +2345,7 @@ mod tests {
             .unwrap();
         let main = decision.armies.iter().find(|army| army.id == 2).unwrap();
         assert_eq!(main.destination, Some(1));
-        assert!(main.reason.contains("core_text"));
+        assert_eq!(main.reason, "advance_despite_low_supply");
         let spare = decision.armies.iter().find(|army| army.id == 4).unwrap();
         assert_eq!(spare.action, "stay");
     }

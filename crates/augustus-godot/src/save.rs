@@ -31,6 +31,7 @@ impl SaveFile {
 
     pub fn write(&self, path: &Path) -> Result<(), String> {
         let envelope = SaveEnvelope {
+            debug_tainted: false,
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".to_owned(),
             content_root: self.game_directory.clone(),

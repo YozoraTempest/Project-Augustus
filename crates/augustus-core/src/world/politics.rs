@@ -9,6 +9,8 @@ use crate::{
     ProvinceKind, RefundPolicy, TimedTask,
 };
 
+use crate::events::{EventKind, EventSink, emit};
+
 use super::World;
 
 impl World {
@@ -197,7 +199,26 @@ impl World {
         Ok(pool.adm - before)
     }
 
-    pub(crate) fn complete_corings(&mut self, date: GameDate) {
+    pub(crate) fn set_province_core(&mut self, id: u32, tag: &str, has_core: bool) {
+        let province = self.provinces.get_mut(&id).unwrap();
+        let changed = if has_core {
+            if province
+                .coring
+                .as_ref()
+                .is_some_and(|project| project.country == tag)
+            {
+                province.coring = None;
+            }
+            province.cores.insert(tag.to_owned())
+        } else {
+            province.cores.remove(tag)
+        };
+        if changed && province.owner.as_deref() == Some(tag) {
+            self.reindex_owned_land();
+        }
+    }
+
+    pub(crate) fn complete_corings(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
         let completed: Vec<_> = self
             .active_provinces
             .iter()
@@ -222,6 +243,10 @@ impl World {
                 .non_core_development
                 .entry(project.country.clone())
                 .or_default() -= development;
+            emit(sink.as_deref_mut(), date, || EventKind::CoreCompleted {
+                country: project.country.clone(),
+                province: id,
+            });
             province.cores.insert(project.country);
         }
     }
@@ -771,10 +796,10 @@ mod tests {
             Err(PoliticsError::NotOwnedAndControlled)
         );
         let end = date().checked_add_months(36).unwrap();
-        world.complete_corings(end);
+        world.complete_corings(end, None);
         assert!(world.province(3).unwrap().coring.is_some());
         world.provinces.get_mut(&3).unwrap().controller = Some("AAA".into());
-        world.complete_corings(end.checked_add_days(1).unwrap());
+        world.complete_corings(end.checked_add_days(1).unwrap(), None);
         assert!(world.province(3).unwrap().cores.contains("AAA"));
     }
 

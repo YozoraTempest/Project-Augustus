@@ -317,7 +317,7 @@ mod tests {
                 && !army.is_retreating()
                 && army.regiments.iter().all(|regiment| regiment.morale == max)
         }));
-        world.resolve_battles(date);
+        world.resolve_battles(date, None);
         assert!(world.battle_in_province(1).is_none());
         assert!(world.battle_in_province(2).is_none());
 
@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(restored.world.armies()[&france_id].strength(), damaged);
         assert!(restored.world.battle_in_province(1).is_some());
         let mut continued = restored.world;
-        continued.resolve_battles(battle_date);
+        continued.resolve_battles(battle_date, None);
         assert_eq!(continued.armies()[&france_id].strength(), damaged);
 
         world
@@ -379,7 +379,7 @@ mod tests {
             }
         }
         let next = battle_date.checked_add_days(1).unwrap();
-        world.resolve_battles(next);
+        world.resolve_battles(next, None);
         assert!(matches!(
             world.battle_report(1).unwrap().outcome,
             BattleOutcome::Retreat { loser: 1 }
@@ -392,10 +392,10 @@ mod tests {
         assert_eq!(loser.movement.as_ref().unwrap().destination(), 2);
         let arrives = loser.movement.as_ref().unwrap().arrives_on();
         assert!(world.armies()[&austria_id].battle_id().is_none());
-        world.complete_movements(arrives);
+        world.complete_movements(arrives, None);
         assert!(!world.armies()[&france_id].is_retreating());
         assert_eq!(world.armies()[&france_id].province, 2);
-        world.resolve_battles(arrives);
+        world.resolve_battles(arrives, None);
         assert!(world.battle_in_province(1).is_none());
         assert!(world.battle_in_province(2).is_none());
     }

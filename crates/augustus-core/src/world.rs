@@ -353,6 +353,10 @@ impl World {
         &self.countries
     }
 
+    pub(crate) fn country_mut(&mut self, tag: &str) -> Option<&mut Country> {
+        self.countries.get_mut(tag)
+    }
+
     pub fn country(&self, tag: &str) -> Option<&Country> {
         self.countries.get(tag)
     }
