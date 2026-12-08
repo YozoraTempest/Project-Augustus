@@ -148,6 +148,14 @@ func _check_binders(directory: String) -> void:
 	_expect(speed.runtime.source_file == "m1.speed_controls", label + " clock uses the native shell")
 	_expect(province.runtime.source_file == ("m1.province" if native else "interface/province.gui"), label + " province loads its document")
 	_expect(economy.runtime.source_file == "m1.economy", label + " economy uses the complete native shell")
+	if native:
+		var fort_button := province.view.get_control("toggle_fort_mothball") as BaseButton
+		_expect(fort_button != null and fort_button.is_visible_in_tree() and fort_button.disabled,
+			"the capital with only an inherent fort shows a disabled mothball button")
+	else:
+		_expect(not topbar.view.diagnostics.missing_controls().has("topbar")
+			and not province.view.diagnostics.missing_controls().has("provinceview"),
+			"alternate Mod window names do not report missing windows")
 	var treasury_name := "treasury" if native else "text_gold"
 	_expect(_text(topbar.view, treasury_name) == _session.get_country_finances("FRA").treasury,
 		label + " topbar receives treasury patches")

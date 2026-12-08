@@ -77,7 +77,8 @@ func _has_clock(candidate: UiView) -> bool:
 
 
 func _sync_visibility() -> void:
-	_context.set_active(is_visible_in_tree())
+	if _context != null:
+		_context.set_active(is_visible_in_tree())
 
 
 func _exit_tree() -> void:

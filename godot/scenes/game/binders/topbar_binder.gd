@@ -98,7 +98,7 @@ func _open_original(directory: String) -> bool:
 			if runtime.view.has_control(name):
 				runtime.show_window(name)
 				return true
-			runtime.diagnostics.missing_control("topbar")
+		runtime.diagnostics.missing_control("topbar")
 	return false
 
 

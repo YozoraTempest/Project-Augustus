@@ -54,7 +54,7 @@ const ACTIONS := {
 		"disabled": {"not": "province.politics.can_lower_autonomy"}, "feedback_channel": "province"},
 	"toggle_fort_mothball": {"aliases": ["fort_maintenance_checkbox"], "trigger": "click", "command": "set_fort_mothballed",
 		"args": {"province_id": "@province.core.id", "mothballed": "@display.mothball_target"},
-		"disabled": {"not": "display.controlled"}, "feedback_channel": "province"},
+		"disabled": {"not": "display.can_toggle_fort"}, "feedback_channel": "province"},
 }
 
 var runtime: UiRuntime
@@ -110,7 +110,7 @@ func _open_original(directory: String) -> bool:
 			if runtime.view.has_control(name):
 				runtime.show_window(name)
 				return true
-			runtime.diagnostics.missing_control("provinceview")
+		runtime.diagnostics.missing_control("provinceview")
 	return false
 
 
@@ -133,6 +133,7 @@ func show_info(province: Dictionary) -> void:
 		"religion": province.get("religion"), "trade_good": province.get("trade_good"), "base_tax": province.get("base_tax"),
 		"base_production": province.get("base_production"), "base_manpower": province.get("base_manpower"),
 		"fort_monthly_maintenance": province.get("fort_monthly_maintenance"),
+		"can_toggle_fort_mothball": province.get("can_toggle_fort_mothball", false),
 		"occupation": _days_text(province, "occupation", "占领进度"), "siege": _days_text(province, "siege", "围城进度"),
 	})
 	_update_display(null)
@@ -145,15 +146,17 @@ func _update_display(_value: Variant) -> void:
 	var selected: bool = core.get("id") == _province_id and _province_id != 0
 	var land: bool = selected and core.get("development") != null
 	var owned: bool = land and player != null and core.get("owner_tag") == player
+	var controlled: bool = owned and core.get("controller_tag") == player
 	var completes: Variant = politics.get("coring_completes_on")
 	var coring: bool = land and completes != null
 	var autonomy: Variant = core.get("local_autonomy_milli")
 	_context.apply_patch("display", {
 		"scope": "province:%d" % _province_id if selected else "",
-		"land": land, "owned": owned, "controlled": owned and core.get("controller_tag") == player,
+		"land": land, "owned": owned, "controlled": controlled,
 		"show_start": owned and not core.get("is_core", false) and not coring,
 		"show_cancel": owned and coring, "coring": coring,
 		"show_fort": owned and core.get("fort_level", 0) > 0,
+		"can_toggle_fort": controlled and bool(_context.resolve("details.can_toggle_fort_mothball", false)),
 		"mothball_target": not core.get("fort_mothballed", false),
 		"autonomy": "自治度：—" if autonomy == null else "自治度：%s%%" % (float(autonomy) / 1000.0),
 		"coring_status": "造核完成于 %s" % completes if coring else ("本国核心" if core.get("is_core", false) else "非核心"),

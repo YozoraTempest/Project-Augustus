@@ -105,8 +105,8 @@ def ui_runtime_violations(text: str, relative: str) -> list[tuple[int, str]]:
 
     >>> ui_runtime_violations('if ch == "\u00a7": pass\ntext.replace("\u00a7Y", "")', 'godot/scenes/game/example.gd')
     [(1, 'manual EU4 color code'), (2, 'manual EU4 color code')]
-    >>> ui_runtime_violations('const COLOR_PREFIX := "\u00a7"', 'godot/ui/runtime/ui_view.gd')
-    [(1, 'manual EU4 color code')]
+    >>> ui_runtime_violations(r'const COLOR_PREFIX := "\u00a7"' + '\n' + r'const COLOR_RESET := "\u00A7!"', 'godot/ui/runtime/ui_view.gd')
+    [(1, 'manual EU4 color code'), (2, 'manual EU4 color code')]
     >>> ui_runtime_violations('JSON . parse_string(data)\nvar x = Expression.new()\neval(code)', 'godot/ui/runtime/ui_binding_engine.gd')
     [(1, 'JSON UI document'), (2, 'dynamic evaluation'), (3, 'dynamic evaluation')]
     >>> ui_runtime_violations('# Expression.new()\nprint("eval(x)")\nUiRichText.render(label, bridge.compile_rich_text("\u00a7Yword\u00a7!"))', 'godot/ui/runtime/example.gd')
@@ -126,7 +126,7 @@ def ui_runtime_violations(text: str, relative: str) -> list[tuple[int, str]]:
         if not token.startswith("#") and ("\u00a7" in token or r"\u00a7" in token.lower()):
             line_start = text.rfind("\n", 0, match.start()) + 1
             prefix = text[line_start:match.start()]
-            literal = token.strip('"\'').replace(r"\u00a7", "\u00a7")
+            literal = re.sub(r"(?i)\\u00a7", "\u00a7", token.strip('"\''))
             if re.fullmatch(r"\u00a7\w?!?", literal) or re.search(
                 r"(?:==|!=|\bin|\.\s*(?:split|find|rfind|replace|contains|begins_with|ends_with|strip_edges)\s*\()\s*$", prefix
             ):

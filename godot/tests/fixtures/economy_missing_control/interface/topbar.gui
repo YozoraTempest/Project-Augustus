@@ -1,6 +1,6 @@
 guiTypes = {
     windowType = {
-        name = "topbar"
+        name = "augustus_topbar"
         size = { x = 748 y = 108 }
         instantTextBoxType = { name = "text_gold" }
         instantTextBoxType = { name = "CurrentDate" }

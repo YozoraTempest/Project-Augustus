@@ -1,6 +1,6 @@
 guiTypes = {
     windowType = {
-        name = "provinceview"
+        name = "province_window"
         size = { x = 400 y = 400 }
         instantTextBoxType = { name = "province_title" }
         instantTextBoxType = { name = "local_autonomy_value" }
