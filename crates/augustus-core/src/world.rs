@@ -13,6 +13,7 @@ mod movement;
 mod occupation;
 mod organization;
 mod peace;
+mod peace_ai;
 mod politics;
 mod recruitment_cancellation;
 mod reinforcement;
@@ -31,7 +32,7 @@ use crate::{
 };
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision};
-pub(crate) use saved_state::SavedProvinces;
+pub use peace_ai::{PeaceAiAction, PeaceAiDecision};
 pub use supply::SupplyForecast;
 
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +73,8 @@ pub enum WorldError {
     InvalidSiege { province: u32 },
     #[error("country {0} has invalid stability")]
     InvalidStability(String),
+    #[error("country {0} has monarch power above its cap")]
+    InvalidMonarchPower(String),
     #[error("country {0} has invalid finances")]
     InvalidFinances(String),
     #[error("province {0} has invalid autonomy")]
@@ -86,6 +89,8 @@ pub struct World {
     provinces: BTreeMap<u32, Province>,
     // 内容可以保留废弃省份定义，只有实际存在于地图上的省份参与模拟。
     active_provinces: BTreeSet<u32>,
+    owned_land: BTreeMap<String, BTreeSet<u32>>,
+    non_core_development: BTreeMap<String, u64>,
     buildings: BTreeMap<String, BuildingDefinition>,
     military_rules: MilitaryRules,
     politics_rules: PoliticsRules,
@@ -303,6 +308,8 @@ impl World {
             countries: registry,
             provinces,
             active_provinces,
+            owned_land: BTreeMap::new(),
+            non_core_development: BTreeMap::new(),
             buildings: definitions,
             military_rules,
             politics_rules: PoliticsRules::default(),
@@ -313,6 +320,7 @@ impl World {
             monument_garrison_permille,
             control_changed: false,
         };
+        world.reindex_owned_land();
         world.reset_capital_autonomies();
         world.initialize_manpower()?;
         world.ensure_garrisons();
@@ -358,7 +366,7 @@ impl World {
         self.country(tag)?;
         let mut modifiers = ModifierAccumulator::new(key);
         self.collect_country_modifiers(tag, key, &mut modifiers);
-        Some(finish_modifier_breakdown(key, modifiers))
+        Some(modifiers.finish())
     }
 
     /// Returns the province's contributions together with applicable rules of its owner.
@@ -384,7 +392,7 @@ impl World {
         ) {
             self.collect_autonomy_modifiers(id, province, &mut modifiers);
         }
-        Some(finish_modifier_breakdown(key, modifiers))
+        Some(modifiers.finish())
     }
 
     fn collect_country_modifiers(
@@ -426,15 +434,5 @@ impl World {
         let changed = self.control_changed;
         self.control_changed = false;
         changed
-    }
-}
-
-fn finish_modifier_breakdown(
-    key: ModifierKey,
-    modifiers: ModifierAccumulator,
-) -> ModifierBreakdown {
-    match key {
-        ModifierKey::GarrisonSizeModifier => siege::finish_garrison_modifiers(modifiers),
-        _ => modifiers.finish(),
     }
 }

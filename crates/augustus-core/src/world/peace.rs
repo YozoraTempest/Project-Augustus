@@ -387,6 +387,9 @@ impl World {
         for (id, controller) in controllers {
             self.cancel_uncontrolled_recruitment(id, &controller, date);
         }
+        if !ceded.is_empty() {
+            self.reindex_owned_land();
+        }
         self.ensure_owned_capital(&offerer);
         self.ensure_owned_capital(&target);
         self.reset_capital_autonomy(&offerer);

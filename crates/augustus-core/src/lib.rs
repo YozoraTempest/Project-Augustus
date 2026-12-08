@@ -58,8 +58,8 @@ pub use province::{
 };
 pub use rust_decimal::Decimal as Money;
 pub use save::{
-    RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SaveError,
-    SavedGame,
+    MIN_SUPPORTED_SAVE_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec,
+    SaveCodecError, SaveEnvelope, SaveError, SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use time::{GameClock, GameDate, GameSpeed};
@@ -67,5 +67,6 @@ pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
 pub(crate) use war::WarState;
 pub use war::{BattleScore, Truce, War, WarError, WarStatus};
 pub use world::{
-    ArmyChoice, PeaceChoice, RecruitChoice, SupplyForecast, WarAiDecision, World, WorldError,
+    ArmyChoice, PeaceAiAction, PeaceAiDecision, PeaceChoice, RecruitChoice, SupplyForecast,
+    WarAiDecision, World, WorldError,
 };

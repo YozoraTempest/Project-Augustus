@@ -61,19 +61,28 @@ impl World {
         }
     }
 
+    pub(super) fn reindex_owned_land(&mut self) {
+        self.owned_land.clear();
+        self.non_core_development.clear();
+        for &id in &self.active_provinces {
+            let province = &self.provinces[&id];
+            if province.kind == ProvinceKind::Land
+                && let Some(owner) = &province.owner
+            {
+                self.owned_land.entry(owner.clone()).or_default().insert(id);
+                if !province.cores.contains(owner) {
+                    *self.non_core_development.entry(owner.clone()).or_default() += province
+                        .development
+                        .total()
+                        .expect("active owned land has development");
+                }
+            }
+        }
+    }
+
     pub fn country_overextension_permille(&self, tag: &str) -> Option<u32> {
         self.country(tag)?;
-        let total: u64 = self
-            .active_provinces
-            .iter()
-            .map(|id| &self.provinces[id])
-            .filter(|province| {
-                province.kind == ProvinceKind::Land
-                    && province.owner.as_deref() == Some(tag)
-                    && !province.cores.contains(tag)
-            })
-            .filter_map(|province| province.development.total())
-            .sum();
+        let total = self.non_core_development.get(tag).copied().unwrap_or(0);
         Some(
             u32::try_from(total.saturating_mul(u64::from(
                 self.politics_rules.overextension_per_dev_permille,
@@ -205,6 +214,14 @@ impl World {
         for id in completed {
             let province = self.provinces.get_mut(&id).expect("known province");
             let project = province.coring.take().expect("completed project");
+            let development = province
+                .development
+                .total()
+                .expect("owned land has development");
+            *self
+                .non_core_development
+                .entry(project.country.clone())
+                .or_default() -= development;
             province.cores.insert(project.country);
         }
     }
@@ -296,6 +313,11 @@ impl World {
         Some(modifiers.finish())
     }
 
+    pub(super) fn stability_tax_permille(&self, tag: &str) -> i64 {
+        let stability = i64::from(self.countries[tag].stability);
+        stability * if stability < 0 { 100 } else { 50 }
+    }
+
     pub(super) fn collect_politics_country_modifiers(
         &self,
         tag: &str,
@@ -305,9 +327,9 @@ impl World {
         let stability = self.countries[tag].stability;
         let level = i64::from(stability);
         let value = match key {
-            ModifierKey::GlobalTaxModifier => Some(ModifierValue::Permille(
-                level * if level < 0 { 100 } else { 50 },
-            )),
+            ModifierKey::GlobalTaxModifier => {
+                Some(ModifierValue::Permille(self.stability_tax_permille(tag)))
+            }
             ModifierKey::GlobalUnrest => Some(ModifierValue::Flat(Money::from(
                 -level * if level < 0 { 2 } else { 1 },
             ))),
@@ -332,6 +354,11 @@ impl World {
                 });
             }
         }
+    }
+
+    pub(super) fn autonomy_modifier(&self, id: u32) -> ModifierBreakdown {
+        let autonomy = self.province_effective_autonomy_milli(id).unwrap_or(0);
+        ModifierBreakdown::rate(-Money::new(i64::from(autonomy), 5), 0)
     }
 
     pub(super) fn collect_autonomy_modifiers(
@@ -596,6 +623,7 @@ mod tests {
             .unwrap()
             .cores
             .insert("AAA".into());
+        world.reindex_owned_land();
         assert_eq!(world.quote_stability("AAA"), Ok(100));
         world.boost_stability("AAA").unwrap();
         assert_eq!(world.country("AAA").unwrap().stability, -2);
@@ -926,7 +954,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_save_defaults_to_scenario_cores_but_preserves_an_explicitly_empty_set() {
+    fn legacy_save_defaults_to_saved_owner_cores_but_preserves_an_explicitly_empty_set() {
         let template = sample();
         let simulation = Simulation::new(date());
         let mut world = template.clone();
@@ -949,8 +977,17 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("stability");
-        let restored = serde_json::from_value::<SavedGame>(value)
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "module_id": "fixture",
+            "content_root": "fixture",
+            "opening_date": date(),
+            "game": value,
+        }))
+        .unwrap();
+        let restored = crate::SaveCodec::decode_json(&bytes)
             .unwrap()
+            .game
             .restore(&template)
             .unwrap()
             .world;
@@ -961,7 +998,7 @@ mod tests {
         assert!(restored.province(2).unwrap().cores.is_empty());
         assert_eq!(
             restored.province(3).unwrap().cores,
-            BTreeSet::from(["BBB".into()])
+            BTreeSet::from(["AAA".into()])
         );
         assert_eq!(pool(&restored), &crate::MonarchPowerPool::default());
         assert_eq!(restored.country("AAA").unwrap().stability, 0);

@@ -82,10 +82,11 @@ impl World {
     pub fn country_loan_size(&self, tag: &str) -> Option<Money> {
         self.country(tag)?;
         let development: u64 = self
-            .active_provinces
-            .iter()
+            .owned_land
+            .get(tag)
+            .into_iter()
+            .flatten()
             .map(|id| &self.provinces[id])
-            .filter(|province| province.owner.as_deref() == Some(tag))
             .filter_map(|province| province.development.total())
             .sum();
         Some(
@@ -664,7 +665,7 @@ mod tests {
         let on = date().checked_add_months(1).unwrap();
         settle(&mut world, on);
         let save = SaveEnvelope {
-            schema_version: 1,
+            schema_version: crate::SAVE_SCHEMA_VERSION,
             module_id: "test".into(),
             content_root: ".".into(),
             opening_date: date(),

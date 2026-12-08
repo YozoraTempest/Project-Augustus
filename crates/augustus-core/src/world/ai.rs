@@ -70,6 +70,7 @@ pub struct PeaceChoice {
     pub enemy: String,
     pub action: String,
     pub provinces: Vec<u32>,
+    pub ducats_loans: u32,
     pub reason: String,
 }
 
@@ -165,35 +166,47 @@ impl World {
                     enemy,
                     action: "skip".to_owned(),
                     provinces: Vec::new(),
+                    ducats_loans: 0,
                     reason: "core_text".to_owned(),
                 });
                 continue;
             }
-            if let Some(provinces) = self.affordable_demands(country, &enemy, date)
-                && !provinces.is_empty()
-            {
-                let choice = match self.execute(
+            if let Some((provinces, spare_score)) = self.affordable_demands(country, &enemy, date) {
+                let allowed = (spare_score / 5_000).clamp(0, 5) as u32;
+                let ducats_loans = (1..=allowed)
+                    .rev()
+                    .find(|&loans| {
+                        self.quote_peace_with_ducats(country, &enemy, &provinces, loans, date)
+                            .is_ok_and(|quote| quote.accepted && quote.ducats > Money::ZERO)
+                    })
+                    .unwrap_or(0);
+                let proposer = country.to_owned();
+                let target = enemy.clone();
+                let command = if ducats_loans == 0 {
                     Command::MakePeace {
-                        proposer: country.to_owned(),
-                        target: enemy.clone(),
+                        proposer,
+                        target,
                         provinces: provinces.clone(),
-                    },
-                    date,
-                ) {
-                    Ok(_) => PeaceChoice {
-                        enemy,
-                        action: "cede".to_owned(),
-                        provinces,
-                        reason: "core_text".to_owned(),
-                    },
-                    Err(error) => PeaceChoice {
-                        enemy,
-                        action: "failed".to_owned(),
-                        provinces,
-                        reason: error.to_string(),
-                    },
+                    }
+                } else {
+                    Command::MakePeaceWithDucats {
+                        proposer,
+                        target,
+                        provinces: provinces.clone(),
+                        ducats_loans,
+                    }
                 };
-                choices.push(choice);
+                let (action, reason) = match self.execute(command, date) {
+                    Ok(_) => ("cede", "core_text".to_owned()),
+                    Err(error) => ("failed", error.to_string()),
+                };
+                choices.push(PeaceChoice {
+                    enemy,
+                    action: action.to_owned(),
+                    provinces,
+                    ducats_loans,
+                    reason,
+                });
                 continue;
             }
             let (offer, reason) = self.white_peace_choice(country, &enemy, date);
@@ -211,12 +224,14 @@ impl World {
                             enemy,
                             action: "white_peace".to_owned(),
                             provinces: Vec::new(),
+                            ducats_loans: 0,
                             reason,
                         },
                         Err(error) => PeaceChoice {
                             enemy,
                             action: "failed".to_owned(),
                             provinces: Vec::new(),
+                            ducats_loans: 0,
                             reason: error.to_string(),
                         },
                     },
@@ -226,6 +241,7 @@ impl World {
                     enemy,
                     action: "skip".to_owned(),
                     provinces: Vec::new(),
+                    ducats_loans: 0,
                     reason,
                 });
             }
@@ -234,7 +250,12 @@ impl World {
     }
 
     /// 只考虑提出方已经控制的省份，按费用从低到高装进当前战争分数。
-    fn affordable_demands(&self, country: &str, enemy: &str, date: GameDate) -> Option<Vec<u32>> {
+    fn affordable_demands(
+        &self,
+        country: &str,
+        enemy: &str,
+        date: GameDate,
+    ) -> Option<(Vec<u32>, i64)> {
         let sheet = self.peace_sheet(country, enemy, date).ok()?;
         let mut demands = sheet.provinces;
         demands.retain(|demand| demand.controlled_by_offerer);
@@ -253,12 +274,12 @@ impl World {
             }
         }
         if chosen.is_empty() {
-            return Some(chosen);
+            return None;
         }
         self.quote_peace(country, enemy, &chosen, date)
             .ok()
             .filter(|quote| quote.accepted)
-            .map(|_| chosen)
+            .map(|quote| (chosen, quote.score_milli - quote.cost_milli))
     }
 
     /// 与原先的白和平门槛相同，并带回提出或跳过的原因。
@@ -416,7 +437,7 @@ impl World {
             .collect()
     }
 
-    fn army_power(&self, army: &crate::Army) -> u64 {
+    pub(super) fn army_power(&self, army: &crate::Army) -> u64 {
         let max = self.country_morale_milli(&army.country);
         army.regiments.iter().fold(0, |total, regiment| {
             let pips = self.regiment_pips(army, regiment);
@@ -2002,6 +2023,45 @@ mod tests {
             losing.province(2).unwrap().controller.as_deref(),
             Some("BBB")
         );
+    }
+
+    #[test]
+    fn cession_spends_surplus_warscore_on_ducats() {
+        let mut world = sample(false, vec![link(1, 2, 1)]);
+        world
+            .execute(
+                crate::Command::DeclareWar {
+                    attacker: "AAA".into(),
+                    defender: "BBB".into(),
+                },
+                date(),
+            )
+            .unwrap();
+        world.provinces.get_mut(&1).unwrap().controller = Some("BBB".to_owned());
+        let on = date().checked_add_days(1).unwrap();
+        let cession = world.quote_peace("BBB", "AAA", &[1], on).unwrap();
+        let expected = ((cession.score_milli - cession.cost_milli) / 5_000).min(5) as u32;
+        assert!(expected > 0);
+        let compensation = world
+            .quote_peace_with_ducats("BBB", "AAA", &[1], expected, on)
+            .unwrap()
+            .ducats;
+        let before = world.country("BBB").unwrap().finances.treasury();
+        let step = Simulation::new(date()).advance_days(&mut world, 1, Some("AAA"));
+        let peace = &step.decisions[0].peace[0];
+        assert_eq!(
+            (
+                peace.action.as_str(),
+                peace.provinces.as_slice(),
+                peace.ducats_loans
+            ),
+            ("cede", &[1][..], expected)
+        );
+        assert_eq!(
+            world.country("BBB").unwrap().finances.treasury(),
+            before + compensation
+        );
+        assert_eq!(world.province(1).unwrap().owner.as_deref(), Some("BBB"));
     }
 
     #[test]

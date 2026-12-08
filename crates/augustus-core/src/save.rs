@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{fs, path::Path, time::Duration};
+use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
-use crate::world::SavedProvinces;
 use crate::{
-    Country, GameClock, GameDate, GameSpeed, MilitaryState, Simulation, WarState, World, WorldError,
+    Country, GameClock, GameDate, GameSpeed, MilitaryState, MonarchPowerPool, Province, Simulation,
+    WarState, World, WorldError,
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 1;
+pub const SAVE_SCHEMA_VERSION: u32 = 2;
+pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SaveEnvelope {
@@ -45,7 +47,7 @@ pub struct SavedGame {
     player_country: String,
     clock: SavedClock,
     countries: Vec<Country>,
-    provinces: SavedProvinces,
+    provinces: BTreeMap<u32, Province>,
     military: MilitaryState,
     #[serde(default)]
     wars: WarState,
@@ -53,6 +55,7 @@ pub struct SavedGame {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedClock {
+    opening_date: GameDate,
     date: GameDate,
     speed: u32,
     // 一秒模拟进度等于一天，保留纳秒部分可避免读档丢失不足一天的进度。
@@ -89,12 +92,13 @@ impl SavedGame {
         Self {
             player_country: player_country.to_owned(),
             clock: SavedClock {
+                opening_date: simulation.opening_date(),
                 date: clock.date(),
                 speed: clock.speed().multiplier(),
                 progress_nanos: clock.progress().subsec_nanos(),
             },
             countries: world.countries().values().cloned().collect(),
-            provinces: SavedProvinces::capture(world),
+            provinces: world.provinces().clone(),
             military: world.military().clone(),
             wars: world.clone_wars(),
         }
@@ -103,7 +107,10 @@ impl SavedGame {
     /// 先构建完整结果，调用者只在全部成功后替换当前会话。
     pub fn restore(self, content: &World) -> Result<RestoredGame, SaveError> {
         let speed = GameSpeed::from_multiplier(self.clock.speed)
-            .filter(|_| self.clock.progress_nanos < 1_000_000_000)
+            .filter(|_| {
+                self.clock.progress_nanos < 1_000_000_000
+                    && self.clock.opening_date <= self.clock.date
+            })
             .ok_or(SaveError::InvalidClock)?;
         let mut world = content.restore_state(self.countries, self.provinces, self.clock.date)?;
         // 行军是否合法依赖战争关系，必须先恢复战争。
@@ -114,11 +121,14 @@ impl SavedGame {
         }
         Ok(RestoredGame {
             player_country: self.player_country,
-            simulation: Simulation::from_clock(GameClock::restore(
-                self.clock.date,
-                speed,
-                Duration::from_nanos(u64::from(self.clock.progress_nanos)),
-            )),
+            simulation: Simulation::from_clock(
+                self.clock.opening_date,
+                GameClock::restore(
+                    self.clock.date,
+                    speed,
+                    Duration::from_nanos(u64::from(self.clock.progress_nanos)),
+                ),
+            ),
             world,
         })
     }
@@ -153,8 +163,17 @@ impl SaveCodec {
             schema_version: u32,
         }
         let header: Header = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
-        ensure_schema_version(header.schema_version)?;
-        serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)
+        match header.schema_version {
+            SAVE_SCHEMA_VERSION => serde_json::from_slice(bytes).map_err(SaveCodecError::Decode),
+            MIN_SUPPORTED_SAVE_SCHEMA_VERSION => {
+                let value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
+                serde_json::from_value(migrate_v1_to_v2(value)).map_err(SaveCodecError::Decode)
+            }
+            found => Err(SaveCodecError::UnsupportedSchemaVersion {
+                found,
+                expected: SAVE_SCHEMA_VERSION,
+            }),
+        }
     }
 
     pub fn write_atomic(path: &Path, envelope: &SaveEnvelope) -> Result<(), SaveCodecError> {
@@ -201,6 +220,64 @@ impl SaveCodec {
     }
 }
 
+// Preserve state written by later v1 builds while filling fields absent in older saves.
+fn migrate_v1_to_v2(mut envelope: Value) -> Value {
+    let opening_date = envelope["opening_date"].clone();
+    envelope["schema_version"] = json!(SAVE_SCHEMA_VERSION);
+    let Some(game) = envelope.get_mut("game").and_then(Value::as_object_mut) else {
+        return envelope;
+    };
+    if let Some(clock) = game.get_mut("clock").and_then(Value::as_object_mut) {
+        clock.insert("opening_date".into(), opening_date);
+    }
+    if let Some(countries) = game.get_mut("countries").and_then(Value::as_array_mut) {
+        for country in countries.iter_mut().filter_map(Value::as_object_mut) {
+            country.entry("stability").or_insert(json!(0));
+            country
+                .entry("monarch_power")
+                .or_insert_with(|| json!(MonarchPowerPool::default()));
+            if let Some(finances) = country.get_mut("finances").and_then(Value::as_object_mut) {
+                for (key, value) in [
+                    ("army_maintenance_permille", json!(1000)),
+                    ("loans", json!([])),
+                    ("next_loan_id", json!(1)),
+                    ("bankrupt_until", Value::Null),
+                    ("production_remainder", json!("0")),
+                    ("fort_remainder", json!("0")),
+                    ("interest_remainder", json!("0")),
+                ] {
+                    finances.entry(key).or_insert(value);
+                }
+                if let Some(settlement) = finances
+                    .get_mut("last_settlement")
+                    .and_then(Value::as_object_mut)
+                {
+                    for field in ["production", "fort_maintenance", "loan_interest"] {
+                        settlement.entry(field).or_insert(json!("0"));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(provinces) = game.get_mut("provinces").and_then(Value::as_object_mut) {
+        for province in provinces.values_mut().filter_map(Value::as_object_mut) {
+            let owner = province.get("owner").and_then(Value::as_str);
+            let cores = json!(owner.into_iter().collect::<Vec<_>>());
+            for (key, value) in [
+                ("cores", cores),
+                ("coring", Value::Null),
+                ("local_autonomy_milli", json!(0)),
+                ("autonomy_changed_until", Value::Null),
+                ("autonomy_action", Value::Null),
+                ("fort_mothballed", json!(false)),
+            ] {
+                province.entry(key).or_insert(value);
+            }
+        }
+    }
+    envelope
+}
+
 fn ensure_schema_version(found: u32) -> Result<(), SaveCodecError> {
     if found != SAVE_SCHEMA_VERSION {
         return Err(SaveCodecError::UnsupportedSchemaVersion {
@@ -226,12 +303,11 @@ impl SaveError {
 }
 
 #[cfg(test)]
-mod codec_tests {
+pub(crate) mod codec_tests {
     use std::fs;
 
     use super::{
         SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SavedClock, SavedGame,
-        SavedProvinces,
     };
     use crate::{GameDate, MilitaryState, WarState};
 
@@ -244,12 +320,13 @@ mod codec_tests {
             game: SavedGame {
                 player_country: "AAA".to_owned(),
                 clock: SavedClock {
+                    opening_date: GameDate::new(1444, 11, 11).unwrap(),
                     date: GameDate::new(1444, 11, 11).unwrap(),
                     speed: 1,
                     progress_nanos: 0,
                 },
                 countries: Vec::new(),
-                provinces: SavedProvinces::default(),
+                provinces: Default::default(),
                 military: MilitaryState::default(),
                 wars: WarState::default(),
             },
@@ -257,7 +334,7 @@ mod codec_tests {
     }
 
     #[test]
-    fn v1_json_and_atomic_file_round_trip() {
+    fn v2_json_and_atomic_file_round_trip() {
         let envelope = envelope();
         let bytes = SaveCodec::encode_json(&envelope).unwrap();
         let decoded = SaveCodec::decode_json(&bytes).unwrap();
@@ -271,14 +348,257 @@ mod codec_tests {
     }
 
     #[test]
-    fn rejects_non_v1_schema_before_decoding_payload() {
-        let error = SaveCodec::decode_json(br#"{"schema_version":9}"#).unwrap_err();
+    fn rejects_unsupported_schema_before_decoding_payload() {
+        for found in [0, 3, 99] {
+            let error =
+                SaveCodec::decode_json(format!(r#"{{"schema_version":{found}}}"#).as_bytes())
+                    .unwrap_err();
+            assert!(
+                matches!(error, SaveCodecError::UnsupportedSchemaVersion { found: actual, expected: SAVE_SCHEMA_VERSION } if actual == found)
+            );
+        }
+    }
+    pub(crate) fn rules() -> crate::MilitaryRules {
+        use crate::{CombatRules, ManpowerRules, MilitaryRules, Money};
+        MilitaryRules {
+            infantry_cost: Money::from(10),
+            cavalry_cost: Money::from(20),
+            infantry_days: 15,
+            cavalry_days: 20,
+            infantry_speed: Money::ONE,
+            cavalry_speed: Money::ONE,
+            recruitment_full_refund_progress: Money::ONE,
+            land_maintenance_factor: Money::new(1, 1),
+            monthly_reinforce: Money::ZERO,
+            extra_land_reinforce_cost: Money::ZERO,
+            supply_base: 10,
+            base_land_forcelimit: Money::from(5),
+            development_land_forcelimit: Money::ZERO,
+            land_forcelimit_extra_cost_factor: Money::ONE,
+            goods_land_forcelimit: Default::default(),
+            tax_recruitment_time: Money::ZERO,
+            starting_army_size: Money::ZERO,
+            starting_army_size_at_war: Money::ZERO,
+            manpower: ManpowerRules {
+                base_capacity: 20_000,
+                per_development: 100,
+                recovery_months: 120,
+                minimum_monthly: 1,
+                infantry_cost: 1_000,
+                cavalry_cost: 1_000,
+            },
+            combat: CombatRules::baseline(),
+        }
+    }
+
+    fn content() -> crate::World {
+        use crate::{Country, Development, Province, ProvinceKind, World};
+        let mut country = Country::new("AAA");
+        country.capital = Some(1);
+        country.stability = -2;
+        country.monarch_power.adm = 300;
+        country.monarch_power.dip = 25;
+        country.monarch_power.mil = 17;
+        let mut capital = Province::new(ProvinceKind::Land);
+        capital.owner = Some("AAA".into());
+        capital.controller = capital.owner.clone();
+        capital.development = Development {
+            tax: Some(3),
+            production: Some(2),
+            manpower: Some(1),
+        };
+        capital.cores.insert("AAA".into());
+        let mut non_core = capital.clone();
+        non_core.cores.clear();
+        World::new(
+            [country],
+            [(1, capital.clone()), (2, non_core), (3, capital)].into(),
+            [1, 2, 3],
+            [],
+            rules(),
+            [],
+        )
+        .unwrap()
+    }
+
+    fn capture(world: &crate::World, simulation: &crate::Simulation) -> SaveEnvelope {
+        SaveEnvelope {
+            game: SavedGame::capture(world, simulation, "AAA"),
+            ..envelope()
+        }
+    }
+
+    fn decode(value: &serde_json::Value) -> SaveEnvelope {
+        SaveCodec::decode_json(&serde_json::to_vec(value).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn v2_preserves_m1_projects_resources_and_finances() {
+        use crate::{AutonomyAction, Command, Simulation};
+        let mut world = content();
+        let date = envelope().opening_date;
+        let simulation = Simulation::new(date);
+        for command in [
+            Command::SetArmyMaintenance {
+                country: "AAA".into(),
+                ratio_permille: 500,
+            },
+            Command::TakeLoan {
+                country: "AAA".into(),
+            },
+            Command::StartCoring {
+                country: "AAA".into(),
+                province: 2,
+            },
+            Command::ChangeAutonomy {
+                country: "AAA".into(),
+                province: 3,
+                action: AutonomyAction::Raise,
+            },
+        ] {
+            world.execute(command, date).unwrap();
+        }
+        let bytes = SaveCodec::encode_json(&capture(&world, &simulation)).unwrap();
+        let restored = SaveCodec::decode_json(&bytes)
+            .unwrap()
+            .game
+            .restore(&content())
+            .unwrap();
+        assert_eq!(
+            bytes,
+            SaveCodec::encode_json(&capture(&restored.world, &restored.simulation)).unwrap()
+        );
+        assert_eq!(
+            restored.world.country("AAA").unwrap().monarch_power.adm,
+            240
+        );
+        assert!(restored.world.province(2).unwrap().coring.is_some());
+        assert_eq!(
+            restored.world.province(3).unwrap().local_autonomy_milli,
+            25_000
+        );
+        assert_eq!(
+            restored
+                .world
+                .country("AAA")
+                .unwrap()
+                .finances
+                .loans()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn v1_migration_uses_saved_owner_and_keeps_explicit_m1_values() {
+        let world = content();
+        let mut value = serde_json::to_value(capture(
+            &world,
+            &crate::Simulation::new(envelope().opening_date),
+        ))
+        .unwrap();
+        value["schema_version"] = 1.into();
+        value["game"]["countries"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("monarch_power");
+        value["game"]["provinces"]["1"]
+            .as_object_mut()
+            .unwrap()
+            .remove("cores");
+        value["game"]["countries"][0]["finances"]
+            .as_object_mut()
+            .unwrap()
+            .remove("army_maintenance_permille");
+        let migrated = decode(&value);
+        assert_eq!(migrated.schema_version, 2);
+        let restored = migrated.game.restore(&world).unwrap().world;
+        let country = restored.country("AAA").unwrap();
+        assert_eq!(country.monarch_power, crate::MonarchPowerPool::default());
+        assert_eq!(country.stability, -2);
+        assert_eq!(country.finances.army_maintenance_permille(), 1000);
+        assert!(restored.province(1).unwrap().cores.contains("AAA"));
+        assert!(restored.province(2).unwrap().cores.is_empty());
+    }
+
+    #[test]
+    fn rejects_m1_points_above_cap_and_invalid_stability() {
+        use crate::{SaveError, WorldError};
+        let world = content();
+        let value = serde_json::to_value(capture(
+            &world,
+            &crate::Simulation::new(envelope().opening_date),
+        ))
+        .unwrap();
+        let mut bad = value.clone();
+        bad["game"]["countries"][0]["monarch_power"]["dip"] = 1000.into();
+        assert!(
+            matches!(decode(&bad).game.restore(&world), Err(SaveError::InvalidWorld(WorldError::InvalidMonarchPower(tag))) if tag == "AAA")
+        );
+        let mut bad = value;
+        bad["game"]["countries"][0]["stability"] = 4.into();
+        assert!(
+            matches!(decode(&bad).game.restore(&world), Err(SaveError::InvalidWorld(WorldError::InvalidStability(tag))) if tag == "AAA")
+        );
+    }
+
+    #[test]
+    fn rejects_autonomy_beyond_limit_and_invalid_coring_dates() {
+        use crate::{Command, SaveError, WorldError};
+        let mut world = content();
+        let date = envelope().opening_date;
+        world
+            .execute(
+                Command::StartCoring {
+                    country: "AAA".into(),
+                    province: 2,
+                },
+                date,
+            )
+            .unwrap();
+        let value = serde_json::to_value(capture(&world, &crate::Simulation::new(date))).unwrap();
+        let mut bad = value.clone();
+        bad["game"]["provinces"]["2"]["local_autonomy_milli"] = 100_001.into();
         assert!(matches!(
-            error,
-            SaveCodecError::UnsupportedSchemaVersion {
-                found: 9,
-                expected: SAVE_SCHEMA_VERSION
-            }
+            decode(&bad).game.restore(&world),
+            Err(SaveError::InvalidWorld(WorldError::InvalidAutonomy(2)))
         ));
+        let mut bad = value;
+        bad["game"]["provinces"]["2"]["coring"]["task"]["completes_on"] = serde_json::json!(date);
+        assert!(matches!(
+            decode(&bad).game.restore(&world),
+            Err(SaveError::InvalidWorld(WorldError::InvalidCoring(2)))
+        ));
+    }
+
+    #[test]
+    fn rejects_duplicate_loans_and_expired_bankruptcy() {
+        use crate::{Command, SaveError, WorldError};
+        let mut world = content();
+        let date = envelope().opening_date;
+        world
+            .execute(
+                Command::TakeLoan {
+                    country: "AAA".into(),
+                },
+                date,
+            )
+            .unwrap();
+        let value = serde_json::to_value(capture(&world, &crate::Simulation::new(date))).unwrap();
+        let mut bad = value.clone();
+        let loans = bad["game"]["countries"][0]["finances"]["loans"]
+            .as_array_mut()
+            .unwrap();
+        loans.push(loans[0].clone());
+        assert!(
+            matches!(decode(&bad).game.restore(&world), Err(SaveError::InvalidWorld(WorldError::InvalidFinances(tag))) if tag == "AAA")
+        );
+        let mut bad = value;
+        let finances = &mut bad["game"]["countries"][0]["finances"];
+        finances["loans"] = serde_json::json!([]);
+        finances["bankrupt_until"] = serde_json::json!(date);
+        assert!(
+            matches!(decode(&bad).game.restore(&world), Err(SaveError::InvalidWorld(WorldError::InvalidFinances(tag))) if tag == "AAA")
+        );
     }
 }

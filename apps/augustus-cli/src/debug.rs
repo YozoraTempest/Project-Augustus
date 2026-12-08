@@ -35,6 +35,12 @@ pub fn country_report(world: &World, tag: &str, name: &str) -> Result<Value, Str
         "name": name,
         "capital": country.capital,
         "treasury": money(country.finances.treasury()),
+        "monarch_power": country.monarch_power,
+        "stability": country.stability,
+        "overextension_permille": world.country_overextension_permille(tag),
+        "army_maintenance_permille": country.finances.army_maintenance_permille(),
+        "loans": country.finances.loans(),
+        "bankrupt_until": country.finances.bankrupt_until(),
         "manpower": world.country_manpower(tag).map(|summary| json!({
             "available": summary.available,
             "capacity": summary.capacity,
@@ -80,6 +86,13 @@ pub fn province_report(
             "manpower": province.development.manpower,
         },
         "buildings": province.buildings,
+        "cores": province.cores,
+        "coring": province.coring,
+        "local_autonomy_milli": province.local_autonomy_milli,
+        "effective_autonomy_milli": world.province_effective_autonomy_milli(id),
+        "tax": world.province_monthly_tax(id).map(money),
+        "production": world.province_monthly_production(id).map(money),
+        "fort_maintenance": world.province_monthly_fort_maintenance(id).map(money),
         "construction": province.construction.as_ref().map(|project| json!({
             "building": project.building,
             "country": project.country,
@@ -388,6 +401,9 @@ fn peace_value(sheet: &PeaceSheet) -> Value {
 fn budget_value(budget: MonthlyBudget) -> Value {
     json!({
         "tax": money(budget.tax),
+        "production": money(budget.production),
+        "fort_maintenance": money(budget.fort_maintenance),
+        "loan_interest": money(budget.loan_interest),
         "army_maintenance": money(budget.army_maintenance),
         "balance": money(budget.balance()),
     })

@@ -2,24 +2,27 @@
 
 use std::time::Duration;
 
-use crate::{GameClock, GameDate, GameSpeed, WarAiDecision, World};
+use crate::{GameClock, GameDate, GameSpeed, PeaceAiDecision, WarAiDecision, World};
 
 /// 按游戏日推进的结果。决定只供调试读取，不进入世界或存档。
 #[derive(Debug)]
 pub struct DayAdvance {
     pub days: u32,
     pub decisions: Vec<WarAiDecision>,
+    pub peace_decisions: Vec<PeaceAiDecision>,
 }
 
 #[derive(Debug)]
 pub struct Simulation {
     clock: GameClock,
+    opening_date: GameDate,
 }
 
 impl Simulation {
     pub fn new(start_date: GameDate) -> Self {
         Self {
             clock: GameClock::new(start_date),
+            opening_date: start_date,
         }
     }
 
@@ -27,8 +30,15 @@ impl Simulation {
         &self.clock
     }
 
-    pub(crate) fn from_clock(clock: GameClock) -> Self {
-        Self { clock }
+    pub(crate) fn opening_date(&self) -> GameDate {
+        self.opening_date
+    }
+
+    pub(crate) fn from_clock(opening_date: GameDate, clock: GameClock) -> Self {
+        Self {
+            opening_date,
+            clock,
+        }
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -45,7 +55,7 @@ impl Simulation {
         self.advance_for(world, elapsed, None)
     }
 
-    /// 与 [`Self::advance`] 相同，并在每个新游戏日结算后让非玩家交战国各决策一次。
+    /// 与 [`Self::advance`] 相同，并在每个新游戏日结算后运行战时 AI，月初同时运行非玩家的财政与内政 AI。
     /// 暂停不进入新日期；倍速只改变同一段现实时间跨过的日期数，不会把同一天结算两次。
     pub fn advance_for(
         &mut self,
@@ -54,7 +64,7 @@ impl Simulation {
         player: Option<&str>,
     ) -> u32 {
         self.clock.advance_with(elapsed, |date| {
-            run_day(world, date, player);
+            run_day(world, date, player, self.opening_date);
         })
     }
 
@@ -66,7 +76,7 @@ impl Simulation {
         player: Option<&str>,
     ) -> u32 {
         self.clock.advance_at_most_one_day(elapsed, |date| {
-            run_day(world, date, player);
+            run_day(world, date, player, self.opening_date);
         })
     }
 
@@ -79,23 +89,34 @@ impl Simulation {
         player: Option<&str>,
     ) -> DayAdvance {
         let mut decisions = Vec::new();
+        let mut peace_decisions = Vec::new();
         let mut advanced = 0;
         for _ in 0..days {
             if !self.clock.step_calendar_day() {
                 break;
             }
-            decisions.extend(run_day(world, self.clock.date(), player));
+            let (war, peace) = run_day(world, self.clock.date(), player, self.opening_date);
+            decisions.extend(war);
+            peace_decisions.extend(peace);
             advanced += 1;
         }
         DayAdvance {
             days: advanced,
             decisions,
+            peace_decisions,
         }
     }
 }
 
-/// 进入新游戏日之后的结算。返回值是这一天非玩家交战国的决定。
-fn run_day(world: &mut World, date: GameDate, player: Option<&str>) -> Vec<WarAiDecision> {
+/// 进入新游戏日之后的结算，返回战时和内政决定。
+fn run_day(
+    world: &mut World,
+    date: GameDate,
+    player: Option<&str>,
+    opening_date: GameDate,
+) -> (Vec<WarAiDecision>, Vec<PeaceAiDecision>) {
+    let player = player.filter(|tag| world.country(tag).is_some());
+    let mut peace = player.map_or_else(Vec::new, |tag| world.mobilize_war_economies(tag, date));
     world.expire_bankruptcies(date);
     if date.day() == 1 {
         let budgets = world.settle_monthly_finances(date);
@@ -124,5 +145,11 @@ fn run_day(world: &mut World, date: GameDate, player: Option<&str>) -> Vec<WarAi
     world.tick_occupations(date);
     world.tick_sieges(date);
     world.complete_corings(date);
-    world.direct_war_ai(player, date)
+    if date.day() == 1
+        && let Some(player) = player
+    {
+        peace.extend(world.direct_peace_ai(player, date, opening_date));
+        peace.extend(world.mobilize_war_economies(player, date));
+    }
+    (world.direct_war_ai(player, date), peace)
 }
