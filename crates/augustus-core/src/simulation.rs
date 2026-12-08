@@ -17,6 +17,7 @@ pub struct DayAdvance {
 pub struct Simulation {
     clock: GameClock,
     opening_date: GameDate,
+    manual_advance_revision: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -41,11 +42,17 @@ impl Simulation {
         Self {
             clock: GameClock::new(start_date),
             opening_date: start_date,
+            manual_advance_revision: None,
         }
     }
 
     pub fn clock(&self) -> &GameClock {
         &self.clock
+    }
+
+    /// Revision of the latest explicit advance, separate from real-time clock advancement.
+    pub fn manual_advance_revision(&self) -> Option<u64> {
+        self.manual_advance_revision
     }
 
     pub(crate) fn opening_date(&self) -> GameDate {
@@ -56,6 +63,7 @@ impl Simulation {
         Self {
             opening_date,
             clock,
+            manual_advance_revision: None,
         }
     }
 
@@ -177,6 +185,9 @@ impl Simulation {
             peace_decisions.extend(peace);
             advanced += 1;
         }
+        if advanced > 0 {
+            self.manual_advance_revision = Some(world.change_log().revision);
+        }
         DayAdvance {
             days: advanced,
             decisions,
@@ -193,6 +204,8 @@ fn run_day(
     opening_date: GameDate,
     mut sink: Option<&mut EventSink>,
 ) -> (Vec<WarAiDecision>, Vec<PeaceAiDecision>) {
+    world.change_log.mark(crate::DirtyDomains::CLOCK);
+    world.change_log.month_ticked |= date.day() == 1;
     let mut peace = match ai {
         AiControl::Disabled => Vec::new(),
         AiControl::Enabled { player } => world.mobilize_war_economies(player, date),

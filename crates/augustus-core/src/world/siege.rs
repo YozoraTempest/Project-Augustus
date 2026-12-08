@@ -32,6 +32,7 @@
 //! `expanded_infrastructure`、叛乱者倍率和国家 `global_garrison_growth` 没有数据来源，不接入。
 //! 围城只改变控制者。状态上限是 `SIEGE_MEMORY + trunc(等级 * SIEGE_MEMORY_SCALED)`，向零截断。
 
+use crate::DirtyDomains as D;
 use std::collections::BTreeMap;
 
 use crate::{
@@ -465,6 +466,13 @@ impl World {
             return Err(WorldError::InvalidSiege { province: id });
         }
         let province = self.provinces.get_mut(&id).expect("core_text");
+        if province.fort_mothballed != mothballed || (mothballed && province.garrison != Some(0)) {
+            self.change_log.province(
+                D::TREASURY | D::PROVINCE_ECO | D::MILITARY,
+                id,
+                province.owner.as_deref(),
+            );
+        }
         province.fort_mothballed = mothballed;
         if mothballed {
             province.garrison = Some(0);
@@ -545,6 +553,8 @@ impl World {
             if gain == 0 {
                 continue;
             }
+            self.change_log
+                .province(D::MILITARY, id, province.owner.as_deref());
             let garrison = self
                 .provinces
                 .get_mut(&id)
@@ -614,6 +624,7 @@ impl World {
                 last_result: None,
             }
         };
+        self.change_log.province(D::MILITARY, id, Some(&owner));
         let days = previous.days + 1;
         if days >= active_phase_days() {
             self.resolve_siege_phase(id, &side, previous.status, previous.breaches, date, sink);
@@ -784,14 +795,16 @@ impl World {
             occupier: next.clone(),
             previous_controller: self.provinces[&id].controller.clone().unwrap(),
         });
-        self.provinces.get_mut(&id).expect("core_text").controller = Some(next.clone());
-        self.control_changed = true;
+        self.set_province_controller(id, &next);
         self.cancel_uncontrolled_recruitment(id, &next, date);
     }
 
     fn clear_siege(&mut self, id: u32) {
-        if let Some(province) = self.provinces.get_mut(&id) {
-            province.siege = None;
+        if let Some(province) = self.provinces.get_mut(&id)
+            && province.siege.take().is_some()
+        {
+            self.change_log
+                .province(D::MILITARY, id, province.owner.as_deref());
         }
     }
 }

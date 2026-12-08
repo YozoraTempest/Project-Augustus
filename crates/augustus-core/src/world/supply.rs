@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::DirtyDomains as D;
 use crate::{Army, Development, GameDate, ProvinceKind};
 
 use super::World;
@@ -64,11 +65,17 @@ impl World {
             }
             for id in ids {
                 let army = self.military.armies.get_mut(&id).expect("core_text");
+                let mut changed = false;
                 army.regiments.retain_mut(|regiment| {
                     let loss = regiment_loss(regiment.strength, occupation, limit);
+                    changed |= loss > 0;
                     regiment.strength = regiment.strength.saturating_sub(loss);
                     regiment.strength > 0
                 });
+                if changed {
+                    self.change_log
+                        .army(D::MILITARY | D::TREASURY, id, &army.country);
+                }
                 if army.regiments.is_empty() {
                     empty.push(id);
                 }

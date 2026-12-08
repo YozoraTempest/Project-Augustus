@@ -384,6 +384,7 @@ pub fn execute_debug(
     ctx: &mut DebugContext<'_>,
     cmd: DebugCommand,
 ) -> Result<DebugOutcome, DebugError> {
+    use crate::DirtyDomains as D;
     use DebugCommand::*;
     let date = ctx.simulation.clock().date();
     let world = &mut *ctx.world;
@@ -406,13 +407,19 @@ pub fn execute_debug(
     };
     let outcome = match cmd {
         Tag { country: tag } => {
-            *ctx.player = Some(country(world, Some(&tag))?);
+            let tag = country(world, Some(&tag))?;
+            if ctx.player.as_deref() != Some(&tag) {
+                world.change_log.mark(D::CLOCK);
+            }
+            *ctx.player = Some(tag);
             return Ok(DebugOutcome::PlayerChanged {
                 country: ctx.player.clone(),
             });
         }
         Observe => {
-            *ctx.player = None;
+            if ctx.player.take().is_some() {
+                world.change_log.mark(D::CLOCK);
+            }
             return Ok(DebugOutcome::PlayerChanged { country: None });
         }
         AdvanceDays { days } if days <= MAX_ADVANCE_DAYS => return Ok(advance(ctx, days)),
@@ -452,7 +459,10 @@ pub fn execute_debug(
                 .treasury()
                 .checked_add(amount)
                 .ok_or(DebugError::InvalidArgument("amount"))?;
-            finances.refund(amount);
+            if amount != Money::ZERO {
+                finances.refund(amount);
+                world.change_log.country(D::TREASURY, &tag);
+            }
             DebugOutcome::Applied
         }
         AddPower {
@@ -464,7 +474,11 @@ pub fn execute_debug(
             let pool = &mut world.country_mut(&tag).unwrap().monarch_power;
             let cap = i64::from(pool.cap);
             let points = pool.points_mut(kind);
-            *points = (i64::from(*points) + i64::from(amount)).clamp(0, cap) as u32;
+            let next = (i64::from(*points) + i64::from(amount)).clamp(0, cap) as u32;
+            if *points != next {
+                *points = next;
+                world.change_log.country(D::MONARCH_PWR, &tag);
+            }
             DebugOutcome::Applied
         }
         AddManpower {
@@ -474,8 +488,12 @@ pub fn execute_debug(
             let tag = country(world, tag.as_deref())?;
             let capacity = world.country_manpower(&tag).unwrap().capacity;
             let pool = world.country_mut(&tag).unwrap().manpower.as_mut().unwrap();
-            pool.available = (i128::from(pool.available) + i128::from(amount))
+            let next = (i128::from(pool.available) + i128::from(amount))
                 .clamp(0, i128::from(capacity)) as u64;
+            if pool.available != next {
+                pool.available = next;
+                world.change_log.country(D::MANPOWER, &tag);
+            }
             DebugOutcome::Applied
         }
         SetStability {
@@ -486,7 +504,13 @@ pub fn execute_debug(
                 return Err(DebugError::InvalidArgument("stability"));
             }
             let tag = country(world, tag.as_deref())?;
-            world.country_mut(&tag).unwrap().stability = value;
+            let country = world.country_mut(&tag).unwrap();
+            if country.stability != value {
+                country.stability = value;
+                world
+                    .change_log
+                    .country(D::MONARCH_PWR | D::TREASURY | D::MODIFIERS, &tag);
+            }
             DebugOutcome::Applied
         }
         OwnProvince {

@@ -20,6 +20,8 @@ mod river_field;
 mod save;
 mod session;
 mod terrain_textures;
+mod tooltip;
+mod ui_bridge;
 
 use godot::prelude::*;
 

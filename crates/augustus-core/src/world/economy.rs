@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use std::collections::BTreeMap;
 
 use crate::{
@@ -255,6 +257,7 @@ impl World {
         let budgets = self.annual_budgets(&self.land_force_limits());
         for (tag, country) in &mut self.countries {
             country.finances.settle(budgets[tag], date);
+            self.change_log.country(D::TREASURY, tag);
         }
         budgets
     }
@@ -271,7 +274,11 @@ impl World {
         if ratio_permille > 1_000 {
             return Err(EconomyError::InvalidMaintenanceRatio { ratio_permille });
         }
-        country.finances.army_maintenance_permille = ratio_permille;
+        if country.finances.army_maintenance_permille != ratio_permille {
+            country.finances.army_maintenance_permille = ratio_permille;
+            self.change_log
+                .country(D::TREASURY | D::MILITARY | D::MODIFIERS, tag);
+        }
         self.clamp_country_army_morale(tag);
         Ok(())
     }

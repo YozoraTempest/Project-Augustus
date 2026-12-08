@@ -17,16 +17,21 @@ use augustus_core::{
 };
 use augustus_eu4::world::{OpeningWorld, START_DATE};
 use godot::{
-    classes::{Image, ImageTexture, image::Format},
+    classes::{Engine, Image, ImageTexture, image::Format},
     prelude::*,
 };
 
 use crate::error_text::BridgeCommandError;
+use crate::tooltip;
+use crate::ui_bridge::{
+    RefreshPolicy, SliceKind, SliceScope, UiSubscriptionEngine, View, VirtualQuery, godot_encoding,
+};
 
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub(crate) struct AugustusSession {
     world: Option<OpeningWorld>,
+    ui_bridge: UiSubscriptionEngine,
     opening_state: Option<augustus_core::World>,
     map_colors_changed: bool,
     texture: Option<Gd<ImageTexture>>,
@@ -302,12 +307,15 @@ impl AugustusSession {
             ct.update(&colors);
         }
         self.committed_pixels = std::mem::take(&mut self.preview_pixels);
+        let revision = self.world_revision();
         if let Some(old) = self.world.replace(data.world) {
             self.recent_openings.push_back(old);
             if self.recent_openings.len() > 3 {
                 self.recent_openings.pop_front();
             }
         }
+        self.ui_bridge
+            .reset_world(revision, core_revision(self.world.as_ref()));
         self.country_render_ids = data.ids;
         self.opening_state = None;
         self.map_colors_changed = false;
@@ -318,11 +326,14 @@ impl AugustusSession {
     /// 结束本局并恢复选国初始状态，地形、纹理与安装目录继续由本会话持有。
     #[func]
     fn return_to_opening(&mut self) {
+        let revision = self.world_revision();
         if let (Some(world), Some(initial)) = (&mut self.world, self.opening_state.take()) {
             *world.state_mut() = initial;
         }
         self.player_country = None;
         self.simulation = None;
+        self.ui_bridge
+            .reset_world(revision, core_revision(self.world.as_ref()));
         self.army_marker_fp.clear();
         if self.map_colors_changed {
             self.refresh_owner_texture();
@@ -378,10 +389,181 @@ impl AugustusSession {
         if summary.provinces == 0 {
             return "只能选择开局时拥有领土的国家".into();
         }
+        let revision = self.world_revision();
         self.opening_state = Some(world.state().clone());
         self.player_country = Some(tag);
         self.simulation = Some(Simulation::new(world.start_date()));
+        self.ui_bridge
+            .reset_world(revision, core_revision(self.world.as_ref()));
         GString::new()
+    }
+
+    #[func]
+    fn subscribe_slice(
+        &mut self,
+        sub_id: GString,
+        scope: GString,
+        slice: GString,
+        policy: GString,
+        query: VarDictionary,
+    ) -> bool {
+        let (Some(scope), Some(slice), Some(policy)) = (
+            SliceScope::parse(&scope.to_string()),
+            SliceKind::parse(&slice.to_string()),
+            RefreshPolicy::parse(&policy.to_string()),
+        ) else {
+            return false;
+        };
+        self.ui_bridge.subscribe_slice(
+            sub_id.to_string(),
+            scope,
+            slice,
+            policy,
+            godot_encoding::decode_query(&query),
+        )
+    }
+
+    #[func]
+    fn set_subscription_active(&mut self, sub_id: GString, active: bool) {
+        self.ui_bridge
+            .set_subscription_active(&sub_id.to_string(), active);
+    }
+
+    #[func]
+    fn rebind_subscription(
+        &mut self,
+        sub_id: GString,
+        new_scope: GString,
+        query: VarDictionary,
+    ) -> bool {
+        SliceScope::parse(&new_scope.to_string()).is_some_and(|scope| {
+            self.ui_bridge.rebind_subscription(
+                &sub_id.to_string(),
+                scope,
+                godot_encoding::decode_query(&query),
+            )
+        })
+    }
+
+    #[func]
+    fn unsubscribe_slice(&mut self, sub_id: GString) {
+        self.ui_bridge.unsubscribe_slice(&sub_id.to_string());
+    }
+
+    #[func]
+    fn poll_ui_patches(&mut self, since_rev: i64, now_msec: i64) -> VarDictionary {
+        let change = self.take_projection_changes();
+        let opening = self.world.as_ref();
+        let province_name =
+            |id: u32| opening.map_or_else(|| id.to_string(), |world| world.province_name(id));
+        let view = projection_view(
+            opening,
+            self.simulation.as_ref(),
+            self.player_country.as_deref(),
+            &province_name,
+        );
+        if let Some(change) = change {
+            self.ui_bridge.observe(&view, change);
+        }
+        godot_encoding::batch(self.ui_bridge.poll_ui_patches(
+            &view,
+            u64::try_from(since_rev).ok(),
+            now_msec.max(0) as u64,
+            Engine::singleton().get_process_frames(),
+        ))
+    }
+
+    #[func]
+    fn query_virtual_slice(
+        &mut self,
+        slice: GString,
+        sort_by: GString,
+        ascending: bool,
+        filter_text: GString,
+        start: i64,
+        count: i64,
+    ) -> VarDictionary {
+        let Some(slice) = SliceKind::parse(&slice.to_string()) else {
+            return VarDictionary::new();
+        };
+        let change = self.take_projection_changes();
+        let opening = self.world.as_ref();
+        let province_name =
+            |id: u32| opening.map_or_else(|| id.to_string(), |world| world.province_name(id));
+        let view = projection_view(
+            opening,
+            self.simulation.as_ref(),
+            self.player_country.as_deref(),
+            &province_name,
+        );
+        if let Some(change) = change {
+            self.ui_bridge.observe(&view, change);
+        }
+        let query = VirtualQuery {
+            sort_by: sort_by.to_string(),
+            ascending,
+            filter_text: filter_text.to_string(),
+            start: godot_encoding::window_arg(start),
+            count: godot_encoding::window_arg(count),
+        };
+        godot_encoding::page(
+            self.ui_bridge.query_virtual_slice(&view, slice, &query),
+            self.world_revision(),
+        )
+    }
+
+    #[func]
+    fn get_tooltip(&self, tooltip_id: GString, scope_args: VarDictionary) -> VarDictionary {
+        let string_arg = |key: &str| {
+            scope_args
+                .get(key)
+                .and_then(|value| value.try_to::<GString>().ok())
+                .map(|value| value.to_string())
+        };
+        let scope = string_arg("scope").and_then(|value| SliceScope::parse(&value));
+        let tag = string_arg("country").or_else(|| string_arg("country_tag"));
+        let country = match &scope {
+            Some(SliceScope::Country(tag)) => Some(tag.as_str()),
+            _ => tag.as_deref().or(self.player_country.as_deref()),
+        };
+        let province = match scope {
+            Some(SliceScope::Province(id)) => Some(id),
+            _ => scope_args
+                .get("province_id")
+                .or_else(|| scope_args.get("province"))
+                .and_then(|value| value.try_to::<i64>().ok())
+                .and_then(|value| u32::try_from(value).ok()),
+        };
+        let opening = self.world.as_ref();
+        let date = self.simulation.as_ref().map_or_else(
+            || {
+                opening.map_or_else(
+                    || GameDate::new(1444, 11, 11).unwrap(),
+                    OpeningWorld::start_date,
+                )
+            },
+            |simulation| simulation.clock().date(),
+        );
+        tooltip::godot_encoding::document(tooltip::get_tooltip(
+            &tooltip_id.to_string(),
+            opening.map(OpeningWorld::state),
+            country,
+            province,
+            date,
+        ))
+    }
+
+    #[func]
+    fn get_world_revision(&self) -> i64 {
+        self.world_revision() as i64
+    }
+
+    #[func]
+    fn ui_bridge_stats(&self) -> VarDictionary {
+        godot_encoding::stats(
+            self.ui_bridge
+                .ui_bridge_stats(core_revision(self.world.as_ref())),
+        )
     }
 
     /// 日期、暂停与倍速都来自同一个核心时钟，界面只读取结果。
@@ -400,8 +582,11 @@ impl AugustusSession {
 
     #[func]
     fn set_game_paused(&mut self, paused: bool) {
-        if let Some(simulation) = &mut self.simulation {
+        if let Some(simulation) = &mut self.simulation
+            && simulation.clock().is_paused() != paused
+        {
             simulation.set_paused(paused);
+            self.ui_bridge.clock_changed();
         }
     }
 
@@ -416,7 +601,10 @@ impl AugustusSession {
         let Some(simulation) = &mut self.simulation else {
             return "请先开始游戏".into();
         };
-        simulation.set_speed(speed);
+        if simulation.clock().speed() != speed {
+            simulation.set_speed(speed);
+            self.ui_bridge.clock_changed();
+        }
         GString::new()
     }
 
@@ -1363,6 +1551,17 @@ impl AugustusSession {
             .map_or_else(VarDictionary::new, |details| details.shader_parameters())
     }
 
+    fn world_revision(&self) -> u64 {
+        self.ui_bridge.revision(core_revision(self.world.as_ref()))
+    }
+
+    fn take_projection_changes(&mut self) -> Option<augustus_core::WorldChangeLog> {
+        let world = self.world.as_mut()?.state_mut();
+        self.ui_bridge
+            .has_unobserved_changes(world.change_log().revision)
+            .then(|| world.take_change_log())
+    }
+
     fn restore_saved_game(&mut self, path: &Path) -> Result<(), String> {
         let save = crate::save::SaveFile::read(path)?;
         let mut world = OpeningWorld::load_at(&save.game_directory, &save.opening_date.to_string())
@@ -1447,7 +1646,10 @@ impl AugustusSession {
         self.committed_pixels.clear();
         self.preview_pixels.clear();
         self.preview_owners.clear();
+        let revision = self.world_revision();
         self.world = Some(world);
+        self.ui_bridge
+            .reset_world(revision, core_revision(self.world.as_ref()));
         self.opening_state = None;
         self.map_colors_changed = false;
         self.texture = Some(texture);
@@ -1513,6 +1715,37 @@ impl AugustusSession {
         let height = i32::try_from(summary.height).ok()?;
         let bytes = PackedByteArray::from(political_colors(world).as_slice());
         Image::create_from_data(width, height, false, Format::RGBA8, &bytes)
+    }
+}
+
+fn core_revision(world: Option<&OpeningWorld>) -> u64 {
+    world.map_or(0, |world| world.state().change_log().revision)
+}
+
+fn projection_view<'a>(
+    opening: Option<&'a OpeningWorld>,
+    simulation: Option<&'a Simulation>,
+    player: Option<&'a str>,
+    province_name: &'a dyn Fn(u32) -> String,
+) -> View<'a> {
+    let clock = simulation.map(Simulation::clock);
+    View {
+        world: opening.map(OpeningWorld::state),
+        player,
+        date: clock.map_or_else(
+            || {
+                opening.map_or_else(
+                    || GameDate::new(1444, 11, 11).unwrap(),
+                    OpeningWorld::start_date,
+                )
+            },
+            |clock| clock.date(),
+        ),
+        paused: clock.is_none_or(|clock| clock.is_paused()),
+        speed: clock.map_or(1, |clock| clock.speed().multiplier()),
+        started: simulation.is_some(),
+        manual_advance_revision: simulation.and_then(Simulation::manual_advance_revision),
+        province_name,
     }
 }
 

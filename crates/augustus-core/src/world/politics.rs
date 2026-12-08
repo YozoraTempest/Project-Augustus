@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use std::collections::BTreeSet;
 
 use crate::{
@@ -22,7 +24,8 @@ impl World {
         use MonarchPowerKind::{Adm, Dip, Mil};
 
         let rules = &self.politics_rules;
-        for country in self.countries.values_mut() {
+        for (tag, country) in &mut self.countries {
+            let prior = country.monarch_power.clone();
             let fallback = rules.fallback_ruler_skill;
             let (adm, dip, mil) = country
                 .monarch
@@ -34,6 +37,9 @@ impl World {
                 country
                     .monarch_power
                     .gain(kind, rules.base_monthly_power.saturating_add(skill));
+            }
+            if country.monarch_power != prior {
+                self.change_log.country(D::MONARCH_PWR, tag);
             }
         }
         let at_war: BTreeSet<_> = self
@@ -49,6 +55,7 @@ impl World {
             let Some(owner) = &province.owner else {
                 continue;
             };
+            let before = province.local_autonomy_milli;
             if self.countries[owner].capital == Some(*id) {
                 province.local_autonomy_milli = 0;
             } else if !at_war.contains(owner) {
@@ -59,6 +66,13 @@ impl World {
                         .saturating_sub(rules.autonomy_peace_decay_milli)
                         .max(floor);
                 }
+            }
+            if before != province.local_autonomy_milli {
+                self.change_log.province(
+                    D::PROVINCE_ECO | D::TREASURY | D::MANPOWER | D::MODIFIERS,
+                    *id,
+                    Some(owner),
+                );
             }
         }
     }
@@ -201,6 +215,7 @@ impl World {
 
     pub(crate) fn set_province_core(&mut self, id: u32, tag: &str, has_core: bool) {
         let province = self.provinces.get_mut(&id).unwrap();
+        let had_project = province.coring.is_some();
         let changed = if has_core {
             if province
                 .coring
@@ -213,7 +228,19 @@ impl World {
         } else {
             province.cores.remove(tag)
         };
-        if changed && province.owner.as_deref() == Some(tag) {
+        let owner_core_changed = changed && province.owner.as_deref() == Some(tag);
+        if changed || had_project != province.coring.is_some() {
+            let mut domains = D::PROVINCE_ECO | D::MODIFIERS;
+            if owner_core_changed {
+                domains.insert(D::MANPOWER | D::TREASURY);
+            }
+            self.change_log
+                .province(domains, id, province.owner.as_deref());
+            if province.owner.as_deref() != Some(tag) {
+                self.change_log.country(domains, tag);
+            }
+        }
+        if owner_core_changed {
             self.reindex_owned_land();
         }
     }
@@ -247,6 +274,11 @@ impl World {
                 country: project.country.clone(),
                 province: id,
             });
+            self.change_log.province(
+                D::PROVINCE_ECO | D::MODIFIERS | D::MANPOWER | D::TREASURY,
+                id,
+                Some(&project.country),
+            );
             province.cores.insert(project.country);
         }
     }

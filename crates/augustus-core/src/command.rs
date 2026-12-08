@@ -158,9 +158,12 @@ impl World {
         date: GameDate,
         sink: Option<&mut EventSink>,
     ) -> Result<CommandOutcome, CommandError> {
+        use crate::DirtyDomains as D;
         match command {
             Command::BoostStability { country } => {
                 self.boost_stability(&country)?;
+                self.change_log
+                    .country(D::MONARCH_PWR | D::TREASURY | D::MODIFIERS, &country);
                 emit(sink, date, || {
                     let to = self.country(&country).unwrap().stability;
                     EventKind::StabilityChanged {
@@ -171,38 +174,60 @@ impl World {
                 });
                 Ok(CommandOutcome::Applied)
             }
-            Command::StartCoring { country, province } => self
-                .start_coring(&country, province, date)
-                .map(|()| CommandOutcome::Applied)
-                .map_err(CommandError::from),
-            Command::CancelCoring { country, province } => self
-                .cancel_coring(&country, province, date)
-                .map(|_| CommandOutcome::Applied)
-                .map_err(CommandError::from),
+            Command::StartCoring { country, province } => {
+                self.start_coring(&country, province, date)?;
+                self.change_log.province(
+                    D::MONARCH_PWR | D::PROVINCE_ECO,
+                    province,
+                    Some(&country),
+                );
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelCoring { country, province } => {
+                self.cancel_coring(&country, province, date)?;
+                self.change_log.province(
+                    D::MONARCH_PWR | D::PROVINCE_ECO,
+                    province,
+                    Some(&country),
+                );
+                Ok(CommandOutcome::Applied)
+            }
             Command::ChangeAutonomy {
                 country,
                 province,
                 action,
-            } => self
-                .change_autonomy(&country, province, action, date)
-                .map(|()| CommandOutcome::Applied)
-                .map_err(CommandError::from),
+            } => {
+                self.change_autonomy(&country, province, action, date)?;
+                self.change_log.province(
+                    D::PROVINCE_ECO | D::MANPOWER | D::TREASURY | D::MODIFIERS,
+                    province,
+                    Some(&country),
+                );
+                Ok(CommandOutcome::Applied)
+            }
             Command::StartConstruction {
                 country,
                 province,
                 building,
-            } => self
-                .start_construction(&country, province, &building, date)
-                .map(|()| CommandOutcome::Applied)
-                .map_err(CommandError::from),
+            } => {
+                self.start_construction(&country, province, &building, date)?;
+                self.change_log
+                    .province(D::CONSTRUCTION | D::TREASURY, province, Some(&country));
+                Ok(CommandOutcome::Applied)
+            }
             Command::StartRecruitment {
                 country,
                 province,
                 kind,
-            } => self
-                .start_recruitment(&country, province, kind, date)
-                .map(|()| CommandOutcome::Applied)
-                .map_err(CommandError::from),
+            } => {
+                self.start_recruitment(&country, province, kind, date)?;
+                self.change_log.province(
+                    D::MILITARY | D::TREASURY | D::MANPOWER,
+                    province,
+                    Some(&country),
+                );
+                Ok(CommandOutcome::Applied)
+            }
             Command::CancelRecruitment {
                 country,
                 province,
@@ -210,46 +235,59 @@ impl World {
             } => {
                 let order_id = u32::try_from(order_id)
                     .map_err(|_| CommandError::Recruitment(RecruitmentError::UnknownOrder))?;
-                self.cancel_recruitment(&country, province, order_id, date)
-                    .map(|_| CommandOutcome::Applied)
-                    .map_err(CommandError::from)
+                self.cancel_recruitment(&country, province, order_id, date)?;
+                self.change_log.province(
+                    D::MILITARY | D::TREASURY | D::MANPOWER,
+                    province,
+                    Some(&country),
+                );
+                Ok(CommandOutcome::Applied)
             }
             Command::MoveArmy {
                 country,
                 army_id,
                 destination,
-            } => self
-                .move_army(&country, army_id, destination, date)
-                .map(|()| CommandOutcome::Applied)
-                .map_err(CommandError::from),
-            Command::StopArmy { country, army_id } => self
-                .stop_army(&country, army_id)
-                .map(|()| CommandOutcome::Applied)
-                .map_err(CommandError::from),
-            Command::RetreatArmy { country, army_id } => self
-                .retreat_from_battle(&country, army_id, date)
-                .map(|()| CommandOutcome::Applied)
-                .map_err(CommandError::from),
+            } => {
+                self.move_army(&country, army_id, destination, date)?;
+                self.change_log.army(D::MILITARY, army_id, &country);
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StopArmy { country, army_id } => {
+                self.stop_army(&country, army_id)?;
+                self.change_log.army(D::MILITARY, army_id, &country);
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RetreatArmy { country, army_id } => {
+                self.retreat_from_battle(&country, army_id, date)?;
+                self.change_log.army(D::MILITARY, army_id, &country);
+                Ok(CommandOutcome::Applied)
+            }
             Command::MergeArmies {
                 country,
                 target,
                 sources,
-            } => self
-                .merge_armies(&country, target, &sources)
-                .map(|()| CommandOutcome::Applied)
-                .map_err(CommandError::from),
+            } => {
+                self.merge_armies(&country, target, &sources)?;
+                self.change_log.army(D::MILITARY, target, &country);
+                self.change_log.armies.extend(sources);
+                Ok(CommandOutcome::Applied)
+            }
             Command::SplitArmy {
                 country,
                 army_id,
                 count,
-            } => self
-                .split_army(&country, army_id, count)
-                .map(|new_army_id| CommandOutcome::ArmySplit { new_army_id })
-                .map_err(CommandError::from),
-            Command::DisbandArmy { country, army_id } => self
-                .disband_army(&country, army_id)
-                .map(|_| CommandOutcome::Applied)
-                .map_err(CommandError::from),
+            } => {
+                let new_army_id = self.split_army(&country, army_id, count)?;
+                self.change_log.army(D::MILITARY, army_id, &country);
+                self.change_log.armies.insert(new_army_id);
+                Ok(CommandOutcome::ArmySplit { new_army_id })
+            }
+            Command::DisbandArmy { country, army_id } => {
+                self.disband_army(&country, army_id)?;
+                self.change_log
+                    .army(D::MILITARY | D::TREASURY, army_id, &country);
+                Ok(CommandOutcome::Applied)
+            }
             Command::DeclareWar { attacker, defender } => {
                 let war_id = self.declare_war(&attacker, &defender, date)?;
                 emit(sink, date, || EventKind::WarDeclared {
@@ -276,6 +314,7 @@ impl World {
             }
             Command::TakeLoan { country } => {
                 let loan_id = self.take_loan(&country, date)?;
+                self.change_log.country(D::TREASURY, &country);
                 emit(sink, date, || EventKind::LoanTaken {
                     country,
                     loan_id,
@@ -285,6 +324,7 @@ impl World {
             }
             Command::RepayLoan { country, loan_id } => {
                 self.repay_loan(&country, loan_id)?;
+                self.change_log.country(D::TREASURY, &country);
                 emit(sink, date, || EventKind::LoanRepaid { country, loan_id });
                 Ok(CommandOutcome::Applied)
             }

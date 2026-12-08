@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use std::collections::BTreeSet;
 
 use crate::{GameDate, SaveError, War, WarError, WarState};
@@ -79,6 +81,10 @@ impl World {
         started_on: GameDate,
     ) -> Result<u32, WarError> {
         self.declaration_error(attacker, defender, started_on)?;
+        for country in [attacker, defender] {
+            self.change_log
+                .country(D::DIPLOMACY | D::MODIFIERS, country);
+        }
         Ok(self.war_state.insert(attacker, defender, started_on))
     }
 
@@ -92,6 +98,10 @@ impl World {
         self.war_state
             .truces
             .retain(|truce| !truce.binds(attacker, defender));
+        for country in [attacker, defender] {
+            self.change_log
+                .country(D::DIPLOMACY | D::MODIFIERS, country);
+        }
         Ok(self.war_state.insert(attacker, defender, date))
     }
 

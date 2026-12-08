@@ -7,6 +7,7 @@ mod combat;
 mod command;
 mod country;
 pub mod debug;
+mod dirty;
 mod economy;
 pub mod events;
 mod loan;
@@ -34,6 +35,7 @@ pub use combat::{
 pub use country::{Country, CourtPerson};
 
 pub use command::{Command, CommandError, CommandOutcome};
+pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
 pub use events::{EventKind, EventSink, EventType, SimulationEvent};
 pub use loan::{BankruptcyState, EconomyError, EconomyRules, Loan};

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use std::collections::BTreeMap;
 
 use crate::{ManpowerPool, ManpowerSummary, Money, ProvinceKind, WorldError};
@@ -40,11 +42,12 @@ impl World {
     pub(crate) fn recover_monthly_manpower(&mut self) {
         let capacities = self.manpower_capacities();
         for (tag, country) in &mut self.countries {
-            country
-                .manpower
-                .as_mut()
-                .expect("core_text")
-                .recover(capacities[tag], &self.military_rules.manpower);
+            let pool = country.manpower.as_mut().expect("core_text");
+            let before = pool.available;
+            pool.recover(capacities[tag], &self.military_rules.manpower);
+            if before != pool.available {
+                self.change_log.country(D::MANPOWER, tag);
+            }
         }
     }
 

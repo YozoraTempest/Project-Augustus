@@ -5,6 +5,7 @@
 //! 将领、地形、渡河、火炮后排、堡垒区域和国家骑兵比例都还没有独立系统。
 //! 这些入口保留中性输入，不用另一套固定公式代替已经支持的步骑规则。
 
+use crate::DirtyDomains as D;
 use std::collections::{BTreeSet, VecDeque};
 
 use crate::combat::{
@@ -520,10 +521,16 @@ impl World {
         let Some(army) = self.military.armies.get_mut(&id) else {
             return;
         };
+        let mut changed = false;
         for regiment in &mut army.regiments {
             let current = i64::from(regiment.effective_morale(max));
             let next = recovered_morale(current, i64::from(max), 1_000, rate);
-            regiment.morale = u32::try_from(next).unwrap_or(max).min(max);
+            let next = u32::try_from(next).unwrap_or(max).min(max);
+            changed |= regiment.morale != next;
+            regiment.morale = next;
+        }
+        if changed {
+            self.change_log.army(D::MILITARY, id, &army.country);
         }
     }
 
@@ -660,6 +667,7 @@ impl World {
                 continue;
             };
             joined += army.strength();
+            self.change_log.army(D::MILITARY, army_id, &army.country);
             army.battle_id = Some(battle_id);
             army.movement = None;
         }
@@ -706,6 +714,7 @@ impl World {
                 battle_side.joined_strength += joined;
             }
             let army = self.military.armies.get_mut(&army_id).expect("core_text");
+            self.change_log.army(D::MILITARY, army_id, &army.country);
             army.battle_id = Some(battle_id);
             army.movement = None;
         }
@@ -772,6 +781,17 @@ impl World {
         true
     }
 
+    fn record_battle_change(&mut self, battle_id: u32) {
+        let battle = &self.military.battles[&battle_id];
+        self.change_log
+            .province(D::MILITARY, battle.province(), None);
+        for id in battle.side_armies(0).iter().chain(battle.side_armies(1)) {
+            if let Some(army) = self.military.armies.get(id) {
+                self.change_log.army(D::MILITARY, *id, &army.country);
+            }
+        }
+    }
+
     fn resolve_existing(&mut self, battle_id: u32, date: GameDate, sink: Option<&mut EventSink>) {
         if !self.military.battles.contains_key(&battle_id) {
             return;
@@ -808,6 +828,7 @@ impl World {
             );
             return;
         }
+        self.record_battle_change(battle_id);
         self.fight_day(battle_id, date, sink);
     }
 
@@ -1400,6 +1421,7 @@ impl World {
         if !self.military.battles.contains_key(&battle_id) {
             return;
         }
+        self.record_battle_change(battle_id);
         if let Some(loser) = outcome.loser() {
             self.apply_winner_floor(battle_id, usize::from(1 - loser));
         }
@@ -1773,6 +1795,8 @@ impl World {
         let Some(army) = self.military.armies.remove(&army_id) else {
             return;
         };
+        self.change_log
+            .army(D::MILITARY | D::TREASURY, army_id, &army.country);
         if !refund {
             return;
         }
@@ -1787,6 +1811,7 @@ impl World {
         if men <= 0 {
             return;
         }
+        self.change_log.country(D::MANPOWER, &army.country);
         if let Some(pool) = self
             .countries
             .get_mut(&army.country)
@@ -1943,9 +1968,11 @@ impl World {
         date: GameDate,
         sink: Option<&mut EventSink>,
     ) {
-        let Some(battle) = self.military.battles.remove(&battle_id) else {
+        if !self.military.battles.contains_key(&battle_id) {
             return;
-        };
+        }
+        self.record_battle_change(battle_id);
+        let battle = self.military.battles.remove(&battle_id).expect("core_text");
         emit(sink, date, || EventKind::BattleEnded {
             battle_id,
             province: battle.province(),
