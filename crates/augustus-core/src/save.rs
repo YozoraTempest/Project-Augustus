@@ -572,6 +572,74 @@ pub(crate) mod codec_tests {
     }
 
     #[test]
+    fn active_bankruptcy_survives_v2_restore_and_expires_on_schedule() {
+        use crate::{Command, Simulation};
+        let mut world = content();
+        let opening = envelope().opening_date;
+        let simulation = Simulation::new(opening);
+        for command in [
+            Command::TakeLoan {
+                country: "AAA".into(),
+            },
+            Command::DeclareBankruptcy {
+                country: "AAA".into(),
+            },
+        ] {
+            world.execute(command, opening).unwrap();
+        }
+        let until = world
+            .country("AAA")
+            .unwrap()
+            .finances
+            .bankrupt_until()
+            .unwrap();
+        let bytes = SaveCodec::encode_json(&capture(&world, &simulation)).unwrap();
+        let mut restored = SaveCodec::decode_json(&bytes)
+            .unwrap()
+            .game
+            .restore(&content())
+            .unwrap();
+        assert_eq!(
+            restored
+                .world
+                .country("AAA")
+                .unwrap()
+                .finances
+                .bankrupt_until(),
+            Some(until)
+        );
+        assert_eq!(
+            bytes,
+            SaveCodec::encode_json(&capture(&restored.world, &restored.simulation)).unwrap()
+        );
+        let days = opening.days_until(until) as u32;
+        restored
+            .simulation
+            .advance_days(&mut restored.world, days - 1, None);
+        assert_eq!(
+            restored
+                .world
+                .country("AAA")
+                .unwrap()
+                .finances
+                .bankrupt_until(),
+            Some(until)
+        );
+        restored
+            .simulation
+            .advance_days(&mut restored.world, 1, None);
+        assert_eq!(
+            restored
+                .world
+                .country("AAA")
+                .unwrap()
+                .finances
+                .bankrupt_until(),
+            None
+        );
+    }
+
+    #[test]
     fn rejects_duplicate_loans_and_expired_bankruptcy() {
         use crate::{Command, SaveError, WorldError};
         let mut world = content();
