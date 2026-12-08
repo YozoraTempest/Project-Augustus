@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-use crate::{Construction, Money};
+use crate::{AutonomyAction, Construction, Coring, GameDate, Money};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +26,17 @@ pub struct Province {
     pub development: Development,
     pub buildings: BTreeSet<String>,
     pub construction: Option<Construction>,
+    #[serde(default)]
+    pub cores: BTreeSet<String>,
+    #[serde(default)]
+    pub coring: Option<Coring>,
+    /// 储存自治度。实际产出按首都规则和非核心下限计算。
+    #[serde(default)]
+    pub local_autonomy_milli: u32,
+    #[serde(default)]
+    pub autonomy_changed_until: Option<GameDate>,
+    #[serde(default)]
+    pub(crate) autonomy_action: Option<AutonomyAction>,
     /// 无要塞占领进度。旧档没有该字段时视为没有进行中的占领。
     #[serde(default)]
     pub occupation: Option<OccupationProgress>,
@@ -111,6 +122,11 @@ impl Province {
             development: Development::default(),
             buildings: BTreeSet::new(),
             construction: None,
+            cores: BTreeSet::new(),
+            coring: None,
+            local_autonomy_milli: 0,
+            autonomy_changed_until: None,
+            autonomy_action: None,
             occupation: None,
             garrison: None,
             fort_mothballed: false,

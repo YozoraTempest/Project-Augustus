@@ -13,6 +13,7 @@ pub(crate) fn command(error: &CommandError) -> String {
         CommandError::Organization(error) => organization(error),
         CommandError::War(error) => war(error),
         CommandError::Peace(error) => peace(error),
+        CommandError::Politics(error) => error.to_string(),
     }
 }
 

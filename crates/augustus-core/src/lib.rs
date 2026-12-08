@@ -13,6 +13,7 @@ mod modifier;
 mod movement;
 mod organization;
 mod peace;
+mod politics;
 mod province;
 mod save;
 mod simulation;
@@ -44,6 +45,10 @@ pub use movement::{ArmyMovement, LandConnection, MovementError, MovementLeg};
 pub use organization::{ArmyDisbandQuote, ArmyOrganizationError};
 pub use peace::{
     PeaceError, PeaceQuote, PeaceSheet, ProvinceCost, WarScoreView, format_warscore_milli,
+};
+pub use politics::{
+    AutonomyAction, Coring, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, MonarchPowerKind,
+    MonarchPowerPool, NON_CORE_AUTONOMY_MILLI, PoliticsError, PoliticsRules,
 };
 pub use province::{
     Development, OCCUPATION_PHASE_DAYS, OccupationProgress, Province, ProvinceKind, SiegeProgress,

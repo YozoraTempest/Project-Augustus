@@ -440,6 +440,7 @@ mod tests {
         for province in [&mut first, &mut second] {
             province.owner = Some("AAA".to_owned());
             province.controller = Some("AAA".to_owned());
+            province.cores.insert("AAA".to_owned());
             province.development = Development {
                 tax: Some(1),
                 production: Some(1),

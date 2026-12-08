@@ -260,6 +260,7 @@ mod tests {
         let mut province = Province::new(ProvinceKind::Land);
         province.owner = Some(owner.to_owned());
         province.controller = Some(owner.to_owned());
+        province.cores.insert(owner.to_owned());
         province.development = Development {
             tax: Some(tax),
             production: Some(1),

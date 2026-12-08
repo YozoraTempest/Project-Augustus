@@ -12,6 +12,7 @@ mod movement;
 mod occupation;
 mod organization;
 mod peace;
+mod politics;
 mod recruitment_cancellation;
 mod reinforcement;
 mod saved_state;
@@ -24,10 +25,12 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::{
     BuildingDefinition, Country, LandConnection, MilitaryRules, MilitaryState, ModifierAccumulator,
-    ModifierBreakdown, ModifierKey, Money, OCCUPATION_PHASE_DAYS, Province, ProvinceKind, WarState,
+    ModifierBreakdown, ModifierKey, Money, OCCUPATION_PHASE_DAYS, PoliticsRules, Province,
+    ProvinceKind, WarState,
 };
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision};
+pub(crate) use saved_state::SavedProvinces;
 pub use supply::SupplyForecast;
 
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +69,12 @@ pub enum WorldError {
     InvalidOccupation { province: u32 },
     #[error("province {province} has invalid siege or garrison")]
     InvalidSiege { province: u32 },
+    #[error("country {0} has invalid stability")]
+    InvalidStability(String),
+    #[error("province {0} has invalid autonomy")]
+    InvalidAutonomy(u32),
+    #[error("province {0} has invalid coring")]
+    InvalidCoring(u32),
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +85,7 @@ pub struct World {
     active_provinces: BTreeSet<u32>,
     buildings: BTreeMap<String, BuildingDefinition>,
     military_rules: MilitaryRules,
+    politics_rules: PoliticsRules,
     military: MilitaryState,
     war_state: WarState,
     land_routes: BTreeMap<u32, BTreeMap<u32, u32>>,
@@ -291,15 +301,30 @@ impl World {
             active_provinces,
             buildings: definitions,
             military_rules,
+            politics_rules: PoliticsRules::default(),
             military: MilitaryState::default(),
             war_state: WarState::default(),
             land_routes,
             monument_garrison_permille,
             control_changed: false,
         };
+        world.reset_capital_autonomies();
         world.initialize_manpower()?;
         world.ensure_garrisons();
         Ok(world)
+    }
+
+    /// Replaces the scenario's politics rules and applies the configured cap to current pools.
+    pub fn with_politics_rules(mut self, rules: PoliticsRules) -> Self {
+        for country in self.countries.values_mut() {
+            let pool = &mut country.monarch_power;
+            pool.cap = rules.power_cap;
+            pool.adm = pool.adm.min(pool.cap);
+            pool.dip = pool.dip.min(pool.cap);
+            pool.mil = pool.mil.min(pool.cap);
+        }
+        self.politics_rules = rules;
+        self
     }
 
     pub fn countries(&self) -> &BTreeMap<String, Country> {
@@ -336,6 +361,12 @@ impl World {
         if key == ModifierKey::LocalTaxModifier {
             self.collect_building_tax_modifiers(province, &mut modifiers);
         }
+        if matches!(
+            key,
+            ModifierKey::LocalAutonomyEffect | ModifierKey::LocalManpowerModifier
+        ) {
+            self.collect_autonomy_modifiers(id, province, &mut modifiers);
+        }
         Some(finish_modifier_breakdown(key, modifiers))
     }
 
@@ -345,6 +376,7 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        self.collect_politics_country_modifiers(tag, key, modifiers);
         if key == ModifierKey::GarrisonSizeModifier {
             for (owner, entry) in siege::monument_garrison_modifiers(
                 &self.provinces,

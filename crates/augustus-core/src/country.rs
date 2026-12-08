@@ -2,7 +2,7 @@
 
 //! 国家实体的标识与状态，由 World 统一持有。
 
-use crate::{CountryFinances, CountryMilitary, ManpowerPool};
+use crate::{CountryFinances, CountryMilitary, ManpowerPool, MonarchPowerPool};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,6 +29,10 @@ pub struct Country {
     #[serde(default)]
     pub heir: Option<CourtPerson>,
     pub finances: CountryFinances,
+    #[serde(default)]
+    pub monarch_power: MonarchPowerPool,
+    #[serde(default)]
+    pub stability: i8,
     // 缺失表示尚未组成世界或来自旧版存档，由 World 根据领土初始化。
     #[serde(default)]
     pub(crate) manpower: Option<ManpowerPool>,
@@ -51,6 +55,8 @@ impl Country {
             monarch: None,
             heir: None,
             finances: CountryFinances::default(),
+            monarch_power: MonarchPowerPool::default(),
+            stability: 0,
             manpower: None,
             military: None,
         }

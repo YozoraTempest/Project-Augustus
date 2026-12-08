@@ -2,17 +2,73 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Country, GameDate, Province, ProvinceKind, SaveError};
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::{
+    Country, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, Province, ProvinceKind,
+    SaveError, WorldError,
+};
 
 use super::World;
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(transparent)]
+pub(crate) struct SavedProvinces {
+    by_id: BTreeMap<u32, Province>,
+    #[serde(skip)]
+    missing_cores: BTreeSet<u32>,
+}
+
+impl SavedProvinces {
+    pub(crate) fn capture(world: &World) -> Self {
+        Self {
+            by_id: world.provinces.clone(),
+            missing_cores: BTreeSet::new(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SavedProvinces {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct ProvinceWithOptionalCores {
+            #[serde(default)]
+            cores: Option<BTreeSet<String>>,
+            #[serde(flatten)]
+            province: Province,
+        }
+
+        let mut missing_cores = BTreeSet::new();
+        let by_id = BTreeMap::<u32, ProvinceWithOptionalCores>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(id, saved)| {
+                let mut province = saved.province;
+                if let Some(cores) = saved.cores {
+                    province.cores = cores;
+                } else {
+                    missing_cores.insert(id);
+                }
+                (id, province)
+            })
+            .collect();
+        Ok(Self {
+            by_id,
+            missing_cores,
+        })
+    }
+}
 
 impl World {
     pub(crate) fn restore_state(
         &self,
         countries: Vec<Country>,
-        provinces: BTreeMap<u32, Province>,
+        saved_provinces: SavedProvinces,
         date: GameDate,
     ) -> Result<Self, SaveError> {
+        let SavedProvinces {
+            by_id: mut provinces,
+            missing_cores,
+        } = saved_provinces;
         let tags: BTreeSet<_> = countries.iter().map(Country::tag).collect();
         if tags != self.countries.keys().map(String::as_str).collect()
             || !provinces.keys().eq(self.provinces.keys())
@@ -22,12 +78,36 @@ impl World {
         {
             return Err(SaveError::IncompatibleContent);
         }
-        let mut provinces = provinces;
+        for country in &countries {
+            if !(MIN_STABILITY..=MAX_STABILITY).contains(&country.stability) {
+                return Err(WorldError::InvalidStability(country.tag().into()).into());
+            }
+        }
         for (id, province) in &mut provinces {
+            // A pre-politics v1 save has no cores field. An explicitly empty set is meaningful.
+            if missing_cores.contains(id) {
+                province.cores.clone_from(&self.provinces[id].cores);
+            }
+            if province.local_autonomy_milli > MAX_AUTONOMY_MILLI
+                || (province.autonomy_action.is_some() && province.autonomy_changed_until.is_none())
+            {
+                return Err(WorldError::InvalidAutonomy(*id).into());
+            }
+            if let Some(project) = &province.coring
+                && (!self.active_provinces.contains(id)
+                    || province.kind != ProvinceKind::Land
+                    || province.owner.as_deref() != Some(&project.country)
+                    || !tags.contains(project.country.as_str())
+                    || province.cores.contains(&project.country)
+                    || project.task.started_on > date
+                    || project.task.completes_on <= project.task.started_on)
+            {
+                return Err(WorldError::InvalidCoring(*id).into());
+            }
             // 地形是地图内容。旧档没有该字段，也不能让存档里的副本覆盖当前内容。
             province.terrain_supply = self.provinces[id].terrain_supply;
         }
-        let restored = Self::with_garrison_monuments(
+        let mut restored = Self::with_garrison_monuments(
             countries,
             provinces,
             self.active_provinces.iter().copied(),
@@ -36,6 +116,7 @@ impl World {
             self.land_connections(),
             self.monument_garrison_permille.clone(),
         )?;
+        restored.politics_rules = self.politics_rules.clone();
         for (&id, province) in &restored.provinces {
             if let Some(project) = &province.construction {
                 // 项目已扣过费用，只恢复状态，不能重新执行建造命令。

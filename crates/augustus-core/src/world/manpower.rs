@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{ManpowerPool, ManpowerSummary, ProvinceKind, WorldError};
+use crate::{ManpowerPool, ManpowerSummary, ModifierKey, Money, ProvinceKind, WorldError};
 
 use super::World;
 
@@ -62,8 +62,13 @@ impl World {
                 if landed.insert(tag) {
                     *capacity += rules.base_capacity;
                 }
-                *capacity += u64::from(province.development.manpower.expect("core_text"))
-                    * rules.per_development;
+                let base = Money::from(province.development.manpower.expect("core_text"))
+                    * Money::from(rules.per_development);
+                let modifiers = self
+                    .province_modifier_breakdown(*id, ModifierKey::LocalManpowerModifier)
+                    .expect("active province is defined");
+                let contribution = (base * modifiers.apply(Money::ONE, Money::ZERO)).floor();
+                *capacity += u64::try_from(contribution).unwrap_or(u64::MAX);
             }
         }
         capacities

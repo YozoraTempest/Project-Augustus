@@ -44,9 +44,7 @@ impl World {
     }
 
     pub fn province_annual_tax(&self, id: u32) -> Option<Money> {
-        let base_tax = self.province(id)?.annual_tax()?;
-        let modifiers = self.province_modifier_breakdown(id, ModifierKey::LocalTaxModifier)?;
-        Some(base_tax * modifiers.apply(Money::ONE, Money::MIN))
+        self.modified_annual_tax(id, self.province(id)?)
     }
 
     pub fn province_monthly_tax_after_building(&self, id: u32, building: &str) -> Option<Money> {
@@ -55,8 +53,19 @@ impl World {
         let mut completed = province.clone();
         completed.buildings.insert(definition.id.clone());
         remove_obsolete(&mut completed, &self.buildings);
-        let modifiers = self.building_tax_breakdown(&completed);
-        Some(completed.annual_tax()? * modifiers.apply(Money::ONE, Money::MIN) / Money::from(12))
+        Some(self.modified_annual_tax(id, &completed)? / Money::from(12))
+    }
+
+    fn modified_annual_tax(&self, id: u32, province: &Province) -> Option<Money> {
+        let base = province.annual_tax()?;
+        let local_tax = self.building_tax_breakdown(province);
+        let global_tax = self
+            .province_tax_country(id)
+            .and_then(|tag| self.country_modifier_breakdown(tag, ModifierKey::GlobalTaxModifier))
+            .unwrap_or_default();
+        let autonomy = self.province_modifier_breakdown(id, ModifierKey::LocalAutonomyEffect)?;
+        let tax_rate = Money::ONE + local_tax.flat_total + Money::new(global_tax.permille_total, 3);
+        Some(base * tax_rate * autonomy.apply(Money::ONE, Money::ZERO))
     }
 
     /// 预览和实际建造共用条件；界面禁用按钮不能替代核心层对命令的检查。
