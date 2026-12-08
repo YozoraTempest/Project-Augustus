@@ -1,0 +1,238 @@
+# SPDX-License-Identifier: GPL-3.0-only
+class_name UiListController
+extends RefCounted
+
+enum Mode { POOLED, GRID, VIRTUAL, OVERLAPPING }
+
+var mode: Mode
+var template: Control
+var _host: Container
+var _scroll: ScrollContainer
+var _cache: UiFontCache
+var _diagnostics: UiDiagnostics
+var _slot_name: String
+var _rows: Dictionary = {}
+var _pool := UiNodePool.new()
+var _top: Control
+var _bottom: Control
+var _total_count := 0
+var _row_height := 1.0
+var _overscan := 3
+var _fetch: Callable
+var _bind_row: Callable
+var _window := Vector2i(-1, -1)
+var _first_visible := 0
+var _overlap_spacing := 0
+var _list_spacing := 0
+
+func _init(host: Container, list_mode: Mode = Mode.POOLED, row_template: Control = null,
+		cache: UiFontCache = null, diagnostics: UiDiagnostics = null, slot_name := "") -> void:
+	_host = host
+	mode = list_mode
+	template = row_template
+	_cache = cache
+	_diagnostics = diagnostics
+	_slot_name = slot_name
+	if mode == Mode.OVERLAPPING:
+		_overlap_spacing = int(host.get_meta("spacing", host.get_theme_constant("separation")))
+		_host.resized.connect(_layout_overlap)
+	elif mode == Mode.VIRTUAL:
+		_scroll = host.get_parent() as ScrollContainer
+		_list_spacing = host.get_theme_constant("separation")
+		host.add_theme_constant_override("separation", 0)
+		_top = _spacer("TopSpacer")
+		_bottom = _spacer("BottomSpacer")
+		_scroll.get_v_scroll_bar().value_changed.connect(_on_scroll)
+		_scroll.resized.connect(_update_window)
+
+func bind_items(items: Array, key_field: String = "id", row_binder: Callable = Callable()) -> void:
+	var entries := {}
+	var capacity := UiBuilder.grid_capacity(_host) if mode == Mode.GRID else items.size()
+	for index in items.size():
+		if entries.size() >= capacity:
+			break
+		var item: Variant = items[index]
+		var key: Variant = index if key_field.is_empty() else (item.get(key_field) if item is Dictionary else null)
+		if key == null or entries.has(key):
+			if _diagnostics != null:
+				_diagnostics.skipped_binding(_slot_name)
+			continue
+		entries[key] = item
+	_reconcile(entries, row_binder)
+	if mode == Mode.OVERLAPPING:
+		_layout_overlap()
+
+func bind_virtual(total_count: int, row_height: float, range_fetcher: Callable, row_binder: Callable, overscan: int = 3) -> void:
+	_total_count = maxi(0, total_count)
+	_row_height = maxf(1.0, row_height)
+	_overscan = maxi(0, overscan)
+	_fetch = range_fetcher
+	_bind_row = row_binder
+	_window = Vector2i(-1, -1)
+	_update_window()
+
+func first_visible_index() -> int:
+	return _first_visible
+
+func pool_stats() -> Dictionary:
+	return {"active": _rows.size(), "pooled": _pool.available.size(), "total_created": _pool.total_created, "reused": _pool.reused}
+
+func dispose() -> void:
+	if is_instance_valid(_scroll) and is_instance_valid(_host):
+		_scroll.get_v_scroll_bar().value_changed.disconnect(_on_scroll)
+		_scroll.resized.disconnect(_update_window)
+		_host.add_theme_constant_override("separation", _list_spacing)
+	if is_instance_valid(_host) and mode == Mode.OVERLAPPING:
+		_host.resized.disconnect(_layout_overlap)
+	for entry: Dictionary in _rows.values():
+		if is_instance_valid(entry.row):
+			entry.row.free()
+	for spacer in [_top, _bottom]:
+		if is_instance_valid(spacer):
+			spacer.free()
+	_rows.clear()
+	_pool.clear()
+	_fetch = Callable()
+	_bind_row = Callable()
+	_host = null
+	_scroll = null
+
+func _reconcile(entries: Dictionary, binder: Callable) -> void:
+	for key: Variant in _rows.keys():
+		if not entries.has(key):
+			var row: Control = _rows[key].row
+			row.hide()
+			_host.remove_child(row)
+			_pool.recycle(row)
+			_rows.erase(key)
+	var arity := binder.get_argument_count() if binder.is_valid() else 0
+	var position := 1 if mode == Mode.VIRTUAL else 0
+	for key: Variant in entries:
+		var item: Variant = entries[key]
+		var version: Variant = item.get("_ver") if item is Dictionary else null
+		var is_new := not _rows.has(key)
+		var previous: Dictionary = _rows.get(key, {})
+		var row: Control = _checkout() if is_new else previous.row
+		if row.get_index() != position:
+			_host.move_child(row, position)
+		position += 1
+		if is_new or version == null or previous.version != version:
+			if arity == 3:
+				binder.call(row, item, key if mode == Mode.VIRTUAL else is_new)
+			elif arity == 2:
+				binder.call(row, item)
+		_rows[key] = {"row": row, "version": version}
+
+func _checkout() -> Control:
+	var row := _pool.take()
+	if row == null:
+		if template != null:
+			row = template.duplicate(0) as Control
+			UiRichText.restore_subtree(row, _cache)
+		elif mode == Mode.OVERLAPPING:
+			var icon := TextureRect.new()
+			icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			row = icon
+		else:
+			row = Button.new()
+		row.set_meta("_ui_list_row", true)
+		UiView.capture_row_defaults(row)
+		_pool.total_created += 1
+	else:
+		UiView.reset_pooled_row(row, _cache)
+	if mode == Mode.GRID:
+		row.custom_minimum_size = row.custom_minimum_size.max(_host.get_meta("ui_grid_slot_size", Vector2.ZERO))
+	elif mode == Mode.VIRTUAL:
+		row.custom_minimum_size.y = _row_height
+		row.size_flags_vertical = Control.SIZE_FILL
+	elif mode == Mode.OVERLAPPING:
+		row.mouse_filter = Control.MOUSE_FILTER_PASS
+		if not row.mouse_entered.is_connected(_raise_row.bind(row)):
+			row.mouse_entered.connect(_raise_row.bind(row))
+			row.mouse_exited.connect(_lower_row.bind(row))
+	_host.add_child(row)
+	row.show()
+	return row
+
+func _layout_overlap() -> void:
+	var host := _host as BoxContainer
+	if host == null:
+		return
+	var natural_width := 0.0
+	for entry: Dictionary in _rows.values():
+		natural_width += entry.row.get_combined_minimum_size().x
+	var gaps := _rows.size() - 1
+	var spacing := _overlap_spacing
+	if gaps > 0 and _host.size.x > 0.0:
+		spacing = mini(spacing, floori((_host.size.x - natural_width) / gaps))
+	if host.get_theme_constant("separation") != spacing:
+		host.add_theme_constant_override("separation", spacing)
+
+func _raise_row(row: Control) -> void:
+	row.z_index = 1
+
+func _lower_row(row: Control) -> void:
+	row.z_index = 0
+
+func _spacer(name: String) -> Control:
+	var spacer := Control.new()
+	spacer.name = name
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_host.add_child(spacer)
+	return spacer
+
+func _on_scroll(_offset: float) -> void:
+	_update_window()
+
+func _update_window() -> void:
+	if not _fetch.is_valid():
+		return
+	var viewport_height := maxf(_scroll.size.y - _scroll.get_theme_stylebox("panel").get_minimum_size().y, _row_height)
+	var offset := clampf(_scroll.get_v_scroll_bar().value, 0.0, maxf(0.0, _total_count * _row_height - viewport_height))
+	_first_visible = floori(offset / _row_height)
+	var start := maxi(0, _first_visible - _overscan)
+	var end := mini(_total_count, ceili((offset + viewport_height) / _row_height) + _overscan)
+	var next := Vector2i(start, end)
+	if next == _window:
+		return
+	_window = next
+	var items: Array = _fetch.call(start, end - start) if end > start else []
+	var entries := {}
+	for index in items.size():
+		entries[start + index] = items[index]
+	_top.custom_minimum_size.y = start * _row_height
+	_bottom.custom_minimum_size.y = (_total_count - start - items.size()) * _row_height
+	_reconcile(entries, _bind_row)
+	for entry: Dictionary in _rows.values():
+		if entry.row.custom_minimum_size.y != _row_height:
+			entry.row.custom_minimum_size.y = _row_height
+
+
+class UiNodePool extends RefCounted:
+	const CAPACITY := 64
+	var available: Array[Control] = []
+	var total_created := 0
+	var reused := 0
+
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE:
+			for row in available:
+				row.free()
+
+	func take() -> Control:
+		if available.is_empty():
+			return null
+		reused += 1
+		return available.pop_back()
+
+	func recycle(row: Control) -> void:
+		if available.size() < CAPACITY:
+			available.append(row)
+		else:
+			row.free()
+
+	func clear() -> void:
+		for row in available:
+			row.free()
+		available.clear()

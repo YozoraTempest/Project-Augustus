@@ -16,55 +16,81 @@ var view: UiView
 var font_cache := ASSETS_SCRIPT.new()
 var diagnostics: UiDiagnostics
 var _conditional: Array[Control] = []
+var _mounted: Array = []
+var _template_specs: Dictionary = {}
+var _template_nodes: Dictionary = {}
+var _template_host: Control
+var _builder: UiBuilder
 var _dynamic_overlays: Dictionary = {}
 
 func _init() -> void:
 	diagnostics = DIAGNOSTICS_SCRIPT.new()
+	resized.connect(_on_runtime_resized)
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE and view != null:
 		view.release_templates()
 
 func open(directory: String, relative: String, backend: AugustusAssetBridge, shared_cache: UiFontCache = null) -> bool:
-	source_file = relative
-	focus = self
-	set_anchors_preset(Control.PRESET_FULL_RECT)
-	offset_left = 0.0
-	offset_top = 0.0
-	offset_right = 0.0
-	offset_bottom = 0.0
-	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if directory.is_empty() or backend == null:
 		return false
-	var loaded: Dictionary = backend.load_eu4_ui_document(directory, relative)
-	if loaded.get("ok", false) != true:
-		return false
-	var parsed: Variant = JSON.parse_string(str(loaded.get("json", "")))
-	if typeof(parsed) != TYPE_DICTIONARY:
+	var loaded := backend.load_ui_document(directory, relative)
+	if not loaded.ok:
 		return false
 	if shared_cache == null:
 		var game_session := get_node_or_null("/root/GameSession") if is_inside_tree() else null
 		if game_session != null:
 			shared_cache = game_session.ui_font_cache
-	font_cache = shared_cache if shared_cache != null and shared_cache.backend == backend else ASSETS_SCRIPT.new(backend)
-	font_cache.use_directory(directory)
+	var cache := shared_cache if shared_cache != null and shared_cache.backend == backend else ASSETS_SCRIPT.new(backend)
+	cache.use_directory(directory)
+	_mount_document(loaded.document, cache)
+	source_file = relative
+	return true
+
+func open_spec(spec_doc: Dictionary, shared_cache: UiFontCache = null) -> bool:
+	if not spec_doc.has("roots") or not spec_doc.has("coordinate_space"):
+		return false
+	_mount_document(spec_doc, shared_cache if shared_cache != null else ASSETS_SCRIPT.new())
+	return true
+
+func _mount_document(document: Dictionary, cache: UiFontCache) -> void:
 	if view != null:
 		view.release_templates()
-	var builder := BUILDER_SCRIPT.new()
-	builder.assets = font_cache
-	builder.plain_windows = true
-	builder.baseline_layout = relative in ["interface/frontend.gui", "interface/topbar.gui", "interface/load_screen.gui"]
-	builder.responsive_layout = responsive
-	builder.action_requested.connect(_relay_action)
-	builder.build_document(parsed, self)
-	for entry in builder.diagnostics:
-		diagnostics.skipped_binding(str(entry))
-	if responsive:
-		set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
-		_collect_conditional(self)
+	for node in _mounted:
+		if is_instance_valid(node):
+			node.free()
+	if is_instance_valid(_template_host):
+		_template_host.free()
+	_template_host = null
+	_template_nodes.clear()
+	_conditional.clear()
+	font_cache = cache
+	source_file = document.id
+	focus = self
+	set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT if responsive else Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_builder = BUILDER_SCRIPT.new()
+	_builder.assets = font_cache
+	_builder.plain_windows = true
+	_builder.baseline_layout = document.coordinate_space == "baseline_1080"
+	_builder.flow_layout = document.coordinate_space == "flow_layout"
+	_builder.responsive_layout = responsive
+	_builder.action_requested.connect(_relay_action)
+	_mounted = _builder.build_document(document, self)
+	_template_specs = document.templates
+	# The EU4 adapter indexes copies of mounted roots. Native documents may provide
+	# a distinct template under the name of a live control.
+	if document.source_layer != "native":
+		for child: Control in _mounted:
+			var logical_name: String = child.get_meta("eu4_name")
+			if _template_specs.has(logical_name) and not _template_nodes.has(logical_name):
+				_template_nodes[logical_name] = child
+	for entry in _builder.diagnostics:
+		diagnostics.skipped_binding(entry)
+	_collect_conditional(self)
+	if not _conditional.is_empty() and is_inside_tree():
+		_apply_resolution(get_viewport_rect().size)
 	view = VIEW_SCRIPT.new(self, diagnostics, self)
-	_pass_clicks(self)
-	return true
 
 func show_window(window_name: String) -> void:
 	var target := _search(self, window_name)
@@ -94,35 +120,39 @@ func find_named(eu4_name: String, within: Control = null) -> Control:
 func fit_window(view_size: Vector2, factor: float) -> void:
 	if view_size.x <= 0.0 or view_size.y <= 0.0 or factor <= 0.0:
 		return
+	set_anchors_preset(Control.PRESET_TOP_LEFT, true)
 	scale = Vector2.ONE * factor
 	size = view_size / factor
+	_apply_resolution(view_size)
+
+func _on_runtime_resized() -> void:
+	if not _conditional.is_empty():
+		_apply_resolution(size * scale)
+
+func _apply_resolution(view_size: Vector2) -> void:
 	for control in _conditional:
-		if not is_instance_valid(control):
-			continue
-		var pos: Vector2 = control.get_meta("eu4_base_position")
-		var box: Vector2 = control.get_meta("eu4_base_size")
-		for rule: Dictionary in control.get_meta("eu4_resolution_rules"):
-			if view_size.x < float(rule.get("min_width", 0)) or view_size.x > float(rule.get("max_width", INF)):
-				continue
-			if view_size.y < float(rule.get("min_height", 0)) or view_size.y > float(rule.get("max_height", INF)):
-				continue
-			var position_rule: Dictionary = rule.get("position", {})
-			var size_rule: Dictionary = rule.get("size", {})
-			pos = Vector2(float(position_rule.get("x", pos.x)), float(position_rule.get("y", pos.y)))
-			box = Vector2(float(size_rule.get("x", box.x)), float(size_rule.get("y", box.y)))
-		control.offset_left = pos.x
-		control.offset_top = pos.y
-		control.offset_right = pos.x + box.x
-		control.offset_bottom = pos.y + box.y
+		if is_instance_valid(control):
+			UiBuilder.apply_responsive_rules(control, view_size)
 
 func _collect_conditional(node: Control) -> void:
-	if node.has_meta("eu4_resolution_rules"):
+	if node.has_meta("ui_responsive_rules"):
 		_conditional.append(node)
 	for child in node.get_children():
 		if child is Control:
 			_collect_conditional(child)
 
 func top_level_template(template_name: String) -> Control:
+	if _template_nodes.has(template_name) and is_instance_valid(_template_nodes[template_name]):
+		return _template_nodes[template_name]
+	if _template_specs.has(template_name):
+		if _template_host == null:
+			_template_host = Control.new()
+			_template_host.hide()
+			add_child(_template_host, false, Node.INTERNAL_MODE_BACK)
+		var template := _builder.build_node(_template_specs[template_name], _template_host)
+		_template_nodes[template_name] = template
+		return template
+	# M1 also registers hand-built top-level templates for its fallback views.
 	for child in get_children():
 		if child is Control and child.get_meta("eu4_name", "") == template_name:
 			return child
@@ -133,8 +163,13 @@ func instance_template(template_name: String, parent: Node) -> Control:
 	if template == null:
 		return null
 	var instance := template.duplicate(0) as Control
+	UiRichText.restore_subtree(instance, font_cache)
 	parent.add_child(instance)
 	instance.show()
+	var start := _conditional.size()
+	_collect_conditional(instance)
+	for index in range(start, _conditional.size()):
+		UiBuilder.apply_responsive_rules(_conditional[index], size * scale)
 	return instance
 
 func register_dynamic_overlay(host_window: String, overlay_id: String, scope_provider: Callable) -> void:
@@ -181,12 +216,14 @@ func _keep_path(node: Node, on_path: Dictionary, target: Node) -> void:
 		else:
 			item.visible = false
 
-func _pass_clicks(node: Node) -> void:
-	if node != self and node is Control:
-		var control := node as Control
-		if control is BaseButton or control is Range or control is ScrollContainer or control is LineEdit or control.get_meta("eu4_has_surface", false):
-			control.mouse_filter = Control.MOUSE_FILTER_STOP
-		else:
-			control.mouse_filter = Control.MOUSE_FILTER_IGNORE
+func inspect_tree_snapshot() -> Dictionary:
+	return {"source_file": source_file, "focus": str(focus.get_meta("eu4_name", "")) if is_instance_valid(focus) else "",
+		"tree": _describe(self), "slots": view.inspect_slots() if view != null else {}}
+
+func _describe(node: Control) -> Dictionary:
+	var children: Array[Dictionary] = []
 	for child in node.get_children():
-		_pass_clicks(child)
+		if child is Control:
+			children.append(_describe(child))
+	return {"name": str(node.get_meta("eu4_name", "")), "kind": str(node.get_meta("eu4_kind", "")),
+		"class": node.get_class(), "visible": node.visible, "rect": node.get_rect(), "children": children}
