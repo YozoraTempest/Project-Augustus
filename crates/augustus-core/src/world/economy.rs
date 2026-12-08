@@ -125,7 +125,7 @@ impl World {
         }
     }
 
-    /// 有控制者时，该省现有税额全部归控制者。没有自治度，不把税额拆回所有者。
+    /// 有控制者时，扣除自治度后的税额全部归控制者。
     /// 控制者为空时仍归所有者。人力上限和陆军上限仍按所有者计算。
     pub(super) fn province_tax_country(&self, id: u32) -> Option<&str> {
         let province = &self.provinces[&id];

@@ -18,6 +18,7 @@ pub enum ModifierKey {
     FortMaintenanceModifier,
     GarrisonSizeModifier,
     MonthlyAutonomyChange,
+    LocalAutonomyEffect,
     LandForcelimitFlat,
 }
 
@@ -36,6 +37,7 @@ pub enum ModifierSource {
     LocalAutonomy { permille: u32 },
     Overextension { permille: u32 },
     NonCorePenalty,
+    AutonomyChange,
     ArmyMaintenance { permille: u32 },
     Bankruptcy,
     Monument { province: u32 },

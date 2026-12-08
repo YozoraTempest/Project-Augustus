@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
+use crate::world::SavedProvinces;
 use crate::{
-    Country, GameClock, GameDate, GameSpeed, MilitaryState, Province, Simulation, WarState, World,
-    WorldError,
+    Country, GameClock, GameDate, GameSpeed, MilitaryState, Simulation, WarState, World, WorldError,
 };
 
 /// Save schema version used by every core save envelope.
@@ -45,7 +45,7 @@ pub struct SavedGame {
     player_country: String,
     clock: SavedClock,
     countries: Vec<Country>,
-    provinces: BTreeMap<u32, Province>,
+    provinces: SavedProvinces,
     military: MilitaryState,
     #[serde(default)]
     wars: WarState,
@@ -94,7 +94,7 @@ impl SavedGame {
                 progress_nanos: clock.progress().subsec_nanos(),
             },
             countries: world.countries().values().cloned().collect(),
-            provinces: world.provinces().clone(),
+            provinces: SavedProvinces::capture(world),
             military: world.military().clone(),
             wars: world.clone_wars(),
         }
@@ -227,10 +227,11 @@ impl SaveError {
 
 #[cfg(test)]
 mod codec_tests {
-    use std::{collections::BTreeMap, fs};
+    use std::fs;
 
     use super::{
         SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SavedClock, SavedGame,
+        SavedProvinces,
     };
     use crate::{GameDate, MilitaryState, WarState};
 
@@ -248,7 +249,7 @@ mod codec_tests {
                     progress_nanos: 0,
                 },
                 countries: Vec::new(),
-                provinces: BTreeMap::new(),
+                provinces: SavedProvinces::default(),
                 military: MilitaryState::default(),
                 wars: WarState::default(),
             },

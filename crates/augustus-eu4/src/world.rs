@@ -566,6 +566,23 @@ mod tests {
     }
 
     #[test]
+    fn constantinople_replays_cores_at_1444_and_a_later_bookmark() {
+        let Ok(dir) = std::env::var("AUGUSTUS_EU4_DIR") else {
+            return;
+        };
+        let opening = OpeningWorld::load(&dir).unwrap();
+        assert_eq!(
+            opening.state().province(151).unwrap().cores,
+            BTreeSet::from(["BYZ".into()])
+        );
+        let later = OpeningWorld::load_at(&dir, "1503.1.1").unwrap();
+        assert_eq!(
+            later.state().province(151).unwrap().cores,
+            BTreeSet::from(["TUR".into()])
+        );
+    }
+
+    #[test]
     fn opening_ottoman_tech_and_ruler_when_the_game_directory_is_set() {
         let Ok(dir) = std::env::var("AUGUSTUS_EU4_DIR") else {
             return;

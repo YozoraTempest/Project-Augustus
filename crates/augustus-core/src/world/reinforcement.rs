@@ -357,6 +357,7 @@ mod tests {
         let mut province = Province::new(ProvinceKind::Land);
         province.owner = owner.map(str::to_owned);
         province.controller = controller.map(str::to_owned);
+        province.cores.extend(province.owner.clone());
         province.development = Development {
             tax: Some(0),
             production: Some(0),

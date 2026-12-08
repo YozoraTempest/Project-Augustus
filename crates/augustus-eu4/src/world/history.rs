@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use augustus_core::{BuildingDefinition, Country, CourtPerson, Province};
+use augustus_core::{
+    BuildingDefinition, Country, CourtPerson, MAX_AUTONOMY_MILLI, Money, Province,
+};
 
 use super::{CountryPresentation, DiplomaticTie};
 use jomini::{Windows1252Encoding, common::Date, text::ValueReader};
@@ -231,6 +233,10 @@ pub(super) fn apply_countries(
             }
         }
     }
+    // 对历史冲突的国家使用核心层的君主能力回退规则。
+    for tag in &conflicts {
+        countries.get_mut(tag).expect("loaded country").monarch = None;
+    }
     Ok(CountryHistory {
         conflicts,
         groups,
@@ -348,96 +354,147 @@ pub(super) fn apply_provinces(
                 format!("duplicate province history: {id}"),
             ));
         }
-        let tape = script::parse(&file)?;
-        let mut controller_supplied = false;
-        for block in script::history_blocks(&file, &tape, at)? {
-            for (key, operator, value) in block.fields() {
-                let name = key.read_str();
-                match name.as_ref() {
-                    "owner" | "controller" => {
-                        script::equal(&file, operator, &name)?;
-                        let tag = optional_text(&value, &file)?;
-                        if let Some(tag) = &tag
-                            && !countries.contains_key(tag)
-                        {
-                            return Err(Error::invalid(
-                                &file.path,
-                                format!("unknown province {name}: {tag}"),
-                            ));
-                        }
-                        if name == "owner" {
-                            province.owner = tag;
-                        } else {
-                            province.controller = tag;
-                            controller_supplied = true;
-                        }
-                    }
-                    "culture" | "religion" | "trade_goods" => {
-                        script::equal(&file, operator, &name)?;
-                        let slot = match name.as_ref() {
-                            "culture" => &mut province.culture,
-                            "religion" => &mut province.religion,
-                            _ => &mut province.trade_good,
-                        };
-                        *slot = optional_text(&value, &file)?;
-                    }
-                    "base_tax"
-                    | "add_base_tax"
-                    | "base_production"
-                    | "add_base_production"
-                    | "base_manpower"
-                    | "add_base_manpower" => {
-                        script::equal(&file, operator, &name)?;
-                        let slot = match name.as_ref() {
-                            "base_tax" | "add_base_tax" => &mut province.development.tax,
-                            "base_production" | "add_base_production" => {
-                                &mut province.development.production
-                            }
-                            _ => &mut province.development.manpower,
-                        };
-                        let value = i128::from(integer(&value, &file)?);
-                        let value = if name.starts_with("add_") {
-                            i128::from(slot.ok_or_else(|| {
-                                Error::invalid(
-                                    &file.path,
-                                    format!("{name} requires an initial value"),
-                                )
-                            })?) + value
-                        } else {
-                            value
-                        };
-                        *slot = Some(u32::try_from(value).map_err(|_| {
-                            Error::invalid(
-                                &file.path,
-                                format!(
-                                    "{name}: development must be a nonnegative integer in range"
-                                ),
-                            )
-                        })?);
-                    }
-                    _ if buildings.contains_key(name.as_ref()) => {
-                        script::equal(&file, operator, &name)?;
-                        let present = value
-                            .read_scalar()
-                            .map_err(|error| Error::invalid(&file.path, error.to_string()))?
-                            .to_bool()
-                            .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-                        if present {
-                            province.buildings.insert(name.into_owned());
-                        } else {
-                            province.buildings.remove(name.as_ref());
-                        }
-                    }
-                    _ => (),
-                }
-            }
-        }
-        // 没有单独指定控制者时，初始控制权随所有者；显式 --- 不会被覆盖。
-        if !controller_supplied {
-            province.controller = province.owner.clone();
-        }
+        replay_province_history(&file, at, countries, province, buildings)?;
     }
     Ok(loaded)
+}
+
+fn replay_province_history(
+    file: &ContentFile,
+    at: Date,
+    countries: &BTreeMap<String, [u8; 3]>,
+    province: &mut Province,
+    buildings: &BTreeMap<String, BuildingDefinition>,
+) -> Result<(), Error> {
+    let tape = script::parse(file)?;
+    let mut controller_supplied = false;
+    for block in script::history_blocks(file, &tape, at)? {
+        for (key, operator, value) in block.fields() {
+            let name = key.read_str();
+            match name.as_ref() {
+                "owner" | "controller" => {
+                    script::equal(file, operator, &name)?;
+                    let tag = optional_text(&value, file)?;
+                    if let Some(tag) = &tag
+                        && !countries.contains_key(tag)
+                    {
+                        return Err(Error::invalid(
+                            &file.path,
+                            format!("unknown province {name}: {tag}"),
+                        ));
+                    }
+                    if name == "owner" {
+                        province.owner = tag;
+                    } else {
+                        province.controller = tag;
+                        controller_supplied = true;
+                    }
+                }
+                "add_core" | "remove_core" => {
+                    script::equal(file, operator, &name)?;
+                    let tag = value
+                        .read_string()
+                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                    if tag.len() != 3
+                        || !tag
+                            .bytes()
+                            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+                    {
+                        return Err(Error::invalid(
+                            &file.path,
+                            format!("{name}: invalid country tag {tag}"),
+                        ));
+                    }
+                    if name == "add_core" {
+                        province.cores.insert(tag);
+                    } else {
+                        province.cores.remove(&tag);
+                    }
+                }
+                "local_autonomy" => {
+                    script::equal(file, operator, &name)?;
+                    let text = value
+                        .read_string()
+                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                    province.local_autonomy_milli = parse_local_autonomy(file, &text)?;
+                }
+                "culture" | "religion" | "trade_goods" => {
+                    script::equal(file, operator, &name)?;
+                    let slot = match name.as_ref() {
+                        "culture" => &mut province.culture,
+                        "religion" => &mut province.religion,
+                        _ => &mut province.trade_good,
+                    };
+                    *slot = optional_text(&value, file)?;
+                }
+                "base_tax"
+                | "add_base_tax"
+                | "base_production"
+                | "add_base_production"
+                | "base_manpower"
+                | "add_base_manpower" => {
+                    script::equal(file, operator, &name)?;
+                    let slot = match name.as_ref() {
+                        "base_tax" | "add_base_tax" => &mut province.development.tax,
+                        "base_production" | "add_base_production" => {
+                            &mut province.development.production
+                        }
+                        _ => &mut province.development.manpower,
+                    };
+                    let value = i128::from(integer(&value, file)?);
+                    let value = if name.starts_with("add_") {
+                        i128::from(slot.ok_or_else(|| {
+                            Error::invalid(&file.path, format!("{name} requires an initial value"))
+                        })?) + value
+                    } else {
+                        value
+                    };
+                    *slot = Some(u32::try_from(value).map_err(|_| {
+                        Error::invalid(
+                            &file.path,
+                            format!("{name}: development must be a nonnegative integer in range"),
+                        )
+                    })?);
+                }
+                _ if buildings.contains_key(name.as_ref()) => {
+                    script::equal(file, operator, &name)?;
+                    let present = value
+                        .read_scalar()
+                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?
+                        .to_bool()
+                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                    if present {
+                        province.buildings.insert(name.into_owned());
+                    } else {
+                        province.buildings.remove(name.as_ref());
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+    // 没有单独指定控制者时，初始控制权随所有者；显式 --- 不会被覆盖。
+    if !controller_supplied {
+        province.controller = province.owner.clone();
+    }
+    Ok(())
+}
+
+fn parse_local_autonomy(file: &ContentFile, text: &str) -> Result<u32, Error> {
+    let milli = text
+        .parse::<Money>()
+        .ok()
+        .filter(|value| (Money::ZERO..=Money::from(100)).contains(value))
+        .map(|percent| percent * Money::from(1_000))
+        .filter(|milli| milli.fract().is_zero())
+        .and_then(|milli| u32::try_from(milli).ok())
+        .filter(|&milli| milli <= MAX_AUTONOMY_MILLI);
+    milli.ok_or_else(|| {
+        Error::invalid(
+            &file.path,
+            "local_autonomy must be in 0..=100 with at most three decimal places",
+        )
+    })
 }
 
 pub(super) fn load_advisors(content: &ContentRoot) -> Result<AdvisorBook, Error> {
@@ -691,6 +748,33 @@ mod tests {
     use super::apply_countries;
 
     #[test]
+    fn conflicting_country_history_uses_the_fallback_even_if_the_monarch_agrees() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("history/countries");
+        fs::create_dir_all(&directory).unwrap();
+        let monarch = "monarch = { name = Test adm = 1 dip = 2 mil = 6 }";
+        fs::write(
+            directory.join("SOF - First.txt"),
+            format!("capital = 1 {monarch}"),
+        )
+        .unwrap();
+        fs::write(
+            directory.join("SOF - Second.txt"),
+            format!("capital = 2 {monarch}"),
+        )
+        .unwrap();
+        let mut countries = BTreeMap::from([("SOF".into(), Country::new("SOF"))]);
+        let history = apply_countries(
+            &ContentRoot::new(root.path()),
+            jomini::common::Date::parse("1444.11.11").unwrap(),
+            &mut countries,
+        )
+        .unwrap();
+        assert!(history.conflicts.contains("SOF"));
+        assert!(countries["SOF"].monarch.is_none());
+    }
+
+    #[test]
     fn unit_type_overrides_technology_group_until_the_start_date() {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
@@ -870,5 +954,88 @@ mod tests {
         assert_eq!(book.pool[0].skill, 1);
         assert_eq!(book.pool[0].power, super::AdvisorPower::Dip);
         assert!(book.types.contains_key("philosopher"));
+    }
+}
+
+#[cfg(test)]
+mod province_politics_tests {
+    use super::*;
+    use augustus_core::ProvinceKind;
+
+    fn replay(script: &str) -> Result<Province, Error> {
+        let file = ContentFile {
+            path: "1 - Province.txt".into(),
+            bytes: script.as_bytes().to_vec(),
+        };
+        let countries = BTreeMap::from([("AAA".into(), [0, 0, 0]), ("BBB".into(), [0, 0, 0])]);
+        let mut province = Province::new(ProvinceKind::Land);
+        replay_province_history(
+            &file,
+            Date::parse("1444.11.11").unwrap(),
+            &countries,
+            &mut province,
+            &BTreeMap::new(),
+        )?;
+        Ok(province)
+    }
+
+    #[test]
+    fn province_core_operations_replay_in_date_and_source_order() {
+        let province = replay(
+            r#"
+            owner = AAA add_core = AAA add_core = BBB
+            1444.11.11 = { remove_core = AAA }
+            1444.1.1 = { remove_core = BBB }
+            1444.11.11 = { add_core = BBB }
+            1444.11.12 = { add_core = AAA }
+        "#,
+        )
+        .unwrap();
+        assert_eq!(province.cores, BTreeSet::from(["BBB".into()]));
+    }
+
+    #[test]
+    fn province_core_history_preserves_empty_and_foreign_sets() {
+        let empty = replay("owner = AAA add_core = AAA remove_core = AAA").unwrap();
+        assert!(empty.cores.is_empty());
+        let missing_at_bookmark = replay("owner = AAA 1492.1.1 = { add_core = AAA }").unwrap();
+        assert!(missing_at_bookmark.cores.is_empty());
+        let foreign = replay("owner = AAA add_core = BBB").unwrap();
+        assert_eq!(foreign.cores, BTreeSet::from(["BBB".into()]));
+    }
+
+    #[test]
+    fn province_core_history_rejects_malformed_tags_and_values() {
+        for input in [
+            "add_core = { AAA }",
+            "remove_core = ---",
+            "add_core = aaa",
+            "remove_core > AAA",
+        ] {
+            assert!(replay(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn province_autonomy_parses_exact_thousandths_and_date_overwrites() {
+        let province = replay("local_autonomy = 9.15 1444.11.11 = { local_autonomy = 63.125 } 1444.11.12 = { local_autonomy = 100 }").unwrap();
+        assert_eq!(province.local_autonomy_milli, 63_125);
+        assert_eq!(
+            replay("local_autonomy = 100").unwrap().local_autonomy_milli,
+            100_000
+        );
+    }
+
+    #[test]
+    fn province_autonomy_rejects_out_of_range_and_fractional_milli_values() {
+        for input in [
+            "local_autonomy = -0.001",
+            "local_autonomy = 100.001",
+            "local_autonomy = 1.0001",
+            "local_autonomy = no",
+            "local_autonomy = { 40 }",
+        ] {
+            assert!(replay(input).is_err(), "{input}");
+        }
     }
 }

@@ -1,12 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::{
-    ArmyOrganizationError, ConstructionError, GameDate, MovementError, PeaceError,
-    RecruitmentError, UnitKind, WarError, World,
+    ArmyOrganizationError, AutonomyAction, ConstructionError, GameDate, MovementError, PeaceError,
+    PoliticsError, RecruitmentError, UnitKind, WarError, World,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    BoostStability {
+        country: String,
+    },
+    StartCoring {
+        country: String,
+        province: u32,
+    },
+    CancelCoring {
+        country: String,
+        province: u32,
+    },
+    ChangeAutonomy {
+        country: String,
+        province: u32,
+        action: AutonomyAction,
+    },
     StartConstruction {
         country: String,
         province: u32,
@@ -69,6 +85,8 @@ pub enum CommandOutcome {
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
     #[error(transparent)]
+    Politics(#[from] PoliticsError),
+    #[error(transparent)]
     Construction(#[from] ConstructionError),
     #[error(transparent)]
     Recruitment(#[from] RecruitmentError),
@@ -85,6 +103,7 @@ pub enum CommandError {
 impl CommandError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::Politics(error) => error.error_code(),
             Self::Construction(error) => error.error_code(),
             Self::Recruitment(error) => error.error_code(),
             Self::Movement(error) => error.error_code(),
@@ -102,6 +121,26 @@ impl World {
         date: GameDate,
     ) -> Result<CommandOutcome, CommandError> {
         match command {
+            Command::BoostStability { country } => self
+                .boost_stability(&country)
+                .map(|()| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::StartCoring { country, province } => self
+                .start_coring(&country, province, date)
+                .map(|()| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::CancelCoring { country, province } => self
+                .cancel_coring(&country, province, date)
+                .map(|_| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::ChangeAutonomy {
+                country,
+                province,
+                action,
+            } => self
+                .change_autonomy(&country, province, action, date)
+                .map(|()| CommandOutcome::Applied)
+                .map_err(CommandError::from),
             Command::StartConstruction {
                 country,
                 province,

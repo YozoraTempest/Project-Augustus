@@ -319,6 +319,12 @@ impl World {
                 let province = self.provinces.get_mut(&id).expect("core_text");
                 province.owner = Some(offerer.clone());
                 province.controller = Some(offerer.clone());
+                province.coring = None;
+                province.autonomy_changed_until = None;
+                province.autonomy_action = None;
+                if !province.cores.contains(&offerer) {
+                    province.local_autonomy_milli = self.politics_rules.conquered_autonomy_milli;
+                }
                 province.occupation = None;
                 province.siege = None;
                 if controller.as_deref() != Some(offerer.as_str())
@@ -347,6 +353,8 @@ impl World {
         }
         self.ensure_owned_capital(&offerer);
         self.ensure_owned_capital(&target);
+        self.reset_capital_autonomy(&offerer);
+        self.reset_capital_autonomy(&target);
         // 先结束战争，境外土地才不再可进入，返回路线才能按停战后的边界计算。
         self.war_state
             .active
@@ -515,7 +523,7 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::time::Duration;
 
     use serde_json::json;
@@ -536,6 +544,7 @@ mod tests {
         let mut province = Province::new(ProvinceKind::Land);
         province.owner = Some(owner.to_owned());
         province.controller = Some(owner.to_owned());
+        province.cores.insert(owner.to_owned());
         province.development = Development {
             tax: Some(3),
             production: Some(3),
@@ -656,6 +665,33 @@ mod tests {
 
     fn record_loss(world: &mut World, losses: u64) {
         world.record_finished_battle(2, date(), &[side("BBB", losses), side("AAA", 0)], Some(0));
+    }
+
+    #[test]
+    fn cession_preserves_existing_cores_and_transfers_the_cost_of_uncored_land() {
+        let mut world = sample();
+        let date = date();
+        world.provinces.get_mut(&4).unwrap().cores.clear();
+        world.countries.get_mut("BBB").unwrap().monarch_power.adm = 100;
+        world.start_coring("BBB", 4, date).unwrap();
+        world
+            .provinces
+            .get_mut(&4)
+            .unwrap()
+            .cores
+            .insert("CCC".into());
+        world.countries.get_mut("AAA").unwrap().capital = Some(1);
+        world.declare_war("AAA", "BBB", date).unwrap();
+        world.provinces.get_mut(&4).unwrap().controller = Some("AAA".into());
+        world.make_peace("AAA", "BBB", &[4], date).unwrap();
+
+        let conquered = world.province(4).unwrap();
+        assert_eq!(conquered.cores, BTreeSet::from(["CCC".into()]));
+        assert!(conquered.coring.is_none());
+        assert_eq!(conquered.local_autonomy_milli, 50_000);
+        assert_eq!(world.province_effective_autonomy_milli(4), Some(75_000));
+        assert_eq!(world.country_overextension_permille("AAA"), Some(360));
+        assert_eq!(world.country_overextension_permille("BBB"), Some(0));
     }
 
     #[test]
