@@ -214,18 +214,29 @@ impl OpeningWorld {
                 }
             }
         }
-        let layers = terrain::apply(&content, &map, &mut provinces)?;
-        let names = InterfaceSource::open(content.path())
-            .load_localisation()?
-            .values;
-        let country_defs = countries::load(&content)?;
-        let timeline = history::PoliticalTimeline::read(
-            &content,
+        let (layers, names, country_defs, mut history_files) = std::thread::scope(|scope| {
+            let definitions = scope.spawn(|| {
+                let names = InterfaceSource::open(content.path())
+                    .load_localisation()?
+                    .values;
+                Ok::<_, Error>((names, countries::load(&content)?))
+            });
+            let province_files = scope.spawn(|| history::ProvinceFiles::read(&content));
+            let layers = terrain::apply(&content, &map, &mut provinces);
+            let definitions = definitions.join().expect("country definitions worker");
+            let province_files = province_files.join().expect("province history worker");
+            let layers = layers?;
+            let (names, country_defs) = definitions?;
+            Ok::<_, Error>((layers, names, country_defs, province_files?))
+        })?;
+        let max_id = map.defined_province_ids().last().copied().unwrap_or(0);
+        let (timeline, histories) = history::PoliticalTimeline::build(
+            history_files.parse(max_id),
             &country_defs.colors,
-            map.defined_province_ids().last().copied().unwrap_or(0),
+            max_id,
         )?;
-        Self::from_geography(
-            stack,
+        Self::assemble(
+            &content,
             std::sync::Arc::new(ScenarioGeography {
                 map,
                 provinces,
@@ -235,6 +246,7 @@ impl OpeningWorld {
                 country_defs,
             }),
             date,
+            Some(&histories),
         )
         .map(|world| (world, layers))
     }
@@ -249,31 +261,67 @@ impl OpeningWorld {
         geography: std::sync::Arc<ScenarioGeography>,
         date: &str,
     ) -> Result<Self, Error> {
+        Self::assemble(
+            &ContentRoot::from_stack(stack.clone()),
+            geography,
+            date,
+            None,
+        )
+    }
+
+    fn assemble(
+        content: &ContentRoot,
+        geography: std::sync::Arc<ScenarioGeography>,
+        date: &str,
+        histories: Option<&[history::ProvinceHistory<'_>]>,
+    ) -> Result<Self, Error> {
         let at = Date::parse(date).map_err(|_| Error::invalid("opening date", date))?;
         let opening_date = GameDate::new(at.year(), at.month(), at.day())
             .ok_or_else(|| Error::invalid("opening date", date))?;
         if at < Date::from_ymd(1444, 11, 11) || at >= Date::from_ymd(1821, 1, 2) {
             return Err(Error::invalid("opening date", date));
         }
-        let content = ContentRoot::from_stack(stack.clone());
         let map = &geography.map;
         let mut countries = geography.country_defs.clone();
-        let buildings = buildings::load(&content)?;
-        let monument_garrisons = great_projects::load(&content, at)?;
+        // 两个读取线程与调用线程各自处理独立输入，按原次序取用结果。
+        let (definitions, country_history, religion_icons, advisors) =
+            std::thread::scope(|scope| {
+                let definitions =
+                    scope.spawn(|| (buildings::load(content), great_projects::load(content, at)));
+                let people =
+                    scope.spawn(|| (religions::load(content), history::load_advisors(content)));
+                let country_history = history::apply_countries(content, at, &mut countries.states);
+                let (religion_icons, advisors) =
+                    people.join().expect("religion and advisor worker");
+                (
+                    definitions.join().expect("building definitions worker"),
+                    country_history,
+                    religion_icons,
+                    advisors,
+                )
+            });
+        let buildings = definitions.0?;
+        let monument_garrisons = definitions.1?;
+        let country_history = country_history?;
+        let religion_icons = religion_icons?;
         let mut provinces = geography.provinces.clone();
-        let country_history = history::apply_countries(&content, at, &mut countries.states)?;
-        let religion_icons = religions::load(&content)?;
-        let national_ideas = ideas::load(&content, &countries.states, &country_history)?;
+        let national_ideas = ideas::load(content, &countries.states, &country_history)?;
         let country_history_conflicts = country_history.conflicts;
         let mut country_presentations = country_history.presentations;
         diplomacy::apply(
-            &content,
+            content,
             at,
             &mut countries.states,
             &mut country_presentations,
         )?;
-        let histories =
-            history::apply_provinces(&content, at, &countries.colors, &mut provinces, &buildings)?;
+        let histories = history::apply_provinces(
+            content,
+            histories,
+            at,
+            &countries.colors,
+            &mut provinces,
+            &buildings,
+        )?;
         // 已绘制的陆地必须有历史文件；缺失内容不能被误当成未殖民省份。
         for id in map.mapped_province_ids() {
             if provinces
@@ -288,12 +336,12 @@ impl OpeningWorld {
             }
         }
         // 旧档没有分国配置，统一兵种仍取法国历史，只填 MilitaryRules。各国开局不读它。
-        let historical = countries::all_historical_units(&content)?;
+        let historical = countries::all_historical_units(content)?;
         let (legacy_group, legacy_units) = france_legacy(&country_history.groups, &historical)?;
-        let military_rules = military::load(&content, &legacy_group, legacy_units)?;
-        let opening_military = combat::OpeningMilitary::load(&content)?;
-        let tech_tables = technologies::load(&content, at.year())?;
-        let advisors = history::load_advisors(&content)?;
+        let military_rules = military::load(content, &legacy_group, legacy_units)?;
+        let opening_military = combat::OpeningMilitary::load(content)?;
+        let tech_tables = technologies::load(content, at.year())?;
+        let advisors = advisors?;
         assign_opening_military(
             &opening_military,
             &tech_tables,
@@ -313,7 +361,7 @@ impl OpeningWorld {
             monument_garrisons,
         )
         .map_err(|error| Error::invalid(content.path(), error.to_string()))?
-        .with_economy_rules(economy::load(&content)?);
+        .with_economy_rules(economy::load(content)?);
         // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();

@@ -7,7 +7,7 @@ use augustus_core::{
 };
 
 use super::{CountryPresentation, DiplomaticTie};
-use jomini::{Windows1252Encoding, common::Date, text::ValueReader};
+use jomini::{TextTape, Windows1252Encoding, common::Date, text::ValueReader};
 
 use crate::{
     Error,
@@ -245,6 +245,63 @@ pub(super) fn apply_countries(
     })
 }
 
+pub(super) struct ProvinceHistory<'a> {
+    id: u32,
+    file: &'a ContentFile,
+    tape: TextTape<'a>,
+}
+
+pub(super) struct ProvinceFiles {
+    files: Vec<ContentFile>,
+    read_error: Option<Error>,
+}
+
+impl ProvinceFiles {
+    pub(super) fn read(content: &ContentRoot) -> Result<Self, Error> {
+        let paths = content.text_files("history/provinces")?;
+        let mut files = Vec::with_capacity(paths.len());
+        let read_error = paths.into_iter().find_map(|path| match content.read(path) {
+            Ok(file) => {
+                files.push(file);
+                None
+            }
+            Err(error) => Some(error),
+        });
+        Ok(Self { files, read_error })
+    }
+
+    pub(super) fn parse(
+        &mut self,
+        max_id: u32,
+    ) -> impl Iterator<Item = Result<ProvinceHistory<'_>, Error>> {
+        // 先处理成功读取的文件，再返回首个读取错误，保持原来的错误顺序。
+        self.files
+            .iter()
+            .map(move |file| ProvinceHistory::parse_for_timeline(file, max_id))
+            .chain(self.read_error.take().map(Err))
+    }
+}
+
+impl<'a> ProvinceHistory<'a> {
+    fn parse(file: &'a ContentFile, id: u32) -> Result<Self, Error> {
+        Ok(Self {
+            id,
+            file,
+            tape: script::parse(file)?,
+        })
+    }
+
+    fn parse_for_timeline(file: &'a ContentFile, max_id: u32) -> Result<Self, Error> {
+        let id = history_id(file)?
+            .parse::<usize>()
+            .map_err(|_| Error::invalid(&file.path, "invalid province ID"))?;
+        if id > max_id as usize {
+            return Err(Error::invalid(&file.path, "unknown province"));
+        }
+        Self::parse(file, id as u32)
+    }
+}
+
 /// 每省只保存改变归属或控制权的历史节点。开局时建立一次，切日期时直接二分。
 #[derive(Debug)]
 pub(super) struct PoliticalTimeline {
@@ -254,11 +311,11 @@ pub(super) struct PoliticalTimeline {
 }
 
 impl PoliticalTimeline {
-    pub(super) fn read(
-        content: &ContentRoot,
+    pub(super) fn build<'a>(
+        parsed: impl Iterator<Item = Result<ProvinceHistory<'a>, Error>>,
         definitions: &BTreeMap<String, [u8; 3]>,
         max_id: u32,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Vec<ProvinceHistory<'a>>), Error> {
         let tags: Vec<_> = std::iter::once(String::new())
             .chain(definitions.keys().cloned())
             .collect();
@@ -271,20 +328,16 @@ impl PoliticalTimeline {
             .map(|(i, t)| (t.as_str(), i as u32))
             .collect();
         let mut entries = vec![Vec::new(); max_id as usize + 1];
-        for path in content.text_files("history/provinces")? {
-            let file = content.read(path)?;
-            let id = history_id(&file)?
-                .parse::<usize>()
-                .map_err(|_| Error::invalid(&file.path, "invalid province ID"))?;
-            let line = entries
-                .get_mut(id)
-                .ok_or_else(|| Error::invalid(&file.path, "unknown province"))?;
-            let tape = script::parse(&file)?;
+        let mut histories = Vec::new();
+        for history in parsed {
+            let history = history?;
+            let ProvinceHistory { id, file, tape } = &history;
+            let line = &mut entries[*id as usize];
             let mut owner = 0;
             let mut controller = None;
             for (date, block) in
                 std::iter::once((Date::from_ymd(1, 1, 1), tape.windows1252_reader()))
-                    .chain(script::dated_blocks(&file, &tape)?)
+                    .chain(script::dated_blocks(file, tape)?)
             {
                 if date > Date::from_ymd(1821, 1, 1) {
                     break;
@@ -295,8 +348,8 @@ impl PoliticalTimeline {
                     if !matches!(key.as_ref(), "owner" | "controller") {
                         continue;
                     }
-                    script::equal(&file, op, &key)?;
-                    let tag = optional_text(&value, &file)?;
+                    script::equal(file, op, &key)?;
+                    let tag = optional_text(&value, file)?;
                     let n = tag
                         .as_deref()
                         .and_then(|t| ids.get(t))
@@ -313,12 +366,16 @@ impl PoliticalTimeline {
                     line.push((date, owner, paint));
                 }
             }
+            histories.push(history);
         }
-        Ok(Self {
-            entries,
-            tags,
-            colors,
-        })
+        Ok((
+            Self {
+                entries,
+                tags,
+                colors,
+            },
+            histories,
+        ))
     }
 
     pub(super) fn sample(&self, id: usize, at: Date) -> (u32, [u8; 3]) {
@@ -331,17 +388,19 @@ impl PoliticalTimeline {
 
 pub(super) fn apply_provinces(
     content: &ContentRoot,
+    histories: Option<&[ProvinceHistory<'_>]>,
     at: Date,
     countries: &BTreeMap<String, [u8; 3]>,
     provinces: &mut BTreeMap<u32, Province>,
     buildings: &BTreeMap<String, BuildingDefinition>,
 ) -> Result<BTreeSet<u32>, Error> {
     let mut loaded = BTreeSet::new();
-    for path in content.text_files("history/provinces")? {
-        let file = content.read(path)?;
-        let id = history_id(&file)?
-            .parse::<u32>()
-            .map_err(|_| Error::invalid(&file.path, "invalid province history filename"))?;
+    fn target<'a>(
+        provinces: &'a mut BTreeMap<u32, Province>,
+        loaded: &mut BTreeSet<u32>,
+        file: &ContentFile,
+        id: u32,
+    ) -> Result<&'a mut Province, Error> {
         let province = provinces.get_mut(&id).ok_or_else(|| {
             Error::invalid(
                 &file.path,
@@ -354,21 +413,43 @@ pub(super) fn apply_provinces(
                 format!("duplicate province history: {id}"),
             ));
         }
-        replay_province_history(&file, at, countries, province, buildings)?;
+        Ok(province)
+    }
+    if let Some(histories) = histories {
+        for ProvinceHistory { id, file, tape } in histories {
+            let province = target(provinces, &mut loaded, file, *id)?;
+            replay_province_history(file, tape, at, countries, province, buildings)?;
+        }
+    } else {
+        for path in content.text_files("history/provinces")? {
+            let file = content.read(path)?;
+            let id = history_id(&file)?
+                .parse::<u32>()
+                .map_err(|_| Error::invalid(&file.path, "invalid province history filename"))?;
+            let province = target(provinces, &mut loaded, &file, id)?;
+            replay_province_history(
+                &file,
+                &script::parse(&file)?,
+                at,
+                countries,
+                province,
+                buildings,
+            )?;
+        }
     }
     Ok(loaded)
 }
 
 fn replay_province_history(
     file: &ContentFile,
+    tape: &TextTape<'_>,
     at: Date,
     countries: &BTreeMap<String, [u8; 3]>,
     province: &mut Province,
     buildings: &BTreeMap<String, BuildingDefinition>,
 ) -> Result<(), Error> {
-    let tape = script::parse(file)?;
     let mut controller_supplied = false;
-    for block in script::history_blocks(file, &tape, at)? {
+    for block in script::history_blocks(file, tape, at)? {
         for (key, operator, value) in block.fields() {
             let name = key.read_str();
             match name.as_ref() {
@@ -971,12 +1052,133 @@ mod province_politics_tests {
         let mut province = Province::new(ProvinceKind::Land);
         replay_province_history(
             &file,
+            &script::parse(&file)?,
             Date::parse("1444.11.11").unwrap(),
             &countries,
             &mut province,
             &BTreeMap::new(),
         )?;
         Ok(province)
+    }
+
+    fn province_files(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("history/provinces");
+        std::fs::create_dir_all(&history).unwrap();
+        for (name, text) in files {
+            std::fs::write(history.join(name), text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn timeline_and_opening_reuse_one_parse_in_source_order() {
+        let dir = province_files(&[(
+            "1 - Province.txt",
+            "owner = AAA base_tax = 2 \
+            1444.11.11 = { owner = AAA add_base_tax = 2 } \
+            1444.1.1 = { base_tax = 5 } \
+            1444.11.11 = { owner = BBB controller = AAA add_core = AAA add_base_tax = 3 } \
+            1444.11.12 = { controller = --- remove_core = AAA }",
+        )]);
+        let content = ContentRoot::new(dir.path());
+        let countries = BTreeMap::from([("AAA".into(), [1, 2, 3]), ("BBB".into(), [4, 5, 6])]);
+        let mut files = ProvinceFiles::read(&content).unwrap();
+        let (timeline, parsed) = PoliticalTimeline::build(files.parse(1), &countries, 1).unwrap();
+        let opening = Date::from_ymd(1444, 11, 11);
+        assert_eq!(timeline.sample(1, opening), (2, [1, 2, 3]));
+        assert_eq!(
+            timeline.sample(1, Date::from_ymd(1444, 11, 12)),
+            (2, [4, 5, 6])
+        );
+        for date in [opening, Date::from_ymd(1444, 11, 12)] {
+            let mut serial = BTreeMap::from([(1, Province::new(ProvinceKind::Land))]);
+            let mut reused = serial.clone();
+            let serial_ids = apply_provinces(
+                &content,
+                None,
+                date,
+                &countries,
+                &mut serial,
+                &BTreeMap::new(),
+            )
+            .unwrap();
+            let reused_ids = apply_provinces(
+                &content,
+                Some(&parsed),
+                date,
+                &countries,
+                &mut reused,
+                &BTreeMap::new(),
+            )
+            .unwrap();
+            assert_eq!(serial_ids, reused_ids);
+            assert_eq!(serial, reused);
+            assert_eq!(reused[&1].development.tax, Some(10));
+            assert_eq!(reused[&1].owner.as_deref(), Some("BBB"));
+        }
+    }
+
+    #[test]
+    fn reused_history_preserves_opening_errors() {
+        let countries = BTreeMap::from([("AAA".into(), [1, 2, 3])]);
+        let date = Date::from_ymd(1444, 11, 11);
+        for (files, expected) in [
+            (
+                vec![
+                    ("1 - Z.txt", "culture = { x = y }"),
+                    ("1 - A.txt", "owner = AAA"),
+                ],
+                "duplicate province history: 1",
+            ),
+            (
+                vec![("2 - Province.txt", "owner = AAA")],
+                "history references unknown province 2",
+            ),
+            (
+                vec![("1 - Province.txt", "owner = ZZZ")],
+                "unknown province owner: ZZZ",
+            ),
+            (
+                vec![("1 - Province.txt", "base_tax > 2")],
+                "base_tax: expected '='",
+            ),
+        ] {
+            let dir = province_files(&files);
+            let content = ContentRoot::new(dir.path());
+            let mut sources = ProvinceFiles::read(&content).unwrap();
+            let (_, parsed) = PoliticalTimeline::build(sources.parse(2), &countries, 2).unwrap();
+            let apply = |histories| {
+                apply_provinces(
+                    &content,
+                    histories,
+                    date,
+                    &countries,
+                    &mut BTreeMap::from([(1, Province::new(ProvinceKind::Land))]),
+                    &BTreeMap::new(),
+                )
+                .unwrap_err()
+                .to_string()
+            };
+            let serial_error = apply(None);
+            assert!(serial_error.ends_with(expected), "{serial_error}");
+            assert_eq!(apply(Some(&parsed)), serial_error);
+        }
+    }
+
+    #[test]
+    fn timeline_error_precedes_later_read_error() {
+        let dir = province_files(&[("1 - Province.txt", "controller > AAA")]);
+        let content = ContentRoot::new(dir.path());
+        let mut files = ProvinceFiles::read(&content).unwrap();
+        files.read_error = Some(Error::Read {
+            path: "2 - Province.txt".into(),
+            source: std::io::ErrorKind::NotFound.into(),
+        });
+        let Err(error) = PoliticalTimeline::build(files.parse(2), &BTreeMap::new(), 2) else {
+            panic!("invalid timeline succeeded");
+        };
+        assert!(error.to_string().ends_with("controller: expected '='"));
     }
 
     #[test]
