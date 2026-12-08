@@ -287,7 +287,7 @@ impl World {
             action,
             A::BreakAlliance | A::CancelMilitaryAccess | A::ReleaseSubject
         ) {
-            self.cancel_routes_without_passage([&actor, &target]);
+            self.settle_armies_after_passage_loss([&actor, &target], date);
         }
         self.change_log.country(D::DIPLOMACY | domains, &actor);
         self.change_log.country(D::DIPLOMACY | domains, &target);
@@ -371,15 +371,28 @@ impl World {
     }
 
     pub fn liberty_desire(&self, subject: &str) -> Option<u8> {
-        self.diplomacy.subject(subject)?;
-        self.liberty_desire_with_strength(subject, &self.diplomatic_army_strength())
+        let overlord = self.diplomacy.subject(subject)?.overlord.as_str();
+        let (mut subjects, mut ruler) = (0, 0);
+        for army in self.armies().values() {
+            if army.country == overlord {
+                ruler += i128::from(army.strength());
+            }
+            if self
+                .diplomacy
+                .subject(&army.country)
+                .is_some_and(|tie| tie.overlord == overlord)
+            {
+                subjects += i128::from(army.strength());
+            }
+        }
+        self.liberty_desire_from_strength(subject, overlord, subjects, ruler)
     }
 
     pub(super) fn vassal_tribute_links<'a>(
         &'a self,
         participant: Option<&'a str>,
     ) -> impl Iterator<Item = (&'a str, &'a str)> {
-        let mut strength = None;
+        let mut strengths = None;
         self.diplomacy
             .subjects
             .iter()
@@ -389,39 +402,47 @@ impl World {
                 {
                     return None;
                 }
-                let strength = strength.get_or_insert_with(|| self.diplomatic_army_strength());
-                self.liberty_desire_with_strength(subject, strength)
-                    .filter(|desire| *desire < 50)
-                    .map(|_| (subject.as_str(), tie.overlord.as_str()))
+                let (countries, subjects) =
+                    strengths.get_or_insert_with(|| self.diplomatic_army_strength());
+                let overlord = tie.overlord.as_str();
+                self.liberty_desire_from_strength(
+                    subject,
+                    overlord,
+                    subjects.get(overlord).copied().unwrap_or_default(),
+                    countries.get(overlord).copied().unwrap_or_default(),
+                )
+                .filter(|desire| *desire < 50)
+                .map(|_| (subject.as_str(), overlord))
             })
     }
 
-    fn diplomatic_army_strength(&self) -> BTreeMap<&str, u64> {
-        let mut strength = BTreeMap::new();
+    fn diplomatic_army_strength(&self) -> (BTreeMap<&str, i128>, BTreeMap<&str, i128>) {
+        let mut countries = BTreeMap::new();
         for army in self.armies().values() {
-            *strength.entry(army.country.as_str()).or_default() += army.strength();
+            *countries.entry(army.country.as_str()).or_default() += i128::from(army.strength());
         }
-        strength
+        let mut subjects_by_overlord = BTreeMap::new();
+        for (subject, tie) in &self.diplomacy.subjects {
+            if let Some(strength) = countries.get(subject.as_str()) {
+                *subjects_by_overlord
+                    .entry(tie.overlord.as_str())
+                    .or_default() += strength;
+            }
+        }
+        (countries, subjects_by_overlord)
     }
 
-    fn liberty_desire_with_strength(
+    fn liberty_desire_from_strength(
         &self,
         subject: &str,
-        strength: &BTreeMap<&str, u64>,
+        overlord: &str,
+        subjects: i128,
+        ruler: i128,
     ) -> Option<u8> {
-        let overlord = &self.diplomacy.subject(subject)?.overlord;
-        let subjects: i128 = self
-            .diplomacy
-            .subjects
-            .iter()
-            .filter(|(_, tie)| tie.overlord == *overlord)
-            .map(|(tag, _)| i128::from(strength.get(tag.as_str()).copied().unwrap_or(0)))
-            .sum();
-        let overlord_strength = i128::from(strength.get(overlord.as_str()).copied().unwrap_or(0));
-        let ratio = match (subjects, overlord_strength) {
+        let ratio = match (subjects, ruler) {
             (0, _) => 0,
             (_, 0) => 100,
-            _ => 100 * subjects / overlord_strength,
+            _ => 100 * subjects / ruler,
         };
         let opinion = i128::from(self.opinion_milli(subject, overlord)?);
         Some((ratio - opinion / 4_000).clamp(0, 100) as u8)

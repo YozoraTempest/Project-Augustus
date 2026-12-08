@@ -24,6 +24,7 @@ impl World {
         use MonarchPowerKind::{Adm, Dip, Mil};
 
         let rules = &self.politics_rules;
+        let relation_penalties = self.diplomacy.monthly_relation_slot_penalties();
         for (tag, country) in &mut self.countries {
             let prior = country.monarch_power.clone();
             let fallback = rules.fallback_ruler_skill;
@@ -38,7 +39,7 @@ impl World {
                     .monarch_power
                     .gain(kind, rules.base_monthly_power.saturating_add(skill));
             }
-            let penalty = self.diplomacy.relation_slot_penalty(tag);
+            let penalty = relation_penalties.get(tag.as_str()).copied().unwrap_or(0);
             country.monarch_power.dip = country.monarch_power.dip.saturating_sub(penalty);
             if country.monarch_power != prior {
                 self.change_log.country(D::MONARCH_PWR, tag);

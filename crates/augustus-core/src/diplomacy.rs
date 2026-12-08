@@ -176,38 +176,54 @@ impl DiplomacyState {
         self.diplomats.get(tag).cloned().unwrap_or_default()
     }
 
+    fn relation_partners(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.alliances
+            .iter()
+            .flat_map(|(left, right)| {
+                [
+                    (left.as_str(), right.as_str()),
+                    (right.as_str(), left.as_str()),
+                ]
+            })
+            .chain(self.subjects.iter().flat_map(|(subject, tie)| {
+                let pair = (subject.as_str(), tie.overlord.as_str());
+                [pair, (pair.1, pair.0)]
+            }))
+            .chain(
+                self.military_access
+                    .iter()
+                    .map(|(grantee, grantor)| (grantee.as_str(), grantor.as_str())),
+            )
+    }
+
     pub fn used_relation_slots(&self, tag: &str) -> usize {
-        let mut partners = BTreeSet::new();
-        partners.extend(self.alliances.iter().filter_map(|(left, right)| {
-            if left == tag {
-                Some(right.as_str())
-            } else if right == tag {
-                Some(left.as_str())
-            } else {
-                None
-            }
-        }));
-        partners.extend(self.subjects.iter().filter_map(|(subject, tie)| {
-            if subject == tag {
-                Some(tie.overlord.as_str())
-            } else if tie.overlord == tag {
-                Some(subject.as_str())
-            } else {
-                None
-            }
-        }));
-        partners.extend(
-            self.military_access
-                .iter()
-                .filter_map(|(grantee, grantor)| (grantee == tag).then_some(grantor.as_str())),
-        );
-        partners.len()
+        self.relation_partners()
+            .filter_map(|(country, partner)| (country == tag).then_some(partner))
+            .collect::<BTreeSet<_>>()
+            .len()
     }
 
     pub fn relation_slot_penalty(&self, tag: &str) -> u32 {
-        self.used_relation_slots(tag)
-            .saturating_sub(BASE_RELATION_SLOTS) as u32
+        excess_relation_slots(self.used_relation_slots(tag))
     }
+
+    pub(crate) fn monthly_relation_slot_penalties(&self) -> BTreeMap<&str, u32> {
+        let mut partners = BTreeMap::<_, BTreeSet<_>>::new();
+        for (country, partner) in self.relation_partners() {
+            partners.entry(country).or_default().insert(partner);
+        }
+        partners
+            .into_iter()
+            .filter_map(|(country, partners)| {
+                let penalty = excess_relation_slots(partners.len());
+                (penalty != 0).then_some((country, penalty))
+            })
+            .collect()
+    }
+}
+
+fn excess_relation_slots(used: usize) -> u32 {
+    used.saturating_sub(BASE_RELATION_SLOTS) as u32
 }
 
 pub(crate) fn alliance_key(left: &str, right: &str) -> Pair {

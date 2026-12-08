@@ -17,6 +17,10 @@ fn opening() -> GameDate {
 }
 
 fn world_with(diplomacy: DiplomacyState, armies: bool) -> World {
+    world_with_interior(diplomacy, armies, false)
+}
+
+fn world_with_interior(diplomacy: DiplomacyState, armies: bool, add_interior: bool) -> World {
     let mut provinces = BTreeMap::new();
     let countries: Vec<_> = TAGS
         .iter()
@@ -40,10 +44,26 @@ fn world_with(diplomacy: DiplomacyState, armies: bool) -> World {
             country
         })
         .collect();
+    if add_interior {
+        let interior = provinces[&2].clone();
+        provinces.insert(8, interior);
+    }
+    let active = 1..=if add_interior { 8 } else { 7 };
+    let connections = (1..7)
+        .map(|from| LandConnection {
+            from,
+            to: from + 1,
+            distance: 4,
+        })
+        .chain(add_interior.then_some(LandConnection {
+            from: 2,
+            to: 8,
+            distance: 4,
+        }));
     let mut world = World::new(
         countries,
         provinces,
-        1..=7,
+        active,
         [],
         MilitaryRules {
             infantry_cost: Money::from(10),
@@ -74,11 +94,7 @@ fn world_with(diplomacy: DiplomacyState, armies: bool) -> World {
             },
             combat: CombatRules::baseline(),
         },
-        (1..7).map(|from| LandConnection {
-            from,
-            to: from + 1,
-            distance: 4,
-        }),
+        connections,
     )
     .unwrap()
     .with_diplomacy(diplomacy);
@@ -828,4 +844,247 @@ fn revoking_access_while_an_army_is_moving_survives_save_restore() {
     advance(&mut restored.simulation, &mut restored.world, 4);
     assert_eq!(restored.world.armies()[&army].province, 1);
     assert!(restored.world.armies()[&army].movement.is_none());
+}
+
+fn army_of(world: &World, country: &str) -> u32 {
+    world
+        .armies()
+        .values()
+        .find(|army| army.country == country)
+        .unwrap()
+        .id()
+}
+
+fn order_march(world: &mut World, country: &str, army_id: u32, destination: u32, date: GameDate) {
+    world
+        .execute(
+            Command::MoveArmy {
+                country: country.to_owned(),
+                army_id,
+                destination,
+            },
+            date,
+        )
+        .unwrap();
+}
+
+fn returns_home_after_losing_passage(mut world: World, cancel: Command) {
+    let army = army_of(&world, "AAA");
+    let mut simulation = Simulation::new(opening());
+    order_march(&mut world, "AAA", army, 8, opening());
+    advance(&mut simulation, &mut world, 8);
+    assert_eq!(world.armies()[&army].province, 8);
+    assert!(world.armies()[&army].movement.is_none());
+    world.execute(cancel, simulation.clock().date()).unwrap();
+    assert!(!world.can_enter("AAA", 2));
+    assert!(world.armies()[&army].is_exiled());
+    let movement = world.armies()[&army].movement.as_ref().unwrap();
+    assert_eq!(
+        movement.legs().iter().map(|leg| leg.to).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    let bytes = SaveCodec::encode_json(&save(&world, &simulation)).unwrap();
+    let mut restored = SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&world)
+        .unwrap();
+    advance(&mut restored.simulation, &mut restored.world, 4);
+    assert_eq!(restored.world.armies()[&army].province, 2);
+    assert!(restored.world.armies()[&army].is_exiled());
+    advance(&mut restored.simulation, &mut restored.world, 4);
+    assert_eq!(restored.world.armies()[&army].province, 1);
+    assert!(!restored.world.armies()[&army].is_exiled());
+}
+
+#[test]
+fn canceling_access_sends_stationed_army_home_through_closed_land() {
+    let mut world = world_with_interior(seeds(), true, true);
+    access(&mut world);
+    let (actor, target) = pair();
+    returns_home_after_losing_passage(world, Command::CancelMilitaryAccess { actor, target });
+}
+
+#[test]
+fn breaking_alliance_sends_stationed_army_home_through_closed_land() {
+    let mut diplomacy = seeds();
+    diplomacy.add_alliance("AAA", "BBB");
+    let (target, actor) = pair();
+    returns_home_after_losing_passage(
+        world_with_interior(diplomacy, true, true),
+        Command::BreakAlliance { actor, target },
+    );
+}
+
+#[test]
+fn releasing_subject_sends_stationed_army_home_through_closed_land() {
+    let mut diplomacy = seeds();
+    diplomacy.add_subject("AAA", "BBB", SubjectKind::Vassal);
+    let (actor, target) = pair();
+    returns_home_after_losing_passage(
+        world_with_interior(diplomacy, true, true),
+        Command::ReleaseSubject { actor, target },
+    );
+}
+
+#[test]
+fn an_army_keeps_passage_if_another_treaty_still_allows_it() {
+    let mut diplomacy = seeds();
+    diplomacy.add_alliance("AAA", "BBB");
+    let mut world = world_with_interior(diplomacy, true, true);
+    access(&mut world);
+    let army = army_of(&world, "AAA");
+    let mut simulation = Simulation::new(opening());
+    order_march(&mut world, "AAA", army, 8, opening());
+    advance(&mut simulation, &mut world, 8);
+    let (actor, target) = pair();
+    world
+        .execute(
+            Command::CancelMilitaryAccess { actor, target },
+            simulation.clock().date(),
+        )
+        .unwrap();
+    let stationed = &world.armies()[&army];
+    assert_eq!(stationed.province, 8);
+    assert!(!stationed.is_exiled());
+    assert!(stationed.movement.is_none());
+}
+
+#[test]
+fn access_revoked_during_battle_preserves_battle_in_save_then_sends_army_home() {
+    let mut world = world_with(seeds(), true);
+    access(&mut world);
+    world
+        .execute(
+            Command::RequestMilitaryAccess {
+                actor: "CCC".into(),
+                target: "BBB".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    world
+        .execute(
+            Command::DeclareWar {
+                attacker: "AAA".into(),
+                defender: "CCC".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    let army = army_of(&world, "AAA");
+    let enemy = army_of(&world, "CCC");
+    order_march(&mut world, "AAA", army, 2, opening());
+    order_march(&mut world, "CCC", enemy, 2, opening());
+    let mut simulation = Simulation::new(opening());
+    advance(&mut simulation, &mut world, 4);
+    let battle = world.armies()[&army].battle_id().unwrap();
+    assert_eq!(world.armies()[&enemy].battle_id(), Some(battle));
+    let (actor, target) = pair();
+    world
+        .execute(
+            Command::CancelMilitaryAccess { actor, target },
+            simulation.clock().date(),
+        )
+        .unwrap();
+    assert_eq!(world.armies()[&army].battle_id(), Some(battle));
+    assert!(!world.armies()[&army].is_exiled());
+    let bytes = SaveCodec::encode_json(&save(&world, &simulation)).unwrap();
+    let mut restored = SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&world)
+        .unwrap();
+    assert!(restored.world.battle(battle).is_some());
+    assert_eq!(restored.world.armies()[&army].battle_id(), Some(battle));
+    for _ in 0..60 {
+        if restored.world.armies()[&army].battle_id().is_none() {
+            break;
+        }
+        advance(&mut restored.simulation, &mut restored.world, 1);
+    }
+    assert!(restored.world.battle(battle).is_none());
+    advance(&mut restored.simulation, &mut restored.world, 1);
+    assert!(restored.world.armies()[&army].is_exiled());
+    advance(&mut restored.simulation, &mut restored.world, 4);
+    assert_eq!(restored.world.armies()[&army].province, 1);
+    assert!(!restored.world.armies()[&army].is_exiled());
+}
+
+#[test]
+fn crossing_permission_is_rechecked_if_liberty_desire_changes_en_route() {
+    let mut diplomacy = seeds();
+    diplomacy.add_subject("AAA", "BBB", SubjectKind::Vassal);
+    let mut world = world_with(diplomacy, true);
+    let subject_army = army_of(&world, "BBB");
+    let ruler_army = army_of(&world, "AAA");
+    assert!(world.liberty_desire("BBB").unwrap() < 50);
+    order_march(&mut world, "BBB", subject_army, 1, opening());
+    world
+        .execute(
+            Command::DisbandArmy {
+                country: "AAA".into(),
+                army_id: ruler_army,
+            },
+            opening(),
+        )
+        .unwrap();
+    assert!(world.liberty_desire("BBB").unwrap() >= 50);
+    advance(&mut Simulation::new(opening()), &mut world, 4);
+    assert_eq!(world.armies()[&subject_army].province, 2);
+    assert!(world.armies()[&subject_army].movement.is_none());
+}
+
+#[test]
+fn monthly_relations_use_one_slot_per_partner_across_all_treaty_types() {
+    let mut diplomacy = seeds();
+    for target in &TAGS[1..=4] {
+        diplomacy.add_alliance("AAA", target);
+    }
+    diplomacy.add_subject("AAA", "BBB", SubjectKind::Vassal);
+    let mut world = world_with(diplomacy, false);
+    access(&mut world);
+    world
+        .execute(
+            Command::RequestMilitaryAccess {
+                actor: "AAA".into(),
+                target: "FFF".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    advance(&mut Simulation::new(opening()), &mut world, 6);
+    assert_eq!(world.diplomacy().used_relation_slots("AAA"), 5);
+    assert_eq!(
+        world.country("AAA").unwrap().monarch_power.dip + 1,
+        world.country("FFF").unwrap().monarch_power.dip
+    );
+}
+
+#[test]
+fn monthly_tribute_keeps_army_strength_scoped_to_each_overlord() {
+    let mut diplomacy = seeds();
+    diplomacy.add_subject("AAA", "BBB", SubjectKind::Vassal);
+    diplomacy.add_subject("AAA", "CCC", SubjectKind::March);
+    diplomacy.add_subject("DDD", "EEE", SubjectKind::Vassal);
+    let mut world = world_with(diplomacy, true);
+    assert!(world.liberty_desire("BBB").unwrap() < 50);
+    assert!(world.liberty_desire("EEE").unwrap() >= 50);
+    advance(&mut Simulation::new(opening()), &mut world, 6);
+    let settlement = |tag| {
+        world
+            .country(tag)
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap()
+    };
+    assert!(settlement("BBB").vassal_fee > Money::ZERO);
+    assert_eq!(
+        settlement("AAA").vassal_income,
+        settlement("BBB").vassal_fee
+    );
+    assert_eq!(settlement("CCC").vassal_fee, Money::ZERO);
+    assert_eq!(settlement("DDD").vassal_income, Money::ZERO);
+    assert_eq!(settlement("EEE").vassal_fee, Money::ZERO);
 }
