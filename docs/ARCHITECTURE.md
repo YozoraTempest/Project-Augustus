@@ -339,7 +339,7 @@ view.bind_overlapping("dlc_icons", dlcs, _bind_dlc_icon)
 3. 所有**局内高频面板**统一走 `UiNode` IR / `UiSpec`，**稳定低频系统弹窗**保留 `.tscn` 并接入统一命令派发。
 4. **跨 FFI 的响应式更新**按 Slice + Revision 批量传输，最多每帧拉取一次。Godot 侧按字段分发，值未变化时跳过控件更新。
 
-**M1 防返工铁律索引**（详见 [RFC §7.2](./RFC_REACTIVE_UI.md#72-m1-阶段-ui--binder-编写防返工铁律)）
+**M1 防返工铁律索引**（详见 [RFC §7.2](./RFC_REACTIVE_UI.md#72-m1-阶段-ui--binder-编写防返工铁律可直接派发给-m1-codex-worker)）
 
 1. Binder 不缓存可写业务状态，刷新先检查可见性，数据只读扁平快照。
 2. 写操作走统一命令派发，避免多层信号透传。
