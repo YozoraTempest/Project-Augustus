@@ -82,6 +82,11 @@ godot --headless --path godot --editor --import
 godot --headless --path godot --script res://tests/headless_smoke.gd
 ```
 
+> **本地启动前刷新导入缓存**：切分支、`git pull` 或合入包含新增 GDScript `class_name`（如 `UiFlagCache`、`CountrySelectPresentation`）的改动后，在本地启动 Godot 实机前需先在仓库根目录执行无头导入以刷新 `godot/.godot/global_script_class_cache.cfg`，避免选国等场景脚本解析失败或黑屏：
+>
+> - 通用：`godot --headless --path godot --editor --import`
+> - Windows（仓库同级 `tool` 目录）：`..\tool\Godot_v4.7.2-stable_win64_console.exe --headless --path godot --editor --import`
+
 纯文档改动至少执行 `python scripts/check_architecture.py` 与 `git diff --check`。
 
 ## 5. 架构红线（CI 自动拦截与评审硬约束）
