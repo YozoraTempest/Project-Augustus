@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use pathfinding::prelude::{dijkstra, dijkstra_all};
@@ -234,6 +236,7 @@ impl World {
         let province = army.province;
         let retreating = army.retreating;
         let exiled = army.exiled;
+        self.change_log.army(D::MILITARY, id, &country);
         let arrives_home = exiled
             && self
                 .province(to)
@@ -331,7 +334,7 @@ impl World {
         owner == country || self.at_war(country, owner)
     }
 
-    pub(crate) fn is_active_land(&self, province: u32) -> bool {
+    pub fn is_active_land(&self, province: u32) -> bool {
         self.province(province).is_some_and(|province_state| {
             self.active_provinces.contains(&province) && province_state.kind == ProvinceKind::Land
         })

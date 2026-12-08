@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use std::collections::BTreeSet;
 
 use crate::events::{EventKind, EventSink, emit};
@@ -384,14 +386,18 @@ impl World {
     }
 
     fn transfer_province(&mut self, id: u32, recipient: &str) {
-        let province = self.provinces.get_mut(&id).unwrap();
+        let province = &self.provinces[&id];
         if province.owner.as_deref() != Some(recipient)
             || province.controller.as_deref() != Some(recipient)
         {
-            self.control_changed = true;
+            self.set_province_controller(id, recipient);
         }
+        let province = self.provinces.get_mut(&id).unwrap();
+        let domains = D::PROVINCE_ECO | D::TREASURY | D::MANPOWER | D::MODIFIERS | D::MILITARY;
+        self.change_log
+            .province(domains, id, province.owner.as_deref());
+        self.change_log.country(domains, recipient);
         province.owner = Some(recipient.to_owned());
-        province.controller = Some(recipient.to_owned());
         province.coring = None;
         province.autonomy_changed_until = None;
         province.autonomy_action = None;
@@ -460,14 +466,14 @@ impl World {
                     && (controller.as_deref() == Some(offerer.as_str())
                         || controller.as_deref() == Some(target.as_str()));
                 if held_by_belligerent {
-                    self.provinces.get_mut(&id).expect("core_text").controller =
-                        Some(owner.clone());
-                    self.control_changed = true;
+                    self.set_province_controller(id, &owner);
                     controllers.push((id, owner));
                 }
                 let province = self.provinces.get_mut(&id).expect("core_text");
-                province.occupation = None;
-                province.siege = None;
+                if province.occupation.take().is_some() | province.siege.take().is_some() {
+                    self.change_log
+                        .province(D::MILITARY, id, province.owner.as_deref());
+                }
             }
         }
         for (id, controller) in controllers {
@@ -480,6 +486,9 @@ impl World {
             .retain(|_, war| !war.binds(&offerer, &target));
         self.settle_armies_after_peace(&offerer, &target, date);
         self.upsert_truce(&offerer, &target, until);
+        for tag in [&offerer, &target] {
+            self.change_log.country(D::DIPLOMACY | D::MODIFIERS, tag);
+        }
     }
 
     fn abort_pair_battles(
@@ -552,8 +561,12 @@ impl World {
                     .province(province)
                     .and_then(|province| province.owner.as_deref())
                     == Some(country.as_str());
-                if at_home && let Some(army) = self.military.armies.get_mut(&id) {
+                if at_home
+                    && let Some(army) = self.military.armies.get_mut(&id)
+                    && army.exiled
+                {
                     army.exiled = false;
+                    self.change_log.army(D::MILITARY, id, &country);
                 }
                 self.trim_closed_route(id);
             } else {
@@ -583,12 +596,14 @@ impl World {
         }
         let army = self.military.armies.get_mut(&id).expect("core_text");
         if end <= movement.leg_index {
+            self.change_log.army(D::MILITARY, id, &country);
             army.movement = None;
             if army.retreating {
                 army.retreating = false;
                 army.retreat_shattered = Some(false);
             }
         } else if end < movement.legs.len() {
+            self.change_log.army(D::MILITARY, id, &country);
             army.movement
                 .as_mut()
                 .expect("core_text")
@@ -605,7 +620,9 @@ impl World {
         let country = army.country.clone();
         let from = army.province;
         let speed = army.march_speed(&self.military_rules);
+        self.change_log.army(D::MILITARY, id, &country);
         let Some(home) = self.nearest_owned_land(&country, from) else {
+            self.change_log.country(D::TREASURY, &country);
             self.military.armies.remove(&id);
             return;
         };
@@ -630,6 +647,7 @@ impl World {
                 army.battle_id = None;
             }
             Err(_) => {
+                self.change_log.country(D::TREASURY, &country);
                 self.military.armies.remove(&id);
             }
         }

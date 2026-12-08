@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
@@ -204,6 +206,11 @@ impl World {
             });
             province.buildings.insert(project.building);
             remove_obsolete(province, &self.buildings);
+            self.change_log.province(
+                D::CONSTRUCTION | D::PROVINCE_ECO | D::TREASURY | D::MANPOWER | D::MODIFIERS,
+                id,
+                province.owner.as_deref(),
+            );
             if self.fort_sources_at(id) != previous_fort {
                 self.sync_province_fort(id);
             }

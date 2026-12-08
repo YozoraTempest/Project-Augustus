@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use crate::{
     CountryFinances, EconomyError, GameDate, Loan, MIN_STABILITY, ModifierAccumulator,
     ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue, Money,
@@ -223,13 +225,17 @@ impl World {
         country.monarch_power.adm = 0;
         country.monarch_power.dip = 0;
         country.monarch_power.mil = 0;
-        for province in self.provinces.values_mut() {
+        self.change_log
+            .country(D::TREASURY | D::MONARCH_PWR | D::MODIFIERS, tag);
+        for (&id, province) in &mut self.provinces {
             if province
                 .construction
                 .as_ref()
                 .is_some_and(|project| project.country == tag)
             {
                 province.construction = None;
+                self.change_log
+                    .province(D::CONSTRUCTION, id, province.owner.as_deref());
             }
             if province
                 .coring
@@ -237,10 +243,16 @@ impl World {
                 .is_some_and(|project| project.country == tag)
             {
                 province.coring = None;
+                self.change_log
+                    .province(D::PROVINCE_ECO, id, province.owner.as_deref());
             }
         }
-        self.military.recruitments.retain(|_, queue| {
+        self.military.recruitments.retain(|&id, queue| {
+            let before = queue.len();
             queue.retain(|order| order.country != tag);
+            if queue.len() != before {
+                self.change_log.province(D::MILITARY, id, Some(tag));
+            }
             !queue.is_empty()
         });
         self.clamp_country_army_morale(tag);
@@ -261,13 +273,14 @@ impl World {
     }
 
     pub(crate) fn expire_bankruptcies(&mut self, date: GameDate) {
-        for country in self.countries.values_mut() {
+        for (tag, country) in &mut self.countries {
             if country
                 .finances
                 .bankrupt_until()
                 .is_some_and(|until| until <= date)
             {
                 country.finances.bankrupt_until = None;
+                self.change_log.country(D::TREASURY | D::MODIFIERS, tag);
             }
         }
     }
@@ -380,6 +393,8 @@ impl World {
             .unwrap()
             .finances
             .refund(amount);
+        self.change_log.country(D::TREASURY, payer);
+        self.change_log.country(D::TREASURY, recipient);
         Ok(())
     }
 

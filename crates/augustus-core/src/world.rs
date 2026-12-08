@@ -26,9 +26,9 @@ mod war;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::{
-    BuildingDefinition, Country, EconomyRules, LandConnection, MilitaryRules, MilitaryState,
-    ModifierAccumulator, ModifierBreakdown, ModifierKey, Money, OCCUPATION_PHASE_DAYS,
-    PoliticsRules, Province, ProvinceKind, WarState,
+    BuildingDefinition, Country, DirtyDomains, EconomyRules, LandConnection, MilitaryRules,
+    MilitaryState, ModifierAccumulator, ModifierBreakdown, ModifierKey, Money,
+    OCCUPATION_PHASE_DAYS, PoliticsRules, Province, ProvinceKind, WarState, WorldChangeLog,
 };
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision};
@@ -100,8 +100,7 @@ pub struct World {
     land_routes: BTreeMap<u32, BTreeMap<u32, u32>>,
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
     monument_garrison_permille: BTreeMap<u32, i32>,
-    /// 控制者发生变化后由界面刷新政治地图。运行时标记，不写入存档。
-    control_changed: bool,
+    pub(crate) change_log: WorldChangeLog,
 }
 
 impl World {
@@ -318,7 +317,7 @@ impl World {
             war_state: WarState::default(),
             land_routes,
             monument_garrison_permille,
-            control_changed: false,
+            change_log: WorldChangeLog::default(),
         };
         world.reindex_owned_land();
         world.reset_capital_autonomies();
@@ -433,10 +432,38 @@ impl World {
         self.country(self.province(id)?.owner.as_deref()?)
     }
 
+    fn set_province_controller(&mut self, id: u32, controller: &str) {
+        let province = self.provinces.get_mut(&id).unwrap();
+        let domains = DirtyDomains::MAP_CONTROL
+            | DirtyDomains::PROVINCE_ECO
+            | DirtyDomains::TREASURY
+            | DirtyDomains::MILITARY;
+        self.change_log
+            .province(domains, id, province.owner.as_deref());
+        if let Some(previous) = &province.controller {
+            self.change_log.country(domains, previous);
+        }
+        self.change_log.country(domains, controller);
+        province.controller = Some(controller.to_owned());
+    }
+
+    pub fn change_log(&self) -> &WorldChangeLog {
+        &self.change_log
+    }
+
+    pub fn take_change_log(&mut self) -> WorldChangeLog {
+        let revision = self.change_log.revision;
+        std::mem::replace(
+            &mut self.change_log,
+            WorldChangeLog {
+                revision,
+                ..WorldChangeLog::default()
+            },
+        )
+    }
+
     /// 取出并清除“控制者已变化”标记，供政治地图刷新一次。
     pub fn take_control_changed(&mut self) -> bool {
-        let changed = self.control_changed;
-        self.control_changed = false;
-        changed
+        self.change_log.domains.remove(DirtyDomains::MAP_CONTROL)
     }
 }

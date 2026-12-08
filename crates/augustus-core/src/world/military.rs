@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
@@ -52,8 +54,14 @@ impl World {
             .values_mut()
             .filter(|army| army.country == tag)
         {
+            let mut changed = false;
             for regiment in &mut army.regiments {
-                regiment.morale = regiment.effective_morale(max).min(max);
+                let morale = regiment.effective_morale(max).min(max);
+                changed |= regiment.morale != morale;
+                regiment.morale = morale;
+            }
+            if changed {
+                self.change_log.army(D::MILITARY, army.id, tag);
             }
         }
     }
@@ -280,6 +288,8 @@ impl World {
                         kind: order.kind,
                     }
                 });
+                self.change_log
+                    .province(D::MILITARY | D::TREASURY, province, Some(&order.country));
                 self.add_recruited_regiment(province, order);
             }
         }
@@ -300,8 +310,15 @@ impl World {
                 && army.movement.is_none()
                 && !army.retreating
         }) {
+            self.change_log
+                .army(D::MILITARY | D::TREASURY, army.id, &army.country);
             army.regiments.push(regiment);
         } else {
+            self.change_log.army(
+                D::MILITARY | D::TREASURY,
+                recruitment.army_id,
+                &recruitment.country,
+            );
             self.military.armies.insert(
                 recruitment.army_id,
                 Army {
