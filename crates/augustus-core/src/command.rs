@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::events::{EventKind, EventSink, emit};
 use crate::{
     ArmyOrganizationError, AutonomyAction, ConstructionError, EconomyError, GameDate,
     MovementError, PeaceError, PoliticsError, RecruitmentError, UnitKind, WarError, World,
@@ -148,11 +149,28 @@ impl World {
         command: Command,
         date: GameDate,
     ) -> Result<CommandOutcome, CommandError> {
+        self.execute_with_events(command, date, None)
+    }
+
+    pub fn execute_with_events(
+        &mut self,
+        command: Command,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<CommandOutcome, CommandError> {
         match command {
-            Command::BoostStability { country } => self
-                .boost_stability(&country)
-                .map(|()| CommandOutcome::Applied)
-                .map_err(CommandError::from),
+            Command::BoostStability { country } => {
+                self.boost_stability(&country)?;
+                emit(sink, date, || {
+                    let to = self.country(&country).unwrap().stability;
+                    EventKind::StabilityChanged {
+                        country,
+                        from: to - 1,
+                        to,
+                    }
+                });
+                Ok(CommandOutcome::Applied)
+            }
             Command::StartCoring { country, province } => self
                 .start_coring(&country, province, date)
                 .map(|()| CommandOutcome::Applied)
@@ -232,10 +250,15 @@ impl World {
                 .disband_army(&country, army_id)
                 .map(|_| CommandOutcome::Applied)
                 .map_err(CommandError::from),
-            Command::DeclareWar { attacker, defender } => self
-                .declare_war(&attacker, &defender, date)
-                .map(|_| CommandOutcome::Applied)
-                .map_err(CommandError::from),
+            Command::DeclareWar { attacker, defender } => {
+                let war_id = self.declare_war(&attacker, &defender, date)?;
+                emit(sink, date, || EventKind::WarDeclared {
+                    war_id,
+                    attacker,
+                    defender,
+                });
+                Ok(CommandOutcome::Applied)
+            }
             Command::SetFortMothballed {
                 country,
                 province,
@@ -252,15 +275,21 @@ impl World {
                 Ok(CommandOutcome::Applied)
             }
             Command::TakeLoan { country } => {
-                self.take_loan(&country, date)?;
+                let loan_id = self.take_loan(&country, date)?;
+                emit(sink, date, || EventKind::LoanTaken {
+                    country,
+                    loan_id,
+                    auto: false,
+                });
                 Ok(CommandOutcome::Applied)
             }
             Command::RepayLoan { country, loan_id } => {
                 self.repay_loan(&country, loan_id)?;
+                emit(sink, date, || EventKind::LoanRepaid { country, loan_id });
                 Ok(CommandOutcome::Applied)
             }
             Command::DeclareBankruptcy { country } => {
-                self.declare_bankruptcy(&country, date)?;
+                self.declare_bankruptcy_observed(&country, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::MakePeaceWithDucats {
@@ -269,7 +298,7 @@ impl World {
                 provinces,
                 ducats_loans,
             } => self
-                .make_peace_with_ducats(&proposer, &target, &provinces, ducats_loans, date)
+                .make_peace_observed(&proposer, &target, &provinces, ducats_loans, date, sink)
                 .map(|_| CommandOutcome::Applied)
                 .map_err(CommandError::from),
             Command::MakePeace {
@@ -277,7 +306,7 @@ impl World {
                 target,
                 provinces,
             } => self
-                .make_peace(&proposer, &target, &provinces, date)
+                .make_peace_observed(&proposer, &target, &provinces, 0, date, sink)
                 .map(|_| CommandOutcome::Applied)
                 .map_err(CommandError::from),
         }

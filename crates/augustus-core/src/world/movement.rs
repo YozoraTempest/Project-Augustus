@@ -9,6 +9,8 @@ use crate::{
     ProvinceKind,
 };
 
+use crate::EventSink;
+
 use super::World;
 
 /// 行军报价沿用的已走路段，以及是否按流放返回计算可通行省份。
@@ -206,14 +208,14 @@ impl World {
 
     /// 按军队编号逐支走完今天到期的路段，抵达后立刻接战。
     /// 先到的一方会锁住同省敌军，使它本次移动停止。撤退军队不接战。
-    pub(crate) fn complete_movements(&mut self, date: GameDate) {
+    pub(crate) fn complete_movements(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
         let ids: Vec<u32> = self.military.armies.keys().copied().collect();
         for id in ids {
-            while self.step_army(id, date) {}
+            while self.step_army(id, date, sink.as_deref_mut()) {}
         }
     }
 
-    fn step_army(&mut self, id: u32, date: GameDate) -> bool {
+    fn step_army(&mut self, id: u32, date: GameDate, sink: Option<&mut EventSink>) -> bool {
         let Some(army) = self.military.armies.get(&id) else {
             return false;
         };
@@ -248,7 +250,7 @@ impl World {
         {
             self.clear_movement(id, retreating);
             if !retreating {
-                self.engage_province(province, date, Some(id));
+                self.engage_province(province, date, Some(id), sink);
             }
             return true;
         }
@@ -292,7 +294,7 @@ impl World {
             if self.hostile_present(&country, to) {
                 self.clear_movement(id, false);
             }
-            self.engage_province(to, date, Some(id));
+            self.engage_province(to, date, Some(id), sink);
         }
         true
     }

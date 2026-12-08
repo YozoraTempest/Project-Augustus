@@ -601,7 +601,7 @@ mod tests {
         );
 
         let ready = started.checked_add_days(30).unwrap();
-        world.complete_recruitments(ready);
+        world.complete_recruitments(ready, None);
         assert_eq!(world.armies().values().next().unwrap().regiments.len(), 1);
         assert_eq!(
             world
@@ -615,7 +615,7 @@ mod tests {
             .start_recruitment("AAA", 1, UnitKind::Infantry, ready)
             .unwrap();
         let both = ready.checked_add_days(30).unwrap();
-        world.complete_recruitments(both);
+        world.complete_recruitments(both, None);
         let army_id = world.armies().values().next().unwrap().id();
         let over = world.country_monthly_budget("AAA").unwrap();
         assert_eq!(over.army_maintenance, Money::from(60) / Money::from(12));

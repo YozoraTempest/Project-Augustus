@@ -657,9 +657,9 @@ mod tests {
             world.country("AAA").unwrap().finances.treasury(),
             Money::ZERO
         );
-        world.complete_constructions(completes.add_days(-1));
+        world.complete_constructions(completes.add_days(-1), None);
         assert!(world.province(1).unwrap().construction.is_some());
-        world.complete_constructions(completes);
+        world.complete_constructions(completes, None);
         assert!(world.province(1).unwrap().buildings.contains("temple"));
         assert!(world.province(1).unwrap().construction.is_none());
         assert_eq!(

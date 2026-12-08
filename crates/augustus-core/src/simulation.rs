@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::EventSink;
 use crate::{GameClock, GameDate, GameSpeed, PeaceAiDecision, WarAiDecision, World};
 
 /// 按游戏日推进的结果。决定只供调试读取，不进入世界或存档。
@@ -16,6 +17,23 @@ pub struct DayAdvance {
 pub struct Simulation {
     clock: GameClock,
     opening_date: GameDate,
+}
+
+#[derive(Clone, Copy)]
+enum AiControl<'a> {
+    Disabled,
+    Enabled { player: Option<&'a str> },
+}
+
+impl<'a> AiControl<'a> {
+    fn for_player(world: &World, player: Option<&'a str>) -> Self {
+        match player.filter(|tag| world.country(tag).is_some()) {
+            Some(player) => Self::Enabled {
+                player: Some(player),
+            },
+            None => Self::Disabled,
+        }
+    }
 }
 
 impl Simulation {
@@ -63,8 +81,19 @@ impl Simulation {
         elapsed: Duration,
         player: Option<&str>,
     ) -> u32 {
+        self.advance_for_with_events(world, elapsed, player, None)
+    }
+
+    pub fn advance_for_with_events(
+        &mut self,
+        world: &mut World,
+        elapsed: Duration,
+        player: Option<&str>,
+        mut sink: Option<&mut EventSink>,
+    ) -> u32 {
+        let ai = AiControl::for_player(world, player);
         self.clock.advance_with(elapsed, |date| {
-            run_day(world, date, player, self.opening_date);
+            run_day(world, date, ai, self.opening_date, sink.as_deref_mut());
         })
     }
 
@@ -75,8 +104,19 @@ impl Simulation {
         elapsed: Duration,
         player: Option<&str>,
     ) -> u32 {
+        self.advance_one_day_for_with_events(world, elapsed, player, None)
+    }
+
+    pub fn advance_one_day_for_with_events(
+        &mut self,
+        world: &mut World,
+        elapsed: Duration,
+        player: Option<&str>,
+        mut sink: Option<&mut EventSink>,
+    ) -> u32 {
+        let ai = AiControl::for_player(world, player);
         self.clock.advance_at_most_one_day(elapsed, |date| {
-            run_day(world, date, player, self.opening_date);
+            run_day(world, date, ai, self.opening_date, sink.as_deref_mut());
         })
     }
 
@@ -88,6 +128,37 @@ impl Simulation {
         days: u32,
         player: Option<&str>,
     ) -> DayAdvance {
+        self.advance_days_with_events(world, days, player, None)
+    }
+
+    pub fn advance_days_with_events(
+        &mut self,
+        world: &mut World,
+        days: u32,
+        player: Option<&str>,
+        sink: Option<&mut EventSink>,
+    ) -> DayAdvance {
+        let ai = AiControl::for_player(world, player);
+        self.step_days(world, days, ai, sink)
+    }
+
+    pub(crate) fn advance_debug_days(
+        &mut self,
+        world: &mut World,
+        days: u32,
+        player: Option<&str>,
+        sink: &mut EventSink,
+    ) -> DayAdvance {
+        self.step_days(world, days, AiControl::Enabled { player }, Some(sink))
+    }
+
+    fn step_days(
+        &mut self,
+        world: &mut World,
+        days: u32,
+        ai: AiControl<'_>,
+        mut sink: Option<&mut EventSink>,
+    ) -> DayAdvance {
         let mut decisions = Vec::new();
         let mut peace_decisions = Vec::new();
         let mut advanced = 0;
@@ -95,7 +166,13 @@ impl Simulation {
             if !self.clock.step_calendar_day() {
                 break;
             }
-            let (war, peace) = run_day(world, self.clock.date(), player, self.opening_date);
+            let (war, peace) = run_day(
+                world,
+                self.clock.date(),
+                ai,
+                self.opening_date,
+                sink.as_deref_mut(),
+            );
             decisions.extend(war);
             peace_decisions.extend(peace);
             advanced += 1;
@@ -112,24 +189,32 @@ impl Simulation {
 fn run_day(
     world: &mut World,
     date: GameDate,
-    player: Option<&str>,
+    ai: AiControl<'_>,
     opening_date: GameDate,
+    mut sink: Option<&mut EventSink>,
 ) -> (Vec<WarAiDecision>, Vec<PeaceAiDecision>) {
-    let player = player.filter(|tag| world.country(tag).is_some());
-    let mut peace = player.map_or_else(Vec::new, |tag| world.mobilize_war_economies(tag, date));
+    let mut peace = match ai {
+        AiControl::Disabled => Vec::new(),
+        AiControl::Enabled { player } => world.mobilize_war_economies(player, date),
+    };
     world.expire_bankruptcies(date);
     if date.day() == 1 {
         let budgets = world.settle_monthly_finances(date);
         world.recover_monthly_manpower();
         world.settle_monthly_politics();
         for (tag, budget) in budgets {
-            world.settle_country_debt(&tag, budget.tax + budget.production, date);
+            world.settle_country_debt(
+                &tag,
+                budget.tax + budget.production,
+                date,
+                sink.as_deref_mut(),
+            );
         }
     }
     // 月初先结算上月收支，再完成当天建设，避免新项目影响上月账目。
-    world.complete_constructions(date);
+    world.complete_constructions(date, sink.as_deref_mut());
     // 先抵达再结算补给，当天完成的招募不计入这次损耗。
-    world.complete_movements(date);
+    world.complete_movements(date, sink.as_deref_mut());
     if date.day() == 1 {
         // 损耗先按抵达后的省份扣减兵力，再用本月恢复的人力补员。
         world.settle_attrition(date);
@@ -138,18 +223,22 @@ fn run_day(
         world.reinforce_armies();
         world.reinforce_garrisons();
     }
-    world.complete_recruitments(date);
+    world.complete_recruitments(date, sink.as_deref_mut());
     // 行军、损耗和招募落地后，同一日期只结算一次。
-    world.resolve_battles(date);
+    world.resolve_battles(date, sink.as_deref_mut());
     // 交战结算之后才推进占领：撤退离开的军队不再计进度，当天仍在进行的战斗也不会完成占领。
     world.tick_occupations(date);
-    world.tick_sieges(date);
-    world.complete_corings(date);
+    world.tick_sieges(date, sink.as_deref_mut());
+    world.complete_corings(date, sink.as_deref_mut());
     if date.day() == 1
-        && let Some(player) = player
+        && let AiControl::Enabled { player } = ai
     {
-        peace.extend(world.direct_peace_ai(player, date, opening_date));
+        peace.extend(world.direct_peace_ai(player, date, opening_date, sink.as_deref_mut()));
         peace.extend(world.mobilize_war_economies(player, date));
     }
-    (world.direct_war_ai(player, date), peace)
+    let war = match ai {
+        AiControl::Disabled => Vec::new(),
+        AiControl::Enabled { player } => world.direct_war_ai_observed(player, date, sink),
+    };
+    (war, peace)
 }

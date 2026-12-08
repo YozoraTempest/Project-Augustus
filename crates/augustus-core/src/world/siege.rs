@@ -40,6 +40,8 @@ use crate::{
     Province, ProvinceKind, REGIMENT_STRENGTH, SiegeProgress, SiegeRoll, WorldError,
 };
 
+use crate::events::{EventKind, EventSink, emit};
+
 use super::World;
 
 /// `GARRISON_SIZE`。
@@ -553,14 +555,14 @@ impl World {
         }
     }
 
-    pub(crate) fn tick_sieges(&mut self, date: GameDate) {
+    pub(crate) fn tick_sieges(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
         let provinces: Vec<u32> = self.active_provinces.iter().copied().collect();
         for province in provinces {
-            self.tick_siege(province, date);
+            self.tick_siege(province, date, sink.as_deref_mut());
         }
     }
 
-    fn tick_siege(&mut self, id: u32, date: GameDate) {
+    fn tick_siege(&mut self, id: u32, date: GameDate, sink: Option<&mut EventSink>) {
         if self.province_fort_level(id) == 0 {
             self.clear_siege(id);
             return;
@@ -582,7 +584,7 @@ impl World {
         let required = self.siege_required_men(id).expect("core_text");
         if garrison < SIEGE_GARRISON_SURRENDER {
             if let Some(side) = self.leading_side(&men, &owner, required) {
-                self.finish_siege(id, &side, date);
+                self.finish_siege(id, &side, date, sink);
             }
             return;
         }
@@ -614,7 +616,7 @@ impl World {
         };
         let days = previous.days + 1;
         if days >= active_phase_days() {
-            self.resolve_siege_phase(id, &side, previous.status, previous.breaches, date);
+            self.resolve_siege_phase(id, &side, previous.status, previous.breaches, date, sink);
             return;
         }
         self.provinces.get_mut(&id).expect("core_text").siege = Some(SiegeProgress {
@@ -634,6 +636,7 @@ impl World {
         status: u32,
         breaches: u32,
         date: GameDate,
+        sink: Option<&mut EventSink>,
     ) {
         let fort_level = self.province_fort_level(id);
         let mothballed = self
@@ -646,7 +649,7 @@ impl World {
         let roll = self.military.siege_random.roll_to(SIEGE_DICE_SIDES);
         let outcome = phase_outcome(roll, status, fort_level, breaches, obsolete, artillery);
         if outcome.surrender {
-            self.finish_siege(id, side, date);
+            self.finish_siege(id, side, date, sink);
             return;
         }
         if outcome.disease {
@@ -759,7 +762,13 @@ impl World {
         })
     }
 
-    fn finish_siege(&mut self, id: u32, side: &SiegeSide, date: GameDate) {
+    fn finish_siege(
+        &mut self,
+        id: u32,
+        side: &SiegeSide,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) {
         let owner = self.provinces[&id].owner.clone().expect("core_text");
         let next = if side.includes_owner {
             owner
@@ -770,6 +779,11 @@ impl World {
         if self.provinces[&id].controller.as_deref() == Some(next.as_str()) {
             return;
         }
+        emit(sink, date, || EventKind::SiegeCompleted {
+            province: id,
+            occupier: next.clone(),
+            previous_controller: self.provinces[&id].controller.clone().unwrap(),
+        });
         self.provinces.get_mut(&id).expect("core_text").controller = Some(next.clone());
         self.control_changed = true;
         self.cancel_uncontrolled_recruitment(id, &next, date);
@@ -1174,7 +1188,7 @@ mod tests {
         let mut garrison = 20_000u32;
         for _ in 0..800 {
             for _ in 0..30 {
-                world.tick_siege(1, date());
+                world.tick_siege(1, date(), None);
             }
             let progress = world.province_siege(1).expect("core_text");
             assert_eq!(
@@ -1203,7 +1217,7 @@ mod tests {
         let frozen = garrison;
         for _ in 0..40 {
             for _ in 0..30 {
-                world.tick_siege(1, date());
+                world.tick_siege(1, date(), None);
             }
         }
         let progress = world.province_siege(1).expect("core_text");
@@ -1307,7 +1321,7 @@ mod tests {
                 started_on: date(),
                 completes_on: date(),
             });
-            world.complete_constructions(date());
+            world.complete_constructions(date(), None);
         };
         let restore = |world: &World| {
             SavedGame::capture(world, &Simulation::new(date()), "AAA")
@@ -1701,6 +1715,59 @@ mod tests {
     }
 
     #[test]
+    fn siege_event_reports_capture_and_both_countries() {
+        use crate::{EventKind, EventSink, EventType, Simulation};
+        let mut world = capital_world();
+        world.set_fort_mothballed(1, true).unwrap();
+        world.declare_war("BBB", "AAA", date()).unwrap();
+        station(&mut world, 1, "BBB", 1, 1_000);
+        let mut sink = EventSink::default();
+        Simulation::new(date()).advance_days_with_events(&mut world, 1, None, Some(&mut sink));
+        let event = sink
+            .query(0, Some("AAA"), Some(EventType::SiegeCompleted))
+            .next()
+            .unwrap();
+        assert_eq!(event.date, date().checked_add_days(1).unwrap());
+        assert_eq!(
+            event.kind,
+            EventKind::SiegeCompleted {
+                province: 1,
+                occupier: "BBB".into(),
+                previous_controller: "AAA".into()
+            }
+        );
+    }
+
+    #[test]
+    fn forced_peace_releases_occupied_land_and_clears_siege_and_occupation() {
+        use crate::debug::{DebugContext, execute_debug, parse_console_line};
+        let mut world = capital_world();
+        world.declare_war("BBB", "AAA", date()).unwrap();
+        station(&mut world, 1, "BBB", 1, 3_000);
+        tick(&mut world, 5);
+        assert!(world.province_siege(1).is_some());
+        let province = world.provinces.get_mut(&1).unwrap();
+        province.controller = Some("BBB".into());
+        province.occupation = Some(crate::OccupationProgress {
+            occupier: "AAA".into(),
+            days: 3,
+        });
+        let mut sim = crate::Simulation::new(date().checked_add_days(5).unwrap());
+        let mut player = Some("BBB".into());
+        let mut tainted = false;
+        let mut ctx =
+            DebugContext::when_enabled(true, &mut world, &mut sim, &mut player, &mut tainted)
+                .unwrap();
+        execute_debug(&mut ctx, parse_console_line("peace AAA").unwrap()).unwrap();
+        let province = world.province(1).unwrap();
+        assert_eq!(province.controller.as_deref(), Some("AAA"));
+        assert_eq!(province.siege, None);
+        assert_eq!(province.occupation, None);
+        assert!(world.take_control_changed());
+        assert!(tainted);
+    }
+
+    #[test]
     fn low_garrison_capture_changes_controller_only_and_peace_clears_progress() {
         let mut world = capital_world();
         world.declare_war("BBB", "AAA", date()).unwrap();
@@ -1977,7 +2044,7 @@ mod tests {
             .first()
             .unwrap();
         assert_eq!(army.action, "stay");
-        assert_eq!(army.reason, "core_text 1");
+        assert_eq!(army.reason, "advance_on_target");
 
         world.military.armies.get_mut(&1).unwrap().regiments[0].strength = 2_000;
         let decision = world.direct_war_ai(Some("AAA"), date());
@@ -1988,7 +2055,7 @@ mod tests {
             .armies
             .first()
             .unwrap();
-        assert_ne!(army.reason, "core_text 1");
+        assert_ne!(army.reason, "advance_on_target");
     }
 
     #[test]

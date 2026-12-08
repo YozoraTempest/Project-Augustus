@@ -188,6 +188,7 @@ fn advance(mut world: World, mut simulation: Simulation, days: u32) -> (World, S
 
 fn final_bytes(world: &World, simulation: &Simulation) -> Vec<u8> {
     let envelope = augustus_core::SaveEnvelope {
+        debug_tainted: false,
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".to_owned(),
         content_root: "fixture".to_owned(),
@@ -203,6 +204,7 @@ fn save_roundtrip_is_bitwise_deterministic_after_headless_simulation() {
     let (world_a, simulation_a) = advance(world_a, simulation_a, 30);
     let snapshot = SavedGame::capture(&world_a, &simulation_a, "AAA");
     let envelope = augustus_core::SaveEnvelope {
+        debug_tainted: false,
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".to_owned(),
         content_root: "fixture".to_owned(),

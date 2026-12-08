@@ -8,6 +8,8 @@ use crate::{
     ModifierValue, Money, Province, ProvinceKind,
 };
 
+use crate::events::{EventKind, EventSink, emit};
+
 use super::World;
 
 impl World {
@@ -175,7 +177,11 @@ impl World {
     }
 
     /// 已付款的建设不因失去控制而取消或退款，仍按完工日建成。
-    pub(crate) fn complete_constructions(&mut self, date: GameDate) {
+    pub(crate) fn complete_constructions(
+        &mut self,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
         let completed: Vec<_> = self
             .active_provinces
             .iter()
@@ -191,6 +197,11 @@ impl World {
             let previous_fort = self.fort_sources_at(id);
             let province = self.provinces.get_mut(&id).expect("core_text");
             let project = province.construction.take().expect("core_text");
+            emit(sink.as_deref_mut(), date, || EventKind::BuildingCompleted {
+                country: project.country,
+                province: id,
+                building: project.building.clone(),
+            });
             province.buildings.insert(project.building);
             remove_obsolete(province, &self.buildings);
             if self.fort_sources_at(id) != previous_fort {

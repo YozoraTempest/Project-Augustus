@@ -21,7 +21,13 @@ pub struct SaveEnvelope {
     pub module_id: String,
     pub content_root: String,
     pub opening_date: GameDate,
+    #[serde(default, skip_serializing_if = "is_clean")]
+    pub debug_tainted: bool,
     pub game: SavedGame,
+}
+
+fn is_clean(debug_tainted: &bool) -> bool {
+    !debug_tainted
 }
 
 pub struct SaveCodec;
@@ -313,6 +319,7 @@ pub(crate) mod codec_tests {
 
     fn envelope() -> SaveEnvelope {
         SaveEnvelope {
+            debug_tainted: false,
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".to_owned(),
             content_root: "content".to_owned(),
@@ -345,6 +352,24 @@ pub(crate) mod codec_tests {
         let from_file = SaveCodec::read_file(&path).unwrap();
         assert_eq!(SaveCodec::encode_json(&from_file).unwrap(), bytes);
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn v2_without_debug_taint_defaults_to_clean() {
+        let legacy = serde_json::to_value(envelope()).unwrap();
+        assert!(legacy.get("debug_tainted").is_none());
+        assert!(!decode(&legacy).debug_tainted);
+    }
+
+    #[test]
+    fn v2_round_trips_debug_taint() {
+        let mut tainted = envelope();
+        tainted.debug_tainted = true;
+        assert!(
+            SaveCodec::decode_json(&SaveCodec::encode_json(&tainted).unwrap())
+                .unwrap()
+                .debug_tainted
+        );
     }
 
     #[test]

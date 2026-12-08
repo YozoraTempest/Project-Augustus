@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::events::{EventKind, EventSink, emit};
 use crate::peace::{
     PeaceError, PeaceQuote, PeaceSheet, ProvinceCost, ViewerBattle, WarScoreView, accepts_terms,
     clamp_battle_milli, clamp_warscore_milli, format_warscore_milli, land_battle_milli,
@@ -148,6 +149,18 @@ impl World {
         ducats_loans: u32,
         date: GameDate,
     ) -> Result<GameDate, PeaceError> {
+        self.make_peace_observed(offerer, target, provinces, ducats_loans, date, None)
+    }
+
+    pub(crate) fn make_peace_observed(
+        &mut self,
+        offerer: &str,
+        target: &str,
+        provinces: &[u32],
+        ducats_loans: u32,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) -> Result<GameDate, PeaceError> {
         let quote = self.quote_peace_with_ducats(offerer, target, provinces, ducats_loans, date)?;
         if !quote.accepted {
             return Err(PeaceError::InsufficientScore {
@@ -156,10 +169,27 @@ impl World {
             });
         }
         if ducats_loans != 0 {
-            self.transfer_peace_ducats(offerer, target, quote.ducats, date)
+            self.transfer_peace_ducats(offerer, target, quote.ducats, date, sink.as_deref_mut())
                 .map_err(|_| PeaceError::DateOutOfRange)?;
         }
-        self.apply_peace(offerer, target, provinces, date, quote.truce_until);
+        let war_id = sink
+            .as_ref()
+            .map(|_| self.war_between(offerer, target).unwrap().id());
+        self.apply_peace(
+            offerer,
+            target,
+            provinces,
+            date,
+            quote.truce_until,
+            sink.as_deref_mut(),
+        );
+        emit(sink, date, || EventKind::PeaceSigned {
+            war_id: war_id.unwrap(),
+            proposer: offerer.to_owned(),
+            target: target.to_owned(),
+            ceded: provinces.to_vec(),
+            ducats: quote.ducats,
+        });
         Ok(quote.truce_until)
     }
 
@@ -316,6 +346,81 @@ impl World {
         Ok(demands)
     }
 
+    pub(crate) fn force_white_peace(
+        &mut self,
+        left: &str,
+        right: &str,
+        date: GameDate,
+    ) -> Result<GameDate, PeaceError> {
+        if !self.at_war(left, right) {
+            return Err(PeaceError::NotAtWar);
+        }
+        let until = truce_expiry(date, 0).ok_or(PeaceError::DateOutOfRange)?;
+        self.apply_peace(left, right, &[], date, until, None);
+        Ok(until)
+    }
+
+    pub(crate) fn transfer_debug_province(
+        &mut self,
+        id: u32,
+        recipient: &str,
+        with_core: bool,
+        date: GameDate,
+    ) {
+        let previous = self.provinces[&id].owner.clone();
+        if with_core {
+            self.provinces
+                .get_mut(&id)
+                .unwrap()
+                .cores
+                .insert(recipient.to_owned());
+        }
+        self.transfer_province(id, recipient);
+        self.cancel_uncontrolled_recruitment(id, recipient, date);
+        self.finish_territorial_transfer(
+            std::iter::once(recipient).chain(previous.as_deref()),
+            BTreeSet::from([id]),
+        );
+    }
+
+    fn transfer_province(&mut self, id: u32, recipient: &str) {
+        let province = self.provinces.get_mut(&id).unwrap();
+        if province.owner.as_deref() != Some(recipient)
+            || province.controller.as_deref() != Some(recipient)
+        {
+            self.control_changed = true;
+        }
+        province.owner = Some(recipient.to_owned());
+        province.controller = Some(recipient.to_owned());
+        province.coring = None;
+        province.autonomy_changed_until = None;
+        province.autonomy_action = None;
+        if !province.cores.contains(recipient) {
+            province.local_autonomy_milli = self.politics_rules.conquered_autonomy_milli;
+        }
+        province.occupation = None;
+        province.siege = None;
+    }
+
+    fn finish_territorial_transfer<'a>(
+        &mut self,
+        countries: impl Iterator<Item = &'a str> + Clone,
+        mut changed_forts: BTreeSet<u32>,
+    ) {
+        if !changed_forts.is_empty() {
+            self.reindex_owned_land();
+        }
+        for tag in countries.clone() {
+            changed_forts.extend(self.ensure_owned_capital(tag));
+        }
+        for id in changed_forts {
+            self.sync_province_fort(id);
+        }
+        for tag in countries {
+            self.reset_capital_autonomy(tag);
+        }
+    }
+
     fn apply_peace(
         &mut self,
         offerer: &str,
@@ -323,10 +428,11 @@ impl World {
         provinces: &[u32],
         date: GameDate,
         until: GameDate,
+        sink: Option<&mut EventSink>,
     ) {
         let offerer = offerer.to_owned();
         let target = target.to_owned();
-        self.abort_pair_battles(&offerer, &target);
+        self.abort_pair_battles(&offerer, &target, date, sink);
         let ceded: BTreeSet<u32> = provinces.iter().copied().collect();
         let mut controllers = Vec::new();
         let ids: Vec<u32> = self.active_provinces.iter().copied().collect();
@@ -347,22 +453,7 @@ impl World {
             }
             // 已付款的建设继续按完工日建成，不因和约退款。
             if ceded.contains(&id) {
-                let province = self.provinces.get_mut(&id).expect("core_text");
-                province.owner = Some(offerer.clone());
-                province.controller = Some(offerer.clone());
-                province.coring = None;
-                province.autonomy_changed_until = None;
-                province.autonomy_action = None;
-                if !province.cores.contains(&offerer) {
-                    province.local_autonomy_milli = self.politics_rules.conquered_autonomy_milli;
-                }
-                province.occupation = None;
-                province.siege = None;
-                if controller.as_deref() != Some(offerer.as_str())
-                    || owner.as_deref() != Some(offerer.as_str())
-                {
-                    self.control_changed = true;
-                }
+                self.transfer_province(id, &offerer);
                 controllers.push((id, offerer.clone()));
             } else if let Some(owner) = owner.clone() {
                 let held_by_belligerent = controller.as_deref() != Some(owner.as_str())
@@ -382,17 +473,7 @@ impl World {
         for (id, controller) in controllers {
             self.cancel_uncontrolled_recruitment(id, &controller, date);
         }
-        if !ceded.is_empty() {
-            self.reindex_owned_land();
-        }
-        let mut changed_forts = ceded;
-        changed_forts.extend(self.ensure_owned_capital(&offerer));
-        changed_forts.extend(self.ensure_owned_capital(&target));
-        for id in changed_forts {
-            self.sync_province_fort(id);
-        }
-        self.reset_capital_autonomy(&offerer);
-        self.reset_capital_autonomy(&target);
+        self.finish_territorial_transfer([offerer.as_str(), target.as_str()].into_iter(), ceded);
         // 先结束战争，境外土地才不再可进入，返回路线才能按停战后的边界计算。
         self.war_state
             .active
@@ -401,7 +482,13 @@ impl World {
         self.upsert_truce(&offerer, &target, until);
     }
 
-    fn abort_pair_battles(&mut self, left: &str, right: &str) {
+    fn abort_pair_battles(
+        &mut self,
+        left: &str,
+        right: &str,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
         let ids: Vec<u32> = self.military.battles.keys().copied().collect();
         for id in ids {
             let mut countries = BTreeSet::new();
@@ -417,7 +504,7 @@ impl World {
             let only_pair =
                 countries.len() == 2 && countries.contains(left) && countries.contains(right);
             if only_pair {
-                self.disengage(id);
+                self.disengage_observed(id, date, sink.as_deref_mut());
             }
         }
     }
@@ -711,6 +798,7 @@ mod tests {
 
     fn round_trip(world: &World, opening: &World) -> World {
         let envelope = SaveEnvelope {
+            debug_tainted: false,
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "test".to_owned(),
             content_root: String::new(),

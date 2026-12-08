@@ -157,6 +157,7 @@ impl HeadlessRun<'_> {
 
     fn save(&self, world: &World, simulation: &Simulation) -> SaveEnvelope {
         SaveEnvelope {
+            debug_tainted: false,
             schema_version: SAVE_SCHEMA_VERSION,
             module_id: "eu4".to_owned(),
             content_root: self.content_root.to_owned(),

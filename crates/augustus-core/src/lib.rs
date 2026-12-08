@@ -6,7 +6,9 @@ mod building;
 mod combat;
 mod command;
 mod country;
+pub mod debug;
 mod economy;
+pub mod events;
 mod loan;
 mod manpower;
 mod military;
@@ -33,6 +35,7 @@ pub use country::{Country, CourtPerson};
 
 pub use command::{Command, CommandError, CommandOutcome};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
+pub use events::{EventKind, EventSink, EventType, SimulationEvent};
 pub use loan::{BankruptcyState, EconomyError, EconomyRules, Loan};
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{
