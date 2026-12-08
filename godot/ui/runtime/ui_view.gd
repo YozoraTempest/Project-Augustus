@@ -9,6 +9,8 @@ var root: Control:
 			invalidate_index()
 var diagnostics: UiDiagnostics
 var runtime: UiRuntime
+var tooltip_manager: UiTooltipManager
+var _tooltip_refs: Dictionary[int, Dictionary] = {}
 var _resources: UiFontCache
 var _index: Dictionary[String, Array] = {}
 var _indexed_nodes: Dictionary[Node, String] = {}
@@ -18,8 +20,9 @@ var _index_dirty := true
 var _detached_templates: Dictionary = {}
 var _list_controllers: Dictionary[Container, UiListController] = {}
 
-func _init(view_root: Control = null, view_diagnostics: UiDiagnostics = null, host_runtime: UiRuntime = null) -> void:
+func _init(view_root: Control = null, view_diagnostics: UiDiagnostics = null, host_runtime: UiRuntime = null, manager: UiTooltipManager = null) -> void:
 	root = view_root
+	tooltip_manager = manager
 	runtime = host_runtime if host_runtime != null else view_root as UiRuntime
 	diagnostics = view_diagnostics if view_diagnostics != null else UiDiagnostics.new()
 	_resources = runtime.font_cache if runtime != null else UiFontCache.new()
@@ -33,6 +36,8 @@ func _notification(what: int) -> void:
 			template.free()
 
 func release_templates() -> void:
+	for id: int in _tooltip_refs.keys():
+		_clear_tooltip_ref(id)
 	for controller in _list_controllers.values():
 		controller.dispose()
 	_list_controllers.clear()
@@ -152,6 +157,8 @@ func _set_control_text(control: Control, text: String, color: Color) -> void:
 		control.remove_theme_color_override("font_color")
 		control.remove_theme_color_override("default_color")
 	control.set_meta("_ui_view_text", value)
+	if _tooltip_refs.has(control.get_instance_id()) and control.mouse_filter == Control.MOUSE_FILTER_IGNORE:
+		control.mouse_filter = Control.MOUSE_FILTER_PASS
 
 func set_tooltip_any(names: Array[String], text: String) -> void:
 	set_tooltip(_resolve_alias(names), text)
@@ -160,6 +167,107 @@ func set_tooltip(name: String, text: String) -> void:
 	var control := _require(name)
 	if control != null:
 		control.tooltip_text = text
+
+func set_tooltip_ref(name: String, tooltip_id: String, scope_args: Dictionary = {}) -> void:
+	var control := _require(name)
+	if control == null:
+		return
+	var id := control.get_instance_id()
+	_clear_tooltip_ref(id)
+	if tooltip_id.is_empty():
+		control.remove_meta("ui_tooltip_ref")
+		return
+	control.set_meta("ui_tooltip_ref", {"tooltip_id": tooltip_id, "scope_args": scope_args.duplicate(true)})
+	var manager := tooltip_manager
+	if not is_instance_valid(manager):
+		var tree := Engine.get_main_loop() as SceneTree
+		var game := tree.root.get_node_or_null("GameSession") if tree != null else null
+		if game != null:
+			manager = game.ui_tooltip_manager
+	if not is_instance_valid(manager):
+		return
+	var entered := manager.begin_hover.bind(control, tooltip_id, scope_args.duplicate(true))
+	var exited := manager.end_hover.bind(control)
+	var input := manager.handle_source_input.bind(control)
+	var tree_exit := manager.detach_source.bind(control)
+	var original_filter := control.mouse_filter
+	if original_filter == Control.MOUSE_FILTER_IGNORE:
+		control.mouse_filter = Control.MOUSE_FILTER_PASS
+	var legacy_text := control.tooltip_text
+	control.tooltip_text = ""
+	control.mouse_entered.connect(entered)
+	control.mouse_exited.connect(exited)
+	control.gui_input.connect(input)
+	control.tree_exiting.connect(tree_exit)
+	_tooltip_refs[id] = {"control": weakref(control), "manager": manager, "mouse_filter": original_filter,
+		"legacy_text": legacy_text, "connections": [[control.mouse_entered, entered],
+			[control.mouse_exited, exited], [control.gui_input, input], [control.tree_exiting, tree_exit]]}
+
+func _clear_tooltip_ref(id: int) -> void:
+	if not _tooltip_refs.has(id):
+		return
+	var binding := _tooltip_refs[id]
+	_tooltip_refs.erase(id)
+	var control := binding.control.get_ref() as Control
+	if control == null:
+		return
+	for pair: Array in binding.connections:
+		var source: Signal = pair[0]
+		var callback: Callable = pair[1]
+		if source.is_connected(callback):
+			source.disconnect(callback)
+	control.mouse_filter = binding.mouse_filter
+	control.tooltip_text = binding.legacy_text
+	var manager: UiTooltipManager = binding.manager
+	if is_instance_valid(manager):
+		manager.detach_source(control)
+
+func set_rich_text(name: String, value: Variant) -> void:
+	var control := _require(name)
+	if control is RichTextLabel:
+		if value is Array:
+			UiRichText.render(control, value, _resources)
+		else:
+			UiRichText.set_source(control, "" if value == null else str(value), _resources)
+		control.remove_meta("_ui_view_text")
+		if _tooltip_refs.has(control.get_instance_id()) and control.mouse_filter == Control.MOUSE_FILTER_IGNORE:
+			control.mouse_filter = Control.MOUSE_FILTER_PASS
+	elif control != null:
+		diagnostics.skipped_binding(name)
+
+func set_color_token(name: String, token: Variant) -> void:
+	var control := _require(name)
+	if control == null:
+		return
+	if token is Color:
+		control.self_modulate = token
+	elif token == null or str(token).is_empty():
+		control.self_modulate = Color.WHITE
+	else:
+		var name_token := str(token)
+		if UiSpec.THEME_TOKENS.has(name_token) and UiSpec.THEME_TOKENS[name_token].has("color"):
+			control.self_modulate = UiSpec.THEME_TOKENS[name_token].color
+			return
+		var rgb := _resources.backend.resolve_color(name_token) if _resources.backend != null else {}
+		if rgb.is_empty() and not Color.html_is_valid(str(token)):
+			diagnostics.skipped_binding(name + ".color_token")
+			return
+		control.self_modulate = Color.html(str(token)) if rgb.is_empty() else Color8(rgb.r, rgb.g, rgb.b)
+
+func localise_binding(key: String, args: Array) -> String:
+	var text := str(_resources.backend.localise(key)) if _resources.backend != null else key
+	# Indexed placeholders are literal substitutions, not a second format language.
+	for index in args.size():
+		var value: Variant = args[index]
+		text = text.replace("{%d}" % index, "" if value == null else str(value))
+	return text
+
+func set_range_value(name: String, value: float) -> void:
+	var control := _require(name)
+	if control is Range:
+		control.set_value_no_signal(value)
+	elif control != null:
+		diagnostics.skipped_binding(name)
 
 func set_visible_any(names: Array[String], visible: bool) -> void:
 	set_visible(_resolve_alias(names), visible)
@@ -316,22 +424,6 @@ func _list_template(host: Container, template_name: String) -> Control:
 			return child
 	return runtime.top_level_template(template_name) if is_instance_valid(runtime) else null
 
-func set_rich_text(name: String, segments: Array) -> void:
-	var control := _require(name)
-	if control is RichTextLabel:
-		control.remove_meta("_ui_view_text")
-		UiRichText.render(control, segments, _resources)
-	elif control != null:
-		diagnostics.skipped_binding(name)
-
-func set_tooltip_ref(name: String, tooltip_id: String, scope_args: Dictionary = {}) -> void:
-	var control := _require(name)
-	if control != null:
-		if tooltip_id.is_empty():
-			control.remove_meta("ui_tooltip_ref")
-		else:
-			control.set_meta("ui_tooltip_ref", {"tooltip_id": tooltip_id, "scope_args": scope_args.duplicate(true)})
-
 func inspect_slots() -> Dictionary:
 	var slots := {}
 	if is_instance_valid(root):
@@ -439,7 +531,7 @@ func set_button_text(name: String, text: String) -> void:
 	var control := _require(name)
 	if control == null:
 		return
-	if control is BaseButton:
-		(control as BaseButton).text = text
+	if control is Button:
+		(control as Button).text = text
 	else:
 		diagnostics.skipped_binding(name)
