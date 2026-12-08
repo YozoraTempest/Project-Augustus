@@ -3,7 +3,7 @@
 use augustus_core::{
     GameDate, ModifierBreakdown, ModifierKey, ModifierSource, ModifierValue, Money, World,
 };
-use augustus_eu4::interface::RichSegment;
+use augustus_eu4::{interface::RichSegment, world::OpeningWorld};
 
 #[derive(Debug)]
 pub(crate) struct TooltipDocument {
@@ -184,6 +184,44 @@ pub(crate) fn get_tooltip(
         }
         _ => None,
     }
+}
+
+pub(crate) fn debug_province_tooltip(
+    opening: &OpeningWorld,
+    id: u32,
+    date: GameDate,
+) -> Option<TooltipDocument> {
+    let world = opening.state();
+    let province = world.province(id)?;
+    let title = format!("#{id} {} ({:?})", opening.province_name(id), province.kind);
+    let mut doc = TooltipDocument::new("debug.province", &title, None, None);
+    let development = &province.development;
+    let points = |value: Option<u32>| value.map_or_else(|| "—".into(), |n| n.to_string());
+    doc.paragraph(format!(
+        "Owner: {} · Controller: {}\nDevelopment: {}/{}/{}\nFort {} · Garrison {}/{}",
+        province.owner.as_deref().unwrap_or("—"),
+        province.controller.as_deref().unwrap_or("—"),
+        points(development.tax),
+        points(development.production),
+        points(development.manpower),
+        world.province_fort_level(id),
+        world.province_garrison(id).unwrap_or_default(),
+        world.province_garrison_cap(id),
+    ));
+    if world.is_active_land(id) {
+        if let Some(autonomy) = world.province_effective_autonomy_milli(id) {
+            doc.paragraph(format!("Autonomy: {}%", Money::new(i64::from(autonomy), 3)));
+        }
+        if let Some(breakdown) = world.province_unrest_breakdown(id, date) {
+            doc.modifiers("Unrest", breakdown);
+        }
+        doc.modifiers(
+            "Autonomy effects",
+            world.province_modifier_breakdown(id, ModifierKey::LocalAutonomyEffect)?,
+        );
+        doc.concept("See also ", "concept:autonomy", "local autonomy");
+    }
+    Some(doc)
 }
 
 fn finance_tooltip(id: &str, world: &World, tag: &str, date: GameDate) -> Option<TooltipDocument> {

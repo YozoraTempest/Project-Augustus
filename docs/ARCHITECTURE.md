@@ -290,10 +290,10 @@ _feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_err
   - 任何修改世界状态的调试命令都会标记 `debug_tainted = true`，随 `SaveEnvelope` 持久化，并在非 headless 局内右上角常驻渲染 `DEBUG` 徽标（`DebugBadge`）；`augustus headless-sim` 读取受污染存档时默认拒绝，需显式传入 `--allow-debug-save`。
 
 #### (3) 局内调试壳与语义 UI 检查/驱动
-- **`godot/scenes/debug/debug_console.gd`**：挂载于 `CanvasLayer(layer = 90)` 的极薄过渡控制台（< 150 LOC），支持 `` ` `` / `F10` 开关、命令历史翻查、`+1d`/`+30d`/`+1y` 快捷步进与右上角 `DEBUG` 徽标。
-- **`godot/scenes/debug/debug_hover.gd`**：`F9` 开关只读悬浮诊断；默认展示光标下省份 ID、名称、归属/控制与要塞/驻军，按住 `Alt` 切换为当前悬停 UI 控件的 `eu4_name` 与 `UiRuntime.diagnostic_snapshot()`。
+- **`godot/scenes/debug/debug_console.gd`**：挂载于 `CanvasLayer(layer = 90)` 的原生 `UiSpec` 面板。`UiDataContext` 绑定开关、暂停状态和右上角 `DEBUG` 徽标，`UiFeedbackBus` 传递执行错误。支持 `` ` `` / `F10` 开关、命令历史、`Tab` 补全以及 `+1d`/`+30d`/`+1y` 步进。
+- **`godot/scenes/debug/debug_hover.gd`**：`F9` 开关只读悬浮诊断；通过 `UiTooltipManager` 和 `TooltipProvider` 展示光标下省份概况及 `ModifierBreakdown` 来源。按住 `Alt` 查看悬停控件的逻辑名、来源文档、绑定与 `UiRuntime.diagnostic_snapshot()`。
 - **`godot/ui/debug/{ui_inspector.gd, ui_driver.gd}`**：
-  - `UiInspector` 按活跃面板 `panel_id` 与逻辑 `control_name` 导出控件语义属性（`name`、`kind`、`visible`、`disabled`、`text`、`value`、`tooltip_ref`、`rect`）、`UiDiagnostics` 与 `UiDataContext.debug_snapshot()`；
+  - `UiInspector` 按活跃面板 `panel_id` 与逻辑 `control_name` 导出控件语义属性（`name`、`kind`、`visible`、`disabled`、`text`、`value`、`tooltip_ref`、`rect`）、`UiDiagnostics`、按属性列出的绑定路径及其最后应用的 Slice revision，并提供 `UiDataContext.debug_snapshot()` 与当前 Tooltip 栈；
   - `UiDriver` 通过正常 Godot 交互信号驱动语义操作（`click`、`toggle`、`set_range`、`set_text`、`select_list_item`）与地图动作（`map_action`：`select_province`、`focus_province`、`select_army`、`set_mode`），严格尊重隐藏与禁用校验。
 
 #### (4) CLI / MCP 双模式与 13 工具能力边界（`apps/augustus-cli`）

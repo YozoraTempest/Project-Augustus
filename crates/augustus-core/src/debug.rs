@@ -204,6 +204,13 @@ const USAGE: &[&str] = &[
     "fog_of_war <on|off>",
 ];
 
+/// Canonical console commands for prefix completion, sourced from the help grammar.
+pub fn console_commands() -> impl Iterator<Item = &'static str> {
+    USAGE
+        .iter()
+        .filter_map(|line| line.split_whitespace().next())
+}
+
 fn canonical_command(name: &str) -> &str {
     match name {
         "obs" => "observe",

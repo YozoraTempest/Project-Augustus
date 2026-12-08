@@ -4,7 +4,6 @@ extends RefCounted
 static func run(tree: SceneTree, expect: Callable) -> bool:
 	# The preceding smoke checks queue node deletion at the end of the frame.
 	await tree.process_frame
-	var orphan_count := Node.get_orphan_node_ids().size()
 	var host := tree.root.get_node("GameSession")
 	var session: AugustusSession = host.session
 	var directory := ProjectSettings.globalize_path("user://debug-test-%s-%s" % [OS.get_process_id(), Time.get_ticks_usec()])
@@ -55,14 +54,47 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 	button.disabled = false
 	expect.call(UiDriver.ui_action(scene, ".", "missing", "click").get("error_code") == "ui.control_not_found", "missing controls return a stable error")
 	expect.call(not session.is_debug_enabled() and session.exec_console_line("cash").error_code == "debug.disabled", "production debug commands are disabled")
+	expect.call(host.mount_debug_console() == null and session.complete_debug_command("ad").is_empty(),
+		"production does not mount debug UI or enumerate commands")
+	expect.call(session.get_tooltip("debug.province", {"province_id": 1}).is_empty(), "debug tooltips are gated")
 	expect.call(host.start_debug_ipc(directory) == "debug.disabled" and not FileAccess.file_exists(directory.path_join("ipc.json")), "production has no IPC listener")
 	session.set_debug_enabled(true)
 	var console: CanvasLayer = host.mount_debug_console()
+	var runtime: UiRuntime = console.runtime
+	var badge := runtime.view.get_control("DebugBadge")
+	var console_panel := runtime.view.get_control("console_panel")
+	expect.call(runtime.source_file == "native://debug_console" and not console_panel.visible and not badge.visible,
+		"UiSpec mounts the console and untainted badge hidden")
+	_key(tree.root, KEY_F10)
+	var input := runtime.view.get_control("command") as LineEdit
+	var output := runtime.view.get_control("output") as RichTextLabel
+	expect.call(console_panel.visible and input.has_focus(), "F10 opens the UiSpec console and focuses its input")
+	_key(tree.root, KEY_QUOTELEFT)
+	expect.call(not console_panel.visible, "backtick hides the console")
+	_key(tree.root, KEY_F10)
+	input.text = "hel"
+	_key(tree.root, KEY_TAB)
+	expect.call(input.text == "help ", "Tab completes a command prefix from the console grammar")
+	_key(tree.root, KEY_ENTER)
+	expect.call(output.get_parsed_text().begins_with("> help"), "Enter executes the UiSpec command action")
+	input.text = "draft"
+	_key(tree.root, KEY_UP)
+	expect.call(input.text == "help", "Up recalls a submitted command")
+	_key(tree.root, KEY_DOWN)
+	expect.call(input.text == "draft", "Down restores the unsent draft")
+	input.text = "missing_command"
+	_key(tree.root, KEY_ENTER)
+	expect.call(output.get_parsed_text().contains("session.not_started"), "console errors reach the log through UiFeedbackBus")
 	var content_dir := directory.path_join("opening")
 	var load_error := _opening(content_dir, session)
 	expect.call(load_error.is_empty(), "debug opening loads: " + load_error)
 	if load_error.is_empty():
 		expect.call(session.start_game("FRA").is_empty(), "debug opening starts")
+		var context: UiDataContext = host.ui_root_context.create_child("debug_test")
+		context.subscribe("finances", "player")
+		panel.bind_sheet({"BINDINGS": {"treasury": {"text": "finances.treasury"}}}, context)
+		await tree.process_frame
+		await tree.process_frame
 		var date_before: String = session.get_clock_state().get("date", "")
 		for days: int in [-1, 5_000_000_000]:
 			var invalid := session.advance_days(days, PackedStringArray())
@@ -73,9 +105,16 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 		var adm: Dictionary = session.dispatch_debug_command("add_power", {"kind": "adm", "amount": 30})
 		var after: Dictionary = session.get_country_finances("FRA")
 		expect.call(cash.ok and adm.ok and after.get("treasury") != before.get("treasury"), "cash and adm commands change session resources")
-		expect.call(session.is_debug_tainted() and console.get_node("DebugBadge").visible, "debug taint updates the DEBUG badge")
+		expect.call(session.is_debug_tainted() and badge.visible, "debug taint updates the DEBUG badge")
+		input.text = "help"
+		_key(tree.root, KEY_ENTER)
+		expect.call(output.get_parsed_text().contains("usage"), "console help displays a JSON result")
+		expect.call(host.exec_debug_line("stability -1").ok, "test province has an unrest modifier source")
+		_check_hover(tree, host, console, panel, expect)
 		var advance: Dictionary = host.exec_debug_line("advance 2")
 		expect.call(advance.ok and session.get_clock_state().date == "1444.11.13", "console advances the clock")
+		var step := UiDriver.ui_action(scene, "DebugConsolePanel", "step_day", "click")
+		expect.call(step.ok and session.get_clock_state().date == "1444.11.14", "UiSpec +1d action advances the live clock")
 		expect.call(host.exec_debug_line("observe").ok and host.is_started() and session.get_player_country().is_empty(), "observe keeps the live game running")
 	expect.call(host.start_debug_ipc(directory).is_empty(), "enabled Godot IPC listens")
 	var discovery: Variant = JSON.parse_string(FileAccess.get_file_as_string(directory.path_join("ipc.json")))
@@ -88,12 +127,16 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 		expect.call(command.get("ok") == true, "Godot frame pump dispatches debug_exec: %s" % command)
 		var inspect := await _rpc(tree, discovery, "ui_inspect", {"panel_id":".", "control_name":"take_loan"})
 		expect.call(inspect.get("data", {}).get("control", {}).get("name") == "take_loan", "Godot frame pump dispatches ui_inspect: %s" % inspect)
+		var console_inspection := await _rpc(tree, discovery, "ui_inspect", {"panel_id":"DebugConsolePanel", "control_name":"DebugBadge"})
+		var badge_bindings: Dictionary = console_inspection.get("data", {}).get("control", {}).get("bindings", {})
+		expect.call(badge_bindings.get("visible", [{}])[0].get("path") == "console.tainted",
+			"attached inspection discovers the mounted console and its badge binding")
 		var action := await _rpc(tree, discovery, "ui_action", {"panel_id":".", "control_name":"take_loan", "op":"click"})
 		expect.call(action.get("ok") == true and clicks.size() == 2, "Godot frame pump dispatches ui_action and emits pressed")
 		var saved := await _rpc(tree, discovery, "session_save", {"path":"debug.augustus"})
 		expect.call(saved.get("ok") == true, "Godot saves the tainted observer session")
 		var loaded := await _rpc(tree, discovery, "session_load", {"path":"debug.augustus"})
-		expect.call(loaded.get("data", {}).get("debug_tainted") == true and console.get_node("DebugBadge").visible, "taint and badge survive session_load: %s" % loaded)
+		expect.call(loaded.get("data", {}).get("debug_tainted") == true and badge.visible, "taint and badge survive session_load: %s" % loaded)
 		var rejected := await _rpc(tree, discovery, "session_save", {"path":"../out.augustus"})
 		expect.call(rejected.get("error_code") == "save.invalid_path", "attached saves stay inside the debug saves directory")
 	else:
@@ -109,8 +152,52 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 	panel.free()
 	await tree.process_frame
 	_remove_test_directory(directory)
-	expect.call(Node.get_orphan_node_ids().size() == orphan_count, "attached debug test frees all nodes")
+	expect.call(Node.get_orphan_node_ids().is_empty(), "attached debug test leaves zero orphan nodes")
 	return true
+
+static func _key(window: Window, code: Key) -> void:
+	var event := InputEventKey.new()
+	event.keycode = code
+	event.physical_keycode = code
+	event.pressed = true
+	window.push_input(event)
+
+static func _check_hover(tree: SceneTree, host: Node, console: CanvasLayer, panel: UiRuntime, expect: Callable) -> void:
+	var hover := console.get_node("DebugHover")
+	var manager: UiTooltipManager = host.ui_tooltip_manager
+	var pointer := Vector2(10, 10)
+	var source := Control.new()
+	panel.add_child(source)
+	source.size = Vector2(48, 48)
+	_key(tree.root, KEY_F9)
+	expect.call(hover.is_processing(), "F9 activates debug hover")
+	hover._update_province(source, 1)
+	manager.step_clock_ms(UiTooltipManager.HOVER_OPEN_MS, pointer)
+	var stack := manager.stack_snapshot()
+	expect.call(stack.size() == 1 and stack[0].tooltip_id == "debug.province", "F9 uses the shared tooltip stack")
+	if not stack.is_empty():
+		var card: Control = manager._stack.back()
+		var doc: Dictionary = card.document
+		expect.call(doc.blocks.any(func(block: Dictionary) -> bool:
+			return block.kind == "breakdown_table" and not block.rows.is_empty()),
+			"the debug provider projects actual ModifierBreakdown sources")
+		expect.call(manager.lock_top(), "F9 tooltip can be locked")
+		var card_center := card.get_rect().get_center()
+		manager.begin_hover(card, "concept:autonomy", {}, 1)
+		manager.step_clock_ms(UiTooltipManager.HOVER_OPEN_MS, card_center)
+		var inspect := UiInspector.ui_inspect(panel, ".", "treasury")
+		var layers: Array = inspect.tooltip_stack.layers
+		expect.call(inspect.tooltip_stack.depth == 2 and layers[0].locked and layers[0].depth == 0
+			and layers[1].tooltip_id == "concept:autonomy" and layers[1].depth == 1,
+			"UiInspector exposes nested tooltip IDs, depth and lock state")
+		var binding: Dictionary = inspect.control.bindings.text[0]
+		var subscription: Dictionary = inspect.data_context_snapshot.subscriptions.finances
+		expect.call(binding.path == "finances.treasury" and binding.slice == "finances"
+			and binding.revision is int and binding.revision == subscription.revision,
+			"UiInspector reports the binding and last applied Slice revision")
+	_key(tree.root, KEY_F9)
+	expect.call(not hover.is_processing() and manager.stack_depth() == 0, "F9 closes its tooltip stack and disables hover processing")
+	source.free()
 
 static func _add(panel: UiRuntime, control: Control, logical_name: String) -> void:
 	control.set_meta("eu4_name", logical_name)

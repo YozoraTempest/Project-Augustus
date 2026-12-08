@@ -41,6 +41,9 @@ static func icon(name: String, props: Dictionary = {}) -> Dictionary:
 static func button(name: String, props: Dictionary = {}) -> Dictionary:
 	return _leaf("button", name, props)
 
+static func edit_box(name: String, props: Dictionary = {}) -> Dictionary:
+	return _leaf("edit_box", name, props)
+
 static func checkbox(name: String, props: Dictionary = {}) -> Dictionary:
 	return _leaf("check_box", name, props)
 
