@@ -24,6 +24,8 @@ var _backend: AugustusSession
 var _ui: UiRuntime
 var _view: UiView
 var _flags: UiFlagCache
+const LOBBY_TOOLTIP := preload("res://scenes/country_select/lobby_tooltip.gd")
+var _tooltip: Panel
 var _chosen_country := ""
 var _bookmarks: Array = []
 var _date := ""
@@ -69,6 +71,9 @@ func _build_chrome() -> void:
 		return
 	_ui.show_window("lobby")
 	_view = _ui.view
+	_tooltip = LOBBY_TOOLTIP.new()
+	add_child(_tooltip)
+	_tooltip.setup(_ui.font_cache, str(_backend.get_game_directory()))
 	_ui.action_requested.connect(_on_gui_action)
 	for hidden in ["nation_designer_bottom_panel", "random_new_world_loading_window", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
 		_view.set_visible(hidden, false)
@@ -156,7 +161,7 @@ func _bind_bookmark_row(row: Control, entry: Dictionary) -> void:
 		row_view.set_text("date", str(entry.date))
 	elif button is Button:
 		button.text = "%s\n%s" % [title, entry.date]
-	button.tooltip_text = _localise(str(entry.desc))
+	_tooltip.bind_tip(button, _localise(str(entry.desc)))
 	button.pressed.connect(_select_bookmark.bind(_bookmarks.find(entry)))
 	_rows.append(button)
 
@@ -193,7 +198,7 @@ func _show_bookmark() -> void:
 				countries.erase(tag)
 	if _shield_row != null:
 		_shield_row.free()
-	_shield_row = CountrySelectPresentation.shields(_view.get_control("bottom"), countries, _flags, map_view, str(_backend.get_game_directory()))
+	_shield_row = CountrySelectPresentation.shields(_view.get_control("bottom"), countries, _flags, map_view, str(_backend.get_game_directory()), _tooltip.bind_tip)
 
 func _center_bookmark() -> void:
 	var index := GameSession.bookmark_index
@@ -325,7 +330,7 @@ func _refresh_selection() -> void:
 	_set_first_text(["selected_country_stats", "country_stats"], CountrySelectPresentation.stats(info, _localise))
 	_set_first_text(["selected_country_ideas", "national_ideas"], CountrySelectPresentation.ideas(info, _localise))
 	_set_flag(tag)
-	CountrySelectPresentation.diplomacy(_view, info.get("diplomacy", []), _flags, str(_backend.get_game_directory()))
+	CountrySelectPresentation.diplomacy(_view, info.get("diplomacy", []), _flags, str(_backend.get_game_directory()), _tooltip.bind_tip)
 	CountrySelectPresentation.figures(_view, info)
 	CountrySelectPresentation.national_ideas(_view, info, str(_backend.get_game_directory()))
 

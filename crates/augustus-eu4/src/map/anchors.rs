@@ -3,9 +3,14 @@
 use std::collections::{BTreeMap, HashMap};
 
 /// 标记选取最靠近省份像素重心的实际像素，凹形省份和群岛也不会落在海上。
-pub(super) fn calculate(pixels: &[u32], width: u32) -> BTreeMap<u32, [u32; 2]> {
+pub(super) fn calculate(
+    pixels: &[u32],
+    width: u32,
+    mut record: impl FnMut(u32, u32, u32, u32),
+) -> BTreeMap<u32, [u32; 2]> {
     let mut sums: HashMap<u32, [u64; 3]> = HashMap::new();
     runs(pixels, width, |id, y, start, end| {
+        record(id, y, start, end);
         let entry = sums.entry(id).or_default();
         let count = u64::from(end - start);
         entry[0] += u64::from(start + end - 1) * count / 2;

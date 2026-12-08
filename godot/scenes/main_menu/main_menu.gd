@@ -6,6 +6,7 @@ const COUNTRY_SELECT := "res://scenes/country_select/country_select.tscn"
 const LOAD_SCENE := preload("res://scenes/launcher/opening_load.tscn")
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
 const GUI_FILE := preload("res://ui/runtime/ui_runtime.gd")
+const BUTTON_STATE := preload("res://ui/runtime/ui_button_state.gdshader")
 const MAP_SCENE := preload("res://scenes/map/province_map_view.tscn")
 const EUROPE := Vector2(2958.0, 529.0)
 const START_SPAN := 677.0
@@ -220,7 +221,7 @@ func _style_menu(node: Node) -> void:
 		button.disabled = eu4_name not in ACTIVE_BUTTONS
 		if button.disabled:
 			button.focus_mode = Control.FOCUS_NONE
-			button.self_modulate = _button_tint(button)
+			button.self_modulate = Color(0.66, 0.66, 0.66)
 			for sibling in button.get_parent().get_children():
 				if sibling is CanvasItem and sibling.get_meta("eu4_name", "") == eu4_name + "_text":
 					sibling.modulate = Color(0.66, 0.66, 0.66)
@@ -237,7 +238,10 @@ func _quit_game() -> void:
 
 
 func _style_button(button: Button) -> void:
-	button.self_modulate = _button_tint(button)
+	var material := ShaderMaterial.new()
+	material.shader = BUTTON_STATE
+	button.material = material
+	_refresh_button(button)
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	var focus := StyleBoxFlat.new()
 	focus.draw_center = false
@@ -253,20 +257,11 @@ func _style_button(button: Button) -> void:
 	button.button_up.connect(_refresh_button.bind(button))
 
 
-func _button_tint(button: Button) -> Color:
-	if button.disabled:
-		return Color(0.46, 0.46, 0.46)
-	var shade := 0.78 if button.button_pressed else (1.0 if button.is_hovered() or button.has_focus() else 0.92)
-	return Color(shade, shade, shade)
-
-
 func _refresh_button(button: Button) -> void:
-	var previous: Tween = button.get_meta("menu_tint", null) if button.has_meta("menu_tint") else null
-	if previous != null:
-		previous.kill()
-	var fade := button.create_tween()
-	button.set_meta("menu_tint", fade)
-	fade.tween_property(button, "self_modulate", _button_tint(button), 0.09)
+	var material := button.material as ShaderMaterial
+	material.set_shader_parameter("disabled", button.disabled)
+	var lift := -0.10 if button.is_pressed() else (0.09 if button.is_hovered() or button.has_focus() else 0.0)
+	material.set_shader_parameter("lift", lift)
 
 
 func _set_menu_buttons_disabled(disabled: bool) -> void:

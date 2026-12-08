@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include "res://scenes/map/map_highlight.gdshaderinc"
+
 // 编号纹理按原始字节读取；显示颜色使用颜色空间转换。
 uniform sampler2D province_ids : filter_nearest, repeat_disable;
 uniform sampler2D owner_ids : filter_nearest, repeat_disable;
@@ -97,14 +99,15 @@ float atlas_page(vec2 uv) {
     return min(id, 15.0);
 }
 
-// 先采样四个离散材质再混合颜色和法线。显式梯度避开图集槽边缘的 mip 接缝。
-void add_land_material(float id, float weight, bool painted, vec2 repeat_uv, vec2 dx, vec2 dy, inout vec4 sum, inout vec3 normal) {
+// 每个图集块按当前 mip 向内留半个纹素，倾斜近看也不会取到邻块。
+void add_land_material(float id, float weight, vec2 repeat_uv, float lod, inout vec4 sum, inout vec3 normal) {
     vec2 cell = vec2(mod(id, 4.0), floor(id * 0.25));
-    vec2 at = (cell * 512.0 + 6.0 + repeat_uv * 500.0) / 2048.0;
-    vec4 texel = textureGrad(terrain_atlas, at, dx, dy);
+    float inset = .5 * exp2(lod) / 512.;
+    vec2 at = (cell + mix(vec2(inset), vec2(1.-inset), repeat_uv)) * .25;
+    vec4 texel = textureLod(terrain_atlas, at, lod);
     float w = weight * (1.0 + 10.0 * texel.a);
     sum += vec4(texel.rgb, 1.0) * w;
-    if (!painted) normal += (textureGrad(atlas_normal, at, dx, dy).rgb - 0.5) * w;
+    normal += (textureLod(atlas_normal, at, lod).rgb - 0.5) * w;
 }
 
 vec3 detailed_land(vec2 uv, vec2 map_dx, vec2 map_dy, float contrast, bool painted, out float lighting) {
@@ -116,17 +119,17 @@ vec3 detailed_land(vec2 uv, vec2 map_dx, vec2 map_dy, float contrast, bool paint
     vec4 ids = vec4(atlas_page(at), atlas_page(at + vec2(texel.x, 0.0)),
         atlas_page(at + vec2(0.0, texel.y)), atlas_page(at + texel));
     vec2 repeat_uv = fract(pixel / 16.0);
-    vec2 dx = map_dx * terrain_map_size * (500.0 / 32768.0) * .72;
-    vec2 dy = map_dy * terrain_map_size * (500.0 / 32768.0) * .72;
+    float footprint = max(length(map_dx * terrain_map_size), length(map_dy * terrain_map_size));
+    float lod = clamp(floor(log2(max(footprint * 32., .001)) - .5), 0., 6.);
     vec4 material = vec4(0.0);
     vec3 detail = vec3(0.0);
     if (all(equal(ids, ids.xxxx))) {
-        add_land_material(ids.x, 1.0, painted, repeat_uv, dx, dy, material, detail);
+        add_land_material(ids.x, 1.0, repeat_uv, lod, material, detail);
     } else {
-        add_land_material(ids.x, (1.0 - f.x) * (1.0 - f.y), painted, repeat_uv, dx, dy, material, detail);
-        add_land_material(ids.y, f.x * (1.0 - f.y), painted, repeat_uv, dx, dy, material, detail);
-        add_land_material(ids.z, (1.0 - f.x) * f.y, painted, repeat_uv, dx, dy, material, detail);
-        add_land_material(ids.w, f.x * f.y, painted, repeat_uv, dx, dy, material, detail);
+        add_land_material(ids.x, (1.0 - f.x) * (1.0 - f.y), repeat_uv, lod, material, detail);
+        add_land_material(ids.y, f.x * (1.0 - f.y), repeat_uv, lod, material, detail);
+        add_land_material(ids.z, (1.0 - f.x) * f.y, repeat_uv, lod, material, detail);
+        add_land_material(ids.w, f.x * f.y, repeat_uv, lod, material, detail);
     }
     vec3 base = material.rgb / material.a;
     vec3 tint = season_color(uv);
@@ -138,10 +141,10 @@ vec3 detailed_land(vec2 uv, vec2 map_dx, vec2 map_dy, float contrast, bool paint
     // 与渲染网格同源的高度场给迎光坡后的谷地投下短阴影，平地保留原国色。
     vec4 relief_light = texture(light_field,uv);
     float shadow = relief_light.b;
+    vec3 east = normalize(vec3(broad_normal.z,0.,-broad_normal.x));
+    normal = normalize(east*detail.x + cross(broad_normal,east)*detail.y + broad_normal*detail.z);
+    if (painted) normal = normalize(mix(broad_normal,normal,.32*(1.-smoothstep(.15,.65,footprint))));
     if (!painted) {
-        // RGB 中蓝色朝上；与原版 rbg 法线及其切线系使用相同坐标。
-        vec3 east = normalize(vec3(broad_normal.z,0.,-broad_normal.x));
-        normal = normalize(east*detail.x + cross(broad_normal,east)*detail.y + broad_normal*detail.z);
         float winter = relief_light.g*smoothstep(.33,1.,uv.y < 1.-656./2048. ? winter_strength : austral_winter_strength);
         if (relief_light.r+winter > .002) {
             float grain = clouds_ready ? texture(clouds,(pixel+.5)/100.).r : .5;
@@ -202,8 +205,10 @@ vec3 detailed_water(vec2 uv, vec3 view, vec2 dx, vec2 dy) {
         float foam_sample = texture(foam,pixel/64.+tick*vec2(.03,-.017)).r;
         color += vec3(.52,.62,.60)*foam_sample*smoothstep(18.12,18.74,h)*.10;
     }
-    float shine = min(1.,3.*pow(max(dot(n,normalize(sun+view)),0.),terrain_map_size.x*.9));
-    return clamp(color+vec3(shine),vec3(0.),vec3(1.));
+    float nh = max(dot(n,normalize(sun+view)),0.);
+    float sparkle = 3.*pow(nh,terrain_map_size.x*.9) + .13*pow(nh,96.);
+    vec3 linear = srgb_to_map_light(color) + vec3(1.,.95,.85)*sparkle;
+    return map_light_to_srgb(map_highlight(linear));
 }
 
 vec3 map_land_details(vec3 color, vec2 uv, vec2 step_uv, float land) {
@@ -292,7 +297,7 @@ vec3 map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view) {
     vec2 step_uv = (abs(dx) + abs(dy)) * 2.0;
     vec2 pigment_uv = uv;
     vec4 borders = vec4(8.);
-    vec2 band_uv = uv, shore_land = uv;
+    vec2 band_uv = uv, other_bank = uv, shore_land = uv;
     float shore = 8.;
     float footprint = max(length(dx*terrain_map_size),length(dy*terrain_map_size));
     float coast = 0.;
@@ -301,7 +306,7 @@ vec3 map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view) {
         vec2 at = map_uv(uv);
         coast = textureLod(height_coast,at,max(.55,log2(max(1.,footprint)))).g;
         if (show_frontiers || (coast>.001 && coast<.999)) {
-            borders=boundary_distances(uv,pigment_uv,band_uv,shore_land,shore);
+            borders=boundary_distances(uv,pigment_uv,band_uv,other_bank,shore_land,shore);
         }
         if (abs(shore)<2.2) {
             float beach = smoothstep(-1.45,.35,shore);
@@ -316,6 +321,10 @@ vec3 map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view) {
             land = detailed_land(at, dx, dy, painted ? .50 : .75, painted, lighting);
         }
         color = use_terrain ? land : political_rgb(uv, pigment_uv, land);
+        if (!use_terrain && footprint>.58 && borders.y<min(2.2,footprint*.7)) {
+            float blend = (1.-smoothstep(0.,footprint*.7,borders.y))*.5*smoothstep(.58,1.65,footprint);
+            color = mix(political_rgb(uv,band_uv,land),political_rgb(uv,other_bank,land),blend);
+        }
         color = season_finish(clamp(color*lighting,0.,1.),at.y);
         color = map_land_details(color, at, step_uv, 1.0 - coast);
         if (coast > 0.005 && water_ready) {
@@ -344,6 +353,5 @@ vec3 map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view) {
 
 // 空间材质输出线性光；原版图集的叠色、雪色和海水常量使用 sRGB。
 vec3 map_linear(vec3 c) {
-    c = max(c, vec3(0.0));
-    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+    return srgb_to_map_light(c);
 }

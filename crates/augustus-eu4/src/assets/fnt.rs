@@ -55,6 +55,7 @@ pub fn parse_fnt_bytes(path: &Path, bytes: &[u8]) -> Result<BitmapFont, Error> {
     let mut base = None;
     let mut scale_width = None;
     let mut scale_height = None;
+    let mut declared_pages = None;
     let mut pages = Vec::new();
     let mut glyphs = Vec::new();
     for line in text.lines() {
@@ -71,6 +72,7 @@ pub fn parse_fnt_bytes(path: &Path, bytes: &[u8]) -> Result<BitmapFont, Error> {
                 face_size = Some(parse_i32(&attrs, "size", path)?);
             }
             "common" => {
+                declared_pages = parse_optional_u32(&attrs, "pages", path)?;
                 line_height = Some(parse_i32(&attrs, "lineHeight", path)?);
                 base = Some(parse_i32(&attrs, "base", path)?);
                 scale_width = parse_optional_u32(&attrs, "scaleW", path)?;
@@ -100,7 +102,8 @@ pub fn parse_fnt_bytes(path: &Path, bytes: &[u8]) -> Result<BitmapFont, Error> {
     let line_height =
         line_height.ok_or_else(|| Error::invalid(path, "missing common lineHeight"))?;
     let base = base.ok_or_else(|| Error::invalid(path, "missing common base"))?;
-    if pages.is_empty() {
+    // EU4 在 .gfx 中指定单页图集，字形仍引用第 0 页。
+    if pages.is_empty() && !(declared_pages == Some(1) && glyphs.iter().all(|g| g.page == 0)) {
         return Err(Error::invalid(path, "missing font pages"));
     }
     Ok(BitmapFont {
@@ -214,6 +217,17 @@ mod tests {
         assert_eq!(font.pages[0].file, "test.png");
         assert_eq!(font.glyphs[0].id, 65);
         assert_eq!(font.glyphs[0].xadvance, 5);
+    }
+
+    #[test]
+    fn accepts_an_implicit_single_atlas_but_not_unresolved_extra_pages() {
+        let text = std::str::from_utf8(FONT)
+            .unwrap()
+            .replace("page id=0 file=\"test.png\"\n", "");
+        let font = parse_fnt(text.as_bytes()).unwrap();
+        assert!(font.pages.is_empty());
+        assert_eq!(font.glyphs[0].page, 0);
+        assert!(parse_fnt(text.replace("pages=1", "pages=2").as_bytes()).is_err());
     }
 
     #[test]
