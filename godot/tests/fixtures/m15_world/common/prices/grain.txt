@@ -1,0 +1,1 @@
+grain = { base_price = 2 }
