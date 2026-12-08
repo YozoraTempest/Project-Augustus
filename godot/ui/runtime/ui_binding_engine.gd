@@ -18,6 +18,7 @@ var _tooltip_controls: Array[String] = []
 # Each table is keyed by control name, then by property or event. Entries may list aliases.
 # A binding is a path string or a dictionary with path/value and optional transforms.
 # Actions take literal arguments, @paths, or {"path": "..."}. arg_key names the signal payload.
+# Set arg_type to "int" for commands expecting an integer payload from a Range.
 func bind_sheet(view: UiView, sheet: Dictionary, context: UiDataContext,
 		dispatch: Callable = Callable(), feedback: UiFeedbackBus = null) -> void:
 	unbind()
@@ -88,11 +89,18 @@ func _bind_property(name: String, target: String, declaration: Variant) -> void:
 	var spec: Dictionary = declaration if declaration is Dictionary else {"path": declaration}
 	if target == "tooltip_ref" and spec.has("id"):
 		spec = {"value": spec, "scope_path": spec.get("scope_path", "")}
-	elif spec.has("not"):
-		spec = {"path": spec.not, "predicate": "not"}
-	elif spec.has("true") or spec.has("false"):
-		spec = {"path": spec.get("frame_if", spec.get("if_true", "")), "predicate": "not",
-			"if_true": spec.get("false"), "if_false": spec.get("true")}
+	elif not spec.has("predicate") and not spec.has("path"):
+		if spec.has("not"):
+			spec = {"path": spec.not, "predicate": "not"}
+		elif (spec.has("frame_if") or spec.has("if_true")) and (spec.has("true") or spec.has("false")):
+			spec = {"path": spec.get("frame_if", spec.get("if_true", "")),
+				"if_true": spec.get("true"), "if_false": spec.get("false")}
+	if spec.has("true") or spec.has("false"):
+		spec = spec.duplicate()
+		if spec.has("true") and not spec.has("if_true"):
+			spec["if_true"] = spec["true"]
+		if spec.has("false") and not spec.has("if_false"):
+			spec["if_false"] = spec["false"]
 	var format: String = spec.get("fmt", "raw")
 	var predicate: String = spec.get("predicate", "")
 	if target not in TARGETS or format not in FORMATS or (not predicate.is_empty() and predicate not in PREDICATES):
@@ -114,9 +122,12 @@ func _bind_property(name: String, target: String, declaration: Variant) -> void:
 
 func _apply(_changed: Variant, name: String, target: String, spec: Dictionary, state: Dictionary) -> void:
 	var value: Variant = _context.resolve(spec.path, spec.get("default")) if spec.has("path") else spec.get("value")
-	if not spec.get("predicate", "").is_empty():
-		var operand: Variant = _context.resolve(spec.operand_path) if spec.has("operand_path") else spec.get("operand")
-		var passes := _predicate(spec.predicate, value, operand)
+	var predicate: String = spec.get("predicate", "")
+	if not predicate.is_empty() or spec.has("if_true") or spec.has("if_false"):
+		var passes: bool = not not value
+		if not predicate.is_empty():
+			var operand: Variant = _context.resolve(spec.operand_path) if spec.has("operand_path") else spec.get("operand")
+			passes = _predicate(predicate, value, operand)
 		value = spec.get("if_true", true) if passes else spec.get("if_false", false)
 	var args: Array = []
 	for path: String in spec.get("args", []):
@@ -189,16 +200,16 @@ func _bind_slider_commit(slider: Slider, action: Dictionary) -> void:
 	_connect_action(slider.drag_ended, func(changed: bool) -> void:
 		drag.active = false
 		if changed:
-			_dispatch_action(slider.value, action))
+			_dispatch_action(slider.value, action, slider.rounded))
 	_connect_action(slider.value_changed, func(value: float) -> void:
 		if not drag.active:
-			_dispatch_action(value, action))
+			_dispatch_action(value, action, slider.rounded))
 
 func _connect_action(source: Signal, callback: Callable) -> void:
 	source.connect(callback)
 	_connections.append({"signal": source, "callback": callback})
 
-func _dispatch_action(value: Variant, action: Dictionary) -> void:
+func _dispatch_action(value: Variant, action: Dictionary, rounded: bool = false) -> void:
 	if not _dispatch.is_valid():
 		return
 	var args: Dictionary = action.get("args", {}).duplicate()
@@ -209,7 +220,8 @@ func _dispatch_action(value: Variant, action: Dictionary) -> void:
 		elif arg is Dictionary and arg.has("path"):
 			args[key] = _context.resolve(arg.path)
 	if action.has("arg_key"):
-		args[action.arg_key] = value
+		var as_int: bool = rounded or action.get("arg_type") == "int"
+		args[action.arg_key] = int(round(_number(value))) if as_int else value
 	var result: Dictionary = _dispatch.call(action.command, args)
 	if _feedback != null:
 		_feedback.report_command_result(action.get("feedback_channel", ""), result)

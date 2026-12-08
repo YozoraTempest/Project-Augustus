@@ -231,11 +231,13 @@ func _subscribe(card: TooltipCard) -> void:
 		card.context.watch(slice, _refresh.bind(card))
 
 func _refresh(_fields: Variant, card: TooltipCard) -> void:
+	var depth := _stack.find(card)
+	if depth < 0:
+		return
 	var args := card.scope_args.duplicate()
 	args["scope"] = card.document.subscribe_scope
 	var doc: Dictionary = _backend.get_tooltip(card.tooltip_id, args)
 	if doc.is_empty():
-		var depth := _stack.find(card)
 		for _index in _stack.size() - depth:
 			_pop()
 	elif doc != card.document:
@@ -319,16 +321,21 @@ func _add_row(content: VBoxContainer, row: Dictionary) -> void:
 	content.add_child(line)
 
 func _concept_hover(meta: Variant, card: TooltipCard) -> void:
-	begin_hover(card, meta.tooltip_id, card.scope_args, _stack.find(card) + 1)
+	var depth := _stack.find(card)
+	if depth < 0:
+		return
+	begin_hover(card, meta.tooltip_id, card.scope_args, depth + 1)
 
 func _concept_ended(meta: Variant, card: TooltipCard) -> void:
 	if _pending.get("id") == meta.tooltip_id:
 		end_hover(card)
 
 func _concept_clicked(meta: Variant, card: TooltipCard) -> void:
-	var depth := _stack.find(card) + 1
+	var depth := _stack.find(card)
+	if depth < 0:
+		return
 	_open({"id": meta.tooltip_id, "source": card, "scope_args": card.scope_args,
-		"depth": depth, "opens_at": _clock_ms}, get_viewport().get_mouse_position())
+		"depth": depth + 1, "opens_at": _clock_ms}, get_viewport().get_mouse_position())
 
 func _place(card: TooltipCard) -> void:
 	var viewport := get_viewport().get_visible_rect().size if is_inside_tree() else Vector2.ZERO

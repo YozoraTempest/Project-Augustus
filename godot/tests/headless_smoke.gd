@@ -624,10 +624,14 @@ func _check_binding_sheet() -> void:
 	var runtime := UiRuntime.new()
 	root.add_child(runtime)
 	var nodes: Array[Dictionary] = []
-	for name: String in ["not", "eq", "ne", "gt", "lt", "in", "money", "signed", "percent", "ratio", "integer", "raw", "bad", "predicate", "styled"]:
+	for name: String in ["not", "eq", "ne", "gt", "lt", "in", "money", "signed", "percent", "ratio", "integer", "raw", "bad", "predicate", "styled", "predicate_mapping", "truth_mapping"]:
 		nodes.append(UiSpec.text(name))
 	nodes.append_array([UiSpec.text("rich", {"rich_text": true}), UiSpec.button("buy"),
-		UiSpec.checkbox("flag"), UiSpec.icon("sprite"), UiSpec.slider("scale", {"extensions": [{"key": "step", "value": 0.0}]}), UiSpec.grid("grid", {"columns": 2}), UiSpec.list("list")])
+		UiSpec.checkbox("flag"), UiSpec.icon("sprite"),
+		UiSpec.slider("scale", {"extensions": [{"key": "step", "value": 0.0}]}),
+		UiSpec.slider("maintenance", {"extensions": [{"key": "max", "value": 1000}, {"key": "step", "value": 0.0}]}),
+		UiSpec.slider("rounded", {"extensions": [{"key": "step", "value": 0.0}]}),
+		UiSpec.grid("grid", {"columns": 2}), UiSpec.list("list")])
 	_expect(runtime.open_spec(UiSpec.document("native://reactive", nodes)), "reactive bindings mount on the existing UI runtime")
 	var sprite := runtime.view.get_control("sprite") as TextureRect
 	var atlas := ImageTexture.create_from_image(Image.create_empty(16, 8, false, Image.FORMAT_RGBA8))
@@ -662,6 +666,9 @@ func _check_binding_sheet() -> void:
 		"missing": {"text": "data.tag"},
 		"sprite": {"sprite_frame": {"frame_if": "data.enabled", "true": 2, "false": 1}},
 		"styled": {"color_token": {"if_true": "data.enabled", "true": "positive", "false": "debt"}},
+		"predicate_mapping": {"color_token": {"path": "data.value", "predicate": "lt", "operand": 0,
+			"true": "debt", "false": "positive"}},
+		"truth_mapping": {"text": {"path": "data.enabled", "if_true": "Enabled", "if_false": "Disabled"}},
 		"buy_alias": {"aliases": ["old_buy", "buy"], "button_text": "data.tag", "tooltip_ref": {"id": "concept:loan"}},
 		"scale": {"range_value": "data.fraction"}, "list": {"list_items": "data.rows"}, "grid": {"grid_items": "data.rows"},
 		"rich": {"rich_text": {"value": [{"kind": "plain", "text": "Rich [literal]"}]}},
@@ -671,6 +678,8 @@ func _check_binding_sheet() -> void:
 			"disabled": {"not": "data.enabled"}, "feedback_channel": "buy"},
 		"flag": {"on_toggle": {"command": "toggle", "arg_key": "enabled"}},
 		"scale": {"on_commit": {"command": "set_scale", "arg_key": "ratio"}},
+		"maintenance": {"on_commit": {"command": "set_army_maintenance", "arg_key": "ratio_permille", "arg_type": "int"}},
+		"rounded": {"on_commit": {"command": "set_rounded", "arg_key": "value"}},
 	}}
 	var handle := runtime.bind_sheet(sheet, context, dispatch, feedback)
 	var view := runtime.view
@@ -684,6 +693,11 @@ func _check_binding_sheet() -> void:
 		"missing controls and unlisted transforms only record diagnostics")
 	_expect((sprite.texture as AtlasTexture).region == Rect2(8, 0, 8, 8), "sprite_frame selects the one-based atlas frame")
 	_expect(view.get_control("styled").self_modulate == UiSpec.THEME_TOKENS.positive.color, "color tokens use the native theme catalog")
+	var mapped_color := view.get_control("predicate_mapping")
+	var mapped_text := view.get_control("truth_mapping") as RichTextLabel
+	_expect(mapped_color.self_modulate == UiSpec.THEME_TOKENS.debt.color,
+		"explicit predicates keep their path and operand when true/false map to color tokens")
+	_expect(mapped_text.get_parsed_text() == "Enabled", "a path selects if_true without a predicate")
 	_expect(view.inspect_slots().buy.tooltip_ref.tooltip_id == "concept:loan", "sheet sets lazy tooltip reference metadata")
 	_expect((view.get_control("rich") as RichTextLabel).get_parsed_text() == "Rich [literal]", "rich binding consumes structured segments as literal text")
 	_expect(view.list_controller("list").pool_stats().active == 2 and view.list_controller("grid").pool_stats().active == 2,
@@ -701,7 +715,22 @@ func _check_binding_sheet() -> void:
 	slider.value = 0.5
 	_expect(calls == [["toggle", {"enabled": true}], ["set_scale", {"ratio": 0.25}], ["set_scale", {"ratio": 0.5}]] and observed.is_empty(),
 		"toggle and commit carry signal values, and a successful result emits no feedback")
-	context.apply_patch("data", {"tag": "BBB", "key": 12, "total": 1})
+	var maintenance := view.get_control("maintenance") as Slider
+	maintenance.drag_started.emit()
+	maintenance.value = 749.6
+	maintenance.drag_ended.emit(true)
+	var maintenance_value: Variant = calls.back()[1].ratio_permille
+	_expect(calls.back()[0] == "set_army_maintenance" and typeof(maintenance_value) == TYPE_INT and maintenance_value == 750,
+		"an int action commits maintenance as rounded permille in the Rust command's INT type")
+	var rounded := view.get_control("rounded") as Slider
+	rounded.rounded = true
+	rounded.value = 4.6
+	var rounded_value: Variant = calls.back()[1].value
+	_expect(calls.back()[0] == "set_rounded" and typeof(rounded_value) == TYPE_INT and rounded_value == 5,
+		"a rounded slider emits an INT payload for changes outside a drag")
+	context.apply_patch("data", {"tag": "BBB", "key": 12, "total": 1, "value": "1.50"})
+	_expect(mapped_color.self_modulate == UiSpec.THEME_TOKENS.positive.color,
+		"the mapped predicate selects the false branch when the amount turns positive")
 	buy.pressed.emit()
 	_expect(calls.back() == ["buy", {"country": "BBB", "mode": "loan", "id": 12}] and buy.text == "BBB",
 		"click resolves dynamic paths at dispatch time and preserves static arguments")
@@ -713,6 +742,7 @@ func _check_binding_sheet() -> void:
 	_expect(observed.slice(-2) == ["fallback", ["buy", "fallback"]], "unregistered channels use the default consumer")
 	context.apply_patch("data", {"enabled": false})
 	_expect(buy.disabled and view.get_control("not").visible, "disabled and visible bindings respond to changes")
+	_expect(mapped_text.get_parsed_text() == "Disabled", "a path selects if_false when its value becomes false")
 	_expect((sprite.texture as AtlasTexture).region.position.x == 0.0, "frame_if switches the existing atlas-backed control")
 	handle.unbind()
 	var count := calls.size()
@@ -765,11 +795,7 @@ func _check_tooltips() -> void:
 	await process_frame
 	var parent_card: Control = manager.get_child(0)
 	var anchor := (manager.stack_snapshot()[0].rect as Rect2).position + Vector2(20, 20)
-	var concept: RichTextLabel
-	for label: RichTextLabel in parent_card.find_children("*", "RichTextLabel", true, false):
-		if "concept:loan" in label.get_meta("ui_concepts"):
-			concept = label
-			break
+	var concept := _find_tooltip_concept(parent_card)
 	_expect(concept != null, "tooltip paragraphs contain rich concept links")
 	if concept != null:
 		concept.meta_hover_started.emit({"tooltip_id": "concept:loan"})
@@ -789,10 +815,29 @@ func _check_tooltips() -> void:
 	manager.begin_hover(source, "fifth", {}, 4)
 	manager.step_clock_ms(220, pointer)
 	_expect(manager.stack_depth() == 4 and manager.stack_snapshot()[3].depth == 3, "the tooltip stack is capped at four cards")
+	var retired_card := manager.get_child(manager.get_child_count() - 1) as Control
+	var retired_concept := _find_tooltip_concept(retired_card)
 	manager.step_clock_ms(179, Vector2(-100, -100))
 	_expect(manager.stack_depth() == 4, "leaving the source and card keeps the stack during grace")
 	manager.step_clock_ms(1, Vector2(-100, -100))
 	_expect(manager.stack_depth() == 3, "180 ms outside closes only the highest layer")
+	var active_layers := manager.stack_snapshot()
+	requests = backend.tooltip_requests
+	var stale_meta := {"tooltip_id": "stale"}
+	retired_concept.meta_clicked.emit(stale_meta)
+	_expect(manager.stack_snapshot() == active_layers and backend.tooltip_requests == requests,
+		"a late click from a pooled card cannot replace active tooltips")
+	# Simulate a refresh callback arriving after the card has returned to the pool.
+	manager.call("_refresh", {}, retired_card)
+	_expect(manager.stack_snapshot() == active_layers and backend.tooltip_requests == requests,
+		"a late refresh from a pooled card leaves the active stack and backend alone")
+	manager.begin_hover(source, "replacement", {}, 3)
+	retired_concept.meta_hover_started.emit(stale_meta)
+	manager.step_clock_ms(220, pointer)
+	_expect(manager.stack_depth() == 4 and manager.stack_snapshot()[3].tooltip_id == "replacement",
+		"a late hover from a pooled card cannot cancel a valid pending tooltip")
+	manager.lock_top()
+	manager.step_clock_ms(180, Vector2(-100, -100))
 	manager.step_clock_ms(180, Vector2(-100, -100))
 	_expect(manager.stack_depth() == 2, "each additional layer has its own grace interval")
 	manager.step_clock_ms(360, Vector2(-100, -100))
@@ -825,6 +870,13 @@ func _check_tooltips() -> void:
 	source.free()
 	context.dispose()
 	_expect(Node.get_orphan_node_ids().size() == orphan_count, "disposing the manager frees all pooled tooltip cards")
+
+
+func _find_tooltip_concept(card: Control) -> RichTextLabel:
+	for label: RichTextLabel in card.find_children("*", "RichTextLabel", true, false):
+		if "concept:loan" in label.get_meta("ui_concepts"):
+			return label
+	return null
 
 
 func _check_reactive_session() -> void:
