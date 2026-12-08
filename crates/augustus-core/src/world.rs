@@ -23,8 +23,8 @@ mod war;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::{
-    BuildingDefinition, Country, LandConnection, MilitaryRules, MilitaryState, Money,
-    OCCUPATION_PHASE_DAYS, Province, ProvinceKind, WarState,
+    BuildingDefinition, Country, LandConnection, MilitaryRules, MilitaryState, ModifierAccumulator,
+    ModifierBreakdown, ModifierKey, Money, OCCUPATION_PHASE_DAYS, Province, ProvinceKind, WarState,
 };
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision};
@@ -310,6 +310,53 @@ impl World {
         self.countries.get(tag)
     }
 
+    /// Returns the contributions for a country, including any global rules for this key.
+    pub fn country_modifier_breakdown(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+    ) -> Option<ModifierBreakdown> {
+        self.country(tag)?;
+        let mut modifiers = ModifierAccumulator::new(key);
+        self.collect_country_modifiers(tag, key, &mut modifiers);
+        Some(finish_modifier_breakdown(key, modifiers))
+    }
+
+    /// Returns the province's contributions together with applicable rules of its owner.
+    pub fn province_modifier_breakdown(
+        &self,
+        id: u32,
+        key: ModifierKey,
+    ) -> Option<ModifierBreakdown> {
+        let province = self.province(id)?;
+        let mut modifiers = ModifierAccumulator::new(key);
+        if let Some(owner) = province.owner.as_deref() {
+            self.collect_country_modifiers(owner, key, &mut modifiers);
+        }
+        if key == ModifierKey::LocalTaxModifier {
+            self.collect_building_tax_modifiers(province, &mut modifiers);
+        }
+        Some(finish_modifier_breakdown(key, modifiers))
+    }
+
+    fn collect_country_modifiers(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+        modifiers: &mut ModifierAccumulator,
+    ) {
+        if key == ModifierKey::GarrisonSizeModifier {
+            for (owner, entry) in siege::monument_garrison_modifiers(
+                &self.provinces,
+                &self.monument_garrison_permille,
+            ) {
+                if owner == tag {
+                    modifiers.push(entry);
+                }
+            }
+        }
+    }
+
     pub fn provinces(&self) -> &BTreeMap<u32, Province> {
         &self.provinces
     }
@@ -329,5 +376,15 @@ impl World {
         let changed = self.control_changed;
         self.control_changed = false;
         changed
+    }
+}
+
+fn finish_modifier_breakdown(
+    key: ModifierKey,
+    modifiers: ModifierAccumulator,
+) -> ModifierBreakdown {
+    match key {
+        ModifierKey::GarrisonSizeModifier => siege::finish_garrison_modifiers(modifiers),
+        _ => modifiers.finish(),
     }
 }

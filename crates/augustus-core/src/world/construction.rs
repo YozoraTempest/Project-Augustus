@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    BuildingDefinition, Construction, ConstructionError, ConstructionQuote, GameDate, Money,
-    Province, ProvinceKind,
+    BuildingDefinition, Construction, ConstructionError, ConstructionQuote, GameDate,
+    ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
+    ModifierSource, ModifierValue, Money, Province, ProvinceKind,
 };
 
 use super::World;
@@ -14,22 +15,38 @@ impl World {
         &self.buildings
     }
 
+    pub(super) fn collect_building_tax_modifiers(
+        &self,
+        province: &Province,
+        modifiers: &mut ModifierAccumulator,
+    ) {
+        for id in &province.buildings {
+            let tax_modifier = self.buildings[id].tax_modifier;
+            if tax_modifier != Money::ZERO {
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Province,
+                    source: ModifierSource::Building { id: id.clone() },
+                    // A flat addition to the tax rate retains the content's decimal precision.
+                    value: ModifierValue::Flat(tax_modifier),
+                });
+            }
+        }
+    }
+
+    fn building_tax_breakdown(&self, province: &Province) -> ModifierBreakdown {
+        let mut modifiers = ModifierAccumulator::new(ModifierKey::LocalTaxModifier);
+        self.collect_building_tax_modifiers(province, &mut modifiers);
+        modifiers.finish()
+    }
+
     pub fn province_building_tax_modifier(&self, id: u32) -> Option<Money> {
-        let province = self.province(id)?;
-        Some(
-            province
-                .buildings
-                .iter()
-                .map(|id| self.buildings[id].tax_modifier)
-                .sum(),
-        )
+        Some(self.building_tax_breakdown(self.province(id)?).flat_total)
     }
 
     pub fn province_annual_tax(&self, id: u32) -> Option<Money> {
-        Some(
-            self.province(id)?.annual_tax()?
-                * (Money::ONE + self.province_building_tax_modifier(id)?),
-        )
+        let base_tax = self.province(id)?.annual_tax()?;
+        let modifiers = self.province_modifier_breakdown(id, ModifierKey::LocalTaxModifier)?;
+        Some(base_tax * modifiers.apply(Money::ONE, Money::MIN))
     }
 
     pub fn province_monthly_tax_after_building(&self, id: u32, building: &str) -> Option<Money> {
@@ -38,12 +55,8 @@ impl World {
         let mut completed = province.clone();
         completed.buildings.insert(definition.id.clone());
         remove_obsolete(&mut completed, &self.buildings);
-        let modifier: Money = completed
-            .buildings
-            .iter()
-            .map(|id| self.buildings[id].tax_modifier)
-            .sum();
-        Some(completed.annual_tax()? * (Money::ONE + modifier) / Money::from(12))
+        let modifiers = self.building_tax_breakdown(&completed);
+        Some(completed.annual_tax()? * modifiers.apply(Money::ONE, Money::MIN) / Money::from(12))
     }
 
     /// 预览和实际建造共用条件；界面禁用按钮不能替代核心层对命令的检查。
