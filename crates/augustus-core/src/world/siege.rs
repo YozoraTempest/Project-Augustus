@@ -89,6 +89,7 @@ struct SiegeSide {
 }
 
 /// 围城等级和驻军条数分开算。等级取较大值，条数相加。
+#[derive(PartialEq, Eq)]
 pub(super) struct FortSources {
     pub level: u32,
     pub regiments: u32,
@@ -362,7 +363,7 @@ fn disease_loss(strength: u32) -> u32 {
 }
 
 impl World {
-    fn fort_sources_at(&self, id: u32) -> FortSources {
+    pub(super) fn fort_sources_at(&self, id: u32) -> FortSources {
         let Some(province) = self.province(id) else {
             return FortSources {
                 level: 0,
@@ -470,19 +471,42 @@ impl World {
     }
 
     pub(super) fn ensure_garrisons(&mut self) {
-        let ids: Vec<u32> = self.active_provinces.iter().copied().collect();
-        for id in ids {
-            let sources = self.fort_sources_at(id);
-            if sources.level == 0 {
-                continue;
-            }
-            let permille = province_garrison_permille(self, id);
+        let uninitialized: Vec<_> = self
+            .active_provinces
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.provinces[&id].garrison.is_none() && self.province_fort_level(id) > 0
+            })
+            .collect();
+        for id in uninitialized {
+            let cap = self.province_garrison_cap(id);
             let province = self.provinces.get_mut(&id).expect("core_text");
-            if province.garrison.is_some() {
-                continue;
-            }
-            let cap = garrison_cap(sources.regiments, permille);
             province.garrison = Some(if province.fort_mothballed { 0 } else { cap });
+        }
+    }
+
+    /// 在所有权、首都或要塞建筑变更后同步省份状态。已有驻军只裁到新上限。
+    pub(super) fn sync_province_fort(&mut self, id: u32) {
+        let sources = self.fort_sources_at(id);
+        if sources.level == 0 {
+            let province = self.provinces.get_mut(&id).expect("core_text");
+            province.garrison = None;
+            province.fort_mothballed = false;
+            province.siege = None;
+            return;
+        }
+
+        let cap = garrison_cap(sources.regiments, province_garrison_permille(self, id));
+        let province = self.provinces.get_mut(&id).expect("core_text");
+        province.garrison = Some(if province.fort_mothballed {
+            0
+        } else {
+            province.garrison.unwrap_or(cap).min(cap)
+        });
+        province.occupation = None;
+        if let Some(progress) = &mut province.siege {
+            progress.status = progress.status.min(max_siege_status(sources.level));
         }
     }
 
@@ -764,9 +788,9 @@ mod tests {
     use std::time::Duration;
 
     use crate::{
-        Army, BuildingDefinition, Country, Development, GameDate, GameSpeed, LandConnection,
-        ManpowerRules, MilitaryRules, Money, Province, ProvinceKind, Regiment, SavedGame,
-        SiegeProgress, SiegeRoll, Simulation, UnitKind, World, WorldError,
+        Army, BuildingDefinition, Construction, Country, Development, GameDate, GameSpeed,
+        LandConnection, ManpowerRules, MilitaryRules, Money, Province, ProvinceKind, Regiment,
+        SavedGame, SiegeProgress, SiegeRoll, Simulation, UnitKind, World, WorldError,
     };
 
     use super::{
@@ -1238,6 +1262,80 @@ mod tests {
         assert_eq!(open.province_fort_level(1), 0);
         assert_eq!(open.province_garrison(1), None);
         assert_eq!(open.siege_required_men(1), None);
+    }
+
+    #[test]
+    fn replacing_a_fort_clamps_siege_status_and_clears_it_when_the_fort_is_removed() {
+        let strong = BuildingDefinition {
+            fort_level: 4,
+            ..fort_building()
+        };
+        let weak = BuildingDefinition {
+            id: "weak_fort".to_owned(),
+            replaces: Some(strong.id.clone()),
+            ..fort_building()
+        };
+        let non_fort = BuildingDefinition {
+            id: "non_fort".to_owned(),
+            fort_level: 0,
+            replaces: Some(weak.id.clone()),
+            ..fort_building()
+        };
+        let mut province = land("AAA", 3);
+        province.buildings.insert(strong.id.clone());
+        let opening = world_of(
+            vec![Country::new("AAA"), Country::new("BBB")],
+            vec![(1, province)],
+            vec![strong, weak, non_fort],
+            vec![],
+        );
+        let mut world = opening.clone();
+        world.declare_war("BBB", "AAA", date()).unwrap();
+        world.provinces.get_mut(&1).unwrap().siege = Some(SiegeProgress {
+            besieger: "BBB".to_owned(),
+            days: 8,
+            status: max_siege_status(4),
+            breaches: 1,
+            last_roll: None,
+            last_result: None,
+        });
+
+        let complete = |world: &mut World, building: &str| {
+            world.provinces.get_mut(&1).unwrap().construction = Some(Construction {
+                building: building.to_owned(),
+                country: "AAA".to_owned(),
+                started_on: date(),
+                completes_on: date(),
+            });
+            world.complete_constructions(date());
+        };
+        let restore = |world: &World| {
+            SavedGame::capture(world, &Simulation::new(date()), "AAA")
+                .restore(&opening)
+                .unwrap()
+                .world
+        };
+
+        complete(&mut world, "weak_fort");
+        let restored = restore(&world);
+        for state in [&world, &restored] {
+            assert_eq!(state.province_fort_level(1), 2);
+            assert_eq!(state.province_garrison(1), Some(2_000));
+            let siege = state.province_siege(1).unwrap();
+            assert_eq!(siege.status, max_siege_status(2));
+            assert_eq!(siege.days, 8);
+            assert_eq!(siege.breaches, 1);
+        }
+
+        world.set_fort_mothballed(1, true).unwrap();
+        complete(&mut world, "non_fort");
+        let restored = restore(&world);
+        for state in [&world, &restored] {
+            assert_eq!(state.province_fort_level(1), 0);
+            assert_eq!(state.province_garrison(1), None);
+            assert!(state.province_siege(1).is_none());
+            assert!(!state.province(1).unwrap().fort_mothballed);
+        }
     }
 
     #[test]

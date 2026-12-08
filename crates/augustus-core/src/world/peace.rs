@@ -385,8 +385,12 @@ impl World {
         if !ceded.is_empty() {
             self.reindex_owned_land();
         }
-        self.ensure_owned_capital(&offerer);
-        self.ensure_owned_capital(&target);
+        let mut changed_forts = ceded;
+        changed_forts.extend(self.ensure_owned_capital(&offerer));
+        changed_forts.extend(self.ensure_owned_capital(&target));
+        for id in changed_forts {
+            self.sync_province_fort(id);
+        }
         self.reset_capital_autonomy(&offerer);
         self.reset_capital_autonomy(&target);
         // 先结束战争，境外土地才不再可进入，返回路线才能按停战后的边界计算。
@@ -418,7 +422,7 @@ impl World {
         }
     }
 
-    fn ensure_owned_capital(&mut self, tag: &str) {
+    fn ensure_owned_capital(&mut self, tag: &str) -> Option<u32> {
         let still_owned = self
             .countries
             .get(tag)
@@ -430,7 +434,7 @@ impl World {
                     == Some(tag)
             });
         if still_owned {
-            return;
+            return None;
         }
         let replacement = self.provinces.iter().find_map(|(id, province)| {
             (self.active_provinces.contains(id)
@@ -438,9 +442,8 @@ impl World {
                 && province.owner.as_deref() == Some(tag))
             .then_some(*id)
         });
-        if let Some(country) = self.countries.get_mut(tag) {
-            country.capital = replacement;
-        }
+        self.countries.get_mut(tag).expect("core_text").capital = replacement;
+        replacement
     }
 
     fn settle_armies_after_peace(&mut self, left: &str, right: &str, date: GameDate) {
@@ -563,9 +566,10 @@ mod tests {
     use serde_json::json;
 
     use crate::{
-        Army, Battle, CombatRules, Construction, Country, Development, GameDate, LandConnection,
-        ManpowerRules, MilitaryRules, Money, PeaceError, Province, ProvinceKind, Regiment,
-        ReportedSide, SaveError, SavedGame, Simulation, UnitKind, WarError,
+        Army, Battle, BuildingDefinition, CombatRules, Construction, Country, Development,
+        GameDate, LandConnection, ManpowerRules, MilitaryRules, Money, PeaceError, Province,
+        ProvinceKind, Regiment, ReportedSide, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope,
+        SaveError, SavedGame, SiegeProgress, Simulation, UnitKind, WarError,
     };
 
     use super::World;
@@ -665,6 +669,139 @@ mod tests {
             ],
         )
         .unwrap()
+    }
+
+    fn capital_cession_world(with_built_forts: bool) -> World {
+        let mut offerer = Country::new("AAA");
+        offerer.capital = Some(1);
+        let mut target = Country::new("BBB");
+        target.capital = Some(2);
+        let mut capital = province("BBB");
+        let mut remaining = province("BBB");
+        let mut buildings = Vec::new();
+        if with_built_forts {
+            capital.buildings.insert("fort".to_owned());
+            remaining.buildings.insert("fort".to_owned());
+            // Moving the capital must not replenish an existing garrison.
+            remaining.garrison = Some(600);
+            buildings.push(BuildingDefinition {
+                id: "fort".to_owned(),
+                cost: Money::from(200),
+                months: 30,
+                tax_modifier: Money::ZERO,
+                local_production_efficiency: Money::ZERO,
+                land_forcelimit: Money::ZERO,
+                local_regiment_cost: Money::ZERO,
+                regiment_recruit_speed: Money::ZERO,
+                fort_level: 2,
+                replaces: None,
+                constructible: true,
+            });
+        }
+        World::new(
+            [offerer, target],
+            BTreeMap::from([(1, province("AAA")), (2, capital), (4, remaining)]),
+            [1, 2, 4],
+            buildings,
+            rules(),
+            [],
+        )
+        .unwrap()
+    }
+
+    fn round_trip(world: &World, opening: &World) -> World {
+        let envelope = SaveEnvelope {
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "test".to_owned(),
+            content_root: String::new(),
+            opening_date: date(),
+            game: SavedGame::capture(world, &Simulation::new(date()), "AAA"),
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("peace.json");
+        SaveCodec::write_atomic(&path, &envelope).unwrap();
+        SaveCodec::read_file(&path)
+            .unwrap()
+            .game
+            .restore(opening)
+            .unwrap()
+            .world
+    }
+
+    #[test]
+    fn ceding_an_unbuilt_capital_clears_its_garrison_and_forts_the_new_capital() {
+        let opening = capital_cession_world(false);
+        assert_eq!(opening.province_fort_level(2), 1);
+        assert_eq!(opening.province_garrison(2), Some(1_000));
+        assert_eq!(opening.province_garrison(4), None);
+
+        let mut world = opening.clone();
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        world.provinces.get_mut(&2).unwrap().controller = Some("AAA".into());
+        world.make_peace("AAA", "BBB", &[2], date()).unwrap();
+        let restored = round_trip(&world, &opening);
+
+        for state in [&world, &restored] {
+            assert_eq!(state.province(2).unwrap().owner.as_deref(), Some("AAA"));
+            assert_eq!(state.province_fort_level(2), 0);
+            assert_eq!(state.province_garrison(2), None);
+            assert!(state.province_siege(2).is_none());
+            assert_eq!(state.country("BBB").unwrap().capital, Some(4));
+            assert_eq!(state.province_fort_level(4), 1);
+            assert_eq!(state.province_garrison(4), Some(1_000));
+            assert!(state.province_siege(4).is_none());
+        }
+    }
+
+    #[test]
+    fn ceding_a_built_fort_keeps_its_garrison_within_the_new_cap_and_ends_its_siege() {
+        let opening = capital_cession_world(true);
+        assert_eq!(opening.province_garrison(2), Some(3_000));
+        let mut world = opening.clone();
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        let capital = world.provinces.get_mut(&2).unwrap();
+        capital.controller = Some("AAA".into());
+        capital.siege = Some(SiegeProgress {
+            besieger: "BBB".into(),
+            days: 10,
+            status: 1,
+            breaches: 0,
+            last_roll: None,
+            last_result: None,
+        });
+        world.make_peace("AAA", "BBB", &[2], date()).unwrap();
+        let restored = round_trip(&world, &opening);
+
+        for state in [&world, &restored] {
+            assert_eq!(state.province_fort_level(2), 2);
+            assert_eq!(state.province_garrison_cap(2), 2_000);
+            assert_eq!(state.province_garrison(2), Some(2_000));
+            assert!(state.province_siege(2).is_none());
+            assert_eq!(state.country("BBB").unwrap().capital, Some(4));
+            assert_eq!(state.province_fort_level(4), 2);
+            assert_eq!(state.province_garrison_cap(4), 3_000);
+            assert_eq!(state.province_garrison(4), Some(600));
+        }
+    }
+
+    #[test]
+    fn annexing_a_country_clears_the_mothballed_state_of_its_unbuilt_capital() {
+        let opening = capital_cession_world(false);
+        let mut world = opening.clone();
+        world.set_fort_mothballed(2, true).unwrap();
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        for id in [2, 4] {
+            world.provinces.get_mut(&id).unwrap().controller = Some("AAA".into());
+        }
+        world.make_peace("AAA", "BBB", &[2, 4], date()).unwrap();
+        let restored = round_trip(&world, &opening);
+
+        for state in [&world, &restored] {
+            assert_eq!(state.country("BBB").unwrap().capital, None);
+            assert_eq!(state.province_fort_level(2), 0);
+            assert_eq!(state.province_garrison(2), None);
+            assert!(!state.province(2).unwrap().fort_mothballed);
+        }
     }
 
     fn station(world: &mut World, id: u32, country: &str, province: u32) {
