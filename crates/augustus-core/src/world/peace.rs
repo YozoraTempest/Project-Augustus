@@ -7,7 +7,7 @@ use crate::peace::{
     clamp_battle_milli, clamp_warscore_milli, format_warscore_milli, land_battle_milli,
     occupation_share_milli, province_cost_milli, truce_expiry,
 };
-use crate::{BattleScore, GameDate, ProvinceKind, ReportedSide, Truce};
+use crate::{BattleScore, GameDate, Money, ProvinceKind, ReportedSide, Truce};
 
 use super::World;
 
@@ -43,6 +43,17 @@ impl World {
         provinces: &[u32],
         date: GameDate,
     ) -> Result<PeaceQuote, PeaceError> {
+        self.quote_peace_with_ducats(offerer, target, provinces, 0, date)
+    }
+
+    pub fn quote_peace_with_ducats(
+        &self,
+        offerer: &str,
+        target: &str,
+        provinces: &[u32],
+        ducats_loans: u32,
+        date: GameDate,
+    ) -> Result<PeaceQuote, PeaceError> {
         let war = self
             .war_between(offerer, target)
             .ok_or(PeaceError::NotAtWar)?;
@@ -51,8 +62,16 @@ impl World {
         }
         let score = self.score_view(offerer, war.attacker(), war.defender(), war.battles());
         let demands = self.demand_costs(offerer, target, provinces)?;
-        let cost_milli = demands.iter().map(|demand| demand.cost_milli).sum();
-        let white_peace = provinces.is_empty();
+        if ducats_loans > 5 {
+            return Err(PeaceError::InvalidDucatsLoans { ducats_loans });
+        }
+        let ducats = self
+            .country_loan_size(target)
+            .ok_or(PeaceError::UnknownCountry)?
+            * Money::from(ducats_loans);
+        let cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
+            + i64::from(ducats_loans) * 5_000;
+        let white_peace = provinces.is_empty() && ducats_loans == 0;
         let accepted = accepts_terms(score.total_milli, cost_milli, white_peace);
         let truce_until =
             truce_expiry(date, cost_milli / 1_000).ok_or(PeaceError::DateOutOfRange)?;
@@ -72,6 +91,8 @@ impl World {
             )
         };
         Ok(PeaceQuote {
+            ducats_loans,
+            ducats,
             score_milli: score.total_milli,
             cost_milli,
             accepted,
@@ -116,12 +137,27 @@ impl World {
         provinces: &[u32],
         date: GameDate,
     ) -> Result<GameDate, PeaceError> {
-        let quote = self.quote_peace(offerer, target, provinces, date)?;
+        self.make_peace_with_ducats(offerer, target, provinces, 0, date)
+    }
+
+    pub fn make_peace_with_ducats(
+        &mut self,
+        offerer: &str,
+        target: &str,
+        provinces: &[u32],
+        ducats_loans: u32,
+        date: GameDate,
+    ) -> Result<GameDate, PeaceError> {
+        let quote = self.quote_peace_with_ducats(offerer, target, provinces, ducats_loans, date)?;
         if !quote.accepted {
             return Err(PeaceError::InsufficientScore {
                 score: format_warscore_milli(quote.score_milli),
                 cost: format_warscore_milli(quote.cost_milli),
             });
+        }
+        if ducats_loans != 0 {
+            self.transfer_peace_ducats(offerer, target, quote.ducats, date)
+                .map_err(|_| PeaceError::DateOutOfRange)?;
         }
         self.apply_peace(offerer, target, provinces, date, quote.truce_until);
         Ok(quote.truce_until)
@@ -915,5 +951,77 @@ mod tests {
             Ok(_) => panic!("core_text"),
             Err(error) => panic!("core_text，core_text {error}"),
         }
+    }
+
+    #[test]
+    fn ducat_demands_add_to_cession_cost_and_exclude_white_peace() {
+        let mut world = sample();
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        let cession = world.quote_peace("AAA", "BBB", &[2], date()).unwrap();
+        let quote = world
+            .quote_peace_with_ducats("AAA", "BBB", &[2], 2, date())
+            .unwrap();
+        assert_eq!(quote.cost_milli, cession.cost_milli + 10_000);
+        assert_eq!(quote.ducats, Money::from(20));
+        assert_eq!(quote.ducats_loans, 2);
+        assert!(
+            world
+                .quote_peace("AAA", "BBB", &[], date())
+                .unwrap()
+                .accepted
+        );
+        assert!(
+            !world
+                .quote_peace_with_ducats("AAA", "BBB", &[], 1, date())
+                .unwrap()
+                .accepted
+        );
+    }
+
+    #[test]
+    fn six_ducat_shares_are_rejected_before_peace_changes_any_state() {
+        let mut world = sample();
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        assert_eq!(
+            world.make_peace_with_ducats("AAA", "BBB", &[], 6, date()),
+            Err(PeaceError::InvalidDucatsLoans { ducats_loans: 6 })
+        );
+        assert!(world.war_between("AAA", "BBB").is_some());
+        assert_eq!(
+            world.country("AAA").unwrap().finances.treasury(),
+            Money::ZERO
+        );
+    }
+
+    #[test]
+    fn peace_transfers_ducats_and_borrows_only_the_shortfall() {
+        let mut world = sample();
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        world.provinces.get_mut(&2).unwrap().controller = Some("AAA".into());
+        world
+            .countries
+            .get_mut("BBB")
+            .unwrap()
+            .finances
+            .refund(Money::from(12));
+        world
+            .execute(
+                crate::Command::MakePeaceWithDucats {
+                    proposer: "AAA".into(),
+                    target: "BBB".into(),
+                    provinces: vec![],
+                    ducats_loans: 2,
+                },
+                date(),
+            )
+            .unwrap();
+        let payer = &world.country("BBB").unwrap().finances;
+        assert_eq!(payer.treasury(), Money::from(2));
+        assert_eq!(payer.loans().len(), 1);
+        assert_eq!(
+            world.country("AAA").unwrap().finances.treasury(),
+            Money::from(20)
+        );
+        assert!(world.war_between("AAA", "BBB").is_none());
     }
 }

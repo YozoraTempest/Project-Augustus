@@ -6,6 +6,7 @@ mod buildings;
 mod combat;
 mod countries;
 mod diplomacy;
+mod economy;
 mod forcelimit;
 mod geography;
 mod great_projects;
@@ -14,6 +15,7 @@ mod ideas;
 mod manpower;
 mod military;
 mod navigation;
+mod prices;
 mod religions;
 mod technologies;
 mod terrain;
@@ -214,7 +216,8 @@ impl OpeningWorld {
             connections,
             monument_garrisons,
         )
-        .map_err(|error| Error::invalid(content.path(), error.to_string()))?;
+        .map_err(|error| Error::invalid(content.path(), error.to_string()))?
+        .with_economy_rules(economy::load(&content)?);
         // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::{
-    ArmyOrganizationError, AutonomyAction, ConstructionError, GameDate, MovementError, PeaceError,
-    PoliticsError, RecruitmentError, UnitKind, WarError, World,
+    ArmyOrganizationError, AutonomyAction, ConstructionError, EconomyError, GameDate,
+    MovementError, PeaceError, PoliticsError, RecruitmentError, UnitKind, WarError, World,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +69,31 @@ pub enum Command {
         attacker: String,
         defender: String,
     },
+    SetFortMothballed {
+        country: String,
+        province: u32,
+        mothballed: bool,
+    },
+    SetArmyMaintenance {
+        country: String,
+        ratio_permille: u32,
+    },
+    TakeLoan {
+        country: String,
+    },
+    RepayLoan {
+        country: String,
+        loan_id: u32,
+    },
+    DeclareBankruptcy {
+        country: String,
+    },
+    MakePeaceWithDucats {
+        proposer: String,
+        target: String,
+        provinces: Vec<u32>,
+        ducats_loans: u32,
+    },
     MakePeace {
         proposer: String,
         target: String,
@@ -98,6 +123,8 @@ pub enum CommandError {
     War(#[from] WarError),
     #[error(transparent)]
     Peace(#[from] PeaceError),
+    #[error(transparent)]
+    Economy(#[from] EconomyError),
 }
 
 impl CommandError {
@@ -110,6 +137,7 @@ impl CommandError {
             Self::Organization(error) => error.error_code(),
             Self::War(error) => error.error_code(),
             Self::Peace(error) => error.error_code(),
+            Self::Economy(error) => error.error_code(),
         }
     }
 }
@@ -206,6 +234,42 @@ impl World {
                 .map_err(CommandError::from),
             Command::DeclareWar { attacker, defender } => self
                 .declare_war(&attacker, &defender, date)
+                .map(|_| CommandOutcome::Applied)
+                .map_err(CommandError::from),
+            Command::SetFortMothballed {
+                country,
+                province,
+                mothballed,
+            } => {
+                self.set_country_fort_mothballed(&country, province, mothballed)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SetArmyMaintenance {
+                country,
+                ratio_permille,
+            } => {
+                self.set_army_maintenance(&country, ratio_permille)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::TakeLoan { country } => {
+                self.take_loan(&country, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RepayLoan { country, loan_id } => {
+                self.repay_loan(&country, loan_id)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::DeclareBankruptcy { country } => {
+                self.declare_bankruptcy(&country, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::MakePeaceWithDucats {
+                proposer,
+                target,
+                provinces,
+                ducats_loans,
+            } => self
+                .make_peace_with_ducats(&proposer, &target, &provinces, ducats_loans, date)
                 .map(|_| CommandOutcome::Applied)
                 .map_err(CommandError::from),
             Command::MakePeace {

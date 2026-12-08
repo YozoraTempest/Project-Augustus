@@ -439,6 +439,39 @@ impl World {
     }
 
     /// 停用立刻清空驻军。重新启用后靠每月恢复，不立即补满。
+    pub(super) fn building_fort_levels(&self, id: u32) -> u32 {
+        self.provinces[&id]
+            .buildings
+            .iter()
+            .map(|building| self.buildings[building].fort_level)
+            .sum()
+    }
+
+    pub fn set_country_fort_mothballed(
+        &mut self,
+        tag: &str,
+        id: u32,
+        mothballed: bool,
+    ) -> Result<(), crate::EconomyError> {
+        use crate::EconomyError;
+
+        self.country(tag).ok_or(EconomyError::UnknownCountry)?;
+        let province = self
+            .province(id)
+            .filter(|province| {
+                self.active_provinces.contains(&id) && province.kind == ProvinceKind::Land
+            })
+            .ok_or(EconomyError::InvalidProvince)?;
+        if province.owner.as_deref() != Some(tag) || province.controller.as_deref() != Some(tag) {
+            return Err(EconomyError::NotOwnedAndControlled);
+        }
+        if self.building_fort_levels(id) == 0 {
+            return Err(EconomyError::NoMaintainableFort);
+        }
+        self.set_fort_mothballed(id, mothballed)
+            .map_err(|_| EconomyError::NoMaintainableFort)
+    }
+
     pub fn set_fort_mothballed(&mut self, id: u32, mothballed: bool) -> Result<(), WorldError> {
         if self.province_fort_level(id) == 0 {
             return Err(WorldError::InvalidSiege { province: id });
@@ -811,6 +844,7 @@ mod tests {
             cost: Money::from(200),
             months: 30,
             tax_modifier: Money::ZERO,
+            local_production_efficiency: Money::ZERO,
             land_forcelimit: Money::ZERO,
             local_regiment_cost: Money::ZERO,
             regiment_recruit_speed: Money::ZERO,
@@ -1104,6 +1138,7 @@ mod tests {
             cost: Money::from(200),
             months: 30,
             tax_modifier: Money::ZERO,
+            local_production_efficiency: Money::ZERO,
             land_forcelimit: Money::ZERO,
             local_regiment_cost: Money::ZERO,
             regiment_recruit_speed: Money::ZERO,

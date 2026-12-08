@@ -14,6 +14,7 @@ pub(crate) fn command(error: &CommandError) -> String {
         CommandError::War(error) => war(error),
         CommandError::Peace(error) => peace(error),
         CommandError::Politics(error) => error.to_string(),
+        CommandError::Economy(error) => error.to_string(),
     }
 }
 
@@ -114,6 +115,9 @@ fn peace(error: &PeaceError) -> String {
         PeaceError::NotCession => "只能割让对方拥有的陆地省份".to_owned(),
         PeaceError::InsufficientScore { score, cost } => {
             format!("战争分数不足，当前 {score}，需要 {cost}")
+        }
+        PeaceError::InvalidDucatsLoans { ducats_loans } => {
+            format!("赔款最多为 5 份，当前为 {ducats_loans} 份")
         }
         PeaceError::DateOutOfRange => "停战日期超出游戏历法范围".to_owned(),
     }

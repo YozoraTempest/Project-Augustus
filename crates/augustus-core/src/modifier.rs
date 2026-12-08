@@ -280,6 +280,7 @@ mod tests {
             cost: Money::ZERO,
             months: 1,
             tax_modifier,
+            local_production_efficiency: Money::ZERO,
             land_forcelimit: Money::ZERO,
             local_regiment_cost: Money::ZERO,
             regiment_recruit_speed: Money::ZERO,
