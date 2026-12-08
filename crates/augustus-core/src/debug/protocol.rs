@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Shared JSON vocabulary for live and headless game sessions.
+
+use super::{
+    DebugContext, DebugError, DebugOutcome, MAX_ADVANCE_DAYS, execute_debug, parse_console_line,
+};
+use crate::{
+    CommandOutcome, EventSink, EventType, ModifierKey, PeaceAiDecision, Simulation,
+    SimulationEvent, WarAiDecision, World,
+};
+use command_args::Args;
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+pub mod command_args;
+mod console;
+mod legal;
+pub mod state_reports;
+use state_reports as report;
+
+const HISTORY: usize = 512;
+
+pub type Result<T = Value> = std::result::Result<T, Failure>;
+
+#[derive(Debug)]
+pub struct Failure {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl Failure {
+    pub fn new(code: &'static str, message: impl ToString) -> Self {
+        Self {
+            code,
+            message: message.to_string(),
+        }
+    }
+
+    pub fn not_started() -> Self {
+        Self::new("session.not_started", "Start a game session first")
+    }
+}
+
+#[derive(Serialize)]
+pub struct Reply {
+    pub data: Value,
+    #[serde(rename = "events_delta")]
+    pub events: Vec<SimulationEvent>,
+}
+
+impl From<Value> for Reply {
+    fn from(data: Value) -> Self {
+        Self {
+            data,
+            events: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct AiRecord {
+    seq: u64,
+    #[serde(flatten)]
+    decision: AiDecision,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "phase", content = "decision", rename_all = "snake_case")]
+enum AiDecision {
+    Peace(PeaceAiDecision),
+    War(WarAiDecision),
+}
+
+impl AiDecision {
+    fn country(&self) -> &str {
+        match self {
+            Self::Peace(decision) => &decision.country,
+            Self::War(decision) => &decision.country,
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct SessionEvents {
+    pub events: EventSink,
+    decisions: VecDeque<AiRecord>,
+    pub ai_seq: u64,
+}
+
+impl SessionEvents {
+    pub fn execute(
+        &mut self,
+        world: &mut World,
+        simulation: &Simulation,
+        player: Option<&str>,
+        kind: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Reply> {
+        let command = command_args::decode(kind, args, current_player(player)?)?;
+        let since = self.events.latest_seq();
+        let outcome = world
+            .execute_with_events(command, simulation.clock().date(), Some(&mut self.events))
+            .map_err(|error| Failure::new(error.error_code(), error))?;
+        let data = match outcome {
+            CommandOutcome::Applied => json!({}),
+            CommandOutcome::ArmySplit { new_army_id } => json!({"new_army_id": new_army_id}),
+        };
+        Ok(Reply {
+            data,
+            events: self.events.query(since, None, None).cloned().collect(),
+        })
+    }
+
+    pub fn advance(
+        &mut self,
+        world: &mut World,
+        simulation: &mut Simulation,
+        player: Option<&str>,
+        days: u32,
+        stop_on: &[EventType],
+    ) -> Result<Reply> {
+        if days > MAX_ADVANCE_DAYS {
+            return Err(Failure::new(
+                "advance.invalid_days",
+                format!("Advance accepts at most {MAX_ADVANCE_DAYS} days"),
+            ));
+        }
+        let mut advanced = 0;
+        let mut events = Vec::new();
+        let mut reason = json!("completed");
+        while advanced < days {
+            let mut daily = daily_events(world);
+            let result = match player {
+                Some(player) => {
+                    simulation.advance_days_with_events(world, 1, Some(player), Some(&mut daily))
+                }
+                None => simulation.advance_days_observe_with_events(world, 1, Some(&mut daily)),
+            };
+            if result.days == 0 {
+                reason = json!("calendar_limit");
+                break;
+            }
+            advanced += result.days;
+            let mut matched = None;
+            for event in daily.query(0, None, None) {
+                let kind = event.kind.event_type();
+                if stop_on.contains(&kind) {
+                    matched.get_or_insert(kind);
+                }
+                self.events.push(event.date, event.kind.clone());
+                events.push(SimulationEvent {
+                    seq: self.events.latest_seq(),
+                    ..event.clone()
+                });
+            }
+            for decision in result
+                .peace_decisions
+                .into_iter()
+                .map(AiDecision::Peace)
+                .chain(result.decisions.into_iter().map(AiDecision::War))
+            {
+                self.ai_seq += 1;
+                if self.decisions.len() == HISTORY {
+                    self.decisions.pop_front();
+                }
+                self.decisions.push_back(AiRecord {
+                    seq: self.ai_seq,
+                    decision,
+                });
+            }
+            if let Some(kind) = matched {
+                reason = json!(kind);
+                break;
+            }
+        }
+        Ok(Reply {
+            data: json!({"days": advanced, "stop_reason": reason, "clock": report::clock_report(simulation),
+            "latest_seq": self.events.latest_seq(), "latest_ai_seq": self.ai_seq}),
+            events,
+        })
+    }
+
+    pub fn poll(
+        &self,
+        since_seq: u64,
+        since_ai_seq: u64,
+        country: Option<&str>,
+        types: &[EventType],
+    ) -> Reply {
+        let oldest_seq = self
+            .events
+            .query(0, None, None)
+            .next()
+            .map(|event| event.seq);
+        let oldest_ai_seq = self.decisions.front().map(|record| record.seq);
+        let events = self
+            .events
+            .query(since_seq, country, None)
+            .filter(|event| types.is_empty() || types.contains(&event.kind.event_type()))
+            .cloned()
+            .collect();
+        let decisions: Vec<_> = self
+            .decisions
+            .iter()
+            .filter(|record| {
+                record.seq > since_ai_seq
+                    && country.is_none_or(|tag| record.decision.country() == tag)
+            })
+            .collect();
+        Reply {
+            data: json!({"latest_seq": self.events.latest_seq(), "oldest_seq": oldest_seq,
+            "events_truncated": oldest_seq.is_some_and(|oldest| since_seq < oldest - 1),
+            "latest_ai_seq": self.ai_seq, "oldest_ai_seq": oldest_ai_seq,
+            "ai_decisions_truncated": oldest_ai_seq.is_some_and(|oldest| since_ai_seq < oldest - 1),
+            "ai_decisions": decisions}),
+            events,
+        }
+    }
+
+    pub fn debug_exec(
+        &mut self,
+        mut ctx: DebugContext<'_>,
+        line: Option<&str>,
+        kind: Option<&str>,
+        args: &Map<String, Value>,
+    ) -> Result<Reply> {
+        let command = match (line, kind) {
+            (Some(line), None) if args.is_empty() => {
+                parse_console_line(line).map_err(debug_failure)?
+            }
+            (None, Some(kind)) => console::decode(kind, args)?,
+            _ => return Err(debug_failure(DebugError::InvalidSyntax)),
+        };
+        let outcome = execute_debug(&mut ctx, command).map_err(debug_failure)?;
+        let mut reply = Reply::from(
+            json!({"outcome": outcome, "debug_tainted": *ctx.debug_tainted, "country": *ctx.player}),
+        );
+        if let DebugOutcome::Advanced {
+            event_count,
+            events,
+            ..
+        } = outcome
+        {
+            // Core debug steps return their own bounded event history. Reassign retained
+            // events to this session's sequence before exposing them to poll_events.
+            reply.data["events_truncated"] = json!(event_count > events.len() as u64);
+            reply.events = events
+                .into_iter()
+                .map(|event| {
+                    self.events.push(event.date, event.kind.clone());
+                    SimulationEvent {
+                        seq: self.events.latest_seq(),
+                        ..event
+                    }
+                })
+                .collect();
+            let report = &mut reply.data["outcome"];
+            report
+                .as_object_mut()
+                .expect("debug outcome is an object")
+                .remove("events");
+        }
+        Ok(reply)
+    }
+}
+
+pub struct SessionRead<'a> {
+    pub world: &'a World,
+    pub simulation: &'a Simulation,
+    pub player: Option<&'a str>,
+    pub events: Option<&'a EventSink>,
+    pub status: Value,
+    pub country_name: &'a dyn Fn(&str) -> String,
+    pub province_name: &'a dyn Fn(u32) -> String,
+}
+
+impl SessionRead<'_> {
+    fn player(&self) -> Result<&str> {
+        current_player(self.player)
+    }
+
+    fn country(&self, tag: &str) -> Result {
+        report::country_report(self.world, tag, &(self.country_name)(tag))
+            .map_err(|e| Failure::new("query.unknown_country", e))
+    }
+
+    pub fn observe(&self) -> Value {
+        let world = self.world;
+        let player = self.player;
+        let mut uncored = Vec::new();
+        let mut neighbors = BTreeSet::new();
+        if let Some(tag) = player {
+            for (&id, province) in world
+                .provinces()
+                .iter()
+                .filter(|(_, province)| province.owner.as_deref() == Some(tag))
+            {
+                if !province.cores.contains(tag) {
+                    uncored.push(json!({"province_id": id, "coring": province.coring}));
+                }
+                for neighbor in world
+                    .land_neighbors(id)
+                    .into_iter()
+                    .flat_map(|edges| edges.keys())
+                {
+                    if let Some(owner) = world
+                        .province(*neighbor)
+                        .and_then(|p| p.owner.as_deref())
+                        .filter(|owner| *owner != tag)
+                    {
+                        neighbors.insert(owner);
+                    }
+                }
+            }
+        }
+        let mut hints = Vec::new();
+        if let Some(tag) = player {
+            if let Some(budget) = world
+                .country_monthly_budget(tag)
+                .filter(|budget| budget.balance() < crate::Money::ZERO)
+            {
+                hints.push(json!({"code": "budget.deficit", "monthly_balance": budget.balance()}));
+            }
+            if !uncored.is_empty() {
+                hints.push(json!({"code": "province.uncored", "count": uncored.len()}));
+            }
+            let idle: Vec<_> = world
+                .armies()
+                .iter()
+                .filter(|(_, army)| {
+                    army.country == tag && army.movement.is_none() && army.battle_id().is_none()
+                })
+                .map(|(&id, _)| id)
+                .collect();
+            if !idle.is_empty() {
+                hints.push(json!({"code": "army.idle", "army_ids": idle}));
+            }
+        }
+        let mut event_counts = BTreeMap::new();
+        for event in self
+            .events
+            .into_iter()
+            .flat_map(|events| events.query(0, player, None))
+        {
+            *event_counts
+                .entry(event_type_name(event.kind.event_type()))
+                .or_insert(0usize) += 1;
+        }
+        let wars: Vec<_> = match player {
+            Some(tag) => world.wars_of(tag).map(report::war_value).collect(),
+            None => world
+                .countries()
+                .keys()
+                .flat_map(|tag| world.wars_of(tag).filter(move |war| war.attacker() == tag))
+                .map(report::war_value)
+                .collect(),
+        };
+        let battles: Vec<_> = world
+            .battles()
+            .values()
+            .filter(|battle| {
+                player.is_none_or(|tag| {
+                    (0..=1).flat_map(|side| battle.side_armies(side)).any(|id| {
+                        world
+                            .armies()
+                            .get(id)
+                            .is_some_and(|army| army.country == tag)
+                    })
+                })
+            })
+            .map(report::battle_value)
+            .collect();
+        json!({"session": self.status, "player": player.and_then(|tag| self.country(tag).ok()), "wars": wars,
+            "battles": battles, "neighbors": neighbors, "uncored_provinces": uncored, "recent_event_counts": event_counts, "hints": hints})
+    }
+
+    pub fn query(&self, kind: &str, values: &Map<String, Value>) -> Result {
+        let world = &self.world;
+        let date = self.simulation.clock().date();
+        let args = Args::new(values, "query.invalid_argument");
+        let tag = || -> Result<String> {
+            args.optional("tag")?
+                .map_or_else(|| self.player().map(str::to_owned), Ok)
+        };
+        match kind {
+            "clock" => Ok(report::clock_report(self.simulation)),
+            "country" => self.country(&tag()?),
+            "province" => {
+                let id: u32 = args.required("id")?;
+                report::province_report(world, id, &(self.province_name)(id), date)
+                    .map_err(|e| Failure::new("query.unknown_province", e))
+            }
+            "armies" => match args.optional("id")? {
+                Some(id) => report::army_report(world, id, date)
+                    .map_err(|e| Failure::new("query.unknown_army", e)),
+                None => {
+                    report::armies_report(world, args.optional::<String>("tag")?.as_deref(), date)
+                        .map_err(|e| Failure::new("query.unknown_country", e))
+                }
+            },
+            "battles" => match args.optional("id")? {
+                Some(id) => report::battle_report(world, id)
+                    .map_err(|e| Failure::new("query.unknown_battle", e)),
+                None => Ok(report::battles_report(world)),
+            },
+            "peace" => {
+                report::peace_report(world, &tag()?, &args.required::<String>("enemy")?, date)
+                    .map_err(|e| Failure::new(e.error_code(), e))
+            }
+            "modifiers" => {
+                let key: ModifierKey = args.required("key")?;
+                match args.optional("province_id")? {
+                    Some(id) => world
+                        .province_modifier_breakdown(id, key)
+                        .map(|value| json!(value))
+                        .ok_or_else(|| {
+                            Failure::new(
+                                "query.unknown_province",
+                                format!("Unknown province: {id}"),
+                            )
+                        }),
+                    None => {
+                        let country = tag()?;
+                        world
+                            .country_modifier_breakdown(&country, key)
+                            .map(|value| json!(value))
+                            .ok_or_else(|| {
+                                Failure::new(
+                                    "query.unknown_country",
+                                    format!("Unknown country: {country}"),
+                                )
+                            })
+                    }
+                }
+            }
+            "world_summary" => {
+                let wars = world
+                    .countries()
+                    .keys()
+                    .flat_map(|tag| world.wars_of(tag).filter(move |war| war.attacker() == tag))
+                    .count();
+                Ok(
+                    json!({"clock": report::clock_report(self.simulation), "countries": world.countries().len(),
+                    "provinces": world.provinces().len(), "armies": world.armies().len(), "battles": world.battles().len(), "wars": wars}),
+                )
+            }
+            _ => Err(Failure::new(
+                "query.unknown_kind",
+                format!("Unsupported query: {kind}"),
+            )),
+        }
+    }
+}
+
+pub fn debug_failure(error: DebugError) -> Failure {
+    Failure::new(error.error_code(), error)
+}
+
+pub fn event_type_name(kind: EventType) -> String {
+    match json!(kind) {
+        Value::String(name) => name,
+        _ => unreachable!("event types are strings"),
+    }
+}
+
+pub fn daily_events(world: &World) -> EventSink {
+    let capacity =
+        4 * world.provinces().len() + 8 * world.countries().len() + 4 * world.armies().len();
+    EventSink::new(capacity.max(512))
+}
+
+pub fn event_types(names: &[String]) -> Result<Vec<EventType>> {
+    names
+        .iter()
+        .map(|name| {
+            serde_json::from_value(json!(name)).map_err(|_| {
+                Failure::new("event.unknown_type", format!("Unknown event type: {name}"))
+            })
+        })
+        .collect()
+}
+
+fn current_player(player: Option<&str>) -> Result<&str> {
+    player.ok_or_else(|| {
+        Failure::new(
+            "session.no_player",
+            "Select a player country to perform this action",
+        )
+    })
+}

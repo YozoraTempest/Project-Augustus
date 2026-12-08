@@ -32,6 +32,7 @@ func _run() -> void:
 	await _check_reactive_session()
 	await _check_binder_fallbacks()
 	await _check_economy_binder()
+	_expect(await preload("res://tests/debug_attached_smoke.gd").run(self, _expect) == true, "attached debug assertions ran to completion")
 	if _failures.is_empty():
 		print("[HEADLESS_SMOKE] PASS")
 		quit(0)

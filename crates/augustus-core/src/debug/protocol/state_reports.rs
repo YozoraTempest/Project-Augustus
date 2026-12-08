@@ -2,7 +2,7 @@
 
 //! JSON projections of the core state for MCP observations.
 
-use augustus_core::{
+use crate::{
     Army, GameDate, Money, MonthlyBudget, PeaceSheet, Province, Simulation, UnitKind, War, World,
     format_warscore_milli,
 };
@@ -18,7 +18,7 @@ pub fn clock_report(simulation: &Simulation) -> Value {
 }
 
 pub fn country_report(world: &World, tag: &str, name: &str) -> Result<Value, String> {
-    let country = world.country(tag).ok_or("请选择有效的国家")?;
+    let country = world.country(tag).ok_or("Unknown country")?;
     let budget = world.country_monthly_budget(tag).map(budget_value);
     let wars: Vec<_> = world.wars_of(tag).map(war_value).collect();
     let truces: Vec<_> = world
@@ -74,7 +74,7 @@ pub fn province_report(
     name: &str,
     date: GameDate,
 ) -> Result<Value, String> {
-    let province = world.province(id).ok_or("请选择有效的省份")?;
+    let province = world.province(id).ok_or("Unknown province")?;
     Ok(json!({
         "id": id,
         "name": name,
@@ -131,13 +131,13 @@ pub fn province_report(
 }
 
 pub fn army_report(world: &World, id: u32, date: GameDate) -> Result<Value, String> {
-    let army = world.armies().get(&id).ok_or("请选择有效的军队")?;
+    let army = world.armies().get(&id).ok_or("Unknown army")?;
     Ok(army_value(world, army, date))
 }
 
 pub fn armies_report(world: &World, tag: Option<&str>, date: GameDate) -> Result<Value, String> {
     if let Some(tag) = tag {
-        world.country(tag).ok_or("请选择有效的国家")?;
+        world.country(tag).ok_or("Unknown country")?;
     }
     let armies: Vec<_> = world
         .armies()
@@ -149,7 +149,7 @@ pub fn armies_report(world: &World, tag: Option<&str>, date: GameDate) -> Result
 }
 
 pub fn battle_report(world: &World, id: u32) -> Result<Value, String> {
-    let battle = world.battle(id).ok_or("没有这场战斗")?;
+    let battle = world.battle(id).ok_or("Unknown battle")?;
     Ok(battle_value(battle))
 }
 
@@ -164,7 +164,7 @@ pub fn peace_report(
     country: &str,
     enemy: &str,
     date: GameDate,
-) -> Result<Value, augustus_core::PeaceError> {
+) -> Result<Value, crate::PeaceError> {
     world
         .peace_sheet(country, enemy, date)
         .map(|sheet| peace_value(&sheet))
@@ -207,7 +207,7 @@ fn army_value(world: &World, army: &Army, date: GameDate) -> Value {
     })
 }
 
-pub(super) fn battle_value(battle: &augustus_core::Battle) -> Value {
+pub(super) fn battle_value(battle: &crate::Battle) -> Value {
     json!({
         "id": battle.id(),
         "province": battle.province(),
@@ -262,7 +262,7 @@ fn budget_value(budget: MonthlyBudget) -> Value {
 }
 
 fn province_kind(province: &Province) -> &'static str {
-    use augustus_core::ProvinceKind;
+    use crate::ProvinceKind;
     match province.kind {
         ProvinceKind::Land => "land",
         ProvinceKind::Sea => "sea",

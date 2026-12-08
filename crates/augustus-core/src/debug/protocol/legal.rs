@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use augustus_core::{PeaceError, UnitKind, format_warscore_milli};
+use crate::{PeaceError, UnitKind, format_warscore_milli};
 use serde_json::{Map, Value, json};
 
-use super::{Failure, Result, RunningGame};
-use crate::command_args::{self, Args};
+use super::command_args::{self, Args};
+use super::{Failure, Result, SessionRead};
 
 fn action(kind: &str, args: Value, quote: Result) -> Value {
     let (quote, error) = match quote {
@@ -15,10 +15,10 @@ fn action(kind: &str, args: Value, quote: Result) -> Value {
         "error_code": error.as_ref().map(|error| error.code), "message": error.map(|error| error.message)})
 }
 
-impl RunningGame {
+impl SessionRead<'_> {
     pub fn legal(&self, scope: &str, values: &Map<String, Value>) -> Result {
         let country = self.player()?;
-        let world = &self.world;
+        let world = self.world;
         let date = self.simulation.clock().date();
         let args = Args::new(values, "legal.invalid_argument");
         let mut actions = Vec::new();
@@ -91,7 +91,7 @@ impl RunningGame {
             let peace_args = json!({"target": enemy,
                 "provinces": args.optional::<Vec<u32>>("provinces")?.unwrap_or_default(),
                 "ducats_loans": args.optional::<u32>("ducats_loans")?.unwrap_or(0)});
-            let augustus_core::Command::MakePeaceWithDucats {
+            let crate::Command::MakePeaceWithDucats {
                 provinces,
                 ducats_loans,
                 ..

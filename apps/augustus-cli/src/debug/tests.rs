@@ -2,6 +2,7 @@
 
 use super::*;
 use augustus_core::{AutonomyAction, Command, EventKind, GameDate, UnitKind};
+use augustus_core::{EventSink, ModifierKey, debug::protocol::command_args};
 
 pub(crate) fn game(enabled: bool) -> RunningGame {
     let date = GameDate::new(1444, 11, 11).unwrap();
@@ -320,7 +321,7 @@ fn five_year_observe_act_and_feedback_loop_survives_save_load() {
     let ai = game.poll(0, 0, Some("BBB"), &[]);
     assert!(!ai.data["ai_decisions"].as_array().unwrap().is_empty());
     assert_eq!(
-        game.poll(0, game.ai_seq, Some("BBB"), &[]).data["ai_decisions"],
+        game.poll(0, game.history.ai_seq, Some("BBB"), &[]).data["ai_decisions"],
         json!([])
     );
     if game.world.at_war("AAA", "BBB") {
@@ -555,4 +556,26 @@ fn world(date: GameDate) -> World {
         )
         .expect("fund indebted starting country");
     world
+}
+
+#[test]
+fn observer_advances_ai_and_survives_save_load() {
+    let mut game = game(true);
+    assert!(game.debug_exec(Some("observe"), None, &Map::new()).is_ok());
+    let result = game.advance(30, &[]).unwrap();
+    assert_eq!(result.data["days"], 30);
+    let decisions = game.poll(0, 0, None, &[]).data["ai_decisions"].clone();
+    for country in ["AAA", "BBB"] {
+        assert!(
+            decisions
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|record| record["decision"]["country"] == country)
+        );
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("observe.augustus");
+    game.save(&path).unwrap();
+    assert!(game.load(&path).unwrap()["country"].is_null());
 }

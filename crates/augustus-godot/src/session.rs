@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
+    sync::mpsc::SyncSender,
     sync::{
         Arc, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -11,16 +12,25 @@ use std::{
     time::Duration,
 };
 
+use augustus_core::debug::{
+    DebugContext,
+    protocol::{
+        Failure, Reply, Result as DebugResult, SessionEvents, SessionRead, command_args::Args,
+        debug_failure, event_types, state_reports,
+    },
+};
 use augustus_core::{
     AutonomyAction, Command, CommandOutcome, GameDate, GameSpeed, ProvinceKind, SavedGame,
     Simulation,
 };
 use augustus_eu4::world::{OpeningWorld, START_DATE};
 use godot::{
-    classes::{Engine, Image, ImageTexture, image::Format},
+    classes::{Engine, Image, ImageTexture, Json, image::Format},
     prelude::*,
 };
+use serde_json::{Map, Value, json};
 
+use crate::debug_ipc::DebugIpcServer;
 use crate::error_text::BridgeCommandError;
 use crate::tooltip;
 use crate::ui_bridge::{
@@ -60,6 +70,12 @@ pub(crate) struct AugustusSession {
     // 玩家身份只在正式开局时确定，与地图上的浏览选择分开保存。
     player_country: Option<String>,
     simulation: Option<Simulation>,
+    debug_enabled: bool,
+    debug_tainted: bool,
+    debug_history: Option<SessionEvents>,
+    debug_ipc: Option<DebugIpcServer>,
+    debug_request_id: i64,
+    debug_replies: BTreeMap<i64, SyncSender<Value>>,
     game_directory: String,
     // 军队标签的上次指纹。跨日只为变了的军队重建字典。
     army_marker_fp: BTreeMap<u32, u64>,
@@ -88,6 +104,153 @@ fn join_job<T>(slot: &mut Option<JoinHandle<T>>) {
 
 #[godot_api]
 impl AugustusSession {
+    #[func]
+    fn has_started_game(&self) -> bool {
+        self.simulation.is_some()
+    }
+
+    #[func]
+    fn set_debug_enabled(&mut self, enabled: bool) {
+        self.debug_enabled = enabled;
+        if enabled {
+            self.debug_history
+                .get_or_insert_with(SessionEvents::default);
+        } else {
+            self.stop_debug_ipc();
+            self.debug_history = None;
+        }
+    }
+
+    #[func]
+    fn is_debug_enabled(&self) -> bool {
+        self.debug_enabled
+    }
+
+    #[func]
+    fn is_debug_tainted(&self) -> bool {
+        self.debug_tainted
+    }
+
+    #[func]
+    fn exec_console_line(&mut self, line: GString) -> VarDictionary {
+        json_dict(&debug_response(self.run_console(
+            Some(&line.to_string()),
+            None,
+            &Map::new(),
+        )))
+    }
+
+    #[func]
+    fn dispatch_debug_command(&mut self, kind: GString, args: VarDictionary) -> VarDictionary {
+        if !self.debug_enabled {
+            return json_dict(&debug_response(Err(debug_disabled())));
+        }
+        let values = Json::stringify(&args.to_variant()).to_string();
+        let result = json_args(&values)
+            .and_then(|values| self.run_console(None, Some(&kind.to_string()), &values));
+        json_dict(&debug_response(result))
+    }
+
+    #[func]
+    fn advance_days(&mut self, days: i64, stop_on: PackedStringArray) -> VarDictionary {
+        let names: Vec<String> = stop_on.as_slice().iter().map(ToString::to_string).collect();
+        json_dict(&debug_response(self.debug_advance(days, &names)))
+    }
+
+    #[func]
+    fn poll_events(
+        &self,
+        since_seq: i64,
+        country: GString,
+        types: PackedStringArray,
+    ) -> VarDictionary {
+        let country = country.to_string();
+        let names: Vec<String> = types.as_slice().iter().map(ToString::to_string).collect();
+        let result = self
+            .debug_history
+            .as_ref()
+            .ok_or_else(debug_disabled)
+            .and_then(|history| {
+                Ok(history.poll(
+                    since_seq.max(0) as u64,
+                    0,
+                    (!country.is_empty()).then_some(country.as_str()),
+                    &event_types(&names)?,
+                ))
+            });
+        json_dict(&debug_response(result))
+    }
+
+    #[func]
+    fn query_debug_json(&self, kind: GString, args_json: GString) -> GString {
+        let result = json_args(&args_json.to_string())
+            .and_then(|args| self.debug_query(&kind.to_string(), &args))
+            .map(Reply::from);
+        debug_response(result).to_string().as_str().into()
+    }
+
+    #[func]
+    fn start_debug_ipc(&mut self, directory: GString) -> GString {
+        if !self.debug_enabled {
+            return "debug.disabled".into();
+        }
+        if self.debug_ipc.is_some() {
+            return "ipc.already_running".into();
+        }
+        match DebugIpcServer::start(Path::new(&directory.to_string())) {
+            Ok(server) => {
+                self.debug_ipc = Some(server);
+                GString::new()
+            }
+            Err(error) => error.to_string().as_str().into(),
+        }
+    }
+
+    #[func]
+    fn debug_save_path(&self, filename: GString) -> GString {
+        self.debug_ipc
+            .as_ref()
+            .and_then(|server| server.save_path(&filename.to_string()))
+            .map_or_else(GString::new, |path| path.to_string_lossy().as_ref().into())
+    }
+
+    #[func]
+    fn stop_debug_ipc(&mut self) {
+        self.debug_replies.clear();
+        self.debug_ipc = None;
+    }
+
+    #[func]
+    fn poll_ipc_requests(&mut self) -> Array<VarDictionary> {
+        let mut result = Array::new();
+        if let Some(server) = &self.debug_ipc {
+            for request in server.requests.try_iter().take(16) {
+                self.debug_request_id += 1;
+                let id = self.debug_request_id;
+                self.debug_replies.insert(id, request.reply);
+                result.push(&vdict! { "id" => id, "method" => request.method.as_str(), "params_json" => request.params.to_string().as_str() });
+            }
+        }
+        result
+    }
+
+    #[func]
+    fn respond_ipc_request(&mut self, id: i64, payload: GString) {
+        if let Some(reply) = self.debug_replies.remove(&id) {
+            let response = serde_json::from_str(&payload.to_string())
+                .unwrap_or_else(|_| json!({"ok":false,"error_code":"ipc.invalid_response"}));
+            let _ = reply.send(response);
+        }
+    }
+
+    #[func]
+    fn dispatch_ipc_core(&mut self, method: GString, params_json: GString) -> GString {
+        let method = method.to_string();
+        let result =
+            json_args(&params_json.to_string()).and_then(|params| self.ipc_core(&method, params));
+        debug_response(result).to_string().as_str().into()
+    }
+
     #[func]
     fn load_opening(&mut self, game_dir: GString) -> GString {
         self.load_map(game_dir)
@@ -332,6 +495,7 @@ impl AugustusSession {
         }
         self.player_country = None;
         self.simulation = None;
+        self.reset_debug_timeline();
         self.ui_bridge
             .reset_world(revision, core_revision(self.world.as_ref()));
         self.army_marker_fp.clear();
@@ -349,15 +513,17 @@ impl AugustusSession {
 
     #[func]
     fn save_game(&self, path: GString) -> GString {
-        let (Some(world), Some(simulation), Some(player)) =
-            (&self.world, &self.simulation, &self.player_country)
-        else {
+        let (Some(world), Some(simulation)) = (&self.world, &self.simulation) else {
             return "请先开始游戏".into();
         };
         let save = crate::save::SaveFile::new(
             self.game_directory.clone(),
             world.start_date(),
-            SavedGame::capture(world.state(), simulation, player),
+            self.player_country.as_deref().map_or_else(
+                || SavedGame::capture_observing(world.state(), simulation),
+                |player| SavedGame::capture(world.state(), simulation, player),
+            ),
+            self.debug_tainted,
         );
         match save.write(Path::new(&path.to_string())) {
             Ok(()) => GString::new(),
@@ -376,7 +542,7 @@ impl AugustusSession {
     /// 只有地图上拥有领土的国家可以开局；开始后不能通过浏览或重复调用换国。
     #[func]
     fn start_game(&mut self, tag: GString) -> GString {
-        if self.player_country.is_some() {
+        if self.simulation.is_some() {
             return "游戏已经开始，玩家国家不能更改".into();
         }
         let Some(world) = &self.world else {
@@ -393,6 +559,7 @@ impl AugustusSession {
         self.opening_state = Some(world.state().clone());
         self.player_country = Some(tag);
         self.simulation = Some(Simulation::new(world.start_date()));
+        self.reset_debug_timeline();
         self.ui_bridge
             .reset_world(revision, core_revision(self.world.as_ref()));
         GString::new()
@@ -625,11 +792,22 @@ impl AugustusSession {
                 return result;
             };
             // 玩家标签只用来排除本人。敌国命令仍走核心里的招募、行军与和谈接口。
-            let advanced = simulation.advance_one_day_for(
-                world.state_mut(),
-                Duration::from_micros(elapsed),
-                player.as_deref(),
-            ) > 0;
+            let elapsed = Duration::from_micros(elapsed);
+            let sink = self
+                .debug_history
+                .as_mut()
+                .map(|history| &mut history.events);
+            let advanced = match player.as_deref() {
+                Some(tag) => simulation.advance_one_day_for_with_events(
+                    world.state_mut(),
+                    elapsed,
+                    Some(tag),
+                    sink,
+                ),
+                None => {
+                    simulation.advance_one_day_observe_with_events(world.state_mut(), elapsed, sink)
+                }
+            } > 0;
             let control_changed = world.state_mut().take_control_changed();
             (advanced, control_changed)
         };
@@ -712,10 +890,13 @@ impl AugustusSession {
             Ok(command) => command,
             Err(error) => return bridge_command_failure(error),
         };
-        let outcome = match world
-            .state_mut()
-            .execute(command, simulation.clock().date())
-        {
+        let outcome = match world.state_mut().execute_with_events(
+            command,
+            simulation.clock().date(),
+            self.debug_history
+                .as_mut()
+                .map(|history| &mut history.events),
+        ) {
             Ok(outcome) => outcome,
             Err(error) => {
                 return command_response(
@@ -1516,6 +1697,158 @@ impl AugustusSession {
 }
 
 impl AugustusSession {
+    fn reset_debug_timeline(&mut self) {
+        self.debug_tainted = false;
+        self.debug_history = self.debug_enabled.then(SessionEvents::default);
+    }
+
+    fn debug_status(&self) -> Value {
+        json!({"mode":"attached", "started":self.simulation.is_some(), "country":self.player_country,
+            "clock":self.simulation.as_ref().map(state_reports::clock_report), "debug_enabled":self.debug_enabled,
+            "debug_tainted":self.debug_tainted, "latest_seq":self.debug_history.as_ref().map_or(0, |h| h.events.latest_seq()),
+            "latest_ai_seq":self.debug_history.as_ref().map_or(0, |h| h.ai_seq)})
+    }
+
+    fn run_console(
+        &mut self,
+        line: Option<&str>,
+        kind: Option<&str>,
+        args: &Map<String, Value>,
+    ) -> DebugResult<Reply> {
+        let revision = self.world_revision();
+        let history = self.debug_history.as_mut().ok_or_else(debug_disabled)?;
+        let (Some(world), Some(simulation)) = (&mut self.world, &mut self.simulation) else {
+            return Err(Failure::not_started());
+        };
+        let previous_player = self.player_country.clone();
+        let ctx = DebugContext::when_enabled(
+            self.debug_enabled,
+            world.state_mut(),
+            simulation,
+            &mut self.player_country,
+            &mut self.debug_tainted,
+        )
+        .map_err(debug_failure)?;
+        let mut reply = history.debug_exec(ctx, line, kind, args)?;
+        let control_changed = world.state_mut().take_control_changed();
+        if self.player_country != previous_player {
+            self.army_marker_fp.clear();
+            self.ui_bridge
+                .reset_world(revision, core_revision(self.world.as_ref()));
+        }
+        if control_changed {
+            self.refresh_political_texture();
+            self.refresh_owner_texture();
+        }
+        reply.data["control_changed"] = json!(control_changed);
+        Ok(reply)
+    }
+
+    fn debug_advance(&mut self, days: i64, stop_on: &[String]) -> DebugResult<Reply> {
+        let history = self.debug_history.as_mut().ok_or_else(debug_disabled)?;
+        let (Some(world), Some(simulation)) = (&mut self.world, &mut self.simulation) else {
+            return Err(Failure::not_started());
+        };
+        let mut reply = history.advance(
+            world.state_mut(),
+            simulation,
+            self.player_country.as_deref(),
+            u32::try_from(days).unwrap_or(0),
+            &event_types(stop_on)?,
+        )?;
+        let control_changed = world.state_mut().take_control_changed();
+        if control_changed {
+            self.refresh_political_texture();
+            self.refresh_owner_texture();
+        }
+        reply.data["control_changed"] = json!(control_changed);
+        Ok(reply)
+    }
+
+    fn debug_query(&self, kind: &str, args: &Map<String, Value>) -> DebugResult {
+        let history = self.debug_history.as_ref().ok_or_else(debug_disabled)?;
+        let status = self.debug_status();
+        if kind == "status" {
+            return Ok(status);
+        }
+        let (Some(world), Some(simulation)) = (&self.world, &self.simulation) else {
+            return Err(Failure::not_started());
+        };
+        let session = SessionRead {
+            world: world.state(),
+            simulation,
+            player: self.player_country.as_deref(),
+            events: Some(&history.events),
+            status,
+            country_name: &|tag| world.display_name(tag),
+            province_name: &|id| world.province_name(id),
+        };
+        match kind {
+            "observe_summary" => Ok(session.observe()),
+            "legal_actions" => {
+                let options = Args::new(args, "legal.invalid_argument");
+                let scope: String = options.required("scope")?;
+                session.legal(&scope, &options.optional("args")?.unwrap_or_default())
+            }
+            _ => session.query(kind, args),
+        }
+    }
+
+    fn ipc_core(&mut self, method: &str, params: Map<String, Value>) -> DebugResult<Reply> {
+        let args = Args::new(&params, "ipc.invalid_argument");
+        match method {
+            "debug_exec" => self.run_console(
+                args.optional::<String>("line")?.as_deref(),
+                args.optional::<String>("kind")?.as_deref(),
+                &args.optional("args")?.unwrap_or_default(),
+            ),
+            "advance" => self.debug_advance(
+                args.required("days")?,
+                &args.optional::<Vec<String>>("stop_on")?.unwrap_or_default(),
+            ),
+            "poll_events" => {
+                let history = self.debug_history.as_ref().ok_or_else(debug_disabled)?;
+                Ok(history.poll(
+                    args.optional("since_seq")?.unwrap_or_default(),
+                    args.optional("since_ai_seq")?.unwrap_or_default(),
+                    args.optional::<String>("country")?.as_deref(),
+                    &event_types(&args.optional::<Vec<String>>("types")?.unwrap_or_default())?,
+                ))
+            }
+            "execute_command" => {
+                let kind: String = args.required("kind")?;
+                let values: Map<String, Value> = args.optional("args")?.unwrap_or_default();
+                let history = self.debug_history.as_mut().ok_or_else(debug_disabled)?;
+                let (Some(world), Some(simulation)) = (&mut self.world, &self.simulation) else {
+                    return Err(Failure::not_started());
+                };
+                let mut reply = history.execute(
+                    world.state_mut(),
+                    simulation,
+                    self.player_country.as_deref(),
+                    &kind,
+                    &values,
+                )?;
+                let control_changed = world.state_mut().take_control_changed();
+                if control_changed {
+                    self.refresh_political_texture();
+                    self.refresh_owner_texture();
+                    reply.data["control_changed"] = json!(true);
+                }
+                Ok(reply)
+            }
+            "query_state" => {
+                let kind: String = args.required("kind")?;
+                self.debug_query(&kind, &args.optional("args")?.unwrap_or_default())
+                    .map(Reply::from)
+            }
+            "status" | "observe_summary" | "legal_actions" => {
+                self.debug_query(method, &params).map(Reply::from)
+            }
+            _ => Err(Failure::new("ipc.unknown_method", "Unknown game operation")),
+        }
+    }
+
     fn world_date(&self, world: &OpeningWorld) -> GameDate {
         self.simulation.as_ref().map_or_else(
             || world.start_date(),
@@ -1576,7 +1909,7 @@ impl AugustusSession {
         }
         let restored = save
             .game
-            .restore(world.state())
+            .restore_with_observer(world.state())
             .map_err(|error| error.to_string())?;
         if restored.simulation.clock().date() < world.start_date() {
             return Err("存档日期早于开局日期".to_owned());
@@ -1590,7 +1923,9 @@ impl AugustusSession {
         self.opening_state = Some(opening_state);
         self.map_colors_changed = true;
         self.simulation = Some(restored.simulation);
-        self.player_country = Some(restored.player_country);
+        self.player_country =
+            (!restored.player_country.is_empty()).then_some(restored.player_country);
+        self.debug_tainted = save.debug_tainted;
         Ok(())
     }
 
@@ -1674,6 +2009,7 @@ impl AugustusSession {
         }
         self.player_country = None;
         self.simulation = None;
+        self.reset_debug_timeline();
         self.army_marker_fp.clear();
         GString::new()
     }
@@ -1715,6 +2051,52 @@ impl AugustusSession {
         let height = i32::try_from(summary.height).ok()?;
         let bytes = PackedByteArray::from(political_colors(world).as_slice());
         Image::create_from_data(width, height, false, Format::RGBA8, &bytes)
+    }
+}
+
+fn debug_disabled() -> Failure {
+    Failure::new("debug.disabled", "Debug access is disabled")
+}
+
+fn debug_response(result: DebugResult<Reply>) -> Value {
+    match result {
+        Ok(reply) => json!({"ok":true, "data":reply.data, "events_delta":reply.events}),
+        Err(error) => json!({"ok":false, "error_code":error.code, "message":error.message}),
+    }
+}
+
+fn json_args(value: &str) -> DebugResult<Map<String, Value>> {
+    if value.is_empty() {
+        return Ok(Map::new());
+    }
+    serde_json::from_str(value).map_err(|error| Failure::new("ipc.invalid_argument", error))
+}
+
+fn json_dict(value: &Value) -> VarDictionary {
+    json_variant(value).to::<VarDictionary>()
+}
+
+fn json_variant(value: &Value) -> Variant {
+    match value {
+        Value::Null => Variant::nil(),
+        Value::Bool(value) => value.to_variant(),
+        Value::Number(value) => value.as_i64().map_or_else(
+            || value.as_f64().unwrap_or_default().to_variant(),
+            |value| value.to_variant(),
+        ),
+        Value::String(value) => GString::from(value.as_str()).to_variant(),
+        Value::Array(values) => values
+            .iter()
+            .map(json_variant)
+            .collect::<VarArray>()
+            .to_variant(),
+        Value::Object(values) => {
+            let mut dict = VarDictionary::new();
+            for (key, value) in values {
+                dict.set(key.as_str(), &json_variant(value));
+            }
+            dict.to_variant()
+        }
     }
 }
 

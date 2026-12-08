@@ -128,6 +128,34 @@ impl Simulation {
         })
     }
 
+    /// Advance the real-time clock by at most one day with every country AI-controlled.
+    pub fn advance_one_day_observe_with_events(
+        &mut self,
+        world: &mut World,
+        elapsed: Duration,
+        mut sink: Option<&mut EventSink>,
+    ) -> u32 {
+        self.clock.advance_at_most_one_day(elapsed, |date| {
+            run_day(
+                world,
+                date,
+                AiControl::Enabled { player: None },
+                self.opening_date,
+                sink.as_deref_mut(),
+            );
+        })
+    }
+
+    /// Explicit observer advancement. `advance_days_with_events(..., None, ...)` still disables AI.
+    pub fn advance_days_observe_with_events(
+        &mut self,
+        world: &mut World,
+        days: u32,
+        sink: Option<&mut EventSink>,
+    ) -> DayAdvance {
+        self.step_days(world, days, AiControl::Enabled { player: None }, sink)
+    }
+
     /// 连续推进指定数量的游戏日。暂停、倍速和日内进度都保持原样。
     /// 每日结算顺序与 [`Self::advance_for`] 相同。
     pub fn advance_days(
@@ -254,4 +282,63 @@ fn run_day(
         AiControl::Enabled { player } => world.direct_war_ai_observed(player, date, sink),
     };
     (war, peace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::debug::tests::{date, world};
+
+    #[test]
+    fn observer_runs_ai_while_legacy_none_leaves_it_disabled() {
+        let mut passive = world();
+        passive
+            .country_mut("BBB")
+            .unwrap()
+            .finances
+            .refund(crate::Money::from(500));
+        let mut observer = passive.clone();
+        let mut realtime = passive.clone();
+        let mut enabled = Simulation::new(date());
+        let mut disabled = Simulation::new(date());
+        let result = enabled.advance_days_observe_with_events(&mut observer, 20, None);
+        let legacy = disabled.advance_days_with_events(&mut passive, 20, None, None);
+        assert_eq!(result.days, legacy.days);
+        assert!(legacy.peace_decisions.is_empty());
+        assert!(
+            result
+                .peace_decisions
+                .iter()
+                .any(|decision| decision.country == "AAA")
+        );
+        assert!(
+            result
+                .peace_decisions
+                .iter()
+                .any(|decision| decision.country == "BBB")
+        );
+
+        let mut enabled = Simulation::new(date());
+        enabled.set_paused(false);
+        let mut sink = EventSink::default();
+        for _ in 0..20 {
+            assert_eq!(
+                enabled.advance_one_day_observe_with_events(
+                    &mut realtime,
+                    Duration::from_secs(1),
+                    Some(&mut sink)
+                ),
+                1
+            );
+        }
+        assert_eq!(enabled.clock().date(), disabled.clock().date());
+        assert_eq!(
+            realtime.country("AAA").unwrap().finances.treasury(),
+            observer.country("AAA").unwrap().finances.treasury()
+        );
+        assert_ne!(
+            realtime.country("AAA").unwrap().finances.treasury(),
+            passive.country("AAA").unwrap().finances.treasury()
+        );
+    }
 }

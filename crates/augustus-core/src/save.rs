@@ -110,8 +110,26 @@ impl SavedGame {
         }
     }
 
+    /// Capture an observer session. An empty player tag is reserved for this mode.
+    pub fn capture_observing(world: &World, simulation: &Simulation) -> Self {
+        Self::capture(world, simulation, "")
+    }
+
     /// 先构建完整结果，调用者只在全部成功后替换当前会话。
     pub fn restore(self, content: &World) -> Result<RestoredGame, SaveError> {
+        self.restore_with_mode(content, false)
+    }
+
+    /// Restore a game for a session that supports a spectator without a player country.
+    pub fn restore_with_observer(self, content: &World) -> Result<RestoredGame, SaveError> {
+        self.restore_with_mode(content, true)
+    }
+
+    fn restore_with_mode(
+        self,
+        content: &World,
+        allow_observer: bool,
+    ) -> Result<RestoredGame, SaveError> {
         let speed = GameSpeed::from_multiplier(self.clock.speed)
             .filter(|_| {
                 self.clock.progress_nanos < 1_000_000_000
@@ -122,7 +140,9 @@ impl SavedGame {
         // 行军是否合法依赖战争关系，必须先恢复战争。
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_military(self.military, self.clock.date)?;
-        if world.country(&self.player_country).is_none() {
+        if !(allow_observer && self.player_country.is_empty())
+            && world.country(&self.player_country).is_none()
+        {
             return Err(SaveError::UnknownPlayer);
         }
         Ok(RestoredGame {
