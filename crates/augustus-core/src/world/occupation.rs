@@ -323,6 +323,7 @@ mod tests {
             cost: Money::from(100),
             months: 12,
             tax_modifier: Money::ZERO,
+            local_production_efficiency: Money::ZERO,
             land_forcelimit: Money::ZERO,
             local_regiment_cost: Money::ZERO,
             regiment_recruit_speed: Money::ZERO,
@@ -407,7 +408,7 @@ mod tests {
         );
         assert_eq!(
             world.country("BBB").unwrap().finances.treasury(),
-            Money::ONE
+            Money::new(1033, 3)
         );
     }
 
@@ -540,6 +541,7 @@ mod tests {
                 cost: Money::from(200),
                 months: 30,
                 tax_modifier: Money::ZERO,
+                local_production_efficiency: Money::ZERO,
                 land_forcelimit: Money::ZERO,
                 local_regiment_cost: Money::ZERO,
                 regiment_recruit_speed: Money::ZERO,

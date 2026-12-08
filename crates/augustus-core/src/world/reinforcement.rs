@@ -67,7 +67,7 @@ impl World {
         let targets = self.army_states(&tag, Some(date));
         let plan = self.reinforcement_plan(
             &tag,
-            self.treasury_before_reinforcement(&tag),
+            self.forecast_settled_treasury(&tag, date),
             self.manpower_before_reinforcement(&tag),
             &targets,
         );
@@ -101,21 +101,6 @@ impl World {
     }
 
     /// 下一次补员看到的国库：税额按控制者计入，再扣除维护，允许余额为负。
-    fn treasury_before_reinforcement(&self, tag: &str) -> Money {
-        let annual_tax = self
-            .active_provinces
-            .iter()
-            .filter(|id| self.province_tax_country(**id) == Some(tag))
-            .map(|id| self.province_annual_tax(*id).expect("core_text"))
-            .sum();
-        let upkeep = self.country_army_cost(tag, None);
-        self.countries[tag].finances.treasury_after_next_settlement(
-            annual_tax,
-            upkeep.base_annual,
-            upkeep.excess_annual,
-        )
-    }
-
     /// 本月恢复的人力可以当月补进部队。超过上限的储备不再增长。
     fn manpower_before_reinforcement(&self, tag: &str) -> u64 {
         let summary = self.country_manpower(tag).expect("core_text");
@@ -181,8 +166,8 @@ impl World {
         let mut total_cost = Money::ZERO;
         let mut blocked: Option<ReinforcementBlock> = None;
         for army in targets {
-            let rate =
-                self.monthly_reinforcement_men(self.reinforcement_location(army.province, tag));
+            let rate = self
+                .monthly_reinforcement_men(tag, self.reinforcement_location(army.province, tag));
             let mut report = ArmyReinforcement {
                 men: 0,
                 cost: Money::ZERO,
@@ -262,10 +247,16 @@ impl World {
         }
     }
 
-    /// 维护费滑条尚未接入，维护系数固定为 100%。人数向下取整。
-    fn monthly_reinforcement_men(&self, location: Money) -> u64 {
-        let amount =
-            Money::from(REGIMENT_STRENGTH) * self.military_rules.monthly_reinforce * location;
+    /// 补员人数按维护滑条和地点缩放，再向下取整。
+    fn monthly_reinforcement_men(&self, tag: &str, location: Money) -> u64 {
+        let maintenance = Money::new(
+            i64::from(self.countries[tag].finances.army_maintenance_permille()),
+            3,
+        );
+        let amount = Money::from(REGIMENT_STRENGTH)
+            * self.military_rules.monthly_reinforce
+            * location
+            * maintenance;
         let whole = amount.floor();
         if whole <= Money::ZERO {
             return 0;
@@ -788,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn reinforcement_preview_counts_tax_by_controller() {
+    fn reinforcement_preview_accounts_for_occupation_and_automatic_loans() {
         let mut world = world();
         let province = world.provinces.get_mut(&4).unwrap();
         province.development.tax = Some(12);
@@ -810,7 +801,7 @@ mod tests {
         assert!(world.country_monthly_budget("AAA").unwrap().tax < taxed);
         assert_eq!(
             reinforcement_text(&world, army),
-            "core_text：+0 core_text，0.000 core_text（core_text）"
+            "core_text：+100 core_text，0.500 core_text"
         );
     }
 }

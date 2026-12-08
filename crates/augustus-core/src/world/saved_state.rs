@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    Country, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, Province, ProvinceKind,
-    SaveError, WorldError,
+    Country, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, Money, Province,
+    ProvinceKind, SaveError, WorldError,
 };
 
 use super::World;
@@ -79,6 +79,25 @@ impl World {
             return Err(SaveError::IncompatibleContent);
         }
         for country in &countries {
+            let finances = &country.finances;
+            let mut ids = BTreeSet::new();
+            if finances.army_maintenance_permille() > 1_000
+                || finances.next_loan_id == 0
+                || finances
+                    .bankrupt_until()
+                    .is_some_and(|until| until <= date || !finances.loans().is_empty())
+                || finances.loans().iter().any(|loan| {
+                    loan.id == 0
+                        || loan.id >= finances.next_loan_id
+                        || !ids.insert(loan.id)
+                        || loan.principal <= Money::ZERO
+                        || loan.annual_interest_permille > 1_000
+                        || loan.issued_on > date
+                        || loan.due_on <= loan.issued_on
+                })
+            {
+                return Err(WorldError::InvalidFinances(country.tag().into()).into());
+            }
             if !(MIN_STABILITY..=MAX_STABILITY).contains(&country.stability) {
                 return Err(WorldError::InvalidStability(country.tag().into()).into());
             }
@@ -117,6 +136,7 @@ impl World {
             self.monument_garrison_permille.clone(),
         )?;
         restored.politics_rules = self.politics_rules.clone();
+        restored.economy_rules = self.economy_rules.clone();
         for (&id, province) in &restored.provinces {
             if let Some(project) = &province.construction {
                 // 项目已扣过费用，只恢复状态，不能重新执行建造命令。

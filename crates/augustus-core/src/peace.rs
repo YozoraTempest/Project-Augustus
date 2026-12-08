@@ -200,6 +200,8 @@ impl ProvinceCost {
 /// 条款是否合法、能否接受，以及接受后的停战到期日。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeaceQuote {
+    pub ducats_loans: u32,
+    pub ducats: crate::Money,
     pub score_milli: i64,
     pub cost_milli: i64,
     pub accepted: bool,
@@ -218,6 +220,8 @@ pub struct PeaceSheet {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PeaceError {
+    #[error("peace can demand at most five loan shares, got {ducats_loans}")]
+    InvalidDucatsLoans { ducats_loans: u32 },
     #[error("unknown country")]
     UnknownCountry,
     #[error("countries are not at war")]
@@ -235,6 +239,7 @@ impl PeaceError {
         match self {
             Self::UnknownCountry => "peace.unknown_country",
             Self::NotAtWar => "peace.not_at_war",
+            Self::InvalidDucatsLoans { .. } => "peace.invalid_ducats_loans",
             Self::NotCession => "peace.not_cession",
             Self::InsufficientScore { .. } => "peace.insufficient_score",
             Self::DateOutOfRange => "peace.date_out_of_range",

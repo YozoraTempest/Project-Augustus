@@ -87,6 +87,7 @@ fn fixture_world() -> World {
         cost: Money::from(10),
         months: 1,
         tax_modifier: Money::from(1),
+        local_production_efficiency: Money::ZERO,
         land_forcelimit: Money::ZERO,
         local_regiment_cost: Money::ZERO,
         regiment_recruit_speed: Money::ZERO,

@@ -6,6 +6,7 @@ mod ai;
 mod combat;
 mod construction;
 mod economy;
+mod loans;
 mod manpower;
 mod military;
 mod movement;
@@ -24,9 +25,9 @@ mod war;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::{
-    BuildingDefinition, Country, LandConnection, MilitaryRules, MilitaryState, ModifierAccumulator,
-    ModifierBreakdown, ModifierKey, Money, OCCUPATION_PHASE_DAYS, PoliticsRules, Province,
-    ProvinceKind, WarState,
+    BuildingDefinition, Country, EconomyRules, LandConnection, MilitaryRules, MilitaryState,
+    ModifierAccumulator, ModifierBreakdown, ModifierKey, Money, OCCUPATION_PHASE_DAYS,
+    PoliticsRules, Province, ProvinceKind, WarState,
 };
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision};
@@ -71,6 +72,8 @@ pub enum WorldError {
     InvalidSiege { province: u32 },
     #[error("country {0} has invalid stability")]
     InvalidStability(String),
+    #[error("country {0} has invalid finances")]
+    InvalidFinances(String),
     #[error("province {0} has invalid autonomy")]
     InvalidAutonomy(u32),
     #[error("province {0} has invalid coring")]
@@ -86,6 +89,7 @@ pub struct World {
     buildings: BTreeMap<String, BuildingDefinition>,
     military_rules: MilitaryRules,
     politics_rules: PoliticsRules,
+    economy_rules: EconomyRules,
     military: MilitaryState,
     war_state: WarState,
     land_routes: BTreeMap<u32, BTreeMap<u32, u32>>,
@@ -302,6 +306,7 @@ impl World {
             buildings: definitions,
             military_rules,
             politics_rules: PoliticsRules::default(),
+            economy_rules: EconomyRules::default(),
             military: MilitaryState::default(),
             war_state: WarState::default(),
             land_routes,
@@ -325,6 +330,15 @@ impl World {
         }
         self.politics_rules = rules;
         self
+    }
+
+    pub fn with_economy_rules(mut self, rules: EconomyRules) -> Self {
+        self.economy_rules = rules;
+        self
+    }
+
+    pub fn economy_rules(&self) -> &EconomyRules {
+        &self.economy_rules
     }
 
     pub fn countries(&self) -> &BTreeMap<String, Country> {
@@ -361,6 +375,9 @@ impl World {
         if key == ModifierKey::LocalTaxModifier {
             self.collect_building_tax_modifiers(province, &mut modifiers);
         }
+        if key == ModifierKey::LocalProductionEfficiency {
+            self.collect_building_production_modifiers(province, &mut modifiers);
+        }
         if matches!(
             key,
             ModifierKey::LocalAutonomyEffect | ModifierKey::LocalManpowerModifier
@@ -377,6 +394,7 @@ impl World {
         modifiers: &mut ModifierAccumulator,
     ) {
         self.collect_politics_country_modifiers(tag, key, modifiers);
+        self.collect_economy_country_modifiers(tag, key, modifiers);
         if key == ModifierKey::GarrisonSizeModifier {
             for (owner, entry) in siege::monument_garrison_modifiers(
                 &self.provinces,

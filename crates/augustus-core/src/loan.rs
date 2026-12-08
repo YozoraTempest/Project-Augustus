@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{GameDate, Money};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Loan {
+    pub id: u32,
+    pub principal: Money,
+    pub annual_interest_permille: u32,
+    pub issued_on: GameDate,
+    pub due_on: GameDate,
+}
+
+impl Loan {
+    pub fn annual_interest(&self) -> Money {
+        self.principal * Money::new(i64::from(self.annual_interest_permille), 3)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BankruptcyState {
+    pub until: GameDate,
+}
+
+#[derive(Debug, Clone)]
+pub struct EconomyRules {
+    pub goods_produced_per_dev: Money,
+    pub default_trade_good_price: Money,
+    pub fort_maintenance_per_level: Money,
+    pub mothballed_fort_ratio_permille: u32,
+    pub min_morale_milli: u32,
+    pub base_interest_permille: u32,
+    pub loan_months: u32,
+    pub loan_size_per_dev: Money,
+    pub min_loan_size: Money,
+    pub bankruptcy_years: u32,
+    pub bankruptcy_morale_penalty_permille: i64,
+    pub trade_good_prices: BTreeMap<String, Money>,
+}
+
+impl Default for EconomyRules {
+    fn default() -> Self {
+        Self {
+            goods_produced_per_dev: Money::new(20, 2),
+            default_trade_good_price: Money::from(2),
+            fort_maintenance_per_level: Money::new(5, 1),
+            mothballed_fort_ratio_permille: 500,
+            min_morale_milli: 510,
+            base_interest_permille: 40,
+            loan_months: 60,
+            loan_size_per_dev: Money::new(5, 1),
+            min_loan_size: Money::from(10),
+            bankruptcy_years: 5,
+            bankruptcy_morale_penalty_permille: -500,
+            trade_good_prices: BTreeMap::new(),
+        }
+    }
+}
+
+impl EconomyRules {
+    pub fn trade_good_price(&self, good: &str) -> Money {
+        self.trade_good_prices
+            .get(good)
+            .copied()
+            .unwrap_or(self.default_trade_good_price)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum EconomyError {
+    #[error("unknown country")]
+    UnknownCountry,
+    #[error("invalid land province")]
+    InvalidProvince,
+    #[error("province must be owned and controlled")]
+    NotOwnedAndControlled,
+    #[error("province has no maintainable fort")]
+    NoMaintainableFort,
+    #[error("army maintenance must be between 0 and 1000, got {ratio_permille}")]
+    InvalidMaintenanceRatio { ratio_permille: u32 },
+    #[error("loan limit of {max_loans} reached")]
+    LoanLimitReached { max_loans: u32 },
+    #[error("unknown loan {loan_id}")]
+    UnknownLoan { loan_id: u32 },
+    #[error("insufficient funds: required {required}, available {available}")]
+    InsufficientFunds { required: Money, available: Money },
+    #[error("country is already bankrupt")]
+    AlreadyBankrupt,
+    #[error("country has no loans")]
+    NoLoansToBankrupt,
+    #[error("economy event date is outside the game calendar")]
+    DateOutOfRange,
+}
+
+impl EconomyError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::UnknownCountry => "economy.unknown_country",
+            Self::InvalidProvince => "economy.invalid_province",
+            Self::NotOwnedAndControlled => "economy.not_owned_and_controlled",
+            Self::NoMaintainableFort => "economy.no_maintainable_fort",
+            Self::InvalidMaintenanceRatio { .. } => "economy.invalid_maintenance_ratio",
+            Self::LoanLimitReached { .. } => "economy.loan_limit_reached",
+            Self::UnknownLoan { .. } => "economy.unknown_loan",
+            Self::InsufficientFunds { .. } => "economy.insufficient_funds",
+            Self::AlreadyBankrupt => "economy.already_bankrupt",
+            Self::NoLoansToBankrupt => "economy.no_loans_to_bankrupt",
+            Self::DateOutOfRange => "economy.date_out_of_range",
+        }
+    }
+}

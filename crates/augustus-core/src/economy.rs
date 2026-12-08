@@ -3,7 +3,7 @@
 use rust_decimal::RoundingStrategy;
 use serde::{Deserialize, Serialize};
 
-use crate::{GameDate, Money};
+use crate::{BankruptcyState, GameDate, Loan, Money};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonthlySettlement {
@@ -12,6 +12,12 @@ pub struct MonthlySettlement {
     pub settled_on: GameDate,
     #[serde(alias = "received")]
     pub tax: Money,
+    #[serde(default)]
+    pub production: Money,
+    #[serde(default)]
+    pub fort_maintenance: Money,
+    #[serde(default)]
+    pub loan_interest: Money,
     // 旧存档只结算过税收，其历史军费为零，不追溯扣款。
     #[serde(default)]
     pub army_maintenance: Money,
@@ -22,7 +28,10 @@ pub struct MonthlySettlement {
 
 impl MonthlySettlement {
     pub fn balance(&self) -> Money {
-        self.tax - self.army_maintenance
+        self.tax + self.production
+            - self.army_maintenance
+            - self.fort_maintenance
+            - self.loan_interest
     }
 
     pub fn base_maintenance(&self) -> Money {
@@ -34,6 +43,9 @@ impl MonthlySettlement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonthlyBudget {
     pub tax: Money,
+    pub production: Money,
+    pub fort_maintenance: Money,
+    pub loan_interest: Money,
     /// 基础军费与超额维护的月度合计，与结算使用的年费一致。
     pub army_maintenance: Money,
     pub base_army_maintenance: Money,
@@ -42,11 +54,46 @@ pub struct MonthlyBudget {
 
 impl MonthlyBudget {
     pub fn balance(&self) -> Money {
-        self.tax - self.army_maintenance
+        self.tax + self.production
+            - self.army_maintenance
+            - self.fort_maintenance
+            - self.loan_interest
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct AnnualBudget {
+    pub tax: Money,
+    pub production: Money,
+    pub base_maintenance: Money,
+    pub excess_maintenance: Money,
+    pub fort_maintenance: Money,
+    pub loan_interest: Money,
+}
+
+impl AnnualBudget {
+    pub fn monthly(self) -> MonthlyBudget {
+        let months = Money::from(12);
+        MonthlyBudget {
+            tax: self.tax / months,
+            production: self.production / months,
+            fort_maintenance: self.fort_maintenance / months,
+            loan_interest: self.loan_interest / months,
+            army_maintenance: (self.base_maintenance + self.excess_maintenance) / months,
+            base_army_maintenance: self.base_maintenance / months,
+            excess_army_maintenance: self.excess_maintenance / months,
+        }
+    }
+}
+
+const fn full_maintenance() -> u32 {
+    1_000
+}
+const fn first_loan_id() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CountryFinances {
     treasury: Money,
     last_settlement: Option<MonthlySettlement>,
@@ -57,9 +104,65 @@ pub struct CountryFinances {
     /// 超额维护单独保留余量，十二个月合计等于当年超额年费。
     #[serde(default)]
     excess_remainder: Money,
+    #[serde(default)]
+    production_remainder: Money,
+    #[serde(default)]
+    fort_remainder: Money,
+    #[serde(default)]
+    interest_remainder: Money,
+    #[serde(default = "full_maintenance")]
+    pub(crate) army_maintenance_permille: u32,
+    #[serde(default)]
+    pub(crate) loans: Vec<Loan>,
+    #[serde(default = "first_loan_id")]
+    pub(crate) next_loan_id: u32,
+    #[serde(default)]
+    pub(crate) bankrupt_until: Option<GameDate>,
+}
+
+impl Default for CountryFinances {
+    fn default() -> Self {
+        Self {
+            treasury: Money::ZERO,
+            last_settlement: None,
+            tax_remainder: Money::ZERO,
+            maintenance_remainder: Money::ZERO,
+            excess_remainder: Money::ZERO,
+            production_remainder: Money::ZERO,
+            fort_remainder: Money::ZERO,
+            interest_remainder: Money::ZERO,
+            army_maintenance_permille: full_maintenance(),
+            loans: Vec::new(),
+            next_loan_id: first_loan_id(),
+            bankrupt_until: None,
+        }
+    }
 }
 
 impl CountryFinances {
+    pub fn army_maintenance_permille(&self) -> u32 {
+        self.army_maintenance_permille
+    }
+
+    pub fn loans(&self) -> &[Loan] {
+        &self.loans
+    }
+
+    pub fn bankruptcy(&self) -> Option<BankruptcyState> {
+        self.bankrupt_until.map(|until| BankruptcyState { until })
+    }
+
+    pub fn bankrupt_until(&self) -> Option<GameDate> {
+        self.bankrupt_until
+    }
+
+    pub(crate) fn clear_for_bankruptcy(&mut self, until: GameDate) {
+        self.treasury = Money::ZERO;
+        self.loans.clear();
+        self.interest_remainder = Money::ZERO;
+        self.bankrupt_until = Some(until);
+    }
+
     pub fn treasury(&self) -> Money {
         self.treasury
     }
@@ -77,46 +180,28 @@ impl CountryFinances {
         self.treasury += amount;
     }
 
-    pub(crate) fn settle(
-        &mut self,
-        annual_tax: Money,
-        annual_base_maintenance: Money,
-        annual_excess_maintenance: Money,
-        settled_on: GameDate,
-    ) {
-        let tax = monthly_amount(annual_tax, &mut self.tax_remainder);
+    pub(crate) fn settle(&mut self, annual: AnnualBudget, settled_on: GameDate) {
+        let tax = monthly_amount(annual.tax, &mut self.tax_remainder);
+        let production = monthly_amount(annual.production, &mut self.production_remainder);
+        let fort_maintenance = monthly_amount(annual.fort_maintenance, &mut self.fort_remainder);
+        let loan_interest = monthly_amount(annual.loan_interest, &mut self.interest_remainder);
         let base_maintenance =
-            monthly_amount(annual_base_maintenance, &mut self.maintenance_remainder);
+            monthly_amount(annual.base_maintenance, &mut self.maintenance_remainder);
         let excess_maintenance =
-            monthly_amount(annual_excess_maintenance, &mut self.excess_remainder);
-        let army_maintenance = base_maintenance + excess_maintenance;
-        // 固定支出完整记账，余额不足时允许国库为负，不能让缺钱的军队免交维护费。
-        self.treasury += tax - army_maintenance;
+            monthly_amount(annual.excess_maintenance, &mut self.excess_remainder);
         let previous_day = settled_on.add_days(-1);
-        self.last_settlement = Some(MonthlySettlement {
+        let settlement = MonthlySettlement {
             month: GameDate::new(previous_day.year(), previous_day.month(), 1).expect("core_text"),
             settled_on,
             tax,
-            army_maintenance,
+            production,
+            fort_maintenance,
+            loan_interest,
+            army_maintenance: base_maintenance + excess_maintenance,
             excess_maintenance,
-        });
-    }
-
-    /// 下一次月初结算后的国库。日期只写入结算记录，不改变金额。
-    pub(crate) fn treasury_after_next_settlement(
-        &self,
-        annual_tax: Money,
-        annual_base_maintenance: Money,
-        annual_excess_maintenance: Money,
-    ) -> Money {
-        let mut finances = self.clone();
-        finances.settle(
-            annual_tax,
-            annual_base_maintenance,
-            annual_excess_maintenance,
-            GameDate::new(1444, 1, 1).expect("core_text"),
-        );
-        finances.treasury()
+        };
+        self.treasury += settlement.balance();
+        self.last_settlement = Some(settlement);
     }
 }
 
