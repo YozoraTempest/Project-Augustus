@@ -107,18 +107,28 @@ impl World {
         if self.country(player).is_none() {
             return Vec::new();
         }
-        let tags: Vec<String> = self
-            .countries
-            .keys()
-            .filter(|tag| tag.as_str() != player)
-            .cloned()
+        let tags: BTreeSet<_> = self
+            .war_state
+            .active
+            .values()
+            .flat_map(|war| [war.attacker(), war.defender()])
+            .filter(|&tag| tag != player)
+            .map(str::to_owned)
             .collect();
         let mut decisions = Vec::new();
+        let mut powers = None;
         for tag in tags {
             if self.wars_of(&tag).next().is_none() {
                 continue;
             }
             let peace = self.offer_peace(&tag, date);
+            // Peace can end battles or bankrupt the payer. Recruitment and moves only issue orders.
+            if peace
+                .iter()
+                .any(|choice| matches!(choice.action.as_str(), "cede" | "white_peace"))
+            {
+                powers = None;
+            }
             if self.wars_of(&tag).next().is_none() {
                 decisions.push(WarAiDecision {
                     date,
@@ -134,7 +144,8 @@ impl World {
                 continue;
             }
             let recruit = self.recruit_for_war(&tag, date);
-            let armies = self.order_armies(&tag, player, date);
+            let powers = powers.get_or_insert_with(|| self.army_powers());
+            let armies = self.order_armies(&tag, player, date, powers);
             decisions.push(WarAiDecision {
                 date,
                 country: tag,
@@ -348,15 +359,17 @@ impl World {
         if budget.army_maintenance + extra > budget.tax && treasury < extra * Money::from(12) {
             return skip_recruit("core_text，core_text");
         }
-        let mut provinces: Vec<u32> = self.active_provinces.iter().copied().collect();
-        provinces.sort_unstable();
-        for province in provinces {
-            if self
-                .quote_recruitment(country, province, UnitKind::Infantry, date)
-                .is_err()
-            {
-                continue;
-            }
+        let province = self
+            .owned_land
+            .get(country)
+            .into_iter()
+            .flatten()
+            .copied()
+            .find(|&id| {
+                self.quote_recruitment(country, id, UnitKind::Infantry, date)
+                    .is_ok()
+            });
+        if let Some(province) = province {
             return match self.execute(
                 Command::StartRecruitment {
                     country: country.to_owned(),
@@ -380,11 +393,38 @@ impl World {
         skip_recruit("core_text")
     }
 
-    fn order_armies(&mut self, country: &str, player: &str, date: GameDate) -> Vec<ArmyChoice> {
-        let powers = self.army_powers();
-        let snaps = self.own_snaps(country, &powers);
+    fn order_armies(
+        &mut self,
+        country: &str,
+        player: &str,
+        date: GameDate,
+        powers: &BTreeMap<u32, u64>,
+    ) -> Vec<ArmyChoice> {
+        let snaps = self.own_snaps(country, powers);
         let old = self.military.war_plans.clone();
-        let picture = self.war_picture(country, player, &powers);
+        let enemies: BTreeSet<_> = self
+            .wars_of(country)
+            .map(|war| {
+                if war.attacker() == country {
+                    war.defender()
+                } else {
+                    war.attacker()
+                }
+            })
+            .collect();
+        let enemy_land: BTreeSet<_> = enemies
+            .iter()
+            .flat_map(|&tag| self.owned_land.get(tag).into_iter().flatten().copied())
+            .collect();
+        let picture = self.war_picture(player, &enemies, powers);
+        let siege_targets: Vec<_> = enemy_land
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.provinces[&id].controller.as_deref() != Some(country)
+                    && self.siege_required_men(id).is_some()
+            })
+            .collect();
         let relieve = self.relieve_provinces(country, &picture);
         let relieve_at: BTreeSet<u32> = relieve.iter().copied().collect();
         let blocked = standing_hostiles(&picture);
@@ -398,11 +438,11 @@ impl World {
                 assignments: &mut assignments,
             };
             self.assign_relief(&mut plan, &relieve);
-            let reserved = self.reserve_sieges(&plan);
-            self.assign_reinforce(&mut plan, &powers, &reserved);
-            let abandoned = self.assign_sieges(&mut plan);
+            let reserved = self.reserve_sieges(&plan, &siege_targets);
+            self.assign_reinforce(&mut plan, powers, &reserved);
+            let abandoned = self.assign_sieges(&mut plan, siege_targets);
             self.assign_assembly(&mut plan, &relieve_at, &blocked);
-            self.assign_occupation(&mut plan);
+            self.assign_occupation(&mut plan, &enemy_land);
             self.assign_recovery(&mut plan);
             self.assign_withdrawal(&mut plan, &abandoned);
         }
@@ -501,7 +541,12 @@ impl World {
         snaps
     }
 
-    fn war_picture(&self, country: &str, player: &str, powers: &BTreeMap<u32, u64>) -> WarPicture {
+    fn war_picture(
+        &self,
+        player: &str,
+        enemies: &BTreeSet<&str>,
+        powers: &BTreeMap<u32, u64>,
+    ) -> WarPicture {
         let mut picture = WarPicture {
             hostile_power: BTreeMap::new(),
             hostile_men: BTreeMap::new(),
@@ -514,7 +559,7 @@ impl World {
                 .map(crate::Battle::province)
                 .collect(),
         };
-        let player_friendly = !self.at_war(country, player);
+        let player_friendly = !enemies.contains(player);
         for (&id, army) in &self.military.armies {
             if army.is_retreating() || army.is_exiled() || army.strength() == 0 {
                 continue;
@@ -523,7 +568,7 @@ impl World {
             if player_friendly && army.country == player {
                 *picture.player_power.entry(army.province).or_default() += power;
             }
-            if army.country != country && self.at_war(country, &army.country) {
+            if enemies.contains(army.country.as_str()) {
                 *picture.hostile_power.entry(army.province).or_default() += power;
                 *picture.hostile_men.entry(army.province).or_default() += army.strength();
                 if let Some(movement) = &army.movement {
@@ -539,17 +584,13 @@ impl World {
 
     /// 本国省份上的敌方围城，或敌军正停在我国要塞。没有敌军时不列任务。
     fn relieve_provinces(&self, country: &str, picture: &WarPicture) -> Vec<u32> {
-        self.active_provinces
-            .iter()
+        self.owned_land
+            .get(country)
+            .into_iter()
+            .flatten()
             .copied()
             .filter(|&id| {
                 if value_at(&picture.hostile_power, id) == 0 {
-                    return false;
-                }
-                let Some(state) = self.province(id) else {
-                    return false;
-                };
-                if state.owner.as_deref() != Some(country) {
                     return false;
                 }
                 let enemy_siege = self.province_siege(id).is_some_and(|siege| {
@@ -591,9 +632,9 @@ impl World {
     }
 
     /// 已经在打的围城先占住刚好够人数的军队。凑不齐就不占，避免挡住增援。
-    fn reserve_sieges(&self, plan: &Plan) -> BTreeSet<u32> {
+    fn reserve_sieges(&self, plan: &Plan, targets: &[u32]) -> BTreeSet<u32> {
         let mut reserved = BTreeSet::new();
-        for target in self.siege_targets(plan.country) {
+        for &target in targets {
             if self.siege_committed(plan, target)
                 && let Some(pick) = self.choose_siege(plan, target)
             {
@@ -681,8 +722,7 @@ impl World {
         }
     }
 
-    fn assign_sieges(&self, plan: &mut Plan) -> BTreeSet<u32> {
-        let mut targets = self.siege_targets(plan.country);
+    fn assign_sieges(&self, plan: &mut Plan, mut targets: Vec<u32>) -> BTreeSet<u32> {
         order_targets(&mut targets, plan.snaps, plan.old, ROLE_SIEGE);
         let mut abandoned = BTreeSet::new();
         for target in targets {
@@ -717,25 +757,6 @@ impl World {
             }
         }
         abandoned
-    }
-
-    fn siege_targets(&self, country: &str) -> Vec<u32> {
-        self.active_provinces
-            .iter()
-            .copied()
-            .filter(|&id| {
-                let Some(state) = self.province(id) else {
-                    return false;
-                };
-                let Some(owner) = state.owner.as_deref() else {
-                    return false;
-                };
-                owner != country
-                    && self.at_war(country, owner)
-                    && state.controller.as_deref() != Some(country)
-                    && self.siege_required_men(id).is_some()
-            })
-            .collect()
     }
 
     /// 围城进度、已经站在要塞上，或昨天的围城计划，都算已经承诺。
@@ -1049,14 +1070,12 @@ impl World {
     }
 
     fn owned_provinces(&self, country: &str) -> Vec<u32> {
-        self.active_provinces
-            .iter()
+        self.owned_land
+            .get(country)
+            .into_iter()
+            .flatten()
             .copied()
-            .filter(|&id| {
-                self.province(id)
-                    .is_some_and(|state| state.owner.as_deref() == Some(country))
-                    && self.can_enter(country, id)
-            })
+            .filter(|&id| self.can_enter(country, id))
             .collect()
     }
 
@@ -1077,9 +1096,8 @@ impl World {
         })
     }
 
-    fn assign_occupation(&self, plan: &mut Plan) {
-        let mut targets: Vec<u32> = self
-            .active_provinces
+    fn assign_occupation(&self, plan: &mut Plan, enemy_land: &BTreeSet<u32>) {
+        let mut targets: Vec<u32> = enemy_land
             .iter()
             .copied()
             .filter(|&id| self.can_occupy(plan.country, id, plan.picture))
@@ -1121,15 +1139,7 @@ impl World {
         if self.province_fort_level(province) > 0 || value_at(&picture.hostile_men, province) > 0 {
             return false;
         }
-        let Some(state) = self.province(province) else {
-            return false;
-        };
-        let Some(owner) = state.owner.as_deref() else {
-            return false;
-        };
-        owner != country
-            && self.at_war(country, owner)
-            && state.controller.as_deref() != Some(country)
+        self.provinces[&province].controller.as_deref() != Some(country)
     }
 
     fn assign_recovery(&self, plan: &mut Plan) {
