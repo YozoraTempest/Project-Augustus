@@ -100,6 +100,81 @@ def binder_violations(text: str) -> list[tuple[int, int]]:
     return sorted(violations)
 
 
+def ui_runtime_violations(text: str, relative: str) -> list[tuple[int, str]]:
+    r"""Keep UI documents native, bindings declarative and color codes in Rust.
+
+    >>> ui_runtime_violations('if ch == "\u00a7": pass\ntext.replace("\u00a7Y", "")', 'godot/scenes/game/example.gd')
+    [(1, 'manual EU4 color code'), (2, 'manual EU4 color code')]
+    >>> ui_runtime_violations(r'const COLOR_PREFIX := "\u00a7"' + '\n' + r'const COLOR_RESET := "\u00A7!"', 'godot/ui/runtime/ui_view.gd')
+    [(1, 'manual EU4 color code'), (2, 'manual EU4 color code')]
+    >>> ui_runtime_violations('JSON . parse_string(data)\nvar x = Expression.new()\neval(code)', 'godot/ui/runtime/ui_binding_engine.gd')
+    [(1, 'JSON UI document'), (2, 'dynamic evaluation'), (3, 'dynamic evaluation')]
+    >>> ui_runtime_violations('# Expression.new()\nprint("eval(x)")\nUiRichText.render(label, bridge.compile_rich_text("\u00a7Yword\u00a7!"))', 'godot/ui/runtime/example.gd')
+    []
+    >>> ui_runtime_violations('var prefs = JSON.parse_string(data)', 'godot/scenes/main_menu/main_menu.gd')
+    []
+    >>> ui_runtime_violations('JSON.parse_string(data)\ntext.split("\u00a7")', 'godot/autoload/game_session.gd')
+    []
+    """
+    runtime = relative.startswith("godot/ui/runtime/")
+    if not runtime and not relative.startswith("godot/scenes/"):
+        return []
+    violations = set()
+
+    def inspect_token(match: re.Match[str]) -> str:
+        token = match[0]
+        if not token.startswith("#") and ("\u00a7" in token or r"\u00a7" in token.lower()):
+            line_start = text.rfind("\n", 0, match.start()) + 1
+            prefix = text[line_start:match.start()]
+            literal = re.sub(r"(?i)\\u00a7", "\u00a7", token.strip('"\''))
+            if re.fullmatch(r"\u00a7\w?!?", literal) or re.search(
+                r"(?:==|!=|\bin|\.\s*(?:split|find|rfind|replace|contains|begins_with|ends_with|strip_edges)\s*\()\s*$", prefix
+            ):
+                violations.add((text.count("\n", 0, match.start()) + 1, "manual EU4 color code"))
+        return mask(token)
+
+    code = GD_TOKEN_RE.sub(inspect_token, text)
+    if runtime:
+        for expression, message in (
+            (r"\bJSON\s*\.\s*parse_string\s*\(", "JSON UI document"),
+            (r"\bExpression\b|\beval\s*\(", "dynamic evaluation"),
+        ):
+            for match in re.finditer(expression, code):
+                violations.add((code.count("\n", 0, match.start()) + 1, message))
+    return sorted(violations)
+
+
+def ir_engine_dependencies(text: str) -> list[tuple[int, str]]:
+    r"""Reject EU4 parser types, resource names and style constants in the IR.
+
+    >>> ir_engine_dependencies('use super::{GuiDocument, GuiNode};\nconst PATH: &str = "interface/topbar.gui";')
+    [(1, 'GuiDocument'), (1, 'GuiNode'), (2, 'interface/')]
+    >>> ir_engine_dependencies('const FONT: &str = "vic_18";\nlet tint = EU4_COLOR_GREEN;\nlet path = r"gfx/interface/button.dds";')
+    [(1, 'vic_18'), (2, 'EU4_COLOR_GREEN'), (3, 'gfx/')]
+    >>> ir_engine_dependencies('// Use GuiNode in the adapter.\nstruct UiStyle { font: Option<String>, color: Option<Color> }')
+    []
+    """
+    violations = []
+
+    def inspect_literal(match: re.Match[str]) -> str:
+        token = match[0]
+        if token.startswith('"'):
+            dependency = re.search(
+                r"(?i)(?:interface|gfx|localisation|common|history)[/\\]|"
+                r"[^\"/\\]+\.(?:gui|gfx|dds|tga|fnt)\b|"
+                r"\b(?:vic|garamond|eu4)[_ -]?\d+\b|\u00a7[a-z!]",
+                token,
+            )
+            if dependency:
+                violations.append((text.count("\n", 0, match.start()) + 1, dependency[0]))
+        return mask(token)
+
+    code = RUST_LITERAL_RE.sub(inspect_literal, text)
+    for match in re.finditer(r"\b(?:GuiDocument|GuiNode|EU4(?:_[A-Z0-9]+)+)\b", code):
+        violations.append((code.count("\n", 0, match.start()) + 1, match[0]))
+    return sorted(violations, key=lambda violation: violation[0])
+
+
 def core_ui_members(text: str) -> Iterable[tuple[int, str]]:
     r'''Find UI names in named fields or enum variants, outside comments and strings.
 
@@ -246,6 +321,18 @@ def check_binder_rules(errors: list[str]) -> int:
     return len(files)
 
 
+def check_ui_runtime_rules(errors: list[str]) -> int:
+    files = [path for base in ("godot/ui/runtime", "godot/scenes") for path in iter_files(base, {".gd"})]
+    for path in files:
+        relative = rel(path)
+        for number, message in ui_runtime_violations(read_text(path), relative):
+            errors.append(f"{relative}:{number}: rule 9: {message}")
+    path = ROOT / "crates/augustus-eu4/src/interface/ir.rs"
+    for number, dependency in ir_engine_dependencies(read_text(path)):
+        errors.append(f"{rel(path)}:{number}: IR purity: engine-specific dependency {dependency!r}")
+    return len(files) + 1
+
+
 def check_core_purity(errors: list[str]) -> int:
     files = iter_files("crates/augustus-core/src", {".rs"})
     checked = 0
@@ -298,6 +385,7 @@ def main() -> int:
         "orphan scripts": check_orphan_gameplay_scripts(errors),
         "FileAccess rules": check_file_access(errors),
         "Binder rules 7/8": check_binder_rules(errors),
+        "UI runtime (rule 9) and IR purity": check_ui_runtime_rules(errors),
         "core purity (rule 10)": check_core_purity(errors),
         "country_select limit": check_country_select_limit(errors),
         "retired symbols": check_retired_symbols(errors),

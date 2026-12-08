@@ -2,103 +2,108 @@
 class_name SpeedControlsBinder
 extends Control
 
-var _runtime: UiRuntime
-var _view: UiView
-var _fallback_date: Label
-var _fallback_state: Label
-var _fallback_pause: Button
-var _fallback_speed_buttons: Dictionary = {}
+const BINDINGS := {
+	"date": {"aliases": ["CurrentDate"], "text": {"loc": "日期：{0}", "args": ["clock.date"]}},
+	"speed_state": {"aliases": ["TimeState"], "text": "display.state"},
+	"pause": {"aliases": ["PauseTime"], "disabled": {"not": "clock.is_started"},
+		"button_text": {"if_true": "clock.paused", "true": "继续（空格）", "false": "暂停（空格）"}},
+	"speed_1": {"aliases": ["Speed1"], "disabled": {"not": "clock.is_started"},
+		"button_text": {"path": "clock.speed", "predicate": "eq", "operand": 1, "true": "1×✓", "false": "1×"}},
+	"speed_2": {"aliases": ["Speed2"], "disabled": {"not": "clock.is_started"},
+		"button_text": {"path": "clock.speed", "predicate": "eq", "operand": 2, "true": "2×✓", "false": "2×"}},
+	"speed_4": {"aliases": ["Speed4"], "disabled": {"not": "clock.is_started"},
+		"button_text": {"path": "clock.speed", "predicate": "eq", "operand": 4, "true": "4×✓", "false": "4×"}},
+	"speed_8": {"aliases": ["Speed8"], "disabled": {"not": "clock.is_started"},
+		"button_text": {"path": "clock.speed", "predicate": "eq", "operand": 8, "true": "8×✓", "false": "8×"}},
+	"speed_down": {"aliases": ["speed_decrease", "DecreaseSpeed"], "disabled": {"not": "clock.is_started"}},
+	"speed_up": {"aliases": ["speed_increase", "IncreaseSpeed"], "disabled": {"not": "clock.is_started"}},
+}
+const ACTIONS := {
+	"pause": {"aliases": ["PauseTime"], "trigger": "click", "command": "toggle_pause"},
+	"speed_1": {"aliases": ["Speed1"], "trigger": "click", "command": "set_speed", "args": {"speed": 1}},
+	"speed_2": {"aliases": ["Speed2"], "trigger": "click", "command": "set_speed", "args": {"speed": 2}},
+	"speed_4": {"aliases": ["Speed4"], "trigger": "click", "command": "set_speed", "args": {"speed": 4}},
+	"speed_8": {"aliases": ["Speed8"], "trigger": "click", "command": "set_speed", "args": {"speed": 8}},
+	"speed_down": {"aliases": ["speed_decrease", "DecreaseSpeed"], "trigger": "click", "command": "shift_speed", "args": {"step": -1}},
+	"speed_up": {"aliases": ["speed_increase", "IncreaseSpeed"], "trigger": "click", "command": "shift_speed", "args": {"step": 1}},
+}
+const SPEEDS := [1, 2, 4, 8]
+
+var runtime: UiRuntime
+var view: UiView
+var _context: UiDataContext
+var _bindings := UiBindingEngine.new()
 
 
-func setup(runtime: UiRuntime, view: UiView) -> void:
-	_runtime = runtime
-	_view = view
-	if _view == null:
-		_build_fallback()
-	else:
-		_bind_ui_controls()
-	if not GameSession.clock_changed.is_connected(_refresh):
-		GameSession.clock_changed.connect(_refresh)
-	_refresh()
+func setup(_host: UiRuntime, original: UiView) -> void:
+	if view != null:
+		return
+	view = original
+	var bindings := BINDINGS.duplicate()
+	var actions := ACTIONS.duplicate()
+	if view == null or not _has_clock(view):
+		var diagnostics: UiDiagnostics = view.diagnostics if view != null else null
+		runtime = UiRuntime.new()
+		add_child(runtime)
+		if diagnostics != null:
+			runtime.diagnostics = diagnostics
+		var controls: Array = [UiSpec.text("date", {"min_size": Vector2(140, 28)}),
+			UiSpec.text("speed_state", {"min_size": Vector2(80, 28)}), UiSpec.button("pause")]
+		for speed in SPEEDS:
+			controls.append(UiSpec.button("speed_%d" % speed, {"min_size": Vector2(48, 28)}))
+		runtime.open_spec(UiSpec.document("m1.speed_controls", [UiSpec.row("clock", {"gap": 6}, controls)]))
+		view = runtime.view
+		for name in ["speed_up", "speed_down"]:
+			bindings.erase(name)
+			actions.erase(name)
+	_context = GameSession.ui_root_context.create_child("speed_controls")
+	visibility_changed.connect(_sync_visibility)
+	_sync_visibility()
+	_context.subscribe("clock", "root")
+	for path in ["clock.is_started", "clock.paused"]:
+		_context.watch(path, _update_state)
+	_update_state(null)
+	_bindings.bind_sheet(view, {"BINDINGS": bindings, "ACTIONS": actions}, _context, _dispatch)
 
 
-func _bind_ui_controls() -> void:
-	_bind_button(["pause", "PauseTime"], _toggle_pause)
-	for multiplier in [1, 2, 4, 8]:
-		_bind_button(["speed_%d" % multiplier, "Speed%d" % multiplier], func(): GameSession.set_game_speed(multiplier))
-	_bind_button(["speed_down", "speed_decrease", "DecreaseSpeed"], _decrease_speed)
-	_bind_button(["speed_up", "speed_increase", "IncreaseSpeed"], _increase_speed)
-	for name in ["date", "CurrentDate", "speed_state", "TimeState"]:
-		if _view.has_control(name):
-			_view.set_tooltip(name, "当前日期与时钟状态")
+func _has_clock(candidate: UiView) -> bool:
+	var complete := true
+	for name in ["date", "pause"]:
+		var names := Array(BINDINGS[name].aliases + [name], TYPE_STRING, "", null)
+		if candidate.get_control_any(names) == null:
+			candidate.diagnostics.missing_control(name)
+			complete = false
+	return complete
 
 
-func _bind_button(names: Array, callback: Callable) -> void:
-	for name: String in names:
-		if _view != null and _view.has_control(name):
-			_view.bind_button(name, callback)
-			return
+func _sync_visibility() -> void:
+	if _context != null:
+		_context.set_active(is_visible_in_tree())
 
 
-func _toggle_pause() -> void:
-	GameSession.toggle_pause()
+func _exit_tree() -> void:
+	_bindings.unbind()
+	if _context != null:
+		_context.dispose()
+		_context = null
 
 
-func _decrease_speed() -> void:
-	var state := GameSession.get_clock_state()
-	var speed := int(state.get("speed", 1))
-	GameSession.set_game_speed(4 if speed >= 8 else (2 if speed >= 4 else 1))
+func _update_state(_value: Variant) -> void:
+	var state := "尚未开局"
+	if _context.resolve("clock.is_started", false):
+		state = "已暂停" if _context.resolve("clock.paused", false) else "进行中"
+	_context.apply_patch("display", {"state": state})
 
 
-func _increase_speed() -> void:
-	var state := GameSession.get_clock_state()
-	var speed := int(state.get("speed", 1))
-	GameSession.set_game_speed(8 if speed >= 4 else (4 if speed >= 2 else 2))
-
-
-func _refresh() -> void:
-	if not is_visible_in_tree(): return
-	var state := GameSession.get_clock_state()
-	var available := not state.is_empty()
-	var date := "日期：—" if not available else "日期：" + str(state.get("date", "—"))
-	var paused := available and bool(state.get("paused", false))
-	var speed := 1 if not available else int(state.get("speed", 1))
-	var state_text := "尚未开局" if not available else ("已暂停" if paused else "进行中")
-	if _view != null:
-		_set_text(["date", "CurrentDate"], date)
-		_set_text(["speed_state", "TimeState"], state_text)
-		_set_button_text(["pause", "PauseTime"], "继续（空格）" if paused else "暂停（空格）")
-		for multiplier in [1, 2, 4, 8]:
-			_set_button_text(["speed_%d" % multiplier, "Speed%d" % multiplier], "%d×%s" % [multiplier, "✓" if speed == multiplier else ""])
-		for name in ["pause", "PauseTime", "speed_1", "speed_2", "speed_4", "speed_8", "Speed1", "Speed2", "Speed4", "Speed8"]:
-			if _view.has_control(name):
-				_view.set_disabled(name, not available)
-				_view.set_tooltip(name, "时钟控制")
-	else:
-		if _fallback_date != null:
-			_fallback_date.text = date
-		if _fallback_state != null:
-			_fallback_state.text = state_text
-		if _fallback_pause != null:
-			_fallback_pause.text = "继续（空格）" if paused else "暂停（空格）"
-			_fallback_pause.disabled = not available
-		for multiplier in _fallback_speed_buttons:
-			_fallback_speed_buttons[multiplier].disabled = not available
-			_fallback_speed_buttons[multiplier].text = "%d×%s" % [multiplier, "✓" if speed == multiplier else ""]
-
-
-func _set_text(names: Array, text: String) -> void:
-	for name: String in names:
-		if _view.has_control(name):
-			_view.set_text(name, text)
-			return
-
-
-func _set_button_text(names: Array, text: String) -> void:
-	for name: String in names:
-		if _view.has_control(name):
-			_view.set_button_text(name, text)
-			return
+func _dispatch(command: String, args: Dictionary) -> Dictionary:
+	match command:
+		"toggle_pause": GameSession.toggle_pause()
+		"set_speed": GameSession.set_game_speed(args.speed)
+		"shift_speed":
+			var speed: int = GameSession.get_clock_state().get("speed", 1)
+			var index := clampi(SPEEDS.find(speed) + int(args.step), 0, SPEEDS.size() - 1)
+			GameSession.set_game_speed(SPEEDS[index])
+	return {"ok": true}
 
 
 func _input(event: InputEvent) -> void:
@@ -116,25 +121,3 @@ func _input(event: InputEvent) -> void:
 		node = node.get_parent()
 	GameSession.toggle_pause()
 	get_viewport().set_input_as_handled()
-
-
-func _build_fallback() -> void:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
-	add_child(row)
-	_fallback_date = Label.new()
-	_fallback_date.custom_minimum_size = Vector2(160, 28)
-	row.add_child(_fallback_date)
-	_fallback_state = Label.new()
-	_fallback_state.custom_minimum_size = Vector2(90, 28)
-	row.add_child(_fallback_state)
-	_fallback_pause = Button.new()
-	_fallback_pause.custom_minimum_size = Vector2(112, 28)
-	_fallback_pause.pressed.connect(_toggle_pause)
-	row.add_child(_fallback_pause)
-	for multiplier in [1, 2, 4, 8]:
-		var button := Button.new()
-		button.custom_minimum_size = Vector2(48, 28)
-		button.pressed.connect(func(): GameSession.set_game_speed(multiplier))
-		row.add_child(button)
-		_fallback_speed_buttons[multiplier] = button

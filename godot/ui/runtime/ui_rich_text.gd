@@ -13,7 +13,9 @@ static func set_source(label: RichTextLabel, text: String, cache: UiFontCache, l
 		label.bbcode_enabled = true
 		label.text = escape_bbcode(text)
 		return
-	var segments := cache.backend.localise_rich_text(text) if localise else []
+	var segments: Array[Dictionary] = []
+	if localise:
+		segments = cache.backend.localise_rich_text(text)
 	if segments.is_empty():
 		segments = cache.backend.compile_rich_text(text)
 	render(label, segments, cache)

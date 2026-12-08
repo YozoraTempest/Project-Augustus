@@ -1,0 +1,7 @@
+owner = FRA
+controller = FRA
+add_core = FRA
+base_tax = 4
+base_production = 3
+base_manpower = 2
+trade_goods = grain
