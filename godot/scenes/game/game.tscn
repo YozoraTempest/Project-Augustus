@@ -1,4 +1,4 @@
-[gd_scene load_steps=14 format=3]
+[gd_scene load_steps=16 format=3]
 
 [ext_resource type="Script" path="res://scenes/game/game.gd" id="1_script"]
 [ext_resource type="Theme" path="res://ui/main_theme.tres" id="2_theme"]
@@ -13,6 +13,8 @@
 [ext_resource type="PackedScene" path="res://scenes/military/military_overview.tscn" id="9_military_overview"]
 
 [ext_resource type="Script" path="res://scenes/game/binders/economy_view_binder.gd" id="12_economy"]
+[ext_resource type="Script" path="res://scenes/game/binders/diplomacy_view_binder.gd" id="13_diplomacy"]
+[ext_resource type="Script" path="res://scenes/game/binders/peace_view_binder.gd" id="14_peace"]
 
 [sub_resource type="StyleBoxFlat" id="Style_hud"]
 content_margin_left = 14.0
@@ -188,6 +190,26 @@ offset_top = 120.0
 offset_right = 576.0
 offset_bottom = 668.0
 script = ExtResource("12_economy")
+
+[node name="DiplomacyViewBinder" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 0
+offset_left = 16.0
+offset_top = 120.0
+offset_right = 576.0
+offset_bottom = 668.0
+script = ExtResource("13_diplomacy")
+
+[node name="PeaceViewBinder" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 0
+offset_left = 16.0
+offset_top = 120.0
+offset_right = 576.0
+offset_bottom = 668.0
+script = ExtResource("14_peace")
 
 [node name="SaveError" type="AcceptDialog" parent="."]
 title = "保存失败"

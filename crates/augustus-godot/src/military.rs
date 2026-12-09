@@ -28,31 +28,29 @@ impl Stance {
 }
 
 pub(crate) fn stance(world: &OpeningWorld, player: Option<&str>, country: &str) -> Stance {
-    match player {
-        Some(player) if player == country => Stance::Own,
-        Some(player) if world.state().at_war(player, country) => Stance::Enemy,
-        Some(player)
-            if world.country_presentation(player).is_some_and(|p| {
-                p.diplomacy.iter().any(|tie| {
-                    tie.other == country
-                        && matches!(
-                            tie.icon.as_str(),
-                            "GFX_diplomacy_alliances"
-                                | "GFX_diplomacy_leadvassal"
-                                | "GFX_diplomacy_amvassal"
-                                | "GFX_diplomacy_leadmarch"
-                                | "GFX_diplomacy_weakmarch"
-                                | "GFX_diplomacy_leadunions"
-                                | "GFX_diplomacy_inunion"
-                                | "GFX_icon_diplomacy_lead_appanage"
-                                | "GFX_diplomacy_am_appanage"
-                        )
-                })
-            }) =>
-        {
-            Stance::Ally
-        }
-        _ => Stance::Neutral,
+    let Some(player) = player else {
+        return Stance::Neutral;
+    };
+    if player == country {
+        return Stance::Own;
+    }
+    let state = world.state();
+    if state.at_war(player, country) {
+        return Stance::Enemy;
+    }
+    let diplomacy = state.diplomacy();
+    if diplomacy.allied(player, country)
+        || diplomacy
+            .subject(country)
+            .is_some_and(|relation| relation.overlord == player)
+        || diplomacy
+            .subject(player)
+            .is_some_and(|relation| relation.overlord == country)
+        || state.war_allies(player, country)
+    {
+        Stance::Ally
+    } else {
+        Stance::Neutral
     }
 }
 

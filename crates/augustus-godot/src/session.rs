@@ -20,8 +20,8 @@ use augustus_core::debug::{
     },
 };
 use augustus_core::{
-    AutonomyAction, Command, CommandOutcome, GameDate, GameSpeed, ProvinceKind, SavedGame,
-    Simulation,
+    AutonomyAction, CasusBelli, Command, CommandOutcome, GameDate, GameSpeed, ProvinceKind,
+    SavedGame, Simulation,
 };
 use augustus_eu4::{
     content::ContentStack,
@@ -2425,6 +2425,13 @@ enum DispatchArg {
     Integer(i64),
     Text(String),
     IdList(Vec<i64>),
+    TextList(Vec<String>),
+}
+
+impl From<Vec<i64>> for DispatchArg {
+    fn from(values: Vec<i64>) -> Self {
+        Self::IdList(values)
+    }
 }
 
 fn dispatch_arg(value: Variant) -> DispatchArg {
@@ -2445,12 +2452,39 @@ fn dispatch_arg(value: Variant) -> DispatchArg {
                 .map(i64::from)
                 .collect(),
         ),
-        VariantType::ARRAY => value
-            .to::<VarArray>()
-            .iter_shared()
-            .map(|id| (id.get_type() == VariantType::INT).then(|| id.to::<i64>()))
-            .collect::<Option<Vec<_>>>()
-            .map_or(DispatchArg::Invalid, DispatchArg::IdList),
+        VariantType::PACKED_STRING_ARRAY => DispatchArg::TextList(
+            value
+                .to::<PackedStringArray>()
+                .as_slice()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        ),
+        VariantType::ARRAY => {
+            let values = value.to::<VarArray>().iter_shared().collect::<Vec<_>>();
+            if values
+                .iter()
+                .all(|value| value.get_type() == VariantType::INT)
+            {
+                values
+                    .into_iter()
+                    .map(|value| value.to::<i64>())
+                    .collect::<Vec<_>>()
+                    .into()
+            } else if values
+                .iter()
+                .all(|value| value.get_type() == VariantType::STRING)
+            {
+                DispatchArg::TextList(
+                    values
+                        .into_iter()
+                        .map(|value| value.to::<GString>().to_string())
+                        .collect(),
+                )
+            } else {
+                DispatchArg::Invalid
+            }
+        }
         _ => DispatchArg::Invalid,
     }
 }
@@ -2476,6 +2510,29 @@ fn parse_player_command(
     let list = |name| match get(name) {
         Some(DispatchArg::IdList(values)) => Ok(values),
         _ => Err(InvalidArgument(name)),
+    };
+    let text_list = |name| match get(name) {
+        Some(DispatchArg::TextList(values)) => Ok(values),
+        Some(DispatchArg::Text(value)) => Ok(vec![value]),
+        None => Ok(Vec::new()),
+        _ => Err(InvalidArgument(name)),
+    };
+    let casus_belli = || match get("cb") {
+        None => Ok(None),
+        Some(DispatchArg::Text(value)) => match value.as_str() {
+            "no_cb" | "none" => Ok(Some(CasusBelli::NoCb)),
+            "coalition" => Ok(Some(CasusBelli::Coalition)),
+            value if value.starts_with("conquest:") => value[9..]
+                .parse()
+                .map(|province| Some(CasusBelli::Conquest { province }))
+                .map_err(|_| InvalidArgument("cb")),
+            value if value.starts_with("reconquest:") => value[11..]
+                .parse()
+                .map(|province| Some(CasusBelli::Reconquest { province }))
+                .map_err(|_| InvalidArgument("cb")),
+            _ => Err(InvalidArgument("cb")),
+        },
+        _ => Err(InvalidArgument("cb")),
     };
     let country = country.to_owned();
     let province = || id("province_id");
@@ -2565,10 +2622,93 @@ fn parse_player_command(
             country,
             army_id: army()?,
         },
+        "offer_alliance" => Command::OfferAlliance {
+            actor: country,
+            target: text("target")?,
+        },
+        "break_alliance" => Command::BreakAlliance {
+            actor: country,
+            target: text("target")?,
+        },
+        "request_military_access" => Command::RequestMilitaryAccess {
+            actor: country,
+            target: text("target")?,
+        },
+        "cancel_military_access" => Command::CancelMilitaryAccess {
+            actor: country,
+            target: text("target")?,
+        },
+        "improve_relations" | "send_improve_relations" => Command::SendImproveRelations {
+            actor: country,
+            target: text("target")?,
+        },
+        "recall_diplomat" => Command::RecallDiplomat {
+            actor: country,
+            target: text("target")?,
+        },
+        "demand_vassalization" => Command::DemandVassalization {
+            actor: country,
+            target: text("target")?,
+        },
+        "release_subject" => Command::ReleaseSubject {
+            actor: country,
+            target: text("target")?,
+        },
         "declare_war" => Command::DeclareWar {
             attacker: country,
             defender: text("defender")?,
         },
+        "declare_war_options" => Command::DeclareWarWithOptions {
+            attacker: country,
+            defender: text("defender")?,
+            cb: casus_belli()?,
+            call_allies: text_list("call_allies")?,
+        },
+        "fabricate_claim" | "make_claim" => Command::FabricateClaim {
+            country,
+            target: text("target")?,
+            province: province()?,
+        },
+        "call_to_arms" => Command::CallToArms {
+            war_id: id("war_id")?,
+            caller: country,
+            ally: text("ally")?,
+        },
+        "join_coalition" => Command::JoinCoalition {
+            country,
+            target: text("target")?,
+        },
+        "leave_coalition" => Command::LeaveCoalition {
+            country,
+            target: text("target")?,
+        },
+        "make_peace_treaty" => {
+            let provinces = match get("provinces") {
+                None => Vec::new(),
+                Some(DispatchArg::IdList(values)) => {
+                    crate::map_renderer::normalize_dirty_provinces(&values)
+                        .ok_or(InvalidArgument("provinces"))?
+                }
+                _ => return Err(InvalidArgument("provinces")),
+            };
+            let ducats_loans = match get("ducats_loans") {
+                None => 0,
+                Some(DispatchArg::Integer(value)) => {
+                    u32::try_from(value).map_err(|_| InvalidArgument("ducats_loans"))?
+                }
+                _ => return Err(InvalidArgument("ducats_loans")),
+            };
+            let annul_alliances = text_list("annul_alliances")?;
+            let return_cores = Vec::new();
+            Command::MakePeaceTreaty {
+                proposer: country,
+                target: text("target")?,
+                provinces,
+                ducats_loans,
+                annul_alliances,
+                return_cores,
+            }
+        }
         "make_peace" => {
             let provinces = match get("provinces") {
                 None => Vec::new(),
@@ -2998,6 +3138,51 @@ mod dispatch_tests {
         ] {
             assert_eq!(parse(kind, &args), Ok(expected));
         }
+    }
+
+    #[test]
+    fn decodes_m2a_diplomacy_commands() {
+        let args = [
+            ("target", Text("ENG".into())),
+            ("defender", Text("ENG".into())),
+            ("province_id", Integer(7)),
+            ("war_id", Integer(3)),
+            ("ally", Text("SCO".into())),
+            ("cb", Text("conquest:7".into())),
+            ("call_allies", DispatchArg::TextList(vec!["SCO".into()])),
+        ];
+        assert_eq!(
+            parse("offer_alliance", &args),
+            Ok(Command::OfferAlliance {
+                actor: "FRA".into(),
+                target: "ENG".into()
+            })
+        );
+        assert_eq!(
+            parse("fabricate_claim", &args),
+            Ok(Command::FabricateClaim {
+                country: "FRA".into(),
+                target: "ENG".into(),
+                province: 7
+            })
+        );
+        assert_eq!(
+            parse("declare_war_options", &args),
+            Ok(Command::DeclareWarWithOptions {
+                attacker: "FRA".into(),
+                defender: "ENG".into(),
+                cb: Some(augustus_core::CasusBelli::Conquest { province: 7 }),
+                call_allies: vec!["SCO".into()]
+            })
+        );
+        assert_eq!(
+            parse("call_to_arms", &args),
+            Ok(Command::CallToArms {
+                war_id: 3,
+                caller: "FRA".into(),
+                ally: "SCO".into()
+            })
+        );
     }
 
     #[test]

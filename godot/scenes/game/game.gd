@@ -26,6 +26,8 @@ const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
 var backend: AugustusSession
 @onready var _topbar_binder: TopbarBinder = %TopbarBinder
 @onready var _economy_view_binder: EconomyViewBinder = %EconomyViewBinder
+@onready var _diplomacy_view_binder: DiplomacyViewBinder = %DiplomacyViewBinder
+@onready var _peace_view_binder: PeaceViewBinder = %PeaceViewBinder
 var _refresh_queued := false
 
 
@@ -70,7 +72,9 @@ func _ready() -> void:
 	map_view.set_projection(GameSession.map_projection)
 	var directory := str(backend.get_game_directory())
 	_economy_view_binder.setup(directory)
-	_topbar_binder.setup(directory, _economy_view_binder.toggle)
+	_diplomacy_view_binder.setup(directory)
+	_peace_view_binder.setup(directory)
+	_topbar_binder.setup(directory, _economy_view_binder.toggle, _diplomacy_view_binder.toggle)
 	info_panel.setup_ui(str(backend.get_game_directory()))
 	resized.connect(_layout_topbar_binder)
 	_layout_topbar_binder()
@@ -279,6 +283,9 @@ func _declare_war(tag: String) -> void:
 
 
 func _open_peace_dialog(tag: String) -> void:
+	var binder_error := _peace_view_binder.open_for_country(tag)
+	if binder_error.is_empty():
+		return
 	var error: String = peace_dialog.open_for_country(backend, tag)
 	if not error.is_empty():
 		info_panel.show_war_error(error)

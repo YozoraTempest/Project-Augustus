@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use augustus_core::{
-    GameDate, ModifierBreakdown, ModifierKey, ModifierSource, ModifierValue, Money, World,
+    DiplomaticAction, GameDate, ModifierBreakdown, ModifierKey, ModifierSource, ModifierValue,
+    Money, World,
 };
 use augustus_eu4::{interface::RichSegment, world::OpeningWorld};
 
@@ -182,6 +183,10 @@ pub(crate) fn get_tooltip(
         "province.production" | "province.autonomy" | "province.coring" => {
             province_tooltip(id, world, province?, date)
         }
+        "diplomacy.opinion" => diplomacy_opinion_tooltip(world, country?, date),
+        "diplomacy.acceptance" => diplomacy_acceptance_tooltip(world, country?, date),
+        "diplomacy.ae" => diplomacy_ae_tooltip(world, country?),
+        "diplomacy.diplomats" => diplomacy_diplomats_tooltip(world, country?),
         _ => None,
     }
 }
@@ -480,6 +485,123 @@ fn province_tooltip(
             doc.hint("控制该省时可在省份内政面板开始核心化。");
         }
         _ => unreachable!(),
+    }
+    Some(doc)
+}
+
+fn diplomacy_opinion_tooltip(
+    world: &World,
+    target: &str,
+    _date: GameDate,
+) -> Option<TooltipDocument> {
+    let observer = world.countries().keys().next()?.clone();
+    let value = world.opinion_milli(&observer, target)?;
+    let mut doc = TooltipDocument::new(
+        "diplomacy.opinion",
+        "好感度",
+        Some(format!("{} 对 {}：{}", observer, target, value / 1000)),
+        Some(format!("country:{target}")),
+    );
+    let mut rows = Vec::new();
+    let observer_state = world.country(&observer)?;
+    let target_state = world.country(target)?;
+    if observer_state.religion.is_some() && observer_state.religion == target_state.religion {
+        rows.push(ModifierLine::amount("同宗教", Money::new(25, 0)));
+    }
+    if world.diplomacy().allied(&observer, target) {
+        rows.push(ModifierLine::amount("同盟", Money::new(50, 0)));
+    }
+    for modifier in world.diplomacy().opinion_modifiers(&observer, target) {
+        rows.push(ModifierLine::amount(
+            &format!("{:?}", modifier.kind),
+            Money::new(i64::from(modifier.value_milli), 3),
+        ));
+    }
+    doc.breakdown("好感度来源", rows);
+    doc.hint("好感度会影响结盟、通行权和参战接受度。");
+    Some(doc)
+}
+
+fn diplomacy_acceptance_tooltip(
+    world: &World,
+    target: &str,
+    date: GameDate,
+) -> Option<TooltipDocument> {
+    let observer = world.countries().keys().next()?.clone();
+    let quote =
+        world.quote_diplomatic_action(&observer, target, DiplomaticAction::OfferAlliance, date);
+    let mut doc = TooltipDocument::new(
+        "diplomacy.acceptance",
+        "外交接受度",
+        Some(format!(
+            "评分：{} · {}",
+            quote.score,
+            if quote.accepted { "接受" } else { "拒绝" }
+        )),
+        Some(format!("country:{target}")),
+    );
+    doc.breakdown(
+        "接受度因素",
+        quote
+            .reasons
+            .into_iter()
+            .map(|reason| {
+                ModifierLine::amount(
+                    &format!("{:?}", reason.factor),
+                    Money::new(i64::from(reason.score), 0),
+                )
+            })
+            .collect(),
+    );
+    if let Some(code) = quote.error_code {
+        doc.paragraph(format!("当前不可执行：{code}"));
+    }
+    Some(doc)
+}
+
+fn diplomacy_ae_tooltip(world: &World, target: &str) -> Option<TooltipDocument> {
+    let observer = world.countries().keys().next()?.clone();
+    let ae = world
+        .diplomacy()
+        .aggressive_expansion_milli(&observer, target);
+    let mut doc = TooltipDocument::new(
+        "diplomacy.ae",
+        "侵略扩张与包围网",
+        Some(format!("{}：{}", observer, ae / 1000)),
+        Some(format!("country:{target}")),
+    );
+    doc.paragraph(if ae >= 50_000 {
+        "侵略扩张已达到包围网风险阈值。"
+    } else {
+        "侵略扩张尚未达到包围网风险阈值。"
+    });
+    if let Some(members) = world.diplomacy().coalition_members(target) {
+        doc.paragraph(format!("当前包围网成员：{}", members.len()));
+    }
+    Some(doc)
+}
+
+fn diplomacy_diplomats_tooltip(world: &World, country: &str) -> Option<TooltipDocument> {
+    let pool = world.diplomacy().diplomat_pool(country);
+    let mut doc = TooltipDocument::new(
+        "diplomacy.diplomats",
+        "外交官",
+        Some(format!(
+            "可用：{} / {}",
+            pool.tasks()
+                .iter()
+                .filter(|task| matches!(
+                    task,
+                    augustus_core::DiplomatTask::Idle
+                        | augustus_core::DiplomatTask::Returning { .. }
+                ))
+                .count(),
+            pool.tasks().len()
+        )),
+        Some(format!("country:{country}")),
+    );
+    for task in pool.tasks() {
+        doc.paragraph(format!("{:?}", task));
     }
     Some(doc)
 }

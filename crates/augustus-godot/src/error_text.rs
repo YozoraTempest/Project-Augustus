@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use augustus_core::{
-    ArmyOrganizationError, CommandError, ConstructionError, EconomyError, MonarchPowerKind,
-    MovementError, PeaceError, PoliticsError, RecruitmentError, SaveCodecError, WarError,
+    ArmyOrganizationError, CommandError, ConstructionError, DiplomacyError, EconomyError,
+    MonarchPowerKind, MovementError, PeaceError, PoliticsError, RecruitmentError, SaveCodecError,
+    WarError,
 };
 
 pub(crate) fn command(error: &CommandError) -> String {
@@ -15,7 +16,60 @@ pub(crate) fn command(error: &CommandError) -> String {
         CommandError::Peace(error) => peace(error),
         CommandError::Politics(error) => politics(error),
         CommandError::Economy(error) => economy(error),
-        CommandError::Diplomacy(_) => "外交行动无法执行".to_owned(),
+        CommandError::Diplomacy(error) => diplomacy(error),
+    }
+}
+
+fn diplomacy(error: &DiplomacyError) -> String {
+    match error {
+        DiplomacyError::Treaty(error) => match error {
+            augustus_core::TreatyError::Peace(error) => peace(error),
+            augustus_core::TreatyError::NotWarLeader => "只有战争领袖可以单独媾和".to_owned(),
+            augustus_core::TreatyError::SubjectSeparatePeace => "附庸不能单独媾和".to_owned(),
+            augustus_core::TreatyError::CoalitionSeparatePeace => {
+                "包围网战争不能单独媾和".to_owned()
+            }
+            augustus_core::TreatyError::InvalidAllianceAnnulment => {
+                "拆盟条款必须针对对方的独立同盟".to_owned()
+            }
+            augustus_core::TreatyError::InvalidCoreReturn => "归还核心条款无效".to_owned(),
+            augustus_core::TreatyError::NoDiplomat => "没有可用的外交官".to_owned(),
+        },
+        DiplomacyError::WarAction(error) => match error {
+            augustus_core::WarActionError::Declaration(error) => war(error),
+            augustus_core::WarActionError::FriendlyTarget => {
+                "不能向盟友或同一阵营国家宣战".to_owned()
+            }
+            augustus_core::WarActionError::SubjectRestricted => "附庸不能独立宣战".to_owned(),
+            augustus_core::WarActionError::UnavailableCasusBelli => "该宣战理由不可用".to_owned(),
+            augustus_core::WarActionError::UnknownWar => "找不到这场战争".to_owned(),
+            augustus_core::WarActionError::NotWarLeader => "只有战争领袖可以召集盟友".to_owned(),
+            augustus_core::WarActionError::AlreadyParticipating => "该国家已经参战".to_owned(),
+            augustus_core::WarActionError::ParticipationConflict => {
+                "该国家不能加入这方战争".to_owned()
+            }
+            augustus_core::WarActionError::CallRefused => "该国家拒绝参战".to_owned(),
+        },
+        DiplomacyError::UnknownCountry => "请选择有效的国家".to_owned(),
+        DiplomacyError::InvalidClaimTarget => "造宣称目标必须是相邻的外国省份".to_owned(),
+        DiplomacyError::DuplicateClaim => "该省份已经拥有宣称或正在造宣称".to_owned(),
+        DiplomacyError::SameCountry => "不能对同一个国家进行外交行动".to_owned(),
+        DiplomacyError::NoDiplomat => "没有可用的外交官".to_owned(),
+        DiplomacyError::ReturnDateOutOfRange => "外交官无法在游戏历法内返回".to_owned(),
+        DiplomacyError::SubjectRestricted => "附庸不能独立执行该外交行动".to_owned(),
+        DiplomacyError::AlreadyAllied => "两国已经结盟".to_owned(),
+        DiplomacyError::AllianceCooldown { until } => format!("同盟须等到 {until} 才能重新建立"),
+        DiplomacyError::CoalitionIneligible => "当前不满足加入包围网的条件".to_owned(),
+        DiplomacyError::AlreadyInCoalition => "已经加入该包围网".to_owned(),
+        DiplomacyError::NotInCoalition => "尚未加入该包围网".to_owned(),
+        DiplomacyError::NotAllied => "两国不是盟友".to_owned(),
+        DiplomacyError::AlreadyHasAccess => "已经拥有军事通行权".to_owned(),
+        DiplomacyError::NoAccess => "尚未拥有军事通行权".to_owned(),
+        DiplomacyError::AlreadyImproving => "外交官已经在改善与该国的关系".to_owned(),
+        DiplomacyError::NotImproving => "没有外交官在改善与该国的关系".to_owned(),
+        DiplomacyError::AlreadySubject => "该国已经有宗主国".to_owned(),
+        DiplomacyError::NotOverlord => "该国不是本国的附庸".to_owned(),
+        DiplomacyError::Refused => "外交行动被拒绝".to_owned(),
     }
 }
 
