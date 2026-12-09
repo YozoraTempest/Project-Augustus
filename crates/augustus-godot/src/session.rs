@@ -757,6 +757,7 @@ impl AugustusSession {
             opening.map(OpeningWorld::state),
             country,
             province,
+            self.player_country.as_deref(),
             date,
         ))
     }
@@ -1508,6 +1509,72 @@ impl AugustusSession {
         {
             Ok(quote) => crate::info::peace_quote(&quote),
             Err(error) => crate::info::peace_error(&crate::error_text::peace(&error)),
+        }
+    }
+
+    #[func]
+    fn quote_peace_treaty(
+        &self,
+        tag: GString,
+        provinces: PackedInt64Array,
+        ducats_loans: i64,
+        annul_alliances: PackedStringArray,
+        return_cores: PackedStringArray,
+    ) -> VarDictionary {
+        let tag = tag.to_string();
+        let (Some(world), Some(offerer)) = (&self.world, &self.player_country) else {
+            return crate::info::peace_error("请先开始游戏");
+        };
+        let Some(provinces) = province_ids(&provinces) else {
+            return crate::info::peace_error("只能割让对方拥有的陆地省份");
+        };
+        let Ok(ducats_loans) = u32::try_from(ducats_loans) else {
+            return crate::info::peace_error("赔款份数须为 0 至 5");
+        };
+        let annul_alliances = annul_alliances
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let Some(return_cores) = return_cores
+            .as_slice()
+            .iter()
+            .map(|value| parse_return_core(value.to_string().as_str()))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return crate::info::peace_error("归还核心条款无效");
+        };
+        let date = self.simulation.as_ref().map_or_else(
+            || world.start_date(),
+            |simulation| simulation.clock().date(),
+        );
+        let terms = augustus_core::PeaceTerms {
+            provinces: &provinces,
+            ducats_loans,
+            annul_alliances: &annul_alliances,
+            return_cores: &return_cores,
+        };
+        match world.state().quote_peace_treaty(offerer, &tag, terms, date) {
+            Ok(quote) => {
+                let mut result = crate::info::peace_quote(&quote);
+                let mut ae_impacts: Array<VarDictionary> = Array::new();
+                for (country, amount) in &quote.ae_impacts {
+                    let mut row = VarDictionary::new();
+                    row.set("tag", country.as_str());
+                    row.set("amount_milli", i64::from(*amount));
+                    ae_impacts.push(&row);
+                }
+                let mut coalition_risk: PackedStringArray = PackedStringArray::new();
+                for country in &quote.coalition_risk_countries {
+                    coalition_risk.push(country.as_str());
+                }
+                result.set("ae_impacts", &ae_impacts);
+                result.set("coalition_risk", &coalition_risk);
+                result
+            }
+            Err(error) => crate::info::peace_error(&crate::error_text::diplomacy(
+                &augustus_core::DiplomacyError::Treaty(error),
+            )),
         }
     }
 
@@ -2699,7 +2766,10 @@ fn parse_player_command(
                 _ => return Err(InvalidArgument("ducats_loans")),
             };
             let annul_alliances = text_list("annul_alliances")?;
-            let return_cores = Vec::new();
+            let return_cores = text_list("return_cores")?
+                .into_iter()
+                .map(|value| parse_return_core(&value).ok_or(InvalidArgument("return_cores")))
+                .collect::<Result<Vec<_>, _>>()?;
             Command::MakePeaceTreaty {
                 proposer: country,
                 target: text("target")?,
@@ -2734,6 +2804,15 @@ fn parse_player_command(
         }
         _ => return Err(BridgeCommandError::UnknownCommand),
     })
+}
+
+fn parse_return_core(value: &str) -> Option<(u32, String)> {
+    let (province, country) = value.split_once('|')?;
+    let province = province.parse().ok()?;
+    if country.trim().is_empty() {
+        return None;
+    }
+    Some((province, country.to_owned()))
 }
 
 fn province_ids(values: &PackedInt64Array) -> Option<Vec<u32>> {
@@ -3150,6 +3229,7 @@ mod dispatch_tests {
             ("ally", Text("SCO".into())),
             ("cb", Text("conquest:7".into())),
             ("call_allies", DispatchArg::TextList(vec!["SCO".into()])),
+            ("return_cores", DispatchArg::TextList(vec!["7|SCO".into()])),
         ];
         assert_eq!(
             parse("offer_alliance", &args),
@@ -3181,6 +3261,17 @@ mod dispatch_tests {
                 war_id: 3,
                 caller: "FRA".into(),
                 ally: "SCO".into()
+            })
+        );
+        assert_eq!(
+            parse("make_peace_treaty", &args),
+            Ok(Command::MakePeaceTreaty {
+                proposer: "FRA".into(),
+                target: "ENG".into(),
+                provinces: Vec::new(),
+                ducats_loans: 0,
+                annul_alliances: Vec::new(),
+                return_cores: vec![(7, "SCO".into())],
             })
         );
     }

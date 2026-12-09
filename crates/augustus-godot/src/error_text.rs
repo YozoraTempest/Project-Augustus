@@ -20,7 +20,7 @@ pub(crate) fn command(error: &CommandError) -> String {
     }
 }
 
-fn diplomacy(error: &DiplomacyError) -> String {
+pub(crate) fn diplomacy(error: &DiplomacyError) -> String {
     match error {
         DiplomacyError::Treaty(error) => match error {
             augustus_core::TreatyError::Peace(error) => peace(error),

@@ -54,6 +54,9 @@ func _check_binders(directory: String) -> void:
     peace.open_for_country("FRA")
     await _tree.process_frame
     _expect(peace.visible, "peace panel opens for a country")
+    _expect(peace._context.debug_snapshot().subscriptions["diplomacy.peace"].scope == "country:FRA", "peace panel binds the selected country")
+    peace.open_for_country("ENG")
+    _expect(peace._context.debug_snapshot().subscriptions["diplomacy.peace"].scope == "country:ENG", "peace panel rebinds a secondary country")
     peace.hide()
     var result := _session.dispatch_command("offer_alliance", {"target": "FRA"})
     _expect(not result.ok and result.code != "command.unknown_kind", "diplomacy command reaches the bridge")
@@ -63,6 +66,8 @@ func _check_binders(directory: String) -> void:
     _expect(not result.ok and result.code != "command.unknown_kind", "multilateral war command reaches the bridge")
     result = _session.dispatch_command("make_peace", {"target": "FRA", "provinces": PackedInt64Array(), "ducats_loans": 0})
     _expect(not result.ok and result.code != "command.unknown_kind", "separate peace command reaches the bridge")
+    result = _session.dispatch_command("make_peace_treaty", {"target": "FRA", "provinces": PackedInt64Array(), "ducats_loans": 1, "annul_alliances": PackedStringArray(["ENG"]), "return_cores": PackedStringArray(["1|ENG"])})
+    _expect(not result.ok and result.code != "command.unknown_kind", "full treaty terms reach the bridge")
     diplomacy.queue_free()
     peace.queue_free()
     await _tree.process_frame
