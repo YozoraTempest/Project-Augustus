@@ -6,7 +6,7 @@
 //! 这些入口保留中性输入，不用另一套固定公式代替已经支持的步骑规则。
 
 use crate::DirtyDomains as D;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::combat::{
     CombatantRef, DELIBERATE_RETREAT_PENALTY_MILLI, FRONT_SCALAR, LOW_MORALE_THRESHOLD,
@@ -1323,7 +1323,9 @@ impl World {
                 .expect("core_text");
             for side in 0..2 {
                 if battle.side_armies(side).contains(&army_id) {
-                    battle.side_mut(side).strength_lost += lost;
+                    let side = battle.side_mut(side);
+                    side.strength_lost += lost;
+                    *side.losses_by_army.entry(army_id).or_default() += lost;
                 }
             }
         }
@@ -1454,13 +1456,14 @@ impl World {
         let mut outcome = outcome;
         match outcome {
             BattleOutcome::Retreat { loser } => {
-                if !self.retreat_side(&battle, usize::from(loser), date) {
+                let loser_side = usize::from(loser);
+                if !self.retreat_side(&battle, loser_side, date, &mut snapshot[loser_side]) {
                     outcome = BattleOutcome::NoRetreat { loser };
                 }
             }
             BattleOutcome::MutualRetreat => {
-                let left = self.retreat_side(&battle, 0, date);
-                let right = self.retreat_side(&battle, 1, date);
+                let left = self.retreat_side(&battle, 0, date, &mut snapshot[0]);
+                let right = self.retreat_side(&battle, 1, date, &mut snapshot[1]);
                 outcome = match (left, right) {
                     (true, true) | (false, false) => BattleOutcome::MutualRetreat,
                     (false, true) => BattleOutcome::NoRetreat { loser: 0 },
@@ -1468,23 +1471,12 @@ impl World {
                 };
             }
             BattleOutcome::Stackwipe { loser } | BattleOutcome::Overrun { loser } => {
-                self.destroy_side(&battle, usize::from(loser), refund_wipe);
+                let side = usize::from(loser);
+                self.destroy_side(&battle, side, refund_wipe, &mut snapshot[side]);
             }
             BattleOutcome::NoRetreat { loser } => {
-                self.destroy_side(&battle, usize::from(loser), false);
-            }
-        }
-        if let Some(loser) = outcome.loser() {
-            let side = &mut snapshot[usize::from(loser)];
-            if matches!(
-                outcome,
-                BattleOutcome::Stackwipe { .. }
-                    | BattleOutcome::Overrun { .. }
-                    | BattleOutcome::NoRetreat { .. }
-            ) {
-                side.lost += side.strength;
-                side.strength = 0;
-                side.morale = 0;
+                let side = usize::from(loser);
+                self.destroy_side(&battle, side, false, &mut snapshot[side]);
             }
         }
         let province = battle.province();
@@ -1578,20 +1570,26 @@ impl World {
         }
     }
 
-    fn retreat_side(&mut self, battle: &Battle, side: usize, date: GameDate) -> bool {
+    fn retreat_side(
+        &mut self,
+        battle: &Battle,
+        side: usize,
+        date: GameDate,
+        report: &mut ReportedSide,
+    ) -> bool {
         let mut ok = true;
         for army_id in battle.side_armies(side) {
-            if self.armies().contains_key(army_id) && !self.begin_retreat(*army_id, date) {
+            if self.armies().contains_key(army_id) && !self.begin_retreat(*army_id, date, report) {
                 ok = false;
             }
         }
         ok
     }
 
-    fn begin_retreat(&mut self, army_id: u32, date: GameDate) -> bool {
+    fn begin_retreat(&mut self, army_id: u32, date: GameDate, report: &mut ReportedSide) -> bool {
         match self.plan_retreat(army_id, date) {
             RetreatPlan::NoDestination => {
-                self.destroy_army(army_id, false);
+                self.destroy_army(army_id, false, report);
                 false
             }
             RetreatPlan::RouteFailed => {
@@ -1795,16 +1793,34 @@ impl World {
             .sum()
     }
 
-    fn destroy_side(&mut self, battle: &Battle, side: usize, refund: bool) {
+    fn destroy_side(
+        &mut self,
+        battle: &Battle,
+        side: usize,
+        refund: bool,
+        report: &mut ReportedSide,
+    ) {
         for army_id in battle.side_armies(side) {
-            self.destroy_army(*army_id, refund);
+            self.destroy_army(*army_id, refund, report);
         }
     }
 
-    fn destroy_army(&mut self, army_id: u32, refund: bool) {
+    fn destroy_army(&mut self, army_id: u32, refund: bool, report: &mut ReportedSide) {
         let Some(army) = self.military.armies.remove(&army_id) else {
             return;
         };
+        let losses = army.strength();
+        if losses != 0 {
+            *report
+                .losses_by_country
+                .entry(army.country.clone())
+                .or_default() += losses;
+            report.lost += losses;
+            report.strength -= losses;
+        }
+        if report.strength == 0 {
+            report.morale = 0;
+        }
         self.change_log
             .army(D::MILITARY | D::TREASURY, army_id, &army.country);
         if !refund {
@@ -1855,6 +1871,7 @@ impl World {
         for side in 0..2 {
             let side = battle.side_mut(side);
             side.armies.retain(|&id| id != army_id);
+            side.losses_by_army.remove(&army_id);
             for slot in &mut side.front {
                 if slot.as_ref().is_some_and(|unit| unit.army_id == army_id) {
                     *slot = None;
@@ -1984,11 +2001,15 @@ impl World {
         [0, 1].map(|side| {
             let army_ids = battle.side_armies(side).to_vec();
             let mut countries = Vec::new();
+            let mut losses_by_country = BTreeMap::new();
             for id in &army_ids {
-                if let Some(country) = self.armies().get(id).map(|army| army.country.clone())
-                    && !countries.contains(&country)
-                {
-                    countries.push(country);
+                if let Some(army) = self.armies().get(id) {
+                    if let Some(&lost) = battle.side(side).losses_by_army.get(id) {
+                        *losses_by_country.entry(army.country.clone()).or_default() += lost;
+                    }
+                    if !countries.contains(&army.country) {
+                        countries.push(army.country.clone());
+                    }
                 }
             }
             ReportedSide {
@@ -1996,6 +2017,7 @@ impl World {
                 strength: self.side_strength(battle_id, side),
                 morale: self.side_morale(battle_id, side),
                 lost: battle.strength_lost(side),
+                losses_by_country,
                 army_ids,
             }
         })

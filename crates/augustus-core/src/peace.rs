@@ -262,13 +262,6 @@ impl TreatyError {
             Self::NoDiplomat => "diplomacy_no_diplomat",
         }
     }
-
-    pub(crate) fn legacy(self) -> PeaceError {
-        match self {
-            Self::Peace(error) => error,
-            _ => PeaceError::NotAtWar,
-        }
-    }
 }
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
