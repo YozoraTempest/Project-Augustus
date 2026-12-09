@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 2;
+pub const SAVE_SCHEMA_VERSION: u32 = 3;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -140,9 +140,9 @@ impl SavedGame {
             })
             .ok_or(SaveError::InvalidClock)?;
         let mut world = content.restore_state(self.countries, self.provinces, self.clock.date)?;
-        // 行军是否合法依赖战争关系，必须先恢复战争。
+        // Diplomacy validation checks coalition members against restored wars.
         world.restore_wars(self.wars, self.clock.date)?;
-        world.diplomacy = self.diplomacy;
+        world.restore_diplomacy(self.diplomacy, self.clock.date)?;
         world.restore_military(self.military, self.clock.date)?;
         if !(allow_observer && self.player_country.is_empty())
             && world.country(&self.player_country).is_none()
@@ -193,11 +193,13 @@ impl SaveCodec {
             schema_version: u32,
         }
         let header: Header = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
+        let value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
         match header.schema_version {
-            SAVE_SCHEMA_VERSION => serde_json::from_slice(bytes).map_err(SaveCodecError::Decode),
+            SAVE_SCHEMA_VERSION => serde_json::from_value(value).map_err(SaveCodecError::Decode),
+            2 => serde_json::from_value(migrate_v2_to_v3(value)).map_err(SaveCodecError::Decode),
             MIN_SUPPORTED_SAVE_SCHEMA_VERSION => {
-                let value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
-                serde_json::from_value(migrate_v1_to_v2(value)).map_err(SaveCodecError::Decode)
+                let value = migrate_v1_to_v2(value);
+                serde_json::from_value(migrate_v2_to_v3(value)).map_err(SaveCodecError::Decode)
             }
             found => Err(SaveCodecError::UnsupportedSchemaVersion {
                 found,
@@ -253,7 +255,7 @@ impl SaveCodec {
 // Preserve state written by later v1 builds while filling fields absent in older saves.
 fn migrate_v1_to_v2(mut envelope: Value) -> Value {
     let opening_date = envelope["opening_date"].clone();
-    envelope["schema_version"] = json!(SAVE_SCHEMA_VERSION);
+    envelope["schema_version"] = json!(2);
     let Some(game) = envelope.get_mut("game").and_then(Value::as_object_mut) else {
         return envelope;
     };
@@ -304,6 +306,70 @@ fn migrate_v1_to_v2(mut envelope: Value) -> Value {
                 province.entry(key).or_insert(value);
             }
         }
+    }
+    envelope
+}
+
+fn migrate_v2_to_v3(mut envelope: Value) -> Value {
+    envelope["schema_version"] = json!(3);
+    let Some(game) = envelope.get_mut("game").and_then(Value::as_object_mut) else {
+        return envelope;
+    };
+    game.entry("diplomacy").or_insert_with(|| json!({}));
+    let Some(wars) = game.get_mut("wars").and_then(Value::as_object_mut) else {
+        game.insert("wars".into(), json!({}));
+        return envelope;
+    };
+    let Some(active) = wars.get_mut("active").and_then(Value::as_object_mut) else {
+        return envelope;
+    };
+    for war in active.values_mut().filter_map(Value::as_object_mut) {
+        let has_new_sides = war
+            .get("attackers")
+            .and_then(Value::as_object)
+            .is_some_and(|side| !side.is_empty())
+            || war
+                .get("defenders")
+                .and_then(Value::as_object)
+                .is_some_and(|side| !side.is_empty());
+        if has_new_sides {
+            continue;
+        }
+        let started_on = war.get("started_on").cloned().unwrap_or(Value::Null);
+        let attacker = war
+            .get("attacker")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let defender = war
+            .get("defender")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let (Some(attacker), Some(defender)) = (attacker, defender) {
+            let participant = |tag: String| {
+                (
+                    tag,
+                    json!({
+                        "role": "leader",
+                        "joined_on": started_on,
+                        "overlord": null,
+                    }),
+                )
+            };
+            war.insert(
+                "attackers".into(),
+                Value::Object([participant(attacker)].into_iter().collect()),
+            );
+            war.insert(
+                "defenders".into(),
+                Value::Object([participant(defender)].into_iter().collect()),
+            );
+        }
+        war.entry("attackers").or_insert_with(|| json!({}));
+        war.entry("defenders").or_insert_with(|| json!({}));
+        war.entry("casus_belli").or_insert_with(|| json!("no_cb"));
+        war.entry("coalition_defense")
+            .or_insert_with(|| json!(false));
+        war.entry("battles").or_insert_with(|| json!([]));
     }
     envelope
 }
@@ -399,7 +465,7 @@ pub(crate) mod codec_tests {
 
     #[test]
     fn rejects_unsupported_schema_before_decoding_payload() {
-        for found in [0, 3, 99] {
+        for found in [0, 4, 99] {
             let error =
                 SaveCodec::decode_json(format!(r#"{{"schema_version":{found}}}"#).as_bytes())
                     .unwrap_err();
@@ -561,7 +627,7 @@ pub(crate) mod codec_tests {
             .unwrap()
             .remove("army_maintenance_permille");
         let migrated = decode(&value);
-        assert_eq!(migrated.schema_version, 2);
+        assert_eq!(migrated.schema_version, 3);
         let restored = migrated.game.restore(&world).unwrap().world;
         let country = restored.country("AAA").unwrap();
         assert_eq!(country.monarch_power, crate::MonarchPowerPool::default());

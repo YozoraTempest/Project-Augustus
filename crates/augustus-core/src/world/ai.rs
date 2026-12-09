@@ -14,6 +14,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
+use serde_json::json;
 
 use crate::combat::{UnitPips, enemy_strength_blocks_retreat};
 use crate::military::ArmyPlan;
@@ -97,6 +98,40 @@ pub struct ArmyChoice {
 }
 
 impl World {
+    pub(crate) fn diplomacy_report(&self, country: &str) -> Option<serde_json::Value> {
+        self.country(country)?;
+        let alliances: Vec<_> = self
+            .diplomacy
+            .alliances
+            .iter()
+            .filter(|(left, right)| left == country || right == country)
+            .map(|(left, right)| json!([left, right]))
+            .collect();
+        let opinions: Vec<_> = self.countries().keys()
+            .filter(|target| target.as_str() != country)
+            .map(|target| json!({
+                "target": target,
+                "opinion_milli": self.opinion_milli(country, target),
+                "aggressive_expansion_milli": self.diplomacy.aggressive_expansion_milli(country, target),
+            })).collect();
+        let pool = self.diplomacy.diplomat_pool(country);
+        Some(json!({
+            "country": country,
+            "yesman": self.yesman_enabled(),
+            "alliances": alliances,
+            "military_access": self.diplomacy.military_access.iter()
+                .filter(|(from, _)| from == country)
+                .map(|(from, to)| json!({"from": from, "to": to})).collect::<Vec<_>>(),
+            "subject": self.diplomacy.subject(country),
+            "diplomats": pool.tasks(),
+            "claims": self.diplomacy.claims(country).cloned().unwrap_or_default(),
+            "coalitions": self.diplomacy.coalitions.iter()
+                .filter(|(_, members)| members.contains(country))
+                .map(|(target, members)| json!({"target": target, "members": members})).collect::<Vec<_>>(),
+            "opinions": opinions,
+        }))
+    }
+
     /// 每个新游戏日调用一次。`player` 为空、或该国不在战争中时什么都不做。
     #[cfg(test)]
     pub(crate) fn direct_war_ai(

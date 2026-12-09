@@ -764,7 +764,7 @@ fn old_v2_with_missing_diplomacy_and_tribute_fields_restores() {
         settlement.remove("vassal_fee");
     }
     let envelope = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap()).unwrap();
-    assert_eq!(envelope.schema_version, 2);
+    assert_eq!(envelope.schema_version, SAVE_SCHEMA_VERSION);
     assert!(envelope.debug_tainted);
     let restored = envelope.game.restore(&world).unwrap();
     assert_eq!(restored.world.diplomacy(), &DiplomacyState::default());

@@ -99,6 +99,8 @@ pub struct World {
     military: MilitaryState,
     war_state: WarState,
     pub(crate) diplomacy: crate::DiplomacyState,
+    // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.
+    yesman: bool,
     land_routes: BTreeMap<u32, BTreeMap<u32, u32>>,
     province_regions: BTreeMap<u32, u32>,
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
@@ -321,6 +323,7 @@ impl World {
             military: MilitaryState::default(),
             war_state: WarState::default(),
             diplomacy: crate::DiplomacyState::default(),
+            yesman: false,
             land_routes,
             province_regions: BTreeMap::new(),
             monument_garrison_permille,

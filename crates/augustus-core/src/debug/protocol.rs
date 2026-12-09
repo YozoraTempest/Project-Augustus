@@ -408,6 +408,15 @@ impl SessionRead<'_> {
                 report::peace_report(world, &tag()?, &args.required::<String>("enemy")?, date)
                     .map_err(|e| Failure::new(e.error_code(), e))
             }
+            "diplomacy" => {
+                let country = tag()?;
+                world.diplomacy_report(&country).ok_or_else(|| {
+                    Failure::new(
+                        "query.unknown_country",
+                        format!("Unknown country: {country}"),
+                    )
+                })
+            }
             "modifiers" => {
                 let key: ModifierKey = args.required("key")?;
                 match args.optional("province_id")? {

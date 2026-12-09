@@ -14,24 +14,65 @@ use crate::EventSink;
 use super::World;
 
 /// Domestic and fiscal orders applied for one country on a game date.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+pub struct PeaceAiTrace {
+    pub evaluated_targets: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PeaceAiDecision {
     pub date: GameDate,
     pub country: String,
     pub actions: Vec<PeaceAiAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<PeaceAiTrace>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PeaceAiAction {
-    ArmyMaintenance { ratio_permille: u32 },
-    FortMothballed { province: u32, mothballed: bool },
-    RepayLoan { loan_id: u32 },
-    StartCoring { province: u32 },
+    ArmyMaintenance {
+        ratio_permille: u32,
+    },
+    FortMothballed {
+        province: u32,
+        mothballed: bool,
+    },
+    RepayLoan {
+        loan_id: u32,
+    },
+    StartCoring {
+        province: u32,
+    },
     BoostStability,
-    StartConstruction { province: u32, building: String },
-    StartRecruitment { province: u32 },
-    DeclareWar { defender: String },
+    StartConstruction {
+        province: u32,
+        building: String,
+    },
+    StartRecruitment {
+        province: u32,
+    },
+    DeclareWar {
+        defender: String,
+    },
+    DeclareWarWithAllies {
+        defender: String,
+        allies: Vec<String>,
+    },
+    OfferAlliance {
+        target: String,
+    },
+    SendImproveRelations {
+        target: String,
+    },
+    FabricateClaim {
+        target: String,
+        province: u32,
+    },
+    JoinCoalition {
+        target: String,
+    },
 }
 
 impl PeaceAiDecision {
@@ -40,6 +81,7 @@ impl PeaceAiDecision {
             date,
             country,
             actions: Vec::new(),
+            trace: None,
         }
     }
 
@@ -81,6 +123,31 @@ impl PeaceAiDecision {
                 attacker: country,
                 defender: defender.clone(),
             },
+            PeaceAiAction::DeclareWarWithAllies { defender, allies } => {
+                Command::DeclareWarWithOptions {
+                    attacker: country,
+                    defender: defender.clone(),
+                    cb: None,
+                    call_allies: allies.clone(),
+                }
+            }
+            PeaceAiAction::OfferAlliance { target } => Command::OfferAlliance {
+                actor: country,
+                target: target.clone(),
+            },
+            PeaceAiAction::SendImproveRelations { target } => Command::SendImproveRelations {
+                actor: country,
+                target: target.clone(),
+            },
+            PeaceAiAction::FabricateClaim { target, province } => Command::FabricateClaim {
+                country,
+                target: target.clone(),
+                province: *province,
+            },
+            PeaceAiAction::JoinCoalition { target } => Command::JoinCoalition {
+                country,
+                target: target.clone(),
+            },
         };
         if world.execute_with_events(command, self.date, sink).is_ok() {
             self.actions.push(action);
@@ -89,6 +156,15 @@ impl PeaceAiDecision {
 }
 
 impl World {
+    pub(crate) fn apply_aggressive_expansion_debug(
+        &mut self,
+        observer: &str,
+        target: &str,
+        amount: i32,
+    ) {
+        self.apply_aggressive_expansion(observer, target, amount);
+    }
+
     /// Wartime readiness applies before the day's combat and monthly expenses.
     pub(crate) fn mobilize_war_economies(
         &mut self,
@@ -167,11 +243,166 @@ impl World {
                     }
                 }
             }
+            if !at_war
+                && date.day() == 1
+                && date.month() == assessment_month
+                && (!self.diplomacy.alliances.is_empty()
+                    || !self.diplomacy.opinions.is_empty()
+                    || !self.diplomacy.diplomats.is_empty()
+                    || !self.diplomacy.claims.is_empty()
+                    || !self.diplomacy.coalitions.is_empty())
+                && decision.actions.iter().all(|action| {
+                    matches!(
+                        action,
+                        PeaceAiAction::ArmyMaintenance { .. }
+                            | PeaceAiAction::FortMothballed { .. }
+                            | PeaceAiAction::RepayLoan { .. }
+                            | PeaceAiAction::StartCoring { .. }
+                            | PeaceAiAction::BoostStability
+                            | PeaceAiAction::StartConstruction { .. }
+                            | PeaceAiAction::StartRecruitment { .. }
+                    )
+                })
+            {
+                self.plan_diplomacy(&mut decision, player, date, sink.as_deref_mut());
+            }
             if !decision.actions.is_empty() {
                 decisions.push(decision);
             }
         }
         decisions
+    }
+
+    fn plan_diplomacy(
+        &mut self,
+        decision: &mut PeaceAiDecision,
+        player: Option<&str>,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let tag = decision.country.clone();
+        let neighbors: BTreeSet<String> = self
+            .owned_land
+            .get(&tag)
+            .into_iter()
+            .flatten()
+            .flat_map(|id| self.foreign_neighbors(*id, &tag))
+            .map(str::to_owned)
+            .collect();
+        let mut candidates: Vec<_> = neighbors.into_iter().collect();
+        candidates.sort();
+        for target in &candidates {
+            if self.diplomacy.allied(&tag, target) {
+                continue;
+            }
+            let quote = self.quote_diplomatic_action(
+                &tag,
+                target,
+                crate::DiplomaticAction::OfferAlliance,
+                date,
+            );
+            if quote.allowed
+                && quote.accepted
+                && self.diplomacy.used_relation_slots(&tag) < crate::diplomacy::BASE_RELATION_SLOTS
+            {
+                decision.order(
+                    self,
+                    PeaceAiAction::OfferAlliance {
+                        target: target.clone(),
+                    },
+                    sink.as_deref_mut(),
+                );
+                break;
+            }
+        }
+        if !decision
+            .actions
+            .iter()
+            .any(|action| matches!(action, PeaceAiAction::OfferAlliance { .. }))
+        {
+            for target in &candidates {
+                let quote = self.quote_diplomatic_action(
+                    &tag,
+                    target,
+                    crate::DiplomaticAction::SendImproveRelations,
+                    date,
+                );
+                if quote.allowed && quote.accepted {
+                    decision.order(
+                        self,
+                        PeaceAiAction::SendImproveRelations {
+                            target: target.clone(),
+                        },
+                        sink.as_deref_mut(),
+                    );
+                    break;
+                }
+            }
+        }
+        if !decision
+            .actions
+            .iter()
+            .any(|action| matches!(action, PeaceAiAction::SendImproveRelations { .. }))
+        {
+            'outer: for target in &candidates {
+                let target_land: Vec<u32> = self
+                    .owned_land
+                    .get(target)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .collect();
+                for id in target_land {
+                    if self.land_neighbors(id).is_some_and(|neighbors| {
+                        neighbors.keys().any(|neighbor| {
+                            self.province(*neighbor).and_then(|p| p.owner.as_deref())
+                                == Some(tag.as_str())
+                        })
+                    }) && self
+                        .execute_with_events(
+                            Command::FabricateClaim {
+                                country: tag.clone(),
+                                target: target.clone(),
+                                province: id,
+                            },
+                            date,
+                            sink.as_deref_mut(),
+                        )
+                        .is_ok()
+                    {
+                        decision.actions.push(PeaceAiAction::FabricateClaim {
+                            target: target.clone(),
+                            province: id,
+                        });
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        for target in candidates {
+            if self.diplomacy.aggressive_expansion_milli(&tag, &target)
+                >= crate::diplomacy::COALITION_JOIN_AE_MILLI
+                && self
+                    .opinion_milli(&tag, &target)
+                    .is_some_and(|opinion| opinion < 0)
+                && self
+                    .execute_with_events(
+                        Command::JoinCoalition {
+                            country: tag.clone(),
+                            target: target.clone(),
+                        },
+                        date,
+                        sink.as_deref_mut(),
+                    )
+                    .is_ok()
+            {
+                decision
+                    .actions
+                    .push(PeaceAiAction::JoinCoalition { target });
+                break;
+            }
+        }
+        let _ = player;
     }
 
     fn manage_domestic_affairs(

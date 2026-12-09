@@ -245,6 +245,7 @@ impl World {
             }
             if self
                 .evaluate_call(&war, defender, ally, date)
+                .map(|quote| self.apply_yesman_to_quote(quote))
                 .map_or(true, |quote| !quote.accepted)
             {
                 refusals.push(ally.to_owned());
@@ -256,6 +257,7 @@ impl World {
         for ally in call_allies.into_iter().collect::<BTreeSet<_>>() {
             if self
                 .evaluate_call(&war, attacker, &ally, date)
+                .map(|quote| self.apply_yesman_to_quote(quote))
                 .is_ok_and(|quote| quote.accepted)
             {
                 let group = self.participant_group(&ally, WarRole::Ally, date);
@@ -441,7 +443,7 @@ impl World {
             .ok_or(WarActionError::UnknownWar)
             .and_then(|war| self.evaluate_call(war, caller, ally, date))
         {
-            Ok(quote) => quote,
+            Ok(quote) => self.apply_yesman_to_quote(quote),
             Err(error) => DiplomaticQuote {
                 allowed: false,
                 accepted: false,
@@ -512,7 +514,8 @@ impl World {
         mut sink: Option<&mut EventSink>,
     ) -> Result<(), WarActionError> {
         let war = self.war(war_id).ok_or(WarActionError::UnknownWar)?;
-        if !self.evaluate_call(war, caller, ally, date)?.accepted {
+        let quote = self.apply_yesman_to_quote(self.evaluate_call(war, caller, ally, date)?);
+        if !quote.accepted {
             return Err(WarActionError::CallRefused);
         }
         let side = war.side_of(caller).unwrap();
@@ -794,6 +797,57 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn yesman_forces_call_to_arms_quote_and_execution() {
+        let mut world = sample();
+        let date = date();
+        world.diplomacy.add_alliance("AAA", "CCC");
+        world.diplomacy.add_opinion_modifier(
+            "CCC",
+            "AAA",
+            crate::OpinionModifier {
+                kind: crate::OpinionModifierKind::ImprovedRelations,
+                value_milli: -100_000,
+                yearly_decay_milli: 0,
+                max_abs_milli: 200_000,
+            },
+        );
+        let war_id = world.declare_war("AAA", "BBB", date).unwrap();
+        let default_quote = world.quote_call_to_arms(war_id, "AAA", "CCC", date);
+        assert!(default_quote.allowed);
+        assert!(!default_quote.accepted);
+        assert!(
+            world
+                .execute_with_events(
+                    crate::Command::CallToArms {
+                        war_id,
+                        caller: "AAA".into(),
+                        ally: "CCC".into(),
+                    },
+                    date,
+                    None,
+                )
+                .is_err()
+        );
+        world.set_yesman(true);
+        let forced_quote = world.quote_call_to_arms(war_id, "AAA", "CCC", date);
+        assert!(forced_quote.accepted);
+        assert_eq!(forced_quote.score, default_quote.score + 1_000);
+        assert_eq!(
+            world.execute_with_events(
+                crate::Command::CallToArms {
+                    war_id,
+                    caller: "AAA".into(),
+                    ally: "CCC".into(),
+                },
+                date,
+                None,
+            ),
+            Ok(crate::CommandOutcome::Applied)
+        );
+        assert!(world.war(war_id).unwrap().involves("CCC"));
     }
 
     #[test]

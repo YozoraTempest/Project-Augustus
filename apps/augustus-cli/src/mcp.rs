@@ -239,7 +239,7 @@ impl AugustusMcp {
     }
 
     #[tool(
-        description = "Query kind and args: clock; country(tag?); province(id); armies(id?,tag?); battles(id?); peace(enemy,tag?); modifiers(key,tag? or province_id); world_summary. Modifier keys are snake_case (e.g. global_tax_modifier)."
+        description = "Query kind and args: clock; country(tag?); province(id); armies(id?,tag?); battles(id?); peace(enemy,tag?); diplomacy(tag?); modifiers(key,tag? or province_id); world_summary. Modifier keys are snake_case (e.g. global_tax_modifier)."
     )]
     async fn query_state(&self, Parameters(args): Parameters<KindArgs>) -> CallToolResult {
         self.game("query_state", json!(args), |game| {
@@ -249,7 +249,7 @@ impl AugustusMcp {
     }
 
     #[tool(
-        description = "Quote actions in scope country, province:<id>, or war:<enemy>. Returned kind and args can be passed to execute_command."
+        description = "Quote actions in scope country, province:<id>, war:<enemy>, or diplomacy:<target>. Returned kind and args can be passed to execute_command."
     )]
     async fn legal_actions(&self, Parameters(args): Parameters<LegalArgs>) -> CallToolResult {
         self.game("legal_actions", json!(args), |game| {
@@ -274,7 +274,7 @@ impl AugustusMcp {
     }
 
     #[tool(
-        description = "Execute for the active player. Kinds and arguments: boost_stability(); start_coring(province_id); cancel_coring(province_id); change_autonomy(province_id,action:raise|lower); start_construction(province_id,building); start_recruitment(province_id,kind:infantry|cavalry); cancel_recruitment(province_id,order_id); move_army(army_id,destination); stop_army(army_id); retreat_army(army_id); merge_armies(target,sources[]); split_army(army_id,count); disband_army(army_id); declare_war(defender); make_peace(target,provinces[]?,ducats_loans?); set_fort_mothballed(province_id,mothballed); set_army_maintenance(ratio_permille); take_loan(); repay_loan(loan_id); declare_bankruptcy()."
+        description = "Execute for the active player. Kinds and arguments: boost_stability(); start_coring(province_id); cancel_coring(province_id); change_autonomy(province_id,action:raise|lower); start_construction(province_id,building); start_recruitment(province_id,kind:infantry|cavalry); cancel_recruitment(province_id,order_id); move_army(army_id,destination); stop_army(army_id); retreat_army(army_id); merge_armies(target,sources[]); split_army(army_id,count); disband_army(army_id); offer_alliance(target); break_alliance(target); request_military_access(target); cancel_military_access(target); improve_relations(target); recall_diplomat(target); demand_vassalization(target); release_subject(target); fabricate_claim(target,province_id); call_to_arms(war_id,ally); join_coalition(target); leave_coalition(target); declare_war(defender); make_peace(target,provinces[]?,ducats_loans?); set_fort_mothballed(province_id,mothballed); set_army_maintenance(ratio_permille); take_loan(); repay_loan(loan_id); declare_bankruptcy()."
     )]
     async fn execute_command(&self, Parameters(args): Parameters<KindArgs>) -> CallToolResult {
         self.game("execute_command", json!(args), |game| {
@@ -675,6 +675,70 @@ mod tests {
         drop(client);
         server.await.unwrap();
         peer.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn diplomacy_query_legal_actions_and_yesman_share_core_state() {
+        let server = AugustusMcp::new(true);
+        *server.session.lock().await =
+            Some(Session::Headless(Box::new(crate::debug::tests::game(true))));
+
+        let query = server
+            .query_state(Parameters(KindArgs {
+                kind: "diplomacy".into(),
+                args: Map::new(),
+            }))
+            .await;
+        let query_data = query.structured_content.unwrap();
+        assert_eq!(query_data["ok"], true);
+        assert_eq!(query_data["data"]["yesman"], false);
+
+        let before = server
+            .legal_actions(Parameters(LegalArgs {
+                scope: "diplomacy:BBB".into(),
+                args: Map::new(),
+            }))
+            .await;
+        let before_data = before.structured_content.unwrap();
+        let before_alliance = before_data["data"]["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|action| action["kind"] == "offer_alliance")
+            .unwrap();
+        assert_eq!(before_alliance["quote"]["accepted"], false);
+
+        let toggle = server
+            .debug_exec(Parameters(DebugArgs {
+                line: Some("yesman on".into()),
+                kind: None,
+                args: Map::new(),
+            }))
+            .await;
+        assert_eq!(toggle.structured_content.unwrap()["ok"], true);
+
+        let after = server
+            .legal_actions(Parameters(LegalArgs {
+                scope: "diplomacy:BBB".into(),
+                args: Map::new(),
+            }))
+            .await;
+        let after_data = after.structured_content.unwrap();
+        let after_alliance = after_data["data"]["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|action| action["kind"] == "offer_alliance")
+            .unwrap();
+        assert_eq!(after_alliance["quote"]["accepted"], true);
+
+        let executed = server
+            .execute_command(Parameters(KindArgs {
+                kind: "offer_alliance".into(),
+                args: serde_json::from_value(json!({"target": "BBB"})).unwrap(),
+            }))
+            .await;
+        assert_eq!(executed.structured_content.unwrap()["ok"], true);
     }
 
     #[tokio::test]
