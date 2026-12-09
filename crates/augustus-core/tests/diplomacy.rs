@@ -1792,6 +1792,188 @@ mod multilateral_war {
         );
     }
 
+    fn mixed_attack_losing_scenario() -> (World, World, Simulation) {
+        let start = world_with_setup(
+            DiplomacyState::default(),
+            true,
+            false,
+            |provinces, countries| {
+                let set_dev = |dev| Development {
+                    tax: Some(dev),
+                    production: Some(dev),
+                    manpower: Some(dev),
+                };
+                provinces.get_mut(&1).unwrap().development = set_dev(3);
+                provinces.get_mut(&2).unwrap().development = set_dev(12);
+                let mut attacker =
+                    augustus_core::CountryMilitary::from_shared(&CombatRules::baseline());
+                attacker.infantry.fire_damage = Money::ZERO;
+                attacker.infantry.shock_damage = Money::ZERO;
+                countries[0].military = Some(attacker.clone());
+                countries[2].military = Some(attacker);
+            },
+        );
+        let mut world = start.clone();
+        let mut sim = Simulation::new(opening());
+        for tag in ["AAA", "CCC"] {
+            world
+                .execute(declare(tag, "BBB", None, &[]), opening())
+                .unwrap();
+            let army = army_of(&world, tag);
+            order_march(&mut world, tag, army, 2, opening());
+        }
+        advance(&mut sim, &mut world, 4);
+        let combat = world.battle_in_province(2).unwrap();
+        assert_eq!(combat.side_armies(1).len(), 2, "{combat:?}");
+        assert!(combat.strength_lost(1) > 0);
+        (start, world, sim)
+    }
+
+    fn finish_mixed_attack(world: &mut World, simulation: &mut Simulation) -> serde_json::Value {
+        let combat = world.battle_in_province(2).unwrap().id();
+        let mut events = EventSink::default();
+        for _ in 0..120 {
+            simulation.advance_days_with_events(world, 1, None, Some(&mut events));
+            if world.battle(combat).is_none() {
+                let report = serde_json::to_value(world.battle_report(2).unwrap()).unwrap();
+                assert_eq!(report["battle_id"], combat);
+                assert_eq!(report["outcome"]["loser"], 1);
+                assert!(events.query(0, None, Some(EventType::BattleEnded)).any(|event| {
+                    matches!(event.kind, EventKind::BattleEnded { battle_id, losses, .. } if battle_id == combat && Some(losses[1]) == report["sides"][1]["lost"].as_u64())
+                }));
+                return report["sides"][1].clone();
+            }
+        }
+        panic!("mixed combat did not finish");
+    }
+
+    fn check_mixed_battle_ledger(world: &World, attacker: &str, losses: u64) {
+        let war = world.war_between(attacker, "BBB").unwrap();
+        let score = world.war_score("BBB", war.id()).unwrap();
+        assert_eq!(score.battles.len(), 1);
+        assert_eq!(score.battles[0].loser, attacker);
+        assert_eq!(score.battles[0].losses, losses);
+        // The fixture gives each attacker a land force limit of nine regiments.
+        assert_eq!(world.country_land_force_limit(attacker), Some(9));
+        let expected = ((losses / 1_000) * 1_000_000 / 18_000 * 20).max(100) as i64;
+        assert_eq!(score.battles[0].milli, expected);
+        assert_eq!(score.battle_milli, expected);
+    }
+
+    #[test]
+    fn shared_defeat_scores_each_war_from_its_own_losses_after_reload() {
+        let (start, world, sim) = mixed_attack_losing_scenario();
+        let mut restored = restore(&world, &sim, &start);
+        let losing_side = finish_mixed_attack(&mut restored.world, &mut restored.simulation);
+        let a = losing_side["losses_by_country"]["AAA"].as_u64().unwrap();
+        let c = losing_side["losses_by_country"]["CCC"].as_u64().unwrap();
+        assert!(a > 0 && c > 0);
+        assert_eq!(losing_side["lost"], a + c);
+        check_mixed_battle_ledger(&restored.world, "AAA", a);
+        check_mixed_battle_ledger(&restored.world, "CCC", c);
+    }
+
+    #[test]
+    fn army_removed_by_peace_contributes_no_losses_to_the_remaining_war() {
+        let (start, mut world, sim) = mixed_attack_losing_scenario();
+        let army = army_of(&world, "AAA");
+        let lost_before_peace = start.armies()[&army].strength() - world.armies()[&army].strength();
+        assert!(lost_before_peace > 0);
+        world
+            .execute(
+                Command::MakePeace {
+                    proposer: "AAA".into(),
+                    target: "BBB".into(),
+                    provinces: vec![],
+                },
+                sim.clock().date(),
+            )
+            .unwrap();
+        let mut restored = restore(&world, &sim, &start);
+        let losing_side = finish_mixed_attack(&mut restored.world, &mut restored.simulation);
+        assert!(losing_side["losses_by_country"].get("AAA").is_none());
+        let remaining_losses = losing_side["losses_by_country"]["CCC"].as_u64().unwrap();
+        assert_eq!(losing_side["lost"], lost_before_peace + remaining_losses);
+        check_mixed_battle_ledger(&restored.world, "CCC", remaining_losses);
+    }
+
+    #[test]
+    fn legacy_v2_battle_totals_are_readable_without_guessing_their_owner() {
+        let (start, world, sim) = mixed_attack_losing_scenario();
+        let mut legacy = serde_json::to_value(save(&world, &sim)).unwrap();
+        let battles = legacy["game"]["military"]["battles"]
+            .as_object_mut()
+            .unwrap();
+        for battle in battles.values_mut() {
+            for side in battle["sides"].as_array_mut().unwrap() {
+                side.as_object_mut().unwrap().remove("losses_by_army");
+            }
+        }
+        let prior_total = world.battle_in_province(2).unwrap().strength_lost(1);
+        let mut restored = SaveCodec::decode_json(&serde_json::to_vec(&legacy).unwrap())
+            .unwrap()
+            .game
+            .restore(&start)
+            .unwrap();
+        let losing_side = finish_mixed_attack(&mut restored.world, &mut restored.simulation);
+        let mut attributed = 0;
+        for attacker in ["AAA", "CCC"] {
+            let losses = losing_side["losses_by_country"][attacker]
+                .as_u64()
+                .unwrap_or(0);
+            attributed += losses;
+            check_mixed_battle_ledger(&restored.world, attacker, losses);
+        }
+        assert_eq!(losing_side["lost"], prior_total + attributed);
+    }
+
+    #[test]
+    fn peace_calls_report_the_same_diplomat_error_as_commands_until_return() {
+        let mut world = world();
+        let mut sim = Simulation::new(opening());
+        assert_eq!(
+            world.make_peace("AAA", "BBB", &[], opening()),
+            Err(PeaceError::NotAtWar.into())
+        );
+        improve(&mut world, "CCC");
+        world
+            .execute(declare("AAA", "BBB", None, &[]), opening())
+            .unwrap();
+        advance(&mut sim, &mut world, 14);
+        let date = sim.clock().date();
+        let before = SaveCodec::encode_json(&save(&world, &sim)).unwrap();
+        assert_eq!(
+            world.make_peace("AAA", "BBB", &[], date),
+            Err(TreatyError::NoDiplomat)
+        );
+        let failure = world
+            .make_peace_with_ducats("AAA", "BBB", &[], 0, date)
+            .unwrap_err();
+        let command = Command::MakePeaceWithDucats {
+            proposer: "AAA".into(),
+            target: "BBB".into(),
+            provinces: vec![],
+            ducats_loans: 0,
+        };
+        assert_eq!(
+            CommandError::from(failure),
+            world.execute(command, date).unwrap_err()
+        );
+        assert_eq!(SaveCodec::encode_json(&save(&world, &sim)).unwrap(), before);
+        advance(&mut sim, &mut world, 1);
+        let date = sim.clock().date();
+        let until = world
+            .quote_peace("AAA", "BBB", &[], date)
+            .unwrap()
+            .truce_until;
+        assert_eq!(world.clone().make_peace("AAA", "BBB", &[], date), Ok(until));
+        assert_eq!(
+            world.make_peace_with_ducats("AAA", "BBB", &[], 0, date),
+            Ok(until)
+        );
+        assert!(!world.at_war("AAA", "BBB"));
+    }
+
     fn occupy_as_partner(subject: bool) -> (World, Simulation) {
         let mut diplomacy = DiplomacyState::default();
         if subject {

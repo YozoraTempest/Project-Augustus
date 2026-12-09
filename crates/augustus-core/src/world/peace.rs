@@ -27,6 +27,12 @@ struct PeaceScope {
     separate: Option<WarSide>,
 }
 
+#[derive(Default)]
+struct PricedExtensions {
+    cost_milli: i64,
+    alliance_cooldown_until: Option<GameDate>,
+}
+
 impl PeaceScope {
     fn separate_party(
         self,
@@ -156,7 +162,7 @@ impl World {
         date: GameDate,
     ) -> Result<PeaceQuote, PeaceError> {
         let scope = self.leader_peace_scope(offerer, target)?;
-        self.quote_treaty(
+        self.quote_priced_treaty(
             scope,
             (offerer, target),
             PeaceTerms {
@@ -164,9 +170,9 @@ impl World {
                 ducats_loans,
                 ..PeaceTerms::default()
             },
+            PricedExtensions::default(),
             date,
         )
-        .map_err(TreatyError::legacy)
     }
 
     pub fn quote_peace_treaty(
@@ -187,26 +193,19 @@ impl World {
         terms: PeaceTerms<'_>,
         date: GameDate,
     ) -> Result<PeaceQuote, TreatyError> {
-        let PeaceTerms {
-            provinces,
-            ducats_loans,
-            annul_alliances,
-            return_cores,
-        } = terms;
-        let score = self.treaty_score(scope, offerer, target);
-        let war = &self.war_state.active[&scope.war_id];
-        let demands = self.demand_costs(war, offerer, target, provinces)?;
-        if ducats_loans > 5 {
-            return Err(PeaceError::InvalidDucatsLoans { ducats_loans }.into());
-        }
-        let ducats = self
-            .country_loan_size(target)
-            .ok_or(PeaceError::UnknownCountry)?
-            * Money::from(ducats_loans);
-        let mut cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
-            + i64::from(ducats_loans) * 5_000;
+        let extensions = self.price_peace_extensions((offerer, target), terms, date)?;
+        Ok(self.quote_priced_treaty(scope, (offerer, target), terms, extensions, date)?)
+    }
+
+    fn price_peace_extensions(
+        &self,
+        (offerer, target): (&str, &str),
+        terms: PeaceTerms<'_>,
+        date: GameDate,
+    ) -> Result<PricedExtensions, TreatyError> {
+        let mut cost_milli = 0;
         let mut allies = BTreeSet::new();
-        for ally in annul_alliances {
+        for ally in terms.annul_alliances {
             if !allies.insert(ally.as_str()) || !self.diplomacy.allied(target, ally) {
                 return Err(TreatyError::InvalidAllianceAnnulment);
             }
@@ -220,8 +219,8 @@ impl World {
                     .ok_or(PeaceError::DateOutOfRange)?,
             )
         };
-        let mut transfers: BTreeSet<_> = provinces.iter().copied().collect();
-        for (id, recipient) in return_cores {
+        let mut transfers: BTreeSet<_> = terms.provinces.iter().copied().collect();
+        for (id, recipient) in terms.return_cores {
             let province = self
                 .province(*id)
                 .filter(|province| {
@@ -238,7 +237,44 @@ impl World {
             }
             cost_milli += province.development.total().unwrap_or(0) as i64 * 600;
         }
-        let white_peace = transfers.is_empty() && ducats_loans == 0 && allies.is_empty();
+        Ok(PricedExtensions {
+            cost_milli,
+            alliance_cooldown_until,
+        })
+    }
+
+    fn quote_priced_treaty(
+        &self,
+        scope: PeaceScope,
+        (offerer, target): (&str, &str),
+        terms: PeaceTerms<'_>,
+        extensions: PricedExtensions,
+        date: GameDate,
+    ) -> Result<PeaceQuote, PeaceError> {
+        let PeaceTerms {
+            provinces,
+            ducats_loans,
+            annul_alliances,
+            return_cores,
+        } = terms;
+        let score = self.treaty_score(scope, offerer, target);
+        let war = &self.war_state.active[&scope.war_id];
+        let demands = self.demand_costs(war, offerer, target, provinces)?;
+        if ducats_loans > 5 {
+            return Err(PeaceError::InvalidDucatsLoans { ducats_loans });
+        }
+        let ducats = self
+            .country_loan_size(target)
+            .ok_or(PeaceError::UnknownCountry)?
+            * Money::from(ducats_loans);
+        let cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
+            + i64::from(ducats_loans) * 5_000
+            + extensions.cost_milli;
+        let white_peace = provinces.is_empty()
+            && ducats_loans == 0
+            && annul_alliances.is_empty()
+            && return_cores.is_empty();
+        let breaks_target_alliance = annul_alliances.iter().any(|ally| ally == offerer);
         let accepted = accepts_terms(score.total_milli, cost_milli, white_peace);
         let truce_until =
             truce_expiry(date, cost_milli / 1_000).ok_or(PeaceError::DateOutOfRange)?;
@@ -267,7 +303,7 @@ impl World {
                     && separate_party.as_ref().is_none_or(|(_, party)| {
                         party.contains(offerer) || party.contains(observer)
                     });
-                let annuls_alliance = observer == target && allies.contains(offerer);
+                let annuls_alliance = observer == target && breaks_target_alliance;
                 let opinion = self.opinion_total_milli(observer, offerer).unwrap()
                     + 200_000 * i64::from(ends_hostility)
                     - 50_000 * i64::from(annuls_alliance)
@@ -284,7 +320,7 @@ impl World {
             accepted,
             reason,
             demands,
-            alliance_cooldown_until,
+            alliance_cooldown_until: extensions.alliance_cooldown_until,
             ae_impacts,
             coalition_risk_countries,
             truce_until,
@@ -324,7 +360,7 @@ impl World {
         target: &str,
         provinces: &[u32],
         date: GameDate,
-    ) -> Result<GameDate, PeaceError> {
+    ) -> Result<GameDate, TreatyError> {
         self.make_peace_with_ducats(offerer, target, provinces, 0, date)
     }
 
@@ -335,8 +371,7 @@ impl World {
         provinces: &[u32],
         ducats_loans: u32,
         date: GameDate,
-    ) -> Result<GameDate, PeaceError> {
-        self.leader_peace_scope(offerer, target)?;
+    ) -> Result<GameDate, TreatyError> {
         self.make_peace_observed(
             offerer,
             target,
@@ -348,7 +383,6 @@ impl World {
             date,
             None,
         )
-        .map_err(TreatyError::legacy)
     }
 
     pub(crate) fn make_peace_observed(
@@ -508,7 +542,10 @@ impl World {
                 .filter_map(|tag| self.country_land_force_limit(tag))
                 .sum();
             let attacker_limit = self.country_land_force_limit(war.attacker()).unwrap_or(0);
-            let losses = sides[loser_index].lost;
+            let losses = losing_countries
+                .iter()
+                .filter_map(|tag| sides[loser_index].losses_by_country.get(*tag))
+                .sum();
             let milli = land_battle_milli(losses, loser_limit.min(attacker_limit));
             let attacker_milli = if losing_side == WarSide::Attacker {
                 -milli
@@ -1381,6 +1418,7 @@ mod tests {
             strength: 0,
             morale: 0,
             lost,
+            losses_by_country: BTreeMap::from([(country.to_owned(), lost)]),
         }
     }
 
@@ -1453,7 +1491,7 @@ mod tests {
         });
 
         let rejected = world.make_peace("AAA", "BBB", &[2, 3], date);
-        assert_eq!(rejected, Err(PeaceError::NotCession));
+        assert_eq!(rejected, Err(PeaceError::NotCession.into()));
         assert_eq!(world.province(3).unwrap().owner.as_deref(), Some("CCC"));
         assert!(world.at_war("AAA", "BBB"));
 
@@ -1514,7 +1552,8 @@ mod tests {
             Err(PeaceError::InsufficientScore {
                 score: "0.000".to_owned(),
                 cost: "7.920".to_owned(),
-            })
+            }
+            .into())
         );
         assert!(poor.at_war("AAA", "BBB"));
         assert_eq!(poor.province(2).unwrap().owner.as_deref(), Some("BBB"));
@@ -1669,7 +1708,7 @@ mod tests {
         world.declare_war("AAA", "BBB", date()).unwrap();
         assert_eq!(
             world.make_peace_with_ducats("AAA", "BBB", &[], 6, date()),
-            Err(PeaceError::InvalidDucatsLoans { ducats_loans: 6 })
+            Err(PeaceError::InvalidDucatsLoans { ducats_loans: 6 }.into())
         );
         assert!(world.war_between("AAA", "BBB").is_some());
         assert_eq!(
