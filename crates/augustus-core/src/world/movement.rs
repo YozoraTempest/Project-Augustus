@@ -23,6 +23,13 @@ pub(crate) struct RouteRequest<'a> {
     pub blocked: &'a BTreeSet<u32>,
 }
 
+#[derive(Clone, Copy)]
+enum Transit {
+    Diplomatic,
+    DomesticOnly,
+    Exiled,
+}
+
 impl World {
     pub fn land_neighbors(&self, province: u32) -> Option<&BTreeMap<u32, u32>> {
         self.land_routes.get(&province)
@@ -104,6 +111,7 @@ impl World {
         if !self.is_active_land(destination) {
             return Err(MovementError::InvalidDestination);
         }
+        let transit = self.land_transit(country, request.exiled);
         if request.exiled {
             if self
                 .province(destination)
@@ -112,7 +120,7 @@ impl World {
             {
                 return Err(MovementError::ExileDestination);
             }
-        } else if !self.can_enter(country, destination) {
+        } else if !self.may_transit(country, destination, transit) {
             return Err(MovementError::NoAccess);
         }
         let (path, _) = dijkstra(
@@ -123,7 +131,7 @@ impl World {
                     .flatten()
                     .filter(|(next, _)| {
                         !request.blocked.contains(*next)
-                            && self.may_transit(country, **next, request.exiled)
+                            && self.may_transit(country, **next, transit)
                     })
                     .map(|(&next, &distance)| {
                         (next, u64::from(MilitaryRules::travel_days(distance, speed)))
@@ -224,6 +232,10 @@ impl World {
         if army.battle_id().is_some() {
             return false;
         }
+        if !army.exiled && !self.has_territorial_passage(&army.country, army.province) {
+            self.send_army_home(id, date);
+            return false;
+        }
         let Some(movement) = army.movement.as_ref() else {
             return false;
         };
@@ -320,18 +332,103 @@ impl World {
         })
     }
 
-    /// 所有者始终可以进入自己拥有的陆地，包括被占领之后，以便行军回家并收复。
-    /// 其他国家只能进入交战国拥有的陆地。中立国和无主土地不可进入。
+    /// Foreign territory requires war, an alliance, a subject tie or explicit access.
     pub fn can_enter(&self, country: &str, province: u32) -> bool {
-        let Some(province_state) = self.province(province).filter(|province_state| {
-            self.active_provinces.contains(&province) && province_state.kind == ProvinceKind::Land
-        }) else {
+        self.has_territorial_passage(country, province)
+            && (self.provinces[&province].owner.as_deref() == Some(country)
+                || self.can_leave_home(country))
+    }
+
+    fn can_leave_home(&self, country: &str) -> bool {
+        self.liberty_desire(country)
+            .is_none_or(|desire| desire < 50)
+    }
+
+    fn has_territorial_passage(&self, country: &str, province: u32) -> bool {
+        if !self.is_active_land(province) {
+            return false;
+        }
+        let Some(owner) = self.provinces[&province].owner.as_deref() else {
             return false;
         };
-        let Some(owner) = province_state.owner.as_deref() else {
-            return false;
+        owner == country
+            || self.at_war(country, owner)
+            || self.diplomacy.allied(country, owner)
+            || self.diplomacy.subject_pair(country, owner)
+            || self.diplomacy.has_military_access(country, owner)
+    }
+
+    pub(super) fn settle_armies_after_passage_loss(
+        &mut self,
+        countries: [&str; 2],
+        date: GameDate,
+    ) {
+        let affected_armies: Vec<_> = self
+            .armies()
+            .values()
+            .filter(|army| !army.exiled && countries.contains(&army.country.as_str()))
+            .map(Army::id)
+            .collect();
+        for id in affected_armies {
+            let army = &self.armies()[&id];
+            let country = &army.country;
+            if !self.has_territorial_passage(country, army.province) {
+                self.send_army_home(id, date);
+            } else if army.movement.as_ref().is_some_and(|movement| {
+                movement.legs[movement.leg_index..]
+                    .iter()
+                    .any(|leg| !self.has_territorial_passage(country, leg.to))
+            }) {
+                let country = country.clone();
+                self.clear_movement(id, army.retreating);
+                self.change_log.army(D::MILITARY, id, &country);
+            }
+        }
+    }
+
+    /// 无法进入当前土地时返回最近的本国省份。没有陆地或没有陆路时移除军队，避免永远停在境外。
+    pub(super) fn send_army_home(&mut self, id: u32, date: GameDate) {
+        let Some(army) = self.military.armies.get(&id) else {
+            return;
         };
-        owner == country || self.at_war(country, owner)
+        // A separate war may still have this army in combat. The movement tick
+        // can send it home once the battle ends if passage is still closed.
+        if army.battle_id().is_some() {
+            return;
+        }
+        let country = army.country.clone();
+        let from = army.province;
+        let speed = army.march_speed(&self.military_rules);
+        self.change_log.army(D::MILITARY, id, &country);
+        let Some(home) = self.nearest_owned_land(&country, from) else {
+            self.change_log.country(D::TREASURY, &country);
+            self.military.armies.remove(&id);
+            return;
+        };
+        match self.land_route(
+            &country,
+            from,
+            home,
+            speed,
+            date,
+            RouteRequest {
+                kept: None,
+                exiled: true,
+                blocked: &BTreeSet::new(),
+            },
+        ) {
+            Ok(movement) => {
+                let army = self.military.armies.get_mut(&id).expect("core_text");
+                army.movement = Some(movement);
+                army.exiled = true;
+                army.retreating = false;
+                army.retreat_shattered = Some(false);
+            }
+            Err(_) => {
+                self.change_log.country(D::TREASURY, &country);
+                self.military.armies.remove(&id);
+            }
+        }
     }
 
     pub fn is_active_land(&self, province: u32) -> bool {
@@ -340,11 +437,24 @@ impl World {
         })
     }
 
-    fn may_transit(&self, country: &str, province: u32, exiled: bool) -> bool {
+    fn land_transit(&self, country: &str, exiled: bool) -> Transit {
         if exiled {
-            self.is_active_land(province)
+            Transit::Exiled
+        } else if self.can_leave_home(country) {
+            Transit::Diplomatic
         } else {
-            self.can_enter(country, province)
+            Transit::DomesticOnly
+        }
+    }
+
+    fn may_transit(&self, country: &str, province: u32, transit: Transit) -> bool {
+        match transit {
+            Transit::Diplomatic => self.has_territorial_passage(country, province),
+            Transit::DomesticOnly => {
+                self.is_active_land(province)
+                    && self.provinces[&province].owner.as_deref() == Some(country)
+            }
+            Transit::Exiled => self.is_active_land(province),
         }
     }
 
@@ -361,13 +471,14 @@ impl World {
         if !self.is_active_land(from) || speed <= Money::ZERO {
             return BTreeMap::new();
         }
+        let transit = self.land_transit(country, exiled);
         let mut days = BTreeMap::from([(from, 0)]);
         for (province, (_, cost)) in dijkstra_all(&from, |id| {
             self.land_neighbors(*id)
                 .into_iter()
                 .flatten()
                 .filter(|(next, _)| {
-                    !blocked.contains(*next) && self.may_transit(country, **next, exiled)
+                    !blocked.contains(*next) && self.may_transit(country, **next, transit)
                 })
                 .map(|(&next, &distance)| (next, MilitaryRules::travel_days(distance, speed)))
         }) {
@@ -416,7 +527,8 @@ impl World {
         date: GameDate,
         exiled: bool,
     ) -> bool {
-        // 先检查游标，避免把不完整或错位的存档恢复为可执行命令。
+        // Verify that the saved route has a valid cursor, geometry and ongoing passage.
+        // Liberty desire depends on army strength, which is evaluated again on arrival.
         let Some(current) = movement.legs.get(movement.leg_index) else {
             return false;
         };
@@ -428,8 +540,11 @@ impl World {
                     && self
                         .land_neighbors(leg.from)
                         .is_some_and(|neighbors| neighbors.contains_key(&leg.to))
-                    && self.may_transit(country, leg.to, exiled)
             })
+            && (exiled
+                || movement.legs[movement.leg_index..]
+                    .iter()
+                    .all(|leg| self.has_territorial_passage(country, leg.to)))
             && (!exiled
                 || movement.legs.last().is_some_and(|leg| {
                     self.province(leg.to)

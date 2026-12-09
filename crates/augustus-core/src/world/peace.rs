@@ -612,47 +612,6 @@ impl World {
         }
     }
 
-    /// 无法进入当前土地时返回最近的本国省份。没有陆地或没有陆路时移除军队，避免永远停在境外。
-    fn send_army_home(&mut self, id: u32, date: GameDate) {
-        let Some(army) = self.military.armies.get(&id) else {
-            return;
-        };
-        let country = army.country.clone();
-        let from = army.province;
-        let speed = army.march_speed(&self.military_rules);
-        self.change_log.army(D::MILITARY, id, &country);
-        let Some(home) = self.nearest_owned_land(&country, from) else {
-            self.change_log.country(D::TREASURY, &country);
-            self.military.armies.remove(&id);
-            return;
-        };
-        match self.land_route(
-            &country,
-            from,
-            home,
-            speed,
-            date,
-            super::movement::RouteRequest {
-                kept: None,
-                exiled: true,
-                blocked: &BTreeSet::new(),
-            },
-        ) {
-            Ok(movement) => {
-                let army = self.military.armies.get_mut(&id).expect("core_text");
-                army.movement = Some(movement);
-                army.exiled = true;
-                army.retreating = false;
-                army.retreat_shattered = Some(false);
-                army.battle_id = None;
-            }
-            Err(_) => {
-                self.change_log.country(D::TREASURY, &country);
-                self.military.armies.remove(&id);
-            }
-        }
-    }
-
     fn upsert_truce(&mut self, left: &str, right: &str, until: GameDate) {
         let mut countries = [left.to_owned(), right.to_owned()];
         countries.sort();

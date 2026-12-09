@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
 use crate::{
-    Country, GameClock, GameDate, GameSpeed, MilitaryState, MonarchPowerPool, Province, Simulation,
-    WarState, World, WorldError,
+    Country, DiplomacyState, GameClock, GameDate, GameSpeed, MilitaryState, MonarchPowerPool,
+    Province, Simulation, WarState, World, WorldError,
 };
 
 /// Save schema version used by every core save envelope.
@@ -57,6 +57,8 @@ pub struct SavedGame {
     military: MilitaryState,
     #[serde(default)]
     wars: WarState,
+    #[serde(default)]
+    diplomacy: DiplomacyState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +109,7 @@ impl SavedGame {
             provinces: world.provinces().clone(),
             military: world.military().clone(),
             wars: world.clone_wars(),
+            diplomacy: world.diplomacy().clone(),
         }
     }
 
@@ -139,6 +142,7 @@ impl SavedGame {
         let mut world = content.restore_state(self.countries, self.provinces, self.clock.date)?;
         // 行军是否合法依赖战争关系，必须先恢复战争。
         world.restore_wars(self.wars, self.clock.date)?;
+        world.diplomacy = self.diplomacy;
         world.restore_military(self.military, self.clock.date)?;
         if !(allow_observer && self.player_country.is_empty())
             && world.country(&self.player_country).is_none()
@@ -356,6 +360,7 @@ pub(crate) mod codec_tests {
                 provinces: Default::default(),
                 military: MilitaryState::default(),
                 wars: WarState::default(),
+                diplomacy: Default::default(),
             },
         }
     }

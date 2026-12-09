@@ -15,6 +15,7 @@ pub(crate) fn command(error: &CommandError) -> String {
         CommandError::Peace(error) => peace(error),
         CommandError::Politics(error) => politics(error),
         CommandError::Economy(error) => economy(error),
+        CommandError::Diplomacy(_) => "外交行动无法执行".to_owned(),
     }
 }
 

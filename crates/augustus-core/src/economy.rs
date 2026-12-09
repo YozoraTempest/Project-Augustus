@@ -24,11 +24,16 @@ pub struct MonthlySettlement {
     /// 本次结算计入总额的超额维护。旧档没有此项，视为没有超编费用。
     #[serde(default)]
     pub excess_maintenance: Money,
+    #[serde(default)]
+    pub vassal_income: Money,
+    #[serde(default)]
+    pub vassal_fee: Money,
 }
 
 impl MonthlySettlement {
     pub fn balance(&self) -> Money {
-        self.tax + self.production
+        self.tax + self.production + self.vassal_income
+            - self.vassal_fee
             - self.army_maintenance
             - self.fort_maintenance
             - self.loan_interest
@@ -50,11 +55,14 @@ pub struct MonthlyBudget {
     pub army_maintenance: Money,
     pub base_army_maintenance: Money,
     pub excess_army_maintenance: Money,
+    pub vassal_income: Money,
+    pub vassal_fee: Money,
 }
 
 impl MonthlyBudget {
     pub fn balance(&self) -> Money {
-        self.tax + self.production
+        self.tax + self.production + self.vassal_income
+            - self.vassal_fee
             - self.army_maintenance
             - self.fort_maintenance
             - self.loan_interest
@@ -82,6 +90,8 @@ impl AnnualBudget {
             army_maintenance: (self.base_maintenance + self.excess_maintenance) / months,
             base_army_maintenance: self.base_maintenance / months,
             excess_army_maintenance: self.excess_maintenance / months,
+            vassal_income: Money::ZERO,
+            vassal_fee: Money::ZERO,
         }
     }
 }
@@ -180,6 +190,16 @@ impl CountryFinances {
         self.treasury += amount;
     }
 
+    pub(crate) fn settle_tribute(&mut self, income: Money, fee: Money) {
+        let settlement = self
+            .last_settlement
+            .as_mut()
+            .expect("monthly finances settled");
+        settlement.vassal_income += income;
+        settlement.vassal_fee += fee;
+        self.treasury += income - fee;
+    }
+
     pub(crate) fn settle(&mut self, annual: AnnualBudget, settled_on: GameDate) {
         let tax = monthly_amount(annual.tax, &mut self.tax_remainder);
         let production = monthly_amount(annual.production, &mut self.production_remainder);
@@ -199,6 +219,8 @@ impl CountryFinances {
             loan_interest,
             army_maintenance: base_maintenance + excess_maintenance,
             excess_maintenance,
+            vassal_income: Money::ZERO,
+            vassal_fee: Money::ZERO,
         };
         self.treasury += settlement.balance();
         self.last_settlement = Some(settlement);

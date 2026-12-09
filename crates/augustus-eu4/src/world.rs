@@ -308,12 +308,8 @@ impl OpeningWorld {
         let national_ideas = ideas::load(content, &countries.states, &country_history)?;
         let country_history_conflicts = country_history.conflicts;
         let mut country_presentations = country_history.presentations;
-        diplomacy::apply(
-            content,
-            at,
-            &mut countries.states,
-            &mut country_presentations,
-        )?;
+        let diplomacy =
+            diplomacy::apply(content, at, &countries.states, &mut country_presentations)?;
         let histories = history::apply_provinces(
             content,
             histories,
@@ -361,7 +357,8 @@ impl OpeningWorld {
             monument_garrisons,
         )
         .map_err(|error| Error::invalid(content.path(), error.to_string()))?
-        .with_economy_rules(economy::load(content)?);
+        .with_economy_rules(economy::load(content)?)
+        .with_diplomacy(diplomacy);
         // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();
@@ -753,6 +750,31 @@ mod tests {
             later.state().province(151).unwrap().cores,
             BTreeSet::from(["TUR".into()])
         );
+    }
+
+    #[test]
+    fn vanilla_1444_diplomacy_keeps_core_treaties_and_lobby_relations() {
+        let Ok(dir) = std::env::var("AUGUSTUS_EU4_DIR") else {
+            return;
+        };
+        let opening = OpeningWorld::load(dir).unwrap();
+        let state = opening.state();
+        assert!(state.diplomacy().allied("ENG", "POR"));
+        for subject in ["ORL", "AMG", "AUV", "FOI", "BOU"] {
+            let relation = state.diplomacy().subject(subject).unwrap();
+            assert_eq!(relation.overlord, "FRA");
+            assert_eq!(relation.kind, augustus_core::SubjectKind::Vassal);
+        }
+        assert_eq!(state.diplomacy().subject("LOI").unwrap().overlord, "SCO");
+        // The 1444 Auld Alliance is encoded as a French guarantee in vanilla.
+        assert!(!state.diplomacy().allied("FRA", "SCO"));
+        assert!(
+            opening
+                .diplomacy_lines("FRA")
+                .iter()
+                .any(|line| line == "Guaranteeing Scotland")
+        );
+        assert!(state.opinion_milli("TUR", "MAM").unwrap() < 25_000);
     }
 
     #[test]

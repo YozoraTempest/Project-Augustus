@@ -18,6 +18,19 @@ pub struct SimulationEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventKind {
+    AllianceFormed {
+        actor: String,
+        target: String,
+    },
+    AllianceBroken {
+        actor: String,
+        target: String,
+    },
+    SubjectChanged {
+        overlord: String,
+        subject: String,
+        kind: Option<crate::SubjectKind>,
+    },
     WarDeclared {
         war_id: u32,
         attacker: String,
@@ -85,6 +98,9 @@ pub enum EventKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventType {
+    AllianceFormed,
+    AllianceBroken,
+    SubjectChanged,
     WarDeclared,
     PeaceSigned,
     BattleStarted,
@@ -102,6 +118,9 @@ pub enum EventType {
 impl EventKind {
     pub fn event_type(&self) -> EventType {
         match self {
+            Self::AllianceFormed { .. } => EventType::AllianceFormed,
+            Self::AllianceBroken { .. } => EventType::AllianceBroken,
+            Self::SubjectChanged { .. } => EventType::SubjectChanged,
             Self::WarDeclared { .. } => EventType::WarDeclared,
             Self::PeaceSigned { .. } => EventType::PeaceSigned,
             Self::BattleStarted { .. } => EventType::BattleStarted,
@@ -119,6 +138,12 @@ impl EventKind {
 
     fn involves(&self, tag: &str) -> bool {
         match self {
+            Self::AllianceFormed { actor, target } | Self::AllianceBroken { actor, target } => {
+                tag == actor || tag == target
+            }
+            Self::SubjectChanged {
+                overlord, subject, ..
+            } => tag == overlord || tag == subject,
             Self::WarDeclared {
                 attacker, defender, ..
             } => tag == attacker || tag == defender,

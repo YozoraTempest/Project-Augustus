@@ -2,8 +2,9 @@
 
 use crate::events::{EventKind, EventSink, emit};
 use crate::{
-    ArmyOrganizationError, AutonomyAction, ConstructionError, EconomyError, GameDate,
-    MovementError, PeaceError, PoliticsError, RecruitmentError, UnitKind, WarError, World,
+    ArmyOrganizationError, AutonomyAction, ConstructionError, DiplomacyError, DiplomaticAction,
+    EconomyError, GameDate, MovementError, PeaceError, PoliticsError, RecruitmentError, UnitKind,
+    WarError, World,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +67,38 @@ pub enum Command {
         country: String,
         army_id: u32,
     },
+    OfferAlliance {
+        actor: String,
+        target: String,
+    },
+    BreakAlliance {
+        actor: String,
+        target: String,
+    },
+    RequestMilitaryAccess {
+        actor: String,
+        target: String,
+    },
+    CancelMilitaryAccess {
+        actor: String,
+        target: String,
+    },
+    SendImproveRelations {
+        actor: String,
+        target: String,
+    },
+    RecallDiplomat {
+        actor: String,
+        target: String,
+    },
+    DemandVassalization {
+        actor: String,
+        target: String,
+    },
+    ReleaseSubject {
+        actor: String,
+        target: String,
+    },
     DeclareWar {
         attacker: String,
         defender: String,
@@ -113,6 +146,8 @@ pub enum CommandError {
     #[error(transparent)]
     Politics(#[from] PoliticsError),
     #[error(transparent)]
+    Diplomacy(#[from] DiplomacyError),
+    #[error(transparent)]
     Construction(#[from] ConstructionError),
     #[error(transparent)]
     Recruitment(#[from] RecruitmentError),
@@ -131,6 +166,7 @@ pub enum CommandError {
 impl CommandError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::Diplomacy(error) => error.error_code(),
             Self::Politics(error) => error.error_code(),
             Self::Construction(error) => error.error_code(),
             Self::Recruitment(error) => error.error_code(),
@@ -288,7 +324,90 @@ impl World {
                     .army(D::MILITARY | D::TREASURY, army_id, &country);
                 Ok(CommandOutcome::Applied)
             }
+            Command::OfferAlliance { actor, target } => {
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::OfferAlliance,
+                    date,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::BreakAlliance { actor, target } => {
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::BreakAlliance,
+                    date,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RequestMilitaryAccess { actor, target } => {
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::RequestMilitaryAccess,
+                    date,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelMilitaryAccess { actor, target } => {
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::CancelMilitaryAccess,
+                    date,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SendImproveRelations { actor, target } => {
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::SendImproveRelations,
+                    date,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RecallDiplomat { actor, target } => {
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::RecallDiplomat,
+                    date,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::DemandVassalization { actor, target } => {
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::DemandVassalization,
+                    date,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::ReleaseSubject { actor, target } => {
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::ReleaseSubject,
+                    date,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::DeclareWar { attacker, defender } => {
+                if self.diplomacy().subject(&attacker).is_some() {
+                    return Err(DiplomacyError::SubjectRestricted.into());
+                }
                 let war_id = self.declare_war(&attacker, &defender, date)?;
                 emit(sink, date, || EventKind::WarDeclared {
                     war_id,
