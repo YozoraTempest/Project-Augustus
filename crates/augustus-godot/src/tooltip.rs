@@ -163,6 +163,7 @@ pub(crate) fn get_tooltip(
     world: Option<&World>,
     country: Option<&str>,
     province: Option<u32>,
+    observer: Option<&str>,
     date: GameDate,
 ) -> Option<TooltipDocument> {
     if let Some(concept) = id
@@ -183,10 +184,14 @@ pub(crate) fn get_tooltip(
         "province.production" | "province.autonomy" | "province.coring" => {
             province_tooltip(id, world, province?, date)
         }
-        "diplomacy.opinion" => diplomacy_opinion_tooltip(world, country?, date),
-        "diplomacy.acceptance" => diplomacy_acceptance_tooltip(world, country?, date),
-        "diplomacy.ae" => diplomacy_ae_tooltip(world, country?),
-        "diplomacy.diplomats" => diplomacy_diplomats_tooltip(world, country?),
+        "diplomacy.opinion" => {
+            diplomacy_opinion_tooltip(world, country?, observer.or(country)?, date)
+        }
+        "diplomacy.acceptance" => {
+            diplomacy_acceptance_tooltip(world, country?, observer.or(country)?, date)
+        }
+        "diplomacy.ae" => diplomacy_ae_tooltip(world, country?, observer.or(country)?),
+        "diplomacy.diplomats" => diplomacy_diplomats_tooltip(world, country?, date),
         _ => None,
     }
 }
@@ -492,10 +497,10 @@ fn province_tooltip(
 fn diplomacy_opinion_tooltip(
     world: &World,
     target: &str,
+    observer: &str,
     _date: GameDate,
 ) -> Option<TooltipDocument> {
-    let observer = world.countries().keys().next()?.clone();
-    let value = world.opinion_milli(&observer, target)?;
+    let value = world.opinion_milli(observer, target)?;
     let mut doc = TooltipDocument::new(
         "diplomacy.opinion",
         "好感度",
@@ -503,15 +508,15 @@ fn diplomacy_opinion_tooltip(
         Some(format!("country:{target}")),
     );
     let mut rows = Vec::new();
-    let observer_state = world.country(&observer)?;
+    let observer_state = world.country(observer)?;
     let target_state = world.country(target)?;
     if observer_state.religion.is_some() && observer_state.religion == target_state.religion {
         rows.push(ModifierLine::amount("同宗教", Money::new(25, 0)));
     }
-    if world.diplomacy().allied(&observer, target) {
+    if world.diplomacy().allied(observer, target) {
         rows.push(ModifierLine::amount("同盟", Money::new(50, 0)));
     }
-    for modifier in world.diplomacy().opinion_modifiers(&observer, target) {
+    for modifier in world.diplomacy().opinion_modifiers(observer, target) {
         rows.push(ModifierLine::amount(
             &format!("{:?}", modifier.kind),
             Money::new(i64::from(modifier.value_milli), 3),
@@ -525,11 +530,11 @@ fn diplomacy_opinion_tooltip(
 fn diplomacy_acceptance_tooltip(
     world: &World,
     target: &str,
+    observer: &str,
     date: GameDate,
 ) -> Option<TooltipDocument> {
-    let observer = world.countries().keys().next()?.clone();
     let quote =
-        world.quote_diplomatic_action(&observer, target, DiplomaticAction::OfferAlliance, date);
+        world.quote_diplomatic_action(observer, target, DiplomaticAction::OfferAlliance, date);
     let mut doc = TooltipDocument::new(
         "diplomacy.acceptance",
         "外交接受度",
@@ -559,11 +564,10 @@ fn diplomacy_acceptance_tooltip(
     Some(doc)
 }
 
-fn diplomacy_ae_tooltip(world: &World, target: &str) -> Option<TooltipDocument> {
-    let observer = world.countries().keys().next()?.clone();
+fn diplomacy_ae_tooltip(world: &World, target: &str, observer: &str) -> Option<TooltipDocument> {
     let ae = world
         .diplomacy()
-        .aggressive_expansion_milli(&observer, target);
+        .aggressive_expansion_milli(observer, target);
     let mut doc = TooltipDocument::new(
         "diplomacy.ae",
         "侵略扩张与包围网",
@@ -581,7 +585,11 @@ fn diplomacy_ae_tooltip(world: &World, target: &str) -> Option<TooltipDocument> 
     Some(doc)
 }
 
-fn diplomacy_diplomats_tooltip(world: &World, country: &str) -> Option<TooltipDocument> {
+fn diplomacy_diplomats_tooltip(
+    world: &World,
+    country: &str,
+    date: GameDate,
+) -> Option<TooltipDocument> {
     let pool = world.diplomacy().diplomat_pool(country);
     let mut doc = TooltipDocument::new(
         "diplomacy.diplomats",
@@ -590,11 +598,11 @@ fn diplomacy_diplomats_tooltip(world: &World, country: &str) -> Option<TooltipDo
             "可用：{} / {}",
             pool.tasks()
                 .iter()
-                .filter(|task| matches!(
-                    task,
-                    augustus_core::DiplomatTask::Idle
-                        | augustus_core::DiplomatTask::Returning { .. }
-                ))
+                .filter(|task| match task {
+                    augustus_core::DiplomatTask::Idle => true,
+                    augustus_core::DiplomatTask::Returning { arrives_on } => *arrives_on <= date,
+                    _ => false,
+                })
                 .count(),
             pool.tasks().len()
         )),
@@ -711,7 +719,15 @@ mod tests {
     #[test]
     fn treasury_preserves_stability_tax_source_and_concept() {
         let world = world(2);
-        let doc = get_tooltip("finance.treasury", Some(&world), Some("AAA"), None, date()).unwrap();
+        let doc = get_tooltip(
+            "finance.treasury",
+            Some(&world),
+            Some("AAA"),
+            None,
+            None,
+            date(),
+        )
+        .unwrap();
         assert_eq!(doc.subscribe_scope.as_deref(), Some("country:AAA"));
         assert!(doc.lockable);
         assert!(
@@ -724,8 +740,15 @@ mod tests {
     #[test]
     fn stability_tooltip_marks_reduced_unrest_as_beneficial() {
         let world = world(1);
-        let doc =
-            get_tooltip("country.stability", Some(&world), Some("AAA"), None, date()).unwrap();
+        let doc = get_tooltip(
+            "country.stability",
+            Some(&world),
+            Some("AAA"),
+            None,
+            None,
+            date(),
+        )
+        .unwrap();
         assert!(rows(&doc).any(|row| row.source_label == "稳定度 +2"
             && row.delta_text == "-2.000"
             && row.polarity == Polarity::Positive));
@@ -745,7 +768,15 @@ mod tests {
         let loan = &world.country("AAA").unwrap().finances.loans()[0];
         assert!(loan.annual_interest_permille > 0);
         let rate = Money::new(i64::from(loan.annual_interest_permille), 1);
-        let doc = get_tooltip("finance.loan", Some(&world), Some("AAA"), None, date()).unwrap();
+        let doc = get_tooltip(
+            "finance.loan",
+            Some(&world),
+            Some("AAA"),
+            None,
+            None,
+            date(),
+        )
+        .unwrap();
         assert!(rows(&doc).any(|row| row.source_label == "基础规则"
             && row.delta_text == format!("{rate:+}%")
             && row.polarity == Polarity::Negative));
@@ -759,6 +790,7 @@ mod tests {
             Some(&world),
             Some("AAA"),
             Some(2),
+            None,
             date(),
         )
         .unwrap();
@@ -774,13 +806,21 @@ mod tests {
     #[test]
     fn autonomy_and_coring_documents_include_rule_sources_and_hints() {
         let world = world(2);
-        let autonomy =
-            get_tooltip("province.autonomy", Some(&world), None, Some(2), date()).unwrap();
+        let autonomy = get_tooltip(
+            "province.autonomy",
+            Some(&world),
+            None,
+            Some(2),
+            None,
+            date(),
+        )
+        .unwrap();
         assert!(
             rows(&autonomy)
                 .any(|row| row.source_label == "非核心省份" && row.polarity == Polarity::Negative)
         );
-        let coring = get_tooltip("province.coring", Some(&world), None, Some(2), date()).unwrap();
+        let coring =
+            get_tooltip("province.coring", Some(&world), None, Some(2), None, date()).unwrap();
         assert_eq!(coring.subscribe_scope.as_deref(), Some("province:2"));
         assert!(
             coring
@@ -792,21 +832,91 @@ mod tests {
     }
 
     #[test]
+    fn diplomacy_tooltip_uses_explicit_player_observer() {
+        let world = world(1);
+        let doc = get_tooltip(
+            "diplomacy.opinion",
+            Some(&world),
+            Some("BBB"),
+            None,
+            Some("AAA"),
+            date(),
+        )
+        .unwrap();
+        assert!(doc.subtitle.as_ref().is_some_and(|segments| {
+            segments.iter().any(|segment| {
+                matches!(segment, RichSegment::Plain(text) if text.contains("AAA 对 BBB"))
+            })
+        }));
+    }
+
+    #[test]
+    fn diplomacy_tooltip_excludes_diplomats_returning_after_now() {
+        let mut world = world(1);
+        world
+            .execute(
+                augustus_core::Command::SendImproveRelations {
+                    actor: "AAA".into(),
+                    target: "BBB".into(),
+                },
+                date(),
+            )
+            .unwrap();
+        world
+            .execute(
+                augustus_core::Command::RecallDiplomat {
+                    actor: "AAA".into(),
+                    target: "BBB".into(),
+                },
+                date(),
+            )
+            .unwrap();
+        let before = diplomacy_diplomats_tooltip(&world, "AAA", date()).unwrap();
+        let after =
+            diplomacy_diplomats_tooltip(&world, "AAA", date().checked_add_days(15).unwrap())
+                .unwrap();
+        let subtitle = |doc: &TooltipDocument| {
+            doc.subtitle.as_ref().map(|segments| {
+                segments
+                    .iter()
+                    .filter_map(|segment| match segment {
+                        RichSegment::Plain(text) => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            })
+        };
+        assert_eq!(subtitle(&before).as_deref(), Some("可用：1 / 2"));
+        assert_eq!(subtitle(&after).as_deref(), Some("可用：2 / 2"));
+    }
+
+    #[test]
     fn absent_entities_are_empty_and_concepts_are_world_independent() {
         let world = world(1);
-        assert!(get_tooltip("finance.loan", Some(&world), Some("ZZZ"), None, date()).is_none());
+        assert!(
+            get_tooltip(
+                "finance.loan",
+                Some(&world),
+                Some("ZZZ"),
+                None,
+                None,
+                date()
+            )
+            .is_none()
+        );
         assert!(
             get_tooltip(
                 "province.coring",
                 Some(&world),
                 Some("AAA"),
                 Some(999),
+                None,
                 date()
             )
             .is_none()
         );
-        assert!(get_tooltip("country.manpower", None, Some("AAA"), None, date()).is_none());
-        assert!(get_tooltip("concept:interest", None, None, None, date()).is_some());
-        assert!(get_tooltip("concept:unknown", None, None, None, date()).is_none());
+        assert!(get_tooltip("country.manpower", None, Some("AAA"), None, None, date()).is_none());
+        assert!(get_tooltip("concept:interest", None, None, None, None, date()).is_some());
+        assert!(get_tooltip("concept:unknown", None, None, None, None, date()).is_none());
     }
 }

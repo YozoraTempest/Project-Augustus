@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use augustus_core::{DirtyDomains as D, GameDate, Money, World, WorldChangeLog};
+use augustus_core::{
+    DirtyDomains as D, GameDate, Money, PeaceTerms, ProvinceKind, WarRole, World, WorldChangeLog,
+};
 
 type Fields = BTreeMap<&'static str, Value>;
 
@@ -700,6 +702,36 @@ fn diplomacy_country(world: &World, tag: &str, date: GameDate) -> Fields {
                 ),
             ),
             (
+                "claim_targets",
+                Value::Rows(
+                    world
+                        .provinces()
+                        .iter()
+                        .filter(|(id, province)| {
+                            province.kind == ProvinceKind::Land
+                                && province.owner.as_deref() == Some(other.as_str())
+                                && world.land_neighbors(**id).is_some_and(|neighbors| {
+                                    neighbors.values().any(|neighbor| {
+                                        world
+                                            .province(*neighbor)
+                                            .and_then(|adjacent| adjacent.owner.as_deref())
+                                            == Some(tag)
+                                    })
+                                })
+                        })
+                        .map(|(id, province)| {
+                            Fields::from([
+                                ("id", number(i64::from(*id))),
+                                (
+                                    "development",
+                                    number(province.development.total().unwrap_or_default() as i64),
+                                ),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            (
                 "offer_alliance_allowed",
                 Value::Bool(
                     world
@@ -865,50 +897,156 @@ fn diplomacy_wars(world: &World, tag: &str, date: GameDate) -> Fields {
 fn diplomacy_peace(world: &World, offerer: &str, target: &str, date: GameDate) -> Fields {
     let mut fields = Fields::from([
         ("target", Value::from(target)),
+        ("offerer", Value::from(offerer)),
         ("date", Value::Text(date.to_string())),
+        ("war_id", Value::Nil),
+        ("is_separate_peace", Value::Bool(false)),
+        ("provinces", Value::Rows(Vec::new())),
+        ("annul_alliances", Value::Rows(Vec::new())),
+        ("return_cores", Value::Rows(Vec::new())),
+        ("coalition_risk", Value::Rows(Vec::new())),
+        ("ae_impacts", Value::Rows(Vec::new())),
+        ("white_peace_accepted", Value::Bool(false)),
+        ("white_peace_reason", Value::Text(String::new())),
+        ("subject_locked", Value::Bool(false)),
     ]);
-    if world.war_between(offerer, target).is_none() {
-        return fields;
-    }
-    let Ok(sheet) = world.peace_sheet(offerer, target, date) else {
+    let Some(war) = world.war_between(offerer, target) else {
         return fields;
     };
-    let provinces = sheet
-        .provinces
-        .into_iter()
-        .map(|province| {
+    let Some(side) = war.side_of(offerer) else {
+        return fields;
+    };
+    let opposing_side = side.opposite();
+    let is_separate = war.leader(side) != offerer || war.leader(opposing_side) != target;
+    let subject_locked = war
+        .participants(side)
+        .get(offerer)
+        .is_some_and(|participant| participant.role == WarRole::Subject)
+        || war
+            .participants(opposing_side)
+            .get(target)
+            .is_some_and(|participant| participant.role == WarRole::Subject);
+    fields.insert("war_id", number(i64::from(war.id())));
+    fields.insert("is_separate_peace", Value::Bool(is_separate));
+    fields.insert("subject_locked", Value::Bool(subject_locked));
+
+    let empty_terms = PeaceTerms::default();
+    let Ok(white_quote) = world.quote_peace_treaty(offerer, target, empty_terms, date) else {
+        return fields;
+    };
+    fields.insert("score", number(white_quote.score_milli));
+    fields.insert("battle_score", number(white_quote.score_milli));
+    fields.insert("occupation_score", number(0));
+    fields.insert("white_peace_accepted", Value::Bool(white_quote.accepted));
+    fields.insert(
+        "white_peace_reason",
+        Value::Text(white_quote.reason.clone()),
+    );
+    fields.insert(
+        "coalition_risk",
+        Value::Rows(
+            white_quote
+                .coalition_risk_countries
+                .iter()
+                .map(|country| Fields::from([("tag", Value::from(country.as_str()))]))
+                .collect(),
+        ),
+    );
+    fields.insert(
+        "ae_impacts",
+        Value::Rows(
+            white_quote
+                .ae_impacts
+                .iter()
+                .map(|(country, amount)| {
+                    Fields::from([
+                        ("tag", Value::from(country.as_str())),
+                        ("amount_milli", number(i64::from(*amount))),
+                    ])
+                })
+                .collect(),
+        ),
+    );
+    if let Some(score) = world.war_score(offerer, war.id()) {
+        fields.insert("score", number(score.total_milli));
+        fields.insert("battle_score", number(score.battle_milli));
+        fields.insert("occupation_score", number(score.occupation_milli));
+    }
+
+    let provinces = world
+        .provinces()
+        .iter()
+        .filter(|(_, province)| {
+            province.kind == ProvinceKind::Land && province.owner.as_deref() == Some(target)
+        })
+        .filter_map(|(id, province)| {
+            let ids = [*id];
+            let terms = PeaceTerms {
+                provinces: &ids,
+                ..PeaceTerms::default()
+            };
+            let quote = world
+                .quote_peace_treaty(offerer, target, terms, date)
+                .ok()?;
+            let demand = quote.demands.into_iter().next()?;
+            let return_core_targets = province
+                .cores
+                .iter()
+                .filter(|country| country.as_str() != target && world.country(country).is_some())
+                .map(|country| {
+                    Fields::from([
+                        ("tag", Value::from(country.as_str())),
+                        ("name", Value::from(country.as_str())),
+                    ])
+                })
+                .collect();
+            Some(Fields::from([
+                ("key", number(i64::from(*id))),
+                ("id", number(i64::from(*id))),
+                ("development", number(demand.development as i64)),
+                ("cost_milli", number(demand.cost_milli)),
+                ("capital", Value::Bool(demand.capital)),
+                ("controlled", Value::Bool(demand.controlled_by_offerer)),
+                ("return_core_targets", Value::Rows(return_core_targets)),
+            ]))
+        })
+        .collect();
+    fields.insert("provinces", Value::Rows(provinces));
+
+    let annul_alliances = world
+        .countries()
+        .keys()
+        .filter(|ally| ally.as_str() != offerer && ally.as_str() != target)
+        .filter(|ally| world.diplomacy().allied(target, ally))
+        .map(|ally| {
             Fields::from([
-                ("key", number(i64::from(province.province))),
-                ("id", number(i64::from(province.province))),
-                ("development", number(province.development as i64)),
-                ("cost_milli", number(province.cost_milli)),
-                ("capital", Value::Bool(province.capital)),
-                ("controlled", Value::Bool(province.controlled_by_offerer)),
+                ("key", Value::from(ally.as_str())),
+                ("tag", Value::from(ally.as_str())),
+                ("name", Value::from(ally.as_str())),
             ])
         })
         .collect();
-    fields.extend([
-        ("offerer", Value::from(offerer)),
-        ("score", number(sheet.score.total_milli)),
-        ("battle_score", number(sheet.score.battle_milli)),
-        ("occupation_score", number(sheet.score.occupation_milli)),
-        ("provinces", Value::Rows(provinces)),
-        (
-            "white_peace_accepted",
-            Value::Bool(sheet.white_peace.accepted),
-        ),
-        (
-            "coalition_risk",
-            Value::Rows(
-                sheet
-                    .white_peace
-                    .coalition_risk_countries
-                    .into_iter()
-                    .map(|country| Fields::from([("tag", Value::from(country.as_str()))]))
-                    .collect(),
-            ),
-        ),
-    ]);
+    fields.insert("annul_alliances", Value::Rows(annul_alliances));
+    let return_cores = world
+        .provinces()
+        .iter()
+        .filter(|(_, province)| province.owner.as_deref() == Some(target))
+        .flat_map(|(id, province)| {
+            province
+                .cores
+                .iter()
+                .filter(|country| country.as_str() != target && world.country(country).is_some())
+                .map(move |country| {
+                    Fields::from([
+                        ("key", Value::Text(format!("{id}|{country}"))),
+                        ("province", number(i64::from(*id))),
+                        ("tag", Value::from(country.as_str())),
+                        ("name", Value::from(country.as_str())),
+                    ])
+                })
+        })
+        .collect();
+    fields.insert("return_cores", Value::Rows(return_cores));
     fields
 }
 

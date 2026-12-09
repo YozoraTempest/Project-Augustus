@@ -31,9 +31,10 @@ func setup(directory: String) -> void:
     runtime = UiRuntime.new()
     add_child(runtime)
     var original := runtime.open(directory, "interface/countrydiplomacyview.gui", GameSession.assets)
-    if original and runtime.view.has_control("countrydiplomacyview"):
+    if original and _has_complete_original(runtime.view):
         runtime.show_window("countrydiplomacyview")
     else:
+        original = false
         _open_fallback()
     view = runtime.view
     _context = GameSession.ui_root_context.create_child("diplomacy")
@@ -48,6 +49,19 @@ func setup(directory: String) -> void:
     _sync_visibility()
     _refresh_display({})
     _feedback_id = GameSession.ui_feedback_bus.register_consumer("diplomacy", _show_error)
+
+func _has_complete_original(candidate: UiView) -> bool:
+    var complete := true
+    for name in ["countrydiplomacyview", "close_button", "relations_listbox"]:
+        if candidate.get_control(name) == null:
+            candidate.diagnostics.missing_control(name)
+            complete = false
+    var relation: Control = candidate.top_level_template("countrydiplomacyview_relation")
+    for name in ["relation_name", "alliance", "access", "improve", "claim", "coalition"]:
+        if candidate.get_control_in(relation, name) == null:
+            candidate.diagnostics.missing_control(name)
+            complete = false
+    return complete
 
 func _open_fallback() -> void:
     var relation_template := UiSpec.row("relation_row", {"gap": 8, "min_size": Vector2(0, 32)}, [
@@ -94,7 +108,8 @@ func _refresh_display(_value: Variant) -> void:
                 break
         view.set_text("opinion", "好感度：%d" % opinion)
 
-func _bind_relation_row(row: Control, item: Dictionary, _index: int) -> void:
+func _bind_relation_row(row: Control, item: Dictionary, is_new: bool) -> void:
+    row.set_meta("diplomacy_relation", item.duplicate(true))
     var name := row.get_node_or_null("relation_name") as Label
     var state := row.get_node_or_null("relation_state") as Label
     var alliance := row.get_node_or_null("alliance") as Button
@@ -102,6 +117,17 @@ func _bind_relation_row(row: Control, item: Dictionary, _index: int) -> void:
     var improve := row.get_node_or_null("improve") as Button
     var claim := row.get_node_or_null("claim") as Button
     var coalition := row.get_node_or_null("coalition") as Button
+    if is_new:
+        if alliance != null:
+            alliance.pressed.connect(_on_relation_alliance.bind(row))
+        if access != null:
+            access.pressed.connect(_on_relation_access.bind(row))
+        if improve != null:
+            improve.pressed.connect(_on_relation_improve.bind(row))
+        if claim != null:
+            claim.pressed.connect(_on_relation_claim.bind(row))
+        if coalition != null:
+            coalition.pressed.connect(_on_relation_coalition.bind(row))
     if name != null:
         name.text = "%s (%s)" % [item.get("name", item.get("tag", "")), item.get("tag", "")]
     if state != null:
@@ -109,28 +135,48 @@ func _bind_relation_row(row: Control, item: Dictionary, _index: int) -> void:
     if alliance != null:
         alliance.text = "断盟" if item.get("allied", false) else "结盟"
         alliance.disabled = not item.get("offer_alliance_allowed", false) and not item.get("allied", false)
-        alliance.pressed.connect(func() -> void:
-            var command := "break_alliance" if item.get("allied", false) else "offer_alliance"
-            _dispatch(command, {"target": item.get("tag", "")}, {}))
     if access != null:
         access.text = "撤通行" if item.get("military_access", false) else "通行"
         access.disabled = not item.get("access_allowed", false) and not item.get("military_access", false)
-        access.pressed.connect(func() -> void:
-            var command := "cancel_military_access" if item.get("military_access", false) else "request_military_access"
-            _dispatch(command, {"target": item.get("tag", "")}, {}))
     if improve != null:
         improve.text = "改善"
         improve.disabled = not item.get("improve_allowed", false)
-        improve.pressed.connect(func() -> void: _dispatch("improve_relations", {"target": item.get("tag", "")}, {}))
     if claim != null:
         claim.text = "造宣称"
-        claim.disabled = true
+        claim.disabled = item.get("claim_targets", []).is_empty()
     if coalition != null:
         coalition.text = "入包围网" if not item.get("coalition_member", false) else "退包围网"
         coalition.disabled = item.get("at_war", false)
-        coalition.pressed.connect(func() -> void:
-            var command := "leave_coalition" if item.get("coalition_member", false) else "join_coalition"
-            _dispatch(command, {"target": item.get("tag", "")}, {}))
+
+func _relation_item(row: Control) -> Dictionary:
+    var item: Variant = row.get_meta("diplomacy_relation", {})
+    return item if item is Dictionary else {}
+
+func _on_relation_alliance(row: Control) -> void:
+    var item := _relation_item(row)
+    var command := "break_alliance" if item.get("allied", false) else "offer_alliance"
+    _dispatch(command, {"target": item.get("tag", "")}, {})
+
+func _on_relation_access(row: Control) -> void:
+    var item := _relation_item(row)
+    var command := "cancel_military_access" if item.get("military_access", false) else "request_military_access"
+    _dispatch(command, {"target": item.get("tag", "")}, {})
+
+func _on_relation_improve(row: Control) -> void:
+    var item := _relation_item(row)
+    _dispatch("improve_relations", {"target": item.get("tag", "")}, {})
+
+func _on_relation_claim(row: Control) -> void:
+    var item := _relation_item(row)
+    var targets: Array = item.get("claim_targets", [])
+    if targets.is_empty():
+        return
+    _dispatch("fabricate_claim", {"target": item.get("tag", ""), "province_id": int(targets[0].get("id", 0))}, {})
+
+func _on_relation_coalition(row: Control) -> void:
+    var item := _relation_item(row)
+    var command := "leave_coalition" if item.get("coalition_member", false) else "join_coalition"
+    _dispatch(command, {"target": item.get("tag", "")}, {})
 
 func _dispatch(command: String, args: Dictionary, _action: Dictionary = {}) -> void:
     if command == "close":
