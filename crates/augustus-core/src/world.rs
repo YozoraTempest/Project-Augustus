@@ -100,6 +100,7 @@ pub struct World {
     war_state: WarState,
     pub(crate) diplomacy: crate::DiplomacyState,
     land_routes: BTreeMap<u32, BTreeMap<u32, u32>>,
+    province_regions: BTreeMap<u32, u32>,
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
     monument_garrison_permille: BTreeMap<u32, i32>,
     pub(crate) change_log: WorldChangeLog,
@@ -321,6 +322,7 @@ impl World {
             war_state: WarState::default(),
             diplomacy: crate::DiplomacyState::default(),
             land_routes,
+            province_regions: BTreeMap::new(),
             monument_garrison_permille,
             change_log: WorldChangeLog::default(),
             control_changed: false,
@@ -330,6 +332,15 @@ impl World {
         world.initialize_manpower()?;
         world.ensure_garrisons();
         Ok(world)
+    }
+
+    /// Regions are opening-map data. Unmapped provinces have no region.
+    pub fn with_province_regions(mut self, regions: impl IntoIterator<Item = (u32, u32)>) -> Self {
+        self.province_regions = regions
+            .into_iter()
+            .filter(|&(_, region)| region != 0)
+            .collect();
+        self
     }
 
     /// Replaces the scenario's politics rules and applies the configured cap to current pools.

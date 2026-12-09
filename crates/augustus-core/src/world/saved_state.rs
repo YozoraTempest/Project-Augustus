@@ -95,6 +95,7 @@ impl World {
             self.land_connections(),
             self.monument_garrison_permille.clone(),
         )?;
+        restored.province_regions = self.province_regions.clone();
         restored.politics_rules = self.politics_rules.clone();
         restored.economy_rules = self.economy_rules.clone();
         for (&id, province) in &restored.provinces {

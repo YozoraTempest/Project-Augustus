@@ -49,7 +49,6 @@ impl World {
         {
             return Vec::new();
         }
-        // Coalition CB requires membership, which this wave does not provide.
         let mut result = Vec::new();
         for &province in self.owned_land.get(defender).into_iter().flatten() {
             if self.provinces[&province].cores.contains(attacker) {
@@ -68,6 +67,14 @@ impl World {
                     })
                     .map(|province| CasusBelli::Conquest { province }),
             );
+        }
+        if self.coalition_warning(defender)
+            && self
+                .diplomacy
+                .coalition_members(defender)
+                .is_some_and(|members| members.contains(attacker))
+        {
+            result.push(CasusBelli::Coalition);
         }
         result.push(CasusBelli::NoCb);
         result
@@ -220,6 +227,17 @@ impl World {
             let subjects = self.subject_participants(war.leader(side), date);
             self.add_participants(&mut war, side, subjects, date)?;
         }
+        if self.coalition_warning(attacker)
+            && let Some(members) = self.diplomacy.coalition_members(attacker)
+            && members.contains(defender)
+        {
+            war.activate_coalition_defense();
+            self.call_coalition(&mut war, WarSide::Defender, members, date);
+        }
+        if cb == CasusBelli::Coalition {
+            let members = self.diplomacy.coalition_members(defender).unwrap();
+            self.call_coalition(&mut war, WarSide::Attacker, members, date);
+        }
         let mut refusals = Vec::new();
         for ally in self.allies_of(defender) {
             if war.participants(WarSide::Defender).contains_key(ally) {
@@ -292,6 +310,23 @@ impl World {
             });
         }
         Ok(id)
+    }
+
+    fn call_coalition(
+        &self,
+        war: &mut War,
+        side: WarSide,
+        members: &BTreeSet<String>,
+        date: GameDate,
+    ) {
+        for country in members {
+            if war.involves(country) || self.diplomacy.subject(country).is_some() {
+                continue;
+            }
+            let group = self.participant_group(country, WarRole::CoBelligerent, date);
+            // A conflicting member keeps its membership and the rest of the coalition can join.
+            let _ = self.add_participants(war, side, group, date);
+        }
     }
 
     fn allies_of<'a>(&'a self, country: &'a str) -> impl Iterator<Item = &'a str> {

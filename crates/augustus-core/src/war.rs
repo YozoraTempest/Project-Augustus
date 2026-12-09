@@ -32,6 +32,8 @@ pub struct BattleScore {
     attacker_milli: i64,
     loser: String,
     losses: u64,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    participants: BTreeSet<String>,
 }
 
 impl BattleScore {
@@ -41,6 +43,7 @@ impl BattleScore {
         attacker_milli: i64,
         loser: String,
         losses: u64,
+        participants: BTreeSet<String>,
     ) -> Self {
         Self {
             province,
@@ -48,6 +51,7 @@ impl BattleScore {
             attacker_milli,
             loser,
             losses,
+            participants,
         }
     }
 
@@ -69,6 +73,10 @@ impl BattleScore {
 
     pub fn losses(&self) -> u64 {
         self.losses
+    }
+
+    pub fn participants(&self) -> &BTreeSet<String> {
+        &self.participants
     }
 }
 
@@ -133,6 +141,8 @@ pub struct War {
     defenders: BTreeMap<String, WarParticipant>,
     #[serde(default)]
     casus_belli: CasusBelli,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    coalition_defense: bool,
     /// 旧档没有战斗账本时视为这场战争尚未产生战斗分数。
     #[serde(default)]
     battles: Vec<BattleScore>,
@@ -161,6 +171,14 @@ impl War {
 
     pub fn casus_belli(&self) -> CasusBelli {
         self.casus_belli
+    }
+
+    pub fn is_coalition_war(&self) -> bool {
+        self.coalition_defense || self.casus_belli == CasusBelli::Coalition
+    }
+
+    pub(crate) fn activate_coalition_defense(&mut self) {
+        self.coalition_defense = true;
     }
 
     pub fn attackers(&self) -> &BTreeMap<String, WarParticipant> {
@@ -335,6 +353,22 @@ impl WarState {
         war
     }
 
+    pub(crate) fn remove_participants(
+        &mut self,
+        id: u32,
+        side: WarSide,
+        countries: &BTreeSet<String>,
+    ) {
+        for country in countries {
+            self.active
+                .get_mut(&id)
+                .unwrap()
+                .participants_mut(side)
+                .remove(country);
+            self.remove_country_index(id, country);
+        }
+    }
+
     fn remove_country_index(&mut self, id: u32, country: &str) {
         let wars = self.by_country.get_mut(country).unwrap();
         wars.remove(&id);
@@ -373,6 +407,7 @@ impl War {
             attackers: BTreeMap::new(),
             defenders: BTreeMap::new(),
             casus_belli,
+            coalition_defense: false,
             battles: Vec::new(),
         };
         war.restore_leaders();

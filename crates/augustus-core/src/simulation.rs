@@ -241,7 +241,7 @@ fn run_day(
     world.expire_bankruptcies(date);
     world.settle_diplomat_tasks(date, sink.as_deref_mut());
     if date.day() == 1 {
-        world.settle_monthly_diplomacy(date);
+        world.settle_monthly_diplomacy(date, sink.as_deref_mut());
         let budgets = world.settle_monthly_finances(date);
         world.recover_monthly_manpower();
         world.settle_monthly_politics();

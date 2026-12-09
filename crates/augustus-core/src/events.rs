@@ -52,6 +52,22 @@ pub enum EventKind {
         ceded: Vec<u32>,
         ducats: Money,
     },
+    CoalitionJoined {
+        country: String,
+        target: String,
+    },
+    CoalitionLeft {
+        country: String,
+        target: String,
+    },
+    SeparatePeaceSigned {
+        war_id: u32,
+        proposer: String,
+        target: String,
+        withdrawn: Vec<String>,
+        ceded: Vec<u32>,
+        ducats: Money,
+    },
     BattleStarted {
         battle_id: u32,
         province: u32,
@@ -114,6 +130,9 @@ pub enum EventType {
     WarJoined,
     ClaimFabricated,
     PeaceSigned,
+    SeparatePeaceSigned,
+    CoalitionJoined,
+    CoalitionLeft,
     BattleStarted,
     BattleEnded,
     SiegeCompleted,
@@ -136,6 +155,9 @@ impl EventKind {
             Self::WarJoined { .. } => EventType::WarJoined,
             Self::ClaimFabricated { .. } => EventType::ClaimFabricated,
             Self::PeaceSigned { .. } => EventType::PeaceSigned,
+            Self::SeparatePeaceSigned { .. } => EventType::SeparatePeaceSigned,
+            Self::CoalitionJoined { .. } => EventType::CoalitionJoined,
+            Self::CoalitionLeft { .. } => EventType::CoalitionLeft,
             Self::BattleStarted { .. } => EventType::BattleStarted,
             Self::BattleEnded { .. } => EventType::BattleEnded,
             Self::SiegeCompleted { .. } => EventType::SiegeCompleted,
@@ -154,6 +176,9 @@ impl EventKind {
             Self::AllianceFormed { actor, target } | Self::AllianceBroken { actor, target } => {
                 tag == actor || tag == target
             }
+            Self::CoalitionJoined { country, target } | Self::CoalitionLeft { country, target } => {
+                tag == country || tag == target
+            }
             Self::SubjectChanged {
                 overlord, subject, ..
             } => tag == overlord || tag == subject,
@@ -166,6 +191,12 @@ impl EventKind {
             Self::PeaceSigned {
                 proposer, target, ..
             } => tag == proposer || tag == target,
+            Self::SeparatePeaceSigned {
+                proposer,
+                target,
+                withdrawn,
+                ..
+            } => tag == proposer || tag == target || withdrawn.iter().any(|country| country == tag),
             Self::BattleStarted { countries, .. } | Self::BattleEnded { countries, .. } => {
                 countries.iter().any(|country| country == tag)
             }
