@@ -227,17 +227,19 @@ impl World {
                     self.recruit_standing_army(&mut decision, limit, &budget);
                 }
                 if let Some(armies) = &strategic_armies
-                    && let Some(defender) =
-                        self.choose_war_target(&tag, player, date, opening, target, armies)
+                    && let Some((defender, allies)) = self
+                        .choose_war_target_with_allies(&tag, player, date, opening, target, armies)
                 {
-                    decision.order(
-                        self,
-                        PeaceAiAction::DeclareWar { defender },
-                        sink.as_deref_mut(),
-                    );
+                    let action = if allies.is_empty() {
+                        PeaceAiAction::DeclareWar { defender }
+                    } else {
+                        PeaceAiAction::DeclareWarWithAllies { defender, allies }
+                    };
+                    decision.order(self, action, sink.as_deref_mut());
                     if matches!(
                         decision.actions.last(),
                         Some(PeaceAiAction::DeclareWar { .. })
+                            | Some(PeaceAiAction::DeclareWarWithAllies { .. })
                     ) {
                         self.set_fiscal_posture(&mut decision, false);
                     }
@@ -264,9 +266,15 @@ impl World {
                     )
                 })
             {
-                self.plan_diplomacy(&mut decision, player, date, sink.as_deref_mut());
+                let trace = self.plan_diplomacy(&mut decision, player, date, sink.as_deref_mut());
+                if self.ai_trace_enabled() {
+                    decision.trace = Some(trace);
+                }
             }
-            if !decision.actions.is_empty() {
+            if self.ai_trace_enabled() && decision.trace.is_none() {
+                decision.trace = Some(PeaceAiTrace::default());
+            }
+            if !decision.actions.is_empty() || decision.trace.is_some() {
                 decisions.push(decision);
             }
         }
@@ -279,8 +287,9 @@ impl World {
         player: Option<&str>,
         date: GameDate,
         mut sink: Option<&mut EventSink>,
-    ) {
+    ) -> PeaceAiTrace {
         let tag = decision.country.clone();
+        let mut trace = PeaceAiTrace::default();
         let neighbors: BTreeSet<String> = self
             .owned_land
             .get(&tag)
@@ -292,7 +301,9 @@ impl World {
         let mut candidates: Vec<_> = neighbors.into_iter().collect();
         candidates.sort();
         for target in &candidates {
+            trace.evaluated_targets.push(target.clone());
             if self.diplomacy.allied(&tag, target) {
+                trace.skipped.push(format!("{target}:already_allied"));
                 continue;
             }
             let quote = self.quote_diplomatic_action(
@@ -313,6 +324,8 @@ impl World {
                     sink.as_deref_mut(),
                 );
                 break;
+            } else {
+                trace.skipped.push(format!("{target}:alliance_refused"));
             }
         }
         if !decision
@@ -403,6 +416,7 @@ impl World {
             }
         }
         let _ = player;
+        trace
     }
 
     fn manage_domestic_affairs(
@@ -599,7 +613,7 @@ impl World {
         armies
     }
 
-    fn choose_war_target(
+    fn choose_war_target_with_allies(
         &self,
         tag: &str,
         player: Option<&str>,
@@ -607,7 +621,7 @@ impl World {
         opening: GameDate,
         target: u64,
         armies: &BTreeMap<String, (u64, u64)>,
-    ) -> Option<String> {
+    ) -> Option<(String, Vec<String>)> {
         let country = &self.countries[tag];
         let (regiments, power) = armies.get(tag).copied().unwrap_or_default();
         if power == 0
@@ -638,7 +652,16 @@ impl World {
                     .then_some((enemy_power, enemy))
             })
             .min()
-            .map(|(_, enemy)| enemy.to_owned())
+            .map(|(_, enemy)| {
+                let allies = self
+                    .countries
+                    .keys()
+                    .filter(|ally| ally.as_str() != tag && ally.as_str() != enemy)
+                    .filter(|ally| self.diplomacy.allied(tag, ally))
+                    .cloned()
+                    .collect();
+                (enemy.to_owned(), allies)
+            })
     }
 }
 
@@ -777,6 +800,19 @@ mod tests {
                     defender: defender.into(),
                 })
         })
+    }
+
+    #[test]
+    fn debug_enabled_peace_ai_populates_diagnostic_trace() {
+        let mut world = scenario(5, |_, _| {});
+        assert!(!world.ai_trace_enabled());
+        world.set_ai_trace_enabled(true);
+        let decisions = world.direct_peace_ai(None, day(1, 31), day(11, 25), None);
+        let trace = decisions
+            .iter()
+            .find(|decision| decision.country == "AAA")
+            .and_then(|decision| decision.trace.as_ref());
+        assert!(trace.is_some());
     }
 
     #[test]
@@ -1091,6 +1127,40 @@ mod tests {
         let actions = advance_to(&mut simulation, &mut world, next);
         assert!(has_declaration(&actions, "BBB"));
         assert!(world.at_war("AAA", "BBB"));
+    }
+
+    #[test]
+    fn annual_declaration_uses_allied_call_to_arms_action() {
+        let mut world = scenario(0, |_, _| {});
+        world
+            .countries
+            .get_mut("AAA")
+            .unwrap()
+            .finances
+            .refund(Money::from(300));
+        world.diplomacy.add_alliance("AAA", "CCC");
+        let opening = day(1, 1);
+        let mut simulation = Simulation::new(opening);
+        recruit_army(&mut world, "AAA", 1, 3, opening, &mut simulation);
+        let actions = advance_to(
+            &mut simulation,
+            &mut world,
+            GameDate::new(1445, 2, 1).unwrap(),
+        );
+        let declaration = actions.iter().find_map(|decision| {
+            decision.actions.iter().find_map(|action| match action {
+                PeaceAiAction::DeclareWarWithAllies { defender, allies }
+                    if decision.country == "AAA" =>
+                {
+                    Some((defender, allies))
+                }
+                _ => None,
+            })
+        });
+        let (defender, allies) = declaration.expect("allied declaration");
+        assert_eq!(defender, "BBB");
+        assert_eq!(allies, &["CCC".to_owned()]);
+        assert!(world.war_allies("AAA", "CCC"));
     }
 
     #[test]

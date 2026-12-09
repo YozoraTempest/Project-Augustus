@@ -128,6 +128,7 @@ impl<'a> DebugContext<'a> {
         if !enabled {
             return Err(DebugError::Disabled);
         }
+        world.set_ai_trace_enabled(true);
         Ok(Self {
             world,
             simulation,
@@ -1002,6 +1003,14 @@ pub(crate) mod tests {
             country_b: "BBB".into()
         }
     );
+
+    #[test]
+    fn debug_context_enables_peace_ai_trace() {
+        let mut game = Game::new();
+        assert!(!game.world.ai_trace_enabled());
+        game.exec("help").unwrap();
+        assert!(game.world.ai_trace_enabled());
+    }
 
     #[test]
     fn diplomacy_debug_commands_change_state() {

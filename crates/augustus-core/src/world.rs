@@ -32,7 +32,7 @@ use crate::{
     OCCUPATION_PHASE_DAYS, PoliticsRules, Province, ProvinceKind, WarState, WorldChangeLog,
 };
 
-pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision};
+pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision, WarDiplomacyChoice};
 pub use peace_ai::{PeaceAiAction, PeaceAiDecision};
 pub use supply::SupplyForecast;
 
@@ -101,6 +101,8 @@ pub struct World {
     pub(crate) diplomacy: crate::DiplomacyState,
     // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.
     yesman: bool,
+    // Debug-only runtime toggle for peace AI diagnostics. It is not serialized.
+    ai_trace_enabled: bool,
     land_routes: BTreeMap<u32, BTreeMap<u32, u32>>,
     province_regions: BTreeMap<u32, u32>,
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
@@ -324,6 +326,7 @@ impl World {
             war_state: WarState::default(),
             diplomacy: crate::DiplomacyState::default(),
             yesman: false,
+            ai_trace_enabled: false,
             land_routes,
             province_regions: BTreeMap::new(),
             monument_garrison_permille,
