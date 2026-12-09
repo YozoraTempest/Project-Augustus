@@ -26,13 +26,16 @@ const BINDINGS := {
 	"diplomatic_power": {"aliases": ["text_DIP"], "text": "politics.dip", "tooltip_ref": TOOLTIPS.dip},
 	"military_power": {"aliases": ["text_MIL"], "text": "politics.mil", "tooltip_ref": TOOLTIPS.mil},
 	"stability": {"aliases": ["text_stability"], "text": "politics.stability", "tooltip_ref": TOOLTIPS.stability},
+	"diplomats": {"aliases": ["text_diplomats"], "text": {"loc": "外交官：{0}/{1}", "args": ["diplomacy.country.diplomats_available", "diplomacy.country.diplomats_total"]}, "tooltip_ref": {"id": "diplomacy.diplomats", "scope": "player"}},
 	"boost_stability": {"button_text": {"value": "提升稳定度"}, "tooltip_ref": TOOLTIPS.stability},
 	"open_economy": {"button_text": {"value": "财政"}, "disabled": {"path": "finances.treasury", "predicate": "eq", "operand": null}},
+	"open_diplomacy": {"button_text": {"value": "外交"}},
 }
 const ACTIONS := {
 	"boost_stability": {"trigger": "click", "command": "boost_stability",
 		"disabled": {"not": "politics.can_boost_stability"}, "feedback_channel": "topbar"},
 	"open_economy": {"trigger": "click", "command": "open_economy", "feedback_channel": "topbar"},
+	"open_diplomacy": {"trigger": "click", "command": "open_diplomacy", "feedback_channel": "topbar"},
 }
 const CAPTIONS := {"treasury": "国库", "monthly_balance": "月净收支", "manpower": "人力",
 	"admin_power": "行政", "diplomatic_power": "外交", "military_power": "军事", "stability": "稳定度"}
@@ -40,13 +43,15 @@ const CAPTIONS := {"treasury": "国库", "monthly_balance": "月净收支", "man
 var runtime: UiRuntime
 var view: UiView
 var _toggle_economy: Callable
+var _toggle_diplomacy: Callable
 var _feedback_id: int
 
 
-func setup(directory: String, toggle_economy: Callable = Callable()) -> void:
+func setup(directory: String, toggle_economy: Callable = Callable(), toggle_diplomacy: Callable = Callable()) -> void:
 	if view != null:
 		return
 	_toggle_economy = toggle_economy
+	_toggle_diplomacy = toggle_diplomacy
 	runtime = UiRuntime.new()
 	add_child(runtime)
 	var original := _open_original(directory)
@@ -75,14 +80,14 @@ func setup(directory: String, toggle_economy: Callable = Callable()) -> void:
 		runtime.view.root.add_child(supplement)
 		_open_slots(supplement, rows, buttons)
 		supplement.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
-	for name in ["text_prestige", "text_merchants", "text_sailors", "text_diplomats", "text_missionaries"]:
+	for name in ["text_prestige", "text_merchants", "text_sailors", "text_missionaries"]:
 		if runtime.view.has_control(name):
 			runtime.view.set_text(name, "—")
 			runtime.view.set_tooltip(name, "M2 待接入")
 	view = runtime.view
 	var context := GameSession.ui_root_context.create_child("topbar")
 	runtime.attach_context(context)
-	for slice in ["finances", "manpower", "politics"]:
+	for slice in ["finances", "manpower", "politics", "diplomacy.country"]:
 		context.subscribe(slice, "player")
 	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": ACTIONS}, context, _dispatch)
 	_feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_error)
@@ -119,6 +124,10 @@ func _dispatch(command: String, args: Dictionary) -> Dictionary:
 	if command == "open_economy":
 		if _toggle_economy.is_valid():
 			_toggle_economy.call()
+		return {"ok": true}
+	if command == "open_diplomacy":
+		if _toggle_diplomacy.is_valid():
+			_toggle_diplomacy.call()
 		return {"ok": true}
 	return GameSession.dispatch_command(command, args)
 

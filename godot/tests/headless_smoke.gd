@@ -31,6 +31,7 @@ func _run() -> void:
 	await _check_reactive_session()
 	_expect(await preload("res://tests/debug_attached_smoke.gd").run(self, _expect) == true, "attached debug assertions ran to completion")
 	_failures.append_array(await load("res://tests/m15_acceptance_smoke.gd").new().run(self))
+	_failures.append_array(await load("res://tests/m2a_diplomacy_smoke.gd").new().run(self))
 	if _failures.is_empty():
 		print("[HEADLESS_SMOKE] PASS")
 		quit(0)
@@ -75,6 +76,8 @@ func _check_game_contract() -> void:
 	var required_nodes := {
 		"topbar_binder": "TopbarBinder",
 		"economy_view_binder": "EconomyViewBinder",
+		"diplomacy_view_binder": "DiplomacyViewBinder",
+		"peace_view_binder": "PeaceViewBinder",
 		"speed_controls_binder": "TopbarBinder/SpeedControlsBinder",
 		"province_view_binder": "InfoPanel/Tabs/省份/Content/ProvinceViewBinder",
 		"province_info_panel": "InfoPanel",
@@ -90,6 +93,8 @@ func _check_game_contract() -> void:
 	var required_methods := {
 		"topbar_binder": ["setup"],
 		"economy_view_binder": ["setup", "toggle"],
+		"diplomacy_view_binder": ["setup", "open_for_country", "toggle"],
+		"peace_view_binder": ["setup", "open_for_country"],
 		"speed_controls_binder": ["setup"],
 		"province_view_binder": ["setup", "show_info"],
 		"province_info_panel": ["setup_ui", "show_info"],
