@@ -88,15 +88,18 @@ impl DiplomatPool {
         self.tasks[index] = task;
     }
 
-    pub(crate) fn finish_returns(&mut self, date: GameDate) -> bool {
-        let mut changed = false;
-        for task in &mut self.tasks {
-            if matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date) {
-                *task = DiplomatTask::Idle;
-                changed = true;
-            }
-        }
-        changed
+    pub(crate) fn finish_tasks(
+        &mut self,
+        date: GameDate,
+    ) -> impl Iterator<Item = DiplomatTask> + '_ {
+        self.tasks.iter_mut().filter_map(move |task| {
+            let due = match task {
+                DiplomatTask::Returning { arrives_on } => *arrives_on <= date,
+                DiplomatTask::FabricatingClaim { completes_on, .. } => *completes_on <= date,
+                _ => false,
+            };
+            due.then(|| std::mem::replace(task, DiplomatTask::Idle))
+        })
     }
 }
 
@@ -129,8 +132,6 @@ pub struct DiplomacyState {
     pub(crate) historical_rivals: BTreeSet<Pair>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) claims: BTreeMap<String, BTreeSet<u32>>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) claims_due: BTreeMap<GameDate, BTreeSet<(String, usize)>>,
 }
 
 impl DiplomacyState {

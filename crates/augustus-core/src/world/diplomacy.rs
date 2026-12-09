@@ -208,16 +208,6 @@ impl World {
         if !quote.accepted {
             return Err(DiplomacyError::Refused);
         }
-        if action == A::RecallDiplomat
-            && let DiplomatTask::FabricatingClaim { completes_on, .. } =
-                self.diplomacy.diplomats[&actor].tasks()[slot]
-            && let Some(due) = self.diplomacy.claims_due.get_mut(&completes_on)
-        {
-            due.remove(&(actor.clone(), slot));
-            if due.is_empty() {
-                self.diplomacy.claims_due.remove(&completes_on);
-            }
-        }
         let task = if action == A::SendImproveRelations {
             DiplomatTask::ImprovingRelations {
                 target: target.clone(),
@@ -313,14 +303,7 @@ impl World {
         if country == target {
             return Err(E::SameCountry);
         }
-        if self.province(province).and_then(|p| p.owner.as_deref()) != Some(target.as_str())
-            || !self.is_active_land(province)
-            || !self.land_neighbors(province).is_some_and(|neighbors| {
-                neighbors
-                    .keys()
-                    .any(|id| self.provinces[id].owner.as_deref() == Some(country.as_str()))
-            })
-        {
+        if !self.is_claim_target(&country, &target, province) {
             return Err(E::InvalidClaimTarget);
         }
         let pool = self.diplomacy.diplomat_pool(&country);
@@ -344,54 +327,60 @@ impl World {
                     completes_on,
                 },
             );
-        self.diplomacy
-            .claims_due
-            .entry(completes_on)
-            .or_default()
-            .insert((country.clone(), slot));
         self.change_log.country(D::DIPLOMACY, &country);
         Ok(())
     }
 
-    pub(crate) fn settle_claims(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
-        while self
-            .diplomacy
-            .claims_due
-            .first_key_value()
-            .is_some_and(|(due, _)| *due <= date)
-        {
-            let (_, tasks) = self.diplomacy.claims_due.pop_first().unwrap();
-            for (country, slot) in tasks {
-                let pool = self.diplomacy.diplomats.get_mut(&country).unwrap();
-                let DiplomatTask::FabricatingClaim { province, .. } = pool.tasks()[slot] else {
-                    continue;
-                };
-                pool.assign(slot, DiplomatTask::Idle);
-                self.change_log.country(D::DIPLOMACY, &country);
-                if self.provinces[&province]
-                    .owner
-                    .as_deref()
-                    .is_some_and(|owner| owner != country)
-                    && self
-                        .diplomacy
-                        .claims
-                        .entry(country.clone())
-                        .or_default()
-                        .insert(province)
+    fn is_claim_target(&self, country: &str, target: &str, province: u32) -> bool {
+        country != target
+            && self.is_active_land(province)
+            && self
+                .province(province)
+                .and_then(|state| state.owner.as_deref())
+                == Some(target)
+            && self.land_neighbors(province).is_some_and(|neighbors| {
+                neighbors
+                    .keys()
+                    .any(|id| self.provinces[id].owner.as_deref() == Some(country))
+            })
+    }
+
+    pub(crate) fn settle_diplomat_tasks(
+        &mut self,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let mut completed_claims = Vec::new();
+        for (country, pool) in &mut self.diplomacy.diplomats {
+            let mut tasks = pool.finish_tasks(date).peekable();
+            if tasks.peek().is_some() {
+                self.change_log.country(D::DIPLOMACY, country);
+            }
+            for task in tasks {
+                if let DiplomatTask::FabricatingClaim {
+                    target_country,
+                    province,
+                    ..
+                } = task
                 {
-                    emit(sink.as_deref_mut(), date, || EventKind::ClaimFabricated {
-                        country,
-                        province,
-                    });
+                    completed_claims.push((country.clone(), target_country, province));
                 }
             }
         }
-    }
-
-    pub(crate) fn settle_diplomat_returns(&mut self, date: GameDate) {
-        for (tag, pool) in &mut self.diplomacy.diplomats {
-            if pool.finish_returns(date) {
-                self.change_log.country(D::DIPLOMACY, tag);
+        for (country, target, province) in completed_claims {
+            if self.country(&country).is_some()
+                && self.is_claim_target(&country, &target, province)
+                && self
+                    .diplomacy
+                    .claims
+                    .entry(country.clone())
+                    .or_default()
+                    .insert(province)
+            {
+                emit(sink.as_deref_mut(), date, || EventKind::ClaimFabricated {
+                    country,
+                    province,
+                });
             }
         }
     }

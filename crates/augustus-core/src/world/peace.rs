@@ -446,7 +446,7 @@ impl World {
     ) {
         let id = self.leader_war_between(offerer, target).unwrap().id();
         let war = self.war_state.remove(id);
-        self.end_peace_battles(&war, date, sink);
+        self.reconcile_peace_battles(&war, date, sink);
         let ceded: BTreeSet<u32> = provinces.iter().copied().collect();
         let mut controllers = Vec::new();
         let participants: BTreeSet<_> = war
@@ -517,8 +517,13 @@ impl World {
         }
     }
 
-    fn end_peace_battles(&mut self, war: &War, date: GameDate, mut sink: Option<&mut EventSink>) {
-        let ending: Vec<_> = self
+    fn reconcile_peace_battles(
+        &mut self,
+        war: &War,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let affected: Vec<_> = self
             .military
             .battles
             .iter()
@@ -531,8 +536,8 @@ impl World {
             })
             .map(|(&id, _)| id)
             .collect();
-        for id in ending {
-            self.disengage_observed(id, date, sink.as_deref_mut());
+        for id in affected {
+            self.reconcile_battle_after_peace(id, date, sink.as_deref_mut());
         }
     }
 

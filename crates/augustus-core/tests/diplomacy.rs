@@ -1266,15 +1266,104 @@ mod multilateral_war {
     }
 
     #[test]
-    fn pending_claim_survives_v2_roundtrip_and_finishes() {
+    fn restored_pending_claim_uses_its_task_date_with_or_without_a_legacy_queue() {
+        let opening_world = world();
+        let mut ongoing = opening_world.clone();
+        let mut sim = Simulation::new(opening());
+        ongoing.execute(fabricate("BBB", 2), opening()).unwrap();
+        let due = opening().checked_add_days(180).unwrap();
+        advance(&mut sim, &mut ongoing, 178);
+        for legacy_queue in [false, true] {
+            let mut json = serde_json::to_value(save(&ongoing, &sim)).unwrap();
+            let diplomacy = json["game"]["diplomacy"].as_object_mut().unwrap();
+            diplomacy.remove("claims_due");
+            if legacy_queue {
+                // The old queue can contain the wrong date, a missing country, or an invalid slot.
+                let early = opening().checked_add_days(179).unwrap();
+                diplomacy.insert(
+                    "claims_due".into(),
+                    serde_json::json!({
+                        early.to_string(): [["AAA", 0], ["AAA", 99], ["ZZZ", 0]]
+                    }),
+                );
+            }
+            let mut restored = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap())
+                .unwrap()
+                .game
+                .restore(&opening_world)
+                .unwrap();
+            let mut sink = EventSink::default();
+            restored.simulation.advance_days_with_events(
+                &mut restored.world,
+                1,
+                None,
+                Some(&mut sink),
+            );
+            assert!(!restored.world.diplomacy().has_claim("AAA", 2));
+            assert!(
+                matches!(restored.world.diplomacy().diplomat_pool("AAA").tasks()[0], DiplomatTask::FabricatingClaim { completes_on, .. } if completes_on == due)
+            );
+            restored.simulation.advance_days_with_events(
+                &mut restored.world,
+                1,
+                None,
+                Some(&mut sink),
+            );
+            assert!(restored.world.diplomacy().has_claim("AAA", 2));
+            assert_eq!(
+                restored.world.diplomacy().diplomat_pool("AAA").tasks()[0],
+                DiplomatTask::Idle
+            );
+            assert_eq!(
+                sink.query(0, Some("AAA"), Some(EventType::ClaimFabricated))
+                    .count(),
+                1
+            );
+            assert!(
+                serde_json::to_value(save(&restored.world, &restored.simulation)).unwrap()["game"]
+                    ["diplomacy"]
+                    .get("claims_due")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn restored_claim_orders_with_invalid_targets_release_the_diplomat_without_a_claim() {
         let opening_world = world();
         let mut ongoing = opening_world.clone();
         let mut sim = Simulation::new(opening());
         ongoing.execute(fabricate("BBB", 2), opening()).unwrap();
         advance(&mut sim, &mut ongoing, 179);
-        let mut reloaded = restore(&ongoing, &sim, &opening_world);
-        advance(&mut reloaded.simulation, &mut reloaded.world, 1);
-        assert!(reloaded.world.diplomacy().has_claim("AAA", 2));
+        for (province, target) in [(9_999, "BBB"), (2, "CCC"), (3, "CCC")] {
+            let mut json = serde_json::to_value(save(&ongoing, &sim)).unwrap();
+            let claim =
+                &mut json["game"]["diplomacy"]["diplomats"]["AAA"]["tasks"][0]["fabricating_claim"];
+            claim["province"] = serde_json::json!(province);
+            claim["target_country"] = serde_json::json!(target);
+            let mut restored = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap())
+                .unwrap()
+                .game
+                .restore(&opening_world)
+                .unwrap();
+            let mut sink = EventSink::default();
+            restored.simulation.advance_days_with_events(
+                &mut restored.world,
+                1,
+                None,
+                Some(&mut sink),
+            );
+            assert_eq!(
+                restored.world.diplomacy().diplomat_pool("AAA").tasks()[0],
+                DiplomatTask::Idle
+            );
+            assert!(restored.world.diplomacy().claims("AAA").is_none());
+            assert_eq!(
+                sink.query(0, Some("AAA"), Some(EventType::ClaimFabricated))
+                    .count(),
+                0
+            );
+        }
     }
 
     #[test]
@@ -1598,6 +1687,85 @@ mod multilateral_war {
             }
         }
         panic!("armies did not meet in province 2");
+    }
+
+    #[test]
+    fn one_peace_leaves_other_wars_fighting_in_the_same_battle() {
+        let opening_world = world_with(DiplomacyState::default(), true);
+        let mut world = opening_world.clone();
+        let mut sim = Simulation::new(opening());
+        for attacker in ["AAA", "CCC"] {
+            world
+                .execute(declare(attacker, "BBB", None, &[]), opening())
+                .unwrap();
+        }
+        let a = army_of(&world, "AAA");
+        let b = army_of(&world, "BBB");
+        let c = army_of(&world, "CCC");
+        order_march(&mut world, "AAA", a, 2, opening());
+        order_march(&mut world, "CCC", c, 2, opening());
+        advance(&mut sim, &mut world, 4);
+        let battle = world.battle_in_province(2).unwrap();
+        let id = battle.id();
+        let elapsed = battle.elapsed_days();
+        assert!(elapsed > 0);
+        assert!((0..2).any(|side| battle.side_armies(side).contains(&a)
+            && battle.side_armies(side).contains(&c)
+            && battle.side_armies(1 - side).contains(&b)));
+        let deployed = |world: &World| {
+            let saved = serde_json::to_value(world.battle_in_province(2).unwrap()).unwrap();
+            saved["sides"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|side| {
+                    ["front", "reserve"].into_iter().flat_map(move |line| {
+                        side[line]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter_map(|unit| unit["army_id"].as_u64())
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(deployed(&world).contains(&u64::from(a)));
+        let date = sim.clock().date();
+        let mut sink = EventSink::default();
+        world
+            .execute_with_events(
+                Command::MakePeace {
+                    proposer: "AAA".into(),
+                    target: "BBB".into(),
+                    provinces: Vec::new(),
+                },
+                date,
+                Some(&mut sink),
+            )
+            .unwrap();
+        assert!(!world.at_war("AAA", "BBB"));
+        assert!(world.at_war("CCC", "BBB"));
+        assert_eq!(sink.query(0, None, Some(EventType::BattleEnded)).count(), 0);
+        let check_roster = |world: &World| {
+            let battle = world.battle_in_province(2).unwrap();
+            assert_eq!(battle.id(), id);
+            assert_eq!(world.armies()[&a].battle_id(), None);
+            assert!(!deployed(world).contains(&u64::from(a)));
+            for (army, opponent) in [(b, c), (c, b)] {
+                assert_eq!(world.armies()[&army].battle_id(), Some(id));
+                assert!((0..2).any(|side| battle.side_armies(side) == [army]
+                    && battle.side_armies(1 - side) == [opponent]));
+            }
+        };
+        check_roster(&world);
+        let mut restored = restore(&world, &sim, &opening_world);
+        check_roster(&restored.world);
+        advance(&mut restored.simulation, &mut restored.world, 1);
+        check_roster(&restored.world);
+        assert_eq!(
+            restored.world.battle_in_province(2).unwrap().elapsed_days(),
+            elapsed + 1
+        );
     }
 
     fn occupy_as_partner(subject: bool) -> (World, Simulation) {
