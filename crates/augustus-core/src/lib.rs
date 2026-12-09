@@ -57,7 +57,8 @@ pub use modifier::{
 pub use movement::{ArmyMovement, LandConnection, MovementError, MovementLeg};
 pub use organization::{ArmyDisbandQuote, ArmyOrganizationError};
 pub use peace::{
-    PeaceError, PeaceQuote, PeaceSheet, ProvinceCost, WarScoreView, format_warscore_milli,
+    PeaceError, PeaceQuote, PeaceSheet, PeaceTerms, ProvinceCost, TreatyError, WarScoreView,
+    format_warscore_milli,
 };
 pub use politics::{
     AutonomyAction, Coring, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, MonarchPowerKind,

@@ -105,6 +105,13 @@ impl LabelRegions {
         Ok(())
     }
 
+    pub(crate) fn province_regions(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.per_province
+            .iter()
+            .enumerate()
+            .filter_map(|(province, &region)| (region != 0).then_some((province as u32, region)))
+    }
+
     pub(super) fn region(&self, province: u32) -> u32 {
         self.per_province
             .get(province as usize)

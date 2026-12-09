@@ -10,6 +10,12 @@ pub const BASE_DIPLOMATS: usize = 2;
 pub const BASE_RELATION_SLOTS: usize = 4;
 pub const DIPLOMAT_RETURN_DAYS: u32 = 15;
 
+pub(crate) const MAX_AE_MILLI: i32 = 1_000_000;
+pub(crate) const AE_YEARLY_DECAY_MILLI: u32 = 2_000;
+pub(crate) const COALITION_JOIN_AE_MILLI: i32 = 50_000;
+pub(crate) const COALITION_LEAVE_AE_MILLI: i32 = 30_000;
+pub(crate) const COALITION_MIN_MEMBERS: usize = 4;
+
 pub(crate) const IMPROVE_MONTHLY_MILLI: i32 = 3_000;
 pub(crate) const IMPROVE_LIMIT_MILLI: i32 = 100_000;
 pub(crate) const IMPROVE_DECAY_MILLI: i32 = 3_000;
@@ -123,9 +129,13 @@ type Pair = (String, String);
 #[serde(default)]
 pub struct DiplomacyState {
     pub(crate) alliances: BTreeSet<Pair>,
+    #[serde(with = "pair_entries", skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) alliance_cooldowns: BTreeMap<Pair, GameDate>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) coalitions: BTreeMap<String, BTreeSet<String>>,
     pub(crate) military_access: BTreeSet<Pair>,
     pub(crate) subjects: BTreeMap<String, SubjectRelation>,
-    #[serde(with = "opinion_entries")]
+    #[serde(with = "pair_entries")]
     pub(crate) opinions: BTreeMap<Pair, Vec<OpinionModifier>>,
     pub(crate) diplomats: BTreeMap<String, DiplomatPool>,
     pub(crate) historical_friends: BTreeSet<Pair>,
@@ -135,6 +145,21 @@ pub struct DiplomacyState {
 }
 
 impl DiplomacyState {
+    pub fn coalition_members(&self, target: &str) -> Option<&BTreeSet<String>> {
+        self.coalitions.get(target)
+    }
+
+    /// Aggressive expansion is a nonnegative magnitude, in thousandths of an opinion point.
+    pub fn aggressive_expansion_milli(&self, observer: &str, target: &str) -> i32 {
+        self.opinion_modifiers(observer, target)
+            .iter()
+            .filter(|m| m.kind == OpinionModifierKind::AggressiveExpansion)
+            .map(|m| i64::from(m.value_milli))
+            .sum::<i64>()
+            .saturating_neg()
+            .clamp(0, i64::from(MAX_AE_MILLI)) as i32
+    }
+
     pub fn claims(&self, country: &str) -> Option<&BTreeSet<u32>> {
         self.claims.get(country)
     }
@@ -146,6 +171,12 @@ impl DiplomacyState {
 
     pub fn add_alliance(&mut self, left: &str, right: &str) {
         self.alliances.insert(alliance_key(left, right));
+    }
+
+    pub fn alliance_cooldown_until(&self, left: &str, right: &str) -> Option<GameDate> {
+        self.alliance_cooldowns
+            .get(&alliance_key(left, right))
+            .copied()
     }
 
     pub fn allied(&self, left: &str, right: &str) -> bool {
@@ -269,25 +300,23 @@ pub(crate) fn alliance_key(left: &str, right: &str) -> Pair {
 }
 
 // JSON object keys cannot represent country pairs. Serialize ordered map entries as a list.
-mod opinion_entries {
+mod pair_entries {
     use super::*;
     use serde::{Deserializer, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(
-        opinions: &BTreeMap<Pair, Vec<OpinionModifier>>,
+    pub(super) fn serialize<S: Serializer, T: Serialize>(
+        entries: &BTreeMap<Pair, T>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(opinions)
+        serializer.collect_seq(entries)
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+    pub(super) fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
         deserializer: D,
-    ) -> Result<BTreeMap<Pair, Vec<OpinionModifier>>, D::Error> {
-        Ok(
-            Vec::<(Pair, Vec<OpinionModifier>)>::deserialize(deserializer)?
-                .into_iter()
-                .collect(),
-        )
+    ) -> Result<BTreeMap<Pair, T>, D::Error> {
+        Ok(Vec::<(Pair, T)>::deserialize(deserializer)?
+            .into_iter()
+            .collect())
     }
 }
 
@@ -330,8 +359,10 @@ pub struct DiplomaticQuote {
     pub error_code: Option<&'static str>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiplomacyError {
+    #[error(transparent)]
+    Treaty(crate::peace::TreatyError),
     #[error(transparent)]
     WarAction(crate::WarActionError),
     #[error("unknown country")]
@@ -350,6 +381,14 @@ pub enum DiplomacyError {
     SubjectRestricted,
     #[error("these countries are already allies")]
     AlreadyAllied,
+    #[error("the alliance cannot be re-formed until {until}")]
+    AllianceCooldown { until: GameDate },
+    #[error("the country does not meet the conditions to join this coalition")]
+    CoalitionIneligible,
+    #[error("the country is already in this coalition")]
+    AlreadyInCoalition,
+    #[error("the country is not in this coalition")]
+    NotInCoalition,
     #[error("these countries are not allies")]
     NotAllied,
     #[error("military access is already granted")]
@@ -372,6 +411,7 @@ impl DiplomacyError {
     pub fn error_code(&self) -> &'static str {
         match self {
             Self::WarAction(error) => error.error_code(),
+            Self::Treaty(error) => error.error_code(),
             Self::UnknownCountry => "diplomacy_unknown_country",
             Self::InvalidClaimTarget => "diplomacy_invalid_claim_target",
             Self::DuplicateClaim => "diplomacy_duplicate_claim",
@@ -380,6 +420,10 @@ impl DiplomacyError {
             Self::ReturnDateOutOfRange => "diplomacy_return_date_out_of_range",
             Self::SubjectRestricted => "diplomacy_subject_restricted",
             Self::AlreadyAllied => "diplomacy_already_allied",
+            Self::AllianceCooldown { .. } => "diplomacy_alliance_cooldown",
+            Self::CoalitionIneligible => "diplomacy_coalition_ineligible",
+            Self::AlreadyInCoalition => "diplomacy_already_in_coalition",
+            Self::NotInCoalition => "diplomacy_not_in_coalition",
             Self::NotAllied => "diplomacy_not_allied",
             Self::AlreadyHasAccess => "diplomacy_already_has_access",
             Self::NoAccess => "diplomacy_no_access",

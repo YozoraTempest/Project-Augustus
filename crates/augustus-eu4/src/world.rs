@@ -358,7 +358,8 @@ impl OpeningWorld {
         )
         .map_err(|error| Error::invalid(content.path(), error.to_string()))?
         .with_economy_rules(economy::load(content)?)
-        .with_diplomacy(diplomacy);
+        .with_diplomacy(diplomacy)
+        .with_province_regions(map.regions.province_regions());
         // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();

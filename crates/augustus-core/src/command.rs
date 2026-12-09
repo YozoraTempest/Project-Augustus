@@ -138,6 +138,22 @@ pub enum Command {
     DeclareBankruptcy {
         country: String,
     },
+    JoinCoalition {
+        country: String,
+        target: String,
+    },
+    LeaveCoalition {
+        country: String,
+        target: String,
+    },
+    MakePeaceTreaty {
+        proposer: String,
+        target: String,
+        provinces: Vec<u32>,
+        ducats_loans: u32,
+        annul_alliances: Vec<String>,
+        return_cores: Vec<(u32, String)>,
+    },
     MakePeaceWithDucats {
         proposer: String,
         target: String,
@@ -177,6 +193,16 @@ pub enum CommandError {
     Peace(#[from] PeaceError),
     #[error(transparent)]
     Economy(#[from] EconomyError),
+}
+
+impl From<crate::peace::TreatyError> for CommandError {
+    fn from(error: crate::peace::TreatyError) -> Self {
+        match error {
+            crate::peace::TreatyError::Peace(error) => Self::Peace(error),
+            crate::peace::TreatyError::NoDiplomat => Self::Diplomacy(DiplomacyError::NoDiplomat),
+            error => Self::Diplomacy(DiplomacyError::Treaty(error)),
+        }
+    }
 }
 
 impl From<WarActionError> for CommandError {
@@ -493,13 +519,53 @@ impl World {
                 self.declare_bankruptcy_observed(&country, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::JoinCoalition { country, target } => {
+                self.join_coalition(country, target, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::LeaveCoalition { country, target } => {
+                self.leave_coalition(country, target, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::MakePeaceTreaty {
+                proposer,
+                target,
+                provinces,
+                ducats_loans,
+                annul_alliances,
+                return_cores,
+            } => self
+                .make_peace_observed(
+                    &proposer,
+                    &target,
+                    crate::PeaceTerms {
+                        provinces: &provinces,
+                        ducats_loans,
+                        annul_alliances: &annul_alliances,
+                        return_cores: &return_cores,
+                    },
+                    date,
+                    sink,
+                )
+                .map(|_| CommandOutcome::Applied)
+                .map_err(CommandError::from),
             Command::MakePeaceWithDucats {
                 proposer,
                 target,
                 provinces,
                 ducats_loans,
             } => self
-                .make_peace_observed(&proposer, &target, &provinces, ducats_loans, date, sink)
+                .make_peace_observed(
+                    &proposer,
+                    &target,
+                    crate::PeaceTerms {
+                        provinces: &provinces,
+                        ducats_loans,
+                        ..Default::default()
+                    },
+                    date,
+                    sink,
+                )
                 .map(|_| CommandOutcome::Applied)
                 .map_err(CommandError::from),
             Command::MakePeace {
@@ -507,7 +573,16 @@ impl World {
                 target,
                 provinces,
             } => self
-                .make_peace_observed(&proposer, &target, &provinces, 0, date, sink)
+                .make_peace_observed(
+                    &proposer,
+                    &target,
+                    crate::PeaceTerms {
+                        provinces: &provinces,
+                        ..Default::default()
+                    },
+                    date,
+                    sink,
+                )
                 .map(|_| CommandOutcome::Applied)
                 .map_err(CommandError::from),
         }
