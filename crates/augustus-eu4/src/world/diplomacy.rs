@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 开局当天仍有效的外交关系。只记双方和关系名，不读意见或效果。
+//! 开局当天仍有效的外交关系，以及大厅展示用的标签与图标。
 
 use std::collections::BTreeMap;
 
-use augustus_core::Country;
+use augustus_core::{Country, DiplomacyState, SubjectKind};
 
 use super::{CountryPresentation, DiplomaticTie};
 use jomini::common::Date;
@@ -29,14 +29,29 @@ const NAMED_RELATIONS: &[&str] = &[
 pub(super) fn apply(
     content: &ContentRoot,
     at: Date,
-    countries: &mut BTreeMap<String, Country>,
+    countries: &BTreeMap<String, Country>,
     presentations: &mut BTreeMap<String, CountryPresentation>,
     names: &BTreeMap<String, String>,
-) -> Result<(), Error> {
+) -> Result<DiplomacyState, Error> {
+    let mut diplomacy = DiplomacyState::default();
+    for (tag, presentation) in presentations.iter() {
+        for tie in &presentation.diplomacy {
+            if tag != &tie.other
+                && countries.contains_key(tag)
+                && countries.contains_key(&tie.other)
+            {
+                match tie.label.as_str() {
+                    "historical_friend" => diplomacy.add_historical_friend(tag, &tie.other),
+                    "historical_rival" => diplomacy.add_historical_rival(tag, &tie.other),
+                    _ => {}
+                }
+            }
+        }
+    }
     let files = match content.text_files("history/diplomacy") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(());
+            return Ok(diplomacy);
         }
         Err(error) => return Err(error),
     };
@@ -79,29 +94,54 @@ pub(super) fn apply(
             if !active(start, end, at) {
                 continue;
             }
+            if first == second
+                || !countries.contains_key(&first)
+                || !countries.contains_key(&second)
+            {
+                continue;
+            }
+            match (kind.as_str(), subject_type.as_deref()) {
+                ("alliance", _) => diplomacy.add_alliance(&first, &second),
+                ("vassal", _) | ("dependency", Some("appanage")) => {
+                    diplomacy.add_subject(&first, &second, SubjectKind::Vassal);
+                }
+                ("march", _) => diplomacy.add_subject(&first, &second, SubjectKind::March),
+                ("union", _) => diplomacy.add_subject(&first, &second, SubjectKind::PersonalUnion),
+                ("historical_friend", _) => diplomacy.add_historical_friend(&first, &second),
+                ("historical_rival", _) => diplomacy.add_historical_rival(&first, &second),
+                _ => {}
+            }
             let (first_label, second_label) = labels(&kind, subject_type.as_deref());
             let (first_icon, second_icon) = icons(&kind, subject_type.as_deref());
-            let allied_or_subject = matches!(kind.as_str(), "alliance" | "vassal" | "march" | "union" | "dependency");
-            push(
-                &mut from_files,
-                countries,
-                &first,
-                first_label,
-                first_icon,
-                allied_or_subject,
-                &second,
-                relation_tip(names, &kind, subject_type.as_deref(), &first, &second, true),
+            let presentation_only_subject =
+                kind == "dependency" && subject_type.as_deref() != Some("appanage");
+            let allied_or_subject = matches!(
+                kind.as_str(),
+                "alliance" | "vassal" | "march" | "union" | "dependency"
             );
-            push(
-                &mut from_files,
-                countries,
-                &second,
-                second_label,
-                second_icon,
-                allied_or_subject,
-                &first,
-                relation_tip(names, &kind, subject_type.as_deref(), &first, &second, false),
-            );
+            for (tag, other, label, icon, forward) in [
+                (&first, &second, first_label, first_icon, true),
+                (&second, &first, second_label, second_icon, false),
+            ] {
+                from_files
+                    .entry(tag.clone())
+                    .or_default()
+                    .push(DiplomaticTie {
+                        label,
+                        icon: icon.to_owned(),
+                        other: other.clone(),
+                        allied_or_subject,
+                        presentation_only_subject,
+                        tooltip: relation_tip(
+                            names,
+                            &kind,
+                            subject_type.as_deref(),
+                            &first,
+                            &second,
+                            forward,
+                        ),
+                    });
+            }
         }
     }
     for (tag, mut ties) in from_files {
@@ -110,35 +150,17 @@ pub(super) fn apply(
             presentation.diplomacy = ties;
         }
     }
-    Ok(())
+    Ok(diplomacy)
 }
 
-fn push(
-    found: &mut BTreeMap<String, Vec<DiplomaticTie>>,
-    countries: &BTreeMap<String, Country>,
-    tag: &str,
-    label: String,
-    icon: &str,
-    allied_or_subject: bool,
-    other: &str,
-    tooltip: Option<String>,
-) {
-    if tag == other || !countries.contains_key(tag) || !countries.contains_key(other) {
-        return;
-    }
-    found
-        .entry(tag.to_owned())
-        .or_default()
-        .push(DiplomaticTie {
-            allied_or_subject,
-            label,
-            tooltip,
-            other: other.to_owned(),
-            icon: icon.to_owned(),
-        });
-}
-
-fn relation_tip(names: &BTreeMap<String, String>, kind: &str, subject_type: Option<&str>, first: &str, second: &str, from_first: bool) -> Option<String> {
+fn relation_tip(
+    names: &BTreeMap<String, String>,
+    kind: &str,
+    subject_type: Option<&str>,
+    first: &str,
+    second: &str,
+    from_first: bool,
+) -> Option<String> {
     let first = names.get(first).map(String::as_str).unwrap_or(first);
     let second = names.get(second).map(String::as_str).unwrap_or(second);
     let other = if from_first { second } else { first };
@@ -155,8 +177,13 @@ fn relation_tip(names: &BTreeMap<String, String>, kind: &str, subject_type: Opti
     if let Some(subject) = subject {
         text = text.replace("$SUBJECTTYPE$", names.get(&format!("{subject}_title"))?);
     }
-    Some(text.replace("$SUBJECT$", second).replace("$OVERLORD$", first)
-        .replace("$NAME$", other).replace("$ENEMY$", second).replace("$COUNTRY$", first))
+    Some(
+        text.replace("$SUBJECT$", second)
+            .replace("$OVERLORD$", first)
+            .replace("$NAME$", other)
+            .replace("$ENEMY$", second)
+            .replace("$COUNTRY$", first),
+    )
 }
 
 fn icons(kind: &str, subject_type: Option<&str>) -> (&'static str, &'static str) {
@@ -233,7 +260,7 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use augustus_core::Country;
+    use augustus_core::{Country, SubjectKind};
 
     use crate::content::ContentRoot;
 
@@ -256,11 +283,18 @@ mod tests {
                 alliance = { first = FRA second = CAS start_date = 1444.1.1 end_date = 1450.1.1 }
                 royal_marriage = { first = FRA second = CAS start_date = 1440.1.1 end_date = 1444.11.11 }
                 vassal = { first = TUR second = WAL start_date = 1440.1.1 end_date = 1443.1.1 }
+                march = { first = AAA second = BBB start_date = 1444.11.11 }
+                union = { first = AAA second = CCC start_date = 1444.1.1 }
+                dependency = { subject_type = appanage first = AAA second = DDD start_date = 1444.1.1 }
                 dependency = { subject_type = tributary_state first = MNG second = DAI start_date = 1444.1.1 end_date = 1500.1.1 }
             "#,
         )
         .unwrap();
-        let mut countries = BTreeMap::from([
+        let countries = BTreeMap::from([
+            ("AAA".to_owned(), Country::new("AAA")),
+            ("BBB".to_owned(), Country::new("BBB")),
+            ("CCC".to_owned(), Country::new("CCC")),
+            ("DDD".to_owned(), Country::new("DDD")),
             ("TUR".to_owned(), Country::new("TUR")),
             ("RAG".to_owned(), Country::new("RAG")),
             ("FRA".to_owned(), Country::new("FRA")),
@@ -274,15 +308,19 @@ mod tests {
             .cloned()
             .map(|tag| (tag, CountryPresentation::default()))
             .collect();
-        apply(
+        let diplomacy = apply(
             &ContentRoot::new(&root),
             jomini::common::Date::from_ymd(1444, 11, 11),
-            &mut countries,
+            &countries,
             &mut presentations,
             &BTreeMap::from([
-                ("TAG_IS_LESSER_SUBJECT".into(), "$SUBJECT$ is a $SUBJECTTYPE$ of $OVERLORD$.".into()),
+                (
+                    "TAG_IS_LESSER_SUBJECT".into(),
+                    "$SUBJECT$ is a $SUBJECTTYPE$ of $OVERLORD$.".into(),
+                ),
                 ("tributary_state_title".into(), "Tributary State".into()),
-                ("MNG".into(), "Ming".into()), ("DAI".into(), "Dai Viet".into()),
+                ("MNG".into(), "Ming".into()),
+                ("DAI".into(), "Dai Viet".into()),
             ]),
         )
         .unwrap();
@@ -320,8 +358,23 @@ mod tests {
             "DEFAULT_OVERLORD"
         );
         for tag in ["MNG", "DAI"] {
-            assert_eq!(presentations[tag].diplomacy[0].tooltip.as_deref(), Some("Dai Viet is a Tributary State of Ming."));
+            assert_eq!(
+                presentations[tag].diplomacy[0].tooltip.as_deref(),
+                Some("Dai Viet is a Tributary State of Ming.")
+            );
         }
         assert!(presentations.get("WAL").unwrap().diplomacy.is_empty());
+        assert!(diplomacy.allied("CAS", "FRA"));
+        assert!(diplomacy.subject("WAL").is_none());
+        assert!(diplomacy.subject("DAI").is_none());
+        for (subject, kind) in [
+            ("BBB", SubjectKind::March),
+            ("CCC", SubjectKind::PersonalUnion),
+            ("DDD", SubjectKind::Vassal),
+        ] {
+            let relation = diplomacy.subject(subject).unwrap();
+            assert_eq!(relation.overlord, "AAA");
+            assert_eq!(relation.kind, kind);
+        }
     }
 }

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::Money;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ModifierKey {
     LocalTaxModifier,
     GlobalTaxModifier,
@@ -22,14 +24,16 @@ pub enum ModifierKey {
     LandForcelimitFlat,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ModifierScope {
     Global,
     Country,
     Province,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
     BaseRule,
     Building { id: String },
@@ -45,7 +49,8 @@ pub enum ModifierSource {
     WarStatus,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ModifierValue {
     /// Add directly to the base quantity.
     Flat(Money),
@@ -53,7 +58,7 @@ pub enum ModifierValue {
     Permille(i64),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct ModifierEntry {
     pub scope: ModifierScope,
     pub source: ModifierSource,
@@ -88,7 +93,14 @@ impl ModifierAccumulator {
         for entry in &entries {
             match entry.value {
                 ModifierValue::Flat(value) => flat_total += value,
-                ModifierValue::Permille(value) => permille_total += i128::from(value),
+                ModifierValue::Permille(value) => {
+                    permille_total += i128::from(value);
+                    // Legacy monument data uses source-ordered i32 saturation.
+                    if key == ModifierKey::GarrisonSizeModifier {
+                        permille_total =
+                            permille_total.clamp(i128::from(i32::MIN), i128::from(i32::MAX));
+                    }
+                }
             }
         }
         ModifierBreakdown {
@@ -100,7 +112,7 @@ impl ModifierAccumulator {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ModifierBreakdown {
     pub key: Option<ModifierKey>,
     pub flat_total: Money,
@@ -109,6 +121,15 @@ pub struct ModifierBreakdown {
 }
 
 impl ModifierBreakdown {
+    /// Build a rate modifier without allocating diagnostic source entries.
+    pub(crate) fn rate(flat_total: Money, permille_total: i64) -> Self {
+        Self {
+            flat_total,
+            permille_total,
+            ..Self::default()
+        }
+    }
+
     pub fn factor_with_floor(&self, min_factor: Money) -> Money {
         (Money::ONE + Money::new(self.permille_total, 3)).max(min_factor)
     }

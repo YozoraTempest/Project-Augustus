@@ -6,17 +6,24 @@ mod building;
 mod combat;
 mod command;
 mod country;
+pub mod debug;
+mod diplomacy;
+mod dirty;
 mod economy;
+pub mod events;
 mod loan;
 mod manpower;
 mod military;
+mod modifier;
 mod movement;
 mod organization;
 mod peace;
+mod politics;
 mod province;
 mod save;
 mod simulation;
 mod time;
+mod timed_task;
 mod war;
 mod world;
 
@@ -29,17 +36,33 @@ pub use combat::{
 pub use country::{Country, CourtPerson};
 
 pub use command::{Command, CommandError, CommandOutcome};
+pub use diplomacy::{
+    AcceptanceFactor, AcceptanceReason, BASE_DIPLOMATS, BASE_RELATION_SLOTS, DIPLOMAT_RETURN_DAYS,
+    DiplomacyError, DiplomacyState, DiplomatPool, DiplomatTask, DiplomaticAction, DiplomaticQuote,
+    OpinionModifier, OpinionModifierKind, SubjectKind, SubjectRelation,
+};
+pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};
+pub use events::{EventKind, EventSink, EventType, SimulationEvent};
 pub use loan::{BankruptcyState, EconomyError, EconomyRules, Loan};
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{
     Army, MilitaryRules, MilitaryState, REGIMENT_STRENGTH, Recruitment, RecruitmentError,
     RecruitmentQuote, RecruitmentRefund, Regiment, UnitKind,
 };
+pub use modifier::{
+    ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
+    ModifierSource, ModifierValue,
+};
 pub use movement::{ArmyMovement, LandConnection, MovementError, MovementLeg};
 pub use organization::{ArmyDisbandQuote, ArmyOrganizationError};
 pub use peace::{
-    PeaceError, PeaceQuote, PeaceSheet, ProvinceCost, WarScoreView, format_warscore_milli,
+    PeaceError, PeaceQuote, PeaceSheet, PeaceTerms, ProvinceCost, TreatyError, WarScoreView,
+    format_warscore_milli,
+};
+pub use politics::{
+    AutonomyAction, Coring, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, MonarchPowerKind,
+    MonarchPowerPool, NON_CORE_AUTONOMY_MILLI, PoliticsError, PoliticsRules,
 };
 pub use province::{
     Development, OCCUPATION_PHASE_DAYS, OccupationProgress, Province, ProvinceKind, SiegeProgress,
@@ -47,13 +70,18 @@ pub use province::{
 };
 pub use rust_decimal::Decimal as Money;
 pub use save::{
-    RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, SaveEnvelope, SaveError,
-    SavedGame,
+    MIN_SUPPORTED_SAVE_SCHEMA_VERSION, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec,
+    SaveCodecError, SaveEnvelope, SaveError, SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
 pub use time::{GameClock, GameDate, GameSpeed};
+pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
 pub(crate) use war::WarState;
-pub use war::{BattleScore, Truce, War, WarError, WarStatus};
+pub use war::{
+    BattleScore, CasusBelli, Truce, War, WarActionError, WarError, WarParticipant, WarRole,
+    WarSide, WarStatus,
+};
 pub use world::{
-    ArmyChoice, PeaceChoice, RecruitChoice, SupplyForecast, WarAiDecision, World, WorldError,
+    ArmyChoice, PeaceAiAction, PeaceAiDecision, PeaceChoice, RecruitChoice, SupplyForecast,
+    WarAiDecision, World, WorldError,
 };

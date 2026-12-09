@@ -2,163 +2,141 @@
 class_name TopbarBinder
 extends Control
 
-const UI_RUNTIME_SCRIPT := preload("res://ui/runtime/ui_runtime.gd")
-const DEBT := Color(0.86, 0.28, 0.24)
+const TOOLTIPS := {
+	"treasury": {"id": "finance.treasury", "scope": "player"},
+	"manpower": {"id": "country.manpower", "scope": "player"},
+	"adm": {"id": "country.power.adm", "scope": "player"},
+	"dip": {"id": "country.power.dip", "scope": "player"},
+	"mil": {"id": "country.power.mil", "scope": "player"},
+	"stability": {"id": "country.stability", "scope": "player"},
+}
+const BINDINGS := {
+	"treasury": {"aliases": ["text_gold"], "text": "finances.treasury", "tooltip_ref": TOOLTIPS.treasury,
+		"color": {"if_true": "finances.treasury_negative", "true": "debt", "false": "positive"}},
+	"monthly_balance": {"aliases": ["text_monthly_balance"], "text": "finances.monthly_balance",
+		"tooltip_ref": TOOLTIPS.treasury,
+		"color": {"if_true": "finances.balance_negative", "true": "debt", "false": "positive"}},
+	"monthly_tax": {"text": "finances.monthly_tax"},
+	"army_maintenance": {"text": "finances.army_maintenance"},
+	"treasury_icon": {"aliases": ["icon_gold"], "tooltip_ref": TOOLTIPS.treasury,
+		"sprite_frame": {"frame_if": "finances.treasury_negative", "true": 2, "false": 1}},
+	"monthly_balance_icon": {"sprite_frame": {"frame_if": "finances.balance_negative", "true": 2, "false": 1}},
+	"manpower": {"aliases": ["text_manpower"], "text": "manpower.available", "tooltip_ref": TOOLTIPS.manpower},
+	"admin_power": {"aliases": ["text_ADM"], "text": "politics.adm", "tooltip_ref": TOOLTIPS.adm},
+	"diplomatic_power": {"aliases": ["text_DIP"], "text": "politics.dip", "tooltip_ref": TOOLTIPS.dip},
+	"military_power": {"aliases": ["text_MIL"], "text": "politics.mil", "tooltip_ref": TOOLTIPS.mil},
+	"stability": {"aliases": ["text_stability"], "text": "politics.stability", "tooltip_ref": TOOLTIPS.stability},
+	"boost_stability": {"button_text": {"value": "提升稳定度"}, "tooltip_ref": TOOLTIPS.stability},
+	"open_economy": {"button_text": {"value": "财政"}, "disabled": {"path": "finances.treasury", "predicate": "eq", "operand": null}},
+}
+const ACTIONS := {
+	"boost_stability": {"trigger": "click", "command": "boost_stability",
+		"disabled": {"not": "politics.can_boost_stability"}, "feedback_channel": "topbar"},
+	"open_economy": {"trigger": "click", "command": "open_economy", "feedback_channel": "topbar"},
+}
+const CAPTIONS := {"treasury": "国库", "monthly_balance": "月净收支", "manpower": "人力",
+	"admin_power": "行政", "diplomatic_power": "外交", "military_power": "军事", "stability": "稳定度"}
 
 var runtime: UiRuntime
 var view: UiView
-var _directory := ""
-var _fallback_finance: Label
-var _fallback_manpower: Label
-var _fallback_panel: PanelContainer
-var _speed_controls: SpeedControlsBinder
+var _toggle_economy: Callable
+var _feedback_id: int
 
 
-func setup(directory: String) -> void:
-	_directory = directory
-	_speed_controls = get_node_or_null("SpeedControlsBinder") as SpeedControlsBinder
-	if GameSession.backend == null or GameSession.assets == null or directory.is_empty():
-		_build_fallback()
-		_setup_speed_controls()
+func setup(directory: String, toggle_economy: Callable = Callable()) -> void:
+	if view != null:
 		return
-	runtime = UI_RUNTIME_SCRIPT.new()
-	runtime.mouse_filter = Control.MOUSE_FILTER_PASS
-	runtime.size = Vector2(748, 108)
+	_toggle_economy = toggle_economy
+	runtime = UiRuntime.new()
 	add_child(runtime)
-	if not runtime.open(directory, "interface/topbar.gui", GameSession.assets) or not _show_window():
-		runtime.queue_free()
-		runtime = null
-		_build_fallback()
-	else:
-		view = runtime.view
-		_bind_named_controls()
-	_setup_speed_controls()
-	if not GameSession.clock_changed.is_connected(_refresh):
-		GameSession.clock_changed.connect(_refresh)
-	if not GameSession.world_changed.is_connected(_refresh):
-		GameSession.world_changed.connect(_refresh)
-	_refresh()
+	var original := _open_original(directory)
+	var speed_controls := get_node_or_null("SpeedControlsBinder") as SpeedControlsBinder
+	if speed_controls != null:
+		speed_controls.setup(runtime, runtime.view if original else null)
+	var bindings := BINDINGS.duplicate()
+	var rows: Array = []
+	for name: String in CAPTIONS:
+		if not original or runtime.view.get_control_any(_names(name)) == null:
+			if original:
+				runtime.diagnostics.missing_control(name)
+			rows.append(UiSpec.row("", {"gap": 4}, [UiSpec.text("", {"text": CAPTIONS[name]}), UiSpec.text(name)]))
+	var buttons: Array = []
+	for name: String in ACTIONS:
+		if not original or not runtime.view.get_control(name) is BaseButton:
+			if original:
+				runtime.diagnostics.missing_control(name)
+			buttons.append(UiSpec.button(name))
+	if not original:
+		for name in ["monthly_tax", "army_maintenance", "treasury_icon", "monthly_balance_icon"]:
+			bindings.erase(name)
+		_open_slots(runtime, rows, buttons)
+	elif not rows.is_empty() or not buttons.is_empty():
+		var supplement := UiRuntime.new()
+		runtime.view.root.add_child(supplement)
+		_open_slots(supplement, rows, buttons)
+		# The mounted EU4 root spans the map. Lay out the extra row below the visible HUD, not below that root.
+		supplement.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		var summary := supplement.find_named("topbar_summary")
+		supplement.position.y = size.y
+		var fit_summary := func() -> void:
+			custom_minimum_size.y = supplement.position.y + summary.get_combined_minimum_size().y
+		summary.minimum_size_changed.connect(fit_summary)
+		fit_summary.call()
+	for name in ["text_prestige", "text_merchants", "text_sailors", "text_diplomats", "text_missionaries"]:
+		if runtime.view.has_control(name):
+			runtime.view.set_text(name, "—")
+			runtime.view.set_tooltip(name, "M2 待接入")
+	view = runtime.view
+	var context := GameSession.ui_root_context.create_child("topbar")
+	runtime.attach_context(context)
+	for slice in ["finances", "manpower", "politics"]:
+		context.subscribe(slice, "player")
+	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": ACTIONS}, context, _dispatch)
+	_feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_error)
 
 
-func _show_window() -> bool:
-	if runtime == null or runtime.view == null:
-		return false
-	for window_name in ["topbar", "augustus_topbar"]:
-		if runtime.view.has_control(window_name):
-			runtime.show_window(window_name)
-			return true
+func _exit_tree() -> void:
+	GameSession.ui_feedback_bus.unregister_consumer("topbar", _feedback_id)
+
+
+func _open_original(directory: String) -> bool:
+	if runtime.open(directory, "interface/topbar.gui", GameSession.assets):
+		for name in ["topbar", "augustus_topbar"]:
+			if runtime.view.has_control(name):
+				runtime.show_window(name)
+				return true
+		runtime.diagnostics.missing_control("topbar")
 	return false
 
 
-func _setup_speed_controls() -> void:
-	if _speed_controls != null:
-		_speed_controls.setup(runtime, view)
+func _open_slots(target: UiRuntime, rows: Array, buttons: Array) -> void:
+	target.open_spec(UiSpec.document("m1.topbar", [UiSpec.panel("topbar_summary", {"gap": 4}, [
+		UiSpec.row("resources", {"gap": 8}, rows), UiSpec.row("actions", {"gap": 6}, buttons),
+		UiSpec.text("topbar_error"),
+	])]), GameSession.ui_font_cache)
 
 
-func _bind_named_controls() -> void:
-	for name in ["admin_power", "text_ADM", "diplomatic_power", "text_DIP", "military_power", "text_MIL", "text_stability", "text_prestige", "text_merchants", "text_sailors", "text_diplomats", "text_missionaries"]:
-		if view.has_control(name):
-			view.set_text(name, "—")
-			view.set_tooltip(name, "M1/M2 待接入")
-			view.set_visible(name, true)
+func _names(name: String) -> Array[String]:
+	return Array(BINDINGS[name].get("aliases", []) + [name], TYPE_STRING, "", null)
 
 
-func _refresh() -> void:
-	var country := GameSession.get_player_country()
-	if country.is_empty() or GameSession.backend == null:
-		if _fallback_finance != null:
-			_fallback_finance.text = "国库：—"
-		if _fallback_manpower != null:
-			_fallback_manpower.text = "人力：—"
+func _dispatch(command: String, args: Dictionary) -> Dictionary:
+	if view.has_control("topbar_error"):
+		view.set_text("topbar_error", "")
+	if command == "open_economy":
+		if _toggle_economy.is_valid():
+			_toggle_economy.call()
+		return {"ok": true}
+	return GameSession.dispatch_command(command, args)
+
+
+func _show_error(_code: String, message: String) -> void:
+	if view.has_control("topbar_error"):
+		view.set_text("topbar_error", message)
 		return
-	var finances: Dictionary = GameSession.backend.get_country_finances(country)
-	var manpower: Dictionary = GameSession.backend.get_country_manpower(country)
-	var treasury := _value(finances, "treasury")
-	var negative := bool(finances.get("treasury_negative", false))
-	var finance_tooltip := _finance_tooltip(finances)
-	_set_text(["text_gold", "treasury"], treasury, DEBT if negative else Color.WHITE)
-	_set_tooltip(["text_gold", "treasury"], finance_tooltip)
-	_set_sprite_frame(["icon_gold", "treasury_icon"], 2 if negative else 1)
-	_set_tooltip(["icon_gold", "treasury_icon"], finance_tooltip)
-	var available := _value(manpower, "available")
-	var manpower_tooltip := "可用人力：%s\n人力上限：%s\n每月恢复：+%s" % [available, _value(manpower, "capacity"), _value(manpower, "monthly_recovery")]
-	_set_text(["text_manpower", "manpower"], available, Color.WHITE)
-	_set_tooltip(["text_manpower", "manpower"], manpower_tooltip)
-	if _fallback_finance != null:
-		_fallback_finance.text = "国库：%s" % treasury
-		_fallback_finance.tooltip_text = finance_tooltip
-	if _fallback_manpower != null:
-		_fallback_manpower.text = "人力：%s / %s" % [available, _value(manpower, "capacity")]
-		_fallback_manpower.tooltip_text = manpower_tooltip
-
-
-func _finance_tooltip(finances: Dictionary) -> String:
-	return "国库：%s\n月度税收：+%s\n基础军费：-%s\n超额军费：-%s\n月度净收支：%s\n最近月结：%s\n最近结算明细：税收 +%s，基础军费 -%s，超额军费 -%s，净收支 %s\n结算日期：%s" % [
-		_value(finances, "treasury"),
-		_value(finances, "monthly_tax"),
-		_value(finances, "base_army_maintenance"),
-		_value(finances, "excess_army_maintenance"),
-		_value(finances, "monthly_balance"),
-		_value(finances, "last_settlement_month"),
-		_value(finances, "last_tax"),
-		_value(finances, "last_base_maintenance"),
-		_value(finances, "last_excess_maintenance"),
-		_value(finances, "last_balance"),
-		_value(finances, "last_settlement_date"),
-	]
-
-
-func _value(values: Dictionary, key: String) -> String:
-	var value: Variant = values.get(key, null)
-	return "—" if value == null else str(value)
-
-
-func _set_text(names: Array, text: String, color: Color = Color.TRANSPARENT) -> void:
-	if view == null:
-		return
-	for name: String in names:
-		if view.has_control(name):
-			view.set_text(name, text, color)
-			return
-
-
-func _set_tooltip(names: Array, text: String) -> void:
-	if view == null:
-		return
-	for name: String in names:
-		if view.has_control(name):
-			view.set_tooltip(name, text)
-			return
-
-
-func _set_sprite_frame(names: Array, frame: int) -> void:
-	if view == null:
-		return
-	for name: String in names:
-		if view.has_control(name):
-			view.set_sprite_frame(name, frame)
-
-
-func _build_fallback() -> void:
-	if _fallback_panel != null:
-		return
-	_fallback_panel = PanelContainer.new()
-	_fallback_panel.custom_minimum_size = Vector2(748, 72)
-	add_child(_fallback_panel)
-	var rows := VBoxContainer.new()
-	rows.add_theme_constant_override("separation", 4)
-	_fallback_panel.add_child(rows)
-	var finance_row := HBoxContainer.new()
-	finance_row.add_theme_constant_override("separation", 18)
-	rows.add_child(finance_row)
-	_fallback_finance = Label.new()
-	_fallback_finance.text = "国库：—"
-	_fallback_finance.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	finance_row.add_child(_fallback_finance)
-	_fallback_manpower = Label.new()
-	_fallback_manpower.text = "人力：—"
-	finance_row.add_child(_fallback_manpower)
-	var note := Label.new()
-	note.text = "顶栏资产不可用，已切换为最小状态条"
-	note.tooltip_text = "缺少 EU4 安装目录或界面资源"
-	rows.add_child(note)
+	var dialog := AcceptDialog.new()
+	dialog.dialog_text = message
+	add_child(dialog)
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	dialog.popup_centered()

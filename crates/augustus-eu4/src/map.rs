@@ -4,15 +4,10 @@
 
 mod adjacency;
 mod anchors;
-<<<<<<< Updated upstream
-mod lettering;
-mod lakes;
-=======
 mod contact_cache;
 mod lakes;
 mod lettering;
 pub(crate) mod regions;
->>>>>>> Stashed changes
 pub mod seasons;
 pub mod settlements;
 pub use indexed::IndexedBitmap;
@@ -50,6 +45,8 @@ pub struct MapSummary {
     pub unassigned_pixels: usize,
 }
 
+type InkCacheKey = (Vec<u32>, u32, Option<u32>, String);
+
 #[derive(Debug)]
 pub struct ProvinceMap {
     summary: MapSummary,
@@ -60,7 +57,7 @@ pub struct ProvinceMap {
     pixels: Vec<u32>,
     ink_bounds: Vec<[i32; 4]>,
     ink_straits: lettering::InkStraits,
-    ink_cache: std::sync::Mutex<BTreeMap<(Vec<u32>, u32, Option<u32>, String), InkPath>>,
+    ink_cache: std::sync::Mutex<BTreeMap<InkCacheKey, InkPath>>,
     nearby: Vec<(u32, u32, i32)>,
     sea_crossings: BTreeSet<(u32, u32)>,
     pub(crate) regions: regions::LabelRegions,

@@ -5,7 +5,6 @@ const MAIN_MENU := "res://scenes/main_menu/main_menu.tscn"
 const LAUNCHER := "res://scenes/launcher/launcher.tscn"
 const COUNTRY_SELECT := "res://scenes/country_select/country_select.tscn"
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
-const SESSION_TOPBAR := preload("res://scenes/game/session_topbar.gd")
 
 @onready var map_view: ProvinceMapView = %MapView
 @onready var info_panel: ProvinceInfoPanel = %InfoPanel
@@ -25,7 +24,8 @@ const SESSION_TOPBAR := preload("res://scenes/game/session_topbar.gd")
 @onready var peace_dialog: Window = $PeaceDialog
 
 var backend: AugustusSession
-var _session_topbar: Control
+@onready var _topbar_binder: TopbarBinder = %TopbarBinder
+@onready var _economy_view_binder: EconomyViewBinder = %EconomyViewBinder
 var _refresh_queued := false
 
 
@@ -68,31 +68,34 @@ func _ready() -> void:
 	map_view.show_map(backend, GameSession.renderer)
 	map_view.set_mode(MapMode.Type.PROVINCE)
 	map_view.set_projection(GameSession.map_projection)
-	_session_topbar = SESSION_TOPBAR.new()
-	add_child(_session_topbar)
-	_session_topbar.setup(str(backend.get_game_directory()))
-	resized.connect(_layout_session_topbar)
-	_layout_session_topbar()
+	var directory := str(backend.get_game_directory())
+	_economy_view_binder.setup(directory)
+	_topbar_binder.setup(directory, _economy_view_binder.toggle)
+	info_panel.setup_ui(str(backend.get_game_directory()))
+	resized.connect(_layout_topbar_binder)
+	_topbar_binder.resized.connect(_layout_topbar_binder)
+	_layout_topbar_binder()
 	var modes := ProvinceMapView.add_surface_modes($TopBar/Top/Header, str(backend.get_game_directory()), map_view)
 	modes.alignment = BoxContainer.ALIGNMENT_CENTER
 	_refresh_projection()
-	var player_info := backend.get_country_info(GameSession.get_player_country())
-	player_country_label.text = "玩家国家：" + str(player_info.name)
+	_update_player_label()
+
+
+func _update_player_label() -> void:
+	var country := GameSession.get_player_country()
+	var player_info := backend.get_country_info(country)
+	player_country_label.text = "观战模式" if country.is_empty() else "玩家国家：" + str(player_info.get("name", country))
 	player_country_label.tooltip_text = player_country_label.text
 
 
-func _layout_session_topbar() -> void:
-	if _session_topbar == null:
+func _layout_topbar_binder() -> void:
+	if _topbar_binder == null:
 		return
-	# 顶栏保持 topbar.gui 的原始像素，不按窗口宽度放大。
-	_session_topbar.scale = Vector2.ONE
-	_session_topbar.position = Vector2.ZERO
-	var bar_height := _session_topbar.size.y
-	if bar_height < 1.0:
-		bar_height = 160.0
+	_topbar_binder.scale = Vector2.ONE
+	var bar_height := maxf(_topbar_binder.size.y, 108.0)
 	var panel_height := 232.0
-	$TopBar.offset_top = bar_height + 8.0
-	$TopBar.offset_bottom = bar_height + 8.0 + panel_height
+	$TopBar.offset_top = bar_height + 24.0
+	$TopBar.offset_bottom = bar_height + 24.0 + panel_height
 
 
 func _return_to_menu() -> void:
@@ -148,8 +151,8 @@ func _queue_world_refresh() -> void:
 
 func _flush_world_refresh() -> void:
 	if _refresh_queued and is_inside_tree():
+		_update_player_label()
 		_refresh_selection(false)
-
 
 func _refresh_selection(select_tab: bool = true) -> void:
 	var world_changed := _refresh_queued or not select_tab
@@ -283,8 +286,8 @@ func _open_peace_dialog(tag: String) -> void:
 		info_panel.show_war_error(error)
 
 
-func _make_peace(tag: String, provinces: PackedInt64Array) -> void:
-	var error := GameSession.make_peace(tag, provinces)
+func _make_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int) -> void:
+	var error := GameSession.make_peace(tag, provinces, ducats_loans)
 	_refresh_selection(false)
 	info_panel.tabs.current_tab = 1
 	if not error.is_empty():

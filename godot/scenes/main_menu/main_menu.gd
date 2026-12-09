@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
-# 局内欧陆菜单。安装目录和扫描留在启动器。画面从已配置的欧陆目录读取，不把贴图放进仓库。
+# 局内欧陆菜单。安装目录和扫描留在启动器。画面从已配置的欧陆目录读取，贴图和声音仍由资产桥接提供。
 const COUNTRY_SELECT := "res://scenes/country_select/country_select.tscn"
 const LOAD_SCENE := preload("res://scenes/launcher/opening_load.tscn")
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
-const GUI_FILE := preload("res://ui/eu4/eu4_gui_file.gd")
+const GUI_FILE := preload("res://ui/runtime/ui_runtime.gd")
 const MAP_SCENE := preload("res://scenes/map/province_map_view.tscn")
 const EUROPE := Vector2(2958.0, 529.0)
 const START_SPAN := 677.0
@@ -19,16 +19,12 @@ const ACTIVE_BUTTONS := ["single_player_button", "settings_button", "exit_button
 @onready var status_label: Label = %Status
 
 var _loading := false
+var _gui: UiRuntime
 var _layout: Control
 var _map_view: ProvinceMapView
-var _gui
 var _moving: Array[Control] = []
 var _offsets: Array[float] = []
 var _entry := 0.0
-<<<<<<< Updated upstream
-var _click := AudioStreamPlayer.new()
-=======
->>>>>>> Stashed changes
 
 
 func _ready() -> void:
@@ -93,47 +89,25 @@ func _dress_from_eu4() -> void:
 	var directory := GameSession.game_directory.strip_edges()
 	if directory.is_empty():
 		directory = AppSettings.eu4_directory.strip_edges()
-	if directory.is_empty() or not DirAccess.dir_exists_absolute(directory):
+	if directory.is_empty() or not DirAccess.dir_exists_absolute(directory) or GameSession.assets == null:
 		return
-	var gui = GUI_FILE.new()
-	host.add_child(gui)
-	if not gui.open(directory, "interface/frontend.gui", GameSession.assets, true):
+	_gui = GUI_FILE.new()
+	_gui.responsive = true
+	host.add_child(_gui)
+	if not _gui.open(directory, "interface/frontend.gui", GameSession.assets):
+		_gui.queue_free()
+		_gui = null
 		return
-	gui.show_window("mainmenu")
-	# 没有新内容时整张卡片不画。主菜单该显示的底栏和社交按钮留在文件坐标上。
-	gui.set_named_visible("new_content", false)
-	_gui = gui
-	_layout = gui.focus as Control
-	if _layout == null:
+	_gui.show_window("mainmenu")
+	_gui.set_named_visible("new_content", false)
+	_layout = _gui.focus
+	if _layout == null or _gui.view == null:
 		return
 	for panel_name in ["mainmenu_panel_bottom", "PersistentSocialButtons"]:
-		var panel := gui.find_named(panel_name) as Control
-		if panel:
+		var panel := _gui.find_named(panel_name) as Control
+		if panel != null:
 			_moving.append(panel)
 			_offsets.append(panel.offset_top)
-<<<<<<< Updated upstream
-	_fill_social(gui)
-	var version := gui.find_named("version_label") as RichTextLabel
-	var settings := directory.path_join("launcher-settings.json")
-	if version != null and FileAccess.file_exists(settings):
-		var info: Variant = JSON.parse_string(FileAccess.get_file_as_string(settings))
-		if info is Dictionary and info.has("rawVersion"):
-			version.text = "EU4 " + str(info.rawVersion)
-	var empty := gui.find_named("continue_container") as Control
-	if empty:
-		for child in empty.get_children():
-			if child is RichTextLabel and child.get_meta("eu4_name", "") == "text":
-				child.text = str(GameSession.assets.localise_eu4("FE_CONTINUE"))
-				if child.text.is_empty() or child.text == "FE_CONTINUE":
-					child.text = "Continue"
-				child.modulate = Color(0.63, 0.63, 0.63)
-	var click_path := directory.path_join("sound/general_button_click.wav")
-	if FileAccess.file_exists(click_path):
-		_click.stream = AudioStreamWAV.load_from_file(click_path)
-	_click.volume_db = -12.0
-	add_child(_click)
-	_wire_menu(_layout)
-=======
 	_fill_social(directory)
 	_fill_version(directory)
 	_fill_continue()
@@ -162,7 +136,6 @@ func _fill_continue() -> void:
 			var text := str(GameSession.assets.localise_eu4("FE_CONTINUE"))
 			(child as RichTextLabel).text = "Continue" if text.is_empty() or text == "FE_CONTINUE" else text
 			(child as RichTextLabel).modulate = Color(0.63, 0.63, 0.63)
->>>>>>> Stashed changes
 
 
 func _show_menu_map() -> void:
@@ -175,11 +148,8 @@ func _show_menu_map() -> void:
 	move_child(_map_view, 0)
 	_map_view.surface_terrain = true
 	_map_view.present_for_country_pick()
-<<<<<<< Updated upstream
-=======
 	_map_view.show_map(GameSession.session, GameSession.renderer)
 	_map_view.frame_frontend_camera.call_deferred(EUROPE, START_SPAN)
->>>>>>> Stashed changes
 
 
 func _set_entry(progress: float) -> void:
@@ -187,24 +157,18 @@ func _set_entry(progress: float) -> void:
 	if _map_view != null:
 		_map_view.frame_frontend_camera(EUROPE, lerpf(START_SPAN, END_SPAN, _entry))
 	for i in _moving.size():
-		var dy := _offsets[i] + PANEL_TRAVEL * (1.0 - _entry) - _moving[i].offset_top
-		_moving[i].offset_top += dy
-		_moving[i].offset_bottom += dy
+		if is_instance_valid(_moving[i]):
+			var target := _offsets[i] + PANEL_TRAVEL * (1.0 - _entry)
+			var delta := target - _moving[i].offset_top
+			_moving[i].offset_top += delta
+			_moving[i].offset_bottom += delta
 
 
 func _fit_menu() -> void:
-	if _gui != null and size.y > 0:
+	if _gui != null and size.y > 0.0:
 		_gui.fit_window(size, minf(size.x / 1600.0, size.y / 1278.0))
 
 
-<<<<<<< Updated upstream
-func _fill_social(gui: Control) -> void:
-	var box := gui.find_named("frontend_links") as Control
-	if box == null:
-		return
-	for icon_name in ["homepage", "forum", "discord", "wiki", "youtube"]:
-		var item: Control = gui.instance_template("frontend_link_item", box)
-=======
 func _fill_social(directory: String) -> void:
 	var box := _gui.find_named("frontend_links") as Control
 	if box == null or GameSession.assets == null:
@@ -219,25 +183,18 @@ func _fill_social(directory: String) -> void:
 	var height := 0.0
 	for icon_name in ["homepage", "forum", "wiki", "twitter", "discord"]:
 		var item := _gui.instance_template("frontend_link_item", row)
->>>>>>> Stashed changes
 		if item == null:
 			return
 		item.position.x = width
 		width += item.size.x
 		height = maxf(height, item.size.y)
 		var button := item.get_child(0) as Button
-<<<<<<< Updated upstream
-		var meta := GameSession.assets.resolve_eu4_sprite(icon_name)
-		var path := str(meta.get("absolute_path", ""))
-		if button != null and not path.is_empty():
-=======
 		var texture := _gui.font_cache.texture_for(icon_name)
 		if button != null and texture != null:
->>>>>>> Stashed changes
 			var style := StyleBoxTexture.new()
-			style.texture = GameSession.assets.load_texture(path)
+			style.texture = texture
 			button.add_theme_stylebox_override("disabled", style)
-			tips.bind_tip(button, GameSession.assets.localise_eu4(icon_name + "_button_tooltip"))
+			tips.bind_tip(button, GameSession.assets.localisation_source(icon_name + "_button_tooltip"))
 	var fit := func() -> void:
 		var factor := minf(box.size.x / width, 1.0)
 		row.scale = Vector2.ONE * factor
@@ -246,44 +203,6 @@ func _fill_social(directory: String) -> void:
 	fit.call()
 
 
-<<<<<<< Updated upstream
-func _layout_links(box: Control) -> void:
-	var count := box.get_child_count()
-	if count == 0:
-		return
-	var width := (box.get_child(0) as Control).size.x
-	var step := minf(width + float(box.get_meta("spacing", 0)), (box.size.x - width) / maxi(1, count - 1))
-	var x := (box.size.x - width - step * (count - 1)) * 0.5
-	for item: Control in box.get_children():
-		item.position.x = x
-		x += step
-
-
-func _wire_menu(node: Node) -> void:
-	if node is Button:
-		var eu4_name := str(node.get_meta("eu4_name", ""))
-		node.disabled = eu4_name not in ACTIVE_BUTTONS
-		if node.disabled:
-			node.focus_mode = Control.FOCUS_NONE
-			node.self_modulate = _button_tint(node)
-			var caption := node.get_parent().get_children()
-			for child in caption:
-				if child.get_meta("eu4_name", "") == eu4_name + "_text":
-					child.modulate = Color(0.66, 0.66, 0.66)
-		else:
-			_style_button(node)
-		if eu4_name in ACTIVE_BUTTONS and _click.stream != null:
-			node.pressed.connect(_click.play)
-		match eu4_name:
-			"single_player_button":
-				node.pressed.connect(_start_game)
-			"settings_button":
-				node.pressed.connect(_open_settings)
-			"exit_button":
-				node.pressed.connect(func() -> void: get_tree().quit())
-	for child in node.get_children():
-		_wire_menu(child)
-=======
 func _style_menu(node: Node, social_strip := false) -> void:
 	social_strip = social_strip or node.get_meta("eu4_name", "") == "PersistentSocialButtons"
 	if social_strip and (node is Button or node.get_meta("eu4_name", "") == "frame"):
@@ -307,7 +226,6 @@ func _style_menu(node: Node, social_strip := false) -> void:
 
 func _quit_game() -> void:
 	get_tree().quit()
->>>>>>> Stashed changes
 
 
 func _style_button(button: Button) -> void:
@@ -349,9 +267,9 @@ func _set_menu_buttons_disabled(disabled: bool) -> void:
 
 func _set_named_disabled(node: Node, disabled: bool) -> void:
 	if node is Button:
-		var eu4_name := str(node.get_meta("eu4_name", ""))
-		if eu4_name in ACTIVE_BUTTONS:
-			node.disabled = disabled
-			_refresh_button(node)
+		var button := node as Button
+		if str(button.get_meta("eu4_name", "")) in ACTIVE_BUTTONS:
+			button.disabled = disabled
+			_refresh_button(button)
 	for child in node.get_children():
 		_set_named_disabled(child, disabled)

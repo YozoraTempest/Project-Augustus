@@ -377,11 +377,12 @@ fn assign(
         let Some(votes) = ballots.get_mut(&run[0]) else {
             continue;
         };
-        for index in start..end {
+        for (offset, &tree) in trees[start..end].iter().enumerate() {
+            let index = start + offset;
             if rivers.classes[usize::from(rivers.image.indices[index])] {
                 continue;
             }
-            let (category, tie) = if let Some(category) = trees[index] {
+            let (category, tie) = if let Some(category) = tree {
                 let tie = tables.categories[usize::from(category)]
                     .lowest_index
                     .unwrap_or(u8::MAX);

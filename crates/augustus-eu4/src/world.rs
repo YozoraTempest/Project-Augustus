@@ -41,6 +41,8 @@ pub const START_DATE: &str = "1444.11.11";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiplomaticTie {
     pub allied_or_subject: bool,
+    /// 历史中尚未进入外交模拟的属国类型（例如朝贡国）。
+    pub presentation_only_subject: bool,
     pub label: String,
     pub other: String,
     pub icon: String,
@@ -244,9 +246,8 @@ impl OpeningWorld {
             &files,
             &country_defs.colors,
             map.defined_province_ids().last().copied().unwrap_or(0),
+            read_status,
         )?;
-        // 后续文件的读盘错误排在已读文件的解析错误之后。
-        read_status?;
         let world = Self::assemble(
             stack,
             std::sync::Arc::new(ScenarioGeography {
@@ -310,10 +311,10 @@ impl OpeningWorld {
         let national_ideas = ideas::load(&content, &countries.states, &country_history)?;
         let country_history_conflicts = country_history.conflicts;
         let mut country_presentations = country_history.presentations;
-        diplomacy::apply(
+        let diplomacy = diplomacy::apply(
             &content,
             at,
-            &mut countries.states,
+            &countries.states,
             &mut country_presentations,
             &geography.names,
         )?;
@@ -353,7 +354,7 @@ impl OpeningWorld {
             &provinces,
             &mut countries.states,
         )?;
-        let connections = navigation::connections(&map, &provinces);
+        let connections = navigation::connections(map, &provinces);
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
             provinces,
@@ -364,7 +365,9 @@ impl OpeningWorld {
             monument_garrisons,
         )
         .map_err(|error| Error::invalid(content.path(), error.to_string()))?
-        .with_economy_rules(economy::load(&content)?);
+        .with_economy_rules(economy::load(&content)?)
+        .with_diplomacy(diplomacy)
+        .with_province_regions(map.regions.province_regions());
         // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();
@@ -760,6 +763,31 @@ mod tests {
     use super::OpeningWorld;
 
     #[test]
+    fn vanilla_1444_diplomacy_keeps_core_treaties_and_lobby_relations() {
+        let Ok(dir) = std::env::var("AUGUSTUS_EU4_DIR") else {
+            return;
+        };
+        let opening = OpeningWorld::load(dir).unwrap();
+        let state = opening.state();
+        assert!(state.diplomacy().allied("ENG", "POR"));
+        for subject in ["ORL", "AMG", "AUV", "FOI", "BOU"] {
+            let relation = state.diplomacy().subject(subject).unwrap();
+            assert_eq!(relation.overlord, "FRA");
+            assert_eq!(relation.kind, augustus_core::SubjectKind::Vassal);
+        }
+        assert_eq!(state.diplomacy().subject("LOI").unwrap().overlord, "SCO");
+        // The 1444 Auld Alliance is encoded as a French guarantee in vanilla.
+        assert!(!state.diplomacy().allied("FRA", "SCO"));
+        assert!(
+            opening
+                .diplomacy_lines("FRA")
+                .iter()
+                .any(|line| line == "Guaranteeing Scotland")
+        );
+        assert!(state.opinion_milli("TUR", "MAM").unwrap() < 25_000);
+    }
+
+    #[test]
     fn wasteland_requires_more_than_half_including_unowned_land() {
         let land = [1, 2, 3, 4, 5];
         assert_eq!(
@@ -791,6 +819,23 @@ mod tests {
         assert_eq!(world.start_date().to_string(), "1776.7.4");
         assert!(world.country_summary("USA").unwrap().provinces > 0);
         assert!(world.state().country("USA").unwrap().mil_tech.unwrap() > 20);
+    }
+
+    #[test]
+    fn constantinople_replays_cores_at_1444_and_a_later_bookmark() {
+        let Ok(dir) = std::env::var("AUGUSTUS_EU4_DIR") else {
+            return;
+        };
+        let opening = OpeningWorld::load(&dir).unwrap();
+        assert_eq!(
+            opening.state().province(151).unwrap().cores,
+            BTreeSet::from(["BYZ".into()])
+        );
+        let later = OpeningWorld::load_at(&dir, "1503.1.1").unwrap();
+        assert_eq!(
+            later.state().province(151).unwrap().cores,
+            BTreeSet::from(["TUR".into()])
+        );
     }
 
     #[test]

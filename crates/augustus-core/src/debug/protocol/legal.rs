@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::{PeaceError, UnitKind, format_warscore_milli};
+use serde_json::{Map, Value, json};
+
+use super::command_args::{self, Args};
+use super::{Failure, Result, SessionRead};
+
+fn action(kind: &str, args: Value, quote: Result) -> Value {
+    let (quote, error) = match quote {
+        Ok(quote) => (quote, None),
+        Err(error) => (Value::Null, Some(error)),
+    };
+    json!({"kind": kind, "args": args, "quote": quote, "available": error.is_none(),
+        "error_code": error.as_ref().map(|error| error.code), "message": error.map(|error| error.message)})
+}
+
+impl SessionRead<'_> {
+    pub fn legal(&self, scope: &str, values: &Map<String, Value>) -> Result {
+        let country = self.player()?;
+        let world = self.world;
+        let date = self.simulation.clock().date();
+        let args = Args::new(values, "legal.invalid_argument");
+        let mut actions = Vec::new();
+        if scope == "country" {
+            actions.push(action(
+                "boost_stability",
+                json!({}),
+                world
+                    .quote_stability(country)
+                    .map(|cost| json!({"adm": cost}))
+                    .map_err(|e| Failure::new(e.error_code(), e)),
+            ));
+        } else if let Some(id) = scope.strip_prefix("province:") {
+            let id = id.parse().map_err(|_| args.invalid("scope"))?;
+            actions.push(action(
+                "start_coring",
+                json!({"province_id": id}),
+                world
+                    .quote_coring(country, id, date)
+                    .map(|quote| json!({"adm": quote.paid_adm, "task": quote.task}))
+                    .map_err(|e| Failure::new(e.error_code(), e)),
+            ));
+            let building = args.optional::<String>("building")?;
+            let buildings: Vec<&str> = building.as_deref().map_or_else(
+                || {
+                    world
+                        .building_definitions()
+                        .values()
+                        .filter(|definition| definition.constructible)
+                        .map(|definition| definition.id.as_str())
+                        .collect()
+                },
+                |id| vec![id],
+            );
+            for building in buildings {
+                actions.push(action("start_construction", json!({"province_id": id, "building": building}),
+                    world.quote_construction(country, id, building, date)
+                        .map(|quote| json!({"ducats": quote.cost, "completes_on": quote.completes_on,
+                            "monthly_tax_before": quote.monthly_tax_before, "monthly_tax_after": quote.monthly_tax_after}))
+                        .map_err(|e| Failure::new(e.error_code(), e))));
+            }
+            let unit = args.optional::<String>("kind")?;
+            let kinds = if let Some(unit) = unit {
+                vec![command_args::unit_kind(&unit).ok_or_else(|| args.invalid("kind"))?]
+            } else {
+                UnitKind::ALL.to_vec()
+            };
+            for kind in kinds {
+                actions.push(action(
+                    "start_recruitment",
+                    json!({"province_id": id, "kind": kind.id()}),
+                    world
+                        .quote_recruitment(country, id, kind, date)
+                        .map(|quote| {
+                            json!({"ducats": quote.cost, "manpower": quote.manpower,
+                            "completes_on": quote.completes_on})
+                        })
+                        .map_err(|e| Failure::new(e.error_code(), e)),
+                ));
+            }
+        } else if let Some(enemy) = scope
+            .strip_prefix("war:")
+            .filter(|tag| !tag.trim().is_empty())
+        {
+            let declare = world
+                .declaration_error(country, enemy, date)
+                .map(|()| Value::Null)
+                .map_err(|e| Failure::new(e.error_code(), e));
+            actions.push(action("declare_war", json!({"defender": enemy}), declare));
+            let peace_args = json!({"target": enemy,
+                "provinces": args.optional::<Vec<u32>>("provinces")?.unwrap_or_default(),
+                "ducats_loans": args.optional::<u32>("ducats_loans")?.unwrap_or(0)});
+            let crate::Command::MakePeaceWithDucats {
+                provinces,
+                ducats_loans,
+                ..
+            } = command_args::decode("make_peace", peace_args.as_object().unwrap(), country)?
+            else {
+                unreachable!()
+            };
+            let quote = world.quote_peace_order(
+                country,
+                enemy,
+                crate::PeaceTerms {
+                    provinces: &provinces,
+                    ducats_loans,
+                    ..Default::default()
+                },
+                date,
+            );
+            let quote = match quote {
+                Ok(quote) => {
+                    let error = (!quote.accepted).then(|| PeaceError::InsufficientScore {
+                        score: format_warscore_milli(quote.score_milli),
+                        cost: format_warscore_milli(quote.cost_milli),
+                    });
+                    let mut result = action(
+                        "make_peace",
+                        peace_args,
+                        error.map_or(Ok(Value::Null), |e| Err(Failure::new(e.error_code(), e))),
+                    );
+                    result["quote"] = json!({"ducats": quote.ducats, "score_milli": quote.score_milli,
+                        "cost_milli": quote.cost_milli, "truce_until": quote.truce_until});
+                    result
+                }
+                Err(e) => action(
+                    "make_peace",
+                    peace_args,
+                    Err(Failure::new(e.error_code(), e)),
+                ),
+            };
+            actions.push(quote);
+        } else {
+            return Err(args.invalid("scope"));
+        }
+        Ok(json!({"scope": scope, "actions": actions}))
+    }
+}

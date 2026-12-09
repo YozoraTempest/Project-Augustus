@@ -32,12 +32,16 @@
 //! `expanded_infrastructure`、叛乱者倍率和国家 `global_garrison_growth` 没有数据来源，不接入。
 //! 围城只改变控制者。状态上限是 `SIEGE_MEMORY + trunc(等级 * SIEGE_MEMORY_SCALED)`，向零截断。
 
+use crate::DirtyDomains as D;
 use std::collections::BTreeMap;
 
 use crate::{
-    BuildingDefinition, Country, GameDate, OCCUPATION_PHASE_DAYS, Province, ProvinceKind,
-    REGIMENT_STRENGTH, SiegeProgress, SiegeRoll, WorldError,
+    BuildingDefinition, Country, GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry,
+    ModifierKey, ModifierScope, ModifierSource, ModifierValue, Money, OCCUPATION_PHASE_DAYS,
+    Province, ProvinceKind, REGIMENT_STRENGTH, SiegeProgress, SiegeRoll, WorldError,
 };
+
+use crate::events::{EventKind, EventSink, emit};
 
 use super::World;
 
@@ -88,6 +92,7 @@ struct SiegeSide {
 }
 
 /// 围城等级和驻军条数分开算。等级取较大值，条数相加。
+#[derive(PartialEq, Eq)]
 pub(super) struct FortSources {
     pub level: u32,
     pub regiments: u32,
@@ -132,45 +137,57 @@ pub(super) fn fort_sources(
 /// 人数 = 条数 × `GARRISON_SIZE` × (1000 + 千分比) / 1000，向零截断。
 /// 千分比为负且乘积小于 0 时人数为 0。
 pub(super) fn garrison_cap(regiments: u32, permille: i32) -> u32 {
-    let men =
-        i128::from(GARRISON_SIZE) * i128::from(regiments) * (1_000 + i128::from(permille)) / 1_000;
-    if men <= 0 {
-        0
-    } else {
-        u32::try_from(men).unwrap_or(u32::MAX)
-    }
+    let men = ModifierBreakdown::rate(Money::ZERO, i64::from(permille))
+        .apply(
+            Money::from(GARRISON_SIZE) * Money::from(regiments),
+            Money::ZERO,
+        )
+        .trunc();
+    u32::try_from(men).unwrap_or(u32::MAX)
 }
 
-/// 同一所有者名下的奇观千分比相加。奇观省份没有所有者时不计入。
+/// Country-wide contributions follow the current owner of the monument province.
+pub(super) fn monument_garrison_modifiers<'a>(
+    provinces: &'a BTreeMap<u32, Province>,
+    monuments: &'a BTreeMap<u32, i32>,
+) -> impl Iterator<Item = (&'a str, ModifierEntry)> {
+    monuments.iter().filter_map(|(&province, &permille)| {
+        let owner = provinces.get(&province)?.owner.as_deref()?;
+        Some((
+            owner,
+            ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::Monument { province },
+                value: ModifierValue::Permille(i64::from(permille)),
+            },
+        ))
+    })
+}
+
 pub(super) fn garrison_permille_by_owner(
     provinces: &BTreeMap<u32, Province>,
     monuments: &BTreeMap<u32, i32>,
 ) -> BTreeMap<String, i32> {
-    let mut totals: BTreeMap<String, i32> = BTreeMap::new();
-    for (province_id, permille) in monuments {
-        let Some(owner) = provinces
-            .get(province_id)
-            .and_then(|province| province.owner.clone())
-        else {
-            continue;
-        };
-        let total = totals.entry(owner).or_insert(0);
-        *total = total.saturating_add(*permille);
+    let mut by_owner = BTreeMap::new();
+    for (owner, entry) in monument_garrison_modifiers(provinces, monuments) {
+        by_owner
+            .entry(owner)
+            .or_insert_with(|| ModifierAccumulator::new(ModifierKey::GarrisonSizeModifier))
+            .push(entry);
     }
-    totals
+    by_owner
+        .into_iter()
+        .map(|(owner, modifiers)| {
+            let breakdown = modifiers.finish();
+            (owner.to_owned(), breakdown.permille_total as i32)
+        })
+        .collect()
 }
 
 fn province_garrison_permille(world: &World, id: u32) -> i32 {
-    let Some(owner) = world
-        .province(id)
-        .and_then(|province| province.owner.as_deref())
-    else {
-        return 0;
-    };
-    garrison_permille_by_owner(&world.provinces, &world.monument_garrison_permille)
-        .get(owner)
-        .copied()
-        .unwrap_or(0)
+    world
+        .province_modifier_breakdown(id, ModifierKey::GarrisonSizeModifier)
+        .map_or(0, |modifiers| modifiers.permille_total as i32)
 }
 
 /// `SIEGE_MEMORY + trunc(SIEGE_MEMORY_SCALED * level)`。向零截断，1 级是 11。
@@ -327,18 +344,18 @@ fn next_status(status: u32, bonus: u32, fort_level: u32) -> u32 {
 
 /// 所需满员团数换成人数。驻军为 0 时是 1 个团。否则先按等级截断团数，再乘 `GARRISON_SIZE`。
 fn required_men(level: u32, garrison: u32, permille: i32) -> u64 {
-    let regiments = if garrison == 0 {
+    let regiments: u64 = if garrison == 0 {
         1
     } else {
-        let count = i128::from(level)
-            * i128::from(SIEGE_FORCE_NEEDED_MULTIPLIER)
-            * (1_000 + i128::from(permille))
-            / 1_000;
-        if count <= 0 { 0 } else { count }
+        let count = ModifierBreakdown::rate(Money::ZERO, i64::from(permille))
+            .apply(
+                Money::from(level) * Money::from(SIEGE_FORCE_NEEDED_MULTIPLIER),
+                Money::ZERO,
+            )
+            .trunc();
+        u64::try_from(count).unwrap_or(u64::MAX)
     };
-    u64::try_from(regiments)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(u64::from(GARRISON_SIZE))
+    regiments.saturating_mul(u64::from(GARRISON_SIZE))
 }
 
 /// 疾病扣除的是最大兵力的百分之五，不是当前兵力。不足这一数额时扣到 0。
@@ -349,7 +366,7 @@ fn disease_loss(strength: u32) -> u32 {
 }
 
 impl World {
-    fn fort_sources_at(&self, id: u32) -> FortSources {
+    pub(super) fn fort_sources_at(&self, id: u32) -> FortSources {
         let Some(province) = self.province(id) else {
             return FortSources {
                 level: 0,
@@ -449,6 +466,13 @@ impl World {
             return Err(WorldError::InvalidSiege { province: id });
         }
         let province = self.provinces.get_mut(&id).expect("core_text");
+        if province.fort_mothballed != mothballed || (mothballed && province.garrison != Some(0)) {
+            self.change_log.province(
+                D::TREASURY | D::PROVINCE_ECO | D::MILITARY,
+                id,
+                province.owner.as_deref(),
+            );
+        }
         province.fort_mothballed = mothballed;
         if mothballed {
             province.garrison = Some(0);
@@ -457,19 +481,42 @@ impl World {
     }
 
     pub(super) fn ensure_garrisons(&mut self) {
-        let ids: Vec<u32> = self.active_provinces.iter().copied().collect();
-        for id in ids {
-            let sources = self.fort_sources_at(id);
-            if sources.level == 0 {
-                continue;
-            }
-            let permille = province_garrison_permille(self, id);
+        let uninitialized: Vec<_> = self
+            .active_provinces
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.provinces[&id].garrison.is_none() && self.province_fort_level(id) > 0
+            })
+            .collect();
+        for id in uninitialized {
+            let cap = self.province_garrison_cap(id);
             let province = self.provinces.get_mut(&id).expect("core_text");
-            if province.garrison.is_some() {
-                continue;
-            }
-            let cap = garrison_cap(sources.regiments, permille);
             province.garrison = Some(if province.fort_mothballed { 0 } else { cap });
+        }
+    }
+
+    /// 在所有权、首都或要塞建筑变更后同步省份状态。已有驻军只裁到新上限。
+    pub(super) fn sync_province_fort(&mut self, id: u32) {
+        let sources = self.fort_sources_at(id);
+        if sources.level == 0 {
+            let province = self.provinces.get_mut(&id).expect("core_text");
+            province.garrison = None;
+            province.fort_mothballed = false;
+            province.siege = None;
+            return;
+        }
+
+        let cap = garrison_cap(sources.regiments, province_garrison_permille(self, id));
+        let province = self.provinces.get_mut(&id).expect("core_text");
+        province.garrison = Some(if province.fort_mothballed {
+            0
+        } else {
+            province.garrison.unwrap_or(cap).min(cap)
+        });
+        province.occupation = None;
+        if let Some(progress) = &mut province.siege {
+            progress.status = progress.status.min(max_siege_status(sources.level));
         }
     }
 
@@ -506,6 +553,8 @@ impl World {
             if gain == 0 {
                 continue;
             }
+            self.change_log
+                .province(D::MILITARY, id, province.owner.as_deref());
             let garrison = self
                 .provinces
                 .get_mut(&id)
@@ -516,14 +565,14 @@ impl World {
         }
     }
 
-    pub(crate) fn tick_sieges(&mut self, date: GameDate) {
+    pub(crate) fn tick_sieges(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
         let provinces: Vec<u32> = self.active_provinces.iter().copied().collect();
         for province in provinces {
-            self.tick_siege(province, date);
+            self.tick_siege(province, date, sink.as_deref_mut());
         }
     }
 
-    fn tick_siege(&mut self, id: u32, date: GameDate) {
+    fn tick_siege(&mut self, id: u32, date: GameDate, sink: Option<&mut EventSink>) {
         if self.province_fort_level(id) == 0 {
             self.clear_siege(id);
             return;
@@ -545,7 +594,7 @@ impl World {
         let required = self.siege_required_men(id).expect("core_text");
         if garrison < SIEGE_GARRISON_SURRENDER {
             if let Some(side) = self.leading_side(&men, &owner, required) {
-                self.finish_siege(id, &side, date);
+                self.finish_siege(id, &side, date, sink);
             }
             return;
         }
@@ -575,9 +624,10 @@ impl World {
                 last_result: None,
             }
         };
+        self.change_log.province(D::MILITARY, id, Some(&owner));
         let days = previous.days + 1;
         if days >= active_phase_days() {
-            self.resolve_siege_phase(id, &side, previous.status, previous.breaches, date);
+            self.resolve_siege_phase(id, &side, previous.status, previous.breaches, date, sink);
             return;
         }
         self.provinces.get_mut(&id).expect("core_text").siege = Some(SiegeProgress {
@@ -597,6 +647,7 @@ impl World {
         status: u32,
         breaches: u32,
         date: GameDate,
+        sink: Option<&mut EventSink>,
     ) {
         let fort_level = self.province_fort_level(id);
         let mothballed = self
@@ -609,7 +660,7 @@ impl World {
         let roll = self.military.siege_random.roll_to(SIEGE_DICE_SIDES);
         let outcome = phase_outcome(roll, status, fort_level, breaches, obsolete, artillery);
         if outcome.surrender {
-            self.finish_siege(id, side, date);
+            self.finish_siege(id, side, date, sink);
             return;
         }
         if outcome.disease {
@@ -692,7 +743,10 @@ impl World {
                 if grouped[other_index] {
                     continue;
                 }
-                if self.same_war_side(tag, other) {
+                if members
+                    .iter()
+                    .all(|member| self.same_war_side(member, other))
+                {
                     grouped[other_index] = true;
                     members.push(*other);
                 }
@@ -722,25 +776,38 @@ impl World {
         })
     }
 
-    fn finish_siege(&mut self, id: u32, side: &SiegeSide, date: GameDate) {
+    fn finish_siege(
+        &mut self,
+        id: u32,
+        side: &SiegeSide,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) {
         let owner = self.provinces[&id].owner.clone().expect("core_text");
         let next = if side.includes_owner {
             owner
         } else {
-            side.lead.clone()
+            self.occupation_recipient(&side.lead, &owner).to_owned()
         };
         self.clear_siege(id);
         if self.provinces[&id].controller.as_deref() == Some(next.as_str()) {
             return;
         }
-        self.provinces.get_mut(&id).expect("core_text").controller = Some(next.clone());
-        self.control_changed = true;
+        emit(sink, date, || EventKind::SiegeCompleted {
+            province: id,
+            occupier: next.clone(),
+            previous_controller: self.provinces[&id].controller.clone().unwrap(),
+        });
+        self.set_province_controller(id, &next);
         self.cancel_uncontrolled_recruitment(id, &next, date);
     }
 
     fn clear_siege(&mut self, id: u32) {
-        if let Some(province) = self.provinces.get_mut(&id) {
-            province.siege = None;
+        if let Some(province) = self.provinces.get_mut(&id)
+            && province.siege.take().is_some()
+        {
+            self.change_log
+                .province(D::MILITARY, id, province.owner.as_deref());
         }
     }
 }
@@ -751,9 +818,9 @@ mod tests {
     use std::time::Duration;
 
     use crate::{
-        Army, BuildingDefinition, Country, Development, GameDate, GameSpeed, LandConnection,
-        ManpowerRules, MilitaryRules, Money, Province, ProvinceKind, Regiment, SavedGame,
-        SiegeProgress, SiegeRoll, Simulation, UnitKind, World, WorldError,
+        Army, BuildingDefinition, Construction, Country, Development, GameDate, GameSpeed,
+        LandConnection, ManpowerRules, MilitaryRules, Money, Province, ProvinceKind, Regiment,
+        SavedGame, SiegeProgress, SiegeRoll, Simulation, UnitKind, World, WorldError,
     };
 
     use super::{
@@ -1137,7 +1204,7 @@ mod tests {
         let mut garrison = 20_000u32;
         for _ in 0..800 {
             for _ in 0..30 {
-                world.tick_siege(1, date());
+                world.tick_siege(1, date(), None);
             }
             let progress = world.province_siege(1).expect("core_text");
             assert_eq!(
@@ -1166,7 +1233,7 @@ mod tests {
         let frozen = garrison;
         for _ in 0..40 {
             for _ in 0..30 {
-                world.tick_siege(1, date());
+                world.tick_siege(1, date(), None);
             }
         }
         let progress = world.province_siege(1).expect("core_text");
@@ -1225,6 +1292,80 @@ mod tests {
         assert_eq!(open.province_fort_level(1), 0);
         assert_eq!(open.province_garrison(1), None);
         assert_eq!(open.siege_required_men(1), None);
+    }
+
+    #[test]
+    fn replacing_a_fort_clamps_siege_status_and_clears_it_when_the_fort_is_removed() {
+        let strong = BuildingDefinition {
+            fort_level: 4,
+            ..fort_building()
+        };
+        let weak = BuildingDefinition {
+            id: "weak_fort".to_owned(),
+            replaces: Some(strong.id.clone()),
+            ..fort_building()
+        };
+        let non_fort = BuildingDefinition {
+            id: "non_fort".to_owned(),
+            fort_level: 0,
+            replaces: Some(weak.id.clone()),
+            ..fort_building()
+        };
+        let mut province = land("AAA", 3);
+        province.buildings.insert(strong.id.clone());
+        let opening = world_of(
+            vec![Country::new("AAA"), Country::new("BBB")],
+            vec![(1, province)],
+            vec![strong, weak, non_fort],
+            vec![],
+        );
+        let mut world = opening.clone();
+        world.declare_war("BBB", "AAA", date()).unwrap();
+        world.provinces.get_mut(&1).unwrap().siege = Some(SiegeProgress {
+            besieger: "BBB".to_owned(),
+            days: 8,
+            status: max_siege_status(4),
+            breaches: 1,
+            last_roll: None,
+            last_result: None,
+        });
+
+        let complete = |world: &mut World, building: &str| {
+            world.provinces.get_mut(&1).unwrap().construction = Some(Construction {
+                building: building.to_owned(),
+                country: "AAA".to_owned(),
+                started_on: date(),
+                completes_on: date(),
+            });
+            world.complete_constructions(date(), None);
+        };
+        let restore = |world: &World| {
+            SavedGame::capture(world, &Simulation::new(date()), "AAA")
+                .restore(&opening)
+                .unwrap()
+                .world
+        };
+
+        complete(&mut world, "weak_fort");
+        let restored = restore(&world);
+        for state in [&world, &restored] {
+            assert_eq!(state.province_fort_level(1), 2);
+            assert_eq!(state.province_garrison(1), Some(2_000));
+            let siege = state.province_siege(1).unwrap();
+            assert_eq!(siege.status, max_siege_status(2));
+            assert_eq!(siege.days, 8);
+            assert_eq!(siege.breaches, 1);
+        }
+
+        world.set_fort_mothballed(1, true).unwrap();
+        complete(&mut world, "non_fort");
+        let restored = restore(&world);
+        for state in [&world, &restored] {
+            assert_eq!(state.province_fort_level(1), 0);
+            assert_eq!(state.province_garrison(1), None);
+            assert!(state.province_siege(1).is_none());
+            assert!(!state.province(1).unwrap().fort_mothballed);
+        }
     }
 
     #[test]
@@ -1294,6 +1435,27 @@ mod tests {
         assert_eq!(world.province_garrison(1), Some(1_250));
         assert_eq!(world.province_garrison_cap(1), 1_250);
         assert_eq!(world.siege_required_men(1), Some(3_000));
+    }
+
+    #[test]
+    fn garrison_breakdown_keeps_the_legacy_source_order_when_totals_saturate() {
+        let mut country = Country::new("AAA");
+        country.capital = Some(1);
+        let mut capital = land("AAA", 4);
+        capital.garrison = Some(2_000);
+        let world = world_with_monuments(
+            vec![country],
+            vec![(1, capital), (2, land("AAA", 1)), (3, land("AAA", 1))],
+            vec![],
+            BTreeMap::from([(1, i32::MAX), (2, 100), (3, -i32::MAX)]),
+        );
+        let result = world
+            .province_modifier_breakdown(1, crate::ModifierKey::GarrisonSizeModifier)
+            .unwrap();
+        assert_eq!(result.entries.len(), 3);
+        assert_eq!(result.permille_total, 0);
+        assert_eq!(world.province_garrison(1), Some(1_000));
+        assert_eq!(world.province_garrison_cap(1), 1_000);
     }
 
     #[test]
@@ -1566,6 +1728,59 @@ mod tests {
         let war = world.war_between("BBB", "AAA").unwrap().id();
         let score = world.war_score("BBB", war).unwrap();
         assert!(score.occupation_milli > 0);
+    }
+
+    #[test]
+    fn siege_event_reports_capture_and_both_countries() {
+        use crate::{EventKind, EventSink, EventType, Simulation};
+        let mut world = capital_world();
+        world.set_fort_mothballed(1, true).unwrap();
+        world.declare_war("BBB", "AAA", date()).unwrap();
+        station(&mut world, 1, "BBB", 1, 1_000);
+        let mut sink = EventSink::default();
+        Simulation::new(date()).advance_days_with_events(&mut world, 1, None, Some(&mut sink));
+        let event = sink
+            .query(0, Some("AAA"), Some(EventType::SiegeCompleted))
+            .next()
+            .unwrap();
+        assert_eq!(event.date, date().checked_add_days(1).unwrap());
+        assert_eq!(
+            event.kind,
+            EventKind::SiegeCompleted {
+                province: 1,
+                occupier: "BBB".into(),
+                previous_controller: "AAA".into()
+            }
+        );
+    }
+
+    #[test]
+    fn forced_peace_releases_occupied_land_and_clears_siege_and_occupation() {
+        use crate::debug::{DebugContext, execute_debug, parse_console_line};
+        let mut world = capital_world();
+        world.declare_war("BBB", "AAA", date()).unwrap();
+        station(&mut world, 1, "BBB", 1, 3_000);
+        tick(&mut world, 5);
+        assert!(world.province_siege(1).is_some());
+        let province = world.provinces.get_mut(&1).unwrap();
+        province.controller = Some("BBB".into());
+        province.occupation = Some(crate::OccupationProgress {
+            occupier: "AAA".into(),
+            days: 3,
+        });
+        let mut sim = crate::Simulation::new(date().checked_add_days(5).unwrap());
+        let mut player = Some("BBB".into());
+        let mut tainted = false;
+        let mut ctx =
+            DebugContext::when_enabled(true, &mut world, &mut sim, &mut player, &mut tainted)
+                .unwrap();
+        execute_debug(&mut ctx, parse_console_line("peace AAA").unwrap()).unwrap();
+        let province = world.province(1).unwrap();
+        assert_eq!(province.controller.as_deref(), Some("AAA"));
+        assert_eq!(province.siege, None);
+        assert_eq!(province.occupation, None);
+        assert!(world.take_control_changed());
+        assert!(tainted);
     }
 
     #[test]
@@ -1845,7 +2060,7 @@ mod tests {
             .first()
             .unwrap();
         assert_eq!(army.action, "stay");
-        assert_eq!(army.reason, "core_text 1");
+        assert_eq!(army.reason, "advance_on_target");
 
         world.military.armies.get_mut(&1).unwrap().regiments[0].strength = 2_000;
         let decision = world.direct_war_ai(Some("AAA"), date());
@@ -1856,7 +2071,7 @@ mod tests {
             .armies
             .first()
             .unwrap();
-        assert_ne!(army.reason, "core_text 1");
+        assert_ne!(army.reason, "advance_on_target");
     }
 
     #[test]

@@ -45,17 +45,10 @@ struct SurfaceImages {
     height_coast: Pixels,
     world_normal: Pixels,
     light_field: Pixels,
-    atlas_normal: Pixels,
-    water_noise: Option<Pixels>,
-    foam: Option<Pixels>,
     rivers: Option<Pixels>,
     forest: Pixels,
-    seasons: Vec<(augustus_eu4::map::seasons::Season, Option<Pixels>)>,
-    border_tint: Option<Pixels>,
-    clouds: Option<Pixels>,
-    river_bed: Option<Pixels>,
-    river_surface: Option<Pixels>,
-    river_normal: Option<Pixels>,
+    seasons: SeasonImages,
+    extra: ExtraImages,
 }
 
 pub struct SurfaceTextures {
@@ -81,7 +74,9 @@ impl TerrainImages {
     ) -> Result<Self, String> {
         let summary = world.map().summary();
         let dimensions = (summary.width, summary.height);
-        std::thread::scope(|scope| {
+        let indices = Pixels::from(layers.terrain);
+        // 先同时准备高度层、河流和基础贴图，再把线程交给增强地表。
+        let (land, water, rivers, height) = std::thread::scope(|scope| {
             let land = scope.spawn(|| {
                 Ok::<_, String>((dds(root, "colormap_summer.dds")?, dds(root, "atlas0.dds")?))
             });
@@ -104,29 +99,28 @@ impl TerrainImages {
                     ..image
                 })
             });
-            let indices = Pixels::from(layers.terrain);
-            let details = SurfaceImages::read(
-                root,
-                dimensions,
-                &indices,
-                political,
-                world,
-                layers.trees.into(),
-                || rivers.join().expect("river layer worker"),
-            );
-            let (color, atlas) = land.join().map_err(|_| "陆地纹理解码线程意外退出")??;
-            let (water_color, water_detail, country_border, province_border) =
-                water.join().map_err(|_| "水面纹理解码线程意外退出")??;
-            Ok(Self {
-                color,
-                atlas,
-                indices,
-                water_color,
-                water_detail,
-                country_border,
-                province_border,
-                details,
-            })
+            let height = read_height(root, dimensions, &indices, political);
+            (
+                land.join().map_err(|_| "陆地纹理解码线程意外退出"),
+                water.join().map_err(|_| "水面纹理解码线程意外退出"),
+                rivers.join().expect("river layer worker"),
+                height,
+            )
+        });
+        let (color, atlas) = land??;
+        let (water_color, water_detail, country_border, province_border) = water??;
+        let details = height.and_then(|height| {
+            SurfaceImages::read(root, height, political, world, layers.trees.into(), rivers)
+        });
+        Ok(Self {
+            color,
+            atlas,
+            indices,
+            water_color,
+            water_detail,
+            country_border,
+            province_border,
+            details,
         })
     }
 
@@ -156,83 +150,170 @@ impl TerrainImages {
     }
 }
 
-impl SurfaceImages {
-    fn read(
-        root: &Path,
-        dimensions: (u32, u32),
-        terrain: &Pixels,
-        political: &[u8],
-        world: &OpeningWorld,
-        forest: Pixels,
-        rivers: impl FnOnce() -> Option<Pixels>,
-    ) -> Result<Self, String> {
-        let map = world.map();
-        let ids = map.province_ids();
-        let height = read_indices(&root.join("map/heightmap.bmp"))?;
-        if (height.width, height.height) != dimensions
-            || (terrain.width, terrain.height) != dimensions
-        {
-            return Err("高度图、材质图与省份地图尺寸不同".to_owned());
-        }
-        let mut layers: Vec<u8> = height
-            .bytes
-            .into_iter()
-            .zip(&terrain.bytes)
-            .zip(political.chunks_exact(4))
-            .flat_map(|((elevation, &tile), province)| {
-                [
-                    elevation,
-                    u8::from(province[3] == 0) * 255,
-                    u8::from(tile == 16) * 255,
-                    if province[3] == 0 {
-                        elevation.max(94)
-                    } else {
-                        elevation
-                    },
-                ]
-            })
-            .collect();
-        let lakes = root.join("map/lakes");
-        if lakes.is_dir() {
-            let mut files = std::fs::read_dir(&lakes)
-                .map_err(|e| e.to_string())?
-                .map(|entry| entry.map(|e| e.path()))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            files.sort();
-            for path in files {
-                if path.extension().is_some_and(|ext| ext == "txt") {
-                    augustus_eu4::map::apply_lake_levels(
-                        &read(&path)?,
-                        dimensions.0 as usize,
-                        &mut layers,
-                    )?;
-                }
+fn read_height(
+    root: &Path,
+    dimensions: (u32, u32),
+    terrain: &Pixels,
+    political: &[u8],
+) -> Result<Pixels, String> {
+    let height = read_indices(&root.join("map/heightmap.bmp"))?;
+    if (height.width, height.height) != dimensions || (terrain.width, terrain.height) != dimensions
+    {
+        return Err("高度图、材质图与省份地图尺寸不同".to_owned());
+    }
+    let mut layers: Vec<u8> = height
+        .bytes
+        .into_iter()
+        .zip(&terrain.bytes)
+        .zip(political.chunks_exact(4))
+        .flat_map(|((elevation, &tile), province)| {
+            [
+                elevation,
+                u8::from(province[3] == 0) * 255,
+                u8::from(tile == 16) * 255,
+                if province[3] == 0 {
+                    elevation.max(94)
+                } else {
+                    elevation
+                },
+            ]
+        })
+        .collect();
+    let lakes = root.join("map/lakes");
+    if lakes.is_dir() {
+        let mut files = std::fs::read_dir(&lakes)
+            .map_err(|e| e.to_string())?
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        files.sort();
+        for path in files {
+            if path.extension().is_some_and(|ext| ext == "txt") {
+                augustus_eu4::map::apply_lake_levels(
+                    &read(&path)?,
+                    dimensions.0 as usize,
+                    &mut layers,
+                )?;
             }
         }
-        let field = crate::border_field::bake(
-            ids,
-            political,
-            dimensions.0 as usize,
-            dimensions.1 as usize,
-            map.province_areas(),
-        )?;
-        let normal_path = root.join("map/world_normal.bmp");
-        let (width, height, bytes) = bitmap_rgb(&read(&normal_path)?)?;
+    }
+    Ok(Pixels {
+        width: dimensions.0,
+        height: dimensions.1,
+        channels: 4,
+        bytes: layers,
+    })
+}
+
+type SeasonImages = Vec<(augustus_eu4::map::seasons::Season, Option<Pixels>)>;
+
+#[derive(Debug, PartialEq)]
+struct ExtraImages {
+    atlas_normal: Pixels,
+    water_noise: Option<Pixels>,
+    foam: Option<Pixels>,
+    border_tint: Option<Pixels>,
+    clouds: Option<Pixels>,
+    river_bed: Option<Pixels>,
+    river_surface: Option<Pixels>,
+    river_normal: Option<Pixels>,
+}
+
+impl ExtraImages {
+    fn read(root: &Path) -> Result<Self, String> {
+        Ok(Self {
+            atlas_normal: dds(root, "atlas_normal0.dds")?,
+            water_noise: dds(root, "fractal_noise.dds").ok(),
+            foam: dds(root, "foam.dds").ok(),
+            border_tint: dds(root, "border7data.dds").ok(),
+            clouds: dds(root, "Fogofwar.dds").ok(),
+            river_bed: dds(root, "Riverbottom_Diffuse.dds").ok(),
+            river_surface: dds(root, "RiverSurface_diffuse.dds").ok(),
+            river_normal: dds(root, "RiverSurface_normal.dds").ok(),
+        })
+    }
+}
+
+struct SurfaceInput<'a> {
+    root: &'a Path,
+    height: &'a Pixels,
+    ids: &'a [u32],
+    political: &'a [u8],
+    areas: &'a std::collections::BTreeMap<u32, u32>,
+    max_mapped_id: u32,
+}
+
+struct BakedSurface {
+    borders: crate::border_field::Field,
+    world_normal: Pixels,
+    light_field: Pixels,
+    seasons: SeasonImages,
+    extra: ExtraImages,
+}
+
+impl SurfaceInput<'_> {
+    fn read(&self) -> Result<BakedSurface, String> {
+        std::thread::scope(|scope| {
+            let borders = scope.spawn(|| self.bake_borders());
+            let lighting = scope.spawn(|| self.bake_lighting());
+            let seasons = scope.spawn(|| self.read_seasons());
+            let world_normal = self.read_normal();
+            let extra = ExtraImages::read(self.root);
+            Ok(BakedSurface {
+                borders: borders.join().expect("border field worker")?,
+                world_normal: world_normal?,
+                light_field: lighting.join().expect("relief light worker")?,
+                seasons: seasons.join().expect("season images worker")?,
+                extra: extra?,
+            })
+        })
+    }
+
+    fn bake_borders(&self) -> Result<crate::border_field::Field, String> {
+        crate::border_field::bake(
+            self.ids,
+            self.political,
+            self.height.width as usize,
+            self.height.height as usize,
+            self.areas,
+        )
+    }
+
+    fn read_normal(&self) -> Result<Pixels, String> {
+        let (width, height, bytes) = bitmap_rgb(&read(&self.root.join("map/world_normal.bmp"))?)?;
+        Ok(Pixels {
+            width,
+            height,
+            channels: 3,
+            bytes,
+        })
+    }
+
+    fn bake_lighting(&self) -> Result<Pixels, String> {
+        let root = self.root;
         let climate = match std::fs::read(root.join("map/climate.txt")) {
             Ok(b) => augustus_eu4::map::seasons::winter(&b)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
             Err(e) => return Err(e.to_string()),
         };
-        let mut winter =
-            vec![0u8; map.mapped_province_ids().last().copied().unwrap_or(0) as usize + 1];
+        let mut winter = vec![0u8; self.max_mapped_id as usize + 1];
         for (id, strength) in climate {
             if let Some(slot) = winter.get_mut(id as usize) {
                 *slot = strength;
             }
         }
-        let light_field = crate::relief_light::bake(dimensions, &layers, ids, &winter);
-        let seasons = match std::fs::read(root.join("map/seasons.txt")) {
+        let dimensions = (self.height.width, self.height.height);
+        Ok(Pixels {
+            width: dimensions.0.div_ceil(2),
+            height: dimensions.1.div_ceil(2),
+            channels: 4,
+            bytes: crate::relief_light::bake(dimensions, &self.height.bytes, self.ids, &winter),
+        })
+    }
+
+    fn read_seasons(&self) -> Result<SeasonImages, String> {
+        let root = self.root;
+        Ok(match std::fs::read(root.join("map/seasons.txt")) {
             Ok(bytes) => augustus_eu4::map::seasons::palette(&bytes)?
                 .into_iter()
                 .map(|s| {
@@ -247,12 +328,40 @@ impl SurfaceImages {
                 .collect(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e.to_string()),
-        };
-        let rivers = rivers();
+        })
+    }
+}
+
+impl SurfaceImages {
+    fn read(
+        root: &Path,
+        height: Pixels,
+        political: &[u8],
+        world: &OpeningWorld,
+        forest: Pixels,
+        rivers: Option<Pixels>,
+    ) -> Result<Self, String> {
+        let map = world.map();
+        let dimensions = (height.width, height.height);
+        let BakedSurface {
+            borders: field,
+            world_normal,
+            light_field,
+            seasons,
+            extra,
+        } = SurfaceInput {
+            root,
+            height: &height,
+            ids: map.province_ids(),
+            political,
+            areas: map.province_areas(),
+            max_mapped_id: map.mapped_province_ids().last().copied().unwrap_or(0),
+        }
+        .read()?;
         let settlements = Settlements::read(
             root,
             world,
-            &layers,
+            &height.bytes,
             rivers.as_ref().map(|r| r.bytes.as_slice()),
         );
         Ok(Self {
@@ -275,34 +384,12 @@ impl SurfaceImages {
                 channels: 16,
                 bytes: field.segments,
             },
-            height_coast: Pixels {
-                width: dimensions.0,
-                height: dimensions.1,
-                channels: 4,
-                bytes: layers,
-            },
-            world_normal: Pixels {
-                width,
-                height,
-                channels: 3,
-                bytes,
-            },
-            light_field: Pixels {
-                width: dimensions.0.div_ceil(2),
-                height: dimensions.1.div_ceil(2),
-                channels: 4,
-                bytes: light_field,
-            },
-            atlas_normal: dds(root, "atlas_normal0.dds")?,
-            water_noise: dds(root, "fractal_noise.dds").ok(),
-            foam: dds(root, "foam.dds").ok(),
+            height_coast: height,
+            world_normal,
+            light_field,
+            extra,
             rivers,
             seasons,
-            border_tint: dds(root, "border7data.dds").ok(),
-            clouds: dds(root, "Fogofwar.dds").ok(),
-            river_bed: dds(root, "Riverbottom_Diffuse.dds").ok(),
-            river_surface: dds(root, "RiverSurface_diffuse.dds").ok(),
-            river_normal: dds(root, "RiverSurface_normal.dds").ok(),
             forest,
         })
     }
@@ -321,16 +408,16 @@ impl SurfaceImages {
         }
         layers.set("light_field", &self.light_field.upload(true)?);
         layers.set("world_normal", &self.world_normal.upload(true)?);
-        layers.set("atlas_normal", &self.atlas_normal.upload(true)?);
+        layers.set("atlas_normal", &self.extra.atlas_normal.upload(true)?);
         for (name, image, mipmaps) in [
-            ("water_noise", self.water_noise, true),
-            ("foam", self.foam, true),
+            ("water_noise", self.extra.water_noise, true),
+            ("foam", self.extra.foam, true),
             ("rivers", self.rivers, true),
-            ("river_bed", self.river_bed, true),
-            ("river_surface", self.river_surface, true),
-            ("river_normal", self.river_normal, true),
-            ("border_tint", self.border_tint, true),
-            ("clouds", self.clouds, true),
+            ("river_bed", self.extra.river_bed, true),
+            ("river_surface", self.extra.river_surface, true),
+            ("river_normal", self.extra.river_normal, true),
+            ("border_tint", self.extra.border_tint, true),
+            ("clouds", self.extra.clouds, true),
         ] {
             if let Some(texture) = image.and_then(|image| image.upload(mipmaps).ok()) {
                 layers.set(name, &texture);
@@ -363,6 +450,7 @@ impl SurfaceImages {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 struct Pixels {
     width: u32,
     height: u32,
@@ -433,4 +521,106 @@ fn dds(root: &Path, file: &str) -> Result<Pixels, String> {
         channels: 4,
         bytes: image.rgba8,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{collections::BTreeMap, fs};
+
+    #[test]
+    fn parallel_surface_matches_serial_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let terrain = root.join("map/terrain");
+        fs::create_dir_all(&terrain).unwrap();
+        fs::write(root.join("map/climate.txt"), "severe_winter = { 2 }").unwrap();
+        fs::write(
+            root.join("map/seasons.txt"),
+            "winter = { start_date = 11.1 end_date = 2.28 } summer = { start_date = 6.1 end_date = 8.31 }",
+        )
+        .unwrap();
+
+        // 1 × 1 BGR24 BMP with a padded row.
+        let mut bmp = [0u8; 58];
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&58u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&1u32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&1u32.to_le_bytes());
+        bmp[26..30].copy_from_slice(&[1, 0, 24, 0]);
+        bmp[54..58].copy_from_slice(&[201, 106, 34, 0]);
+        fs::write(root.join("map/world_normal.bmp"), bmp).unwrap();
+
+        let mut dds = [0u8; 136];
+        dds[..4].copy_from_slice(b"DDS ");
+        dds[12] = 4;
+        dds[16] = 4;
+        dds[84..88].copy_from_slice(b"DXT1");
+        for (i, filename) in [
+            "atlas_normal0.dds",
+            "colormap_winter.dds",
+            "fractal_noise.dds",
+            "foam.dds",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            dds[128..130].copy_from_slice(&[255, 255 - i as u8 * 32]);
+            fs::write(terrain.join(filename), dds).unwrap();
+        }
+
+        let ids: Vec<u32> = [1, 1, 1, 2, 2, 2, 0, 0].repeat(4);
+        let political: Vec<u8> = ids
+            .iter()
+            .flat_map(|&id| [id as u8 * 80, 0, 0, u8::from(id != 0) * 255])
+            .collect();
+        let height = Pixels {
+            width: 8,
+            height: 4,
+            channels: 4,
+            bytes: ids
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &id)| {
+                    let elevation = 94 + i as u8 * 3;
+                    [elevation, u8::from(id == 0) * 255, 0, elevation]
+                })
+                .collect(),
+        };
+        let input = SurfaceInput {
+            root,
+            height: &height,
+            ids: &ids,
+            political: &political,
+            areas: &BTreeMap::from([(1, 1), (2, 2)]),
+            max_mapped_id: 2,
+        };
+        let serial_borders = input.bake_borders().unwrap();
+        let serial_normal = input.read_normal().unwrap();
+        let serial_light = input.bake_lighting().unwrap();
+        let serial_seasons = input.read_seasons().unwrap();
+        let serial_extra = ExtraImages::read(root).unwrap();
+        let parallel = input.read().unwrap();
+        assert_eq!(parallel.borders.grid, serial_borders.grid);
+        assert_eq!(parallel.borders.links, serial_borders.links);
+        assert_eq!(parallel.borders.segments, serial_borders.segments);
+        assert_eq!(parallel.world_normal, serial_normal);
+        assert_eq!(parallel.light_field, serial_light);
+        assert_eq!(parallel.extra, serial_extra);
+        assert_eq!(parallel.seasons.len(), 2);
+        assert!(parallel.seasons[0].1.is_some());
+        assert!(parallel.seasons[1].1.is_none());
+        for ((actual, pixels), (expected, serial_pixels)) in
+            parallel.seasons.into_iter().zip(serial_seasons)
+        {
+            assert_eq!(actual.name, expected.name);
+            assert_eq!(actual.start, expected.start);
+            assert_eq!(actual.end, expected.end);
+            assert_eq!(actual.hsv, expected.hsv);
+            assert_eq!(actual.balance, expected.balance);
+            assert_eq!(pixels, serial_pixels);
+        }
+    }
 }

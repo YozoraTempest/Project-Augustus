@@ -117,13 +117,13 @@ impl ProvinceMap {
     pub fn ink_region(&self, x: usize, y: usize, regions: &[u32]) -> u32 {
         let province = self.pixels[y * self.summary.width as usize + x] as usize;
         let s = &self.ink_straits;
-        if s.water.get(province) == Some(&true) {
-            if let Some(banks) = s.banks.get(&((y / 2) * s.cols + x / 2)) {
-                for &(a, b) in banks {
-                    let region = regions[a as usize];
-                    if region != 0 && region == regions[b as usize] {
-                        return region;
-                    }
+        if s.water.get(province) == Some(&true)
+            && let Some(banks) = s.banks.get(&((y / 2) * s.cols + x / 2))
+        {
+            for &(a, b) in banks {
+                let region = regions[a as usize];
+                if region != 0 && region == regions[b as usize] {
+                    return region;
                 }
             }
         }

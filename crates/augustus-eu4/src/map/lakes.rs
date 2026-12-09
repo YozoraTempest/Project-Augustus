@@ -25,7 +25,7 @@ pub fn apply_lake_levels(bytes: &[u8], width: usize, surface: &mut [u8]) -> Resu
                                 .map_err(|e| format!("{e:?}"))? as f32,
                         );
                     }
-                    if coords.len() % 2 != 0 {
+                    if !coords.len().is_multiple_of(2) {
                         return Err("湖泊三角带坐标缺少 Y".into());
                     }
                     vertices = coords

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use std::collections::BTreeMap;
 
 use crate::{GameDate, Money, REGIMENT_STRENGTH, UnitKind};
@@ -87,6 +89,7 @@ impl World {
             let targets = self.army_states(&tag, None);
             let plan = self.reinforcement_plan(&tag, treasury, manpower, &targets);
             for (army_id, index, men) in plan.grants {
+                self.change_log.army(D::MILITARY, army_id, &tag);
                 self.military
                     .armies
                     .get_mut(&army_id)
@@ -97,6 +100,9 @@ impl World {
             let country = self.countries.get_mut(&tag).expect("core_text");
             country.finances.spend(plan.cost);
             country.manpower.as_mut().expect("core_text").available -= plan.men;
+            if plan.men > 0 {
+                self.change_log.country(D::TREASURY | D::MANPOWER, &tag);
+            }
         }
     }
 
@@ -348,6 +354,7 @@ mod tests {
         let mut province = Province::new(ProvinceKind::Land);
         province.owner = owner.map(str::to_owned);
         province.controller = controller.map(str::to_owned);
+        province.cores.extend(province.owner.clone());
         province.development = Development {
             tax: Some(0),
             production: Some(0),

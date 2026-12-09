@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    BuildingDefinition, Construction, ConstructionError, ConstructionQuote, GameDate, Money,
-    Province, ProvinceKind,
+    BuildingDefinition, Construction, ConstructionError, ConstructionQuote, GameDate,
+    ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierScope, ModifierSource,
+    ModifierValue, Money, Province, ProvinceKind,
 };
+
+use crate::events::{EventKind, EventSink, emit};
 
 use super::World;
 
@@ -14,10 +19,27 @@ impl World {
         &self.buildings
     }
 
+    pub(super) fn collect_building_tax_modifiers(
+        &self,
+        province: &Province,
+        modifiers: &mut ModifierAccumulator,
+    ) {
+        for id in &province.buildings {
+            let tax_modifier = self.buildings[id].tax_modifier;
+            if tax_modifier != Money::ZERO {
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Province,
+                    source: ModifierSource::Building { id: id.clone() },
+                    // A flat addition to the tax rate retains the content's decimal precision.
+                    value: ModifierValue::Flat(tax_modifier),
+                });
+            }
+        }
+    }
+
     pub fn province_building_tax_modifier(&self, id: u32) -> Option<Money> {
-        let province = self.province(id)?;
         Some(
-            province
+            self.province(id)?
                 .buildings
                 .iter()
                 .map(|id| self.buildings[id].tax_modifier)
@@ -26,24 +48,57 @@ impl World {
     }
 
     pub fn province_annual_tax(&self, id: u32) -> Option<Money> {
-        Some(
-            self.province(id)?.annual_tax()?
-                * (Money::ONE + self.province_building_tax_modifier(id)?),
-        )
+        let country_rate = self.province_tax_modifier(id);
+        self.modified_annual_tax(id, self.province(id)?, &country_rate)
     }
 
     pub fn province_monthly_tax_after_building(&self, id: u32, building: &str) -> Option<Money> {
-        let province = self.province(id)?;
-        let definition = self.buildings.get(building)?;
-        let mut completed = province.clone();
-        completed.buildings.insert(definition.id.clone());
-        remove_obsolete(&mut completed, &self.buildings);
-        let modifier: Money = completed
+        let completed = self.province_after_building(id, building)?;
+        Some(
+            self.modified_annual_tax(id, &completed, &self.province_tax_modifier(id))?
+                / Money::from(12),
+        )
+    }
+
+    pub(super) fn province_after_building(&self, id: u32, building: &str) -> Option<Province> {
+        let mut completed = self.province(id)?.clone();
+        completed
             .buildings
-            .iter()
-            .map(|id| self.buildings[id].tax_modifier)
-            .sum();
-        Some(completed.annual_tax()? * (Money::ONE + modifier) / Money::from(12))
+            .insert(self.buildings.get(building)?.id.clone());
+        remove_obsolete(&mut completed, &self.buildings);
+        Some(completed)
+    }
+
+    fn province_tax_modifier(&self, id: u32) -> ModifierBreakdown {
+        self.province(id)
+            .and_then(|_| self.province_tax_country(id))
+            .map_or_else(ModifierBreakdown::default, |tag| {
+                self.country_tax_modifier(tag)
+            })
+    }
+
+    pub(super) fn country_tax_modifier(&self, tag: &str) -> ModifierBreakdown {
+        ModifierBreakdown::rate(Money::ZERO, self.stability_tax_permille(tag))
+    }
+
+    pub(super) fn modified_annual_tax(
+        &self,
+        id: u32,
+        province: &Province,
+        country_rate: &ModifierBreakdown,
+    ) -> Option<Money> {
+        let base = province.annual_tax()?;
+        let local_rate = ModifierBreakdown::rate(
+            province
+                .buildings
+                .iter()
+                .map(|id| self.buildings[id].tax_modifier)
+                .sum(),
+            0,
+        );
+        // Local bonuses add to the national rate. Autonomy independently reduces output.
+        let rate = local_rate.apply(country_rate.apply(Money::ONE, Money::ZERO), Money::ZERO);
+        Some(base * rate * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO))
     }
 
     /// 预览和实际建造共用条件；界面禁用按钮不能替代核心层对命令的检查。
@@ -73,9 +128,9 @@ impl World {
             .get(building)
             .filter(|definition| definition.constructible)
             .ok_or(ConstructionError::UnavailableBuilding)?;
-        let mut completed = province.clone();
-        completed.buildings.insert(building.to_owned());
-        remove_obsolete(&mut completed, &self.buildings);
+        let completed = self
+            .province_after_building(id, building)
+            .expect("validated building and province");
         if province.buildings.contains(building) || !completed.buildings.contains(building) {
             return Err(ConstructionError::AlreadyBuilt);
         }
@@ -124,20 +179,42 @@ impl World {
     }
 
     /// 已付款的建设不因失去控制而取消或退款，仍按完工日建成。
-    pub(crate) fn complete_constructions(&mut self, date: GameDate) {
-        for id in &self.active_provinces {
-            let province = self.provinces.get_mut(id).expect("core_text");
-            if province
-                .construction
-                .as_ref()
-                .is_some_and(|project| project.completes_on <= date)
-            {
-                let project = province.construction.take().expect("core_text");
-                province.buildings.insert(project.building);
-                remove_obsolete(province, &self.buildings);
+    pub(crate) fn complete_constructions(
+        &mut self,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let completed: Vec<_> = self
+            .active_provinces
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.provinces[id]
+                    .construction
+                    .as_ref()
+                    .is_some_and(|project| project.completes_on <= date)
+            })
+            .collect();
+        for id in completed {
+            let previous_fort = self.fort_sources_at(id);
+            let province = self.provinces.get_mut(&id).expect("core_text");
+            let project = province.construction.take().expect("core_text");
+            emit(sink.as_deref_mut(), date, || EventKind::BuildingCompleted {
+                country: project.country,
+                province: id,
+                building: project.building.clone(),
+            });
+            province.buildings.insert(project.building);
+            remove_obsolete(province, &self.buildings);
+            self.change_log.province(
+                D::CONSTRUCTION | D::PROVINCE_ECO | D::TREASURY | D::MANPOWER | D::MODIFIERS,
+                id,
+                province.owner.as_deref(),
+            );
+            if self.fort_sources_at(id) != previous_fort {
+                self.sync_province_fort(id);
             }
         }
-        self.ensure_garrisons();
     }
 }
 

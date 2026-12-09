@@ -30,6 +30,7 @@ signal peace_requested(tag: String)
 @onready var building_hint: Label = %BuildingHint
 @onready var military_panel: ProvinceMilitaryPanel = %MilitaryPanel
 @onready var military_hint: Label = %MilitaryHint
+@onready var province_view_binder: ProvinceViewBinder = %ProvinceViewBinder
 
 var _country_tag := ""
 
@@ -50,7 +51,12 @@ func _ready() -> void:
 	show_info({}, {})
 
 
+func setup_ui(directory: String) -> void:
+	province_view_binder.setup(directory)
+
+
 func show_info(province: Dictionary, country: Dictionary, construction: Dictionary = {}, military: Dictionary = {}, selected_army: int = 0, organization: Dictionary = {}) -> void:
+	province_view_binder.show_info(province)
 	construction_panel.show_province(0 if province.is_empty() else province.id, construction)
 	building_hint.visible = not construction_panel.visible
 	military_panel.show_province(0 if province.is_empty() else province.id, military, selected_army, organization)
@@ -68,6 +74,7 @@ func show_info(province: Dictionary, country: Dictionary, construction: Dictiona
 			var owner := _country_name(province, "owner") if province.owner != null else "无主"
 			province_body.text += "\n\n所属国家：%s\n控制者：%s\n\n文化：%s\n宗教：%s\n商品：%s\n\n总发展度：%s\n税收发展度：%s\n生产发展度：%s\n人力发展度：%s" % [owner, _country_name(province, "controller"), _value(province.culture), _value(province.religion), _value(province.trade_good), _value(province.development), _value(province.base_tax), _value(province.base_production), _value(province.base_manpower)]
 			province_body.text += "\n\n基础月税：%s 金币\n建筑税收加成：+%s\n当前月度税收：%s 金币" % [_value(province.base_monthly_tax), _value(province.building_tax_bonus), _value(province.monthly_tax)]
+			province_body.text += _politics_text(province)
 			province_body.text += _fort_text(province)
 		country_button.visible = not country.is_empty()
 	province_body.visible = not province.is_empty()
@@ -111,6 +118,18 @@ func _army_text(country: Dictionary) -> String:
 	if lines.is_empty():
 		return "\n\n陆军：无" + access
 	return "\n\n陆军%s：\n%s" % [access, "\n".join(lines)]
+
+
+func _politics_text(province: Dictionary) -> String:
+	var text := "\n\n月生产收入：%s 金币 · 商品价格：%s\n核心：%s · 自治度：%s" % [
+		_value(province.get("monthly_production")), _value(province.get("trade_good_price")),
+		"是" if province.get("is_core", false) else "否", _value(province.get("local_autonomy_text")),
+	]
+	if province.get("coring_completes_on") != null:
+		text += "\n造核完成日期：%s · 进度 %s‰" % [province.coring_completes_on, _value(province.get("coring_progress_permille"))]
+	if province.get("autonomy_cooldown_until") != null:
+		text += "\n自治度冷却至：%s" % province.autonomy_cooldown_until
+	return text
 
 
 func _fort_text(province: Dictionary) -> String:

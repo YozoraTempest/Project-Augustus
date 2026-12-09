@@ -9,6 +9,7 @@
 //! 换一个交战方时进度作废，避免一国完成另一国已经累计的天数。这是本项目的规则。
 //! 占领只改变控制者。所有者，或与所有者同侧的国家，收复时把控制权交还所有者。
 
+use crate::DirtyDomains as D;
 use std::collections::BTreeMap;
 
 use crate::{GameDate, OCCUPATION_PHASE_DAYS, OccupationProgress, ProvinceKind, REGIMENT_STRENGTH};
@@ -81,6 +82,7 @@ impl World {
             self.finish_occupation(id, &side, date);
             return;
         }
+        self.change_log.province(D::MILITARY, id, Some(&owner));
         self.provinces.get_mut(&id).expect("core_text").occupation = Some(OccupationProgress {
             occupier: side.lead,
             days,
@@ -135,7 +137,10 @@ impl World {
                 if grouped[other_index] {
                     continue;
                 }
-                if self.same_war_side(tag, other) {
+                if members
+                    .iter()
+                    .all(|member| self.same_war_side(member, other))
+                {
                     grouped[other_index] = true;
                     members.push(*other);
                 }
@@ -166,25 +171,43 @@ impl World {
         })
     }
 
+    pub(super) fn occupation_recipient<'a>(
+        &'a self,
+        army_country: &'a str,
+        owner: &str,
+    ) -> &'a str {
+        let Some(war) = self.war_between(army_country, owner) else {
+            return army_country;
+        };
+        let side = war.side_of(army_country).unwrap();
+        let mut recipient = army_country;
+        while let Some(overlord) = war.participants(side)[recipient].overlord.as_deref() {
+            recipient = overlord;
+        }
+        recipient
+    }
+
     fn finish_occupation(&mut self, id: u32, side: &OccupyingSide, date: GameDate) {
         let owner = self.provinces[&id].owner.clone().expect("core_text");
         let next = if side.includes_owner {
             owner
         } else {
-            side.lead.clone()
+            self.occupation_recipient(&side.lead, &owner).to_owned()
         };
-        self.provinces.get_mut(&id).expect("core_text").occupation = None;
+        self.clear_occupation(id);
         if self.provinces[&id].controller.as_deref() == Some(next.as_str()) {
             return;
         }
-        self.provinces.get_mut(&id).expect("core_text").controller = Some(next.clone());
-        self.control_changed = true;
+        self.set_province_controller(id, &next);
         self.cancel_uncontrolled_recruitment(id, &next, date);
     }
 
     fn clear_occupation(&mut self, id: u32) {
-        if let Some(province) = self.provinces.get_mut(&id) {
-            province.occupation = None;
+        if let Some(province) = self.provinces.get_mut(&id)
+            && province.occupation.take().is_some()
+        {
+            self.change_log
+                .province(D::MILITARY, id, province.owner.as_deref());
         }
     }
 
@@ -204,6 +227,11 @@ impl World {
         for (country, order_id) in orders.into_iter().rev() {
             self.cancel_recruitment(&country, province, order_id, date)
                 .expect("core_text");
+            self.change_log.province(
+                D::MILITARY | D::TREASURY | D::MANPOWER,
+                province,
+                Some(&country),
+            );
         }
     }
 }
@@ -260,6 +288,7 @@ mod tests {
         let mut province = Province::new(ProvinceKind::Land);
         province.owner = Some(owner.to_owned());
         province.controller = Some(owner.to_owned());
+        province.cores.insert(owner.to_owned());
         province.development = Development {
             tax: Some(tax),
             production: Some(1),
@@ -656,9 +685,9 @@ mod tests {
             world.country("AAA").unwrap().finances.treasury(),
             Money::ZERO
         );
-        world.complete_constructions(completes.add_days(-1));
+        world.complete_constructions(completes.add_days(-1), None);
         assert!(world.province(1).unwrap().construction.is_some());
-        world.complete_constructions(completes);
+        world.complete_constructions(completes, None);
         assert!(world.province(1).unwrap().buildings.contains("temple"));
         assert!(world.province(1).unwrap().construction.is_none());
         assert_eq!(

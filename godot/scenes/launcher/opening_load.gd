@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
-const GUI_FILE := preload("res://ui/eu4/eu4_gui_file.gd")
+const GUI_FILE := preload("res://ui/runtime/ui_runtime.gd")
 const ILLUSTRATIONS := ["load_11.dds", "load_12.dds", "load_13.dds", "load_15.dds"]
 const DESIGN_SIZE := Vector2(1390, 1278)
 
@@ -15,7 +15,7 @@ var _tip_index := 0
 var _stage_key := ""
 var _art_time := 0
 var _tip_time := 0
-var _gui := GUI_FILE.new()
+var _gui: UiRuntime
 var _stage: RichTextLabel
 var _tip: RichTextLabel
 var _tip_width := 0.0
@@ -52,8 +52,10 @@ func run(directory: String) -> String:
 
 
 func _build_overlay() -> void:
+	_gui = GUI_FILE.new()
+	_gui.responsive = true
 	add_child(_gui)
-	if not _gui.open(_directory, "interface/load_screen.gui", GameSession.assets, true):
+	if not _gui.open(_directory, "interface/load_screen.gui", GameSession.assets):
 		push_warning("无法读取 EU4 加载界面：interface/load_screen.gui")
 		return
 	_gui.show_window("load_screen")
@@ -92,6 +94,8 @@ func _show_tip() -> void:
 	_tip_index = (_tip_index + 1) % _tips.size()
 	var font := _tip.get_theme_font("normal_font")
 	var face := _tip.get_theme_font_size("normal_font_size")
+	if font == null or face <= 0:
+		return
 	var factor := 0.86
 	# 保留原文换行，以实际字宽将最长的提示也排进丝带。
 	while factor > 0.50 and font.get_multiline_string_size(_tip.text, HORIZONTAL_ALIGNMENT_CENTER, _tip_width / factor, face).y * factor > _tip_height:

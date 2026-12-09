@@ -289,12 +289,19 @@ fn nested_interface_files_are_loaded() {
 
 #[test]
 fn progress_bar_texture_slots_keep_windows_separators() {
-    let catalog = parse_gfx_bytes(Path::new("mapicons.gfx"), br#"spriteTypes = {
+    let catalog = parse_gfx_bytes(
+        Path::new("mapicons.gfx"),
+        br#"spriteTypes = {
         progressbartype = { name = "morale" textureFile1 = "gfx\interface\green.dds"
             textureFile2 = "gfx\\interface\\red.dds" }
-    }"#).unwrap();
+    }"#,
+    )
+    .unwrap();
     let bar = catalog.resolve("morale").unwrap();
-    assert_eq!(bar.texture_file_1.as_deref(), Some("gfx/interface/green.dds"));
+    assert_eq!(
+        bar.texture_file_1.as_deref(),
+        Some("gfx/interface/green.dds")
+    );
     assert_eq!(bar.texture_file_2.as_deref(), Some("gfx/interface/red.dds"));
 }
 

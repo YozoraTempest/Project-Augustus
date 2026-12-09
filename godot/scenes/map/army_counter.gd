@@ -13,25 +13,35 @@ const ORIGIN := Vector2(0,21)
 ## 从原版 unit_mapicon 取图层位置、图集与字体；所有兵牌共用同一份资源。
 static func load_art() -> Dictionary:
 	var assets := GameSession.assets
-	var result := assets.load_eu4_ui_document(GameSession.game_directory,"interface/mapicons.gui")
-	if not result.get("ok",false): return {}
-	var win: Dictionary = JSON.parse_string(assets.get_eu4_ui_window(result.index,"unit_mapicon"))
-	var art := {"flags":UiFlagCache.new(assets),"positions":{}}
-	for layer: Dictionary in win.get("children",[]):
+	var result := assets.load_ui_document(GameSession.game_directory, "interface/mapicons.gui")
+	if not result.ok:
+		return {}
+	var win: Dictionary = {}
+	for node: Dictionary in result.document.roots:
+		if node.name == "unit_mapicon":
+			win = node
+			break
+	var art := {"flags": UiFlagCache.new(assets), "positions": {}}
+	var cache := GameSession.ui_font_cache
+	for layer: Dictionary in win.get("children", []):
 		var key: String = layer.name
-		if key not in ["unit_panel_bg","unit_panel_relation","unit_strength","holder_shield","unit_panel_moral_bar","unit_panel_moral_bar_yellow"]: continue
-		var p: Dictionary = layer.position
-		art.positions[key] = Vector2(float(p.x),float(p.y))-ORIGIN
-		var sprite := str(layer.get("sprite") if layer.get("sprite") else layer.get("quad_texture_sprite",""))
-		if key=="unit_strength":
-			art.font = GameSession.ui_font_cache.font_for(str(layer.font))
-			art.text_width = float(layer.get("max_width",50))
-		elif key=="holder_shield": art.shield = sprite
+		if key not in ["unit_panel_bg", "unit_panel_relation", "unit_strength", "holder_shield", "unit_panel_moral_bar", "unit_panel_moral_bar_yellow"]:
+			continue
+		var layout: Dictionary = layer.layout.mode
+		var position: Dictionary = layout.position
+		art.positions[key] = Vector2(float(position.x), float(position.y)) - ORIGIN
+		var sprite := str(layer.style.sprite) if layer.style.sprite != null else ""
+		if key == "unit_strength":
+			art.font = cache.font_for(str(layer.style.font))
+			art.text_width = float(layout.max_size.x) if layout.max_size.x != null else 50.0
+		elif key == "holder_shield":
+			art.shield = sprite
 		elif key.begins_with("unit_panel_moral_bar"):
 			var info := assets.resolve_eu4_sprite(sprite)
-			art[key] = assets.load_texture(info.absolute_path_1)
-			art.empty_bar = assets.load_texture(info.absolute_path_2)
-		else: art[key] = GameSession.ui_font_cache.texture_for(sprite)
+			art[key] = cache.texture_from_path(str(info.get("absolute_path_1", "")))
+			art.empty_bar = cache.texture_from_path(str(info.get("absolute_path_2", "")))
+		else:
+			art[key] = cache.texture_for(sprite)
 	return art
 
 
@@ -78,13 +88,14 @@ func _draw() -> void:
 	var sheet: Texture2D = art.unit_panel_relation
 	var dim := sheet.get_size()*Vector2(.2,1.)
 	draw_texture_rect_region(sheet,Rect2(pos.unit_panel_relation,dim),Rect2(Vector2(dim.x*relation,0),dim))
-	var font: Font = art.font if art.font != null else get_theme_default_font()
+	var font: Font = art.font if art.get("font") != null else get_theme_default_font()
 	var pt := int(font.get_meta("eu4_face",12))
 	draw_string(font,pos.unit_strength+Vector2(0,font.get_ascent(pt)),caption,HORIZONTAL_ALIGNMENT_CENTER,art.text_width,pt,Color.WHITE)
 	# 槽贴图沿原图长轴采样，顺时针转成右侧竖条；量由下往上，低士气用红色。
-	var full: Texture2D = art.unit_panel_moral_bar if morale>=.5 else (art.unit_panel_moral_bar_yellow if morale>=.25 else art.empty_bar)
+	var full: Texture2D = art.get("unit_panel_moral_bar") if morale >= 0.5 else (art.get("unit_panel_moral_bar_yellow") if morale >= 0.25 else art.get("empty_bar"))
 	if shield!=null: draw_texture(shield,pos.holder_shield)
-	if full == null or art.empty_bar == null: return
+	if full == null or art.get("empty_bar") == null:
+		return
 	var bar: Vector2 = full.get_size()
 	var center: Vector2 = pos.unit_panel_bg + Vector2(48,14)
 	draw_set_transform(center,PI*.5,Vector2.ONE)

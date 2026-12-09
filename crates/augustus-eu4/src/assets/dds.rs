@@ -46,7 +46,11 @@ pub fn decode_dds_bytes(path: &Path, bytes: &[u8]) -> Result<DecodedImage, Error
 }
 
 #[derive(Clone, Copy)]
-enum BlockFormat { Dxt1, Dxt3, Dxt5 }
+enum BlockFormat {
+    Dxt1,
+    Dxt3,
+    Dxt5,
+}
 
 fn decode_block_compressed(
     path: &Path,
@@ -57,7 +61,11 @@ fn decode_block_compressed(
 ) -> Result<DecodedImage, Error> {
     let blocks_x = width.div_ceil(4) as usize;
     let blocks_y = height.div_ceil(4) as usize;
-    let block_size = if matches!(format,BlockFormat::Dxt1) { 8 } else { 16 };
+    let block_size = if matches!(format, BlockFormat::Dxt1) {
+        8
+    } else {
+        16
+    };
     let needed = 128usize
         .checked_add(
             blocks_x
@@ -135,13 +143,20 @@ fn decode_uncompressed(
     ];
     // EU4 的原画和波纹图使用 BGRA8；按行交换通道，同时跳过行尾填充。
     if bits == 32 && masks == [0xff0000, 0xff00, 0xff, 0xff000000] {
-        for (row, target) in bytes[128..needed].chunks_exact(row_stride).zip(rgba8.chunks_exact_mut(row_bytes)) {
+        for (row, target) in bytes[128..needed]
+            .chunks_exact(row_stride)
+            .zip(rgba8.chunks_exact_mut(row_bytes))
+        {
             target.copy_from_slice(&row[..row_bytes]);
             for pixel in target.chunks_exact_mut(4) {
                 pixel.swap(0, 2);
             }
         }
-        return Ok(DecodedImage { width, height, rgba8 });
+        return Ok(DecodedImage {
+            width,
+            height,
+            rgba8,
+        });
     }
     for y in 0..height as usize {
         let source_row = 128 + y * row_stride;
@@ -195,14 +210,14 @@ struct BlockTarget {
 
 fn write_block(block: &[u8], format: BlockFormat, pixels: &mut [u8], target: BlockTarget) {
     let (alphas, color) = match format {
-        BlockFormat::Dxt1 => ([255;16],block),
+        BlockFormat::Dxt1 => ([255; 16], block),
         BlockFormat::Dxt3 => {
-            let alphas = std::array::from_fn(|i| ((block[i/2] >> (4*(i%2))) & 15)*17);
-            (alphas,&block[8..16])
+            let alphas = std::array::from_fn(|i| ((block[i / 2] >> (4 * (i % 2))) & 15) * 17);
+            (alphas, &block[8..16])
         }
         BlockFormat::Dxt5 => (dxt5_alphas(block), &block[8..16]),
     };
-    let colors = dxt_colors(color, matches!(format,BlockFormat::Dxt1));
+    let colors = dxt_colors(color, matches!(format, BlockFormat::Dxt1));
     let indices = u32::from_le_bytes(color[4..8].try_into().expect("DXT color indices"));
     for (pixel, alpha) in alphas.iter().enumerate() {
         let x = target.origin_x + pixel % 4;
@@ -313,11 +328,16 @@ mod tests {
 
     #[test]
     fn decodes_dxt3_border_alpha_nibbles() {
-        let mut bytes=header(4,4,b"DXT3");
-        bytes.extend_from_slice(&[0xf0,0x81,0,0,0,0,0,0]);
-        bytes.extend_from_slice(&[0,0,0xff,0xff,0xff,0xff,0xff,0xff]);
-        let image=decode_dds(&bytes).unwrap();
-        assert_eq!(&image.rgba8[..16], &[170,170,170,0, 170,170,170,255, 170,170,170,17, 170,170,170,136]);
+        let mut bytes = header(4, 4, b"DXT3");
+        bytes.extend_from_slice(&[0xf0, 0x81, 0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&[0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        let image = decode_dds(&bytes).unwrap();
+        assert_eq!(
+            &image.rgba8[..16],
+            &[
+                170, 170, 170, 0, 170, 170, 170, 255, 170, 170, 170, 17, 170, 170, 170, 136
+            ]
+        );
     }
 
     #[test]
@@ -341,7 +361,10 @@ mod tests {
                 bytes.extend(pixel);
                 bytes.extend(std::iter::repeat_n(0, padding));
             }
-            assert_eq!(decode_dds(&bytes).unwrap().rgba8, [3, 2, 1, 255, 6, 5, 4, 255]);
+            assert_eq!(
+                decode_dds(&bytes).unwrap().rgba8,
+                [3, 2, 1, 255, 6, 5, 4, 255]
+            );
         }
     }
 

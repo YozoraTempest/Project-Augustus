@@ -1,0 +1,35 @@
+guiTypes = {
+    windowType = {
+        name = "countryeconomyview"
+        instantTextBoxType = { name = "incomes_total" }
+        instantTextBoxType = { name = "expenses_total" }
+        instantTextBoxType = { name = "balance" }
+        instantTextBoxType = { name = "take_loan_sum" }
+        listboxType = { name = "incomes_listbox" }
+        listboxType = { name = "expenses_listbox" }
+        guiButtonType = { name = "take_loan" }
+        guiButtonType = { name = "go_bankrupt" }
+        guiButtonType = { name = "repay_loan" }
+        guiButtonType = { name = "close_button" }
+        windowType = {
+            name = "countryeconomyview_repayloan"
+            listboxType = { name = "loans_listbox" }
+            guiButtonType = { name = "back_button" }
+        }
+    }
+    windowType = {
+        name = "countryeconomyview_listitem"
+        instantTextBoxType = { name = "name" }
+        instantTextBoxType = { name = "value" }
+    }
+    windowType = {
+        name = "countryeconomyview_listitem_slider"
+        scrollbarType = { name = "slider" horizontal = 1 }
+    }
+    windowType = {
+        name = "countryeconomyview_loanrepayitem"
+        instantTextBoxType = { name = "loan_amount_interest" }
+        instantTextBoxType = { name = "loan_expire" }
+        # Mod omits pay_button.
+    }
+}

@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::collections::BTreeSet;
+
+use crate::{AutonomyAction, Command, UnitKind};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use super::Failure;
+
+pub struct Args<'a> {
+    values: &'a Map<String, Value>,
+    code: &'static str,
+}
+
+impl<'a> Args<'a> {
+    pub fn new(values: &'a Map<String, Value>, code: &'static str) -> Self {
+        Self { values, code }
+    }
+
+    pub fn invalid(&self, field: &str) -> Failure {
+        Failure::new(self.code, format!("Invalid argument: {field}"))
+    }
+
+    pub fn has(&self, field: &str) -> bool {
+        self.values.contains_key(field)
+    }
+
+    pub fn required<T: DeserializeOwned>(&self, field: &str) -> Result<T, Failure> {
+        self.optional(field)?.ok_or_else(|| self.invalid(field))
+    }
+
+    pub fn optional<T: DeserializeOwned>(&self, field: &str) -> Result<Option<T>, Failure> {
+        self.values
+            .get(field)
+            .filter(|value| !value.is_null())
+            .map(|value| T::deserialize(value).map_err(|_| self.invalid(field)))
+            .transpose()
+    }
+
+    pub fn boolean(&self, field: &str) -> Result<bool, Failure> {
+        self.required(field)
+    }
+}
+
+pub(crate) fn unit_kind(kind: &str) -> Option<UnitKind> {
+    UnitKind::ALL.into_iter().find(|unit| unit.id() == kind)
+}
+
+/// Mirrors Godot's dispatch_command schema, including signed-64-bit integers and
+/// sorted, deduplicated peace provinces. The caller supplies the active country.
+pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<Command, Failure> {
+    let args = Args::new(values, "command.invalid_argument");
+    let invalid = |field| args.invalid(field);
+    let integer = |field| args.required::<i64>(field);
+    let id = |field| u32::try_from(integer(field)?).map_err(|_| invalid(field));
+    let text = |field| {
+        args.required::<String>(field).and_then(|value| {
+            if value.trim().is_empty() {
+                Err(invalid(field))
+            } else {
+                Ok(value)
+            }
+        })
+    };
+    let list = |field| {
+        args.required::<Vec<i64>>(field)?
+            .into_iter()
+            .map(u32::try_from)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid(field))
+    };
+    let country = country.to_owned();
+    let province = || id("province_id");
+    let army = || id("army_id");
+    Ok(match kind {
+        "boost_stability" => Command::BoostStability { country },
+        "start_coring" => Command::StartCoring {
+            country,
+            province: province()?,
+        },
+        "cancel_coring" => Command::CancelCoring {
+            country,
+            province: province()?,
+        },
+        "change_autonomy" => Command::ChangeAutonomy {
+            country,
+            province: province()?,
+            action: match text("action")?.as_str() {
+                "raise" => AutonomyAction::Raise,
+                "lower" => AutonomyAction::Lower,
+                _ => return Err(invalid("action")),
+            },
+        },
+        "set_fort_mothballed" => Command::SetFortMothballed {
+            country,
+            province: province()?,
+            mothballed: args.boolean("mothballed")?,
+        },
+        "set_army_maintenance" => Command::SetArmyMaintenance {
+            country,
+            ratio_permille: id("ratio_permille")?,
+        },
+        "take_loan" => Command::TakeLoan { country },
+        "repay_loan" => Command::RepayLoan {
+            country,
+            loan_id: id("loan_id")?,
+        },
+        "declare_bankruptcy" => Command::DeclareBankruptcy { country },
+        "start_construction" => Command::StartConstruction {
+            country,
+            province: province()?,
+            building: text("building")?,
+        },
+        "start_recruitment" => Command::StartRecruitment {
+            country,
+            province: province()?,
+            kind: unit_kind(&text("kind")?).ok_or_else(|| invalid("kind"))?,
+        },
+        "cancel_recruitment" => Command::CancelRecruitment {
+            country,
+            province: province()?,
+            order_id: u64::try_from(integer("order_id")?).map_err(|_| invalid("order_id"))?,
+        },
+        "move_army" => Command::MoveArmy {
+            country,
+            army_id: army()?,
+            destination: id("destination")?,
+        },
+        "stop_army" => Command::StopArmy {
+            country,
+            army_id: army()?,
+        },
+        "retreat_army" => Command::RetreatArmy {
+            country,
+            army_id: army()?,
+        },
+        "merge_armies" => Command::MergeArmies {
+            country,
+            target: id("target")?,
+            sources: list("sources")?,
+        },
+        "split_army" => Command::SplitArmy {
+            country,
+            army_id: army()?,
+            count: usize::try_from(integer("count")?).map_err(|_| invalid("count"))?,
+        },
+        "disband_army" => Command::DisbandArmy {
+            country,
+            army_id: army()?,
+        },
+        "declare_war" => Command::DeclareWar {
+            attacker: country,
+            defender: text("defender")?,
+        },
+        "make_peace" => {
+            let provinces = if args.has("provinces") {
+                list("provinces")?
+                    .into_iter()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let target = text("target")?;
+            match args.has("ducats_loans") {
+                true => Command::MakePeaceWithDucats {
+                    proposer: country,
+                    target,
+                    provinces,
+                    ducats_loans: id("ducats_loans")?,
+                },
+                false => Command::MakePeace {
+                    proposer: country,
+                    target,
+                    provinces,
+                },
+            }
+        }
+        _ => {
+            return Err(Failure::new(
+                "command.unknown_kind",
+                format!("Unsupported command: {kind}"),
+            ));
+        }
+    })
+}

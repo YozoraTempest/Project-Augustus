@@ -1,24 +1,8 @@
-# 界面占位
+# EU4 UI binder status
 
-占位值在 `crates/augustus-eu4/src/interface/mock.rs`。界面只读这张表，不自己写死数字。国库和人力不在表里，它们走现有的国家财政和人力接口。
+对局界面由 `godot/ui/runtime/` 负责加载 EU4 .gui 声明，并由三个薄 Binder 按控件名称绑定真实会话数据。
 
-| 控件 | 占位 | 以后换成 |
-| --- | --- | --- |
-| text_ADM | 0 | 国家行政点库存。模拟里还没有这项。 |
-| text_DIP | 0 | 国家外交点库存。模拟里还没有这项。 |
-| text_MIL | 0 | 国家军事点库存。模拟里还没有这项。 |
-| text_merchants | 0 | 商人数量。 |
-| text_settlers | 0 | 殖民者数量。 |
-| text_diplomats | 0 | 外交官数量。 |
-| text_missionaries | 0 | 传教士数量。 |
-| text_sailors | 0 | 水手库存。 |
-| text_stability | 0 | 稳定度。 |
-| text_prestige | 0 | 威望。 |
-| text_dev | 0 | 奉献度。 |
-| text_meritocracy | 0 | 贤能值。 |
-| text_leg | 0 | 正统性。 |
-| text_rep | 0 | 共和传统。 |
-| text_unity | 0 | 游牧统一。 |
-| text_powerprojection | 0 | 力量投射。 |
-| text_corruption | 0 | 腐败度。 |
-| icon_gold 的帧 | 国库为负用第 2 帧，否则第 1 帧 | Kaiser 顶栏刷新里那组还没对上具体账目的差额。现在暂用 `get_country_finances` 的 `treasury_negative`。 |
+- 顶栏的国库、人力与财政提示读取 AugustusSession 的国家状态。
+- 时钟 Binder 读取当前日期、暂停状态与游戏速度，并在控件缺失时使用最小原生状态条。
+- 尚未接入模拟核心的指标显示 —，悬停提示标明对应的 M1/M2 接入阶段。
+- 省份主视图只绑定省份信息，建造、招募、军队编组、宣战与和谈继续由 province_info_panel 提供完整入口。

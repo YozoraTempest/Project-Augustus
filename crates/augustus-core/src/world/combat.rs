@@ -5,6 +5,7 @@
 //! 将领、地形、渡河、火炮后排、堡垒区域和国家骑兵比例都还没有独立系统。
 //! 这些入口保留中性输入，不用另一套固定公式代替已经支持的步骑规则。
 
+use crate::DirtyDomains as D;
 use std::collections::{BTreeSet, VecDeque};
 
 use crate::combat::{
@@ -21,6 +22,8 @@ use crate::{
     ArmyMovement, Battle, BattleOutcome, BattleReport, GameDate, Money, MovementError,
     REGIMENT_STRENGTH, ReportedSide, SaveError, UNSET_MORALE, UnitCombat, UnitKind, UnitPips,
 };
+
+use crate::events::{EventKind, EventSink, emit};
 
 use super::World;
 
@@ -182,8 +185,14 @@ impl World {
     }
 
     /// 抵达或停在敌军所在省份时接战。只锁定参战军队，开场十倍留到当天初始化。
-    pub(super) fn engage_province(&mut self, province: u32, date: GameDate, arriver: Option<u32>) {
-        self.engage(province, date, arriver, false);
+    pub(super) fn engage_province(
+        &mut self,
+        province: u32,
+        date: GameDate,
+        arriver: Option<u32>,
+        sink: Option<&mut EventSink>,
+    ) {
+        self.engage(province, date, arriver, false, sink);
     }
 
     /// 满十二个战斗日后脱离。先找好退路再离场；没有退路就留在战斗里。
@@ -212,16 +221,15 @@ impl World {
             return Err(MovementError::NoRetreatRoute);
         };
         self.apply_deliberate_penalty(battle_id, id);
-        self.remove_from_battle(battle_id, id);
+        self.detach_battle_army(battle_id, id);
         let army = self.military.armies.get_mut(&id).expect("core_text");
-        army.battle_id = None;
         army.movement = Some(movement);
         army.retreating = true;
         army.retreat_shattered = Some(true);
         Ok(())
     }
 
-    pub(crate) fn resolve_battles(&mut self, date: GameDate) {
+    pub(crate) fn resolve_battles(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
         // 按军队编号遍历。当天轮到的这支军队是进攻方，原驻敌军是防守方。
         let army_ids: Vec<u32> = self.military.armies.keys().copied().collect();
         for id in army_ids {
@@ -236,7 +244,7 @@ impl World {
                 continue;
             }
             let province = army.province;
-            self.engage(province, date, Some(id), false);
+            self.engage(province, date, Some(id), false, sink.as_deref_mut());
         }
         // 先记下今天要处理的战斗。结束时新开的续战不在这张表里，下一日才初始化和结算。
         let today: Vec<u32> = self
@@ -253,11 +261,11 @@ impl World {
                 .get(id)
                 .is_some_and(|battle| battle.elapsed_days == 0)
             {
-                self.overrun(*id, date);
+                self.overrun(*id, date, sink.as_deref_mut());
             }
         }
         for id in today {
-            self.resolve_existing(id, date);
+            self.resolve_existing(id, date, sink.as_deref_mut());
         }
     }
 
@@ -512,10 +520,16 @@ impl World {
         let Some(army) = self.military.armies.get_mut(&id) else {
             return;
         };
+        let mut changed = false;
         for regiment in &mut army.regiments {
             let current = i64::from(regiment.effective_morale(max));
             let next = recovered_morale(current, i64::from(max), 1_000, rate);
-            regiment.morale = u32::try_from(next).unwrap_or(max).min(max);
+            let next = u32::try_from(next).unwrap_or(max).min(max);
+            changed |= regiment.morale != next;
+            regiment.morale = next;
+        }
+        if changed {
+            self.change_log.army(D::MILITARY, id, &army.country);
         }
     }
 
@@ -537,7 +551,14 @@ impl World {
         self.province_fort_level(province)
     }
 
-    fn engage(&mut self, province: u32, date: GameDate, arriver: Option<u32>, defer: bool) {
+    fn engage(
+        &mut self,
+        province: u32,
+        date: GameDate,
+        arriver: Option<u32>,
+        defer: bool,
+        sink: Option<&mut EventSink>,
+    ) {
         if let Some(id) = self.battle_in_province(province).map(Battle::id) {
             self.admit(id);
             return;
@@ -545,7 +566,7 @@ impl World {
         let Some(arriver) = arriver else {
             return;
         };
-        self.try_start(province, date, arriver, defer);
+        self.try_start(province, date, arriver, defer, sink);
     }
 
     /// 接战只建战斗并锁住军队。十倍覆灭要等当天军队都更新完，在初始化里做。
@@ -555,6 +576,7 @@ impl World {
         date: GameDate,
         arriver: u32,
         defer: bool,
+        sink: Option<&mut EventSink>,
     ) -> Option<u32> {
         let (defenders, attackers) = self.arrival_pair(province, arriver)?;
         if defenders.is_empty() || attackers.is_empty() || self.military.next_battle_id == u32::MAX
@@ -574,6 +596,11 @@ impl World {
             // 当天结束战斗后新开的续战，下一日才初始化和结算。
             battle.last_resolved = Some(date);
         }
+        emit(sink, date, || EventKind::BattleStarted {
+            battle_id: id,
+            province,
+            countries: self.battle_countries(&self.military.battles[&id]),
+        });
         Some(id)
     }
 
@@ -581,18 +608,30 @@ impl World {
     fn arrival_pair(&self, province: u32, arriver: u32) -> Option<(Vec<u32>, Vec<u32>)> {
         let country = self.armies().get(&arriver)?.country.clone();
         let present = self.present_armies(province);
-        let mut defenders: Vec<u32> = present
-            .iter()
-            .copied()
-            .filter(|&id| id != arriver && self.at_war(&country, &self.armies()[&id].country))
-            .collect();
-        let mut attackers: Vec<u32> = present
-            .iter()
-            .copied()
-            .filter(|&id| self.armies()[&id].country == country)
-            .collect();
-        if !attackers.contains(&arriver) && self.armies().contains_key(&arriver) {
-            attackers.push(arriver);
+        let mut attackers = vec![arriver];
+        let mut defenders = Vec::new();
+        for &id in &present {
+            let candidate = &self.armies()[&id].country;
+            if self.at_war(&country, candidate)
+                && defenders
+                    .iter()
+                    .all(|id| !self.at_war(candidate, &self.armies()[id].country))
+            {
+                defenders.push(id);
+            }
+        }
+        for id in present.into_iter().filter(|id| *id != arriver) {
+            let candidate = &self.armies()[&id].country;
+            if self.same_war_side(candidate, &country)
+                && defenders
+                    .iter()
+                    .all(|id| self.at_war(candidate, &self.armies()[id].country))
+                && attackers
+                    .iter()
+                    .all(|id| !self.at_war(candidate, &self.armies()[id].country))
+            {
+                attackers.push(id);
+            }
         }
         if defenders.is_empty() || attackers.is_empty() {
             return None;
@@ -639,6 +678,7 @@ impl World {
                 continue;
             };
             joined += army.strength();
+            self.change_log.army(D::MILITARY, army_id, &army.country);
             army.battle_id = Some(battle_id);
             army.movement = None;
         }
@@ -685,6 +725,7 @@ impl World {
                 battle_side.joined_strength += joined;
             }
             let army = self.military.armies.get_mut(&army_id).expect("core_text");
+            self.change_log.army(D::MILITARY, army_id, &army.country);
             army.battle_id = Some(battle_id);
             army.movement = None;
         }
@@ -715,14 +756,20 @@ impl World {
                         .is_some_and(|army| self.at_war(country, &army.country))
                 })
         };
+        let no_hostiles = |side: usize| {
+            battle
+                .side_armies(side)
+                .iter()
+                .all(|id| !self.at_war(country, &self.armies()[id].country))
+        };
         match (hostile_all(0), hostile_all(1)) {
-            (true, false) => Some(1),
-            (false, true) => Some(0),
+            (true, false) if no_hostiles(1) => Some(1),
+            (false, true) if no_hostiles(0) => Some(0),
             _ => None,
         }
     }
 
-    fn overrun(&mut self, battle_id: u32, date: GameDate) -> bool {
+    fn overrun(&mut self, battle_id: u32, date: GameDate, sink: Option<&mut EventSink>) -> bool {
         let strengths = [
             self.side_strength(battle_id, 0),
             self.side_strength(battle_id, 1),
@@ -746,11 +793,23 @@ impl World {
             },
             date,
             true,
+            sink,
         );
         true
     }
 
-    fn resolve_existing(&mut self, battle_id: u32, date: GameDate) {
+    fn record_battle_change(&mut self, battle_id: u32) {
+        let battle = &self.military.battles[&battle_id];
+        self.change_log
+            .province(D::MILITARY, battle.province(), None);
+        for id in battle.side_armies(0).iter().chain(battle.side_armies(1)) {
+            if let Some(army) = self.military.armies.get(id) {
+                self.change_log.army(D::MILITARY, *id, &army.country);
+            }
+        }
+    }
+
+    fn resolve_existing(&mut self, battle_id: u32, date: GameDate, sink: Option<&mut EventSink>) {
         if !self.military.battles.contains_key(&battle_id) {
             return;
         }
@@ -763,7 +822,7 @@ impl World {
             return;
         }
         if !self.sides_still_hostile(battle_id) {
-            self.disengage(battle_id);
+            self.disengage_observed(battle_id, date, sink);
             return;
         }
         let empty = [
@@ -771,7 +830,7 @@ impl World {
             self.military.battles[&battle_id].side_armies(1).is_empty(),
         ];
         if empty == [true, true] {
-            self.military.battles.remove(&battle_id);
+            self.disengage_observed(battle_id, date, sink);
             return;
         }
         if let Some(loser) = empty.iter().position(|side| *side) {
@@ -782,13 +841,15 @@ impl World {
                 },
                 date,
                 false,
+                sink,
             );
             return;
         }
-        self.fight_day(battle_id, date);
+        self.record_battle_change(battle_id);
+        self.fight_day(battle_id, date, sink);
     }
 
-    fn fight_day(&mut self, battle_id: u32, date: GameDate) {
+    fn fight_day(&mut self, battle_id: u32, date: GameDate, sink: Option<&mut EventSink>) {
         self.advance_phase(battle_id);
         self.prepare_lines(battle_id);
         self.accumulate_pending(battle_id);
@@ -796,7 +857,7 @@ impl World {
         if let Some(battle) = self.military.battles.get_mut(&battle_id) {
             battle.last_resolved = Some(date);
         }
-        self.collapse_or_continue(battle_id, date);
+        self.collapse_or_continue(battle_id, date, sink);
     }
 
     fn advance_phase(&mut self, battle_id: u32) {
@@ -1268,17 +1329,22 @@ impl World {
         }
     }
 
-    fn collapse_or_continue(&mut self, battle_id: u32, date: GameDate) {
+    fn collapse_or_continue(
+        &mut self,
+        battle_id: u32,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) {
         if !self.military.battles.contains_key(&battle_id) {
             return;
         }
         let elapsed = self.military.battles[&battle_id].elapsed_days;
         if self.side_failed(battle_id, 1, elapsed) {
-            self.finish_loss(battle_id, 1, date);
+            self.finish_loss(battle_id, 1, date, sink);
             return;
         }
         if self.side_failed(battle_id, 0, elapsed) {
-            self.finish_loss(battle_id, 0, date);
+            self.finish_loss(battle_id, 0, date, sink);
             return;
         }
         if elapsed < RETREAT_LOCK_DAYS {
@@ -1302,12 +1368,19 @@ impl World {
                     },
                     date,
                     true,
+                    sink,
                 );
             }
         }
     }
 
-    fn finish_loss(&mut self, battle_id: u32, loser: usize, date: GameDate) {
+    fn finish_loss(
+        &mut self,
+        battle_id: u32,
+        loser: usize,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) {
         let elapsed = self.military.battles[&battle_id].elapsed_days;
         let wiped = wipes_after_defeat(
             elapsed,
@@ -1320,7 +1393,7 @@ impl World {
         } else {
             BattleOutcome::Retreat { loser }
         };
-        self.finish(battle_id, outcome, date, wiped);
+        self.finish(battle_id, outcome, date, wiped, sink);
     }
 
     fn side_failed(&self, battle_id: u32, side: usize, elapsed: u32) -> bool {
@@ -1360,10 +1433,12 @@ impl World {
         outcome: BattleOutcome,
         date: GameDate,
         refund_wipe: bool,
+        mut sink: Option<&mut EventSink>,
     ) {
         if !self.military.battles.contains_key(&battle_id) {
             return;
         }
+        self.record_battle_change(battle_id);
         if let Some(loser) = outcome.loser() {
             self.apply_winner_floor(battle_id, usize::from(1 - loser));
         }
@@ -1424,7 +1499,17 @@ impl World {
             },
         );
         self.record_finished_battle(province, date, &snapshot, outcome.loser());
-        self.reengage_after(&battle, date);
+        emit(sink.as_deref_mut(), date, || EventKind::BattleEnded {
+            battle_id,
+            province,
+            countries: snapshot
+                .iter()
+                .flat_map(|side| side.countries.iter().cloned())
+                .collect(),
+            winner_side: outcome.loser().map(|loser| 1 - loser),
+            losses: [snapshot[0].lost, snapshot[1].lost],
+        });
+        self.reengage_after(&battle, date, sink);
     }
 
     fn apply_winner_floor(&mut self, battle_id: u32, winner: usize) {
@@ -1457,7 +1542,12 @@ impl World {
         }
     }
 
-    fn reengage_after(&mut self, battle: &Battle, date: GameDate) {
+    fn reengage_after(
+        &mut self,
+        battle: &Battle,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
         let province = battle.province();
         let mut order = battle.side_armies(1).to_vec();
         for id in battle.side_armies(0) {
@@ -1484,7 +1574,7 @@ impl World {
             {
                 continue;
             }
-            self.engage(province, date, Some(army_id), true);
+            self.engage(province, date, Some(army_id), true, sink.as_deref_mut());
         }
     }
 
@@ -1638,15 +1728,8 @@ impl World {
         controller == country || self.same_war_side(country, &controller)
     }
 
-    /// 双边战争里两个不同国家不会站在同一侧。
     pub(super) fn same_war_side(&self, left: &str, right: &str) -> bool {
-        if left == right {
-            return true;
-        }
-        self.war_state.active.values().any(|war| {
-            (left == war.attacker() && right == war.attacker())
-                || (left == war.defender() && right == war.defender())
-        })
+        left == right || self.war_allies(left, right)
     }
 
     fn adjacent_retreat_destination(
@@ -1722,6 +1805,8 @@ impl World {
         let Some(army) = self.military.armies.remove(&army_id) else {
             return;
         };
+        self.change_log
+            .army(D::MILITARY | D::TREASURY, army_id, &army.country);
         if !refund {
             return;
         }
@@ -1736,6 +1821,7 @@ impl World {
         if men <= 0 {
             return;
         }
+        self.change_log.country(D::MANPOWER, &army.country);
         if let Some(pool) = self
             .countries
             .get_mut(&army.country)
@@ -1755,37 +1841,76 @@ impl World {
                     && !army.is_retreating()
             });
             if !keep {
-                self.remove_from_battle(battle_id, army_id);
-                if let Some(army) = self.military.armies.get_mut(&army_id)
-                    && army.battle_id() == Some(battle_id)
-                {
-                    army.battle_id = None;
-                }
+                self.detach_battle_army(battle_id, army_id);
             }
         }
     }
 
-    fn remove_from_battle(&mut self, battle_id: u32, army_id: u32) {
-        if let Some(battle) = self.military.battles.get_mut(&battle_id) {
-            for side in 0..2 {
-                battle.side_mut(side).armies.retain(|id| *id != army_id);
+    fn detach_battle_army(&mut self, battle_id: u32, army_id: u32) {
+        let battle = self
+            .military
+            .battles
+            .get_mut(&battle_id)
+            .expect("core_text");
+        for side in 0..2 {
+            let side = battle.side_mut(side);
+            side.armies.retain(|&id| id != army_id);
+            for slot in &mut side.front {
+                if slot.as_ref().is_some_and(|unit| unit.army_id == army_id) {
+                    *slot = None;
+                }
             }
+            side.reserve.retain(|unit| unit.army_id != army_id);
         }
+        if let Some(army) = self.military.armies.get_mut(&army_id)
+            && army.battle_id() == Some(battle_id)
+        {
+            army.battle_id = None;
+            self.change_log.army(D::MILITARY, army_id, &army.country);
+        }
+    }
+
+    fn armies_hostile(&self, left: u32, right: u32) -> bool {
+        self.armies()
+            .get(&left)
+            .zip(self.armies().get(&right))
+            .is_some_and(|(left, right)| self.at_war(&left.country, &right.country))
     }
 
     fn sides_still_hostile(&self, battle_id: u32) -> bool {
         let battle = &self.military.battles[&battle_id];
-        battle.side_armies(0).iter().any(|left| {
-            battle.side_armies(1).iter().any(|right| {
-                let Some(left) = self.armies().get(left) else {
-                    return false;
-                };
-                let Some(right) = self.armies().get(right) else {
-                    return false;
-                };
-                self.at_war(&left.country, &right.country)
-            })
+        battle.side_armies(0).iter().any(|&left| {
+            battle
+                .side_armies(1)
+                .iter()
+                .any(|&right| self.armies_hostile(left, right))
         })
+    }
+
+    pub(super) fn reconcile_battle_after_peace(
+        &mut self,
+        battle_id: u32,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) {
+        if !self.sides_still_hostile(battle_id) {
+            self.disengage_observed(battle_id, date, sink);
+            return;
+        }
+        let battle = &self.military.battles[&battle_id];
+        let mut leaving = Vec::new();
+        for side in 0..2 {
+            let opponents = battle.side_armies(1 - side);
+            leaving.extend(battle.side_armies(side).iter().copied().filter(|&army| {
+                !opponents
+                    .iter()
+                    .any(|&opponent| self.armies_hostile(army, opponent))
+            }));
+        }
+        self.record_battle_change(battle_id);
+        for army in leaving {
+            self.detach_battle_army(battle_id, army);
+        }
     }
 
     fn side_strength(&self, battle_id: u32, side: usize) -> u64 {
@@ -1876,10 +2001,34 @@ impl World {
         })
     }
 
-    pub(crate) fn disengage(&mut self, battle_id: u32) {
-        let Some(battle) = self.military.battles.remove(&battle_id) else {
+    fn battle_countries(&self, battle: &Battle) -> Vec<String> {
+        (0..2)
+            .flat_map(|side| battle.side_armies(side))
+            .filter_map(|id| self.armies().get(id).map(|army| army.country.as_str()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub(super) fn disengage_observed(
+        &mut self,
+        battle_id: u32,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) {
+        if !self.military.battles.contains_key(&battle_id) {
             return;
-        };
+        }
+        self.record_battle_change(battle_id);
+        let battle = self.military.battles.remove(&battle_id).expect("core_text");
+        emit(sink, date, || EventKind::BattleEnded {
+            battle_id,
+            province: battle.province(),
+            countries: self.battle_countries(&battle),
+            winner_side: None,
+            losses: [battle.strength_lost(0), battle.strength_lost(1)],
+        });
         for side in 0..2 {
             for army_id in battle.side_armies(side) {
                 if let Some(army) = self.military.armies.get_mut(army_id) {
@@ -2149,13 +2298,15 @@ impl World {
         let seen = self.regiment_snapshot(attacker)?;
         let maneuver = self.combatant_unit(attacker).maneuver;
         let range = flank_distance(maneuver, seen.strength, REGIMENT_STRENGTH);
-        let valid = |index: usize| {
+        // Opposing troops can remain deployed against other enemies in this battle after peace.
+        let hostile_at = |index: usize| {
             enemy
                 .get(index)
-                .and_then(|slot| slot.as_ref())
-                .is_some_and(|unit| self.regiment_fightable(unit))
+                .and_then(Option::as_ref)
+                .filter(|unit| self.armies_hostile(attacker.army_id, unit.army_id))
         };
-        let occupied = |index: usize| enemy.get(index).and_then(|slot| slot.as_ref()).is_some();
+        let valid =
+            |index: usize| hostile_at(index).is_some_and(|unit| self.regiment_fightable(unit));
         if valid(slot) {
             return Some(slot);
         }
@@ -2165,10 +2316,10 @@ impl World {
         if let Some(index) = (start..=end).find(|&index| valid(index)) {
             return Some(index);
         }
-        if occupied(slot) {
+        if hostile_at(slot).is_some() {
             return Some(slot);
         }
-        (start..=end).find(|&index| occupied(index))
+        (start..=end).find(|&index| hostile_at(index).is_some())
     }
 
     fn support_penalty(&self, battle_id: u32, side: usize) -> i64 {
@@ -2379,6 +2530,34 @@ mod tests {
         world.military.next_army_id = world.military.next_army_id.max(id + 1);
     }
 
+    #[test]
+    fn battle_events_report_start_and_same_day_overrun() {
+        use crate::{EventKind, EventSink, EventType, Simulation};
+        let mut world = world(vec![(1, province("AAA", 3))], vec![]);
+        world.declare_war("BBB", "AAA", date()).unwrap();
+        station(&mut world, 1, "AAA", 1, 1);
+        station(&mut world, 2, "BBB", 1, 20);
+        let mut sink = EventSink::default();
+        Simulation::new(date()).advance_days_with_events(&mut world, 1, None, Some(&mut sink));
+        let start = sink
+            .query(0, Some("AAA"), Some(EventType::BattleStarted))
+            .next()
+            .unwrap();
+        let end = sink
+            .query(0, Some("BBB"), Some(EventType::BattleEnded))
+            .next()
+            .unwrap();
+        assert_eq!(start.date, end.date);
+        assert!(start.seq < end.seq);
+        let report = world.battle_report(1).unwrap();
+        assert!(
+            matches!(&start.kind, EventKind::BattleStarted { battle_id, province: 1, .. } if *battle_id == report.battle_id)
+        );
+        assert!(
+            matches!(&end.kind, EventKind::BattleEnded { battle_id, winner_side: Some(_), losses, .. } if *battle_id == report.battle_id && losses.contains(&1_000))
+        );
+    }
+
     fn strength(world: &World, id: u32) -> u64 {
         world.armies()[&id].strength()
     }
@@ -2423,12 +2602,12 @@ mod tests {
         let mut world = world(vec![(1, province("AAA", 1))], vec![]);
         station(&mut world, 1, "AAA", 1, 1);
         station(&mut world, 2, "BBB", 1, 1);
-        world.resolve_battles(date());
+        world.resolve_battles(date(), None);
         assert!(world.battle_in_province(1).is_none());
         assert_eq!(strength(&world, 1), 1_000);
 
         world.declare_war("AAA", "BBB", date()).unwrap();
-        world.resolve_battles(date());
+        world.resolve_battles(date(), None);
         let battle = world.battle_in_province(1).unwrap();
         let attacker_loss = u64::from(men_lost(battle.rolls[0]));
         let defender_loss = u64::from(men_lost(battle.rolls[1]));
@@ -2447,13 +2626,13 @@ mod tests {
         station(&mut world, 1, "AAA", 1, 1);
         station(&mut world, 2, "BBB", 1, 1);
         world.declare_war("AAA", "BBB", date()).unwrap();
-        world.resolve_battles(date());
+        world.resolve_battles(date(), None);
         assert_eq!(world.military.random.count(), 2);
         for day in 1..3 {
-            world.resolve_battles(date().checked_add_days(day).unwrap());
+            world.resolve_battles(date().checked_add_days(day).unwrap(), None);
             assert_eq!(world.military.random.count(), 2);
         }
-        world.resolve_battles(date().checked_add_days(3).unwrap());
+        world.resolve_battles(date().checked_add_days(3).unwrap(), None);
         assert_eq!(world.military.random.count(), 4);
     }
 
@@ -2509,7 +2688,7 @@ mod tests {
             }],
             leg_index: 0,
         });
-        world.resolve_battles(date());
+        world.resolve_battles(date(), None);
         assert!(
             !world
                 .battle_in_province(2)
@@ -2518,8 +2697,8 @@ mod tests {
                 .contains(&3)
         );
         let before = strength(&world, 1);
-        world.complete_movements(date());
-        world.resolve_battles(date());
+        world.complete_movements(date(), None);
+        world.resolve_battles(date(), None);
         let battle = world.battle_in_province(2).unwrap();
         assert!(battle.side_armies(1).contains(&3));
         assert_eq!(strength(&world, 1), before);
@@ -2533,13 +2712,13 @@ mod tests {
         station(&mut world, 2, "BBB", 1, 1);
         station(&mut world, 3, "CCC", 1, 1);
         world.declare_war("AAA", "BBB", date()).unwrap();
-        world.resolve_battles(date());
+        world.resolve_battles(date(), None);
         assert!(world.armies()[&3].battle_id().is_none());
         assert_eq!(strength(&world, 3), 1_000);
 
         world.declare_war("AAA", "CCC", date()).unwrap();
         world.declare_war("BBB", "CCC", date()).unwrap();
-        world.resolve_battles(date());
+        world.resolve_battles(date(), None);
         assert!(world.armies()[&3].battle_id().is_none());
         assert_eq!(strength(&world, 3), 1_000);
     }
@@ -2559,14 +2738,14 @@ mod tests {
         set_first(&mut world, 1, 18, 2_000);
         set_first(&mut world, 2, 9, 9);
         world.declare_war("AAA", "BBB", date()).unwrap();
-        world.resolve_battles(date());
+        world.resolve_battles(date(), None);
         assert!(world.battle_in_province(2).is_none());
         let loser = &world.armies()[&2];
         assert!(loser.is_retreating());
         assert!(loser.is_shattered());
         assert_eq!(loser.movement.as_ref().unwrap().destination(), 3);
         assert_eq!(loser.province, 2);
-        world.resolve_battles(date());
+        world.resolve_battles(date(), None);
         assert!(world.battle_in_province(2).is_none());
         assert!(world.armies()[&2].is_retreating());
         assert_eq!(
@@ -2591,7 +2770,7 @@ mod tests {
         set_first(&mut world, 1, 9, 2_000);
         set_first(&mut world, 2, 18, 2_000);
         world.declare_war("AAA", "BBB", date()).unwrap();
-        world.resolve_battles(date());
+        world.resolve_battles(date(), None);
         let loser = &world.armies()[&1];
         assert!(loser.is_retreating());
         assert_eq!(loser.movement.as_ref().unwrap().destination(), 3);
@@ -2618,9 +2797,9 @@ mod tests {
                 leg_index: 0,
             });
         }
-        world.complete_movements(date());
+        world.complete_movements(date(), None);
         assert!(world.armies().contains_key(&2));
-        world.resolve_battles(date());
+        world.resolve_battles(date(), None);
         let battle = world.battle_in_province(2).unwrap();
         assert!(battle.side_armies(1).contains(&2));
         assert!(battle.side_armies(1).contains(&3));
@@ -2634,16 +2813,16 @@ mod tests {
         station(&mut world, 1, "BBB", 1, 1);
         station(&mut world, 2, "AAA", 1, 11);
         world.declare_war("AAA", "BBB", date()).unwrap();
-        world.engage(1, date(), Some(1), true);
+        world.engage(1, date(), Some(1), true, None);
         assert_eq!(strength(&world, 1), 1_000);
         assert_eq!(
             world.battle_in_province(1).unwrap().last_resolved,
             Some(date())
         );
-        world.resolve_battles(date());
+        world.resolve_battles(date(), None);
         assert_eq!(strength(&world, 1), 1_000);
         let next = date().checked_add_days(1).unwrap();
-        world.resolve_battles(next);
+        world.resolve_battles(next, None);
         assert!(world.armies().get(&1).is_none());
         assert!(matches!(
             world.battle_report(1).unwrap().outcome,
@@ -2661,7 +2840,7 @@ mod tests {
         station(&mut world, 2, "BBB", 1, 1);
         station(&mut world, 3, "AAA", 1, 1);
         world.declare_war("AAA", "BBB", date()).unwrap();
-        world.engage(1, date(), Some(1), true);
+        world.engage(1, date(), Some(1), true, None);
         assert_eq!(
             world.retreat_from_battle("AAA", 1, date()),
             Err(MovementError::RetreatLocked)
@@ -2686,7 +2865,7 @@ mod tests {
         station(&mut blocked, 1, "AAA", 1, 1);
         station(&mut blocked, 2, "BBB", 1, 1);
         blocked.declare_war("AAA", "BBB", date()).unwrap();
-        blocked.engage(1, date(), Some(1), true);
+        blocked.engage(1, date(), Some(1), true, None);
         let battle_id = blocked.battle_in_province(1).unwrap().id();
         blocked
             .military

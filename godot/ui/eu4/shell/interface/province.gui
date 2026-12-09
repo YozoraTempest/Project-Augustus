@@ -128,5 +128,81 @@ guiTypes = {
 			tooltip = "BUILD_TAX_TIP"
 			clicksound = click
 		}
+		instantTextBoxType = {
+			name = "province_monthly_production"
+			position = { x = 16 y = 335 }
+			size = { x = 195 y = 22 }
+			font = "vic_18"
+			format = left
+		}
+		instantTextBoxType = {
+			name = "fort_monthly_maintenance"
+			position = { x = 205 y = 335 }
+			size = { x = 195 y = 22 }
+			font = "vic_18"
+			format = left
+		}
+		instantTextBoxType = {
+			name = "local_autonomy"
+			position = { x = 16 y = 361 }
+			size = { x = 195 y = 22 }
+			font = "vic_18"
+			format = left
+		}
+		instantTextBoxType = {
+			name = "coring_status"
+			position = { x = 16 y = 390 }
+			size = { x = 240 y = 22 }
+			font = "vic_18"
+			format = left
+		}
+		instantTextBoxType = {
+			name = "province_command_error"
+			position = { x = 16 y = 480 }
+			size = { x = 390 y = 22 }
+			font = "vic_18"
+			format = left
+		}
+		guiButtonType = {
+			name = "raise_autonomy"
+			position = { x = 130 y = 360 }
+			size = { x = 118 y = 26 }
+			buttonText = "提高自治度"
+			buttonFont = "vic_18"
+		}
+		guiButtonType = {
+			name = "lower_autonomy"
+			position = { x = 250 y = 360 }
+			size = { x = 118 y = 26 }
+			buttonText = "降低自治度"
+			buttonFont = "vic_18"
+		}
+		guiButtonType = {
+			name = "start_coring"
+			position = { x = 16 y = 417 }
+			size = { x = 112 y = 26 }
+			buttonText = "开始造核"
+			buttonFont = "vic_18"
+		}
+		guiButtonType = {
+			name = "cancel_coring"
+			position = { x = 16 y = 417 }
+			size = { x = 112 y = 26 }
+			buttonText = "取消造核"
+			buttonFont = "vic_18"
+		}
+		guiButtonType = {
+			name = "toggle_fort_mothball"
+			position = { x = 16 y = 450 }
+			size = { x = 112 y = 26 }
+			buttonText = "停用要塞"
+			buttonFont = "vic_18"
+		}
+		scrollbarType = {
+			name = "coring_progress"
+			position = { x = 144 y = 421 }
+			size = { x = 224 y = 18 }
+			horizontal = 1
+		}
 	}
 }

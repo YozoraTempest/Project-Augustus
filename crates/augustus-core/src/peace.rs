@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 双边战争分数、省份割让费用、接受判定和停战长度。
+//! 战争分数、和约费用、接受判定和停战长度。
 //!
 //! 已核对的原版常数：`MAX_WARSCORE` 100、`WARSCORE_MAX_FROM_BATTLES` 40、
 //! 省份费用乘数 0.8 / 未控制 1.1 / 首都 1.2、`TRUCE_YEARS` 5、`SCALED_TRUCE_YEARS` 10。
@@ -126,7 +126,7 @@ pub struct ViewerBattle {
 impl WarScoreView {
     pub fn summary_text(&self) -> String {
         format!(
-            "core_text {}（core_text ±{}）",
+            "War score: {} (limit ±{})",
             format_warscore_milli(self.total_milli),
             MAX_WARSCORE
         )
@@ -134,17 +134,17 @@ impl WarScoreView {
 
     pub fn battle_text(&self) -> String {
         let mut lines = vec![format!(
-            "core_text {}（core_text {}，core_text ±{}）",
+            "Battles: {} (raw {}, limit ±{})",
             format_warscore_milli(self.battle_milli),
             format_warscore_milli(self.battle_unclamped_milli),
             MAX_BATTLE_WARSCORE
         )];
         if self.battles.is_empty() {
-            lines.push("core_text".to_owned());
+            lines.push("No finished battles".to_owned());
         }
         for battle in &self.battles {
             lines.push(format!(
-                "{} core_text {}：{} core_text {} core_text，{}",
+                "{} · province {}: {} lost {} troops ({})",
                 battle.on,
                 battle.province,
                 battle.loser,
@@ -157,7 +157,7 @@ impl WarScoreView {
 
     pub fn occupation_text(&self) -> String {
         format!(
-            "core_text {}：core_text {}/{}，core_text {}/{}",
+            "Occupation: {} (enemy {}/{}, own {}/{})",
             format_warscore_milli(self.occupation_milli),
             self.occupied_enemy_development,
             self.enemy_development,
@@ -181,7 +181,7 @@ impl ProvinceCost {
     pub fn cost_text(&self) -> String {
         let mut notes = Vec::new();
         if self.capital {
-            notes.push("core_text");
+            notes.push("capital");
         }
         notes.push(if self.controlled_by_offerer {
             "controlled"
@@ -189,12 +189,21 @@ impl ProvinceCost {
             "uncontrolled"
         });
         format!(
-            "core_text {} · core_text {} · {}",
+            "Development {} · Cost {} · {}",
             self.development,
             format_warscore_milli(self.cost_milli),
-            notes.join("，")
+            notes.join(", ")
         )
     }
+}
+
+/// Terms offered by the negotiating country to its opponent.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PeaceTerms<'a> {
+    pub provinces: &'a [u32],
+    pub ducats_loans: u32,
+    pub annul_alliances: &'a [String],
+    pub return_cores: &'a [(u32, String)],
 }
 
 /// 条款是否合法、能否接受，以及接受后的停战到期日。
@@ -207,6 +216,10 @@ pub struct PeaceQuote {
     pub accepted: bool,
     pub reason: String,
     pub demands: Vec<ProvinceCost>,
+    pub alliance_cooldown_until: Option<GameDate>,
+    /// Additional AE actually applied, as positive thousandths of an opinion point.
+    pub ae_impacts: std::collections::BTreeMap<String, i32>,
+    pub coalition_risk_countries: Vec<String>,
     pub truce_until: GameDate,
 }
 
@@ -218,7 +231,47 @@ pub struct PeaceSheet {
     pub white_peace: PeaceQuote,
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+/// Additional treaty failures exposed by the treaty quote and normal commands.
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+pub enum TreatyError {
+    #[error(transparent)]
+    Peace(#[from] PeaceError),
+    #[error("a separate peace requires an opposing war leader")]
+    NotWarLeader,
+    #[error("subjects cannot sign a separate peace")]
+    SubjectSeparatePeace,
+    #[error("coalition wars do not allow a separate peace")]
+    CoalitionSeparatePeace,
+    #[error("annulment must target a distinct alliance of the opponent")]
+    InvalidAllianceAnnulment,
+    #[error("a return core demand must transfer a distinct province to a third-party core holder")]
+    InvalidCoreReturn,
+    #[error("no diplomat is available")]
+    NoDiplomat,
+}
+
+impl TreatyError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::Peace(error) => error.error_code(),
+            Self::NotWarLeader => "peace.not_war_leader",
+            Self::SubjectSeparatePeace => "peace.subject_separate_peace",
+            Self::CoalitionSeparatePeace => "peace.coalition_separate_peace",
+            Self::InvalidAllianceAnnulment => "peace.invalid_alliance_annulment",
+            Self::InvalidCoreReturn => "peace.invalid_core_return",
+            Self::NoDiplomat => "diplomacy_no_diplomat",
+        }
+    }
+
+    pub(crate) fn legacy(self) -> PeaceError {
+        match self {
+            Self::Peace(error) => error,
+            _ => PeaceError::NotAtWar,
+        }
+    }
+}
+
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum PeaceError {
     #[error("peace can demand at most five loan shares, got {ducats_loans}")]
     InvalidDucatsLoans { ducats_loans: u32 },

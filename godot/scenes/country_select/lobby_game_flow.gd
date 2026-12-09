@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: GPL-3.0-only
+extends Control
+
+const GAME_SCENE := "res://scenes/game/game.tscn"
+const UI_RUNTIME := preload("res://ui/runtime/ui_runtime.gd")
+@onready var map_view: ProvinceMapView = %MapView
+@onready var save_dialog: GameSaveDialog = $SaveDialog
+@onready var save_error: AcceptDialog = $SaveError
+
+var _backend: AugustusSession
+var _ui: UiRuntime
+var _view: UiView
+var _chosen_country := ""
+var _loading := false
+const LobbyTooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
+var _tips: LobbyTooltip
+var _mode_dialog: UiRuntime
+var _load_banner: UiRuntime
+
+func _fit_lobby() -> void:
+	var factor := minf(1.0, minf(size.x / 1600.0, size.y / 960.0))
+	_ui.fit_window(size, factor)
+	for overlay: UiRuntime in [_mode_dialog, _load_banner]:
+		if overlay != null:
+			overlay.fit_window(size, factor)
+
+func _localise(key: String) -> String:
+	if key.is_empty() or GameSession.assets == null:
+		return key
+	var value := str(GameSession.assets.localisation_source(key))
+	return key if value.is_empty() else value
+
+func _load_saved_game(path: String) -> void:
+	if _loading:
+		return
+	_loading = true
+	var error := GameSession.load_saved_game(path)
+	_loading = false
+	if not error.is_empty():
+		_show_save_error(error)
+		return
+	get_tree().change_scene_to_file(GAME_SCENE)
+
+func _show_save_error(message: String) -> void:
+	save_error.dialog_text = message
+	save_error.popup_centered()
+
+func _overlay(source: String, window: String) -> UiRuntime:
+	var overlay := UI_RUNTIME.new()
+	overlay.responsive = true
+	add_child(overlay)
+	if not overlay.open(GameSession.game_directory, source, GameSession.assets):
+		overlay.queue_free()
+		_show_save_error("无法读取 " + source)
+		return null
+	overlay.show_window(window)
+	overlay.z_index = 101
+	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	return overlay
+
+func _open_mode_dialog() -> void:
+	if _loading or _chosen_country.is_empty() or GameSession.scenario_pending():
+		return
+	if _mode_dialog == null:
+		_mode_dialog = _overlay("interface/startgamedialog.gui", "start_game_dialog")
+		if _mode_dialog == null:
+			return
+		var dialog := _mode_dialog.view
+		dialog.set_visible("fix_settings_button", false)
+		dialog.bind_button("normal_checkbox", _choose_mode.bind(false))
+		dialog.bind_button("ironman_checkbox", _choose_mode.bind(true))
+		dialog.bind_button("cancel_button", _close_mode_dialog)
+		dialog.bind_button("start_button", _enter_game)
+	_fit_lobby()
+	_lock_lobby(true)
+	_choose_mode(false)
+	_mode_dialog.show()
+	(_mode_dialog.view.get_control("normal_checkbox") as BaseButton).grab_focus()
+
+func _choose_mode(ironman: bool) -> void:
+	var dialog := _mode_dialog.view
+	dialog.set_sprite_frame("normal_checkbox", 1 if ironman else 2)
+	dialog.set_sprite_frame("ironman_checkbox", 2 if ironman else 1)
+	var status := _localise("ACHIEVEMENTS_CANNOT_BE_EARNED")
+	if ironman:
+		status += "\n" + _localise("ACHIEVEMENTS_DISABLED_MODIFIED_GAME")
+	dialog.set_rich_text("achievement_status_textbox", status)
+	_view.set_visible("ironman_icon", ironman)
+	_view.set_visible("ironman_label", ironman)
+
+func _input(event: InputEvent) -> void:
+	if _loading or _mode_dialog == null or not _mode_dialog.visible:
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		var key: Key = event.keycode
+		if key in [KEY_ESCAPE, KEY_ENTER, KEY_KP_ENTER]:
+			get_viewport().set_input_as_handled()
+			var button := _mode_dialog.view.get_control("cancel_button" if key == KEY_ESCAPE else "start_button") as BaseButton
+			button.pressed.emit()
+
+func _lock_lobby(locked: bool) -> void:
+	_ui.process_mode = PROCESS_MODE_DISABLED if locked else PROCESS_MODE_INHERIT
+	_ui.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED if locked else Control.FOCUS_BEHAVIOR_INHERITED
+	map_view.process_mode = _ui.process_mode
+	if locked:
+		_tips.hide()
+
+func _close_mode_dialog() -> void:
+	_mode_dialog.hide()
+	_lock_lobby(false)
+	(_view.get_control("play_button") as Button).grab_focus()
+
+func _enter_game() -> void:
+	if _loading or _backend == null or _chosen_country.is_empty() or GameSession.scenario_pending():
+		return
+	_load_banner = _overlay("interface/load_screen.gui", "status")
+	if _load_banner == null:
+		return
+	_loading = true
+	_load_banner.view.set_text("text", _localise("LOAD_INIT"))
+	_fit_lobby()
+	if _mode_dialog != null:
+		_mode_dialog.hide()
+	_lock_lobby(true)
+	_ui.hide()
+	# 先显示地图和横幅，再做开局初始化。保留这一帧直到新场景完成首次绘制。
+	var headless := DisplayServer.get_name() == "headless"
+	await get_tree().process_frame
+	if not headless:
+		await RenderingServer.frame_post_draw
+	var scene := load(GAME_SCENE) as PackedScene
+	var error := GameSession.start_game(_chosen_country) if scene != null else "无法读取 " + GAME_SCENE
+	if not error.is_empty():
+		_load_banner.queue_free()
+		_load_banner = null
+		_loading = false
+		_ui.show()
+		_lock_lobby(false)
+		_show_save_error(error)
+		return
+	GameSession.map_projection = MapMode.ViewType.FLAT
+	GameSession.reveal_game_after_draw(scene)
+

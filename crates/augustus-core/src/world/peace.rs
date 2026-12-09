@@ -1,24 +1,125 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::BTreeSet;
+use crate::DirtyDomains as D;
 
-use crate::peace::{
-    PeaceError, PeaceQuote, PeaceSheet, ProvinceCost, ViewerBattle, WarScoreView, accepts_terms,
-    clamp_battle_milli, clamp_warscore_milli, format_warscore_milli, land_battle_milli,
-    occupation_share_milli, province_cost_milli, truce_expiry,
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use crate::diplomacy::{
+    COALITION_JOIN_AE_MILLI, DIPLOMAT_RETURN_DAYS, DiplomatTask, MAX_AE_MILLI, alliance_key,
 };
-use crate::{BattleScore, GameDate, Money, ProvinceKind, ReportedSide, Truce};
+
+use crate::events::{EventKind, EventSink, emit};
+use crate::peace::{
+    PeaceError, PeaceQuote, PeaceSheet, PeaceTerms, ProvinceCost, TreatyError, ViewerBattle,
+    WarScoreView, accepts_terms, clamp_battle_milli, clamp_warscore_milli, format_warscore_milli,
+    land_battle_milli, occupation_share_milli, province_cost_milli, truce_expiry,
+};
+use crate::{
+    BattleScore, CasusBelli, GameDate, Money, ProvinceKind, ReportedSide, Truce, War, WarRole,
+    WarSide,
+};
 
 use super::World;
+
+#[derive(Clone, Copy)]
+struct PeaceScope {
+    war_id: u32,
+    separate: Option<WarSide>,
+}
+
+impl PeaceScope {
+    fn separate_party(
+        self,
+        war: &War,
+        offerer: &str,
+        target: &str,
+    ) -> Option<(WarSide, BTreeSet<String>)> {
+        let side = self.separate?;
+        let exiting = if war.side_of(offerer) == Some(side) {
+            offerer
+        } else {
+            target
+        };
+        let members = war.participants(side);
+        let countries = members
+            .keys()
+            .filter(|tag| {
+                std::iter::successors(Some(tag.as_str()), |member| {
+                    members[*member].overlord.as_deref()
+                })
+                .any(|member| member == exiting)
+            })
+            .cloned()
+            .collect();
+        Some((side, countries))
+    }
+}
 
 impl World {
     /// 从该国视角读取一场进行中的战争。分数来自已结束战斗和当前占领，不在界面重算规则。
     pub fn war_score(&self, viewer: &str, war_id: u32) -> Option<WarScoreView> {
         let war = self.war_state.active.get(&war_id)?;
-        if !war.involves(viewer) {
-            return None;
+        let side = war.side_of(viewer)?;
+        Some(self.score_view(war, side, None))
+    }
+
+    fn leader_war_between(&self, left: &str, right: &str) -> Option<&War> {
+        self.war_between(left, right).filter(|war| {
+            (war.attacker() == left && war.defender() == right)
+                || (war.attacker() == right && war.defender() == left)
+        })
+    }
+
+    fn leader_peace_scope(&self, offerer: &str, target: &str) -> Result<PeaceScope, PeaceError> {
+        let war = self
+            .leader_war_between(offerer, target)
+            .ok_or(PeaceError::NotAtWar)?;
+        Ok(PeaceScope {
+            war_id: war.id(),
+            separate: None,
+        })
+    }
+
+    fn peace_scope(&self, offerer: &str, target: &str) -> Result<PeaceScope, TreatyError> {
+        let war = self
+            .war_between(offerer, target)
+            .ok_or(PeaceError::NotAtWar)?;
+        let side = war.side_of(offerer).unwrap();
+        let opposite = side.opposite();
+        let separate = match (war.leader(side) == offerer, war.leader(opposite) == target) {
+            (true, true) => None,
+            (true, false) => Some((opposite, target)),
+            (false, true) => Some((side, offerer)),
+            (false, false) => {
+                if war.participants(side)[offerer].role == WarRole::Subject
+                    || war.participants(opposite)[target].role == WarRole::Subject
+                {
+                    return Err(TreatyError::SubjectSeparatePeace);
+                }
+                return Err(TreatyError::NotWarLeader);
+            }
+        };
+        if let Some((side, country)) = separate {
+            if war.participants(side)[country].role == WarRole::Subject {
+                return Err(TreatyError::SubjectSeparatePeace);
+            }
+            if war.is_coalition_war() {
+                return Err(TreatyError::CoalitionSeparatePeace);
+            }
         }
-        Some(self.score_view(viewer, war.attacker(), war.defender(), war.battles()))
+        Ok(PeaceScope {
+            war_id: war.id(),
+            separate: separate.map(|(side, _)| side),
+        })
+    }
+
+    fn treaty_score(&self, scope: PeaceScope, offerer: &str, target: &str) -> WarScoreView {
+        let war = &self.war_state.active[&scope.war_id];
+        let side = war.side_of(offerer).unwrap();
+        let separate = scope
+            .separate
+            .map(|focus| (focus, if focus == side { offerer } else { target }));
+        self.score_view(war, side, separate)
     }
 
     pub fn truces_of<'a>(&'a self, country: &'a str) -> impl Iterator<Item = &'a Truce> + 'a {
@@ -54,42 +155,162 @@ impl World {
         ducats_loans: u32,
         date: GameDate,
     ) -> Result<PeaceQuote, PeaceError> {
-        let war = self
-            .war_between(offerer, target)
-            .ok_or(PeaceError::NotAtWar)?;
-        if self.country(offerer).is_none() || self.country(target).is_none() {
-            return Err(PeaceError::UnknownCountry);
+        let scope = self.leader_peace_scope(offerer, target)?;
+        self.quote_treaty(
+            scope,
+            (offerer, target),
+            PeaceTerms {
+                provinces,
+                ducats_loans,
+                ..PeaceTerms::default()
+            },
+            date,
+        )
+        .map_err(TreatyError::legacy)
+    }
+
+    pub fn quote_peace_treaty(
+        &self,
+        offerer: &str,
+        target: &str,
+        terms: PeaceTerms<'_>,
+        date: GameDate,
+    ) -> Result<PeaceQuote, TreatyError> {
+        let scope = self.peace_scope(offerer, target)?;
+        self.quote_treaty(scope, (offerer, target), terms, date)
+    }
+
+    /// Returns success when the two country tags may negotiate and the offerer has a
+    /// free envoy on `date`. Checking the button does not calculate province costs.
+    pub fn check_peace_negotiation(
+        &self,
+        offerer: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Result<(), TreatyError> {
+        self.peace_scope(offerer, target)?;
+        self.peace_envoy(offerer, date).map(|_| ())
+    }
+
+    fn peace_envoy(&self, offerer: &str, date: GameDate) -> Result<usize, TreatyError> {
+        self.diplomacy
+            .diplomat_pool(offerer)
+            .available_slot(date)
+            .ok_or(TreatyError::NoDiplomat)
+    }
+
+    /// Quotes the supplied terms for an order on `date`. Unlike a hypothetical
+    /// treaty quote, an accepted offer also needs an envoy available to sign it.
+    pub fn quote_peace_order(
+        &self,
+        offerer: &str,
+        target: &str,
+        terms: PeaceTerms<'_>,
+        date: GameDate,
+    ) -> Result<PeaceQuote, TreatyError> {
+        let quote = self.quote_peace_treaty(offerer, target, terms, date)?;
+        if quote.accepted {
+            self.peace_envoy(offerer, date)?;
         }
-        let score = self.score_view(offerer, war.attacker(), war.defender(), war.battles());
-        let demands = self.demand_costs(offerer, target, provinces)?;
+        Ok(quote)
+    }
+
+    fn quote_treaty(
+        &self,
+        scope: PeaceScope,
+        (offerer, target): (&str, &str),
+        terms: PeaceTerms<'_>,
+        date: GameDate,
+    ) -> Result<PeaceQuote, TreatyError> {
+        let PeaceTerms {
+            provinces,
+            ducats_loans,
+            annul_alliances,
+            return_cores,
+        } = terms;
+        let score = self.treaty_score(scope, offerer, target);
+        let war = &self.war_state.active[&scope.war_id];
+        let demands = self.demand_costs(war, offerer, target, provinces)?;
         if ducats_loans > 5 {
-            return Err(PeaceError::InvalidDucatsLoans { ducats_loans });
+            return Err(PeaceError::InvalidDucatsLoans { ducats_loans }.into());
         }
         let ducats = self
             .country_loan_size(target)
             .ok_or(PeaceError::UnknownCountry)?
             * Money::from(ducats_loans);
-        let cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
+        let mut cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
             + i64::from(ducats_loans) * 5_000;
-        let white_peace = provinces.is_empty() && ducats_loans == 0;
+        let mut allies = BTreeSet::new();
+        for ally in annul_alliances {
+            if !allies.insert(ally.as_str()) || !self.diplomacy.allied(target, ally) {
+                return Err(TreatyError::InvalidAllianceAnnulment);
+            }
+            cost_milli += 10_000;
+        }
+        let alliance_cooldown_until = if allies.is_empty() {
+            None
+        } else {
+            Some(
+                date.checked_add_months(120)
+                    .ok_or(PeaceError::DateOutOfRange)?,
+            )
+        };
+        let mut transfers: BTreeSet<_> = provinces.iter().copied().collect();
+        for (id, recipient) in return_cores {
+            let province = self
+                .province(*id)
+                .filter(|province| {
+                    self.is_active_land(*id)
+                        && province.owner.as_deref() == Some(target)
+                        && recipient != target
+                        && recipient != offerer
+                        && self.country(recipient).is_some()
+                        && province.cores.contains(recipient)
+                })
+                .ok_or(TreatyError::InvalidCoreReturn)?;
+            if !transfers.insert(*id) {
+                return Err(TreatyError::InvalidCoreReturn);
+            }
+            cost_milli += province.development.total().unwrap_or(0) as i64 * 600;
+        }
+        let white_peace = transfers.is_empty() && ducats_loans == 0 && allies.is_empty();
         let accepted = accepts_terms(score.total_milli, cost_milli, white_peace);
         let truce_until =
             truce_expiry(date, cost_milli / 1_000).ok_or(PeaceError::DateOutOfRange)?;
         let reason = if white_peace {
-            format!("core_text，core_text {truce_until} core_text")
+            format!("White peace. Truce until {truce_until}.")
         } else if accepted {
             format!(
-                "core_text：core_text {}，core_text {}，core_text {truce_until} core_text",
+                "War score: {}. Cost: {}. Truce until {truce_until}.",
                 format_warscore_milli(score.total_milli),
                 format_warscore_milli(cost_milli)
             )
         } else {
             format!(
-                "core_text：core_text {}，core_text {}",
+                "Insufficient war score: current {}, required {}",
                 format_warscore_milli(score.total_milli),
                 format_warscore_milli(cost_milli)
             )
         };
+        let ae_impacts =
+            self.quote_cession_ae(war, scope.separate.is_some(), offerer, target, &demands);
+        let separate_party = scope.separate_party(war, offerer, target);
+        let coalition_risk_countries = ae_impacts
+            .iter()
+            .filter_map(|(observer, &increase)| {
+                let ends_hostility = war.binds(offerer, observer)
+                    && separate_party.as_ref().is_none_or(|(_, party)| {
+                        party.contains(offerer) || party.contains(observer)
+                    });
+                let annuls_alliance = observer == target && allies.contains(offerer);
+                let opinion = self.opinion_total_milli(observer, offerer).unwrap()
+                    + 200_000 * i64::from(ends_hostility)
+                    - 50_000 * i64::from(annuls_alliance)
+                    - i64::from(increase);
+                let ae = self.diplomacy.aggressive_expansion_milli(observer, offerer) + increase;
+                (ae >= COALITION_JOIN_AE_MILLI && opinion < 0).then(|| observer.clone())
+            })
+            .collect();
         Ok(PeaceQuote {
             ducats_loans,
             ducats,
@@ -98,6 +319,9 @@ impl World {
             accepted,
             reason,
             demands,
+            alliance_cooldown_until,
+            ae_impacts,
+            coalition_risk_countries,
             truce_until,
         })
     }
@@ -109,19 +333,42 @@ impl World {
         target: &str,
         date: GameDate,
     ) -> Result<PeaceSheet, PeaceError> {
-        let war = self
-            .war_between(offerer, target)
-            .ok_or(PeaceError::NotAtWar)?;
-        let score = self.score_view(offerer, war.attacker(), war.defender(), war.battles());
-        let mut provinces = Vec::new();
-        for id in &self.active_provinces {
-            if self.province(*id).is_some_and(|province| {
-                province.kind == ProvinceKind::Land && province.owner.as_deref() == Some(target)
-            }) {
-                provinces.extend(self.demand_costs(offerer, target, &[*id])?);
-            }
-        }
-        let white_peace = self.quote_peace(offerer, target, &[], date)?;
+        let scope = self.leader_peace_scope(offerer, target)?;
+        self.sheet_in_scope(scope, offerer, target, date)
+            .map_err(TreatyError::legacy)
+    }
+
+    /// Returns the score, eligible land and white-peace quote for the two tags on
+    /// `date`. A separate negotiation uses the withdrawing party's score.
+    pub fn peace_treaty_sheet(
+        &self,
+        offerer: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Result<PeaceSheet, TreatyError> {
+        let scope = self.peace_scope(offerer, target)?;
+        self.sheet_in_scope(scope, offerer, target, date)
+    }
+
+    fn sheet_in_scope(
+        &self,
+        scope: PeaceScope,
+        offerer: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Result<PeaceSheet, TreatyError> {
+        let score = self.treaty_score(scope, offerer, target);
+        let ids: Vec<_> = self
+            .owned_land
+            .get(target)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        let provinces =
+            self.demand_costs(&self.war_state.active[&scope.war_id], offerer, target, &ids)?;
+        let white_peace =
+            self.quote_treaty(scope, (offerer, target), PeaceTerms::default(), date)?;
         Ok(PeaceSheet {
             score,
             provinces,
@@ -148,18 +395,113 @@ impl World {
         ducats_loans: u32,
         date: GameDate,
     ) -> Result<GameDate, PeaceError> {
-        let quote = self.quote_peace_with_ducats(offerer, target, provinces, ducats_loans, date)?;
+        self.leader_peace_scope(offerer, target)?;
+        self.make_peace_observed(
+            offerer,
+            target,
+            PeaceTerms {
+                provinces,
+                ducats_loans,
+                ..PeaceTerms::default()
+            },
+            date,
+            None,
+        )
+        .map_err(TreatyError::legacy)
+    }
+
+    pub(crate) fn make_peace_observed(
+        &mut self,
+        offerer: &str,
+        target: &str,
+        terms: PeaceTerms<'_>,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) -> Result<GameDate, TreatyError> {
+        let scope = self.peace_scope(offerer, target)?;
+        let quote = self.quote_treaty(scope, (offerer, target), terms, date)?;
         if !quote.accepted {
             return Err(PeaceError::InsufficientScore {
                 score: format_warscore_milli(quote.score_milli),
                 cost: format_warscore_milli(quote.cost_milli),
-            });
+            }
+            .into());
         }
-        if ducats_loans != 0 {
-            self.transfer_peace_ducats(offerer, target, quote.ducats, date)
+        let slot = self.peace_envoy(offerer, date)?;
+        let arrives_on = date
+            .checked_add_days(DIPLOMAT_RETURN_DAYS)
+            .ok_or(PeaceError::DateOutOfRange)?;
+        if terms.ducats_loans != 0 {
+            self.transfer_peace_ducats(offerer, target, quote.ducats, date, sink.as_deref_mut())
                 .map_err(|_| PeaceError::DateOutOfRange)?;
         }
-        self.apply_peace(offerer, target, provinces, date, quote.truce_until);
+        self.diplomacy
+            .diplomats
+            .entry(offerer.to_owned())
+            .or_default()
+            .assign(slot, DiplomatTask::Returning { arrives_on });
+        let war_id = scope.war_id;
+        let transferred = terms
+            .provinces
+            .iter()
+            .map(|&id| (id, offerer))
+            .chain(
+                terms
+                    .return_cores
+                    .iter()
+                    .map(|(id, tag)| (*id, tag.as_str())),
+            )
+            .collect();
+        let withdrawn = self.apply_peace(
+            scope,
+            (offerer, target),
+            transferred,
+            date,
+            quote.truce_until,
+            sink.as_deref_mut(),
+        );
+        if let Some(until) = quote.alliance_cooldown_until {
+            for ally in terms.annul_alliances.iter().collect::<BTreeSet<_>>() {
+                let key = alliance_key(target, ally);
+                self.diplomacy.alliances.remove(&key);
+                self.diplomacy.alliance_cooldowns.insert(key, until);
+                self.settle_armies_after_passage_loss([target, ally], date);
+                for tag in [target, ally] {
+                    self.change_log
+                        .country(D::DIPLOMACY | D::MONARCH_PWR | D::MODIFIERS, tag);
+                }
+                emit(sink.as_deref_mut(), date, || EventKind::AllianceBroken {
+                    actor: target.to_owned(),
+                    target: ally.to_owned(),
+                });
+            }
+        }
+        for (observer, &increase) in &quote.ae_impacts {
+            self.apply_aggressive_expansion(observer, offerer, increase);
+        }
+        emit(sink, date, || {
+            let proposer = offerer.to_owned();
+            let target = target.to_owned();
+            let ceded = terms.provinces.to_vec();
+            let ducats = quote.ducats;
+            match withdrawn {
+                Some(withdrawn) => EventKind::SeparatePeaceSigned {
+                    war_id,
+                    proposer,
+                    target,
+                    withdrawn: withdrawn.into_iter().collect(),
+                    ceded,
+                    ducats,
+                },
+                None => EventKind::PeaceSigned {
+                    war_id,
+                    proposer,
+                    target,
+                    ceded,
+                    ducats,
+                },
+            }
+        });
         Ok(quote.truce_until)
     }
 
@@ -179,114 +521,145 @@ impl World {
             return;
         }
         let winner_index = 1 - loser_index;
-        let [loser_country] = sides[loser_index].countries.as_slice() else {
-            return;
-        };
-        let [winner_country] = sides[winner_index].countries.as_slice() else {
-            return;
-        };
-        let Some(war) = self.war_between(loser_country, winner_country) else {
-            return;
-        };
-        let attacker = war.attacker().to_owned();
-        let war_id = war.id();
-        let loser_limit = self.country_land_force_limit(loser_country).unwrap_or(0);
-        let attacker_limit = self.country_land_force_limit(&attacker).unwrap_or(0);
-        let milli = land_battle_milli(sides[loser_index].lost, loser_limit.min(attacker_limit));
-        let attacker_milli = if loser_country == &attacker {
-            -milli
-        } else {
-            milli
-        };
-        self.war_state
-            .active
-            .get_mut(&war_id)
-            .expect("core_text")
-            .record_battle(BattleScore::new(
-                province,
-                on,
-                attacker_milli,
-                loser_country.clone(),
-                sides[loser_index].lost,
-            ));
+        let losers = &sides[loser_index].countries;
+        let winners = &sides[winner_index].countries;
+        let wars: BTreeSet<_> = losers
+            .iter()
+            .flat_map(|tag| self.wars_of(tag).map(War::id))
+            .collect();
+        for war_id in wars {
+            let war = &self.war_state.active[&war_id];
+            let Some((losing_side, loser)) = losers.iter().find_map(|tag| {
+                let side = war.side_of(tag)?;
+                winners
+                    .iter()
+                    .any(|winner| war.side_of(winner) == Some(side.opposite()))
+                    .then_some((side, tag))
+            }) else {
+                continue;
+            };
+            let losing_countries: Vec<_> = losers
+                .iter()
+                .filter(|tag| war.side_of(tag) == Some(losing_side))
+                .collect();
+            let mut participants: BTreeSet<_> = losing_countries
+                .iter()
+                .copied()
+                .chain(
+                    winners
+                        .iter()
+                        .filter(|tag| war.side_of(tag) == Some(losing_side.opposite())),
+                )
+                .cloned()
+                .collect();
+            if participants.len() == 2
+                && participants.contains(war.attacker())
+                && participants.contains(war.defender())
+            {
+                participants.clear();
+            }
+            let loser_limit: u64 = losing_countries
+                .iter()
+                .filter_map(|tag| self.country_land_force_limit(tag))
+                .sum();
+            let attacker_limit = self.country_land_force_limit(war.attacker()).unwrap_or(0);
+            let losses = sides[loser_index].lost;
+            let milli = land_battle_milli(losses, loser_limit.min(attacker_limit));
+            let attacker_milli = if losing_side == WarSide::Attacker {
+                -milli
+            } else {
+                milli
+            };
+            self.war_state
+                .active
+                .get_mut(&war_id)
+                .unwrap()
+                .record_battle(BattleScore::new(
+                    province,
+                    on,
+                    attacker_milli,
+                    loser.clone(),
+                    losses,
+                    participants,
+                ));
+        }
     }
 
     fn score_view(
         &self,
-        viewer: &str,
-        attacker: &str,
-        defender: &str,
-        battles: &[BattleScore],
+        war: &War,
+        side: WarSide,
+        separate: Option<(WarSide, &str)>,
     ) -> WarScoreView {
-        let (attacker_occupied, defender_total) = self.occupied_development(defender, attacker);
-        let (defender_occupied, attacker_total) = self.occupied_development(attacker, defender);
-        let occupation = occupation_share_milli(attacker_occupied, defender_total)
-            - occupation_share_milli(defender_occupied, attacker_total);
-        let battle_unclamped = battles.iter().fold(0_i64, |sum, battle| {
-            sum.saturating_add(battle.attacker_milli())
-        });
-        let battle = clamp_battle_milli(battle_unclamped);
-        let total = clamp_warscore_milli(occupation.saturating_add(battle));
-        let mut view_battles = Vec::with_capacity(battles.len());
-        for battle in battles {
-            view_battles.push(ViewerBattle {
+        let included = |side, tag: &str| match separate {
+            Some((focus, country)) if side == focus => country == tag,
+            _ => true,
+        };
+        let occupied = |owners: WarSide| {
+            let occupiers = owners.opposite();
+            let mut occupied = 0;
+            let mut total = 0;
+            for owner in war
+                .participants(owners)
+                .keys()
+                .filter(|tag| included(owners, tag))
+            {
+                for id in self.owned_land.get(owner).into_iter().flatten() {
+                    let province = &self.provinces[id];
+                    let development = province.development.total().unwrap_or(0);
+                    total += development;
+                    if province.controller.as_deref().is_some_and(|tag| {
+                        war.side_of(tag) == Some(occupiers) && included(occupiers, tag)
+                    }) {
+                        occupied += development;
+                    }
+                }
+            }
+            (occupied, total)
+        };
+        let (occupied_enemy_development, enemy_development) = occupied(side.opposite());
+        let (enemy_occupied_development, own_development) = occupied(side);
+        let occupation_milli =
+            occupation_share_milli(occupied_enemy_development, enemy_development)
+                - occupation_share_milli(enemy_occupied_development, own_development);
+        let battles: Vec<_> = war
+            .battles()
+            .iter()
+            .filter(|battle| {
+                separate.is_none_or(|(_, country)| {
+                    battle.participants().contains(country) || battle.loser() == country
+                })
+            })
+            .map(|battle| ViewerBattle {
                 province: battle.province(),
                 on: battle.on(),
                 loser: battle.loser().to_owned(),
                 losses: battle.losses(),
-                milli: battle.attacker_milli(),
-            });
+                milli: if side == WarSide::Attacker {
+                    battle.attacker_milli()
+                } else {
+                    -battle.attacker_milli()
+                },
+            })
+            .collect();
+        let battle_unclamped_milli = battles.iter().map(|battle| battle.milli).sum();
+        let battle_milli = clamp_battle_milli(battle_unclamped_milli);
+        WarScoreView {
+            total_milli: clamp_warscore_milli(battle_milli + occupation_milli),
+            battle_milli,
+            battle_unclamped_milli,
+            occupation_milli,
+            battles,
+            occupied_enemy_development,
+            enemy_development,
+            enemy_occupied_development,
+            own_development,
         }
-        let mut view = WarScoreView {
-            total_milli: total,
-            battle_milli: battle,
-            battle_unclamped_milli: battle_unclamped,
-            occupation_milli: occupation,
-            battles: view_battles,
-            occupied_enemy_development: attacker_occupied,
-            enemy_development: defender_total,
-            enemy_occupied_development: defender_occupied,
-            own_development: attacker_total,
-        };
-        if viewer == defender {
-            view.total_milli = -view.total_milli;
-            view.battle_milli = -view.battle_milli;
-            view.battle_unclamped_milli = -view.battle_unclamped_milli;
-            view.occupation_milli = -view.occupation_milli;
-            for battle in &mut view.battles {
-                battle.milli = -battle.milli;
-            }
-            std::mem::swap(
-                &mut view.occupied_enemy_development,
-                &mut view.enemy_occupied_development,
-            );
-            std::mem::swap(&mut view.enemy_development, &mut view.own_development);
-        }
-        view
-    }
-
-    /// 对方拥有、且控制者是占领方的发展度，以及对方的总发展度。
-    fn occupied_development(&self, owner: &str, occupier: &str) -> (u64, u64) {
-        let mut occupied = 0;
-        let mut total = 0;
-        for id in &self.active_provinces {
-            let Some(province) = self.province(*id) else {
-                continue;
-            };
-            if province.kind != ProvinceKind::Land || province.owner.as_deref() != Some(owner) {
-                continue;
-            }
-            let development = province.development.total().unwrap_or(0);
-            total += development;
-            if province.controller.as_deref() == Some(occupier) {
-                occupied += development;
-            }
-        }
-        (occupied, total)
     }
 
     fn demand_costs(
         &self,
+        war: &War,
         offerer: &str,
         target: &str,
         provinces: &[u32],
@@ -306,14 +679,17 @@ impl World {
             }
             let development = province.development.total().unwrap_or(0);
             let controlled_by_offerer = province.controller.as_deref() == Some(offerer);
+            let mut cost_milli =
+                province_cost_milli(development, capital == Some(id), controlled_by_offerer);
+            if offerer == war.attacker()
+                && war.casus_belli() == (CasusBelli::Reconquest { province: id })
+            {
+                cost_milli = cost_milli * 75 / 100;
+            }
             demands.push(ProvinceCost {
                 province: id,
                 development,
-                cost_milli: province_cost_milli(
-                    development,
-                    capital == Some(id),
-                    controlled_by_offerer,
-                ),
+                cost_milli,
                 capital: capital == Some(id),
                 controlled_by_offerer,
             });
@@ -321,98 +697,379 @@ impl World {
         Ok(demands)
     }
 
-    fn apply_peace(
-        &mut self,
+    fn quote_cession_ae(
+        &self,
+        war: &War,
+        separate: bool,
         offerer: &str,
         target: &str,
-        provinces: &[u32],
+        demands: &[ProvinceCost],
+    ) -> BTreeMap<String, i32> {
+        let mut impacts = BTreeMap::<String, i32>::new();
+        for demand in demands {
+            let id = demand.province;
+            let province = &self.provinces[&id];
+            let claimed = self.diplomacy.has_claim(offerer, id) || province.cores.contains(offerer);
+            let demand_percent = if separate || !claimed { 150 } else { 100 };
+            let cb_percent = match war.casus_belli() {
+                CasusBelli::Conquest { province }
+                    if offerer == war.attacker() && province == id =>
+                {
+                    75
+                }
+                CasusBelli::Reconquest { province }
+                    if offerer == war.attacker() && province == id =>
+                {
+                    25
+                }
+                _ => 100,
+            };
+            for (observer, distance_percent) in self.ae_neighbours(id, offerer, target) {
+                let country = &self.countries[observer];
+                let (religion_percent, culture_percent) = if observer == target {
+                    (100, 100)
+                } else {
+                    let religion = match (&province.religion, &country.religion) {
+                        (Some(left), Some(right)) if left == right => 125,
+                        (Some(_), Some(_)) => 50,
+                        _ => 100,
+                    };
+                    let culture = if province.culture.is_some()
+                        && province.culture == country.primary_culture
+                    {
+                        125
+                    } else {
+                        100
+                    };
+                    (religion, culture)
+                };
+                // Apply all multipliers before rounding down to a thousandth of an AE point.
+                let milli = i128::from(demand.development)
+                    * 600
+                    * demand_percent
+                    * cb_percent
+                    * distance_percent
+                    * religion_percent
+                    * culture_percent
+                    / 100_i128.pow(5);
+                if milli > 0 {
+                    let total = impacts.entry(observer.to_owned()).or_default();
+                    *total =
+                        (*total + milli.min(i128::from(MAX_AE_MILLI)) as i32).min(MAX_AE_MILLI);
+                }
+            }
+        }
+        impacts.retain(|observer, impact| {
+            *impact = (*impact)
+                .min(MAX_AE_MILLI - self.diplomacy.aggressive_expansion_milli(observer, offerer));
+            *impact > 0
+        });
+        impacts
+    }
+
+    fn ae_neighbours<'a>(
+        &'a self,
+        province: u32,
+        offerer: &str,
+        target: &'a str,
+    ) -> BTreeMap<&'a str, i128> {
+        let mut spread = BTreeMap::new();
+        if let Some(region) = self.province_regions.get(&province) {
+            for (&id, _) in self
+                .province_regions
+                .iter()
+                .filter(|&(_, other)| other == region)
+            {
+                if self.is_active_land(id)
+                    && let Some(owner) = self.provinces[&id].owner.as_deref()
+                {
+                    spread.insert(owner, 75);
+                }
+            }
+        }
+        let mut visited = BTreeSet::from([province]);
+        let mut queue = VecDeque::from([(province, 0)]);
+        while let Some((id, hops)) = queue.pop_front() {
+            let percent = match hops {
+                1 => 75,
+                2 => 50,
+                3 => 25,
+                _ => 0,
+            };
+            if percent > 0
+                && let Some(owner) = self.provinces[&id].owner.as_deref()
+            {
+                spread.entry(owner).or_insert(percent);
+            }
+            if hops < 3 {
+                for &neighbour in self
+                    .land_routes
+                    .get(&id)
+                    .into_iter()
+                    .flat_map(|routes| routes.keys())
+                {
+                    if visited.insert(neighbour) {
+                        queue.push_back((neighbour, hops + 1));
+                    }
+                }
+            }
+        }
+        spread.remove(offerer);
+        spread.insert(target, 100);
+        spread
+    }
+
+    pub(crate) fn force_white_peace(
+        &mut self,
+        left: &str,
+        right: &str,
+        date: GameDate,
+    ) -> Result<GameDate, PeaceError> {
+        let scope = self.leader_peace_scope(left, right)?;
+        let until = truce_expiry(date, 0).ok_or(PeaceError::DateOutOfRange)?;
+        self.apply_peace(scope, (left, right), BTreeMap::new(), date, until, None);
+        Ok(until)
+    }
+
+    pub(crate) fn transfer_debug_province(
+        &mut self,
+        id: u32,
+        recipient: &str,
+        with_core: bool,
+        date: GameDate,
+    ) {
+        let previous = self.provinces[&id].owner.clone();
+        if with_core {
+            self.provinces
+                .get_mut(&id)
+                .unwrap()
+                .cores
+                .insert(recipient.to_owned());
+        }
+        self.transfer_province(id, recipient);
+        self.cancel_uncontrolled_recruitment(id, recipient, date);
+        self.finish_territorial_transfer(
+            std::iter::once(recipient).chain(previous.as_deref()),
+            BTreeSet::from([id]),
+        );
+    }
+
+    fn transfer_province(&mut self, id: u32, recipient: &str) {
+        let province = &self.provinces[&id];
+        if province.owner.as_deref() != Some(recipient)
+            || province.controller.as_deref() != Some(recipient)
+        {
+            self.set_province_controller(id, recipient);
+        }
+        let province = self.provinces.get_mut(&id).unwrap();
+        let domains = D::PROVINCE_ECO | D::TREASURY | D::MANPOWER | D::MODIFIERS | D::MILITARY;
+        self.change_log
+            .province(domains, id, province.owner.as_deref());
+        self.change_log.country(domains, recipient);
+        province.owner = Some(recipient.to_owned());
+        province.coring = None;
+        province.autonomy_changed_until = None;
+        province.autonomy_action = None;
+        if !province.cores.contains(recipient) {
+            province.local_autonomy_milli = self.politics_rules.conquered_autonomy_milli;
+        }
+        province.occupation = None;
+        province.siege = None;
+    }
+
+    fn finish_territorial_transfer<'a>(
+        &mut self,
+        countries: impl Iterator<Item = &'a str> + Clone,
+        mut changed_forts: BTreeSet<u32>,
+    ) {
+        if !changed_forts.is_empty() {
+            self.reindex_owned_land();
+        }
+        for tag in countries.clone() {
+            changed_forts.extend(self.ensure_owned_capital(tag));
+        }
+        for id in changed_forts {
+            self.sync_province_fort(id);
+        }
+        for tag in countries {
+            self.reset_capital_autonomy(tag);
+        }
+    }
+
+    fn apply_peace(
+        &mut self,
+        scope: PeaceScope,
+        (offerer, target): (&str, &str),
+        transferred: BTreeMap<u32, &str>,
         date: GameDate,
         until: GameDate,
-    ) {
-        let offerer = offerer.to_owned();
-        let target = target.to_owned();
-        self.abort_pair_battles(&offerer, &target);
-        let ceded: BTreeSet<u32> = provinces.iter().copied().collect();
+        sink: Option<&mut EventSink>,
+    ) -> Option<BTreeSet<String>> {
+        let war = &self.war_state.active[&scope.war_id];
+        let separate_party = scope.separate_party(war, offerer, target);
+        let parties = |side| match &separate_party {
+            Some((focus, party)) if *focus == side => party.clone(),
+            _ => war.participants(side).keys().cloned().collect(),
+        };
+        let attackers = parties(WarSide::Attacker);
+        let defenders = parties(WarSide::Defender);
+        let bound = |left: &str, right: &str| {
+            (attackers.contains(left) && defenders.contains(right))
+                || (attackers.contains(right) && defenders.contains(left))
+        };
+        let all_participants: BTreeSet<_> = war
+            .attackers()
+            .keys()
+            .chain(war.defenders().keys())
+            .cloned()
+            .collect();
+        let withdrawn = scope.separate.map(|side| {
+            if side == WarSide::Attacker {
+                &attackers
+            } else {
+                &defenders
+            }
+        });
+        if let Some((side, withdrawn)) = scope.separate.zip(withdrawn) {
+            self.war_state
+                .remove_participants(scope.war_id, side, withdrawn);
+        } else {
+            self.war_state.remove(scope.war_id);
+        }
+        self.reconcile_peace_battles(bound, date, sink);
         let mut controllers = Vec::new();
-        let ids: Vec<u32> = self.active_provinces.iter().copied().collect();
+        let participants: BTreeSet<_> = attackers
+            .iter()
+            .chain(&defenders)
+            .map(String::as_str)
+            .collect();
+        let ids: Vec<u32> = participants
+            .iter()
+            .flat_map(|tag| self.owned_land.get(*tag).into_iter().flatten().copied())
+            .collect();
         for id in ids {
-            let Some(province) = self.provinces.get(&id) else {
-                continue;
-            };
-            if province.kind != ProvinceKind::Land {
-                continue;
-            }
-            let owner = province.owner.clone();
-            let controller = province.controller.clone();
-            let involved = ceded.contains(&id)
-                || owner.as_deref() == Some(offerer.as_str())
-                || owner.as_deref() == Some(target.as_str());
-            if !involved {
+            let province = &self.provinces[&id];
+            let owner = province.owner.as_deref().unwrap();
+            if let Some(&recipient) = transferred.get(&id) {
+                self.transfer_province(id, recipient);
+                controllers.push((id, recipient.to_owned()));
                 continue;
             }
-            // 已付款的建设继续按完工日建成，不因和约退款。
-            if ceded.contains(&id) {
-                let province = self.provinces.get_mut(&id).expect("core_text");
-                province.owner = Some(offerer.clone());
-                province.controller = Some(offerer.clone());
-                province.occupation = None;
-                province.siege = None;
-                if controller.as_deref() != Some(offerer.as_str())
-                    || owner.as_deref() != Some(offerer.as_str())
-                {
-                    self.control_changed = true;
+            let clear_occupation = province.occupation.as_ref().is_some_and(|p| {
+                bound(&p.occupier, owner)
+                    || province
+                        .controller
+                        .as_deref()
+                        .is_some_and(|controller| bound(&p.occupier, controller))
+            });
+            let clear_siege = province.siege.as_ref().is_some_and(|p| {
+                bound(&p.besieger, owner)
+                    || province
+                        .controller
+                        .as_deref()
+                        .is_some_and(|controller| bound(&p.besieger, controller))
+            });
+            if province
+                .controller
+                .as_deref()
+                .is_some_and(|controller| bound(owner, controller))
+            {
+                let owner = owner.to_owned();
+                self.set_province_controller(id, &owner);
+                controllers.push((id, owner));
+            }
+            if clear_occupation || clear_siege {
+                let province = self.provinces.get_mut(&id).unwrap();
+                if clear_occupation {
+                    province.occupation = None;
                 }
-                controllers.push((id, offerer.clone()));
-            } else if let Some(owner) = owner.clone() {
-                let held_by_belligerent = controller.as_deref() != Some(owner.as_str())
-                    && (controller.as_deref() == Some(offerer.as_str())
-                        || controller.as_deref() == Some(target.as_str()));
-                if held_by_belligerent {
-                    self.provinces.get_mut(&id).expect("core_text").controller =
-                        Some(owner.clone());
-                    self.control_changed = true;
-                    controllers.push((id, owner));
+                if clear_siege {
+                    province.siege = None;
                 }
-                let province = self.provinces.get_mut(&id).expect("core_text");
-                province.occupation = None;
-                province.siege = None;
+                self.change_log
+                    .province(D::MILITARY, id, province.owner.as_deref());
             }
         }
         for (id, controller) in controllers {
             self.cancel_uncontrolled_recruitment(id, &controller, date);
         }
-        self.ensure_owned_capital(&offerer);
-        self.ensure_owned_capital(&target);
-        // 先结束战争，境外土地才不再可进入，返回路线才能按停战后的边界计算。
-        self.war_state
-            .active
-            .retain(|_, war| !war.binds(&offerer, &target));
-        self.settle_armies_after_peace(&offerer, &target, date);
-        self.upsert_truce(&offerer, &target, until);
+        let passage_changed = |country: &str, other: &str| {
+            withdrawn.is_some_and(|group| group.contains(country) != group.contains(other))
+                && all_participants.contains(country)
+                && all_participants.contains(other)
+        };
+        let affected_armies = self
+            .armies()
+            .iter()
+            .filter(|(_, army)| {
+                army.battle_id().is_none()
+                    && (scope.separate.is_none() && all_participants.contains(&army.country)
+                        || std::iter::once(army.province)
+                            .chain(army.movement.iter().flat_map(|march| {
+                                march.legs.iter().skip(march.leg_index).map(|leg| leg.to)
+                            }))
+                            .any(|id| {
+                                let province = &self.provinces[&id];
+                                transferred.contains_key(&id)
+                                    || [province.owner.as_deref(), province.controller.as_deref()]
+                                        .into_iter()
+                                        .flatten()
+                                        .any(|tag| passage_changed(&army.country, tag))
+                            }))
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        let new_owners: BTreeSet<_> = [offerer, target]
+            .into_iter()
+            .chain(transferred.values().copied())
+            .collect();
+        self.finish_territorial_transfer(
+            new_owners.iter().copied(),
+            transferred.into_keys().collect(),
+        );
+        self.settle_armies_after_peace(affected_armies, date);
+        for attacker in &attackers {
+            for defender in &defenders {
+                self.upsert_truce(attacker, defender, until);
+            }
+        }
+        for tag in participants {
+            self.change_log.country(D::DIPLOMACY | D::MODIFIERS, tag);
+        }
+        scope.separate.map(|side| {
+            if side == WarSide::Attacker {
+                attackers
+            } else {
+                defenders
+            }
+        })
     }
 
-    fn abort_pair_battles(&mut self, left: &str, right: &str) {
-        let ids: Vec<u32> = self.military.battles.keys().copied().collect();
-        for id in ids {
-            let mut countries = BTreeSet::new();
-            for side in 0..2 {
-                for army_id in self.military.battles[&id].side_armies(side) {
-                    if let Some(country) =
-                        self.armies().get(army_id).map(|army| army.country.clone())
-                    {
-                        countries.insert(country);
-                    }
-                }
-            }
-            let only_pair =
-                countries.len() == 2 && countries.contains(left) && countries.contains(right);
-            if only_pair {
-                self.disengage(id);
-            }
+    fn reconcile_peace_battles(
+        &mut self,
+        bound: impl Fn(&str, &str) -> bool,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let affected: Vec<_> = self
+            .military
+            .battles
+            .iter()
+            .filter(|(_, battle)| {
+                battle.side_armies(0).iter().any(|left| {
+                    battle.side_armies(1).iter().any(|right| {
+                        bound(&self.armies()[left].country, &self.armies()[right].country)
+                    })
+                })
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in affected {
+            self.reconcile_battle_after_peace(id, date, sink.as_deref_mut());
         }
     }
 
-    fn ensure_owned_capital(&mut self, tag: &str) {
+    fn ensure_owned_capital(&mut self, tag: &str) -> Option<u32> {
         let still_owned = self
             .countries
             .get(tag)
@@ -424,7 +1081,7 @@ impl World {
                     == Some(tag)
             });
         if still_owned {
-            return;
+            return None;
         }
         let replacement = self.provinces.iter().find_map(|(id, province)| {
             (self.active_provinces.contains(id)
@@ -432,19 +1089,11 @@ impl World {
                 && province.owner.as_deref() == Some(tag))
             .then_some(*id)
         });
-        if let Some(country) = self.countries.get_mut(tag) {
-            country.capital = replacement;
-        }
+        self.countries.get_mut(tag).unwrap().capital = replacement;
+        replacement
     }
 
-    fn settle_armies_after_peace(&mut self, left: &str, right: &str, date: GameDate) {
-        let ids: Vec<u32> = self
-            .military
-            .armies
-            .iter()
-            .filter(|(_, army)| army.country == left || army.country == right)
-            .map(|(id, _)| *id)
-            .collect();
+    fn settle_armies_after_peace(&mut self, ids: Vec<u32>, date: GameDate) {
         for id in ids {
             let Some(army) = self.military.armies.get(&id) else {
                 continue;
@@ -456,8 +1105,12 @@ impl World {
                     .province(province)
                     .and_then(|province| province.owner.as_deref())
                     == Some(country.as_str());
-                if at_home && let Some(army) = self.military.armies.get_mut(&id) {
+                if at_home
+                    && let Some(army) = self.military.armies.get_mut(&id)
+                    && army.exiled
+                {
                     army.exiled = false;
+                    self.change_log.army(D::MILITARY, id, &country);
                 }
                 self.trim_closed_route(id);
             } else {
@@ -485,57 +1138,17 @@ impl World {
                 break;
             }
         }
-        let army = self.military.armies.get_mut(&id).expect("core_text");
+        let army = self.military.armies.get_mut(&id).unwrap();
         if end <= movement.leg_index {
+            self.change_log.army(D::MILITARY, id, &country);
             army.movement = None;
             if army.retreating {
                 army.retreating = false;
                 army.retreat_shattered = Some(false);
             }
         } else if end < movement.legs.len() {
-            army.movement
-                .as_mut()
-                .expect("core_text")
-                .legs
-                .truncate(end);
-        }
-    }
-
-    /// 无法进入当前土地时返回最近的本国省份。没有陆地或没有陆路时移除军队，避免永远停在境外。
-    fn send_army_home(&mut self, id: u32, date: GameDate) {
-        let Some(army) = self.military.armies.get(&id) else {
-            return;
-        };
-        let country = army.country.clone();
-        let from = army.province;
-        let speed = army.march_speed(&self.military_rules);
-        let Some(home) = self.nearest_owned_land(&country, from) else {
-            self.military.armies.remove(&id);
-            return;
-        };
-        match self.land_route(
-            &country,
-            from,
-            home,
-            speed,
-            date,
-            super::movement::RouteRequest {
-                kept: None,
-                exiled: true,
-                blocked: &BTreeSet::new(),
-            },
-        ) {
-            Ok(movement) => {
-                let army = self.military.armies.get_mut(&id).expect("core_text");
-                army.movement = Some(movement);
-                army.exiled = true;
-                army.retreating = false;
-                army.retreat_shattered = Some(false);
-                army.battle_id = None;
-            }
-            Err(_) => {
-                self.military.armies.remove(&id);
-            }
+            self.change_log.army(D::MILITARY, id, &country);
+            army.movement.as_mut().unwrap().legs.truncate(end);
         }
     }
 
@@ -551,15 +1164,16 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::time::Duration;
 
     use serde_json::json;
 
     use crate::{
-        Army, Battle, CombatRules, Construction, Country, Development, GameDate, LandConnection,
-        ManpowerRules, MilitaryRules, Money, PeaceError, Province, ProvinceKind, Regiment,
-        ReportedSide, SaveError, SavedGame, Simulation, UnitKind, WarError,
+        Army, Battle, BuildingDefinition, CombatRules, Construction, Country, Development,
+        GameDate, LandConnection, ManpowerRules, MilitaryRules, Money, PeaceError, Province,
+        ProvinceKind, Regiment, ReportedSide, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope,
+        SaveError, SavedGame, SiegeProgress, Simulation, UnitKind, WarError,
     };
 
     use super::World;
@@ -572,6 +1186,7 @@ mod tests {
         let mut province = Province::new(ProvinceKind::Land);
         province.owner = Some(owner.to_owned());
         province.controller = Some(owner.to_owned());
+        province.cores.insert(owner.to_owned());
         province.development = Development {
             tax: Some(3),
             production: Some(3),
@@ -660,6 +1275,140 @@ mod tests {
         .unwrap()
     }
 
+    fn capital_cession_world(with_built_forts: bool) -> World {
+        let mut offerer = Country::new("AAA");
+        offerer.capital = Some(1);
+        let mut target = Country::new("BBB");
+        target.capital = Some(2);
+        let mut capital = province("BBB");
+        let mut remaining = province("BBB");
+        let mut buildings = Vec::new();
+        if with_built_forts {
+            capital.buildings.insert("fort".to_owned());
+            remaining.buildings.insert("fort".to_owned());
+            // Moving the capital must not replenish an existing garrison.
+            remaining.garrison = Some(600);
+            buildings.push(BuildingDefinition {
+                id: "fort".to_owned(),
+                cost: Money::from(200),
+                months: 30,
+                tax_modifier: Money::ZERO,
+                local_production_efficiency: Money::ZERO,
+                land_forcelimit: Money::ZERO,
+                local_regiment_cost: Money::ZERO,
+                regiment_recruit_speed: Money::ZERO,
+                fort_level: 2,
+                replaces: None,
+                constructible: true,
+            });
+        }
+        World::new(
+            [offerer, target],
+            BTreeMap::from([(1, province("AAA")), (2, capital), (4, remaining)]),
+            [1, 2, 4],
+            buildings,
+            rules(),
+            [],
+        )
+        .unwrap()
+    }
+
+    fn round_trip(world: &World, opening: &World) -> World {
+        let envelope = SaveEnvelope {
+            debug_tainted: false,
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "test".to_owned(),
+            content_root: String::new(),
+            opening_date: date(),
+            game: SavedGame::capture(world, &Simulation::new(date()), "AAA"),
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("peace.json");
+        SaveCodec::write_atomic(&path, &envelope).unwrap();
+        SaveCodec::read_file(&path)
+            .unwrap()
+            .game
+            .restore(opening)
+            .unwrap()
+            .world
+    }
+
+    #[test]
+    fn ceding_an_unbuilt_capital_clears_its_garrison_and_forts_the_new_capital() {
+        let opening = capital_cession_world(false);
+        assert_eq!(opening.province_fort_level(2), 1);
+        assert_eq!(opening.province_garrison(2), Some(1_000));
+        assert_eq!(opening.province_garrison(4), None);
+
+        let mut world = opening.clone();
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        world.provinces.get_mut(&2).unwrap().controller = Some("AAA".into());
+        world.make_peace("AAA", "BBB", &[2], date()).unwrap();
+        let restored = round_trip(&world, &opening);
+
+        for state in [&world, &restored] {
+            assert_eq!(state.province(2).unwrap().owner.as_deref(), Some("AAA"));
+            assert_eq!(state.province_fort_level(2), 0);
+            assert_eq!(state.province_garrison(2), None);
+            assert!(state.province_siege(2).is_none());
+            assert_eq!(state.country("BBB").unwrap().capital, Some(4));
+            assert_eq!(state.province_fort_level(4), 1);
+            assert_eq!(state.province_garrison(4), Some(1_000));
+            assert!(state.province_siege(4).is_none());
+        }
+    }
+
+    #[test]
+    fn ceding_a_built_fort_keeps_its_garrison_within_the_new_cap_and_ends_its_siege() {
+        let opening = capital_cession_world(true);
+        assert_eq!(opening.province_garrison(2), Some(3_000));
+        let mut world = opening.clone();
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        let capital = world.provinces.get_mut(&2).unwrap();
+        capital.controller = Some("AAA".into());
+        capital.siege = Some(SiegeProgress {
+            besieger: "BBB".into(),
+            days: 10,
+            status: 1,
+            breaches: 0,
+            last_roll: None,
+            last_result: None,
+        });
+        world.make_peace("AAA", "BBB", &[2], date()).unwrap();
+        let restored = round_trip(&world, &opening);
+
+        for state in [&world, &restored] {
+            assert_eq!(state.province_fort_level(2), 2);
+            assert_eq!(state.province_garrison_cap(2), 2_000);
+            assert_eq!(state.province_garrison(2), Some(2_000));
+            assert!(state.province_siege(2).is_none());
+            assert_eq!(state.country("BBB").unwrap().capital, Some(4));
+            assert_eq!(state.province_fort_level(4), 2);
+            assert_eq!(state.province_garrison_cap(4), 3_000);
+            assert_eq!(state.province_garrison(4), Some(600));
+        }
+    }
+
+    #[test]
+    fn annexing_a_country_clears_the_mothballed_state_of_its_unbuilt_capital() {
+        let opening = capital_cession_world(false);
+        let mut world = opening.clone();
+        world.set_fort_mothballed(2, true).unwrap();
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        for id in [2, 4] {
+            world.provinces.get_mut(&id).unwrap().controller = Some("AAA".into());
+        }
+        world.make_peace("AAA", "BBB", &[2, 4], date()).unwrap();
+        let restored = round_trip(&world, &opening);
+
+        for state in [&world, &restored] {
+            assert_eq!(state.country("BBB").unwrap().capital, None);
+            assert_eq!(state.province_fort_level(2), 0);
+            assert_eq!(state.province_garrison(2), None);
+            assert!(!state.province(2).unwrap().fort_mothballed);
+        }
+    }
+
     fn station(world: &mut World, id: u32, country: &str, province: u32) {
         world.military.armies.insert(
             id,
@@ -692,6 +1441,33 @@ mod tests {
 
     fn record_loss(world: &mut World, losses: u64) {
         world.record_finished_battle(2, date(), &[side("BBB", losses), side("AAA", 0)], Some(0));
+    }
+
+    #[test]
+    fn cession_preserves_existing_cores_and_transfers_the_cost_of_uncored_land() {
+        let mut world = sample();
+        let date = date();
+        world.provinces.get_mut(&4).unwrap().cores.clear();
+        world.countries.get_mut("BBB").unwrap().monarch_power.adm = 100;
+        world.start_coring("BBB", 4, date).unwrap();
+        world
+            .provinces
+            .get_mut(&4)
+            .unwrap()
+            .cores
+            .insert("CCC".into());
+        world.countries.get_mut("AAA").unwrap().capital = Some(1);
+        world.declare_war("AAA", "BBB", date).unwrap();
+        world.provinces.get_mut(&4).unwrap().controller = Some("AAA".into());
+        world.make_peace("AAA", "BBB", &[4], date).unwrap();
+
+        let conquered = world.province(4).unwrap();
+        assert_eq!(conquered.cores, BTreeSet::from(["CCC".into()]));
+        assert!(conquered.coring.is_none());
+        assert_eq!(conquered.local_autonomy_milli, 50_000);
+        assert_eq!(world.province_effective_autonomy_milli(4), Some(75_000));
+        assert_eq!(world.country_overextension_permille("AAA"), Some(360));
+        assert_eq!(world.country_overextension_permille("BBB"), Some(0));
     }
 
     #[test]
@@ -912,8 +1688,8 @@ mod tests {
             .restore(&world)
         {
             Err(SaveError::InvalidWar) => {}
-            Ok(_) => panic!("core_text"),
-            Err(error) => panic!("core_text，core_text {error}"),
+            Ok(_) => panic!("duplicate truces restored"),
+            Err(error) => panic!("expected InvalidWar, got {error}"),
         }
     }
 

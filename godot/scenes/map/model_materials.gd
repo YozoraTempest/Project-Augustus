@@ -20,8 +20,8 @@ func _texture(folder: String, name: String, pack: ZIPReader) -> Texture2D:
 			bytes = pack.read_file(path,false)
 		else:
 			for candidate: String in [path,"gfx/models/Buildings/Western".path_join(name),"gfx/models".path_join(name)]:
-				if FileAccess.file_exists(root.path_join(candidate)):
-					bytes = FileAccess.get_file_as_bytes(root.path_join(candidate))
+				bytes = GameSession.assets.read_content_bytes(root, candidate)
+				if not bytes.is_empty():
 					break
 		var image := Image.new()
 		var texture: Texture2D

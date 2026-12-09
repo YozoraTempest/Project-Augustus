@@ -67,7 +67,7 @@ func _ready() -> void:
 	GameSession.map_names_changed.connect(_names.rebuild)
 	GameSession.preview_changed.connect(_show_current_preview)
 	GameSession.clock_changed.connect(_update_season)
-	GameSession.scenario_finished.connect(func(_error: String): _update_season())
+	GameSession.scenario_finished.connect(_on_scenario_finished)
 	_names.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_names)
 	move_child(_names, army_markers.get_index())
@@ -181,6 +181,10 @@ static func apply_terrain(material: ShaderMaterial, backend: AugustusSession, re
 			material.set_shader_parameter(layer, details[layer])
 
 
+func _on_scenario_finished(_error: String) -> void:
+	_update_season()
+
+
 func _create_relief(renderer: AugustusMapRenderer) -> void:
 	if _models != null:
 		_models.free()
@@ -199,7 +203,7 @@ func _create_relief(renderer: AugustusMapRenderer) -> void:
 		_relief_camera.free()
 		_relief = null
 		_relief_camera = null
-	var enabled: bool = map_sprite.material.get_shader_parameter("surface_details_ready")
+	var enabled: bool = GameSession.relief != null and map_sprite.material.get_shader_parameter("surface_details_ready")
 	map_sprite.visible = not enabled
 	map_viewport.disable_3d = not enabled
 	if not enabled:
@@ -290,6 +294,9 @@ func _update_season() -> void:
 	if date.is_empty():
 		date = str(GameSession.get_clock_state().get("date",_backend.get_start_date()))
 	var palette := preload("res://scenes/map/map_season.gd")
+	var parts := date.split(".")
+	if parts.size() < 3:
+		return
 	var day := palette.day_of_year(date)
 	if day == _season_day:
 		return
@@ -390,8 +397,7 @@ static func _surface_button(directory: String, relative: String, tip: String, gr
 	button.focus_mode = Control.FOCUS_NONE
 	button.tooltip_text = tip
 	button.flat = true
-	var assets = preload("res://ui/eu4/eu4_ui_assets.gd").new()
-	var texture: Texture2D = assets.texture_from_file(directory.path_join(relative))
+	var texture: Texture2D = GameSession.assets.load_texture(directory.path_join(relative))
 	if texture:
 		var shown := texture
 		if texture.get_width() >= texture.get_height() * 2:
@@ -472,6 +478,14 @@ func select_province(id: int) -> void:
 	_update_selection()
 
 
+func center_on_province(id: int) -> void:
+	if _backend == null:
+		return
+	var point := _backend.get_province_position(id)
+	if point.x >= 0.0:
+		_focus_position(point)
+
+
 func focus_province(id: int) -> void:
 	var point := _backend.get_province_position(id)
 	if point.x < 0.0:
@@ -541,6 +555,8 @@ func refresh_armies() -> void:
 
 
 func project_marker(pixel: Vector2) -> Vector2:
+	if map_sprite.texture == null:
+		return Vector2.INF
 	if projection == MapMode.ViewType.GLOBE:
 		return globe_view.project_marker(pixel)
 	var point := pixel
@@ -552,6 +568,8 @@ func project_marker(pixel: Vector2) -> Vector2:
 
 
 func project_path_point(from: Vector2, to: Vector2, fraction: float) -> Vector2:
+	if map_sprite.texture == null:
+		return Vector2.INF
 	if projection == MapMode.ViewType.GLOBE:
 		return globe_view.project_path_point(from, to, fraction)
 	return project_marker(_path_point(from, to, fraction))

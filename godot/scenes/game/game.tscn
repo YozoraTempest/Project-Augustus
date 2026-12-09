@@ -1,16 +1,18 @@
-[gd_scene load_steps=13 format=3]
+[gd_scene load_steps=14 format=3]
 
 [ext_resource type="Script" path="res://scenes/game/game.gd" id="1_script"]
 [ext_resource type="Theme" path="res://ui/main_theme.tres" id="2_theme"]
 [ext_resource type="PackedScene" path="res://scenes/map/province_map_view.tscn" id="3_map"]
 [ext_resource type="PackedScene" path="res://scenes/info/province_info_panel.tscn" id="4_info"]
-[ext_resource type="PackedScene" path="res://scenes/game/time_controls.tscn" id="5_time"]
-[ext_resource type="PackedScene" path="res://scenes/game/finance_bar.tscn" id="6_finances"]
+[ext_resource type="Script" path="res://scenes/game/binders/topbar_binder.gd" id="5_topbar"]
+[ext_resource type="Script" path="res://scenes/game/binders/speed_controls_binder.gd" id="6_speed"]
 [ext_resource type="PackedScene" path="res://scenes/save/save_dialog.tscn" id="7_save"]
 [ext_resource type="Script" path="res://scenes/game/army_disband_dialog.gd" id="8_disband"]
 [ext_resource type="Script" path="res://scenes/game/declare_war_dialog.gd" id="10_war"]
 [ext_resource type="Script" path="res://scenes/game/peace_dialog.gd" id="11_peace"]
 [ext_resource type="PackedScene" path="res://scenes/military/military_overview.tscn" id="9_military_overview"]
+
+[ext_resource type="Script" path="res://scenes/game/binders/economy_view_binder.gd" id="12_economy"]
 
 [sub_resource type="StyleBoxFlat" id="Style_hud"]
 content_margin_left = 14.0
@@ -41,6 +43,25 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
+
+[node name="TopbarBinder" type="Control" parent="."]
+unique_name_in_owner = true
+layout_mode = 0
+offset_left = 16.0
+offset_top = 16.0
+offset_right = 764.0
+offset_bottom = 124.0
+mouse_filter = 1
+script = ExtResource("5_topbar")
+
+[node name="SpeedControlsBinder" type="Control" parent="TopbarBinder"]
+unique_name_in_owner = true
+layout_mode = 0
+offset_top = 76.0
+offset_right = 748.0
+offset_bottom = 108.0
+mouse_filter = 1
+script = ExtResource("6_speed")
 
 [node name="TopBar" type="PanelContainer" parent="."]
 layout_mode = 1
@@ -97,12 +118,6 @@ text = "返回主菜单"
 unique_name_in_owner = true
 layout_mode = 2
 autowrap_mode = 2
-
-[node name="FinanceBar" parent="TopBar/Top" instance=ExtResource("6_finances")]
-layout_mode = 2
-
-[node name="TimeControls" parent="TopBar/Top" instance=ExtResource("5_time")]
-layout_mode = 2
 
 [node name="InfoPanel" parent="." instance=ExtResource("4_info")]
 unique_name_in_owner = true
@@ -161,6 +176,16 @@ layout_mode = 2
 text = "显示全图"
 
 [node name="SaveDialog" parent="." instance=ExtResource("7_save")]
+
+[node name="EconomyViewBinder" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+visible = false
+layout_mode = 0
+offset_left = 16.0
+offset_top = 120.0
+offset_right = 576.0
+offset_bottom = 668.0
+script = ExtResource("12_economy")
 
 [node name="SaveError" type="AcceptDialog" parent="."]
 title = "保存失败"

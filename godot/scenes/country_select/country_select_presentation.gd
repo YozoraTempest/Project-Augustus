@@ -18,8 +18,8 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	host.add_child(row)
 	var glow := _sprite("GFX_shield_thin_glow", flags.assets, directory)
-	var shortcut := str(flags.assets.localise_eu4("SHORTCUT_SHIELD"))
-	var easy := str(flags.assets.localise_eu4("BOOKMARK_COUNTRY_EASY"))
+	var shortcut := str(flags.assets.localisation_source("SHORTCUT_SHIELD"))
+	var easy := str(flags.assets.localisation_source("BOOKMARK_COUNTRY_EASY"))
 	var next := Vector2.ZERO
 	var extent := Vector2.ZERO
 	for tag: String in countries:
@@ -44,7 +44,7 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 		var hit := BitMap.new()
 		hit.create_from_image_alpha(texture.get_image())
 		mark.texture_click_mask = hit
-		var message := shortcut.replace("$TAG$", str(flags.assets.localise_eu4(tag)))
+		var message := shortcut.replace("$TAG$", str(flags.assets.localisation_source(tag)))
 		if countries[tag] and not easy.is_empty():
 			message = easy if message.is_empty() else message + "\n" + easy
 		bind_tip.call(mark, message)
@@ -126,7 +126,7 @@ static func national_ideas(view: UiView, info: Dictionary, directory: String, bi
 			continue
 		var texture: Texture2D
 		if index < paths.size():
-			texture = GameSession.assets.load_texture(directory.path_join(str(paths[index])))
+			texture = GameSession.ui_font_cache.texture_from_path(directory.path_join(str(paths[index])))
 		slot.texture = texture if texture != null else empty
 		var tip: Dictionary = tips[index] if index < tips.size() else {}
 		var lines := PackedStringArray()
@@ -144,22 +144,7 @@ static func national_ideas(view: UiView, info: Dictionary, directory: String, bi
 		slot.mouse_filter = Control.MOUSE_FILTER_STOP if not lines.is_empty() else Control.MOUSE_FILTER_IGNORE
 
 static func _frame(sprite: String, frame: int) -> Texture2D:
-	var metadata := GameSession.assets.resolve_eu4_sprite(sprite)
-	var path := str(metadata.get("absolute_path", ""))
-	if path.is_empty():
-		return null
-	var sheet := GameSession.assets.load_texture(path)
-	if sheet == null:
-		return null
-	var declared: Variant = metadata.get("frames")
-	var count := maxi(int(declared), 1) if declared != null else 1
-	if count == 1:
-		return sheet
-	var width := float(sheet.get_width()) / count
-	var atlas := AtlasTexture.new()
-	atlas.atlas = sheet
-	atlas.region = Rect2((clampi(frame, 1, count) - 1) * width, 0, width, sheet.get_height())
-	return atlas
+	return GameSession.ui_font_cache.inline_icon(sprite, frame)
 
 static func dlcs(view: UiView, entries: Array) -> void:
 	for column in 2:

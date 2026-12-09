@@ -2,7 +2,7 @@
 extends Panel
 
 var _label := RichTextLabel.new()
-var _palette := {"W": "#ffffff", "Y": "#dbcb47", "G": "#2cab32", "R": "#b53d3d"}
+var _cache: UiFontCache
 var _banner := TextureRect.new()
 var _flags: UiFlagCache
 var _directory := ""
@@ -13,18 +13,17 @@ func setup(ui: UiRuntime, directory: String, flags: UiFlagCache = null) -> void:
 	_flags = flags
 	_directory = directory
 	_positions = ui.positions
-	var cache := ui.font_cache
+	_cache = ui.font_cache
 	name = "LobbyTooltip"
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	z_index = 100
 	var style := StyleBoxTexture.new()
-	style.texture = cache.texture_from_path(directory.path_join("gfx/interface/tiles_dialog.dds"))
+	style.texture = _cache.texture_from_path(directory.path_join("gfx/interface/tiles_dialog.dds"))
 	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
 		style.set_texture_margin(side, 18)
 	add_theme_stylebox_override("panel", style)
-	var face := cache.font_for("vic_18")
+	var face := _cache.font_for("vic_18")
 	if face != null:
-		_palette.merge(face.get_meta("eu4_text_colors", {}), true)
 		_label.add_theme_font_override("normal_font", face)
 		_label.add_theme_font_size_override("normal_font_size", int(face.get_meta("eu4_face")))
 	_label.add_theme_color_override("default_color", Color.WHITE)
@@ -66,10 +65,8 @@ func _enter(control: Control) -> void:
 	_banner.visible = _banner.texture != null
 	_banner.position = Vector2(18, 16)
 	_banner.size = Vector2(64, 64)
-	var rich := message
-	for code: String in _palette:
-		rich = rich.replace("§" + code, "[color=%s]" % _palette[code])
-	_label.text = rich.replace("§!", "[/color]")
+	UiRichText.set_source(_label, message, _cache)
+	_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var font := _label.get_theme_font("normal_font")
 	var font_size := _label.get_theme_font_size("normal_font_size")
 	var width := 64.0 if _banner.visible else 32.0

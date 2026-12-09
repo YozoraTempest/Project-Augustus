@@ -1,0 +1,4 @@
+all_nations = { land_forcelimit = 4 }
+development = { land_forcelimit = 0.1 }
+provincial_tax_income = { regiment_recruit_speed = -0.01 }
+base_values = { global_manpower = 10 }

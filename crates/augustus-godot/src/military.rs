@@ -9,13 +9,20 @@ use godot::prelude::*;
 use crate::info::{money, text};
 
 #[derive(Clone, Copy)]
-pub(crate) enum Stance { Own, Ally, Neutral, Enemy }
+pub(crate) enum Stance {
+    Own,
+    Ally,
+    Neutral,
+    Enemy,
+}
 
 impl Stance {
     fn name(self) -> &'static str {
         match self {
-            Self::Own => "own", Self::Ally => "ally",
-            Self::Neutral => "neutral", Self::Enemy => "enemy",
+            Self::Own => "own",
+            Self::Ally => "ally",
+            Self::Neutral => "neutral",
+            Self::Enemy => "enemy",
         }
     }
 }
@@ -24,9 +31,17 @@ pub(crate) fn stance(world: &OpeningWorld, player: Option<&str>, country: &str) 
     match player {
         Some(player) if player == country => Stance::Own,
         Some(player) if world.state().at_war(player, country) => Stance::Enemy,
-        Some(player) if world.country_presentation(player).is_some_and(|p|
-            p.diplomacy.iter().any(|tie| tie.other == country && tie.allied_or_subject)
-        ) => Stance::Ally,
+        Some(player)
+            if world.state().diplomacy().allied(player, country)
+                || world.state().diplomacy().subject_pair(player, country)
+                || world.country_presentation(player).is_some_and(|p| {
+                    p.diplomacy
+                        .iter()
+                        .any(|tie| tie.other == country && tie.presentation_only_subject)
+                }) =>
+        {
+            Stance::Ally
+        }
         _ => Stance::Neutral,
     }
 }
@@ -266,7 +281,9 @@ pub(crate) fn recruitment_info(
         info.set("combat_status", combat_status.as_str());
     }
     let mut armies: Array<VarDictionary> = Array::new();
-    let selected_id = selected.and_then(|info| info.get("id")).and_then(|id| id.try_to::<i64>().ok());
+    let selected_id = selected
+        .and_then(|info| info.get("id"))
+        .and_then(|id| id.try_to::<i64>().ok());
     for army in state.armies().values().filter(|army| army.province == id) {
         match selected {
             None => armies.push(&army_info(world, army, date, player)),
@@ -361,7 +378,12 @@ pub(crate) fn markers(
 }
 
 /// 地图标签是否要重画。不含省份名和邻省列表，避免为没变化的军队建字典。
-pub(crate) fn marker_fingerprint(army: &Army, date: GameDate, max_morale: u32, stance: Stance) -> u64 {
+pub(crate) fn marker_fingerprint(
+    army: &Army,
+    date: GameDate,
+    max_morale: u32,
+    stance: Stance,
+) -> u64 {
     let mut fingerprint = u64::from(army.province) | (stance as u64) << 32;
     fingerprint = fingerprint
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)

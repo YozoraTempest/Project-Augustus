@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::DirtyDomains as D;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
@@ -7,6 +9,8 @@ use crate::{
     REGIMENT_STRENGTH, Recruitment, RecruitmentError, RecruitmentQuote, Regiment, SaveError,
     UnitKind, UnitPips,
 };
+
+use crate::events::{EventKind, EventSink, emit};
 
 use super::World;
 
@@ -50,8 +54,14 @@ impl World {
             .values_mut()
             .filter(|army| army.country == tag)
         {
+            let mut changed = false;
             for regiment in &mut army.regiments {
-                regiment.morale = regiment.effective_morale(max).min(max);
+                let morale = regiment.effective_morale(max).min(max);
+                changed |= regiment.morale != morale;
+                regiment.morale = morale;
+            }
+            if changed {
+                self.change_log.army(D::MILITARY, army.id, tag);
             }
         }
     }
@@ -244,7 +254,11 @@ impl World {
         Ok(())
     }
 
-    pub(crate) fn complete_recruitments(&mut self, date: GameDate) {
+    pub(crate) fn complete_recruitments(
+        &mut self,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
         let provinces: Vec<_> = self.military.recruitments.keys().copied().collect();
         for province in provinces {
             // 一次跨过多个完成日时，同一省份按队列顺序逐单交付。
@@ -267,6 +281,15 @@ impl World {
                 {
                     self.military.recruitments.remove(&province);
                 }
+                emit(sink.as_deref_mut(), date, || {
+                    EventKind::RecruitmentCompleted {
+                        country: order.country.clone(),
+                        province,
+                        kind: order.kind,
+                    }
+                });
+                self.change_log
+                    .province(D::MILITARY | D::TREASURY, province, Some(&order.country));
                 self.add_recruited_regiment(province, order);
             }
         }
@@ -287,8 +310,15 @@ impl World {
                 && army.movement.is_none()
                 && !army.retreating
         }) {
+            self.change_log
+                .army(D::MILITARY | D::TREASURY, army.id, &army.country);
             army.regiments.push(regiment);
         } else {
+            self.change_log.army(
+                D::MILITARY | D::TREASURY,
+                recruitment.army_id,
+                &recruitment.country,
+            );
             self.military.armies.insert(
                 recruitment.army_id,
                 Army {
@@ -466,6 +496,7 @@ mod tests {
         for province in [&mut first, &mut second] {
             province.owner = Some("AAA".to_owned());
             province.controller = Some("AAA".to_owned());
+            province.cores.insert("AAA".to_owned());
             province.development = Development {
                 tax: Some(1),
                 production: Some(1),
@@ -566,7 +597,7 @@ mod tests {
             .unwrap();
 
         let cavalry_ready = later.checked_add_days(90).unwrap();
-        world.complete_recruitments(cavalry_ready);
+        world.complete_recruitments(cavalry_ready, None);
         let infantry_army = world
             .armies()
             .values()
@@ -589,7 +620,7 @@ mod tests {
             .start_recruitment("AAA", 2, UnitKind::Infantry, cavalry_ready)
             .unwrap();
         let mixed_ready = cavalry_ready.checked_add_days(60).unwrap();
-        world.complete_recruitments(mixed_ready);
+        world.complete_recruitments(mixed_ready, None);
         let mixed = &world.armies()[&cavalry_id];
         assert_eq!(mixed.composition(UnitKind::Infantry), (1, 1_000));
         assert_eq!(mixed.composition(UnitKind::Cavalry), (1, 1_000));
@@ -763,7 +794,7 @@ mod tests {
         );
         assert_eq!(kept_completion, date.checked_add_days(51).unwrap());
 
-        world.complete_recruitments(kept_completion);
+        world.complete_recruitments(kept_completion, None);
         assert_eq!(
             world
                 .country_monthly_budget("AAA")
@@ -948,7 +979,7 @@ mod tests {
 
         let day_100 = date.checked_add_days(100).expect("core_text");
         assert_eq!(queue[1].progress(day_100), 0.0);
-        world.complete_recruitments(day_100);
+        world.complete_recruitments(day_100, None);
         assert_eq!(
             world
                 .recruitment_queue(1)
@@ -961,7 +992,7 @@ mod tests {
         assert_eq!(world.armies().len(), 2);
 
         let day_250 = date.checked_add_days(250).expect("core_text");
-        world.complete_recruitments(day_250);
+        world.complete_recruitments(day_250, None);
         let remaining = world.recruitment(1).expect("core_text");
         assert_eq!(remaining.id(), third);
         assert_eq!(remaining.progress(day_250), 50.0);
@@ -976,7 +1007,7 @@ mod tests {
             2
         );
 
-        world.complete_recruitments(date.checked_add_days(300).expect("core_text"));
+        world.complete_recruitments(date.checked_add_days(300).expect("core_text"), None);
         assert!(world.recruitment_queue(1).is_empty());
         assert_eq!(
             world

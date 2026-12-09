@@ -5,6 +5,7 @@
 mod ai;
 mod combat;
 mod construction;
+mod diplomacy;
 mod economy;
 mod loans;
 mod manpower;
@@ -13,6 +14,8 @@ mod movement;
 mod occupation;
 mod organization;
 mod peace;
+mod peace_ai;
+mod politics;
 mod recruitment_cancellation;
 mod reinforcement;
 mod saved_state;
@@ -24,17 +27,13 @@ mod war;
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::{
-<<<<<<< Updated upstream
-    BuildingDefinition, Country, LandConnection, MilitaryRules, MilitaryState, Money,
-    OCCUPATION_PHASE_DAYS, Province, ProvinceKind, WarState,
-=======
-    BuildingDefinition, Country, EconomyRules, LandConnection, MilitaryRules, MilitaryState,
-    ModifierAccumulator, ModifierBreakdown, ModifierKey, Money, OCCUPATION_PHASE_DAYS,
-    PoliticsRules, Province, ProvinceKind, WarState,
->>>>>>> Stashed changes
+    BuildingDefinition, Country, DirtyDomains, EconomyRules, LandConnection, MilitaryRules,
+    MilitaryState, ModifierAccumulator, ModifierBreakdown, ModifierKey, Money,
+    OCCUPATION_PHASE_DAYS, PoliticsRules, Province, ProvinceKind, WarState, WorldChangeLog,
 };
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision};
+pub use peace_ai::{PeaceAiAction, PeaceAiDecision};
 pub use supply::SupplyForecast;
 
 #[derive(Debug, thiserror::Error)]
@@ -73,17 +72,16 @@ pub enum WorldError {
     InvalidOccupation { province: u32 },
     #[error("province {province} has invalid siege or garrison")]
     InvalidSiege { province: u32 },
-<<<<<<< Updated upstream
-=======
     #[error("country {0} has invalid stability")]
     InvalidStability(String),
+    #[error("country {0} has monarch power above its cap")]
+    InvalidMonarchPower(String),
     #[error("country {0} has invalid finances")]
     InvalidFinances(String),
     #[error("province {0} has invalid autonomy")]
     InvalidAutonomy(u32),
     #[error("province {0} has invalid coring")]
     InvalidCoring(u32),
->>>>>>> Stashed changes
 }
 
 #[derive(Debug, Clone)]
@@ -92,19 +90,21 @@ pub struct World {
     provinces: BTreeMap<u32, Province>,
     // 内容可以保留废弃省份定义，只有实际存在于地图上的省份参与模拟。
     active_provinces: BTreeSet<u32>,
+    owned_land: BTreeMap<String, BTreeSet<u32>>,
+    non_core_development: BTreeMap<String, u64>,
     buildings: BTreeMap<String, BuildingDefinition>,
     military_rules: MilitaryRules,
-<<<<<<< Updated upstream
-=======
     politics_rules: PoliticsRules,
     economy_rules: EconomyRules,
->>>>>>> Stashed changes
     military: MilitaryState,
     war_state: WarState,
+    pub(crate) diplomacy: crate::DiplomacyState,
     land_routes: BTreeMap<u32, BTreeMap<u32, u32>>,
+    province_regions: BTreeMap<u32, u32>,
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
     monument_garrison_permille: BTreeMap<u32, i32>,
-    /// 控制者发生变化后由界面刷新政治地图。运行时标记，不写入存档。
+    pub(crate) change_log: WorldChangeLog,
+    // Texture refreshes and change-log readers consume the same change independently.
     control_changed: bool,
 }
 
@@ -244,7 +244,7 @@ impl World {
             }
         }
         // 国家修正会随奇观省份易主变化。读档时把超上限的驻军截到上限，避免误报。
-        // 对局中易主不立刻改人数。每月恢复只向上补，不把已有人数下调。
+        // 对局中奇观易主不主动裁减其他省份的驻军。每月恢复只向上补。
         let owner_permille =
             siege::garrison_permille_by_owner(&provinces, &monument_garrison_permille);
         for (&id, province) in &mut provinces {
@@ -312,26 +312,37 @@ impl World {
             countries: registry,
             provinces,
             active_provinces,
+            owned_land: BTreeMap::new(),
+            non_core_development: BTreeMap::new(),
             buildings: definitions,
             military_rules,
-<<<<<<< Updated upstream
-=======
             politics_rules: PoliticsRules::default(),
             economy_rules: EconomyRules::default(),
->>>>>>> Stashed changes
             military: MilitaryState::default(),
             war_state: WarState::default(),
+            diplomacy: crate::DiplomacyState::default(),
             land_routes,
+            province_regions: BTreeMap::new(),
             monument_garrison_permille,
+            change_log: WorldChangeLog::default(),
             control_changed: false,
         };
+        world.reindex_owned_land();
+        world.reset_capital_autonomies();
         world.initialize_manpower()?;
         world.ensure_garrisons();
         Ok(world)
     }
 
-<<<<<<< Updated upstream
-=======
+    /// Regions are opening-map data. Unmapped provinces have no region.
+    pub fn with_province_regions(mut self, regions: impl IntoIterator<Item = (u32, u32)>) -> Self {
+        self.province_regions = regions
+            .into_iter()
+            .filter(|&(_, region)| region != 0)
+            .collect();
+        self
+    }
+
     /// Replaces the scenario's politics rules and applies the configured cap to current pools.
     pub fn with_politics_rules(mut self, rules: PoliticsRules) -> Self {
         for country in self.countries.values_mut() {
@@ -354,17 +365,18 @@ impl World {
         &self.economy_rules
     }
 
->>>>>>> Stashed changes
     pub fn countries(&self) -> &BTreeMap<String, Country> {
         &self.countries
+    }
+
+    pub(crate) fn country_mut(&mut self, tag: &str) -> Option<&mut Country> {
+        self.countries.get_mut(tag)
     }
 
     pub fn country(&self, tag: &str) -> Option<&Country> {
         self.countries.get(tag)
     }
 
-<<<<<<< Updated upstream
-=======
     /// Returns the contributions for a country, including any global rules for this key.
     pub fn country_modifier_breakdown(
         &self,
@@ -374,7 +386,7 @@ impl World {
         self.country(tag)?;
         let mut modifiers = ModifierAccumulator::new(key);
         self.collect_country_modifiers(tag, key, &mut modifiers);
-        Some(finish_modifier_breakdown(key, modifiers))
+        Some(modifiers.finish())
     }
 
     /// Returns the province's contributions together with applicable rules of its owner.
@@ -400,7 +412,7 @@ impl World {
         ) {
             self.collect_autonomy_modifiers(id, province, &mut modifiers);
         }
-        Some(finish_modifier_breakdown(key, modifiers))
+        Some(modifiers.finish())
     }
 
     fn collect_country_modifiers(
@@ -423,7 +435,6 @@ impl World {
         }
     }
 
->>>>>>> Stashed changes
     pub fn provinces(&self) -> &BTreeMap<u32, Province> {
         &self.provinces
     }
@@ -438,10 +449,39 @@ impl World {
         self.country(self.province(id)?.owner.as_deref()?)
     }
 
+    fn set_province_controller(&mut self, id: u32, controller: &str) {
+        let province = self.provinces.get_mut(&id).unwrap();
+        let domains = DirtyDomains::MAP_CONTROL
+            | DirtyDomains::PROVINCE_ECO
+            | DirtyDomains::TREASURY
+            | DirtyDomains::MILITARY;
+        self.change_log
+            .province(domains, id, province.owner.as_deref());
+        if let Some(previous) = &province.controller {
+            self.change_log.country(domains, previous);
+        }
+        self.change_log.country(domains, controller);
+        province.controller = Some(controller.to_owned());
+        self.control_changed = true;
+    }
+
+    pub fn change_log(&self) -> &WorldChangeLog {
+        &self.change_log
+    }
+
+    pub fn take_change_log(&mut self) -> WorldChangeLog {
+        let revision = self.change_log.revision;
+        std::mem::replace(
+            &mut self.change_log,
+            WorldChangeLog {
+                revision,
+                ..WorldChangeLog::default()
+            },
+        )
+    }
+
     /// 取出并清除“控制者已变化”标记，供政治地图刷新一次。
     pub fn take_control_changed(&mut self) -> bool {
-        let changed = self.control_changed;
-        self.control_changed = false;
-        changed
+        std::mem::take(&mut self.control_changed)
     }
 }

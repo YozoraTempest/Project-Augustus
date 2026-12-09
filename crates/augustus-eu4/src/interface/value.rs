@@ -94,8 +94,14 @@ fn read_keyed_value(
     context: &mut Context<'_>,
 ) -> Result<UiValue, Error> {
     // jomini 的 Windows-1252 解码会删掉反斜杠，路径要在解码前改成 `/`。
-    if ["texturefile", "texturefile1", "texturefile2", "texturefile3"]
-        .iter().any(|field| key.eq_ignore_ascii_case(field))
+    if [
+        "texturefile",
+        "texturefile1",
+        "texturefile2",
+        "texturefile3",
+    ]
+    .iter()
+    .any(|field| key.eq_ignore_ascii_case(field))
         && let Ok(scalar) = value.read_scalar()
     {
         let bytes: Vec<u8> = scalar

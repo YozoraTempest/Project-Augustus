@@ -22,22 +22,14 @@ var dimensions: Vector2
 ## 读取 mapitems.gfx 的树种映射；每个非空 trees.bmp 像素放置一簇原版树。
 func build(root: String, trees: Image, size: Vector2, relief: RefCounted) -> void:
 	dimensions = size
-	var palette := Image.load_from_file(root.path_join("map/terrain/Tree_tint.bmp"))
-	if palette != null:
-		tint = ImageTexture.create_from_image(palette)
-	var season_path := root.path_join("map/terrain/Tree_season.bmp")
-	if FileAccess.file_exists(season_path):
-		season_strip = ImageTexture.create_from_image(Image.load_from_file(season_path))
+	tint = GameSession.assets.load_texture(root.path_join("map/terrain/Tree_tint.bmp"))
+	season_strip = GameSession.assets.load_texture(root.path_join("map/terrain/Tree_season.bmp"))
 	var models := RegEx.new()
 	models.compile('name\\s*=\\s*"mapobject_(\\d+)"\\s+file\\s*=\\s*"([^"]+)"')
-<<<<<<< Updated upstream
-	var definitions := FileAccess.get_file_as_string(root.path_join("interface/assets/mapitems.gfx"))
-=======
 	var definitions := GameSession.assets.read_content_text(root, "interface/assets/mapitems.gfx")
 	var paths := {}
 	for hit in models.search_all(definitions):
 		paths[hit.get_string(1).to_int()] = hit.get_string(2).replace("\\", "/").simplify_path()
->>>>>>> Stashed changes
 	var groups := {}
 	var poses: Array[Transform3D] = []
 	var roots := PackedVector2Array()
@@ -60,15 +52,6 @@ func build(root: String, trees: Image, size: Vector2, relief: RefCounted) -> voi
 			if relief.is_water(p):
 				continue
 			var basis := Basis(Vector3.UP,rng.randf()*TAU).scaled(Vector3.ONE*rng.randf_range(.88,1.12))
-<<<<<<< Updated upstream
-			groups[id][chunk].append(Transform3D(basis,Vector3(p.x,relief.altitude(p),p.y)))
-	for hit in models.search_all(definitions):
-		var id := hit.get_string(1).to_int()
-		if not groups.has(id):
-			continue
-		var path := root.path_join(hit.get_string(2))
-		var parts := _parts(FileAccess.get_file_as_bytes(path))
-=======
 			var path: String = paths.get(id, "")
 			if path.is_empty():
 				continue
@@ -83,10 +66,9 @@ func build(root: String, trees: Image, size: Vector2, relief: RefCounted) -> voi
 	var provinces := GameSession.session.provinces_at_roots(roots)
 	for path: String in groups:
 		var parts := _parts(GameSession.assets.read_content_bytes(root, path))
->>>>>>> Stashed changes
 		for diffuse: String in parts:
 			var lods: Array = parts[diffuse]
-			var material := _material(path.get_base_dir().path_join(diffuse), path.get_base_dir().path_join(str(lods[0].normal_map)))
+			var material := _material(root.path_join(path.get_base_dir()), diffuse, str(lods[0].get("normal_map", "")))
 			if material == null:
 				continue
 			var meshes: Array[ArrayMesh] = []
@@ -217,19 +199,21 @@ func _set_hidden(index: int, hidden: bool) -> void:
 		copy[index].visible = not hidden
 
 
-func _material(path: String, normal_path: String) -> ShaderMaterial:
+func _material(folder: String, diffuse: String, normal_map: String) -> ShaderMaterial:
+	var path := folder.path_join(diffuse)
 	if canopies.has(path):
 		return canopies[path]
-	var image := Image.new()
-	if image.load_dds_from_buffer(FileAccess.get_file_as_bytes(path)) != OK:
+	var leaves := GameSession.assets.load_texture(path)
+	if leaves == null:
 		push_warning("树冠贴图读取失败：" + path)
 		return null
 	var mat := ShaderMaterial.new()
 	mat.shader = CANOPY
-	mat.set_shader_parameter("leaves", ImageTexture.create_from_image(image))
-	var normal := Image.new()
-	if normal.load_dds_from_buffer(FileAccess.get_file_as_bytes(normal_path)) == OK:
-		mat.set_shader_parameter("leaf_normal", ImageTexture.create_from_image(normal))
+	mat.set_shader_parameter("leaves", leaves)
+	if not normal_map.is_empty():
+		var normal := GameSession.assets.load_texture(folder.path_join(normal_map))
+		if normal != null:
+			mat.set_shader_parameter("leaf_normal", normal)
 	mat.set_shader_parameter("tree_tint", tint)
 	mat.set_shader_parameter("tree_seasons",season_strip)
 	mat.set_shader_parameter("tree_seasons_ready",season_strip != null)
@@ -318,7 +302,7 @@ static func build_frames(root: String, dimensions: Vector2) -> Array[MultiMesh]:
 	var type_pattern := RegEx.new()
 	type_pattern.compile(r'(?m)^\s*type\s*=\s*"([^"]+)"')
 	pattern.compile(r'hidden_on_start\s*=\s*no\s*position\s*=\s*\{\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)')
-	var objects := FileAccess.get_file_as_string(root.path_join("map/ambient_object.txt"))
+	var objects := GameSession.assets.read_content_text(root, "map/ambient_object.txt")
 	var types := type_pattern.search_all(objects)
 	var groups := {}
 	for i in types.size():
@@ -332,28 +316,11 @@ static func build_frames(root: String, dimensions: Vector2) -> Array[MultiMesh]:
 			var point := Vector3(x,hit.get_string(2).to_float()-18.74,dimensions.y-hit.get_string(3).to_float())
 			if point not in groups[model]:
 				groups[model].append(point)
-<<<<<<< Updated upstream
-	var folder := root.path_join("gfx/models/Mapitems")
-	var surfaces := {}
-=======
 	var relative_folder := "gfx/models/Mapitems"
 	var surfaces := preload("res://scenes/map/model_materials.gd").new(root)
->>>>>>> Stashed changes
 	for model: String in groups:
-		var parts := _parts(FileAccess.get_file_as_bytes(folder.path_join(model+".mesh")))
+		var parts := _parts(GameSession.assets.read_content_bytes(root, relative_folder.path_join(model + ".mesh")))
 		for diffuse: String in parts:
-<<<<<<< Updated upstream
-			if not surfaces.has(diffuse):
-				var material := ShaderMaterial.new()
-				material.shader = preload("res://scenes/map/frame.gdshader")
-				material.set_shader_parameter("wood_or_gold", GameSession.assets.load_texture(folder.path_join(diffuse)))
-				var spec := diffuse.to_lower().replace("_diffuse","_spec")
-				if FileAccess.file_exists(folder.path_join(spec)):
-					material.set_shader_parameter("surface_spec", GameSession.assets.load_texture(folder.path_join(spec)))
-				material.set_shader_parameter("metal",diffuse.contains("metal"))
-				surfaces[diffuse] = material
-=======
->>>>>>> Stashed changes
 			for record: Dictionary in parts[diffuse]:
 				var material: ShaderMaterial = surfaces.for_surface(relative_folder,record,null)
 				var batch := MultiMesh.new()
