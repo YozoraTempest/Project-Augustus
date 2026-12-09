@@ -79,8 +79,15 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_dipl
 		var supplement := UiRuntime.new()
 		runtime.view.root.add_child(supplement)
 		_open_slots(supplement, rows, buttons)
-		supplement.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
-	for name in ["text_prestige", "text_merchants", "text_sailors", "text_missionaries"]:
+		# The mounted EU4 root spans the map. Lay out the extra row below the visible HUD, not below that root.
+		supplement.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		var summary := supplement.find_named("topbar_summary")
+		supplement.position.y = size.y
+		var fit_summary := func() -> void:
+			custom_minimum_size.y = supplement.position.y + summary.get_combined_minimum_size().y
+		summary.minimum_size_changed.connect(fit_summary)
+		fit_summary.call()
+	for name in ["text_prestige", "text_merchants", "text_sailors", "text_diplomats", "text_missionaries"]:
 		if runtime.view.has_control(name):
 			runtime.view.set_text(name, "—")
 			runtime.view.set_tooltip(name, "M2 待接入")

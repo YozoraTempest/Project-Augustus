@@ -10,16 +10,18 @@ const FIGURES := {
 	"selected_nation_status_label": "government_name",
 }
 
-static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, map_view: ProvinceMapView, directory: String, bind_tip: Callable) -> Control:
+static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, map_view: ProvinceMapView, directory: String, bind_tip: Callable, offset: Vector2, template: Control = null) -> Control:
 	if host == null:
 		return null
 	var row := Control.new()
 	row.name = "BookmarkShields"
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	host.add_child(row)
-	var glow := GameSession.ui_font_cache.texture_for("GFX_shield_thin_glow")
-	var x := 0.0
-	var height := 0.0
+	var glow := _sprite("GFX_shield_thin_glow", flags.assets, directory)
+	var shortcut := str(flags.assets.localisation_source("SHORTCUT_SHIELD"))
+	var easy := str(flags.assets.localisation_source("BOOKMARK_COUNTRY_EASY"))
+	var next := Vector2.ZERO
+	var extent := Vector2.ZERO
 	for tag: String in countries:
 		var texture := flags.get_flag(directory, tag)
 		if texture == null:
@@ -27,32 +29,38 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 		if countries[tag] and glow != null:
 			var light := TextureRect.new()
 			light.texture = glow
-			light.position = Vector2(x + 8.0, -5.0)
+			light.position = next + Vector2(8, -5)
 			light.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			row.add_child(light)
 			var pulse := light.create_tween().set_loops().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 			pulse.tween_property(light, "self_modulate:a", 0.22, 1.1)
 			pulse.tween_property(light, "self_modulate:a", 1.0, 1.1)
 		var mark := TextureButton.new()
+		mark.set_meta("eu4_effect", template.get_meta("eu4_effect", "maskedflag") if template else "maskedflag")
+		mark.set_meta("eu4_clicksound", template.get_meta("eu4_clicksound", "country_select") if template else "country_select")
 		mark.texture_normal = texture
 		mark.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		mark.focus_mode = Control.FOCUS_NONE
 		var hit := BitMap.new()
 		hit.create_from_image_alpha(texture.get_image())
 		mark.texture_click_mask = hit
-		bind_tip.call(mark, str(flags.assets.localise_eu4(tag)), tag)
-		mark.position.x = x
+		var message := shortcut.replace("$TAG$", str(flags.assets.localisation_source(tag)))
+		if countries[tag] and not easy.is_empty():
+			message = easy if message.is_empty() else message + "\n" + easy
+		bind_tip.call(mark, message)
+		mark.position = next
 		mark.pressed.connect(map_view.select_country.bind(tag))
 		row.add_child(mark)
-		height = maxf(height, texture.get_height())
-		x += maxf(74.0, texture.get_width())
-	row.size = Vector2(x, height)
-	row.scale = Vector2.ONE * 1.22
+		extent = extent.max(next + texture.get_size())
+		next += offset
+	row.size = extent
+	row.scale = Vector2.ONE * 1.30
 	row.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	row.position = Vector2((host.size.x - x * 1.22) / 2.0, -height * 1.22 - 5.0)
+	var drawn := extent * row.scale
+	row.position = Vector2((host.size.x - drawn.x) / 2.0, -drawn.y - 10.0)
 	return row
 
-static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory: String, bind_tip: Callable = Callable()) -> void:
+static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory: String, bind_tip: Callable) -> void:
 	var host := _list_host(view, "diplomatic_listbox")
 	if host == null:
 		return
@@ -66,33 +74,34 @@ static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory:
 	for group: Array in groups.values():
 		var first: Dictionary = group[0]
 		var row := Control.new()
-		row.custom_minimum_size = Vector2(200, 38)
+		row.custom_minimum_size.y = 38
 		host.add_child(row)
-		var icon := _icon(GameSession.ui_font_cache.texture_for(str(first.icon)), Vector2(32, 32))
-		if bind_tip.is_valid():
-			bind_tip.call(icon, str(first.relation))
+		var icon := _icon(_sprite(str(first.icon), flags.assets, directory), Vector2(32, 32))
+		var members := PackedStringArray()
+		for entry: Dictionary in group:
+			members.append(str(entry.name))
+		bind_tip.call(icon, str(first.relation) + "\n" + ", ".join(members))
 		row.add_child(icon)
 		var step := minf(17.0, 128.0 / maxi(1, group.size() - 1))
 		for i in group.size():
 			var entry: Dictionary = group[i]
 			var flag := _icon(flags.get_flag(directory, str(entry.tag), "GFX_shield_small"), Vector2(36, 36))
 			flag.position = Vector2(35.0 + i * step, 1.0)
-			if bind_tip.is_valid():
-				bind_tip.call(flag, "%s · %s" % [entry.name, entry.relation], str(entry.tag))
+			bind_tip.call(flag, str(entry.get("tooltip", "%s: %s" % [entry.relation, entry.name])))
 			flag.mouse_entered.connect(_raise.bind(flag, 1))
 			flag.mouse_exited.connect(_raise.bind(flag, 0))
 			row.add_child(flag)
 
-static func figures(view: UiView, info: Dictionary) -> void:
+static func figures(view: UiView, info: Dictionary, bind_tip: Callable) -> void:
 	for name: String in FIGURES:
 		if view.has_control(name):
 			var value: Variant = info.get(FIGURES[name])
 			view.set_text(name, str(value) if value != null else "")
-	_icon_frame(view, "religion_icon", "GFX_icon_religion", int(info.get("religion_icon", 0)), str(info.get("religion", "")))
-	_icon_frame(view, "secondary_religion_icon", "GFX_icon_religion", int(info.get("secondary_religion_icon", 0)), str(info.get("secondary_religion", "")))
-	_icon_frame(view, "techgroup_icon", "GFX_tech_group_strip", int(info.get("tech_group_icon", 1)), str(info.get("tech_group_name", "")))
+	_icon_frame(view, "religion_icon", "GFX_icon_religion", int(info.get("religion_icon", 0)), str(info.get("religion", "")), bind_tip)
+	_icon_frame(view, "secondary_religion_icon", "GFX_icon_religion", int(info.get("secondary_religion_icon", 0)), str(info.get("secondary_religion", "")), bind_tip)
+	_icon_frame(view, "techgroup_icon", "GFX_tech_group_strip", int(info.get("tech_group_icon", 1)), str(info.get("tech_group_name", "")), bind_tip)
 
-static func _icon_frame(view: UiView, name: String, sprite: String, frame: int, title: String) -> void:
+static func _icon_frame(view: UiView, name: String, sprite: String, frame: int, title: String, bind_tip: Callable) -> void:
 	var icon := view.get_control(name) as TextureRect
 	if icon == null:
 		return
@@ -102,10 +111,10 @@ static func _icon_frame(view: UiView, name: String, sprite: String, frame: int, 
 	var frame_texture := _frame(sprite, frame)
 	if frame_texture != null:
 		icon.texture = frame_texture
-	icon.tooltip_text = title
+	bind_tip.call(icon, title)
 	icon.mouse_filter = Control.MOUSE_FILTER_STOP if not title.is_empty() else Control.MOUSE_FILTER_IGNORE
 
-static func national_ideas(view: UiView, info: Dictionary, directory: String) -> void:
+static func national_ideas(view: UiView, info: Dictionary, directory: String, bind_tip: Callable) -> void:
 	var paths: Array = info.get("national_idea_icons", [])
 	var tips: Array = info.get("national_idea_tips", [])
 	if view.has_control("ideas_value"):
@@ -121,11 +130,17 @@ static func national_ideas(view: UiView, info: Dictionary, directory: String) ->
 		slot.texture = texture if texture != null else empty
 		var tip: Dictionary = tips[index] if index < tips.size() else {}
 		var lines := PackedStringArray()
-		for field in ["name", "desc", "effects"]:
-			var text := str(tip.get(field, ""))
-			if not text.is_empty():
-				lines.append(text)
-		slot.tooltip_text = "\n".join(lines)
+		if not str(tip.get("name", "")).is_empty():
+			lines.append("§Y%s§!" % tip.name)
+		if not str(tip.get("desc", "")).is_empty():
+			lines.append(str(tip.desc))
+		for effect: Dictionary in tip.get("effect_rows", []):
+			var value := str(effect.value)
+			if value.ends_with("%") and "." not in value:
+				value = value.trim_suffix("%") + ".0%"
+			var color_code := "G" if int(effect.benefit) > 0 else ("R" if int(effect.benefit) < 0 else "W")
+			lines.append("%s: §%s%s§!" % [effect.name, color_code, value])
+		bind_tip.call(slot, "\n".join(lines))
 		slot.mouse_filter = Control.MOUSE_FILTER_STOP if not lines.is_empty() else Control.MOUSE_FILTER_IGNORE
 
 static func _frame(sprite: String, frame: int) -> Texture2D:
@@ -171,6 +186,12 @@ static func _clear(host: Node) -> void:
 	for child in host.get_children():
 		host.remove_child(child)
 		child.queue_free()
+
+static func _sprite(name: String, assets: AugustusAssetBridge, directory: String) -> Texture2D:
+	var path := str(assets.resolve_eu4_sprite(name).get("absolute_path", ""))
+	if path.is_empty() and not name.is_empty():
+		path = directory.path_join("gfx/interface").path_join(name.trim_prefix("GFX_") + ".dds")
+	return assets.load_texture(path) if not path.is_empty() else null
 
 static func _icon(texture: Texture2D, size: Vector2) -> TextureRect:
 	var icon := TextureRect.new()

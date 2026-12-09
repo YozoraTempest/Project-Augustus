@@ -22,12 +22,8 @@ var dimensions: Vector2
 ## 读取 mapitems.gfx 的树种映射；每个非空 trees.bmp 像素放置一簇原版树。
 func build(root: String, trees: Image, size: Vector2, relief: RefCounted) -> void:
 	dimensions = size
-	var palette := Image.load_from_file(root.path_join("map/terrain/Tree_tint.bmp"))
-	if palette != null:
-		tint = ImageTexture.create_from_image(palette)
-	var season_path := root.path_join("map/terrain/Tree_season.bmp")
-	if FileAccess.file_exists(season_path):
-		season_strip = ImageTexture.create_from_image(Image.load_from_file(season_path))
+	tint = GameSession.assets.load_texture(root.path_join("map/terrain/Tree_tint.bmp"))
+	season_strip = GameSession.assets.load_texture(root.path_join("map/terrain/Tree_season.bmp"))
 	var models := RegEx.new()
 	models.compile('name\\s*=\\s*"mapobject_(\\d+)"\\s+file\\s*=\\s*"([^"]+)"')
 	var definitions := GameSession.assets.read_content_text(root, "interface/assets/mapitems.gfx")
@@ -72,7 +68,7 @@ func build(root: String, trees: Image, size: Vector2, relief: RefCounted) -> voi
 		var parts := _parts(GameSession.assets.read_content_bytes(root, path))
 		for diffuse: String in parts:
 			var lods: Array = parts[diffuse]
-			var material := _material(root.path_join(path.get_base_dir()), diffuse, str(lods[0].normal_map))
+			var material := _material(root.path_join(path.get_base_dir()), diffuse, str(lods[0].get("normal_map", "")))
 			if material == null:
 				continue
 			var meshes: Array[ArrayMesh] = []

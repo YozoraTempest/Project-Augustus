@@ -10,7 +10,7 @@ use jomini::TextTape;
 
 use crate::Error;
 
-use super::model::{GfxCatalog, UiValue};
+use super::model::{GfxCatalog, SpriteDefinition, UiValue};
 use super::value::{self, Context};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +97,25 @@ pub fn absorb_text_colors(catalog: &GfxCatalog, colors: &mut InterfaceColors) {
                 colors.insert_name(field.key.clone(), color);
             }
         }
+    }
+}
+
+impl SpriteDefinition {
+    /// 读取字体自身的 textcolors；没有单独配色的字体返回空表。
+    pub fn font_text_colors(&self) -> BTreeMap<String, Rgb> {
+        let mut result = BTreeMap::new();
+        for field in &self.properties {
+            if field.key.eq_ignore_ascii_case("textcolors")
+                && let UiValue::Object(entries) = &field.value
+            {
+                for entry in entries {
+                    if let Some(rgb) = rgb_from(&entry.value) {
+                        result.insert(entry.key.clone(), rgb);
+                    }
+                }
+            }
+        }
+        result
     }
 }
 

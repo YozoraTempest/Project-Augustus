@@ -255,7 +255,8 @@ func set_color_token(name: String, token: Variant) -> void:
 		control.self_modulate = Color.html(str(token)) if rgb.is_empty() else Color8(rgb.r, rgb.g, rgb.b)
 
 func localise_binding(key: String, args: Array) -> String:
-	var text := str(_resources.backend.localise(key)) if _resources.backend != null else key
+	var text := str(_resources.backend.localisation_source(key)) if _resources.backend != null else key
+	if text.is_empty(): text = key
 	# Indexed placeholders are literal substitutions, not a second format language.
 	for index in args.size():
 		var value: Variant = args[index]

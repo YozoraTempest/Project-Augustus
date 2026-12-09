@@ -41,9 +41,20 @@ pub const START_DATE: &str = "1444.11.11";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiplomaticTie {
+    pub allied_or_subject: bool,
+    /// 历史中尚未进入外交模拟的属国类型（例如朝贡国）。
+    pub presentation_only_subject: bool,
     pub label: String,
     pub other: String,
     pub icon: String,
+    pub tooltip: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NationalIdeaEffect {
+    pub name: String,
+    pub value: String,
+    pub benefit: i8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -308,8 +319,13 @@ impl OpeningWorld {
         let national_ideas = ideas::load(content, &countries.states, &country_history)?;
         let country_history_conflicts = country_history.conflicts;
         let mut country_presentations = country_history.presentations;
-        let diplomacy =
-            diplomacy::apply(content, at, &countries.states, &mut country_presentations)?;
+        let diplomacy = diplomacy::apply(
+            content,
+            at,
+            &countries.states,
+            &mut country_presentations,
+            &geography.names,
+        )?;
         let histories = history::apply_provinces(
             content,
             histories,
@@ -431,7 +447,6 @@ impl OpeningWorld {
             .get(render_id as usize)
             .map_or("", String::as_str)
     }
-
     pub fn map(&self) -> &ProvinceMap {
         &self.geography.map
     }
@@ -461,6 +476,25 @@ impl OpeningWorld {
         self.national_ideas.get(tag).map(|ideas| ideas.id.as_str())
     }
 
+    pub fn national_idea_effects(&self, tag: &str) -> Vec<Vec<NationalIdeaEffect>> {
+        let Some(group) = self.national_ideas.get(tag) else {
+            return Vec::new();
+        };
+        group
+            .ideas
+            .iter()
+            .map(|idea| {
+                idea.modifiers
+                    .iter()
+                    .map(|modifier| NationalIdeaEffect {
+                        name: self.modifier_name(&modifier.key),
+                        value: modifier.value_text(),
+                        benefit: modifier.benefit(),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
     pub fn national_idea_effect_lines(&self, tag: &str) -> Vec<Vec<String>> {
         let Some(group) = self.national_ideas.get(tag) else {
             return Vec::new();

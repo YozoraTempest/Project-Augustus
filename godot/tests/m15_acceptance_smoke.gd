@@ -202,7 +202,14 @@ func _check_binders(directory: String) -> void:
 		_expect(host.get_child_count() == 0, label + " repayment removes the loan row")
 		(economy.view.get_control("take_loan") as Button).pressed.emit()
 		await _tree.create_timer(0.0).timeout
-		_expect(host.get_child_count() == 1 and host.get_child(0) == old_row and repay.pressed.get_connections().size() == 1,
+		var gameplay_handlers := 0
+		var sound_handlers := 0
+		for connection in repay.pressed.get_connections():
+			if connection.callable == _tree.root.get_node("GameSession").ui_feedback._activate.bind(repay):
+				sound_handlers += 1
+			else:
+				gameplay_handlers += 1
+		_expect(host.get_child_count() == 1 and host.get_child(0) == old_row and gameplay_handlers == 1 and sound_handlers == 1,
 			label + " loan row reuse connects exactly one action to the new loan")
 		repay.pressed.emit()
 		repay.pressed.emit()

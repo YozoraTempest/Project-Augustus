@@ -10,6 +10,7 @@ const DIAGNOSTICS_SCRIPT := preload("res://ui/runtime/ui_diagnostics.gd")
 const VIEW_SCRIPT := preload("res://ui/runtime/ui_view.gd")
 
 var source_file := ""
+var positions: Dictionary = {}
 var responsive := false
 var focus: Control
 var view: UiView
@@ -76,7 +77,8 @@ func open(directory: String, relative: String, backend: AugustusAssetBridge, sha
 	if not loaded.ok:
 		return false
 	if shared_cache == null:
-		var game_session := get_node_or_null("/root/GameSession") if is_inside_tree() else null
+		var scene_tree := Engine.get_main_loop() as SceneTree
+		var game_session := scene_tree.root.get_node_or_null("GameSession") if scene_tree != null else null
 		if game_session != null:
 			shared_cache = game_session.ui_font_cache
 	var cache := shared_cache if shared_cache != null and shared_cache.backend == backend else ASSETS_SCRIPT.new(backend)
@@ -116,6 +118,7 @@ func _mount_document(document: Dictionary, cache: UiFontCache) -> void:
 	_builder.responsive_layout = responsive
 	_builder.action_requested.connect(_relay_action)
 	_mounted = _builder.build_document(document, self)
+	positions = _builder.positions
 	_template_specs = document.templates
 	# The EU4 adapter indexes copies of mounted roots. Native documents may provide
 	# a distinct template under the name of a live control.

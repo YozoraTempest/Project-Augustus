@@ -269,6 +269,25 @@ fn finance_tooltip(id: &str, world: &World, tag: &str, date: GameDate) -> Option
     let mut doc = TooltipDocument::new(id, title, Some(subtitle), Some(format!("country:{tag}")));
     match id {
         "finance.treasury" | "finance.balance" | "finance.balance_breakdown" => {
+            if id == "finance.treasury"
+                && let Some(last) = finances.last_settlement()
+            {
+                doc.paragraph(format!(
+                    "最近月结：{}.{}（{} 结算）",
+                    last.month.year(),
+                    last.month.month(),
+                    last.settled_on
+                ));
+                doc.breakdown(
+                    "实际收支",
+                    vec![
+                        ModifierLine::amount("税收", last.tax),
+                        ModifierLine::amount("基础陆军维护", -last.base_maintenance()),
+                        ModifierLine::amount("超额陆军维护", -last.excess_maintenance),
+                        ModifierLine::amount("净收支", last.balance()),
+                    ],
+                );
+            }
             let budget = world.country_monthly_budget(tag)?;
             doc.breakdown(
                 "月度预算",

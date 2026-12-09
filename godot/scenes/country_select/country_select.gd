@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
-extends Control
+extends "res://scenes/country_select/lobby_game_flow.gd"
 
 const LAUNCHER := "res://scenes/launcher/launcher.tscn"
 const MAIN_MENU := "res://scenes/main_menu/main_menu.tscn"
-const GAME_SCENE := "res://scenes/game/game.tscn"
-const UI_RUNTIME := preload("res://ui/runtime/ui_runtime.gd")
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
 const DATE_STEPS := {
 	"year_up1": Vector3i(100, 0, 0), "year_up2": Vector3i(10, 0, 0), "year_up3": Vector3i(1, 0, 0),
@@ -16,25 +14,15 @@ const MONTH_NAMES := ["January", "February", "March", "April", "May", "June", "J
 const MONTH_LENGTHS := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 const UI_FLAG_CACHE := preload("res://ui/runtime/ui_flag_cache.gd")
 
-@onready var map_view: ProvinceMapView = %MapView
-@onready var save_dialog: GameSaveDialog = $SaveDialog
-@onready var save_error: AcceptDialog = $SaveError
-
-var _backend: AugustusSession
-var _ui: UiRuntime
-var _view: UiView
 var _flags: UiFlagCache
-const LOBBY_TOOLTIP := preload("res://scenes/country_select/lobby_tooltip.gd")
-var _tooltip: Panel
-var _chosen_country := ""
 var _bookmarks: Array = []
 var _date := ""
-var _loading := false
-var _rows: Array[BaseButton] = []
+var _single: UiView
+var _empty: UiView
+var _shield_countries := {}
 var _shield_row: Control
 var _preview_cache := {}
 var _tab_group := ButtonGroup.new()
-
 func _ready() -> void:
 	if not GameSession.has_game() or GameSession.is_started():
 		get_tree().change_scene_to_file.call_deferred(GAME_SCENE if GameSession.is_started() else LAUNCHER)
@@ -46,6 +34,7 @@ func _ready() -> void:
 	save_dialog.file_selected.connect(_load_saved_game)
 	GameSession.scenario_finished.connect(_on_scenario_finished)
 	map_view.selection_changed.connect(_refresh_selection)
+	map_view.country_picked.connect(func(_tag: String) -> void: GameSession.ui_feedback.play_cue("country_select"))
 	_build_chrome()
 	_clear_country()
 	await get_tree().process_frame
@@ -71,15 +60,29 @@ func _build_chrome() -> void:
 		return
 	_ui.show_window("lobby")
 	_view = _ui.view
-	_tooltip = LOBBY_TOOLTIP.new()
-	add_child(_tooltip)
-	_tooltip.setup(_ui.font_cache, str(_backend.get_game_directory()))
+	_single = UiView.new(_view.get_control("singleplayer"), null, _ui)
+	_empty = UiView.new(_view.get_control("no_player"), null, _ui)
+	_tips = LobbyTooltip.new()
+	add_child(_tips)
+	_tips.setup(_ui, str(_backend.get_game_directory()), _flags)
 	_ui.action_requested.connect(_on_gui_action)
-	for hidden in ["nation_designer_bottom_panel", "random_new_world_loading_window", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
+	for hidden in ["ironman_icon", "ironman_label", "save_games", "nation_designer_bottom_panel", "random_new_world_loading_window", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
 		_view.set_visible(hidden, false)
 	var year := _view.get_control("year") as LineEdit
 	if year != null:
+		var style := StyleBoxEmpty.new()
+		style.set_content_margin_all(0)
+		var font := year.get_theme_font("font")
+		style.content_margin_bottom = maxf(year.size.y - font.get_height(year.get_theme_font_size("font_size")), 0)
+		for state in ["normal", "focus", "read_only"]:
+			year.add_theme_stylebox_override(state, style)
+		year.clip_contents = true
 		year.text_submitted.connect(_submit_year)
+	var description := _view.get_control("scenario_description") as RichTextLabel
+	if description != null:
+		description.size = _view.get_control("bottom").size - 2 * description.position
+		description.scroll_active = true
+		description.mouse_filter = Control.MOUSE_FILTER_PASS
 	_fill_start_tabs()
 	_fill_bookmarks()
 	CountrySelectPresentation.dlcs(_view, GameSession.assets.get_dlcs())
@@ -89,17 +92,15 @@ func _build_chrome() -> void:
 	_fit_lobby()
 	_show_date()
 
-func _fit_lobby() -> void:
-	_ui.fit_window(size, minf(1.0, minf(size.x / 1600.0, size.y / 960.0)))
-
 func _block_panels(node: Node) -> void:
 	var key := str(node.get_meta("eu4_name", ""))
 	if node is ScrollContainer or key in ["left_sidepanel", "right_sidepanel", "chatpanel", "frontend_banner2"]:
 		(node as Control).mouse_filter = Control.MOUSE_FILTER_STOP
-	if node is Button and not key.is_empty() and key not in DATE_STEPS and key not in ["button", "bookmark", "play_button", "back_button", "mapmode_terrain", "mapmode_political", "option_button"]:
+	if key == "player_shield":
+		(node as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
+	elif node is Button and not key.is_empty() and key not in DATE_STEPS and key not in ["button", "bookmark", "play_button", "back_button", "mapmode_terrain", "mapmode_political", "option_button"]:
 		node.disabled = true
 		node.focus_mode = Control.FOCUS_NONE
-		node.self_modulate = Color(0.55, 0.55, 0.55)
 	for child in node.get_children():
 		_block_panels(child)
 
@@ -111,23 +112,28 @@ func _fill_start_tabs() -> void:
 		var item := _view.instance_template("start_type_option", slot)
 		if item == null:
 			var fallback := Button.new()
-			fallback.text = ["Bookmarks", "Save Games"][i]
+			fallback.text = _localise(["FE_HISTORICAL_START", "FE_SAVED_GAMES"][i])
 			slot.add_child(fallback)
 			_bind_start_tab(fallback, i)
 			continue
 		item.custom_minimum_size = item.size
 		var item_view := UiView.new(item)
-		item_view.set_sprite_frame("button", i + 1)
+		item_view.set_sprite_frame("button", 2 if i == 0 else 1)
 		item_view.set_sprite_frame("icon", i + 1)
 		var button := item_view.get_control("button") as Button
 		if button != null:
 			_bind_start_tab(button, i)
+			button.toggled.connect(func(on: bool) -> void: item_view.set_sprite_frame("button", 2 if on else 1))
 
 func _bind_start_tab(button: Button, index: int) -> void:
 	button.toggle_mode = true
 	button.button_group = _tab_group
 	button.button_pressed = index == 0
-	button.tooltip_text = ["Bookmarks", "Save Games"][index]
+	_tips.bind_tip(button, _localise(["START_OPTION_HISTORIC", "START_OPTION_SAVEGAME"][index]))
+	if index == 0:
+		save_dialog.visibility_changed.connect(func() -> void:
+			if not save_dialog.visible:
+				button.button_pressed = true)
 	if index == 1:
 		button.pressed.connect(_open_save_picker)
 
@@ -135,6 +141,14 @@ func _fill_bookmarks() -> void:
 	_bookmarks.assign(GameSession.assets.get_bookmarks())
 	_bookmarks.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return _stamp(a.date) < _stamp(b.date))
 	_view.bind_list("bookmarks_list", "bookmark_entry", _bookmarks, _bind_bookmark_row)
+	var list := _view.get_control("bookmarks_list") as ScrollContainer
+	if list != null:
+		# GUI 的列表宽度是条目区；滚动条占用右侧预留的一列。
+		var bar := list.get_v_scroll_bar()
+		list.offset_right += bar.get_combined_minimum_size().x
+		var items := list.get_node("Items")
+		if items.get_child_count() > 0:
+			bar.custom_step = (items.get_child(0) as Control).custom_minimum_size.y
 	if _bookmarks.is_empty():
 		return
 	if GameSession.bookmark_index < 0:
@@ -148,7 +162,7 @@ func _fill_bookmarks() -> void:
 		_show_bookmark()
 
 func _bind_bookmark_row(row: Control, entry: Dictionary) -> void:
-	row.custom_minimum_size = row.size
+	row.custom_minimum_size.y = row.size.y
 	var row_view := UiView.new(row)
 	var button := row_view.get_control("bookmark") as BaseButton
 	if button == null:
@@ -161,9 +175,8 @@ func _bind_bookmark_row(row: Control, entry: Dictionary) -> void:
 		row_view.set_text("date", str(entry.date))
 	elif button is Button:
 		button.text = "%s\n%s" % [title, entry.date]
-	_tooltip.bind_tip(button, _localise(str(entry.desc)))
+	_tips.bind_tip(button, _localise(str(entry.desc)))
 	button.pressed.connect(_select_bookmark.bind(_bookmarks.find(entry)))
-	_rows.append(button)
 
 func _select_bookmark(index: int) -> void:
 	if index < 0 or index >= _bookmarks.size():
@@ -181,8 +194,9 @@ func _show_bookmark() -> void:
 		return
 	var entry: Dictionary = _bookmarks[index]
 	_view.set_text("scenario_description", "" if GameSession.custom_date else _localise(str(entry.desc)))
-	for i in _rows.size():
-		_rows[i].modulate = Color.WHITE if i == index else Color(0.78, 0.78, 0.78)
+	var description := _view.get_control("scenario_description") as RichTextLabel
+	if description != null:
+		description.scroll_to_line(0)
 	if not GameSession.scenario_pending():
 		GameSession.applied_bookmark = index
 		GameSession.applied_custom_date = GameSession.custom_date
@@ -197,8 +211,11 @@ func _show_bookmark() -> void:
 			if tag not in landed:
 				countries.erase(tag)
 	if _shield_row != null:
+		if countries == _shield_countries:
+			return
 		_shield_row.free()
-	_shield_row = CountrySelectPresentation.shields(_view.get_control("bottom"), countries, _flags, map_view, str(_backend.get_game_directory()), _tooltip.bind_tip)
+	_shield_countries = countries
+	_shield_row = CountrySelectPresentation.shields(_view.get_control("bottom"), countries, _flags, map_view, str(_backend.get_game_directory()), _tips.bind_tip, _ui.positions.get("shield_offset", Vector2(70, 0)), _ui.top_level_template("shield"))
 
 func _center_bookmark() -> void:
 	var index := GameSession.bookmark_index
@@ -216,11 +233,13 @@ func _center_bookmark() -> void:
 		map_view.center_on_province(center)
 
 func _on_gui_action(eu4_name: String, _properties: Dictionary) -> void:
+	if _loading or (_mode_dialog != null and _mode_dialog.visible):
+		return
 	if eu4_name in DATE_STEPS:
 		_step_date(DATE_STEPS[eu4_name])
 		return
 	match eu4_name:
-		"play_button": _enter_game()
+		"play_button": _open_mode_dialog()
 		"back_button": _return_to_menu()
 		"option_button":
 			var dialog := SETTINGS_SCENE.instantiate()
@@ -253,9 +272,12 @@ func _period_for(value: String) -> int:
 	return index
 
 func _step_date(step: Vector3i) -> void:
+	_apply_custom_date(_date_after_step(step))
+
+func _date_after_step(step: Vector3i) -> String:
 	var current := _date_parts(_date)
 	if current.x == 0:
-		return
+		return _date
 	var year := current.y + step.x
 	var month := current.x + step.y
 	var day := current.z + step.z
@@ -266,14 +288,20 @@ func _step_date(step: Vector3i) -> void:
 		month += 1
 		day = 1
 	year += -1 if month < 1 else int(month > 12)
-	_custom_date(Vector3i(year, posmod(month - 1, 12) + 1, day))
+	return _bounded_date(Vector3i(year, posmod(month - 1, 12) + 1, day))
 
 func _custom_date(parts: Vector3i) -> void:
+	_apply_custom_date(_bounded_date(parts))
+
+func _bounded_date(parts: Vector3i) -> String:
 	var date := "%d.%d.%d" % [parts.x, parts.y, mini(parts.z, MONTH_LENGTHS[parts.y - 1])]
 	if _stamp(date) < 14441111:
 		date = "1444.11.11"
 	elif _stamp(date) > 18210101:
 		date = "1821.1.1"
+	return date
+
+func _apply_custom_date(date: String) -> void:
 	if date == _date:
 		_show_date()
 		return
@@ -295,6 +323,8 @@ func _show_date() -> void:
 	_view.set_text("year", parts[0])
 	_view.set_text("year_label", _localise("FE_THE_WORLD_1453").replace("1453", parts[0]))
 	_view.set_text("daymonth", "%s %s" % [MONTH_NAMES[int(parts[1]) - 1], parts[2]])
+	for key: String in DATE_STEPS:
+		_view.set_disabled(key, _date_after_step(DATE_STEPS[key]) == _date)
 	var pending := GameSession.scenario_pending()
 	_view.set_text("select_label", _localise("CREATING_THE_WORLD" if pending else "FE_SELECT_NATION"))
 	_view.set_disabled("play_button", pending or _chosen_country.is_empty())
@@ -312,7 +342,7 @@ func _refresh_selection() -> void:
 		if tag in GameSession.preview_landed:
 			_view.set_visible("no_player", false)
 			_view.set_visible("singleplayer", true)
-			_set_first_text(["selected_nation_label", "selected_nation"], _localise(tag))
+			_single.set_text("selected_nation_label", _localise(tag))
 			_set_flag(tag)
 		return
 	if not _preview_cache.has(tag):
@@ -325,19 +355,19 @@ func _refresh_selection() -> void:
 	_view.set_visible("no_player", false)
 	_view.set_visible("singleplayer", true)
 	_view.set_disabled("play_button", GameSession.scenario_pending())
-	_set_first_text(["selected_nation_label", "selected_nation"], str(info.get("name", tag)))
+	_single.set_text("selected_nation_label", str(info.get("name", tag)))
 	_set_first_text(["selected_fog", "selected_nation_subtitle"], CountrySelectPresentation.summary(info, _localise))
 	_set_first_text(["selected_country_stats", "country_stats"], CountrySelectPresentation.stats(info, _localise))
 	_set_first_text(["selected_country_ideas", "national_ideas"], CountrySelectPresentation.ideas(info, _localise))
 	_set_flag(tag)
-	CountrySelectPresentation.diplomacy(_view, info.get("diplomacy", []), _flags, str(_backend.get_game_directory()), _tooltip.bind_tip)
-	CountrySelectPresentation.figures(_view, info)
-	CountrySelectPresentation.national_ideas(_view, info, str(_backend.get_game_directory()))
+	CountrySelectPresentation.diplomacy(_single, info.get("diplomacy", []), _flags, str(_backend.get_game_directory()), _tips.bind_tip)
+	CountrySelectPresentation.figures(_single, info, _tips.bind_tip)
+	CountrySelectPresentation.national_ideas(_single, info, str(_backend.get_game_directory()), _tips.bind_tip)
 
 func _set_flag(tag: String) -> void:
 	if _view == null or _backend == null:
 		return
-	var host := _view.get_control("player_shield")
+	var host := _single.get_control("player_shield")
 	if host == null:
 		return
 	var shield := host.get_node_or_null("CountryFlag") as TextureRect
@@ -345,8 +375,14 @@ func _set_flag(tag: String) -> void:
 		shield = TextureRect.new()
 		shield.name = "CountryFlag"
 		shield.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		shield.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		shield.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		host.add_child(shield)
+		shield.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	shield.texture = null if tag.is_empty() else _flags.get_flag(str(_backend.get_game_directory()), tag)
+
+	if shield.texture != null:
+		host.custom_minimum_size = shield.texture.get_size()
 
 func _clear_country() -> void:
 	_chosen_country = ""
@@ -355,26 +391,20 @@ func _clear_country() -> void:
 	_view.set_visible("no_player", true)
 	_view.set_visible("singleplayer", false)
 	_view.set_disabled("play_button", true)
-	_set_first_text(["selected_nation_label", "selected_nation"], _localise("FE_NO_COUNTRY_SELECTED"))
+	_empty.set_text("selected_nation_label", _localise("FE_NO_COUNTRY_SELECTED"))
 	_set_first_text(["selected_fog", "selected_nation_subtitle"], "")
 	_set_first_text(["selected_country_stats", "country_stats"], "")
 	_set_first_text(["selected_country_ideas", "national_ideas"], "")
 	_set_flag("")
-	CountrySelectPresentation.diplomacy(_view, [], _flags, str(_backend.get_game_directory()))
-	CountrySelectPresentation.figures(_view, {})
-	CountrySelectPresentation.national_ideas(_view, {}, str(_backend.get_game_directory()))
+	CountrySelectPresentation.diplomacy(_single, [], _flags, str(_backend.get_game_directory()), _tips.bind_tip)
+	CountrySelectPresentation.figures(_single, {}, _tips.bind_tip)
+	CountrySelectPresentation.national_ideas(_single, {}, str(_backend.get_game_directory()), _tips.bind_tip)
 
 func _set_first_text(names: Array, text: String) -> void:
 	for name in names:
-		if _view.has_control(str(name)):
-			_view.set_text(str(name), text)
+		if _single.has_control(str(name)):
+			_single.set_text(str(name), text)
 			return
-
-func _localise(key: String) -> String:
-	if key.is_empty() or GameSession.assets == null:
-		return key
-	var value := str(GameSession.assets.localise_eu4(key))
-	return key if value.is_empty() else value
 
 func _on_scenario_finished(error: String) -> void:
 	_date = _backend.get_start_date()
@@ -391,32 +421,8 @@ func _on_scenario_finished(error: String) -> void:
 func _open_save_picker() -> void:
 	var error := save_dialog.open_for_loading()
 	if not error.is_empty():
+		_tab_group.get_buttons()[0].button_pressed = true
 		_show_save_error(error)
-
-func _load_saved_game(path: String) -> void:
-	if _loading:
-		return
-	_loading = true
-	var error := GameSession.load_saved_game(path)
-	_loading = false
-	if not error.is_empty():
-		_show_save_error(error)
-		return
-	get_tree().change_scene_to_file(GAME_SCENE)
-
-func _show_save_error(message: String) -> void:
-	save_error.dialog_text = message
-	save_error.popup_centered()
-
-func _enter_game() -> void:
-	if _backend == null or _chosen_country.is_empty() or GameSession.scenario_pending():
-		return
-	var error := GameSession.start_game(_chosen_country)
-	if not error.is_empty():
-		_show_save_error(error)
-		return
-	GameSession.map_projection = MapMode.ViewType.FLAT
-	get_tree().change_scene_to_file(GAME_SCENE)
 
 func _return_to_menu() -> void:
 	get_tree().change_scene_to_file(MAIN_MENU)

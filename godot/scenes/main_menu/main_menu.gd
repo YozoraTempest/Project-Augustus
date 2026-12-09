@@ -6,7 +6,6 @@ const COUNTRY_SELECT := "res://scenes/country_select/country_select.tscn"
 const LOAD_SCENE := preload("res://scenes/launcher/opening_load.tscn")
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
 const GUI_FILE := preload("res://ui/runtime/ui_runtime.gd")
-const BUTTON_STATE := preload("res://ui/runtime/ui_button_state.gdshader")
 const MAP_SCENE := preload("res://scenes/map/province_map_view.tscn")
 const EUROPE := Vector2(2958.0, 529.0)
 const START_SPAN := 677.0
@@ -26,7 +25,6 @@ var _map_view: ProvinceMapView
 var _moving: Array[Control] = []
 var _offsets: Array[float] = []
 var _entry := 0.0
-var _click: AudioStreamPlayer
 
 
 func _ready() -> void:
@@ -110,10 +108,10 @@ func _dress_from_eu4() -> void:
 		if panel != null:
 			_moving.append(panel)
 			_offsets.append(panel.offset_top)
-	_fill_social()
+	_fill_social(directory)
 	_fill_version(directory)
 	_fill_continue()
-	_load_click_sound(directory)
+	GameSession.ui_feedback.use_directory(directory, GameSession.assets)
 	_style_menu(_layout)
 	_gui.view.bind_button("single_player_button", _start_game)
 	_gui.view.bind_button("settings_button", _open_settings)
@@ -138,16 +136,6 @@ func _fill_continue() -> void:
 			var text := str(GameSession.assets.localise_eu4("FE_CONTINUE"))
 			(child as RichTextLabel).text = "Continue" if text.is_empty() or text == "FE_CONTINUE" else text
 			(child as RichTextLabel).modulate = Color(0.63, 0.63, 0.63)
-
-
-func _load_click_sound(directory: String) -> void:
-	var bytes := GameSession.assets.read_content_bytes(directory, "sound/general_button_click.wav") if GameSession.assets != null else PackedByteArray()
-	if bytes.is_empty():
-		return
-	_click = AudioStreamPlayer.new()
-	_click.stream = AudioStreamWAV.load_from_buffer(bytes)
-	_click.volume_db = -12.0
-	add_child(_click)
 
 
 func _show_menu_map() -> void:
@@ -181,56 +169,59 @@ func _fit_menu() -> void:
 		_gui.fit_window(size, minf(size.x / 1600.0, size.y / 1278.0))
 
 
-func _fill_social() -> void:
+func _fill_social(directory: String) -> void:
 	var box := _gui.find_named("frontend_links") as Control
 	if box == null or GameSession.assets == null:
 		return
-	for icon_name in ["homepage", "forum", "discord", "wiki", "youtube"]:
-		var item := _gui.instance_template("frontend_link_item", box)
+	var tips := preload("res://scenes/country_select/lobby_tooltip.gd").new()
+	host.add_child(tips)
+	tips.setup(_gui, directory)
+	# 图标按原版模板的宽度排布；HBox 只提供区域，不重新排列这一行的图标。
+	var row := Node2D.new()
+	box.add_child(row)
+	var width := 0.0
+	var height := 0.0
+	for icon_name in ["homepage", "forum", "wiki", "twitter", "discord"]:
+		var item := _gui.instance_template("frontend_link_item", row)
 		if item == null:
 			return
+		item.position.x = width
+		width += item.size.x
+		height = maxf(height, item.size.y)
 		var button := item.get_child(0) as Button
-		var meta := GameSession.assets.resolve_eu4_sprite(icon_name)
-		var path := str(meta.get("absolute_path", ""))
-		if button != null and not path.is_empty():
-			var texture := GameSession.assets.load_texture(path)
+		var texture := _gui.font_cache.texture_for(icon_name)
+		if button != null and texture != null:
 			var style := StyleBoxTexture.new()
 			style.texture = texture
 			button.add_theme_stylebox_override("disabled", style)
-			button.tooltip_text = icon_name.capitalize()
-	box.resized.connect(_layout_links.bind(box))
-	_layout_links(box)
+			tips.bind_tip(button, GameSession.assets.localisation_source(icon_name + "_button_tooltip"))
+	var fit := func() -> void:
+		var factor := minf(box.size.x / width, 1.0)
+		row.scale = Vector2.ONE * factor
+		row.position = Vector2((box.size.x - width * factor) * 0.5, height * (1.0 - factor) * 0.5)
+	box.resized.connect(fit)
+	fit.call()
 
 
-func _layout_links(box: Control) -> void:
-	var count := box.get_child_count()
-	if count == 0:
-		return
-	var width := (box.get_child(0) as Control).size.x
-	var step := minf(width + float(box.get_meta("spacing", 0)), (box.size.x - width) / maxi(1, count - 1))
-	var x := (box.size.x - width - step * (count - 1)) * 0.5
-	for item: Control in box.get_children():
-		item.position.x = x
-		x += step
-
-
-func _style_menu(node: Node) -> void:
+func _style_menu(node: Node, social_strip := false) -> void:
+	social_strip = social_strip or node.get_meta("eu4_name", "") == "PersistentSocialButtons"
+	if social_strip and (node is Button or node.get_meta("eu4_name", "") == "frame"):
+		(node as CanvasItem).material = GameSession.ui_feedback.disabled_material()
 	if node is Button:
 		var button := node as Button
+		button.set_meta("menu_local_visual", true)
 		var eu4_name := str(button.get_meta("eu4_name", ""))
 		button.disabled = eu4_name not in ACTIVE_BUTTONS
 		if button.disabled:
 			button.focus_mode = Control.FOCUS_NONE
-			button.self_modulate = Color(0.66, 0.66, 0.66)
+			button.self_modulate = Color.WHITE if social_strip else _button_tint(button)
 			for sibling in button.get_parent().get_children():
 				if sibling is CanvasItem and sibling.get_meta("eu4_name", "") == eu4_name + "_text":
 					sibling.modulate = Color(0.66, 0.66, 0.66)
 		else:
 			_style_button(button)
-			if _click != null and _click.stream != null:
-				button.pressed.connect(_click.play)
 	for child in node.get_children():
-		_style_menu(child)
+		_style_menu(child, social_strip)
 
 
 func _quit_game() -> void:
@@ -238,10 +229,7 @@ func _quit_game() -> void:
 
 
 func _style_button(button: Button) -> void:
-	var material := ShaderMaterial.new()
-	material.shader = BUTTON_STATE
-	button.material = material
-	_refresh_button(button)
+	button.self_modulate = _button_tint(button)
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	var focus := StyleBoxFlat.new()
 	focus.draw_center = false
@@ -257,11 +245,20 @@ func _style_button(button: Button) -> void:
 	button.button_up.connect(_refresh_button.bind(button))
 
 
+func _button_tint(button: Button) -> Color:
+	if button.disabled:
+		return Color(0.46, 0.46, 0.46)
+	var shade := 0.78 if button.button_pressed else (1.0 if button.is_hovered() or button.has_focus() else 0.92)
+	return Color(shade, shade, shade)
+
+
 func _refresh_button(button: Button) -> void:
-	var material := button.material as ShaderMaterial
-	material.set_shader_parameter("disabled", button.disabled)
-	var lift := -0.10 if button.is_pressed() else (0.09 if button.is_hovered() or button.has_focus() else 0.0)
-	material.set_shader_parameter("lift", lift)
+	var previous: Tween = button.get_meta("menu_tint", null) if button.has_meta("menu_tint") else null
+	if previous != null:
+		previous.kill()
+	var fade := button.create_tween()
+	button.set_meta("menu_tint", fade)
+	fade.tween_property(button, "self_modulate", _button_tint(button), 0.09)
 
 
 func _set_menu_buttons_disabled(disabled: bool) -> void:

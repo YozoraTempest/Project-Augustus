@@ -12,9 +12,10 @@ pub fn lower_gui_document(doc: &GuiDocument, relative: &str, source_layer: &str)
         .collect::<Vec<_>>()
         .join("/");
     let coordinate_space = match id.as_str() {
-        "interface/frontend.gui" | "interface/topbar.gui" | "interface/load_screen.gui" => {
-            UiCoordSpace::Baseline1080
-        }
+        "interface/frontend.gui"
+        | "interface/topbar.gui"
+        | "interface/load_screen.gui"
+        | "interface/startgamedialog.gui" => UiCoordSpace::Baseline1080,
         _ => UiCoordSpace::ViewportAnchored,
     };
     let roots: Vec<_> = doc.roots.iter().map(lower_node).collect();

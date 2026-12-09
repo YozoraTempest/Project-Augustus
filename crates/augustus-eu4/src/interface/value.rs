@@ -94,7 +94,14 @@ fn read_keyed_value(
     context: &mut Context<'_>,
 ) -> Result<UiValue, Error> {
     // jomini 的 Windows-1252 解码会删掉反斜杠，路径要在解码前改成 `/`。
-    if key == "texturefile"
+    if [
+        "texturefile",
+        "texturefile1",
+        "texturefile2",
+        "texturefile3",
+    ]
+    .iter()
+    .any(|field| key.eq_ignore_ascii_case(field))
         && let Ok(scalar) = value.read_scalar()
     {
         let bytes: Vec<u8> = scalar
@@ -102,7 +109,7 @@ fn read_keyed_value(
             .iter()
             .map(|byte| if *byte == b'\\' { b'/' } else { *byte })
             .collect();
-        let text = Windows1252Encoding::decode(&bytes).into_owned();
+        let text = Windows1252Encoding::decode(&bytes).replace("//", "/");
         return Ok(match value.token() {
             TextToken::Quoted(_) => UiValue::String(text),
             _ => classify_unquoted(&text),
