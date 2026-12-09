@@ -353,6 +353,11 @@ impl World {
         };
         owner == country
             || self.at_war(country, owner)
+            || self.war_allies(country, owner)
+            || self.provinces[&province]
+                .controller
+                .as_deref()
+                .is_some_and(|controller| self.same_war_side(country, controller))
             || self.diplomacy.allied(country, owner)
             || self.diplomacy.subject_pair(country, owner)
             || self.diplomacy.has_military_access(country, owner)

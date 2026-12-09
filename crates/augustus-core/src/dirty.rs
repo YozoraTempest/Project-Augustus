@@ -208,7 +208,12 @@ mod tests {
             )
             .unwrap();
         let domains = DirtyDomains::DIPLOMACY | DirtyDomains::MODIFIERS;
-        assert_change(&game.world.take_change_log(), domains, &["AAA", "BBB"], &[]);
+        assert_change(
+            &game.world.take_change_log(),
+            domains | DirtyDomains::TREASURY,
+            &["AAA", "BBB"],
+            &[],
+        );
         game.exec("peace AAA BBB").unwrap();
         assert_change(game.world.change_log(), domains, &["AAA", "BBB"], &[]);
     }

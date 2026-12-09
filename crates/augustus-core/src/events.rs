@@ -36,6 +36,15 @@ pub enum EventKind {
         attacker: String,
         defender: String,
     },
+    WarJoined {
+        war_id: u32,
+        country: String,
+        side: crate::WarSide,
+    },
+    ClaimFabricated {
+        country: String,
+        province: u32,
+    },
     PeaceSigned {
         war_id: u32,
         proposer: String,
@@ -102,6 +111,8 @@ pub enum EventType {
     AllianceBroken,
     SubjectChanged,
     WarDeclared,
+    WarJoined,
+    ClaimFabricated,
     PeaceSigned,
     BattleStarted,
     BattleEnded,
@@ -122,6 +133,8 @@ impl EventKind {
             Self::AllianceBroken { .. } => EventType::AllianceBroken,
             Self::SubjectChanged { .. } => EventType::SubjectChanged,
             Self::WarDeclared { .. } => EventType::WarDeclared,
+            Self::WarJoined { .. } => EventType::WarJoined,
+            Self::ClaimFabricated { .. } => EventType::ClaimFabricated,
             Self::PeaceSigned { .. } => EventType::PeaceSigned,
             Self::BattleStarted { .. } => EventType::BattleStarted,
             Self::BattleEnded { .. } => EventType::BattleEnded,
@@ -144,6 +157,9 @@ impl EventKind {
             Self::SubjectChanged {
                 overlord, subject, ..
             } => tag == overlord || tag == subject,
+            Self::WarJoined { country, .. } | Self::ClaimFabricated { country, .. } => {
+                country == tag
+            }
             Self::WarDeclared {
                 attacker, defender, ..
             } => tag == attacker || tag == defender,
@@ -334,6 +350,11 @@ mod tests {
                     war_id: id,
                     attacker: aaa(),
                     defender: bbb()
+                },
+                EventKind::StabilityChanged {
+                    country: aaa(),
+                    from: 0,
+                    to: -2
                 },
                 EventKind::PeaceSigned {
                     war_id: id,

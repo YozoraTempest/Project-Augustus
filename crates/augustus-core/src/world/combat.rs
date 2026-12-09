@@ -221,9 +221,8 @@ impl World {
             return Err(MovementError::NoRetreatRoute);
         };
         self.apply_deliberate_penalty(battle_id, id);
-        self.remove_from_battle(battle_id, id);
+        self.detach_battle_army(battle_id, id);
         let army = self.military.armies.get_mut(&id).expect("core_text");
-        army.battle_id = None;
         army.movement = Some(movement);
         army.retreating = true;
         army.retreat_shattered = Some(true);
@@ -609,18 +608,30 @@ impl World {
     fn arrival_pair(&self, province: u32, arriver: u32) -> Option<(Vec<u32>, Vec<u32>)> {
         let country = self.armies().get(&arriver)?.country.clone();
         let present = self.present_armies(province);
-        let mut defenders: Vec<u32> = present
-            .iter()
-            .copied()
-            .filter(|&id| id != arriver && self.at_war(&country, &self.armies()[&id].country))
-            .collect();
-        let mut attackers: Vec<u32> = present
-            .iter()
-            .copied()
-            .filter(|&id| self.armies()[&id].country == country)
-            .collect();
-        if !attackers.contains(&arriver) && self.armies().contains_key(&arriver) {
-            attackers.push(arriver);
+        let mut attackers = vec![arriver];
+        let mut defenders = Vec::new();
+        for &id in &present {
+            let candidate = &self.armies()[&id].country;
+            if self.at_war(&country, candidate)
+                && defenders
+                    .iter()
+                    .all(|id| !self.at_war(candidate, &self.armies()[id].country))
+            {
+                defenders.push(id);
+            }
+        }
+        for id in present.into_iter().filter(|id| *id != arriver) {
+            let candidate = &self.armies()[&id].country;
+            if self.same_war_side(candidate, &country)
+                && defenders
+                    .iter()
+                    .all(|id| self.at_war(candidate, &self.armies()[id].country))
+                && attackers
+                    .iter()
+                    .all(|id| !self.at_war(candidate, &self.armies()[id].country))
+            {
+                attackers.push(id);
+            }
         }
         if defenders.is_empty() || attackers.is_empty() {
             return None;
@@ -745,9 +756,15 @@ impl World {
                         .is_some_and(|army| self.at_war(country, &army.country))
                 })
         };
+        let no_hostiles = |side: usize| {
+            battle
+                .side_armies(side)
+                .iter()
+                .all(|id| !self.at_war(country, &self.armies()[id].country))
+        };
         match (hostile_all(0), hostile_all(1)) {
-            (true, false) => Some(1),
-            (false, true) => Some(0),
+            (true, false) if no_hostiles(1) => Some(1),
+            (false, true) if no_hostiles(0) => Some(0),
             _ => None,
         }
     }
@@ -1711,15 +1728,8 @@ impl World {
         controller == country || self.same_war_side(country, &controller)
     }
 
-    /// 双边战争里两个不同国家不会站在同一侧。
     pub(super) fn same_war_side(&self, left: &str, right: &str) -> bool {
-        if left == right {
-            return true;
-        }
-        self.war_state.active.values().any(|war| {
-            (left == war.attacker() && right == war.attacker())
-                || (left == war.defender() && right == war.defender())
-        })
+        left == right || self.war_allies(left, right)
     }
 
     fn adjacent_retreat_destination(
@@ -1831,37 +1841,76 @@ impl World {
                     && !army.is_retreating()
             });
             if !keep {
-                self.remove_from_battle(battle_id, army_id);
-                if let Some(army) = self.military.armies.get_mut(&army_id)
-                    && army.battle_id() == Some(battle_id)
-                {
-                    army.battle_id = None;
-                }
+                self.detach_battle_army(battle_id, army_id);
             }
         }
     }
 
-    fn remove_from_battle(&mut self, battle_id: u32, army_id: u32) {
-        if let Some(battle) = self.military.battles.get_mut(&battle_id) {
-            for side in 0..2 {
-                battle.side_mut(side).armies.retain(|id| *id != army_id);
+    fn detach_battle_army(&mut self, battle_id: u32, army_id: u32) {
+        let battle = self
+            .military
+            .battles
+            .get_mut(&battle_id)
+            .expect("core_text");
+        for side in 0..2 {
+            let side = battle.side_mut(side);
+            side.armies.retain(|&id| id != army_id);
+            for slot in &mut side.front {
+                if slot.as_ref().is_some_and(|unit| unit.army_id == army_id) {
+                    *slot = None;
+                }
             }
+            side.reserve.retain(|unit| unit.army_id != army_id);
         }
+        if let Some(army) = self.military.armies.get_mut(&army_id)
+            && army.battle_id() == Some(battle_id)
+        {
+            army.battle_id = None;
+            self.change_log.army(D::MILITARY, army_id, &army.country);
+        }
+    }
+
+    fn armies_hostile(&self, left: u32, right: u32) -> bool {
+        self.armies()
+            .get(&left)
+            .zip(self.armies().get(&right))
+            .is_some_and(|(left, right)| self.at_war(&left.country, &right.country))
     }
 
     fn sides_still_hostile(&self, battle_id: u32) -> bool {
         let battle = &self.military.battles[&battle_id];
-        battle.side_armies(0).iter().any(|left| {
-            battle.side_armies(1).iter().any(|right| {
-                let Some(left) = self.armies().get(left) else {
-                    return false;
-                };
-                let Some(right) = self.armies().get(right) else {
-                    return false;
-                };
-                self.at_war(&left.country, &right.country)
-            })
+        battle.side_armies(0).iter().any(|&left| {
+            battle
+                .side_armies(1)
+                .iter()
+                .any(|&right| self.armies_hostile(left, right))
         })
+    }
+
+    pub(super) fn reconcile_battle_after_peace(
+        &mut self,
+        battle_id: u32,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) {
+        if !self.sides_still_hostile(battle_id) {
+            self.disengage_observed(battle_id, date, sink);
+            return;
+        }
+        let battle = &self.military.battles[&battle_id];
+        let mut leaving = Vec::new();
+        for side in 0..2 {
+            let opponents = battle.side_armies(1 - side);
+            leaving.extend(battle.side_armies(side).iter().copied().filter(|&army| {
+                !opponents
+                    .iter()
+                    .any(|&opponent| self.armies_hostile(army, opponent))
+            }));
+        }
+        self.record_battle_change(battle_id);
+        for army in leaving {
+            self.detach_battle_army(battle_id, army);
+        }
     }
 
     fn side_strength(&self, battle_id: u32, side: usize) -> u64 {
@@ -2249,13 +2298,15 @@ impl World {
         let seen = self.regiment_snapshot(attacker)?;
         let maneuver = self.combatant_unit(attacker).maneuver;
         let range = flank_distance(maneuver, seen.strength, REGIMENT_STRENGTH);
-        let valid = |index: usize| {
+        // Opposing troops can remain deployed against other enemies in this battle after peace.
+        let hostile_at = |index: usize| {
             enemy
                 .get(index)
-                .and_then(|slot| slot.as_ref())
-                .is_some_and(|unit| self.regiment_fightable(unit))
+                .and_then(Option::as_ref)
+                .filter(|unit| self.armies_hostile(attacker.army_id, unit.army_id))
         };
-        let occupied = |index: usize| enemy.get(index).and_then(|slot| slot.as_ref()).is_some();
+        let valid =
+            |index: usize| hostile_at(index).is_some_and(|unit| self.regiment_fightable(unit));
         if valid(slot) {
             return Some(slot);
         }
@@ -2265,10 +2316,10 @@ impl World {
         if let Some(index) = (start..=end).find(|&index| valid(index)) {
             return Some(index);
         }
-        if occupied(slot) {
+        if hostile_at(slot).is_some() {
             return Some(slot);
         }
-        (start..=end).find(|&index| occupied(index))
+        (start..=end).find(|&index| hostile_at(index).is_some())
     }
 
     fn support_penalty(&self, battle_id: u32, side: usize) -> i64 {

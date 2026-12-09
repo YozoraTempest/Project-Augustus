@@ -239,7 +239,7 @@ fn run_day(
         AiControl::Enabled { player } => world.mobilize_war_economies(player, date),
     };
     world.expire_bankruptcies(date);
-    world.settle_diplomat_returns(date);
+    world.settle_diplomat_tasks(date, sink.as_deref_mut());
     if date.day() == 1 {
         world.settle_monthly_diplomacy(date);
         let budgets = world.settle_monthly_finances(date);

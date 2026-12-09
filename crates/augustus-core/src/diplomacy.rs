@@ -18,6 +18,8 @@ pub(crate) const IMPROVE_DECAY_MILLI: i32 = 3_000;
 #[serde(rename_all = "snake_case")]
 pub enum OpinionModifierKind {
     ImprovedRelations,
+    DishonoredCall,
+    AggressiveExpansion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,8 +44,18 @@ impl OpinionModifier {
 #[serde(rename_all = "snake_case")]
 pub enum DiplomatTask {
     Idle,
-    Returning { arrives_on: GameDate },
-    ImprovingRelations { target: String },
+    Returning {
+        arrives_on: GameDate,
+    },
+    ImprovingRelations {
+        target: String,
+    },
+    FabricatingClaim {
+        target_country: String,
+        province: u32,
+        started_on: GameDate,
+        completes_on: GameDate,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,19 +76,30 @@ impl DiplomatPool {
         &self.tasks
     }
 
+    pub(crate) fn available_slot(&self, date: GameDate) -> Option<usize> {
+        self.tasks.iter().position(|task| match task {
+            DiplomatTask::Idle => true,
+            DiplomatTask::Returning { arrives_on } => *arrives_on <= date,
+            _ => false,
+        })
+    }
+
     pub(crate) fn assign(&mut self, index: usize, task: DiplomatTask) {
         self.tasks[index] = task;
     }
 
-    pub(crate) fn finish_returns(&mut self, date: GameDate) -> bool {
-        let mut changed = false;
-        for task in &mut self.tasks {
-            if matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date) {
-                *task = DiplomatTask::Idle;
-                changed = true;
-            }
-        }
-        changed
+    pub(crate) fn finish_tasks(
+        &mut self,
+        date: GameDate,
+    ) -> impl Iterator<Item = DiplomatTask> + '_ {
+        self.tasks.iter_mut().filter_map(move |task| {
+            let due = match task {
+                DiplomatTask::Returning { arrives_on } => *arrives_on <= date,
+                DiplomatTask::FabricatingClaim { completes_on, .. } => *completes_on <= date,
+                _ => false,
+            };
+            due.then(|| std::mem::replace(task, DiplomatTask::Idle))
+        })
     }
 }
 
@@ -107,9 +130,20 @@ pub struct DiplomacyState {
     pub(crate) diplomats: BTreeMap<String, DiplomatPool>,
     pub(crate) historical_friends: BTreeSet<Pair>,
     pub(crate) historical_rivals: BTreeSet<Pair>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) claims: BTreeMap<String, BTreeSet<u32>>,
 }
 
 impl DiplomacyState {
+    pub fn claims(&self, country: &str) -> Option<&BTreeSet<u32>> {
+        self.claims.get(country)
+    }
+
+    pub fn has_claim(&self, country: &str, province: u32) -> bool {
+        self.claims(country)
+            .is_some_and(|claims| claims.contains(&province))
+    }
+
     pub fn add_alliance(&mut self, left: &str, right: &str) {
         self.alliances.insert(alliance_key(left, right));
     }
@@ -298,8 +332,14 @@ pub struct DiplomaticQuote {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum DiplomacyError {
+    #[error(transparent)]
+    WarAction(crate::WarActionError),
     #[error("unknown country")]
     UnknownCountry,
+    #[error("claim target must be a foreign bordering province")]
+    InvalidClaimTarget,
+    #[error("the country already has or is fabricating that claim")]
+    DuplicateClaim,
     #[error("cannot perform a diplomatic action with the same country")]
     SameCountry,
     #[error("no diplomat is available")]
@@ -329,9 +369,12 @@ pub enum DiplomacyError {
 }
 
 impl DiplomacyError {
-    pub fn error_code(self) -> &'static str {
+    pub fn error_code(&self) -> &'static str {
         match self {
+            Self::WarAction(error) => error.error_code(),
             Self::UnknownCountry => "diplomacy_unknown_country",
+            Self::InvalidClaimTarget => "diplomacy_invalid_claim_target",
+            Self::DuplicateClaim => "diplomacy_duplicate_claim",
             Self::SameCountry => "diplomacy_same_country",
             Self::NoDiplomat => "diplomacy_no_diplomat",
             Self::ReturnDateOutOfRange => "diplomacy_return_date_out_of_range",

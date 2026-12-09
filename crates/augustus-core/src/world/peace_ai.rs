@@ -97,9 +97,9 @@ impl World {
     ) -> Vec<PeaceAiDecision> {
         let participants: BTreeSet<_> = self
             .war_state
-            .active
-            .values()
-            .flat_map(|war| [war.attacker(), war.defender()])
+            .by_country
+            .keys()
+            .map(String::as_str)
             .filter(|&tag| Some(tag) != player)
             .map(str::to_owned)
             .collect();
