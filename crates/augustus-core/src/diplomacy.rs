@@ -130,8 +130,6 @@ pub struct DiplomacyState {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) claims: BTreeMap<String, BTreeSet<u32>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub(crate) coalitions: BTreeMap<String, BTreeSet<String>>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) claims_due: BTreeMap<GameDate, BTreeSet<(String, usize)>>,
 }
 
@@ -143,10 +141,6 @@ impl DiplomacyState {
     pub fn has_claim(&self, country: &str, province: u32) -> bool {
         self.claims(country)
             .is_some_and(|claims| claims.contains(&province))
-    }
-
-    pub fn coalition_members(&self, target: &str) -> Option<&BTreeSet<String>> {
-        self.coalitions.get(target)
     }
 
     pub fn add_alliance(&mut self, left: &str, right: &str) {
@@ -335,24 +329,16 @@ pub struct DiplomaticQuote {
     pub error_code: Option<&'static str>,
 }
 
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum DiplomacyError {
     #[error(transparent)]
     WarAction(crate::WarActionError),
-    #[error(transparent)]
-    PeaceNegotiation(crate::PeaceNegotiationError),
     #[error("unknown country")]
     UnknownCountry,
     #[error("claim target must be a foreign bordering province")]
     InvalidClaimTarget,
     #[error("the country already has or is fabricating that claim")]
     DuplicateClaim,
-    #[error("country does not qualify for this coalition")]
-    CoalitionIneligible,
-    #[error("country already belongs to this coalition")]
-    AlreadyInCoalition,
-    #[error("country does not belong to this coalition")]
-    NotInCoalition,
     #[error("cannot perform a diplomatic action with the same country")]
     SameCountry,
     #[error("no diplomat is available")]
@@ -385,13 +371,9 @@ impl DiplomacyError {
     pub fn error_code(&self) -> &'static str {
         match self {
             Self::WarAction(error) => error.error_code(),
-            Self::PeaceNegotiation(error) => error.error_code(),
             Self::UnknownCountry => "diplomacy_unknown_country",
             Self::InvalidClaimTarget => "diplomacy_invalid_claim_target",
             Self::DuplicateClaim => "diplomacy_duplicate_claim",
-            Self::CoalitionIneligible => "diplomacy_coalition_ineligible",
-            Self::AlreadyInCoalition => "diplomacy_already_in_coalition",
-            Self::NotInCoalition => "diplomacy_not_in_coalition",
             Self::SameCountry => "diplomacy_same_country",
             Self::NoDiplomat => "diplomacy_no_diplomat",
             Self::ReturnDateOutOfRange => "diplomacy_return_date_out_of_range",

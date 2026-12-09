@@ -3,8 +3,8 @@
 use crate::events::{EventKind, EventSink, emit};
 use crate::{
     ArmyOrganizationError, AutonomyAction, ConstructionError, DiplomacyError, DiplomaticAction,
-    EconomyError, GameDate, MovementError, PeaceError, PeaceNegotiationError, PoliticsError,
-    RecruitmentError, UnitKind, WarActionError, WarError, World,
+    EconomyError, GameDate, MovementError, PeaceError, PoliticsError, RecruitmentError, UnitKind,
+    WarActionError, WarError, World,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,14 +119,6 @@ pub enum Command {
         caller: String,
         ally: String,
     },
-    JoinCoalition {
-        country: String,
-        target: String,
-    },
-    LeaveCoalition {
-        country: String,
-        target: String,
-    },
     SetFortMothballed {
         country: String,
         province: u32,
@@ -192,15 +184,6 @@ impl From<WarActionError> for CommandError {
         match error {
             WarActionError::Declaration(error) => Self::War(error),
             error => Self::Diplomacy(DiplomacyError::WarAction(error)),
-        }
-    }
-}
-
-impl From<PeaceNegotiationError> for CommandError {
-    fn from(error: PeaceNegotiationError) -> Self {
-        match error {
-            PeaceNegotiationError::Terms(error) => Self::Peace(error),
-            error => Self::Diplomacy(DiplomacyError::PeaceNegotiation(error)),
         }
     }
 }
@@ -447,10 +430,7 @@ impl World {
                 Ok(CommandOutcome::Applied)
             }
             Command::DeclareWar { attacker, defender } => {
-                if self.diplomacy().subject(&attacker).is_some() {
-                    return Err(DiplomacyError::SubjectRestricted.into());
-                }
-                self.start_war(&attacker, &defender, None, Vec::new(), date, sink)?;
+                self.declare_war_order([&attacker, &defender], None, Vec::new(), date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::DeclareWarWithOptions {
@@ -476,14 +456,6 @@ impl World {
                 ally,
             } => {
                 self.call_to_arms(war_id, &caller, &ally, date, sink)?;
-                Ok(CommandOutcome::Applied)
-            }
-            Command::JoinCoalition { country, target } => {
-                self.join_coalition(country, target, date, sink)?;
-                Ok(CommandOutcome::Applied)
-            }
-            Command::LeaveCoalition { country, target } => {
-                self.leave_coalition(country, target, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SetFortMothballed {

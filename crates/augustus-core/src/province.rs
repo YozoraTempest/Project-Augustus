@@ -52,9 +52,6 @@ pub struct Province {
     /// 地形提供的补给加成来自地图内容，不随存档变化；读档时由当前内容重新填入。
     #[serde(skip)]
     pub terrain_supply: u32,
-    /// Region supplied by map content, restored from the opening world.
-    #[serde(skip)]
-    pub map_region: Option<u32>,
 }
 
 /// 无要塞占领的阶段长度，也是围城已累计天数的存档上限。
@@ -135,7 +132,6 @@ impl Province {
             fort_mothballed: false,
             siege: None,
             terrain_supply: 0,
-            map_region: None,
         }
     }
 

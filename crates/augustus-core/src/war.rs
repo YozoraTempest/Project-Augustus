@@ -32,8 +32,6 @@ pub struct BattleScore {
     attacker_milli: i64,
     loser: String,
     losses: u64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    countries: Vec<String>,
 }
 
 impl BattleScore {
@@ -43,7 +41,6 @@ impl BattleScore {
         attacker_milli: i64,
         loser: String,
         losses: u64,
-        countries: Vec<String>,
     ) -> Self {
         Self {
             province,
@@ -51,12 +48,7 @@ impl BattleScore {
             attacker_milli,
             loser,
             losses,
-            countries,
         }
-    }
-
-    pub(crate) fn concerns(&self, country: &str) -> bool {
-        self.loser == country || self.countries.iter().any(|tag| tag == country)
     }
 
     pub fn province(&self) -> u32 {
@@ -141,8 +133,6 @@ pub struct War {
     defenders: BTreeMap<String, WarParticipant>,
     #[serde(default)]
     casus_belli: CasusBelli,
-    #[serde(default)]
-    coalition_war: bool,
     /// 旧档没有战斗账本时视为这场战争尚未产生战斗分数。
     #[serde(default)]
     battles: Vec<BattleScore>,
@@ -171,10 +161,6 @@ impl War {
 
     pub fn casus_belli(&self) -> CasusBelli {
         self.casus_belli
-    }
-
-    pub fn is_coalition_war(&self) -> bool {
-        self.coalition_war
     }
 
     pub fn attackers(&self) -> &BTreeMap<String, WarParticipant> {
@@ -341,27 +327,12 @@ impl WarState {
             .insert(country, participant);
     }
 
-    pub(crate) fn remove_participants(
-        &mut self,
-        id: u32,
-        side: WarSide,
-        exiting: &BTreeSet<String>,
-    ) {
-        self.active
-            .get_mut(&id)
-            .unwrap()
-            .participants_mut(side)
-            .retain(|tag, _| !exiting.contains(tag));
-        for country in exiting {
-            self.remove_country_index(id, country);
-        }
-    }
-
-    pub(crate) fn remove(&mut self, id: u32) {
+    pub(crate) fn remove(&mut self, id: u32) -> War {
         let war = self.active.remove(&id).unwrap();
         for country in war.attackers().keys().chain(war.defenders().keys()) {
             self.remove_country_index(id, country);
         }
+        war
     }
 
     fn remove_country_index(&mut self, id: u32, country: &str) {
@@ -392,7 +363,6 @@ impl War {
         defender: &str,
         started_on: GameDate,
         casus_belli: CasusBelli,
-        coalition_war: bool,
     ) -> Self {
         let mut war = Self {
             id,
@@ -403,7 +373,6 @@ impl War {
             attackers: BTreeMap::new(),
             defenders: BTreeMap::new(),
             casus_belli,
-            coalition_war,
             battles: Vec::new(),
         };
         war.restore_leaders();
@@ -411,7 +380,7 @@ impl War {
     }
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum WarError {
     #[error("unknown country")]
     UnknownCountry,
@@ -437,7 +406,7 @@ impl WarError {
     }
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum WarActionError {
     #[error(transparent)]
     Declaration(#[from] WarError),

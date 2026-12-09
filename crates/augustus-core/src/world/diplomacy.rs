@@ -396,140 +396,29 @@ impl World {
         }
     }
 
-    pub fn aggressive_expansion_milli(&self, observer: &str, target: &str) -> i32 {
-        self.diplomacy
-            .opinion_modifiers(observer, target)
-            .iter()
-            .filter(|modifier| modifier.kind == OpinionModifierKind::AggressiveExpansion)
-            .map(|modifier| -modifier.value_milli)
-            .sum()
-    }
-
-    pub(super) fn add_aggressive_expansion(&mut self, observer: &str, target: &str, amount: i32) {
+    pub(super) fn apply_no_cb_aggressive_expansion(&mut self, attacker: &str, defender: &str) {
+        const PENALTY_MILLI: i32 = 20_000;
+        const LIMIT_MILLI: i32 = 1_000_000;
         let modifiers = self
             .diplomacy
             .opinions
-            .entry((observer.to_owned(), target.to_owned()))
+            .entry((defender.to_owned(), attacker.to_owned()))
             .or_default();
         if let Some(existing) = modifiers
             .iter_mut()
             .find(|m| m.kind == OpinionModifierKind::AggressiveExpansion)
         {
-            existing.value_milli = (existing.value_milli - amount).max(-1_000_000);
+            existing.value_milli = (existing.value_milli - PENALTY_MILLI).max(-LIMIT_MILLI);
         } else {
             modifiers.push(OpinionModifier {
                 kind: OpinionModifierKind::AggressiveExpansion,
-                value_milli: -amount.min(1_000_000),
+                value_milli: -PENALTY_MILLI,
                 yearly_decay_milli: 2_000,
-                max_abs_milli: 1_000_000,
+                max_abs_milli: LIMIT_MILLI as u32,
             });
         }
-        self.change_log.country(D::DIPLOMACY, observer);
-        self.change_log.country(D::DIPLOMACY, target);
-    }
-
-    pub fn active_coalition(&self, target: &str) -> Option<&std::collections::BTreeSet<String>> {
-        self.diplomacy
-            .coalition_members(target)
-            .filter(|members| members.len() >= 4)
-    }
-
-    pub fn coalition_eligible(&self, country: &str, target: &str, date: GameDate) -> bool {
-        self.coalition_relationship_allows(country, target, date)
-            && self.aggressive_expansion_milli(country, target) >= 50_000
-            && self
-                .opinion_milli(country, target)
-                .is_some_and(|opinion| opinion < 0)
-    }
-
-    pub(super) fn coalition_relationship_allows(
-        &self,
-        country: &str,
-        target: &str,
-        date: GameDate,
-    ) -> bool {
-        country != target
-            && self.country(country).is_some()
-            && self.country(target).is_some()
-            && self.diplomacy.subject(country).is_none()
-            && !self.diplomacy.allied(country, target)
-            && !self.diplomacy.subject_pair(country, target)
-            && !self.at_war(country, target)
-            && !self
-                .truce_between(country, target)
-                .is_some_and(|truce| truce.active_on(date))
-    }
-
-    pub(crate) fn join_coalition(
-        &mut self,
-        country: String,
-        target: String,
-        date: GameDate,
-        sink: Option<&mut EventSink>,
-    ) -> Result<(), DiplomacyError> {
-        if !self.coalition_eligible(&country, &target, date) {
-            return Err(DiplomacyError::CoalitionIneligible);
-        }
-        if !self
-            .diplomacy
-            .coalitions
-            .entry(target.clone())
-            .or_default()
-            .insert(country.clone())
-        {
-            return Err(DiplomacyError::AlreadyInCoalition);
-        }
-        self.change_log.country(D::DIPLOMACY, &country);
-        self.change_log.country(D::DIPLOMACY, &target);
-        emit(sink, date, || EventKind::CoalitionJoined {
-            country,
-            target,
-        });
-        Ok(())
-    }
-
-    pub(crate) fn leave_coalition(
-        &mut self,
-        country: String,
-        target: String,
-        date: GameDate,
-        sink: Option<&mut EventSink>,
-    ) -> Result<(), DiplomacyError> {
-        let members = self
-            .diplomacy
-            .coalitions
-            .get_mut(&target)
-            .ok_or(DiplomacyError::NotInCoalition)?;
-        if !members.remove(&country) {
-            return Err(DiplomacyError::NotInCoalition);
-        }
-        if members.is_empty() {
-            self.diplomacy.coalitions.remove(&target);
-        }
-        self.change_log.country(D::DIPLOMACY, &country);
-        self.change_log.country(D::DIPLOMACY, &target);
-        emit(sink, date, || EventKind::CoalitionLeft { country, target });
-        Ok(())
-    }
-
-    pub(crate) fn settle_coalitions(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
-        let leaving: Vec<_> = self
-            .diplomacy
-            .coalitions
-            .iter()
-            .flat_map(|(target, members)| members.iter().map(move |country| (country, target)))
-            .filter(|(country, target)| {
-                self.aggressive_expansion_milli(country, target) < 30_000
-                    || self
-                        .opinion_milli(country, target)
-                        .is_some_and(|opinion| opinion > 0)
-            })
-            .map(|(country, target)| (country.clone(), target.clone()))
-            .collect();
-        for (country, target) in leaving {
-            self.leave_coalition(country, target, date, sink.as_deref_mut())
-                .expect("member selected for exit");
-        }
+        self.change_log.country(D::DIPLOMACY, defender);
+        self.change_log.country(D::DIPLOMACY, attacker);
     }
 
     pub(crate) fn settle_monthly_diplomacy(&mut self, date: GameDate) {

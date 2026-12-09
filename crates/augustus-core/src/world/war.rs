@@ -49,13 +49,8 @@ impl World {
         {
             return Vec::new();
         }
+        // Coalition CB requires membership, which this wave does not provide.
         let mut result = Vec::new();
-        if self
-            .active_coalition(defender)
-            .is_some_and(|members| members.contains(attacker))
-        {
-            result.push(CasusBelli::Coalition);
-        }
         for &province in self.owned_land.get(defender).into_iter().flatten() {
             if self.provinces[&province].cores.contains(attacker) {
                 result.push(CasusBelli::Reconquest { province });
@@ -147,6 +142,8 @@ impl World {
         defender: &str,
         started_on: GameDate,
     ) -> Result<u32, WarError> {
+        self.check_declaration(attacker, defender, Some(started_on))
+            .map_err(WarActionError::legacy)?;
         self.start_war(attacker, defender, None, Vec::new(), started_on, None)
             .map_err(WarActionError::legacy)
     }
@@ -193,7 +190,7 @@ impl World {
                     to,
                 });
             }
-            self.add_aggressive_expansion(defender, attacker, 20_000);
+            self.apply_no_cb_aggressive_expansion(attacker, defender);
         }
         self.diplomacy
             .diplomats
@@ -203,7 +200,7 @@ impl World {
         Ok(())
     }
 
-    pub(crate) fn start_war(
+    fn start_war(
         &mut self,
         attacker: &str,
         defender: &str,
@@ -212,39 +209,16 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) -> Result<u32, WarActionError> {
-        self.check_declaration(attacker, defender, Some(date))?;
         let available = self.available_casus_belli(attacker, defender);
         let cb = cb.unwrap_or(available[0]);
         if !available.contains(&cb) {
             return Err(WarActionError::UnavailableCasusBelli);
         }
-        let offensive_coalition =
-            (cb == CasusBelli::Coalition).then(|| self.active_coalition(defender).unwrap());
-        let defensive_coalition = self
-            .active_coalition(attacker)
-            .filter(|members| members.contains(defender));
         let id = self.war_state.next_id;
-        let mut war = War::new(
-            id,
-            attacker,
-            defender,
-            date,
-            cb,
-            offensive_coalition.is_some() || defensive_coalition.is_some(),
-        );
-        for (side, coalition) in [
-            (WarSide::Attacker, offensive_coalition),
-            (WarSide::Defender, defensive_coalition),
-        ] {
-            let leader = war.leader(side).to_owned();
-            let subjects = self.subject_participants(&leader, date);
+        let mut war = War::new(id, attacker, defender, date, cb);
+        for side in [WarSide::Attacker, WarSide::Defender] {
+            let subjects = self.subject_participants(war.leader(side), date);
             self.add_participants(&mut war, side, subjects, date)?;
-            for member in coalition.into_iter().flatten() {
-                if !war.participants(side).contains_key(member) {
-                    let group = self.participant_group(member, WarRole::CoBelligerent, date);
-                    self.add_participants(&mut war, side, group, date)?;
-                }
-            }
         }
         let mut refusals = Vec::new();
         for ally in self.allies_of(defender) {
@@ -546,14 +520,8 @@ impl World {
                 .country(D::DIPLOMACY | D::MODIFIERS, country);
         }
         let id = self.war_state.next_id;
-        self.war_state.insert(War::new(
-            id,
-            attacker,
-            defender,
-            date,
-            CasusBelli::NoCb,
-            false,
-        ));
+        self.war_state
+            .insert(War::new(id, attacker, defender, date, CasusBelli::NoCb));
         Ok(id)
     }
 
@@ -588,6 +556,18 @@ impl World {
                         if pairs.insert(pair, false) == Some(true) {
                             return Err(SaveError::InvalidWar);
                         }
+                    }
+                }
+                // Every subject must reach a non-subject in this side's validated map.
+                for (tag, participant) in participants {
+                    if participant.role == WarRole::Subject
+                        && !std::iter::successors(Some(tag.as_str()), |tag| {
+                            participants[*tag].overlord.as_deref()
+                        })
+                        .take(participants.len())
+                        .any(|tag| participants[tag].role != WarRole::Subject)
+                    {
+                        return Err(SaveError::InvalidWar);
                     }
                 }
                 if !participants.contains_key(war.leader(side)) {

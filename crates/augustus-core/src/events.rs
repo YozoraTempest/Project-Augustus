@@ -45,21 +45,6 @@ pub enum EventKind {
         country: String,
         province: u32,
     },
-    CoalitionJoined {
-        country: String,
-        target: String,
-    },
-    CoalitionLeft {
-        country: String,
-        target: String,
-    },
-    SeparatePeaceSigned {
-        war_id: u32,
-        proposer: String,
-        target: String,
-        ceded: Vec<u32>,
-        ducats: Money,
-    },
     PeaceSigned {
         war_id: u32,
         proposer: String,
@@ -128,9 +113,6 @@ pub enum EventType {
     WarDeclared,
     WarJoined,
     ClaimFabricated,
-    CoalitionJoined,
-    CoalitionLeft,
-    SeparatePeaceSigned,
     PeaceSigned,
     BattleStarted,
     BattleEnded,
@@ -153,9 +135,6 @@ impl EventKind {
             Self::WarDeclared { .. } => EventType::WarDeclared,
             Self::WarJoined { .. } => EventType::WarJoined,
             Self::ClaimFabricated { .. } => EventType::ClaimFabricated,
-            Self::CoalitionJoined { .. } => EventType::CoalitionJoined,
-            Self::CoalitionLeft { .. } => EventType::CoalitionLeft,
-            Self::SeparatePeaceSigned { .. } => EventType::SeparatePeaceSigned,
             Self::PeaceSigned { .. } => EventType::PeaceSigned,
             Self::BattleStarted { .. } => EventType::BattleStarted,
             Self::BattleEnded { .. } => EventType::BattleEnded,
@@ -181,12 +160,6 @@ impl EventKind {
             Self::WarJoined { country, .. } | Self::ClaimFabricated { country, .. } => {
                 country == tag
             }
-            Self::CoalitionJoined { country, target } | Self::CoalitionLeft { country, target } => {
-                country == tag || target == tag
-            }
-            Self::SeparatePeaceSigned {
-                proposer, target, ..
-            } => proposer == tag || target == tag,
             Self::WarDeclared {
                 attacker, defender, ..
             } => tag == attacker || tag == defender,
@@ -377,6 +350,11 @@ mod tests {
                     war_id: id,
                     attacker: aaa(),
                     defender: bbb()
+                },
+                EventKind::StabilityChanged {
+                    country: aaa(),
+                    from: 0,
+                    to: -2
                 },
                 EventKind::PeaceSigned {
                     war_id: id,

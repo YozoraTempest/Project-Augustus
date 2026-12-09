@@ -194,10 +194,6 @@ impl OpeningWorld {
             .map(|&id| (id, Province::new(ProvinceKind::Land)))
             .collect();
         map.regions = geography::apply(&content, &mut provinces)?;
-        for (&id, province) in &mut provinces {
-            let region = map.regions.region(id);
-            province.map_region = (region != 0).then_some(region);
-        }
         let mut water =
             vec![false; map.defined_province_ids().last().copied().unwrap_or(0) as usize + 1];
         for (&id, province) in &provinces {

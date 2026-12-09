@@ -105,7 +105,7 @@ impl LabelRegions {
         Ok(())
     }
 
-    pub(crate) fn region(&self, province: u32) -> u32 {
+    pub(super) fn region(&self, province: u32) -> u32 {
         self.per_province
             .get(province as usize)
             .copied()

@@ -1852,7 +1852,7 @@ impl World {
         }
     }
 
-    pub(super) fn remove_from_battle(&mut self, battle_id: u32, army_id: u32) {
+    fn remove_from_battle(&mut self, battle_id: u32, army_id: u32) {
         if let Some(battle) = self.military.battles.get_mut(&battle_id) {
             for side in 0..2 {
                 battle.side_mut(side).armies.retain(|id| *id != army_id);
