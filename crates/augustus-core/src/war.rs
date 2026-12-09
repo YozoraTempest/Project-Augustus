@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 双边战争与停战。联盟、属国、单独媾和和赔款不在此对象内。
+//! Active wars, their participants, and bilateral truces.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,8 @@ pub struct BattleScore {
     attacker_milli: i64,
     loser: String,
     losses: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    countries: Vec<String>,
 }
 
 impl BattleScore {
@@ -41,6 +43,7 @@ impl BattleScore {
         attacker_milli: i64,
         loser: String,
         losses: u64,
+        countries: Vec<String>,
     ) -> Self {
         Self {
             province,
@@ -48,7 +51,12 @@ impl BattleScore {
             attacker_milli,
             loser,
             losses,
+            countries,
         }
+    }
+
+    pub(crate) fn concerns(&self, country: &str) -> bool {
+        self.loser == country || self.countries.iter().any(|tag| tag == country)
     }
 
     pub fn province(&self) -> u32 {
@@ -72,7 +80,54 @@ impl BattleScore {
     }
 }
 
-/// 一场只有进攻方和防守方的战争。双方查询到的是同一条记录。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CasusBelli {
+    #[default]
+    NoCb,
+    Conquest {
+        province: u32,
+    },
+    Reconquest {
+        province: u32,
+    },
+    Coalition,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WarSide {
+    Attacker,
+    Defender,
+}
+
+impl WarSide {
+    pub fn opposite(self) -> Self {
+        match self {
+            Self::Attacker => Self::Defender,
+            Self::Defender => Self::Attacker,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WarRole {
+    Leader,
+    CoBelligerent,
+    Ally,
+    Subject,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WarParticipant {
+    pub role: WarRole,
+    pub joined_on: GameDate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlord: Option<String>,
+}
+
+/// An active war with one leader per side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct War {
     id: u32,
@@ -80,6 +135,14 @@ pub struct War {
     defender: String,
     started_on: GameDate,
     status: WarStatus,
+    #[serde(default)]
+    attackers: BTreeMap<String, WarParticipant>,
+    #[serde(default)]
+    defenders: BTreeMap<String, WarParticipant>,
+    #[serde(default)]
+    casus_belli: CasusBelli,
+    #[serde(default)]
+    coalition_war: bool,
     /// 旧档没有战斗账本时视为这场战争尚未产生战斗分数。
     #[serde(default)]
     battles: Vec<BattleScore>,
@@ -106,13 +169,80 @@ impl War {
         self.status
     }
 
+    pub fn casus_belli(&self) -> CasusBelli {
+        self.casus_belli
+    }
+
+    pub fn is_coalition_war(&self) -> bool {
+        self.coalition_war
+    }
+
+    pub fn attackers(&self) -> &BTreeMap<String, WarParticipant> {
+        &self.attackers
+    }
+
+    pub fn defenders(&self) -> &BTreeMap<String, WarParticipant> {
+        &self.defenders
+    }
+
+    pub fn participants(&self, side: WarSide) -> &BTreeMap<String, WarParticipant> {
+        match side {
+            WarSide::Attacker => self.attackers(),
+            WarSide::Defender => self.defenders(),
+        }
+    }
+
+    pub(crate) fn participants_mut(
+        &mut self,
+        side: WarSide,
+    ) -> &mut BTreeMap<String, WarParticipant> {
+        match side {
+            WarSide::Attacker => &mut self.attackers,
+            WarSide::Defender => &mut self.defenders,
+        }
+    }
+
+    pub fn leader(&self, side: WarSide) -> &str {
+        match side {
+            WarSide::Attacker => self.attacker(),
+            WarSide::Defender => self.defender(),
+        }
+    }
+
+    pub fn side_of(&self, country: &str) -> Option<WarSide> {
+        if self.attackers.contains_key(country) {
+            Some(WarSide::Attacker)
+        } else if self.defenders.contains_key(country) {
+            Some(WarSide::Defender)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn involves(&self, country: &str) -> bool {
-        self.attacker == country || self.defender == country
+        self.side_of(country).is_some()
     }
 
     pub(crate) fn binds(&self, left: &str, right: &str) -> bool {
-        (self.attacker == left && self.defender == right)
-            || (self.attacker == right && self.defender == left)
+        self.side_of(left)
+            .is_some_and(|side| self.side_of(right) == Some(side.opposite()))
+    }
+
+    pub(crate) fn restore_leaders(&mut self) {
+        for side in [WarSide::Attacker, WarSide::Defender] {
+            if self.participants(side).is_empty() {
+                let country = self.leader(side).to_owned();
+                let joined_on = self.started_on;
+                self.participants_mut(side).insert(
+                    country,
+                    WarParticipant {
+                        role: WarRole::Leader,
+                        joined_on,
+                        overlord: None,
+                    },
+                );
+            }
+        }
     }
 
     pub fn battles(&self) -> &[BattleScore] {
@@ -159,6 +289,8 @@ impl Truce {
 pub(crate) struct WarState {
     #[serde(default)]
     pub(crate) active: BTreeMap<u32, War>,
+    #[serde(skip)]
+    pub(crate) by_country: BTreeMap<String, BTreeSet<u32>>,
     #[serde(default = "first_war_id")]
     pub(crate) next_id: u32,
     /// 旧档没有停战字段时视为没有停战。
@@ -174,6 +306,7 @@ impl Default for WarState {
     fn default() -> Self {
         Self {
             active: BTreeMap::new(),
+            by_country: BTreeMap::new(),
             next_id: first_war_id(),
             truces: Vec::new(),
         }
@@ -181,22 +314,100 @@ impl Default for WarState {
 }
 
 impl WarState {
-    pub(crate) fn insert(&mut self, attacker: &str, defender: &str, started_on: GameDate) -> u32 {
-        let id = self.next_id;
+    pub(crate) fn insert(&mut self, war: War) {
         self.next_id += 1;
-        let replaced = self.active.insert(
+        let id = war.id();
+        for tag in war.attackers().keys().chain(war.defenders().keys()) {
+            self.by_country.entry(tag.clone()).or_default().insert(id);
+        }
+        self.active.insert(id, war);
+    }
+
+    pub(crate) fn add_participant(
+        &mut self,
+        id: u32,
+        side: WarSide,
+        country: String,
+        participant: WarParticipant,
+    ) {
+        self.by_country
+            .entry(country.clone())
+            .or_default()
+            .insert(id);
+        self.active
+            .get_mut(&id)
+            .unwrap()
+            .participants_mut(side)
+            .insert(country, participant);
+    }
+
+    pub(crate) fn remove_participants(
+        &mut self,
+        id: u32,
+        side: WarSide,
+        exiting: &BTreeSet<String>,
+    ) {
+        self.active
+            .get_mut(&id)
+            .unwrap()
+            .participants_mut(side)
+            .retain(|tag, _| !exiting.contains(tag));
+        for country in exiting {
+            self.remove_country_index(id, country);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: u32) {
+        let war = self.active.remove(&id).unwrap();
+        for country in war.attackers().keys().chain(war.defenders().keys()) {
+            self.remove_country_index(id, country);
+        }
+    }
+
+    fn remove_country_index(&mut self, id: u32, country: &str) {
+        let wars = self.by_country.get_mut(country).unwrap();
+        wars.remove(&id);
+        if wars.is_empty() {
+            self.by_country.remove(country);
+        }
+    }
+
+    pub(crate) fn reindex(&mut self) {
+        self.by_country.clear();
+        for (&id, war) in &self.active {
+            for country in war.attackers().keys().chain(war.defenders().keys()) {
+                self.by_country
+                    .entry(country.clone())
+                    .or_default()
+                    .insert(id);
+            }
+        }
+    }
+}
+
+impl War {
+    pub(crate) fn new(
+        id: u32,
+        attacker: &str,
+        defender: &str,
+        started_on: GameDate,
+        casus_belli: CasusBelli,
+        coalition_war: bool,
+    ) -> Self {
+        let mut war = Self {
             id,
-            War {
-                id,
-                attacker: attacker.to_owned(),
-                defender: defender.to_owned(),
-                started_on,
-                status: WarStatus::Ongoing,
-                battles: Vec::new(),
-            },
-        );
-        assert!(replaced.is_none(), "core_text");
-        id
+            attacker: attacker.to_owned(),
+            defender: defender.to_owned(),
+            started_on,
+            status: WarStatus::Ongoing,
+            attackers: BTreeMap::new(),
+            defenders: BTreeMap::new(),
+            casus_belli,
+            coalition_war,
+            battles: Vec::new(),
+        };
+        war.restore_leaders();
+        war
     }
 }
 
@@ -222,6 +433,51 @@ impl WarError {
             Self::AlreadyAtWar => "war.already_at_war",
             Self::WarLimit => "war.limit",
             Self::Truce { .. } => "war.truce",
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum WarActionError {
+    #[error(transparent)]
+    Declaration(#[from] WarError),
+    #[error("countries are allied or on the same side of a war")]
+    FriendlyTarget,
+    #[error("a subject cannot declare war independently")]
+    SubjectRestricted,
+    #[error("casus belli is unavailable")]
+    UnavailableCasusBelli,
+    #[error("unknown war")]
+    UnknownWar,
+    #[error("only war leaders can call allies")]
+    NotWarLeader,
+    #[error("the requested ally is already in the war")]
+    AlreadyParticipating,
+    #[error("the requested country cannot join that side of the war")]
+    ParticipationConflict,
+    #[error("the requested ally refused the call to arms")]
+    CallRefused,
+}
+
+impl WarActionError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::Declaration(error) => error.error_code(),
+            Self::FriendlyTarget => "war.friendly_target",
+            Self::SubjectRestricted => "war.subject_restricted",
+            Self::UnavailableCasusBelli => "war.unavailable_casus_belli",
+            Self::UnknownWar => "war.unknown_war",
+            Self::NotWarLeader => "war.not_war_leader",
+            Self::AlreadyParticipating => "war.already_participating",
+            Self::ParticipationConflict => "war.participation_conflict",
+            Self::CallRefused => "war.call_refused",
+        }
+    }
+
+    pub(crate) fn legacy(self) -> WarError {
+        match self {
+            Self::Declaration(error) => error,
+            _ => WarError::AlreadyAtWar,
         }
     }
 }

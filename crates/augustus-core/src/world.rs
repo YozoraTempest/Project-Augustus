@@ -91,6 +91,7 @@ pub struct World {
     // 内容可以保留废弃省份定义，只有实际存在于地图上的省份参与模拟。
     active_provinces: BTreeSet<u32>,
     owned_land: BTreeMap<String, BTreeSet<u32>>,
+    regional_land: BTreeMap<u32, BTreeSet<u32>>,
     non_core_development: BTreeMap<String, u64>,
     buildings: BTreeMap<String, BuildingDefinition>,
     military_rules: MilitaryRules,
@@ -307,11 +308,21 @@ impl World {
             land_routes.entry(from).or_default().insert(to, distance);
             land_routes.entry(to).or_default().insert(from, distance);
         }
+        let mut regional_land = BTreeMap::<_, BTreeSet<_>>::new();
+        for &id in &active_provinces {
+            let province = &provinces[&id];
+            if province.kind == ProvinceKind::Land
+                && let Some(region) = province.map_region
+            {
+                regional_land.entry(region).or_default().insert(id);
+            }
+        }
         let mut world = Self {
             countries: registry,
             provinces,
             active_provinces,
             owned_land: BTreeMap::new(),
+            regional_land,
             non_core_development: BTreeMap::new(),
             buildings: definitions,
             military_rules,

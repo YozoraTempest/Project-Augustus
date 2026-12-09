@@ -743,7 +743,10 @@ impl World {
                 if grouped[other_index] {
                     continue;
                 }
-                if self.same_war_side(tag, other) {
+                if members
+                    .iter()
+                    .all(|member| self.same_war_side(member, other))
+                {
                     grouped[other_index] = true;
                     members.push(*other);
                 }
@@ -784,7 +787,7 @@ impl World {
         let next = if side.includes_owner {
             owner
         } else {
-            side.lead.clone()
+            self.occupation_recipient(&side.lead, &owner).to_owned()
         };
         self.clear_siege(id);
         if self.provinces[&id].controller.as_deref() == Some(next.as_str()) {

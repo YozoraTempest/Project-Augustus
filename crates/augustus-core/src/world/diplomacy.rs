@@ -84,6 +84,11 @@ impl World {
         let target_subject = self.diplomacy.subject(target);
         let pool = self.diplomacy.diplomat_pool(actor);
         let improving = pool.tasks().iter().position(|task| matches!(task, DiplomatTask::ImprovingRelations { target: assigned } if assigned == target));
+        let recalling = pool.tasks().iter().position(|task| match task {
+            DiplomatTask::ImprovingRelations { target: assigned } => assigned == target,
+            DiplomatTask::FabricatingClaim { target_country, .. } => target_country == target,
+            _ => false,
+        });
         match action {
             A::OfferAlliance if actor_subject || target_subject.is_some() => {
                 return Err(E::SubjectRestricted);
@@ -106,20 +111,10 @@ impl World {
             return Err(E::ReturnDateOutOfRange);
         }
         let slot = if action == A::RecallDiplomat {
-            improving.ok_or(E::NotImproving)?
+            recalling.ok_or(E::NotImproving)?
         } else {
-            pool.tasks()
-                .iter()
-                .position(|task| {
-                    matches!(task, DiplomatTask::Idle | DiplomatTask::Returning { .. })
-                        && match task {
-                            DiplomatTask::Returning { arrives_on } => *arrives_on <= date,
-                            _ => true,
-                        }
-                })
-                .ok_or(E::NoDiplomat)?
+            pool.available_slot(date).ok_or(E::NoDiplomat)?
         };
-
         use AcceptanceFactor as F;
         let mut reasons = Vec::new();
         let mut add = |factor, score| reasons.push(AcceptanceReason { factor, score });
@@ -213,6 +208,16 @@ impl World {
         if !quote.accepted {
             return Err(DiplomacyError::Refused);
         }
+        if action == A::RecallDiplomat
+            && let DiplomatTask::FabricatingClaim { completes_on, .. } =
+                self.diplomacy.diplomats[&actor].tasks()[slot]
+            && let Some(due) = self.diplomacy.claims_due.get_mut(&completes_on)
+        {
+            due.remove(&(actor.clone(), slot));
+            if due.is_empty() {
+                self.diplomacy.claims_due.remove(&completes_on);
+            }
+        }
         let task = if action == A::SendImproveRelations {
             DiplomatTask::ImprovingRelations {
                 target: target.clone(),
@@ -294,11 +299,236 @@ impl World {
         Ok(())
     }
 
+    pub(crate) fn fabricate_claim(
+        &mut self,
+        country: String,
+        target: String,
+        province: u32,
+        date: GameDate,
+    ) -> Result<(), DiplomacyError> {
+        use DiplomacyError as E;
+        if self.country(&country).is_none() || self.country(&target).is_none() {
+            return Err(E::UnknownCountry);
+        }
+        if country == target {
+            return Err(E::SameCountry);
+        }
+        if self.province(province).and_then(|p| p.owner.as_deref()) != Some(target.as_str())
+            || !self.is_active_land(province)
+            || !self.land_neighbors(province).is_some_and(|neighbors| {
+                neighbors
+                    .keys()
+                    .any(|id| self.provinces[id].owner.as_deref() == Some(country.as_str()))
+            })
+        {
+            return Err(E::InvalidClaimTarget);
+        }
+        let pool = self.diplomacy.diplomat_pool(&country);
+        if self.diplomacy.has_claim(&country, province) || pool.tasks().iter().any(|task| {
+            matches!(task, DiplomatTask::FabricatingClaim { province: pending, .. } if *pending == province)
+        }) {
+            return Err(E::DuplicateClaim);
+        }
+        let slot = pool.available_slot(date).ok_or(E::NoDiplomat)?;
+        let completes_on = date.checked_add_days(180).ok_or(E::ReturnDateOutOfRange)?;
+        self.diplomacy
+            .diplomats
+            .entry(country.clone())
+            .or_default()
+            .assign(
+                slot,
+                DiplomatTask::FabricatingClaim {
+                    target_country: target,
+                    province,
+                    started_on: date,
+                    completes_on,
+                },
+            );
+        self.diplomacy
+            .claims_due
+            .entry(completes_on)
+            .or_default()
+            .insert((country.clone(), slot));
+        self.change_log.country(D::DIPLOMACY, &country);
+        Ok(())
+    }
+
+    pub(crate) fn settle_claims(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
+        while self
+            .diplomacy
+            .claims_due
+            .first_key_value()
+            .is_some_and(|(due, _)| *due <= date)
+        {
+            let (_, tasks) = self.diplomacy.claims_due.pop_first().unwrap();
+            for (country, slot) in tasks {
+                let pool = self.diplomacy.diplomats.get_mut(&country).unwrap();
+                let DiplomatTask::FabricatingClaim { province, .. } = pool.tasks()[slot] else {
+                    continue;
+                };
+                pool.assign(slot, DiplomatTask::Idle);
+                self.change_log.country(D::DIPLOMACY, &country);
+                if self.provinces[&province]
+                    .owner
+                    .as_deref()
+                    .is_some_and(|owner| owner != country)
+                    && self
+                        .diplomacy
+                        .claims
+                        .entry(country.clone())
+                        .or_default()
+                        .insert(province)
+                {
+                    emit(sink.as_deref_mut(), date, || EventKind::ClaimFabricated {
+                        country,
+                        province,
+                    });
+                }
+            }
+        }
+    }
+
     pub(crate) fn settle_diplomat_returns(&mut self, date: GameDate) {
         for (tag, pool) in &mut self.diplomacy.diplomats {
             if pool.finish_returns(date) {
                 self.change_log.country(D::DIPLOMACY, tag);
             }
+        }
+    }
+
+    pub fn aggressive_expansion_milli(&self, observer: &str, target: &str) -> i32 {
+        self.diplomacy
+            .opinion_modifiers(observer, target)
+            .iter()
+            .filter(|modifier| modifier.kind == OpinionModifierKind::AggressiveExpansion)
+            .map(|modifier| -modifier.value_milli)
+            .sum()
+    }
+
+    pub(super) fn add_aggressive_expansion(&mut self, observer: &str, target: &str, amount: i32) {
+        let modifiers = self
+            .diplomacy
+            .opinions
+            .entry((observer.to_owned(), target.to_owned()))
+            .or_default();
+        if let Some(existing) = modifiers
+            .iter_mut()
+            .find(|m| m.kind == OpinionModifierKind::AggressiveExpansion)
+        {
+            existing.value_milli = (existing.value_milli - amount).max(-1_000_000);
+        } else {
+            modifiers.push(OpinionModifier {
+                kind: OpinionModifierKind::AggressiveExpansion,
+                value_milli: -amount.min(1_000_000),
+                yearly_decay_milli: 2_000,
+                max_abs_milli: 1_000_000,
+            });
+        }
+        self.change_log.country(D::DIPLOMACY, observer);
+        self.change_log.country(D::DIPLOMACY, target);
+    }
+
+    pub fn active_coalition(&self, target: &str) -> Option<&std::collections::BTreeSet<String>> {
+        self.diplomacy
+            .coalition_members(target)
+            .filter(|members| members.len() >= 4)
+    }
+
+    pub fn coalition_eligible(&self, country: &str, target: &str, date: GameDate) -> bool {
+        self.coalition_relationship_allows(country, target, date)
+            && self.aggressive_expansion_milli(country, target) >= 50_000
+            && self
+                .opinion_milli(country, target)
+                .is_some_and(|opinion| opinion < 0)
+    }
+
+    pub(super) fn coalition_relationship_allows(
+        &self,
+        country: &str,
+        target: &str,
+        date: GameDate,
+    ) -> bool {
+        country != target
+            && self.country(country).is_some()
+            && self.country(target).is_some()
+            && self.diplomacy.subject(country).is_none()
+            && !self.diplomacy.allied(country, target)
+            && !self.diplomacy.subject_pair(country, target)
+            && !self.at_war(country, target)
+            && !self
+                .truce_between(country, target)
+                .is_some_and(|truce| truce.active_on(date))
+    }
+
+    pub(crate) fn join_coalition(
+        &mut self,
+        country: String,
+        target: String,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), DiplomacyError> {
+        if !self.coalition_eligible(&country, &target, date) {
+            return Err(DiplomacyError::CoalitionIneligible);
+        }
+        if !self
+            .diplomacy
+            .coalitions
+            .entry(target.clone())
+            .or_default()
+            .insert(country.clone())
+        {
+            return Err(DiplomacyError::AlreadyInCoalition);
+        }
+        self.change_log.country(D::DIPLOMACY, &country);
+        self.change_log.country(D::DIPLOMACY, &target);
+        emit(sink, date, || EventKind::CoalitionJoined {
+            country,
+            target,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn leave_coalition(
+        &mut self,
+        country: String,
+        target: String,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), DiplomacyError> {
+        let members = self
+            .diplomacy
+            .coalitions
+            .get_mut(&target)
+            .ok_or(DiplomacyError::NotInCoalition)?;
+        if !members.remove(&country) {
+            return Err(DiplomacyError::NotInCoalition);
+        }
+        if members.is_empty() {
+            self.diplomacy.coalitions.remove(&target);
+        }
+        self.change_log.country(D::DIPLOMACY, &country);
+        self.change_log.country(D::DIPLOMACY, &target);
+        emit(sink, date, || EventKind::CoalitionLeft { country, target });
+        Ok(())
+    }
+
+    pub(crate) fn settle_coalitions(&mut self, date: GameDate, mut sink: Option<&mut EventSink>) {
+        let leaving: Vec<_> = self
+            .diplomacy
+            .coalitions
+            .iter()
+            .flat_map(|(target, members)| members.iter().map(move |country| (country, target)))
+            .filter(|(country, target)| {
+                self.aggressive_expansion_milli(country, target) < 30_000
+                    || self
+                        .opinion_milli(country, target)
+                        .is_some_and(|opinion| opinion > 0)
+            })
+            .map(|(country, target)| (country.clone(), target.clone()))
+            .collect();
+        for (country, target) in leaving {
+            self.leave_coalition(country, target, date, sink.as_deref_mut())
+                .expect("member selected for exit");
         }
     }
 

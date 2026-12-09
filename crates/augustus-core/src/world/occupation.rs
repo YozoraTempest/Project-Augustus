@@ -137,7 +137,10 @@ impl World {
                 if grouped[other_index] {
                     continue;
                 }
-                if self.same_war_side(tag, other) {
+                if members
+                    .iter()
+                    .all(|member| self.same_war_side(member, other))
+                {
                     grouped[other_index] = true;
                     members.push(*other);
                 }
@@ -168,12 +171,28 @@ impl World {
         })
     }
 
+    pub(super) fn occupation_recipient<'a>(
+        &'a self,
+        army_country: &'a str,
+        owner: &str,
+    ) -> &'a str {
+        let Some(war) = self.war_between(army_country, owner) else {
+            return army_country;
+        };
+        let side = war.side_of(army_country).unwrap();
+        let mut recipient = army_country;
+        while let Some(overlord) = war.participants(side)[recipient].overlord.as_deref() {
+            recipient = overlord;
+        }
+        recipient
+    }
+
     fn finish_occupation(&mut self, id: u32, side: &OccupyingSide, date: GameDate) {
         let owner = self.provinces[&id].owner.clone().expect("core_text");
         let next = if side.includes_owner {
             owner
         } else {
-            side.lead.clone()
+            self.occupation_recipient(&side.lead, &owner).to_owned()
         };
         self.clear_occupation(id);
         if self.provinces[&id].controller.as_deref() == Some(next.as_str()) {

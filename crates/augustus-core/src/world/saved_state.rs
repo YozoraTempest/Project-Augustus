@@ -85,6 +85,7 @@ impl World {
             }
             // 地形是地图内容。旧档没有该字段，也不能让存档里的副本覆盖当前内容。
             province.terrain_supply = self.provinces[id].terrain_supply;
+            province.map_region = self.provinces[id].map_region;
         }
         let mut restored = Self::with_garrison_monuments(
             countries,

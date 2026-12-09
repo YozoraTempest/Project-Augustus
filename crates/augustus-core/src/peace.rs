@@ -208,6 +208,8 @@ pub struct PeaceQuote {
     pub reason: String,
     pub demands: Vec<ProvinceCost>,
     pub truce_until: GameDate,
+    pub ae_impacts: std::collections::BTreeMap<String, i32>,
+    pub coalition_risk_countries: Vec<String>,
 }
 
 /// 和谈界面一次取回的分数、可割让省份和白和平。
@@ -243,6 +245,36 @@ impl PeaceError {
             Self::NotCession => "peace.not_cession",
             Self::InsufficientScore { .. } => "peace.insufficient_score",
             Self::DateOutOfRange => "peace.date_out_of_range",
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum PeaceNegotiationError {
+    #[error(transparent)]
+    Terms(#[from] PeaceError),
+    #[error("subjects cannot sign a separate peace")]
+    SubjectSeparatePeace,
+    #[error("coalition participants cannot sign a separate peace")]
+    CoalitionSeparatePeace,
+    #[error("at least one signer must be a war leader")]
+    WarLeaderRequired,
+}
+
+impl PeaceNegotiationError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::Terms(error) => error.error_code(),
+            Self::SubjectSeparatePeace => "peace.subject_separate_peace",
+            Self::CoalitionSeparatePeace => "peace.coalition_separate_peace",
+            Self::WarLeaderRequired => "peace.war_leader_required",
+        }
+    }
+
+    pub(crate) fn legacy(self) -> PeaceError {
+        match self {
+            Self::Terms(error) => error,
+            _ => PeaceError::NotAtWar,
         }
     }
 }

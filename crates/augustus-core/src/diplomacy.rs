@@ -18,6 +18,8 @@ pub(crate) const IMPROVE_DECAY_MILLI: i32 = 3_000;
 #[serde(rename_all = "snake_case")]
 pub enum OpinionModifierKind {
     ImprovedRelations,
+    DishonoredCall,
+    AggressiveExpansion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,8 +44,18 @@ impl OpinionModifier {
 #[serde(rename_all = "snake_case")]
 pub enum DiplomatTask {
     Idle,
-    Returning { arrives_on: GameDate },
-    ImprovingRelations { target: String },
+    Returning {
+        arrives_on: GameDate,
+    },
+    ImprovingRelations {
+        target: String,
+    },
+    FabricatingClaim {
+        target_country: String,
+        province: u32,
+        started_on: GameDate,
+        completes_on: GameDate,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +74,14 @@ impl Default for DiplomatPool {
 impl DiplomatPool {
     pub fn tasks(&self) -> &[DiplomatTask] {
         &self.tasks
+    }
+
+    pub(crate) fn available_slot(&self, date: GameDate) -> Option<usize> {
+        self.tasks.iter().position(|task| match task {
+            DiplomatTask::Idle => true,
+            DiplomatTask::Returning { arrives_on } => *arrives_on <= date,
+            _ => false,
+        })
     }
 
     pub(crate) fn assign(&mut self, index: usize, task: DiplomatTask) {
@@ -107,9 +127,28 @@ pub struct DiplomacyState {
     pub(crate) diplomats: BTreeMap<String, DiplomatPool>,
     pub(crate) historical_friends: BTreeSet<Pair>,
     pub(crate) historical_rivals: BTreeSet<Pair>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) claims: BTreeMap<String, BTreeSet<u32>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) coalitions: BTreeMap<String, BTreeSet<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) claims_due: BTreeMap<GameDate, BTreeSet<(String, usize)>>,
 }
 
 impl DiplomacyState {
+    pub fn claims(&self, country: &str) -> Option<&BTreeSet<u32>> {
+        self.claims.get(country)
+    }
+
+    pub fn has_claim(&self, country: &str, province: u32) -> bool {
+        self.claims(country)
+            .is_some_and(|claims| claims.contains(&province))
+    }
+
+    pub fn coalition_members(&self, target: &str) -> Option<&BTreeSet<String>> {
+        self.coalitions.get(target)
+    }
+
     pub fn add_alliance(&mut self, left: &str, right: &str) {
         self.alliances.insert(alliance_key(left, right));
     }
@@ -296,10 +335,24 @@ pub struct DiplomaticQuote {
     pub error_code: Option<&'static str>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DiplomacyError {
+    #[error(transparent)]
+    WarAction(crate::WarActionError),
+    #[error(transparent)]
+    PeaceNegotiation(crate::PeaceNegotiationError),
     #[error("unknown country")]
     UnknownCountry,
+    #[error("claim target must be a foreign bordering province")]
+    InvalidClaimTarget,
+    #[error("the country already has or is fabricating that claim")]
+    DuplicateClaim,
+    #[error("country does not qualify for this coalition")]
+    CoalitionIneligible,
+    #[error("country already belongs to this coalition")]
+    AlreadyInCoalition,
+    #[error("country does not belong to this coalition")]
+    NotInCoalition,
     #[error("cannot perform a diplomatic action with the same country")]
     SameCountry,
     #[error("no diplomat is available")]
@@ -329,9 +382,16 @@ pub enum DiplomacyError {
 }
 
 impl DiplomacyError {
-    pub fn error_code(self) -> &'static str {
+    pub fn error_code(&self) -> &'static str {
         match self {
+            Self::WarAction(error) => error.error_code(),
+            Self::PeaceNegotiation(error) => error.error_code(),
             Self::UnknownCountry => "diplomacy_unknown_country",
+            Self::InvalidClaimTarget => "diplomacy_invalid_claim_target",
+            Self::DuplicateClaim => "diplomacy_duplicate_claim",
+            Self::CoalitionIneligible => "diplomacy_coalition_ineligible",
+            Self::AlreadyInCoalition => "diplomacy_already_in_coalition",
+            Self::NotInCoalition => "diplomacy_not_in_coalition",
             Self::SameCountry => "diplomacy_same_country",
             Self::NoDiplomat => "diplomacy_no_diplomat",
             Self::ReturnDateOutOfRange => "diplomacy_return_date_out_of_range",

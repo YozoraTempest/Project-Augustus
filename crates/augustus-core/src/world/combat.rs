@@ -609,18 +609,30 @@ impl World {
     fn arrival_pair(&self, province: u32, arriver: u32) -> Option<(Vec<u32>, Vec<u32>)> {
         let country = self.armies().get(&arriver)?.country.clone();
         let present = self.present_armies(province);
-        let mut defenders: Vec<u32> = present
-            .iter()
-            .copied()
-            .filter(|&id| id != arriver && self.at_war(&country, &self.armies()[&id].country))
-            .collect();
-        let mut attackers: Vec<u32> = present
-            .iter()
-            .copied()
-            .filter(|&id| self.armies()[&id].country == country)
-            .collect();
-        if !attackers.contains(&arriver) && self.armies().contains_key(&arriver) {
-            attackers.push(arriver);
+        let mut attackers = vec![arriver];
+        let mut defenders = Vec::new();
+        for &id in &present {
+            let candidate = &self.armies()[&id].country;
+            if self.at_war(&country, candidate)
+                && defenders
+                    .iter()
+                    .all(|id| !self.at_war(candidate, &self.armies()[id].country))
+            {
+                defenders.push(id);
+            }
+        }
+        for id in present.into_iter().filter(|id| *id != arriver) {
+            let candidate = &self.armies()[&id].country;
+            if self.same_war_side(candidate, &country)
+                && defenders
+                    .iter()
+                    .all(|id| self.at_war(candidate, &self.armies()[id].country))
+                && attackers
+                    .iter()
+                    .all(|id| !self.at_war(candidate, &self.armies()[id].country))
+            {
+                attackers.push(id);
+            }
         }
         if defenders.is_empty() || attackers.is_empty() {
             return None;
@@ -745,9 +757,15 @@ impl World {
                         .is_some_and(|army| self.at_war(country, &army.country))
                 })
         };
+        let no_hostiles = |side: usize| {
+            battle
+                .side_armies(side)
+                .iter()
+                .all(|id| !self.at_war(country, &self.armies()[id].country))
+        };
         match (hostile_all(0), hostile_all(1)) {
-            (true, false) => Some(1),
-            (false, true) => Some(0),
+            (true, false) if no_hostiles(1) => Some(1),
+            (false, true) if no_hostiles(0) => Some(0),
             _ => None,
         }
     }
@@ -1711,15 +1729,8 @@ impl World {
         controller == country || self.same_war_side(country, &controller)
     }
 
-    /// 双边战争里两个不同国家不会站在同一侧。
     pub(super) fn same_war_side(&self, left: &str, right: &str) -> bool {
-        if left == right {
-            return true;
-        }
-        self.war_state.active.values().any(|war| {
-            (left == war.attacker() && right == war.attacker())
-                || (left == war.defender() && right == war.defender())
-        })
+        left == right || self.war_allies(left, right)
     }
 
     fn adjacent_retreat_destination(
@@ -1841,7 +1852,7 @@ impl World {
         }
     }
 
-    fn remove_from_battle(&mut self, battle_id: u32, army_id: u32) {
+    pub(super) fn remove_from_battle(&mut self, battle_id: u32, army_id: u32) {
         if let Some(battle) = self.military.battles.get_mut(&battle_id) {
             for side in 0..2 {
                 battle.side_mut(side).armies.retain(|id| *id != army_id);

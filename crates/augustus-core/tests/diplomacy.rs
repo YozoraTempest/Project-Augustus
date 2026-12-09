@@ -3,11 +3,12 @@
 use std::collections::BTreeMap;
 
 use augustus_core::{
-    AcceptanceFactor, CombatRules, Command, CommandError, Country, Development, DiplomacyError,
-    DiplomacyState, DiplomatTask, DiplomaticAction, DirtyDomains, EventKind, EventSink, EventType,
-    GameDate, LandConnection, ManpowerRules, MilitaryRules, Money, OpinionModifier,
-    OpinionModifierKind, PoliticsRules, Province, ProvinceKind, SAVE_SCHEMA_VERSION, SaveCodec,
-    SaveEnvelope, SavedGame, Simulation, SubjectKind, World,
+    AcceptanceFactor, CasusBelli, CombatRules, Command, CommandError, Country, Development,
+    DiplomacyError, DiplomacyState, DiplomatTask, DiplomaticAction, DirtyDomains, EventKind,
+    EventSink, EventType, GameDate, LandConnection, ManpowerRules, MilitaryRules, Money,
+    OpinionModifier, OpinionModifierKind, PoliticsRules, Province, ProvinceKind,
+    SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, SubjectKind, WarError,
+    WarRole, WarSide, World,
 };
 
 const TAGS: [&str; 7] = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG"];
@@ -45,7 +46,11 @@ fn world_with_interior(diplomacy: DiplomacyState, armies: bool, add_interior: bo
         })
         .collect();
     if add_interior {
-        let interior = provinces[&2].clone();
+        let mut interior = provinces[&2].clone();
+        interior.cores.insert("AAA".into());
+        interior.map_region = Some(1);
+        interior.religion = Some("shared".into());
+        provinces.get_mut(&7).unwrap().map_region = Some(1);
         provinces.insert(8, interior);
     }
     let active = 1..=if add_interior { 8 } else { 7 };
@@ -1107,4 +1112,740 @@ fn monthly_tribute_keeps_army_strength_scoped_to_each_overlord() {
     assert_eq!(settlement("CCC").vassal_fee, Money::ZERO);
     assert_eq!(settlement("DDD").vassal_income, Money::ZERO);
     assert_eq!(settlement("EEE").vassal_fee, Money::ZERO);
+}
+
+mod multilateral_war {
+    use super::*;
+    use augustus_core::{PeaceNegotiationError, WarActionError, WarParticipant};
+
+    fn declare(attacker: &str, defender: &str, cb: Option<CasusBelli>, allies: &[&str]) -> Command {
+        Command::DeclareWarWithOptions {
+            attacker: attacker.into(),
+            defender: defender.into(),
+            cb,
+            call_allies: allies.iter().map(|ally| (*ally).into()).collect(),
+        }
+    }
+
+    fn fabricate(target: &str, province: u32) -> Command {
+        Command::FabricateClaim {
+            country: "AAA".into(),
+            target: target.into(),
+            province,
+        }
+    }
+
+    fn call(war_id: u32, caller: &str, ally: &str) -> Command {
+        Command::CallToArms {
+            war_id,
+            caller: caller.into(),
+            ally: ally.into(),
+        }
+    }
+
+    fn join(country: &str, target: &str) -> Command {
+        Command::JoinCoalition {
+            country: country.into(),
+            target: target.into(),
+        }
+    }
+
+    fn setup_allies() -> DiplomacyState {
+        let mut diplomacy = DiplomacyState::default();
+        diplomacy.add_alliance("AAA", "CCC");
+        diplomacy.add_alliance("BBB", "DDD");
+        diplomacy
+    }
+
+    fn coalition_state() -> DiplomacyState {
+        let mut diplomacy = DiplomacyState::default();
+        for member in ["BBB", "CCC", "DDD", "EEE"] {
+            diplomacy.add_opinion_modifier(
+                member,
+                "AAA",
+                OpinionModifier {
+                    kind: OpinionModifierKind::AggressiveExpansion,
+                    value_milli: -50_000,
+                    yearly_decay_milli: 2_000,
+                    max_abs_milli: 1_000_000,
+                },
+            );
+        }
+        diplomacy
+    }
+
+    fn coalition_world() -> World {
+        let mut world = world_with(coalition_state(), false);
+        for member in ["BBB", "CCC", "DDD", "EEE"] {
+            world.execute(join(member, "AAA"), opening()).unwrap();
+        }
+        world
+    }
+
+    fn war_id(world: &World) -> u32 {
+        world.war_between("AAA", "BBB").unwrap().id()
+    }
+
+    fn restore(
+        world: &World,
+        simulation: &Simulation,
+        starting_world: &World,
+    ) -> augustus_core::RestoredGame {
+        let bytes = SaveCodec::encode_json(&save(world, simulation)).unwrap();
+        SaveCodec::decode_json(&bytes)
+            .unwrap()
+            .game
+            .restore(starting_world)
+            .unwrap()
+    }
+
+    #[test]
+    fn claim_completes_on_day_180_and_frees_the_diplomat() {
+        let mut world = world();
+        let mut sim = Simulation::new(opening());
+        let mut sink = EventSink::default();
+        world.execute(fabricate("BBB", 2), opening()).unwrap();
+        let due = opening().checked_add_days(180).unwrap();
+        assert!(
+            matches!(world.diplomacy().diplomat_pool("AAA").tasks()[0], DiplomatTask::FabricatingClaim { completes_on, .. } if completes_on == due)
+        );
+        advance(&mut sim, &mut world, 179);
+        assert!(!world.diplomacy().has_claim("AAA", 2));
+        sim.advance_days_with_events(&mut world, 1, None, Some(&mut sink));
+        assert!(world.diplomacy().has_claim("AAA", 2));
+        assert_eq!(
+            world.diplomacy().diplomat_pool("AAA").tasks()[0],
+            DiplomatTask::Idle
+        );
+        assert_eq!(
+            sink.query(0, Some("AAA"), Some(EventType::ClaimFabricated))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn claim_requires_owned_neighbor() {
+        assert_eq!(
+            world().execute(fabricate("CCC", 3), opening()),
+            Err(DiplomacyError::InvalidClaimTarget.into())
+        );
+    }
+
+    #[test]
+    fn claim_requires_correct_target_owner() {
+        assert_eq!(
+            world().execute(fabricate("CCC", 2), opening()),
+            Err(DiplomacyError::InvalidClaimTarget.into())
+        );
+    }
+
+    #[test]
+    fn claim_rejects_duplicate_pending_orders() {
+        let mut world = world();
+        world.execute(fabricate("BBB", 2), opening()).unwrap();
+        assert_eq!(
+            world.execute(fabricate("BBB", 2), opening()),
+            Err(DiplomacyError::DuplicateClaim.into())
+        );
+    }
+
+    #[test]
+    fn claim_rejects_an_already_held_claim() {
+        let mut world = world();
+        let mut sim = Simulation::new(opening());
+        world.execute(fabricate("BBB", 2), opening()).unwrap();
+        advance(&mut sim, &mut world, 180);
+        assert_eq!(
+            world.execute(fabricate("BBB", 2), sim.clock().date()),
+            Err(DiplomacyError::DuplicateClaim.into())
+        );
+    }
+
+    #[test]
+    fn claim_needs_an_idle_diplomat() {
+        let mut world = world();
+        improve(&mut world, "CCC");
+        improve(&mut world, "DDD");
+        assert_eq!(
+            world.execute(fabricate("BBB", 2), opening()),
+            Err(DiplomacyError::NoDiplomat.into())
+        );
+    }
+
+    #[test]
+    fn recalling_claim_cancels_completion() {
+        let mut world = world();
+        let mut sim = Simulation::new(opening());
+        world.execute(fabricate("BBB", 2), opening()).unwrap();
+        world
+            .execute(
+                Command::RecallDiplomat {
+                    actor: "AAA".into(),
+                    target: "BBB".into(),
+                },
+                opening(),
+            )
+            .unwrap();
+        advance(&mut sim, &mut world, 181);
+        assert!(!world.diplomacy().has_claim("AAA", 2));
+    }
+
+    #[test]
+    fn pending_claim_survives_v2_roundtrip_and_finishes() {
+        let opening_world = world();
+        let mut ongoing = opening_world.clone();
+        let mut sim = Simulation::new(opening());
+        ongoing.execute(fabricate("BBB", 2), opening()).unwrap();
+        advance(&mut sim, &mut ongoing, 179);
+        let mut reloaded = restore(&ongoing, &sim, &opening_world);
+        advance(&mut reloaded.simulation, &mut reloaded.world, 1);
+        assert!(reloaded.world.diplomacy().has_claim("AAA", 2));
+    }
+
+    #[test]
+    fn no_cb_costs_two_stability_and_twenty_expansion() {
+        let mut world = world();
+        let mut sink = EventSink::default();
+        world
+            .execute_with_events(
+                declare("AAA", "BBB", Some(CasusBelli::NoCb), &[]),
+                opening(),
+                Some(&mut sink),
+            )
+            .unwrap();
+        assert_eq!(world.country("AAA").unwrap().stability, -2);
+        assert_eq!(world.aggressive_expansion_milli("BBB", "AAA"), 20_000);
+        assert_eq!(
+            sink.query(0, Some("AAA"), Some(EventType::StabilityChanged))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn no_cb_respects_stability_floor() {
+        let mut world = world();
+        world
+            .execute(declare("AAA", "BBB", None, &[]), opening())
+            .unwrap();
+        world
+            .execute(declare("AAA", "DDD", None, &[]), opening())
+            .unwrap();
+        assert_eq!(world.country("AAA").unwrap().stability, -3);
+    }
+
+    #[test]
+    fn explicit_unavailable_cb_leaves_state_untouched() {
+        let mut world = world();
+        let before = world.diplomacy().clone();
+        assert_eq!(
+            world.execute(
+                declare(
+                    "AAA",
+                    "BBB",
+                    Some(CasusBelli::Conquest { province: 2 }),
+                    &[]
+                ),
+                opening()
+            ),
+            Err(WarActionError::UnavailableCasusBelli.into())
+        );
+        assert_eq!(world.diplomacy(), &before);
+        assert!(world.wars_of("AAA").next().is_none());
+        assert_eq!(world.country("AAA").unwrap().stability, 0);
+    }
+
+    #[test]
+    fn finished_claim_unlocks_automatic_conquest_and_ae_discount() {
+        let mut world = world();
+        let mut sim = Simulation::new(opening());
+        world.execute(fabricate("BBB", 2), opening()).unwrap();
+        advance(&mut sim, &mut world, 180);
+        assert_eq!(
+            world.available_casus_belli("AAA", "BBB"),
+            vec![CasusBelli::Conquest { province: 2 }, CasusBelli::NoCb]
+        );
+        world
+            .execute(declare("AAA", "BBB", None, &[]), sim.clock().date())
+            .unwrap();
+        assert_eq!(
+            world.war(war_id(&world)).unwrap().casus_belli(),
+            CasusBelli::Conquest { province: 2 }
+        );
+        assert_eq!(world.country("AAA").unwrap().stability, 0);
+        assert_eq!(
+            world
+                .quote_peace("AAA", "BBB", &[2], sim.clock().date())
+                .unwrap()
+                .ae_impacts["BBB"],
+            4_050
+        );
+    }
+
+    #[test]
+    fn reconquest_requires_core_and_discounts_ceded_core() {
+        let mut world = world_with_interior(DiplomacyState::default(), false, true);
+        assert_eq!(
+            world.available_casus_belli("AAA", "BBB"),
+            vec![CasusBelli::Reconquest { province: 8 }, CasusBelli::NoCb]
+        );
+        world
+            .execute(
+                declare(
+                    "AAA",
+                    "BBB",
+                    Some(CasusBelli::Reconquest { province: 8 }),
+                    &[],
+                ),
+                opening(),
+            )
+            .unwrap();
+        let offer = world.quote_peace("AAA", "BBB", &[8], opening()).unwrap();
+        assert_eq!(offer.ae_impacts["BBB"], 1_350);
+        assert_eq!(offer.cost_milli, 5_940);
+        assert_eq!(world.country("AAA").unwrap().stability, 0);
+    }
+
+    #[test]
+    fn both_leaders_subjects_join_with_roles_and_events() {
+        let mut diplomacy = DiplomacyState::default();
+        diplomacy.add_subject("AAA", "CCC", SubjectKind::Vassal);
+        diplomacy.add_subject("BBB", "DDD", SubjectKind::March);
+        let mut world = world_with(diplomacy, false);
+        let mut sink = EventSink::default();
+        world
+            .execute_with_events(declare("AAA", "BBB", None, &[]), opening(), Some(&mut sink))
+            .unwrap();
+        let id = war_id(&world);
+        let war = world.war(id).unwrap();
+        assert_eq!(world.war_leader(id, WarSide::Attacker), Some("AAA"));
+        assert_eq!(world.war_leader(id, WarSide::Defender), Some("BBB"));
+        assert_eq!(
+            war.attackers()["CCC"],
+            WarParticipant {
+                role: WarRole::Subject,
+                joined_on: opening(),
+                overlord: Some("AAA".into())
+            }
+        );
+        assert_eq!(war.defenders()["DDD"].role, WarRole::Subject);
+        assert!(world.at_war("CCC", "DDD"));
+        assert_eq!(sink.query(0, None, Some(EventType::WarJoined)).count(), 2);
+    }
+
+    #[test]
+    fn defender_calls_allies_but_attacker_only_calls_selected_allies() {
+        let mut world = world_with(setup_allies(), false);
+        world
+            .execute(declare("AAA", "BBB", None, &[]), opening())
+            .unwrap();
+        let war = world.war(war_id(&world)).unwrap();
+        assert!(!war.attackers().contains_key("CCC"));
+        assert_eq!(war.defenders()["DDD"].role, WarRole::Ally);
+    }
+
+    #[test]
+    fn offensive_explicit_call_joins_once_and_preserves_alliance() {
+        let mut world = world_with(setup_allies(), false);
+        let mut sink = EventSink::default();
+        world
+            .execute_with_events(
+                declare("AAA", "BBB", None, &["CCC", "CCC"]),
+                opening(),
+                Some(&mut sink),
+            )
+            .unwrap();
+        assert!(world.war_allies("AAA", "CCC"));
+        assert!(world.diplomacy().allied("AAA", "CCC"));
+        assert_eq!(
+            sink.query(0, Some("CCC"), Some(EventType::WarJoined))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn defensive_refusal_breaks_alliance_and_reduces_opinion() {
+        let mut diplomacy = setup_allies();
+        diplomacy.add_opinion_modifier("DDD", "BBB", modifier(-180_000, 0, 200_000));
+        let mut world = world_with(diplomacy, false);
+        let before = world.opinion_milli("BBB", "DDD").unwrap();
+        let mut sink = EventSink::default();
+        world
+            .execute_with_events(declare("AAA", "BBB", None, &[]), opening(), Some(&mut sink))
+            .unwrap();
+        assert!(!world.diplomacy().allied("BBB", "DDD"));
+        assert_eq!(world.opinion_milli("BBB", "DDD"), Some(before - 100_000));
+        assert!(!world.at_war("AAA", "DDD"));
+        assert_eq!(
+            sink.query(0, Some("DDD"), Some(EventType::AllianceBroken))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn offensive_refusal_preserves_alliance() {
+        let mut diplomacy = setup_allies();
+        diplomacy.add_opinion_modifier("CCC", "AAA", modifier(-180_000, 0, 200_000));
+        let mut world = world_with(diplomacy, false);
+        world
+            .execute(declare("AAA", "BBB", None, &["CCC"]), opening())
+            .unwrap();
+        assert!(world.diplomacy().allied("AAA", "CCC"));
+        assert!(!world.at_war("CCC", "BBB"));
+    }
+
+    #[test]
+    fn late_call_reports_join_date_and_enemy_for_all_opponents() {
+        let mut world = world_with(setup_allies(), false);
+        world
+            .execute(declare("AAA", "BBB", None, &[]), opening())
+            .unwrap();
+        let id = war_id(&world);
+        let date = opening().checked_add_days(7).unwrap();
+        assert!(world.quote_call_to_arms(id, "AAA", "CCC", date).accepted);
+        world.execute(call(id, "AAA", "CCC"), date).unwrap();
+        assert_eq!(world.war(id).unwrap().attackers()["CCC"].joined_on, date);
+        assert!(world.at_war("CCC", "BBB") && world.at_war("CCC", "DDD"));
+    }
+
+    #[test]
+    fn late_call_requires_leader_and_an_unjoined_ally() {
+        let mut world = world_with(setup_allies(), false);
+        world
+            .execute(declare("AAA", "BBB", None, &["CCC"]), opening())
+            .unwrap();
+        let id = war_id(&world);
+        assert_eq!(
+            world.execute(call(id, "CCC", "EEE"), opening()),
+            Err(WarActionError::NotWarLeader.into())
+        );
+        assert_eq!(
+            world.execute(call(id, "AAA", "CCC"), opening()),
+            Err(WarActionError::AlreadyParticipating.into())
+        );
+        assert_eq!(
+            world.execute(call(id, "AAA", "EEE"), opening()),
+            Err(WarActionError::ParticipationConflict.into())
+        );
+    }
+
+    #[test]
+    fn same_side_and_enemy_pairs_cannot_start_another_war() {
+        let mut world = world_with(setup_allies(), false);
+        world
+            .execute(declare("AAA", "BBB", None, &["CCC"]), opening())
+            .unwrap();
+        assert_eq!(
+            world.execute(declare("BBB", "DDD", None, &[]), opening()),
+            Err(WarActionError::FriendlyTarget.into())
+        );
+        assert_eq!(
+            world.execute(declare("CCC", "DDD", None, &[]), opening()),
+            Err(WarError::AlreadyAtWar.into())
+        );
+    }
+
+    #[test]
+    fn late_call_cannot_create_a_second_enemy_pair() {
+        let mut world = world_with(setup_allies(), false);
+        world.declare_war("CCC", "BBB", opening()).unwrap();
+        world
+            .execute(declare("AAA", "BBB", None, &[]), opening())
+            .unwrap();
+        let id = war_id(&world);
+        assert_eq!(
+            world.execute(call(id, "AAA", "CCC"), opening()),
+            Err(WarActionError::ParticipationConflict.into())
+        );
+    }
+
+    #[test]
+    fn war_allies_give_passage_without_a_bilateral_alliance() {
+        let mut diplomacy = setup_allies();
+        diplomacy.add_alliance("BBB", "EEE");
+        let mut world = world_with(diplomacy, false);
+        assert!(!world.can_enter("DDD", 5));
+        world
+            .execute(declare("AAA", "BBB", None, &[]), opening())
+            .unwrap();
+        assert!(world.war_allies("DDD", "EEE"));
+        assert!(world.can_enter("DDD", 5));
+    }
+
+    #[test]
+    fn active_multilateral_war_roundtrips_with_all_roles_and_sides() {
+        let opening_world = world_with(setup_allies(), false);
+        let mut world = opening_world.clone();
+        world
+            .execute(declare("AAA", "BBB", None, &["CCC"]), opening())
+            .unwrap();
+        let restored = restore(&world, &Simulation::new(opening()), &opening_world).world;
+        assert_eq!(restored.war(war_id(&world)), world.war(war_id(&world)));
+        assert!(restored.war_allies("AAA", "CCC") && restored.at_war("CCC", "DDD"));
+    }
+
+    #[test]
+    fn coalition_requires_four_members_and_directed_ae() {
+        let mut world = world_with(coalition_state(), false);
+        assert_eq!(
+            world.execute(join("AAA", "BBB"), opening()),
+            Err(DiplomacyError::CoalitionIneligible.into())
+        );
+        for member in ["BBB", "CCC", "DDD"] {
+            world.execute(join(member, "AAA"), opening()).unwrap();
+        }
+        assert!(
+            !world
+                .available_casus_belli("BBB", "AAA")
+                .contains(&CasusBelli::Coalition)
+        );
+        world.execute(join("EEE", "AAA"), opening()).unwrap();
+        assert!(
+            world
+                .available_casus_belli("BBB", "AAA")
+                .contains(&CasusBelli::Coalition)
+        );
+    }
+
+    #[test]
+    fn coalition_attack_calls_all_members_without_stability_penalty() {
+        let mut world = coalition_world();
+        world
+            .execute(
+                declare("BBB", "AAA", Some(CasusBelli::Coalition), &[]),
+                opening(),
+            )
+            .unwrap();
+        let war = world.war(war_id(&world)).unwrap();
+        assert_eq!(war.attackers().len(), 4);
+        assert_eq!(war.attackers()["EEE"].role, WarRole::CoBelligerent);
+        assert!(war.is_coalition_war());
+        assert_eq!(world.country("BBB").unwrap().stability, 0);
+    }
+
+    #[test]
+    fn attacking_coalition_member_calls_defenders_even_under_no_cb() {
+        let mut world = coalition_world();
+        world
+            .execute(
+                declare("AAA", "BBB", Some(CasusBelli::NoCb), &[]),
+                opening(),
+            )
+            .unwrap();
+        let war = world.war(war_id(&world)).unwrap();
+        assert_eq!(war.defenders().len(), 4);
+        assert_eq!(
+            world.quote_peace_treaty("AAA", "CCC", &[], 0, opening()),
+            Err(PeaceNegotiationError::CoalitionSeparatePeace)
+        );
+    }
+
+    #[test]
+    fn leaving_coalition_removes_cb_and_emits_event() {
+        let mut world = coalition_world();
+        let mut sink = EventSink::default();
+        world
+            .execute_with_events(
+                Command::LeaveCoalition {
+                    country: "EEE".into(),
+                    target: "AAA".into(),
+                },
+                opening(),
+                Some(&mut sink),
+            )
+            .unwrap();
+        assert!(world.active_coalition("AAA").is_none());
+        assert_eq!(
+            sink.query(0, Some("AAA"), Some(EventType::CoalitionLeft))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn coalition_automatically_exits_after_yearly_ae_decay() {
+        let mut world = coalition_world();
+        let mut sim = Simulation::new(opening());
+        advance(&mut sim, &mut world, 365 * 10);
+        assert_eq!(world.aggressive_expansion_milli("BBB", "AAA"), 30_000);
+        assert!(world.active_coalition("AAA").is_some());
+        advance(&mut sim, &mut world, 365);
+        assert!(world.active_coalition("AAA").is_none());
+    }
+
+    #[test]
+    fn separate_peace_removes_ally_and_its_subject_with_truces() {
+        let mut diplomacy = setup_allies();
+        diplomacy.add_subject("DDD", "EEE", SubjectKind::PersonalUnion);
+        let mut world = world_with(diplomacy, false);
+        world
+            .execute(declare("AAA", "BBB", None, &["CCC"]), opening())
+            .unwrap();
+        let id = war_id(&world);
+        assert_eq!(
+            world.quote_peace_treaty("AAA", "EEE", &[], 0, opening()),
+            Err(PeaceNegotiationError::SubjectSeparatePeace)
+        );
+        let mut sink = EventSink::default();
+        world
+            .execute_with_events(
+                Command::MakePeace {
+                    proposer: "AAA".into(),
+                    target: "DDD".into(),
+                    provinces: vec![],
+                },
+                opening(),
+                Some(&mut sink),
+            )
+            .unwrap();
+        assert!(world.war(id).unwrap().defenders().contains_key("BBB"));
+        assert!(world.at_war("CCC", "BBB"));
+        assert!(!world.at_war("AAA", "DDD"));
+        assert!(world.truce_between("CCC", "EEE").is_some());
+        assert_eq!(
+            sink.query(0, Some("AAA"), Some(EventType::SeparatePeaceSigned))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn leaders_peace_ends_war_between_every_opposing_pair() {
+        let mut world = world_with(setup_allies(), false);
+        world
+            .execute(declare("AAA", "BBB", None, &["CCC"]), opening())
+            .unwrap();
+        let id = war_id(&world);
+        world.make_peace("BBB", "AAA", &[], opening()).unwrap();
+        assert!(world.war(id).is_none());
+        assert!(world.wars_of("CCC").next().is_none());
+        assert!(world.truce_between("CCC", "DDD").is_some());
+    }
+
+    #[test]
+    fn ae_quote_falls_with_distance_and_excludes_countries_beyond_three_hops() {
+        let mut world = world();
+        world
+            .execute(declare("AAA", "BBB", None, &[]), opening())
+            .unwrap();
+        let quote = world.quote_peace("AAA", "BBB", &[2], opening()).unwrap();
+        assert_eq!(quote.ae_impacts["BBB"], 8_100);
+        assert_eq!(quote.ae_impacts["CCC"], 6_075);
+        assert_eq!(quote.ae_impacts["DDD"], 4_050);
+        assert_eq!(quote.ae_impacts["EEE"], 2_025);
+        assert!(!quote.ae_impacts.contains_key("FFF"));
+    }
+
+    #[test]
+    fn allied_armies_join_same_battle_side() {
+        let mut world = world_with(setup_allies(), true);
+        let mut sim = Simulation::new(opening());
+        let a = army_of(&world, "AAA");
+        let c = army_of(&world, "CCC");
+        world
+            .execute(declare("AAA", "BBB", None, &["CCC"]), opening())
+            .unwrap();
+        order_march(&mut world, "AAA", a, 2, opening());
+        order_march(&mut world, "CCC", c, 2, opening());
+        for _ in 0..20 {
+            advance(&mut sim, &mut world, 1);
+            if let Some(battle) = world.battle_in_province(2) {
+                assert!((0..2).any(|side| battle.side_armies(side).contains(&a)
+                    && battle.side_armies(side).contains(&c)));
+                return;
+            }
+        }
+        panic!("armies did not meet in province 2");
+    }
+
+    #[test]
+    fn same_region_gets_ae_at_long_range_with_religion_adjustment() {
+        let mut world = world_with_interior(DiplomacyState::default(), false, true);
+        world
+            .execute(
+                declare(
+                    "AAA",
+                    "BBB",
+                    Some(CasusBelli::Reconquest { province: 8 }),
+                    &[],
+                ),
+                opening(),
+            )
+            .unwrap();
+        let quote = world.quote_peace("AAA", "BBB", &[8], opening()).unwrap();
+        assert_eq!(quote.ae_impacts["CCC"], 843);
+        assert_eq!(quote.ae_impacts["GGG"], 506);
+        assert!(!quote.ae_impacts.contains_key("FFF"));
+    }
+
+    fn occupy_as_partner(subject: bool) -> World {
+        let mut diplomacy = DiplomacyState::default();
+        if subject {
+            diplomacy.add_subject("AAA", "CCC", SubjectKind::Vassal);
+        } else {
+            diplomacy.add_alliance("AAA", "CCC");
+        }
+        let mut world = world_with_interior(diplomacy, true, true);
+        let mut sim = Simulation::new(opening());
+        let enemy = army_of(&world, "BBB");
+        world
+            .execute(
+                Command::DisbandArmy {
+                    country: "BBB".into(),
+                    army_id: enemy,
+                },
+                opening(),
+            )
+            .unwrap();
+        let c = army_of(&world, "CCC");
+        world
+            .execute(declare("AAA", "BBB", None, &["CCC"]), opening())
+            .unwrap();
+        order_march(&mut world, "CCC", c, 8, opening());
+        advance(&mut sim, &mut world, 115);
+        world
+    }
+
+    #[test]
+    fn an_ally_occupies_land_in_its_own_name() {
+        let world = occupy_as_partner(false);
+        assert_eq!(
+            world.province(8).unwrap().controller.as_deref(),
+            Some("CCC")
+        );
+        let quote = world.quote_peace("AAA", "BBB", &[8], opening()).unwrap();
+        assert!(quote.accepted);
+        assert!(quote.demands[0].controlled_by_offerer);
+    }
+
+    #[test]
+    fn a_subject_occupies_land_for_its_overlord() {
+        let world = occupy_as_partner(true);
+        assert_eq!(
+            world.province(8).unwrap().controller.as_deref(),
+            Some("AAA")
+        );
+    }
+
+    #[test]
+    fn leaders_peace_clears_ally_occupations_and_applies_the_quoted_ae() {
+        let mut world = occupy_as_partner(false);
+        let date = opening().checked_add_days(115).unwrap();
+        let quote = world.quote_peace("AAA", "BBB", &[8], date).unwrap();
+        let previous = world.aggressive_expansion_milli("BBB", "AAA");
+        world.make_peace("AAA", "BBB", &[8], date).unwrap();
+        assert_eq!(world.province(8).unwrap().owner.as_deref(), Some("AAA"));
+        assert_eq!(
+            world.province(8).unwrap().controller.as_deref(),
+            Some("AAA")
+        );
+        assert_eq!(
+            world.aggressive_expansion_milli("BBB", "AAA"),
+            previous + quote.ae_impacts["BBB"]
+        );
+        assert!(world.truce_between("CCC", "BBB").is_some());
+    }
 }

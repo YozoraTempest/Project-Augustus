@@ -3,8 +3,8 @@
 use crate::events::{EventKind, EventSink, emit};
 use crate::{
     ArmyOrganizationError, AutonomyAction, ConstructionError, DiplomacyError, DiplomaticAction,
-    EconomyError, GameDate, MovementError, PeaceError, PoliticsError, RecruitmentError, UnitKind,
-    WarError, World,
+    EconomyError, GameDate, MovementError, PeaceError, PeaceNegotiationError, PoliticsError,
+    RecruitmentError, UnitKind, WarActionError, WarError, World,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +103,30 @@ pub enum Command {
         attacker: String,
         defender: String,
     },
+    DeclareWarWithOptions {
+        attacker: String,
+        defender: String,
+        cb: Option<crate::CasusBelli>,
+        call_allies: Vec<String>,
+    },
+    FabricateClaim {
+        country: String,
+        target: String,
+        province: u32,
+    },
+    CallToArms {
+        war_id: u32,
+        caller: String,
+        ally: String,
+    },
+    JoinCoalition {
+        country: String,
+        target: String,
+    },
+    LeaveCoalition {
+        country: String,
+        target: String,
+    },
     SetFortMothballed {
         country: String,
         province: u32,
@@ -161,6 +185,24 @@ pub enum CommandError {
     Peace(#[from] PeaceError),
     #[error(transparent)]
     Economy(#[from] EconomyError),
+}
+
+impl From<WarActionError> for CommandError {
+    fn from(error: WarActionError) -> Self {
+        match error {
+            WarActionError::Declaration(error) => Self::War(error),
+            error => Self::Diplomacy(DiplomacyError::WarAction(error)),
+        }
+    }
+}
+
+impl From<PeaceNegotiationError> for CommandError {
+    fn from(error: PeaceNegotiationError) -> Self {
+        match error {
+            PeaceNegotiationError::Terms(error) => Self::Peace(error),
+            error => Self::Diplomacy(DiplomacyError::PeaceNegotiation(error)),
+        }
+    }
 }
 
 impl CommandError {
@@ -408,12 +450,40 @@ impl World {
                 if self.diplomacy().subject(&attacker).is_some() {
                     return Err(DiplomacyError::SubjectRestricted.into());
                 }
-                let war_id = self.declare_war(&attacker, &defender, date)?;
-                emit(sink, date, || EventKind::WarDeclared {
-                    war_id,
-                    attacker,
-                    defender,
-                });
+                self.start_war(&attacker, &defender, None, Vec::new(), date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::DeclareWarWithOptions {
+                attacker,
+                defender,
+                cb,
+                call_allies,
+            } => {
+                self.declare_war_order([&attacker, &defender], cb, call_allies, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::FabricateClaim {
+                country,
+                target,
+                province,
+            } => {
+                self.fabricate_claim(country, target, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CallToArms {
+                war_id,
+                caller,
+                ally,
+            } => {
+                self.call_to_arms(war_id, &caller, &ally, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::JoinCoalition { country, target } => {
+                self.join_coalition(country, target, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::LeaveCoalition { country, target } => {
+                self.leave_coalition(country, target, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SetFortMothballed {

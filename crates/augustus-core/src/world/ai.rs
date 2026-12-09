@@ -118,9 +118,9 @@ impl World {
     ) -> Vec<WarAiDecision> {
         let tags: BTreeSet<_> = self
             .war_state
-            .active
-            .values()
-            .flat_map(|war| [war.attacker(), war.defender()])
+            .by_country
+            .keys()
+            .map(String::as_str)
             .filter(|&tag| Some(tag) != player)
             .map(str::to_owned)
             .collect();
@@ -176,12 +176,9 @@ impl World {
     ) -> Vec<PeaceChoice> {
         let enemies: Vec<String> = self
             .wars_of(country)
-            .map(|war| {
-                if war.attacker() == country {
-                    war.defender().to_owned()
-                } else {
-                    war.attacker().to_owned()
-                }
+            .filter_map(|war| {
+                let side = war.side_of(country)?;
+                (war.leader(side) == country).then(|| war.leader(side.opposite()).to_owned())
             })
             .collect();
         let mut choices = Vec::new();
@@ -420,12 +417,10 @@ impl World {
         let old = self.military.war_plans.clone();
         let enemies: BTreeSet<_> = self
             .wars_of(country)
-            .map(|war| {
-                if war.attacker() == country {
-                    war.defender()
-                } else {
-                    war.attacker()
-                }
+            .flat_map(|war| {
+                war.participants(war.side_of(country).unwrap().opposite())
+                    .keys()
+                    .map(String::as_str)
             })
             .collect();
         let enemy_land: BTreeSet<_> = enemies
