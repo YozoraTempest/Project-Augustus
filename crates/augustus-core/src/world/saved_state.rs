@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     Country, DiplomacyState, DiplomatTask, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY,
-    MIN_STABILITY, Money, OpinionModifierKind, Province, ProvinceKind, SaveError, WorldError,
+    MIN_STABILITY, Money, OpinionModifierKind, Province, ProvinceKind, SaveError, UnitKind,
+    WorldError,
 };
 
 use super::World;
@@ -133,7 +134,7 @@ impl World {
 
     pub(crate) fn restore_state(
         &self,
-        countries: Vec<Country>,
+        mut countries: Vec<Country>,
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
     ) -> Result<Self, SaveError> {
@@ -211,6 +212,28 @@ impl World {
             province.terrain_supply = self.provinces[id].terrain_supply;
             province.terrain_defence = self.provinces[id].terrain_defence;
             province.terrain_building_slots = self.provinces[id].terrain_building_slots;
+        }
+        for country in &mut countries {
+            let Some(opening) = self.country_military(country.tag()) else {
+                continue;
+            };
+            let Some(saved) = country.military.as_mut() else {
+                continue;
+            };
+            // 旧档没有炮兵选择。只补同国、同兵种组和同科技档位下已解锁的配置。
+            if saved.artillery.is_none()
+                && saved.artillery_unit.is_empty()
+                && saved.level == opening.level
+                && saved.technology_group == opening.technology_group
+                && saved.unit_group == opening.unit_group
+                && let Some(artillery) = &opening.artillery
+            {
+                saved.select_unit(
+                    UnitKind::Artillery,
+                    &opening.artillery_unit,
+                    artillery.clone(),
+                );
+            }
         }
         let mut restored = Self::with_garrison_monuments(
             countries,
