@@ -2606,6 +2606,7 @@ mod tests {
             vec![link(1, 2), link(2, 3)],
         )
         .with_river_edges(std::collections::BTreeSet::from([(1, 2)]));
+        content.provinces.get_mut(&1).unwrap().terrain_defence = 2;
         content.countries.get_mut("BBB").unwrap().monarch_power.mil = 50;
         let mut scenario = content.clone();
         station(&mut scenario, 1, "AAA", 1, 3);
@@ -2683,17 +2684,56 @@ mod tests {
         }
         let battle = scenario.battle_in_province(1).unwrap();
         assert_eq!(battle.entry_from(), Some(2));
+        assert_eq!(battle.terrain_penalty, 2);
         assert!(battle.river_penalty);
         assert!(battle.side_armies(1).contains(&2));
         assert_eq!(
             encode(&scenario, &simulation),
             encode(&restored.world, &restored.simulation)
         );
-        let mut in_battle = SaveCodec::decode_json(&encode(&scenario, &simulation))
+        let current = encode(&scenario, &simulation);
+        let mut trial: serde_json::Value = serde_json::from_slice(&current).unwrap();
+        let mut legacy = trial.clone();
+        let military = legacy["game"]["military"].as_object_mut().unwrap();
+        for key in ["generals", "next_general_id", "general_random"] {
+            military.remove(key);
+        }
+        for army in military["armies"].as_object_mut().unwrap().values_mut() {
+            army.as_object_mut().unwrap().remove("general");
+        }
+        let legacy_battle = military["battles"]["1"].as_object_mut().unwrap();
+        for key in ["entry_from", "terrain_penalty", "river_penalty"] {
+            legacy_battle.remove(key);
+        }
+        let legacy = SaveCodec::decode_json(&serde_json::to_vec(&legacy).unwrap())
             .unwrap()
             .game
             .restore(&content)
             .unwrap();
+        assert_eq!(legacy.world.province(1).unwrap().terrain_defence, 2);
+        assert_eq!(
+            legacy.world.battle_in_province(1).unwrap().terrain_penalty,
+            0
+        );
+
+        let province = trial["game"]["provinces"]["1"].as_object_mut().unwrap();
+        assert!(!province.contains_key("terrain_defence"));
+        province.insert("terrain_defence".to_owned(), serde_json::json!(6));
+        let mut in_battle = SaveCodec::decode_json(&serde_json::to_vec(&trial).unwrap())
+            .unwrap()
+            .game
+            .restore(&content)
+            .unwrap();
+        assert_eq!(in_battle.world.province(1).unwrap().terrain_defence, 2);
+        assert_eq!(
+            in_battle
+                .world
+                .battle_in_province(1)
+                .unwrap()
+                .terrain_penalty,
+            2
+        );
+        assert_eq!(current, encode(&in_battle.world, &in_battle.simulation));
         assert_eq!(
             in_battle.world.battle_in_province(1).unwrap().entry_from(),
             Some(2)

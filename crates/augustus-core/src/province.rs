@@ -54,7 +54,8 @@ pub struct Province {
     /// 地形提供的补给加成来自地图内容，不随存档变化；读档时由当前内容重新填入。
     #[serde(skip)]
     pub terrain_supply: u32,
-    #[serde(default)]
+    /// 地形防御来自地图内容，读档时随当前地图恢复。
+    #[serde(skip)]
     pub terrain_defence: u32,
     /// 地形提供的建筑槽位，读档时随当前地图恢复。
     #[serde(skip)]

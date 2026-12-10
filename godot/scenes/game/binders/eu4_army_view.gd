@@ -367,7 +367,7 @@ func _refresh_leaders() -> void:
 	var recruit := _view.get_control_in(_leader_panel, "recruit_general") as Button
 	if recruit != null:
 		recruit.disabled = not options.get("can_recruit", false)
-		recruit.tooltip_text = options.get("recruit_reason", "") if recruit.disabled else "招募将领 · 50 军事点数"
+		recruit.tooltip_text = options.get("recruit_reason", "") if recruit.disabled else "招募将领 · %d 军事点数" % options.recruit_cost
 	var unassign := _view.get_control_in(_leader_panel, "noleader_button") as Button
 	if unassign != null:
 		unassign.disabled = not options.get("may_unassign", false)

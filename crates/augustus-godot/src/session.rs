@@ -1944,17 +1944,22 @@ impl AugustusSession {
             return options;
         };
         let state = world.state();
-        let quote = state.quote_general(country);
         let may_unassign = state.quote_general_assignment(country, id, None).is_ok();
-        options.set("can_recruit", quote.is_ok());
-        options.set(
-            "recruit_reason",
-            quote
-                .err()
-                .map(|error| error.to_string())
-                .unwrap_or_default()
-                .as_str(),
-        );
+        match state.quote_general(country) {
+            Ok(cost) => {
+                options.set("can_recruit", true);
+                options.set("recruit_cost", i64::from(cost));
+            }
+            Err(error) => {
+                let error = augustus_core::CommandError::from(error);
+                options.set("can_recruit", false);
+                options.set("recruit_code", error.error_code());
+                options.set(
+                    "recruit_reason",
+                    player_command(world, country, &CommandSubject::None, &error).as_str(),
+                );
+            }
+        }
         options.set("may_unassign", may_unassign);
         let mut rows = Array::<VarDictionary>::new();
         for (&general, leader) in state

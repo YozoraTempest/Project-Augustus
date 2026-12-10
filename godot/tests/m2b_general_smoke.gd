@@ -49,6 +49,10 @@ func _run() -> void:
 	if not army._leader_panel.visible or recruit.disabled or recruit.position.x != 413:
 		_finish("recruit control did not follow the authored position or quote")
 		return
+	var cost: int = army._leader_options.get("recruit_cost", 0)
+	if cost <= 0 or recruit.tooltip_text != "招募将领 · %d 军事点数" % cost:
+		_finish("recruit tooltip did not display the authoritative quote")
+		return
 	await process_frame
 	var click := InputEventMouseButton.new()
 	click.button_index = MOUSE_BUTTON_LEFT
@@ -61,6 +65,11 @@ func _run() -> void:
 	await _receipt(army)
 	if army._leader_options.get("generals", []).size() != 1 or not recruit.disabled:
 		_finish("click on the relocated recruit control did not spend MIL and add a general")
+		return
+	var rejected: Dictionary = await game.dispatch_command("recruit_general", {})
+	if rejected.ok or not recruit.tooltip_text.begins_with("军事点数不足") \
+			or recruit.tooltip_text != rejected.message or army._leader_options.get("recruit_code") != rejected.code:
+		_finish("unaffordable quote did not use the command's localized failure")
 		return
 	var row: Button = army._view.get_control("leader_entry_button")
 	row.pressed.emit()
