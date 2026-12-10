@@ -690,6 +690,48 @@ fn vassal_fee_and_income_equal_one_tenth_of_settled_monthly_tax() {
 }
 
 #[test]
+fn the_overlords_income_bonus_changes_both_sides_of_tribute() {
+    use augustus_core::{EconomyRules, ModifierKey, ModifierSource};
+
+    let mut diplomacy = seeds();
+    diplomacy.add_subject("AAA", "BBB", SubjectKind::Vassal);
+    let mut world = world_with(diplomacy, false).with_economy_rules(EconomyRules {
+        opening_income_modifiers: BTreeMap::from([(
+            "AAA".into(),
+            vec![(
+                ModifierKey::VassalIncome,
+                ModifierSource::GovernmentReform {
+                    id: "feudalism".into(),
+                },
+                250,
+            )],
+        )]),
+        ..EconomyRules::default()
+    });
+    let preview = world.country_monthly_budget("BBB").unwrap();
+    assert_eq!(preview.vassal_fee, preview.tax * Money::new(35, 2));
+    assert_eq!(
+        world.country_monthly_budget("AAA").unwrap().vassal_income,
+        preview.vassal_fee
+    );
+    assert_eq!(world.vassal_tribute_rate("CCC"), Some(Money::new(1, 1)));
+    advance(&mut Simulation::new(opening()), &mut world, 6);
+    let settled = |tag| {
+        world
+            .country(tag)
+            .unwrap()
+            .finances
+            .last_settlement()
+            .unwrap()
+    };
+    assert_eq!(
+        settled("BBB").vassal_fee,
+        settled("BBB").tax * Money::new(35, 2)
+    );
+    assert_eq!(settled("AAA").vassal_income, settled("BBB").vassal_fee);
+}
+
+#[test]
 fn marches_and_unions_get_passage_without_vassal_fees() {
     let mut diplomacy = seeds();
     diplomacy.add_subject("AAA", "BBB", SubjectKind::March);
@@ -1391,6 +1433,17 @@ mod multilateral_war {
     }
 
     #[test]
+    fn restored_claim_orders_with_invalid_dates_are_rejected() {
+        let mut world = world();
+        world.execute(fabricate("BBB", 2), opening()).unwrap();
+        let mut json = serde_json::to_value(save(&world, &Simulation::new(opening()))).unwrap();
+        json["game"]["diplomacy"]["diplomats"]["AAA"]["tasks"][0]["fabricating_claim"]["completes_on"] =
+            serde_json::json!(opening());
+        let decoded = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(decoded.game.restore(&world).is_err());
+    }
+
+    #[test]
     fn no_cb_costs_two_stability_and_twenty_expansion() {
         let mut world = world();
         let mut sink = EventSink::default();
@@ -1600,6 +1653,48 @@ mod multilateral_war {
         world.execute(call(id, "AAA", "CCC"), date).unwrap();
         assert_eq!(world.war(id).unwrap().attackers()["CCC"].joined_on, date);
         assert!(world.at_war("CCC", "BBB") && world.at_war("CCC", "DDD"));
+    }
+
+    #[test]
+    fn joining_events_keep_both_leaders_and_side_after_peace() {
+        let mut world = world_with(setup_allies(), false);
+        let mut events = EventSink::default();
+        world
+            .execute_with_events(
+                declare("AAA", "BBB", None, &[]),
+                opening(),
+                Some(&mut events),
+            )
+            .unwrap();
+        let id = war_id(&world);
+        let date = opening().checked_add_days(7).unwrap();
+        world
+            .execute_with_events(call(id, "AAA", "CCC"), date, Some(&mut events))
+            .unwrap();
+        let observed = |events: &EventSink| {
+            events
+                .query(0, None, Some(EventType::WarJoined))
+                .map(|event| serde_json::to_value(&event.kind).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let at_war = observed(&events);
+        world.make_peace("BBB", "AAA", &[], date).unwrap();
+        assert!(world.war(id).is_none());
+        let after_peace = observed(&events);
+        assert_eq!(at_war, after_peace);
+        assert_eq!(
+            after_peace,
+            [
+                serde_json::json!({
+                    "type": "war_joined", "war_id": id, "country": "DDD",
+                    "side": "defender", "leader": "BBB", "opposing_leader": "AAA",
+                }),
+                serde_json::json!({
+                    "type": "war_joined", "war_id": id, "country": "CCC",
+                    "side": "attacker", "leader": "AAA", "opposing_leader": "BBB",
+                }),
+            ]
+        );
     }
 
     #[test]
@@ -2070,6 +2165,23 @@ mod multilateral_war {
         let quote = world
             .quote_peace_treaty("BBB", "CCC", PeaceTerms::default(), opening())
             .unwrap();
+        assert_eq!(
+            world.check_peace_negotiation("BBB", "CCC", opening()),
+            Ok(())
+        );
+        assert_eq!(
+            world
+                .peace_treaty_sheet("BBB", "CCC", opening())
+                .unwrap()
+                .white_peace,
+            quote
+        );
+        assert_eq!(
+            world
+                .quote_peace_order("BBB", "CCC", PeaceTerms::default(), opening())
+                .unwrap(),
+            quote
+        );
         world
             .execute_with_events(
                 treaty("BBB", "CCC", PeaceTerms::default()),
@@ -2677,6 +2789,37 @@ mod multilateral_war {
     }
 
     #[test]
+    fn offer_button_and_order_quote_wait_for_the_returning_envoy() {
+        let mut world = world();
+        world
+            .execute(declare("AAA", "BBB", None, &[]), opening())
+            .unwrap();
+        improve(&mut world, "DDD");
+        assert_eq!(
+            world.check_peace_negotiation("AAA", "BBB", opening()),
+            Err(TreatyError::NoDiplomat)
+        );
+        assert_eq!(
+            world.quote_peace_order("AAA", "BBB", PeaceTerms::default(), opening()),
+            Err(TreatyError::NoDiplomat)
+        );
+        assert_eq!(
+            world.execute(treaty("AAA", "BBB", PeaceTerms::default()), opening()),
+            Err(DiplomacyError::NoDiplomat.into())
+        );
+        let return_day = opening().checked_add_days(15).unwrap();
+        assert!(
+            world
+                .quote_peace_order("AAA", "BBB", PeaceTerms::default(), return_day)
+                .unwrap()
+                .accepted
+        );
+        world
+            .execute(treaty("AAA", "BBB", PeaceTerms::default()), return_day)
+            .unwrap();
+    }
+
+    #[test]
     fn bilateral_v2_without_participant_maps_restores_the_leaders() {
         let opening_world = world();
         let mut world = opening_world.clone();
@@ -2739,11 +2882,22 @@ fn save_codec_v1_migrates_to_current_schema() {
 }
 
 #[test]
-fn save_codec_v2_migrates_to_current_schema() {
-    let mut json = serde_json::to_value(save(&world(), &Simulation::new(opening()))).unwrap();
+fn save_codec_v2_restores_leaders_of_a_bilateral_war() {
+    let opening_world = world();
+    let mut world = opening_world.clone();
+    let id = world.declare_war("AAA", "BBB", opening()).unwrap();
+    let mut json = serde_json::to_value(save(&world, &Simulation::new(opening()))).unwrap();
     json["schema_version"] = serde_json::json!(2);
+    let war = json["game"]["wars"]["active"][id.to_string()]
+        .as_object_mut()
+        .unwrap();
+    for key in ["attackers", "defenders", "casus_belli", "battles"] {
+        war.remove(key);
+    }
     let decoded = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap()).unwrap();
     assert_eq!(decoded.schema_version, SAVE_SCHEMA_VERSION);
+    let restored = decoded.game.restore(&opening_world).unwrap();
+    assert_eq!(restored.world.war(id), world.war(id));
 }
 
 #[test]
@@ -2870,9 +3024,7 @@ fn public_improve_quote_reports_diplomat_requirement() {
 #[test]
 fn public_claim_quote_rejects_unknown_province() {
     let world = world();
-    let quote =
-        world.quote_diplomatic_action("AAA", "UNKNOWN", DiplomaticAction::OfferAlliance, opening());
-    assert!(!quote.allowed);
+    assert!(world.quote_claim("AAA", "BBB", 999, opening()).is_err());
 }
 
 #[test]
@@ -3283,6 +3435,16 @@ mod coalitions {
             .unwrap_err();
         assert_eq!(error.error_code(), "peace.coalition_separate_peace");
         assert!(world.at_war("AAA", "CCC"));
+
+        let restored = save(&world, &Simulation::new(opening()))
+            .game
+            .restore(&world)
+            .unwrap();
+        assert!(restored.world.at_war("AAA", "CCC"));
+        assert_eq!(
+            restored.world.diplomacy().coalition_members("AAA"),
+            world.diplomacy().coalition_members("AAA")
+        );
     }
 
     #[test]
@@ -3393,4 +3555,63 @@ mod coalitions {
         let expiry = world.truce_between("BBB", "AAA").unwrap().until();
         world.execute(join("BBB"), expiry).unwrap();
     }
+}
+
+#[test]
+fn insult_applies_opinion_cost_and_a_temporary_reciprocal_cb() {
+    let mut world = world_with_setup(DiplomacyState::default(), false, false, |_, countries| {
+        countries
+            .iter_mut()
+            .find(|c| c.tag() == "AAA")
+            .unwrap()
+            .prestige = 20;
+    });
+    let before = world.opinion_milli("BBB", "AAA").unwrap();
+    let date = opening();
+    let quote = world.quote_diplomatic_action("AAA", "BBB", DiplomaticAction::SendInsult, date);
+    assert!(quote.allowed && quote.accepted);
+    assert!(!DiplomaticAction::SendInsult.needs_acceptance());
+    let (actor, target) = pair();
+    world
+        .execute(Command::SendInsult { actor, target }, date)
+        .unwrap();
+    assert_eq!(world.opinion_milli("BBB", "AAA"), Some(before - 50_000));
+    assert_eq!(world.country("AAA").unwrap().prestige, 20);
+    let until = date.checked_add_months(12).unwrap();
+    assert_eq!(world.diplomacy().insult_cb_until("BBB", "AAA"), Some(until));
+    assert!(
+        world
+            .available_casus_belli("BBB", "AAA")
+            .contains(&CasusBelli::Insult)
+    );
+    assert!(
+        !world
+            .available_casus_belli("AAA", "BBB")
+            .contains(&CasusBelli::Insult)
+    );
+    assert!(
+        !world
+            .quote_diplomatic_action("AAA", "BBB", DiplomaticAction::SendScornfulInsult, date)
+            .allowed
+    );
+    assert!(
+        world
+            .quote_declaration("BBB", "AAA", Some(CasusBelli::Insult), &[], date)
+            .is_ok()
+    );
+    assert!(
+        world
+            .quote_declaration("BBB", "AAA", Some(CasusBelli::Insult), &[], until)
+            .is_err()
+    );
+    let (actor, target) = pair();
+    world
+        .execute(Command::SendScornfulInsult { actor, target }, until)
+        .unwrap();
+    assert_eq!(world.opinion_milli("BBB", "AAA"), Some(before - 100_000));
+    assert_eq!(world.country("AAA").unwrap().prestige, 15);
+    assert_eq!(
+        world.diplomacy().insult_cb_until("BBB", "AAA"),
+        until.checked_add_months(12)
+    );
 }

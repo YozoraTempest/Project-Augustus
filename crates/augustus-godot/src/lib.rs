@@ -4,10 +4,13 @@
 
 mod asset_bridge;
 mod border_field;
+mod colonial_goods;
 mod construction;
 mod debug_ipc;
+mod declaration;
 mod economy;
 mod error_text;
+mod exploration_fog;
 mod info;
 mod ink_fit;
 mod manpower;
@@ -20,9 +23,12 @@ mod relief_light;
 mod river_field;
 mod save;
 mod session;
+mod soldier_assets;
+mod soldier_dlc;
 mod terrain_textures;
 mod tooltip;
 mod ui_bridge;
+mod war_overview;
 
 use godot::prelude::*;
 

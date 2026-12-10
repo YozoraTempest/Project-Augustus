@@ -140,7 +140,7 @@ func _dispatch(action: String, args: Dictionary) -> Dictionary:
 		"submit":
 			var line: String = args.line.strip_edges()
 			if not line.is_empty():
-				return _submit(line)
+				return await _submit(line)
 	return {"ok": true}
 
 func _submit(line: String) -> Dictionary:
@@ -153,7 +153,7 @@ func _submit(line: String) -> Dictionary:
 	if _log.get_paragraph_count() > 200:
 		_log.clear()
 	_log.add_text("> %s\n" % line)
-	var reply: Dictionary = session_host.exec_debug_line(line)
+	var reply: Dictionary = await session_host.exec_debug_line(line)
 	if not reply.ok:
 		return {"ok": false, "code": reply.error_code, "message": reply.message}
 	_append_result(reply.data.outcome)

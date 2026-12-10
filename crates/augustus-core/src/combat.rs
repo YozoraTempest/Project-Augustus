@@ -141,7 +141,7 @@ impl PhaseKind {
 
 /// 各国共用的定义值，以及旧档还没有国家军事配置时沿用的统一兵种。
 /// 新开局的等级、兵种和累计数值在 [`CountryMilitary`]，不读这里的兵种。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CombatRules {
     pub width: u32,
     pub max_morale: Money,

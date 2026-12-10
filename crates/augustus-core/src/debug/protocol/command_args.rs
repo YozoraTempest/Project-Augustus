@@ -127,6 +127,11 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             army_id: army()?,
             destination: id("destination")?,
         },
+        "append_army_waypoint" => Command::AppendArmyWaypoint {
+            country,
+            army_id: army()?,
+            destination: id("destination")?,
+        },
         "stop_army" => Command::StopArmy {
             country,
             army_id: army()?,
@@ -145,9 +150,27 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             army_id: army()?,
             count: usize::try_from(integer("count")?).map_err(|_| invalid("count"))?,
         },
+        "reorganize_army" => Command::ReorganizeArmy {
+            country,
+            source_id: id("source_id")?,
+            target_id: if args.has("target_id") {
+                id("target_id")?
+            } else {
+                0
+            },
+            right_indices: list("right_indices")?,
+        },
         "disband_army" => Command::DisbandArmy {
             country,
             army_id: army()?,
+        },
+        "send_insult" => Command::SendInsult {
+            actor: country,
+            target: text("target")?,
+        },
+        "send_scornful_insult" => Command::SendScornfulInsult {
+            actor: country,
+            target: text("target")?,
         },
         "offer_alliance" => Command::OfferAlliance {
             actor: country,

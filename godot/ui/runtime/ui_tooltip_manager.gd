@@ -2,365 +2,377 @@
 class_name UiTooltipManager
 extends CanvasLayer
 
-const MAX_DEPTH := 4
-const HOVER_OPEN_MS := 220
-const LOCK_DELAY_MS := 600
-const CLOSE_GRACE_MS := 180
-const FALLBACK_VIEWPORT := Vector2(1280, 720)
 const CARD_WIDTH := 360.0
-const EDGE := 8.0
-const GAP := 12.0
-const POSITIVE := Color("a6d39b")
-const NEGATIVE := Color("ef9d92")
-
-class TooltipCard extends Panel:
-	var tooltip_id: String
-	var source: Control
-	var scope_args: Dictionary
-	var document: Dictionary
-	var anchor: Vector2
-	var opened_at: int
-	var away_ms: int
-	var locked: bool
-	var context: UiDataContext
-	var content: VBoxContainer
-	var progress: ProgressBar
-	var scroll: ScrollContainer
+const PADDING := Vector2(18, 16)
+const DETAIL_DELAY_MS := 1000
+const DIVIDER_HEIGHT := 13.0
 
 var _backend: Object
 var _context: UiDataContext
 var _cache: UiFontCache
-var _stack: Array[TooltipCard] = []
-var _pool: Array[TooltipCard] = []
-var _pending: Dictionary = {}
-var _clock_ms := 0
-var _process_fraction := 0.0
-var _normal_style: StyleBoxFlat
-var _locked_style: StyleBoxFlat
+var _art_directory := ""
+var _face: Font
+var _normal_style: StyleBox
+var _native_tooltip: PopupPanel
+var _native_extent := Vector2.ZERO
+var _pointer_position := Vector2.INF
+var _source: Control
+var _id := ""
+var _args: Dictionary
+var _live: UiDataContext
+var _card: Panel
+var _label: RichTextLabel
+var _details: RichTextLabel
+var _divider: Control
+var _extent := Vector2.ZERO
+var _text := ""
+var _delayed_text := ""
+var _revealed := false
+var _hover_started := 0
 
 func _init(backend: Object = null, context: UiDataContext = null, cache: UiFontCache = null) -> void:
 	layer = 100
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	set_process(false)
 	_backend = backend
 	_context = context
 	_cache = cache
-	_normal_style = StyleBoxFlat.new()
-	_normal_style.bg_color = Color("172028")
-	_normal_style.border_color = Color("6f7b85")
-	_normal_style.set_border_width_all(1)
-	_normal_style.set_corner_radius_all(5)
-	_locked_style = _normal_style.duplicate()
-	_locked_style.border_color = Color("d9b875")
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("29231a")
+	style.border_color = Color("897960")
+	style.set_border_width_all(1)
+	_normal_style = style
 
 func _ready() -> void:
 	var game := get_node_or_null("/root/GameSession")
-	if _backend == null and game != null:
-		_backend = game.session
-		_context = game.ui_root_context
-		_cache = game.ui_font_cache
+	if game != null and get_parent() == game:
+		get_tree().node_added.connect(_on_node_added)
+	get_viewport().size_changed.connect(_place_card)
 
 func _exit_tree() -> void:
-	close_all()
+	_close()
 
-func _process(delta: float) -> void:
-	if _pending.is_empty() and _stack.is_empty():
+func _load_art() -> void:
+	var game := get_node_or_null("/root/GameSession")
+	if _cache == null or game == null:
 		return
-	var elapsed := _process_fraction + delta * 1000.0
-	var whole_ms := int(elapsed)
-	_process_fraction = elapsed - whole_ms
-	step_clock_ms(whole_ms, get_viewport().get_mouse_position())
+	var directory: String = game.game_directory
+	if directory.is_empty() or _art_directory == directory:
+		return
+	var texture := _cache.texture_from_path(directory.path_join("gfx/interface/tiles_dialog.dds"))
+	if texture == null:
+		return
+	_art_directory = directory
+	_face = _cache.font_for(directory.path_join("gfx/fonts/vic_18.fnt"))
+	if is_instance_valid(_label):
+		_apply_face(_label)
+	if is_instance_valid(_details):
+		_apply_face(_details)
+	var style := StyleBoxTexture.new()
+	style.texture = texture
+	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+		style.set_texture_margin(side, 18)
+		style.set_content_margin(side, PADDING.x if side == SIDE_LEFT or side == SIDE_RIGHT else PADDING.y)
+	_normal_style = style
 
-func begin_hover(source: Control, tooltip_id: String, scope_args: Dictionary, depth: int = 0) -> void:
-	if tooltip_id.is_empty() or not is_instance_valid(source) or not _can_open(tooltip_id, depth):
+func _make_label() -> RichTextLabel:
+	var label := RichTextLabel.new()
+	label.scroll_active = false
+	label.add_theme_color_override("default_color", Color.WHITE)
+	_apply_face(label)
+	return label
+
+func _apply_face(label: RichTextLabel) -> void:
+	if _face != null:
+		label.add_theme_font_override("normal_font", _face)
+		label.add_theme_font_size_override("normal_font_size", int(_face.get_meta("eu4_face")))
+	else:
+		label.remove_theme_font_override("normal_font")
+		label.add_theme_font_size_override("normal_font_size", 18)
+
+func _measure(label: RichTextLabel, text: String, bounds: Rect2) -> Vector2:
+	var width := _natural_width(label, text)
+	return _wrap(label, _fit_width(width, bounds)) + PADDING * 2
+
+func _natural_width(label: RichTextLabel, text: String) -> float:
+	UiRichText.set_source(label, text, _cache)
+	label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	return ceilf(label.get_content_width())
+
+func _fit_width(width: float, bounds: Rect2) -> float:
+	return clampf(width, 32.0,
+		maxf(32.0, minf(CARD_WIDTH, bounds.size.x) - PADDING.x * 2))
+
+func _wrap(label: RichTextLabel, width: float) -> Vector2:
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.size = Vector2(width, 0)
+	label.size.y = label.get_content_height()
+	return label.size
+
+func _on_node_added(node: Node) -> void:
+	if node is PopupPanel and node.theme_type_variation == &"TooltipPanel":
+		var popup := node as PopupPanel
+		popup.about_to_popup.connect(_prepare_native_tooltip.bind(popup))
+	elif node is Control and node.has_meta("ui_text_tooltip"):
+		_watch_text_tooltip(node)
+
+func _prepare_native_tooltip(popup: PopupPanel) -> void:
+	var native := popup.get_child(0) as Label if popup.get_child_count() > 0 else null
+	if native == null or native.theme_type_variation != &"TooltipLabel":
 		return
-	if _pending.get("source") == source and _pending.get("id") == tooltip_id:
+	_load_art()
+	var theme := Theme.new()
+	theme.set_stylebox("panel", "TooltipPanel", _normal_style)
+	popup.theme = theme
+	_native_tooltip = popup
+	var label := _make_label()
+	popup.add_child(label)
+	_native_extent = _measure(label, native.text, _native_bounds(popup))
+	# PopupPanel includes hidden children in its minimum size.
+	native.text = ""
+	native.add_theme_font_size_override("font_size", 1)
+	native.hide()
+	popup.visibility_changed.connect(func() -> void:
+		if not popup.visible:
+			return
+		if is_instance_valid(_source):
+			popup.hide.call_deferred()
+		else:
+			_place_native(popup))
+
+static func _native_bounds(popup: PopupPanel) -> Rect2:
+	var owner := popup.get_parent().get_window()
+	var bounds := owner.get_visible_rect()
+	if popup.is_embedded():
+		return bounds
+	var on_screen := owner.get_screen_transform() * bounds
+	return on_screen.intersection(Rect2(DisplayServer.screen_get_usable_rect(owner.current_screen)))
+
+func _place_native(popup: PopupPanel) -> void:
+	var source := popup.get_parent()
+	var viewport := source.get_viewport()
+	var mouse := _pointer() if viewport == get_viewport() else viewport.get_mouse_position()
+	var pointer := viewport.get_screen_transform() * mouse
+	if popup.is_embedded():
+		pointer = source.get_window().get_screen_transform().affine_inverse() * pointer
+	var rect := placement_rect(_native_bounds(popup), pointer, _native_extent, {}, true)
+	popup.content_scale_factor = rect.size.x / _native_extent.x
+	popup.size = Vector2i(rect.size.ceil())
+	popup.position = Vector2i(rect.position.floor())
+
+func begin_hover(source: Control, tooltip_id: String, scope_args: Dictionary) -> void:
+	if _backend == null or tooltip_id.is_empty() or not source.is_visible_in_tree():
 		return
-	_pending = {"source": source, "id": tooltip_id, "scope_args": scope_args.duplicate(true),
-		"depth": depth, "opens_at": _clock_ms + HOVER_OPEN_MS}
+	if _source == source and _id == tooltip_id and _args == scope_args:
+		return
+	_close()
+	var document: Dictionary = _backend.get_tooltip(tooltip_id, scope_args)
+	var content: String = document.get("text", "")
+	if content.is_empty():
+		return
+	_start_hover(source)
+	_id = tooltip_id
+	_args = scope_args.duplicate()
+	_apply_text(content, _document_details(document))
+	var scope: Variant = document.get("subscribe_scope")
+	var slice := _tooltip_slice(tooltip_id)
+	if _context != null and scope != null and not slice.is_empty():
+		_live = _context.create_child("tooltip:" + tooltip_id)
+		if not _live.subscribe(slice, scope).is_empty():
+			_live.watch(slice, _refresh)
+
+func set_text_tooltip(source: Control, text: String, delayed_text: String) -> void:
+	source.set_meta("ui_text_tooltip", [text, delayed_text])
+	source.tooltip_text = ""
+	_watch_text_tooltip(source)
+	if _source == source and _id.is_empty():
+		_apply_text(text, delayed_text)
+	elif source.is_inside_tree() and source.get_viewport().gui_get_hovered_control() == source:
+		_begin_text_hover(source)
+
+func _watch_text_tooltip(source: Control) -> void:
+	var entered := _begin_text_hover.bind(source)
+	if source.mouse_entered.is_connected(entered):
+		return
+	if source.mouse_filter == Control.MOUSE_FILTER_IGNORE:
+		source.mouse_filter = Control.MOUSE_FILTER_PASS
+	source.mouse_entered.connect(entered)
+	source.mouse_exited.connect(end_hover.bind(source))
+	source.tree_exiting.connect(end_hover.bind(source))
+
+func _begin_text_hover(source: Control) -> void:
+	if source.has_meta("ui_tooltip_ref") or not source.is_visible_in_tree():
+		return
+	var content: Array = source.get_meta("ui_text_tooltip")
+	if content[0].is_empty() or _source == source:
+		return
+	_close()
+	_start_hover(source)
+	_apply_text(content[0], content[1])
+
+func _start_hover(source: Control) -> void:
+	_source = source
+	_hover_started = Time.get_ticks_msec()
+	set_process(true)
+	if is_instance_valid(_native_tooltip):
+		_native_tooltip.hide()
 
 func end_hover(source: Control) -> void:
-	if _pending.get("source") == source:
-		_pending.clear()
+	if _source == source:
+		_close()
 
-func detach_source(source: Control) -> void:
-	end_hover(source)
-	for index in _stack.size():
-		if _stack[index].source == source:
-			while _stack.size() > index:
-				_pop()
-			break
+func _close() -> void:
+	if _live != null:
+		_live.dispose()
+		_live = null
+	_source = null
+	_id = ""
+	_text = ""
+	_delayed_text = ""
+	_revealed = false
+	set_process(false)
+	if is_instance_valid(_card):
+		_card.hide()
 
-func handle_source_input(event: InputEvent, source: Control) -> void:
-	if _stack.is_empty() or (_stack.back() as TooltipCard).source != source:
+func _refresh(_fields: Variant) -> void:
+	var document: Dictionary = _backend.get_tooltip(_id, _args)
+	_apply_text(document.get("text", ""), _document_details(document))
+
+func _document_details(document: Dictionary) -> String:
+	var imported: Array = _source.get_meta("ui_text_tooltip", ["", ""])
+	return document.get("delayed_text", imported[1])
+
+func _apply_text(text: String, delayed_text: String) -> void:
+	if text.is_empty():
+		_close()
 		return
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_MIDDLE:
-		if lock_top():
-			source.accept_event()
-
-func lock_top() -> bool:
-	if _stack.is_empty():
-		return false
-	var card := _stack.back() as TooltipCard
-	if not card.document.get("lockable", false):
-		return false
-	if card.locked:
-		return true
-	card.locked = true
-	card.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_INHERITED
-	card.add_theme_stylebox_override("panel", _locked_style)
-	card.progress.value = LOCK_DELAY_MS
-	_subscribe(card)
-	return true
-
-func step_clock_ms(delta_ms: int, pointer_pos: Vector2) -> void:
-	_clock_ms += delta_ms
-	for card in _stack:
-		_place(card)
-	if not _pending.is_empty() and _clock_ms >= _pending.opens_at:
-		var pending := _pending
-		_pending = {}
-		if _source_contains(pending.source, pointer_pos):
-			_open(pending, pointer_pos)
-	var remaining := delta_ms
-	while not _stack.is_empty():
-		var card := _stack.back() as TooltipCard
-		var on_source := _source_contains(card.source, pointer_pos)
-		if not card.locked:
-			if not on_source:
-				_pop()
-				continue
-			card.progress.value = _clock_ms - card.opened_at
-			if _clock_ms - card.opened_at >= LOCK_DELAY_MS:
-				lock_top()
-			break
-		if on_source or card.get_rect().grow(GAP).has_point(pointer_pos):
-			card.away_ms = 0
-			break
-		var until_close := CLOSE_GRACE_MS - card.away_ms
-		if remaining < until_close:
-			card.away_ms += remaining
-			break
-		remaining -= until_close
-		_pop()
-
-func close_all() -> void:
-	_pending.clear()
-	while not _stack.is_empty():
-		_pop()
-
-func stack_depth() -> int:
-	return _stack.size()
-
-func is_top_locked() -> bool:
-	return not _stack.is_empty() and (_stack.back() as TooltipCard).locked
-
-func stack_snapshot() -> Array[Dictionary]:
-	var layers: Array[Dictionary] = []
-	for depth in _stack.size():
-		var card := _stack[depth]
-		layers.append({"tooltip_id": card.tooltip_id, "depth": depth,
-			"locked": card.locked, "rect": card.get_rect()})
-	return layers
-
-func _input(event: InputEvent) -> void:
-	if _stack.is_empty():
+	delayed_text = delayed_text.strip_edges()
+	if text == _text and delayed_text == _delayed_text:
 		return
-	if event.is_action_pressed("ui_cancel"):
-		close_all()
-		get_viewport().set_input_as_handled()
-	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_MIDDLE:
-		var card := _stack.back() as TooltipCard
-		if card.get_rect().has_point(event.position) and lock_top():
-			get_viewport().set_input_as_handled()
+	_text = text
+	_delayed_text = delayed_text
+	_revealed = _can_reveal()
+	_show()
 
-func _can_open(id: String, depth: int) -> bool:
-	if depth < 0 or depth >= MAX_DEPTH or depth > _stack.size():
-		return false
-	if depth > 0 and not _stack[depth - 1].locked:
-		return false
-	for card in _stack:
-		if card.tooltip_id.replace("concept.", "concept:") == id.replace("concept.", "concept:"):
-			return false
-	return true
+func _can_reveal() -> bool:
+	return not _delayed_text.is_empty() and Time.get_ticks_msec() - _hover_started >= DETAIL_DELAY_MS
 
-func _open(request: Dictionary, pointer: Vector2) -> void:
-	if _backend == null or not _can_open(request.id, request.depth):
-		return
-	var doc: Dictionary = _backend.get_tooltip(request.id, request.scope_args)
-	if doc.is_empty():
-		return
-	while _stack.size() > request.depth:
-		_pop()
-	var card: TooltipCard = _new_card() if _pool.is_empty() else _pool.pop_back()
-	card.move_to_front()
-	card.tooltip_id = request.id
-	card.source = request.source
-	card.scope_args = request.scope_args
-	card.anchor = pointer
-	card.opened_at = request.opens_at
-	card.away_ms = 0
-	card.locked = false
-	card.progress.value = 0
-	card.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED
-	card.add_theme_stylebox_override("panel", _normal_style)
-	_stack.append(card)
-	_render(card, doc)
-	card.show()
-	_place(card)
-
-func _pop() -> void:
-	var card: TooltipCard = _stack.pop_back()
-	end_hover(card)
-	if card.context != null:
-		card.context.dispose()
-		card.context = null
-	card.source = null
-	card.document = {}
-	card.scope_args = {}
-	card.hide()
-	_pool.append(card)
-
-func _subscribe(card: TooltipCard) -> void:
-	var scope: Variant = card.document.get("subscribe_scope")
-	if _context == null or scope == null:
-		return
-	var slice := _tooltip_slice(card.tooltip_id)
-	if slice.is_empty():
-		return
-	card.context = _context.create_child("tooltip:" + card.tooltip_id)
-	if not card.context.subscribe(slice, scope).is_empty():
-		card.context.watch(slice, _refresh.bind(card))
-
-func _refresh(_fields: Variant, card: TooltipCard) -> void:
-	var depth := _stack.find(card)
-	if depth < 0:
-		return
-	var args := card.scope_args.duplicate()
-	args["scope"] = card.document.subscribe_scope
-	var doc: Dictionary = _backend.get_tooltip(card.tooltip_id, args)
-	if doc.is_empty():
-		for _index in _stack.size() - depth:
-			_pop()
-	elif doc != card.document:
-		_render(card, doc)
-		_place(card)
+func _process(_delta: float) -> void:
+	if not is_instance_valid(_source) or not _source.is_visible_in_tree():
+		_close()
+	elif not _revealed and _can_reveal():
+		_revealed = true
+		_show()
 
 static func _tooltip_slice(id: String) -> String:
 	match id:
-		"finance.loan", "finance.bankruptcy": return "economy"
-		"finance.treasury", "finance.balance", "finance.balance_breakdown": return "finances"
+		"finance.loan", "finance.repay_loan", "finance.bankruptcy", "finance.income", "finance.expenses": return "economy"
+		"finance.treasury", "finance.balance": return "finances"
 		"country.manpower": return "manpower"
-		"country.stability", "country.power.adm", "country.power.dip", "country.power.mil": return "politics"
+		"country.stability", "country.boost_stability", "country.power.adm", "country.power.dip", "country.power.mil": return "politics"
 		"province.production", "province.autonomy": return "province.core"
 		"province.coring": return "province.politics"
 	return ""
 
-func _new_card() -> TooltipCard:
-	var card := TooltipCard.new()
-	card.mouse_filter = Control.MOUSE_FILTER_STOP
-	card.hide()
-	add_child(card)
-	card.scroll = ScrollContainer.new()
-	card.scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	card.scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
-	card.add_child(card.scroll)
-	card.content = VBoxContainer.new()
-	card.content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	card.scroll.add_child(card.content)
-	card.progress = ProgressBar.new()
-	card.progress.show_percentage = false
-	card.progress.max_value = LOCK_DELAY_MS
-	card.add_child(card.progress)
-	return card
+func _show() -> void:
+	_load_art()
+	if _card == null:
+		_card = Panel.new()
+		_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_card.mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_DISABLED
+		add_child(_card)
+		_label = _make_label()
+		_card.add_child(_label)
+		_label.position = PADDING
+	_card.add_theme_stylebox_override("panel", _normal_style)
+	var bounds := get_viewport().get_visible_rect()
+	if _revealed:
+		_show_details(bounds)
+	else:
+		if _details != null:
+			_details.hide()
+			_divider.hide()
+		_extent = _measure(_label, _text, bounds)
+	_place_card()
+	_card.show()
 
-func _render(card: TooltipCard, doc: Dictionary) -> void:
-	card.document = doc
-	for child in card.content.get_children():
-		child.free()
-	_rich_label(card, doc.title, 18, Color("fae3af"))
-	if doc.get("subtitle") != null:
-		_rich_label(card, doc.subtitle, 15, Color("c5dbea"))
-	for block: Dictionary in doc.blocks:
-		match block.kind:
-			"paragraph": _rich_label(card, block.segments, 14)
-			"action_hint": _rich_label(card, block.segments, 13, Color("b7c4d0"))
-			"divider": card.content.add_child(HSeparator.new())
-			"breakdown_table":
-				var heading: Variant = block.title
-				if heading != null:
-					_rich_label(card, [{"kind": "plain", "text": heading}], 14, Color("fae3af"))
-				for row: Dictionary in block.rows:
-					_add_row(card.content, row)
-	card.progress.visible = doc.get("lockable", false)
+func _show_details(bounds: Rect2) -> void:
+	if _details == null:
+		_details = _make_label()
+		_card.add_child(_details)
+		_divider = Control.new()
+		_card.add_child(_divider)
+		_divider.draw.connect(func() -> void:
+			for x in range(0, int(_divider.size.x), 6):
+				var y := floorf(DIVIDER_HEIGHT / 2.0) + 0.5
+				_divider.draw_line(Vector2(x, y), Vector2(minf(x + 3, _divider.size.x), y), Color("b4aa99"), 1.0))
+	var width := _fit_width(maxf(_natural_width(_label, _text), _natural_width(_details, _delayed_text)), bounds)
+	var intro := _wrap(_label, width)
+	_divider.position = PADDING + Vector2(0, intro.y)
+	_divider.size = Vector2(minf(width, 90.0), DIVIDER_HEIGHT)
+	_divider.queue_redraw()
+	_divider.show()
+	_details.position = _divider.position + Vector2(0, DIVIDER_HEIGHT)
+	var details := _wrap(_details, width)
+	_details.show()
+	_extent = Vector2(width, intro.y + DIVIDER_HEIGHT + details.y) + PADDING * 2
 
-func _rich_label(card: TooltipCard, segments: Array, font_size: int, color: Color = Color.WHITE) -> void:
-	var label := RichTextLabel.new()
-	label.fit_content = true
-	label.scroll_active = false
-	label.custom_maximum_size.x = CARD_WIDTH - EDGE * 2
-	label.add_theme_font_size_override("normal_font_size", font_size)
-	label.add_theme_color_override("default_color", color)
-	UiRichText.render(label, segments, _cache)
-	label.meta_hover_started.connect(_concept_hover.bind(card))
-	label.meta_hover_ended.connect(_concept_ended.bind(card))
-	label.meta_clicked.connect(_concept_clicked.bind(card))
-	card.content.add_child(label)
+func _pointer() -> Vector2:
+	return _pointer_position if _pointer_position.is_finite() else get_viewport().get_mouse_position()
 
-func _add_row(content: VBoxContainer, row: Dictionary) -> void:
-	var line := HBoxContainer.new()
-	var source := Label.new()
-	source.text = row.source_label
-	source.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	source.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	line.add_child(source)
-	var amount := Label.new()
-	amount.text = row.delta_text
-	match row.polarity:
-		"positive": amount.add_theme_color_override("font_color", POSITIVE)
-		"negative": amount.add_theme_color_override("font_color", NEGATIVE)
-	line.add_child(amount)
-	content.add_child(line)
-
-func _concept_hover(meta: Variant, card: TooltipCard) -> void:
-	var depth := _stack.find(card)
-	if depth < 0:
+func _place_card() -> void:
+	if not is_instance_valid(_source):
 		return
-	begin_hover(card, meta.tooltip_id, card.scope_args, depth + 1)
+	var rect := placement_rect(get_viewport().get_visible_rect(), _pointer(), _extent, {}, true)
+	_card.size = _extent
+	_card.scale = Vector2.ONE * (rect.size.x / _extent.x)
+	_card.position = rect.position
 
-func _concept_ended(meta: Variant, card: TooltipCard) -> void:
-	if _pending.get("id") == meta.tooltip_id:
-		end_hover(card)
+func inspect() -> Dictionary:
+	if not is_instance_valid(_source):
+		return {}
+	return {"tooltip_id": _id, "rect": _card.get_global_rect(), "delayed_visible": _revealed}
 
-func _concept_clicked(meta: Variant, card: TooltipCard) -> void:
-	var depth := _stack.find(card)
-	if depth < 0:
-		return
-	_open({"id": meta.tooltip_id, "source": card, "scope_args": card.scope_args,
-		"depth": depth + 1, "opens_at": _clock_ms}, get_viewport().get_mouse_position())
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouse:
+		_pointer_position = event.position
+	if event is InputEventMouseMotion:
+		_place_card()
+		if is_instance_valid(_native_tooltip) and _native_tooltip.visible:
+			_place_native(_native_tooltip)
 
-func _place(card: TooltipCard) -> void:
-	var viewport := get_viewport().get_visible_rect().size if is_inside_tree() else Vector2.ZERO
-	if DisplayServer.get_name() == "headless" and is_inside_tree() and get_viewport() is Window:
-		viewport = FALLBACK_VIEWPORT
-	if viewport.x <= 0.0 or viewport.y <= 0.0:
-		viewport = FALLBACK_VIEWPORT
-	var bounds := viewport - Vector2.ONE * EDGE * 2
-	var footer := 6.0 if card.progress.visible else 0.0
-	var height := card.content.get_combined_minimum_size().y + EDGE * 2 + footer
-	var extent := Vector2(minf(CARD_WIDTH, bounds.x), minf(height, bounds.y)).max(Vector2.ONE)
-	var origin := card.anchor + Vector2.ONE * GAP
-	if origin.x + extent.x > viewport.x - EDGE:
-		origin.x = card.anchor.x - GAP - extent.x
-	if origin.y + extent.y > viewport.y - EDGE:
-		origin.y = card.anchor.y - GAP - extent.y
-	card.position = origin.clamp(Vector2.ONE * EDGE, (viewport - extent - Vector2.ONE * EDGE).max(Vector2.ONE * EDGE))
-	card.size = extent
-	card.scroll.position = Vector2.ONE * EDGE
-	card.scroll.size = (extent - Vector2(EDGE * 2, EDGE * 2 + footer)).max(Vector2.ONE)
-	card.progress.position = Vector2(EDGE, extent.y - EDGE - footer)
-	card.progress.size = Vector2(maxf(1.0, extent.x - EDGE * 2), footer)
+## 在与 pointer 相同的坐标系内返回提示框。默认保留滚动区宽度；整框缩放的提示传入 uniform_fit。
+static func placement_rect(bounds: Rect2, pointer: Vector2, desired: Vector2, positions: Dictionary = {}, uniform_fit := false) -> Rect2:
+	var threshold: Vector2 = positions.get("tooltip_offset_change_above_res", Vector2(1960, 1440))
+	var gap: Vector2 = positions.get("tooltip_offset_small", Vector2(21, 24))
+	if bounds.size.x >= threshold.x and bounds.size.y >= threshold.y:
+		gap = positions.get("tooltip_offset_big", Vector2(42, 48))
+	var preferred := pointer + gap
+	var rect := Rect2(preferred, desired)
+	if bounds.encloses(rect):
+		return rect
+	var best_area := 0.0
+	var best_distance := INF
+	var after := preferred.clamp(bounds.position, bounds.end)
+	var before := (pointer - gap).clamp(bounds.position, bounds.end)
+	rect = Rect2(preferred.clamp(bounds.position, (bounds.end - desired).max(bounds.position)), desired.min(bounds.size))
+	for space: Rect2 in [
+		Rect2(Vector2(bounds.position.x, after.y), Vector2(bounds.size.x, bounds.end.y - after.y)),
+		Rect2(Vector2(after.x, bounds.position.y), Vector2(bounds.end.x - after.x, bounds.size.y)),
+		Rect2(bounds.position, Vector2(bounds.size.x, before.y - bounds.position.y)),
+		Rect2(bounds.position, Vector2(before.x - bounds.position.x, bounds.size.y)),
+	]:
+		if not space.has_area():
+			continue
+		var extent := desired.min(space.size)
+		if uniform_fit:
+			extent = desired * minf(extent.x / desired.x, extent.y / desired.y)
+		var area := extent.x * extent.y
+		var origin := preferred.clamp(space.position, (space.end - extent).max(space.position))
+		var distance := origin.distance_squared_to(preferred)
+		if area > best_area or (area == best_area and distance < best_distance):
+			best_area = area
+			best_distance = distance
+			rect = Rect2(origin, extent)
+	return rect
 
-static func _source_contains(source: Control, point: Vector2) -> bool:
-	if not is_instance_valid(source) or not source.is_visible_in_tree():
-		return false
-	var local := source.get_global_transform_with_canvas().affine_inverse() * point
-	return Rect2(Vector2.ZERO, source.size).has_point(local)

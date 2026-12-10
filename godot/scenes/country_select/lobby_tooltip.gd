@@ -67,12 +67,9 @@ func _enter(control: Control) -> void:
 	_banner.size = Vector2(64, 64)
 	UiRichText.set_source(_label, message, _cache)
 	_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var font := _label.get_theme_font("normal_font")
-	var font_size := _label.get_theme_font_size("normal_font_size")
-	var width := 64.0 if _banner.visible else 32.0
-	for line in _label.get_parsed_text().split("\n"):
-		width = maxf(width, font.get_string_size(line, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x)
-	width = minf(ceilf(width), 364.0)
+	_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	var width := clampf(ceilf(_label.get_content_width()), 64.0 if _banner.visible else 32.0, 364.0)
+	_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_label.position = Vector2(18, 84 if _banner.visible else 16)
 	_label.size = Vector2(width, 0)
 	_label.size.y = _label.get_content_height()
@@ -90,33 +87,6 @@ func _input(event: InputEvent) -> void:
 		_place(event.position)
 
 func _place(mouse: Vector2) -> void:
-	var bounds := get_viewport_rect().size
-	var threshold: Vector2 = _positions.get("tooltip_offset_change_above_res", Vector2(1960, 1440))
-	var offset: Vector2 = _positions.get("tooltip_offset_small", Vector2(21, 24))
-	if bounds.x >= threshold.x and bounds.y >= threshold.y:
-		offset = _positions.get("tooltip_offset_big", Vector2(42, 48))
-	var preferred := mouse + offset
-	var before := mouse - offset
-	# 边缘可以挡住一个方向：贴底时仍可放在指针右侧，贴右时仍可放在指针下方。
-	var spaces := [
-		Rect2(0, preferred.y, bounds.x, bounds.y - preferred.y),
-		Rect2(preferred.x, 0, bounds.x - preferred.x, bounds.y),
-		Rect2(0, 0, bounds.x, before.y),
-		Rect2(0, 0, before.x, bounds.y),
-	]
-	var best_fit := 0.0
-	var best_distance := INF
-	var best_position := Vector2.ZERO
-	for space: Rect2 in spaces:
-		if not space.has_area():
-			continue
-		var fit := minf(1.0, minf(space.size.x / size.x, space.size.y / size.y))
-		var pos := preferred.clamp(space.position, (space.end - size * fit).max(space.position))
-		var distance := pos.distance_squared_to(preferred)
-		if fit > best_fit or (fit == best_fit and distance < best_distance):
-			best_fit = fit
-			best_distance = distance
-			best_position = pos
-	if best_fit > 0.0:
-		scale = Vector2.ONE * best_fit
-		position = best_position
+	var rect := UiTooltipManager.placement_rect(get_viewport_rect(), mouse, size, _positions, true)
+	scale = Vector2.ONE * (rect.size.x / size.x)
+	position = rect.position

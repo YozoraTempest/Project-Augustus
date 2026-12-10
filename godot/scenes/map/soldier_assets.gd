@@ -1,0 +1,421 @@
+# SPDX-License-Identifier: GPL-3.0-only
+extends RefCounted
+
+const PDX := preload("res://scenes/map/pdx_sections.gd")
+const Geometry := preload("res://scenes/map/forest.gd")
+const Surface := preload("res://scenes/map/soldier_surface.gdshader")
+const Cutout := preload("res://scenes/map/soldier_cutout.gdshader")
+const MIRROR := Basis(Vector3.RIGHT,Vector3.UP,Vector3.FORWARD)
+const HAND_NAMES := {"attack_L_hand":"Left_hand_node", "attack_R_hand":"Right_hand_node"}
+const MAPS := {"diffuse":"diff", "normal":"normal_map", "specular":"spec"}
+
+var _read: Callable
+var _models := {}
+var _clips := {}
+var _textures := {}
+var _materials := {}
+var _model_jobs := {}
+var _texture_jobs := {}
+
+
+func _init(reader: Callable) -> void:
+	_read = reader
+
+
+static func _vec(data: PackedFloat32Array, i: int) -> Vector3:
+	return Vector3(data[i],data[i+1],data[i+2])
+
+
+static func _rotation(data: PackedFloat32Array, i: int) -> Quaternion:
+	return Quaternion(-data[i],-data[i+1],data[i+2],data[i+3]).normalized()
+
+
+## 从原版形状读取几何、反向绑定矩阵和挂点。网格与蒙皮由同型号的军队共享。
+static func _decode_model(bytes: PackedByteArray, output: Array) -> void:
+	var result := {"surfaces":[],"bones":{},"sockets":{},"hit_boxes":{}}
+	var current := {}
+	var section := ""
+	var include_shape := true
+	var shape_surface_begin := 0
+	for row in PDX.read(bytes,["p","n","u0","u1","ta","tri","shader","diff","spec","tx","ix","pa","w","q"]):
+		var f: Dictionary = row.fields
+		if row.level == 1 or (row.level == 3 and section != "locator"):
+			section = row.name
+		if row.level == 2 and section != "locator":
+			var shape := str(row.name).to_lower()
+			include_shape = not ("lod" in shape and not "lod0" in shape)
+			shape_surface_begin = result.surfaces.size()
+		if section == "locator" and row.level == 2 and f.has("p") and f.has("q"):
+			var p := MIRROR * _vec(f.p.to_float32_array(),0)
+			var q := _rotation(f.q.to_float32_array(),0)
+			result.sockets[row.name] = [f.get("pa",""),Transform3D(Basis(q),p)]
+		elif section == "skeleton" and include_shape and result.surfaces.size() > shape_surface_begin and row.level == 4 and f.has("ix") and f.has("tx"):
+			var data: PackedFloat32Array = f.tx.to_float32_array()
+			var inverse := Transform3D(MIRROR*Basis(_vec(data,0),_vec(data,3),_vec(data,6))*MIRROR,MIRROR*_vec(data,9))
+			if is_zero_approx(inverse.basis.determinant()): inverse = Transform3D.IDENTITY
+			var id: int = f.ix.decode_s32(0)
+			result.bones[id] = {"name":row.name,"parent":f.pa.decode_s32(0) if f.has("pa") else -1,"inverse":inverse}
+		elif section == "mesh" and include_shape:
+			if row.level == 3:
+				current = f.duplicate()
+				result.surfaces.append(current)
+			elif row.level == 4:
+				if f.get("shader", "") == "Collision":
+					# 原版按材质识别碰撞几何；它的骨架复用编号，不参与可见网格蒙皮。
+					result.surfaces.pop_back()
+					current = {}
+				else:
+					current.merge(f)
+	var bones: Dictionary = result.bones
+	var geometry := []
+	# 材质索引对应原版网格表面，空表面不进入 Godot 网格。
+	result.surfaces = result.surfaces.filter(func(s): return s.has("p") and s.has("n") and s.has("u0") and s.has("tri"))
+	for record: Dictionary in result.surfaces:
+		var arrays := Geometry._mesh_arrays(record,true)
+		if record.has("w") and not bones.is_empty():
+			var weights: PackedFloat32Array = record.w.to_float32_array()
+			var indices: PackedInt32Array = record.ix.to_int32_array()
+			for i in indices.size():
+				if indices[i]<0: indices[i]=0
+			arrays[Mesh.ARRAY_BONES] = indices
+			arrays[Mesh.ARRAY_WEIGHTS] = weights
+		_hit_boxes(result.hit_boxes,arrays)
+		geometry.append(arrays)
+		for field in record.keys():
+			if field not in ["diff","normal_map","spec","shader","ta","u1"]: record.erase(field)
+		if record.has("ta"): record.ta = true
+		if record.has("u1"): record.u1 = true
+	output.append(result)
+	output.append(geometry)
+
+
+func _prepare_model(path: String, deadline: int) -> bool:
+	if _models.has(path): return true
+	if Time.get_ticks_usec() >= deadline: return false
+	if not _model_jobs.has(path):
+		var output := []
+		var bytes: PackedByteArray = _read.call(path)
+		var task := WorkerThreadPool.add_task(_decode_model.bind(bytes,output),false,"Soldier model")
+		_model_jobs[path] = [task,output]
+		return false
+	var job: Array = _model_jobs[path]
+	if not WorkerThreadPool.is_task_completed(job[0]): return false
+	WorkerThreadPool.wait_for_task_completion(job[0])
+	var result: Dictionary = job[1][0]
+	var mesh := ArrayMesh.new()
+	for arrays: Array in job[1][1]:
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+	var skin := Skin.new()
+	var bones: Dictionary = result.bones
+	var ids := bones.keys()
+	ids.sort()
+	for id: int in ids:
+		skin.add_bind(id,bones[id].inverse)
+	result.mesh = mesh
+	result.skin = skin
+	_models[path] = result
+	_model_jobs.erase(path)
+	return true
+
+
+## 从参与蒙皮的真实顶点统计各骨骼包围盒，框选时只需投影骨骼包围盒。
+static func _hit_boxes(boxes: Dictionary, arrays: Array) -> void:
+	var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	if arrays[Mesh.ARRAY_BONES]==null:
+		for point in vertices:
+			boxes[-1] = boxes[-1].expand(point) if boxes.has(-1) else AABB(point,Vector3.ZERO)
+		return
+	var indices: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
+	var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+	for i in vertices.size():
+		var point := vertices[i]
+		for j in range(i*4,i*4+4):
+			if weights[j]<=.0001: continue
+			var bone := indices[j]
+			boxes[bone] = boxes[bone].expand(point) if boxes.has(bone) else AABB(point,Vector3.ZERO)
+
+
+static func _decode_texture(path: String, bytes: PackedByteArray, output: Array) -> void:
+	var image := Image.new()
+	if not bytes.is_empty():
+		var tga := path.get_extension().to_lower()=="tga"
+		if not tga and bytes.size() >= 128:
+			var levels := bytes.decode_u32(28)
+			var extent := maxi(bytes.decode_u32(12),bytes.decode_u32(16))
+			# 部分原版 DDS 的缩略层只做到 64×64。Godot 要求整链，改从完整首层生成。
+			if levels > 1 and (extent >> (levels-1)) > 1:
+				bytes.encode_u32(28,1)
+				bytes.encode_u32(8,bytes.decode_u32(8) & ~0x20000)
+				bytes.encode_u32(108,bytes.decode_u32(108) & ~0x400008)
+		var error := image.load_tga_from_buffer(bytes) if tga else image.load_dds_from_buffer(bytes)
+		if error == OK and not image.is_empty():
+			if not image.has_mipmaps() and maxi(image.get_width(),image.get_height())>1:
+				if image.is_compressed(): image.decompress()
+				image.generate_mipmaps()
+			output.append(image)
+
+
+func _prepare_texture(path: String, deadline: int) -> bool:
+	if _textures.has(path): return true
+	if Time.get_ticks_usec() >= deadline: return false
+	if not _texture_jobs.has(path):
+		var bytes: PackedByteArray = _read.call(path)
+		if bytes.is_empty():
+			_textures[path] = null
+			return true
+		var output := []
+		var task := WorkerThreadPool.add_task(_decode_texture.bind(path,bytes,output),false,"Soldier texture")
+		_texture_jobs[path] = [task,output]
+		return false
+	var job: Array = _texture_jobs[path]
+	if not WorkerThreadPool.is_task_completed(job[0]): return false
+	WorkerThreadPool.wait_for_task_completion(job[0])
+	_textures[path] = null if job[1].is_empty() else ImageTexture.create_from_image(job[1][0])
+	_texture_jobs.erase(path)
+	return true
+
+
+func _surface_paths(folder: String, name: String) -> PackedStringArray:
+	if name.is_empty() or name.to_lower() in ["nonormal.dds","nospec.dds"]: return []
+	if name.contains("/"): return [name]
+	var primary := folder.path_join(name)
+	if folder == "gfx/models/Units": return [primary]
+	return [primary,"gfx/models/Units".path_join(name)]
+
+
+func _surface_texture(folder: String, name: String) -> Texture2D:
+	for path: String in _surface_paths(folder,name):
+		var texture: Texture2D = _textures.get(path)
+		if texture != null: return texture
+	return null
+
+
+func _surface_names(record: Dictionary, overrides: Dictionary) -> Dictionary:
+	var names := {}
+	for field: String in MAPS:
+		names[field] = str(overrides.get(field,record.get(MAPS[field],""))).replace(String.chr(92),"/")
+	return names
+
+
+func _surface_overrides(spec: Dictionary) -> Dictionary:
+	var overrides := {}
+	for surface: Dictionary in spec.get("materials",[]): overrides[int(surface.index)] = surface
+	return overrides
+
+
+## 只为当前可见的兵模准备资源；后台解码，主线程按帧预算读取和上传。
+func prepare(spec: Dictionary, flag: String, deadline: int) -> bool:
+	var path: String = spec.get("mesh","")
+	if path.is_empty(): return true
+	if not _prepare_model(path,deadline): return false
+	var data: Dictionary = _models[path]
+	if data.surfaces.is_empty(): return true
+	var folder := path.get_base_dir()
+	var overrides := _surface_overrides(spec)
+	var ready := true
+	for i in data.surfaces.size():
+		var record: Dictionary = data.surfaces[i]
+		var names := _surface_names(record,overrides.get(i,{}))
+		for field: String in MAPS:
+			if field == "normal" and not record.has("ta"): continue
+			for texture: String in _surface_paths(folder,names[field]):
+				if not _prepare_texture(texture,deadline):
+					ready = false
+					break
+				if _textures[texture] != null: break
+		if "TextureAtlas" in record.get("shader","") and not flag.is_empty() and record.has("u1"):
+			if not _prepare_texture(flag,deadline): ready = false
+	for child: Dictionary in spec.get("attachments",[]):
+		if not prepare(child,flag,deadline): ready = false
+	return ready
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		for jobs: Dictionary in [_model_jobs,_texture_jobs]:
+			for job: Array in jobs.values():
+				WorkerThreadPool.wait_for_task_completion(job[0])
+
+
+func _material(path: String, record: Dictionary, overrides: Dictionary, flag: String) -> Material:
+	var names := _surface_names(record,overrides)
+	var shader := str(record.get("shader",""))
+	var atlas := "TextureAtlas" in shader and not flag.is_empty() and record.has("u1")
+	var folder := path.get_base_dir()
+	var key := [folder,names.diffuse,names.normal,names.specular,shader,record.has("ta"),flag if atlas else ""]
+	if not _materials.has(key):
+		var mat := ShaderMaterial.new()
+		mat.shader = Cutout if "AlphaBlend" in shader else Surface
+		mat.set_shader_parameter("diffuse_map",_surface_texture(folder,names.diffuse))
+		var normal := _surface_texture(folder,names.normal) if record.has("ta") else null
+		var spec := _surface_texture(folder,names.specular)
+		if normal != null: mat.set_shader_parameter("normal_map",normal)
+		if spec != null: mat.set_shader_parameter("spec_map",spec)
+		mat.set_shader_parameter("has_normal",normal!=null)
+		mat.set_shader_parameter("has_spec",spec!=null)
+		mat.set_shader_parameter("uniform_colors","Color" in shader)
+		if atlas:
+			var banner: Texture2D = _textures[flag]
+			if banner != null:
+				mat.set_shader_parameter("flag_map",banner)
+				mat.set_shader_parameter("flag_atlas",true)
+		_materials[key] = mat
+	return _materials[key]
+
+
+static func _track(clip: Animation, bone: String, kind: Animation.TrackType) -> int:
+	var index := clip.add_track(kind)
+	clip.track_set_path(index,NodePath("Rig:"+bone))
+	return index
+
+
+## 将原版逐帧位置、旋转、缩放转为 Godot 骨骼轨道。等长旋转插值交给 AnimationPlayer。
+func _clip(path: String, names: Array) -> Animation:
+	var key := [path,names]
+	if _clips.has(key): return _clips[key]
+	var frames := 0
+	var fps := 0.
+	var channels := []
+	var samples := {}
+	for row in PDX.read(_read.call(path),["sa","fps","t","q","s"]):
+		var f: Dictionary = row.fields
+		if row.name == "info":
+			frames = f.sa.decode_s32(0)
+			fps = f.fps.decode_float(0)
+		elif row.name == "samples":
+			for field in f: samples[field] = f[field].to_float32_array()
+		elif row.level == 2:
+			var bone: String = row.name
+			if bone not in names: bone = HAND_NAMES.get(bone,bone)
+			channels.append([bone, f])
+	if frames <= 0 or fps <= 0.:
+		_clips[key] = null
+		return null
+	var clip := Animation.new()
+	clip.length = frames/fps
+	clip.loop_mode = Animation.LOOP_LINEAR
+	var offsets := {"t":0,"q":0,"s":0}
+	for entry: Array in channels:
+		var bone: String = entry[0]
+		var f: Dictionary = entry[1]
+		var channel: String = f.get("sa","")
+		for field: String in ["t","q","s"]:
+			var stride := 3 if field=="t" else (4 if field=="q" else 1)
+			var animated := field in channel
+			var offset: int = offsets[field]
+			if animated: offsets[field] += stride
+			if bone not in names or not f.has(field): continue
+			var kind := Animation.TYPE_POSITION_3D if field=="t" else (Animation.TYPE_ROTATION_3D if field=="q" else Animation.TYPE_SCALE_3D)
+			var index := _track(clip,bone,kind)
+			var data: PackedFloat32Array = samples.get(field,PackedFloat32Array()) if animated else f[field].to_float32_array()
+			var step := 0
+			if animated:
+				step = data.size()/frames
+			for frame in (frames if animated else 1):
+				var i := offset+frame*step if animated else 0
+				if i+stride>data.size(): break
+				if field=="t": clip.position_track_insert_key(index,frame/fps,MIRROR*_vec(data,i))
+				elif field=="q": clip.rotation_track_insert_key(index,frame/fps,_rotation(data,i))
+				else: clip.scale_track_insert_key(index,frame/fps,Vector3.ONE*data[i])
+	_clips[key] = clip
+	return clip
+
+
+func create(spec: Dictionary) -> Node3D:
+	var root := Node3D.new()
+	var pieces: Array[Dictionary] = []
+	var hit_pieces: Array[Array] = []
+	if not _piece(root,spec,1.,spec.get("colors",[]),spec.get("flag",""),pieces,hit_pieces):
+		root.free()
+		return null
+	root.set_meta("pieces",pieces)
+	root.set_meta("hit_pieces",hit_pieces)
+	return root
+
+
+func _piece(parent: Node3D, spec: Dictionary, parent_scale: float, colors: Array, flag: String, pieces: Array[Dictionary], hit_pieces: Array[Array]) -> bool:
+	var path: String = spec.get("mesh","")
+	if path.is_empty(): return false
+	var data: Dictionary = _models[path]
+	if data.surfaces.is_empty(): return false
+	var root := Node3D.new()
+	var scale_factor := float(spec.get("scale",parent_scale))
+	root.scale = Vector3.ONE*scale_factor/parent_scale
+	parent.add_child(root)
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = data.mesh
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
+	# 动作会把武器和手脚带出静止姿势的 AABB。
+	mesh.extra_cull_margin = 3.
+	var overrides := _surface_overrides(spec)
+	for i in data.surfaces.size():
+		mesh.set_surface_override_material(i,_material(path,data.surfaces[i],overrides.get(i,{}),flag))
+	for i in mini(colors.size(),3):
+		mesh.set_instance_shader_parameter(["primary_color","secondary_color","tertiary_color"][i],colors[i])
+	root.add_child(mesh)
+	var rig := Skeleton3D.new()
+	rig.name = "Rig"
+	root.add_child(rig)
+	var bone_ids: Array = data.bones.keys()
+	bone_ids.sort()
+	var names := []
+	for id: int in bone_ids:
+		var bone: Dictionary = data.bones[id]
+		rig.add_bone(bone.name)
+		names.append(bone.name)
+	for id: int in bone_ids:
+		var bone: Dictionary = data.bones[id]
+		var inverse: Transform3D = bone.inverse
+		var rest := inverse.affine_inverse()
+		if bone.parent>=0:
+			rig.set_bone_parent(id,bone.parent)
+			rest = data.bones[bone.parent].inverse*rest
+		rig.set_bone_rest(id,rest)
+	rig.reset_bone_poses()
+	hit_pieces.append([mesh,rig,data.hit_boxes,data.skin])
+	if not bone_ids.is_empty():
+		mesh.skin = data.skin
+		mesh.skeleton = NodePath("../Rig")
+	var animations: Dictionary = spec.get("animations",{})
+	if not animations.is_empty() and not names.is_empty():
+		var player := AnimationPlayer.new()
+		root.add_child(player)
+		player.add_animation_library("",AnimationLibrary.new())
+		pieces.append({"player":player,"animations":animations,"bones":names})
+	for child: Dictionary in spec.get("attachments",[]):
+		var node: String = child.get("node","")
+		var socket: Array = data.sockets.get(node,[node,Transform3D.IDENTITY])
+		var mount: Node3D
+		if rig.find_bone(socket[0])>=0:
+			var joint := BoneAttachment3D.new()
+			joint.bone_name = socket[0]
+			rig.add_child(joint)
+			mount = Node3D.new()
+			joint.add_child(mount)
+		elif node.is_empty() or data.sockets.has(node):
+			mount = Node3D.new()
+			root.add_child(mount)
+		else:
+			continue
+		mount.transform = socket[1]
+		_piece(mount,child,scale_factor,colors,flag,pieces,hit_pieces)
+	return true
+
+
+## 切换姿势或步态时只解码首次遇到的动作；相同模型的动画资源跨实例共享。
+func play(model_root: Node3D, state: String) -> void:
+	if state == model_root.get_meta("state",""): return
+	model_root.set_meta("state",state)
+	for piece: Dictionary in model_root.get_meta("pieces"):
+		var player: AnimationPlayer = piece.player
+		var animations: Dictionary = piece.animations
+		var name := state
+		if not animations.has(name): name = "walk" if state=="retreat" and animations.has("walk") else "idle"
+		if player.current_animation == name or not animations.has(name): continue
+		if not player.has_animation(name):
+			var clip := _clip(animations[name],piece.bones)
+			if clip == null: continue
+			player.get_animation_library("").add_animation(name,clip)
+		var blend := .08 if player.is_playing() else 0.
+		player.play(name,blend)
+		player.advance(0.)

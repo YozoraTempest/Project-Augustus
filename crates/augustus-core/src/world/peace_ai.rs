@@ -176,7 +176,7 @@ impl World {
     /// Wartime readiness applies before the day's combat and monthly expenses.
     pub(crate) fn mobilize_war_economies(
         &mut self,
-        player: Option<&str>,
+        humans: &[&str],
         date: GameDate,
     ) -> Vec<PeaceAiDecision> {
         let participants: BTreeSet<_> = self
@@ -184,7 +184,7 @@ impl World {
             .by_country
             .keys()
             .map(String::as_str)
-            .filter(|&tag| Some(tag) != player)
+            .filter(|tag| !humans.contains(tag))
             .map(str::to_owned)
             .collect();
         participants
@@ -199,7 +199,7 @@ impl World {
 
     pub(crate) fn direct_peace_ai(
         &mut self,
-        player: Option<&str>,
+        humans: &[&str],
         date: GameDate,
         opening: GameDate,
         mut sink: Option<&mut EventSink>,
@@ -213,7 +213,7 @@ impl World {
         let regiments = self.committed_regiments();
         let mut decisions = Vec::new();
         for (tag, mut budget) in budgets {
-            if Some(tag.as_str()) == player || !self.owned_land.contains_key(&tag) {
+            if humans.contains(&tag.as_str()) || !self.owned_land.contains_key(&tag) {
                 continue;
             }
             let at_war = self.wars_of(&tag).next().is_some();
@@ -236,7 +236,7 @@ impl World {
                 }
                 if let Some(armies) = &strategic_armies
                     && let Some((defender, allies)) = self
-                        .choose_war_target_with_allies(&tag, player, date, opening, target, armies)
+                        .choose_war_target_with_allies(&tag, humans, date, opening, target, armies)
                 {
                     let action = if allies.is_empty() {
                         PeaceAiAction::DeclareWar { defender }
@@ -274,7 +274,7 @@ impl World {
                     )
                 })
             {
-                let trace = self.plan_diplomacy(&mut decision, player, date, sink.as_deref_mut());
+                let trace = self.plan_diplomacy(&mut decision, date, sink.as_deref_mut());
                 if self.ai_trace_enabled() {
                     decision.trace = Some(trace);
                 }
@@ -384,39 +384,32 @@ impl World {
         date: GameDate,
         cb: CasusBelli,
     ) -> Vec<String> {
-        let mut preview = self.clone();
-        let Ok(_) = preview.execute(
-            Command::DeclareWarWithOptions {
-                attacker: attacker.to_owned(),
-                defender: defender.to_owned(),
-                cb: Some(cb),
-                call_allies: Vec::new(),
-            },
-            date,
-        ) else {
-            return Vec::new();
-        };
-        let Some(war_id) = preview.war_between(attacker, defender).map(|war| war.id()) else {
-            return Vec::new();
-        };
-        preview
-            .countries
-            .keys()
-            .filter(|ally| ally.as_str() != attacker && ally.as_str() != defender)
-            .filter(|ally| preview.diplomacy.allied(attacker, ally))
-            .filter(|ally| {
-                preview
-                    .quote_call_to_arms(war_id, attacker, ally, date)
-                    .accepted
-            })
-            .cloned()
-            .collect()
+        let allies: Vec<_> = self
+            .diplomacy
+            .allies_of(attacker)
+            .map(str::to_owned)
+            .collect();
+        self.quote_declaration(attacker, defender, Some(cb), &allies, date)
+            .map_or_else(
+                |_| Vec::new(),
+                |preview| {
+                    allies
+                        .into_iter()
+                        .filter(|ally| {
+                            preview
+                                .war
+                                .attackers()
+                                .get(ally)
+                                .is_some_and(|participant| participant.role == crate::WarRole::Ally)
+                        })
+                        .collect()
+                },
+            )
     }
 
     fn plan_diplomacy(
         &mut self,
         decision: &mut PeaceAiDecision,
-        player: Option<&str>,
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) -> PeaceAiTrace {
@@ -580,7 +573,6 @@ impl World {
                 break;
             }
         }
-        let _ = player;
         trace
     }
 
@@ -781,7 +773,7 @@ impl World {
     fn choose_war_target_with_allies(
         &self,
         tag: &str,
-        player: Option<&str>,
+        humans: &[&str],
         date: GameDate,
         opening: GameDate,
         target: u64,
@@ -796,7 +788,7 @@ impl World {
         {
             return None;
         }
-        let protect_player = opening
+        let protect_humans = opening
             .checked_add_months(12)
             .is_none_or(|until| date < until);
         let neighbors: BTreeSet<_> = self.owned_land[tag]
@@ -806,7 +798,7 @@ impl World {
         neighbors
             .into_iter()
             .filter_map(|enemy| {
-                if (protect_player && Some(enemy) == player)
+                if (protect_humans && humans.contains(&enemy))
                     || self.declaration_error(tag, enemy, date).is_err()
                 {
                     return None;
@@ -990,7 +982,7 @@ mod tests {
         let mut world = scenario(5, |_, _| {});
         assert!(!world.ai_trace_enabled());
         world.set_ai_trace_enabled(true);
-        let decisions = world.direct_peace_ai(None, day(1, 31), day(11, 25), None);
+        let decisions = world.direct_peace_ai(&[], day(1, 31), day(11, 25), None);
         let trace = decisions
             .iter()
             .find(|decision| decision.country == "AAA")
@@ -1310,6 +1302,62 @@ mod tests {
         let actions = advance_to(&mut simulation, &mut world, next);
         assert!(has_declaration(&actions, "BBB"));
         assert!(world.at_war("AAA", "BBB"));
+    }
+
+    #[test]
+    fn both_human_countries_are_protected_and_excluded_from_ai_orders() {
+        let mut world = scenario(200, |_, _| {});
+        world.land_routes.get_mut(&3).unwrap().insert(5, 5);
+        world.land_routes.insert(5, BTreeMap::from([(3, 5)]));
+        let opening = day(1, 1);
+        let assessment = day(2, 1);
+        let armies = BTreeMap::from([("AAA".into(), (3, 100_000))]);
+        let choose = |humans: &[&str]| {
+            world
+                .choose_war_target_with_allies("AAA", humans, assessment, opening, 3, &armies)
+                .map(|(target, _)| target)
+        };
+        assert_eq!(choose(&["BBB"]).as_deref(), Some("CCC"));
+        assert_eq!(choose(&["CCC"]).as_deref(), Some("BBB"));
+        assert_eq!(choose(&["CCC", "BBB"]), None);
+
+        world.set_ai_trace_enabled(true);
+        let monthly = world.direct_peace_ai(&["CCC", "BBB"], assessment, opening, None);
+        assert_eq!(
+            monthly
+                .iter()
+                .map(|decision| decision.country.as_str())
+                .collect::<Vec<_>>(),
+            ["AAA"]
+        );
+        for tag in ["BBB", "CCC"] {
+            command(
+                &mut world,
+                Command::SetArmyMaintenance {
+                    country: tag.into(),
+                    ratio_permille: 500,
+                },
+                assessment,
+            );
+        }
+        command(
+            &mut world,
+            Command::DeclareWar {
+                attacker: "BBB".into(),
+                defender: "CCC".into(),
+            },
+            assessment,
+        );
+        assert!(
+            world
+                .mobilize_war_economies(&["CCC", "BBB"], assessment)
+                .is_empty()
+        );
+        assert!(
+            world
+                .direct_war_ai_observed(&["CCC", "BBB"], assessment, None)
+                .is_empty()
+        );
     }
 
     #[test]

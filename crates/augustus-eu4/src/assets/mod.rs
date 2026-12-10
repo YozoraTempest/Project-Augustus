@@ -7,6 +7,7 @@ pub mod dds;
 pub mod dlc;
 pub mod fnt;
 pub mod install;
+pub mod soldiers;
 
 pub use bookmarks::{
     Bookmark, BookmarkCatalog, load_bookmarks, parse_bookmarks, parse_bookmarks_bytes,

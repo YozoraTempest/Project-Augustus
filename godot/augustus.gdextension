@@ -5,6 +5,7 @@ compatibility_minimum = "4.7"
 reloadable = false
 
 [libraries]
+windows.debug.x86_64.augustus_optimized = "res://../target/release/augustus_godot.dll"
 windows.debug.x86_64 = "res://../target/debug/augustus_godot.dll"
 windows.release.x86_64 = "res://../target/release/augustus_godot.dll"
 linux.debug.x86_64 = "res://../target/debug/libaugustus_godot.so"

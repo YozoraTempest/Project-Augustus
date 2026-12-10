@@ -7,21 +7,28 @@ use std::collections::BTreeMap;
 use jomini::Windows1252Encoding;
 use jomini::text::{ObjectReader, ValueReader};
 
+use super::economy::{IncomeRates, income_rates};
 use crate::{
     Error,
     content::{ContentFile, ContentRoot},
     script,
 };
 
-pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, u32>, Error> {
+#[derive(Default)]
+pub(super) struct Religions {
+    pub icons: BTreeMap<String, u32>,
+    pub income: BTreeMap<String, IncomeRates>,
+}
+
+pub(super) fn load(content: &ContentRoot) -> Result<Religions, Error> {
     let files = match content.text_files("common/religions") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(BTreeMap::new());
+            return Ok(Religions::default());
         }
         Err(error) => return Err(error),
     };
-    let mut icons = BTreeMap::new();
+    let mut religions = Religions::default();
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
@@ -31,21 +38,21 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, u32>, Error
             let Ok(object) = value.read_object() else {
                 continue;
             };
-            read_religion(&file, &name, &object, &mut icons)?;
+            read_religion(&file, &name, &object, &mut religions)?;
         }
     }
-    Ok(icons)
+    Ok(religions)
 }
 
 fn read_religion(
     file: &ContentFile,
     name: &str,
     object: &ObjectReader<'_, '_, Windows1252Encoding>,
-    icons: &mut BTreeMap<String, u32>,
+    religions: &mut Religions,
 ) -> Result<(), Error> {
     // 组本身没有 icon。有 icon 的是宗教；组下面再扫一层，不把流派和修正当成宗教。
     if let Some(frame) = direct_icon(file, object)? {
-        return insert(file, icons, name, frame);
+        return insert(file, religions, name, frame, object);
     }
     for (key, operator, value) in object.fields() {
         let child = key.read_str();
@@ -54,7 +61,7 @@ fn read_religion(
         };
         script::equal(file, operator, &child)?;
         if let Some(frame) = direct_icon(file, &body)? {
-            insert(file, icons, &child, frame)?;
+            insert(file, religions, &child, frame, &body)?;
         }
     }
     Ok(())
@@ -99,17 +106,30 @@ fn icon_frame(
 
 fn insert(
     file: &ContentFile,
-    icons: &mut BTreeMap<String, u32>,
+    religions: &mut Religions,
     name: &str,
     frame: u32,
+    object: &ObjectReader<'_, '_, Windows1252Encoding>,
 ) -> Result<(), Error> {
-    if let Some(previous) = icons.insert(name.to_owned(), frame)
+    if let Some(previous) = religions.icons.insert(name.to_owned(), frame)
         && previous != frame
     {
         return Err(Error::invalid(
             &file.path,
             format!("{name}: conflicting religion icon"),
         ));
+    }
+    if let Some((_, operator, value)) = object
+        .fields()
+        .find(|(key, _, _)| key.read_str() == "country")
+    {
+        script::equal(file, operator, "country")?;
+        let modifiers = value
+            .read_object()
+            .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+        religions
+            .income
+            .insert(name.to_owned(), income_rates(file, &modifiers)?);
     }
     Ok(())
 }
@@ -154,7 +174,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        let icons = load(&ContentRoot::new(&root)).unwrap();
+        let icons = load(&ContentRoot::new(&root)).unwrap().icons;
         let _ = fs::remove_dir_all(&root);
         assert_eq!(icons.get("catholic"), Some(&1));
         assert_eq!(icons.get("protestant"), Some(&2));
@@ -170,7 +190,7 @@ mod tests {
         let Ok(dir) = std::env::var("AUGUSTUS_EU4_DIR") else {
             return;
         };
-        let icons = load(&ContentRoot::new(dir)).expect("religions");
+        let icons = load(&ContentRoot::new(dir)).expect("religions").icons;
         assert_eq!(icons.get("catholic"), Some(&1));
         assert_eq!(icons.get("sunni"), Some(&5));
         assert_eq!(icons.get("confucianism"), Some(&9));

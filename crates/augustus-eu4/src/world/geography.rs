@@ -10,13 +10,21 @@ use crate::{
     script,
 };
 
+#[derive(Debug, Default)]
+pub(super) struct Attributes {
+    pub climates: BTreeMap<u32, String>,
+    pub continents: BTreeMap<u32, String>,
+    pub mainland_seeds: Vec<u32>,
+}
+
 pub(super) fn apply(
     content: &ContentRoot,
     provinces: &mut BTreeMap<u32, Province>,
-) -> Result<crate::map::regions::LabelRegions, Error> {
+) -> Result<(crate::map::regions::LabelRegions, Attributes), Error> {
     let file = content.read("map/default.map")?;
     let tape = script::parse(&file)?;
     let mut climate = None;
+    let mut continent = None;
     let (mut area, mut region) = ("area.txt".to_owned(), "region.txt".to_owned());
     for (key, operator, value) in tape.windows1252_reader().fields() {
         let name = key.read_str();
@@ -42,6 +50,11 @@ pub(super) fn apply(
                 }
                 continue;
             }
+            "continent" => {
+                script::equal(&file, operator, &name)?;
+                continent = Some(script::content_path(&value, &file)?);
+                continue;
+            }
             _ => continue,
         };
         script::equal(&file, operator, &name)?;
@@ -52,27 +65,58 @@ pub(super) fn apply(
             provinces,
         )?;
     }
+    let mut attributes = Attributes::default();
     if let Some(climate) = climate {
         let file = content.read(Path::new("map").join(climate))?;
         let tape = script::parse(&file)?;
         for (key, operator, value) in tape.windows1252_reader().fields() {
-            if key.read_str() == "impassable" {
-                script::equal(&file, operator, "impassable")?;
-                classify(
-                    &file,
-                    script::province_list(&value, &file)?,
-                    ProvinceKind::Wasteland,
-                    provinces,
-                )?;
+            let name = key.read_str();
+            match name.as_ref() {
+                "impassable" => {
+                    script::equal(&file, operator, &name)?;
+                    classify(
+                        &file,
+                        script::province_list(&value, &file)?,
+                        ProvinceKind::Wasteland,
+                        provinces,
+                    )?;
+                }
+                "arctic" | "arid" | "tropical" => {
+                    script::equal(&file, operator, &name)?;
+                    for id in script::province_list(&value, &file)? {
+                        attributes.climates.insert(id, name.to_string());
+                    }
+                }
+                _ => {}
             }
         }
     }
-    crate::map::regions::LabelRegions::load(
+    if let Some(continent) = continent {
+        let file = content.read(Path::new("map").join(continent))?;
+        let tape = script::parse(&file)?;
+        for (key, operator, value) in tape.windows1252_reader().fields() {
+            let name = key.read_str();
+            if name == "island_check_provinces" {
+                script::equal(&file, operator, &name)?;
+                attributes.mainland_seeds = script::province_list(&value, &file)?;
+                continue;
+            }
+            if name == "new_world" {
+                continue;
+            }
+            script::equal(&file, operator, &name)?;
+            for id in script::province_list(&value, &file)? {
+                attributes.continents.insert(id, name.to_string());
+            }
+        }
+    }
+    let regions = crate::map::regions::LabelRegions::load(
         content,
         &area,
         &region,
         provinces.keys().next_back().copied().unwrap_or(0) as usize + 1,
-    )
+    )?;
+    Ok((regions, attributes))
 }
 
 fn classify(

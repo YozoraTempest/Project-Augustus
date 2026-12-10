@@ -3,15 +3,19 @@ extends RefCounted
 
 const CORE_METHODS := ["status", "execute_command", "debug_exec", "advance", "observe_summary",
 	"query_state", "legal_actions", "poll_events"]
+const CORE_MUTATIONS := ["execute_command", "debug_exec", "advance"]
 
 static func run(host: Node, request: Dictionary) -> void:
 	var scene := host.get_tree().current_scene as Node
 	var method: String = request.method
 	var reply: Dictionary
 	if method in CORE_METHODS:
-		var json_reply: String = host.session.dispatch_ipc_core(method, request.params_json)
-		if method in ["execute_command", "debug_exec", "advance"]:
+		var json_reply: String
+		if method in CORE_MUTATIONS:
+			json_reply = await host.dispatch_debug_ipc(method, request.params_json)
 			host.publish_debug_change(method, JSON.parse_string(json_reply))
+		else:
+			json_reply = host.session.dispatch_ipc_core(method, request.params_json)
 		host.session.respond_ipc_request(request.id, json_reply)
 		return
 	var args: Dictionary = JSON.parse_string(request.params_json)
@@ -29,7 +33,7 @@ static func run(host: Node, request: Dictionary) -> void:
 			var options: Variant = args.get("args", {})
 			reply = UiDriver.map_action(scene, _string(args, "op"), options if options is Dictionary else {})
 		"session_save", "session_load":
-			reply = _save_or_load(host, method, _string(args, "path"))
+			reply = await _save_or_load(host, method, _string(args, "path"))
 		"screenshot":
 			reply = await _capture(host)
 		_:
@@ -68,7 +72,11 @@ static func _save_or_load(host: Node, method: String, filename: String) -> Dicti
 		return UiInspector.failure("save.invalid_path", "Use a filename ending in .augustus or .json in the IPC saves directory")
 	if not host.is_started():
 		return UiInspector.failure("session.not_started", "Start a game session first")
-	var error: String = host.save_game(path) if method == "session_save" else host.load_saved_game(path)
+	var error: String
+	if method == "session_save":
+		error = await host.save_game(path)
+	else:
+		error = host.load_saved_game(path)
 	if not error.is_empty():
 		return UiInspector.failure("save.failed" if method == "session_save" else "save.load_failed", error)
 	var status: Dictionary = JSON.parse_string(host.session.query_debug_json("status", "{}"))

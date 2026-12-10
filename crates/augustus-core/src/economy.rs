@@ -60,12 +60,16 @@ pub struct MonthlyBudget {
 }
 
 impl MonthlyBudget {
-    pub fn balance(&self) -> Money {
+    pub fn total_income(&self) -> Money {
         self.tax + self.production + self.vassal_income
-            - self.vassal_fee
-            - self.army_maintenance
-            - self.fort_maintenance
-            - self.loan_interest
+    }
+
+    pub fn total_expense(&self) -> Money {
+        self.vassal_fee + self.army_maintenance + self.fort_maintenance + self.loan_interest
+    }
+
+    pub fn balance(&self) -> Money {
+        self.total_income() - self.total_expense()
     }
 }
 

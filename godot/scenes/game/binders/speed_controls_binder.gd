@@ -3,10 +3,10 @@ class_name SpeedControlsBinder
 extends Control
 
 const BINDINGS := {
-	"date": {"aliases": ["CurrentDate"], "text": {"loc": "日期：{0}", "args": ["clock.date"]}},
+	"date": {"aliases": ["CurrentDate"], "text": "clock.date"},
 	"speed_state": {"aliases": ["TimeState"], "text": "display.state"},
 	"pause": {"aliases": ["PauseTime"], "disabled": {"not": "clock.is_started"},
-		"button_text": {"if_true": "clock.paused", "true": "继续（空格）", "false": "暂停（空格）"}},
+		"button_text": "display.pause_action"},
 	"speed_1": {"aliases": ["Speed1"], "disabled": {"not": "clock.is_started"},
 		"button_text": {"path": "clock.speed", "predicate": "eq", "operand": 1, "true": "1×✓", "false": "1×"}},
 	"speed_2": {"aliases": ["Speed2"], "disabled": {"not": "clock.is_started"},
@@ -28,11 +28,70 @@ const ACTIONS := {
 	"speed_up": {"aliases": ["speed_increase", "IncreaseSpeed"], "trigger": "click", "command": "shift_speed", "args": {"step": 1}},
 }
 const SPEEDS := [1, 2, 4, 8]
+const ORIGINAL := "interface/speed_controls.gui"
+const ORIGINAL_BINDINGS := {
+	"DateText": {"text": "clock.date"},
+	"button_pause": {"disabled": {"not": "clock.is_started"}},
+	"speed_indicator": {"disabled": {"not": "clock.is_started"}, "sprite_frame": "display.indicator"},
+	"button_speeddown": {"disabled": "display.slowest"},
+	"button_speedup": {"disabled": "display.fastest"},
+}
+const ORIGINAL_ACTIONS := {
+	"button_pause": ACTIONS.pause,
+	"speed_indicator": ACTIONS.pause,
+	"button_speeddown": ACTIONS.speed_down,
+	"button_speedup": ACTIONS.speed_up,
+}
 
 var runtime: UiRuntime
 var view: UiView
 var _context: UiDataContext
 var _bindings := UiBindingEngine.new()
+var _original := false
+
+
+func setup_original(directory: String) -> void:
+	if view != null:
+		return
+	if not _open_original(directory):
+		setup(null, null)
+		custom_minimum_size = view.get_control("clock").get_combined_minimum_size()
+		return
+	_original = true
+	view = runtime.view
+	custom_minimum_size = Vector2(254, 107)
+	var kept := ["icon_date_bg", "DateText"] + ORIGINAL_ACTIONS.keys()
+	for child: Control in view.root.get_children():
+		child.visible = child.get_meta("eu4_name", "") in kept
+	view.set_tooltip("button_speeddown", GameSession.assets.localisation_source("DECREASE_SPEED"))
+	view.set_tooltip("button_speedup", GameSession.assets.localisation_source("INCREASE_SPEED"))
+	runtime.position.x = custom_minimum_size.x
+	_bind_clock(ORIGINAL_BINDINGS, ORIGINAL_ACTIONS)
+
+
+func _open_original(directory: String) -> bool:
+	var loaded := GameSession.assets.load_ui_document(directory, ORIGINAL)
+	if not loaded.ok or not loaded.document.templates.has("speed_controls"):
+		return false
+	var document: Dictionary = loaded.document.duplicate()
+	# 子控件的负坐标是距离屏幕右边缘的原版偏移，不再扣一次贴图宽度。
+	document.coordinate_space = "baseline_1080"
+	document.roots = [document.templates.speed_controls]
+	GameSession.ui_font_cache.use_directory(directory)
+	runtime = UiRuntime.new()
+	add_child(runtime)
+	runtime.open_spec(document, GameSession.ui_font_cache)
+	runtime.show_window("speed_controls")
+	var background := runtime.view.get_control("icon_date_bg") as TextureRect
+	var textured_buttons := ORIGINAL_ACTIONS.keys().all(func(slot: String) -> bool:
+		var button := runtime.view.get_control(slot) as Button
+		return button != null and button.get_meta("eu4_sprite_sheet", null) != null
+	)
+	if background != null and background.texture != null and runtime.view.has_control("DateText") and textured_buttons:
+		return true
+	runtime.free()
+	runtime = null
+	return false
 
 
 func setup(_host: UiRuntime, original: UiView) -> void:
@@ -56,11 +115,15 @@ func setup(_host: UiRuntime, original: UiView) -> void:
 		for name in ["speed_up", "speed_down"]:
 			bindings.erase(name)
 			actions.erase(name)
+	_bind_clock(bindings, actions)
+
+
+func _bind_clock(bindings: Dictionary, actions: Dictionary) -> void:
 	_context = GameSession.ui_root_context.create_child("speed_controls")
 	visibility_changed.connect(_sync_visibility)
 	_sync_visibility()
 	_context.subscribe("clock", "root")
-	for path in ["clock.is_started", "clock.paused"]:
+	for path in ["clock.is_started", "clock.paused", "clock.speed"]:
 		_context.watch(path, _update_state)
 	_update_state(null)
 	_bindings.bind_sheet(view, {"BINDINGS": bindings, "ACTIONS": actions}, _context, _dispatch)
@@ -89,35 +152,47 @@ func _exit_tree() -> void:
 
 
 func _update_state(_value: Variant) -> void:
-	var state := "尚未开局"
-	if _context.resolve("clock.is_started", false):
-		state = "已暂停" if _context.resolve("clock.paused", false) else "进行中"
-	_context.apply_patch("display", {"state": state})
+	var started: bool = _context.resolve("clock.is_started", false)
+	var paused: bool = _context.resolve("clock.paused", true)
+	var pause_action := GameSession.assets.localise_eu4("CONTINUE" if paused else "TIMELINE_SPEED_0")
+	if _original:
+		view.set_tooltip("speed_indicator", pause_action)
+		view.set_tooltip("button_pause", pause_action)
+		var index := maxi(SPEEDS.find(int(_context.resolve("clock.speed", 1))), 0)
+		var frame: int = [1, 2, 4, 5][index]
+		_context.apply_patch("display", {"indicator": frame + (5 if paused else 0),
+			"slowest": not started or index == 0, "fastest": not started or index == SPEEDS.size() - 1})
+	else:
+		var state := GameSession.assets.localise_eu4("CORE_PAUSED" if paused else "SOCIAL_DSTATUS_PLAYING") if started else ""
+		_context.apply_patch("display", {"state": state, "pause_action": pause_action})
 
 
 func _dispatch(command: String, args: Dictionary) -> Dictionary:
 	match command:
-		"toggle_pause": GameSession.toggle_pause()
-		"set_speed": GameSession.set_game_speed(args.speed)
+		"toggle_pause": await GameSession.toggle_pause()
+		"set_speed": await GameSession.set_game_speed(args.speed)
 		"shift_speed":
 			var speed: int = GameSession.get_clock_state().get("speed", 1)
 			var index := clampi(SPEEDS.find(speed) + int(args.step), 0, SPEEDS.size() - 1)
-			GameSession.set_game_speed(SPEEDS[index])
+			await GameSession.set_game_speed(SPEEDS[index])
 	return {"ok": true}
 
 
 func _input(event: InputEvent) -> void:
-	if not event is InputEventKey or not event.pressed or event.echo:
+	if not event is InputEventKey:
 		return
 	if event.keycode != KEY_SPACE or event.alt_pressed or event.ctrl_pressed or event.meta_pressed or event.shift_pressed:
 		return
-	var focus := get_viewport().gui_get_focus_owner()
+	var viewport := get_viewport()
+	var focus := viewport.gui_get_focus_owner()
 	if focus is LineEdit or focus is TextEdit:
 		return
 	var node: Node = focus
-	while node != null:
+	# 主视口本身也是 Window；只有它里面的弹窗需要保留自己的按键。
+	while node != null and node != viewport:
 		if node is Window or node is Popup:
 			return
 		node = node.get_parent()
-	GameSession.toggle_pause()
-	get_viewport().set_input_as_handled()
+	viewport.set_input_as_handled()
+	if event.pressed and not event.echo:
+		GameSession.toggle_pause()

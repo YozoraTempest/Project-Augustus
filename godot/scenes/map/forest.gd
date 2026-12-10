@@ -8,6 +8,9 @@ var _models: Array[Array] = []
 var _provinces: Array[PackedInt32Array] = []
 var _hidden := PackedByteArray()
 var _fill_mask := PackedByteArray()
+var _exploration := PackedByteArray()
+var _exploration_lookup: Texture2D
+var _playing := false
 var _stands: Array[Array] = []
 var _lod := 4
 var _chunks := {}
@@ -88,14 +91,17 @@ func build(root: String, trees: Image, size: Vector2, relief: RefCounted) -> voi
 				var members := {}
 				var batch := MultiMesh.new()
 				batch.transform_format = MultiMesh.TRANSFORM_3D
+				batch.use_custom_data = true
 				batch.mesh = levels[_lod]
 				batch.instance_count = indices.size()
 				var bounds: AABB = poses[indices[0]] * model_bounds
 				for j in indices.size():
 					var index: int = indices[j]
 					var pose := poses[index]
-					members[provinces[index]] = true
+					var province := maxi(0,provinces[index])
+					members[province] = true
 					batch.set_instance_transform(j, pose)
+					batch.set_instance_custom_data(j,Color(province % 256,province >> 8,0,0))
 					bounds = bounds.merge(pose * model_bounds)
 				batch.custom_aabb = AABB(bounds.position-Vector3.UP*sway,bounds.size+Vector3.UP*2.*sway)
 				if not _chunks.has(chunk): _chunks[chunk] = []
@@ -142,6 +148,9 @@ func set_zoom(ratio: float, bounds := Rect2(), wrap := 0.) -> void:
 		return
 	var previous := _ranges if level == _lod else []
 	_ranges = ranges
+	if level != _lod:
+		for mat: ShaderMaterial in canopies.values():
+			mat.set_shader_parameter("snow_detail", 1. - float(level)/4.)
 	_lod = level
 	for region: Rect2i in ranges:
 		for y in range(region.position.y,region.end.y):
@@ -168,8 +177,22 @@ func set_political(political: bool) -> void:
 		refresh_ownership()
 	else:
 		_fill_mask.clear()
-		for i in batches.size():
-			_set_hidden(i, false)
+		_refresh_hidden()
+
+
+func set_player_view(states: PackedByteArray, lookup: Texture2D, playing: bool) -> void:
+	var exploration := states if playing else PackedByteArray()
+	var texture := lookup if not exploration.is_empty() else null
+	if _playing != playing or _exploration_lookup != texture:
+		_playing = playing
+		_exploration_lookup = texture
+		for mat: ShaderMaterial in canopies.values():
+			mat.set_shader_parameter("model_snow",playing)
+			mat.set_shader_parameter("use_exploration",texture != null)
+			mat.set_shader_parameter("exploration",texture)
+	if _exploration != exploration:
+		_exploration = exploration.duplicate()
+		_refresh_hidden()
 
 
 ## 政治图跳过树根全部落在填色省份内的整批；边缘混合批继续用着色器逐树裁切。
@@ -180,13 +203,18 @@ func refresh_ownership() -> void:
 	if mask == _fill_mask:
 		return
 	_fill_mask = mask
+	_refresh_hidden()
+
+
+func _refresh_hidden() -> void:
 	for i in batches.size():
-		var covered := true
+		var hidden := true
 		for id in _provinces[i]:
-			if id >= mask.size() or mask[id] == 0:
-				covered = false
-				break
-		_set_hidden(i, covered)
+			if not _exploration.is_empty() and (id >= _exploration.size() or _exploration[id] == 0): continue
+			if id < _fill_mask.size() and _fill_mask[id] != 0: continue
+			hidden = false
+			break
+		_set_hidden(i, hidden)
 
 
 func _set_hidden(index: int, hidden: bool) -> void:
@@ -217,22 +245,24 @@ func _material(folder: String, diffuse: String, normal_map: String) -> ShaderMat
 	mat.set_shader_parameter("tree_tint", tint)
 	mat.set_shader_parameter("tree_seasons",season_strip)
 	mat.set_shader_parameter("tree_seasons_ready",season_strip != null)
-	mat.set_shader_parameter("ground", GameSession.renderer.get_surface_details().height_coast)
+	var surface := GameSession.renderer.get_surface_details()
+	mat.set_shader_parameter("ground", surface.height_coast)
+	mat.set_shader_parameter("light_field", surface.light_field)
 	mat.set_shader_parameter("terrain_color", GameSession.renderer.get_terrain_color_texture())
 	mat.set_shader_parameter("province_ids",GameSession.renderer.get_map_texture())
-	mat.set_shader_parameter("ownership", GameSession.renderer.get_owner_texture())
+	GameSession.apply_preview(mat)
 	mat.set_shader_parameter("dimensions", dimensions)
 	canopies[path] = mat
 	return mat
 
 
-## 从 PDX 二进制网格的各个 mesh 节读取几何、UV 和 diffuse 材质名，按材质保留 LOD 顺序。
+## 从 PDX 网格读取几何、UV 和材质，按漫反射贴图分组并保留 LOD 顺序。
 static func _parts(bytes: PackedByteArray, full_detail_only := false) -> Dictionary:
 	var parts := {}
 	var records: Array[Dictionary] = []
 	var current: Dictionary
 	var included := true
-	for row in preload("res://scenes/map/pdx_sections.gd").read(bytes,["p","n","u0","u1","ta","tri","diff","spec"]):
+	for row in preload("res://scenes/map/pdx_sections.gd").read(bytes,["p","n","u0","u1","ta","tri","diff","spec","shader"]):
 		if row.level <= 3:
 			current = {}
 		if row.level == 2:
@@ -322,10 +352,12 @@ static func build_frames(root: String, dimensions: Vector2) -> Array[MultiMesh]:
 		var parts := _parts(GameSession.assets.read_content_bytes(root, relative_folder.path_join(model + ".mesh")))
 		for diffuse: String in parts:
 			for record: Dictionary in parts[diffuse]:
-				var material: ShaderMaterial = surfaces.for_surface(relative_folder,record,null)
+				var material: ShaderMaterial = surfaces.for_surface(relative_folder,record,null,false,preload("res://scenes/map/frame.gdshader"))
+				material.set_shader_parameter("rim_wood",diffuse.to_lower().begins_with("frame_wood"))
 				var batch := MultiMesh.new()
 				batch.transform_format = MultiMesh.TRANSFORM_3D
 				batch.mesh = _mesh(record,material,true)
+				batch.set_meta("north_rim",model.begins_with("frame_top_"))
 				batch.instance_count = groups[model].size()
 				for i in batch.instance_count:
 					batch.set_instance_transform(i,Transform3D(Basis.IDENTITY,groups[model][i]))

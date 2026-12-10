@@ -3,7 +3,8 @@
 //! 将核心状态投影为界面数据，不在 Godot 中维护另一份国家或省份状态。
 
 use augustus_core::{
-    GameDate, Money, OCCUPATION_PHASE_DAYS, PeaceQuote, PeaceSheet, ProvinceKind,
+    GameDate, Money, OCCUPATION_PHASE_DAYS, PeaceNegotiationSheet, PeaceQuote, PeaceSheet,
+    ProvinceKind, REGIMENT_STRENGTH, SiegeProgress, SiegeRoll, UNSET_MORALE, UnitKind,
     format_warscore_milli,
 };
 use augustus_eu4::world::OpeningWorld;
@@ -22,6 +23,141 @@ pub(crate) fn province_info(
     info.set("id", i64::from(id));
     info.set("name", world.province_name(id).as_str());
     info.set("kind", kind_name(province.kind));
+    info.set("colony", &colony_info(world, id));
+    info.set(
+        "land_orders",
+        world.state().recruitment_queue(id).len() as i64,
+    );
+    if let Some(owner) = province.owner.as_deref() {
+        let (pashas, janissaries) = world.state_view_actions(owner);
+        info.set("state_pashas", pashas);
+        info.set("state_janissaries", janissaries);
+    }
+    text(&mut info, "city_name", province.city_name.as_deref());
+    money(
+        &mut info,
+        "land_force_limit",
+        world.state().local_land_force_limit(id),
+    );
+    number(
+        &mut info,
+        "local_manpower",
+        world.state().province_manpower(id),
+    );
+    let good = province.trade_good.as_deref();
+    number(
+        &mut info,
+        "trade_good_frame",
+        good.and_then(|k| world.trade_good_frame(k)).map(u64::from),
+    );
+    let output = good.and_then(|_| world.state().province_goods_output(province));
+    money(
+        &mut info,
+        "goods_produced",
+        output.map(|(quantity, _)| quantity),
+    );
+    money(&mut info, "trade_value", output.map(|(_, value)| value));
+    if let Some(owner) = world.state().province_owner(id) {
+        info.set(
+            "can_claim",
+            player.is_some_and(|tag| {
+                world
+                    .state()
+                    .quote_claim(tag, owner.tag(), id, date)
+                    .is_ok()
+            }),
+        );
+        if let (Some(a), Some(b)) = (&province.religion, &owner.religion) {
+            info.set("same_faith", a == b);
+        }
+        if let (Some(c), Some(primary)) = (&province.culture, &owner.primary_culture) {
+            info.set(
+                "accepted_culture",
+                c == primary || owner.accepted_cultures.contains(c),
+            );
+        }
+        if let Some(dev) = province.development.total() {
+            let capital = owner.capital == Some(id);
+            let cost = augustus_core::province_cost(dev, capital, true);
+            info.set("war_cost_milli", cost.total);
+            info.set("war_cost_dev", cost.development);
+            info.set("war_cost_capital", cost.capital_extra);
+            info.set(
+                "war_demand_percent",
+                (augustus_core::ProvinceCostBreakdown::DEMAND_TENTHS - 10) * 10,
+            );
+            info.set("is_country_capital", capital);
+        }
+    }
+    let (terrain, area, region) = world.province_landscape(id);
+    text(&mut info, "terrain_key", terrain);
+    text(
+        &mut info,
+        "area_name",
+        area.map(|k| world.display_name(k)).as_deref(),
+    );
+    text(
+        &mut info,
+        "region_name",
+        region.map(|k| world.display_name(k)).as_deref(),
+    );
+    let mut sites = Array::<VarDictionary>::new();
+    for (key, tier) in world.province_projects(id) {
+        let mut site = VarDictionary::new();
+        site.set("key", key.as_str());
+        site.set("name", world.display_name(key).as_str());
+        site.set("tier", i64::from(*tier));
+        sites.push(&site);
+    }
+    info.set("great_projects", &sites);
+    let mut buildings = PackedStringArray::new();
+    for key in &province.buildings {
+        buildings.push(key.as_str());
+    }
+    info.set("building_keys", &buildings);
+    text(
+        &mut info,
+        "fort_building_key",
+        province
+            .buildings
+            .iter()
+            .filter_map(|k| {
+                world
+                    .state()
+                    .building_definitions()
+                    .get(k)
+                    .map(|b| (b.fort_level, k))
+            })
+            .filter(|(level, _)| *level > 0)
+            .max()
+            .map(|(_, k)| k.as_str()),
+    );
+    let mut cores = PackedStringArray::new();
+    for tag in &province.cores {
+        cores.push(tag.as_str());
+    }
+    info.set("cores", &cores);
+    let mut claims = PackedStringArray::new();
+    for tag in world.state().diplomacy().claimants(id) {
+        claims.push(tag);
+    }
+    info.set("claims", &claims);
+    number(
+        &mut info,
+        "supply_limit",
+        world.state().province_supply_limit(id).map(u64::from),
+    );
+    money(&mut info, "unrest", world.state().province_unrest(id, date));
+    number(
+        &mut info,
+        "religion_icon",
+        province
+            .religion
+            .as_deref()
+            .and_then(|k| world.religion_icon(k))
+            .map(u64::from),
+    );
+    text(&mut info, "trade_good_key", province.trade_good.as_deref());
     text(&mut info, "owner", province.owner.as_deref());
     text(
         &mut info,
@@ -100,15 +236,17 @@ pub(crate) fn province_info(
         "siege_required_men",
         world.state().siege_required_men(id),
     );
+    let sight = world.state().player_visibility();
+    let can_see_siege = sight.is_empty() || sight.get(id as usize) == Some(&2);
     number(
         &mut info,
         "besieging_men",
-        Some(world.state().besieging_men(id)),
+        can_see_siege.then(|| world.state().besieging_men(id)),
     );
-    match province.siege.as_ref() {
+    match province.siege.as_ref().filter(|_| can_see_siege) {
         Some(progress) => {
             info.set("siege_days", i64::from(progress.days));
-            info.set("siege_total", i64::from(world.state().siege_phase_days()));
+            info.set("siege_total", i64::from(world.state().siege_phase_days(id)));
             info.set("siege_status", i64::from(progress.status));
             number(
                 &mut info,
@@ -131,6 +269,9 @@ pub(crate) fn province_info(
                 "siege_result",
                 progress.last_result.map(|result| result.label()),
             );
+            if let Some(panel) = siege_panel(world, id, player, progress) {
+                info.set("siege_panel", &panel);
+            }
         }
         None => {
             info.set("siege_days", &Variant::nil());
@@ -175,6 +316,96 @@ pub(crate) fn province_info(
             .as_deref(),
     );
     info
+}
+
+/// 投影实际围城阵营；`id` 为省份编号，当前没有围城部队时返回空。
+fn siege_panel(
+    world: &OpeningWorld,
+    id: u32,
+    player: Option<&str>,
+    progress: &SiegeProgress,
+) -> Option<VarDictionary> {
+    let state = world.state();
+    let defender = state.province(id)?.controller.as_deref()?;
+    let armies: Vec<_> = state
+        .armies()
+        .values()
+        .filter(|army| army.province == id)
+        .collect();
+    let (participants, chance, phase) = state.siege_counter(id, &armies)?;
+    let mut infantry = 0_u64;
+    let mut cavalry = 0_u64;
+    let mut morale = 0_u64;
+    let mut morale_max = 0_u64;
+    let mut selectable = PackedInt64Array::new();
+    for army in armies
+        .iter()
+        .filter(|army| participants.contains(&army.id()))
+    {
+        if player == Some(army.country.as_str()) {
+            selectable.push(i64::from(army.id()));
+        }
+        let max = u64::from(state.country_morale_milli(&army.country));
+        for regiment in &army.regiments {
+            let men = u64::from(regiment.strength);
+            match regiment.kind {
+                UnitKind::Infantry => {
+                    infantry += men;
+                    let current = if regiment.morale == UNSET_MORALE {
+                        max
+                    } else {
+                        u64::from(regiment.morale)
+                    };
+                    morale += current * men;
+                    morale_max += max * men;
+                }
+                UnitKind::Cavalry => cavalry += men,
+            }
+        }
+    }
+    let technology = state
+        .country_military(defender)
+        .map_or("", |military| military.technology_group.as_str());
+    let illustration = match technology {
+        "chinese" | "nomad_group" => "siege_asian",
+        "indian" => "siege_indian",
+        "muslim" | "ottoman" => "siege_muslim",
+        "north_american" | "mesoamerican" | "south_american" | "andean" => "siege_native",
+        "polynesian" => "siege_polynesian",
+        _ => "siege_default",
+    };
+    let result = progress.last_result.map(|roll| match roll {
+        SiegeRoll::StatusQuo => "STATUS_QUO",
+        SiegeRoll::SuppliesShortage => "SUPPLIES_SHORTAGE",
+        SiegeRoll::FoodShortage => "FOOD_SHORTAGE",
+        SiegeRoll::WaterShortage => "WATER_SHORTAGE",
+        SiegeRoll::DefendersDesert => "DEF_DESERT",
+        SiegeRoll::Disease => "SIEGE_DISEASE",
+        SiegeRoll::Surrender => "SURRENDER",
+        SiegeRoll::Breach => "BREACH",
+    });
+    let required = state.siege_required_men(id)?;
+    let mut panel = VarDictionary::new();
+    panel.set("defender", defender);
+    panel.set("defender_name", world.display_name(defender).as_str());
+    panel.set("illustration", illustration);
+    panel.set("chance", i64::from(chance));
+    panel.set("phase", phase);
+    panel.set(
+        "required_regiments",
+        required.div_ceil(u64::from(REGIMENT_STRENGTH)) as i64,
+    );
+    panel.set("enough_men", infantry + cavalry >= required);
+    panel.set("infantry", infantry as i64);
+    panel.set("cavalry", cavalry as i64);
+    panel.set("armies", &selectable);
+    if infantry > 0 && morale_max > 0 {
+        panel.set("morale", morale as f64 / morale_max as f64);
+        panel.set("morale_current", morale as f64 / infantry as f64 / 1_000.0);
+        panel.set("morale_max", morale_max as f64 / infantry as f64 / 1_000.0);
+    }
+    text(&mut panel, "result_key", result);
+    Some(panel)
 }
 
 pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary {
@@ -237,12 +468,26 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
         .as_ref()
         .map(|military| military.technology_group.as_str())
     {
+        info.set("technology_group", group);
         if let Some(frame) = world.technology_group_frame(group) {
             info.set("tech_group_icon", i64::from(frame));
         }
         text(&mut info, "tech_group_name", world.loaded_text(group));
     }
     let presentation = world.country_presentation(tag);
+    if let Some(presentation) = presentation {
+        text(
+            &mut info,
+            "government_key",
+            presentation.government.as_deref(),
+        );
+        let reforms: Array<GString> = presentation
+            .government_reforms
+            .iter()
+            .map(|reform| GString::from(reform.as_str()))
+            .collect();
+        info.set("government_reforms", &reforms);
+    }
     let government_name = presentation.and_then(|presentation| {
         presentation
             .government_reforms
@@ -256,6 +501,7 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
             })
     });
     text(&mut info, "government_name", government_name);
+    text(&mut info, "country_rank_name", world.country_rank_name(tag));
     if let Some(ruler) = &country.monarch {
         info.set("ruler_name", ruler.name.as_str());
         info.set("ruler_adm", i64::from(ruler.adm));
@@ -388,6 +634,7 @@ pub(crate) fn country_info(
         entry.set("started_on", war.started_on().to_string().as_str());
         entry.set("status", war.status().id());
         if let Some(score) = world.state().war_score(tag, war.id()) {
+            entry.set("score", format_warscore_milli(score.total_milli).as_str());
             entry.set("score_text", score.summary_text().as_str());
             entry.set("battle_text", score.battle_text().as_str());
             entry.set("occupation_text", score.occupation_text().as_str());
@@ -412,76 +659,133 @@ pub(crate) fn country_info(
         truces.push(&entry);
     }
     info.set("truces", &truces);
-    let (can_declare, reason) = match player {
-        Some(player) => match world.state().declaration_error(player, tag, date) {
-            Ok(()) => (true, String::new()),
-            Err(error) => (false, error.to_string()),
+    let (can_declare, reason, code) = match player {
+        Some(player) => match world.state().check_player_declaration(player, tag) {
+            Ok(()) => (true, String::new(), ""),
+            Err(error) => (false, error.to_string(), error.error_code()),
         },
-        None => (false, String::new()),
+        None => (false, String::new(), ""),
     };
     info.set("can_declare_war", can_declare);
     info.set("declare_war_reason", reason.as_str());
-    info.set(
-        "can_offer_peace",
-        player.is_some_and(|player| player != tag && world.state().at_war(player, tag)),
-    );
+    info.set("declare_war_code", code);
+    if let Some(player) = player {
+        let peace = world.state().check_peace_negotiation(player, tag, date);
+        info.set("can_offer_peace", peace.is_ok());
+        info.set(
+            "peace_code",
+            peace.err().map_or("", |error| error.error_code()),
+        );
+    } else {
+        info.set("can_offer_peace", false);
+    }
     info
 }
 
-pub(crate) fn peace_sheet(sheet: &PeaceSheet, world: &OpeningWorld, target: &str) -> VarDictionary {
+pub(crate) fn peace_sheet(
+    sheet: &PeaceSheet,
+    world: &OpeningWorld,
+    player: &str,
+    target: &str,
+) -> VarDictionary {
     let mut info = VarDictionary::new();
     info.set("ok", true);
     info.set("target", target);
     info.set("target_name", world.display_name(target).as_str());
+    let loc = |key| world.loaded_text(key).unwrap_or_default();
     let score = &sheet.score;
     info.set(
         "score_text",
-        format!("战争分数：{}", format_warscore_milli(score.total_milli)).as_str(),
-    );
-    let mut battles = vec![format!(
-        "战斗贡献：{}（原始分数 {}）",
-        format_warscore_milli(score.battle_milli),
-        format_warscore_milli(score.battle_unclamped_milli)
-    )];
-    battles.extend(score.battles.iter().map(|battle| {
         format!(
-            "{} {}：{} 损失 {} 人，贡献 {}",
-            battle.on,
-            world.province_name(battle.province),
-            world.display_name(&battle.loser),
-            battle.losses,
-            format_warscore_milli(battle.milli)
-        )
-    }));
-    info.set("battle_text", battles.join("\n").as_str());
-    info.set(
-        "occupation_text",
-        format!(
-            "占领贡献：{}（我方占领 {}/{}，对方占领 {}/{}）",
-            format_warscore_milli(score.occupation_milli),
-            score.occupied_enemy_development,
-            score.enemy_development,
-            score.enemy_occupied_development,
-            score.own_development
+            "{} {}",
+            loc("WARSCORECOLON"),
+            format_warscore_milli(score.total_milli)
         )
         .as_str(),
     );
+    let mut battles = vec![format!(
+        "{}: {}%",
+        loc("Battles"),
+        format_warscore_milli(score.battle_milli),
+    )];
+    if score.battle_unclamped_milli != score.battle_milli {
+        battles.push(format!(
+            "{} {}%",
+            loc("BASE"),
+            format_warscore_milli(score.battle_unclamped_milli),
+        ));
+    }
+    battles.extend(score.battles.iter().map(|battle| {
+        let contribution = loc("WAR_SCORE_BATTLE_OF")
+            .replace("$NAME$", &world.province_name(battle.province))
+            .replace(
+                "$VAL$",
+                &format!("{}%", format_warscore_milli(battle.milli)),
+            );
+        let losses =
+            loc("COMPACT_BATTLE_RESULT_LOSSES").replace("$NUMBER$", &battle.losses.to_string());
+        format!(
+            "{} {contribution} · {} {losses}",
+            battle.on,
+            world.display_name(&battle.loser),
+        )
+    }));
+    info.set(
+        "battle_text",
+        crate::error_text::plain(world, &battles.join("\n")).as_str(),
+    );
+    let occupation = loc("ADM_SCORE_OCCUPATION").trim_end().replace(
+        "$VAL$",
+        &format!("{}%", format_warscore_milli(score.occupation_milli)),
+    );
+    info.set(
+        "occupation_text",
+        crate::error_text::plain(
+            world,
+            &format!(
+                "{occupation}\n{}: {}/{} · {}: {}/{}",
+                world.display_name(player),
+                score.occupied_enemy_development,
+                score.enemy_development,
+                world.display_name(target),
+                score.enemy_occupied_development,
+                score.own_development,
+            ),
+        )
+        .as_str(),
+    );
+    let recipient = world.display_name(if sheet.white_peace.offer {
+        target
+    } else {
+        player
+    });
+    let control =
+        |key| crate::error_text::plain(world, &format!("{} {recipient}", loc(key).trim_end()));
+    let controlled = control("CONTROLLED_BY");
+    let uncontrolled = control("NOT_CONTROLLED_BY");
     let mut provinces: Array<VarDictionary> = Array::new();
     for province in &sheet.provinces {
         let mut entry = VarDictionary::new();
         entry.set("id", i64::from(province.province));
         entry.set("name", world.province_name(province.province).as_str());
+        entry.set("cost_milli", province.cost_milli);
         entry.set(
             "cost_text",
             format!(
-                "发展度 {} · 花费 {} · {}{}",
+                "{}: {} · {} {}% · {}{}",
+                loc("DEVELOPMENT_TEXT"),
                 province.development,
+                loc("WARSCORECOLON"),
                 format_warscore_milli(province.cost_milli),
-                if province.capital { "首都 · " } else { "" },
-                if province.controlled_by_offerer {
-                    "我方已控制"
+                if province.capital {
+                    format!("{} · ", loc("PW_CAPITAL"))
                 } else {
-                    "我方未控制"
+                    String::new()
+                },
+                if province.controlled_by_offerer {
+                    &controlled
+                } else {
+                    &uncontrolled
                 }
             )
             .as_str(),
@@ -489,41 +793,124 @@ pub(crate) fn peace_sheet(sheet: &PeaceSheet, world: &OpeningWorld, target: &str
         provinces.push(&entry);
     }
     info.set("provinces", &provinces);
-    info.extend_dictionary(&peace_quote(&sheet.white_peace), true);
-    info.set("white_reason", peace_reason(&sheet.white_peace).as_str());
+    let quote = peace_quote(&sheet.white_peace, world);
+    info.set("white_reason", &quote.get("reason").expect("quote reason"));
+    info.extend_dictionary(&quote, true);
     info
 }
 
-pub(crate) fn peace_quote(quote: &PeaceQuote) -> VarDictionary {
+pub(crate) fn peace_negotiation_sheet(
+    view: &PeaceNegotiationSheet,
+    world: &OpeningWorld,
+    player: &str,
+    target: &str,
+    war_id: u32,
+) -> VarDictionary {
+    let mut info = peace_sheet(&view.sheet, world, player, target);
+    let offer = view.sheet.white_peace.offer;
+    let (payer, recipient) = if offer {
+        (player, target)
+    } else {
+        (target, player)
+    };
+    info.set("war_id", i64::from(war_id));
+    info.set("offer", offer);
+    info.set("player_name", world.display_name(player).as_str());
+    info.set("payer", payer);
+    info.set("payer_name", world.display_name(payer).as_str());
+    info.set("recipient", recipient);
+    info.set("recipient_name", world.display_name(recipient).as_str());
+    info.set("separate", view.separate);
+    money(&mut info, "loan_ducats", Some(view.loan_ducats));
+    let mut alliances: Array<VarDictionary> = Array::new();
+    for (tag, cost_milli) in &view.annul_alliances {
+        let mut entry = VarDictionary::new();
+        entry.set("tag", tag.as_str());
+        entry.set("name", world.display_name(tag).as_str());
+        entry.set("cost_milli", *cost_milli);
+        alliances.push(&entry);
+    }
+    info.set("annul_alliances", &alliances);
+    let mut cores: Array<VarDictionary> = Array::new();
+    for (id, tag, cost_milli) in &view.return_cores {
+        let mut entry = VarDictionary::new();
+        entry.set("id", i64::from(*id));
+        entry.set("name", world.province_name(*id).as_str());
+        entry.set("tag", tag.as_str());
+        entry.set("recipient_name", world.display_name(tag).as_str());
+        entry.set("cost_milli", *cost_milli);
+        cores.push(&entry);
+    }
+    info.set("return_cores", &cores);
+    info
+}
+
+pub(crate) fn peace_quote(quote: &PeaceQuote, world: &OpeningWorld) -> VarDictionary {
     let mut info = VarDictionary::new();
     info.set("ok", true);
     info.set("accepted", quote.accepted);
-    info.set("reason", peace_reason(quote).as_str());
+    info.set("white_peace", quote.white_peace);
+    info.set("reason", peace_reason(quote, world).as_str());
     info.set("until", quote.truce_until.to_string().as_str());
     info.set("ducats_loans", i64::from(quote.ducats_loans));
     money(&mut info, "ducats", Some(quote.ducats));
     info.set("score_milli", quote.score_milli);
+    info.set("acceptance_score_milli", quote.acceptance_score_milli);
     info.set("cost_milli", quote.cost_milli);
     money(
         &mut info,
         "cost_text",
         Some(Money::new(quote.cost_milli, 3)),
     );
+    let mut ae = VarDictionary::new();
+    for (tag, &amount) in &quote.ae_impacts {
+        ae.set(tag.as_str(), i64::from(amount));
+    }
+    info.set("ae_impacts", &ae);
+    let risk: PackedStringArray = quote
+        .coalition_risk_countries
+        .iter()
+        .map(|tag| GString::from(tag.as_str()))
+        .collect();
+    info.set("coalition_risk_countries", &risk);
+    info.set(
+        "alliance_cooldown_until",
+        quote
+            .alliance_cooldown_until
+            .map(|date| date.to_string())
+            .unwrap_or_default()
+            .as_str(),
+    );
     info
 }
 
-fn peace_reason(quote: &PeaceQuote) -> String {
-    let until = quote.truce_until;
-    if quote.demands.is_empty() && quote.ducats_loans == 0 {
-        return format!("对方接受白和平，停战至 {until}");
-    }
-    let score = format_warscore_milli(quote.score_milli);
-    let cost = format_warscore_milli(quote.cost_milli);
-    if quote.accepted {
-        format!("对方接受条款：战争分数 {score}，条款花费 {cost}，停战至 {until}")
+fn peace_reason(quote: &PeaceQuote, world: &OpeningWorld) -> String {
+    let loc = |key| world.loaded_text(key).unwrap_or_default();
+    let mut lines = vec![if quote.white_peace {
+        loc("WHITE_PEACE").to_owned()
     } else {
-        format!("对方拒绝条款：战争分数 {score}，条款花费 {cost}")
+        let result = loc(if quote.accepted {
+            "PEACE_WILL_PROBABLY_ACCEPT"
+        } else {
+            "PEACE_WILL_PROBABLY_NOT_ACCEPT"
+        });
+        format!(
+            "{result}\n{} {}% · {} {}%",
+            loc("WARSCORECOLON"),
+            format_warscore_milli(quote.score_milli),
+            loc("PEACE_OFFER_WARSCORE"),
+            format_warscore_milli(quote.cost_milli),
+        )
+    }];
+    if quote.accepted {
+        lines.push(loc("PEACEOFFER_TRUCE").replace("$DATE$", &quote.truce_until.to_string()));
+    } else if quote.offer {
+        lines.push(loc("WARSCORE_COST_MIN_COST").replace(
+            "$VALUE$",
+            &format_warscore_milli(quote.acceptance_score_milli),
+        ));
     }
+    crate::error_text::plain(world, &lines.join("\n"))
 }
 
 pub(crate) fn peace_error(message: &str) -> VarDictionary {
@@ -618,6 +1005,57 @@ pub(crate) fn country_finances(world: &OpeningWorld, tag: &str, date: GameDate) 
         info.set("last_balance", &Variant::nil());
     }
     info
+}
+
+fn colony_info(world: &OpeningWorld, id: u32) -> VarDictionary {
+    let mut colony = VarDictionary::new();
+    let Some(in_progress) = world.colony_status(id) else {
+        return colony;
+    };
+    colony.set("in_progress", in_progress);
+    let history = world.colony_history(id);
+    number(
+        &mut colony,
+        "native_population",
+        history
+            .and_then(|h| h.native_size)
+            .map(|size| u64::from(size) * 100),
+    );
+    number(
+        &mut colony,
+        "native_aggressiveness",
+        history.and_then(|h| h.native_aggressiveness).map(u64::from),
+    );
+    number(
+        &mut colony,
+        "native_ferocity",
+        history.and_then(|h| h.native_ferocity).map(u64::from),
+    );
+    let region = world.colonial_region(id);
+    text(&mut colony, "region_key", region);
+    text(
+        &mut colony,
+        "region_name",
+        region.map(|key| world.display_name(key)).as_deref(),
+    );
+    text(&mut colony, "continent_key", world.province_continent(id));
+    for key in ["progress", "travel_days", "settler_chance"] {
+        number(&mut colony, key, None);
+    }
+    colony.set("has_strait", world.map().has_strait(id));
+    let mut modifiers = Array::<VarDictionary>::new();
+    for (key, sprite) in world.colony_modifiers(id) {
+        let mut row = VarDictionary::new();
+        row.set("key", key);
+        row.set("name", world.display_name(key).as_str());
+        if let Some(sprite) = sprite {
+            row.set("sprite", sprite);
+        }
+        modifiers.push(&row);
+    }
+    colony.set("modifiers", &modifiers);
+    crate::colonial_goods::append_chances(&mut colony, world, id);
+    colony
 }
 
 pub(crate) fn kind_name(kind: ProvinceKind) -> &'static str {

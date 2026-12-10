@@ -55,18 +55,45 @@ pub fn occupation_share_milli(occupied_development: u64, total_development: u64)
         .saturating_mul(SCALE)
 }
 
-/// 发展度千分点依次乘首都 1.2、未由提出方控制 1.1、省份要求 0.8。每步向零截断。
-pub fn province_cost_milli(development: u64, capital: bool, controlled_by_offerer: bool) -> i64 {
-    let mut cost = i64::try_from(development)
+/// 一个割地条目的计价明细，各金额的单位是战争分的千分之一。
+pub struct ProvinceCostBreakdown {
+    pub development: i64,
+    pub capital_extra: i64,
+    pub total: i64,
+}
+
+impl ProvinceCostBreakdown {
+    pub const DEMAND_TENTHS: i64 = 8;
+}
+
+/// 给定总发展度、是否首都、提出方是否控制该地，依次应用修正，每步向零截断。
+pub fn province_cost(
+    development: u64,
+    capital: bool,
+    controlled_by_offerer: bool,
+) -> ProvinceCostBreakdown {
+    let base = i64::try_from(development)
         .unwrap_or(i64::MAX)
         .saturating_mul(SCALE);
-    if capital {
-        cost = cost.saturating_mul(12) / 10;
-    }
+    let subtotal = if capital {
+        base.saturating_mul(12) / 10
+    } else {
+        base
+    };
+    let mut cost = subtotal;
     if !controlled_by_offerer {
         cost = cost.saturating_mul(11) / 10;
     }
-    cost.saturating_mul(8) / 10
+    ProvinceCostBreakdown {
+        development: base,
+        capital_extra: subtotal - base,
+        total: cost.saturating_mul(ProvinceCostBreakdown::DEMAND_TENTHS) / 10,
+    }
+}
+
+/// 返回同一份割地报价的总战争分（千分点）。
+pub fn province_cost_milli(development: u64, capital: bool, controlled_by_offerer: bool) -> i64 {
+    province_cost(development, capital, controlled_by_offerer).total
 }
 
 /// 把战斗条目合计限制在 ±40 点。
@@ -197,9 +224,10 @@ impl ProvinceCost {
     }
 }
 
-/// Terms offered by the negotiating country to its opponent.
+/// Treaty selections. `offer` makes the proposer, rather than their opponent, give tribute.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PeaceTerms<'a> {
+    pub offer: bool,
     pub provinces: &'a [u32],
     pub ducats_loans: u32,
     pub annul_alliances: &'a [String],
@@ -209,9 +237,13 @@ pub struct PeaceTerms<'a> {
 /// 条款是否合法、能否接受，以及接受后的停战到期日。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeaceQuote {
+    pub offer: bool,
+    pub white_peace: bool,
     pub ducats_loans: u32,
     pub ducats: crate::Money,
     pub score_milli: i64,
+    /// Score available to demand, or the opponent's lead to cover with an offer.
+    pub acceptance_score_milli: i64,
     pub cost_milli: i64,
     pub accepted: bool,
     pub reason: String,
@@ -231,6 +263,16 @@ pub struct PeaceSheet {
     pub white_peace: PeaceQuote,
 }
 
+/// Available treaty terms in a specific war, with prices measured in thousandths of a war score point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeaceNegotiationSheet {
+    pub sheet: PeaceSheet,
+    pub separate: bool,
+    pub loan_ducats: crate::Money,
+    pub annul_alliances: Vec<(String, i64)>,
+    pub return_cores: Vec<(u32, String, i64)>,
+}
+
 /// Additional treaty failures exposed by the treaty quote and normal commands.
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum TreatyError {
@@ -242,9 +284,9 @@ pub enum TreatyError {
     SubjectSeparatePeace,
     #[error("coalition wars do not allow a separate peace")]
     CoalitionSeparatePeace,
-    #[error("annulment must target a distinct alliance of the opponent")]
+    #[error("annulment must target a distinct alliance of the country giving tribute")]
     InvalidAllianceAnnulment,
-    #[error("a return core demand must transfer a distinct province to a third-party core holder")]
+    #[error("a core return must transfer a distinct province to a third-party core holder")]
     InvalidCoreReturn,
     #[error("no diplomat is available")]
     NoDiplomat,
@@ -266,16 +308,20 @@ impl TreatyError {
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum PeaceError {
-    #[error("peace can demand at most five loan shares, got {ducats_loans}")]
+    #[error("peace can transfer at most five loan shares, got {ducats_loans}")]
     InvalidDucatsLoans { ducats_loans: u32 },
     #[error("unknown country")]
     UnknownCountry,
     #[error("countries are not at war")]
     NotAtWar,
-    #[error("cession must target an owned land province of the opponent")]
+    #[error("cession must target a land province owned by the country giving tribute")]
     NotCession,
     #[error("insufficient war score: current {score}, required {cost}")]
     InsufficientScore { score: String, cost: String },
+    #[error("offered tribute is worth {offered}, but the opponent expects {required}")]
+    InsufficientTribute { offered: String, required: String },
+    #[error("offered tribute exceeds the 100 point limit")]
+    TributeOverLimit,
     #[error("truce date is outside the game calendar")]
     DateOutOfRange,
 }
@@ -288,6 +334,8 @@ impl PeaceError {
             Self::InvalidDucatsLoans { .. } => "peace.invalid_ducats_loans",
             Self::NotCession => "peace.not_cession",
             Self::InsufficientScore { .. } => "peace.insufficient_score",
+            Self::InsufficientTribute { .. } => "peace.insufficient_tribute",
+            Self::TributeOverLimit => "peace.tribute_over_limit",
             Self::DateOutOfRange => "peace.date_out_of_range",
         }
     }

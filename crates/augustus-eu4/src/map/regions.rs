@@ -11,6 +11,8 @@ pub(crate) struct LabelRegions {
     pub(super) areas: BTreeMap<u32, u32>,
     per_province: Vec<u32>,
     keys: Vec<String>,
+    area_keys: Vec<String>,
+    members: Vec<Vec<u32>>,
 }
 
 pub(super) fn areas(bytes: &[u8]) -> Result<(BTreeMap<u32, u32>, Vec<String>), String> {
@@ -60,13 +62,19 @@ impl LabelRegions {
             return Ok(Self::default());
         };
         let (areas, names) = areas(&area.bytes).map_err(|e| Error::invalid(area.path, e))?;
+        let mut members = vec![Vec::new(); names.len()];
+        for (&id, &area) in &areas {
+            members[area as usize].push(id);
+        }
         let mut result = Self {
             areas,
+            members,
             ..Default::default()
         };
         if let Some(file) = optional(region)? {
             result.bind_regions(&file, &names, count)?;
         }
+        result.area_keys = names;
         Ok(result)
     }
 
@@ -110,6 +118,22 @@ impl LabelRegions {
             .iter()
             .enumerate()
             .filter_map(|(province, &region)| (region != 0).then_some((province as u32, region)))
+    }
+
+    pub(crate) fn province_keys(&self, province: u32) -> (Option<&str>, Option<&str>) {
+        let area = self
+            .areas
+            .get(&province)
+            .and_then(|i| self.area_keys.get(*i as usize));
+        (area.map(String::as_str), self.key(self.region(province)))
+    }
+
+    pub(crate) fn area_members(&self, id: u32) -> &[u32] {
+        self.areas
+            .get(&id)
+            .and_then(|a| self.members.get(*a as usize))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     pub(super) fn region(&self, province: u32) -> u32 {

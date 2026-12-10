@@ -231,9 +231,13 @@ func _dispatch_action(value: Variant, action: Dictionary, rounded: bool = false)
 	if action.has("arg_key"):
 		var as_int: bool = rounded or action.get("arg_type") == "int"
 		args[action.arg_key] = int(round(_number(value))) if as_int else value
-	var result: Dictionary = _dispatch.call(action.command, args)
-	if _feedback != null:
-		_feedback.report_command_result(action.get("feedback_channel", ""), result)
+	_submit(_dispatch, action.command, args, _feedback, action.get("feedback_channel", ""))
+
+# A row can leave the tree while the simulation processes its command.
+static func _submit(dispatch: Callable, command: String, args: Dictionary, feedback: UiFeedbackBus, channel: String) -> void:
+	var result: Dictionary = await dispatch.call(command, args)
+	if feedback != null:
+		feedback.report_command_result(channel, result)
 
 static func _predicate(kind: String, value: Variant, operand: Variant) -> bool:
 	match kind:

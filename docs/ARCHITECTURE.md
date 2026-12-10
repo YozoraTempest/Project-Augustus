@@ -95,7 +95,7 @@ flowchart TD
 
 | 层 / 目录 | 唯一职责 | 允许直接依赖 | 严禁出现的内容 |
 | --- | --- | --- | --- |
-| `crates/augustus-core` | 纯规则状态机、确定性 Tick（含观战模式 AI）、统一 `Command`/结构化错误、瞬态 `DirtyDomains`/`WorldChangeLog`、零开销 `EventSink`/`SimulationEvent`、`SaveCodec` v2（含 `v1→v2` 迁移与 `debug_tainted`）、通用 `Modifier` 聚合器、共享 `debug` 与 `debug::protocol` | 纯 Rust 基础库（`serde`, `serde_json`, `rust_decimal`, `pathfinding`, `thiserror`, `tempfile`） | 任何 EU4 文件路径、精灵图标名、UI 成员（`tooltip`/`bbcode`/`sprite`/`texture_path`）、中文展示文案、Godot 类型、`jomini` |
+| `crates/augustus-core` | 纯规则状态机、确定性 Tick（含观战模式 AI）、统一 `Command`/结构化错误、瞬态 `DirtyDomains`/`WorldChangeLog`、零开销 `EventSink`/`SimulationEvent`、`SaveCodec` v2（含 `v1→v2` 迁移与 `debug_tainted`）、通用 `Modifier` 聚合器、共享 `debug` 与 `debug::protocol` | 纯 Rust 基础库（`serde`, `serde_json`, `rust_decimal`, `pathfinding`, `rayon`, `thiserror`, `tempfile`） | 任何 EU4 文件路径、精灵图标名、UI 成员（`tooltip`/`bbcode`/`sprite`/`texture_path`）、中文展示文案、Godot 类型、`jomini` |
 | `crates/augustus-eu4` | `ContentStack` 虚拟文件系统、EU4 地图/历史/规则/书签/DLC 加载、唯一 `LocalisationCatalog`、统一 DDS/BMFont 解码、引擎无关 `UiDocument`/`UiNode` IR（`ir.rs`）、EU4 `.gui`/`.gfx` 适配器（`eu4_adapter.rs`）与 `RichSegment` 富文本编译（`rich_text.rs`） | `augustus-core`, `jomini`, `csv`, `image` | Godot 绑定类型、硬编码假业务 `"0"`（`mock.rs`）、在 `ir.rs` 中泄漏 EU4 解析类型或资源名 |
 | `crates/augustus-godot` | Rust ↔ Godot 类型转换与资源句柄缓存；拆分暴露 `AugustusSession`（含 `UiSubscriptionEngine`、`TooltipProvider`、受控 `DebugIpcServer`）、`AugustusMapRenderer`、`AugustusAssetBridge` | `augustus-core`, `augustus-eu4`, `godot` | 游戏规则运算、存档版本迁移逻辑、重复的 DDS/文本解析器 |
 | `apps/augustus-cli` | 地图/UI 离线检查、无头推演与存读档逐字节确定性验证（`headless-sim`）、AI 可游玩与调试用 `mcp` stdio 服务（13 工具，支持 `headless` 与 `attached` 双模式） | `augustus-core`, `augustus-eu4` | 依赖 Godot 运行时进程内嵌入（`attached` 仅通过 Loopback HTTP/JSON-RPC 连接外部 Godot 进程） |
@@ -152,6 +152,8 @@ impl ContentStack {
 #### (1) 核心去 UI 化与单一真相源
 - `augustus-core::World` + `Simulation` 是全部可变游戏状态的唯一真相源。`crates/augustus-core/src/` 严禁包含 UI 展示字段（如 `tooltip` / `bbcode` / `sprite` / `texture_path`）或面向玩家的中文文案，相关规则由 `scripts/check_architecture.py` 规则 10 自动门禁强制执行。
 
+正式对局由一个 Rust 模拟线程持有可写世界。Godot 只轮询已提交快照；经济汇总和批量寻路共用一个 CPU 池，按输入次序收回结果。新增命令、并行任务和 HUD 字段请按[模拟多线程接入与验收](模拟多线程接入与验收.md)接线。
+
 #### (2) 统一 `Command` 与观战模式 AI
 - 玩家输入、AI（战时 AI 与和平期内政经济 AI）与 CLI/MCP 全部经由 `World::execute` / `World::execute_with_events` 下达状态变更，涵盖内政（`BoostStability`、`StartCoring`、`CancelCoring`、`ChangeAutonomy`）、经济（`SetFortMothballed`、`SetArmyMaintenance`、`TakeLoan`、`RepayLoan`、`DeclareBankruptcy`）、建造/招募、陆军行军/组织、宣战与和谈（`MakePeace`、`MakePeaceWithDucats`）。
 - 所有核心错误枚举仅携带结构化数据与稳定英文错误码（`error_code(&self) -> &'static str`）；玩家可见中文文案由 `crates/augustus-godot/src/error_text.rs` 按错误码统一渲染。
@@ -164,7 +166,7 @@ impl ContentStack {
   - 变更日志属于**纯瞬态运行期状态**，绝不进入 `SavedGame`，不改变存档字节；`World::take_change_log()` 清空集合但保留 `revision` 且不消耗地图纹理刷新标志 `take_control_changed()`。
 - **零开销 `EventSink`（`crates/augustus-core/src/events.rs`）**：
   - `World::execute_with_events` 与 `Simulation::advance_*_with_events` 接收 `Option<&mut EventSink>`；
-  - 生产默认态传入 `None` 时，内部 `emit` 辅助函数直接短路，不求值事件构造闭包、零堆分配；
+  - 调用方传入 `None` 时，`emit` 直接短路。正式对局使用提交期间的事件收集器，将国家消息交给 HUD；显式开启调试才保留调试历史；
   - 调试/MCP 启用时，`EventSink` 在有界环形队列（默认容量 512）中按单调 `seq` 记录 12 类 `EventKind` / `EventType`（`war_declared`、`peace_signed`、`battle_started`、`battle_ended`、`siege_completed`、`core_completed`、`building_completed`、`recruitment_completed`、`loan_taken`、`loan_repaid`、`bankruptcy_declared`、`stability_changed`），支持按 `(since_seq, country, kind)` 增量查询。
 
 #### (4) 核心 `SaveCodec` v2（`crates/augustus-core/src/save.rs`）
@@ -198,7 +200,7 @@ pub struct SaveEnvelope {
 | GDExtension 类 | 源码模块 | 核心职责与关键接口 |
 | --- | --- | --- |
 | **`AugustusSession`** | `session.rs`、`ui_bridge.rs`、`tooltip.rs`、`debug_ipc.rs`、`save.rs`、`info.rs`、`construction.rs`、`military.rs`、`movement.rs`、`organization.rs`、`manpower.rs`、`military_overview.rs` | ① 会话生命周期与时钟（`load_opening` / `begin_opening` / `finish_opening` / `start_game` / `save_game` / `load_saved_game` / `advance_time` / `validate_eu4_dir`）；② 统一命令分发 `dispatch_command`；③ **`UiSubscriptionEngine` 批次投影**（`subscribe_slice` / `set_subscription_active` / `rebind_subscription` / `unsubscribe_slice` / `poll_ui_patches` / `get_world_revision` / `ui_bridge_stats`）；④ **按需 `TooltipProvider`**（`get_tooltip`）；⑤ **受控 Debug/IPC 入口**（`set_debug_enabled` / `is_debug_enabled` / `is_debug_tainted` / `exec_console_line` / `dispatch_debug_command` / `advance_days` / `poll_events` / `query_debug_json` / `start_debug_ipc` / `stop_debug_ipc` / `poll_ipc_requests` / `respond_ipc_request` / `dispatch_ipc_core` / `debug_save_path`） |
-| **`AugustusMapRenderer`** | `map_renderer.rs`、`terrain_textures.rs` | 管理 10 张地图 `ImageTexture`、地表细节纹理（`get_surface_details`）与军队标记差分 `ArmyMarkerDiff`，预留 `refresh_dirty_provinces` 供 M3 局部脏矩形上传 |
+| **`AugustusMapRenderer`** | `map_renderer.rs`、`terrain_textures.rs` | 管理地图纹理、地表细节（`get_surface_details`）与军队标记差分 `ArmyMarkerDiff`。政治色与归属由 `get_political_palette` 提供；实时地图按变更省份更新查找表 |
 | **`AugustusAssetBridge`** | `asset_bridge.rs` | 按路径去重缓存原生 `VarDictionary` 格式的 `UiDocument` IR（`load_ui_document`，零运行时 JSON 往返）、共享 `textures: HashMap<PathBuf, Gd<ImageTexture>>`、BMFont 字体数据、颜色表、本地化、书签/DLC 查询，以及统一富文本编译入口 `compile_rich_text` / `localise_rich_text`（输出 `RichSegment` 列表） |
 
 ### 3.4 M1.5 响应式声明式 UI 架构（已落地）
@@ -276,7 +278,7 @@ _feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_err
 `crates/augustus-core/src/debug.rs`、`crates/augustus-core/src/debug/protocol.rs` 与 `crates/augustus-core/src/debug/protocol/{command_args.rs, console.rs, legal.rs, state_reports.rs}` 是全部调试命令、状态报告、合法动作报价与事件游标的唯一协议源，同时服务无头 `augustus-cli mcp` 与实时 Godot 进程，保证两种模式下 JSON 载荷、错误码与语义 100% 一致。
 
 #### (2) 生产零开销与安全红线
-- **生产默认态零开销**：未显式开启 `--debug` 或 `--debug-ipc` 时，不启动任何网络监听端口、不分配 `EventSink` 缓冲、不执行帧级调试轮询；`DebugContext::when_enabled(false, ...)` 在核心层硬拒绝所有调试命令（返回 `debug.disabled`）。
+- **生产默认态零开销**：未显式开启 `--debug` 或 `--debug-ipc` 时，不启动任何网络监听端口、不保留调试事件历史、不执行帧级调试轮询；`DebugContext::when_enabled(false, ...)` 在核心层硬拒绝所有调试命令（返回 `debug.disabled`）。
 - **显式启动门控**：
   - `--debug`：开启局内调试权限并挂载控制台与悬浮诊断；
   - `--debug-ipc --debug-dir <dir>`：开启调试权限并启动本地 Loopback IPC 服务（`crates/augustus-godot/src/debug_ipc.rs`）。
@@ -284,7 +286,7 @@ _feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_err
   - `DebugIpcServer` 仅绑定 `127.0.0.1:0`（临时端口），通过 OS CSPRNG（Unix `/dev/urandom` / Windows `BCryptGenRandom`）生成 256-bit（64 位十六进制）会话令牌；
   - 原子写入 `<debug-dir>/ipc.json`（含 `pid`、`port`、`token`、`started_at`），退出时校验内容后自动清理；
   - 仅接受 `POST / HTTP/1.1` JSON-RPC 2.0 请求，且强制校验请求头 `X-Augustus-Token`，缺失或错误一律返回 `401 Unauthorized`（单请求头上限 8 KB、请求体上限 1 MB）。
-- **主线程帧边界同步**：后台监听线程只做 HTTP/JSON 解析并将请求压入有界队列（容量 16）；Godot 主线程在 `GameSession._process` 中调用 `session.poll_ipc_requests()` 并交由 `godot/scenes/debug/debug_ipc_router.gd` 分发执行，严禁后台线程触碰 `World` 或场景树。
+- **请求与回执**：后台监听线程只解析 HTTP/JSON 并把请求放入有界队列（容量 16）。Godot 主线程轮询并分发，查询读取已提交状态；写操作交给模拟线程，回执到达后再响应 IPC。监听线程不访问世界或场景树。
 - **存档路径沙箱与污染徽标**：
   - Attached IPC 的 `session_save` / `session_load` 仅接受 `.augustus` 或 `.json` 安全文件名，通过 `DebugIpcServer::save_path` 与 `canonicalize` 严格限制在 `<debug-dir>/saves/` 内，阻断路径穿越与符号链接逃逸；
   - 任何修改世界状态的调试命令都会标记 `debug_tainted = true`，随 `SaveEnvelope` 持久化，并在非 headless 局内右上角常驻渲染 `DEBUG` 徽标（`DebugBadge`）；`augustus headless-sim` 读取受污染存档时默认拒绝，需显式传入 `--allow-debug-save`。
@@ -303,7 +305,7 @@ _feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_err
 | --- | --- | --- | --- |
 | 会话与存档 | `session_start`、`session_save`、`session_load` | 需 `game_dir` + `country`；任意路径存读档 | 需 `debug_dir` 发现 `ipc.json`；存档受限于 `<debug-dir>/saves/` 沙箱 |
 | 状态观测 | `observe_summary`、`query_state`、`legal_actions`、`poll_events` | 直接调用 `augustus-core::debug::protocol` | 经 `debug_ipc_router.gd` → `session.dispatch_ipc_core` 同源执行 |
-| 玩法推进 | `execute_command`、`advance` | 推进进程内世界，支持 `stop_on` 事件断点 | 同步推进实时 Godot 会话并触发 `world_changed` / `clock_changed` 刷新 |
+| 玩法推进 | `execute_command`、`advance` | 推进进程内世界，支持 `stop_on` 事件断点 | 模拟线程执行；Godot 收到已提交结果后刷新界面并返回响应 |
 | 受控调试 | `debug_exec` | 需 `--enable-debug` 或 `session_start.enable_debug` | 由 Godot `--debug-ipc` 门控并同步更新 `DEBUG` 徽标与地图标签 |
 | 视觉与语义 UI | `screenshot`、`ui_inspect`、`ui_action` | `screenshot` 仅在提供 `--debug-dir` 时经文件桥接抓图；`ui_inspect` / `ui_action` 返回 `ui.requires_attached_mode` | 全部原生支持：主线程 `RenderingServer.frame_post_draw` 截屏，经 `UiInspector` / `UiDriver` 检查与驱动 UI |
 

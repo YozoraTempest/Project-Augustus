@@ -1,26 +1,30 @@
 # SPDX-License-Identifier: GPL-3.0-only
 class_name EconomyViewBinder
-extends PanelContainer
+extends Control
 
+signal close_requested
+
+const ORIGINAL := "interface/countryeconomyview.gui"
+const ART := preload("res://scenes/game/binders/eu4_economy_art.gd")
 const TOOLTIPS := {
 	"balance": {"id": "finance.balance", "scope": "player"},
 	"loan": {"id": "finance.loan", "scope": "player"},
 	"bankruptcy": {"id": "finance.bankruptcy", "scope": "player"},
 }
 const BINDINGS := {
-	"treasury": {"text": "economy.treasury", "tooltip_ref": TOOLTIPS.balance},
-	"total_income": {"aliases": ["incomes_total"], "text": "economy.total_income"},
-	"total_expense": {"aliases": ["expenses_total"], "text": "economy.total_expense"},
+	"treasury": {"text": "economy.treasury", "tooltip_ref": {"id": "finance.treasury", "scope": "player"}},
+	"total_income": {"aliases": ["incomes_total"], "text": "economy.total_income", "tooltip_ref": {"id": "finance.income", "scope": "player"}},
+	"total_expense": {"aliases": ["expenses_total"], "text": "economy.total_expense", "tooltip_ref": {"id": "finance.expenses", "scope": "player"}},
 	"monthly_balance": {"aliases": ["balance"], "text": "economy.monthly_balance", "tooltip_ref": TOOLTIPS.balance},
 	"balance_icon": {"sprite_frame": {"frame_if": "economy.balance_negative", "true": 2, "false": 1}},
 	"loan_size": {"aliases": ["take_loan_sum"], "text": "economy.loan_size"},
 	"maintenance_slider": {"aliases": ["slider"], "range_value": "economy.army_maintenance_permille"},
 	"take_loan": {"tooltip_ref": TOOLTIPS.loan},
 	"declare_bankruptcy": {"aliases": ["go_bankrupt"], "tooltip_ref": TOOLTIPS.bankruptcy},
-	"income_rows": {"aliases": ["incomes_listbox"], "list_items": {"path": "budget.income", "template": "budget_entry"}},
-	"expense_rows": {"aliases": ["expenses_listbox"], "list_items": {"path": "budget.expenses", "template": "budget_entry"}},
+	"income_rows": {"aliases": ["incomes_listbox"], "list_items": {"path": "budget.income", "template": "budget_entry", "key": "id"}},
+	"expense_rows": {"aliases": ["expenses_listbox"], "list_items": {"path": "budget.expenses", "template": "budget_entry", "key": "id"}},
 	"loans_list": {"aliases": ["loans_listbox"], "list_items": {"path": "economy.loans", "template": "loan_entry", "key": "loan_id"}},
-	"repay_loan": {"disabled": {"not": "economy.loans_count"}, "tooltip_ref": TOOLTIPS.loan},
+	"repay_loan": {"disabled": {"not": "economy.loans_count"}, "tooltip_ref": {"id": "finance.repay_loan", "scope": "player"}},
 }
 const ACTIONS := {
 	"maintenance_slider": {"aliases": ["slider"], "trigger": "commit", "command": "set_army_maintenance",
@@ -34,32 +38,29 @@ const ACTIONS := {
 	"close_button": {"trigger": "click", "command": "close"},
 }
 const LOAN_SHEET := {
-	"BINDINGS": {
-		"loan_lender": {"text": {"loc": "贷款 #{0}", "args": ["loan.loan_id"]}},
-		"principal": {"aliases": ["loan_amount_interest"], "text": {"loc": "{0} 金币", "args": ["loan.principal"]}},
-		"due_date": {"aliases": ["loan_expire"], "text": {"loc": "到期 {0}", "args": ["loan.due_on"]}},
-	},
 	"ACTIONS": {"repay": {"aliases": ["pay_button"], "trigger": "click", "command": "repay_loan",
 		"args": {"loan_id": "@loan.loan_id"}, "disabled": {"not": "loan.can_repay"}, "feedback_channel": "economy"}},
 }
-const INCOME := {"monthly_tax": "税收", "monthly_production": "生产"}
-const EXPENSES := {"base_army_maintenance": "基础陆军维护", "excess_army_maintenance": "超额陆军维护",
-	"fort_maintenance": "要塞维护", "loan_interest": "贷款利息"}
+const INCOME := {"monthly_tax": "INCOMETAX", "monthly_production": "INCOMEPROD", "vassal_income": "INCOMEVASSAL"}
+const EXPENSES := {"base_army_maintenance": "BASE_MAINTENANCE", "excess_army_maintenance": "ARMY_MAINTENANCE_OVERFORCE",
+	"fort_maintenance": "EXPENSEFORTM", "loan_interest": "EXPENSEINTEREST", "vassal_fee": "EXPENSEDIPLOMATIC"}
 const LOAN_PANEL := "countryeconomyview_repayloan"
 
 var runtime: UiRuntime
 var view: UiView
 var _context: UiDataContext
 var _feedback_id: int
+var _original := false
 
 
 func setup(directory: String) -> void:
 	if view != null:
 		return
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	runtime = UiRuntime.new()
 	add_child(runtime)
-	var original := _open_original(directory)
-	if not original:
+	_original = _open_original(directory)
+	if not _original:
 		_open_fallback()
 	view = runtime.view
 	_context = GameSession.ui_root_context.create_child("economy")
@@ -69,16 +70,23 @@ func setup(directory: String) -> void:
 	_sync_budget({})
 	var bindings := BINDINGS.duplicate(true)
 	var actions := ACTIONS.duplicate()
-	if original:
+	if _original:
 		bindings.erase("treasury")
-		_mount_original_slider()
+		bindings.total_income.erase("text")
+		bindings.total_expense.erase("text")
+		bindings.erase("loan_size")
+		bindings.monthly_balance.erase("text")
+		# 固定行由财政切片更新，滑杆留在对应的陆军维护行里。
+		bindings.erase("income_rows")
+		bindings.erase("expense_rows")
+		visibility_changed.connect(_close_loans_when_hidden)
 	else:
 		for name in ["balance_icon", "repay_loan"]:
 			bindings.erase(name)
 		for name in ["repay_loan", "back_button"]:
 			actions.erase(name)
-	bindings.income_rows.list_items.bind_row = _bind_budget_row
-	bindings.expense_rows.list_items.bind_row = _bind_budget_row
+		bindings.income_rows.list_items.bind_row = _bind_budget_row
+		bindings.expense_rows.list_items.bind_row = _bind_budget_row
 	bindings.loans_list.list_items.bind_row = _bind_loan_row
 	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": actions}, _context, _dispatch)
 	_feedback_id = GameSession.ui_feedback_bus.register_consumer("economy", _show_error)
@@ -93,8 +101,25 @@ func toggle() -> void:
 
 
 func _open_original(directory: String) -> bool:
-	if not runtime.open(directory, "interface/countryeconomyview.gui", GameSession.assets):
+	if directory.is_empty():
 		return false
+	var loaded := GameSession.assets.load_ui_document(directory, ORIGINAL)
+	if not loaded.ok or not loaded.document.templates.has("countryeconomyview"):
+		return false
+	var document: Dictionary = loaded.document.duplicate()
+	var templates: Dictionary = document.templates.duplicate()
+	var economy: Dictionary = templates.countryeconomyview.duplicate(true)
+	ART.prepare_window(economy)
+	for key in ["countryeconomyview_listitem", "countryeconomyview_listitem_slider", "countryeconomyview_loanrepayitem"]:
+		if templates.has(key):
+			templates[key] = templates[key].duplicate(true)
+			ART.prepare_text(templates[key])
+	document.roots = [economy]
+	document.templates = templates
+	document.coordinate_space = "baseline_1080"
+	GameSession.ui_font_cache.use_directory(directory)
+	runtime.open_spec(document, GameSession.ui_font_cache)
+	runtime.source_file = ORIGINAL
 	runtime.show_window("countryeconomyview")
 	var candidate := runtime.view
 	var complete := _has_slots(candidate, candidate.root, ["countryeconomyview", LOAN_PANEL,
@@ -107,7 +132,7 @@ func _open_original(directory: String) -> bool:
 	var budget := runtime.top_level_template("countryeconomyview_listitem")
 	var loan := runtime.top_level_template("countryeconomyview_loanrepayitem")
 	var slider := runtime.top_level_template("countryeconomyview_listitem_slider")
-	if not _has_slots(candidate, budget, ["name", "value"]):
+	if not _has_slots(candidate, budget, ["name", "value2", "value"]):
 		complete = false
 	if not _has_slots(candidate, loan, ["loan_amount_interest", "loan_expire", "pay_button"]):
 		complete = false
@@ -116,17 +141,14 @@ func _open_original(directory: String) -> bool:
 		complete = false
 	if not complete:
 		return false
+	var background := candidate.get_control("background") as TextureRect
+	if background == null or background.texture == null:
+		return false
+	size = background.texture.get_size()
+	ART.finish_window(candidate, size)
 	candidate.alias_template("budget_entry", budget)
 	candidate.alias_template("loan_entry", loan)
-	candidate.root.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT, Control.PRESET_MODE_KEEP_SIZE)
 	candidate.set_visible(LOAN_PANEL, false)
-	for name in ["repay_all_loans", "debase_currency", "raise_wartaxes", "combat_inflation", "inflation_linechart"]:
-		if candidate.has_control(name):
-			candidate.set_visible(name, false)
-	for name in ["inflation_info", "war_exhaustion", "development_base"]:
-		if candidate.has_control(name):
-			candidate.set_text(name, "—")
-			candidate.set_tooltip(name, "M2 待接入")
 	return true
 
 
@@ -141,32 +163,27 @@ func _has_slots(candidate: UiView, scope: Control, names: Array[String]) -> bool
 
 func _sync_budget(data: Variant) -> void:
 	var economy: Dictionary = data if data is Dictionary else {}
-	_context.apply_patch("budget", {"income": _budget_rows(INCOME, economy), "expenses": _budget_rows(EXPENSES, economy)})
-
-
-func _mount_original_slider() -> void:
-	# The imported maintenance template lives under the first, stable expense row.
-	view.bind_keyed_list("expenses_listbox", "budget_entry", _context.resolve("budget.expenses"), "id", _bind_budget_row)
-	var list := view.get_control("expenses_listbox")
-	var row := list.get_node("Items").get_child(0) as Control
-	var slider_row := view.instance_template("countryeconomyview_listitem_slider", row)
-	slider_row.position.y += row.custom_minimum_size.y
-	row.custom_minimum_size.y += slider_row.size.y
-	var slider := view.get_control_in(slider_row, "slider") as HSlider
-	slider.min_value = 0
-	slider.max_value = 1000
-	slider.step = 10
+	if not _original:
+		_context.apply_patch("budget", {"income": _budget_rows(INCOME, economy), "expenses": _budget_rows(EXPENSES, economy)})
+		return
+	ART.present_totals(view, economy)
+	view.bind_keyed_list("incomes_listbox", "budget_entry", ART.budget_rows(ART.INCOME, economy), "id", _bind_budget_row)
+	view.bind_keyed_list("expenses_listbox", "budget_entry", ART.budget_rows(ART.EXPENSES, economy), "id", _bind_budget_row)
 
 
 static func _budget_rows(labels: Dictionary, data: Dictionary) -> Array:
 	var rows: Array = []
 	for key: String in labels:
 		var value: Variant = data.get(key)
-		rows.append({"id": key, "label": labels[key], "value": "—" if value == null else str(value), "_ver": value})
+		var label := _loc(labels[key]).get_slice(":", 0) if key == "excess_army_maintenance" else _loc(labels[key])
+		rows.append({"id": key, "label": label, "value": "—" if value == null else str(value), "_ver": value})
 	return rows
 
 
 func _bind_budget_row(row: Control, item: Dictionary, is_new: bool) -> void:
+	if _original:
+		ART.bind_budget_row(view, row, item, is_new)
+		return
 	view.set_text_in_any(row, ["name"], item.label)
 	view.set_text_in_any(row, ["value"], item.value)
 	if is_new and row is not Container:
@@ -183,21 +200,33 @@ func _bind_loan_row(row: Control, loan: Dictionary, is_new: bool) -> void:
 			engine.unbind()
 			context.dispose()
 			row.remove_meta("loan_context"), CONNECT_ONE_SHOT)
+		if _original:
+			ART.prepare_loan_row(row)
 		engine.bind_sheet(row_view, LOAN_SHEET, context, _dispatch)
 		if row is not Container:
 			row.custom_minimum_size.y = row.size.y
 	(row.get_meta("loan_context") as UiDataContext).apply_patch("loan", loan)
+	ART.present_loan(view, row, loan)
 
 
 func _dispatch(kind: String, args: Dictionary) -> Dictionary:
 	if view.has_control("command_error"):
 		view.set_text("command_error", "")
 	match kind:
-		"close": hide()
+		"close":
+			if close_requested.has_connections():
+				close_requested.emit()
+			else:
+				hide()
 		"show_loans": view.set_visible(LOAN_PANEL, args.shown)
 		"confirm_bankruptcy": _confirm_bankruptcy()
-		_: return GameSession.dispatch_command(kind, args)
+		_: return await GameSession.dispatch_command(kind, args)
 	return {"ok": true}
+
+
+func _close_loans_when_hidden() -> void:
+	if not is_visible_in_tree():
+		view.set_visible(LOAN_PANEL, false)
 
 
 func _show_error(_code: String, message: String) -> void:
@@ -214,11 +243,13 @@ func _show_error(_code: String, message: String) -> void:
 
 func _confirm_bankruptcy() -> void:
 	var dialog := ConfirmationDialog.new()
-	dialog.title = "宣布破产"
-	dialog.dialog_text = "破产将清除贷款，也会降低稳定度和陆军士气。确定宣布破产？"
+	dialog.title = _loc("CV_GO_BANKRUPT_TITLE")
+	dialog.dialog_text = _loc("VOLUNTEER_BANKRUPT")
+	dialog.ok_button_text = _loc("OK")
+	dialog.cancel_button_text = _loc("CANCEL")
 	add_child(dialog)
 	dialog.confirmed.connect(func():
-		GameSession.ui_feedback_bus.report_command_result("economy", _dispatch("declare_bankruptcy", {})))
+		GameSession.ui_feedback_bus.report_command_result("economy", await _dispatch("declare_bankruptcy", {})))
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
 	dialog.popup_centered()
@@ -227,20 +258,27 @@ func _confirm_bankruptcy() -> void:
 func _open_fallback() -> void:
 	var budget_entry := UiSpec.row("budget_entry", {"gap": 6}, [UiSpec.text("name", {"grow": 1}), UiSpec.text("value")])
 	var loan_entry := UiSpec.row("loan_entry", {"gap": 6}, [UiSpec.text("loan_lender"), UiSpec.text("principal", {"grow": 1}),
-		UiSpec.text("due_date"), UiSpec.button("repay", {"text": "还款"})])
-	var panel := UiSpec.column("economy", {"gap": 5, "padding": [8, 8, 8, 8]}, [
-		UiSpec.row("title", {"gap": 8}, [UiSpec.text("", {"text": "财政", "grow": 1}), UiSpec.button("close_button", {"text": "关闭"})]),
+		UiSpec.text("due_date"), UiSpec.button("repay", {"text": _loc("CV_ECONOMY_LOAN_REPAY")})])
+	var panel := UiSpec.panel("economy", {"gap": 5, "padding": [8, 8, 8, 8], "theme_token": "panel.card"}, [
+		UiSpec.row("title", {"gap": 8}, [UiSpec.text("", {"text": _loc("HEADER_ECONOMY"), "grow": 1}), UiSpec.button("close_button", {"text": _loc("CLOSE")})]),
 		UiSpec.grid("totals", {"columns": 2, "h_gap": 12}, [
-			UiSpec.text("", {"text": "国库"}), UiSpec.text("treasury"), UiSpec.text("", {"text": "收入合计"}), UiSpec.text("total_income"),
-			UiSpec.text("", {"text": "支出合计"}), UiSpec.text("total_expense"), UiSpec.text("", {"text": "月度净收支"}), UiSpec.text("monthly_balance"),
-			UiSpec.text("", {"text": "每笔贷款"}), UiSpec.text("loan_size"),
+			UiSpec.text("", {"text": _loc("HINT_DUCATS_TITLE")}), UiSpec.text("treasury"), UiSpec.text("", {"text": _loc("CV_INCOMES_TOTAL")}), UiSpec.text("total_income"),
+			UiSpec.text("", {"text": _loc("CV_EXPENSES_TOTAL")}), UiSpec.text("total_expense"), UiSpec.text("", {"text": _loc("BALANCE")}), UiSpec.text("monthly_balance"),
+			UiSpec.text("", {"text": _loc("INCOMELOAN")}), UiSpec.text("loan_size"),
 		]),
-		UiSpec.text("", {"text": "收入明细"}), UiSpec.list("income_rows", {"min_size": Vector2(0, 52)}),
-		UiSpec.text("", {"text": "支出明细"}), UiSpec.list("expense_rows", {"min_size": Vector2(0, 96)}),
-		UiSpec.text("", {"text": "陆军维护（最低至全额）"}), UiSpec.slider("maintenance_slider", {"min": 0, "max": 1000, "step": 10}),
-		UiSpec.row("actions", {"gap": 8}, [UiSpec.button("take_loan", {"text": "借款"}), UiSpec.button("declare_bankruptcy", {"text": "宣布破产"})]),
-		UiSpec.text("", {"text": "未偿贷款"}), UiSpec.list("loans_list", {"min_size": Vector2(0, 100), "grow": 1}),
+		UiSpec.text("", {"text": _loc("CV_INCOMES")}), UiSpec.list("income_rows", {"min_size": Vector2(0, 52)}),
+		UiSpec.text("", {"text": _loc("CV_EXPENSES")}), UiSpec.list("expense_rows", {"min_size": Vector2(0, 96)}),
+		UiSpec.text("", {"text": _loc("EXPENSEAM")}), UiSpec.slider("maintenance_slider", {"min": 0, "max": 1000, "step": 10}),
+		UiSpec.row("actions", {"gap": 8}, [UiSpec.button("take_loan", {"text": _loc("TAKE_LOAN")}), UiSpec.button("declare_bankruptcy", {"text": _loc("CV_GO_BANKRUPT_TITLE")})]),
+		UiSpec.text("", {"text": _loc("CV_REPAY_LOAN")}), UiSpec.list("loans_list", {"min_size": Vector2(0, 100), "grow": 1}),
 		UiSpec.text("command_error"),
 	])
-	runtime.open_spec(UiSpec.document("m1.economy", [panel], {"budget_entry": budget_entry, "loan_entry": loan_entry}))
-	runtime.view.get_control("economy").set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	runtime.open_spec(UiSpec.document("m1.economy", [panel], {"budget_entry": budget_entry, "loan_entry": loan_entry}), GameSession.ui_font_cache)
+	var root := runtime.view.get_control("economy")
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	root.mouse_filter = Control.MOUSE_FILTER_STOP
+	size = Vector2(420, maxf(460.0, root.get_combined_minimum_size().y))
+
+
+static func _loc(key: String) -> String:
+	return GameSession.assets.localise_eu4(key)

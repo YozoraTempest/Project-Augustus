@@ -26,10 +26,12 @@ pub enum ArmyOrganizationError {
     DifferentProvince,
     #[error("no source armies selected")]
     NothingToMerge,
-    #[error("merge list contains a duplicate or target army")]
+    #[error("an army can only participate once")]
     DuplicateArmy,
     #[error("split count must leave at least one regiment in the original army")]
     InvalidRegimentCount,
+    #[error("regiment indices must be unique and within the armies being reorganized")]
+    InvalidRegimentIndices,
     #[error("army identifier limit reached")]
     ArmyLimit,
 }
@@ -46,6 +48,7 @@ impl ArmyOrganizationError {
             Self::NothingToMerge => "organization.nothing_to_merge",
             Self::DuplicateArmy => "organization.duplicate_army",
             Self::InvalidRegimentCount => "organization.invalid_regiment_count",
+            Self::InvalidRegimentIndices => "organization.invalid_regiment_indices",
             Self::ArmyLimit => "organization.army_limit",
         }
     }

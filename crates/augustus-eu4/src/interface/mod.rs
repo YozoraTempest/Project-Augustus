@@ -22,6 +22,7 @@ pub use eu4_adapter::lower_gui_document;
 pub use gfx::parse_gfx_bytes;
 pub use gui::parse_gui_bytes;
 pub use ir::*;
+pub(crate) use localisation::from_content_stack as load_localisation_from_stack;
 pub use localisation::{
     LocalisationCatalog, format_eu4_text, format_eu4_text_with, parse_localisation_bytes,
 };

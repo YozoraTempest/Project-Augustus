@@ -4,7 +4,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use augustus_core::EventType;
+use augustus_core::debug::protocol::event_types;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
@@ -73,14 +73,12 @@ struct KindArgs {
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 struct LegalArgs {
-    /// country, province:<id>, or war:<enemy>.
+    /// country, province:<id>, war:<enemy>, or diplomacy:<target>.
     scope: String,
     /// Optional quote filters: building or kind for provinces, provinces and ducats_loans for war.
     #[serde(default)]
     args: Map<String, Value>,
 }
-
-const EVENT_TYPES: &str = "war_declared, peace_signed, battle_started, battle_ended, siege_completed, core_completed, building_completed, recruitment_completed, loan_taken, loan_repaid, bankruptcy_declared, stability_changed";
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
 struct PollArgs {
@@ -267,14 +265,14 @@ impl AugustusMcp {
                 args.since_seq,
                 args.since_ai_seq,
                 args.country.as_deref(),
-                &event_types(args.types)?,
+                &event_types(&args.types)?,
             ))
         })
         .await
     }
 
     #[tool(
-        description = "Execute for the active player. Kinds and arguments: boost_stability(); start_coring(province_id); cancel_coring(province_id); change_autonomy(province_id,action:raise|lower); start_construction(province_id,building); start_recruitment(province_id,kind:infantry|cavalry); cancel_recruitment(province_id,order_id); move_army(army_id,destination); stop_army(army_id); retreat_army(army_id); merge_armies(target,sources[]); split_army(army_id,count); disband_army(army_id); offer_alliance(target); break_alliance(target); request_military_access(target); cancel_military_access(target); improve_relations(target); recall_diplomat(target); demand_vassalization(target); release_subject(target); fabricate_claim(target,province_id); call_to_arms(war_id,ally); join_coalition(target); leave_coalition(target); declare_war(defender); make_peace(target,provinces[]?,ducats_loans?); set_fort_mothballed(province_id,mothballed); set_army_maintenance(ratio_permille); take_loan(); repay_loan(loan_id); declare_bankruptcy()."
+        description = "Execute for the active player. Kinds and arguments: boost_stability(); start_coring(province_id); cancel_coring(province_id); change_autonomy(province_id,action:raise|lower); start_construction(province_id,building); start_recruitment(province_id,kind:infantry|cavalry); cancel_recruitment(province_id,order_id); move_army(army_id,destination); stop_army(army_id); retreat_army(army_id); merge_armies(target,sources[]); split_army(army_id,count); reorganize_army(source_id,target_id?,right_indices[]); disband_army(army_id); offer_alliance(target); break_alliance(target); request_military_access(target); cancel_military_access(target); improve_relations(target); recall_diplomat(target); demand_vassalization(target); release_subject(target); fabricate_claim(target,province_id); call_to_arms(war_id,ally); join_coalition(target); leave_coalition(target); declare_war(defender); make_peace(target,provinces[]?,ducats_loans?); set_fort_mothballed(province_id,mothballed); set_army_maintenance(ratio_permille); take_loan(); repay_loan(loan_id); declare_bankruptcy()."
     )]
     async fn execute_command(&self, Parameters(args): Parameters<KindArgs>) -> CallToolResult {
         self.game("execute_command", json!(args), |game| {
@@ -288,7 +286,7 @@ impl AugustusMcp {
     )]
     async fn advance(&self, Parameters(args): Parameters<AdvanceArgs>) -> CallToolResult {
         self.game("advance", json!(args), |game| {
-            game.advance(args.days, &event_types(args.stop_on)?)
+            game.advance(args.days, &event_types(&args.stop_on)?)
         })
         .await
     }
@@ -414,20 +412,6 @@ impl ServerHandler for AugustusMcp {
             result => result,
         }
     }
-}
-
-fn event_types(names: Vec<String>) -> GameResult<Vec<EventType>> {
-    names
-        .into_iter()
-        .map(|name| {
-            serde_json::from_value(Value::String(name.clone())).map_err(|_| {
-                Failure::new(
-                    "event.unknown_type",
-                    format!("Unknown event type {name}. Available types: {EVENT_TYPES}"),
-                )
-            })
-        })
-        .collect()
 }
 
 async fn attached_call(game: &AttachedGame, method: &'static str, args: Value) -> CallToolResult {
@@ -688,57 +672,73 @@ mod tests {
                 kind: "diplomacy".into(),
                 args: Map::new(),
             }))
-            .await;
-        let query_data = query.structured_content.unwrap();
-        assert_eq!(query_data["ok"], true);
-        assert_eq!(query_data["data"]["yesman"], false);
-
-        let before = server
-            .legal_actions(Parameters(LegalArgs {
-                scope: "diplomacy:BBB".into(),
-                args: Map::new(),
-            }))
-            .await;
-        let before_data = before.structured_content.unwrap();
-        let before_alliance = before_data["data"]["actions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|action| action["kind"] == "offer_alliance")
+            .await
+            .structured_content
             .unwrap();
-        assert_eq!(before_alliance["quote"]["accepted"], false);
+        assert_eq!(query["ok"], true);
+        assert_eq!(query["data"]["country"], "AAA");
+        assert_eq!(query["data"]["yesman"], false);
+
+        for enabled in [false, true] {
+            if enabled {
+                let toggle = server
+                    .debug_exec(Parameters(DebugArgs {
+                        line: None,
+                        kind: Some("yesman".into()),
+                        args: Map::from_iter([("enabled".into(), json!(true))]),
+                    }))
+                    .await;
+                assert_eq!(toggle.structured_content.unwrap()["ok"], true);
+            }
+            let legal = server
+                .legal_actions(Parameters(LegalArgs {
+                    scope: "diplomacy:BBB".into(),
+                    args: Map::new(),
+                }))
+                .await
+                .structured_content
+                .unwrap();
+            let alliance = legal["data"]["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|action| action["kind"] == "offer_alliance")
+                .unwrap();
+            assert_eq!(alliance["quote"]["accepted"], enabled);
+            if enabled {
+                let executed = server
+                    .execute_command(Parameters(KindArgs {
+                        kind: "offer_alliance".into(),
+                        args: alliance["args"].as_object().unwrap().clone(),
+                    }))
+                    .await
+                    .structured_content
+                    .unwrap();
+                assert_eq!(executed["ok"], true);
+                assert_eq!(
+                    executed["events_delta"][0]["kind"]["type"],
+                    "alliance_formed"
+                );
+            }
+        }
 
         let toggle = server
             .debug_exec(Parameters(DebugArgs {
-                line: Some("yesman on".into()),
+                line: Some("yesman off".into()),
                 kind: None,
                 args: Map::new(),
             }))
             .await;
         assert_eq!(toggle.structured_content.unwrap()["ok"], true);
-
-        let after = server
-            .legal_actions(Parameters(LegalArgs {
-                scope: "diplomacy:BBB".into(),
+        let query = server
+            .query_state(Parameters(KindArgs {
+                kind: "diplomacy".into(),
                 args: Map::new(),
             }))
-            .await;
-        let after_data = after.structured_content.unwrap();
-        let after_alliance = after_data["data"]["actions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|action| action["kind"] == "offer_alliance")
+            .await
+            .structured_content
             .unwrap();
-        assert_eq!(after_alliance["quote"]["accepted"], true);
-
-        let executed = server
-            .execute_command(Parameters(KindArgs {
-                kind: "offer_alliance".into(),
-                args: serde_json::from_value(json!({"target": "BBB"})).unwrap(),
-            }))
-            .await;
-        assert_eq!(executed.structured_content.unwrap()["ok"], true);
+        assert_eq!(query["data"]["yesman"], false);
     }
 
     #[tokio::test]

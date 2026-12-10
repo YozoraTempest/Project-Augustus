@@ -88,4 +88,5 @@ static func bake(mesh: PackedByteArray, animation: PackedByteArray) -> Dictionar
 			image.set_pixel(i,frame,Color(delta.x,delta.y,-delta.z,1.))
 			p += delta
 			bounds = bounds.expand(Vector3(p.x,p.y,-p.z))
-	return {"texture":ImageTexture.create_from_image(image),"fps":fps,"bounds":bounds}
+	return {"image":image,"fps":fps,"bounds":bounds}
+

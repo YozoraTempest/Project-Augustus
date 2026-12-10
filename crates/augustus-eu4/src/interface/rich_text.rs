@@ -10,6 +10,7 @@ pub enum RichSegment {
     PushColor(Rgb),
     PopColor,
     InlineIcon {
+        source: String,
         sprite: String,
         frame: u32,
         height_px: Option<u32>,
@@ -47,19 +48,10 @@ pub fn compile_eu4_rich_text(
                 }),
                 None => None,
             },
-            '£' => identifier(tail, '£').map(|(name, after)| {
-                let segment = sprites
-                    .and_then(|catalog| catalog.resolve(&format!("GFX_text_{name}")))
-                    .map_or_else(
-                        || RichSegment::Plain(rest[..rest.len() - after.len()].to_owned()),
-                        |sprite| RichSegment::InlineIcon {
-                            sprite: sprite.name.clone(),
-                            frame: 1,
-                            height_px: None,
-                        },
-                    );
-                (Some(segment), after)
-            }),
+            '¤' => {
+                inline_icon(sprites, "GFX_icon_font_gold", "¤").map(|segment| (Some(segment), tail))
+            }
+            '£' => text_icon(rest, tail, sprites).map(|(segment, after)| (Some(segment), after)),
             '[' => concept(tail).map(|(segment, after)| (Some(segment), after)),
             _ => None,
         };
@@ -98,6 +90,39 @@ fn identifier(input: &str, delimiter: char) -> Option<(&str, &str)> {
     let end = input.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))?;
     let (id, tail) = input.split_at(end);
     Some((id, tail.strip_prefix(delimiter)?)).filter(|(id, _)| !id.is_empty())
+}
+
+fn inline_icon(catalog: Option<&GfxCatalog>, name: &str, source: &str) -> Option<RichSegment> {
+    let sprite = catalog?.resolve(name)?;
+    Some(RichSegment::InlineIcon {
+        source: source.to_owned(),
+        sprite: sprite.name.clone(),
+        frame: 1,
+        height_px: None,
+    })
+}
+
+fn text_icon<'a>(
+    rest: &'a str,
+    tail: &'a str,
+    catalog: Option<&GfxCatalog>,
+) -> Option<(RichSegment, &'a str)> {
+    if let Some((name, after)) = identifier(tail, '£') {
+        let source = &rest[..rest.len() - after.len()];
+        let segment = inline_icon(catalog, &format!("GFX_text_{name}"), source)
+            .unwrap_or_else(|| RichSegment::Plain(source.to_owned()));
+        return Some((segment, after));
+    }
+    // Vanilla also uses unclosed tokens such as "£adm," in razing tooltips.
+    let end = tail
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(tail.len());
+    let (name, after) = tail.split_at(end);
+    if name.is_empty() {
+        return None;
+    }
+    let source = &rest[..rest.len() - after.len()];
+    inline_icon(catalog, &format!("GFX_text_{name}"), source).map(|icon| (icon, after))
 }
 
 fn concept(input: &str) -> Option<(RichSegment, &str)> {
@@ -149,12 +174,8 @@ pub fn segments_to_bbcode(segments: &[RichSegment]) -> String {
                 let _ = write!(bbcode, "[color={}]", rgb.hex());
             }
             RichSegment::PopColor => bbcode.push_str("[/color]"),
-            RichSegment::InlineIcon { sprite, .. } => {
-                bbcode.push('£');
-                bbcode.push_str(&escape_bbcode_plain(
-                    sprite.strip_prefix("GFX_text_").unwrap_or(sprite),
-                ));
-                bbcode.push('£');
+            RichSegment::InlineIcon { source, .. } => {
+                bbcode.push_str(&escape_bbcode_plain(source));
             }
         }
     }
@@ -219,13 +240,53 @@ mod tests {
             compile_eu4_rich_text("£adm££ducats£", &InterfaceColors::default(), Some(&sprites));
         assert_eq!(
             segments,
-            ["GFX_text_adm", "GFX_text_ducats"].map(|sprite| RichSegment::InlineIcon {
-                sprite: sprite.to_owned(),
-                frame: 1,
-                height_px: None,
+            [("£adm£", "GFX_text_adm"), ("£ducats£", "GFX_text_ducats")].map(|(source, sprite)| {
+                RichSegment::InlineIcon {
+                    source: source.to_owned(),
+                    sprite: sprite.to_owned(),
+                    frame: 1,
+                    height_px: None,
+                }
             })
         );
         assert_eq!(segments_to_bbcode(&segments), "£adm££ducats£");
+    }
+
+    #[test]
+    fn renders_the_vanilla_coin_without_changing_the_string_contract() {
+        let sprites = parse_gfx_bytes(
+            Path::new("icons.gfx"),
+            br#"spriteTypes = {
+            spriteType = { name = GFX_icon_font_gold texturefile = icon_gold_font.tga }
+            spriteType = { name = GFX_text_adm texturefile = adm.dds }
+        }"#,
+        )
+        .unwrap();
+        let raw = "已有 §Y24.5§!¤, £adm, 已付¤. ABC £unknown£";
+        let segments = compile_eu4_rich_text(raw, &InterfaceColors::default(), Some(&sprites));
+        let coin = RichSegment::InlineIcon {
+            source: "¤".to_owned(),
+            sprite: "GFX_icon_font_gold".to_owned(),
+            frame: 1,
+            height_px: None,
+        };
+        assert_eq!(segments[2], RichSegment::Plain("24.5".to_owned()));
+        assert_eq!(segments[3], RichSegment::PopColor);
+        assert_eq!(segments[4], coin);
+        assert_eq!(segments[5], RichSegment::Plain(", ".to_owned()));
+        assert!(
+            matches!(&segments[6], RichSegment::InlineIcon { source, sprite, .. }
+            if source == "£adm" && sprite == "GFX_text_adm")
+        );
+        assert_eq!(segments[8], coin);
+        assert_eq!(
+            segments[9],
+            RichSegment::Plain(". ABC £unknown£".to_owned())
+        );
+        assert_eq!(
+            segments_to_bbcode(&segments),
+            segments_to_bbcode(&compile(raw))
+        );
     }
 
     #[test]

@@ -173,11 +173,14 @@ func set_tooltip_ref(name: String, tooltip_id: String, scope_args: Dictionary = 
 	if control == null:
 		return
 	var id := control.get_instance_id()
+	var reference := {"tooltip_id": tooltip_id, "scope_args": scope_args.duplicate(true)}
+	if _tooltip_refs.has(id) and control.get_meta("ui_tooltip_ref", {}) == reference:
+		return
 	_clear_tooltip_ref(id)
 	if tooltip_id.is_empty():
 		control.remove_meta("ui_tooltip_ref")
 		return
-	control.set_meta("ui_tooltip_ref", {"tooltip_id": tooltip_id, "scope_args": scope_args.duplicate(true)})
+	control.set_meta("ui_tooltip_ref", reference)
 	var manager := tooltip_manager
 	if not is_instance_valid(manager):
 		var tree := Engine.get_main_loop() as SceneTree
@@ -188,8 +191,6 @@ func set_tooltip_ref(name: String, tooltip_id: String, scope_args: Dictionary = 
 		return
 	var entered := manager.begin_hover.bind(control, tooltip_id, scope_args.duplicate(true))
 	var exited := manager.end_hover.bind(control)
-	var input := manager.handle_source_input.bind(control)
-	var tree_exit := manager.detach_source.bind(control)
 	var original_filter := control.mouse_filter
 	if original_filter == Control.MOUSE_FILTER_IGNORE:
 		control.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -197,11 +198,12 @@ func set_tooltip_ref(name: String, tooltip_id: String, scope_args: Dictionary = 
 	control.tooltip_text = ""
 	control.mouse_entered.connect(entered)
 	control.mouse_exited.connect(exited)
-	control.gui_input.connect(input)
-	control.tree_exiting.connect(tree_exit)
+	control.tree_exiting.connect(exited)
 	_tooltip_refs[id] = {"control": weakref(control), "manager": manager, "mouse_filter": original_filter,
 		"legacy_text": legacy_text, "connections": [[control.mouse_entered, entered],
-			[control.mouse_exited, exited], [control.gui_input, input], [control.tree_exiting, tree_exit]]}
+			[control.mouse_exited, exited], [control.tree_exiting, exited]]}
+	if control.is_inside_tree() and control.get_viewport().gui_get_hovered_control() == control:
+		entered.call()
 
 func _clear_tooltip_ref(id: int) -> void:
 	if not _tooltip_refs.has(id):
@@ -220,7 +222,7 @@ func _clear_tooltip_ref(id: int) -> void:
 	control.tooltip_text = binding.legacy_text
 	var manager: UiTooltipManager = binding.manager
 	if is_instance_valid(manager):
-		manager.detach_source(control)
+		manager.end_hover(control)
 
 func set_rich_text(name: String, value: Variant) -> void:
 	var control := _require(name)
@@ -292,7 +294,7 @@ func set_range_value_any(names: Array[String], value: float) -> void:
 func set_visible(name: String, visible: bool) -> void:
 	var control := _require(name)
 	if control != null:
-		control.visible = visible
+		UiRuntime.set_window_shown(control, visible)
 
 func set_disabled(name: String, disabled: bool) -> void:
 	var control := _require(name)

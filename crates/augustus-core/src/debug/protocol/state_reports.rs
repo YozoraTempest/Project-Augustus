@@ -112,7 +112,7 @@ pub fn province_report(
         "siege": province.siege.as_ref().map(|progress| json!({
             "besieger": progress.besieger,
             "days": progress.days,
-            "phase_days": world.siege_phase_days(),
+            "phase_days": world.siege_phase_days(id),
             "status": progress.status,
             "breaches": progress.breaches,
             "last_roll": progress.last_roll,
@@ -229,7 +229,7 @@ pub(super) fn war_value(war: &War) -> Value {
     })
 }
 
-fn peace_value(sheet: &PeaceSheet) -> Value {
+pub(super) fn peace_value(sheet: &PeaceSheet) -> Value {
     json!({
         "score": format_warscore_milli(sheet.score.total_milli),
         "score_milli": sheet.score.total_milli,

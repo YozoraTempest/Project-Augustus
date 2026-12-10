@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 jomini.workspace = true
 pathfinding.workspace = true
+rayon = "1.11"
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true

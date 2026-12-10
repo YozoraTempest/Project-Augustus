@@ -111,6 +111,10 @@ def ui_runtime_violations(text: str, relative: str) -> list[tuple[int, str]]:
     [(1, 'JSON UI document'), (2, 'dynamic evaluation'), (3, 'dynamic evaluation')]
     >>> ui_runtime_violations('# Expression.new()\nprint("eval(x)")\nUiRichText.render(label, bridge.compile_rich_text("\u00a7Yword\u00a7!"))', 'godot/ui/runtime/example.gd')
     []
+    >>> ui_runtime_violations('var color := "\u00a7G" if n > 0 else ("\u00a7R" if n < 0 else "")\nview.set_text(name, color + str(n) + "\u00a7!")', 'godot/scenes/game/example.gd')
+    []
+    >>> ui_runtime_violations('desc = desc.replace("$COUNTRY|Y$", "\u00a7Y" + name + "\u00a7!")\ntext.replace("\u00a7G" + ending, "")', 'godot/scenes/game/example.gd')
+    [(2, 'manual EU4 color code')]
     >>> ui_runtime_violations('var prefs = JSON.parse_string(data)', 'godot/scenes/main_menu/main_menu.gd')
     []
     >>> ui_runtime_violations('JSON.parse_string(data)\ntext.split("\u00a7")', 'godot/autoload/game_session.gd')
@@ -126,10 +130,17 @@ def ui_runtime_violations(text: str, relative: str) -> list[tuple[int, str]]:
         if not token.startswith("#") and ("\u00a7" in token or r"\u00a7" in token.lower()):
             line_start = text.rfind("\n", 0, match.start()) + 1
             prefix = text[line_start:match.start()]
+            suffix = text[match.end():].split("\n", 1)[0]
             literal = re.sub(r"(?i)\\u00a7", "\u00a7", token.strip('"\''))
-            if re.fullmatch(r"\u00a7\w?!?", literal) or re.search(
+            parsing = re.search(
                 r"(?:==|!=|\bin|\.\s*(?:split|find|rfind|replace|contains|begins_with|ends_with|strip_edges)\s*\()\s*$", prefix
-            ):
+            )
+            # Concatenating or selecting output markers is not a second parser.
+            composing = literal != "\u00a7" and (
+                re.search(r"(?:\+|\belse\s*\(?)\s*$", prefix)
+                or re.match(r"\s*(?:\+|\bif\b)", suffix)
+            )
+            if parsing or (re.fullmatch(r"\u00a7\w?!?", literal) and not composing):
                 violations.add((text.count("\n", 0, match.start()) + 1, "manual EU4 color code"))
         return mask(token)
 
@@ -287,6 +298,38 @@ def check_orphan_gameplay_scripts(errors: list[str]) -> int:
     return checked
 
 
+def file_access_violations(text: str, relative: str) -> list[int]:
+    r"""Reject direct EU4 asset access, excluding the synthetic diplomacy fixture builder.
+
+    >>> fixture = 'godot/tests/m2a_diplomacy_smoke.gd'
+    >>> text = 'func _prepare_foreign_world(world: String):\n\tvar data = FileAccess.get_file_as_string(world.path_join("map/default.map"))'
+    >>> file_access_violations(text, fixture)
+    []
+    >>> file_access_violations(text, 'godot/scenes/game/example.gd')
+    [2]
+    >>> file_access_violations(text + '\n\tFileAccess.get_file_as_string("install/map/default.map")\nfunc other():\n\tFileAccess.get_file_as_string(world.path_join("map/default.map"))', fixture)
+    [3, 5]
+    >>> file_access_violations('func _prepare_foreign_world(world: String):\n\tvar files = {tags: FileAccess.get_file_as_string(tags) + "ENG = countries/Acceptance.txt"}', fixture)
+    []
+    """
+    fixture_builder = False
+    violations = []
+    for number, line in enumerate(code_lines_without_comments(text), 1):
+        if line.startswith("func "):
+            fixture_builder = (
+                relative == "godot/tests/m2a_diplomacy_smoke.gd"
+                and line.startswith("func _prepare_foreign_world(")
+            )
+        if "FileAccess" not in line or not ASSET_RE.search(line):
+            continue
+        if fixture_builder and line.count("FileAccess") == 1 and re.search(
+            r"\bFileAccess\.get_file_as_string\((?:tags\)|world\.path_join\()", line
+        ):
+            continue
+        violations.append(number)
+    return violations
+
+
 def check_file_access(errors: list[str]) -> int:
     checked = 0
     whitelist = {
@@ -298,14 +341,8 @@ def check_file_access(errors: list[str]) -> int:
         relative = rel(path)
         if relative in whitelist:
             continue
-        lines = code_lines_without_comments(read_text(path))
-        for number, line in enumerate(lines, 1):
-            if "FileAccess" not in line:
-                continue
-            if ASSET_RE.search(line):
-                errors.append(
-                    f"{relative}:{number}: FileAccess may not directly read EU4 assets"
-                )
+        for number in file_access_violations(read_text(path), relative):
+            errors.append(f"{relative}:{number}: FileAccess may not directly read EU4 assets")
     return checked
 
 
@@ -403,4 +440,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-

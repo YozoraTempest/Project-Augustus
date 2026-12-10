@@ -100,22 +100,29 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 			var invalid := session.advance_days(days, PackedStringArray())
 			expect.call(not invalid.ok and invalid.get("error_code") == "advance.invalid_days", "debug advance rejects %d days" % days)
 		expect.call(session.get_clock_state().get("date") == date_before, "invalid debug advance leaves the date unchanged")
+		expect.call(session.start_simulation_runtime(tree.paused).is_empty(), "live debug runtime starts")
 		var before: Dictionary = session.get_country_finances("FRA")
-		var cash: Dictionary = host.exec_debug_line("cash 500")
+		var cash: Dictionary = await host.exec_debug_line("cash 500")
 		var adm: Dictionary = session.dispatch_debug_command("add_power", {"kind": "adm", "amount": 30})
 		var after: Dictionary = session.get_country_finances("FRA")
 		expect.call(cash.ok and adm.ok and after.get("treasury") != before.get("treasury"), "cash and adm commands change session resources")
 		expect.call(session.is_debug_tainted() and badge.visible, "debug taint updates the DEBUG badge")
 		input.text = "help"
 		_key(tree.root, KEY_ENTER)
+		await _wait_until(tree, func() -> bool: return output.get_parsed_text().contains("usage"))
 		expect.call(output.get_parsed_text().contains("usage"), "console help displays a JSON result")
-		expect.call(host.exec_debug_line("stability -1").ok, "test province has an unrest modifier source")
+		var stability: Dictionary = await host.exec_debug_line("stability -1")
+		expect.call(stability.ok, "test province has an unrest modifier source")
 		_check_hover(tree, host, console, panel, expect)
-		var advance: Dictionary = host.exec_debug_line("advance 2")
+		var advance: Dictionary = await host.exec_debug_line("advance 2")
 		expect.call(advance.ok and session.get_clock_state().date == "1444.11.13", "console advances the clock")
+		var advanced_days: Variant = advance.get("data", {}).get("outcome", {}).get("days")
+		expect.call(advanced_days is int and advanced_days == 2, "console receipts preserve integer fields")
 		var step := UiDriver.ui_action(scene, "DebugConsolePanel", "step_day", "click")
+		await _wait_until(tree, func() -> bool: return session.get_clock_state().date == "1444.11.14")
 		expect.call(step.ok and session.get_clock_state().date == "1444.11.14", "UiSpec +1d action advances the live clock")
-		expect.call(host.exec_debug_line("observe").ok and host.is_started() and session.get_player_country().is_empty(), "observe keeps the live game running")
+		var observe: Dictionary = await host.exec_debug_line("observe")
+		expect.call(observe.ok and host.is_started() and session.get_player_country().is_empty(), "observe keeps the live game running")
 	expect.call(host.start_debug_ipc(directory).is_empty(), "enabled Godot IPC listens")
 	var discovery: Variant = JSON.parse_string(FileAccess.get_file_as_string(directory.path_join("ipc.json")))
 	if discovery is Dictionary:
@@ -125,6 +132,10 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 		expect.call(invalid_advance.get("ok") == false and invalid_advance.get("error_code") == "advance.invalid_days", "Godot IPC rejects negative days")
 		var command := await _rpc(tree, discovery, "debug_exec", {"line":"help"})
 		expect.call(command.get("ok") == true, "Godot frame pump dispatches debug_exec: %s" % command)
+		var advance := await _rpc(tree, discovery, "advance", {"days": 1})
+		var status := await _rpc(tree, discovery, "status", {})
+		expect.call(advance.get("ok") == true and status.get("data", {}).get("clock", {}).get("date") == "1444.11.15",
+			"IPC advance replies after the new date is committed")
 		var inspect := await _rpc(tree, discovery, "ui_inspect", {"panel_id":".", "control_name":"take_loan"})
 		expect.call(inspect.get("data", {}).get("control", {}).get("name") == "take_loan", "Godot frame pump dispatches ui_inspect: %s" % inspect)
 		var console_inspection := await _rpc(tree, discovery, "ui_inspect", {"panel_id":"DebugConsolePanel", "control_name":"DebugBadge"})
@@ -152,8 +163,15 @@ static func run(tree: SceneTree, expect: Callable) -> bool:
 	panel.free()
 	await tree.process_frame
 	_remove_test_directory(directory)
+	if not Node.get_orphan_node_ids().is_empty():
+		Node.print_orphan_nodes()
 	expect.call(Node.get_orphan_node_ids().is_empty(), "attached debug test leaves zero orphan nodes")
 	return true
+
+static func _wait_until(tree: SceneTree, condition: Callable) -> void:
+	var deadline := Time.get_ticks_msec() + 2000
+	while not condition.call() and Time.get_ticks_msec() < deadline:
+		await tree.process_frame
 
 static func _key(window: Window, code: Key) -> void:
 	var event := InputEventKey.new()
@@ -165,38 +183,27 @@ static func _key(window: Window, code: Key) -> void:
 static func _check_hover(tree: SceneTree, host: Node, console: CanvasLayer, panel: UiRuntime, expect: Callable) -> void:
 	var hover := console.get_node("DebugHover")
 	var manager: UiTooltipManager = host.ui_tooltip_manager
-	var pointer := Vector2(10, 10)
 	var source := Control.new()
 	panel.add_child(source)
 	source.size = Vector2(48, 48)
 	_key(tree.root, KEY_F9)
 	expect.call(hover.is_processing(), "F9 activates debug hover")
 	hover._update_province(source, 1)
-	manager.step_clock_ms(UiTooltipManager.HOVER_OPEN_MS, pointer)
-	var stack := manager.stack_snapshot()
-	expect.call(stack.size() == 1 and stack[0].tooltip_id == "debug.province", "F9 uses the shared tooltip stack")
-	if not stack.is_empty():
-		var card: Control = manager._stack.back()
-		var doc: Dictionary = card.document
-		expect.call(doc.blocks.any(func(block: Dictionary) -> bool:
-			return block.kind == "breakdown_table" and not block.rows.is_empty()),
-			"the debug provider projects actual ModifierBreakdown sources")
-		expect.call(manager.lock_top(), "F9 tooltip can be locked")
-		var card_center := card.get_rect().get_center()
-		manager.begin_hover(card, "concept:autonomy", {}, 1)
-		manager.step_clock_ms(UiTooltipManager.HOVER_OPEN_MS, card_center)
+	var tip := manager.inspect()
+	expect.call(tip.get("tooltip_id") == "debug.province", "F9 uses the shared single-layer tooltip")
+	if not tip.is_empty():
+		expect.call(manager._label.get_parsed_text().contains("Development:"),
+			"the debug tooltip shows province simulation data")
 		var inspect := UiInspector.ui_inspect(panel, ".", "treasury")
-		var layers: Array = inspect.tooltip_stack.layers
-		expect.call(inspect.tooltip_stack.depth == 2 and layers[0].locked and layers[0].depth == 0
-			and layers[1].tooltip_id == "concept:autonomy" and layers[1].depth == 1,
-			"UiInspector exposes nested tooltip IDs, depth and lock state")
+		expect.call(inspect.tooltip.tooltip_id == "debug.province" and inspect.tooltip.rect.has("x"),
+			"UiInspector exposes the active tooltip and its rectangle")
 		var binding: Dictionary = inspect.control.bindings.text[0]
 		var subscription: Dictionary = inspect.data_context_snapshot.subscriptions.finances
 		expect.call(binding.path == "finances.treasury" and binding.slice == "finances"
 			and binding.revision is int and binding.revision == subscription.revision,
 			"UiInspector reports the binding and last applied Slice revision")
 	_key(tree.root, KEY_F9)
-	expect.call(not hover.is_processing() and manager.stack_depth() == 0, "F9 closes its tooltip stack and disables hover processing")
+	expect.call(not hover.is_processing() and manager.inspect().is_empty(), "F9 closes its tooltip and disables hover processing")
 	source.free()
 
 static func _add(panel: UiRuntime, control: Control, logical_name: String) -> void:

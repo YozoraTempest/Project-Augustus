@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -59,6 +64,8 @@ pub struct SavedGame {
     wars: WarState,
     #[serde(default)]
     diplomacy: DiplomacyState,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    exploration: BTreeMap<String, BTreeSet<u32>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +97,8 @@ pub enum SaveError {
     InvalidMilitary,
     #[error("save war state is invalid")]
     InvalidWar,
+    #[error("save exploration references unknown countries or inactive provinces")]
+    InvalidExploration,
     #[error("save world state is invalid: {0}")]
     InvalidWorld(#[from] WorldError),
 }
@@ -97,6 +106,7 @@ pub enum SaveError {
 impl SavedGame {
     pub fn capture(world: &World, simulation: &Simulation, player_country: &str) -> Self {
         let clock = simulation.clock();
+        let (countries, provinces) = world.capture_entities();
         Self {
             player_country: player_country.to_owned(),
             clock: SavedClock {
@@ -105,11 +115,12 @@ impl SavedGame {
                 speed: clock.speed().multiplier(),
                 progress_nanos: clock.progress().subsec_nanos(),
             },
-            countries: world.countries().values().cloned().collect(),
-            provinces: world.provinces().clone(),
+            countries,
+            provinces,
             military: world.military().clone(),
             wars: world.clone_wars(),
             diplomacy: world.diplomacy().clone(),
+            exploration: world.exploration_memory().clone(),
         }
     }
 
@@ -140,7 +151,7 @@ impl SavedGame {
             })
             .ok_or(SaveError::InvalidClock)?;
         let mut world = content.restore_state(self.countries, self.provinces, self.clock.date)?;
-        // Diplomacy validation checks coalition members against restored wars.
+        // 军队路线校验依赖已恢复的战争关系和通行权。
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_diplomacy(self.diplomacy, self.clock.date)?;
         world.restore_military(self.military, self.clock.date)?;
@@ -148,6 +159,11 @@ impl SavedGame {
             && world.country(&self.player_country).is_none()
         {
             return Err(SaveError::UnknownPlayer);
+        }
+        let tracked = self.exploration.contains_key(&self.player_country);
+        world.restore_exploration(self.exploration)?;
+        if tracked {
+            world.track_player_visibility(Some(&self.player_country));
         }
         Ok(RestoredGame {
             player_country: self.player_country,
@@ -193,12 +209,15 @@ impl SaveCodec {
             schema_version: u32,
         }
         let header: Header = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
-        let value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
         match header.schema_version {
-            SAVE_SCHEMA_VERSION => serde_json::from_value(value).map_err(SaveCodecError::Decode),
-            2 => serde_json::from_value(migrate_v2_to_v3(value)).map_err(SaveCodecError::Decode),
-            MIN_SUPPORTED_SAVE_SCHEMA_VERSION => {
-                let value = migrate_v1_to_v2(value);
+            SAVE_SCHEMA_VERSION => serde_json::from_slice(bytes).map_err(SaveCodecError::Decode),
+            2 | MIN_SUPPORTED_SAVE_SCHEMA_VERSION => {
+                let value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
+                let value = if header.schema_version == 2 {
+                    value
+                } else {
+                    migrate_v1_to_v2(value)
+                };
                 serde_json::from_value(migrate_v2_to_v3(value)).map_err(SaveCodecError::Decode)
             }
             found => Err(SaveCodecError::UnsupportedSchemaVersion {
@@ -210,6 +229,11 @@ impl SaveCodec {
 
     pub fn write_atomic(path: &Path, envelope: &SaveEnvelope) -> Result<(), SaveCodecError> {
         let bytes = Self::encode_json(envelope)?;
+        Self::write_encoded_atomic(path, &bytes)
+    }
+
+    /// Replace the save at `path` with encoded bytes after writing and syncing them.
+    pub fn write_encoded_atomic(path: &Path, bytes: &[u8]) -> Result<(), SaveCodecError> {
         let directory = path.parent().ok_or_else(|| SaveCodecError::Io {
             operation: "write",
             source: std::io::Error::new(
@@ -224,7 +248,7 @@ impl SaveCodec {
             })?;
         use std::io::Write;
         pending
-            .write_all(&bytes)
+            .write_all(bytes)
             .map_err(|source| SaveCodecError::Io {
                 operation: "write",
                 source,
@@ -393,6 +417,7 @@ impl SaveError {
             Self::InvalidConstruction(_) => "save.invalid_construction",
             Self::InvalidMilitary => "save.invalid_military",
             Self::InvalidWar => "save.invalid_war",
+            Self::InvalidExploration => "save.invalid_exploration",
             Self::InvalidWorld(_) => "save.invalid_world",
         }
     }
@@ -427,6 +452,7 @@ pub(crate) mod codec_tests {
                 military: MilitaryState::default(),
                 wars: WarState::default(),
                 diplomacy: Default::default(),
+                exploration: Default::default(),
             },
         }
     }

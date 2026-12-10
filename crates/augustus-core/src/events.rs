@@ -26,6 +26,14 @@ pub enum EventKind {
         actor: String,
         target: String,
     },
+    MilitaryAccessGranted {
+        grantee: String,
+        grantor: String,
+    },
+    MilitaryAccessCanceled {
+        grantee: String,
+        grantor: String,
+    },
     SubjectChanged {
         overlord: String,
         subject: String,
@@ -40,6 +48,8 @@ pub enum EventKind {
         war_id: u32,
         country: String,
         side: crate::WarSide,
+        leader: String,
+        opposing_leader: String,
     },
     ClaimFabricated {
         country: String,
@@ -51,6 +61,11 @@ pub enum EventKind {
         target: String,
         ceded: Vec<u32>,
         ducats: Money,
+        offered: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        returned_cores: Vec<(u32, String)>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        annulled_alliances: Vec<String>,
     },
     CoalitionJoined {
         country: String,
@@ -67,6 +82,11 @@ pub enum EventKind {
         withdrawn: Vec<String>,
         ceded: Vec<u32>,
         ducats: Money,
+        offered: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        returned_cores: Vec<(u32, String)>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        annulled_alliances: Vec<String>,
     },
     BattleStarted {
         battle_id: u32,
@@ -125,6 +145,8 @@ pub enum EventKind {
 pub enum EventType {
     AllianceFormed,
     AllianceBroken,
+    MilitaryAccessGranted,
+    MilitaryAccessCanceled,
     SubjectChanged,
     WarDeclared,
     WarJoined,
@@ -150,6 +172,8 @@ impl EventKind {
         match self {
             Self::AllianceFormed { .. } => EventType::AllianceFormed,
             Self::AllianceBroken { .. } => EventType::AllianceBroken,
+            Self::MilitaryAccessGranted { .. } => EventType::MilitaryAccessGranted,
+            Self::MilitaryAccessCanceled { .. } => EventType::MilitaryAccessCanceled,
             Self::SubjectChanged { .. } => EventType::SubjectChanged,
             Self::WarDeclared { .. } => EventType::WarDeclared,
             Self::WarJoined { .. } => EventType::WarJoined,
@@ -176,6 +200,8 @@ impl EventKind {
             Self::AllianceFormed { actor, target } | Self::AllianceBroken { actor, target } => {
                 tag == actor || tag == target
             }
+            Self::MilitaryAccessGranted { grantee, grantor }
+            | Self::MilitaryAccessCanceled { grantee, grantor } => tag == grantee || tag == grantor,
             Self::CoalitionJoined { country, target } | Self::CoalitionLeft { country, target } => {
                 tag == country || tag == target
             }
@@ -216,7 +242,7 @@ impl EventKind {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct EventSink {
     capacity: usize,
     latest_seq: u64,
@@ -237,6 +263,20 @@ impl EventSink {
             latest_seq: 0,
             events: VecDeque::with_capacity(capacity),
         }
+    }
+
+    /// 收集一个日结或命令的全部事件，提交后由调用方取出。
+    pub fn for_commit() -> Self {
+        Self {
+            capacity: usize::MAX,
+            latest_seq: 0,
+            events: VecDeque::new(),
+        }
+    }
+
+    /// 按产生顺序移交已收集的事件。
+    pub fn drain(&mut self) -> impl Iterator<Item = SimulationEvent> + '_ {
+        self.events.drain(..)
     }
 
     pub(crate) fn into_events(self) -> Vec<SimulationEvent> {
@@ -392,7 +432,10 @@ mod tests {
                     proposer: bbb(),
                     target: aaa(),
                     ceded: vec![],
-                    ducats: Money::ZERO
+                    ducats: Money::ZERO,
+                    offered: false,
+                    returned_cores: vec![],
+                    annulled_alliances: vec![],
                 }
             ]
         );

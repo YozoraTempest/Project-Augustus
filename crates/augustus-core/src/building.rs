@@ -2,8 +2,34 @@
 
 use crate::{GameDate, Money};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+pub struct ConstructionRules {
+    pub slot_limit: u32,
+    pub city_slots: Money,
+    pub slots_per_development: Money,
+    pub arctic_slots: Money,
+    pub arctic_provinces: BTreeSet<u32>,
+    pub building_slots: BTreeMap<String, Money>,
+    pub upgrades: BTreeMap<String, (usize, u32)>,
+}
+
+impl Default for ConstructionRules {
+    fn default() -> Self {
+        Self {
+            slot_limit: 12,
+            city_slots: Money::from(2),
+            slots_per_development: Money::new(1, 1),
+            arctic_slots: Money::NEGATIVE_ONE,
+            arctic_provinces: BTreeSet::new(),
+            building_slots: BTreeMap::new(),
+            upgrades: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct BuildingDefinition {
     pub id: String,
     pub cost: Money,
@@ -53,6 +79,10 @@ pub enum ConstructionError {
     AlreadyBuilt,
     #[error("province already has an active construction")]
     AlreadyConstructing,
+    #[error("province has no free building slots")]
+    NoBuildingSlots,
+    #[error("requires technology branch {branch} level {level}")]
+    Technology { branch: usize, level: u32 },
     #[error("insufficient treasury: required {cost}, available {available}")]
     InsufficientFunds { cost: Money, available: Money },
     #[error("construction completion date is outside the game calendar")]
@@ -68,6 +98,8 @@ impl ConstructionError {
             Self::UnavailableBuilding => "construction.unavailable_building",
             Self::AlreadyBuilt => "construction.already_built",
             Self::AlreadyConstructing => "construction.already_constructing",
+            Self::NoBuildingSlots => "construction.no_building_slots",
+            Self::Technology { .. } => "construction.technology",
             Self::InsufficientFunds { .. } => "construction.insufficient_funds",
             Self::DateOutOfRange => "construction.date_out_of_range",
         }

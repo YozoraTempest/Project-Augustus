@@ -82,7 +82,7 @@ pub enum AutonomyAction {
     Lower,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PoliticsRules {
     pub base_monthly_power: u32,
     pub fallback_ruler_skill: u32,

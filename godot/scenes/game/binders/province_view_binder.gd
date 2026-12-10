@@ -2,36 +2,48 @@
 class_name ProvinceViewBinder
 extends Control
 
+signal close_requested
+signal province_requested(id: int)
+signal owner_requested(tag: String)
+signal recruitment_requested(id: int)
+signal area_highlight_changed(members: PackedInt64Array)
+
+const ProvinceWindow := preload("res://scenes/game/binders/eu4_province_window.gd")
+const ColonialWindow := preload("res://scenes/game/binders/eu4_colonial_window.gd")
+var _original: ProvinceWindow
+var _colonial: ColonialWindow
+var _showing_colony := false
+
 const TOOLTIPS := {
 	"production": {"id": "province.production", "scope_path": "display.scope"},
 	"autonomy": {"id": "province.autonomy", "scope_path": "display.scope"},
 	"coring": {"id": "province.coring", "scope_path": "display.scope"},
 }
 const BINDINGS := {
-	"province_heading": {"text": {"value": "省份信息"}},
+	"province_heading": {"text": "display.province_heading"},
 	"province_title": {"text": "province.core.name"},
-	"province_id": {"text": {"loc": "编号：#{0}", "args": ["province.core.id"]}},
-	"owner": {"text": {"loc": "归属国：{0}", "args": ["details.owner"]}},
-	"controller": {"text": {"loc": "控制者：{0}", "args": ["details.controller"]}},
-	"terrain": {"aliases": ["terrain_type"], "text": {"loc": "地形：{0}", "args": ["details.kind"]}},
-	"culture": {"text": {"loc": "文化：{0}", "args": ["details.culture"]}},
-	"religion": {"text": {"loc": "宗教：{0}", "args": ["details.religion"]}},
-	"trade_good": {"text": {"loc": "商品：{0}", "args": ["details.trade_good"]}},
-	"development": {"text": {"loc": "发展度：{0}", "args": ["province.core.development"]}},
-	"base_tax": {"text": {"loc": "税收：{0}", "args": ["details.base_tax"]}},
-	"base_production": {"text": {"loc": "生产：{0}", "args": ["details.base_production"]}},
-	"base_manpower": {"text": {"loc": "人力：{0}", "args": ["details.base_manpower"]}},
-	"province_monthly_tax": {"text": {"loc": "月税收：{0}", "args": ["province.core.monthly_tax"]}},
+	"province_id": {"text": "display.province_id"},
+	"owner": {"text": "display.owner"},
+	"controller": {"text": "display.controller"},
+	"terrain": {"aliases": ["terrain_type"], "text": "display.terrain"},
+	"culture": {"text": "display.culture"},
+	"religion": {"text": "display.religion"},
+	"trade_good": {"text": "display.trade_good"},
+	"development": {"text": "display.development"},
+	"base_tax": {"text": "display.base_tax"},
+	"base_production": {"text": "display.base_production"},
+	"base_manpower": {"text": "display.base_manpower"},
+	"province_monthly_tax": {"text": "display.province_monthly_tax"},
 	"construction": {"text": "province.core.construction"},
-	"fortification": {"text": {"loc": "要塞：{0} 级", "args": ["province.core.fort_level"]}},
+	"fortification": {"text": "display.fortification"},
 	"occupation": {"text": "details.occupation"},
 	"siege": {"text": "details.siege"},
 	"province_monthly_production": {"visible": "display.land", "tooltip_ref": TOOLTIPS.production,
-		"text": {"loc": "月生产收入：{0}", "args": ["province.core.monthly_production"]}},
+		"text": "display.province_monthly_production"},
 	"local_autonomy": {"aliases": ["local_autonomy_value"], "visible": "display.land",
 		"text": "display.autonomy", "tooltip_ref": TOOLTIPS.autonomy},
 	"fort_monthly_maintenance": {"visible": "display.land",
-		"text": {"loc": "要塞月费：{0}", "args": ["details.fort_monthly_maintenance"]}},
+		"text": "display.fort_monthly_maintenance"},
 	"coring_status": {"visible": "display.land", "text": "display.coring_status", "tooltip_ref": TOOLTIPS.coring},
 	"coring_progress": {"visible": "display.coring", "range_value": "province.politics.coring_progress_permille"},
 	"start_coring": {"aliases": ["add_core_button"], "visible": "display.show_start", "tooltip_ref": TOOLTIPS.coring},
@@ -39,7 +51,7 @@ const BINDINGS := {
 	"raise_autonomy": {"aliases": ["inc_autonomy_button"], "visible": "display.owned", "tooltip_ref": TOOLTIPS.autonomy},
 	"lower_autonomy": {"aliases": ["dec_autonomy_button"], "visible": "display.owned", "tooltip_ref": TOOLTIPS.autonomy},
 	"toggle_fort_mothball": {"aliases": ["fort_maintenance_checkbox"], "visible": "display.show_fort",
-		"button_text": {"if_true": "province.core.fort_mothballed", "true": "启用要塞", "false": "停用要塞"}},
+		"button_text": "display.fort_action"},
 }
 const ACTIONS := {
 	"start_coring": {"aliases": ["add_core_button"], "trigger": "click", "command": "start_coring",
@@ -62,6 +74,8 @@ var view: UiView
 var _province_id := 0
 var _context: UiDataContext
 var _feedback_id: int
+var _panel_open := false
+var _clear_after_slide := false
 
 
 func setup(directory: String) -> void:
@@ -70,7 +84,37 @@ func setup(directory: String) -> void:
 	runtime = UiRuntime.new()
 	add_child(runtime)
 	var bindings := BINDINGS
-	if _open_original(directory):
+	var actions := ACTIONS
+	_original = ProvinceWindow.new()
+	if _original.open(directory, runtime):
+		_original.connect_controls(close_requested.emit)
+		var colonial := ColonialWindow.new()
+		if colonial.open(directory, self, close_requested.emit):
+			_colonial = colonial
+		_original.province_requested.connect(province_requested.emit)
+		_original.owner_requested.connect(owner_requested.emit)
+		_original.recruitment_requested.connect(recruitment_requested.emit)
+		_original.construction_failed.connect(func(message: String) -> void: _show_error("", message))
+		_original.claim_requested.connect(_claim_province)
+		_original.area_highlight_changed.connect(area_highlight_changed.emit)
+		visibility_changed.connect(func() -> void:
+			if not is_visible_in_tree(): _original.close_state())
+		bindings = {}
+		actions = {}
+		for name in ["start_coring", "raise_autonomy", "lower_autonomy", "toggle_fort_mothball", "cancel_coring"]:
+			actions[name] = ACTIONS[name].duplicate(true)
+			bindings[name] = BINDINGS[name].duplicate(true)
+			if name == "toggle_fort_mothball":
+				bindings[name].erase("button_text")
+			elif name == "cancel_coring":
+				bindings[name]["aliases"] = ["mutually_cancel"]
+				actions[name]["aliases"] = ["mutually_cancel"]
+		bindings["local_autonomy_value"] = {"text": "display.autonomy_number", "tooltip_ref": TOOLTIPS.autonomy}
+		bindings["production_value"] = {"tooltip_ref": TOOLTIPS.production}
+		resized.connect(_fit_original)
+		AppSettings.gui_scale_changed.connect(_fit_original)
+		_fit_original()
+	elif _open_original(directory):
 		for name in ["buildings", "recruitment", "armies", "build_tax"]:
 			if runtime.view.has_control(name):
 				runtime.view.set_visible(name, false)
@@ -96,7 +140,7 @@ func setup(directory: String) -> void:
 	_context.subscribe("clock", "root")
 	_context.watch("clock.player_tag", _update_display)
 	_update_display(null)
-	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": ACTIONS}, _context, _dispatch)
+	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": actions}, _context, _dispatch)
 	_feedback_id = GameSession.ui_feedback_bus.register_consumer("province", _show_error)
 
 
@@ -114,8 +158,64 @@ func _open_original(directory: String) -> bool:
 	return false
 
 
-func show_info(province: Dictionary) -> void:
+func uses_eu4_window() -> bool:
+	return _original != null and _original.mounted
+
+
+func _fit_original() -> void:
+	runtime.fit_window(size, minf(AppSettings.gui_scale, minf(size.y / 730.0, size.x / 900.0)))
+	if _colonial != null:
+		_colonial.ui.fit_window(size, minf(AppSettings.gui_scale, minf(size.y / 538.0, size.x / 345.0)))
+
+
+func close_building_picker() -> bool:
+	return _panel_open and uses_eu4_window() and not _showing_colony and _original.close_building_picker()
+
+
+func _active_window() -> Control:
+	return _colonial.ui.focus if _showing_colony else runtime.focus
+
+
+func set_panel_open(opened: bool) -> void:
+	if _panel_open == opened: return
+	_panel_open = opened
+	if not uses_eu4_window():
+		visible = opened
+		return
+	var window := _active_window()
+	mouse_behavior_recursive = Control.MOUSE_BEHAVIOR_INHERITED if opened else Control.MOUSE_BEHAVIOR_DISABLED
+	if opened:
+		_clear_after_slide = false
+		_original.close_state()
+		_original.close_building_picker()
+		if not visible: window.hide()
+		show()
+	else:
+		if _showing_colony: _colonial.dismiss_tooltip()
+		else: _original.begin_slide_out()
+	UiRuntime.set_window_shown(window, opened, window, _finish_slide)
+
+
+func _finish_slide() -> void:
+	if _panel_open: return
+	hide()
+	if _clear_after_slide: show_info({})
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not _panel_open or not uses_eu4_window() or _showing_colony or not event is InputEventKey: return
+	if not event.pressed or event.echo or event.is_command_or_control_pressed() or event.shift_pressed or event.alt_pressed or event.meta_pressed: return
+	var focus := get_viewport().gui_get_focus_owner()
+	if focus is LineEdit or focus is TextEdit: return
+	if _original.press_shortcut(event.keycode):
+		get_viewport().set_input_as_handled()
+
+
+func show_info(province: Dictionary, military_level: Variant = null, reset := false) -> void:
 	var id: int = province.get("id", 0)
+	# 离场时保留正在滑出的页；地图选择已经由调用者即时清掉。
+	_clear_after_slide = id == 0 and not _panel_open and visible and uses_eu4_window()
+	if _clear_after_slide: return
 	if _context == null:
 		_province_id = id
 		return
@@ -134,9 +234,31 @@ func show_info(province: Dictionary) -> void:
 		"base_production": province.get("base_production"), "base_manpower": province.get("base_manpower"),
 		"fort_monthly_maintenance": province.get("fort_monthly_maintenance"),
 		"can_toggle_fort_mothball": province.get("can_toggle_fort_mothball", false),
-		"occupation": _days_text(province, "occupation", "占领进度"), "siege": _days_text(province, "siege", "围城进度"),
+		"occupation": _days_text(province, "occupation", "OCCUPATION_OF"), "siege": _days_text(province, "siege", "SIEGES"),
 	})
 	_update_display(null)
+	if uses_eu4_window():
+		var colony: Dictionary = province.get("colony", {})
+		var show_colony: bool = _colonial != null and province.get("kind") == "land" and not colony.is_empty()
+		if show_colony != _showing_colony:
+			if show_colony: _original.clear_selection()
+			else: _colonial.dismiss_tooltip()
+			UiRuntime.WINDOW_MOTION.set_immediate(_active_window(), false)
+			_showing_colony = show_colony
+			_active_window().visible = _panel_open
+		if show_colony: _colonial.present(province, colony)
+		elif id > 0: _original.present(province, military_level, reset)
+		else: _original.clear_selection()
+
+
+func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String, reset: bool) -> void:
+	if _panel_open and _province_id > 0 and uses_eu4_window() and not _showing_colony:
+		_original.refresh_related(commits, date_stamp, player, reset)
+
+
+func _claim_province(id: int, tag: String) -> void:
+	var result := await _dispatch("fabricate_claim", {"province_id": id, "target": tag})
+	if not result.ok: _show_error(str(result.code), str(result.message))
 
 
 func _update_display(_value: Variant) -> void:
@@ -148,25 +270,45 @@ func _update_display(_value: Variant) -> void:
 	var owned: bool = land and player != null and core.get("owner_tag") == player
 	var controlled: bool = owned and core.get("controller_tag") == player
 	var completes: Variant = politics.get("coring_completes_on")
+	if uses_eu4_window() and not _showing_colony and _original.province_id() == _province_id:
+		_original.show_coring(completes, politics.get("coring_progress_permille"))
 	var coring: bool = land and completes != null
 	var autonomy: Variant = core.get("local_autonomy_milli")
 	_context.apply_patch("display", {
 		"scope": "province:%d" % _province_id if selected else "",
+		"province_heading": _loc("LEDGER_PROVINCE"),
+		"province_id": "#%d" % _province_id,
+		"owner": _caption("LEDGER_OWNER", _context.resolve("details.owner")),
+		"controller": _loc("CONTROLLED_BY") + str(_context.resolve("details.controller")),
+		"terrain": _caption("terrain", _context.resolve("details.kind")),
+		"culture": _caption("CULTURE", _context.resolve("details.culture")),
+		"religion": _caption("RELIGION", _context.resolve("details.religion")),
+		"trade_good": _caption("LEDGER_TRADE_GOOD", _context.resolve("details.trade_good")),
+		"development": _caption("DEVELOPMENT_TEXT", core.get("development")),
+		"base_tax": _caption("BASE_TAX", _context.resolve("details.base_tax")),
+		"base_production": _caption("BASE_PRODUCTION", _context.resolve("details.base_production")),
+		"base_manpower": _caption("BASE_MANPOWER", _context.resolve("details.base_manpower")),
+		"province_monthly_tax": _caption("LEDGER_TAX", core.get("monthly_tax")),
+		"fortification": _caption("FORT_LEVEL", core.get("fort_level")),
+		"province_monthly_production": _caption("LEDGER_PRODUCTION", core.get("monthly_production")),
+		"fort_monthly_maintenance": _caption("FORT_MAINTENANCE_MODIFIER", _context.resolve("details.fort_monthly_maintenance")),
+		"fort_action": _loc("FORT_MAINTENANCE_MODIFIER") + " " + ("+" if core.get("fort_mothballed", false) else "−"),
 		"land": land, "owned": owned, "controlled": controlled,
 		"show_start": owned and not core.get("is_core", false) and not coring,
 		"show_cancel": owned and coring, "coring": coring,
 		"show_fort": owned and core.get("fort_level", 0) > 0,
 		"can_toggle_fort": controlled and bool(_context.resolve("details.can_toggle_fort_mothball", false)),
 		"mothball_target": not core.get("fort_mothballed", false),
-		"autonomy": "自治度：—" if autonomy == null else "自治度：%s%%" % (float(autonomy) / 1000.0),
-		"coring_status": "造核完成于 %s" % completes if coring else ("本国核心" if core.get("is_core", false) else "非核心"),
+		"autonomy_number": "—" if autonomy == null else "§Y%.1f%%§!" % (float(autonomy) / 1000.0),
+		"autonomy": _caption("local_autonomy", "—" if autonomy == null else "%s%%" % (float(autonomy) / 1000.0)),
+		"coring_status": _loc("FINISHED_ON").replace("$DATE$", str(completes)) if coring else (_loc("NOMC_ALREADYCORE") if core.get("is_core", false) else _loc("non_core")),
 	})
 
 
 func _dispatch(command: String, args: Dictionary) -> Dictionary:
 	if view.has_control("province_command_error"):
 		view.set_text("province_command_error", "")
-	return GameSession.dispatch_command(command, args)
+	return await GameSession.dispatch_command(command, args)
 
 
 func _show_error(_code: String, message: String) -> void:
@@ -174,7 +316,13 @@ func _show_error(_code: String, message: String) -> void:
 		view.set_text("province_command_error", message)
 		return
 	var dialog := AcceptDialog.new()
-	dialog.dialog_text = message
+	dialog.ok_button_text = _loc("OK")
+	var content := RichTextLabel.new()
+	content.custom_minimum_size.x = 320
+	content.fit_content = true
+	content.scroll_active = false
+	dialog.add_child(content)
+	UiRichText.set_source(content, message, GameSession.ui_font_cache)
 	add_child(dialog)
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
@@ -187,8 +335,8 @@ func _open_fallback() -> void:
 		UiSpec.text("fort_monthly_maintenance"), UiSpec.text("coring_status"),
 		UiSpec.progress_bar("coring_progress", {"max": 1000}),
 		UiSpec.grid("province_actions", {"columns": 2, "h_gap": 6, "v_gap": 4}, [
-			UiSpec.button("start_coring", {"text": "开始造核"}), UiSpec.button("cancel_coring", {"text": "取消造核"}),
-			UiSpec.button("raise_autonomy", {"text": "提高自治度"}), UiSpec.button("lower_autonomy", {"text": "降低自治度"}),
+			UiSpec.button("start_coring", {"text": _loc("CV_BUILD_CORE")}), UiSpec.button("cancel_coring", {"text": _loc("CANCEL_CORE_PROGRESS")}),
+			UiSpec.button("raise_autonomy", {"text": _loc("can_increase_autonomy")}), UiSpec.button("lower_autonomy", {"text": _loc("can_decrease_autonomy")}),
 			UiSpec.button("toggle_fort_mothball"),
 		]), UiSpec.text("province_command_error"),
 	])
@@ -205,4 +353,12 @@ func _fit_fallback(body: Control) -> void:
 
 static func _days_text(province: Dictionary, key: String, caption: String) -> String:
 	var days: Variant = province.get(key + "_days")
-	return "" if days == null else "%s：%s / %s 天" % [caption, days, province.get(key + "_total")]
+	return "" if days == null else "%s: %s" % [_loc(caption), _loc("DURATION_DAYS").replace("$NUM$", "%s / %s" % [days, province.get(key + "_total")])]
+
+
+static func _caption(key: String, value: Variant) -> String:
+	return "%s: %s" % [_loc(key), "—" if value == null else str(value)]
+
+
+static func _loc(key: String) -> String:
+	return GameSession.assets.localisation_source(key)

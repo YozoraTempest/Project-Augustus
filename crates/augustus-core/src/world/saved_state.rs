@@ -4,8 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     Country, DiplomacyState, DiplomatTask, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY,
-    MIN_STABILITY, Money, OpinionModifierKind, Province, ProvinceKind, SaveError, SubjectKind,
-    WorldError,
+    MIN_STABILITY, Money, OpinionModifierKind, Province, ProvinceKind, SaveError, WorldError,
 };
 
 use super::World;
@@ -22,8 +21,18 @@ impl World {
                 return Err(SaveError::InvalidWar);
             }
         }
-        for ((left, right), until) in &diplomacy.alliance_cooldowns {
-            if left >= right || !countries(left) || !countries(right) || *until < date {
+        // 到期后游戏仍保留同盟冷却记录。
+        for (left, right) in diplomacy.alliance_cooldowns.keys() {
+            if left >= right || !countries(left) || !countries(right) {
+                return Err(SaveError::InvalidWar);
+            }
+        }
+        for (left, right) in diplomacy
+            .insult_cbs
+            .keys()
+            .chain(diplomacy.insult_opinion_expirations.keys())
+        {
+            if left == right || !countries(left) || !countries(right) {
                 return Err(SaveError::InvalidWar);
             }
         }
@@ -36,14 +45,7 @@ impl World {
             if subject == &relation.overlord
                 || !countries(subject)
                 || !countries(&relation.overlord)
-                || !diplomacy.subjects.contains_key(subject)
             {
-                return Err(SaveError::InvalidWar);
-            }
-            if !matches!(
-                relation.kind,
-                SubjectKind::Vassal | SubjectKind::March | SubjectKind::PersonalUnion
-            ) {
                 return Err(SaveError::InvalidWar);
             }
             let mut seen = BTreeSet::new();
@@ -88,13 +90,11 @@ impl World {
                     }
                     DiplomatTask::FabricatingClaim {
                         target_country,
-                        province: _,
                         started_on,
                         completes_on,
+                        ..
                     } => {
-                        // A pending task is retained until its due date. The target may cease
-                        // to be claimable while it is in flight, and settle_diplomat_tasks
-                        // already clears such a task without creating a claim.
+                        // 宣称到期时再检查省份；目标失效时只归还外交官。
                         if target_country == tag
                             || !countries(target_country)
                             || *started_on > date
@@ -111,33 +111,23 @@ impl World {
                 return Err(SaveError::InvalidWar);
             }
             for province in claims {
-                if !self.is_active_land(*province)
-                    || self
-                        .province(*province)
-                        .and_then(|state| state.owner.as_deref())
-                        .is_none_or(|owner| owner == country)
-                {
+                if !self.is_active_land(*province) {
                     return Err(SaveError::InvalidWar);
                 }
             }
         }
+        // 参战后国家仍是包围网成员；入盟门槛不用于读档。
         for (target, members) in &diplomacy.coalitions {
             if !countries(target) {
                 return Err(SaveError::InvalidWar);
             }
             for member in members {
-                if member == target
-                    || !countries(member)
-                    || diplomacy.allied(member, target)
-                    || diplomacy.subject_pair(member, target)
-                    || diplomacy.subjects.contains_key(member)
-                    || self.at_war(member, target)
-                {
+                if member == target || !countries(member) {
                     return Err(SaveError::InvalidWar);
                 }
             }
         }
-        self.diplomacy = diplomacy;
+        self.diplomacy = diplomacy.into();
         Ok(())
     }
 
@@ -193,6 +183,9 @@ impl World {
             if !(MIN_STABILITY..=MAX_STABILITY).contains(&country.stability) {
                 return Err(WorldError::InvalidStability(country.tag().into()).into());
             }
+            if country.war_exhaustion_milli > crate::country::MAX_WAR_EXHAUSTION_MILLI {
+                return Err(WorldError::InvalidWarExhaustion(country.tag().into()).into());
+            }
         }
         for (id, province) in &mut provinces {
             if province.local_autonomy_milli > MAX_AUTONOMY_MILLI
@@ -216,20 +209,23 @@ impl World {
             }
             // 地形是地图内容。旧档没有该字段，也不能让存档里的副本覆盖当前内容。
             province.terrain_supply = self.provinces[id].terrain_supply;
+            province.terrain_building_slots = self.provinces[id].terrain_building_slots;
         }
         let mut restored = Self::with_garrison_monuments(
             countries,
             provinces,
             self.active_provinces.iter().copied(),
             self.buildings.values().cloned(),
-            self.military_rules.clone(),
+            (*self.military_rules).clone(),
             self.land_connections(),
-            self.monument_garrison_permille.clone(),
+            (*self.monument_garrison_permille).clone(),
         )?;
         restored.province_regions = self.province_regions.clone();
+        restored.visibility = self.visibility.opening_data();
         restored.politics_rules = self.politics_rules.clone();
         restored.economy_rules = self.economy_rules.clone();
-        for (&id, province) in &restored.provinces {
+        restored.construction_rules = self.construction_rules.clone();
+        for (&id, province) in restored.provinces.iter() {
             if let Some(project) = &province.construction {
                 // 项目已扣过费用，只恢复状态，不能重新执行建造命令。
                 if !restored.active_provinces.contains(&id)

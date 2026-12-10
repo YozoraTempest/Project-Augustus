@@ -67,3 +67,4 @@ static func _text_sections(source: String, keys: Array) -> Array[Dictionary]:
 			if values.size()!=part[2].to_int(): continue
 			fields[part[0]] = PackedFloat32Array(Array(values)).to_byte_array() if part[1]=="f" else PackedInt32Array(Array(values)).to_byte_array()
 	return rows
+

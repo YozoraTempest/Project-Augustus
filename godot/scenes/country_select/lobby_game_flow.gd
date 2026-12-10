@@ -4,7 +4,6 @@ extends Control
 const GAME_SCENE := "res://scenes/game/game.tscn"
 const UI_RUNTIME := preload("res://ui/runtime/ui_runtime.gd")
 @onready var map_view: ProvinceMapView = %MapView
-@onready var save_dialog: GameSaveDialog = $SaveDialog
 @onready var save_error: AcceptDialog = $SaveError
 
 var _backend: AugustusSession
@@ -18,7 +17,7 @@ var _mode_dialog: UiRuntime
 var _load_banner: UiRuntime
 
 func _fit_lobby() -> void:
-	var factor := minf(1.0, minf(size.x / 1600.0, size.y / 960.0))
+	var factor := minf(AppSettings.gui_scale, minf(size.x / 1600.0, size.y / 960.0))
 	_ui.fit_window(size, factor)
 	for overlay: UiRuntime in [_mode_dialog, _load_banner]:
 		if overlay != null:
@@ -138,5 +137,5 @@ func _enter_game() -> void:
 		_lock_lobby(false)
 		_show_save_error(error)
 		return
-	GameSession.map_projection = MapMode.ViewType.FLAT
-	GameSession.reveal_game_after_draw(scene)
+	GameSession.reveal_game_after_draw(scene, Vector3(map_view.camera.position.x, map_view.camera.position.y, map_view.zoom_level))
+

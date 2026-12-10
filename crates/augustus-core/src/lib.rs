@@ -5,6 +5,7 @@
 mod building;
 mod combat;
 mod command;
+pub mod compute;
 mod country;
 pub mod debug;
 mod diplomacy;
@@ -12,6 +13,7 @@ mod dirty;
 mod economy;
 pub mod events;
 mod loan;
+pub mod lockstep;
 mod manpower;
 mod military;
 mod modifier;
@@ -27,11 +29,13 @@ mod timed_task;
 mod war;
 mod world;
 
-pub use building::{BuildingDefinition, Construction, ConstructionError, ConstructionQuote};
+pub use building::{
+    BuildingDefinition, Construction, ConstructionError, ConstructionQuote, ConstructionRules,
+};
 pub(crate) use combat::ReportedSide;
 pub use combat::{
-    Battle, BattleOutcome, BattleReport, CombatRules, CountryMilitary, UNSET_MORALE, UnitCombat,
-    UnitPips,
+    Battle, BattleOutcome, BattleReport, CombatRules, CountryMilitary, RETREAT_LOCK_DAYS,
+    UNSET_MORALE, UnitCombat, UnitPips,
 };
 pub use country::{Country, CourtPerson};
 
@@ -57,8 +61,9 @@ pub use modifier::{
 pub use movement::{ArmyMovement, LandConnection, MovementError, MovementLeg};
 pub use organization::{ArmyDisbandQuote, ArmyOrganizationError};
 pub use peace::{
-    PeaceError, PeaceQuote, PeaceSheet, PeaceTerms, ProvinceCost, TreatyError, WarScoreView,
-    format_warscore_milli,
+    PeaceError, PeaceNegotiationSheet, PeaceQuote, PeaceSheet, PeaceTerms, ProvinceCost,
+    ProvinceCostBreakdown, TreatyError, WarScoreView, format_warscore_milli, province_cost,
+    province_cost_milli,
 };
 pub use politics::{
     AutonomyAction, Coring, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, MonarchPowerKind,
@@ -78,8 +83,8 @@ pub use time::{GameClock, GameDate, GameSpeed};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
 pub(crate) use war::WarState;
 pub use war::{
-    BattleScore, CasusBelli, Truce, War, WarActionError, WarError, WarParticipant, WarRole,
-    WarSide, WarStatus,
+    BattleScore, CasusBelli, DeclarationCost, Truce, War, WarActionError, WarError, WarParticipant,
+    WarRole, WarSide, WarStatus,
 };
 pub use world::{
     ArmyChoice, PeaceAiAction, PeaceAiDecision, PeaceChoice, RecruitChoice, SupplyForecast,

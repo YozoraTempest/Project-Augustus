@@ -78,6 +78,7 @@ static func _node(kind: String, name: String, props: Dictionary, children: Array
 		"pass_through": props.get("pass_through"), "moveable": props.get("moveable", false),
 		"shortcut": props.get("shortcut"), "click_sound": props.get("click_sound"),
 		"tooltip_key": props.get("tooltip_key"), "tooltip_ref": props.get("tooltip_ref"),
+		"delayed_tooltip_key": props.get("delayed_tooltip_key"),
 	}
 	var style := {}
 	for field in ["sprite", "frame", "scale", "rotation_deg", "font", "text", "text_align", "theme_token"]:

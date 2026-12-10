@@ -35,14 +35,17 @@ func _texture(folder: String, name: String, pack: ZIPReader) -> Texture2D:
 	return textures[key]
 
 
-func for_surface(folder: String, record: Dictionary, pack: ZIPReader) -> ShaderMaterial:
+func for_surface(folder: String, record: Dictionary, pack: ZIPReader, pdx_building: bool, shader: Shader = preload("res://scenes/map/settlement.gdshader")) -> ShaderMaterial:
 	var normal_name := str(record.get("normal_map",""))
 	var spec_name := str(record.get("spec",""))
-	var key := [folder,record.diff,normal_name,spec_name,record.has("ta"),pack]
+	var snow_surface: bool = pdx_building and record.get("shader","") in ["PdxMeshSnow","PdxMeshSnowSkinned"]
+	var key := [folder,record.diff,normal_name,spec_name,record.has("ta"),pack,shader,pdx_building,snow_surface]
 	if not materials.has(key):
 		var mat := ShaderMaterial.new()
-		mat.shader = preload("res://scenes/map/settlement.gdshader")
-		mat.set_shader_parameter("diffuse_map",_texture(folder,record.diff,pack))
+		mat.shader = shader
+		mat.set_shader_parameter("pdx_building",pdx_building)
+		mat.set_shader_parameter("snow_surface",snow_surface)
+		mat.set_shader_parameter("building_diffuse_map" if pdx_building else "diffuse_map",_texture(folder,record.diff,pack))
 		if not normal_name.is_empty() and normal_name.to_lower() != "nonormal.dds" and record.has("ta"):
 			var n := _texture(folder,normal_name,pack)
 			mat.set_shader_parameter("has_detail_normal",n != null)

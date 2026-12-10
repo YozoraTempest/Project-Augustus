@@ -3,7 +3,7 @@
 //! 面向 Binder 的只读投影，金额、进度和操作状态均在 Rust 侧整理。
 
 use augustus_core::{
-    GameDate, MAX_AUTONOMY_MILLI, Money, NON_CORE_AUTONOMY_MILLI, ProvinceKind, World,
+    GameDate, MAX_AUTONOMY_MILLI, ModifierKey, Money, NON_CORE_AUTONOMY_MILLI, ProvinceKind, World,
 };
 use godot::prelude::*;
 
@@ -24,18 +24,20 @@ pub(crate) fn country_economy_info(world: &World, tag: &str, date: GameDate) -> 
         ("treasury", treasury),
         ("monthly_tax", budget.tax),
         ("monthly_production", budget.production),
-        ("total_income", budget.tax + budget.production),
+        ("vassal_income", budget.vassal_income),
+        ("vassal_fee", budget.vassal_fee),
+        ("total_income", budget.total_income()),
         ("base_army_maintenance", budget.base_army_maintenance),
         ("excess_army_maintenance", budget.excess_army_maintenance),
         ("army_maintenance", budget.army_maintenance),
         ("fort_maintenance", budget.fort_maintenance),
         ("loan_interest", budget.loan_interest),
-        (
-            "total_expense",
-            budget.army_maintenance + budget.fort_maintenance + budget.loan_interest,
-        ),
+        ("total_expense", budget.total_expense()),
     ] {
         money(&mut info, key, Some(amount));
+    }
+    for (key, percentage) in income_percentages(world, tag) {
+        info.set(key, percentage.as_str());
     }
     signed_money(&mut info, "monthly_balance", budget.balance());
     info.set("treasury_negative", treasury < Money::ZERO);
@@ -78,6 +80,44 @@ pub(crate) fn country_economy_info(world: &World, tag: &str, date: GameDate) -> 
     }
     info.set("loans", &loans);
     info
+}
+
+/// 五行显示国家修正；附庸提示另给基础和实际分成。
+pub(crate) fn income_percentages(world: &World, tag: &str) -> [(&'static str, String); 7] {
+    let ratio = |key| {
+        Money::new(
+            world
+                .country_modifier_breakdown(tag, key)
+                .expect("known country")
+                .permille_total,
+            3,
+        )
+    };
+    [
+        (
+            "tax_modifier_percent",
+            ratio(ModifierKey::GlobalTaxModifier),
+        ),
+        (
+            "production_modifier_percent",
+            ratio(ModifierKey::ProductionEfficiency),
+        ),
+        (
+            "trade_modifier_percent",
+            ratio(ModifierKey::TradeEfficiency),
+        ),
+        ("tariff_modifier_percent", ratio(ModifierKey::GlobalTariffs)),
+        ("vassal_modifier_percent", ratio(ModifierKey::VassalIncome)),
+        (
+            "vassal_tribute_base_percent",
+            Money::new(world.economy_rules().base_vassal_tribute_permille, 3),
+        ),
+        (
+            "vassal_tribute_percent",
+            world.vassal_tribute_rate(tag).expect("known country"),
+        ),
+    ]
+    .map(|(key, ratio)| (key, format!("{:.1}%", ratio * Money::from(100))))
 }
 
 pub(crate) fn country_politics_info(world: &World, tag: &str, date: GameDate) -> VarDictionary {

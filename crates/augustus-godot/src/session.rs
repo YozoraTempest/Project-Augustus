@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
     sync::mpsc::SyncSender,
     sync::{
@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use augustus_core::debug::{
@@ -20,12 +20,12 @@ use augustus_core::debug::{
     },
 };
 use augustus_core::{
-    AutonomyAction, CasusBelli, Command, CommandOutcome, GameDate, GameSpeed, ProvinceKind,
-    SavedGame, Simulation,
+    AutonomyAction, Command, CommandOutcome, DiplomatTask, DirtyDomains, EventKind, EventSink,
+    GameDate, GameSpeed, SavedGame, Simulation, WorldChangeLog,
 };
 use augustus_eu4::{
     content::ContentStack,
-    world::{OpeningWorld, START_DATE, TerrainLayers},
+    world::{OpeningWorld, START_DATE, ScenarioGeography, TerrainLayers},
 };
 use godot::{
     classes::{Engine, Image, ImageTexture, Json, image::Format},
@@ -34,11 +34,16 @@ use godot::{
 use serde_json::{Map, Value, json};
 
 use crate::debug_ipc::DebugIpcServer;
-use crate::error_text::BridgeCommandError;
+use crate::error_text::{BridgeCommandError, CommandSubject, player_command};
+use crate::map_renderer::political_map::{PALETTE_STRIDE, PALETTE_WIDTH, PoliticalPalette};
 use crate::tooltip;
 use crate::ui_bridge::{
-    RefreshPolicy, SliceKind, SliceScope, UiSubscriptionEngine, View, VirtualQuery, godot_encoding,
+    COUNTRY_DIPLOMATIC_ACTIONS, RefreshPolicy, SliceKind, SliceScope, UiSubscriptionEngine, View,
+    VirtualQuery, godot_encoding,
 };
+
+mod runtime;
+use runtime::{Receipt, Runtime};
 
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
@@ -48,8 +53,8 @@ pub(crate) struct AugustusSession {
     opening_state: Option<augustus_core::World>,
     map_colors_changed: bool,
     texture: Option<Gd<ImageTexture>>,
-    political_texture: Option<Gd<ImageTexture>>,
-    owner_texture: Option<Gd<ImageTexture>>,
+    political_palette: PoliticalPalette,
+    political_palette_texture: Option<Gd<ImageTexture>>,
     terrain_color: Option<Gd<ImageTexture>>,
     terrain_atlas: Option<Gd<ImageTexture>>,
     terrain_index: Option<Gd<ImageTexture>>,
@@ -69,7 +74,6 @@ pub(crate) struct AugustusSession {
     preview_date: String,
     ink_ground: crate::ink_fit::Ground,
     preview_pixels: Vec<u8>,
-    committed_pixels: Vec<u8>,
     lettering: Option<JoinHandle<augustus_eu4::map::InkLayout>>,
     opening: Option<JoinHandle<Result<PreparedOpening, String>>>,
     // 渲染编号只在本次载入内使用；核心国家身份仍然是标签。
@@ -77,15 +81,33 @@ pub(crate) struct AugustusSession {
     // 玩家身份只在正式开局时确定，与地图上的浏览选择分开保存。
     player_country: Option<String>,
     simulation: Option<Simulation>,
+    runtime: Option<Runtime>,
+    runtime_projection: Option<WorldChangeLog>,
+    runtime_changes: Option<WorldChangeLog>,
+    runtime_receipts: Vec<(i64, Receipt)>,
+    runtime_request: i64,
+    runtime_clock_at: Option<Instant>,
+    runtime_suspended: bool,
+    runtime_date_changed: bool,
+    runtime_clock_changed: bool,
+    runtime_control_changed: bool,
+    runtime_territory_changed: bool,
+    runtime_player_changed: bool,
+    manual_opening_date: bool,
+    opening_bookmark: String,
     debug_enabled: bool,
     debug_tainted: bool,
-    debug_history: Option<SessionEvents>,
+    debug_history: Option<Arc<SessionEvents>>,
+    country_events: EventSink,
+    country_event_epoch: i64,
+    debug_country_event_cursor: u64,
     debug_ipc: Option<DebugIpcServer>,
     debug_request_id: i64,
     debug_replies: BTreeMap<i64, SyncSender<Value>>,
     game_directory: String,
+    soldier_assets: crate::soldier_assets::SoldierAssets,
     // 军队标签的上次指纹。跨日只为变了的军队重建字典。
-    army_marker_fp: BTreeMap<u32, u64>,
+    army_marker_fp: BTreeMap<u32, (u64, Option<crate::soldier_assets::ModelIdentity>)>,
     shared: Arc<RwLock<SessionSharedState>>,
 }
 
@@ -97,6 +119,7 @@ struct SessionSharedState {
 impl Drop for AugustusSession {
     fn drop(&mut self) {
         // These jobs execute code from the extension and must finish before it unloads.
+        self.runtime.take();
         join_job(&mut self.opening);
         join_job(&mut self.scenario);
         join_job(&mut self.lettering);
@@ -118,13 +141,16 @@ impl AugustusSession {
 
     #[func]
     fn set_debug_enabled(&mut self, enabled: bool) {
+        if let Some(runtime) = &self.runtime {
+            runtime.notify(move |state| state.set_debug_enabled(enabled));
+        }
         self.debug_enabled = enabled;
         if enabled {
-            self.debug_history
-                .get_or_insert_with(SessionEvents::default);
+            self.debug_history.get_or_insert_with(Default::default);
         } else {
             self.stop_debug_ipc();
             self.debug_history = None;
+            self.debug_country_event_cursor = 0;
         }
     }
 
@@ -200,6 +226,115 @@ impl AugustusSession {
                 ))
             });
         json_dict(&debug_response(result))
+    }
+
+    /// 读取当前对局中游标之后的国家消息；多次读取同一游标不会消耗事件。
+    #[func]
+    fn poll_country_messages(&self, epoch: i64, since_seq: i64) -> VarDictionary {
+        let reset = epoch != self.country_event_epoch;
+        let since = if reset { 0 } else { since_seq.max(0) as u64 };
+        let cursor = self.country_events.latest_seq();
+        if !reset && since == cursor {
+            return VarDictionary::new();
+        }
+        let mut messages = Vec::new();
+        if let Some(world) = &self.world {
+            for event in self.country_events.query(since, None, None) {
+                let Some((actor, target)) = country_event_parties(&event.kind) else {
+                    continue;
+                };
+                let state = world.state();
+                let mut bucket = 2;
+                if let Some(player) = self.player_country.as_deref() {
+                    if player == actor
+                        || player == target
+                        || matches!(&event.kind, EventKind::SeparatePeaceSigned { withdrawn, .. }
+                            if withdrawn.iter().any(|tag| tag == player))
+                    {
+                        bucket = 0;
+                    } else if [actor, target].into_iter().any(|tag| {
+                        !tag.is_empty()
+                            && (state.diplomacy().allied(player, tag)
+                                || state.diplomacy().subject_pair(player, tag)
+                                || state.at_war(player, tag)
+                                || state.war_allies(player, tag))
+                    }) {
+                        bucket = 1;
+                    }
+                }
+                let (province, ceded, ducats, returned_cores, annulled_alliances) =
+                    match &event.kind {
+                        EventKind::ClaimFabricated { province, .. } => (
+                            world.province_name(*province),
+                            Vec::new(),
+                            String::new(),
+                            Vec::new(),
+                            Vec::new(),
+                        ),
+                        EventKind::PeaceSigned {
+                            ceded,
+                            ducats,
+                            returned_cores,
+                            annulled_alliances,
+                            ..
+                        }
+                        | EventKind::SeparatePeaceSigned {
+                            ceded,
+                            ducats,
+                            returned_cores,
+                            annulled_alliances,
+                            ..
+                        } => (
+                            String::new(),
+                            ceded.iter().map(|&id| world.province_name(id)).collect(),
+                            if ducats.is_zero() {
+                                String::new()
+                            } else {
+                                ducats.normalize().to_string()
+                            },
+                            returned_cores
+                                .iter()
+                                .map(|(id, tag)| {
+                                    json!({
+                                        "province_name": world.province_name(*id),
+                                        "recipient_name": world.display_name(tag),
+                                    })
+                                })
+                                .collect(),
+                            annulled_alliances
+                                .iter()
+                                .map(|tag| world.display_name(tag))
+                                .collect(),
+                        ),
+                        _ => (
+                            String::new(),
+                            Vec::new(),
+                            String::new(),
+                            Vec::new(),
+                            Vec::new(),
+                        ),
+                    };
+                let opposing_leader_name = match &event.kind {
+                    EventKind::WarJoined {
+                        opposing_leader, ..
+                    } => world.display_name(opposing_leader),
+                    _ => String::new(),
+                };
+                messages.push(json!({
+                    "seq": event.seq, "date": event.date.to_string(), "event": event.kind,
+                    "_ver": self.country_event_epoch,
+                    "actor": actor, "target": target, "bucket": bucket,
+                    "actor_name": world.display_name(actor),
+                    "target_name": if target.is_empty() { String::new() } else { world.display_name(target) },
+                    "opposing_leader_name": opposing_leader_name,
+                    "province": province, "ceded": ceded, "ducats": ducats,
+                    "returned_cores": returned_cores, "annulled_alliances": annulled_alliances,
+                }));
+            }
+        }
+        json_dict(&json!({
+            "epoch": self.country_event_epoch, "cursor": cursor, "messages": messages,
+        }))
     }
 
     #[func]
@@ -371,7 +506,7 @@ impl AugustusSession {
         }
     }
 
-    /// 同步按日期更新省级归属和填色；两格 RGBA 分别存一省的所有者、显示色。
+    /// 同步按日期更新省级归属和填色；每省依序保存归属编号、底色和占领色。
     #[func]
     fn preview_scenario(&mut self, date: GString) -> VarDictionary {
         let mut result = VarDictionary::new();
@@ -381,7 +516,8 @@ impl AugustusSession {
         let Ok((owners, mut colors)) = world.political_preview(&date.to_string()) else {
             return result;
         };
-        let mut pixels = vec![0u8; (owners.len() * 2).div_ceil(256) * 1024];
+        let mut pixels =
+            vec![0u8; (owners.len() * PALETTE_STRIDE).next_multiple_of(PALETTE_WIDTH * 4)];
         let mut first = BTreeMap::<u32, u32>::new();
         for &id in world.map().mapped_province_ids() {
             let n = owners[id as usize];
@@ -397,12 +533,17 @@ impl AugustusSession {
         for (id, n) in world.wasteland_fills(|i| Some(owners[i as usize]).filter(|&n| n != 0)) {
             display[id as usize] = n;
             if let Some(rgb) = world.country_color(world.historical_tag(n)) {
-                colors[id as usize][..3].copy_from_slice(&rgb);
+                colors[id as usize][0][..3].copy_from_slice(&rgb);
             }
         }
-        for ((pixel, owner), color) in pixels.chunks_exact_mut(8).zip(&display).zip(colors) {
+        for ((pixel, owner), [base, occupation]) in pixels
+            .chunks_exact_mut(PALETTE_STRIDE)
+            .zip(&display)
+            .zip(colors)
+        {
             pixel[..4].copy_from_slice(&owner.to_le_bytes());
-            pixel[4..].copy_from_slice(&color);
+            pixel[4..8].copy_from_slice(&base);
+            pixel[8..].copy_from_slice(&occupation);
         }
         self.preview_date = date.to_string();
         self.preview_owners = owners;
@@ -431,7 +572,6 @@ impl AugustusSession {
             &self.game_directory,
         ));
         let date = date.to_string();
-        let redraw = self.preview_pixels.is_empty() || self.preview_pixels != self.committed_pixels;
         let cached = self
             .recent_openings
             .iter()
@@ -446,16 +586,11 @@ impl AugustusSession {
                         .map_err(|e| e.to_string())?,
                 };
                 let ids = country_render_ids(&world);
-                let (owners, colors, _) = if redraw {
-                    paint_maps(&world, &ids, false)
-                } else {
-                    Default::default()
-                };
+                let palette = PoliticalPalette::new(&world, &ids);
                 Ok(Scenario {
                     world,
                     ids,
-                    owners,
-                    colors,
+                    palette,
                 })
             }) {
             Ok(task) => {
@@ -485,29 +620,13 @@ impl AugustusSession {
             Ok(Err(e)) => return e.as_str().into(),
             Err(_) => return "剧本读取线程意外退出".into(),
         };
-        let size = data.world.map().summary();
-        let image = |bytes: &[u8]| {
-            Image::create_from_data(
-                size.width as i32,
-                size.height as i32,
-                false,
-                Format::RGBA8,
-                &PackedByteArray::from(bytes),
-            )
+        let (Some(image), Some(texture)) =
+            (data.palette.image(), &mut self.political_palette_texture)
+        else {
+            return "无法更新剧本地图".into();
         };
-        if !data.owners.is_empty() {
-            let (Some(owners), Some(colors), Some(ot), Some(ct)) = (
-                image(&data.owners),
-                image(&data.colors),
-                &mut self.owner_texture,
-                &mut self.political_texture,
-            ) else {
-                return "无法更新剧本地图".into();
-            };
-            ot.update(&owners);
-            ct.update(&colors);
-        }
-        self.committed_pixels = std::mem::take(&mut self.preview_pixels);
+        texture.update(&image);
+        self.political_palette = data.palette;
         let revision = self.world_revision();
         if let Some(old) = self.world.replace(data.world) {
             self.recent_openings.push_back(old);
@@ -527,6 +646,7 @@ impl AugustusSession {
     /// 结束本局并恢复选国初始状态，地形、纹理与安装目录继续由本会话持有。
     #[func]
     fn return_to_opening(&mut self) {
+        self.stop_runtime();
         let revision = self.world_revision();
         if let (Some(world), Some(initial)) = (&mut self.world, self.opening_state.take()) {
             *world.state_mut() = initial;
@@ -538,7 +658,7 @@ impl AugustusSession {
             .reset_world(revision, core_revision(self.world.as_ref()));
         self.army_marker_fp.clear();
         if self.map_colors_changed {
-            self.refresh_map_colors();
+            self.reset_political_palette();
             self.map_colors_changed = false;
         }
     }
@@ -549,7 +669,28 @@ impl AugustusSession {
     }
 
     #[func]
-    fn save_game(&self, path: GString) -> GString {
+    fn save_game(&mut self, path: GString) -> GString {
+        self.write_save(path, false)
+    }
+
+    #[func]
+    fn save_game_compressed(&mut self, path: GString) -> GString {
+        self.write_save(path, true)
+    }
+
+    #[func]
+    fn inspect_save(&self, path: GString) -> VarDictionary {
+        crate::save::SaveFile::inspect(Path::new(&path.to_string()))
+    }
+
+    fn write_save(&mut self, path: GString, compress: bool) -> GString {
+        if self.runtime.is_some() {
+            let job = self.save_job(path, compress);
+            return self.call_runtime(true, job).map_or_else(
+                || "模拟线程已退出".into(),
+                |result| result.err().unwrap_or_default().as_str().into(),
+            );
+        }
         let (Some(world), Some(simulation)) = (&self.world, &self.simulation) else {
             return "请先开始游戏".into();
         };
@@ -561,8 +702,10 @@ impl AugustusSession {
                 |player| SavedGame::capture(world.state(), simulation, player),
             ),
             self.debug_tainted,
+            self.manual_opening_date,
+            self.opening_bookmark.clone(),
         );
-        match save.write(Path::new(&path.to_string())) {
+        match save.write(Path::new(&path.to_string()), compress) {
             Ok(()) => GString::new(),
             Err(error) => error.as_str().into(),
         }
@@ -579,10 +722,21 @@ impl AugustusSession {
     /// 只有地图上拥有领土的国家可以开局；开始后不能通过浏览或重复调用换国。
     #[func]
     fn start_game(&mut self, tag: GString) -> GString {
+        self.start_game_with_selection(tag, false, GString::new())
+    }
+
+    #[func]
+    fn start_game_with_selection(
+        &mut self,
+        tag: GString,
+        manual_opening_date: bool,
+        opening_bookmark: GString,
+    ) -> GString {
         if self.simulation.is_some() {
             return "游戏已经开始，玩家国家不能更改".into();
         }
-        let Some(world) = &self.world else {
+        let revision = self.world_revision();
+        let Some(world) = &mut self.world else {
             return "请先载入开局".into();
         };
         let tag = tag.to_string();
@@ -592,14 +746,26 @@ impl AugustusSession {
         if summary.provinces == 0 {
             return "只能选择开局时拥有领土的国家".into();
         }
-        let revision = self.world_revision();
         self.opening_state = Some(world.state().clone());
+        world.state_mut().track_player_visibility(Some(&tag));
         self.player_country = Some(tag);
         self.simulation = Some(Simulation::new(world.start_date()));
+        self.manual_opening_date = manual_opening_date;
+        self.opening_bookmark = opening_bookmark.to_string();
         self.reset_debug_timeline();
         self.ui_bridge
             .reset_world(revision, core_revision(self.world.as_ref()));
         GString::new()
+    }
+
+    #[func]
+    fn has_manual_opening_date(&self) -> bool {
+        self.manual_opening_date
+    }
+
+    #[func]
+    fn get_opening_bookmark(&self) -> GString {
+        self.opening_bookmark.as_str().into()
     }
 
     #[func]
@@ -709,6 +875,7 @@ impl AugustusSession {
             filter_text: filter_text.to_string(),
             start: godot_encoding::window_arg(start),
             count: godot_encoding::window_arg(count),
+            ..VirtualQuery::default()
         };
         godot_encoding::page(
             self.ui_bridge.query_virtual_slice(&view, slice, &query),
@@ -725,7 +892,10 @@ impl AugustusSession {
                 .map(|value| value.to_string())
         };
         let scope = string_arg("scope").and_then(|value| SliceScope::parse(&value));
-        let tag = string_arg("country").or_else(|| string_arg("country_tag"));
+        let tag = string_arg("country")
+            .or_else(|| string_arg("country_tag"))
+            .or_else(|| string_arg("tag"));
+        let observer = string_arg("observer").or_else(|| string_arg("observer_tag"));
         let country = match &scope {
             Some(SliceScope::Country(tag)) => Some(tag.as_str()),
             _ => tag.as_deref().or(self.player_country.as_deref()),
@@ -750,7 +920,7 @@ impl AugustusSession {
         );
         let tooltip_id = tooltip_id.to_string();
         if tooltip_id == "debug.province" {
-            return tooltip::godot_encoding::document(if self.debug_enabled {
+            return tooltip::document(if self.debug_enabled {
                 opening
                     .zip(province)
                     .and_then(|(world, id)| tooltip::debug_province_tooltip(world, id, date))
@@ -758,14 +928,16 @@ impl AugustusSession {
                 None
             });
         }
-        tooltip::godot_encoding::document(tooltip::get_tooltip(
-            &tooltip_id,
-            opening.map(OpeningWorld::state),
-            country,
-            province,
-            self.player_country.as_deref(),
-            date,
-        ))
+        tooltip::document(opening.and_then(|world| {
+            tooltip::get_tooltip(
+                &tooltip_id,
+                world,
+                country,
+                province,
+                observer.as_deref().or(self.player_country.as_deref()),
+                date,
+            )
+        }))
     }
 
     #[func]
@@ -795,8 +967,230 @@ impl AugustusSession {
         state
     }
 
+    /// 启动正式对局的实时模拟，返回空串或启动错误。直接调用同步接口的工具无需启用它。
+    #[func]
+    fn start_simulation_runtime(&mut self, suspended: bool) -> GString {
+        if self.runtime.is_some() {
+            return GString::new();
+        }
+        let (Some(world), Some(simulation)) = (&self.world, &self.simulation) else {
+            return "请先开始游戏".into();
+        };
+        let state = runtime::State::new(
+            world.clone(),
+            simulation.clone(),
+            self.player_country.clone(),
+            self.debug_history.clone(),
+            self.debug_tainted,
+            suspended,
+        );
+        let mut state = match state {
+            Ok(state) => state,
+            Err(error) => return error.to_string().as_str().into(),
+        };
+        state.world.state_mut().take_change_log();
+        match Runtime::start(state) {
+            Ok(runtime) => {
+                self.runtime = Some(runtime);
+                self.runtime_clock_at = Some(Instant::now());
+                self.runtime_suspended = suspended;
+                GString::new()
+            }
+            Err(error) => error.to_string().as_str().into(),
+        }
+    }
+
+    #[func]
+    fn set_simulation_suspended(&self, suspended: bool) {
+        if let Some(runtime) = &self.runtime {
+            runtime.notify(move |state| state.suspended = suspended);
+        }
+    }
+
+    #[func]
+    fn toggle_runtime_pause(&self) {
+        if let Some(runtime) = &self.runtime {
+            runtime.notify(|state| {
+                state.set_paused(!state.simulation.clock().is_paused());
+            });
+        }
+    }
+
+    #[func]
+    fn queue_game_speed(&self, multiplier: i64) -> GString {
+        let Some(speed) = u32::try_from(multiplier)
+            .ok()
+            .and_then(GameSpeed::from_multiplier)
+        else {
+            return "只支持 1×、2×、4×、8× 倍速".into();
+        };
+        let Some(runtime) = &self.runtime else {
+            return "请先开始游戏".into();
+        };
+        runtime.notify(move |state| state.set_speed(speed));
+        GString::new()
+    }
+
+    /// 提交面板或地图命令，返回立即拒绝或正数 request_id；执行回执从 poll_simulation 获取。
+    #[func]
+    fn queue_player_command(&mut self, kind: GString, args: VarDictionary) -> VarDictionary {
+        let kind = kind.to_string();
+        let Some(country) = self.player_country.clone() else {
+            return player_bridge_failure(
+                &kind,
+                self.world.as_ref(),
+                BridgeCommandError::NotStarted,
+            );
+        };
+        let parsed = parse_player_command(&kind, &country, |name| args.get(name).map(dispatch_arg));
+        let command = match parsed {
+            Ok(command) => command,
+            Err(error) => return player_bridge_failure(&kind, self.world.as_ref(), error),
+        };
+        self.queue_runtime(false, move |state| {
+            Receipt::Command(state.execute(command, &country, true))
+        })
+    }
+
+    #[func]
+    fn queue_move_armies(&mut self, armies: PackedInt64Array, destination: i64) -> VarDictionary {
+        self.queue_march_orders(armies, destination, false)
+    }
+
+    #[func]
+    fn queue_append_army_waypoints(
+        &mut self,
+        armies: PackedInt64Array,
+        destination: i64,
+    ) -> VarDictionary {
+        self.queue_march_orders(armies, destination, true)
+    }
+
+    fn queue_march_orders(
+        &mut self,
+        armies: PackedInt64Array,
+        destination: i64,
+        append: bool,
+    ) -> VarDictionary {
+        let Some(player) = self.player_country.clone() else {
+            return bridge_command_failure(BridgeCommandError::NotStarted);
+        };
+        let Ok(destination) = u32::try_from(destination) else {
+            return bridge_command_failure(BridgeCommandError::InvalidArgument("destination"));
+        };
+        let armies = armies.to_vec();
+        self.queue_runtime(false, move |state| {
+            let mut accepted = false;
+            let mut moved_armies = Vec::new();
+            for army in armies.into_iter().filter_map(|id| u32::try_from(id).ok()) {
+                let command = if append {
+                    Command::AppendArmyWaypoint {
+                        country: player.clone(),
+                        army_id: army,
+                        destination,
+                    }
+                } else {
+                    Command::MoveArmy {
+                        country: player.clone(),
+                        army_id: army,
+                        destination,
+                    }
+                };
+                if let Ok((_, moved)) = state.execute(command, &player, false) {
+                    accepted = true;
+                    if moved {
+                        moved_armies.push(i64::from(army));
+                    }
+                }
+            }
+            let result = if accepted {
+                Ok((CommandOutcome::Applied, !moved_armies.is_empty()))
+            } else {
+                Err(("movement.no_army", "没有军队接受命令".into()))
+            };
+            Receipt::ArmyMove(result, moved_armies)
+        })
+    }
+
+    #[func]
+    fn queue_save_game(&mut self, path: GString, compress: bool) -> VarDictionary {
+        let job = self.save_job(path, compress);
+        self.queue_runtime(true, move |state| Receipt::Save(job(state)))
+    }
+
+    #[func]
+    fn queue_debug_ipc(&mut self, method: GString, params_json: GString) -> VarDictionary {
+        let method = method.to_string();
+        let params = match json_args(&params_json.to_string()) {
+            Ok(params) => params,
+            Err(error) => return json_dict(&debug_response(Err(error))),
+        };
+        self.queue_runtime(true, move |state| {
+            Receipt::Debug(debug_runtime_mutation(state, &method, &params))
+        })
+    }
+
+    /// 领取最新已提交的读模型和该帧的有序回执；工作线程忙时立刻返回。
+    #[func]
+    fn poll_simulation(&mut self) -> VarDictionary {
+        if let Some(batch) = self.runtime.as_ref().and_then(Runtime::poll) {
+            self.apply_runtime(batch);
+        }
+        let mut result = VarDictionary::new();
+        if std::mem::take(&mut self.runtime_clock_changed) {
+            result.set("clock_changed", true);
+        }
+        if std::mem::take(&mut self.runtime_control_changed) {
+            result.set("control_changed", true);
+        }
+        if std::mem::take(&mut self.runtime_territory_changed) {
+            result.set("territory_changed", true);
+        }
+        let date_changed = std::mem::take(&mut self.runtime_date_changed);
+        let reset = std::mem::take(&mut self.runtime_player_changed);
+        if let Some(changes) = self
+            .runtime_changes
+            .take()
+            .or_else(|| reset.then(WorldChangeLog::default))
+        {
+            result.set(
+                "change",
+                &world_change_dictionary(changes, date_changed, reset),
+            );
+        }
+        if !self.runtime_receipts.is_empty() {
+            let mut replies = Array::<VarDictionary>::new();
+            for (id, reply) in std::mem::take(&mut self.runtime_receipts) {
+                let mut reply = match reply {
+                    Receipt::Command(command) => runtime_command_response(command),
+                    Receipt::ArmyMove(command, moved_armies) => {
+                        let mut reply = runtime_command_response(command);
+                        if !moved_armies.is_empty() {
+                            let mut payload: VarDictionary = reply.at("outcome").to();
+                            payload.set("moved_armies", &PackedInt64Array::from(moved_armies));
+                            reply.set("outcome", &payload);
+                        }
+                        reply
+                    }
+                    Receipt::Save(save) => {
+                        vdict! { "ok" => save.is_ok(), "message" => save.err().unwrap_or_default().as_str() }
+                    }
+                    Receipt::Debug(reply) => json_dict(&debug_response(reply)),
+                };
+                reply.set("request_id", id);
+                replies.push(&reply);
+            }
+            result.set("replies", &replies);
+        }
+        result
+    }
+
     #[func]
     fn set_game_paused(&mut self, paused: bool) {
+        if self.runtime.is_some() {
+            self.call_runtime(false, move |state| state.set_paused(paused));
+            return;
+        }
         if let Some(simulation) = &mut self.simulation
             && simulation.clock().is_paused() != paused
         {
@@ -813,6 +1207,11 @@ impl AugustusSession {
         else {
             return "只支持 1×、2×、4×、8× 倍速".into();
         };
+        if self.runtime.is_some() {
+            return self
+                .call_runtime(false, move |state| state.set_speed(speed))
+                .map_or_else(|| "模拟线程已退出".into(), |_| GString::new());
+        }
         let Some(simulation) = &mut self.simulation else {
             return "请先开始游戏".into();
         };
@@ -834,6 +1233,18 @@ impl AugustusSession {
         let Ok(elapsed) = u64::try_from(elapsed_usec) else {
             return result;
         };
+        if self.runtime.is_some() {
+            let previous = self.simulation.as_ref().map(|sim| sim.clock().date());
+            self.call_runtime(false, move |state| {
+                state.advance(Duration::from_micros(elapsed))
+            });
+            result.set(
+                "advanced",
+                previous != self.simulation.as_ref().map(|sim| sim.clock().date()),
+            );
+            result.set("control_changed", self.runtime_control_changed);
+            return result;
+        }
         let player = self.player_country.clone();
         let (advanced, control_changed) = {
             let (Some(simulation), Some(world)) = (&mut self.simulation, &mut self.world) else {
@@ -841,10 +1252,13 @@ impl AugustusSession {
             };
             // 玩家标签只用来排除本人。敌国命令仍走核心里的招募、行军与和谈接口。
             let elapsed = Duration::from_micros(elapsed);
-            let sink = self
-                .debug_history
-                .as_mut()
-                .map(|history| &mut history.events);
+            let sink = Some(
+                self.debug_history
+                    .as_mut()
+                    .map_or(&mut self.country_events, |history| {
+                        &mut Arc::make_mut(history).events
+                    }),
+            );
             let advanced = match player.as_deref() {
                 Some(tag) => simulation.advance_one_day_for_with_events(
                     world.state_mut(),
@@ -859,6 +1273,9 @@ impl AugustusSession {
             let control_changed = world.state_mut().take_control_changed();
             (advanced, control_changed)
         };
+        if advanced {
+            self.relay_debug_country_events();
+        }
         if control_changed {
             self.refresh_map_colors();
         }
@@ -911,6 +1328,294 @@ impl AugustusSession {
             })
     }
 
+    /// 返回当前玩家的宫廷及三项点数；未开局或观战时返回空字典。
+    #[func]
+    fn get_court_view(&self) -> VarDictionary {
+        self.player_country
+            .as_ref()
+            .map_or_else(VarDictionary::new, |tag| {
+                self.get_country_court(tag.as_str().into())
+            })
+    }
+
+    /// 返回指定标签的现任君主、继承人、配偶和点数；找不到国家时返回空字典。
+    #[func]
+    fn get_country_court(&self, tag: GString) -> VarDictionary {
+        let mut view = VarDictionary::new();
+        let Some(world) = &self.world else {
+            return view;
+        };
+        let tag = tag.to_string();
+        let state = world.state();
+        let Some(country) = state.country(&tag) else {
+            return view;
+        };
+        let date = self.world_date(world);
+        view.set("country", tag.as_str());
+        view.set("date", date.to_string().as_str());
+        for (key, person) in [
+            ("ruler", &country.monarch),
+            ("heir", &country.heir),
+            ("consort", &country.consort),
+        ] {
+            let mut row = VarDictionary::new();
+            if let Some(person) = person {
+                row.set("name", person.name.as_str());
+                row.set("dynasty", person.dynasty.as_deref().unwrap_or(""));
+                row.set("adm", i64::from(person.adm));
+                row.set("dip", i64::from(person.dip));
+                row.set("mil", i64::from(person.mil));
+                row.set("age", person.age_at(date).map_or(-1, i64::from));
+                row.set("female", person.female);
+            }
+            view.set(key, &row);
+        }
+        let pool = &country.monarch_power;
+        let monthly = state.monthly_monarch_power(&tag).expect("known country");
+        let mut powers = VarDictionary::new();
+        powers.set("cap", i64::from(pool.cap));
+        for ((key, current), monthly) in [("adm", pool.adm), ("dip", pool.dip), ("mil", pool.mil)]
+            .into_iter()
+            .zip(monthly)
+        {
+            let mut row = VarDictionary::new();
+            row.set("current", i64::from(current));
+            row.set("monthly", monthly);
+            powers.set(key, &row);
+        }
+        view.set("powers", &powers);
+        view
+    }
+
+    /// 返回指定国家的实时关系、陆军上限，以及与现任玩家的双向好感度（点）。
+    #[func]
+    fn get_country_diplomacy(
+        &self,
+        tag: GString,
+        #[opt(default = true)] include_actions: bool,
+    ) -> VarDictionary {
+        let mut view = VarDictionary::new();
+        let Some(world) = &self.world else {
+            return view;
+        };
+        let tag = tag.to_string();
+        let state = world.state();
+        let Some(land_force_limit) = state.country_land_force_limit(&tag) else {
+            return view;
+        };
+        view.set("land_force_limit", land_force_limit as i64);
+        let date = self.world_date(world);
+        let relations = state.diplomacy();
+        let mut lists: [Vec<GString>; 9] = Default::default();
+        for other in state.country_tags().filter(|other| **other != tag) {
+            let ties = [
+                relations.allied(&tag, other),
+                relations.historical_rival(other, &tag),
+                state.at_war(&tag, other),
+                state
+                    .truce_between(&tag, other)
+                    .is_some_and(|truce| truce.active_on(date)),
+                relations
+                    .subject(other)
+                    .is_some_and(|subject| subject.overlord == tag),
+                relations
+                    .subject(&tag)
+                    .is_some_and(|subject| subject.overlord == *other),
+                relations.has_military_access(other, &tag),
+                relations.has_military_access(&tag, other),
+                relations.historical_rival(&tag, other),
+            ];
+            for (list, present) in lists.iter_mut().zip(ties) {
+                if present {
+                    list.push(other.as_str().into());
+                }
+            }
+        }
+        for (key, list) in [
+            "allies",
+            "enemies",
+            "wars",
+            "truces",
+            "subjects",
+            "overlords",
+            "access_granted",
+            "access_received",
+            "rivals",
+        ]
+        .into_iter()
+        .zip(lists)
+        {
+            view.set(key, &PackedStringArray::from(list.as_slice()));
+        }
+        let player = self
+            .player_country
+            .as_deref()
+            .filter(|player| *player != tag);
+        view.set(
+            "has_military_access",
+            player.is_some_and(|player| relations.has_military_access(player, &tag)),
+        );
+        view.set(
+            "is_allied",
+            player.is_some_and(|player| relations.allied(player, &tag)),
+        );
+        view.set(
+            "is_improving_relations",
+            player.is_some_and(|player| {
+                relations.diplomat_pool(player).tasks().iter().any(|task| {
+                matches!(task, DiplomatTask::ImprovingRelations { target } if target == &tag)
+            })
+            }),
+        );
+        if include_actions {
+            for (allowed, error, action) in COUNTRY_DIPLOMATIC_ACTIONS {
+                let quote =
+                    player.map(|player| state.quote_diplomatic_action(player, &tag, action, date));
+                view.set(allowed, quote.as_ref().is_some_and(|quote| quote.allowed));
+                let command = allowed
+                    .strip_prefix("can_")
+                    .expect("action availability key");
+                view.set(
+                    format!("{command}_accepted").as_str(),
+                    quote.as_ref().is_some_and(|quote| quote.accepted),
+                );
+                view.set(
+                    format!("{command}_needs_acceptance").as_str(),
+                    action.needs_acceptance(),
+                );
+                if let Some(code) = quote.and_then(|quote| quote.error_code) {
+                    view.set(error, code);
+                }
+            }
+        }
+        if include_actions && let Some(player) = player {
+            let join = state.quote_join_coalition(player, &tag, date);
+            view.set("can_join_coalition", join.is_ok());
+            if let Err(error) = join {
+                view.set("join_coalition_code", error.error_code());
+            }
+            view.set(
+                "can_leave_coalition",
+                relations
+                    .coalition_members(&tag)
+                    .is_some_and(|members| members.contains(player)),
+            );
+            let claim_targets: Array<VarDictionary> = state
+                .owned_land_provinces(player)
+                .filter_map(|id| state.land_neighbors(id))
+                .flat_map(|neighbors| neighbors.keys().copied())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter(|&id| state.quote_claim(player, &tag, id, date).is_ok())
+                .map(|id| {
+                    let mut row = VarDictionary::new();
+                    row.set("id", i64::from(id));
+                    row.set("name", world.province_name(id).as_str());
+                    row
+                })
+                .collect();
+            view.set("can_fabricate_claim", !claim_targets.is_empty());
+            view.set("claim_targets", &claim_targets);
+            view.set(
+                "player_prestige",
+                i64::from(state.country(player).unwrap().prestige),
+            );
+        }
+        view.set("prestige", i64::from(state.country(&tag).unwrap().prestige));
+        for (key, opinion) in [
+            (
+                "player_opinion",
+                player.and_then(|player| state.opinion_milli(player, &tag)),
+            ),
+            (
+                "target_opinion",
+                player.and_then(|player| state.opinion_milli(&tag, player)),
+            ),
+        ] {
+            if let Some(opinion) = opinion {
+                view.set(key, f64::from(opinion) / 1000.0);
+            } else {
+                view.set(key, &Variant::nil());
+            }
+        }
+        view
+    }
+
+    /// Returns live offer availability and recipient reasons for the selected player/target pair.
+    #[func]
+    fn get_diplomatic_quote(&self, action: GString, target: GString) -> VarDictionary {
+        use augustus_core::AcceptanceFactor as F;
+        let mut view = VarDictionary::new();
+        let (Some(world), Some(player)) = (&self.world, self.player_country.as_deref()) else {
+            return view;
+        };
+        let action = action.to_string();
+        let Some((_, _, kind)) = COUNTRY_DIPLOMATIC_ACTIONS
+            .iter()
+            .find(|(allowed, _, _)| allowed.strip_prefix("can_") == Some(action.as_str()))
+        else {
+            return view;
+        };
+        let target = target.to_string();
+        let quote =
+            world
+                .state()
+                .quote_diplomatic_action(player, &target, *kind, self.world_date(world));
+        view.set("allowed", quote.allowed);
+        view.set("accepted", quote.accepted);
+        view.set("needs_acceptance", kind.needs_acceptance());
+        view.set("score", i64::from(quote.score));
+        let positive: i32 = quote.reasons.iter().map(|r| r.score.max(0)).sum();
+        let negative: i32 = quote.reasons.iter().map(|r| r.score.min(0)).sum();
+        view.set(
+            "positive",
+            i64::from(positive + (quote.score - positive - negative).max(0)),
+        );
+        view.set(
+            "negative",
+            i64::from(negative + (quote.score - positive - negative).min(0)),
+        );
+        if let Some(code) = quote.error_code {
+            view.set("error_code", code);
+        }
+        let mut reasons = Array::<VarDictionary>::new();
+        if kind.needs_acceptance() {
+            for reason in quote.reasons {
+                let text = |key: &str, fallback: &str| {
+                    world.loaded_text(key).unwrap_or(fallback).to_owned()
+                };
+                let label = match reason.factor {
+                    F::Base => text("base_values", "Base Value"),
+                    F::Opinion => text("OPINION", "Opinion"),
+                    F::SameReligion => text("same_religion", "Same Religion"),
+                    F::ExistingAlliances => text("alliance", "Alliance"),
+                    F::TargetAtWar | F::AtWar => text("IS_ATWAR", "At War"),
+                    F::RelativeArmyStrength => text("DIPLO_ARMY_SIZE", "$WHO$ Army Strength: ")
+                        .replace("$WHO$", &world.display_name(player)),
+                    F::AlliedOrSubject => format!(
+                        "{}{}{}",
+                        text("attitude_allied", "Ally"),
+                        text("OR", " or "),
+                        text("LEDGER_SUBJECT", "Subject")
+                    ),
+                };
+                let mut row = VarDictionary::new();
+                row.set("label", label.trim());
+                row.set("score", i64::from(reason.score));
+                reasons.push(&row);
+            }
+            let adjustment = quote.score - positive - negative;
+            if adjustment != 0 {
+                let mut row = VarDictionary::new();
+                row.set("label", "Yesman");
+                row.set("score", i64::from(adjustment));
+                reasons.push(&row);
+            }
+        }
+        view.set("reasons", &reasons);
+        view
+    }
+
     #[func]
     fn get_construction_info(&self, id: i64) -> VarDictionary {
         let (Some(world), Ok(id)) = (&self.world, u32::try_from(id)) else {
@@ -923,33 +1628,63 @@ impl AugustusSession {
         crate::construction::construction_info(world, id, self.player_country.as_deref(), date)
     }
 
+    /// 读取省份的施工槽位和队列摘要。省份无效时返回空字典。
+    #[func]
+    fn get_construction_overview(&self, id: i64) -> VarDictionary {
+        let (Some(world), Ok(id)) = (&self.world, u32::try_from(id)) else {
+            return VarDictionary::new();
+        };
+        crate::construction::construction_overview(
+            world,
+            id,
+            self.player_country.as_deref(),
+            self.world_date(world),
+        )
+    }
+
     /// Commands always act on behalf of the active player.
     #[func]
     fn dispatch_command(&mut self, kind: GString, args: VarDictionary) -> VarDictionary {
+        let kind = kind.to_string();
         let (Some(world), Some(simulation), Some(country)) =
             (&mut self.world, &self.simulation, &self.player_country)
         else {
-            return bridge_command_failure(BridgeCommandError::NotStarted);
+            return player_bridge_failure(
+                &kind,
+                self.world.as_ref(),
+                BridgeCommandError::NotStarted,
+            );
         };
-        let command = match parse_player_command(&kind.to_string(), country, |name| {
-            args.get(name).map(dispatch_arg)
-        }) {
-            Ok(command) => command,
-            Err(error) => return bridge_command_failure(error),
-        };
+        let command =
+            match parse_player_command(&kind, country, |name| args.get(name).map(dispatch_arg)) {
+                Ok(command) => command,
+                Err(error) => return player_bridge_failure(&kind, Some(world), error),
+            };
+        if self.runtime.is_some() {
+            let country = country.clone();
+            return runtime_command_response(
+                self.execute_runtime_command(command, country, true)
+                    .map(|(outcome, _)| (outcome, false)),
+            );
+        }
+        let subject = CommandSubject::from_command(world, &command);
         let outcome = match world.state_mut().execute_with_events(
             command,
             simulation.clock().date(),
-            self.debug_history
-                .as_mut()
-                .map(|history| &mut history.events),
+            Some(
+                self.debug_history
+                    .as_mut()
+                    .map_or(&mut self.country_events, |history| {
+                        &mut Arc::make_mut(history).events
+                    }),
+            ),
         ) {
             Ok(outcome) => outcome,
             Err(error) => {
                 return command_response(
                     false,
                     error.error_code(),
-                    &crate::error_text::command(&error),
+                    &player_command(world, country, &subject, &error),
                     VarDictionary::new(),
                 );
             }
@@ -957,11 +1692,8 @@ impl AugustusSession {
         if world.state_mut().take_control_changed() {
             self.refresh_map_colors();
         }
-        let mut payload = VarDictionary::new();
-        if let CommandOutcome::ArmySplit { new_army_id } = outcome {
-            payload.set("new_army_id", i64::from(new_army_id));
-        }
-        command_response(true, "", "", payload)
+        self.relay_debug_country_events();
+        command_response(true, "", "", command_outcome(outcome))
     }
 
     #[func]
@@ -979,18 +1711,69 @@ impl AugustusSession {
             province: id,
             building: building.to_string(),
         };
+        if self.runtime.is_some() {
+            let country = country.clone();
+            return self
+                .execute_runtime_command(command, country, false)
+                .err()
+                .map_or_else(GString::new, |(_, message)| message.as_str().into());
+        }
+        let subject = CommandSubject::from_command(world, &command);
         match world
             .state_mut()
             .execute(command, simulation.clock().date())
         {
             Ok(_) => GString::new(),
-            Err(error) => crate::error_text::command(&error).as_str().into(),
+            Err(error) => player_command(world, country, &subject, &error)
+                .as_str()
+                .into(),
         }
     }
 
     #[func]
     fn get_player_country(&self) -> GString {
         self.player_country.as_deref().unwrap_or("").into()
+    }
+
+    /// 以省份 ID 为下标：0 未知、1 已探索、2 可见。未开局或观战时返回空数组。
+    #[func]
+    fn get_player_visibility(&self) -> PackedByteArray {
+        self.world
+            .as_ref()
+            .map_or_else(PackedByteArray::new, |world| {
+                PackedByteArray::from(world.state().player_visibility())
+            })
+    }
+
+    /// 当本局玩家视野发生变化时递增，供界面按需更新。
+    #[func]
+    fn get_player_visibility_revision(&self) -> i64 {
+        self.world
+            .as_ref()
+            .map_or(0, |world| world.state().player_visibility_revision() as i64)
+    }
+
+    /// 以国家渲染编号为下标：任一当前拥有的地图省份已探索时为 255。无玩家视野时返回空数组。
+    #[func]
+    fn get_known_country_labels(&self) -> PackedByteArray {
+        let Some(world) = &self.world else {
+            return PackedByteArray::new();
+        };
+        let state = world.state();
+        let sight = state.player_visibility();
+        if sight.is_empty() {
+            return PackedByteArray::new();
+        }
+        let mut known = vec![0; self.country_render_ids.len() + 1];
+        for &id in world.map().mapped_province_ids() {
+            if sight.get(id as usize).is_some_and(|&value| value != 0)
+                && let Some(owner) = state.province_owner(id)
+                && let Some(&index) = self.country_render_ids.get(owner.tag())
+            {
+                known[index as usize] = 255;
+            }
+        }
+        PackedByteArray::from(known.as_slice())
     }
 
     #[func]
@@ -1011,12 +1794,26 @@ impl AugustusSession {
             province,
             kind,
         };
+        if self.runtime.is_some() {
+            let country = country.clone();
+            return self
+                .execute_runtime_command(command, country, false)
+                .err()
+                .map_or_else(GString::new, |(_, message)| message.as_str().into());
+        }
         match world
             .state_mut()
             .execute(command, simulation.clock().date())
         {
             Ok(_) => GString::new(),
-            Err(error) => crate::error_text::command(&error).as_str().into(),
+            Err(error) => player_command(
+                world,
+                country,
+                &CommandSubject::Province(province, None),
+                &error,
+            )
+            .as_str()
+            .into(),
         }
     }
 
@@ -1066,12 +1863,31 @@ impl AugustusSession {
         crate::military_overview::info(world, country, simulation.clock().date())
     }
 
+    /// 返回当前玩家侧栏的行数据；观战或未开局时返回空字典，不计算军队详情。
+    #[func]
+    fn get_player_outliner(&self) -> VarDictionary {
+        match (&self.world, &self.simulation, &self.player_country) {
+            (Some(world), Some(sim), Some(tag)) => {
+                crate::military_overview::outliner(world, tag, sim.clock().date())
+            }
+            _ => VarDictionary::new(),
+        }
+    }
+
     /// 供可见行军部队共享，每帧只读一个浮点值，不重建时钟或军队字典。
     #[func]
     fn movement_day_fraction(&self) -> f64 {
-        self.simulation
-            .as_ref()
-            .map_or(0., |s| s.clock().day_fraction())
+        let Some(simulation) = &self.simulation else {
+            return 0.0;
+        };
+        let clock = simulation.clock();
+        let elapsed = if self.runtime_suspended || clock.is_paused() {
+            0.0
+        } else {
+            self.runtime_clock_at
+                .map_or(0.0, |at| at.elapsed().as_secs_f64())
+        };
+        (clock.day_fraction() + elapsed * f64::from(clock.speed().multiplier())).min(1.0)
     }
 
     #[func]
@@ -1102,6 +1918,8 @@ impl AugustusSession {
                 .as_ref()
                 .map_or(world.start_date(), |s| s.clock().date());
             data.set("movement", &crate::movement::details(world, m, date));
+            let attacks = crate::movement::attack_legs(world.state(), army, m);
+            data.set("attack_legs", &PackedByteArray::from(attacks.as_slice()));
             data.set(
                 "destination_position",
                 crate::movement::anchor(world, m.current_leg().to),
@@ -1148,12 +1966,26 @@ impl AugustusSession {
             province,
             order_id,
         };
+        if self.runtime.is_some() {
+            let country = country.clone();
+            return self
+                .execute_runtime_command(command, country, false)
+                .err()
+                .map_or_else(GString::new, |(_, message)| message.as_str().into());
+        }
         match world
             .state_mut()
             .execute(command, simulation.clock().date())
         {
             Ok(_) => GString::new(),
-            Err(error) => crate::error_text::command(&error).as_str().into(),
+            Err(error) => player_command(
+                world,
+                country,
+                &CommandSubject::Province(province, None),
+                &error,
+            )
+            .as_str()
+            .into(),
         }
     }
 
@@ -1166,8 +1998,42 @@ impl AugustusSession {
             .ok()
             .and_then(|id| world.state().armies().get(&id));
         army.map_or_else(VarDictionary::new, |a| {
-            crate::military::counter_info(world, a, self.player_country.as_deref())
+            let mut row = crate::military::counter_info(world, a, self.player_country.as_deref());
+            self.soldier_assets.marker_fields(&mut row, world, a);
+            row
         })
+    }
+
+    #[func]
+    fn army_model_spec(&self, id: i64) -> VarDictionary {
+        self.world
+            .as_ref()
+            .and_then(|world| {
+                let army = world.state().armies().get(&u32::try_from(id).ok()?)?;
+                let country = world.state().country(&army.country)?;
+                self.soldier_assets.spec(country, army)
+            })
+            .unwrap_or_default()
+    }
+
+    #[func]
+    fn read_soldier_asset(&self, relative: GString) -> PackedByteArray {
+        self.soldier_assets.bytes(&relative.to_string())
+    }
+
+    #[func]
+    fn get_minimap_blips(&self, size: Vector2i) -> PackedVector3Array {
+        let mut rows = PackedVector3Array::new();
+        if let Some(world) = &self.world {
+            for ((x, y), rank) in crate::military::minimap_blips(
+                world,
+                self.player_country.as_deref(),
+                [size.x, size.y],
+            ) {
+                rows.push(Vector3::new(x as f32, y as f32, f32::from(rank)));
+            }
+        }
+        rows
     }
 
     #[func]
@@ -1179,17 +2045,29 @@ impl AugustusSession {
         let width = world.map().summary().width as f32;
         let half = bounds.size * 0.5;
         let center = bounds.position + half;
+        let sight = world.state().player_visibility();
+        let mut provinces = BTreeMap::<_, Vec<_>>::new();
         for army in world.state().armies().values() {
+            if !sight.is_empty() && sight.get(army.province as usize) != Some(&2) {
+                continue;
+            }
             let anchor = crate::movement::anchor(world, army.province);
             let dx = (anchor.x - center.x + width * 0.5).rem_euclid(width) - width * 0.5;
             if half.x > 0.0 && (dx.abs() > half.x || (anchor.y - center.y).abs() > half.y) {
                 continue;
             }
-            let mut row = VarDictionary::new();
-            row.set("id", i64::from(army.id()));
-            row.set("province", i64::from(army.province));
-            row.set("position", anchor);
-            rows.push(&row);
+            provinces.entry(army.province).or_default().push(army);
+        }
+        for (province, armies) in provinces {
+            for row in crate::military::counter_locations(
+                world,
+                province,
+                &armies,
+                self.player_country.as_deref(),
+                &self.soldier_assets,
+            ) {
+                rows.push(&row);
+            }
         }
         rows
     }
@@ -1201,7 +2079,12 @@ impl AugustusSession {
                 || world.start_date(),
                 |simulation| simulation.clock().date(),
             );
-            crate::military::markers(world, date, self.player_country.as_deref())
+            crate::military::markers(
+                world,
+                date,
+                self.player_country.as_deref(),
+                &self.soldier_assets,
+            )
         })
     }
 
@@ -1236,7 +2119,13 @@ impl AugustusSession {
                     });
                 (
                     army.id(),
-                    crate::military::marker_fingerprint(army, date, max, stance),
+                    (
+                        crate::military::marker_fingerprint(army, date, max, stance),
+                        world
+                            .state()
+                            .country(&army.country)
+                            .map(|country| self.soldier_assets.kind_and_level(country, army)),
+                    ),
                 )
             })
             .collect();
@@ -1256,6 +2145,7 @@ impl AugustusSession {
                 army,
                 date,
                 player.as_deref(),
+                &self.soldier_assets,
             ));
         }
         let mut removed = PackedInt64Array::new();
@@ -1283,12 +2173,21 @@ impl AugustusSession {
             army_id: id,
             destination,
         };
+        if self.runtime.is_some() {
+            let country = country.clone();
+            return self
+                .execute_runtime_command(command, country, false)
+                .err()
+                .map_or_else(GString::new, |(_, message)| message.as_str().into());
+        }
         match world
             .state_mut()
             .execute(command, simulation.clock().date())
         {
             Ok(_) => GString::new(),
-            Err(error) => crate::error_text::command(&error).as_str().into(),
+            Err(error) => player_command(world, country, &CommandSubject::None, &error)
+                .as_str()
+                .into(),
         }
     }
 
@@ -1306,12 +2205,21 @@ impl AugustusSession {
             country: country.clone(),
             army_id: id,
         };
+        if self.runtime.is_some() {
+            let country = country.clone();
+            return self
+                .execute_runtime_command(command, country, false)
+                .err()
+                .map_or_else(GString::new, |(_, message)| message.as_str().into());
+        }
         match world
             .state_mut()
             .execute(command, simulation.clock().date())
         {
             Ok(_) => GString::new(),
-            Err(error) => crate::error_text::command(&error).as_str().into(),
+            Err(error) => player_command(world, country, &CommandSubject::None, &error)
+                .as_str()
+                .into(),
         }
     }
 
@@ -1327,10 +2235,19 @@ impl AugustusSession {
             country: country.clone(),
             army_id: id,
         };
+        if self.runtime.is_some() {
+            let country = country.clone();
+            return self
+                .execute_runtime_command(command, country, false)
+                .err()
+                .map_or_else(GString::new, |(_, message)| message.as_str().into());
+        }
         let date = world.start_date();
         match world.state_mut().execute(command, date) {
             Ok(_) => GString::new(),
-            Err(error) => crate::error_text::command(&error).as_str().into(),
+            Err(error) => player_command(world, country, &CommandSubject::None, &error)
+                .as_str()
+                .into(),
         }
     }
 
@@ -1362,10 +2279,19 @@ impl AugustusSession {
             country: country.clone(),
             army_id: id,
         };
+        if self.runtime.is_some() {
+            let country = country.clone();
+            return self
+                .execute_runtime_command(command, country, false)
+                .err()
+                .map_or_else(GString::new, |(_, message)| message.as_str().into());
+        }
         let date = world.start_date();
         match world.state_mut().execute(command, date) {
             Ok(_) => GString::new(),
-            Err(error) => crate::error_text::command(&error).as_str().into(),
+            Err(error) => player_command(world, country, &CommandSubject::Army(id), &error)
+                .as_str()
+                .into(),
         }
     }
 
@@ -1396,10 +2322,20 @@ impl AugustusSession {
             target,
             sources,
         };
+        if self.runtime.is_some() {
+            let country = country.clone();
+            return self
+                .execute_runtime_command(command, country, false)
+                .err()
+                .map_or_else(GString::new, |(_, message)| message.as_str().into());
+        }
+        let subject = CommandSubject::from_command(world, &command);
         let date = world.start_date();
         match world.state_mut().execute(command, date) {
             Ok(_) => GString::new(),
-            Err(error) => crate::error_text::command(&error).as_str().into(),
+            Err(error) => player_command(world, country, &subject, &error)
+                .as_str()
+                .into(),
         }
     }
 
@@ -1416,11 +2352,24 @@ impl AugustusSession {
                 army_id: id,
                 count,
             };
+            if self.runtime.is_some() {
+                let country = country.clone();
+                return match self.execute_runtime_command(command, country, false) {
+                    Ok((CommandOutcome::ArmySplit { new_army_id }, _)) => Ok(new_army_id),
+                    Ok(_) => Err("军队拆分结果无效".to_owned()),
+                    Err((_, message)) => Err(message),
+                };
+            }
             let date = world.start_date();
             match world.state_mut().execute(command, date) {
                 Ok(CommandOutcome::ArmySplit { new_army_id }) => Ok(new_army_id),
-                Ok(CommandOutcome::Applied) => Err("军队拆分结果无效".to_owned()),
-                Err(error) => Err(crate::error_text::command(&error)),
+                Ok(_) => Err("军队拆分结果无效".to_owned()),
+                Err(error) => Err(player_command(
+                    world,
+                    country,
+                    &CommandSubject::Army(id),
+                    &error,
+                )),
             }
         })();
         crate::organization::split_result(result)
@@ -1437,16 +2386,6 @@ impl AugustusSession {
     #[func]
     fn get_map_texture(&self) -> Option<Gd<ImageTexture>> {
         self.texture.clone()
-    }
-
-    #[func]
-    fn get_political_texture(&self) -> Option<Gd<ImageTexture>> {
-        self.political_texture.clone()
-    }
-
-    #[func]
-    fn get_owner_texture(&self) -> Option<Gd<ImageTexture>> {
-        self.owner_texture.clone()
     }
 
     #[func]
@@ -1505,15 +2444,115 @@ impl AugustusSession {
     fn get_peace_info(&self, tag: GString) -> VarDictionary {
         let tag = tag.to_string();
         let (Some(world), Some(offerer)) = (&self.world, &self.player_country) else {
-            return crate::info::peace_error("请先开始游戏");
+            return crate::info::peace_error(&BridgeCommandError::NotStarted.peace_message(None));
         };
         let date = self.simulation.as_ref().map_or_else(
             || world.start_date(),
             |simulation| simulation.clock().date(),
         );
-        match world.state().peace_sheet(offerer, &tag, date) {
-            Ok(sheet) => crate::info::peace_sheet(&sheet, world, &tag),
-            Err(error) => crate::info::peace_error(&crate::error_text::peace(&error)),
+        match world.state().peace_treaty_sheet(offerer, &tag, date) {
+            Ok(sheet) => crate::info::peace_sheet(&sheet, world, offerer, &tag),
+            Err(error) => {
+                crate::info::peace_error(&crate::error_text::player_treaty(world, &tag, &error))
+            }
+        }
+    }
+
+    #[func]
+    fn get_peace_view(&self, tag: GString, war_id: i64, offer: bool) -> VarDictionary {
+        let tag = tag.to_string();
+        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
+            return crate::info::peace_error(&BridgeCommandError::NotStarted.peace_message(None));
+        };
+        let Ok(mut war_id) = u32::try_from(war_id) else {
+            return crate::info::peace_error(
+                &BridgeCommandError::InvalidArgument("war_id").peace_message(Some(world)),
+            );
+        };
+        if war_id == 0 {
+            let Some(war) = world.state().war_between(player, &tag) else {
+                return crate::info::peace_error(&crate::error_text::player_treaty(
+                    world,
+                    &tag,
+                    &augustus_core::PeaceError::NotAtWar.into(),
+                ));
+            };
+            war_id = war.id();
+        }
+        let date = self.simulation.as_ref().map_or_else(
+            || world.start_date(),
+            |simulation| simulation.clock().date(),
+        );
+        match world
+            .state()
+            .peace_negotiation_sheet(war_id, player, &tag, offer, date)
+        {
+            Ok(view) => {
+                let mut result =
+                    crate::info::peace_negotiation_sheet(&view, world, player, &tag, war_id);
+                result.set("state_revision", core_revision(Some(world)) as i64);
+                result
+            }
+            Err(error) => {
+                crate::info::peace_error(&crate::error_text::player_treaty(world, &tag, &error))
+            }
+        }
+    }
+
+    #[func]
+    fn quote_peace_offer(
+        &self,
+        tag: GString,
+        war_id: i64,
+        offer: bool,
+        terms: VarDictionary,
+    ) -> VarDictionary {
+        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
+            return crate::info::peace_error(&BridgeCommandError::NotStarted.peace_message(None));
+        };
+        let command = parse_player_command("make_peace", player, |field| match field {
+            "target" => Some(DispatchArg::Text(tag.to_string())),
+            "war_id" => Some(DispatchArg::Integer(war_id)),
+            "offer" => Some(DispatchArg::Bool(offer)),
+            field => terms.get(field).map(dispatch_arg),
+        });
+        let Command::NegotiatePeace {
+            war_id,
+            proposer,
+            target,
+            offer,
+            provinces,
+            ducats_loans,
+            annul_alliances,
+            return_cores,
+        } = (match command {
+            Ok(command) => command,
+            Err(error) => return crate::info::peace_error(&error.peace_message(Some(world))),
+        })
+        else {
+            unreachable!("a peace quote requires a war ID");
+        };
+        let date = self.simulation.as_ref().map_or_else(
+            || world.start_date(),
+            |simulation| simulation.clock().date(),
+        );
+        match world.state().quote_peace_order_in_war(
+            war_id,
+            &proposer,
+            &target,
+            augustus_core::PeaceTerms {
+                offer,
+                provinces: &provinces,
+                ducats_loans,
+                annul_alliances: &annul_alliances,
+                return_cores: &return_cores,
+            },
+            date,
+        ) {
+            Ok(quote) => crate::info::peace_quote(&quote, world),
+            Err(error) => {
+                crate::info::peace_error(&crate::error_text::player_treaty(world, &target, &error))
+            }
         }
     }
 
@@ -1526,27 +2565,40 @@ impl AugustusSession {
     ) -> VarDictionary {
         let tag = tag.to_string();
         let (Some(world), Some(offerer)) = (&self.world, &self.player_country) else {
-            return crate::info::peace_error("请先开始游戏");
+            return crate::info::peace_error(&BridgeCommandError::NotStarted.peace_message(None));
         };
         let Some(provinces) = province_ids(&provinces) else {
-            return crate::info::peace_error("只能割让对方拥有的陆地省份");
+            return crate::info::peace_error(
+                &BridgeCommandError::InvalidArgument("provinces").peace_message(Some(world)),
+            );
         };
         let date = self.simulation.as_ref().map_or_else(
             || world.start_date(),
             |simulation| simulation.clock().date(),
         );
         let Ok(ducats_loans) = u32::try_from(ducats_loans) else {
-            return crate::info::peace_error("赔款份数须为 0 至 5");
+            return crate::info::peace_error(
+                &BridgeCommandError::InvalidArgument("ducats_loans").peace_message(Some(world)),
+            );
         };
-        match world
-            .state()
-            .quote_peace_with_ducats(offerer, &tag, &provinces, ducats_loans, date)
-        {
-            Ok(quote) => crate::info::peace_quote(&quote),
-            Err(error) => crate::info::peace_error(&crate::error_text::peace(&error)),
+        match world.state().quote_peace_order(
+            offerer,
+            &tag,
+            augustus_core::PeaceTerms {
+                provinces: &provinces,
+                ducats_loans,
+                ..Default::default()
+            },
+            date,
+        ) {
+            Ok(quote) => crate::info::peace_quote(&quote, world),
+            Err(error) => {
+                crate::info::peace_error(&crate::error_text::player_treaty(world, &tag, &error))
+            }
         }
     }
 
+    /// 预览按对手选定的和约，核心归还项使用“省份编号|国家标签”。
     #[func]
     fn quote_peace_treaty(
         &self,
@@ -1556,60 +2608,80 @@ impl AugustusSession {
         annul_alliances: PackedStringArray,
         return_cores: PackedStringArray,
     ) -> VarDictionary {
-        let tag = tag.to_string();
-        let (Some(world), Some(offerer)) = (&self.world, &self.player_country) else {
-            return crate::info::peace_error("请先开始游戏");
+        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
+            return crate::info::peace_error(&BridgeCommandError::NotStarted.peace_message(None));
         };
-        let Some(provinces) = province_ids(&provinces) else {
-            return crate::info::peace_error("只能割让对方拥有的陆地省份");
-        };
-        let Ok(ducats_loans) = u32::try_from(ducats_loans) else {
-            return crate::info::peace_error("赔款份数须为 0 至 5");
-        };
-        let annul_alliances = annul_alliances
-            .as_slice()
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
-        let Some(return_cores) = return_cores
-            .as_slice()
-            .iter()
-            .map(|value| parse_return_core(value.to_string().as_str()))
-            .collect::<Option<Vec<_>>>()
+        let command = parse_player_command("make_peace_treaty", player, |field| match field {
+            "target" => Some(DispatchArg::Text(tag.to_string())),
+            "provinces" => Some(DispatchArg::IdList(provinces.to_vec())),
+            "ducats_loans" => Some(DispatchArg::Integer(ducats_loans)),
+            "annul_alliances" => Some(DispatchArg::Tags(
+                annul_alliances
+                    .as_slice()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            )),
+            "return_cores" => Some(DispatchArg::Tags(
+                return_cores
+                    .as_slice()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            )),
+            _ => None,
+        });
+        let Command::MakePeaceTreaty {
+            proposer,
+            target,
+            provinces,
+            ducats_loans,
+            annul_alliances,
+            return_cores,
+        } = (match command {
+            Ok(command) => command,
+            Err(error) => return crate::info::peace_error(&error.peace_message(Some(world))),
+        })
         else {
-            return crate::info::peace_error("归还核心条款无效");
+            unreachable!("treaty quote uses treaty terms");
         };
         let date = self.simulation.as_ref().map_or_else(
             || world.start_date(),
             |simulation| simulation.clock().date(),
         );
-        let terms = augustus_core::PeaceTerms {
-            provinces: &provinces,
-            ducats_loans,
-            annul_alliances: &annul_alliances,
-            return_cores: &return_cores,
-        };
-        match world.state().quote_peace_treaty(offerer, &tag, terms, date) {
+        match world.state().quote_peace_treaty(
+            &proposer,
+            &target,
+            augustus_core::PeaceTerms {
+                provinces: &provinces,
+                ducats_loans,
+                annul_alliances: &annul_alliances,
+                return_cores: &return_cores,
+                ..Default::default()
+            },
+            date,
+        ) {
             Ok(quote) => {
-                let mut result = crate::info::peace_quote(&quote);
-                let mut ae_impacts: Array<VarDictionary> = Array::new();
-                for (country, amount) in &quote.ae_impacts {
-                    let mut row = VarDictionary::new();
-                    row.set("tag", country.as_str());
-                    row.set("amount_milli", i64::from(*amount));
-                    ae_impacts.push(&row);
-                }
-                let mut coalition_risk: PackedStringArray = PackedStringArray::new();
-                for country in &quote.coalition_risk_countries {
-                    coalition_risk.push(country.as_str());
-                }
-                result.set("ae_impacts", &ae_impacts);
-                result.set("coalition_risk", &coalition_risk);
+                let mut result = crate::info::peace_quote(&quote, world);
+                let ae: Array<VarDictionary> = quote
+                    .ae_impacts
+                    .iter()
+                    .map(|(tag, &amount)| {
+                        vdict! { "tag" => tag.as_str(), "amount_milli" => i64::from(amount) }
+                    })
+                    .collect();
+                let risk: PackedStringArray = quote
+                    .coalition_risk_countries
+                    .iter()
+                    .map(|tag| GString::from(tag.as_str()))
+                    .collect();
+                result.set("ae_impacts", &ae);
+                result.set("coalition_risk", &risk);
                 result
             }
-            Err(error) => crate::info::peace_error(&crate::error_text::diplomacy(
-                &augustus_core::DiplomacyError::Treaty(error),
-            )),
+            Err(error) => {
+                crate::info::peace_error(&crate::error_text::player_treaty(world, &target, &error))
+            }
         }
     }
 
@@ -1631,6 +2703,38 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_declaration_preview(
+        &self,
+        defender: GString,
+        cb: GString,
+        province: i64,
+        call_allies: PackedStringArray,
+    ) -> VarDictionary {
+        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
+            return crate::declaration::error("请先开始游戏", "session.not_started");
+        };
+        let date = self.simulation.as_ref().map_or_else(
+            || world.start_date(),
+            |simulation| simulation.clock().date(),
+        );
+        let cb = cb.to_string();
+        let goal = if cb.is_empty() {
+            None
+        } else {
+            let Some(goal) = crate::declaration::parse_goal(&cb, province) else {
+                return crate::declaration::error("战争理由无效", "war.unavailable_casus_belli");
+            };
+            Some(goal)
+        };
+        let allies: Vec<_> = call_allies
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        crate::declaration::preview(world, player, &defender.to_string(), goal, &allies, date)
+    }
+
+    #[func]
     fn declare_war(&mut self, defender: GString) -> GString {
         let mut args = VarDictionary::new();
         args.set("defender", &defender);
@@ -1638,6 +2742,90 @@ impl AugustusSession {
             .get("message")
             .expect("command response includes message")
             .to()
+    }
+
+    /// 返回本国参加的进行中战争。每场一项，使用本国视角的战争分数（千分点）。
+    #[func]
+    fn get_player_wars(&self) -> Array<VarDictionary> {
+        match (&self.world, &self.player_country) {
+            (Some(world), Some(player)) => crate::war_overview::player_wars(world, player),
+            _ => Array::new(),
+        }
+    }
+
+    /// `id` 是战争编号。返回本国参战的总览；已结束或本国未参加时返回空字典。
+    #[func]
+    fn get_war_overview(&self, id: i64) -> VarDictionary {
+        let (Some(world), Some(player), Ok(id)) =
+            (&self.world, &self.player_country, u32::try_from(id))
+        else {
+            return VarDictionary::new();
+        };
+        let date = self.simulation.as_ref().map_or_else(
+            || world.start_date(),
+            |simulation| simulation.clock().date(),
+        );
+        crate::war_overview::overview(world, player, id, date)
+    }
+
+    /// 为指定国家列出玩家已发现的其他有领土国家，包含双向好感（整点）及筛选条件。
+    /// 未载入世界或目标不存在时返回空表；领土只遍历一次。
+    #[func]
+    fn get_diplomatic_opinions(&self, observer: GString) -> Array<VarDictionary> {
+        let mut rows = Array::new();
+        let Some(world) = &self.world else {
+            return rows;
+        };
+        let observer = observer.to_string();
+        let state = world.state();
+        if state.country(&observer).is_none() {
+            return rows;
+        }
+        let mut landed = BTreeSet::new();
+        let mut neighbors = HashSet::new();
+        let visibility = state.player_visibility();
+        for &id in world.map().mapped_province_ids() {
+            let Some(owner) = state.province_owner(id) else {
+                continue;
+            };
+            if owner.tag() != observer {
+                if visibility.is_empty() || visibility[id as usize] != 0 {
+                    landed.insert(owner.tag());
+                }
+            } else if let Some(adjacent) = state.land_neighbors(id) {
+                neighbors.extend(
+                    adjacent
+                        .keys()
+                        .filter_map(|id| state.province_owner(*id).map(|c| c.tag())),
+                );
+            }
+        }
+        let ties = state.diplomacy();
+        for tag in landed {
+            let (Some(theirs), Some(ours)) = (
+                state.opinion_milli(tag, &observer),
+                state.opinion_milli(&observer, tag),
+            ) else {
+                continue;
+            };
+            let mut row = VarDictionary::new();
+            row.set("tag", tag);
+            row.set("name", world.display_name(tag).as_str());
+            row.set("incoming", theirs / 1000);
+            row.set("outgoing", ours / 1000);
+            row.set("neighbor", neighbors.contains(tag));
+            row.set(
+                "enemy",
+                state.at_war(&observer, tag) || ties.historical_rival(&observer, tag),
+            );
+            row.set("ally", ties.allied(&observer, tag));
+            row.set(
+                "subject",
+                ties.subject(tag).is_some_and(|s| s.overlord == observer),
+            );
+            rows.push(&row);
+        }
+        rows
     }
 
     /// 返回该历史日期在地图上有领土的国家标签，用来过滤自选日期的推荐名单。
@@ -1731,9 +2919,13 @@ impl AugustusSession {
         } else {
             None
         };
-        let capitals = owners
-            .as_ref()
-            .map_or_else(BTreeMap::new, |owners| current_capitals(world, owners));
+        let capitals = owners.as_ref().map_or_else(BTreeMap::new, |owners| {
+            if self.preview_date.is_empty() {
+                current_capitals(world, owners)
+            } else {
+                world.label_capitals(&self.preview_date, owners)
+            }
+        });
         self.lettering = Some(thread::spawn(move || {
             geo.label_layout(owners.as_deref(), &capitals)
         }));
@@ -1822,6 +3014,29 @@ impl AugustusSession {
             .unwrap_or_default()
     }
 
+    /// 用选中的省份编号查同地区成员。州页打开时才取数，无效编号返回空数组。
+    #[func]
+    fn get_area_provinces(&self, province: i64) -> PackedInt64Array {
+        let (Some(world), Ok(id)) = (&self.world, u32::try_from(province)) else {
+            return PackedInt64Array::new();
+        };
+        world
+            .area_members(id)
+            .iter()
+            .copied()
+            .map(i64::from)
+            .collect()
+    }
+
+    /// 悬停时返回该国各省基准战争分总和（千分点）；未知国家返回零。
+    #[func]
+    fn get_country_province_cost_milli(&self, tag: GString) -> i64 {
+        self.world
+            .as_ref()
+            .and_then(|w| w.state().country_province_cost_milli(&tag.to_string()))
+            .unwrap_or_default()
+    }
+
     #[func]
     fn get_map_province_name(&self, id: i64) -> GString {
         self.world
@@ -1876,7 +3091,7 @@ impl AugustusSession {
         out
     }
 
-    /// 在首次摆放奇观时检查世界坐标占地：半开像素矩形内必须全是本省且不含海、湖或河岸。
+    /// 检查建筑在世界坐标中的占地：半开像素矩形内必须全是本省且不含海、湖或河岸。
     #[func]
     fn settlement_plot_dry(&self, province: u32, plot: Rect2i) -> bool {
         let (Some(world), Some(surface)) = (&self.world, &self.surface_details) else {
@@ -1898,7 +3113,36 @@ impl AugustusSession {
         })
     }
 
-    /// 按 128 像素块和类别（堡垒、港口、城市、旗）读取当前世界；无主省和在建堡垒不生成实例。
+    /// 检查旋转单位格的四角和中心是否都在同省干地。地图在东西两侧相接。
+    #[func]
+    fn settlement_cell_dry(&self, province: u32, point: Vector2, axis: Vector2) -> bool {
+        let (Some(world), Some(surface)) = (&self.world, &self.surface_details) else {
+            return false;
+        };
+        let map = world.map();
+        let size = map.summary();
+        let side = Vector2::new(-axis.y, axis.x);
+        [
+            point,
+            point + axis + side,
+            point + axis - side,
+            point - axis + side,
+            point - axis - side,
+        ]
+        .into_iter()
+        .all(|p| {
+            let y = p.y.floor() as i32;
+            if y < 0 || y >= size.height as i32 {
+                return false;
+            }
+            let x = (p.x.floor() as i32).rem_euclid(size.width as i32);
+            let i = y as usize * size.width as usize + x as usize;
+            map.province_ids()[i] == province && surface.settlements.is_dry(i)
+        })
+    }
+
+    /// 按 128 像素块和类别（堡垒、港口、城市、旗）读取当前世界。
+    /// 建筑风格随领有国的主文化变化；无主省和在建堡垒不生成实例。
     #[func]
     fn settlement_tile(&self, tile: Vector2i, group: i32) -> Array<VarDictionary> {
         use augustus_eu4::map::settlements::Kind;
@@ -1919,8 +3163,8 @@ impl AugustusSession {
                 continue;
             };
             let p = state.province(s.province).expect("owner has province");
-            let style = p
-                .culture
+            let style = country
+                .primary_culture
                 .as_ref()
                 .and_then(|c| data.styles.get(c))
                 .map_or("westerngfx", String::as_str);
@@ -1934,13 +3178,15 @@ impl AugustusSession {
                 row.set("tag", country.tag());
                 row.set("capital", country.capital == Some(s.province));
             } else {
-                let tier = match p.development.total().unwrap_or(0) {
-                    0..=9 => 1,
-                    10..=19 => 2,
+                let development = p.development.total().unwrap_or(0);
+                let tier = match development {
+                    0..=10 => 1,
+                    11..=20 => 2,
                     _ => 3,
                 };
                 row.set("tier", tier);
-                let stage = |value: Option<u32>| (value.unwrap_or(0) / 5).min(4) as i32;
+                row.set("budget", (development as f32 * data.sprawl_amount) as i32);
+                let stage = |value: Option<u32>| (value.unwrap_or(0) / 10).min(4) as i32;
                 row.set(
                     "districts",
                     Vector3i::new(
@@ -1950,35 +3196,14 @@ impl AugustusSession {
                     ),
                 );
                 row.set("style", style);
-                let mut fort = None;
-                if let Some((key, level)) = p
-                    .buildings
-                    .iter()
-                    .filter_map(|key| {
-                        let level = state.building_definitions().get(key)?.fort_level;
-                        (level > 0).then_some((key, level))
-                    })
-                    .max_by_key(|(_, level)| *level)
-                {
-                    let fallback = format!("fort_{}th", 14 + level.div_ceil(2).clamp(1, 4));
-                    fort = [
-                        format!("{style}_{key}"),
-                        format!("{style}_{fallback}"),
-                        format!("westerngfx_{fallback}"),
-                    ]
-                    .into_iter()
-                    .find(|name| data.models.contains_key(name));
-                }
+                let fort = data.fort_model(state, s.province, style);
                 if group == 0 && fort.is_none() {
                     continue;
                 }
-                row.set("fort", fort.as_deref().unwrap_or(""));
+                row.set("fort", fort.unwrap_or(""));
             }
             row.set("province", i64::from(s.province));
-            row.set(
-                "site",
-                Vector4::new(s.point[0], s.point[1], s.radius, s.yaw),
-            );
+            row.set("site", Vector4::new(s.point[0], s.point[1], 0., s.yaw));
             out.push(&row);
         }
         out
@@ -2001,6 +3226,12 @@ impl AugustusSession {
         if let (Some(world), Some(&n)) = (&self.world, self.preview_owners.get(id as usize)) {
             return world.historical_tag(n).into();
         }
+        self.get_committed_province_owner(id)
+    }
+
+    /// id 是省份编号。返回已载入世界的国家标签，无主或省份不存在时返回空字符串。
+    #[func]
+    fn get_committed_province_owner(&self, id: i64) -> GString {
         self.world
             .as_ref()
             .and_then(|world| {
@@ -2011,6 +3242,18 @@ impl AugustusSession {
             .map(|country| country.tag())
             .unwrap_or("")
             .into()
+    }
+
+    /// 读取当前省份所有者的军事科技等级；无省份、所有者或科技时返回空值。
+    #[func]
+    fn get_province_owner_military_level(&self, id: i64) -> Variant {
+        self.world
+            .as_ref()
+            .and_then(|world| world.state().province_owner(u32::try_from(id).ok()?))
+            .and_then(|owner| owner.military.as_ref())
+            .map_or_else(Variant::nil, |military| {
+                i64::from(military.level).to_variant()
+            })
     }
 
     #[func]
@@ -2061,18 +3304,11 @@ impl AugustusSession {
         if !self.preview_date.is_empty() {
             return self
                 .preview_pixels
-                .chunks_exact(8)
+                .chunks_exact(PALETTE_STRIDE)
                 .map(|pixel| u8::from(pixel[..4] != [0; 4]))
                 .collect();
         }
-        self.world
-            .as_ref()
-            .map_or_else(PackedByteArray::new, |world| {
-                label_owners(world, &self.country_render_ids, &[])
-                    .into_iter()
-                    .map(|id| u8::from(id != 0))
-                    .collect()
-            })
+        self.political_palette.fill_mask()
     }
 
     /// 返回省份编号；0 表示无省份，-1 表示未载入地图或坐标越界。
@@ -2094,9 +3330,167 @@ impl AugustusSession {
 }
 
 impl AugustusSession {
+    fn stop_runtime(&mut self) {
+        self.runtime.take();
+        self.runtime_projection = None;
+        self.runtime_changes = None;
+        self.runtime_receipts.clear();
+        self.runtime_clock_at = None;
+        self.runtime_date_changed = false;
+        self.runtime_clock_changed = false;
+        self.runtime_control_changed = false;
+        self.runtime_territory_changed = false;
+        self.runtime_player_changed = false;
+    }
+
+    fn call_runtime<T: Send + 'static>(
+        &mut self,
+        exclude_duration: bool,
+        action: impl FnOnce(&mut runtime::State) -> T + Send + 'static,
+    ) -> Option<T> {
+        let (result, published) = self.runtime.as_ref()?.call(exclude_duration, action)?;
+        self.apply_runtime(published);
+        Some(result)
+    }
+
+    fn queue_runtime(
+        &mut self,
+        exclude_duration: bool,
+        action: impl FnOnce(&mut runtime::State) -> Receipt + Send + 'static,
+    ) -> VarDictionary {
+        self.runtime_request += 1;
+        let id = self.runtime_request;
+        if self
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.enqueue(id, exclude_duration, action))
+        {
+            vdict! { "ok" => true, "request_id" => id }
+        } else {
+            command_response(
+                false,
+                "session.not_started",
+                "模拟线程未运行",
+                VarDictionary::new(),
+            )
+        }
+    }
+
+    fn save_job(
+        &self,
+        path: GString,
+        compress: bool,
+    ) -> impl FnOnce(&mut runtime::State) -> Result<(), String> + Send + 'static {
+        let path = PathBuf::from(path.to_string());
+        let directory = self.game_directory.clone();
+        let manual_date = self.manual_opening_date;
+        let bookmark = self.opening_bookmark.clone();
+        move |state| state.save(&path, compress, directory, manual_date, bookmark)
+    }
+
+    fn apply_runtime(&mut self, batch: runtime::Published) {
+        self.runtime_receipts.extend(batch.receipts);
+        let Some(mut update) = batch.update else {
+            return;
+        };
+        let revision = self.world_revision();
+        if let Some(previous) = &self.simulation {
+            let (previous, next) = (previous.clock(), update.simulation.clock());
+            self.runtime_date_changed |= previous.date() != next.date();
+            if previous.is_paused() != next.is_paused() || previous.speed() != next.speed() {
+                self.runtime_clock_changed = true;
+                self.ui_bridge.clock_changed();
+            }
+        }
+        self.runtime_clock_changed |= self.runtime_date_changed;
+        self.runtime_clock_at = Some(update.at);
+        self.runtime_suspended = update.suspended;
+        if let (Some(world), Some(next)) = (&mut self.world, update.world.take()) {
+            if update.control_changed {
+                self.runtime_territory_changed |= update.dirty.provinces.iter().any(|&id| {
+                    world
+                        .state()
+                        .province_owner(id)
+                        .map(|country| country.tag())
+                        != next.province_owner(id).map(|country| country.tag())
+                });
+            }
+            *world.state_mut() = next;
+        }
+        for (date, event) in update.take_events() {
+            self.country_events.push(date, event);
+        }
+        self.simulation = Some(update.simulation);
+        self.player_country = update.player;
+        self.debug_tainted = update.tainted;
+        self.debug_history = if self.debug_enabled {
+            update.history
+        } else {
+            None
+        };
+        if update.player_changed {
+            self.runtime_player_changed = true;
+            self.country_event_epoch += 1;
+            self.army_marker_fp.clear();
+            self.ui_bridge
+                .reset_world(revision, core_revision(self.world.as_ref()));
+        }
+        if !update.dirty.domains.is_empty() {
+            let revision = update.dirty.revision;
+            runtime::merge_dirty(
+                self.runtime_changes
+                    .get_or_insert_with(WorldChangeLog::default),
+                update.dirty.clone(),
+            );
+            if self.ui_bridge.has_unobserved_changes(revision) {
+                runtime::merge_dirty(
+                    self.runtime_projection
+                        .get_or_insert_with(WorldChangeLog::default),
+                    update.dirty,
+                );
+            }
+        }
+        if update.control_changed {
+            self.runtime_control_changed = true;
+            self.refresh_map_colors();
+        }
+    }
+
+    fn execute_runtime_command(
+        &mut self,
+        command: Command,
+        country: String,
+        events: bool,
+    ) -> runtime::CommandResult {
+        self.call_runtime(false, move |state| state.execute(command, &country, events))
+            .unwrap_or_else(|| Err(("session.not_started", "模拟线程已退出".into())))
+    }
+
     fn reset_debug_timeline(&mut self) {
         self.debug_tainted = false;
-        self.debug_history = self.debug_enabled.then(SessionEvents::default);
+        self.debug_history = self.debug_enabled.then(Default::default);
+        self.country_events = EventSink::default();
+        self.country_event_epoch += 1;
+        self.debug_country_event_cursor = 0;
+    }
+
+    /// 调试命令沿用原有记录。消息栏只复制新事件，保留调试方和其他读者的游标。
+    fn relay_debug_country_events(&mut self) {
+        let Some(history) = &self.debug_history else {
+            return;
+        };
+        if history.events.latest_seq() == self.debug_country_event_cursor {
+            return;
+        }
+        for event in history
+            .events
+            .query(self.debug_country_event_cursor, None, None)
+        {
+            if country_event_parties(&event.kind).is_some() {
+                self.country_events.push(event.date, event.kind.clone());
+            }
+        }
+        self.debug_country_event_cursor = history.events.latest_seq();
     }
 
     fn debug_status(&self) -> Value {
@@ -2112,8 +3506,23 @@ impl AugustusSession {
         kind: Option<&str>,
         args: &Map<String, Value>,
     ) -> DebugResult<Reply> {
+        if self.runtime.is_some() {
+            let mut params = Map::new();
+            if let Some(line) = line {
+                params.insert("line".into(), json!(line));
+            }
+            if let Some(kind) = kind {
+                params.insert("kind".into(), json!(kind));
+            }
+            params.insert("args".into(), json!(args));
+            return self
+                .call_runtime(true, move |state| {
+                    debug_runtime_mutation(state, "debug_exec", &params)
+                })
+                .unwrap_or_else(|| Err(Failure::not_started()));
+        }
         let revision = self.world_revision();
-        let history = self.debug_history.as_mut().ok_or_else(debug_disabled)?;
+        let history = Arc::make_mut(self.debug_history.as_mut().ok_or_else(debug_disabled)?);
         let (Some(world), Some(simulation)) = (&mut self.world, &mut self.simulation) else {
             return Err(Failure::not_started());
         };
@@ -2129,6 +3538,7 @@ impl AugustusSession {
         let mut reply = history.debug_exec(ctx, line, kind, args)?;
         let control_changed = world.state_mut().take_control_changed();
         if self.player_country != previous_player {
+            self.country_event_epoch += 1;
             self.army_marker_fp.clear();
             self.ui_bridge
                 .reset_world(revision, core_revision(self.world.as_ref()));
@@ -2136,12 +3546,23 @@ impl AugustusSession {
         if control_changed {
             self.refresh_map_colors();
         }
+        self.relay_debug_country_events();
         reply.data["control_changed"] = json!(control_changed);
         Ok(reply)
     }
 
     fn debug_advance(&mut self, days: i64, stop_on: &[String]) -> DebugResult<Reply> {
-        let history = self.debug_history.as_mut().ok_or_else(debug_disabled)?;
+        if self.runtime.is_some() {
+            let mut params = Map::new();
+            params.insert("days".into(), json!(days));
+            params.insert("stop_on".into(), json!(stop_on));
+            return self
+                .call_runtime(true, move |state| {
+                    debug_runtime_mutation(state, "advance", &params)
+                })
+                .unwrap_or_else(|| Err(Failure::not_started()));
+        }
+        let history = Arc::make_mut(self.debug_history.as_mut().ok_or_else(debug_disabled)?);
         let (Some(world), Some(simulation)) = (&mut self.world, &mut self.simulation) else {
             return Err(Failure::not_started());
         };
@@ -2162,6 +3583,7 @@ impl AugustusSession {
         if control_changed {
             self.refresh_map_colors();
         }
+        self.relay_debug_country_events();
         reply.data["control_changed"] = json!(control_changed);
         Ok(reply)
     }
@@ -2217,9 +3639,17 @@ impl AugustusSession {
                 ))
             }
             "execute_command" => {
+                if self.runtime.is_some() {
+                    return self
+                        .call_runtime(true, move |state| {
+                            debug_runtime_mutation(state, "execute_command", &params)
+                        })
+                        .unwrap_or_else(|| Err(Failure::not_started()));
+                }
                 let kind: String = args.required("kind")?;
                 let values: Map<String, Value> = args.optional("args")?.unwrap_or_default();
-                let history = self.debug_history.as_mut().ok_or_else(debug_disabled)?;
+                let history =
+                    Arc::make_mut(self.debug_history.as_mut().ok_or_else(debug_disabled)?);
                 let (Some(world), Some(simulation)) = (&mut self.world, &self.simulation) else {
                     return Err(Failure::not_started());
                 };
@@ -2235,6 +3665,7 @@ impl AugustusSession {
                     self.refresh_map_colors();
                     reply.data["control_changed"] = json!(true);
                 }
+                self.relay_debug_country_events();
                 Ok(reply)
             }
             "query_state" => {
@@ -2260,11 +3691,13 @@ impl AugustusSession {
         (!self.game_directory.is_empty()).then_some(self.game_directory.as_str())
     }
 
-    pub(crate) fn texture_snapshot(&self) -> [Option<Gd<ImageTexture>>; 9] {
+    pub(crate) fn political_palette_texture(&self) -> Option<Gd<ImageTexture>> {
+        self.political_palette_texture.clone()
+    }
+
+    pub(crate) fn texture_snapshot(&self) -> [Option<Gd<ImageTexture>>; 7] {
         [
             self.texture.clone(),
-            self.political_texture.clone(),
-            self.owner_texture.clone(),
             self.terrain_color.clone(),
             self.terrain_atlas.clone(),
             self.terrain_index.clone(),
@@ -2272,6 +3705,11 @@ impl AugustusSession {
             self.water_detail.clone(),
             self.country_border.clone(),
         ]
+    }
+
+    /// 返回共享地图地理的句柄，后台任务可在会话继续推进时读取地图。
+    pub(crate) fn shared_geography(&self) -> Option<Arc<ScenarioGeography>> {
+        self.world.as_ref().map(OpeningWorld::shared_geography)
     }
 
     pub(crate) fn province_border_texture(&self) -> Option<Gd<ImageTexture>> {
@@ -2289,6 +3727,9 @@ impl AugustusSession {
     }
 
     fn take_projection_changes(&mut self) -> Option<augustus_core::WorldChangeLog> {
+        if self.runtime.is_some() {
+            return self.runtime_projection.take();
+        }
         let world = self.world.as_mut()?.state_mut();
         self.ui_bridge
             .has_unobserved_changes(world.change_log().revision)
@@ -2311,13 +3752,16 @@ impl AugustusSession {
         if save.opening_date != world.start_date() {
             return Err("存档使用的开局日期与当前内容不一致".to_owned());
         }
-        let restored = save
+        let mut restored = save
             .game
             .restore_with_observer(world.state())
             .map_err(|error| error.to_string())?;
         if restored.simulation.clock().date() < world.start_date() {
             return Err("存档日期早于开局日期".to_owned());
         }
+        restored.world.track_player_visibility(
+            (!restored.player_country.is_empty()).then_some(restored.player_country.as_str()),
+        );
         let opening_state = std::mem::replace(world.state_mut(), restored.world);
         // 使用恢复后的省份归属生成政治地图和选中国家纹理。
         let error = self.install_world(PreparedOpening::new(world, save.game_directory, layers));
@@ -2330,6 +3774,8 @@ impl AugustusSession {
         self.player_country =
             (!restored.player_country.is_empty()).then_some(restored.player_country);
         self.debug_tainted = save.debug_tainted;
+        self.manual_opening_date = save.manual_opening_date;
+        self.opening_bookmark = save.opening_bookmark;
         Ok(())
     }
 
@@ -2340,8 +3786,7 @@ impl AugustusSession {
             world,
             game_directory,
             ids,
-            political,
-            owners,
+            palette,
             country_render_ids,
             terrain,
         } = prepared;
@@ -2358,21 +3803,11 @@ impl AugustusSession {
         let Some(texture) = ImageTexture::create_from_image(&image) else {
             return "无法创建省份编号纹理".into();
         };
-        let bytes = PackedByteArray::from(political.as_slice());
-        let Some(image) = Image::create_from_data(width, height, false, Format::RGBA8, &bytes)
+        let Some(palette_texture) = palette
+            .image()
+            .and_then(|image| ImageTexture::create_from_image(&image))
         else {
-            return "无法创建政治地图图像".into();
-        };
-        let Some(political_texture) = ImageTexture::create_from_image(&image) else {
-            return "无法创建政治地图纹理".into();
-        };
-        let bytes = PackedByteArray::from(owners.as_slice());
-        let Some(image) = Image::create_from_data(width, height, false, Format::RGBA8, &bytes)
-        else {
-            return "无法创建省份归属图像".into();
-        };
-        let Some(owner_texture) = ImageTexture::create_from_image(&image) else {
-            return "无法创建省份归属纹理".into();
+            return "无法创建省份政治调色板".into();
         };
         let terrain = match terrain.and_then(crate::terrain_textures::TerrainImages::upload) {
             Ok(terrain) => Some(terrain),
@@ -2382,9 +3817,9 @@ impl AugustusSession {
             }
         };
         // 全部完成后再替换，读取失败时保留当前会话。
+        self.stop_runtime();
         join_job(&mut self.lettering);
         self.recent_openings.clear();
-        self.committed_pixels.clear();
         self.preview_pixels.clear();
         self.preview_owners.clear();
         let revision = self.world_revision();
@@ -2398,8 +3833,8 @@ impl AugustusSession {
         self.opening_state = None;
         self.map_colors_changed = false;
         self.texture = Some(texture);
-        self.political_texture = Some(political_texture);
-        self.owner_texture = Some(owner_texture);
+        self.political_palette = palette;
+        self.political_palette_texture = Some(palette_texture);
         self.terrain_color = terrain.as_ref().map(|item| item.color.clone());
         self.terrain_atlas = terrain.as_ref().map(|item| item.atlas.clone());
         self.terrain_index = terrain.as_ref().map(|item| item.indices.clone());
@@ -2413,41 +3848,58 @@ impl AugustusSession {
             .and_then(|item| item.province_border.clone());
         self.surface_details = terrain.and_then(|item| item.details);
         self.country_render_ids = country_render_ids;
+        self.soldier_assets =
+            crate::soldier_assets::SoldierAssets::load(ContentStack::single_base(&game_directory))
+                .unwrap_or_else(|error| {
+                    godot_print!("兵模未载入：{error}");
+                    Default::default()
+                });
         self.game_directory = game_directory.clone();
         if let Ok(mut shared) = self.shared.write() {
             shared.game_directory = game_directory;
         }
         self.player_country = None;
         self.simulation = None;
+        self.manual_opening_date = false;
+        self.opening_bookmark.clear();
         self.reset_debug_timeline();
         self.army_marker_fp.clear();
         GString::new()
     }
 
-    /// 同步政治色与真实所有者；两张纹理共用一次荒地投票和像素遍历，原有纹理句柄不变。
+    /// 用合并后的脏省份更新政治色与归属表；所有视图继续使用同一张小纹理。
     fn refresh_map_colors(&mut self) {
         self.map_colors_changed = true;
         let Some(world) = self.world.as_ref() else {
             return;
         };
-        let summary = world.map().summary();
-        let (Ok(w), Ok(h)) = (i32::try_from(summary.width), i32::try_from(summary.height)) else {
-            return;
+        let dirty = if self.runtime.is_some() {
+            self.runtime_changes.as_ref()
+        } else {
+            Some(world.state().change_log())
         };
-        let (owners, colors, _) = paint_maps(world, &self.country_render_ids, false);
-        for (target, pixels) in [
-            (&mut self.owner_texture, owners),
-            (&mut self.political_texture, colors),
-        ] {
-            if let Some(texture) = target
-                && let Some(image) = Image::create_from_data(
-                    w,
-                    h,
-                    false,
-                    Format::RGBA8,
-                    &PackedByteArray::from(pixels.as_slice()),
-                )
-            {
+        if let Some(dirty) = dirty
+            && self.political_palette.refresh(
+                world,
+                &self.country_render_ids,
+                dirty.provinces.iter().copied(),
+            )
+            && let (Some(texture), Some(image)) = (
+                &mut self.political_palette_texture,
+                self.political_palette.image(),
+            )
+        {
+            texture.update(&image);
+        }
+    }
+
+    fn reset_political_palette(&mut self) {
+        if let Some(world) = &self.world {
+            self.political_palette = PoliticalPalette::new(world, &self.country_render_ids);
+            if let (Some(texture), Some(image)) = (
+                &mut self.political_palette_texture,
+                self.political_palette.image(),
+            ) {
                 texture.update(&image);
             }
         }
@@ -2456,6 +3908,66 @@ impl AugustusSession {
 
 fn debug_disabled() -> Failure {
     Failure::new("debug.disabled", "Debug access is disabled")
+}
+
+fn debug_runtime_mutation(
+    state: &mut runtime::State,
+    method: &str,
+    params: &Map<String, Value>,
+) -> DebugResult<Reply> {
+    let args = Args::new(params, "ipc.invalid_argument");
+    let history = Arc::make_mut(state.history.as_mut().ok_or_else(debug_disabled)?);
+    let mut reply = match method {
+        "debug_exec" => {
+            let context = DebugContext::when_enabled(
+                true,
+                state.world.state_mut(),
+                &mut state.simulation,
+                &mut state.player,
+                &mut state.tainted,
+            )
+            .map_err(debug_failure)?;
+            history.debug_exec(
+                context,
+                args.optional::<String>("line")?.as_deref(),
+                args.optional::<String>("kind")?.as_deref(),
+                &args.optional("args")?.unwrap_or_default(),
+            )
+        }
+        "advance" => {
+            let days = u32::try_from(args.required::<i64>("days")?).map_err(|_| {
+                Failure::new(
+                    "advance.invalid_days",
+                    format!("Advance accepts 0 to {MAX_ADVANCE_DAYS} days"),
+                )
+            })?;
+            history.advance(
+                state.world.state_mut(),
+                &mut state.simulation,
+                state.player.as_deref(),
+                days,
+                &event_types(&args.optional::<Vec<String>>("stop_on")?.unwrap_or_default())?,
+            )
+        }
+        "execute_command" => history.execute(
+            state.world.state_mut(),
+            &state.simulation,
+            state.player.as_deref(),
+            &args.required::<String>("kind")?,
+            &args.optional("args")?.unwrap_or_default(),
+        ),
+        _ => Err(Failure::new("ipc.unknown_method", "Unknown game operation")),
+    }?;
+    let control_changed = state
+        .world
+        .state()
+        .change_log()
+        .domains
+        .contains(DirtyDomains::MAP_CONTROL);
+    if method != "execute_command" || control_changed {
+        reply.data["control_changed"] = json!(control_changed);
+    }
+    Ok(reply)
 }
 
 fn debug_response(result: DebugResult<Reply>) -> Value {
@@ -2470,6 +3982,44 @@ fn json_args(value: &str) -> DebugResult<Map<String, Value>> {
         return Ok(Map::new());
     }
     serde_json::from_str(value).map_err(|error| Failure::new("ipc.invalid_argument", error))
+}
+
+fn country_event_parties(event: &EventKind) -> Option<(&str, &str)> {
+    let parties = match event {
+        EventKind::WarDeclared {
+            attacker, defender, ..
+        } => (attacker.as_str(), defender.as_str()),
+        EventKind::WarJoined {
+            country, leader, ..
+        } => (
+            country.as_str(),
+            if country == leader {
+                ""
+            } else {
+                leader.as_str()
+            },
+        ),
+        EventKind::AllianceFormed { actor, target }
+        | EventKind::AllianceBroken { actor, target } => (actor.as_str(), target.as_str()),
+        EventKind::MilitaryAccessGranted { grantee, grantor }
+        | EventKind::MilitaryAccessCanceled { grantee, grantor } => {
+            (grantee.as_str(), grantor.as_str())
+        }
+        EventKind::SubjectChanged {
+            overlord, subject, ..
+        } => (overlord.as_str(), subject.as_str()),
+        EventKind::CoalitionJoined { country, target }
+        | EventKind::CoalitionLeft { country, target } => (country.as_str(), target.as_str()),
+        EventKind::PeaceSigned {
+            proposer, target, ..
+        }
+        | EventKind::SeparatePeaceSigned {
+            proposer, target, ..
+        } => (proposer.as_str(), target.as_str()),
+        EventKind::ClaimFabricated { country, .. } => (country.as_str(), ""),
+        _ => return None,
+    };
+    Some(parties)
 }
 
 fn json_dict(value: &Value) -> VarDictionary {
@@ -2544,6 +4094,99 @@ fn bridge_command_failure(error: BridgeCommandError) -> VarDictionary {
     command_response(false, error.code(), &error.message(), VarDictionary::new())
 }
 
+fn player_bridge_failure(
+    kind: &str,
+    world: Option<&OpeningWorld>,
+    error: BridgeCommandError,
+) -> VarDictionary {
+    if matches!(kind, "make_peace" | "make_peace_treaty") {
+        command_response(
+            false,
+            error.code(),
+            &error.peace_message(world),
+            VarDictionary::new(),
+        )
+    } else {
+        bridge_command_failure(error)
+    }
+}
+
+fn runtime_command_response(result: runtime::CommandResult) -> VarDictionary {
+    match result {
+        Ok((outcome, moved)) => {
+            let mut payload = command_outcome(outcome);
+            if moved {
+                payload.set("moved", true);
+            }
+            command_response(true, "", "", payload)
+        }
+        Err((code, message)) => command_response(false, code, &message, VarDictionary::new()),
+    }
+}
+
+fn command_outcome(outcome: CommandOutcome) -> VarDictionary {
+    let mut payload = VarDictionary::new();
+    match outcome {
+        CommandOutcome::Applied => {}
+        CommandOutcome::ArmySplit { new_army_id } => {
+            payload.set("new_army_id", i64::from(new_army_id));
+        }
+        CommandOutcome::ArmyReorganized {
+            army_id,
+            left_army_id,
+            changed,
+        } => {
+            payload.set("army_id", i64::from(army_id));
+            payload.set("left_army_id", i64::from(left_army_id));
+            payload.set("changed", changed);
+        }
+    }
+    payload
+}
+
+fn world_change_dictionary(
+    change: WorldChangeLog,
+    date_changed: bool,
+    reset: bool,
+) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    let domains = if reset {
+        DirtyDomains::ALL
+    } else {
+        change.domains
+    };
+    result.set("domains", i64::from(domains.bits()));
+    result.set("revision", change.revision as i64);
+    result.set("date_changed", date_changed);
+    result.set("month_ticked", change.month_ticked);
+    result.set("reset", reset);
+    result.set(
+        "provinces",
+        &change
+            .provinces
+            .into_iter()
+            .map(i64::from)
+            .collect::<PackedInt64Array>(),
+    );
+    result.set(
+        "armies",
+        &change
+            .armies
+            .into_iter()
+            .map(i64::from)
+            .collect::<PackedInt64Array>(),
+    );
+    result.set(
+        "countries",
+        &change
+            .countries
+            .iter()
+            .map(|item| GString::from(item.as_str()))
+            .collect::<PackedStringArray>(),
+    );
+    result
+}
+
 #[derive(Clone)]
 enum DispatchArg {
     Invalid,
@@ -2551,13 +4194,8 @@ enum DispatchArg {
     Integer(i64),
     Text(String),
     IdList(Vec<i64>),
-    TextList(Vec<String>),
-}
-
-impl From<Vec<i64>> for DispatchArg {
-    fn from(values: Vec<i64>) -> Self {
-        Self::IdList(values)
-    }
+    Tags(Vec<String>),
+    CoreReturns(Vec<(u32, String)>),
 }
 
 fn dispatch_arg(value: Variant) -> DispatchArg {
@@ -2566,6 +4204,14 @@ fn dispatch_arg(value: Variant) -> DispatchArg {
         VariantType::INT => DispatchArg::Integer(value.to::<i64>()),
         VariantType::STRING => DispatchArg::Text(value.to::<GString>().to_string()),
         VariantType::STRING_NAME => DispatchArg::Text(value.to::<StringName>().to_string()),
+        VariantType::PACKED_STRING_ARRAY => DispatchArg::Tags(
+            value
+                .to::<PackedStringArray>()
+                .as_slice()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        ),
         VariantType::PACKED_INT64_ARRAY => {
             DispatchArg::IdList(value.to::<PackedInt64Array>().to_vec())
         }
@@ -2578,39 +4224,41 @@ fn dispatch_arg(value: Variant) -> DispatchArg {
                 .map(i64::from)
                 .collect(),
         ),
-        VariantType::PACKED_STRING_ARRAY => DispatchArg::TextList(
-            value
-                .to::<PackedStringArray>()
-                .as_slice()
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-        ),
         VariantType::ARRAY => {
             let values = value.to::<VarArray>().iter_shared().collect::<Vec<_>>();
             if values
                 .iter()
-                .all(|value| value.get_type() == VariantType::INT)
+                .all(|item| item.get_type() == VariantType::INT)
             {
-                values
-                    .into_iter()
-                    .map(|value| value.to::<i64>())
-                    .collect::<Vec<_>>()
-                    .into()
+                DispatchArg::IdList(values.into_iter().map(|v| v.to::<i64>()).collect())
             } else if values
                 .iter()
-                .all(|value| value.get_type() == VariantType::STRING)
+                .all(|item| item.get_type() == VariantType::STRING)
             {
-                DispatchArg::TextList(
+                DispatchArg::Tags(
                     values
                         .into_iter()
-                        .map(|value| value.to::<GString>().to_string())
+                        .map(|v| v.to::<GString>().to_string())
                         .collect(),
                 )
             } else {
                 DispatchArg::Invalid
             }
         }
+        VariantType::DICTIONARY => value
+            .to::<VarDictionary>()
+            .iter_shared()
+            .map(|(key, tag)| {
+                if key.get_type() != VariantType::INT || tag.get_type() != VariantType::STRING {
+                    return None;
+                }
+                Some((
+                    u32::try_from(key.to::<i64>()).ok()?,
+                    tag.to::<GString>().to_string(),
+                ))
+            })
+            .collect::<Option<Vec<_>>>()
+            .map_or(DispatchArg::Invalid, DispatchArg::CoreReturns),
         _ => DispatchArg::Invalid,
     }
 }
@@ -2644,34 +4292,46 @@ fn parse_player_command(
         Some(DispatchArg::IdList(values)) => Ok(values),
         _ => Err(InvalidArgument(name)),
     };
-    let text_list = |name| match get(name) {
-        Some(DispatchArg::TextList(values)) => Ok(values),
-        Some(DispatchArg::Text(value)) => Ok(vec![value]),
+    let tags = |name| match get(name) {
         None => Ok(Vec::new()),
+        Some(DispatchArg::Tags(tags)) => Ok(tags),
+        Some(DispatchArg::Text(tag)) => Ok(vec![tag]),
+        Some(DispatchArg::IdList(values)) if values.is_empty() => Ok(Vec::new()),
         _ => Err(InvalidArgument(name)),
     };
-    let casus_belli = || match get("cb") {
-        None => Ok(None),
-        Some(DispatchArg::Text(value)) => match value.as_str() {
-            "no_cb" | "none" => Ok(Some(CasusBelli::NoCb)),
-            "coalition" => Ok(Some(CasusBelli::Coalition)),
-            value if value.starts_with("conquest:") => value[9..]
-                .parse()
-                .map(|province| Some(CasusBelli::Conquest { province }))
-                .map_err(|_| InvalidArgument("cb")),
-            value if value.starts_with("reconquest:") => value[11..]
-                .parse()
-                .map(|province| Some(CasusBelli::Reconquest { province }))
-                .map_err(|_| InvalidArgument("cb")),
-            _ => Err(InvalidArgument("cb")),
-        },
-        _ => Err(InvalidArgument("cb")),
+    let casus_belli = || {
+        let Some(value) = get("cb") else {
+            return Ok(None);
+        };
+        let DispatchArg::Text(value) = value else {
+            return Err(InvalidArgument("cb"));
+        };
+        let (kind, province) = match value.split_once(':') {
+            Some((kind, id)) => (kind, id.parse().map_err(|_| InvalidArgument("cb"))?),
+            None => {
+                let kind = if value == "none" { "no_cb" } else { &value };
+                let province = if get("goal_province").is_some() {
+                    integer("goal_province")?
+                } else {
+                    0
+                };
+                (kind, province)
+            }
+        };
+        crate::declaration::parse_goal(kind, province)
+            .map(Some)
+            .ok_or(InvalidArgument("cb"))
     };
     let country = country.to_owned();
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
         "boost_stability" => Command::BoostStability { country },
+        "fabricate_claim" | "make_claim" => Command::FabricateClaim {
+            country,
+            target: text("target")?,
+            province: province()?,
+        },
         "start_coring" => Command::StartCoring {
             country,
             province: province()?,
@@ -2729,6 +4389,11 @@ fn parse_player_command(
             army_id: army()?,
             destination: id("destination")?,
         },
+        "append_army_waypoint" => Command::AppendArmyWaypoint {
+            country,
+            army_id: army()?,
+            destination: id("destination")?,
+        },
         "stop_army" => Command::StopArmy {
             country,
             army_id: army()?,
@@ -2751,23 +4416,69 @@ fn parse_player_command(
             army_id: army()?,
             count: usize::try_from(integer("count")?).map_err(|_| InvalidArgument("count"))?,
         },
+        "reorganize_army" => Command::ReorganizeArmy {
+            country,
+            source_id: id("source_id")?,
+            target_id: if get("target_id").is_some() {
+                id("target_id")?
+            } else {
+                0
+            },
+            right_indices: list("right_indices")?
+                .into_iter()
+                .map(u32::try_from)
+                .collect::<Result<_, _>>()
+                .map_err(|_| InvalidArgument("right_indices"))?,
+        },
         "disband_army" => Command::DisbandArmy {
             country,
             army_id: army()?,
+        },
+        "declare_war_quoted" => Command::DeclareWarQuoted {
+            attacker: country,
+            defender: text("defender")?,
+            cb: casus_belli()?.ok_or(InvalidArgument("cb"))?,
+            call_allies: tags("call_allies")?,
+            expected: augustus_core::DeclarationCost {
+                stability_delta: i8::try_from(integer("stability_delta")?)
+                    .map_err(|_| InvalidArgument("stability_delta"))?,
+                war_exhaustion_milli: u16::try_from(integer("war_exhaustion_milli")?)
+                    .map_err(|_| InvalidArgument("war_exhaustion_milli"))?,
+                aggressive_expansion_milli: i32::try_from(integer("ae_milli")?)
+                    .map_err(|_| InvalidArgument("ae_milli"))?,
+                breaks_truce: match get("breaks_truce") {
+                    Some(DispatchArg::Bool(value)) => value,
+                    _ => return Err(InvalidArgument("breaks_truce")),
+                },
+            },
+        },
+        "declare_war" | "declare_war_options"
+            if kind == "declare_war_options" || get("cb").is_some() =>
+        {
+            Command::DeclareWarWithOptions {
+                attacker: country,
+                defender: text("defender")?,
+                cb: casus_belli()?,
+                call_allies: tags("call_allies")?,
+            }
+        }
+        "declare_war" => Command::DeclareWar {
+            attacker: country,
+            defender: text("defender")?,
+        },
+        "send_insult" => Command::SendInsult {
+            actor: country,
+            target: text("target")?,
+        },
+        "send_scornful_insult" => Command::SendScornfulInsult {
+            actor: country,
+            target: text("target")?,
         },
         "offer_alliance" => Command::OfferAlliance {
             actor: country,
             target: text("target")?,
         },
         "break_alliance" => Command::BreakAlliance {
-            actor: country,
-            target: text("target")?,
-        },
-        "request_military_access" => Command::RequestMilitaryAccess {
-            actor: country,
-            target: text("target")?,
-        },
-        "cancel_military_access" => Command::CancelMilitaryAccess {
             actor: country,
             target: text("target")?,
         },
@@ -2779,6 +4490,14 @@ fn parse_player_command(
             actor: country,
             target: text("target")?,
         },
+        "request_military_access" => Command::RequestMilitaryAccess {
+            actor: country,
+            target: text("target")?,
+        },
+        "cancel_military_access" => Command::CancelMilitaryAccess {
+            actor: country,
+            target: text("target")?,
+        },
         "demand_vassalization" => Command::DemandVassalization {
             actor: country,
             target: text("target")?,
@@ -2786,21 +4505,6 @@ fn parse_player_command(
         "release_subject" => Command::ReleaseSubject {
             actor: country,
             target: text("target")?,
-        },
-        "declare_war" => Command::DeclareWar {
-            attacker: country,
-            defender: text("defender")?,
-        },
-        "declare_war_options" => Command::DeclareWarWithOptions {
-            attacker: country,
-            defender: text("defender")?,
-            cb: casus_belli()?,
-            call_allies: text_list("call_allies")?,
-        },
-        "fabricate_claim" | "make_claim" => Command::FabricateClaim {
-            country,
-            target: text("target")?,
-            province: province()?,
         },
         "call_to_arms" => Command::CallToArms {
             war_id: id("war_id")?,
@@ -2815,7 +4519,7 @@ fn parse_player_command(
             country,
             target: text("target")?,
         },
-        "make_peace_treaty" => {
+        "make_peace" | "make_peace_treaty" => {
             let provinces = match get("provinces") {
                 None => Vec::new(),
                 Some(DispatchArg::IdList(values)) => {
@@ -2831,54 +4535,59 @@ fn parse_player_command(
                 }
                 _ => return Err(InvalidArgument("ducats_loans")),
             };
-            let annul_alliances = text_list("annul_alliances")?;
-            let return_cores = text_list("return_cores")?
-                .into_iter()
-                .map(|value| parse_return_core(&value).ok_or(InvalidArgument("return_cores")))
-                .collect::<Result<Vec<_>, _>>()?;
-            Command::MakePeaceTreaty {
-                proposer: country,
-                target: text("target")?,
-                provinces,
-                ducats_loans,
-                annul_alliances,
-                return_cores,
-            }
-        }
-        "make_peace" => {
-            let provinces = match get("provinces") {
+            let target = text("target")?;
+            let offer = match get("offer") {
+                None => false,
+                Some(DispatchArg::Bool(offer)) => offer,
+                _ => return Err(InvalidArgument("offer")),
+            };
+            let annul_alliances = tags("annul_alliances")?;
+            let return_cores = match get("return_cores") {
                 None => Vec::new(),
-                Some(DispatchArg::IdList(values)) => {
-                    crate::map_renderer::normalize_dirty_provinces(&values)
-                        .ok_or(InvalidArgument("provinces"))?
-                }
-                _ => return Err(InvalidArgument("provinces")),
+                Some(DispatchArg::CoreReturns(pairs)) => pairs,
+                _ => tags("return_cores")?
+                    .iter()
+                    .map(|term| parse_return_core(term).ok_or(InvalidArgument("return_cores")))
+                    .collect::<Result<_, _>>()?,
             };
-            let ducats_loans = match get("ducats_loans") {
-                None => 0,
-                Some(DispatchArg::Integer(value)) => {
-                    u32::try_from(value).map_err(|_| InvalidArgument("ducats_loans"))?
+            match (kind, get("war_id")) {
+                ("make_peace_treaty", _) => Command::MakePeaceTreaty {
+                    proposer: country,
+                    target,
+                    provinces,
+                    ducats_loans,
+                    annul_alliances,
+                    return_cores,
+                },
+                (_, None) if !offer && annul_alliances.is_empty() && return_cores.is_empty() => {
+                    Command::MakePeaceWithDucats {
+                        proposer: country,
+                        target,
+                        provinces,
+                        ducats_loans,
+                    }
                 }
-                _ => return Err(InvalidArgument("ducats_loans")),
-            };
-            Command::MakePeaceWithDucats {
-                proposer: country,
-                target: text("target")?,
-                provinces,
-                ducats_loans,
+                (_, Some(DispatchArg::Integer(value))) if value > 0 => Command::NegotiatePeace {
+                    war_id: u32::try_from(value).map_err(|_| InvalidArgument("war_id"))?,
+                    proposer: country,
+                    target,
+                    offer,
+                    provinces,
+                    ducats_loans,
+                    annul_alliances,
+                    return_cores,
+                },
+                _ => return Err(InvalidArgument("war_id")),
             }
         }
         _ => return Err(BridgeCommandError::UnknownCommand),
     })
 }
 
-fn parse_return_core(value: &str) -> Option<(u32, String)> {
-    let (province, country) = value.split_once('|')?;
+fn parse_return_core(term: &str) -> Option<(u32, String)> {
+    let (province, tag) = term.split_once('|')?;
     let province = province.parse().ok()?;
-    if country.trim().is_empty() {
-        return None;
-    }
-    Some((province, country.to_owned()))
+    (!tag.trim().is_empty()).then(|| (province, tag.to_owned()))
 }
 
 fn province_ids(values: &PackedInt64Array) -> Option<Vec<u32>> {
@@ -2889,8 +4598,7 @@ fn province_ids(values: &PackedInt64Array) -> Option<Vec<u32>> {
 struct Scenario {
     world: OpeningWorld,
     ids: BTreeMap<String, u32>,
-    owners: Vec<u8>,
-    colors: Vec<u8>,
+    palette: PoliticalPalette,
 }
 
 struct PreparedOpening {
@@ -2899,8 +4607,7 @@ struct PreparedOpening {
     world: OpeningWorld,
     game_directory: String,
     ids: Vec<u8>,
-    political: Vec<u8>,
-    owners: Vec<u8>,
+    palette: PoliticalPalette,
     country_render_ids: BTreeMap<String, u32>,
     terrain: Result<crate::terrain_textures::TerrainImages, String>,
 }
@@ -2932,50 +4639,54 @@ impl PreparedOpening {
 
     fn new(world: OpeningWorld, game_directory: String, layers: TerrainLayers) -> Self {
         let country_render_ids = country_render_ids(&world);
-        let (opening_ink, bookmark_ink, (owners, political, ids), terrain) =
-            thread::scope(|scope| {
-                let names = scope.spawn(|| {
-                    let geo = world.shared_geography();
-                    let owners = label_owners(&world, &country_render_ids, &[]);
-                    let opening =
-                        geo.label_layout(Some(&owners), &current_capitals(&world, &owners));
-                    let mut by_date = BTreeMap::new();
-                    let stack = ContentStack::single_base(&game_directory);
-                    if let Ok(book) = augustus_eu4::assets::load_bookmarks(&stack) {
-                        for date in book
-                            .bookmarks
-                            .into_iter()
-                            .map(|b| b.date)
-                            .collect::<BTreeSet<_>>()
-                        {
-                            let Ok((owners, _)) = world.political_preview(&date) else {
-                                continue;
-                            };
-                            let owners = label_owners(&world, &country_render_ids, &owners);
-                            let caps = current_capitals(&world, &owners);
-                            by_date.insert(date, geo.label_layout(Some(&owners), &caps));
-                        }
+        let (opening_ink, bookmark_ink, (palette, ids), terrain) = thread::scope(|scope| {
+            let names = scope.spawn(|| {
+                let geo = world.shared_geography();
+                let owners = label_owners(&world, &country_render_ids, &[]);
+                let opening = geo.label_layout(Some(&owners), &current_capitals(&world, &owners));
+                let mut by_date = BTreeMap::new();
+                let stack = ContentStack::single_base(&game_directory);
+                if let Ok(book) = augustus_eu4::assets::load_bookmarks(&stack) {
+                    for date in book
+                        .bookmarks
+                        .into_iter()
+                        .map(|b| b.date)
+                        .collect::<BTreeSet<_>>()
+                    {
+                        let Ok((owners, _)) = world.political_preview(&date) else {
+                            continue;
+                        };
+                        let owners = label_owners(&world, &country_render_ids, &owners);
+                        let caps = world.label_capitals(&date, &owners);
+                        by_date.insert(date, geo.label_layout(Some(&owners), &caps));
                     }
-                    (opening, by_date)
-                });
-                let (owners, political, ids) = paint_maps(&world, &country_render_ids, true);
-                let terrain = crate::terrain_textures::TerrainImages::read(
-                    Path::new(&game_directory),
-                    &world,
-                    &political,
-                    layers,
-                );
-                let (opening, bookmarks) = names.join().expect("opening labels worker");
-                (opening, bookmarks, (owners, political, ids), terrain)
+                }
+                (opening, by_date)
             });
+            let palette = PoliticalPalette::new(&world, &country_render_ids);
+            let map_ids = world.map().province_ids();
+            let ids = map_ids
+                .iter()
+                .map(|id| id.to_le_bytes())
+                .collect::<Vec<_>>()
+                .into_flattened();
+            let political = palette.raster_colors(map_ids);
+            let terrain = crate::terrain_textures::TerrainImages::read(
+                Path::new(&game_directory),
+                &world,
+                &political,
+                layers,
+            );
+            let (opening, bookmarks) = names.join().expect("opening labels worker");
+            (opening, bookmarks, (palette, ids), terrain)
+        });
         Self {
             opening_ink,
             bookmark_ink,
             world,
             game_directory,
             ids,
-            political,
-            owners,
+            palette,
             country_render_ids,
             terrain,
         }
@@ -2990,6 +4701,16 @@ fn letter_rows(layout: &augustus_eu4::map::InkLayout) -> Array<VarDictionary> {
         row.set("group", path.group as i64);
         row.set("id", path.id as i64);
         row.set("height", path.height);
+        let [left, top, right, bottom] = path.bounds;
+        row.set(
+            "bounds",
+            Vector4::new(
+                left as f32,
+                top as f32,
+                (right + 1) as f32,
+                (bottom + 1) as f32,
+            ),
+        );
         let mut spine = PackedVector2Array::new();
         for &[x, y] in &path.spine {
             spine.push(Vector2::new(x, y));
@@ -3030,8 +4751,7 @@ fn label_owners(world: &OpeningWorld, ids: &BTreeMap<String, u32>, preview: &[u3
 fn current_capitals(world: &OpeningWorld, owners: &[u32]) -> BTreeMap<u32, u32> {
     world
         .state()
-        .countries()
-        .iter()
+        .country_entries()
         .filter_map(|(tag, c)| {
             let p = c.capital?;
             let n = *owners.get(p as usize)?;
@@ -3043,60 +4763,6 @@ fn current_capitals(world: &OpeningWorld, owners: &[u32]) -> BTreeMap<u32, u32> 
 fn country_render_ids(world: &OpeningWorld) -> BTreeMap<String, u32> {
     crate::map_renderer::assign_country_render_ids(
         world.state().countries().keys().map(String::as_str),
-    )
-}
-
-/// 从开局或当日世界生成归属与政治色的 RGBA 字节；仅首次建图时附带省份编号图。
-/// 连续同省的一段像素共用一次查表，表只为实际定义的编号分配空间。
-fn paint_maps(
-    world: &OpeningWorld,
-    countries: &BTreeMap<String, u32>,
-    include_ids: bool,
-) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let mut table = HashMap::new();
-    for &id in world
-        .map()
-        .defined_province_ids()
-        .iter()
-        .chain(std::iter::once(&0))
-    {
-        let owner = world
-            .state()
-            .province_owner(id)
-            .map_or(0, |c| countries[c.tag()]);
-        let [r, g, b] = world.province_color(id);
-        let alpha = match world.state().province(id).map(|p| p.kind) {
-            Some(ProvinceKind::Sea | ProvinceKind::Lake) => 0,
-            Some(ProvinceKind::Wasteland) => 254,
-            _ => 255,
-        };
-        table.insert(id, (owner.to_le_bytes(), [r, g, b, alpha]));
-    }
-    for (id, tag) in world.wasteland_fills(|i| world.state().province_owner(i).map(|c| c.tag())) {
-        let (owner, color) = table.get_mut(&id).expect("defined wasteland");
-        *owner = countries[tag].to_le_bytes();
-        if let Some([r, g, b]) = world.country_color(tag) {
-            *color = [r, g, b, 254];
-        }
-    }
-    let pixels = world.map().province_ids();
-    let mut owners = Vec::with_capacity(pixels.len());
-    let mut colors = Vec::with_capacity(pixels.len());
-    let mut ids = Vec::with_capacity(if include_ids { pixels.len() } else { 0 });
-    for run in pixels.chunk_by(|a, b| a == b) {
-        let id = run[0];
-        let end = owners.len() + run.len();
-        let (owner, color) = table[&id];
-        owners.resize(end, owner);
-        colors.resize(end, color);
-        if include_ids {
-            ids.resize(end, id.to_le_bytes());
-        }
-    }
-    (
-        owners.into_flattened(),
-        colors.into_flattened(),
-        ids.into_flattened(),
     )
 }
 
@@ -3113,6 +4779,42 @@ mod dispatch_tests {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| value.clone())
         })
+    }
+
+    #[test]
+    fn decodes_alliance_and_diplomat_actions_for_the_active_country() {
+        let actor = "FRA".to_owned();
+        let target = "ENG".to_owned();
+        let args = [
+            ("target", Text(target.clone())),
+            ("actor", Text("POR".into())),
+        ];
+        for (key, command) in [
+            (
+                "offer_alliance",
+                Command::OfferAlliance {
+                    actor: actor.clone(),
+                    target: target.clone(),
+                },
+            ),
+            (
+                "break_alliance",
+                Command::BreakAlliance {
+                    actor: actor.clone(),
+                    target: target.clone(),
+                },
+            ),
+            (
+                "send_improve_relations",
+                Command::SendImproveRelations {
+                    actor: actor.clone(),
+                    target: target.clone(),
+                },
+            ),
+            ("recall_diplomat", Command::RecallDiplomat { actor, target }),
+        ] {
+            assert_eq!(parse(key, &args), Ok(command), "{key}");
+        }
     }
 
     #[test]
@@ -3158,6 +4860,9 @@ mod dispatch_tests {
             ("target", Integer(3)),
             ("sources", IdList(vec![7, 4])),
             ("count", Integer(2)),
+            ("source_id", Integer(3)),
+            ("target_id", Integer(4)),
+            ("right_indices", IdList(vec![3, 0])),
         ];
         let country = "FRA".to_owned();
         for (kind, expected) in [
@@ -3200,6 +4905,15 @@ mod dispatch_tests {
                 },
             ),
             (
+                "reorganize_army",
+                Command::ReorganizeArmy {
+                    country: country.clone(),
+                    source_id: 3,
+                    target_id: 4,
+                    right_indices: vec![3, 0],
+                },
+            ),
+            (
                 "disband_army",
                 Command::DisbandArmy {
                     country,
@@ -3209,6 +4923,20 @@ mod dispatch_tests {
         ] {
             assert_eq!(parse(kind, &args), Ok(expected));
         }
+        assert!(matches!(
+            parse(
+                "reorganize_army",
+                &[("source_id", Integer(3)), ("right_indices", IdList(vec![]))]
+            ),
+            Ok(Command::ReorganizeArmy { target_id: 0, .. })
+        ));
+        assert_eq!(
+            parse(
+                "reorganize_army",
+                &[("source_id", Integer(3)), ("target_id", Integer(-1))]
+            ),
+            Err(BridgeCommandError::InvalidArgument("target_id"))
+        );
     }
 
     #[test]
@@ -3293,8 +5021,8 @@ mod dispatch_tests {
             ("war_id", Integer(3)),
             ("ally", Text("SCO".into())),
             ("cb", Text("conquest:7".into())),
-            ("call_allies", DispatchArg::TextList(vec!["SCO".into()])),
-            ("return_cores", DispatchArg::TextList(vec!["7|SCO".into()])),
+            ("call_allies", DispatchArg::Tags(vec!["SCO".into()])),
+            ("return_cores", DispatchArg::Tags(vec!["7|SCO".into()])),
         ];
         assert_eq!(
             parse("offer_alliance", &args),
@@ -3337,6 +5065,33 @@ mod dispatch_tests {
                 ducats_loans: 0,
                 annul_alliances: Vec::new(),
                 return_cores: vec![(7, "SCO".into())],
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_confirmed_declaration_costs() {
+        let args = [
+            ("defender", Text("ENG".into())),
+            ("cb", Text("no_cb".into())),
+            ("stability_delta", Integer(-2)),
+            ("war_exhaustion_milli", Integer(2000)),
+            ("ae_milli", Integer(20_000)),
+            ("breaks_truce", DispatchArg::Bool(false)),
+        ];
+        assert_eq!(
+            parse("declare_war_quoted", &args),
+            Ok(Command::DeclareWarQuoted {
+                attacker: "FRA".into(),
+                defender: "ENG".into(),
+                cb: augustus_core::CasusBelli::NoCb,
+                call_allies: Vec::new(),
+                expected: augustus_core::DeclarationCost {
+                    stability_delta: -2,
+                    war_exhaustion_milli: 2000,
+                    aggressive_expansion_milli: 20_000,
+                    breaks_truce: false,
+                },
             })
         );
     }

@@ -2,14 +2,18 @@
 
 //! 国家实体的标识与状态，由 World 统一持有。
 
-use crate::{CountryFinances, CountryMilitary, ManpowerPool, MonarchPowerPool};
+use crate::{CountryFinances, CountryMilitary, GameDate, ManpowerPool, MonarchPowerPool};
 use serde::{Deserialize, Serialize};
+
+pub(crate) const MAX_WAR_EXHAUSTION_MILLI: u16 = 20_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Country {
     // 标识不可在创建后修改，保持 World 索引与省份归属引用一致。
     tag: String,
     pub capital: Option<u32>,
+    #[serde(default)]
+    pub accepted_cultures: std::collections::BTreeSet<String>,
     pub primary_culture: Option<String>,
     pub religion: Option<String>,
     /// 第二宗教。旧档没有这个字段。
@@ -28,11 +32,20 @@ pub struct Country {
     /// 开局继承人。没有就空着，右栏不画。
     #[serde(default)]
     pub heir: Option<CourtPerson>,
+    /// 开局君主的配偶。
+    #[serde(default)]
+    pub consort: Option<CourtPerson>,
     pub finances: CountryFinances,
     #[serde(default)]
     pub monarch_power: MonarchPowerPool,
     #[serde(default)]
     pub stability: i8,
+    /// 国家威望，单位为点，范围 -100 至 100。
+    #[serde(default)]
+    pub prestige: i8,
+    /// 当前厌战度，单位为千分之一点。
+    #[serde(default)]
+    pub war_exhaustion_milli: u16,
     // 缺失表示尚未组成世界或来自旧版存档，由 World 根据领土初始化。
     #[serde(default)]
     pub(crate) manpower: Option<ManpowerPool>,
@@ -46,6 +59,7 @@ impl Country {
         Self {
             tag: tag.into(),
             capital: None,
+            accepted_cultures: Default::default(),
             primary_culture: None,
             religion: None,
             secondary_religion: None,
@@ -54,9 +68,12 @@ impl Country {
             mil_tech: None,
             monarch: None,
             heir: None,
+            consort: None,
             finances: CountryFinances::default(),
             monarch_power: MonarchPowerPool::default(),
             stability: 0,
+            prestige: 0,
+            war_exhaustion_milli: 0,
             manpower: None,
             military: None,
         }
@@ -67,11 +84,26 @@ impl Country {
     }
 }
 
-/// 君主或继承人。这一步只留名字和三项能力。
+/// 宫廷中的君主、继承人或配偶，持有其身份和三项能力。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CourtPerson {
     pub name: String,
     pub adm: u32,
     pub dip: u32,
     pub mil: u32,
+    #[serde(default)]
+    pub dynasty: Option<String>,
+    #[serde(default)]
+    pub birth_date: Option<GameDate>,
+    #[serde(default)]
+    pub female: bool,
+}
+
+impl CourtPerson {
+    /// 按游戏日期 `date` 返回已满的周岁；没有出生日期或尚未出生时返回 `None`。
+    pub fn age_at(&self, date: GameDate) -> Option<u16> {
+        let birth = self.birth_date.filter(|&birth| birth <= date)?;
+        let before_birthday = (date.month(), date.day()) < (birth.month(), birth.day());
+        Some((date.year() - birth.year()) as u16 - u16::from(before_birthday))
+    }
 }

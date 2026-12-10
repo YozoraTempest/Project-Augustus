@@ -6,6 +6,11 @@ use std::collections::{BTreeMap, HashMap};
 
 type P = [f32; 2];
 type Edge = (u32, u32);
+const SEA_WAR_LINK: u32 = 1 << 31;
+const OUTER_SEA_WAR_LINK: u32 = 1 << 30;
+const SURFACE_RADIUS: f32 = 2.2;
+const SEA_WAR_RADIUS: f32 = 9.;
+const JUNCTION_ANGLE: f32 = 4.;
 struct Pair {
     edges: Vec<Edge>,
     samples: [usize; 2],
@@ -209,16 +214,22 @@ pub(crate) fn bake(
                 let path = rounded(&path, sea);
                 let last = path.len() - 1;
                 let closed = path[0] == path[last];
-                let tangent = |j: usize| {
+                let tangent_angle = |j: usize| {
                     if !closed && (j == 0 || j == last) {
-                        return [0., 0.];
+                        return JUNCTION_ANGLE;
                     }
                     let a = sub(path[j], path[if j == 0 { last - 1 } else { j - 1 }]);
                     let b = sub(path[if j == last { 1 } else { j + 1 }], path[j]);
                     let la = dot(a, a).sqrt().max(1e-5);
                     let lb = dot(b, b).sqrt().max(1e-5);
-                    [a[0] / la + b[0] / lb, a[1] / la + b[1] / lb]
+                    let direction = [a[0] / la + b[0] / lb, a[1] / la + b[1] / lb];
+                    if dot(direction, direction) < 1e-8 {
+                        JUNCTION_ANGLE
+                    } else {
+                        direction[1].atan2(direction[0])
+                    }
                 };
+                let mut distance = 0.;
                 for (j, segment) in path.windows(2).enumerate() {
                     let (a, b) = (segment[0], segment[1]);
                     let dir = sub(b, a);
@@ -227,26 +238,51 @@ pub(crate) fn bake(
                         continue;
                     }
                     let index = (segments.len() / 48) as u32;
-                    for float in [a, b, left, right, tangent(j), tangent(j + 1)]
-                        .into_iter()
-                        .flatten()
+                    let margin = if sea { SEA_WAR_RADIUS } else { SURFACE_RADIUS };
+                    // 第三纹素存两端切线角及从折线起点到线段起点的距离。
+                    for float in [
+                        a,
+                        b,
+                        left,
+                        right,
+                        [tangent_angle(j), tangent_angle(j + 1)],
+                        [distance, 0.],
+                    ]
+                    .into_iter()
+                    .flatten()
                     {
                         segments.extend_from_slice(&float.to_le_bytes());
                     }
+                    distance += len;
                     let steps = (len / 8.).ceil() as i32;
                     for k in 0..steps {
                         let c = lerp(a, b, k as f32 / steps as f32);
                         let d = lerp(a, b, (k + 1) as f32 / steps as f32);
-                        for y in (((c[1].min(d[1]) - 2.2) / 4.).floor() as i32).max(0)
-                            ..=(((c[1].max(d[1]) + 2.2) / 4.).floor() as i32).min(gh as i32 - 1)
-                        {
-                            for x in ((c[0].min(d[0]) - 2.2) / 4.).floor() as i32
-                                ..=((c[0].max(d[0]) + 2.2) / 4.).floor() as i32
-                            {
+                        let first = |axis: usize, padding: f32| {
+                            ((c[axis].min(d[axis]) - padding) / 4.).floor() as i32
+                        };
+                        let last = |axis: usize, padding: f32| {
+                            ((c[axis].max(d[axis]) + padding) / 4.).floor() as i32
+                        };
+                        let near_x = first(0, SURFACE_RADIUS)..=last(0, SURFACE_RADIUS);
+                        let near_y = first(1, SURFACE_RADIUS)..=last(1, SURFACE_RADIUS);
+                        for y in first(1, margin).max(0)..=last(1, margin).min(gh as i32 - 1) {
+                            for x in first(0, margin)..=last(0, margin) {
                                 let tile =
                                     &mut tiles[y as usize * gw + x.rem_euclid(gw as i32) as usize];
-                                if tile.last() != Some(&index) {
-                                    tile.push(index);
+                                let mut link = index;
+                                if sea {
+                                    link |= SEA_WAR_LINK;
+                                    if !(near_y.contains(&y) && near_x.contains(&x)) {
+                                        link |= OUTER_SEA_WAR_LINK;
+                                    }
+                                }
+                                if let Some(previous) =
+                                    tile.last_mut().filter(|v| **v & 0x3fff_ffff == index)
+                                {
+                                    *previous &= link;
+                                } else {
+                                    tile.push(link);
                                 }
                             }
                         }
@@ -329,5 +365,64 @@ mod tests {
         assert_eq!(line.last(), path.last());
         assert!(line[1][0] > 13.);
         assert!(line.len() < path.len());
+    }
+
+    #[test]
+    fn rounded_border_keeps_texture_distance_across_segments() {
+        let (w, h) = (16usize, 16usize);
+        let ids: Vec<_> = (0..w * h)
+            .map(|i| u32::from(i % w > 4 + (i / w).abs_diff(8)))
+            .collect();
+        let field = bake(&ids, &vec![255; ids.len() * 4], w, h, &Default::default()).unwrap();
+        let decode = |record: &[u8]| {
+            let f = |i: usize| f32::from_le_bytes(record[i * 4..i * 4 + 4].try_into().unwrap());
+            ([f(0), f(1)], [f(2), f(3)], f(10))
+        };
+        assert!(
+            field
+                .segments
+                .chunks_exact(48)
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|rows| {
+                    let (a, b, start) = decode(rows[0]);
+                    let (next_a, _, next_start) = decode(rows[1]);
+                    let span = sub(b, a);
+                    start > 0.
+                        && b == next_a
+                        && (next_start - start - dot(span, span).sqrt()).abs() < 1e-4
+                })
+        );
+    }
+
+    #[test]
+    fn only_sea_war_links_extend_past_the_surface_radius() {
+        let (w, h) = (48, 16);
+        let ids: Vec<_> = (0..w * h).map(|i| if i % w < 16 { 2 } else { 1 }).collect();
+        let links_at = |field: &Field, x: usize| {
+            let tile = x / 4 * 4;
+            let head = &field.grid[tile..tile + 4];
+            let first = u32::from_le_bytes([head[0], head[1], head[2], 0]) as usize;
+            field
+                .links
+                .chunks_exact(4)
+                .skip(first)
+                .take(head[3] as usize)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let sea = bake(&ids, &vec![0; ids.len() * 4], w, h, &Default::default()).unwrap();
+        let land = bake(&ids, &vec![255; ids.len() * 4], w, h, &Default::default()).unwrap();
+        assert!(links_at(&land, 22).is_empty());
+        assert!(
+            links_at(&sea, 22)
+                .iter()
+                .any(|&v| v & OUTER_SEA_WAR_LINK != 0)
+        );
+        assert!(
+            links_at(&sea, 16)
+                .iter()
+                .any(|&v| v & SEA_WAR_LINK != 0 && v & OUTER_SEA_WAR_LINK == 0)
+        );
     }
 }

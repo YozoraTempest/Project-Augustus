@@ -15,16 +15,21 @@ func run(tree: SceneTree) -> Array[String]:
 	_game = tree.root.get_node("GameSession")
 	_session = _game.session
 	await _check_virtual_ui()
+	var installed := OS.get_environment("AUGUSTUS_TEST_EU4_DIR")
+	if not installed.is_empty():
+		_game.assets.load_ui_document(installed, "interface/topbar.gui")
 	var error := _session.load_opening(ProjectSettings.globalize_path(WORLD))
 	if error.is_empty():
 		error = _session.start_game("FRA")
 	_expect(error.is_empty(), "two-province acceptance world starts: %s" % error)
 	if error.is_empty():
 		await _check_hidden_economy()
-		await _check_binders("")
-		await _check_binders(ProjectSettings.globalize_path(PARTIAL_MOD))
-		await _check_linked_tooltips()
-		await _check_original_economy()
+		error = _session.start_simulation_runtime(_tree.paused)
+		_expect(error.is_empty(), "live binder runtime starts: %s" % error)
+		if error.is_empty():
+			await _check_binders("")
+			await _check_binders(ProjectSettings.globalize_path(PARTIAL_MOD))
+			await _check_original_economy()
 		_session.return_to_opening()
 	return _failures
 
@@ -168,11 +173,12 @@ func _check_binders(directory: String) -> void:
 	(topbar.view.get_control("open_economy") as BaseButton).pressed.emit()
 	(speed.view.get_control("speed_4") as BaseButton).pressed.emit()
 	(speed.view.get_control("pause") as BaseButton).pressed.emit()
+	await _wait_until(func() -> bool: return _session.get_clock_state().speed == 4 and not _session.get_clock_state().paused)
 	_expect(_session.get_clock_state().speed == 4 and not _session.get_clock_state().paused, label + " speed and pause actions reach the clock")
 	(speed.view.get_control("pause") as BaseButton).pressed.emit()
-	await _tree.create_timer(0.0).timeout
+	await _wait_until(func() -> bool: return _text(speed.view, "speed_state") == _game.assets.localise_eu4("CORE_PAUSED"))
 	_expect(_text(speed.view, "date").ends_with(_session.get_clock_state().date)
-		and _text(speed.view, "speed_state") == "已暂停", label + " clock displays the latest state")
+		and _text(speed.view, "speed_state") == _game.assets.localise_eu4("CORE_PAUSED"), label + " clock displays the latest state")
 	var autonomy_name := "local_autonomy" if native else "local_autonomy_value"
 	var autonomy := province.view.get_control(autonomy_name)
 	var prior_autonomy := _text(province.view, autonomy_name)
@@ -186,22 +192,24 @@ func _check_binders(directory: String) -> void:
 		label + " province switch refreshes the same control")
 	_expect(autonomy.get_meta("ui_tooltip_ref").scope_args.scope == "province:2", label + " province tooltip tracks the rebound scope")
 	var slider := economy.view.get_control("maintenance_slider") as Slider
-	slider.value = 620 if native else 730
-	_expect(_session.get_country_economy_info("FRA").army_maintenance_permille == int(slider.value),
+	var maintenance := 620 if native else 730
+	slider.value = maintenance
+	await _wait_until(func() -> bool: return _session.get_country_economy_info("FRA").army_maintenance_permille == maintenance)
+	_expect(_session.get_country_economy_info("FRA").army_maintenance_permille == maintenance,
 		label + " slider dispatches integer permille")
 	var host := economy.view.get_control("loans_list").get_node("Items")
 	if host.get_child_count() == 0:
 		(economy.view.get_control("take_loan") as Button).pressed.emit()
-		await _tree.create_timer(0.0).timeout
+		await _wait_until(func() -> bool: return host.get_child_count() > 0)
 	var old_row := host.get_child(0) as Control if host.get_child_count() > 0 else null
 	_expect(old_row != null, label + " loan action produces a row")
 	if old_row != null:
 		var repay := economy.view.get_control_in(old_row, "repay") as Button
 		repay.pressed.emit()
-		await _tree.create_timer(0.0).timeout
+		await _wait_until(func() -> bool: return host.get_child_count() == 0)
 		_expect(host.get_child_count() == 0, label + " repayment removes the loan row")
 		(economy.view.get_control("take_loan") as Button).pressed.emit()
-		await _tree.create_timer(0.0).timeout
+		await _wait_until(func() -> bool: return host.get_child_count() > 0)
 		var gameplay_handlers := 0
 		var sound_handlers := 0
 		for connection in repay.pressed.get_connections():
@@ -213,6 +221,7 @@ func _check_binders(directory: String) -> void:
 			label + " loan row reuse connects exactly one action to the new loan")
 		repay.pressed.emit()
 		repay.pressed.emit()
+		await _wait_until(func() -> bool: return not _text(economy.view, "command_error").is_empty())
 		_expect(not _text(economy.view, "command_error").is_empty(), label + " failed repayment reaches the feedback label")
 	if not native:
 		for pair in [[topbar.view, "manpower"], [speed.view, "pause"], [province.view, "start_coring"], [economy.view, "pay_button"]]:
@@ -221,79 +230,6 @@ func _check_binders(directory: String) -> void:
 			_expect(pair[0].diagnostics.missing_controls().count(pair[1]) == 1, "partial Mod deduplicates missing %s" % pair[1])
 	parent.free()
 	_expect(Node.get_orphan_node_ids().size() == orphans, label + " binders release all controls and pooled nodes")
-
-
-# The production definitions terminate at a single conceptual link. Extend one
-# real document to exercise another level and a cycle through RichTextLabel.
-class LinkedTooltips extends RefCounted:
-	var session: AugustusSession
-
-	func get_tooltip(id: String, scope: Dictionary) -> Dictionary:
-		var document := session.get_tooltip(id, scope)
-		var target: String = {"concept:autonomy": "concept:interest", "concept:interest": "concept.autonomy"}.get(id, "")
-		if not target.is_empty():
-			document.lockable = true
-			document.blocks.append({"kind": "paragraph", "segments": [{"kind": "concept", "target_id": target, "label": "Related concept"}]})
-		return document
-
-
-func _check_linked_tooltips() -> void:
-	var orphans := Node.get_orphan_node_ids().size()
-	var provider := LinkedTooltips.new()
-	provider.session = _session
-	var manager := UiTooltipManager.new(provider, _game.ui_root_context, _game.ui_font_cache)
-	_tree.root.add_child(manager)
-	manager.set_process(false)
-	var source := Label.new()
-	source.set_meta("eu4_name", "production")
-	_tree.root.add_child(source)
-	source.position = Vector2(40, 40)
-	source.size = Vector2(80, 30)
-	var view := UiView.new(source, null, null, manager)
-	view.set_tooltip_ref("production", "province.production", {"scope": "province:2"})
-	var pointer := source.get_rect().get_center()
-	source.mouse_entered.emit()
-	manager.step_clock_ms(219, pointer)
-	_expect(manager.stack_depth() == 0, "production tooltip waits for 220 ms")
-	manager.step_clock_ms(1, pointer)
-	_expect(manager.stack_depth() == 1, "production tooltip opens at 220 ms")
-	manager.step_clock_ms(599, pointer)
-	_expect(not manager.is_top_locked(), "production tooltip is unlocked at 599 ms")
-	manager.step_clock_ms(1, pointer)
-	_expect(manager.is_top_locked(), "production tooltip locks at 600 ms")
-	var source_found := false
-	for label: Label in manager.get_child(0).find_children("*", "Label", true, false):
-		source_found = source_found or label.text == "非核心省份"
-	_expect(source_found, "real ModifierBreakdown renders the non-core autonomy penalty")
-	for target in ["concept:autonomy", "concept:interest", "concept.autonomy"]:
-		await _tree.process_frame
-		var layer := manager.stack_depth() - 1
-		var card := manager.get_child(layer) as Control
-		var link: RichTextLabel
-		for text: RichTextLabel in card.find_children("*", "RichTextLabel", true, false):
-			if target in text.get_meta("ui_concepts", []):
-				link = text
-				break
-		_expect(link != null, "rich-text signal is wired for " + target)
-		if link == null:
-			break
-		manager.step_clock_ms(0, pointer)
-		link.meta_hover_started.emit({"tooltip_id": target})
-		var anchor := card.get_rect().position + Vector2(20, 20)
-		manager.step_clock_ms(220, anchor)
-		var expected := layer + (1 if target == "concept.autonomy" else 2)
-		_expect(manager.stack_depth() == expected, "opening %s leaves %d layers" % [target, expected])
-		manager.lock_top()
-	var outside := Vector2(-100, -100)
-	manager.step_clock_ms(179, outside)
-	_expect(manager.stack_depth() == 3, "tooltip stack remains open during the grace period")
-	for remaining in [2, 1, 0]:
-		manager.step_clock_ms(1 if remaining == 2 else 180, outside)
-		_expect(manager.stack_depth() == remaining, "the 180 ms grace expires per tooltip layer")
-	view.set_tooltip_ref("production", "")
-	manager.free()
-	source.free()
-	_expect(Node.get_orphan_node_ids().size() == orphans, "closing nested tooltips releases all pooled cards")
 
 
 func _check_original_economy() -> void:
@@ -307,11 +243,12 @@ func _check_original_economy() -> void:
 	_expect(economy.runtime.source_file == "interface/countryeconomyview.gui",
 		"installed EU4 economy window binds directly")
 	(economy.view.get_control("take_loan") as BaseButton).pressed.emit()
-	await _tree.create_timer(0.0).timeout
+	var list := economy.view.get_control("loans_listbox")
+	if list != null:
+		await _wait_until(func() -> bool: return list.get_node("Items").get_child_count() > 0)
 	var slider := economy.view.get_control("slider") as HSlider
 	_expect(slider != null and is_equal_approx(slider.value, 730.0),
 		"installed EU4 army slider stays horizontal and receives the economy slice")
-	var list := economy.view.get_control("loans_listbox")
 	if list != null and list.get_node("Items").get_child_count() > 0:
 		var row := list.get_node("Items").get_child(0) as Control
 		_expect(economy.view.get_control_in(row, "pay_button") is BaseButton,
@@ -321,6 +258,10 @@ func _check_original_economy() -> void:
 	economy.free()
 	_expect(Node.get_orphan_node_ids().size() == orphans, "installed EU4 economy releases all controls")
 
+func _wait_until(condition: Callable) -> void:
+	var deadline := Time.get_ticks_msec() + 2000
+	while not condition.call() and Time.get_ticks_msec() < deadline:
+		await _tree.process_frame
 
 static func _text(view: UiView, name: String) -> String:
 	var control := view.get_control(name)

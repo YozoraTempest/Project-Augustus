@@ -15,6 +15,12 @@ use godot::{
     prelude::*,
 };
 
+const ATLAS_DIFFUSE: &str = "atlas0.dds";
+const ATLAS_NORMAL: &str = "atlas_normal0.dds";
+// 原版 5 是普通双岸国界，7 是替代颜色时使用的齿形变体。
+const COUNTRY_BORDER: &str = "border5.dds";
+const COUNTRY_BORDER_DATA: &str = "border5data.dds";
+
 pub struct TerrainTextures {
     pub color: Gd<ImageTexture>,
     pub atlas: Gd<ImageTexture>,
@@ -28,11 +34,11 @@ pub struct TerrainTextures {
 
 pub struct TerrainImages {
     color: Pixels,
-    atlas: Pixels,
+    atlas: Vec<u8>,
     indices: Pixels,
     water_color: Pixels,
     water_detail: Pixels,
-    country_border: Option<Pixels>,
+    country_border: Option<Vec<u8>>,
     province_border: Option<Pixels>,
     details: Result<SurfaceImages, String>,
 }
@@ -78,13 +84,16 @@ impl TerrainImages {
         // 先同时准备高度层、河流和基础贴图，再把线程交给增强地表。
         let (land, water, rivers, height) = std::thread::scope(|scope| {
             let land = scope.spawn(|| {
-                Ok::<_, String>((dds(root, "colormap_summer.dds")?, dds(root, "atlas0.dds")?))
+                Ok::<_, String>((
+                    dds(root, "colormap_summer.dds")?,
+                    read(&root.join("map/terrain").join(ATLAS_DIFFUSE))?,
+                ))
             });
             let water = scope.spawn(|| {
                 Ok::<_, String>((
                     dds(root, "colormap_water.dds")?,
                     dds(root, "underwater_terrain.dds")?,
-                    dds(root, "border7.dds").ok(),
+                    read(&root.join("map/terrain").join(COUNTRY_BORDER)).ok(),
                     dds(root, "border1.dds").ok(),
                 ))
             });
@@ -135,13 +144,13 @@ impl TerrainImages {
         };
         Ok(TerrainTextures {
             color: self.color.upload(true)?,
-            atlas: self.atlas.upload(true)?,
+            atlas: upload_atlas(ATLAS_DIFFUSE, &self.atlas)?,
             indices: self.indices.upload(false)?,
             water_color: self.water_color.upload(true)?,
             water_detail: self.water_detail.upload(true)?,
             country_border: self
                 .country_border
-                .and_then(|image| image.upload(true).ok()),
+                .and_then(|bytes| upload_atlas(COUNTRY_BORDER, &bytes).ok()),
             province_border: self
                 .province_border
                 .and_then(|image| image.upload(true).ok()),
@@ -209,11 +218,13 @@ type SeasonImages = Vec<(augustus_eu4::map::seasons::Season, Option<Pixels>)>;
 
 #[derive(Debug, PartialEq)]
 struct ExtraImages {
-    atlas_normal: Pixels,
+    atlas_normal: Vec<u8>,
+    occupation_mask: Option<Vec<u8>>,
     water_noise: Option<Pixels>,
     foam: Option<Pixels>,
-    border_tint: Option<Pixels>,
+    border_tint: Option<Vec<u8>>,
     clouds: Option<Pixels>,
+    fog_paper: Option<Pixels>,
     river_bed: Option<Pixels>,
     river_surface: Option<Pixels>,
     river_normal: Option<Pixels>,
@@ -222,11 +233,13 @@ struct ExtraImages {
 impl ExtraImages {
     fn read(root: &Path) -> Result<Self, String> {
         Ok(Self {
-            atlas_normal: dds(root, "atlas_normal0.dds")?,
+            atlas_normal: read(&root.join("map/terrain").join(ATLAS_NORMAL))?,
+            occupation_mask: read(&root.join("map/terrain/occupation.dds")).ok(),
             water_noise: dds(root, "fractal_noise.dds").ok(),
             foam: dds(root, "foam.dds").ok(),
-            border_tint: dds(root, "border7data.dds").ok(),
+            border_tint: read(&root.join("map/terrain").join(COUNTRY_BORDER_DATA)).ok(),
             clouds: dds(root, "Fogofwar.dds").ok(),
+            fog_paper: dds(root, "map_overlay_tile.dds").ok(),
             river_bed: dds(root, "Riverbottom_Diffuse.dds").ok(),
             river_surface: dds(root, "RiverSurface_diffuse.dds").ok(),
             river_normal: dds(root, "RiverSurface_normal.dds").ok(),
@@ -408,7 +421,24 @@ impl SurfaceImages {
         }
         layers.set("light_field", &self.light_field.upload(true)?);
         layers.set("world_normal", &self.world_normal.upload(true)?);
-        layers.set("atlas_normal", &self.extra.atlas_normal.upload(true)?);
+        layers.set(
+            "atlas_normal",
+            &upload_atlas(ATLAS_NORMAL, &self.extra.atlas_normal)?,
+        );
+        if let Some(texture) = self
+            .extra
+            .occupation_mask
+            .and_then(|bytes| upload_atlas("occupation.dds", &bytes).ok())
+        {
+            layers.set("occupation_mask", &texture);
+        }
+        if let Some(texture) = self
+            .extra
+            .border_tint
+            .and_then(|bytes| upload_atlas(COUNTRY_BORDER_DATA, &bytes).ok())
+        {
+            layers.set("border_tint", &texture);
+        }
         for (name, image, mipmaps) in [
             ("water_noise", self.extra.water_noise, true),
             ("foam", self.extra.foam, true),
@@ -416,8 +446,8 @@ impl SurfaceImages {
             ("river_bed", self.extra.river_bed, true),
             ("river_surface", self.extra.river_surface, true),
             ("river_normal", self.extra.river_normal, true),
-            ("border_tint", self.extra.border_tint, true),
             ("clouds", self.extra.clouds, true),
+            ("fog_paper", self.extra.fog_paper, true),
         ] {
             if let Some(texture) = image.and_then(|image| image.upload(mipmaps).ok()) {
                 layers.set(name, &texture);
@@ -471,6 +501,16 @@ impl From<IndexedBitmap> for Pixels {
 
 fn texture_from_image(image: &Gd<Image>) -> Result<Gd<ImageTexture>, String> {
     ImageTexture::create_from_image(image).ok_or_else(|| "无法上传地图纹理".to_owned())
+}
+
+fn upload_atlas(file: &str, bytes: &[u8]) -> Result<Gd<ImageTexture>, String> {
+    // 原版图集自带各观察距离的纹理，直接上传其 mip 层级。
+    let mut image = Image::new_gd();
+    let result = image.load_dds_from_buffer(&PackedByteArray::from(bytes));
+    if result != godot::global::Error::OK {
+        return Err(format!("无法读取地表图集 {file}：{result:?}"));
+    }
+    texture_from_image(&image)
 }
 
 impl Pixels {
@@ -558,14 +598,13 @@ mod tests {
         dds[12] = 4;
         dds[16] = 4;
         dds[84..88].copy_from_slice(b"DXT1");
-        for (i, filename) in [
-            "atlas_normal0.dds",
-            "colormap_winter.dds",
-            "fractal_noise.dds",
-            "foam.dds",
-        ]
-        .into_iter()
-        .enumerate()
+        let mut atlas = dds.to_vec();
+        atlas[28] = 3;
+        atlas.extend_from_slice(&[0x55; 16]);
+        fs::write(terrain.join(ATLAS_NORMAL), &atlas).unwrap();
+        for (i, filename) in ["colormap_winter.dds", "fractal_noise.dds", "foam.dds"]
+            .into_iter()
+            .enumerate()
         {
             dds[128..130].copy_from_slice(&[255, 255 - i as u8 * 32]);
             fs::write(terrain.join(filename), dds).unwrap();
@@ -609,6 +648,7 @@ mod tests {
         assert_eq!(parallel.world_normal, serial_normal);
         assert_eq!(parallel.light_field, serial_light);
         assert_eq!(parallel.extra, serial_extra);
+        assert_eq!(parallel.extra.atlas_normal, atlas);
         assert_eq!(parallel.seasons.len(), 2);
         assert!(parallel.seasons[0].1.is_some());
         assert!(parallel.seasons[1].1.is_none());

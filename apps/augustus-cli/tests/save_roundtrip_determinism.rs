@@ -253,8 +253,9 @@ fn save_codec_rejects_unknown_schema_versions_and_corrupt_json() {
             } if actual == found
         ));
     }
+    let incomplete_current_schema = json!({"schema_version": SAVE_SCHEMA_VERSION}).to_string();
     assert!(matches!(
-        SaveCodec::decode_json(br#"{"schema_version":3}"#),
+        SaveCodec::decode_json(incomplete_current_schema.as_bytes()),
         Err(SaveCodecError::Decode(_))
     ));
     assert!(matches!(
@@ -269,8 +270,8 @@ fn static_v1_save_migrates_and_continues_identically_after_resave() {
     let bytes = include_bytes!("fixtures/save_schema_v1.json");
     let migrated = SaveCodec::decode_json(bytes).unwrap();
     assert_eq!(migrated.schema_version, 3);
-    let v2 = SaveCodec::encode_json(&migrated).unwrap();
-    let reloaded = SaveCodec::decode_json(&v2).unwrap();
+    let current = SaveCodec::encode_json(&migrated).unwrap();
+    let reloaded = SaveCodec::decode_json(&current).unwrap();
     let left = migrated.game.restore(&content).unwrap();
     let right = reloaded.game.restore(&content).unwrap();
     assert!(left.world.province(1).unwrap().cores.contains("AAA"));

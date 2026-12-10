@@ -21,7 +21,9 @@ use crate::{
 };
 
 struct Category {
+    name: String,
     supply_limit: u32,
+    building_slots: i32,
     water: bool,
     /// 该类别在地形段里出现过的最小调色板序号，树木改写用它打破平票。
     lowest_index: Option<u8>,
@@ -31,8 +33,8 @@ struct Tables {
     categories: Vec<Category>,
     index_category: [Option<u16>; 256],
     tree_category: [Option<u16>; 256],
-    /// 省份首次出现的类别优先，值是该类别的地形补给。
-    overrides: BTreeMap<u32, u32>,
+    /// 省份首次出现的类别优先，值为地形类别索引。
+    overrides: BTreeMap<u32, u16>,
 }
 
 struct MapPaths {
@@ -44,6 +46,7 @@ struct MapPaths {
 
 /// 开局规则已读过的三幅位图，交给渲染器消费。24 位河流图只有颜色，没有调色板序号。
 pub struct TerrainLayers {
+    pub(super) names: BTreeMap<u32, String>,
     pub terrain: IndexedBitmap,
     pub trees: IndexedBitmap,
     pub rivers: Option<IndexedBitmap>,
@@ -67,7 +70,7 @@ pub(super) fn apply(
     let trees = indexed::read_indexed(&tree_file.bytes)
         .map_err(|error| Error::invalid(&tree_file.path, error))?;
     let summary = map.summary();
-    assign(
+    let names = assign(
         &tables,
         &TerrainMaps {
             terrain: &terrain,
@@ -82,6 +85,7 @@ pub(super) fn apply(
         provinces,
     )?;
     Ok(TerrainLayers {
+        names,
         terrain,
         trees,
         rivers: rivers.has_palette.then_some(rivers.image),
@@ -191,6 +195,7 @@ fn parse_tables(file: &ContentFile) -> Result<Tables, Error> {
             .read_object()
             .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
         let mut supply_limit = 0;
+        let mut building_slots = 0;
         let mut water = false;
         let mut overrides = Vec::new();
         for (key, operator, value) in object.fields() {
@@ -199,6 +204,16 @@ fn parse_tables(file: &ContentFile) -> Result<Tables, Error> {
                 "supply_limit" => {
                     script::equal(file, operator, &field)?;
                     supply_limit = whole_number(&value, file, "supply_limit")?;
+                }
+                "allowed_num_of_buildings" => {
+                    script::equal(file, operator, &field)?;
+                    building_slots = value
+                        .read_str()
+                        .ok()
+                        .and_then(|number| number.parse().ok())
+                        .ok_or_else(|| {
+                            Error::invalid(&file.path, "terrain building slots must be an integer")
+                        })?;
                 }
                 "is_water" | "inland_sea" => {
                     script::equal(file, operator, &field)?;
@@ -214,11 +229,13 @@ fn parse_tables(file: &ContentFile) -> Result<Tables, Error> {
         let index = u16::try_from(tables.categories.len())
             .map_err(|_| Error::invalid(&file.path, "too many terrain categories"))?;
         for province in overrides {
-            tables.overrides.entry(province).or_insert(supply_limit);
+            tables.overrides.entry(province).or_insert(index);
         }
-        category_names.insert(name, index);
+        category_names.insert(name.clone(), index);
         tables.categories.push(Category {
+            name,
             supply_limit,
+            building_slots,
             water,
             lowest_index: None,
         });
@@ -316,7 +333,7 @@ fn assign(
     tables: &Tables,
     maps: &TerrainMaps<'_>,
     provinces: &mut BTreeMap<u32, Province>,
-) -> Result<(), Error> {
+) -> Result<BTreeMap<u32, String>, Error> {
     let TerrainMaps {
         terrain,
         rivers,
@@ -414,18 +431,17 @@ fn assign(
                 format!("mapped land province {province} has no terrain"),
             ));
         };
-        resolved.insert(
-            province,
-            tables.categories[usize::from(category)].supply_limit,
-        );
+        resolved.insert(province, category);
     }
-    for (id, supply) in resolved {
-        provinces
-            .get_mut(&id)
-            .expect("已确认省份存在")
-            .terrain_supply = supply;
+    let mut names = BTreeMap::new();
+    for (id, index) in resolved {
+        let category = &tables.categories[usize::from(index)];
+        names.insert(id, category.name.clone());
+        let province = provinces.get_mut(&id).expect("已确认省份存在");
+        province.terrain_supply = category.supply_limit;
+        province.terrain_building_slots = category.building_slots;
     }
-    Ok(())
+    Ok(names)
 }
 
 /// 原版河流位图只把这四种颜色当成河流。(0, 225, 255) 是河源或边界，仍然可以计算补给。

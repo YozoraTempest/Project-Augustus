@@ -2,19 +2,31 @@
 
 //! 地图资源桥接。地图状态由 AugustusSession 持有，渲染器只缓存 Godot 资源句柄。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    thread::{self, JoinHandle},
+};
 
-use godot::{classes::ImageTexture, prelude::*};
+use augustus_eu4::world::ScenarioGeography;
+use godot::{
+    classes::{Image, ImageTexture, image::Format},
+    prelude::*,
+};
 
-use crate::session::AugustusSession;
+use crate::{
+    exploration_fog::{self, SurfaceKey},
+    session::AugustusSession,
+};
+
+#[path = "political_map.rs"]
+pub(crate) mod political_map;
 
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub struct AugustusMapRenderer {
     session: Option<Gd<AugustusSession>>,
     map_texture: Option<Gd<ImageTexture>>,
-    political_texture: Option<Gd<ImageTexture>>,
-    owner_texture: Option<Gd<ImageTexture>>,
     terrain_color: Option<Gd<ImageTexture>>,
     terrain_atlas: Option<Gd<ImageTexture>>,
     terrain_index: Option<Gd<ImageTexture>>,
@@ -22,6 +34,7 @@ pub struct AugustusMapRenderer {
     water_detail: Option<Gd<ImageTexture>>,
     country_border: Option<Gd<ImageTexture>>,
     province_border: Option<Gd<ImageTexture>>,
+    exploration: Exploration,
 }
 
 #[godot_api]
@@ -29,25 +42,19 @@ impl AugustusMapRenderer {
     #[func]
     fn bind_session(&mut self, session: Gd<AugustusSession>) {
         let textures = session.bind().texture_snapshot();
+        self.exploration.bind(session.bind().shared_geography());
         self.session = Some(session);
         self.map_texture = textures[0].clone();
-        self.political_texture = textures[1].clone();
-        self.owner_texture = textures[2].clone();
-        self.terrain_color = textures[3].clone();
-        self.terrain_atlas = textures[4].clone();
-        self.terrain_index = textures[5].clone();
-        self.water_color = textures[6].clone();
-        self.water_detail = textures[7].clone();
-        self.country_border = textures[8].clone();
+        self.terrain_color = textures[1].clone();
+        self.terrain_atlas = textures[2].clone();
+        self.terrain_index = textures[3].clone();
+        self.water_color = textures[4].clone();
+        self.water_detail = textures[5].clone();
+        self.country_border = textures[6].clone();
         self.province_border = self
             .session
             .as_ref()
             .and_then(|session| session.bind().province_border_texture());
-    }
-
-    #[func]
-    fn refresh_dirty_provinces(&mut self, _ids: PackedInt64Array) {
-        // M0 保持完整纹理刷新管线。M3 再接入局部脏矩形上传。
     }
 
     #[func]
@@ -56,13 +63,10 @@ impl AugustusMapRenderer {
     }
 
     #[func]
-    fn get_political_texture(&self) -> Option<Gd<ImageTexture>> {
-        self.political_texture.clone()
-    }
-
-    #[func]
-    fn get_owner_texture(&self) -> Option<Gd<ImageTexture>> {
-        self.owner_texture.clone()
+    fn get_political_palette(&self) -> Option<Gd<ImageTexture>> {
+        self.session
+            .as_ref()
+            .and_then(|session| session.bind().political_palette_texture())
     }
 
     #[func]
@@ -109,6 +113,169 @@ impl AugustusMapRenderer {
                 session.bind().surface_details()
             })
     }
+
+    /// 请求指定视野的羊皮地表，同时返回本帧可显示的地表。实时战争视野变更复用地表。
+    #[func]
+    fn request_exploration_surface(
+        &mut self,
+        states: PackedByteArray,
+        grid: Vector2i,
+        ground: PackedFloat32Array,
+        rebind: bool,
+    ) -> VarDictionary {
+        self.exploration
+            .request(states.as_slice(), grid, ground.as_slice(), rebind)
+    }
+
+    /// 在主线程提交已完成的羊皮纹理。后台任务等待时返回空字典。
+    #[func]
+    fn poll_exploration_surface(&mut self) -> VarDictionary {
+        self.exploration.poll()
+    }
+}
+
+type FinishedSurface = ([u32; 2], Vec<u8>, Vec<f32>);
+
+#[derive(Default)]
+struct Exploration {
+    geography: Option<Arc<ScenarioGeography>>,
+    generation: u64,
+    wanted: Option<SurfaceKey>,
+    queued_ground: Option<Vec<f32>>,
+    running: Option<(SurfaceKey, JoinHandle<FinishedSurface>)>,
+    shown: Option<(SurfaceKey, VarDictionary)>,
+}
+
+impl Exploration {
+    fn bind(&mut self, geography: Option<Arc<ScenarioGeography>>) {
+        if self
+            .geography
+            .as_ref()
+            .zip(geography.as_ref())
+            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+        {
+            return;
+        }
+        self.geography = geography;
+        self.generation += 1;
+        self.wanted = None;
+        self.queued_ground = None;
+        self.shown = None;
+    }
+
+    fn request(
+        &mut self,
+        states: &[u8],
+        grid: Vector2i,
+        ground: &[f32],
+        rebind: bool,
+    ) -> VarDictionary {
+        let grid = if grid.x > 1 && grid.y > 1 && ground.len() == grid.x as usize * grid.y as usize
+        {
+            [grid.x as usize, grid.y as usize]
+        } else {
+            [0, 0]
+        };
+        let wanted = (!states.is_empty() && self.geography.is_some()).then(|| SurfaceKey {
+            generation: self.generation,
+            grid,
+            known: states.iter().map(|&state| state != 0).collect(),
+        });
+        if self.wanted == wanted {
+            return if rebind {
+                self.update(true)
+            } else {
+                VarDictionary::new()
+            };
+        }
+        self.shown = self
+            .shown
+            .take()
+            .filter(|(shown, _)| wanted.as_ref().is_some_and(|key| shown.can_show_in(key)));
+        self.queued_ground = wanted.as_ref().and_then(|key| {
+            let ready = self.shown.as_ref().is_some_and(|(shown, _)| shown == key);
+            let underway = self
+                .running
+                .as_ref()
+                .is_some_and(|(running, _)| running == key);
+            (!ready && !underway).then(|| ground.to_vec())
+        });
+        self.wanted = wanted;
+        self.start();
+        self.update(true)
+    }
+
+    fn start(&mut self) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(ground) = self.queued_ground.take() else {
+            return;
+        };
+        let key = self.wanted.as_ref().unwrap().clone();
+        let SurfaceKey {
+            grid, ref known, ..
+        } = key;
+        let known = known.clone();
+        let geography = self.geography.as_ref().unwrap().clone();
+        self.running = Some((
+            key,
+            thread::spawn(move || {
+                let map = geography.map();
+                let summary = map.summary();
+                let width = summary.width as usize;
+                let ids = map.province_ids();
+                let rim = exploration_fog::rim(ids, &known, width);
+                let heights = if grid[0] > 0 {
+                    exploration_fog::relief(ids, &known, width, grid[0], &ground)
+                } else {
+                    Vec::new()
+                };
+                ([summary.width, summary.height], rim, heights)
+            }),
+        ));
+    }
+
+    fn poll(&mut self) -> VarDictionary {
+        let Some((key, job)) = self.running.take_if(|(_, job)| job.is_finished()) else {
+            return VarDictionary::new();
+        };
+        let mut changed = false;
+        if self.wanted.as_ref() == Some(&key)
+            && let Ok((dimensions, rim, heights)) = job.join()
+            && let Some(image) = Image::create_from_data(
+                dimensions[0] as i32,
+                dimensions[1] as i32,
+                false,
+                Format::R8,
+                &PackedByteArray::from(rim.as_slice()),
+            )
+            && let Some(texture) = ImageTexture::create_from_image(&image)
+        {
+            let mut surface = VarDictionary::new();
+            surface.set("rim", &texture);
+            surface.set("heights", &PackedFloat32Array::from(heights.as_slice()));
+            self.shown = Some((key, surface));
+            changed = true;
+        }
+        self.start();
+        self.update(changed)
+    }
+
+    fn update(&self, include_surface: bool) -> VarDictionary {
+        let mut update = VarDictionary::new();
+        update.set("pending", self.running.is_some());
+        if include_surface {
+            update.set(
+                "surface",
+                &self
+                    .shown
+                    .as_ref()
+                    .map_or_else(VarDictionary::new, |(_, surface)| surface.clone()),
+            );
+        }
+        update
+    }
 }
 
 /// Pure-Rust diff for the small set of army marker data needed by the map.
@@ -118,9 +285,9 @@ pub(crate) struct ArmyMarkerDiff {
     pub removed: Vec<u32>,
 }
 
-pub(crate) fn diff_army_markers(
-    previous: &mut BTreeMap<u32, u64>,
-    current: &[(u32, u64)],
+pub(crate) fn diff_army_markers<T: Copy + PartialEq>(
+    previous: &mut BTreeMap<u32, T>,
+    current: &[(u32, T)],
     forced: &BTreeSet<u32>,
 ) -> ArmyMarkerDiff {
     let current_ids: BTreeSet<u32> = current.iter().map(|(id, _)| *id).collect();

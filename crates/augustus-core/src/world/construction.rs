@@ -5,8 +5,8 @@ use crate::DirtyDomains as D;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    BuildingDefinition, Construction, ConstructionError, ConstructionQuote, GameDate,
-    ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierScope, ModifierSource,
+    BuildingDefinition, Construction, ConstructionError, ConstructionQuote, ConstructionRules,
+    GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierScope, ModifierSource,
     ModifierValue, Money, Province, ProvinceKind,
 };
 
@@ -15,6 +15,92 @@ use crate::events::{EventKind, EventSink, emit};
 use super::World;
 
 impl World {
+    pub fn with_construction_rules(mut self, rules: ConstructionRules) -> Self {
+        self.construction_rules = rules;
+        self
+    }
+
+    /// 按槽位顺序返回解锁所需的总发展度；自带槽的门槛为 0。
+    pub fn province_building_slot_requirements(&self, id: u32) -> Vec<i64> {
+        let Some(province) = self.province(id).filter(|p| p.kind == ProvinceKind::Land) else {
+            return Vec::new();
+        };
+        let rules = &self.construction_rules;
+        let base = self.base_building_slots(id, province);
+        (1..=rules.slot_limit)
+            .map(|slot| {
+                let missing = Money::from(slot) - base;
+                if missing <= Money::ZERO {
+                    0
+                } else if rules.slots_per_development > Money::ZERO {
+                    i64::try_from((missing / rules.slots_per_development).ceil())
+                        .unwrap_or(i64::MAX)
+                } else {
+                    0
+                }
+            })
+            .collect()
+    }
+
+    pub fn province_building_slot_capacity(&self, id: u32) -> Option<usize> {
+        let province = self.province(id).filter(|p| p.kind == ProvinceKind::Land)?;
+        Some(self.building_slot_capacity(id, province))
+    }
+
+    fn base_building_slots(&self, id: u32, province: &Province) -> Money {
+        let rules = &self.construction_rules;
+        let terrain = Money::from(province.terrain_building_slots);
+        let climate = if rules.arctic_provinces.contains(&id) {
+            rules.arctic_slots
+        } else {
+            Money::ZERO
+        };
+        let buildings: Money = province
+            .buildings
+            .iter()
+            .filter_map(|building| rules.building_slots.get(building).copied())
+            .sum();
+        let city = if province.owner.is_some() {
+            rules.city_slots
+        } else {
+            Money::ZERO
+        };
+        city + terrain + climate + buildings
+    }
+
+    fn building_slot_capacity(&self, id: u32, province: &Province) -> usize {
+        let rules = &self.construction_rules;
+        let development = Money::from(province.development.total().unwrap_or_default());
+        let slots =
+            self.base_building_slots(id, province) + development * rules.slots_per_development;
+        u32::try_from(
+            slots
+                .floor()
+                .clamp(Money::ZERO, Money::from(rules.slot_limit)),
+        )
+        .expect("bounded building slots") as usize
+    }
+
+    /// 返回此候选建成时实际被替换的现有建筑。未占用的升级链不算替换。
+    pub fn construction_replacement(&self, id: u32, building: &str) -> Option<&str> {
+        let province = self.province(id)?;
+        let completed = self.province_after_building(id, building)?;
+        if !completed.buildings.contains(building) {
+            return None;
+        }
+        province
+            .buildings
+            .iter()
+            .find(|id| !completed.buildings.contains(*id))
+            .map(String::as_str)
+    }
+
+    /// 返回此候选是否已经被该省更高阶的建筑替代。
+    pub fn building_is_obsolete(&self, id: u32, building: &str) -> bool {
+        self.province_after_building(id, building)
+            .is_some_and(|completed| !completed.buildings.contains(building))
+    }
+
     pub fn building_definitions(&self) -> &BTreeMap<String, BuildingDefinition> {
         &self.buildings
     }
@@ -78,7 +164,8 @@ impl World {
     }
 
     pub(super) fn country_tax_modifier(&self, tag: &str) -> ModifierBreakdown {
-        ModifierBreakdown::rate(Money::ZERO, self.stability_tax_permille(tag))
+        self.country_modifier_breakdown(tag, crate::ModifierKey::GlobalTaxModifier)
+            .expect("registered country")
     }
 
     pub(super) fn modified_annual_tax(
@@ -126,8 +213,20 @@ impl World {
         let definition = self
             .buildings
             .get(building)
-            .filter(|definition| definition.constructible)
             .ok_or(ConstructionError::UnavailableBuilding)?;
+        if !definition.constructible {
+            let &(index, level) = self
+                .construction_rules
+                .upgrades
+                .get(building)
+                .ok_or(ConstructionError::UnavailableBuilding)?;
+            if [country.adm_tech, country.dip_tech, country.mil_tech][index].unwrap_or(0) < level {
+                return Err(ConstructionError::Technology {
+                    branch: index,
+                    level,
+                });
+            }
+        }
         let completed = self
             .province_after_building(id, building)
             .expect("validated building and province");
@@ -136,6 +235,11 @@ impl World {
         }
         if province.construction.is_some() {
             return Err(ConstructionError::AlreadyConstructing);
+        }
+        if completed.buildings.len() > province.buildings.len()
+            && completed.buildings.len() > self.building_slot_capacity(id, &completed)
+        {
+            return Err(ConstructionError::NoBuildingSlots);
         }
         let available = country.finances.treasury();
         if available < definition.cost {

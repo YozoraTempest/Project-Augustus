@@ -1,8 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use augustus_core::{ArmyMovement, GameDate, MilitaryRules, UnitKind};
+use augustus_core::{Army, ArmyMovement, GameDate, MilitaryRules, UnitKind, World};
 use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
+
+/// 路段会触发战斗，或在敌方控制的终点停驻时标为进攻；迷雾中的敌军不通过箭头暴露。
+pub(crate) fn attack_legs(state: &World, army: &Army, movement: &ArmyMovement) -> Vec<u8> {
+    let sight = state.player_visibility();
+    let mut flags = vec![0; movement.legs().len()];
+    if army.is_retreating() || army.is_exiled() {
+        return flags;
+    }
+    for (index, leg) in movement
+        .legs()
+        .iter()
+        .enumerate()
+        .skip(movement.leg_index())
+    {
+        let final_leg = index + 1 == movement.legs().len();
+        let control_enemy = final_leg
+            && state
+                .province(leg.to)
+                .and_then(|p| p.controller.as_deref())
+                .is_some_and(|tag| state.at_war(&army.country, tag));
+        let enemy_army = (sight.is_empty() || sight.get(leg.to as usize) == Some(&2))
+            && state.armies().values().any(|other| {
+                other.province == leg.to
+                    && !other.is_retreating()
+                    && !other.is_exiled()
+                    && state.at_war(&army.country, &other.country)
+            });
+        flags[index] = u8::from(control_enemy || enemy_army);
+    }
+    flags
+}
 
 pub(crate) fn details(
     world: &OpeningWorld,
@@ -70,4 +101,35 @@ pub(crate) fn neighbors(world: &OpeningWorld, province: u32) -> Array<VarDiction
         }
     }
     neighbors
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_bridge::tests::{date, world};
+    use serde_json::json;
+
+    #[test]
+    fn only_attacks_the_hostile_stop_and_retreat_stays_non_attack() {
+        let date = date();
+        let mut world = world(3);
+        let march: ArmyMovement = serde_json::from_value(json!({
+            "leg_index": 0,
+            "legs": [
+                {"from": 1, "to": 2, "started_on": date, "arrives_on": date.checked_add_days(1).unwrap()},
+                {"from": 2, "to": 3, "started_on": date.checked_add_days(1).unwrap(), "arrives_on": date.checked_add_days(2).unwrap()}
+            ]
+        })).unwrap();
+        let army = |retreating| -> Army {
+            serde_json::from_value(json!({
+                "id": 1, "country": "BBB", "province": 1,
+                "regiments": [], "retreating": retreating
+            }))
+            .unwrap()
+        };
+        assert_eq!(attack_legs(&world, &army(false), &march), [0, 0]);
+        world.declare_war("BBB", "AAA", date).unwrap();
+        assert_eq!(attack_legs(&world, &army(false), &march), [0, 1]);
+        assert_eq!(attack_legs(&world, &army(true), &march), [0, 0]);
+    }
 }

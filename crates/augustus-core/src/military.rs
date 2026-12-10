@@ -6,6 +6,7 @@ use rust_decimal::RoundingStrategy;
 use serde::{Deserialize, Serialize};
 
 use crate::combat::{CombatRules, RandomStream, UNSET_MORALE, UnitPips};
+use crate::world::snapshot::Shared;
 use crate::{ArmyMovement, GameDate, ManpowerRules, Money};
 
 /// 一个满编团的兵力；军队可以持有多个团，编组与兵种分别保存。
@@ -203,7 +204,7 @@ impl Recruitment {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct MilitaryRules {
     pub infantry_cost: Money,
     pub cavalry_cost: Money,
@@ -350,17 +351,17 @@ pub(crate) struct ArmyPlan {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MilitaryState {
-    pub(crate) armies: BTreeMap<u32, Army>,
+    pub(crate) armies: Shared<BTreeMap<u32, Army>>,
     // 每个省份按完成顺序保存订单。第 9 版之前每个省份只有一个对象，读取时视为仅含队首的队列。
     #[serde(deserialize_with = "deserialize_recruitments")]
-    pub(crate) recruitments: BTreeMap<u32, Vec<Recruitment>>,
+    pub(crate) recruitments: Shared<BTreeMap<u32, Vec<Recruitment>>>,
     pub(crate) next_army_id: u32,
     /// 进行中的战斗。旧档没有战斗，读入后为空。
     #[serde(default)]
-    pub(crate) battles: BTreeMap<u32, crate::Battle>,
+    pub(crate) battles: Shared<BTreeMap<u32, crate::Battle>>,
     /// 每个省份保留最近一场已结束的战斗，供界面和读档后续算查询。
     #[serde(default)]
-    pub(crate) battle_reports: BTreeMap<u32, crate::BattleReport>,
+    pub(crate) battle_reports: Shared<BTreeMap<u32, crate::BattleReport>>,
     #[serde(default = "default_next_battle_id")]
     pub(crate) next_battle_id: u32,
     /// 骰子和退路加分共用一条可续算的序列。旧档从固定起点重新开始，不重掷已经保存的骰子。
@@ -371,21 +372,21 @@ pub struct MilitaryState {
     pub(crate) siege_random: RandomStream,
     /// 非玩家交战国的跨日任务。决策日志本身不进存档。
     #[serde(default)]
-    pub(crate) war_plans: BTreeMap<u32, ArmyPlan>,
+    pub(crate) war_plans: Shared<BTreeMap<u32, ArmyPlan>>,
 }
 
 impl Default for MilitaryState {
     fn default() -> Self {
         Self {
-            armies: BTreeMap::new(),
-            recruitments: BTreeMap::new(),
+            armies: Shared::default(),
+            recruitments: Shared::default(),
             next_army_id: 1,
-            battles: BTreeMap::new(),
-            battle_reports: BTreeMap::new(),
+            battles: Shared::default(),
+            battle_reports: Shared::default(),
             next_battle_id: default_next_battle_id(),
             random: RandomStream::default(),
             siege_random: RandomStream::default(),
-            war_plans: BTreeMap::new(),
+            war_plans: Shared::default(),
         }
     }
 }
@@ -429,7 +430,7 @@ pub enum RecruitmentError {
 
 fn deserialize_recruitments<'de, D>(
     deserializer: D,
-) -> Result<BTreeMap<u32, Vec<Recruitment>>, D::Error>
+) -> Result<Shared<BTreeMap<u32, Vec<Recruitment>>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -451,7 +452,8 @@ where
                 },
             )
         })
-        .collect())
+        .collect::<BTreeMap<_, _>>()
+        .into())
 }
 
 impl RecruitmentError {

@@ -3,12 +3,14 @@
 //! 将 EU4 的国家定义、地理分类和省份历史组合为固定日期的开局。
 
 mod buildings;
+mod colonial_goods;
 mod combat;
 mod countries;
 mod diplomacy;
 mod economy;
 mod forcelimit;
 mod geography;
+mod government_names;
 mod great_projects;
 mod history;
 mod ideas;
@@ -16,9 +18,11 @@ mod manpower;
 mod military;
 mod navigation;
 mod prices;
+mod province_view;
 mod religions;
 mod technologies;
 mod terrain;
+pub use terrain::TerrainLayers;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -31,13 +35,14 @@ use jomini::common::{Date, PdsDate};
 use crate::{
     Error,
     content::{ContentRoot, ContentStack},
-    interface::InterfaceSource,
+    interface::load_localisation_from_stack,
     map::ProvinceMap,
 };
 
-pub use terrain::TerrainLayers;
-
 pub const START_DATE: &str = "1444.11.11";
+
+/// 政治地图的两格颜色：所有者底色、占领者条纹色。条纹色的 alpha 为零时不绘制。
+pub type ProvincePigments = [[u8; 4]; 2];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiplomaticTie {
@@ -61,21 +66,30 @@ pub struct NationalIdeaEffect {
 pub struct CountryPresentation {
     pub dynasty: Option<String>,
     pub government: Option<String>,
+    pub government_rank: Option<u8>,
     pub government_reforms: Vec<String>,
     pub diplomacy: Vec<DiplomaticTie>,
 }
 
 #[derive(Debug)]
 pub struct ScenarioGeography {
+    province_view: province_view::Catalog,
+    colonial_goods: colonial_goods::Catalog,
+    terrain_names: BTreeMap<u32, String>,
     map: ProvinceMap,
     timeline: history::PoliticalTimeline,
     country_defs: countries::CountryDefinitions,
-    provinces: BTreeMap<u32, Province>,
     wasteland_neighbors: BTreeMap<u32, Vec<u32>>,
+    provinces: BTreeMap<u32, Province>,
     names: BTreeMap<String, String>,
 }
 
 impl ScenarioGeography {
+    /// 借用共享的省份地图，供后台生成地图显示数据。
+    pub fn map(&self) -> &ProvinceMap {
+        &self.map
+    }
+
     pub fn ink_paths(&self, owners: Option<&[u32]>) -> Vec<crate::map::InkPath> {
         self.ink_paths_near(owners, &BTreeMap::new())
     }
@@ -143,8 +157,23 @@ impl ScenarioGeography {
     }
 }
 
-#[derive(Debug)]
+/// 书签日期上生效的原住民、待解锁商品和常驻省份修正，仅供展示。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColonyHistory {
+    /// 原版脚本以百人为单位；界面人数是此值乘一百。
+    pub native_size: Option<u32>,
+    pub native_aggressiveness: Option<u32>,
+    pub native_ferocity: Option<u32>,
+    pub latent_trade_goods: Vec<String>,
+    is_city: Option<bool>,
+    modifiers: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct OpeningWorld {
+    province_projects: BTreeMap<u32, Vec<(String, u32)>>,
+    colony_histories: BTreeMap<u32, ColonyHistory>,
+    capital_history: history::CapitalHistory,
     geography: std::sync::Arc<ScenarioGeography>,
     opening_date: GameDate,
     state: World,
@@ -152,6 +181,7 @@ pub struct OpeningWorld {
     country_colors: BTreeMap<String, [u8; 3]>,
     country_history_conflicts: BTreeSet<String>,
     country_presentations: BTreeMap<String, CountryPresentation>,
+    country_rank_names: BTreeMap<String, String>,
     religion_icons: BTreeMap<String, u32>,
     /// 顾问池。没有在职顾问，右栏不画。
     advisors: history::AdvisorBook,
@@ -176,22 +206,20 @@ impl OpeningWorld {
     }
 
     pub fn load_from_stack(stack: &ContentStack) -> Result<Self, Error> {
-        Self::load_stack_at(stack, START_DATE)
+        Self::load_with_terrain(stack, START_DATE, None).map(|(world, _)| world)
     }
 
     /// 从指定目录读取该历史日期的世界。
     pub fn load_at(game_dir: impl AsRef<Path>, date: &str) -> Result<Self, Error> {
-        Self::load_stack_at(
+        Self::load_with_terrain(
             &ContentStack::single_base(game_dir.as_ref().to_path_buf()),
             date,
+            None,
         )
+        .map(|(world, _)| world)
     }
 
-    fn load_stack_at(stack: &ContentStack, date: &str) -> Result<Self, Error> {
-        Self::load_with_terrain(stack, date, None).map(|(world, _)| world)
-    }
-
-    /// 解析场景并将已经读取的地形图层交给渲染端。
+    /// 按内容栈和日期组装世界，同时移交已解码的地表索引图；提供缓存目录时复用静态省份接壤表。
     pub fn load_with_terrain(
         stack: &ContentStack,
         date: &str,
@@ -204,7 +232,8 @@ impl OpeningWorld {
             .iter()
             .map(|&id| (id, Province::new(ProvinceKind::Land)))
             .collect();
-        map.regions = geography::apply(&content, &mut provinces)?;
+        let (regions, attributes) = geography::apply(&content, &mut provinces)?;
+        map.regions = regions;
         let mut water =
             vec![false; map.defined_province_ids().last().copied().unwrap_or(0) as usize + 1];
         for (&id, province) in &provinces {
@@ -225,41 +254,49 @@ impl OpeningWorld {
                 }
             }
         }
-        let (layers, names, country_defs, mut history_files) = std::thread::scope(|scope| {
-            let definitions = scope.spawn(|| {
-                let names = InterfaceSource::open(content.path())
-                    .load_localisation()?
-                    .values;
-                Ok::<_, Error>((names, countries::load(&content)?))
-            });
-            let province_files = scope.spawn(|| history::ProvinceFiles::read(&content));
-            let layers = terrain::apply(&content, &map, &mut provinces);
-            let definitions = definitions.join().expect("country definitions worker");
-            let province_files = province_files.join().expect("province history worker");
-            let layers = layers?;
-            let (names, country_defs) = definitions?;
-            Ok::<_, Error>((layers, names, country_defs, province_files?))
-        })?;
-        let max_id = map.defined_province_ids().last().copied().unwrap_or(0);
-        let (timeline, histories) = history::PoliticalTimeline::build(
-            history_files.parse(max_id),
+        let (names, (country_defs, units), files, read_status, mut layers) =
+            std::thread::scope(|scope| {
+                let definitions = scope.spawn(|| countries::load(&content));
+                let history = scope.spawn(|| {
+                    let paths = content.text_files("history/provinces")?;
+                    let mut files = Vec::with_capacity(paths.len());
+                    let status = paths.into_iter().try_for_each(|path| {
+                        files.push(content.read(path)?);
+                        Ok::<_, Error>(())
+                    });
+                    Ok::<_, Error>((files, status))
+                });
+                let names = scope.spawn(|| load_localisation_from_stack(stack));
+                let layers = terrain::apply(&content, &map, &mut provinces)?;
+                let names = names.join().expect("localisation worker")?.values;
+                let definitions = definitions.join().expect("country definitions worker")?;
+                let (files, status) = history.join().expect("province files worker")?;
+                Ok::<_, Error>((names, definitions, files, status, layers))
+            })?;
+        let (timeline, parsed) = history::PoliticalTimeline::read(
+            &files,
             &country_defs.colors,
-            max_id,
+            map.defined_province_ids().last().copied().unwrap_or(0),
+            read_status,
         )?;
-        Self::assemble(
-            &content,
+        let world = Self::assemble(
+            stack,
             std::sync::Arc::new(ScenarioGeography {
+                province_view: province_view::Catalog::load(&content, stack, attributes)?,
+                colonial_goods: colonial_goods::Catalog::load(&content, &map)?,
+                terrain_names: std::mem::take(&mut layers.names),
                 map,
                 provinces,
-                wasteland_neighbors,
                 names,
                 timeline,
+                wasteland_neighbors,
                 country_defs,
             }),
             date,
-            Some(&histories),
-        )
-        .map(|world| (world, layers))
+            Some(&parsed),
+            Some(units),
+        )?;
+        Ok((world, layers))
     }
 
     /// 同一安装的书签共享地表、地理类型、省份编号与本地化文本。
@@ -272,19 +309,15 @@ impl OpeningWorld {
         geography: std::sync::Arc<ScenarioGeography>,
         date: &str,
     ) -> Result<Self, Error> {
-        Self::assemble(
-            &ContentRoot::from_stack(stack.clone()),
-            geography,
-            date,
-            None,
-        )
+        Self::assemble(stack, geography, date, None, None)
     }
 
     fn assemble(
-        content: &ContentRoot,
+        stack: &ContentStack,
         geography: std::sync::Arc<ScenarioGeography>,
         date: &str,
-        histories: Option<&[history::ProvinceHistory<'_>]>,
+        prepared: Option<&[history::ParsedProvince<'_>]>,
+        units: Option<Result<countries::HistoricalUnits, Error>>,
     ) -> Result<Self, Error> {
         let at = Date::parse(date).map_err(|_| Error::invalid("opening date", date))?;
         let opening_date = GameDate::new(at.year(), at.month(), at.day())
@@ -292,43 +325,62 @@ impl OpeningWorld {
         if at < Date::from_ymd(1444, 11, 11) || at >= Date::from_ymd(1821, 1, 2) {
             return Err(Error::invalid("opening date", date));
         }
+        let content = ContentRoot::from_stack(stack.clone());
         let map = &geography.map;
         let mut countries = geography.country_defs.clone();
-        // 两个读取线程与调用线程各自处理独立输入，按原次序取用结果。
-        let (definitions, country_history, religion_icons, advisors) =
-            std::thread::scope(|scope| {
-                let definitions =
-                    scope.spawn(|| (buildings::load(content), great_projects::load(content, at)));
-                let people =
-                    scope.spawn(|| (religions::load(content), history::load_advisors(content)));
-                let country_history = history::apply_countries(content, at, &mut countries.states);
-                let (religion_icons, advisors) =
-                    people.join().expect("religion and advisor worker");
-                (
-                    definitions.join().expect("building definitions worker"),
-                    country_history,
-                    religion_icons,
-                    advisors,
-                )
+        let (
+            buildings,
+            mut construction_rules,
+            monument_garrisons,
+            country_history,
+            religions,
+            advisors,
+        ) = std::thread::scope(|scope| {
+            let buildings = scope.spawn(|| {
+                let mut rules = buildings::slot_rules(&content)?;
+                let definitions = buildings::load(&content, &mut rules.building_slots)?;
+                Ok::<_, Error>((definitions, rules))
             });
-        let buildings = definitions.0?;
-        let monument_garrisons = definitions.1?;
-        let country_history = country_history?;
-        let religion_icons = religion_icons?;
+            let monuments = scope.spawn(|| great_projects::load(&content, at));
+            let people =
+                scope.spawn(|| (religions::load(&content), history::load_advisors(&content)));
+            let histories = history::apply_countries(&content, at, &mut countries.states);
+            let (definitions, rules) = buildings.join().expect("buildings worker")?;
+            let (religions, advisors) = people.join().expect("religion and advisor worker");
+            Ok::<_, Error>((
+                definitions,
+                rules,
+                monuments.join().expect("great projects worker")?,
+                histories?,
+                religions?,
+                advisors,
+            ))
+        })?;
         let mut provinces = geography.provinces.clone();
-        let national_ideas = ideas::load(content, &countries.states, &country_history)?;
+        let national_ideas = ideas::load(
+            &content,
+            &countries.states,
+            &country_history,
+            &geography.province_view.cultures,
+        )?;
+        let country_rank_names = government_names::load(
+            &content,
+            &countries.states,
+            &country_history,
+            &geography.province_view.cultures,
+        )?;
         let country_history_conflicts = country_history.conflicts;
         let mut country_presentations = country_history.presentations;
         let diplomacy = diplomacy::apply(
-            content,
+            &content,
             at,
             &countries.states,
             &mut country_presentations,
             &geography.names,
         )?;
         let histories = history::apply_provinces(
-            content,
-            histories,
+            &content,
+            prepared,
             at,
             &countries.colors,
             &mut provinces,
@@ -339,7 +391,7 @@ impl OpeningWorld {
             if provinces
                 .get(id)
                 .is_some_and(|province| province.kind == ProvinceKind::Land)
-                && !histories.contains(id)
+                && !histories.loaded.contains(id)
             {
                 return Err(Error::invalid(
                     content.path().join("history/provinces"),
@@ -348,11 +400,28 @@ impl OpeningWorld {
             }
         }
         // 旧档没有分国配置，统一兵种仍取法国历史，只填 MilitaryRules。各国开局不读它。
-        let historical = countries::all_historical_units(content)?;
+        let historical = units.unwrap_or_else(|| countries::all_historical_units(&content))?;
         let (legacy_group, legacy_units) = france_legacy(&country_history.groups, &historical)?;
-        let military_rules = military::load(content, &legacy_group, legacy_units)?;
-        let opening_military = combat::OpeningMilitary::load(content)?;
-        let tech_tables = technologies::load(content, at.year())?;
+        let military_rules = military::load(&content, &legacy_group, legacy_units)?;
+        let opening_military = combat::OpeningMilitary::load(&content)?;
+        let tech_tables = technologies::load(&content, at.year())?;
+        for building in buildings.values() {
+            let mut predecessor = building.replaces.as_deref();
+            for _ in 0..buildings.len() {
+                let Some(previous) = predecessor.and_then(|id| buildings.get(id)) else {
+                    break;
+                };
+                if previous.constructible {
+                    if let Some(unlock) = tech_tables.building_unlock(&building.id) {
+                        construction_rules
+                            .upgrades
+                            .insert(building.id.clone(), unlock);
+                    }
+                    break;
+                }
+                predecessor = previous.replaces.as_deref();
+            }
+        }
         let advisors = advisors?;
         assign_opening_military(
             &opening_military,
@@ -362,6 +431,16 @@ impl OpeningWorld {
             &provinces,
             &mut countries.states,
         )?;
+        let mut economy_rules = economy::load(&content)?;
+        economy::load_country_income(
+            &mut economy_rules,
+            &content,
+            &tech_tables,
+            &countries.states,
+            &country_presentations,
+            &national_ideas,
+            &religions.income,
+        )?;
         let connections = navigation::connections(map, &provinces);
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
@@ -370,31 +449,44 @@ impl OpeningWorld {
             buildings.into_values(),
             military_rules,
             connections,
-            monument_garrisons,
+            monument_garrisons.garrisons,
         )
         .map_err(|error| Error::invalid(content.path(), error.to_string()))?
-        .with_economy_rules(economy::load(content)?)
+        .with_economy_rules(economy_rules)
+        .with_construction_rules(construction_rules)
         .with_diplomacy(diplomacy)
-        .with_province_regions(map.regions.province_regions());
+        .with_province_regions(map.regions.province_regions())
+        .with_visibility_geography(
+            map.contacts().iter().copied(),
+            histories.discoveries,
+            &geography.province_view.geography.mainland_seeds,
+        );
         // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();
         Ok(Self {
+            province_projects: monument_garrisons.sites,
+            colony_histories: histories.colonies,
+            capital_history: country_history.capitals,
             opening_date,
             geography,
             state,
             country_colors: countries.colors,
             country_history_conflicts,
             country_presentations,
-            religion_icons,
+            country_rank_names,
+            religion_icons: religions.icons,
             advisors,
             national_ideas,
             technology_groups: tech_tables.group_order().to_vec(),
         })
     }
 
-    /// 按省 ID 填充当日所有者和政治色；首项为地图背景，国家编号顺序同国家定义。
-    pub fn political_preview(&self, date: &str) -> Result<(Vec<u32>, Vec<[u8; 4]>), Error> {
+    /// 按省 ID 填充当日所有者、底色和占领色；首项为地图背景，国家编号顺序同国家定义。
+    pub fn political_preview(
+        &self,
+        date: &str,
+    ) -> Result<(Vec<u32>, Vec<ProvincePigments>), Error> {
         let at = Date::parse(date).map_err(|_| Error::invalid("opening date", date))?;
         let n = self
             .map()
@@ -404,26 +496,11 @@ impl OpeningWorld {
             .unwrap_or(0) as usize
             + 1;
         let mut owners = vec![0; n];
-        let mut colors = vec![[15, 20, 26, 255]; n];
+        let mut colors = vec![province_pigments(None, [0; 3], None); n];
         for (&id, p) in &self.geography.provinces {
-            let (owner, land) = self.geography.timeline.sample(id as usize, at);
+            let (owner, land, occupation) = self.geography.timeline.sample(id as usize, at);
             owners[id as usize] = owner;
-            let rgb = match p.kind {
-                ProvinceKind::Sea => [48, 78, 108],
-                ProvinceKind::Lake => [63, 98, 130],
-                ProvinceKind::Wasteland => [83, 80, 72],
-                ProvinceKind::Land => land,
-            };
-            colors[id as usize] = [
-                rgb[0],
-                rgb[1],
-                rgb[2],
-                match p.kind {
-                    ProvinceKind::Sea | ProvinceKind::Lake => 0,
-                    ProvinceKind::Wasteland => 254,
-                    ProvinceKind::Land => 255,
-                },
-            ];
+            colors[id as usize] = province_pigments(Some(p.kind), land, occupation);
         }
         Ok((owners, colors))
     }
@@ -440,6 +517,29 @@ impl OpeningWorld {
             .collect()
     }
 
+    /// 从当日国家历史取首都；多份历史只采用该日一致的省号。
+    pub fn label_capitals(&self, date: &str, owners: &[u32]) -> BTreeMap<u32, u32> {
+        let Ok(at) = Date::parse(date) else {
+            return BTreeMap::new();
+        };
+        self.geography
+            .timeline
+            .tags
+            .iter()
+            .enumerate()
+            .filter_map(|(id, tag)| {
+                let mut files = self.capital_history.get(tag)?.iter().map(|seats| {
+                    let end = seats.partition_point(|(day, _)| day.is_none_or(|day| day <= at));
+                    end.checked_sub(1).map(|i| seats[i].1)
+                });
+                let seat = files.next()??;
+                (owners.get(seat as usize) == Some(&(id as u32))
+                    && files.all(|other| other == Some(seat)))
+                .then_some((id as u32, seat))
+            })
+            .collect()
+    }
+
     pub fn historical_tag(&self, render_id: u32) -> &str {
         self.geography
             .timeline
@@ -447,6 +547,7 @@ impl OpeningWorld {
             .get(render_id as usize)
             .map_or("", String::as_str)
     }
+
     pub fn map(&self) -> &ProvinceMap {
         &self.geography.map
     }
@@ -463,6 +564,10 @@ impl OpeningWorld {
         self.country_presentations.get(tag)
     }
 
+    pub fn country_rank_name(&self, tag: &str) -> Option<&str> {
+        self.loaded_text(self.country_rank_names.get(tag)?)
+    }
+
     pub fn start_date(&self) -> GameDate {
         self.opening_date
     }
@@ -476,6 +581,18 @@ impl OpeningWorld {
         self.national_ideas.get(tag).map(|ideas| ideas.id.as_str())
     }
 
+    pub fn national_idea_effect_lines(&self, tag: &str) -> Vec<Vec<String>> {
+        self.national_idea_effects(tag)
+            .into_iter()
+            .map(|idea| {
+                idea.into_iter()
+                    .map(|effect| format!("{}: {}", effect.name, effect.value))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// 按理念顺序返回修正名称、带单位的数值和利弊方向（1、0、-1）。
     pub fn national_idea_effects(&self, tag: &str) -> Vec<Vec<NationalIdeaEffect>> {
         let Some(group) = self.national_ideas.get(tag) else {
             return Vec::new();
@@ -490,27 +607,6 @@ impl OpeningWorld {
                         name: self.modifier_name(&modifier.key),
                         value: modifier.value_text(),
                         benefit: modifier.benefit(),
-                    })
-                    .collect()
-            })
-            .collect()
-    }
-    pub fn national_idea_effect_lines(&self, tag: &str) -> Vec<Vec<String>> {
-        let Some(group) = self.national_ideas.get(tag) else {
-            return Vec::new();
-        };
-        group
-            .ideas
-            .iter()
-            .map(|idea| {
-                idea.modifiers
-                    .iter()
-                    .map(|modifier| {
-                        format!(
-                            "{}: {}",
-                            self.modifier_name(&modifier.key),
-                            modifier.value_text()
-                        )
                     })
                     .collect()
             })
@@ -540,6 +636,91 @@ impl OpeningWorld {
             .get(tag)
             .map(|ideas| ideas.ideas.iter().map(|idea| idea.id.as_str()).collect())
             .unwrap_or_default()
+    }
+
+    pub fn province_landscape(&self, id: u32) -> (Option<&str>, Option<&str>, Option<&str>) {
+        let (area, region) = self.map().regions.province_keys(id);
+        (
+            self.geography.terrain_names.get(&id).map(String::as_str),
+            area,
+            region,
+        )
+    }
+
+    /// 按省份编号查所属地区的全部省份；无地区时返回空列表。
+    pub fn area_members(&self, id: u32) -> &[u32] {
+        self.map().regions.area_members(id)
+    }
+
+    /// 从当前内容栈的商品键取得原版图集帧号；未定义商品没有图标。
+    pub fn trade_good_frame(&self, key: &str) -> Option<u32> {
+        self.geography.colonial_goods.frames.get(key).copied()
+    }
+
+    /// 返回未指定殖民者时编号 `id` 的候选商品及百分比，按概率从高到低排列。
+    pub fn colonial_trade_good_chances(&self, id: u32) -> Vec<(&str, f64)> {
+        self.geography.colonial_goods.chances(self, id)
+    }
+
+    pub fn province_projects(&self, id: u32) -> &[(String, u32)] {
+        self.province_projects
+            .get(&id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// 指定编号的殖民史；未写过相关字段时返回 None。
+    pub fn colony_history(&self, id: u32) -> Option<&ColonyHistory> {
+        self.colony_histories.get(&id)
+    }
+
+    /// 未殖民陆地返回 Some(false)，已归属但历史明示尚未建成的殖民地返回 Some(true)。
+    /// 已建成的国土、非陆地和无效编号返回 None。
+    pub fn colony_status(&self, id: u32) -> Option<bool> {
+        let province = self.state.province(id)?;
+        if province.kind != ProvinceKind::Land {
+            return None;
+        }
+        if province.owner.is_none() {
+            return Some(false);
+        }
+        self.colony_history(id)
+            .is_some_and(|history| history.is_city == Some(false))
+            .then_some(true)
+    }
+
+    /// 指定省份所属的原版殖民区域键；区域外没有键。
+    pub fn colonial_region(&self, id: u32) -> Option<&str> {
+        self.geography
+            .province_view
+            .colonial_regions
+            .get(&id)
+            .map(String::as_str)
+    }
+
+    /// 指定省份所属的原版大陆键；未列入大陆脚本时没有键。
+    pub fn province_continent(&self, id: u32) -> Option<&str> {
+        self.geography
+            .province_view
+            .geography
+            .continents
+            .get(&id)
+            .map(String::as_str)
+    }
+
+    /// 指定省份的常驻修正和地理气候；每项附带原版图标基名（若定义了 picture）。
+    pub fn colony_modifiers(&self, id: u32) -> impl Iterator<Item = (&str, Option<&str>)> {
+        let catalog = &self.geography.province_view;
+        self.colony_history(id)
+            .into_iter()
+            .flat_map(|history| &history.modifiers)
+            .chain(catalog.geography.climates.get(&id))
+            .map(|key| {
+                (
+                    key.as_str(),
+                    catalog.modifier_pictures.get(key).map(String::as_str),
+                )
+            })
     }
 
     pub fn religion_icon(&self, religion: &str) -> Option<u32> {
@@ -590,13 +771,20 @@ impl OpeningWorld {
             .unwrap_or_else(|| id.to_owned())
     }
 
+    /// 根据当前拥有者查询省名；无专名时使用该省的本地化名称。
     pub fn province_name(&self, id: u32) -> String {
-        self.geography
-            .names
-            .get(&format!("PROV{id}"))
-            .cloned()
-            .or_else(|| self.geography.map.definition_name(id).map(str::to_owned))
-            .unwrap_or_else(|| format!("#{id}"))
+        self.state
+            .province_owner(id)
+            .and_then(|owner| self.geography.province_view.name(owner, id))
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.geography.province_name(id))
+    }
+
+    /// 返回指定国家政体在州窗口中使用的帕夏、耶尼切里入口；无对应改革时两者都隐藏。
+    pub fn state_view_actions(&self, tag: &str) -> (bool, bool) {
+        self.country_presentation(tag).map_or((false, false), |p| {
+            self.geography.province_view.actions(&p.government_reforms)
+        })
     }
 
     pub fn country_color(&self, tag: &str) -> Option<[u8; 3]> {
@@ -616,7 +804,7 @@ impl OpeningWorld {
             fort_level: 0,
         };
         for id in self.geography.map.mapped_province_ids() {
-            let province = &self.state.provinces()[id];
+            let province = self.state.province(*id).expect("mapped province");
             if province.owner.as_deref() == Some(tag) {
                 summary.provinces += 1;
                 summary.development = summary
@@ -641,23 +829,55 @@ impl OpeningWorld {
             .len()
     }
 
-    /// 政治地图填色使用控制者；没有控制者时用所有者。未绘制位置使用背景色。
-    /// 国家边界和选中纹理仍使用所有者。
-    pub fn province_color(&self, id: u32) -> [u8; 3] {
+    /// 返回省份的政治底色及占领条纹色。只有陆地被另一个国家控制时才绘制条纹。
+    pub fn province_colors(&self, id: u32) -> ProvincePigments {
         let Some(province) = self.state.province(id) else {
-            return [15, 20, 26];
+            return province_pigments(None, [0; 3], None);
         };
-        match province.kind {
-            ProvinceKind::Sea => [48, 78, 108],
-            ProvinceKind::Lake => [63, 98, 130],
-            ProvinceKind::Wasteland => [83, 80, 72],
-            ProvinceKind::Land => {
-                let tag = province.controller.as_deref().or(province.owner.as_deref());
-                tag.and_then(|tag| self.country_colors.get(tag).copied())
-                    .unwrap_or([170, 164, 145])
+        let color = |tag| self.country_color(tag).unwrap_or([170, 164, 145]);
+        let owner = province.owner.as_deref();
+        let occupation = province
+            .controller
+            .as_deref()
+            .filter(|&tag| owner.is_some() && Some(tag) != owner)
+            .map(color);
+        province_pigments(
+            Some(province.kind),
+            owner.map_or([170, 164, 145], color),
+            occupation,
+        )
+    }
+}
+
+fn province_pigments(
+    kind: Option<ProvinceKind>,
+    land: [u8; 3],
+    occupation: Option<[u8; 3]>,
+) -> ProvincePigments {
+    match kind {
+        None => [[15, 20, 26, 255], [0; 4]],
+        Some(ProvinceKind::Sea) => [[48, 78, 108, 0], [0; 4]],
+        Some(ProvinceKind::Lake) => [[63, 98, 130, 0], [0; 4]],
+        Some(ProvinceKind::Wasteland) => [[83, 80, 72, 254], [0; 4]],
+        Some(ProvinceKind::Land) => [
+            [land[0], land[1], land[2], 255],
+            occupation.map_or([0; 4], |[r, g, b]| [r, g, b, 255]),
+        ],
+    }
+}
+
+fn strict_majority<T: Copy + Ord>(land: &[u32], owner: impl Fn(u32) -> Option<T>) -> Option<T> {
+    let mut votes = BTreeMap::<T, usize>::new();
+    for &id in land {
+        if let Some(tag) = owner(id) {
+            let count = votes.entry(tag).or_default();
+            *count += 1;
+            if *count > land.len() / 2 {
+                return Some(tag);
             }
         }
     }
+    None
 }
 
 /// 只给旧档保留的统一兵种。新开局的国家各自使用自己的科技组和兵种组。
@@ -734,20 +954,6 @@ fn assign_opening_military(
     Ok(())
 }
 
-fn strict_majority<T: Copy + Ord>(land: &[u32], owner: impl Fn(u32) -> Option<T>) -> Option<T> {
-    let mut votes = BTreeMap::<T, usize>::new();
-    for &id in land {
-        if let Some(tag) = owner(id) {
-            let count = votes.entry(tag).or_default();
-            *count += 1;
-            if *count > land.len() / 2 {
-                return Some(tag);
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use std::{collections::BTreeSet, time::Duration};
@@ -757,7 +963,139 @@ mod tests {
         UnitKind, World,
     };
 
-    use super::OpeningWorld;
+    use super::{ContentStack, OpeningWorld};
+
+    #[test]
+    #[ignore = "需要本机 EU4 目录，设置 AUGUSTUS_EU4_DIR"]
+    fn vanilla_1444_fog_tracks_discoveries_and_real_army_arrivals() {
+        let dir = std::env::var("AUGUSTUS_EU4_DIR").expect("设置 AUGUSTUS_EU4_DIR");
+        let opening = OpeningWorld::load(dir).unwrap();
+        let date = opening.start_date();
+        let mut state = opening.state().clone();
+        assert!(state.player_visibility().is_empty());
+        let mut diplomacy = state.diplomacy().clone();
+        diplomacy.grant_military_access("FRA", "BUR");
+        state = state.with_diplomacy(diplomacy);
+        state.track_player_visibility(Some("FRA"));
+        let initial = state.player_visibility();
+        for (id, expected) in [(183, 2), (236, 1), (1272, 1), (852, 0)] {
+            assert_eq!(initial[id], expected, "{id}");
+        }
+        let coastal_sea = opening
+            .map()
+            .contacts()
+            .iter()
+            .flat_map(|&(a, b)| [(a, b), (b, a)])
+            .find_map(|(land, sea)| {
+                (state.province_owner(land).is_some_and(|c| c.tag() == "FRA")
+                    && state
+                        .province(sea)
+                        .is_some_and(|p| p.kind == ProvinceKind::Sea))
+                .then_some(sea)
+            })
+            .expect("法国拥有与海区接壤的省");
+        assert_eq!(initial[coastal_sea as usize], 2);
+        let (army, home, target, revealed, days) = opening
+            .map()
+            .contacts()
+            .iter()
+            .flat_map(|&(a, b)| [(a, b), (b, a)])
+            .filter(|&(target, revealed)| {
+                state
+                    .province_owner(target)
+                    .is_some_and(|c| c.tag() == "BUR")
+                    && initial[revealed as usize] != 2
+            })
+            .find_map(|(target, revealed)| {
+                state
+                    .armies()
+                    .values()
+                    .filter(|army| army.country == "FRA")
+                    .find_map(|army| {
+                        let route = state.quote_movement("FRA", army.id(), target, date).ok()?;
+                        Some((
+                            army.id(),
+                            army.province,
+                            target,
+                            revealed,
+                            route.days_remaining(date),
+                        ))
+                    })
+            })
+            .expect("军队可到达边境外并获得新视野");
+
+        state.move_army("FRA", army, target, date).unwrap();
+        assert_ne!(state.player_visibility()[revealed as usize], 2);
+        let mut simulation = Simulation::new(date);
+        simulation.advance_days(&mut state, days, None);
+        assert_eq!(state.armies()[&army].province, target);
+        assert_eq!(state.player_visibility()[revealed as usize], 2);
+        let date = simulation.clock().date();
+        let route = state.quote_movement("FRA", army, home, date).unwrap();
+        state.move_army("FRA", army, home, date).unwrap();
+        simulation.advance_days(&mut state, route.days_remaining(date), None);
+        assert_eq!(state.player_visibility()[revealed as usize], 1);
+        let save = SavedGame::capture(&state, &simulation, "FRA");
+        let restored = serde_json::from_slice::<SavedGame>(&serde_json::to_vec(&save).unwrap())
+            .unwrap()
+            .restore(opening.state())
+            .unwrap();
+        assert_eq!(
+            restored.world.player_visibility(),
+            state.player_visibility()
+        );
+        println!(
+            "France: Paris=2, London=1, English Channel=1, coastal sea {coastal_sea}=2, Mexico=0; army {army} marched {home}->{target}, revealing {revealed}; returned and kept it explored."
+        );
+    }
+
+    #[test]
+    fn vanilla_1444_diplomacy_keeps_core_treaties_and_lobby_relations() {
+        let Ok(dir) = std::env::var("AUGUSTUS_EU4_DIR") else {
+            return;
+        };
+        let opening = OpeningWorld::load(dir).unwrap();
+        let state = opening.state();
+        assert!(state.diplomacy().allied("ENG", "POR"));
+        for subject in ["ORL", "AMG", "AUV", "FOI", "BOU"] {
+            let relation = state.diplomacy().subject(subject).unwrap();
+            assert_eq!(relation.overlord, "FRA");
+            assert_eq!(relation.kind, augustus_core::SubjectKind::Vassal);
+        }
+        assert_eq!(state.diplomacy().subject("LOI").unwrap().overlord, "SCO");
+        // The 1444 Auld Alliance is encoded as a French guarantee in vanilla.
+        assert!(!state.diplomacy().allied("FRA", "SCO"));
+        assert!(
+            opening
+                .diplomacy_lines("FRA")
+                .iter()
+                .any(|line| line == "Guaranteeing Scotland")
+        );
+        assert!(state.opinion_milli("TUR", "MAM").unwrap() < 25_000);
+    }
+
+    #[test]
+    fn wasteland_requires_more_than_half_including_unowned_land() {
+        let land = [1, 2, 3, 4, 5];
+        assert_eq!(
+            super::strict_majority(&land, |id| (id < 4).then_some("MOR")),
+            Some("MOR")
+        );
+        assert_eq!(
+            super::strict_majority(&land[..4], |id| (id < 3).then_some("MOR")),
+            None
+        );
+        assert_eq!(
+            super::strict_majority(&land, |id| [
+                Some("ARA"),
+                Some("ARA"),
+                Some("FRA"),
+                Some("NAV"),
+                None
+            ][id as usize - 1]),
+            None
+        );
+    }
 
     #[test]
     fn american_independence_bookmark_starts_with_landed_usa() {
@@ -788,28 +1126,104 @@ mod tests {
     }
 
     #[test]
-    fn vanilla_1444_diplomacy_keeps_core_treaties_and_lobby_relations() {
+    fn vanilla_colonial_orinoco_delta_uses_history_and_geography() {
         let Ok(dir) = std::env::var("AUGUSTUS_EU4_DIR") else {
             return;
         };
-        let opening = OpeningWorld::load(dir).unwrap();
-        let state = opening.state();
-        assert!(state.diplomacy().allied("ENG", "POR"));
-        for subject in ["ORL", "AMG", "AUV", "FOI", "BOU"] {
-            let relation = state.diplomacy().subject(subject).unwrap();
-            assert_eq!(relation.overlord, "FRA");
-            assert_eq!(relation.kind, augustus_core::SubjectKind::Vassal);
-        }
-        assert_eq!(state.diplomacy().subject("LOI").unwrap().overlord, "SCO");
-        // The 1444 Auld Alliance is encoded as a French guarantee in vanilla.
-        assert!(!state.diplomacy().allied("FRA", "SCO"));
+        let opening = OpeningWorld::load(&dir).unwrap();
+        let id = 2803;
+        assert_eq!(opening.colony_status(id), Some(false));
+        let colony = opening.colony_history(id).unwrap();
+        assert_eq!(
+            (
+                colony.native_size,
+                colony.native_aggressiveness,
+                colony.native_ferocity
+            ),
+            (Some(15), Some(2), Some(1))
+        );
+        assert_eq!(opening.colonial_region(id), Some("colonial_colombia"));
+        assert_eq!(opening.province_continent(id), Some("south_america"));
+        assert!(opening.map().has_strait(id));
         assert!(
             opening
-                .diplomacy_lines("FRA")
-                .iter()
-                .any(|line| line == "Guaranteeing Scotland")
+                .colony_modifiers(id)
+                .any(|entry| entry == ("orinoco_estuary_modifier", Some("estuary_icon")))
         );
-        assert!(state.opinion_milli("TUR", "MAM").unwrap() < 25_000);
+        assert!(
+            opening
+                .colony_modifiers(id)
+                .any(|entry| entry == ("tropical", Some("climate_tropical")))
+        );
+        assert_eq!(opening.colony_status(151), None);
+        for kind in [
+            ProvinceKind::Sea,
+            ProvinceKind::Lake,
+            ProvinceKind::Wasteland,
+        ] {
+            let other = opening
+                .map()
+                .mapped_province_ids()
+                .iter()
+                .copied()
+                .find(|&id| opening.state().province(id).unwrap().kind == kind)
+                .unwrap();
+            assert_eq!(opening.colony_status(other), None);
+        }
+        let stack = ContentStack::single_base(dir);
+        let later =
+            OpeningWorld::from_geography(&stack, opening.shared_geography(), "1595.12.21").unwrap();
+        assert_eq!(
+            later
+                .state()
+                .province_owner(id)
+                .map(|country| country.tag()),
+            Some("SPA")
+        );
+        assert_eq!(later.colony_status(id), None);
+    }
+
+    #[test]
+    fn vanilla_country_income_modifiers_follow_tag_and_bookmark() {
+        use augustus_core::ModifierKey::{
+            GlobalTariffs, GlobalTaxModifier, ProductionEfficiency, TradeEfficiency, VassalIncome,
+        };
+
+        let Ok(dir) = std::env::var("AUGUSTUS_EU4_DIR") else {
+            return;
+        };
+        let opening = OpeningWorld::load(&dir).expect("1444 开局");
+        let state = opening.state();
+        let rate = |tag, key| {
+            state
+                .country_modifier_breakdown(tag, key)
+                .unwrap()
+                .permille_total
+        };
+        assert_eq!(rate("TUR", GlobalTaxModifier), 0);
+        assert_eq!(rate("TUR", ProductionEfficiency), 20);
+        assert_eq!(rate("TUR", TradeEfficiency), 20);
+        assert_eq!(rate("TUR", GlobalTariffs), 0);
+        assert_eq!(rate("TUR", VassalIncome), 0);
+        assert_eq!(state.vassal_tribute_rate("TUR"), Some(Money::new(10, 2)));
+        assert_eq!(rate("FRA", VassalIncome), 200);
+        assert_eq!(state.vassal_tribute_rate("FRA"), Some(Money::new(30, 2)));
+        let later = OpeningWorld::load_at(&dir, "1480.1.1").expect("1480 开局");
+        let state = later.state();
+        assert_eq!(
+            state
+                .country_modifier_breakdown("TUR", ProductionEfficiency)
+                .unwrap()
+                .permille_total,
+            40
+        );
+        assert_eq!(
+            state
+                .country_modifier_breakdown("TUR", TradeEfficiency)
+                .unwrap()
+                .permille_total,
+            40
+        );
     }
 
     #[test]
@@ -869,7 +1283,7 @@ mod tests {
         let summary = world.country_summary("TUR").expect("TUR summary");
         assert_eq!(summary.provinces, 41);
         assert_eq!(summary.development, Some(320));
-        assert_eq!(summary.fort_level, 11);
+        assert_eq!(summary.fort_level, 12);
         assert_eq!(
             world
                 .state()
@@ -1203,7 +1617,7 @@ mod tests {
             .and_then(|country| country.capital)
             .expect("法国有首都");
         let level = opening.state().province_fort_level(capital);
-        assert!(level >= 1);
+        assert_eq!(level, 2);
         assert_eq!(opening.state().province_garrison(capital), Some(1_000));
         assert_eq!(opening.state().province_garrison_cap(capital), 1_000);
         assert!(!opening.state().province(capital).unwrap().fort_mothballed);
@@ -1281,7 +1695,7 @@ mod tests {
             .expect("条顿有首都");
         assert_eq!(state.province_garrison(capital), Some(1_150));
         assert_eq!(state.province_garrison_cap(capital), 1_150);
-        assert_eq!(state.siege_required_men(capital), Some(3_000));
+        assert_eq!(state.siege_required_men(capital), Some(6_000));
 
         let france = state
             .country("FRA")

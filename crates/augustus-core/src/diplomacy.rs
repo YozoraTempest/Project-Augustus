@@ -26,6 +26,8 @@ pub enum OpinionModifierKind {
     ImprovedRelations,
     DishonoredCall,
     AggressiveExpansion,
+    Insulted,
+    ScornfullyInsulted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +139,10 @@ pub struct DiplomacyState {
     pub(crate) subjects: BTreeMap<String, SubjectRelation>,
     #[serde(with = "pair_entries")]
     pub(crate) opinions: BTreeMap<Pair, Vec<OpinionModifier>>,
+    #[serde(with = "pair_entries", skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) insult_cbs: BTreeMap<Pair, GameDate>,
+    #[serde(with = "pair_entries", skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) insult_opinion_expirations: BTreeMap<Pair, GameDate>,
     pub(crate) diplomats: BTreeMap<String, DiplomatPool>,
     pub(crate) historical_friends: BTreeSet<Pair>,
     pub(crate) historical_rivals: BTreeSet<Pair>,
@@ -169,6 +175,14 @@ impl DiplomacyState {
             .is_some_and(|claims| claims.contains(&province))
     }
 
+    /// 按省份编号列出持有宣称的国家，只检查已有宣称的国家。
+    pub fn claimants(&self, province: u32) -> impl Iterator<Item = &str> {
+        self.claims
+            .iter()
+            .filter(move |(_, ids)| ids.contains(&province))
+            .map(|(tag, _)| tag.as_str())
+    }
+
     pub fn add_alliance(&mut self, left: &str, right: &str) {
         self.alliances.insert(alliance_key(left, right));
     }
@@ -183,9 +197,32 @@ impl DiplomacyState {
         self.alliances.contains(&alliance_key(left, right))
     }
 
+    pub(crate) fn allies_of<'a>(&'a self, country: &'a str) -> impl Iterator<Item = &'a str> {
+        self.alliances.iter().filter_map(move |(a, b)| {
+            if a == country {
+                Some(b.as_str())
+            } else if b == country {
+                Some(a.as_str())
+            } else {
+                None
+            }
+        })
+    }
+
+    pub fn historical_rival(&self, observer: &str, target: &str) -> bool {
+        self.historical_rivals
+            .contains(&(observer.to_owned(), target.to_owned()))
+    }
+
     pub fn has_military_access(&self, grantee: &str, grantor: &str) -> bool {
         self.military_access
             .contains(&(grantee.to_owned(), grantor.to_owned()))
+    }
+
+    /// Records passage for the grantee's armies; military access does not grant shared sight.
+    pub fn grant_military_access(&mut self, grantee: &str, grantor: &str) {
+        self.military_access
+            .insert((grantee.into(), grantor.into()));
     }
 
     pub fn add_subject(&mut self, overlord: &str, subject: &str, kind: SubjectKind) {
@@ -202,7 +239,7 @@ impl DiplomacyState {
         self.subjects.get(tag)
     }
 
-    pub(crate) fn subject_pair(&self, left: &str, right: &str) -> bool {
+    pub fn subject_pair(&self, left: &str, right: &str) -> bool {
         self.subject(left).is_some_and(|tie| tie.overlord == right)
             || self.subject(right).is_some_and(|tie| tie.overlord == left)
     }
@@ -235,6 +272,12 @@ impl DiplomacyState {
         self.opinions
             .get(&(observer.to_owned(), target.to_owned()))
             .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn insult_cb_until(&self, attacker: &str, defender: &str) -> Option<GameDate> {
+        self.insult_cbs
+            .get(&(attacker.to_owned(), defender.to_owned()))
+            .copied()
     }
 
     pub fn diplomat_pool(&self, tag: &str) -> DiplomatPool {
@@ -330,6 +373,18 @@ pub enum DiplomaticAction {
     RecallDiplomat,
     DemandVassalization,
     ReleaseSubject,
+    SendInsult,
+    SendScornfulInsult,
+}
+
+impl DiplomaticAction {
+    /// Returns whether the recipient can refuse a legal diplomatic offer.
+    pub fn needs_acceptance(self) -> bool {
+        matches!(
+            self,
+            Self::OfferAlliance | Self::RequestMilitaryAccess | Self::DemandVassalization
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,6 +458,10 @@ pub enum DiplomacyError {
     AlreadySubject,
     #[error("the target is not this country's subject")]
     NotOverlord,
+    #[error("the country has recently been insulted; another insult is possible on {until}")]
+    InsultCooldown { until: GameDate },
+    #[error("not enough prestige for the scornful insult")]
+    InsufficientPrestige,
     #[error("the diplomatic action was refused")]
     Refused,
 }
@@ -431,6 +490,8 @@ impl DiplomacyError {
             Self::NotImproving => "diplomacy_not_improving",
             Self::AlreadySubject => "diplomacy_already_subject",
             Self::NotOverlord => "diplomacy_not_overlord",
+            Self::InsultCooldown { .. } => "diplomacy_insult_cooldown",
+            Self::InsufficientPrestige => "diplomacy_insufficient_prestige",
             Self::Refused => "diplomacy_refused",
         }
     }

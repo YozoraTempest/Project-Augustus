@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends SceneTree
 
+signal release_command_reply
+
 const CORE_SCENES := [
 	"res://scenes/launcher/opening_load.tscn",
 	"res://scenes/launcher/launcher.tscn",
@@ -21,7 +23,7 @@ func _init() -> void:
 func _run() -> void:
 	_check_core_scenes()
 	_check_game_contract()
-	_check_dispatch_contract()
+	await _check_dispatch_contract()
 	_check_runtime_cache()
 	_expect(await _check_declarative_runtime() == true, "declarative runtime assertions ran to completion")
 	await _check_native_ui()
@@ -32,6 +34,7 @@ func _run() -> void:
 	_expect(await preload("res://tests/debug_attached_smoke.gd").run(self, _expect) == true, "attached debug assertions ran to completion")
 	_failures.append_array(await load("res://tests/m15_acceptance_smoke.gd").new().run(self))
 	_failures.append_array(await load("res://tests/m2a_diplomacy_smoke.gd").new().run(self))
+	_check_reorganization_rows()
 	if _failures.is_empty():
 		print("[HEADLESS_SMOKE] PASS")
 		quit(0)
@@ -40,6 +43,35 @@ func _run() -> void:
 	for failure in _failures:
 		print("[HEADLESS_SMOKE] %s" % failure)
 	quit(1)
+
+
+func _check_reorganization_rows() -> void:
+	var directory := OS.get_environment("AUGUSTUS_TEST_EU4_DIR")
+	if directory.is_empty():
+		return
+	var game := root.get_node("GameSession")
+	game.ui_font_cache.use_directory(directory)
+	var draft: Variant = load("res://scenes/game/binders/eu4_army_reorganization.gd").new()
+	root.add_child(draft)
+	var ready: bool = draft.setup(directory)
+	_expect(ready, "native reorganization opens")
+	if ready:
+		var first := {"name": "First", "unit": null, "kind": "Infantry", "kind_id": "infantry", "strength": 1000}
+		var second := {"name": "Second", "unit": null, "kind": "Cavalry", "kind_id": "cavalry", "strength": 500}
+		draft.begin({"name": "First Army", "regiments": [first, second]})
+		var row: Control = draft._rows[0][0]
+		var old_second: Control = draft._rows[0][1]
+		draft.dismiss()
+		draft.begin({"name": "Second Army", "regiments": [second]})
+		_expect(draft._rows[0][0] == row and row.tooltip_text.begins_with("Second\n"),
+			"new army reuses regiment rows and replaces their contents")
+		_expect(not old_second.visible and draft.summaries[0].count == 1,
+			"shorter army hides surplus regiment rows")
+		var transfer := draft._ui.view.get_control_in(row, "transferbutton") as Button
+		transfer.pressed.emit()
+		_expect(draft.summaries[1].count == 1 and draft.summaries[0].count == 0,
+			"reused row transfers a regiment exactly once")
+	draft.free()
 
 
 func _check_core_scenes() -> void:
@@ -75,13 +107,11 @@ func _check_game_contract() -> void:
 		return
 	var required_nodes := {
 		"topbar_binder": "TopbarBinder",
-		"economy_view_binder": "EconomyViewBinder",
-		"diplomacy_view_binder": "DiplomacyViewBinder",
-		"peace_view_binder": "PeaceViewBinder",
+		"country_window": "CourtView",
 		"speed_controls_binder": "TopbarBinder/SpeedControlsBinder",
-		"province_view_binder": "InfoPanel/Tabs/省份/Content/ProvinceViewBinder",
-		"province_info_panel": "InfoPanel",
-		"military_overview": "MilitaryOverview",
+		"province_view_binder": "ProvinceViewBinder",
+		"recruitment": "RecruitmentView",
+		"army": "ArmyView",
 		"save_dialog": "SaveDialog",
 		"declare_war_dialog": "DeclareWarDialog",
 		"peace_dialog": "PeaceDialog",
@@ -92,13 +122,11 @@ func _check_game_contract() -> void:
 		_expect(node != null, "game.tscn has %s" % label)
 	var required_methods := {
 		"topbar_binder": ["setup"],
-		"economy_view_binder": ["setup", "toggle"],
-		"diplomacy_view_binder": ["setup", "open_for_country", "toggle"],
-		"peace_view_binder": ["setup", "open_for_country"],
+		"country_window": ["setup", "open_page", "is_shown"],
 		"speed_controls_binder": ["setup"],
 		"province_view_binder": ["setup", "show_info"],
-		"province_info_panel": ["setup_ui", "show_info"],
-		"military_overview": ["refresh"],
+		"recruitment": ["setup", "present"],
+		"army": ["setup", "present"],
 		"save_dialog": ["open_for_saving", "open_for_loading"],
 		"declare_war_dialog": ["open_for_country"],
 		"peace_dialog": ["open_for_country"],
@@ -116,7 +144,7 @@ func _check_game_contract() -> void:
 func _check_dispatch_contract() -> void:
 	var game_session := root.get_node("GameSession")
 	var expected := {"ok": false, "code": "session.not_started", "message": "请先开始游戏", "outcome": {}}
-	var from_autoload: Dictionary = game_session.dispatch_command("move_army")
+	var from_autoload: Dictionary = await game_session.dispatch_command("move_army")
 	var from_bridge: Dictionary = game_session.session.dispatch_command("move_army", {})
 	_expect(from_autoload == expected, "GameSession dispatch reports the typed not-started result")
 	_expect(from_bridge == expected, "AugustusSession dispatch reports the same result contract")
@@ -394,8 +422,7 @@ func _check_native_ui() -> void:
 	view.set_rich_text("rich", segments)
 	var frame := cache.inline_icon("GFX_augustus_coin")
 	_expect(frame != null and frame == cache.inline_icon("GFX_augustus_coin"), "inline sprite lookups reuse the same AtlasTexture including one-frame sprites")
-	_expect(rich.get_parsed_text().contains("Budget") and rich.mouse_filter == Control.MOUSE_FILTER_PASS
-		and rich.get_meta("ui_concepts") == PackedStringArray(["finance"]), "concept links expose the hover channel with readable labels")
+	_expect(rich.get_parsed_text().contains("Budget") and rich.mouse_filter == Control.MOUSE_FILTER_IGNORE, "concept markup is inert readable text")
 	view.set_rich_text("rich", [icon])
 	await process_frame
 	_expect(rich.get_content_width() > 0, "add_image lays out the inline sprite without surrounding text")
@@ -441,14 +468,7 @@ class ReactiveBackend extends RefCounted:
 
 	func get_tooltip(id: String, _args: Dictionary) -> Dictionary:
 		tooltip_requests += 1
-		return {"id": id, "title": [{"kind": "plain", "text": id}],
-			"subtitle": [{"kind": "plain", "text": amount}], "lockable": id != "short",
-			"subscribe_scope": "country:AAA" if id == "finance.treasury" else null,
-			"blocks": [{"kind": "paragraph", "segments": [{"kind": "concept", "label": "Loan", "target_id": "concept:loan"}]},
-				{"kind": "divider"}, {"kind": "breakdown_table", "title": "Budget", "rows": [
-					{"source_label": "Tax", "delta_text": "+3", "polarity": "positive"},
-					{"source_label": "Interest", "delta_text": "-1", "polarity": "negative"}]},
-				{"kind": "action_hint", "segments": [{"kind": "plain", "text": "Check the ledger"}]}]}
+		return {"text": "%s: %s" % [id, amount], "subscribe_scope": "country:AAA" if id == "finance.treasury" else null}
 
 
 func _check_data_context() -> void:
@@ -628,130 +648,65 @@ func _check_binding_sheet() -> void:
 	runtime.bind_sheet(sheet, context, dispatch, feedback)
 	buy.pressed.emit()
 	_expect(calls.size() == count + 1 and buy.text == "CCC", "replacing a live sheet connects each action once")
+	# A successful repayment can recycle its row before the duplicate command is rejected.
+	var delayed := func(_command: String, _args: Dictionary) -> Dictionary:
+		await release_command_reply
+		return {"ok": false, "code": "loan_missing", "message": "Loan already repaid"}
+	var pending := runtime.bind_sheet(sheet, context, delayed, feedback)
+	observed.clear()
+	buy.pressed.emit()
+	pending.unbind()
+	release_command_reply.emit()
+	_expect(observed == ["loan_missing", ["buy", "loan_missing"]],
+		"an unbound row still delivers its pending rejection once to the original feedback channel")
 	runtime.free()
 	_expect(Node.get_orphan_node_ids().size() == orphan_count, "reactive runtime frees its pooled rows and controls")
 
 
 func _check_tooltips() -> void:
 	var orphan_count := Node.get_orphan_node_ids().size()
+	var original_size := root.size
+	root.size = Vector2i(800, 600)
 	var backend := ReactiveBackend.new()
 	var context := UiDataContext.new(backend)
 	var manager := UiTooltipManager.new(backend, context)
 	root.add_child(manager)
-	manager.set_process(false)
 	var source := Control.new()
 	source.set_meta("eu4_name", "tip")
 	source.position = Vector2(35, 35)
 	source.size = Vector2(60, 60)
 	root.add_child(source)
+	var pointer := Vector2(42, 42)
+	var motion := InputEventMouseMotion.new()
+	motion.position = pointer
+	manager._input(motion)
 	var view := UiView.new(source, null, null, manager)
 	view.set_tooltip_ref("tip", "finance.treasury", {"scope": "country:AAA"})
-	var pointer := Vector2(42, 42)
 	source.mouse_entered.emit()
-	manager.step_clock_ms(219, pointer)
-	_expect(manager.stack_depth() == 0 and backend.tooltip_requests == 0, "hover does not resolve the document before 220 ms")
-	manager.step_clock_ms(1, pointer)
-	_expect(manager.stack_depth() == 1 and not manager.is_top_locked() and manager.layer == 100, "220 ms opens an unlocked tooltip above the view")
-	var layer := manager.stack_snapshot()[0]
-	_expect(layer.tooltip_id == "finance.treasury" and layer.depth == 0 and layer.rect is Rect2, "stack inspection includes identity, depth, state and rectangle")
-	layer.locked = true
-	_expect(not manager.is_top_locked(), "stack snapshots leave real lock state unchanged")
-	manager.step_clock_ms(599, pointer)
-	_expect(not manager.is_top_locked(), "lock waits 600 ms after opening")
-	manager.step_clock_ms(1, pointer)
-	_expect(manager.is_top_locked() and backend.subscriptions.size() == 1, "auto-lock starts one lightweight live subscription")
+	var tip := manager.inspect()
+	_expect(tip.get("tooltip_id") == "finance.treasury" and backend.tooltip_requests == 1,
+		"hover opens the sole tooltip immediately")
 	var sub_id: String = backend.subscriptions.keys()[0]
-	var requests := backend.tooltip_requests
 	backend.amount = "6.00"
 	context.route_patches({sub_id: {"treasury": "6.00"}})
-	_expect(backend.tooltip_requests == requests + 1 and manager.is_top_locked(), "a live patch refreshes the locked document without reopening it")
-	context.route_patches({sub_id: {"treasury": "6.00"}})
-	_expect(backend.tooltip_requests == requests + 1, "unchanged tooltip fields do not requery its document")
-	await process_frame
-	var parent_card: Control = manager.get_child(0)
-	var anchor := (manager.stack_snapshot()[0].rect as Rect2).position + Vector2(20, 20)
-	var concept := _find_tooltip_concept(parent_card)
-	_expect(concept != null, "tooltip paragraphs contain rich concept links")
-	if concept != null:
-		concept.meta_hover_started.emit({"tooltip_id": "concept:loan"})
-		manager.step_clock_ms(220, anchor)
-	_expect(manager.stack_depth() == 2 and manager.stack_snapshot()[1].tooltip_id == "concept:loan",
-		"a locked card opens its nested concept from the rich-text hover signal")
-	_expect(manager.lock_top(), "manual lock works before the automatic delay")
-	manager.begin_hover(source, "concept.loan", {}, 2)
-	manager.step_clock_ms(220, anchor)
-	_expect(manager.stack_depth() == 2, "the same concept under its alternate ID cannot recur")
-	manager.begin_hover(source, "third", {}, 2)
-	manager.step_clock_ms(220, pointer)
-	manager.lock_top()
-	manager.begin_hover(source, "fourth", {}, 3)
-	manager.step_clock_ms(220, pointer)
-	manager.lock_top()
-	manager.begin_hover(source, "fifth", {}, 4)
-	manager.step_clock_ms(220, pointer)
-	_expect(manager.stack_depth() == 4 and manager.stack_snapshot()[3].depth == 3, "the tooltip stack is capped at four cards")
-	var retired_card := manager.get_child(manager.get_child_count() - 1) as Control
-	var retired_concept := _find_tooltip_concept(retired_card)
-	manager.step_clock_ms(179, Vector2(-100, -100))
-	_expect(manager.stack_depth() == 4, "leaving the source and card keeps the stack during grace")
-	manager.step_clock_ms(1, Vector2(-100, -100))
-	_expect(manager.stack_depth() == 3, "180 ms outside closes only the highest layer")
-	var active_layers := manager.stack_snapshot()
-	requests = backend.tooltip_requests
-	var stale_meta := {"tooltip_id": "stale"}
-	retired_concept.meta_clicked.emit(stale_meta)
-	_expect(manager.stack_snapshot() == active_layers and backend.tooltip_requests == requests,
-		"a late click from a pooled card cannot replace active tooltips")
-	# Simulate a refresh callback arriving after the card has returned to the pool.
-	manager.call("_refresh", {}, retired_card)
-	_expect(manager.stack_snapshot() == active_layers and backend.tooltip_requests == requests,
-		"a late refresh from a pooled card leaves the active stack and backend alone")
-	manager.begin_hover(source, "replacement", {}, 3)
-	retired_concept.meta_hover_started.emit(stale_meta)
-	manager.step_clock_ms(220, pointer)
-	_expect(manager.stack_depth() == 4 and manager.stack_snapshot()[3].tooltip_id == "replacement",
-		"a late hover from a pooled card cannot cancel a valid pending tooltip")
-	manager.lock_top()
-	manager.step_clock_ms(180, Vector2(-100, -100))
-	manager.step_clock_ms(180, Vector2(-100, -100))
-	_expect(manager.stack_depth() == 2, "each additional layer has its own grace interval")
-	manager.step_clock_ms(360, Vector2(-100, -100))
-	_expect(manager.stack_snapshot().is_empty() and backend.subscriptions.is_empty(), "closing all layers releases the live subscription")
-	var bounds := UiTooltipManager.FALLBACK_VIEWPORT
-	for corner: Vector2 in [Vector2(20, 20), Vector2(bounds.x - 20, 20),
-			Vector2(20, bounds.y - 20), bounds - Vector2(20, 20)]:
-		source.position = corner - Vector2(5, 5)
-		source.size = Vector2(12, 12)
-		manager.begin_hover(source, "short", {})
-		manager.step_clock_ms(220, corner)
-		var rect: Rect2 = manager.stack_snapshot()[0].rect
-		var correct_side := (rect.end.x < corner.x if corner.x > bounds.x / 2 else rect.position.x > corner.x)
-		correct_side = correct_side and (rect.end.y < corner.y if corner.y > bounds.y / 2 else rect.position.y > corner.y)
-		_expect(Rect2(Vector2.ZERO, bounds).encloses(rect) and correct_side, "tooltip flips safely for corner %s" % corner)
-		_expect(not manager.lock_top(), "short documents stay unlocked")
-		manager.close_all()
-	source.position = Vector2(35, 35)
-	source.size = Vector2(60, 60)
-	source.mouse_entered.emit()
-	manager.step_clock_ms(220, pointer)
-	var middle := InputEventMouseButton.new()
-	middle.button_index = MOUSE_BUTTON_MIDDLE
-	middle.pressed = true
-	source.gui_input.emit(middle)
-	_expect(manager.is_top_locked(), "UiView forwards the middle mouse button from its source")
-	view.set_tooltip_ref("tip", "")
-	_expect(manager.stack_depth() == 0 and backend.subscriptions.is_empty(), "clearing a tooltip reference closes its active card")
+	_expect(backend.tooltip_requests == 2 and manager._label.get_parsed_text().contains("6.00"),
+		"the open tooltip displays live values")
+	await create_timer(0.8).timeout
+	_expect(manager.get_child_count() == 1 and manager._card.get_child_count() == 1
+		and manager._label.mouse_filter == Control.MOUSE_FILTER_IGNORE
+		and manager.inspect().rect.position == pointer + Vector2(21, 24),
+		"long hover keeps one pointer-transparent card and its lower-right offset")
+	source.mouse_exited.emit()
+	_expect(manager.inspect().is_empty() and backend.subscriptions.is_empty(), "leaving closes the tooltip immediately")
+	var bounds := root.get_visible_rect()
+	for point: Vector2 in [Vector2(80, 580), Vector2(780, 40), Vector2(780, 580)]:
+		var rect := UiTooltipManager.placement_rect(bounds, point, Vector2(250, 80), {}, true)
+		_expect(bounds.encloses(rect) and not rect.has_point(point), "tooltip stays inside the window and clear of the cursor at %s" % point)
 	manager.free()
 	source.free()
 	context.dispose()
-	_expect(Node.get_orphan_node_ids().size() == orphan_count, "disposing the manager frees all pooled tooltip cards")
-
-
-func _find_tooltip_concept(card: Control) -> RichTextLabel:
-	for label: RichTextLabel in card.find_children("*", "RichTextLabel", true, false):
-		if "concept:loan" in label.get_meta("ui_concepts"):
-			return label
-	return null
+	root.size = original_size
+	_expect(Node.get_orphan_node_ids().size() == orphan_count, "manager disposal frees the tooltip")
 
 
 func _check_reactive_session() -> void:
@@ -793,8 +748,7 @@ func _check_reactive_session() -> void:
 	_expect(backend.ui_bridge_stats().active_subscriptions == active_before and context.debug_snapshot().subscriptions.is_empty(),
 		"tree exit unsubscribes immediately even when the runtime is retained")
 	runtime.free()
-	var doc := backend.get_tooltip("concept:loan", {})
-	_expect(not doc.is_empty() and doc.id == "concept:loan" and not doc.title.is_empty(), "the real bridge returns typed tooltip segments without a loaded scenario")
+	_expect(backend.get_tooltip("concept:loan", {}).is_empty(), "the bridge no longer exposes nested concepts")
 
 
 func _expect(condition: bool, message: String) -> void:

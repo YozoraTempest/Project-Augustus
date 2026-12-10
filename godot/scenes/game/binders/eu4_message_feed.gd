@@ -1,0 +1,309 @@
+# SPDX-License-Identifier: GPL-3.0-only
+extends Control
+
+const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
+const SOURCE := "interface/menubar.gui"
+const FILTERS := ["msg_icons_filter_me", "msg_icons_filter_interesting", "msg_icons_filter_other"]
+const FILTER_TOOLTIPS := ["FILTER_ME", "FILTER_INTERESTING", "FILTER_OTHER"]
+const KEEP_MESSAGES := 64
+const SUBSCRIBE_INTERVAL := 0.25
+
+var dock_from_bottom := 0.0
+var _runtime: UiRuntime
+var _view: UiView
+var _body: Control
+var _list: ScrollContainer
+var _presets: PopupMenu
+var _flags: UiFlagCache
+var _tooltip: Tooltip
+var _directory := ""
+var _epoch := -1
+var _cursor := 0
+var _messages: Array[Dictionary] = []
+var _enabled := [true, true, false]
+
+
+func setup(directory: String, _map: ProvinceMapView) -> void:
+	if _runtime != null:
+		return
+	mouse_filter = MOUSE_FILTER_IGNORE
+	var loaded := GameSession.assets.load_ui_document(directory, SOURCE)
+	if not loaded.ok:
+		return
+	var panel := _find_spec(loaded.document.roots, "message_window_container")
+	var entry := _find_spec(loaded.document.roots, "message_item")
+	if panel.is_empty() or entry.is_empty():
+		return
+	var document: Dictionary = loaded.document.duplicate()
+	document.coordinate_space = "baseline_1080"
+	document.roots = [panel]
+	document.templates = {"message_item": entry}
+	_runtime = UiRuntime.new()
+	add_child(_runtime)
+	GameSession.ui_font_cache.use_directory(directory)
+	_runtime.open_spec(document, GameSession.ui_font_cache)
+	_view = _runtime.view
+	_body = _view.get_control("message_window")
+	_list = _view.get_control("message_list") as ScrollContainer
+	var background := _view.get_control("menubar_bg") as TextureRect
+	var toggle_background := _view.get_control("ToggleMessageBackground") as TextureRect
+	var toggle_window := _view.get_control("toggle_message_interface_window")
+	var container := _view.get_control("message_window_container")
+	if background.texture == null or toggle_background.texture == null:
+		_runtime.hide()
+		return
+	var origin := _body.position + background.position
+	# 原版全屏 menubar 的右下锚点在屏幕角落；保留消息背景到该锚点的距离。
+	dock_from_bottom = -(container.position.y + origin.y)
+	container.position = Vector2.ZERO
+	_body.position -= origin
+	toggle_window.position -= origin
+	custom_minimum_size = background.size
+	background.mouse_filter = MOUSE_FILTER_STOP
+	_list.get_node("Items").add_theme_constant_override("separation", 0)
+	_list.position.x -= 3.0
+	_list.size.x += 3.0
+	_prepare_template()
+	_directory = directory
+	_flags = UiFlagCache.new(GameSession.assets)
+	_tooltip = Tooltip.new()
+	add_child(_tooltip)
+	_tooltip.setup(_runtime, directory, _flags)
+	for index in FILTERS.size():
+		var filter := _view.get_control(FILTERS[index]) as Button
+		filter.tooltip_text = GameSession.assets.localise_eu4(FILTER_TOOLTIPS[index])
+		filter.toggled.connect(_set_filter.bind(index))
+	_view.bind_button("ToggleMessageInterface", _toggle)
+	_setup_presets()
+	_sync_filters()
+	_sync_toggle()
+	var timer := Timer.new()
+	timer.wait_time = SUBSCRIBE_INTERVAL
+	timer.timeout.connect(_poll)
+	add_child(timer)
+	timer.start()
+	_poll()
+
+
+func _find_spec(roots: Array, target: String) -> Dictionary:
+	for item: Dictionary in roots:
+		if item.name == target:
+			return item
+		var found := _find_spec(item.children, target)
+		if not found.is_empty():
+			return found
+	return {}
+
+
+func _prepare_template() -> void:
+	var row := _runtime.top_level_template("message_item")
+	var background := _view.get_control_in(row, "background") as Button
+	background.mouse_filter = MOUSE_FILTER_IGNORE
+	row.mouse_filter = MOUSE_FILTER_PASS
+	row.custom_minimum_size = Vector2(0, background.size.y)
+	_view.get_control_in(row, "new_flash").hide()
+	for child: Control in row.get_children():
+		child.position.x += 3.0
+	for slot in ["flag", "other_flag"]:
+		var old := _view.get_control_in(row, slot)
+		var flag := TextureRect.new()
+		flag.set_meta("eu4_name", slot)
+		flag.position = old.position + Vector2(0, 2)
+		flag.size = Vector2(18, 12)
+		flag.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		flag.stretch_mode = TextureRect.STRETCH_SCALE
+		flag.mouse_filter = MOUSE_FILTER_IGNORE
+		flag.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		old.free()
+		row.add_child(flag)
+	var original := _view.get_control_in(row, "title") as RichTextLabel
+	var title := Label.new()
+	title.set_meta("eu4_name", "title")
+	title.position = Vector2(original.position.x, 0)
+	title.size = Vector2(original.size.x, background.size.y)
+	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title.mouse_filter = MOUSE_FILTER_IGNORE
+	title.add_theme_font_override("font", original.get_theme_font("normal_font"))
+	title.add_theme_font_size_override("font_size", original.get_theme_font_size("normal_font_size"))
+	title.add_theme_color_override("font_color", Color.WHITE)
+	original.free()
+	row.add_child(title)
+
+
+func _poll() -> void:
+	var delta: Dictionary = GameSession.session.poll_country_messages(_epoch, _cursor)
+	if delta.is_empty():
+		return
+	var reset: bool = _epoch != delta.epoch
+	_epoch = delta.epoch
+	_cursor = delta.cursor
+	if reset:
+		_messages.clear()
+	if not reset and delta.messages.is_empty():
+		return
+	for message: Dictionary in delta.messages:
+		_messages.push_front(message)
+	_messages.resize(mini(KEEP_MESSAGES, _messages.size()))
+	if UiRuntime.is_window_shown(_body):
+		_refresh_rows()
+
+
+func _refresh_rows() -> void:
+	var visible_messages := _messages.filter(func(message: Dictionary) -> bool:
+		return _enabled[message.bucket]
+	)
+	_view.bind_keyed_list("message_list", "message_item", visible_messages, "seq", _bind_message)
+
+
+func _set_filter(on: bool, index: int) -> void:
+	_enabled[index] = on
+	_sync_filters()
+	_refresh_rows()
+	_list.scroll_vertical = 0
+
+
+func _sync_filters() -> void:
+	for index in FILTERS.size():
+		var filter := _view.get_control(FILTERS[index]) as Button
+		filter.set_pressed_no_signal(_enabled[index])
+		_view.set_sprite_frame(FILTERS[index], 2 if _enabled[index] else 1)
+
+
+func _setup_presets() -> void:
+	_presets = PopupMenu.new()
+	add_child(_presets)
+	_presets.add_item(_loc("MENU_MESSAGES_ALL"))
+	var player_messages := "%s / %s" % [_loc("TO_ME"), _loc("FROM_ME")]
+	_presets.add_item("%s / %s" % [player_messages, _loc("INTERESTING")])
+	_presets.add_item(player_messages)
+	_presets.id_pressed.connect(func(id: int) -> void:
+		_enabled = [true, id <= 1, id == 0]
+		_sync_filters()
+		_refresh_rows()
+		_list.scroll_vertical = 0
+	)
+	var settings := _view.get_control("menubar_msg_settings") as Button
+	settings.tooltip_text = _loc("MENU_BAR_MESSAGE_SETTINGS")
+	settings.pressed.connect(func() -> void:
+		var origin := Vector2i(settings.get_screen_transform().origin)
+		_presets.reset_size()
+		_presets.position = origin - _presets.size
+		_presets.popup()
+	)
+
+
+func _toggle() -> void:
+	var opened := not UiRuntime.is_window_shown(_body)
+	UiRuntime.set_window_shown(_body, opened)
+	_sync_toggle()
+	if opened:
+		_refresh_rows()
+
+
+func _sync_toggle() -> void:
+	const NAME := "ToggleMessageInterface"
+	var opened := UiRuntime.is_window_shown(_body)
+	_view.set_sprite_frame(NAME, 2 if opened else 1)
+	_view.set_tooltip(NAME, "%s: %s" % [_loc("OPEN_LOG"), _loc("CLOSE")] if opened else _loc("OPEN_LOG"))
+
+
+func _loc(key: String) -> String:
+	return GameSession.assets.localisation_source(key)
+
+
+func _bind_message(row: Control, message: Dictionary) -> void:
+	var event: Dictionary = message.event
+	var title := ""
+	var detail := ""
+	var sprite := "GFX_msg_diplo"
+	var actor: String = message.actor_name
+	var target: String = message.target_name
+	if actor == target and message.actor != message.target:
+		actor = "%s (%s)" % [actor, message.actor]
+		target = "%s (%s)" % [target, message.target]
+	match event.type:
+		"war_declared":
+			title = _loc("DECLWAROTHER_TITLE")
+			detail = _loc("DECLWAROTHER_LOG").replace("$AGRESSOR$", actor).replace("$WAR$", _loc("TUT_BAS_CHAPTER04_TITLE")).replace("$DEFENDER$", target)
+			sprite = "GFX_msg_combat"
+		"war_joined":
+			title = _loc("ENEMYMILALLHONOUR_TITLE")
+			var opposing: String = message.opposing_leader_name
+			if opposing == message.actor_name or opposing == message.target_name:
+				opposing = "%s (%s)" % [opposing, event.opposing_leader]
+			detail = actor if target.is_empty() else _loc("ENEMYMILALLHONOUR_LOG").replace(
+					"$RECIPIENT$", actor).replace("$ACTOR$", target).replace("$TARGETLIST$", opposing)
+			sprite = "GFX_msg_combat"
+		"peace_signed", "separate_peace_signed":
+			var terms: PackedStringArray = []
+			var offered := bool(event.get("offered", false))
+			var payer := actor if offered else target
+			var recipient := target if offered else actor
+			if not message.ceded.is_empty():
+				terms.append(_loc("SECEDE_PROVINCES").replace(
+					"$WHO$", payer).replace("$WHAT$", ", ".join(message.ceded)).replace("$TO$", recipient))
+			if not message.ducats.is_empty():
+				terms.append(_loc("PAY_CASH_TO").replace(
+					"$WHO$", payer).replace("$WHAT$", message.ducats).replace("$WHOM$", recipient).strip_edges())
+			for core: Dictionary in message.get("returned_cores", []):
+				terms.append(_loc("RETURN_CORE_TOOLTIP").replace(
+					"$COUNTRY$", payer).replace("$PROVINCE$", core.province_name).replace("$TO$", core.recipient_name))
+			for ally: String in message.get("annulled_alliances", []):
+				terms.append(_loc("MILALLBANOTHER_LOG").replace("$ACTOR$", payer).replace("$RECIPIENT$", ally))
+			if event.type == "separate_peace_signed":
+				title = _loc("separate_peace")
+			elif terms.is_empty():
+				title = _loc("WHITEPEACEOTHER_TITLE")
+			else:
+				title = _loc("PEACEACCEPTOTHER_TITLE")
+			if terms.is_empty():
+				detail = _loc("WHITEPEACEOTHER_LOG").replace("$OTHER$", actor).replace("$COUNTRYSIDE$", target)
+			else:
+				detail = _loc("PEACEACCEPTOTHER_LOG").replace("$RECIPIENT$", target).replace("$ACTOR$", actor).replace("$TERMS$", " ".join(terms))
+			sprite = "GFX_msg_combat"
+		"alliance_formed":
+			title = _loc("MILLALLINVACCEPTOTHER_TITLE")
+			detail = _loc("MILLALLINVACCEPTOTHER_LOG").replace("$ACTOR$", actor).replace("$RECIPIENT$", target)
+		"alliance_broken":
+			title = _loc("MILALLBANOTHER_TITLE")
+			detail = _loc("MILALLBANOTHER_LOG").replace("$ACTOR$", actor).replace("$RECIPIENT$", target)
+		"military_access_granted":
+			title = _loc("ACCMILOTHER_TITLE")
+			detail = _loc("ACCMILOTHER_LOG").replace("$RECIPIENT$", target).replace("$ACTOR$", actor)
+			sprite = "GFX_msg_combat"
+		"military_access_canceled":
+			title = _loc("CANMILOTHE_TITLE")
+			detail = _loc("CANMILOTHE_LOG").replace("$ACTOR$", actor).replace("$RECIPIENT$", target)
+			sprite = "GFX_msg_combat"
+		"coalition_joined", "coalition_left":
+			var key := "FORMCOALITIONINVACCEPTOTHER" if event.type == "coalition_joined" else "LEAVECOALITIONOTHER"
+			title = _loc(key + "_TITLE")
+			detail = _loc(key + "_LOG").replace("$ACTOR$", actor).replace("$RECIPIENT$", target)
+			sprite = "GFX_msg_combat"
+		"claim_fabricated":
+			title = _loc("FABRICATECLAIMSTHEM_TITLE")
+			detail = _loc("FABRICATECLAIMSTHEM_LOG").replace("$WHO$", actor).replace("$TARGET$", message.province)
+		"subject_changed":
+			if event.kind == null:
+				title = _loc("PEACETREATY_RELEASE_VASSAL")
+				detail = _loc("RELEASE_VASSAL_TOOLTIP").replace("$VASSAL$", target).replace("$OVERLORD$", actor)
+			else:
+				var kind: String = event.kind
+				match kind:
+					"vassal":
+						title = _loc("VASALLACCEPTOTHER_TITLE")
+						detail = _loc("VASALLACCEPTOTHER_LOG").replace("$RECIPIENT$", target).replace("$ACTOR$", actor)
+					"personal_union":
+						title = _loc("PERSONAL_UNION")
+						detail = _loc("COURT_PU_IS_LESSER").replace("$SUBJECT$", target).replace("$OVERLORD$", actor)
+					"march":
+						title = _loc("MARCH")
+						detail = _loc("X_IS_SUBJECT_OF_Y").replace("$COUNTRY|Y$", "§Y%s§!" % target).replace("$OVERLORD|Y$", "§Y%s§!" % actor)
+	_view.set_text_in_any(row, ["title"], title)
+	var icon := _view.get_control_in(row, "icon") as TextureRect
+	icon.texture = GameSession.ui_font_cache.texture_for(sprite)
+	for pair in [["flag", message.actor], ["other_flag", message.target]]:
+		var flag := _view.get_control_in(row, pair[0]) as TextureRect
+		flag.texture = _flags.get_banner(_directory, pair[1]) if not pair[1].is_empty() else null
+	_tooltip.bind_tip(row, "%s · %s\n%s" % [message.date, title, detail])

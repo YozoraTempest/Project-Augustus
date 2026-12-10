@@ -120,7 +120,7 @@ impl World {
         Some(result)
     }
 
-    pub(crate) fn province_supply_limit(&self, province: u32) -> Option<u32> {
+    pub fn province_supply_limit(&self, province: u32) -> Option<u32> {
         self.land_supply_limit(province)
     }
 

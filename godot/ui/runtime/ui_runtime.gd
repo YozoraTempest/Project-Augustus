@@ -8,6 +8,7 @@ const BUILDER_SCRIPT := preload("res://ui/runtime/ui_builder.gd")
 const ASSETS_SCRIPT := preload("res://ui/runtime/ui_font_cache.gd")
 const DIAGNOSTICS_SCRIPT := preload("res://ui/runtime/ui_diagnostics.gd")
 const VIEW_SCRIPT := preload("res://ui/runtime/ui_view.gd")
+const WINDOW_MOTION := preload("res://ui/runtime/ui_window_motion.gd")
 
 var source_file := ""
 var positions: Dictionary = {}
@@ -154,7 +155,16 @@ func show_window(window_name: String) -> void:
 func set_named_visible(eu4_name: String, shown: bool) -> void:
 	var target := view.get_control(eu4_name) if view != null else _search(self, eu4_name)
 	if target != null:
-		target.visible = shown
+		set_window_shown(target, shown)
+
+## 按 definition 的原版端点差移动 target；没传定义时使用 target 自身的声明。
+## on_done 在目标状态落定时调用，反向时丢弃上次的回调。
+static func set_window_shown(target: Control, shown: bool, definition: Control = null, on_done: Callable = Callable()) -> void:
+	WINDOW_MOTION.set_shown(target, shown, definition, on_done)
+
+## 返回请求的显隐状态；收起动画期间仍会绘制窗口。
+static func is_window_shown(target: Control) -> bool:
+	return WINDOW_MOTION.is_shown(target)
 
 func find_named(eu4_name: String, within: Control = null) -> Control:
 	return _search(within if within != null else (focus if focus != null else self), eu4_name)
@@ -249,14 +259,13 @@ func _keep_path(node: Node, on_path: Dictionary, target: Node) -> void:
 		if not child is CanvasItem:
 			continue
 		var item := child as CanvasItem
-		if child == target:
-			item.visible = true
-			continue
-		if on_path.has(child):
-			item.visible = true
-			_keep_path(child, on_path, target)
+		var kept: bool = child == target or on_path.has(child)
+		if item is Control:
+			WINDOW_MOTION.set_immediate(item, kept)
 		else:
-			item.visible = false
+			item.visible = kept
+		if child != target and kept:
+			_keep_path(child, on_path, target)
 
 func inspect_tree_snapshot() -> Dictionary:
 	return {"source_file": source_file, "focus": str(focus.get_meta("eu4_name", "")) if is_instance_valid(focus) else "",

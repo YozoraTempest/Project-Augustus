@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{env, time::Instant};
+use std::{env, fs, path::Path, time::Instant};
 
 use augustus_cli::{HeadlessReport, HeadlessRun};
 use augustus_core::{Command, GameDate, SAVE_SCHEMA_VERSION, World};
@@ -22,7 +22,9 @@ fn verify(
         start_date.checked_add_days(10_950),
         GameDate::new(1474, 11, 11)
     );
-    let directory = tempfile::tempdir().unwrap();
+    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+    fs::create_dir_all(&scratch).unwrap();
+    let directory = tempfile::tempdir_in(&scratch).unwrap();
     let report = HeadlessRun {
         start_date,
         player,
@@ -126,19 +128,24 @@ fn synthetic_thirty_year_determinism() {
     assert!(report.evolution.wars > 0);
     assert!(report.evolution.alliance_activity > 0);
     assert!(report.evolution.multilateral_war_activity > 0);
-    assert!(report.evolution.separate_peace_activity > 0);
 }
 
 #[test]
 fn synthetic_year_fifteen_savecodec_v3_checkpoint() {
     let start = GameDate::new(1444, 11, 11).unwrap();
     let report = verify(
-        &synthetic::world(start),
+        &synthetic::world_with_separate_peace(start),
         start,
         "AAA",
-        "synthetic",
-        |_, _, _| {},
+        "synthetic-separate-peace",
+        |day, world, _| {
+            if day == 1 {
+                assert!(world.truce_between("BBB", "EEE").is_some());
+                assert!(world.at_war("BBB", "DDD"));
+            }
+        },
     );
+    assert!(report.evolution.separate_peace_activity > 0);
     assert_eq!(SAVE_SCHEMA_VERSION, 3);
     assert_eq!(report.checkpoint_date, GameDate::new(1459, 11, 11).unwrap());
     assert_eq!(report.final_date, GameDate::new(1474, 11, 11).unwrap());
@@ -201,6 +208,14 @@ mod synthetic {
     }
 
     pub fn world(date: GameDate) -> World {
+        build_world(date, false)
+    }
+
+    pub fn world_with_separate_peace(date: GameDate) -> World {
+        build_world(date, true)
+    }
+
+    fn build_world(date: GameDate, separate_peace: bool) -> World {
         let profiles = [
             ("AAA", 5, 170, "cloth"),
             ("BBB", 10, 450, "iron"),
@@ -227,6 +242,10 @@ mod synthetic {
                     let mut province = Province::new(ProvinceKind::Land);
                     province.owner = Some(tag.to_owned());
                     province.controller = province.owner.clone();
+                    if separate_peace && id == 5 {
+                        // EEE occupies a third of BBB's development and can negotiate separately.
+                        province.controller = Some("EEE".to_owned());
+                    }
                     province.development = Development {
                         tax: Some(development),
                         production: Some(development),
@@ -305,6 +324,9 @@ mod synthetic {
         });
         let mut diplomacy = DiplomacyState::default();
         diplomacy.add_alliance("BBB", "CCC");
+        if separate_peace {
+            diplomacy.add_alliance("DDD", "EEE");
+        }
         diplomacy.add_opinion_modifier(
             "EEE",
             "DDD",
@@ -316,6 +338,23 @@ mod synthetic {
             },
         );
         world = world.with_diplomacy(diplomacy);
+        if separate_peace {
+            world
+                .execute(
+                    Command::DeclareWarWithOptions {
+                        attacker: "BBB".to_owned(),
+                        defender: "DDD".to_owned(),
+                        cb: None,
+                        call_allies: Vec::new(),
+                    },
+                    date,
+                )
+                .expect("start a war with an occupied province and an opposing ally");
+            let quote = world
+                .quote_peace_order("BBB", "EEE", Default::default(), date)
+                .expect("quote separate peace with the occupying ally");
+            assert!(quote.accepted && quote.score_milli <= -25_000);
+        }
         world.spawn_starting_armies();
         world
             .execute(

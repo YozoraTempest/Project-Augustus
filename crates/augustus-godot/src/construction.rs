@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use augustus_core::{GameDate, Money, ProvinceKind};
+use augustus_core::{ConstructionError, GameDate, Money, ProvinceKind};
 use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
 
@@ -11,6 +11,26 @@ pub(crate) fn construction_info(
     id: u32,
     player: Option<&str>,
     date: GameDate,
+) -> VarDictionary {
+    construction_view(world, id, player, date, true)
+}
+
+/// 返回省份 `id` 在 `date` 的槽位和当前工程；未启用的省份返回空字典。完整报价只供选建筑时查询。
+pub(crate) fn construction_overview(
+    world: &OpeningWorld,
+    id: u32,
+    player: Option<&str>,
+    date: GameDate,
+) -> VarDictionary {
+    construction_view(world, id, player, date, false)
+}
+
+fn construction_view(
+    world: &OpeningWorld,
+    id: u32,
+    player: Option<&str>,
+    date: GameDate,
+    include_options: bool,
 ) -> VarDictionary {
     let mut info = VarDictionary::new();
     let state = world.state();
@@ -26,10 +46,32 @@ pub(crate) fn construction_info(
         .map(|id| GString::from(world.building_name(id).as_str()))
         .collect();
     info.set("buildings", &PackedStringArray::from(names.as_slice()));
+    let capacity = state
+        .province_building_slot_capacity(id)
+        .unwrap_or_default();
+    let thresholds = state.province_building_slot_requirements(id);
+    let mut requirements: Array<i64> = Array::new();
+    for requirement in &thresholds {
+        requirements.push(*requirement);
+    }
+    info.set("slot_capacity", capacity as i64);
+    info.set("slot_count", thresholds.len() as i64);
+    info.set("slot_requirements", &requirements);
+    info.set(
+        "next_slot_development",
+        thresholds.get(capacity).copied().unwrap_or(0),
+    );
     let project = province.construction.as_ref();
     if let Some(project) = project {
         let mut details = VarDictionary::new();
+        details.set("id", project.building.as_str());
         details.set("name", world.building_name(&project.building).as_str());
+        details.set(
+            "replaces",
+            state
+                .construction_replacement(id, &project.building)
+                .unwrap_or(""),
+        );
         details.set("started_on", project.started_on.to_string().as_str());
         details.set("completes_on", project.completes_on.to_string().as_str());
         let total = project.started_on.days_until(project.completes_on);
@@ -43,15 +85,21 @@ pub(crate) fn construction_info(
     } else {
         info.set("project", &Variant::nil());
     }
+    if !include_options {
+        return info;
+    }
     let mut options: Array<VarDictionary> = Array::new();
-    for definition in state
-        .building_definitions()
-        .values()
-        .filter(|definition| definition.constructible)
-    {
+    for definition in state.building_definitions().values() {
         let mut option = VarDictionary::new();
         option.set("id", definition.id.as_str());
         option.set("name", world.building_name(&definition.id).as_str());
+        option.set("category", category(&definition.id));
+        option.set(
+            "replaces",
+            state
+                .construction_replacement(id, &definition.id)
+                .unwrap_or(""),
+        );
         option.set("months", i64::from(definition.months));
         option.set(
             "tax_bonus",
@@ -78,19 +126,125 @@ pub(crate) fn construction_info(
                 .map(|date| date.to_string())
                 .as_deref(),
         );
-        let reason = player.map_or_else(
-            || "开始游戏后可建造".to_owned(),
-            |country| {
-                state
-                    .quote_construction(country, id, &definition.id, date)
-                    .err()
-                    .map_or_else(String::new, |error| error.to_string())
-            },
-        );
-        option.set("can_build", reason.is_empty());
+        let loc = |key| world.loaded_text(key).unwrap_or_default();
+        let name = world.building_name(&definition.id);
+        let province_name = world.province_name(id);
+        let (status, reason) = if province.buildings.contains(&definition.id) {
+            ("built", loc("BUILDING_BUILT").to_owned())
+        } else if project.is_some_and(|p| p.building == definition.id) {
+            (
+                "constructing",
+                loc("MACRO_ARE_BUILDING")
+                    .replace("$BUILDING$", &name)
+                    .replace("$PROVINCE$", &province_name),
+            )
+        } else if state.building_is_obsolete(id, &definition.id) {
+            ("obsolete", "该建筑已由更高阶建筑替代".to_owned())
+        } else if let Some(country) = player {
+            match state.quote_construction(country, id, &definition.id, date) {
+                Ok(_) => ("available", String::new()),
+                Err(error) => {
+                    let status = if matches!(error, ConstructionError::InsufficientFunds { .. }) {
+                        "unaffordable"
+                    } else {
+                        "unavailable"
+                    };
+                    (
+                        status,
+                        error_reason(world, country, id, &definition.id, &error),
+                    )
+                }
+            }
+        } else {
+            ("unavailable", "开始游戏后可建造".to_owned())
+        };
+        option.set("status", status);
+        option.set("can_build", status == "available");
         option.set("reason", reason.as_str());
         options.push(&option);
     }
     info.set("options", &options);
     info
+}
+
+/// 将国家在指定省份建造该建筑时的失败原因写成玩家提示。
+pub(crate) fn error_reason(
+    world: &OpeningWorld,
+    country: &str,
+    id: u32,
+    building: &str,
+    error: &ConstructionError,
+) -> String {
+    let loc = |key: &str| world.loaded_text(key).unwrap_or_default();
+    let name = world.building_name(building);
+    let province_name = world.province_name(id);
+    let province = world.state().province(id);
+    match error {
+        ConstructionError::InsufficientFunds { cost, available } => format!(
+            "{}\n{}",
+            loc("BUILD_BUILDING_COST_TOO_HIGH")
+                .replace("$COST|Y$", &format!("§Y{}§!", cost.normalize())),
+            loc("LEDGER_TREASURY_TIP").replace("$VAL$", &available.normalize().to_string())
+        ),
+        ConstructionError::NotOwnedAndControlled
+            if province.and_then(|p| p.owner.as_deref()) != Some(country) =>
+        {
+            loc("MACRO_NOT_OWNER")
+                .replace("$LAND$", &world.display_name(country))
+                .replace("$PROVINCE$", &province_name)
+        }
+        ConstructionError::NotOwnedAndControlled => {
+            loc("MACRO_NOT_CONTROLLED").replace("$PROV$", &province_name)
+        }
+        ConstructionError::UnavailableBuilding => {
+            loc("MACRO_REQUIREMENT_NOT_FULFILLED").replace("$BUILDING$", &name)
+        }
+        ConstructionError::AlreadyConstructing => {
+            let current = province
+                .and_then(|p| p.construction.as_ref())
+                .map_or_else(String::new, |project| {
+                    world.building_name(&project.building)
+                });
+            loc("MACRO_ARE_BUILDING")
+                .replace("$BUILDING$", &current)
+                .replace("$PROVINCE$", &province_name)
+        }
+        ConstructionError::NoBuildingSlots => format!("{}: 0", loc("BUILDING_SLOTS_REMAINING")),
+        ConstructionError::Technology { branch, level } => {
+            let key = ["adm_tech", "dip_tech", "mil_tech"][*branch];
+            loc("MACRO_WRONG_TECH")
+                .replace("$BUILDING$", &name)
+                .replace("$TECH$", loc(key))
+                .replace("$LEVEL|Y$", &format!("§Y{level}§!"))
+        }
+        _ => crate::error_text::construction(error),
+    }
+}
+
+fn category(id: &str) -> &'static str {
+    match id {
+        "temple" | "cathedral" => "tax",
+        "workshop" | "counting_house" => "production",
+        "marketplace" | "trade_depot" | "stock_exchange" => "trade",
+        "courthouse" | "town_hall" | "university" => "government",
+        "barracks" | "training_fields" | "regimental_camp" | "conscription_center" => "army",
+        "shipyard" | "grand_shipyard" | "dock" | "drydock" => "navy",
+        "fort_15th" | "fort_16th" | "fort_17th" | "fort_18th" | "coastal_defence"
+        | "naval_battery" => "fort",
+        "manufactory"
+        | "wharf"
+        | "weapons"
+        | "textile"
+        | "plantations"
+        | "tradecompany"
+        | "farm_estate"
+        | "mills"
+        | "furnace"
+        | "ramparts"
+        | "soldier_households"
+        | "impressment_offices"
+        | "state_house" => "manufactory",
+        _ if id.starts_with("native_") => "native",
+        _ => "other",
+    }
 }

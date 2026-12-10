@@ -1,31 +1,38 @@
-[gd_scene load_steps=16 format=3]
+[gd_scene load_steps=22 format=3]
 
 [ext_resource type="Script" path="res://scenes/game/game.gd" id="1_script"]
 [ext_resource type="Theme" path="res://ui/main_theme.tres" id="2_theme"]
 [ext_resource type="PackedScene" path="res://scenes/map/province_map_view.tscn" id="3_map"]
-[ext_resource type="PackedScene" path="res://scenes/info/province_info_panel.tscn" id="4_info"]
 [ext_resource type="Script" path="res://scenes/game/binders/topbar_binder.gd" id="5_topbar"]
 [ext_resource type="Script" path="res://scenes/game/binders/speed_controls_binder.gd" id="6_speed"]
 [ext_resource type="PackedScene" path="res://scenes/save/save_dialog.tscn" id="7_save"]
 [ext_resource type="Script" path="res://scenes/game/army_disband_dialog.gd" id="8_disband"]
 [ext_resource type="Script" path="res://scenes/game/declare_war_dialog.gd" id="10_war"]
 [ext_resource type="Script" path="res://scenes/game/peace_dialog.gd" id="11_peace"]
-[ext_resource type="PackedScene" path="res://scenes/military/military_overview.tscn" id="9_military_overview"]
+[ext_resource type="Script" path="res://scenes/game/binders/province_view_binder.gd" id="13_province"]
+[ext_resource type="Script" path="res://scenes/game/binders/eu4_outliner.gd" id="14_outliner"]
+[ext_resource type="Script" path="res://scenes/game/binders/eu4_message_feed.gd" id="15_messages"]
+[ext_resource type="Script" path="res://scenes/game/binders/eu4_minimap.gd" id="16_minimap"]
+[ext_resource type="Script" path="res://scenes/game/binders/eu4_court_view.gd" id="17_court"]
 
-[ext_resource type="Script" path="res://scenes/game/binders/economy_view_binder.gd" id="12_economy"]
-[ext_resource type="Script" path="res://scenes/game/binders/diplomacy_view_binder.gd" id="13_diplomacy"]
-[ext_resource type="Script" path="res://scenes/game/binders/peace_view_binder.gd" id="14_peace"]
+[ext_resource type="Script" path="res://scenes/game/binders/eu4_army_view.gd" id="18_army"]
+[ext_resource type="Script" path="res://scenes/game/binders/eu4_recruitment_view.gd" id="19_recruit"]
+[ext_resource type="Script" path="res://scenes/game/binders/eu4_pause_banner.gd" id="20_pause"]
+[ext_resource type="Script" path="res://scenes/game/binders/eu4_siege_view.gd" id="21_siege"]
+[ext_resource type="Script" path="res://scenes/game/binders/eu4_war_overview.gd" id="22_war_overview"]
 
-[sub_resource type="StyleBoxFlat" id="Style_hud"]
-content_margin_left = 14.0
-content_margin_top = 12.0
-content_margin_right = 14.0
-content_margin_bottom = 12.0
-bg_color = Color(0.02, 0.028, 0.04, 0.94)
-corner_radius_top_left = 8
-corner_radius_top_right = 8
-corner_radius_bottom_right = 8
-corner_radius_bottom_left = 8
+[sub_resource type="Shader" id="Shader_menu_map"]
+code = "shader_type canvas_item;
+render_mode unshaded;
+
+void fragment() {
+	float luminance = dot(COLOR.rgb, vec3(0.2126, 0.7152, 0.0722));
+	float tone = mix(luminance, sqrt(luminance), 0.32);
+	COLOR.rgb = mix(tone * vec3(1.0, 0.95, 1.07), COLOR.rgb, 0.08);
+}"
+
+[sub_resource type="ShaderMaterial" id="Material_menu_map"]
+shader = SubResource("Shader_menu_map")
 
 [node name="Game" type="Control"]
 layout_mode = 3
@@ -36,6 +43,7 @@ grow_horizontal = 2
 grow_vertical = 2
 theme = ExtResource("2_theme")
 script = ExtResource("1_script")
+menu_map_filter = SubResource("Material_menu_map")
 
 [node name="MapView" parent="." instance=ExtResource("3_map")]
 unique_name_in_owner = true
@@ -46,170 +54,91 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 
+[node name="CourtView" type="Control" parent="."]
+visible = false
+mouse_filter = 2
+script = ExtResource("17_court")
+
 [node name="TopbarBinder" type="Control" parent="."]
 unique_name_in_owner = true
 layout_mode = 0
-offset_left = 16.0
-offset_top = 16.0
-offset_right = 764.0
-offset_bottom = 124.0
-mouse_filter = 1
+mouse_filter = 2
 script = ExtResource("5_topbar")
 
 [node name="SpeedControlsBinder" type="Control" parent="TopbarBinder"]
 unique_name_in_owner = true
 layout_mode = 0
-offset_top = 76.0
-offset_right = 748.0
-offset_bottom = 108.0
-mouse_filter = 1
+mouse_filter = 2
 script = ExtResource("6_speed")
 
-[node name="TopBar" type="PanelContainer" parent="."]
+[node name="RightHud" type="Control" parent="."]
 layout_mode = 1
-anchor_right = 1.0
-offset_left = 16.0
-offset_top = 16.0
-offset_right = -340.0
-offset_bottom = 248.0
-mouse_filter = 0
-theme_override_styles/panel = SubResource("Style_hud")
-
-[node name="Top" type="VBoxContainer" parent="TopBar"]
-layout_mode = 2
-theme_override_constants/separation = 10
-
-[node name="Header" type="HBoxContainer" parent="TopBar/Top"]
-layout_mode = 2
-theme_override_constants/separation = 8
-
-[node name="Title" type="Label" parent="TopBar/Top/Header"]
-layout_mode = 2
-size_flags_horizontal = 3
-theme_override_font_sizes/font_size = 22
-text = "Project Augustus"
-
-[node name="SaveStatus" type="Label" parent="TopBar/Top/Header"]
-unique_name_in_owner = true
-layout_mode = 2
-theme_override_colors/font_color = Color(0.62, 0.81, 0.66, 1)
-theme_override_font_sizes/font_size = 14
-
-[node name="MilitaryOverviewButton" type="Button" parent="TopBar/Top/Header"]
-unique_name_in_owner = true
-layout_mode = 2
-toggle_mode = true
-text = "军事总览"
-
-[node name="SaveGame" type="Button" parent="TopBar/Top/Header"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "保存游戏"
-
-[node name="Settings" type="Button" parent="TopBar/Top/Header"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "设置"
-
-[node name="MainMenu" type="Button" parent="TopBar/Top/Header"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "返回主菜单"
-
-[node name="PlayerCountry" type="Label" parent="TopBar/Top"]
-unique_name_in_owner = true
-layout_mode = 2
-autowrap_mode = 2
-
-[node name="InfoPanel" parent="." instance=ExtResource("4_info")]
-unique_name_in_owner = true
-layout_mode = 1
-anchor_left = 1.0
-anchor_top = 0.0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = -324.0
-offset_top = 16.0
-offset_right = -16.0
-offset_bottom = -72.0
-grow_vertical = 2
+mouse_filter = 2
 
-[node name="MilitaryOverview" parent="." instance=ExtResource("9_military_overview")]
+[node name="Outliner" type="Control" parent="RightHud"]
+mouse_filter = 2
+script = ExtResource("14_outliner")
+
+[node name="CountryMessages" type="Control" parent="RightHud"]
+mouse_filter = 2
+script = ExtResource("15_messages")
+
+[node name="Minimap" type="Control" parent="RightHud"]
+mouse_filter = 2
+script = ExtResource("16_minimap")
+
+[node name="WarShields" type="Control" parent="RightHud"]
+mouse_filter = 2
+
+[node name="MapControls" type="HBoxContainer" parent="."]
 unique_name_in_owner = true
 layout_mode = 1
+anchors_preset = 3
 anchor_left = 1.0
-anchor_top = 0.0
-anchor_right = 1.0
-anchor_bottom = 1.0
-offset_left = -324.0
-offset_top = 16.0
-offset_right = -16.0
-offset_bottom = -72.0
-grow_vertical = 2
-
-[node name="Footer" type="PanelContainer" parent="."]
-layout_mode = 1
 anchor_top = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = 16.0
-offset_top = -64.0
-offset_right = -340.0
-offset_bottom = -16.0
-mouse_filter = 0
-theme_override_styles/panel = SubResource("Style_hud")
+offset_left = -12.0
+offset_top = -12.0
+offset_right = -12.0
+offset_bottom = -12.0
+grow_horizontal = 0
+grow_vertical = 0
+mouse_filter = 2
+theme_override_constants/separation = 6
 
-[node name="FooterRow" type="HBoxContainer" parent="Footer"]
-layout_mode = 2
-theme_override_constants/separation = 12
-
-[node name="Selection" type="Label" parent="Footer/FooterRow"]
+[node name="ProvinceViewBinder" type="Control" parent="."]
 unique_name_in_owner = true
-layout_mode = 2
-size_flags_horizontal = 3
-theme_override_font_sizes/font_size = 20
-text = "未选择省份"
-text_overrun_behavior = 3
-clip_text = true
+visible = false
+layout_mode = 1
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+script = ExtResource("13_province")
 
-[node name="ResetView" type="Button" parent="Footer/FooterRow"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "显示全图"
+[node name="SiegeView" type="Control" parent="."]
+visible = false
+mouse_filter = 2
+script = ExtResource("21_siege")
+
+[node name="ArmyView" type="Control" parent="."]
+visible = false
+mouse_filter = 2
+script = ExtResource("18_army")
+
+[node name="RecruitmentView" type="Control" parent="."]
+visible = false
+script = ExtResource("19_recruit")
+
+[node name="PauseBanner" type="Control" parent="."]
+script = ExtResource("20_pause")
 
 [node name="SaveDialog" parent="." instance=ExtResource("7_save")]
 
-[node name="EconomyViewBinder" type="PanelContainer" parent="."]
-unique_name_in_owner = true
-visible = false
-layout_mode = 0
-offset_left = 16.0
-offset_top = 120.0
-offset_right = 576.0
-offset_bottom = 668.0
-script = ExtResource("12_economy")
-
-[node name="DiplomacyViewBinder" type="PanelContainer" parent="."]
-unique_name_in_owner = true
-visible = false
-layout_mode = 0
-offset_left = 16.0
-offset_top = 120.0
-offset_right = 576.0
-offset_bottom = 668.0
-script = ExtResource("13_diplomacy")
-
-[node name="PeaceViewBinder" type="PanelContainer" parent="."]
-unique_name_in_owner = true
-visible = false
-layout_mode = 0
-offset_left = 16.0
-offset_top = 120.0
-offset_right = 576.0
-offset_bottom = 668.0
-script = ExtResource("14_peace")
-
 [node name="SaveError" type="AcceptDialog" parent="."]
+process_mode = 3
 title = "保存失败"
 
 [node name="DisbandArmyDialog" type="ConfirmationDialog" parent="."]
@@ -221,18 +150,35 @@ dialog_hide_on_ok = false
 cancel_button_text = "取消"
 script = ExtResource("8_disband")
 
-[node name="DeclareWarDialog" type="ConfirmationDialog" parent="."]
-process_mode = 3
-title = "确认宣战"
-exclusive = true
-ok_button_text = "宣战"
-dialog_hide_on_ok = false
-cancel_button_text = "取消"
+[node name="DeclareWarDialog" type="Control" parent="."]
+visible = false
+mouse_filter = 2
 script = ExtResource("10_war")
 
-[node name="PeaceDialog" type="Window" parent="."]
+
+[node name="WarOverview" type="Control" parent="."]
+visible = false
+layout_mode = 1
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
+script = ExtResource("22_war_overview")
+
+[node name="PeaceDialog" type="Control" parent="."]
 process_mode = 3
 visible = false
-title = "和谈"
-exclusive = true
+layout_mode = 1
+anchor_right = 1.0
+anchor_bottom = 1.0
+mouse_filter = 2
 script = ExtResource("11_peace")
+
+[node name="InGameMenu" type="Control" parent="."]
+process_mode = 3
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2

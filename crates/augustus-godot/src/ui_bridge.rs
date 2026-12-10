@@ -3,8 +3,61 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{
-    DirtyDomains as D, GameDate, Money, PeaceTerms, ProvinceKind, WarRole, World, WorldChangeLog,
+    DiplomaticAction, DirtyDomains as D, GameDate, Money, WarRole, World, WorldChangeLog,
 };
+
+pub(crate) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 10] = [
+    (
+        "can_offer_alliance",
+        "offer_alliance_code",
+        DiplomaticAction::OfferAlliance,
+    ),
+    (
+        "can_break_alliance",
+        "break_alliance_code",
+        DiplomaticAction::BreakAlliance,
+    ),
+    (
+        "can_send_improve_relations",
+        "send_improve_relations_code",
+        DiplomaticAction::SendImproveRelations,
+    ),
+    (
+        "can_recall_diplomat",
+        "recall_diplomat_code",
+        DiplomaticAction::RecallDiplomat,
+    ),
+    (
+        "can_request_military_access",
+        "request_military_access_code",
+        DiplomaticAction::RequestMilitaryAccess,
+    ),
+    (
+        "can_cancel_military_access",
+        "cancel_military_access_code",
+        DiplomaticAction::CancelMilitaryAccess,
+    ),
+    (
+        "can_demand_vassalization",
+        "demand_vassalization_code",
+        DiplomaticAction::DemandVassalization,
+    ),
+    (
+        "can_release_subject",
+        "release_subject_code",
+        DiplomaticAction::ReleaseSubject,
+    ),
+    (
+        "can_send_insult",
+        "send_insult_code",
+        DiplomaticAction::SendInsult,
+    ),
+    (
+        "can_send_scornful_insult",
+        "send_scornful_insult_code",
+        DiplomaticAction::SendScornfulInsult,
+    ),
+];
 
 type Fields = BTreeMap<&'static str, Value>;
 
@@ -109,11 +162,13 @@ impl SliceKind {
     fn domains(self) -> D {
         match self {
             Self::Clock => D::CLOCK,
-            Self::Finances | Self::Economy => D::TREASURY,
+            Self::Finances => D::TREASURY,
+            Self::Economy => D::TREASURY | D::MODIFIERS,
             Self::Politics => D::MONARCH_PWR | D::MODIFIERS,
             Self::Manpower => D::MANPOWER,
-            Self::DiplomacyCountry | Self::DiplomacyWars | Self::DiplomacyPeace => {
-                D::DIPLOMACY | D::MILITARY | D::MONARCH_PWR | D::MODIFIERS | D::MAP_CONTROL
+            Self::DiplomacyCountry => D::DIPLOMACY | D::MILITARY | D::PROVINCE_ECO | D::MAP_CONTROL,
+            Self::DiplomacyWars | Self::DiplomacyPeace => {
+                D::DIPLOMACY | D::MILITARY | D::MAP_CONTROL | D::PROVINCE_ECO
             }
             Self::ProvinceCore => {
                 D::PROVINCE_ECO | D::CONSTRUCTION | D::MILITARY | D::MAP_CONTROL | D::MODIFIERS
@@ -175,6 +230,10 @@ pub(crate) struct VirtualQuery {
     pub filter_text: String,
     pub start: usize,
     pub count: usize,
+    pub target: Option<String>,
+    pub war_id: Option<u32>,
+    pub offer: bool,
+    pub summary_only: bool,
 }
 
 impl Default for VirtualQuery {
@@ -185,6 +244,10 @@ impl Default for VirtualQuery {
             filter_text: String::new(),
             start: 0,
             count: 30,
+            target: None,
+            war_id: None,
+            offer: false,
+            summary_only: false,
         }
     }
 }
@@ -222,14 +285,68 @@ impl Subscription {
         {
             return true;
         }
+        if self.kind == SliceKind::DiplomacyCountry
+            && !self.query.summary_only
+            && change.domains.intersects(D::CLOCK)
+            && let Some(world) = view.world
+            && let Some(tag) = self.scope.country(view.player)
+        {
+            let expired = |other: &str| {
+                world
+                    .diplomacy()
+                    .alliance_cooldown_until(tag, other)
+                    .is_some_and(|until| {
+                        until <= view.date && last_date.is_none_or(|date| date < until)
+                    })
+            };
+            if self.query.target.as_deref().map_or_else(
+                || world.countries().keys().any(|other| expired(other)),
+                expired,
+            ) {
+                return true;
+            }
+        }
         if !change.domains.intersects(domains) {
             return false;
         }
+        match self.kind {
+            SliceKind::DiplomacyCountry if self.query.summary_only => {
+                return change.domains.intersects(D::DIPLOMACY)
+                    && self.scope.country(view.player).is_some_and(|tag| {
+                        change.countries.is_empty() || change.countries.contains(tag)
+                    });
+            }
+            SliceKind::DiplomacyCountry if let Some(target) = &self.query.target => {
+                return change.countries.is_empty()
+                    || change.countries.contains(target)
+                    || self
+                        .scope
+                        .country(view.player)
+                        .is_some_and(|tag| change.countries.contains(tag))
+                    || change.domains.intersects(D::MAP_CONTROL);
+            }
+            SliceKind::DiplomacyCountry | SliceKind::DiplomacyWars | SliceKind::DiplomacyPeace => {
+                return true;
+            }
+            _ => {}
+        }
         match &self.scope {
             SliceScope::Root => true,
-            scope @ (SliceScope::Player | SliceScope::Country(_)) => scope
-                .country(view.player)
-                .is_some_and(|tag| change.countries.is_empty() || change.countries.contains(tag)),
+            scope @ (SliceScope::Player | SliceScope::Country(_)) => {
+                scope.country(view.player).is_some_and(|tag| {
+                    change.countries.is_empty()
+                        || change.countries.contains(tag)
+                        || (self.kind == SliceKind::Economy
+                            && view.world.is_some_and(|world| {
+                                change.countries.iter().any(|country| {
+                                    world
+                                        .diplomacy()
+                                        .subject(country)
+                                        .is_some_and(|tie| tie.overlord == tag)
+                                })
+                            }))
+                })
+            }
             SliceScope::Province(id) => {
                 let owner_domains = match self.kind {
                     SliceKind::ProvinceCore => D::MODIFIERS,
@@ -433,7 +550,11 @@ impl UiSubscriptionEngine {
         self.player = player.map(str::to_owned);
         for (id, sub) in &mut self.subscriptions {
             if sub.active
-                && (sub.scope == SliceScope::Player || sub.kind == SliceKind::ProvincePolitics)
+                && (sub.scope == SliceScope::Player
+                    || matches!(
+                        sub.kind,
+                        SliceKind::ProvincePolitics | SliceKind::DiplomacyPeace
+                    ))
             {
                 sub.manual = true;
                 self.pending.insert(id.clone());
@@ -497,7 +618,7 @@ impl UiSubscriptionEngine {
                 SliceKind::LedgerProvinces => {
                     virtual_page(view, sub.kind, &sub.query, province_index).into_fields()
                 }
-                _ => project(view, sub.kind, &sub.scope),
+                _ => project(view, sub.kind, &sub.scope, &sub.query),
             };
             let mut patch = Fields::new();
             for (&key, value) in &fields {
@@ -555,7 +676,7 @@ impl UiSubscriptionEngine {
     }
 }
 
-fn project(view: &View<'_>, kind: SliceKind, scope: &SliceScope) -> Fields {
+fn project(view: &View<'_>, kind: SliceKind, scope: &SliceScope, query: &VirtualQuery) -> Fields {
     if kind == SliceKind::Clock {
         return Fields::from([
             ("date", Value::Text(view.date.to_string())),
@@ -583,10 +704,12 @@ fn project(view: &View<'_>, kind: SliceKind, scope: &SliceScope) -> Fields {
     };
     match kind {
         SliceKind::Finances | SliceKind::Economy => finances(world, tag, view.date, kind),
-        SliceKind::DiplomacyCountry => diplomacy_country(world, tag, view.date),
+        SliceKind::DiplomacyCountry => {
+            diplomacy_country(world, tag, view.date, view.province_name, query)
+        }
         SliceKind::DiplomacyWars => diplomacy_wars(world, tag, view.date),
         SliceKind::DiplomacyPeace => {
-            diplomacy_peace(world, view.player.unwrap_or(tag), tag, view.date)
+            diplomacy_peace(world, view.player.unwrap_or(tag), tag, view.date, query)
         }
         SliceKind::Politics => {
             let rules = world.politics_rules();
@@ -641,14 +764,70 @@ fn project(view: &View<'_>, kind: SliceKind, scope: &SliceScope) -> Fields {
     }
 }
 
-fn diplomacy_country(world: &World, tag: &str, date: GameDate) -> Fields {
-    use augustus_core::{DiplomatTask, DiplomaticAction};
+fn diplomacy_country(
+    world: &World,
+    tag: &str,
+    date: GameDate,
+    province_name: &dyn Fn(u32) -> String,
+    query: &VirtualQuery,
+) -> Fields {
+    use augustus_core::DiplomatTask;
     let diplomacy = world.diplomacy();
     let pool = diplomacy.diplomat_pool(tag);
+    let mut claim_targets = BTreeMap::<&str, Vec<Fields>>::new();
+    let available = pool
+        .tasks()
+        .iter()
+        .filter(|task| {
+            matches!(task, DiplomatTask::Idle)
+                || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
+        })
+        .count();
+    if !query.summary_only && available > 0 {
+        let neighbors: BTreeSet<_> = world
+            .owned_land_provinces(tag)
+            .filter_map(|id| world.land_neighbors(id))
+            .flat_map(|neighbors| neighbors.keys().copied())
+            .collect();
+        for id in neighbors {
+            let Some(province) = world.province(id) else {
+                continue;
+            };
+            if let Some(other) = province.owner.as_deref()
+                && query.target.as_deref().is_none_or(|target| target == other)
+                && world.quote_claim(tag, other, id, date).is_ok()
+            {
+                claim_targets.entry(other).or_default().push(Fields::from([
+                    ("id", number(id)),
+                    ("name", Value::Text(province_name(id))),
+                    (
+                        "development",
+                        number(province.development.total().unwrap_or_default() as i64),
+                    ),
+                ]));
+            }
+        }
+    }
+    let claims = (!query.summary_only)
+        .then(|| diplomacy.claims(tag))
+        .flatten()
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|&id| world.province(id).is_some())
+        .map(|id| Fields::from([("id", number(id))]))
+        .collect::<Vec<_>>();
     let mut relations = Vec::new();
-    for other in world
-        .countries()
-        .keys()
+    let others = query
+        .target
+        .as_deref()
+        .filter(|_| !query.summary_only)
+        .and_then(|target| world.countries().get_key_value(target))
+        .map(|(tag, _)| tag);
+    let all = (!query.summary_only && query.target.is_none()).then(|| world.countries().keys());
+    for other in others
+        .into_iter()
+        .chain(all.into_iter().flatten())
         .filter(|other| other.as_str() != tag)
     {
         let allied = diplomacy.allied(tag, other);
@@ -667,17 +846,7 @@ fn diplomacy_country(world: &World, tag: &str, date: GameDate) -> Fields {
         let coalition = diplomacy
             .coalition_members(other)
             .is_some_and(|members| members.contains(tag));
-        let claims = diplomacy
-            .claims(tag)
-            .map(|claims| {
-                claims
-                    .iter()
-                    .copied()
-                    .filter(|id| world.province(*id).is_some())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        relations.push(Fields::from([
+        let mut relation = Fields::from([
             ("key", Value::from(other.as_str())),
             ("tag", Value::from(other.as_str())),
             ("name", Value::Text(other.clone())),
@@ -692,86 +861,10 @@ fn diplomacy_country(world: &World, tag: &str, date: GameDate) -> Fields {
             ("truce_until", truce.map_or(Value::Nil, Value::Text)),
             ("aggressive_expansion", number(i64::from(ae) / 1000)),
             ("coalition_member", Value::Bool(coalition)),
-            (
-                "claims",
-                Value::Rows(
-                    claims
-                        .into_iter()
-                        .map(|id| Fields::from([("id", number(id as i64))]))
-                        .collect(),
-                ),
-            ),
+            ("claims", Value::Rows(claims.clone())),
             (
                 "claim_targets",
-                Value::Rows(
-                    world
-                        .provinces()
-                        .iter()
-                        .filter(|(id, province)| {
-                            province.kind == ProvinceKind::Land
-                                && province.owner.as_deref() == Some(other.as_str())
-                                && world.land_neighbors(**id).is_some_and(|neighbors| {
-                                    neighbors.values().any(|neighbor| {
-                                        world
-                                            .province(*neighbor)
-                                            .and_then(|adjacent| adjacent.owner.as_deref())
-                                            == Some(tag)
-                                    })
-                                })
-                        })
-                        .map(|(id, province)| {
-                            Fields::from([
-                                ("id", number(i64::from(*id))),
-                                (
-                                    "development",
-                                    number(province.development.total().unwrap_or_default() as i64),
-                                ),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-            (
-                "offer_alliance_allowed",
-                Value::Bool(
-                    world
-                        .quote_diplomatic_action(tag, other, DiplomaticAction::OfferAlliance, date)
-                        .allowed,
-                ),
-            ),
-            (
-                "offer_alliance_accepted",
-                Value::Bool(
-                    world
-                        .quote_diplomatic_action(tag, other, DiplomaticAction::OfferAlliance, date)
-                        .accepted,
-                ),
-            ),
-            (
-                "access_allowed",
-                Value::Bool(
-                    world
-                        .quote_diplomatic_action(
-                            tag,
-                            other,
-                            DiplomaticAction::RequestMilitaryAccess,
-                            date,
-                        )
-                        .allowed,
-                ),
-            ),
-            (
-                "improve_allowed",
-                Value::Bool(
-                    world
-                        .quote_diplomatic_action(
-                            tag,
-                            other,
-                            DiplomaticAction::SendImproveRelations,
-                            date,
-                        )
-                        .allowed,
-                ),
+                Value::Rows(claim_targets.remove(other.as_str()).unwrap_or_default()),
             ),
             (
                 "vassalize_allowed",
@@ -786,7 +879,63 @@ fn diplomacy_country(world: &World, tag: &str, date: GameDate) -> Fields {
                         .allowed,
                 ),
             ),
-        ]));
+        ]);
+        for (allowed, code, action) in COUNTRY_DIPLOMATIC_ACTIONS {
+            let alias = match action {
+                DiplomaticAction::OfferAlliance => Some("offer_alliance_allowed"),
+                DiplomaticAction::RequestMilitaryAccess => Some("access_allowed"),
+                DiplomaticAction::SendImproveRelations => Some("improve_allowed"),
+                _ => None,
+            };
+            if query.target.is_none() && alias.is_none() {
+                continue;
+            }
+            let quote = world.quote_diplomatic_action(tag, other, action, date);
+            if action == DiplomaticAction::OfferAlliance {
+                relation.insert("offer_alliance_accepted", Value::Bool(quote.accepted));
+            }
+            if let Some(alias) = alias {
+                relation.insert(alias, Value::Bool(quote.allowed));
+            }
+            if query.target.is_some() {
+                relation.insert(allowed, Value::Bool(quote.allowed));
+                if let Some(key) = match action {
+                    DiplomaticAction::OfferAlliance => Some("offer_alliance_accepted"),
+                    DiplomaticAction::RequestMilitaryAccess => {
+                        Some("request_military_access_accepted")
+                    }
+                    DiplomaticAction::DemandVassalization => Some("demand_vassalization_accepted"),
+                    _ => None,
+                } {
+                    relation.insert(key, Value::Bool(quote.accepted));
+                }
+                if let Some(code_value) = quote.error_code {
+                    relation.insert(code, Value::from(code_value));
+                }
+            }
+        }
+        if query.target.is_some() {
+            let improving = pool.tasks().iter().any(|task| {
+                matches!(task, DiplomatTask::ImprovingRelations { target } if target == other)
+            });
+            let join = world.quote_join_coalition(tag, other, date);
+            let can_claim = available > 0
+                && matches!(relation.get("claim_targets"), Some(Value::Rows(rows)) if !rows.is_empty());
+            relation.extend([
+                ("can_join_coalition", Value::Bool(join.is_ok())),
+                (
+                    "join_coalition_code",
+                    join.err()
+                        .map_or(Value::Nil, |error| Value::from(error.error_code())),
+                ),
+                ("can_leave_coalition", Value::Bool(coalition)),
+                ("can_fabricate_claim", Value::Bool(can_claim)),
+                ("is_allied", Value::Bool(allied)),
+                ("has_military_access", Value::Bool(access)),
+                ("is_improving_relations", Value::Bool(improving)),
+            ]);
+        }
+        relations.push(relation);
     }
     let tasks = pool
         .tasks()
@@ -823,17 +972,7 @@ fn diplomacy_country(world: &World, tag: &str, date: GameDate) -> Fields {
         ("relations", Value::Rows(relations)),
         ("diplomats", Value::Rows(tasks)),
         ("diplomats_total", number(pool.tasks().len() as i64)),
-        (
-            "diplomats_available",
-            number(
-                pool.tasks()
-                    .iter()
-                    .filter(|task| {
-                        matches!(task, DiplomatTask::Idle | DiplomatTask::Returning { .. })
-                    })
-                    .count() as i64,
-            ),
-        ),
+        ("diplomats_available", number(available as i64)),
         (
             "relation_slots",
             number(diplomacy.used_relation_slots(tag) as i64),
@@ -894,7 +1033,39 @@ fn diplomacy_wars(world: &World, tag: &str, date: GameDate) -> Fields {
     ])
 }
 
-fn diplomacy_peace(world: &World, offerer: &str, target: &str, date: GameDate) -> Fields {
+fn diplomacy_peace(
+    world: &World,
+    offerer: &str,
+    target: &str,
+    date: GameDate,
+    query: &VirtualQuery,
+) -> Fields {
+    let war = match query.war_id {
+        Some(id) => world.war(id).filter(|war| {
+            war.side_of(offerer)
+                .is_some_and(|side| war.side_of(target) == Some(side.opposite()))
+        }),
+        None => world.war_between(offerer, target),
+    };
+    if query.summary_only {
+        let status = war
+            .ok_or_else(|| augustus_core::TreatyError::from(augustus_core::PeaceError::NotAtWar))
+            .and_then(|war| world.check_peace_negotiation_in_war(war.id(), offerer, target, date));
+        return Fields::from([
+            ("target", Value::from(target)),
+            ("war_id", war.map_or(Value::Nil, |war| number(war.id()))),
+            ("offer", Value::Bool(query.offer)),
+            ("state_revision", number(world.change_log().revision as i64)),
+            ("can_send", Value::Bool(status.is_ok())),
+            (
+                "error_code",
+                status
+                    .as_ref()
+                    .err()
+                    .map_or(Value::Nil, |err| Value::from(err.error_code())),
+            ),
+        ]);
+    }
     let mut fields = Fields::from([
         ("target", Value::from(target)),
         ("offerer", Value::from(offerer)),
@@ -910,143 +1081,119 @@ fn diplomacy_peace(world: &World, offerer: &str, target: &str, date: GameDate) -
         ("white_peace_reason", Value::Text(String::new())),
         ("subject_locked", Value::Bool(false)),
     ]);
-    let Some(war) = world.war_between(offerer, target) else {
-        return fields;
-    };
+    let Some(war) = war else { return fields };
     let Some(side) = war.side_of(offerer) else {
         return fields;
     };
     let opposing_side = side.opposite();
-    let is_separate = war.leader(side) != offerer || war.leader(opposing_side) != target;
-    let subject_locked = war
-        .participants(side)
-        .get(offerer)
-        .is_some_and(|participant| participant.role == WarRole::Subject)
-        || war
-            .participants(opposing_side)
-            .get(target)
-            .is_some_and(|participant| participant.role == WarRole::Subject);
-    fields.insert("war_id", number(i64::from(war.id())));
-    fields.insert("is_separate_peace", Value::Bool(is_separate));
+    let separate = war.leader(side) != offerer || war.leader(opposing_side) != target;
+    let subject_locked =
+        [(side, offerer), (opposing_side, target)]
+            .iter()
+            .any(|(side, country)| {
+                war.participants(*side)
+                    .get(*country)
+                    .is_some_and(|p| p.role == WarRole::Subject)
+            });
+    fields.insert("war_id", number(war.id()));
+    fields.insert("is_separate_peace", Value::Bool(separate));
     fields.insert("subject_locked", Value::Bool(subject_locked));
-
-    let empty_terms = PeaceTerms::default();
-    let Ok(white_quote) = world.quote_peace_treaty(offerer, target, empty_terms, date) else {
+    let Ok(view) = world.peace_negotiation_sheet(war.id(), offerer, target, query.offer, date)
+    else {
         return fields;
     };
-    fields.insert("score", number(white_quote.score_milli));
-    fields.insert("battle_score", number(white_quote.score_milli));
-    fields.insert("occupation_score", number(0));
-    fields.insert("white_peace_accepted", Value::Bool(white_quote.accepted));
-    fields.insert(
-        "white_peace_reason",
-        Value::Text(white_quote.reason.clone()),
-    );
+    let score = view.sheet.score;
+    let quote = view.sheet.white_peace;
+    fields.insert("score", number(score.total_milli));
+    fields.insert("battle_score", number(score.battle_milli));
+    fields.insert("occupation_score", number(score.occupation_milli));
+    fields.insert("white_peace_accepted", Value::Bool(quote.accepted));
+    fields.insert("white_peace_reason", Value::Text(quote.reason));
     fields.insert(
         "coalition_risk",
         Value::Rows(
-            white_quote
+            quote
                 .coalition_risk_countries
                 .iter()
-                .map(|country| Fields::from([("tag", Value::from(country.as_str()))]))
+                .map(|tag| Fields::from([("tag", Value::from(tag.as_str()))]))
                 .collect(),
         ),
     );
     fields.insert(
         "ae_impacts",
         Value::Rows(
-            white_quote
+            quote
                 .ae_impacts
                 .iter()
-                .map(|(country, amount)| {
+                .map(|(tag, &amount)| {
                     Fields::from([
-                        ("tag", Value::from(country.as_str())),
-                        ("amount_milli", number(i64::from(*amount))),
+                        ("tag", Value::from(tag.as_str())),
+                        ("amount_milli", number(amount)),
                     ])
                 })
                 .collect(),
         ),
     );
-    if let Some(score) = world.war_score(offerer, war.id()) {
-        fields.insert("score", number(score.total_milli));
-        fields.insert("battle_score", number(score.battle_milli));
-        fields.insert("occupation_score", number(score.occupation_milli));
-    }
-
-    let provinces = world
-        .provinces()
-        .iter()
-        .filter(|(_, province)| {
-            province.kind == ProvinceKind::Land && province.owner.as_deref() == Some(target)
-        })
-        .filter_map(|(id, province)| {
-            let ids = [*id];
-            let terms = PeaceTerms {
-                provinces: &ids,
-                ..PeaceTerms::default()
-            };
-            let quote = world
-                .quote_peace_treaty(offerer, target, terms, date)
-                .ok()?;
-            let demand = quote.demands.into_iter().next()?;
-            let return_core_targets = province
-                .cores
+    let mut core_targets = BTreeMap::<u32, Vec<Fields>>::new();
+    fields.insert(
+        "return_cores",
+        Value::Rows(
+            view.return_cores
                 .iter()
-                .filter(|country| country.as_str() != target && world.country(country).is_some())
-                .map(|country| {
+                .map(|(id, tag, cost)| {
+                    let mut row = Fields::from([
+                        ("tag", Value::from(tag.as_str())),
+                        ("name", Value::from(tag.as_str())),
+                    ]);
+                    core_targets.entry(*id).or_default().push(row.clone());
+                    row.insert("key", Value::Text(format!("{id}|{tag}")));
+                    row.insert("province", number(*id));
+                    row.insert("cost_milli", number(*cost));
+                    row
+                })
+                .collect(),
+        ),
+    );
+    fields.insert(
+        "provinces",
+        Value::Rows(
+            view.sheet
+                .provinces
+                .iter()
+                .map(|demand| {
+                    let id = demand.province;
                     Fields::from([
-                        ("tag", Value::from(country.as_str())),
-                        ("name", Value::from(country.as_str())),
+                        ("key", number(id)),
+                        ("id", number(id)),
+                        ("development", number(demand.development as i64)),
+                        ("cost_milli", number(demand.cost_milli)),
+                        ("capital", Value::Bool(demand.capital)),
+                        ("controlled", Value::Bool(demand.controlled_by_offerer)),
+                        (
+                            "return_core_targets",
+                            Value::Rows(core_targets.remove(&id).unwrap_or_default()),
+                        ),
                     ])
                 })
-                .collect();
-            Some(Fields::from([
-                ("key", number(i64::from(*id))),
-                ("id", number(i64::from(*id))),
-                ("development", number(demand.development as i64)),
-                ("cost_milli", number(demand.cost_milli)),
-                ("capital", Value::Bool(demand.capital)),
-                ("controlled", Value::Bool(demand.controlled_by_offerer)),
-                ("return_core_targets", Value::Rows(return_core_targets)),
-            ]))
-        })
-        .collect();
-    fields.insert("provinces", Value::Rows(provinces));
-
-    let annul_alliances = world
-        .countries()
-        .keys()
-        .filter(|ally| ally.as_str() != offerer && ally.as_str() != target)
-        .filter(|ally| world.diplomacy().allied(target, ally))
-        .map(|ally| {
-            Fields::from([
-                ("key", Value::from(ally.as_str())),
-                ("tag", Value::from(ally.as_str())),
-                ("name", Value::from(ally.as_str())),
-            ])
-        })
-        .collect();
-    fields.insert("annul_alliances", Value::Rows(annul_alliances));
-    let return_cores = world
-        .provinces()
-        .iter()
-        .filter(|(_, province)| province.owner.as_deref() == Some(target))
-        .flat_map(|(id, province)| {
-            province
-                .cores
+                .collect(),
+        ),
+    );
+    fields.insert(
+        "annul_alliances",
+        Value::Rows(
+            view.annul_alliances
                 .iter()
-                .filter(|country| country.as_str() != target && world.country(country).is_some())
-                .map(move |country| {
+                .map(|(tag, cost)| {
                     Fields::from([
-                        ("key", Value::Text(format!("{id}|{country}"))),
-                        ("province", number(i64::from(*id))),
-                        ("tag", Value::from(country.as_str())),
-                        ("name", Value::from(country.as_str())),
+                        ("key", Value::from(tag.as_str())),
+                        ("tag", Value::from(tag.as_str())),
+                        ("name", Value::from(tag.as_str())),
+                        ("cost_milli", number(*cost)),
                     ])
                 })
-        })
-        .collect();
-    fields.insert("return_cores", Value::Rows(return_cores));
+                .collect(),
+        ),
+    );
     fields
 }
 
@@ -1082,11 +1229,10 @@ fn finances(world: &World, tag: &str, date: GameDate, kind: SliceKind) -> Fields
                 "excess_army_maintenance",
                 money(budget.excess_army_maintenance),
             ),
-            ("total_income", money(budget.tax + budget.production)),
-            (
-                "total_expense",
-                money(budget.army_maintenance + budget.fort_maintenance + budget.loan_interest),
-            ),
+            ("vassal_income", money(budget.vassal_income)),
+            ("vassal_fee", money(budget.vassal_fee)),
+            ("total_income", money(budget.total_income())),
+            ("total_expense", money(budget.total_expense())),
             (
                 "army_maintenance_permille",
                 number(finances.army_maintenance_permille()),
@@ -1137,6 +1283,14 @@ fn finances(world: &World, tag: &str, date: GameDate, kind: SliceKind) -> Fields
                             Fields::from([
                                 ("loan_id", number(loan.id)),
                                 ("principal", money(loan.principal)),
+                                (
+                                    "interest_percent",
+                                    Value::Text(
+                                        Money::new(i64::from(loan.annual_interest_permille), 1)
+                                            .normalize()
+                                            .to_string(),
+                                    ),
+                                ),
                                 ("due_on", Value::Text(loan.due_on.to_string())),
                                 ("can_repay", Value::Bool(treasury >= loan.principal)),
                             ])
@@ -1145,6 +1299,10 @@ fn finances(world: &World, tag: &str, date: GameDate, kind: SliceKind) -> Fields
                 ),
             ),
         ]);
+        fields.extend(
+            crate::economy::income_percentages(world, tag)
+                .map(|(key, value)| (key, Value::Text(value))),
+        );
     }
     fields
 }
@@ -1330,8 +1488,7 @@ fn virtual_page(
         let by = query.sort_by.as_str();
         let mut entries: Vec<_> = match kind {
             SliceKind::LedgerCountries => world
-                .countries()
-                .iter()
+                .country_entries()
                 .filter(|(tag, _)| tag.to_lowercase().contains(&filter))
                 .map(|(tag, country)| {
                     (
@@ -1345,8 +1502,7 @@ fn virtual_page(
                 })
                 .collect(),
             SliceKind::LedgerProvinces => world
-                .provinces()
-                .iter()
+                .province_entries()
                 .filter(|(id, _)| world.is_active_land(**id))
                 .filter_map(|(&id, province)| {
                     let owner = province.owner.as_deref().unwrap_or_default();
@@ -1468,6 +1624,24 @@ pub(crate) mod godot_encoding {
                 .get("count")
                 .and_then(|v| v.try_to::<i64>().ok())
                 .map_or(defaults.count, window_arg),
+            target: query
+                .get("target")
+                .and_then(|v| v.try_to::<GString>().ok())
+                .map(|v| v.to_string())
+                .filter(|v| !v.is_empty()),
+            war_id: query
+                .get("war_id")
+                .and_then(|v| v.try_to::<i64>().ok())
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&id| id != 0),
+            offer: query
+                .get("offer")
+                .and_then(|v| v.try_to::<bool>().ok())
+                .unwrap_or_default(),
+            summary_only: query
+                .get("summary_only")
+                .and_then(|v| v.try_to::<bool>().ok())
+                .unwrap_or_default(),
         }
     }
 
@@ -1582,6 +1756,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn world(count: u32) -> World {
+        world_with_second_country_land(count, false)
+    }
+
+    fn world_for_diplomacy(count: u32) -> World {
+        world_with_second_country_land(count, true)
+    }
+
+    fn world_with_second_country_land(count: u32, second_country: bool) -> World {
         let mut aaa = Country::new("AAA");
         aaa.stability = 2;
         aaa.monarch_power.adm = 300;
@@ -1592,7 +1774,14 @@ pub(crate) mod tests {
         let provinces = (1..=count)
             .map(|id| {
                 let mut province = Province::new(ProvinceKind::Land);
-                province.owner = Some("AAA".into());
+                province.owner = Some(
+                    if second_country && id > 1 {
+                        "BBB"
+                    } else {
+                        "AAA"
+                    }
+                    .into(),
+                );
                 province.controller = province.owner.clone();
                 province.development = Development {
                     tax: Some(3),
@@ -1622,7 +1811,13 @@ pub(crate) mod tests {
                 constructible: true,
             }],
             rules(),
-            [],
+            (2..=count)
+                .filter(|_| second_country)
+                .map(|to| augustus_core::LandConnection {
+                    from: 1,
+                    to,
+                    distance: 2,
+                }),
         )
         .unwrap()
     }
@@ -1668,6 +1863,118 @@ pub(crate) mod tests {
             countries: BTreeSet::from([tag.to_owned()]),
             ..WorldChangeLog::default()
         }
+    }
+
+    #[test]
+    fn diplomacy_claim_targets_exclude_pending_provinces_and_track_free_slots() {
+        let mut world = world_for_diplomacy(3);
+        let query = VirtualQuery {
+            target: Some("BBB".into()),
+            ..Default::default()
+        };
+        let candidates = |world: &World| {
+            let fields = project(
+                &view(world),
+                SliceKind::DiplomacyCountry,
+                &SliceScope::Player,
+                &query,
+            );
+            let Value::Rows(relations) = &fields["relations"] else {
+                panic!("missing relation rows")
+            };
+            let Value::Rows(provinces) = &relations[0]["claim_targets"] else {
+                panic!("missing claim rows")
+            };
+            provinces
+                .iter()
+                .map(|row| row["id"].clone())
+                .collect::<Vec<_>>()
+        };
+        let fabricate = |province| Command::FabricateClaim {
+            country: "AAA".into(),
+            target: "BBB".into(),
+            province,
+        };
+        assert_eq!(candidates(&world), vec![number(2), number(3)]);
+        world.execute(fabricate(2), date()).unwrap();
+        assert_eq!(candidates(&world), vec![number(3)]);
+        world.execute(fabricate(3), date()).unwrap();
+        assert!(candidates(&world).is_empty());
+    }
+
+    #[test]
+    fn diplomacy_subscriptions_use_player_scope_and_selected_war() {
+        let mut world = world_for_diplomacy(2);
+        let query = VirtualQuery {
+            target: Some("BBB".to_owned()),
+            ..Default::default()
+        };
+        let fields = project(
+            &view(&world),
+            SliceKind::DiplomacyCountry,
+            &SliceScope::Player,
+            &query,
+        );
+        assert_eq!(fields["tag"], Value::from("AAA"));
+        let Value::Rows(relations) = &fields["relations"] else {
+            panic!("missing relation rows")
+        };
+        assert_eq!(relations.len(), 1);
+        assert_eq!(relations[0]["tag"], Value::from("BBB"));
+        let overview = project(
+            &view(&world),
+            SliceKind::DiplomacyCountry,
+            &SliceScope::Player,
+            &VirtualQuery {
+                summary_only: true,
+                ..query
+            },
+        );
+        assert_eq!(overview["relations"], Value::Rows(Vec::new()));
+
+        world
+            .execute(
+                Command::DeclareWar {
+                    attacker: "AAA".into(),
+                    defender: "BBB".into(),
+                },
+                date(),
+            )
+            .unwrap();
+        let id = world.war_between("AAA", "BBB").unwrap().id();
+        let scope = SliceScope::Country("BBB".into());
+        let peace = |war_id| {
+            project(
+                &view(&world),
+                SliceKind::DiplomacyPeace,
+                &scope,
+                &VirtualQuery {
+                    war_id: Some(war_id),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(peace(id)["war_id"], number(id));
+        assert_eq!(peace(id + 1)["war_id"], Value::Nil);
+        let summary = project(
+            &view(&world),
+            SliceKind::DiplomacyPeace,
+            &scope,
+            &VirtualQuery {
+                war_id: Some(id),
+                summary_only: true,
+                offer: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(summary["war_id"], number(id));
+        assert_eq!(summary["offer"], Value::Bool(true));
+        assert_eq!(
+            summary["state_revision"],
+            number(world.change_log().revision as i64)
+        );
+        assert!(!summary.contains_key("provinces"));
+        assert!(!summary.contains_key("white_peace_accepted"));
     }
 
     #[test]
@@ -1774,6 +2081,103 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn economy_projects_country_percentages_and_refreshes_the_overlords_tribute() {
+        use augustus_core::{
+            DiplomacyState, EconomyRules, ModifierKey, ModifierSource, SubjectKind,
+        };
+
+        let mut diplomacy = DiplomacyState::default();
+        diplomacy.add_subject("BBB", "AAA", SubjectKind::Vassal);
+        let mut world = world(2)
+            .with_diplomacy(diplomacy)
+            .with_economy_rules(EconomyRules {
+                opening_income_modifiers: std::collections::BTreeMap::from([(
+                    "BBB".into(),
+                    vec![
+                        (
+                            ModifierKey::ProductionEfficiency,
+                            ModifierSource::Technology {
+                                branch: 0,
+                                level: 3,
+                            },
+                            20,
+                        ),
+                        (
+                            ModifierKey::TradeEfficiency,
+                            ModifierSource::Technology {
+                                branch: 1,
+                                level: 3,
+                            },
+                            20,
+                        ),
+                        (
+                            ModifierKey::VassalIncome,
+                            ModifierSource::GovernmentReform {
+                                id: "feudalism".into(),
+                            },
+                            250,
+                        ),
+                    ],
+                )]),
+                ..EconomyRules::default()
+            });
+        let scope = SliceScope::Country("BBB".into());
+        let subject = project(
+            &view(&world),
+            SliceKind::Economy,
+            &SliceScope::Player,
+            &VirtualQuery::default(),
+        );
+        assert_eq!(subject["tax_modifier_percent"], Value::from("10.0%"));
+        assert_eq!(subject["production_modifier_percent"], Value::from("0.0%"));
+        assert_eq!(subject["trade_modifier_percent"], Value::from("0.0%"));
+        assert_eq!(subject["vassal_modifier_percent"], Value::from("0.0%"));
+        let budget = world.country_monthly_budget("AAA").unwrap();
+        assert!(budget.vassal_fee > Money::ZERO);
+        assert_eq!(subject["vassal_fee"], money(budget.vassal_fee));
+        assert_eq!(subject["total_expense"], money(budget.vassal_fee));
+
+        let mut engine = UiSubscriptionEngine::default();
+        register(
+            &mut engine,
+            scope,
+            SliceKind::Economy,
+            RefreshPolicy::Immediate,
+        );
+        let first = engine
+            .poll_ui_patches(&view(&world), Some(0), 0, 0)
+            .unwrap();
+        let fields = &first.patches["panel"];
+        assert_eq!(fields["production_modifier_percent"], Value::from("2.0%"));
+        assert_eq!(fields["trade_modifier_percent"], Value::from("2.0%"));
+        assert_eq!(fields["tariff_modifier_percent"], Value::from("0.0%"));
+        assert_eq!(fields["vassal_modifier_percent"], Value::from("25.0%"));
+        assert_eq!(fields["vassal_tribute_base_percent"], Value::from("10.0%"));
+        assert_eq!(fields["vassal_tribute_percent"], Value::from("35.0%"));
+        assert_eq!(fields["vassal_income"], subject["vassal_fee"]);
+        assert_eq!(fields["total_income"], subject["vassal_fee"]);
+
+        world
+            .execute(
+                Command::BoostStability {
+                    country: "AAA".into(),
+                },
+                date(),
+            )
+            .unwrap();
+        let changes = world.take_change_log();
+        engine.observe(&view(&world), changes);
+        let updated = engine
+            .poll_ui_patches(&view(&world), Some(first.revision), 1, 1)
+            .unwrap();
+        let new_budget = world.country_monthly_budget("BBB").unwrap();
+        assert_eq!(
+            updated.patches["panel"]["vassal_income"],
+            money(new_budget.vassal_income)
+        );
+    }
+
+    #[test]
     fn economy_disables_bankruptcy_when_its_end_date_is_outside_the_calendar() {
         let mut world = world(1);
         world
@@ -1792,7 +2196,12 @@ pub(crate) mod tests {
                 date,
                 ..view(&world)
             };
-            let fields = project(&view, SliceKind::Economy, &SliceScope::Player);
+            let fields = project(
+                &view,
+                SliceKind::Economy,
+                &SliceScope::Player,
+                &VirtualQuery::default(),
+            );
             assert_eq!(fields["can_declare_bankruptcy"], Value::Bool(expected));
         }
     }

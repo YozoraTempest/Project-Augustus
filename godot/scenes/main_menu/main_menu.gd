@@ -13,6 +13,8 @@ const END_SPAN := 762.0
 const ENTRY_HOLD := 0.55
 const ENTRY_TRAVEL := 1.65
 const PANEL_TRAVEL := 74.0
+# 原版社交栏的右沿距屏幕中线 436 - 100 + 392 = 728 像素。
+const FRONTEND_FIT_WIDTH := 1456.0
 const ACTIVE_BUTTONS := ["single_player_button", "settings_button", "exit_button"]
 
 @onready var host: Control = %Host
@@ -34,6 +36,7 @@ func _ready() -> void:
 	_show_menu_map()
 	_dress_from_eu4()
 	resized.connect(_fit_menu)
+	AppSettings.gui_scale_changed.connect(_fit_menu)
 	_fit_menu()
 	_set_entry(0.0)
 	var reveal := create_tween()
@@ -133,8 +136,7 @@ func _fill_continue() -> void:
 		return
 	for child in container.get_children():
 		if child.get_meta("eu4_name", "") == "text" and child is RichTextLabel:
-			var text := str(GameSession.assets.localise_eu4("FE_CONTINUE"))
-			(child as RichTextLabel).text = "Continue" if text.is_empty() or text == "FE_CONTINUE" else text
+			(child as RichTextLabel).text = GameSession.assets.localise_eu4("CONTINUE")
 			(child as RichTextLabel).modulate = Color(0.63, 0.63, 0.63)
 
 
@@ -166,7 +168,9 @@ func _set_entry(progress: float) -> void:
 
 func _fit_menu() -> void:
 	if _gui != null and size.y > 0.0:
-		_gui.fit_window(size, minf(size.x / 1600.0, size.y / 1278.0))
+		var width_limit := size.x / FRONTEND_FIT_WIDTH
+		var native_scale := minf(1.0, minf(width_limit, size.y / UiBuilder.BASELINE_SIZE.y))
+		_gui.fit_window(size, minf(native_scale * AppSettings.gui_scale, width_limit))
 
 
 func _fill_social(directory: String) -> void:
@@ -231,12 +235,7 @@ func _quit_game() -> void:
 func _style_button(button: Button) -> void:
 	button.self_modulate = _button_tint(button)
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var focus := StyleBoxFlat.new()
-	focus.draw_center = false
-	focus.border_color = Color(0.97, 0.79, 0.41, 0.92)
-	focus.set_border_width_all(2)
-	focus.set_corner_radius_all(4)
-	button.add_theme_stylebox_override("focus", focus)
+	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	button.mouse_entered.connect(_refresh_button.bind(button))
 	button.mouse_exited.connect(_refresh_button.bind(button))
 	button.focus_entered.connect(_refresh_button.bind(button))

@@ -83,35 +83,22 @@ impl SessionRead<'_> {
             .strip_prefix("diplomacy:")
             .filter(|tag| !tag.trim().is_empty())
         {
-            let actions_to_quote = [
-                ("offer_alliance", DiplomaticAction::OfferAlliance),
-                ("break_alliance", DiplomaticAction::BreakAlliance),
-                (
-                    "request_military_access",
-                    DiplomaticAction::RequestMilitaryAccess,
-                ),
-                (
-                    "cancel_military_access",
-                    DiplomaticAction::CancelMilitaryAccess,
-                ),
-                ("improve_relations", DiplomaticAction::SendImproveRelations),
-                (
-                    "demand_vassalization",
-                    DiplomaticAction::DemandVassalization,
-                ),
-                ("release_subject", DiplomaticAction::ReleaseSubject),
-            ];
-            for (kind, diplomatic_action) in actions_to_quote {
+            use DiplomaticAction as A;
+            for (kind, diplomatic_action) in [
+                ("offer_alliance", A::OfferAlliance),
+                ("break_alliance", A::BreakAlliance),
+                ("request_military_access", A::RequestMilitaryAccess),
+                ("cancel_military_access", A::CancelMilitaryAccess),
+                ("improve_relations", A::SendImproveRelations),
+                ("recall_diplomat", A::RecallDiplomat),
+                ("demand_vassalization", A::DemandVassalization),
+                ("release_subject", A::ReleaseSubject),
+                ("send_insult", A::SendInsult),
+                ("send_scornful_insult", A::SendScornfulInsult),
+            ] {
                 let quote = world.quote_diplomatic_action(country, target, diplomatic_action, date);
-                let quote_value = json!({
-                    "allowed": quote.allowed,
-                    "accepted": quote.accepted,
-                    "score": quote.score,
-                    "reasons": quote.reasons.iter().map(|reason| json!({"factor": format!("{:?}", reason.factor), "score": reason.score})).collect::<Vec<_>>(),
-                    "error_code": quote.error_code,
-                });
                 let result = if quote.allowed {
-                    Ok(quote_value.clone())
+                    Ok(Value::Null)
                 } else {
                     Err(Failure::new(
                         quote.error_code.unwrap_or("diplomacy.invalid"),
@@ -119,7 +106,16 @@ impl SessionRead<'_> {
                     ))
                 };
                 let mut entry = action(kind, json!({"target": target}), result);
-                entry["quote"] = quote_value;
+                entry["quote"] = json!({
+                    "allowed": quote.allowed,
+                    "accepted": quote.accepted,
+                    "needs_acceptance": diplomatic_action.needs_acceptance(),
+                    "score": quote.score,
+                    "reasons": quote.reasons.iter().map(|reason| json!({
+                        "factor": format!("{:?}", reason.factor), "score": reason.score
+                    })).collect::<Vec<_>>(),
+                    "error_code": quote.error_code,
+                });
                 actions.push(entry);
             }
         } else if let Some(enemy) = scope
@@ -142,8 +138,16 @@ impl SessionRead<'_> {
             else {
                 unreachable!()
             };
-            let quote =
-                world.quote_peace_with_ducats(country, enemy, &provinces, ducats_loans, date);
+            let quote = world.quote_peace_order(
+                country,
+                enemy,
+                crate::PeaceTerms {
+                    provinces: &provinces,
+                    ducats_loans,
+                    ..Default::default()
+                },
+                date,
+            );
             let quote = match quote {
                 Ok(quote) => {
                     let error = (!quote.accepted).then(|| PeaceError::InsufficientScore {

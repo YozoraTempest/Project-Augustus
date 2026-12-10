@@ -3,6 +3,7 @@
 //! 管理国家和省份实体，并解析它们之间的归属关系。
 
 mod ai;
+mod canonical;
 mod combat;
 mod construction;
 mod diplomacy;
@@ -20,10 +21,13 @@ mod recruitment_cancellation;
 mod reinforcement;
 mod saved_state;
 mod siege;
+pub(crate) mod snapshot;
 mod starting_army;
 mod supply;
+mod visibility;
 mod war;
 
+use snapshot::{Shared, SnapshotTable};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::{
@@ -74,6 +78,8 @@ pub enum WorldError {
     InvalidSiege { province: u32 },
     #[error("country {0} has invalid stability")]
     InvalidStability(String),
+    #[error("country {0} has invalid war exhaustion")]
+    InvalidWarExhaustion(String),
     #[error("country {0} has monarch power above its cap")]
     InvalidMonarchPower(String),
     #[error("country {0} has invalid finances")]
@@ -86,28 +92,30 @@ pub enum WorldError {
 
 #[derive(Debug, Clone)]
 pub struct World {
-    countries: BTreeMap<String, Country>,
-    provinces: BTreeMap<u32, Province>,
+    countries: SnapshotTable<String, Country>,
+    provinces: SnapshotTable<u32, Province>,
     // 内容可以保留废弃省份定义，只有实际存在于地图上的省份参与模拟。
-    active_provinces: BTreeSet<u32>,
-    owned_land: BTreeMap<String, BTreeSet<u32>>,
-    non_core_development: BTreeMap<String, u64>,
-    buildings: BTreeMap<String, BuildingDefinition>,
-    military_rules: MilitaryRules,
+    active_provinces: Shared<BTreeSet<u32>>,
+    owned_land: Shared<BTreeMap<String, BTreeSet<u32>>>,
+    non_core_development: Shared<BTreeMap<String, u64>>,
+    buildings: Shared<BTreeMap<String, BuildingDefinition>>,
+    construction_rules: crate::ConstructionRules,
+    military_rules: Shared<MilitaryRules>,
     politics_rules: PoliticsRules,
     economy_rules: EconomyRules,
     military: MilitaryState,
     war_state: WarState,
-    pub(crate) diplomacy: crate::DiplomacyState,
+    pub(crate) diplomacy: Shared<crate::DiplomacyState>,
     // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.
     yesman: bool,
     // Debug-only runtime toggle for peace AI diagnostics. It is not serialized.
     ai_trace_enabled: bool,
-    land_routes: BTreeMap<u32, BTreeMap<u32, u32>>,
-    province_regions: BTreeMap<u32, u32>,
+    land_routes: Shared<BTreeMap<u32, BTreeMap<u32, u32>>>,
+    province_regions: Shared<BTreeMap<u32, u32>>,
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
-    monument_garrison_permille: BTreeMap<u32, i32>,
+    monument_garrison_permille: Shared<BTreeMap<u32, i32>>,
     pub(crate) change_log: WorldChangeLog,
+    visibility: visibility::FogOfWar,
     // Texture refreshes and change-log readers consume the same change independently.
     control_changed: bool,
 }
@@ -228,12 +236,12 @@ impl World {
             {
                 return Err(WorldError::InvalidOccupation { province: id });
             }
-            let sources = siege::fort_sources(province, id, &registry, &definitions);
+            let sources = siege::fort_sources(province, id, |tag| registry.get(tag), &definitions);
             let fort_level = sources.level;
             if let Some(progress) = &province.siege
                 && (fort_level == 0
                     || province.kind != ProvinceKind::Land
-                    || progress.days >= OCCUPATION_PHASE_DAYS
+                    || progress.days >= siege::MAX_SIEGE_PHASE_DAYS
                     || progress.status > siege::max_siege_status(fort_level)
                     || !siege::breach_count_allowed(progress.breaches)
                     || !registry.contains_key(&progress.besieger))
@@ -250,9 +258,9 @@ impl World {
         // 国家修正会随奇观省份易主变化。读档时把超上限的驻军截到上限，避免误报。
         // 对局中奇观易主不主动裁减其他省份的驻军。每月恢复只向上补。
         let owner_permille =
-            siege::garrison_permille_by_owner(&provinces, &monument_garrison_permille);
+            siege::garrison_permille_by_owner(|id| provinces.get(&id), &monument_garrison_permille);
         for (&id, province) in &mut provinces {
-            let sources = siege::fort_sources(province, id, &registry, &definitions);
+            let sources = siege::fort_sources(province, id, |tag| registry.get(tag), &definitions);
             if sources.regiments == 0 {
                 continue;
             }
@@ -313,24 +321,26 @@ impl World {
             land_routes.entry(to).or_default().insert(from, distance);
         }
         let mut world = Self {
-            countries: registry,
-            provinces,
-            active_provinces,
-            owned_land: BTreeMap::new(),
-            non_core_development: BTreeMap::new(),
-            buildings: definitions,
-            military_rules,
+            countries: registry.into(),
+            provinces: provinces.into(),
+            active_provinces: active_provinces.into(),
+            owned_land: Shared::default(),
+            non_core_development: Shared::default(),
+            buildings: definitions.into(),
+            construction_rules: crate::ConstructionRules::default(),
+            military_rules: military_rules.into(),
             politics_rules: PoliticsRules::default(),
             economy_rules: EconomyRules::default(),
             military: MilitaryState::default(),
             war_state: WarState::default(),
-            diplomacy: crate::DiplomacyState::default(),
+            diplomacy: Shared::default(),
             yesman: false,
             ai_trace_enabled: false,
-            land_routes,
-            province_regions: BTreeMap::new(),
-            monument_garrison_permille,
+            land_routes: land_routes.into(),
+            province_regions: Shared::default(),
+            monument_garrison_permille: monument_garrison_permille.into(),
             change_log: WorldChangeLog::default(),
+            visibility: visibility::FogOfWar::default(),
             control_changed: false,
         };
         world.reindex_owned_land();
@@ -345,7 +355,8 @@ impl World {
         self.province_regions = regions
             .into_iter()
             .filter(|&(_, region)| region != 0)
-            .collect();
+            .collect::<BTreeMap<_, _>>()
+            .into();
         self
     }
 
@@ -372,7 +383,17 @@ impl World {
     }
 
     pub fn countries(&self) -> &BTreeMap<String, Country> {
-        &self.countries
+        self.countries.as_map()
+    }
+
+    /// 按国家标签顺序借用标签，不复制国家状态。
+    pub fn country_tags(&self) -> impl Iterator<Item = &String> {
+        self.countries.keys()
+    }
+
+    /// 按国家标签顺序借用实体，不建立额外的国家表。
+    pub fn country_entries(&self) -> impl Iterator<Item = (&String, &Country)> {
+        self.countries.iter()
     }
 
     pub(crate) fn country_mut(&mut self, tag: &str) -> Option<&mut Country> {
@@ -429,9 +450,19 @@ impl World {
     ) {
         self.collect_politics_country_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(tag, key, modifiers);
+        if matches!(
+            key,
+            ModifierKey::GlobalTaxModifier
+                | ModifierKey::ProductionEfficiency
+                | ModifierKey::TradeEfficiency
+                | ModifierKey::GlobalTariffs
+                | ModifierKey::VassalIncome
+        ) {
+            self.collect_country_income_modifiers(tag, key, modifiers);
+        }
         if key == ModifierKey::GarrisonSizeModifier {
             for (owner, entry) in siege::monument_garrison_modifiers(
-                &self.provinces,
+                |id| self.province(id),
                 &self.monument_garrison_permille,
             ) {
                 if owner == tag {
@@ -441,8 +472,28 @@ impl World {
         }
     }
 
+    /// 按省份编号返回国家拥有的有效陆地；未知国家返回空迭代器。
+    pub fn owned_land_provinces(&self, country: &str) -> impl Iterator<Item = u32> + '_ {
+        self.owned_land.get(country).into_iter().flatten().copied()
+    }
+
     pub fn provinces(&self) -> &BTreeMap<u32, Province> {
-        &self.provinces
+        self.provinces.as_map()
+    }
+
+    /// 按省份编号顺序借用实体，不建立额外的省份表。
+    pub fn province_entries(&self) -> impl Iterator<Item = (&u32, &Province)> {
+        self.provinces.iter()
+    }
+
+    pub(crate) fn capture_entities(&self) -> (Vec<Country>, BTreeMap<u32, Province>) {
+        (
+            self.countries.values().cloned().collect(),
+            self.provinces
+                .iter()
+                .map(|(&id, province)| (id, province.clone()))
+                .collect(),
+        )
     }
 
     pub fn province(&self, id: u32) -> Option<&Province> {
@@ -469,6 +520,8 @@ impl World {
         self.change_log.country(domains, controller);
         province.controller = Some(controller.to_owned());
         self.control_changed = true;
+        self.visibility.invalidate_territory();
+        self.remember_lockstep_control(controller, id);
     }
 
     pub fn change_log(&self) -> &WorldChangeLog {

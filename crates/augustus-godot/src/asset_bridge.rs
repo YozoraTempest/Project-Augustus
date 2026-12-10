@@ -656,7 +656,7 @@ fn document_at(sessions: &[UiSession], index: i64) -> Option<&GuiDocument> {
     None
 }
 
-fn normalize_relative_path(relative: &str) -> Option<PathBuf> {
+pub(crate) fn normalize_relative_path(relative: &str) -> Option<PathBuf> {
     let normalized = relative.replace('\\', "/");
     let has_drive_prefix = normalized.as_bytes().get(1) == Some(&b':')
         && normalized
@@ -829,6 +829,7 @@ mod tests {
             [
                 RichSegment::PushColor(augustus_eu4::interface::Rgb { r: 3, g: 0, b: 0 }),
                 RichSegment::InlineIcon {
+                    source: "£base£".to_owned(),
                     sprite: "GFX_text_base".to_owned(),
                     frame: 1,
                     height_px: None
@@ -1005,6 +1006,7 @@ mod ir_variant {
             "pass_through" => &optional(interaction.pass_through), "moveable" => interaction.moveable,
             "shortcut" => &text(&interaction.shortcut), "click_sound" => &text(&interaction.click_sound),
             "tooltip_key" => &text(&interaction.tooltip_key), "tooltip_ref" => &text(&interaction.tooltip_ref),
+            "delayed_tooltip_key" => &text(&interaction.delayed_tooltip_key),
         }.into_read_only();
         let unknown_kind = if let Unknown(name) = &node.kind {
             Some(GString::from(name.as_str()))
@@ -1185,8 +1187,8 @@ mod ir_variant {
                 "kind" => "push_color", "r" => i64::from(rgb.r), "g" => i64::from(rgb.g), "b" => i64::from(rgb.b),
             },
             RichSegment::PopColor => vdict! { "kind" => "pop_color" },
-            RichSegment::InlineIcon { sprite, frame, height_px } => vdict! {
-                "kind" => "icon", "sprite" => sprite.as_str(), "frame" => i64::from(*frame), "height_px" => &optional(height_px.map(i64::from)),
+            RichSegment::InlineIcon { source, sprite, frame, height_px } => vdict! {
+                "kind" => "icon", "source" => source.as_str(), "sprite" => sprite.as_str(), "frame" => i64::from(*frame), "height_px" => &optional(height_px.map(i64::from)),
             },
             RichSegment::ConceptLink { target_id, label } => vdict! {
                 "kind" => "concept", "target_id" => target_id.as_str(), "label" => label.as_str(),

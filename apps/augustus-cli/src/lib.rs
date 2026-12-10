@@ -168,12 +168,8 @@ impl HeadlessRun<'_> {
                     EventType::AllianceFormed | EventType::AllianceBroken => {
                         evolution.alliance_activity += 1;
                     }
-                    EventType::WarJoined => {
-                        evolution.multilateral_war_activity += 1;
-                    }
-                    EventType::SeparatePeaceSigned => {
-                        evolution.separate_peace_activity += 1;
-                    }
+                    EventType::WarJoined => evolution.multilateral_war_activity += 1,
+                    EventType::SeparatePeaceSigned => evolution.separate_peace_activity += 1,
                     EventType::CoalitionJoined | EventType::CoalitionLeft => {
                         evolution.coalition_activity += 1;
                     }

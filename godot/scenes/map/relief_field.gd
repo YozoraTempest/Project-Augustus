@@ -6,6 +6,7 @@ const HEIGHT := 0.30
 var dimensions: Vector2
 var cells: Vector2i
 var heights := PackedFloat32Array()
+var fog_heights := PackedFloat32Array()
 var _data: PackedByteArray
 var _width: int
 var _height: int
@@ -44,11 +45,28 @@ func altitude(p: Vector2) -> float:
 	var f := grid - Vector2(a)
 	var stride := cells.x + 1
 	var i := a.y * stride + a.x
-	var h00 := heights[i]
-	var h11 := heights[i + stride + 1]
+	var surface := heights if fog_heights.is_empty() else fog_heights
+	var h00 := surface[i]
+	var h11 := surface[i + stride + 1]
 	if f.x + f.y <= 1.0:
-		return h00 + (heights[i+1] - h00) * f.x + (heights[i+stride] - h00) * f.y
-	return h11 + (heights[i+stride] - h11) * (1.0-f.x) + (heights[i+1] - h11) * (1.0-f.y)
+		return h00 + (surface[i+1] - h00) * f.x + (surface[i+stride] - h00) * f.y
+	return h11 + (surface[i+stride] - h11) * (1.0-f.x) + (surface[i+1] - h11) * (1.0-f.y)
+
+
+## 坡地地基移动顶点后，分块包围盒按所覆盖的地表三角形高度差扩展。
+func elevation_span(rect: Rect2) -> float:
+	var per_unit := Vector2(cells)/dimensions
+	var first := Vector2i((rect.position*per_unit).floor()).clamp(Vector2i.ZERO,cells)
+	var last := Vector2i((rect.end*per_unit).ceil()).clamp(Vector2i.ZERO,cells)
+	var low := INF
+	var high := -INF
+	var surface := heights if fog_heights.is_empty() else fog_heights
+	for y in range(first.y,last.y+1):
+		for x in range(first.x,last.x+1):
+			var h := surface[y*(cells.x+1)+x]
+			low = minf(low,h)
+			high = maxf(high,h)
+	return high-low
 
 
 func project(p: Vector2, incline: float) -> Vector2:

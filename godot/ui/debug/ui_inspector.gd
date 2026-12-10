@@ -16,7 +16,7 @@ static func ui_inspect(root: Node, panel_id: String, control_name: String = "") 
 		return failure("ui.panel_not_found", panel_id)
 	var view: UiView = panel.view
 	var result := {"ok": true, "panel_id": panel.panel_id, "diagnostics": view.diagnostics.snapshot(),
-		"tooltip_stack": describe_tooltips(root)}
+		"tooltip": describe_tooltip(root)}
 	var runtime := view.runtime if view.runtime != null else panel.node as UiRuntime
 	if runtime != null and runtime._context != null:
 		result.data_context_snapshot = runtime._context.debug_snapshot()
@@ -75,15 +75,13 @@ static func describe(control: Control, fallback: String, runtime: UiRuntime = nu
 		"tooltip_ref": control.get_meta("ui_tooltip_ref", {}),
 		"rect": {"x": rect.position.x, "y": rect.position.y, "w": rect.size.x, "h": rect.size.y}}
 
-static func describe_tooltips(root: Node) -> Dictionary:
+static func describe_tooltip(root: Node) -> Dictionary:
 	var game := root.get_tree().root.get_node_or_null("GameSession")
-	var layers: Array[Dictionary] = []
-	if game != null:
-		for layer: Dictionary in game.ui_tooltip_manager.stack_snapshot():
-			var rect: Rect2 = layer.rect
-			layer.rect = {"x": rect.position.x, "y": rect.position.y, "w": rect.size.x, "h": rect.size.y}
-			layers.append(layer)
-	return {"depth": layers.size(), "layers": layers}
+	var tooltip: Dictionary = game.ui_tooltip_manager.inspect() if game != null else {}
+	if not tooltip.is_empty():
+		var rect: Rect2 = tooltip.rect
+		tooltip.rect = {"x": rect.position.x, "y": rect.position.y, "w": rect.size.x, "h": rect.size.y}
+	return tooltip
 
 static func is_disabled(control: Control) -> bool:
 	if control is BaseButton:
