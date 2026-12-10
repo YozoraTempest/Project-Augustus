@@ -15,8 +15,12 @@ func run(tree: SceneTree) -> Array[String]:
 	var failures: Array[String] = []
 	if error == OK:
 		var game := tree.root.get_node("GameSession")
+		var original_size := tree.root.size
+		tree.root.size = Vector2i(1920, 1080)
+		await tree.process_frame
 		failures = await _check(tree, game, directory)
 		game.session.return_to_opening()
+		tree.root.size = original_size
 	else:
 		failures.append("Naval content could not be created: %s" % error)
 	tools._remove_fixture(directory)
@@ -185,8 +189,11 @@ func _map_order(tree: SceneTree, game: Node, original: String, fleet: int) -> St
 	var hit := marker.get_meta("hit") as BaseButton
 	_click(tree.root, hit.get_global_rect().get_center())
 	if map.selected_fleet != fleet or map.selected_army != 0:
+		var rect := hit.get_global_rect()
+		var hovered := tree.root.gui_get_hovered_control()
+		var details := "Map marker did not select only the fleet at %s (hovered %s)" % [rect, hovered]
 		map.free()
-		return "Map marker did not select only the fleet"
+		return details
 	var receipts: Array[Dictionary] = []
 	map.fleet_movement_requested.connect(func(id: int, destination: int) -> void:
 		var result: Dictionary = await game.dispatch_command("move_fleet", {"fleet_id": id, "destination": destination})
