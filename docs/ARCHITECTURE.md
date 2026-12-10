@@ -1,8 +1,8 @@
 # Project Augustus 架构规范（Architecture Specification）
 
-> **文档状态**：正式基线（v1.5 · 同步 M1 / M1.5 / Debug MVP）
+> **文档状态**：正式基线（v1.6 · 同步 M2-A、模拟框架与 EU4 界面）
 > **适用范围**：`crates/augustus-core`、`crates/augustus-eu4`、`crates/augustus-godot`、`apps/augustus-cli`、`godot/`
-> **基线依据**：基于 `main@8fca5ab`（已完整合入 M0、M1、M1.5 响应式声明式 UI 与 Debug / Observability / Attached MCP MVP）。所有后续 PR 必须遵守本规范中的分层边界与架构铁律。
+> **基线依据**：以已合入 [M2-A 验收 #57](https://github.com/YozoraTempest/Project-Augustus/pull/57)、[模拟与界面更新 #58](https://github.com/YozoraTempest/Project-Augustus/pull/58) 和 [GUI 接入更新 #60](https://github.com/YozoraTempest/Project-Augustus/pull/60) 的 `main` 为准。已合入不等于整个 M2 已验收，实际覆盖与待办见[路线图](ROADMAP.md)。
 
 ---
 
@@ -22,10 +22,10 @@
 | 决策项 | 当前落地状态与工程约束 |
 | --- | --- |
 | 1. 引擎与 EU4 定位 | `augustus-core` 保持内容无关；EU4 数据/规则/UI 适配收归 `augustus-eu4`；M3 抽离 `augustus-engine` |
-| 2. UI 技术路线 | M1.5 已落地 **5 层响应式声明式 UI 架构**（通用 `UiDocument`/`UiNode` IR + EU4 `.gui`/`.gfx` 适配器 + Godot 保留式运行时 + 4 个薄 Binder），全面替代粗粒度全量刷新与静态空壳 |
+| 2. UI 技术路线 | M1.5 已落地 **5 层响应式声明式 UI 架构**（通用 `UiDocument`/`UiNode` IR + EU4 `.gui`/`.gfx` 适配器 + Godot 保留式运行时 + 首批 4 个薄 Binder），全面替代粗粒度全量刷新与静态空壳 |
 | 3. M1 内政与经济闭环 | 已落地君主点数、稳定度、过扩、造核、地方自治度、生产、要塞封存、陆军维护、贷款/破产、战争赔款与和平期 AI，并纳入 20 年无头确定性验证 |
 | 4. Debug 与 AI 可游玩协议 | Debug MVP 已落地：单一共享协议源 `augustus-core::debug::protocol` 同时服务无头 MCP 与实时 Godot Loopback IPC（`--debug` / `--debug-ipc` 门控，生产默认态零开销） |
-| 5. 存档策略 | 已演进至 **`SaveCodec` v2**（收归 `augustus-core`，支持 `v1 → v2` 自动迁移、`debug_tainted` 标记与观战模式存档，干净存档保持逐字节确定性一致） |
+| 5. 存档策略 | 已演进至 **`SaveCodec` v4**（收归 `augustus-core`，支持 `v1 → v2 → v3 → v4` 逐级迁移、`debug_tainted` 标记与观战模式存档，干净存档保持逐字节确定性一致） |
 | 6. M3 生态边界 | `ContentStack` 多层叠加与 `replace_paths`、`UiOverlayPatch` 及 `UiRuntime.register_dynamic_overlay` 钩子已就位；完整 Mod / Trigger-Effect 脚本虚拟机排入 M3 |
 
 ### 1.4 仓库协作与发布流程（GitHub Flow）
@@ -56,7 +56,7 @@ flowchart TD
         World["World 单一真相源\n(DirtyDomains / WorldChangeLog · 零 UI 文案)"]
         CommandBus["Command / CommandError & EventSink\n(玩家与 AI 同源执行 · 零开销可选事件流)"]
         SimKernel["Simulation 确定性内核\n(GameClock / Money / RNG / Modifier / 观战 AI)"]
-        SaveCodec["SaveCodec v2 Schema\n(v1->v2 迁移 / debug_tainted / 原子读写)"]
+        SaveCodec["SaveCodec v4 Schema\n(v1 → v2 → v3 → v4 / debug_tainted / 原子读写)"]
         DebugProto["debug & debug::protocol\n(共享控制台 / 状态查询 / 合法动作 / 观测协议)"]
     end
 
@@ -95,7 +95,7 @@ flowchart TD
 
 | 层 / 目录 | 唯一职责 | 允许直接依赖 | 严禁出现的内容 |
 | --- | --- | --- | --- |
-| `crates/augustus-core` | 纯规则状态机、确定性 Tick（含观战模式 AI）、统一 `Command`/结构化错误、瞬态 `DirtyDomains`/`WorldChangeLog`、零开销 `EventSink`/`SimulationEvent`、`SaveCodec` v2（含 `v1→v2` 迁移与 `debug_tainted`）、通用 `Modifier` 聚合器、共享 `debug` 与 `debug::protocol` | 纯 Rust 基础库（`serde`, `serde_json`, `rust_decimal`, `pathfinding`, `rayon`, `thiserror`, `tempfile`） | 任何 EU4 文件路径、精灵图标名、UI 成员（`tooltip`/`bbcode`/`sprite`/`texture_path`）、中文展示文案、Godot 类型、`jomini` |
+| `crates/augustus-core` | 纯规则状态机、确定性 Tick（含观战模式 AI）、统一 `Command`/结构化错误、瞬态 `DirtyDomains`/`WorldChangeLog`、零开销 `EventSink`/`SimulationEvent`、`SaveCodec` v4（含 `v1/v2/v3 → v4` 迁移与 `debug_tainted`）、通用 `Modifier` 聚合器、共享 `debug` 与 `debug::protocol` | 纯 Rust 基础库（`serde`, `serde_json`, `rust_decimal`, `pathfinding`, `rayon`, `thiserror`, `tempfile`） | 任何 EU4 文件路径、精灵图标名、UI 成员（`tooltip`/`bbcode`/`sprite`/`texture_path`）、中文展示文案、Godot 类型、`jomini` |
 | `crates/augustus-eu4` | `ContentStack` 虚拟文件系统、EU4 地图/历史/规则/书签/DLC 加载、唯一 `LocalisationCatalog`、统一 DDS/BMFont 解码、引擎无关 `UiDocument`/`UiNode` IR（`ir.rs`）、EU4 `.gui`/`.gfx` 适配器（`eu4_adapter.rs`）与 `RichSegment` 富文本编译（`rich_text.rs`） | `augustus-core`, `jomini`, `csv`, `image` | Godot 绑定类型、硬编码假业务 `"0"`（`mock.rs`）、在 `ir.rs` 中泄漏 EU4 解析类型或资源名 |
 | `crates/augustus-godot` | Rust ↔ Godot 类型转换与资源句柄缓存；拆分暴露 `AugustusSession`（含 `UiSubscriptionEngine`、`TooltipProvider`、受控 `DebugIpcServer`）、`AugustusMapRenderer`、`AugustusAssetBridge` | `augustus-core`, `augustus-eu4`, `godot` | 游戏规则运算、存档版本迁移逻辑、重复的 DDS/文本解析器 |
 | `apps/augustus-cli` | 地图/UI 离线检查、无头推演与存读档逐字节确定性验证（`headless-sim`）、AI 可游玩与调试用 `mcp` stdio 服务（13 工具，支持 `headless` 与 `attached` 双模式） | `augustus-core`, `augustus-eu4` | 依赖 Godot 运行时进程内嵌入（`attached` 仅通过 Loopback HTTP/JSON-RPC 连接外部 Godot 进程） |
@@ -147,12 +147,12 @@ impl ContentStack {
 
 - **单一资产与本地化入口**：本地化统一收口于 `crates/augustus-eu4/src/interface/localisation.rs`（`LocalisationCatalog`）；DDS 解码、BMFont 解析、`bookmarks/*.txt` 与 `dlc/*/*.dlc` 均由 `crates/augustus-eu4/src/assets/` 纯 Rust 实现并经 `AugustusAssetBridge` 暴露给 Godot。
 
-### 3.2 `World` 单一真相源、统一 `Command`、变更与事件契约、`SaveCodec` v2（`crates/augustus-core`）
+### 3.2 `World` 单一真相源、统一 `Command`、变更与事件契约、`SaveCodec` v4（`crates/augustus-core`）
 
 #### (1) 核心去 UI 化与单一真相源
 - `augustus-core::World` + `Simulation` 是全部可变游戏状态的唯一真相源。`crates/augustus-core/src/` 严禁包含 UI 展示字段（如 `tooltip` / `bbcode` / `sprite` / `texture_path`）或面向玩家的中文文案，相关规则由 `scripts/check_architecture.py` 规则 10 自动门禁强制执行。
 
-正式对局由一个 Rust 模拟线程持有可写世界。Godot 只轮询已提交快照；经济汇总和批量寻路共用一个 CPU 池，按输入次序收回结果。新增命令、并行任务和 HUD 字段请按[模拟多线程接入与验收](模拟多线程接入与验收.md)接线。
+正式对局由一个 Rust 模拟线程持有可写世界。Godot 只轮询已提交快照；经济汇总和批量寻路共用一个 CPU 池，按输入次序收回结果。新增命令、并行任务和 HUD 字段请按[模拟框架后续接入指南](模拟框架后续接入指南.md)接线。
 
 #### (2) 统一 `Command` 与观战模式 AI
 - 玩家输入、AI（战时 AI 与和平期内政经济 AI）与 CLI/MCP 全部经由 `World::execute` / `World::execute_with_events` 下达状态变更，涵盖内政（`BoostStability`、`StartCoring`、`CancelCoring`、`ChangeAutonomy`）、经济（`SetFortMothballed`、`SetArmyMaintenance`、`TakeLoan`、`RepayLoan`、`DeclareBankruptcy`）、建造/招募、陆军行军/组织、宣战与和谈（`MakePeace`、`MakePeaceWithDucats`）。
@@ -167,14 +167,14 @@ impl ContentStack {
 - **零开销 `EventSink`（`crates/augustus-core/src/events.rs`）**：
   - `World::execute_with_events` 与 `Simulation::advance_*_with_events` 接收 `Option<&mut EventSink>`；
   - 调用方传入 `None` 时，`emit` 直接短路。正式对局使用提交期间的事件收集器，将国家消息交给 HUD；显式开启调试才保留调试历史；
-  - 调试/MCP 启用时，`EventSink` 在有界环形队列（默认容量 512）中按单调 `seq` 记录 12 类 `EventKind` / `EventType`（`war_declared`、`peace_signed`、`battle_started`、`battle_ended`、`siege_completed`、`core_completed`、`building_completed`、`recruitment_completed`、`loan_taken`、`loan_repaid`、`bankruptcy_declared`、`stability_changed`），支持按 `(since_seq, country, kind)` 增量查询。
+  - 调试/MCP 启用时，`EventSink` 在有界环形队列（默认容量 512）中按单调 `seq` 记录 `EventKind` / `EventType`（包括战争、和平、联盟变化、包围网及内政经济事件），支持按 `(since_seq, country, kind)` 增量查询。
 
-#### (4) 核心 `SaveCodec` v2（`crates/augustus-core/src/save.rs`）
+#### (4) 核心 `SaveCodec` v4（`crates/augustus-core/src/save.rs`）
 
 ```rust
 // crates/augustus-core/src/save.rs
 
-pub const SAVE_SCHEMA_VERSION: u32 = 2;
+pub const SAVE_SCHEMA_VERSION: u32 = 4;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -189,7 +189,11 @@ pub struct SaveEnvelope {
 }
 ```
 
-- **版本与迁移**：写入固定输出 `schema_version = 2`；读取支持 v2 及 `v1 → v2` 自动迁移（`migrate_v1_to_v2` 补齐 `clock.opening_date` 及 M1 稳定度、君主点数、贷款/维护/破产、造核/自治度/要塞封存字段），其余版本直接返回 `SaveCodecError::UnsupportedSchemaVersion`（`save.unsupported_schema_version`）。
+- **版本与迁移**：写入只接受 v4；读取 v4 直接解码，v1、v2、v3 从各自版本进入下列迁移链。不支持的版本返回 `SaveCodecError::UnsupportedSchemaVersion`（`save.unsupported_schema_version`）。
+  - `migrate_v1_to_v2` 补齐开局日期及 M1 的稳定度、君主点数、贷款/维护/破产、造核/自治度/要塞封存字段，保留已显式存储的值。
+  - `migrate_v2_to_v3` 是 M2-A 外交迁移。补默认外交状态，把旧双边战争的攻守国按开战日期恢复为各方领导者，不覆盖已有参战方，并为旧形态补默认无 CB、非包围网防御及空战斗记录。
+  - `migrate_v3_to_v4` 是 #58 的时钟迁移。旧 1×/2×/4×/8× 映射到 2/3/4/5 档，旧日内比例换算为新档位已运行的纳秒数，旧暂停映射为 0。#60 保留此链。
+  - 读档分为解码迁移与依据开局内容恢复世界两步。`world/saved_state.rs` 恢复并验证权威状态，UI 投影和瞬态变更日志不进存档。历史用例见 [存档编解码](../crates/augustus-core/src/save.rs) 与 [外交迁移测试](../crates/augustus-core/tests/diplomacy.rs)，其中部分测试名仍带 v2。
 - **调试污染与确定性**：干净存档省略 `debug_tainted` 字段，确保同一状态编解码与无头续算保持**逐字节确定性一致**；任一修改状态的调试命令都会置位 `debug_tainted = true` 并随存读档传播。
 - **观战模式与原子落盘**：`SavedGame::capture_observing` / `restore_with_observer` 支持空 `player_country` 观战存档；`SaveCodec::write_atomic` 通过同目录 `NamedTempFile` + `sync_all()` + `persist()` 保证原子替换。`crates/augustus-godot/src/save.rs` 仅做极薄封装与错误映射。
 
@@ -311,6 +315,27 @@ _feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_err
 
 ---
 
+### 3.7 M2-A 外交、战争与和平界面
+
+- **装配与执行分离**。EU4 的 `world/diplomacy.rs` 装配开局外交历史；Core 的 `DiplomacyState` 和 `world/{diplomacy,war,peace}.rs` 持有方向性好感、外交官与冷却、盟约、通行权、属国、宣称/CB、休战、AE 和包围网。战争按 ID 管理攻守方、角色与领导国。独立媾和移除对应参战者而非一律结束主战，和谈预览及提交区分指定战争、领导国权限与单独和谈。
+- **规则与 AI 同源**。和平期 AI 在 `world/peace_ai.rs` 评估盟友、关系槽、联盟双方实力与宣战机会，并在宣战后报价和召集盟友；战时 AI 在 `world/ai.rs` 负责军队任务及媾和决策。实际命令走权威校验，预览/接受度不代替提交校验；调试 `yesman` 不代表普通 AI 行为。
+- **桥接和 Godot 是不同的交付层**。`ui_bridge.rs` 按玩家与对象投影外交关系、参战信息和选定战争的和平数据。`declaration.rs` 与 `war_overview.rs` 提供宣战报价、盟友/敌方预览与战争总览。Godot 已接入 `eu4_diplomacy_page.gd`、宣战/和谈对话框和战争总览，可从外交页选择 CB、处理盟友、发出已实现的外交命令并提交指定战争的和约。不得用展现节点或预览字段推断整套 EU4 外交条款都可玩。
+- **原版布局来自实际加载的声明**。`countrydiplomacyview.gui`、`peaceview.gui` 等通过适配器与运行时解释父子关系、锚点、位置、尺寸、文字对齐、列表间距、分辨率条件和显隐动画；依赖素材的尺寸读 `.gfx`/素材。#60 扩展了声明接入，包括军队与招募、围城、战争总览、省份、经济和 HUD 等多个视图；页面绑定数据和交互，只补原版未声明的动态排布，资源缺失保留独立备用界面。[外交界面测试](../godot/tests/m2a_diplomacy_smoke.gd) 修改和平窗口取消按钮坐标，并确认旧点不响应、新点可点击。这是布局覆盖，不等同于原版全玩法人工验收。
+
+### 3.8 #58 模拟框架、陆战与内容边界（含 #60 后续）
+
+| 领域 | 当前接口与边界 |
+| --- | --- |
+| 提交与计算 | `simulation/stages.rs` 按稳定节点 ID、依赖和条件执行。只读准备与权威提交分开，预算与贡金资格可同批准备，月结随后按实际税额结算；军队抵达先于野战，月度损耗、士气和补员先于新兵入列。共享计算池用 `per_owner`、`propose_then_resolve`、`ordered` 区分独立计算、竞争资源与有序写入。大批陆路寻路才使用自适应分包，线程调度不决定资源、事件或随机数顺序。 |
+| 陆路、作战与围城 | EU4 提供邻接、地形与兵种规则开局输入；Core 处理陆路报价/路点、通行权变化后的重新验证与流亡返乡、到达接战、步骑火力/冲击/士气/撤退及多方战争归属。围城含驻军、兵力门槛、阶段骰、破口与失陷，战斗和围城使用各自的确定性随机流。围城炮兵公式有测试，但实际调用炮兵力量仍为零，不构成炮兵兵种或后排作战。陆路通行约束也不等同于要塞 ZOC 或海军航路。 |
+| 探索与视野 | `world/visibility.rs` 区分永久探索、当前视野与本地投影。单机保留玩家视角缓存；锁步记录各国永久探索，席位决定哪些国家不由 AI 接管，本地切换视角不改写权威历史。Godot 通过快照和地图桥接渲染迷雾，不自行决定探索。 |
+| 锁步与桥接 | Core `lockstep.rs` 封有序命令帧，主机封帧前校验席位，规则拒绝在执行阶段生成业务回执。检查点恢复后可补连续帧；CLI 的 `augustus-lockstep` 提供真实 TCP 双端入口。正式 Godot 单机复用本地封帧和 Rust 模拟线程，轮询已提交快照与异步回执，暂停时也可发令。没有 Godot 联机大厅或正式互联网联机交付。 |
+| 科技与经济 | EU4 加载科技组、开局 ADM/DIP/MIL 等级、军事参数与建筑解锁表。当前等级已用于开局兵种/战斗参数和建筑科技要求，不能据此推断科技研发命令、AI 升级或完整的解锁循环。国库、预算、借还款、维护、贡金和补员由 Core 结算；EU4 加载的部分科技、国家传统、政府改革和宗教收入修正已参与实际结算（`world/economy.rs`），并非都只是展示。经济面板与理念、奇观资料不等于贸易、理念组研发或完整奇观升级规则。 |
+
+调度、快照及 TCP 接线细节见[模拟框架介绍](模拟框架介绍.md)与[后续接入指南](模拟框架后续接入指南.md)。新增可跨日状态应同时考虑存档恢复和锁步检查点，不能把 UI 缓存作为权威输入。
+
+---
+
 ## 4. 不可突破的架构铁律与自动化门禁索引
 
 以下架构铁律适用于所有 PR（含自动生成代码）；违反任意一条即视为 **Request Changes**，其中规则 7–10、IR 纯净守卫及路径/符号禁令已由 `scripts/check_architecture.py` 在双平台 CI 中自动强制执行：
@@ -327,7 +352,7 @@ _feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_err
    - `godot/ui/runtime/` 与 `godot/scenes/` 严禁手工解析 EU4 `§` 色码（统一经 `AugustusAssetBridge.compile_rich_text` / `localise_rich_text` + `UiRichText`）；
    - `godot/ui/runtime/` 严禁调用 `JSON.parse_string()`（UI 文档走原生 `VarDictionary`）及 `Expression` / `eval()`（绑定严格走白名单）；
    - `crates/augustus-eu4/src/interface/ir.rs` 严禁依赖 `GuiDocument`/`GuiNode`、`EU4_*` 常量、EU4 资源路径（`interface/`、`gfx/`、`localisation/`、`common/`、`history/`）、扩展名（`.gui`/`.gfx`/`.dds`/`.tga`/`.fnt`）、EU4 字体名或 `§` 色码。
-10. **存档与确定性闭环**：任何新增核心状态必须同步纳入 `SavedGame` 与 `SaveCodec` v2 往返及 `v1 → v2` 迁移测试，正确传播 `debug_tainted`，并保持 `BTreeMap` + 定点 `Money`/`Decimal` + 确定性 `RandomStream` 约束。
+10. **存档与确定性闭环**：任何新增核心状态必须同步纳入 `SavedGame` 与 `SaveCodec` v4 往返及历史版本迁移测试，正确传播 `debug_tainted`，并保持 `BTreeMap` + 定点 `Money`/`Decimal` + 确定性 `RandomStream` 约束。
 
 ### PR 自检 Checklist（Codex / Reviewer 共用）
 - [ ] `cargo fmt --all -- --check`、`cargo clippy --workspace --locked -- -D warnings`、`cargo test --workspace --locked` 全绿
@@ -335,4 +360,4 @@ _feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_err
 - [ ] Godot headless 冒烟与专项验收全绿：`godot/tests/headless_smoke.gd`、`godot/tests/m15_acceptance_smoke.gd`、`godot/tests/debug_attached_smoke.gd`
 - [ ] 未向 `crates/augustus-core` 新增中文面向玩家文案或 UI 成员；未在 `ir.rs` 泄漏 EU4 专属依赖
 - [ ] 未在 `godot/` 新增对 EU4 资产文件的直接 `FileAccess` 解析，未在 Binder 中新增深路径、循环 `queue_free()` 或手工 `§` 色码解析
-- [ ] 若改动涉及模拟状态或调试命令：已补充核心单测、`SaveCodec` v2 存读档确定性一致性测试与 `debug_tainted` 验证
+- [ ] 若改动涉及模拟状态或调试命令：已补充核心单测、`SaveCodec` v4 存读档确定性一致性测试与 `debug_tainted` 验证
