@@ -8,8 +8,7 @@ static func escape_bbcode(text: String) -> String:
 static func set_source(label: RichTextLabel, text: String, cache: UiFontCache, localise := false) -> void:
 	if cache == null or cache.backend == null:
 		label.remove_meta("ui_rich_segments")
-		label.remove_meta("ui_concepts")
-		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_keep_tooltip_hover(label)
 		label.bbcode_enabled = true
 		label.text = escape_bbcode(text)
 		return
@@ -24,7 +23,6 @@ static func render(label: RichTextLabel, segments: Array, cache: UiFontCache = n
 	label.text = ""
 	label.clear()
 	var colors := 0
-	var concepts := PackedStringArray()
 	for segment: Dictionary in segments:
 		match segment.kind:
 			"plain":
@@ -42,17 +40,18 @@ static func render(label: RichTextLabel, segments: Array, cache: UiFontCache = n
 				if frame != null:
 					var height: int = segment.height_px if segment.height_px != null else label.get_theme_font_size("normal_font_size")
 					label.add_image(frame, 0, height, Color.WHITE, INLINE_ALIGNMENT_CENTER)
+				else:
+					label.add_text(segment.get("source", ""))
 			"concept":
-				concepts.append(segment.target_id)
-				label.push_meta({"tooltip_id": segment.target_id})
 				label.add_text(segment.label)
-				label.pop()
 	for index in colors:
 		label.pop()
-	# Wave 3 can connect RichTextLabel.meta_hover_started / meta_hover_ended directly.
-	label.set_meta("ui_concepts", concepts)
-	label.mouse_filter = Control.MOUSE_FILTER_PASS if not concepts.is_empty() and not label.has_meta("ui_pass_through") else Control.MOUSE_FILTER_IGNORE
+	_keep_tooltip_hover(label)
 	label.set_meta("ui_rich_segments", segments.duplicate(true))
+
+static func _keep_tooltip_hover(label: RichTextLabel) -> void:
+	if not label.has_meta("ui_tooltip_ref") and not label.has_meta("ui_text_tooltip"):
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 static func restore_subtree(node: Node, cache: UiFontCache) -> void:
 	# Godot's duplicate() copies exported properties, not a RichTextLabel's tag stack.

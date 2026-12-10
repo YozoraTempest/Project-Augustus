@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use serde::{Deserialize, Serialize};
+
 use crate::events::{EventKind, EventSink, emit};
 use crate::{
-    ArmyOrganizationError, AutonomyAction, ConstructionError, DiplomacyError, DiplomaticAction,
-    EconomyError, GameDate, MovementError, PeaceError, PoliticsError, RecruitmentError, UnitKind,
-    WarActionError, WarError, World,
+    ArmyOrganizationError, AutonomyAction, ConstructionError, DeclarationCost, DiplomacyError,
+    DiplomaticAction, EconomyError, GameDate, MovementError, PeaceError, PoliticsError,
+    RecruitmentError, UnitKind, WarActionError, WarError, World,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Command {
     BoostStability {
         country: String,
@@ -45,6 +48,11 @@ pub enum Command {
         army_id: u32,
         destination: u32,
     },
+    AppendArmyWaypoint {
+        country: String,
+        army_id: u32,
+        destination: u32,
+    },
     StopArmy {
         country: String,
         army_id: u32,
@@ -62,6 +70,12 @@ pub enum Command {
         country: String,
         army_id: u32,
         count: usize,
+    },
+    ReorganizeArmy {
+        country: String,
+        source_id: u32,
+        target_id: u32,
+        right_indices: Vec<u32>,
     },
     DisbandArmy {
         country: String,
@@ -99,6 +113,14 @@ pub enum Command {
         actor: String,
         target: String,
     },
+    SendInsult {
+        actor: String,
+        target: String,
+    },
+    SendScornfulInsult {
+        actor: String,
+        target: String,
+    },
     DeclareWar {
         attacker: String,
         defender: String,
@@ -108,6 +130,13 @@ pub enum Command {
         defender: String,
         cb: Option<crate::CasusBelli>,
         call_allies: Vec<String>,
+    },
+    DeclareWarQuoted {
+        attacker: String,
+        defender: String,
+        cb: crate::CasusBelli,
+        call_allies: Vec<String>,
+        expected: DeclarationCost,
     },
     FabricateClaim {
         country: String,
@@ -146,6 +175,16 @@ pub enum Command {
         country: String,
         target: String,
     },
+    NegotiatePeace {
+        war_id: u32,
+        proposer: String,
+        target: String,
+        offer: bool,
+        provinces: Vec<u32>,
+        ducats_loans: u32,
+        annul_alliances: Vec<String>,
+        return_cores: Vec<(u32, String)>,
+    },
     MakePeaceTreaty {
         proposer: String,
         target: String,
@@ -167,10 +206,66 @@ pub enum Command {
     },
 }
 
+impl Command {
+    /// 返回实际发令国；命令目标和受益方不授予控制权。
+    pub fn actor_country(&self) -> &str {
+        match self {
+            Self::BoostStability { country }
+            | Self::StartCoring { country, .. }
+            | Self::CancelCoring { country, .. }
+            | Self::ChangeAutonomy { country, .. }
+            | Self::StartConstruction { country, .. }
+            | Self::StartRecruitment { country, .. }
+            | Self::CancelRecruitment { country, .. }
+            | Self::MoveArmy { country, .. }
+            | Self::AppendArmyWaypoint { country, .. }
+            | Self::StopArmy { country, .. }
+            | Self::RetreatArmy { country, .. }
+            | Self::MergeArmies { country, .. }
+            | Self::SplitArmy { country, .. }
+            | Self::ReorganizeArmy { country, .. }
+            | Self::DisbandArmy { country, .. }
+            | Self::FabricateClaim { country, .. }
+            | Self::SetFortMothballed { country, .. }
+            | Self::SetArmyMaintenance { country, .. }
+            | Self::TakeLoan { country }
+            | Self::RepayLoan { country, .. }
+            | Self::DeclareBankruptcy { country }
+            | Self::JoinCoalition { country, .. }
+            | Self::LeaveCoalition { country, .. } => country,
+            Self::OfferAlliance { actor, .. }
+            | Self::BreakAlliance { actor, .. }
+            | Self::RequestMilitaryAccess { actor, .. }
+            | Self::CancelMilitaryAccess { actor, .. }
+            | Self::SendImproveRelations { actor, .. }
+            | Self::RecallDiplomat { actor, .. }
+            | Self::DemandVassalization { actor, .. }
+            | Self::ReleaseSubject { actor, .. }
+            | Self::SendInsult { actor, .. }
+            | Self::SendScornfulInsult { actor, .. } => actor,
+            Self::DeclareWar { attacker, .. }
+            | Self::DeclareWarWithOptions { attacker, .. }
+            | Self::DeclareWarQuoted { attacker, .. } => attacker,
+            Self::CallToArms { caller, .. } => caller,
+            Self::NegotiatePeace { proposer, .. }
+            | Self::MakePeaceTreaty { proposer, .. }
+            | Self::MakePeaceWithDucats { proposer, .. }
+            | Self::MakePeace { proposer, .. } => proposer,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandOutcome {
     Applied,
-    ArmySplit { new_army_id: u32 },
+    ArmySplit {
+        new_army_id: u32,
+    },
+    ArmyReorganized {
+        army_id: u32,
+        left_army_id: u32,
+        changed: bool,
+    },
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -240,6 +335,17 @@ impl World {
     }
 
     pub fn execute_with_events(
+        &mut self,
+        command: Command,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<CommandOutcome, CommandError> {
+        let outcome = self.apply_command(command, date, sink);
+        self.refresh_player_visibility();
+        outcome
+    }
+
+    fn apply_command(
         &mut self,
         command: Command,
         date: GameDate,
@@ -339,6 +445,15 @@ impl World {
                 self.change_log.army(D::MILITARY, army_id, &country);
                 Ok(CommandOutcome::Applied)
             }
+            Command::AppendArmyWaypoint {
+                country,
+                army_id,
+                destination,
+            } => {
+                self.append_army_waypoint(&country, army_id, destination, date)?;
+                self.change_log.army(D::MILITARY, army_id, &country);
+                Ok(CommandOutcome::Applied)
+            }
             Command::StopArmy { country, army_id } => {
                 self.stop_army(&country, army_id)?;
                 self.change_log.army(D::MILITARY, army_id, &country);
@@ -368,6 +483,26 @@ impl World {
                 self.change_log.army(D::MILITARY, army_id, &country);
                 self.change_log.armies.insert(new_army_id);
                 Ok(CommandOutcome::ArmySplit { new_army_id })
+            }
+            Command::ReorganizeArmy {
+                country,
+                source_id,
+                target_id,
+                right_indices,
+            } => {
+                let (left_army_id, army_id, changed) =
+                    self.reorganize_army(&country, source_id, target_id, &right_indices)?;
+                if changed {
+                    self.change_log.army(D::MILITARY, source_id, &country);
+                    self.change_log
+                        .armies
+                        .insert(if target_id == 0 { army_id } else { target_id });
+                }
+                Ok(CommandOutcome::ArmyReorganized {
+                    army_id,
+                    left_army_id,
+                    changed,
+                })
             }
             Command::DisbandArmy { country, army_id } => {
                 self.disband_army(&country, army_id)?;
@@ -455,8 +590,16 @@ impl World {
                 )?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::SendInsult { actor, target } => {
+                self.apply_diplomatic_action(actor, target, DiplomaticAction::SendInsult, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SendScornfulInsult { actor, target } => {
+                self.apply_diplomatic_action(actor, target, DiplomaticAction::SendScornfulInsult, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::DeclareWar { attacker, defender } => {
-                self.declare_war_order([&attacker, &defender], None, Vec::new(), date, sink)?;
+                self.declare_war_order([&attacker, &defender], None, Vec::new(), None, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::DeclareWarWithOptions {
@@ -465,7 +608,19 @@ impl World {
                 cb,
                 call_allies,
             } => {
-                self.declare_war_order([&attacker, &defender], cb, call_allies, date, sink)?;
+                self.declare_war_order([&attacker, &defender], cb, call_allies, None, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::DeclareWarQuoted {
+                attacker,
+                defender,
+                cb,
+                call_allies,
+                expected,
+            } => {
+                self.declare_war_order(
+                    [&attacker, &defender], Some(cb), call_allies, Some(expected), date, sink,
+                )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::FabricateClaim {
@@ -527,6 +682,32 @@ impl World {
                 self.leave_coalition(country, target, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::NegotiatePeace {
+                war_id,
+                proposer,
+                target,
+                offer,
+                provinces,
+                ducats_loans,
+                annul_alliances,
+                return_cores,
+            } => self
+                .make_peace_observed(
+                    Some(war_id),
+                    &proposer,
+                    &target,
+                    crate::PeaceTerms {
+                        offer,
+                        provinces: &provinces,
+                        ducats_loans,
+                        annul_alliances: &annul_alliances,
+                        return_cores: &return_cores,
+                    },
+                    date,
+                    sink,
+                )
+                .map(|_| CommandOutcome::Applied)
+                .map_err(CommandError::from),
             Command::MakePeaceTreaty {
                 proposer,
                 target,
@@ -536,9 +717,11 @@ impl World {
                 return_cores,
             } => self
                 .make_peace_observed(
+                    None,
                     &proposer,
                     &target,
                     crate::PeaceTerms {
+                        offer: false,
                         provinces: &provinces,
                         ducats_loans,
                         annul_alliances: &annul_alliances,
@@ -556,6 +739,7 @@ impl World {
                 ducats_loans,
             } => self
                 .make_peace_observed(
+                    None,
                     &proposer,
                     &target,
                     crate::PeaceTerms {
@@ -574,6 +758,7 @@ impl World {
                 provinces,
             } => self
                 .make_peace_observed(
+                    None,
                     &proposer,
                     &target,
                     crate::PeaceTerms {

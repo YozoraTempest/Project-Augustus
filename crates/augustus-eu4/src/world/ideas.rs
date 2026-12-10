@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 国家理念。带 `free = yes` 的组按开局日期的触发条件分配。修正只用于显示。
+//! 国家理念。带 `free = yes` 的组按开局日期分配，开局经济只使用传统。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -15,12 +15,14 @@ use crate::{
 };
 use augustus_core::Country;
 
+use super::economy::{IncomeRates, income_rates};
 use super::history::CountryHistory;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct NationalIdeas {
     pub id: String,
     pub ideas: Vec<NationalIdea>,
+    pub tradition_income: IncomeRates,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,7 +58,7 @@ pub(super) struct IdeaSubject<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Cond {
+pub(super) enum Cond {
     All(Vec<Cond>),
     Any(Vec<Cond>),
     Not(Box<Cond>),
@@ -79,10 +81,38 @@ struct IdeaGroup {
     trigger: Cond,
 }
 
+/// 从内容栈读取文化组；理念和动态省名共用同一份对照表。
+pub(super) fn culture_groups(content: &ContentRoot) -> Result<BTreeMap<String, String>, Error> {
+    let mut cultures = BTreeMap::new();
+    let culture_files = match content.text_files("common/cultures") {
+        Ok(files) => files,
+        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            Vec::new()
+        }
+        Err(error) => return Err(error),
+    };
+    for path in culture_files {
+        let file = content.read(path)?;
+        let tape = script::parse(&file)?;
+        for (key, _, value) in tape.windows1252_reader().fields() {
+            if let Ok(group) = value.read_object() {
+                for (name, _, entry) in group.fields() {
+                    let name = name.read_str();
+                    if !name.ends_with("_names") && entry.read_object().is_ok() {
+                        cultures.insert(name.into_owned(), key.read_str().into_owned());
+                    }
+                }
+            }
+        }
+    }
+    Ok(cultures)
+}
+
 pub(super) fn load(
     content: &ContentRoot,
     countries: &BTreeMap<String, Country>,
     history: &CountryHistory,
+    cultures: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, NationalIdeas>, Error> {
     let files = match content.text_files("common/ideas") {
         Ok(files) => files,
@@ -106,35 +136,25 @@ pub(super) fn load(
             }
             // 没写 trigger 的 free 组视为通过。default_ideas 因此能当最后的保底。
             let trigger = trigger_of(&file, &object)?;
+            let tradition_income = object
+                .fields()
+                .find(|(key, _, _)| key.read_str() == "start")
+                .map(|(_, _, value)| {
+                    let start = value
+                        .read_object()
+                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                    income_rates(&file, &start)
+                })
+                .transpose()?
+                .unwrap_or_default();
             groups.push(IdeaGroup {
                 ideas: NationalIdeas {
                     id: id.clone(),
                     ideas: idea_entries(content, &file, &object)?,
+                    tradition_income,
                 },
                 trigger,
             });
-        }
-    }
-    let mut cultures = BTreeMap::new();
-    let culture_files = match content.text_files("common/cultures") {
-        Ok(files) => files,
-        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            Vec::new()
-        }
-        Err(error) => return Err(error),
-    };
-    for path in culture_files {
-        let file = content.read(path)?;
-        let tape = script::parse(&file)?;
-        for (key, _, value) in tape.windows1252_reader().fields() {
-            if let Ok(group) = value.read_object() {
-                for (name, _, entry) in group.fields() {
-                    let name = name.read_str();
-                    if !name.ends_with("_names") && entry.read_object().is_ok() {
-                        cultures.insert(name.into_owned(), key.read_str().into_owned());
-                    }
-                }
-            }
         }
     }
     let mut assigned = BTreeMap::new();
@@ -200,7 +220,7 @@ fn is_free(
     Ok(false)
 }
 
-fn trigger_of(
+pub(super) fn trigger_of(
     file: &ContentFile,
     group: &jomini::text::ObjectReader<'_, '_, Windows1252Encoding>,
 ) -> Result<Cond, Error> {
@@ -285,7 +305,7 @@ fn parse_one(
     }
 }
 
-fn matches_trigger(cond: &Cond, country: &IdeaSubject<'_>) -> Option<bool> {
+pub(super) fn matches_trigger(cond: &Cond, country: &IdeaSubject<'_>) -> Option<bool> {
     Some(match cond {
         Cond::All(parts) | Cond::Any(parts) => {
             let all = matches!(cond, Cond::All(_));
@@ -671,7 +691,8 @@ mod tests {
             flags: BTreeMap::new(),
             presentations: BTreeMap::new(),
         };
-        let ideas = load(&ContentRoot::new(&root), &countries, &history).unwrap();
+        let cultures = BTreeMap::new();
+        let ideas = load(&ContentRoot::new(&root), &countries, &history, &cultures).unwrap();
         let mut flags = BTreeMap::new();
         let mut lit_flag = BTreeSet::new();
         lit_flag.insert("lit_new_magdeburg_laws".to_owned());
@@ -683,7 +704,7 @@ mod tests {
             flags,
             presentations: BTreeMap::new(),
         };
-        let with_flag = load(&ContentRoot::new(&root), &countries, &flagged).unwrap();
+        let with_flag = load(&ContentRoot::new(&root), &countries, &flagged, &cultures).unwrap();
         let _ = fs::remove_dir_all(&root);
         let group = ideas.get("TUR").unwrap();
         assert_eq!(group.id, "TUR_ideas");

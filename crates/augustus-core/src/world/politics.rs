@@ -5,10 +5,10 @@ use crate::DirtyDomains as D;
 use std::collections::BTreeSet;
 
 use crate::{
-    AutonomyAction, Coring, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY, ModifierAccumulator,
-    ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue,
-    MonarchPowerKind, Money, NON_CORE_AUTONOMY_MILLI, PoliticsError, PoliticsRules, Province,
-    ProvinceKind, RefundPolicy, TimedTask,
+    AutonomyAction, Coring, Country, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY,
+    ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
+    ModifierSource, ModifierValue, MonarchPowerKind, Money, NON_CORE_AUTONOMY_MILLI, PoliticsError,
+    PoliticsRules, Province, ProvinceKind, RefundPolicy, TimedTask,
 };
 
 use crate::events::{EventKind, EventSink, emit};
@@ -20,6 +20,17 @@ impl World {
         &self.politics_rules
     }
 
+    /// 返回国家 `tag` 每月行政、外交、军事点数的净收入，外交包含超出关系槽的扣减。
+    /// 收入不计点数池的上下限；国家不存在时返回 `None`。
+    pub fn monthly_monarch_power(&self, tag: &str) -> Option<[i64; 3]> {
+        let [adm, dip, mil] = monthly_power_income(self.country(tag)?, &self.politics_rules);
+        Some([
+            i64::from(adm),
+            i64::from(dip) - i64::from(self.diplomacy.relation_slot_penalty(tag)),
+            i64::from(mil),
+        ])
+    }
+
     pub(crate) fn settle_monthly_politics(&mut self) {
         use MonarchPowerKind::{Adm, Dip, Mil};
 
@@ -27,17 +38,9 @@ impl World {
         let relation_penalties = self.diplomacy.monthly_relation_slot_penalties();
         for (tag, country) in &mut self.countries {
             let prior = country.monarch_power.clone();
-            let fallback = rules.fallback_ruler_skill;
-            let (adm, dip, mil) = country
-                .monarch
-                .as_ref()
-                .map_or((fallback, fallback, fallback), |ruler| {
-                    (ruler.adm, ruler.dip, ruler.mil)
-                });
-            for (kind, skill) in [(Adm, adm), (Dip, dip), (Mil, mil)] {
-                country
-                    .monarch_power
-                    .gain(kind, rules.base_monthly_power.saturating_add(skill));
+            let [adm, dip, mil] = monthly_power_income(country, rules);
+            for (kind, income) in [(Adm, adm), (Dip, dip), (Mil, mil)] {
+                country.monarch_power.gain(kind, income);
             }
             let penalty = relation_penalties.get(tag.as_str()).copied().unwrap_or(0);
             country.monarch_power.dip = country.monarch_power.dip.saturating_sub(penalty);
@@ -395,7 +398,8 @@ impl World {
 
     pub(super) fn stability_tax_permille(&self, tag: &str) -> i64 {
         let stability = i64::from(self.countries[tag].stability);
-        stability * if stability < 0 { 100 } else { 50 }
+        stability.max(0) * self.economy_rules.positive_stability_tax_permille
+            + (-stability).max(0) * self.economy_rules.negative_stability_tax_permille
     }
 
     pub(super) fn collect_politics_country_modifiers(
@@ -501,8 +505,18 @@ impl World {
     }
 }
 
+fn monthly_power_income(country: &Country, rules: &PoliticsRules) -> [u32; 3] {
+    country
+        .monarch
+        .as_ref()
+        .map_or([rules.fallback_ruler_skill; 3], |ruler| {
+            [ruler.adm, ruler.dip, ruler.mil]
+        })
+        .map(|skill| rules.base_monthly_power.saturating_add(skill))
+}
+
 fn reset_capital_autonomy(
-    provinces: &mut std::collections::BTreeMap<u32, Province>,
+    provinces: &mut super::SnapshotTable<u32, Province>,
     country: &crate::Country,
 ) {
     if let Some(id) = country.capital
@@ -619,7 +633,11 @@ mod tests {
             adm: 6,
             dip: 0,
             mil: 4,
+            dynasty: None,
+            birth_date: None,
+            female: false,
         });
+        assert_eq!(world.monthly_monarch_power("AAA"), Some([9, 3, 7]));
         let mut simulation = Simulation::new(date());
         simulation.advance_days(&mut world, 19, None);
         assert_eq!(

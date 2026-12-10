@@ -106,7 +106,7 @@ impl GameSpeed {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GameClock {
     date: GameDate,
     paused: bool,
@@ -160,11 +160,17 @@ impl GameClock {
         }
     }
 
+    pub(crate) fn accrue_time(&mut self, elapsed: Duration) {
+        if !self.paused {
+            self.progress += elapsed * self.speed.multiplier();
+        }
+    }
+
     pub fn set_speed(&mut self, speed: GameSpeed) {
         self.speed = speed;
     }
 
-    /// 只把日期向前推一天，不读取暂停、倍速或不足一天的进度。
+    /// 把日期向前推一天；到达历法末日时暂停并清空剩余进度。
     /// 已经停在历法末日时保持原日期并返回 false。
     pub(crate) fn step_calendar_day(&mut self) -> bool {
         let remaining = self.date.0.days_until(&Self::last_date());
@@ -172,6 +178,19 @@ impl GameClock {
             return false;
         }
         self.date = self.date.add_days(1);
+        if remaining == 1 {
+            self.paused = true;
+            self.progress = Duration::ZERO;
+        }
+        true
+    }
+
+    /// 消费一个已封好的推进帧；剩余现实时间只用于本地显示和下一次封帧。
+    pub(crate) fn step_sealed_day(&mut self) -> bool {
+        if !self.step_calendar_day() {
+            return false;
+        }
+        self.progress = self.progress.saturating_sub(Duration::from_secs(1));
         true
     }
 
@@ -188,7 +207,7 @@ impl GameClock {
         if self.paused {
             return 0;
         }
-        self.progress += elapsed * self.speed.multiplier();
+        self.accrue_time(elapsed);
         let remaining = self.date.0.days_until(&Self::last_date()) as u64;
         let days = self.progress.as_secs().min(remaining) as u32;
         // 逐日交给模拟层处理，单帧跨月或跨年时也不会遗漏任何月初。
@@ -214,7 +233,7 @@ impl GameClock {
         if self.paused {
             return 0;
         }
-        self.progress += elapsed * self.speed.multiplier();
+        self.accrue_time(elapsed);
         let remaining = self.date.0.days_until(&Self::last_date()) as u64;
         if remaining == 0 {
             self.paused = true;

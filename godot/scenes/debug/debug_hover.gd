@@ -38,8 +38,6 @@ func _process(_delta: float) -> void:
 		position = (mouse + Vector2(18, 22)).clamp(Vector2.ZERO, (get_viewport_rect().size - get_minimum_size()).max(Vector2.ZERO))
 		return
 	hide()
-	if hovered != null and _manager.is_ancestor_of(hovered):
-		return
 	var map := UiDriver.map_view(get_tree().current_scene)
 	if map == null or map._backend == null or hovered == null or (map != hovered and not map.is_ancestor_of(hovered)):
 		_update_province(null, -1)
@@ -51,7 +49,7 @@ func _update_province(source: Control, province_id: int) -> void:
 	if is_instance_valid(_source) and _source == source and _province_id == province_id:
 		return
 	if is_instance_valid(_source):
-		_manager.detach_source(_source)
+		_manager.end_hover(_source)
 	_source = source if province_id > 0 else null
 	_province_id = province_id
 	if _source != null:

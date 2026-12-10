@@ -127,6 +127,11 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             army_id: army()?,
             destination: id("destination")?,
         },
+        "append_army_waypoint" => Command::AppendArmyWaypoint {
+            country,
+            army_id: army()?,
+            destination: id("destination")?,
+        },
         "stop_army" => Command::StopArmy {
             country,
             army_id: army()?,
@@ -145,9 +150,77 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             army_id: army()?,
             count: usize::try_from(integer("count")?).map_err(|_| invalid("count"))?,
         },
+        "reorganize_army" => Command::ReorganizeArmy {
+            country,
+            source_id: id("source_id")?,
+            target_id: if args.has("target_id") {
+                id("target_id")?
+            } else {
+                0
+            },
+            right_indices: list("right_indices")?,
+        },
         "disband_army" => Command::DisbandArmy {
             country,
             army_id: army()?,
+        },
+        "send_insult" => Command::SendInsult {
+            actor: country,
+            target: text("target")?,
+        },
+        "send_scornful_insult" => Command::SendScornfulInsult {
+            actor: country,
+            target: text("target")?,
+        },
+        "offer_alliance" => Command::OfferAlliance {
+            actor: country,
+            target: text("target")?,
+        },
+        "break_alliance" => Command::BreakAlliance {
+            actor: country,
+            target: text("target")?,
+        },
+        "request_military_access" => Command::RequestMilitaryAccess {
+            actor: country,
+            target: text("target")?,
+        },
+        "cancel_military_access" => Command::CancelMilitaryAccess {
+            actor: country,
+            target: text("target")?,
+        },
+        "improve_relations" => Command::SendImproveRelations {
+            actor: country,
+            target: text("target")?,
+        },
+        "recall_diplomat" => Command::RecallDiplomat {
+            actor: country,
+            target: text("target")?,
+        },
+        "demand_vassalization" => Command::DemandVassalization {
+            actor: country,
+            target: text("target")?,
+        },
+        "release_subject" => Command::ReleaseSubject {
+            actor: country,
+            target: text("target")?,
+        },
+        "fabricate_claim" => Command::FabricateClaim {
+            country,
+            target: text("target")?,
+            province: province()?,
+        },
+        "call_to_arms" => Command::CallToArms {
+            war_id: id("war_id")?,
+            caller: country,
+            ally: text("ally")?,
+        },
+        "join_coalition" => Command::JoinCoalition {
+            country,
+            target: text("target")?,
+        },
+        "leave_coalition" => Command::LeaveCoalition {
+            country,
+            target: text("target")?,
         },
         "declare_war" => Command::DeclareWar {
             attacker: country,

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 原版模型和文化映射；干地净空与港位只在地表载入时计算一次。
+//! 原版模型和文化映射；干地位图和城市、港口坐标在地表载入时生成。
 
 use crate::{Error, content::ContentRoot, script, world::OpeningWorld};
-use augustus_core::ProvinceKind;
+use augustus_core::{ProvinceKind, World};
 use jomini::{Windows1252Encoding, text::ObjectReader};
 use std::{collections::BTreeMap, path::Path};
 
@@ -29,13 +29,12 @@ pub enum Kind {
     Port,
 }
 
-/// 坐标为左上起算的地图像素；半径表示可容纳整个模型的干地方形半宽。
+/// 以左上角为原点的地图像素坐标，以及绕 +Y 的角度（弧度）。
 #[derive(Clone, Copy)]
 pub struct Site {
     pub province: u32,
     pub kind: Kind,
     pub point: [f32; 2],
-    pub radius: f32,
     pub yaw: f32,
 }
 
@@ -44,6 +43,7 @@ pub struct Settlements {
     pub models: BTreeMap<String, Model>,
     pub styles: BTreeMap<String, String>,
     pub tiles: BTreeMap<[i32; 2], Vec<Site>>,
+    pub sprawl_amount: f32,
     dry: Vec<u64>,
 }
 
@@ -133,20 +133,33 @@ impl Settlements {
                         .take(8)
                         .filter_map(|v| v.read_scalar().ok()?.to_f64().ok().map(|f| f as f32))
                         .collect();
-                    if key == "position" && nums.len() >= 8 {
-                        if nums[0] != 0. || nums[1] != 0. {
+                    if key == "position" {
+                        if nums.len() >= 2 && (nums[0] != 0. || nums[1] != 0.) {
                             hint.city = [nums[0], size.height as f32 - nums[1]];
+                            hint.city_authored = true;
                         }
-                        if nums[6] != 0. || nums[7] != 0. {
+                        if nums.len() >= 8 && (nums[6] != 0. || nums[7] != 0.) {
                             hint.port = [nums[6], size.height as f32 - nums[7]];
+                            hint.port_authored = true;
                         }
-                    } else if key == "rotation" && nums.len() >= 4 {
-                        hint.city_yaw = nums[0];
-                        hint.port_yaw = nums[3];
+                    } else {
+                        if let Some(&yaw) = nums.first() {
+                            hint.city_yaw = yaw;
+                        }
+                        if let Some(&yaw) = nums.get(3) {
+                            hint.port_yaw = yaw;
+                        }
                     }
                 }
             }
         }
+        let defines = content.read("common/defines.lua")?;
+        let sprawl_amount = String::from_utf8_lossy(&defines.bytes)
+            .lines()
+            .filter_map(|line| line.split("--").next()?.split_once('='))
+            .find(|(key, _)| key.trim() == "CITY_SPRAWL_AMOUNT")
+            .and_then(|(_, value)| value.trim().trim_end_matches(',').trim().parse().ok())
+            .unwrap_or(3.);
         let mut tiles = BTreeMap::<_, Vec<_>>::new();
         let (sites, dry) = place(
             size.width as usize,
@@ -167,8 +180,30 @@ impl Settlements {
             models,
             styles,
             tiles,
+            sprawl_amount,
             dry,
         })
+    }
+
+    /// 按省份的有效要塞等级返回模型名。优先使用本文化的同级建筑模型，其次使用该等级的通用模型。
+    pub fn fort_model(&self, world: &World, province: u32, style: &str) -> Option<&str> {
+        let level = world.province_fort_level(province);
+        if level == 0 {
+            return None;
+        }
+        let best = world
+            .province(province)?
+            .buildings
+            .iter()
+            .rfind(|key| world.building_definitions()[*key].fort_level == level);
+        let tier = 14 + level.div_ceil(2).clamp(1, 4);
+        best.map(|key| format!("{style}_{key}"))
+            .into_iter()
+            .chain([
+                format!("{style}_fort_{tier}th"),
+                format!("westerngfx_fort_{tier}th"),
+            ])
+            .find_map(|key| self.models.get_key_value(&key).map(|(key, _)| key.as_str()))
     }
 
     /// 检查地图像素索引是否为可放建筑的干地；海、湖、河岸及图外均返回 false。
@@ -253,21 +288,21 @@ fn models(content: &ContentRoot) -> Result<BTreeMap<String, Model>, Error> {
 #[derive(Clone, Copy, Default)]
 struct Hint {
     city: [f32; 2],
+    city_authored: bool,
     port: [f32; 2],
+    port_authored: bool,
     city_yaw: f32,
     port_yaw: f32,
 }
 #[derive(Clone, Copy)]
 struct Candidate {
     point: [f32; 2],
-    radius: f32,
     score: f32,
 }
 impl Default for Candidate {
     fn default() -> Self {
         Self {
             point: [0.; 2],
-            radius: 0.,
             score: f32::INFINITY,
         }
     }
@@ -276,7 +311,16 @@ fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
 }
 
-// 每个像素记录以它为右下角的最大同省干地方形。民居和堡垒共享这块干地。
+/// 返回 Godot 绕 +Y 的街轴角（弧度）。Z 镜像后保留原版角度；零角按省份编号补齐。
+fn city_yaw(province: u32, authored: f32) -> f32 {
+    if authored == 0. {
+        (province % 100) as f32 * (std::f32::consts::TAU / 100.)
+    } else {
+        authored
+    }
+}
+
+// 一次扫描保留干地位图，只给缺少作者坐标的城市与港口寻找备用位置。
 fn place(
     w: usize,
     ids: &[u32],
@@ -285,7 +329,6 @@ fn place(
     kinds: &[ProvinceKind],
     hints: &[Hint],
 ) -> (Vec<Site>, Vec<u64>) {
-    let mut squares = vec![0u8; ids.len()];
     let mut dry = vec![0; ids.len().div_ceil(64)];
     let mut cities = vec![Candidate::default(); hints.len()];
     let mut normals = vec![0.0; hints.len()];
@@ -299,60 +342,59 @@ fn place(
         let y = i / w;
         let h = hints[k];
         let p = [x as f32 + 0.5, y as f32 + 0.5];
-        let neighbors = [
-            i - x + (x + w - 1) % w,
-            i - x + (x + 1) % w,
-            if y == 0 { i } else { i - w },
-            if i + w < ids.len() { i + w } else { i },
-        ];
-        for (j, (dx, dy)) in neighbors
-            .into_iter()
-            .zip([(-1., 0.), (1., 0.), (0., -1.), (0., 1.)])
-        {
-            if kinds[ids[j] as usize] != ProvinceKind::Sea {
-                continue;
-            }
-            let edge = [p[0] + 0.5 * dx, p[1] + 0.5 * dy];
-            let score = dist(h.port, edge);
-            if score < ports[k].score {
-                ports[k] = Candidate {
-                    point: edge,
-                    radius: 0.,
-                    score,
-                };
-                normals[k] = dx.atan2(dy);
+        if !h.port_authored || !ports[k].score.is_finite() {
+            let neighbors = [
+                i - x + (x + w - 1) % w,
+                i - x + (x + 1) % w,
+                if y == 0 { i } else { i - w },
+                if i + w < ids.len() { i + w } else { i },
+            ];
+            for (j, (dx, dy)) in neighbors
+                .into_iter()
+                .zip([(-1., 0.), (1., 0.), (0., -1.), (0., 1.)])
+            {
+                if kinds[ids[j] as usize] != ProvinceKind::Sea {
+                    continue;
+                }
+                let edge = [p[0] + 0.5 * dx, p[1] + 0.5 * dy];
+                let score = dist(h.port, edge);
+                if score < ports[k].score {
+                    ports[k] = Candidate { point: edge, score };
+                    normals[k] = dx.atan2(dy);
+                }
             }
         }
         if water[4 * i + 1] != 0 || river.is_some_and(|r| r[4 * i + 3] != 0) {
             continue;
         }
         dry[i / 64] |= 1 << (i % 64);
-        let mut side = 1;
-        if x > 0 && y > 0 && ids[i - 1] == id && ids[i - w] == id && ids[i - w - 1] == id {
-            side = (1 + squares[i - 1].min(squares[i - w]).min(squares[i - w - 1])).min(12);
-        }
-        squares[i] = side;
-        let r = f32::from(side) * 0.5;
-        let p = [x as f32 + 1. - r, y as f32 + 1. - r];
-        let score = dist(h.city, p) + (6. - r).powi(2) * 5.;
-        if score < cities[k].score {
-            cities[k] = Candidate {
-                point: p,
-                radius: r,
-                score,
-            };
+        if !h.city_authored {
+            let score = dist(h.city, p);
+            if score < cities[k].score {
+                cities[k] = Candidate { point: p, score };
+            }
         }
     }
     let mut out = Vec::new();
     for (k, &h) in hints.iter().enumerate() {
-        let port = ports[k];
-        let yaw = if port.score.is_finite() {
-            water_facing(w, ids, kinds, k as u32, port.point, normals[k], -h.port_yaw)
+        if kinds[k] != ProvinceKind::Land {
+            continue;
+        }
+        let mut port = ports[k];
+        let yaw = if port.score.is_finite() && h.port_authored {
+            port.point = h.port;
+            h.port_yaw
+        } else if port.score.is_finite() {
+            water_facing(w, ids, kinds, k as u32, port.point, normals[k])
         } else {
             0.
         };
+        let mut city = cities[k];
+        if h.city_authored {
+            city = Candidate { point: h.city, score: 0. };
+        }
         for (kind, v, yaw) in [
-            (Kind::City, cities[k], -h.city_yaw),
+            (Kind::City, city, city_yaw(k as u32, h.city_yaw)),
             (Kind::Port, port, yaw),
         ] {
             if v.score.is_finite() {
@@ -360,7 +402,6 @@ fn place(
                     province: k as u32,
                     kind,
                     point: v.point,
-                    radius: v.radius,
                     yaw,
                 });
             }
@@ -369,7 +410,7 @@ fn place(
     (out, dry)
 }
 
-/// 港口模型的栈桥朝局部 +Z。用桥头/塔楼及两侧实际像素选方向，原版朝向用于同等合适的岸段。
+/// 无作者位置时，用岸线法向和实际水陆像素为局部 +Z 朝向的港口选择角度。
 fn water_facing(
     w: usize,
     ids: &[u32],
@@ -377,7 +418,6 @@ fn water_facing(
     province: u32,
     p: [f32; 2],
     normal: f32,
-    preferred: f32,
 ) -> f32 {
     let sample = |x: f32, y: f32| {
         let y = y.floor() as i32;
@@ -387,10 +427,7 @@ fn water_facing(
         ids[y as usize * w + (x.floor() as i32).rem_euclid(w as i32) as usize]
     };
     let mut best = (f32::NEG_INFINITY, normal);
-    for angle in (0..64)
-        .map(|i| normal + i as f32 * std::f32::consts::TAU / 64.)
-        .chain([preferred])
-    {
+    for angle in (0..64).map(|i| normal + i as f32 * std::f32::consts::TAU / 64.) {
         let (dx, dy) = angle.sin_cos();
         // 近端的桥头必须在海上，塔基必须接自己的陆地。远岸和斜岸再用较宽的采样择优。
         if kinds[sample(p[0] + dx * 0.65, p[1] + dy * 0.65) as usize] != ProvinceKind::Sea
@@ -398,7 +435,7 @@ fn water_facing(
         {
             continue;
         }
-        let mut score = 2. * (angle - preferred).cos() + 0.25 * (angle - normal).cos();
+        let mut score = 2.25 * (angle - normal).cos();
         for (distance, weight) in [(1.0, 6.), (2., 3.), (3.5, 1.)] {
             for side in [-0.55, 0., 0.55] {
                 let x = p[0] + dy * side;
@@ -422,6 +459,86 @@ fn water_facing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authored_sites_take_precedence_over_river_and_coast_fallbacks() {
+        let w = 24;
+        let mut ids = vec![1; w * 20];
+        for row in ids.chunks_mut(w) {
+            row[16..].fill(2);
+        }
+        let water = vec![0; ids.len() * 4];
+        let mut river = vec![0; water.len()];
+        for y in 0..20 {
+            river[(y * w + 9) * 4 + 3] = 255;
+        }
+        let hints = [
+            Hint::default(),
+            Hint {
+                city: [9.5, 8.75],
+                city_authored: true,
+                port: [15.3, 5.2],
+                port_authored: true,
+                port_yaw: -0.698,
+                ..Default::default()
+            },
+            Hint::default(),
+        ];
+        let kinds = [ProvinceKind::Wasteland, ProvinceKind::Land, ProvinceKind::Sea];
+        let (sites, _) = place(w, &ids, &water, Some(&river), &kinds, &hints);
+        assert_eq!(sites[0].point, hints[1].city);
+        assert!((sites[0].yaw - std::f32::consts::TAU / 100.).abs() < 0.00001);
+        assert_eq!(
+            (sites[1].point, sites[1].yaw),
+            (hints[1].port, hints[1].port_yaw)
+        );
+
+        let hints = [
+            hints[0],
+            Hint {
+                city_authored: false,
+                city_yaw: -0.7,
+                port_authored: false,
+                ..hints[1]
+            },
+            hints[2],
+        ];
+        let (sites, _) = place(w, &ids, &water, Some(&river), &kinds, &hints);
+        assert_eq!(sites[0].point, [8.5, 8.5]);
+        assert_eq!(sites[0].yaw, -0.7);
+        assert_eq!(sites[1].point, [16., 5.5]);
+    }
+
+    #[test]
+    #[ignore = "需要本机 EU4 目录，设置 AUGUSTUS_EU4_DIR"]
+    fn fort_models_follow_the_current_opening_capital() {
+        let dir = std::env::var("AUGUSTUS_EU4_DIR").expect("设置 AUGUSTUS_EU4_DIR");
+        let catalog = Settlements {
+            models: models(&ContentRoot::new(&dir)).unwrap(),
+            ..Settlements::default()
+        };
+        let opening = OpeningWorld::load(&dir).unwrap();
+        let world = opening.state();
+        assert_eq!(world.country("TUR").unwrap().capital, Some(149));
+        assert!(world.province(149).unwrap().buildings.is_empty());
+        assert_eq!(world.siege_required_men(149), Some(6_000));
+        assert_eq!(
+            catalog.fort_model(world, 149, "easterngfx"),
+            Some("westerngfx_fort_15th")
+        );
+
+        let later = OpeningWorld::load_at(&dir, "1459.1.1").unwrap();
+        let world = later.state();
+        assert_eq!(world.country("TUR").unwrap().capital, Some(151));
+        assert_eq!(catalog.fort_model(world, 149, "easterngfx"), None);
+        assert!(world.province(151).unwrap().buildings.contains("fort_15th"));
+        assert_eq!(world.siege_required_men(151), Some(6_000));
+        assert_eq!(
+            catalog.fort_model(world, 151, "muslimgfx"),
+            Some("muslimgfx_fort_15th")
+        );
+    }
+
     #[test]
     fn roofs_fit_dry_pixels_and_only_sea_creates_a_port() {
         let w = 24;
@@ -466,12 +583,10 @@ mod tests {
                 assert_eq!((at(0.65), at(-0.65)), (2, 1));
                 continue;
             }
-            for y in (s.point[1] - s.radius) as usize..(s.point[1] + s.radius) as usize {
-                for x in (s.point[0] - s.radius) as usize..(s.point[0] + s.radius) as usize {
-                    assert_eq!(ids[y * w + x], s.province);
-                    assert_eq!(rivers[(y * w + x) * 4 + 3], 0);
-                }
-            }
+            let [x, y] = s.point;
+            let i = y as usize * w + x as usize;
+            assert_eq!(ids[i], s.province);
+            assert!(ground.is_dry(i));
         }
         assert_eq!(sites.len(), 3);
     }

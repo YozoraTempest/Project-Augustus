@@ -58,14 +58,14 @@ impl From<Value> for Reply {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct AiRecord {
     seq: u64,
     #[serde(flatten)]
     decision: AiDecision,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "phase", content = "decision", rename_all = "snake_case")]
 enum AiDecision {
     Peace(PeaceAiDecision),
@@ -81,7 +81,7 @@ impl AiDecision {
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct SessionEvents {
     pub events: EventSink,
     decisions: VecDeque<AiRecord>,
@@ -105,6 +105,11 @@ impl SessionEvents {
         let data = match outcome {
             CommandOutcome::Applied => json!({}),
             CommandOutcome::ArmySplit { new_army_id } => json!({"new_army_id": new_army_id}),
+            CommandOutcome::ArmyReorganized {
+                army_id,
+                left_army_id,
+                changed,
+            } => json!({"army_id": army_id, "left_army_id": left_army_id, "changed": changed}),
         };
         Ok(Reply {
             data,
@@ -408,6 +413,15 @@ impl SessionRead<'_> {
                 .peace_treaty_sheet(&tag()?, &args.required::<String>("enemy")?, date)
                 .map(|sheet| report::peace_value(&sheet))
                 .map_err(|e| Failure::new(e.error_code(), e)),
+            "diplomacy" => {
+                let country = tag()?;
+                world.diplomacy_report(&country).ok_or_else(|| {
+                    Failure::new(
+                        "query.unknown_country",
+                        format!("Unknown country: {country}"),
+                    )
+                })
+            }
             "modifiers" => {
                 let key: ModifierKey = args.required("key")?;
                 match args.optional("province_id")? {
@@ -474,8 +488,11 @@ pub fn event_types(names: &[String]) -> Result<Vec<EventType>> {
     names
         .iter()
         .map(|name| {
-            serde_json::from_value(json!(name)).map_err(|_| {
-                Failure::new("event.unknown_type", format!("Unknown event type: {name}"))
+            serde_json::from_value(json!(name)).map_err(|error| {
+                Failure::new(
+                    "event.unknown_type",
+                    format!("Unknown event type: {name} ({error})"),
+                )
             })
         })
         .collect()

@@ -5,6 +5,9 @@ const NOT_STARTED_MESSAGE := "请先开始游戏"
 
 signal clock_changed
 signal world_changed
+signal world_committed(change: Dictionary)
+signal army_move_finished(token: RefCounted, moved_armies: PackedInt64Array)
+signal _runtime_replied(request_id: int, result: Dictionary)
 signal scenario_finished(error: String)
 var requested_date := ""
 var _loading_date := ""
@@ -18,6 +21,8 @@ var applied_bookmark := -1
 var custom_date := false
 var applied_custom_date := false
 var _default_opening_date := ""
+var bookmarks: Array = []
+var _opening_shields := {}
 
 # 会话由 Autoload 持有，页面切换不会重建 Rust 世界和地图纹理。
 var session: AugustusSession
@@ -58,10 +63,9 @@ var game_directory := "":
 				DisplayServer.set_native_icon.call_deferred(icon)
 var ui_feedback := preload("res://ui/runtime/ui_feedback.gd").new()
 var startup_country := ""
-var map_projection := MapMode.ViewType.FLAT
 var _startup_requested := false
 var _loaded := false
-var _last_tick_usec := 0
+var _scene_suspended := false
 # 与 augustus mcp 的 screenshot.rs 使用同一组文件：heartbeat、request.json、result.json、shot.png。
 var debug_directory := ""
 var _debug_heartbeat_usec := 0
@@ -72,6 +76,7 @@ var _debug_ipc_active := false
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	session = AugustusSession.new()
 	renderer = AugustusMapRenderer.new()
 	assets = AugustusAssetBridge.new()
@@ -112,7 +117,7 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	_poll_labels()
 	_poll_scenario()
-	_advance_clock()
+	_poll_simulation()
 	if _debug_ipc_active:
 		for request in session.poll_ipc_requests():
 			preload("res://scenes/debug/debug_ipc_router.gd").run(self, request)
@@ -130,22 +135,57 @@ func _exit_tree() -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_PAUSED or what == NOTIFICATION_UNPAUSED:
-		# 设置窗口暂停场景时丢弃现实时间间隔，关闭后不会补算停留时间。
-		_last_tick_usec = 0
+	if session != null and what in [NOTIFICATION_PAUSED, NOTIFICATION_UNPAUSED]:
+		_sync_scene_pause()
 
 
-func _advance_clock() -> void:
-	# 使用单调时钟，日期推进不受 Engine.time_scale 或渲染帧率影响。
-	var now := Time.get_ticks_usec()
-	if _last_tick_usec != 0 and is_started():
-		var result: Dictionary = session.advance_time(now - _last_tick_usec)
-		if result.get("advanced", false):
-			clock_changed.emit()
-		if result.get("control_changed", false):
-			_refresh_forest_ownership()
-			world_changed.emit()
-	_last_tick_usec = now
+func _sync_scene_pause() -> void:
+	var suspended := get_tree().paused
+	if suspended != _scene_suspended:
+		_scene_suspended = suspended
+		session.set_simulation_suspended(suspended)
+
+
+func _poll_simulation() -> void:
+	_sync_scene_pause()
+	var batch: Dictionary = session.poll_simulation()
+	if batch.get("clock_changed", false):
+		clock_changed.emit()
+	if batch.get("control_changed", false):
+		_refresh_forest_ownership()
+		world_changed.emit()
+	if batch.get("territory_changed", false):
+		_territory_changed = true
+		refresh_country_labels()
+	if batch.has("change"):
+		world_committed.emit(batch.change)
+	for reply: Dictionary in batch.get("replies", []):
+		_runtime_replied.emit(reply.request_id, reply)
+
+
+func _publish_world_reset() -> void:
+	world_committed.emit({
+		"reset": true, "domains": 1023, "date_changed": true, "month_ticked": false,
+		"provinces": PackedInt64Array(), "armies": PackedInt64Array(), "countries": PackedStringArray(),
+	})
+
+
+func _await_runtime(queued: Dictionary) -> Dictionary:
+	if not queued.get("ok", false):
+		return queued
+	var request_id: int = queued.request_id
+	while true:
+		var pair: Array = await _runtime_replied
+		if pair[0] == request_id or pair[0] == -1:
+			return pair[1]
+	return {}
+
+
+func _cancel_runtime_receipts() -> void:
+	_runtime_replied.emit(-1, {
+		"ok": false, "code": "session.closed", "error_code": "session.closed",
+		"message": "对局已结束或重新载入", "outcome": {},
+	})
 
 
 func get_clock_state() -> Dictionary:
@@ -153,48 +193,33 @@ func get_clock_state() -> Dictionary:
 
 
 func toggle_pause() -> void:
-	if not is_started():
-		return
-	# 先按旧状态结算到本次操作时刻，切速、暂停不会多算或少算这一帧。
-	_advance_clock()
-	backend.set_game_paused(not backend.get_clock_state().paused)
-	clock_changed.emit()
+	if is_started():
+		_sync_scene_pause()
+		backend.toggle_runtime_pause()
 
 
 func set_game_speed(multiplier: int) -> void:
 	if not is_started():
 		return
-	_advance_clock()
-	var error := backend.set_game_speed(multiplier)
+	_sync_scene_pause()
+	var error: String = backend.queue_game_speed(multiplier)
 	if not error.is_empty():
 		push_error(error)
-		return
-	clock_changed.emit()
 
 
 func dispatch_command(kind: String, args: Dictionary = {}) -> Dictionary:
 	if not is_started():
 		return {"ok": false, "code": "session.not_started", "message": NOT_STARTED_MESSAGE, "outcome": {}}
-	_advance_clock()
-	var result := session.dispatch_command(kind, args)
+	_sync_scene_pause()
+	var result := await _await_runtime(session.queue_player_command(kind, args))
 	if result.ok:
-		if kind == "make_peace" and not args.get("provinces", []).is_empty():
-			_territory_changed = true
-			_refresh_forest_ownership()
-			refresh_country_labels()
 		world_changed.emit()
 	return result
 
 
 func start_construction(province_id: int, building: String) -> String:
-	if not is_started():
-		return NOT_STARTED_MESSAGE
-	_advance_clock()
-	var error := backend.start_construction(province_id, building)
-	if error.is_empty():
-		# 建造即时改变国库与省份状态；日期没有变化时也需要刷新界面。
-		world_changed.emit()
-	return error
+	var result := await dispatch_command("start_construction", {"province_id": province_id, "building": building})
+	return result.message
 
 
 func consume_startup_request() -> bool:
@@ -205,100 +230,92 @@ func consume_startup_request() -> bool:
 
 
 func start_recruitment(province_id: int, kind: String) -> String:
-	if not is_started():
-		return NOT_STARTED_MESSAGE
-	_advance_clock()
-	var error := backend.start_recruitment(province_id, kind)
-	if error.is_empty():
-		world_changed.emit()
-	return error
+	var result := await dispatch_command("start_recruitment", {"province_id": province_id, "kind": kind})
+	return result.message
 
 
 func cancel_recruitment(province_id: int, order_id: int) -> String:
-	if not is_started():
-		return NOT_STARTED_MESSAGE
-	_advance_clock()
-	var error := backend.cancel_recruitment(province_id, order_id)
-	if error.is_empty():
-		world_changed.emit()
-	return error
+	var result := await dispatch_command("cancel_recruitment", {"province_id": province_id, "order_id": order_id})
+	return result.message
 
 
 func has_game() -> bool:
 	return _loaded
 
 
-func move_army(army_id: int, destination: int) -> String:
+# 地图的一次移动操作可能指挥多支军队；只有实际改动路线才播放一次命令音效。
+func move_armies(army_ids: PackedInt64Array, destination: int, token: RefCounted = null, append := false) -> void:
 	if not is_started():
-		return NOT_STARTED_MESSAGE
-	_advance_clock()
-	var error := backend.move_army(army_id, destination)
-	if error.is_empty():
+		army_move_finished.emit(token,PackedInt64Array())
+		return
+	_sync_scene_pause()
+	var queued := backend.queue_append_army_waypoints(army_ids, destination) if append else backend.queue_move_armies(army_ids, destination)
+	var result := await _await_runtime(queued)
+	army_move_finished.emit(token,result.get("outcome",{}).get("moved_armies",PackedInt64Array()))
+	if result.ok:
+		if result.outcome.get("moved", false):
+			ui_feedback.play_cue("army_move")
 		world_changed.emit()
-	return error
 
 
 func stop_army(army_id: int) -> String:
-	if not is_started():
-		return NOT_STARTED_MESSAGE
-	_advance_clock()
-	var error := backend.stop_army(army_id)
-	if error.is_empty():
-		world_changed.emit()
-	return error
+	var result := await dispatch_command("stop_army", {"army_id": army_id})
+	return result.message
 
 
 func retreat_army(army_id: int) -> String:
-	if not is_started():
-		return NOT_STARTED_MESSAGE
-	_advance_clock()
-	var error := backend.retreat_army(army_id)
-	if error.is_empty():
-		world_changed.emit()
-	return error
+	var result := await dispatch_command("retreat_army", {"army_id": army_id})
+	if result.ok:
+		ui_feedback.play_cue("army_retreat")
+	return result.message
 
 
 func merge_armies(target: int, sources: PackedInt64Array) -> String:
-	if not is_started():
-		return NOT_STARTED_MESSAGE
-	_advance_clock()
-	var error := backend.merge_armies(target, sources)
-	if error.is_empty():
-		world_changed.emit()
-	return error
+	var result := await dispatch_command("merge_armies", {"target": target, "sources": sources})
+	return result.message
 
 
 func split_army(army_id: int, count: int) -> Dictionary:
-	if not is_started():
-		return {"army_id": 0, "error": NOT_STARTED_MESSAGE}
-	_advance_clock()
-	var result := backend.split_army(army_id, count)
-	if result.error.is_empty():
-		world_changed.emit()
-	return result
+	var result := await dispatch_command("split_army", {"army_id": army_id, "count": count})
+	if result.ok:
+		ui_feedback.play_cue("split_army_fleet")
+	return {"army_id": result.outcome.get("new_army_id", 0), "error": result.message}
 
 
-func declare_war(tag: String) -> String:
-	if not is_started():
-		return NOT_STARTED_MESSAGE
-	_advance_clock()
-	var error := backend.declare_war(tag)
-	if error.is_empty():
-		world_changed.emit()
-	return error
+func reorganize_army(source_id: int, right_indices: PackedInt32Array, target_id: int = 0) -> Dictionary:
+	var result := await dispatch_command("reorganize_army", {
+		"source_id": source_id, "right_indices": right_indices, "target_id": target_id,
+	})
+	return {
+		"army_id": result.outcome.get("army_id", 0),
+		"left_army_id": result.outcome.get("left_army_id", 0),
+		"error": result.message,
+	}
 
 
-func make_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int = 0) -> String:
-	return dispatch_command("make_peace", {"target": tag, "provinces": provinces, "ducats_loans": ducats_loans}).message
+func declare_war(quote: Dictionary, allies: PackedStringArray) -> String:
+	var args := {"defender": quote.defender, "cb": quote.selected.kind,
+		"goal_province": quote.selected.province, "call_allies": allies,
+		"stability_delta": quote.stability_delta, "war_exhaustion_milli": quote.war_exhaustion_milli,
+		"ae_milli": quote.ae_milli, "breaks_truce": quote.breaks_truce}
+	var result := await dispatch_command("declare_war_quoted", args)
+	if result.ok:
+		ui_feedback.play_cue("declarewar")
+	return result.message
+
+
+func make_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int = 0, war_id: int = 0,
+		offer: bool = false, annul_alliances := PackedStringArray(), return_cores := {}) -> String:
+	var args := {"target": tag, "provinces": provinces, "ducats_loans": ducats_loans}
+	if war_id != 0 or offer or not annul_alliances.is_empty() or not return_cores.is_empty():
+		args.merge({"war_id": war_id, "offer": offer, "annul_alliances": annul_alliances, "return_cores": return_cores})
+	var result := await dispatch_command("make_peace", args)
+	return result.message
+
 
 func disband_army(army_id: int) -> String:
-	if not is_started():
-		return NOT_STARTED_MESSAGE
-	_advance_clock()
-	var error := backend.disband_army(army_id)
-	if error.is_empty():
-		world_changed.emit()
-	return error
+	var result := await dispatch_command("disband_army", {"army_id": army_id})
+	return result.message
 
 
 func get_player_country() -> String:
@@ -357,9 +374,9 @@ func _end_preview() -> void:
 
 
 func apply_preview(material: ShaderMaterial) -> void:
-	material.set_shader_parameter("historical_preview",preview_active)
-	if preview_active:
-		material.set_shader_parameter("historical_palette",preview_palette)
+	var palette: Texture2D = preview_palette if preview_active else renderer.get_political_palette()
+	material.set_shader_parameter("historical_preview", palette != null)
+	material.set_shader_parameter("historical_palette", palette)
 
 
 func scenario_pending() -> bool:
@@ -407,15 +424,60 @@ func start_game(country: String) -> String:
 		return "正在读取所选日期的历史"
 	if backend == null:
 		return "请先载入开局"
-	var error := backend.start_game(country)
+	var bookmark := str(bookmarks[bookmark_index].name) if not custom_date and bookmark_index >= 0 and bookmark_index < bookmarks.size() else ""
+	var error: String = backend.start_game_with_selection(country, custom_date, bookmark)
 	if error.is_empty():
-		_last_tick_usec = 0
+		_scene_suspended = get_tree().paused
+		error = backend.start_simulation_runtime(_scene_suspended)
+		if not error.is_empty():
+			backend.return_to_opening()
+			return error
+		_set_opening_shields()
 		clock_changed.emit()
+		_publish_world_reset()
 	return error
 
 
+## 返回选国页当前书签的徽章及绿光资格；地图和顶栏沿用同一份资格。
+static func bookmark_shields(bookmark: Dictionary, manual_date: bool) -> Dictionary:
+	var countries := {}
+	for tag: String in bookmark.get("countries", []):
+		countries[tag] = false
+	for tag: String in bookmark.get("easy_countries", []):
+		countries[tag] = not manual_date
+	return countries
+
+
+static func date_stamp(value: String) -> int:
+	var parts := value.split(".")
+	return int(parts[0]) * 10000 + int(parts[1]) * 100 + int(parts[2]) if parts.size() == 3 else 0
+
+
+func is_recommended_opening_country(tag: String) -> bool:
+	return _opening_shields.get(tag, false)
+
+
+func _set_opening_shields() -> void:
+	_opening_shields.clear()
+	if not is_started() or session.has_manual_opening_date():
+		return
+	var date := session.get_start_date()
+	var bookmark: String = session.get_opening_bookmark()
+	var dated: Dictionary
+	for item: Dictionary in bookmarks:
+		if str(item.date) != date:
+			continue
+		if str(item.name) == bookmark or (bookmark.is_empty() and item.get("default", false)):
+			_opening_shields = bookmark_shields(item, false)
+			return
+		if dated.is_empty():
+			dated = item
+	if bookmark.is_empty():
+		_opening_shields = bookmark_shields(dated, false)
+
+
 ## scene 为已加载的游戏场景。交接期间保留最后一个选国画面，游戏首帧画好后恢复输入。
-func reveal_game_after_draw(scene: PackedScene) -> void:
+func reveal_game_after_draw(scene: PackedScene, opening_camera: Vector3) -> void:
 	var tree := get_tree()
 	var cover := CanvasLayer.new()
 	cover.layer = 100
@@ -429,7 +491,9 @@ func reveal_game_after_draw(scene: PackedScene) -> void:
 	still.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var was_paused := tree.paused
 	tree.paused = true
-	tree.change_scene_to_packed(scene)
+	var game := scene.instantiate()
+	game.opening_camera = opening_camera
+	tree.change_scene_to_node(game)
 	await tree.scene_changed
 	await tree.process_frame
 	if not headless:
@@ -448,30 +512,32 @@ func finish_opening(directory: String) -> String:
 
 func _complete_opening(directory: String, error: String) -> String:
 	if error.is_empty():
+		_cancel_runtime_receipts()
 		_loaded = true
 		game_directory = directory
 		ui_feedback.use_directory(directory, assets)
-		map_projection = MapMode.ViewType.FLAT
-		_last_tick_usec = 0
 		renderer.bind_session(session)
 		assets.bind_session(session)
 		_prepare_landscape()
 	return error
 
 
-func save_game(path: String) -> String:
+func save_game(path: String, compressed := false) -> String:
 	if not is_started():
 		return NOT_STARTED_MESSAGE
-	_advance_clock()
-	var error := backend.save_game(ProjectSettings.globalize_path(path))
-	# 文件读写耗时不作为下一帧的模拟时间。
-	_last_tick_usec = 0
-	return error
+	_sync_scene_pause()
+	var result := await _await_runtime(backend.queue_save_game(ProjectSettings.globalize_path(path), compressed))
+	return result.message
 
 
 func load_saved_game(path: String) -> String:
 	var error := session.load_saved_game(ProjectSettings.globalize_path(path))
 	if error.is_empty():
+		_cancel_runtime_receipts()
+		_scene_suspended = get_tree().paused
+		error = backend.start_simulation_runtime(_scene_suspended)
+		if not error.is_empty():
+			return error
 		_end_preview()
 		requested_date = ""
 		bookmark_index = -1
@@ -482,8 +548,6 @@ func load_saved_game(path: String) -> String:
 		_loaded = true
 		game_directory = session.get_game_directory()
 		ui_feedback.use_directory(game_directory, assets)
-		map_projection = MapMode.ViewType.FLAT
-		_last_tick_usec = 0
 		renderer.bind_session(session)
 		assets.bind_session(session)
 		_prepare_landscape()
@@ -493,12 +557,16 @@ func load_saved_game(path: String) -> String:
 			_debug_console.update_badge()
 		clock_changed.emit()
 		world_changed.emit()
+		_publish_world_reset()
 	return error
 
 
 func _prepare_landscape() -> void:
 	_default_opening_date = session.get_start_date()
-	for item: Dictionary in assets.get_bookmarks():
+	bookmarks.assign(assets.get_bookmarks())
+	bookmarks.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return date_stamp(a.date) < date_stamp(b.date))
+	_set_opening_shields()
+	for item: Dictionary in bookmarks:
 		if item.get("default",false):
 			_default_opening_date = str(item.date)
 			break
@@ -662,14 +730,14 @@ func _write_debug_file(file_name: String, text: String) -> void:
 
 func clear_game() -> void:
 	session.return_to_opening()
+	_cancel_runtime_receipts()
 	if _debug_console != null:
 		_debug_console.update_badge()
 	_refresh_forest_ownership()
 	if _territory_changed:
 		_territory_changed = false
 		_restore_date_labels()
-	map_projection = MapMode.ViewType.FLAT
-	_last_tick_usec = 0
+	_publish_world_reset()
 
 
 func start_debug_ipc(directory: String) -> String:
@@ -695,9 +763,31 @@ func mount_debug_console() -> CanvasLayer:
 
 
 func exec_debug_line(line: String) -> Dictionary:
-	var result := session.exec_console_line(line)
+	var result: Dictionary
+	if is_started():
+		result = await _dispatch_debug_mutation("debug_exec", JSON.stringify({"line": line}))
+	else:
+		result = session.exec_console_line(line)
 	publish_debug_change("debug_exec", result)
 	return result
+
+
+func dispatch_debug_ipc(method: String, params_json: String) -> String:
+	if method not in ["debug_exec", "advance", "execute_command"] or not is_started():
+		return session.dispatch_ipc_core(method, params_json)
+	return JSON.stringify(await _dispatch_debug_mutation(method, params_json))
+
+
+func _dispatch_debug_mutation(method: String, params_json: String) -> Dictionary:
+	_sync_scene_pause()
+	var result := await _await_runtime(session.queue_debug_ipc(method, params_json))
+	var response := result.duplicate()
+	response.erase("request_id")
+	if response.has("code"):
+		response.error_code = response.code
+		response.erase("code")
+		response.erase("outcome")
+	return response
 
 
 func publish_debug_change(method: String, result: Dictionary) -> void:
@@ -710,6 +800,5 @@ func publish_debug_change(method: String, result: Dictionary) -> void:
 	if _debug_console != null:
 		_debug_console.update_badge()
 	if method in ["debug_exec", "advance"]:
-		_last_tick_usec = Time.get_ticks_usec()
 		clock_changed.emit()
 	world_changed.emit()

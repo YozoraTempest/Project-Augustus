@@ -231,7 +231,7 @@ fn save_roundtrip_is_bitwise_deterministic_after_headless_simulation() {
 #[test]
 fn save_codec_rejects_unknown_schema_versions_and_corrupt_json() {
     let directory = tempdir().expect("temporary invalid save directory");
-    for found in [0, 3, 99] {
+    for found in [0, 99] {
         let bytes = json!({"schema_version": found}).to_string();
         let error =
             SaveCodec::decode_json(bytes.as_bytes()).expect_err("unsupported schema must fail");
@@ -253,6 +253,11 @@ fn save_codec_rejects_unknown_schema_versions_and_corrupt_json() {
             } if actual == found
         ));
     }
+    let incomplete_current_schema = json!({"schema_version": SAVE_SCHEMA_VERSION}).to_string();
+    assert!(matches!(
+        SaveCodec::decode_json(incomplete_current_schema.as_bytes()),
+        Err(SaveCodecError::Decode(_))
+    ));
     assert!(matches!(
         SaveCodec::decode_json(br#"{"schema_version":1,"game":"broken"}"#),
         Err(SaveCodecError::Decode(_))
@@ -264,9 +269,9 @@ fn static_v1_save_migrates_and_continues_identically_after_resave() {
     let content = fixture_world();
     let bytes = include_bytes!("fixtures/save_schema_v1.json");
     let migrated = SaveCodec::decode_json(bytes).unwrap();
-    assert_eq!(migrated.schema_version, 2);
-    let v2 = SaveCodec::encode_json(&migrated).unwrap();
-    let reloaded = SaveCodec::decode_json(&v2).unwrap();
+    assert_eq!(migrated.schema_version, 3);
+    let current = SaveCodec::encode_json(&migrated).unwrap();
+    let reloaded = SaveCodec::decode_json(&current).unwrap();
     let left = migrated.game.restore(&content).unwrap();
     let right = reloaded.game.restore(&content).unwrap();
     assert!(left.world.province(1).unwrap().cores.contains("AAA"));

@@ -11,10 +11,9 @@ const TOOLTIPS := {
 	"stability": {"id": "country.stability", "scope": "player"},
 }
 const BINDINGS := {
-	"treasury": {"aliases": ["text_gold"], "text": "finances.treasury", "tooltip_ref": TOOLTIPS.treasury,
-		"color": {"if_true": "finances.treasury_negative", "true": "debt", "false": "positive"}},
+	"treasury": {"aliases": ["text_gold"], "text": "finances.treasury", "tooltip_ref": TOOLTIPS.treasury},
 	"monthly_balance": {"aliases": ["text_monthly_balance"], "text": "finances.monthly_balance",
-		"tooltip_ref": TOOLTIPS.treasury,
+		"tooltip_ref": {"id": "finance.balance", "scope": "player"},
 		"color": {"if_true": "finances.balance_negative", "true": "debt", "false": "positive"}},
 	"monthly_tax": {"text": "finances.monthly_tax"},
 	"army_maintenance": {"text": "finances.army_maintenance"},
@@ -26,47 +25,127 @@ const BINDINGS := {
 	"diplomatic_power": {"aliases": ["text_DIP"], "text": "politics.dip", "tooltip_ref": TOOLTIPS.dip},
 	"military_power": {"aliases": ["text_MIL"], "text": "politics.mil", "tooltip_ref": TOOLTIPS.mil},
 	"stability": {"aliases": ["text_stability"], "text": "politics.stability", "tooltip_ref": TOOLTIPS.stability},
-	"boost_stability": {"button_text": {"value": "提升稳定度"}, "tooltip_ref": TOOLTIPS.stability},
-	"open_economy": {"button_text": {"value": "财政"}, "disabled": {"path": "finances.treasury", "predicate": "eq", "operand": null}},
+	"boost_stability": {"tooltip_ref": {"id": "country.boost_stability", "scope": "player"}},
+	"open_economy": {"disabled": {"path": "finances.treasury", "predicate": "eq", "operand": null}},
 }
 const ACTIONS := {
 	"boost_stability": {"trigger": "click", "command": "boost_stability",
 		"disabled": {"not": "politics.can_boost_stability"}, "feedback_channel": "topbar"},
 	"open_economy": {"trigger": "click", "command": "open_economy", "feedback_channel": "topbar"},
 }
-const CAPTIONS := {"treasury": "国库", "monthly_balance": "月净收支", "manpower": "人力",
-	"admin_power": "行政", "diplomatic_power": "外交", "military_power": "军事", "stability": "稳定度"}
+const CAPTIONS := {"treasury": "HINT_DUCATS_TITLE", "monthly_balance": "BALANCE", "manpower": "manpower",
+	"admin_power": "ADM_POWER", "diplomatic_power": "DIP_POWER", "military_power": "MIL_POWER", "stability": "stability"}
+const BUTTON_CAPTIONS := {"boost_stability": "BOOST", "open_economy": "HEADER_ECONOMY"}
+const ICON_TOOLTIPS := {"icon_manpower": "manpower", "icon_ADM": "adm", "icon_DIP": "dip",
+	"icon_MIL": "mil", "icon_stability": "stability"}
+const AGES := {1400: "age_of_discovery", 1530: "age_of_reformation",
+	1620: "age_of_absolutism", 1710: "age_of_revolutions"}
+const ORIGINAL_COUNTS := {"text_gold": "finances.treasury", "text_manpower": "manpower.available",
+	"text_stability": "politics.stability"}
+const DIPLOMACY_SLICE := "diplomacy.country"
+const DIPLOMATS_TIP := {"id": "diplomacy.diplomats", "scope": "player"}
+const ALERTS := [
+	{"id": "low_stability", "path": "politics.stability", "threshold": 0, "below": true,
+		"sprite": "GFX_icon_stability", "banner": "GFX_alerticon_banner", "tip": "alert_low_stability_instant"},
+	{"id": "high_overextension", "path": "politics.overextension_permille", "threshold": 1000,
+		"sprite": "GFX_alerticons", "frame": 57, "banner": "GFX_alerticon_banner", "tip": "alert_high_overextension_instant"},
+	{"id": "loans", "path": "finances.loans_count", "threshold": 0,
+		"sprite": "GFX_icon_gold", "banner": "GFX_alerticon_banner_low", "tip": "alert_loan_due_instant"},
+]
 
 var runtime: UiRuntime
 var view: UiView
 var _toggle_economy: Callable
 var _feedback_id: int
+var _directory: String
+var _flags: UiFlagCache
+var _age_year := -1
+var _alert_items: Dictionary = {}
+var _alert_origin: Vector2
+var _alert_step: Vector2
 
 
-func setup(directory: String, toggle_economy: Callable = Callable()) -> void:
+func setup(directory: String, toggle_economy: Callable = Callable(), toggle_court: Callable = Callable(),
+		toggle_diplomacy: Callable = Callable()) -> void:
 	if view != null:
 		return
 	_toggle_economy = toggle_economy
+	_directory = directory
 	runtime = UiRuntime.new()
 	add_child(runtime)
-	var original := _open_original(directory)
+	var mounted := _open_original(directory)
+	var original: bool = mounted and runtime.view.root.get_meta("eu4_name", "") == "topbar" \
+		and runtime.view.has_control("topbar_upper_left_bg")
 	var speed_controls := get_node_or_null("SpeedControlsBinder") as SpeedControlsBinder
 	if speed_controls != null:
-		speed_controls.setup(runtime, runtime.view if original else null)
-	var bindings := BINDINGS.duplicate()
+		speed_controls.setup(runtime, runtime.view if mounted else null)
+	var bindings := BINDINGS.duplicate(true)
+	var actions := ACTIONS.duplicate()
+	if original:
+		view = runtime.view
+		_setup_original_art(toggle_court)
+		actions.erase("open_economy")
+		bindings.erase("open_economy")
+		for slot: String in bindings.keys():
+			if view.get_control_any(_names(slot)) == null:
+				bindings.erase(slot)
+		for slot in ["treasury", "manpower", "stability"]:
+			if bindings.has(slot) and view.has_control(BINDINGS[slot].aliases[0]):
+				bindings[slot].erase("text")
+		for icon: String in ICON_TOOLTIPS:
+			if view.has_control(icon):
+				bindings[icon] = {"tooltip_ref": TOOLTIPS[ICON_TOOLTIPS[icon]]}
+		if view.has_control("text_diplomats"):
+			bindings.text_diplomats = {"tooltip_ref": DIPLOMATS_TIP}
+		if toggle_diplomacy.is_valid():
+			_place_action("open_diplomacy", "icon_diplomat", "text_diplomats",
+				GameSession.assets.localise_eu4("HEADER_DIPLOMACY"))
+			if view.get_control("open_diplomacy") is BaseButton:
+				view.bind_button("open_diplomacy", toggle_diplomacy)
+				bindings.open_diplomacy = {"tooltip_ref": DIPLOMATS_TIP}
+	else:
+		_setup_fallback(mounted, bindings)
+		view = runtime.view
+		for action: String in BUTTON_CAPTIONS:
+			bindings[action].button_text = {"value": GameSession.assets.localise_eu4(BUTTON_CAPTIONS[action])}
+		if not _toggle_economy.is_valid():
+			bindings.open_economy.disabled = {"value": true}
+	var context := GameSession.ui_root_context.create_child("topbar")
+	for slice in ["finances", "manpower", "politics"]:
+		context.subscribe(slice, "player")
+	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": actions}, context, _dispatch)
+	if original:
+		context.subscribe("clock", "root")
+		if view.has_control("text_diplomats"):
+			context.subscribe(DIPLOMACY_SLICE, "player", "immediate", {"summary_only": true})
+			context.watch(DIPLOMACY_SLICE, _update_diplomats)
+		context.watch("clock.player_tag", _update_country)
+		context.watch("clock.date", _update_age)
+		_update_country(GameSession.get_player_country())
+		_update_age(GameSession.get_clock_state().get("date", ""))
+		for slot: String in ORIGINAL_COUNTS:
+			if view.has_control(slot):
+				var path: String = ORIGINAL_COUNTS[slot]
+				context.watch(path, _update_count.bind(slot))
+				_update_count(context.resolve(path), slot)
+		_setup_alerts(context)
+	_feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_error)
+
+
+func _setup_fallback(mounted: bool, bindings: Dictionary) -> void:
 	var rows: Array = []
 	for name: String in CAPTIONS:
-		if not original or runtime.view.get_control_any(_names(name)) == null:
-			if original:
+		if not mounted or runtime.view.get_control_any(_names(name)) == null:
+			if mounted:
 				runtime.diagnostics.missing_control(name)
-			rows.append(UiSpec.row("", {"gap": 4}, [UiSpec.text("", {"text": CAPTIONS[name]}), UiSpec.text(name)]))
+			rows.append(UiSpec.row("", {"gap": 4}, [UiSpec.text("", {"text": GameSession.assets.localise_eu4(CAPTIONS[name])}), UiSpec.text(name)]))
 	var buttons: Array = []
 	for name: String in ACTIONS:
-		if not original or not runtime.view.get_control(name) is BaseButton:
-			if original:
+		if not mounted or not runtime.view.get_control(name) is BaseButton:
+			if mounted:
 				runtime.diagnostics.missing_control(name)
 			buttons.append(UiSpec.button(name))
-	if not original:
+	if not mounted:
 		for name in ["monthly_tax", "army_maintenance", "treasury_icon", "monthly_balance_icon"]:
 			bindings.erase(name)
 		_open_slots(runtime, rows, buttons)
@@ -74,25 +153,225 @@ func setup(directory: String, toggle_economy: Callable = Callable()) -> void:
 		var supplement := UiRuntime.new()
 		runtime.view.root.add_child(supplement)
 		_open_slots(supplement, rows, buttons)
-		# The mounted EU4 root spans the map. Lay out the extra row below the visible HUD, not below that root.
 		supplement.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 		var summary := supplement.find_named("topbar_summary")
-		supplement.position.y = size.y
+		supplement.position.y = maxf(size.y, runtime.view.root.size.y)
 		var fit_summary := func() -> void:
 			custom_minimum_size.y = supplement.position.y + summary.get_combined_minimum_size().y
 		summary.minimum_size_changed.connect(fit_summary)
 		fit_summary.call()
-	for name in ["text_prestige", "text_merchants", "text_sailors", "text_diplomats", "text_missionaries"]:
-		if runtime.view.has_control(name):
-			runtime.view.set_text(name, "—")
-			runtime.view.set_tooltip(name, "M2 待接入")
-	view = runtime.view
-	var context := GameSession.ui_root_context.create_child("topbar")
-	runtime.attach_context(context)
-	for slice in ["finances", "manpower", "politics"]:
-		context.subscribe(slice, "player")
-	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": ACTIONS}, context, _dispatch)
-	_feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_error)
+
+
+func _setup_original_art(toggle_court: Callable) -> void:
+	var background := view.get_control("topbar_upper_left_bg")
+	custom_minimum_size = background.size
+	_flags = UiFlagCache.new(GameSession.assets)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# 原版字盒从左上各留 4 像素；右对齐数字仍贴原来的右边缘。
+	var text_inset := StyleBoxEmpty.new()
+	text_inset.content_margin_left = 4
+	text_inset.content_margin_top = 4
+	for name in ["text_gold", "text_manpower", "text_stability", "text_ADM", "text_DIP", "text_MIL", "PlayerNationText", "age_title"]:
+		var label := view.get_control(name) as RichTextLabel
+		if label != null:
+			label.add_theme_stylebox_override("normal", text_inset)
+	for name in ["pause_window", "powerprojection_topbar", "liberty_desire_topbar", "government_reforms_progress"]:
+		runtime.set_named_visible(name, false)
+	# 政体指标共用一个槽位。模拟尚未提供对应数值，关闭这五组原版示例。
+	for suffix in ["dev", "meritocracy", "leg", "rep", "unity"]:
+		runtime.set_named_visible("icon_" + suffix, false)
+		runtime.set_named_visible("text_" + suffix, false)
+	for suffix in ["sailors", "corruption", "prestige", "merchants", "settlers", "diplomats", "missionaries"]:
+		if view.has_control("text_" + suffix):
+			view.set_text("text_" + suffix, "")
+	for name in ["open_build_interface_button", "great_power_button",
+			"government_reforms_button", "icon_merchant", "icon_settler", "icon_diplomat",
+			"icon_missionary", "current_age_button", "age_icon"]:
+		var button := view.get_control(name) as BaseButton
+		if button != null:
+			button.disabled = true
+			button.focus_mode = Control.FOCUS_NONE
+			button.mouse_filter = Control.MOUSE_FILTER_STOP if name in ["open_build_interface_button", "great_power_button", "government_reforms_button"] else Control.MOUSE_FILTER_IGNORE
+	var shield := view.get_control("player_shield") as Button
+	if shield != null:
+		shield.disabled = not toggle_court.is_valid()
+		if not shield.disabled:
+			shield.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			shield.tooltip_text = GameSession.assets.localise_eu4("OPEN_COUNTRY_VIEW")
+			shield.pressed.connect(toggle_court)
+			var key := OS.find_keycode_from_string(str(shield.get_meta("eu4_shortcut", "")))
+			if key != KEY_NONE:
+				var event := InputEventKey.new()
+				event.keycode = key
+				shield.shortcut = Shortcut.new()
+				shield.shortcut.events = [event]
+	var reforms := view.get_control("government_reforms_button") as Button
+	var red_crown := runtime.font_cache.inline_icon("GFX_government_reforms_button_disabled")
+	if reforms != null and red_crown != null:
+		# 原版禁用态已经画好红底皇冠，白圆只是可交互状态的遮罩。
+		reforms.set_meta("menu_local_visual", true)
+		_button_picture(reforms, red_crown)
+	_place_action("boost_stability", "icon_stability", "text_stability", GameSession.assets.localise_eu4("BOOST"))
+	var glow := view.get_control("player_shield_glow")
+	if glow != null:
+		glow.hide()
+		glow.self_modulate.a = 0.2
+		var pulse := create_tween().set_loops().set_trans(Tween.TRANS_SINE)
+		pulse.tween_property(glow, "self_modulate:a", 1.0, 1.15)
+		pulse.tween_property(glow, "self_modulate:a", 0.2, 1.35)
+
+
+func _place_action(action: String, icon: String, value: String, description: String) -> void:
+	if view.get_control(action) is BaseButton:
+		return
+	var graphic := view.get_control(icon)
+	var label := view.get_control(value)
+	if graphic == null or label == null:
+		return
+	var button := Button.new()
+	button.set_meta("eu4_name", action)
+	button.set_meta("eu4_kind", "button")
+	button.accessibility_name = description
+	button.tooltip_text = description
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var rect := graphic.get_rect().merge(label.get_rect())
+	button.position = rect.position
+	button.size = Vector2(rect.size.x, graphic.size.y)
+	var empty := StyleBoxEmpty.new()
+	var highlight := StyleBoxFlat.new()
+	highlight.bg_color = Color(1.0, 0.82, 0.46, 0.09)
+	highlight.border_color = Color(1.0, 0.82, 0.46, 0.5)
+	highlight.set_border_width_all(1)
+	highlight.set_corner_radius_all(7)
+	for state in ["normal", "disabled"]:
+		button.add_theme_stylebox_override(state, empty)
+	for state in ["hover", "pressed", "focus"]:
+		button.add_theme_stylebox_override(state, highlight)
+	view.root.add_child(button)
+
+
+func _update_country(value: Variant) -> void:
+	var tag := "" if value == null else str(value)
+	var title := "" if tag.is_empty() else str(GameSession.backend.get_country_preview(tag).get("name", tag))
+	if view.has_control("PlayerNationText"):
+		view.set_text("PlayerNationText", title)
+	var shield := view.get_control("player_shield") as Button
+	if shield == null:
+		return
+	var sprite := str(shield.get_meta("eu4_sprite", ""))
+	var details := GameSession.assets.resolve_eu4_sprite(sprite)
+	var texture: Texture2D
+	if not tag.is_empty() and details.has_all(["absolute_path_1", "absolute_path_2"]):
+		texture = _flags.get_flag(_directory, tag, sprite)
+	if texture != null:
+		_button_picture(shield, texture)
+	shield.visible = texture != null
+	runtime.set_named_visible("player_shield_glow", shield.visible and GameSession.is_recommended_opening_country(tag))
+
+
+func _update_age(value: Variant) -> void:
+	var year := ("" if value == null else str(value)).get_slice(".", 0).to_int()
+	var index := 0
+	for start: int in AGES:
+		if year < start:
+			break
+		index += 1
+	if index == _age_year:
+		return
+	_age_year = index
+	var title := ""
+	if index > 0:
+		title = GameSession.assets.localise_eu4(AGES.values()[index - 1])
+	for name in ["button_base", "current_age_button", "age_icon", "age_title"]:
+		runtime.set_named_visible(name, not title.is_empty())
+	if view.has_control("age_title"):
+		view.set_text("age_title", title)
+	var icon := view.get_control("age_icon")
+	if icon != null and icon.get_meta("eu4_sprite_sheet", null) != null and index > 0:
+		view.set_sprite_frame("age_icon", index)
+
+
+func _update_count(value: Variant, slot: String) -> void:
+	var text := ""
+	if value != null:
+		match slot:
+			"text_gold": text = str(int(str(value).to_float()))
+			"text_stability": text = "%+d" % int(value)
+			"text_manpower":
+				text = str(value)
+				for offset in range(text.length() - 3, 0, -3):
+					text = text.insert(offset, ",")
+	view.set_text(slot, text)
+
+
+func _update_diplomats(value: Variant) -> void:
+	view.set_text("text_diplomats", "" if not value is Dictionary or not value.has("diplomats_available") else "%d/%d" % [
+		value.diplomats_available, value.diplomats_total])
+
+
+func _setup_alerts(context: UiDataContext) -> void:
+	var alerts := UiRuntime.new()
+	add_child(alerts)
+	if not alerts.open(_directory, "interface/alerts.gui", GameSession.assets):
+		alerts.free()
+		return
+	var template := alerts.top_level_template("alerticon_window")
+	if template == null:
+		alerts.free()
+		return
+	_alert_origin = alerts.positions.get("alerticon_startposition", Vector2(140, 78)) + template.position
+	_alert_step = alerts.positions.get("alerticon_offset", Vector2(45, 0))
+	for item: Dictionary in ALERTS:
+		var banner_texture := alerts.font_cache.inline_icon(item.banner)
+		var icon_texture := alerts.font_cache.inline_icon(item.sprite, item.get("frame", 1))
+		if banner_texture == null or icon_texture == null:
+			continue
+		var flag := alerts.instance_template("alerticon_window", view.root)
+		var banner := alerts.find_named("alerticon_banner", flag) as Button
+		var icon := alerts.find_named("alerticon", flag) as TextureRect
+		if banner == null or icon == null:
+			flag.free()
+			continue
+		flag.name = item.id
+		_button_picture(banner, banner_texture)
+		banner.tooltip_text = GameSession.assets.localisation_source(item.tip)
+		banner.accessibility_name = GameSession.assets.localise_eu4(item.tip)
+		banner.disabled = item.id != "loans" or not _toggle_economy.is_valid()
+		if not banner.disabled:
+			banner.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			banner.pressed.connect(func() -> void: _dispatch("open_economy", {}))
+		# 原版图标的位置按单帧对齐，导入模板的控件宽度是整张图集的宽度。
+		var frame_size := Vector2(icon.size.x / int(icon.get_meta("eu4_sprite_frames", 1)), icon.size.y)
+		icon.texture = icon_texture
+		icon.position += (frame_size - icon_texture.get_size()) * 0.5
+		icon.size = icon_texture.get_size()
+		_alert_items[item.id] = flag
+		context.watch(item.path, _update_alerts.bind(context))
+	alerts.free()
+	_update_alerts(null, context)
+
+
+func _update_alerts(_value: Variant, context: UiDataContext) -> void:
+	var position_in_row := _alert_origin
+	for item: Dictionary in ALERTS:
+		var flag := _alert_items.get(item.id) as Control
+		if flag == null:
+			continue
+		var amount: Variant = context.resolve(item.path)
+		flag.visible = amount != null and (amount < item.threshold if item.get("below", false) else amount > item.threshold)
+		if flag.visible:
+			flag.position = position_in_row
+			position_in_row += _alert_step
+
+
+func _button_picture(button: Button, texture: Texture2D) -> void:
+	var style := StyleBoxTexture.new()
+	style.texture = texture
+	button.flat = false
+	button.custom_minimum_size = texture.get_size()
+	button.size = texture.get_size()
+	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+		button.add_theme_stylebox_override(state, style)
 
 
 func _exit_tree() -> void:
@@ -127,7 +406,7 @@ func _dispatch(command: String, args: Dictionary) -> Dictionary:
 		if _toggle_economy.is_valid():
 			_toggle_economy.call()
 		return {"ok": true}
-	return GameSession.dispatch_command(command, args)
+	return await GameSession.dispatch_command(command, args)
 
 
 func _show_error(_code: String, message: String) -> void:

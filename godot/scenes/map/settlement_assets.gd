@@ -2,6 +2,9 @@
 extends RefCounted
 
 const PDX := preload("res://scenes/map/forest.gd")
+const FLAG_SHADER := preload("res://scenes/map/settlement_flag.gdshader")
+const FLAG_MOTION := preload("res://scenes/map/flag_motion.gd")
+const FLAG_PLAZA := Rect2(-.14,-.14,.28,.28)
 var catalog: Dictionary
 var root: String
 var banners: UiFlagCache
@@ -10,31 +13,128 @@ var _jobs := {}
 var surfaces: RefCounted
 var landmarks: Dictionary
 var urban := {}
-var towns := {}
 var layouts := {}
 var flag_materials := {}
 var flag_clip := {}
+var _environment := {}
 
 
 func _init(directory: String, definitions: Dictionary) -> void:
 	root = directory
 	catalog = definitions
 	surfaces = preload("res://scenes/map/model_materials.gd").new(root)
+	var surface := GameSession.renderer.get_surface_details()
+	var relief = GameSession.relief
+	var points: Vector2i = relief.cells+Vector2i.ONE
+	var elevations := Image.create_from_data(points.x,points.y,false,Image.FORMAT_RF,relief.heights.to_byte_array())
+	_environment = {"height_coast":surface.height_coast,"light_field":surface.light_field,
+		"dimensions":relief.dimensions,"footing_field":ImageTexture.create_from_image(elevations),
+		"terrain_map_size":relief.dimensions,"wrap_horizontal":true,
+		"province_ids":GameSession.renderer.get_map_texture(),
+		"border_lines":surface.border_lines,"border_links":surface.border_links,"border_segments":surface.border_segments,
+		"clouds":surface.get("clouds"),"clouds_ready":surface.has("clouds")}
 	landmarks = preload("res://scenes/map/map_landmarks.gd").index(root,catalog,GameSession.relief.dimensions,urban)
 	banners = UiFlagCache.new(GameSession.assets)
 
 
+func set_player_view(lookup: Texture2D, playing: bool) -> void:
+	_set_environment({"exploration":lookup,"use_exploration":lookup != null,"model_snow":playing})
+
+
+func set_war_fog(levels: Texture2D, phase: float, weight: float) -> void:
+	_set_environment({"war_fog_levels":levels,"war_fog_phase":phase,"war_fog_weight":weight})
+
+
+func set_season(values: Dictionary) -> void:
+	_set_environment({"winter_strength":values.get("winter_strength",0.),"austral_winter_strength":values.get("austral_winter_strength",0.)})
+
+
+func _set_environment(values: Dictionary) -> void:
+	for key: String in values:
+		if _environment.get(key) == values[key]: continue
+		_environment[key] = values[key]
+		for mat: ShaderMaterial in surfaces.materials.values():
+			mat.set_shader_parameter(key,values[key])
+		for mat: ShaderMaterial in flag_materials.values():
+			mat.set_shader_parameter(key,values[key])
+
+
 ## 后台读取模型并解码顶点。每个压缩包任务使用自己的读取器；上传材质和网格由主线程完成。
-static func _decode(path: String, file: String, archive: String, bytes: PackedByteArray, output: Array) -> void:
+static func _decode(path: String, file: String, archive: String, bytes: PackedByteArray, output: Array, animation: PackedByteArray, clip: Array) -> void:
 	if not archive.is_empty():
 		var reader := ZIPReader.new()
 		if reader.open(archive) == OK: bytes = reader.read_file(path,false)
 	elif not file.is_empty():
 		bytes = FileAccess.get_file_as_bytes(file)
+	if not animation.is_empty(): clip.append(FLAG_MOTION.bake(bytes,animation))
 	var parts := PDX._parts(bytes,true)
 	for diffuse: String in parts:
 		for record: Dictionary in parts[diffuse]:
 			output.append([record,PDX._mesh_arrays(record,true)])
+	var file_name := path.get_file()
+	_group_footings(output,"_citycenter_" in file_name or "_buildings_" in file_name)
+
+
+static func _root(parents: PackedInt32Array, at: int) -> int:
+	while parents[at] != at:
+		at = parents[at]
+	return at
+
+
+## 城区模型可含多栋建筑。相连或共用台基的部件使用同一占地和坡度。
+static func _group_footings(parts: Array, cluster: bool) -> void:
+	var vertices := PackedVector3Array()
+	var parents := PackedInt32Array()
+	var weld := {}
+	for part: Array in parts:
+		var points: PackedVector3Array = part[1][Mesh.ARRAY_VERTEX]
+		var start := vertices.size()
+		vertices.append_array(points)
+		if not cluster: continue
+		var indices: PackedInt32Array = part[1][Mesh.ARRAY_INDEX]
+		for i in points.size():
+			var point := points[i].snapped(Vector3.ONE*.001)
+			if not weld.has(point): weld[point] = start+i
+			parents.append(weld[point])
+		for i in range(0,indices.size(),3):
+			var a := _root(parents,start+indices[i])
+			parents[_root(parents,start+indices[i+1])] = a
+			parents[_root(parents,start+indices[i+2])] = a
+	var bounds := {}
+	if cluster:
+		for i in vertices.size():
+			var id := _root(parents,i)
+			var box: AABB = bounds.get(id,AABB(vertices[i],Vector3.ZERO))
+			bounds[id] = box.expand(vertices[i])
+		for id: int in bounds:
+			var roof: AABB = bounds[id]
+			var footprint := Rect2(Vector2(roof.position.x,roof.position.z),Vector2(roof.size.x,roof.size.z))
+			for other: int in bounds:
+				var base: AABB = bounds[other]
+				if roof.position.y <= base.position.y or roof.position.y > base.end.y+.06:
+					continue
+				var ground := Rect2(Vector2(base.position.x,base.position.z),Vector2(base.size.x,base.size.z))
+				if ground.grow(.06).encloses(footprint):
+					parents[id] = other
+					break
+		bounds.clear()
+	for i in vertices.size():
+		var id := _root(parents,i) if cluster else 0
+		var box: AABB = bounds.get(id,AABB(vertices[i],Vector3.ZERO))
+		bounds[id] = box.expand(vertices[i])
+	var at := 0
+	for part: Array in parts:
+		var footing := PackedFloat32Array()
+		var height := PackedFloat32Array()
+		var points: PackedVector3Array = part[1][Mesh.ARRAY_VERTEX]
+		for i in points.size():
+			var box: AABB = bounds[_root(parents,at+i) if cluster else 0]
+			var center := box.get_center()
+			footing.append_array([center.x,center.z,box.size.x*.5,box.size.z*.5])
+			height.append_array([box.position.y,box.size.y])
+		part[1][Mesh.ARRAY_CUSTOM0] = footing
+		part[1][Mesh.ARRAY_CUSTOM1] = height
+		at += points.size()
 
 
 func _request(name: String) -> void:
@@ -52,8 +152,10 @@ func _request(name: String) -> void:
 		else:
 			bytes = GameSession.assets.read_content_bytes(root,path)
 	var result := []
-	var task := WorkerThreadPool.add_task(_decode.bind(path,file,archive,bytes,result),false,"Map model: "+path.get_file())
-	_jobs[path] = [task,result]
+	var clip := []
+	var animation := GameSession.assets.read_content_bytes(root,path.get_basename()+"_idle.anim") if name == "flag" else PackedByteArray()
+	var task := WorkerThreadPool.add_task(_decode.bind(path,file,archive,bytes,result,animation,clip),false,"Map model: "+path.get_file())
+	_jobs[path] = [task,result,clip]
 
 
 func _notification(what: int) -> void:
@@ -90,10 +192,25 @@ func model(name: String) -> ArrayMesh:
 		_request(name)
 		var job: Array = _jobs[path]
 		WorkerThreadPool.wait_for_task_completion(job[0])
+		var pdx_building := name != "flag" and name != "capital_indicator"
 		for part: Array in job[1]:
-			var mat: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),part[0],pack)
-			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,part[1])
+			var mat: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),part[0],pack,pdx_building)
+			for key: String in _environment:
+				mat.set_shader_parameter(key,_environment[key])
+			var flags := 0
+			if part[1][Mesh.ARRAY_CUSTOM0] != null:
+				flags = (Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT) \
+					| (Mesh.ARRAY_CUSTOM_RG_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
+			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,part[1],[],{},flags)
 			mesh.surface_set_material(mesh.get_surface_count()-1,mat)
+		if name == "flag":
+			var clip: Dictionary = job[2][0] if not job[2].is_empty() else {}
+			flag_clip = {"fps":0.0}
+			if clip.is_empty():
+				push_warning("缺少旗帜的骨骼或待机动画：" + path)
+			else:
+				flag_clip = {"fps":clip.fps,"texture":ImageTexture.create_from_image(clip.image)}
+				mesh.custom_aabb = mesh.get_aabb().merge(clip.bounds)
 		_jobs.erase(path)
 		meshes[path] = mesh if mesh.get_surface_count() > 0 else null
 		if meshes[path] == null:
@@ -106,16 +223,13 @@ func flag_material(tag: String) -> Material:
 		var flag := model("flag")
 		if flag == null:
 			return null
-		if flag_clip.is_empty():
-			var path: String = catalog.flag.file
-			flag_clip = preload("res://scenes/map/flag_motion.gd").bake(GameSession.assets.read_content_bytes(root,path),
-				GameSession.assets.read_content_bytes(root,path.get_basename()+"_idle.anim"))
-			if flag_clip.is_empty():
-				push_warning("缺少旗帜的骨骼或待机动画：" + path)
-				flag_clip = {"fps":0.0}
-			else:
-				flag.custom_aabb = flag.get_aabb().merge(flag_clip.bounds)
-		var mat: ShaderMaterial = flag.surface_get_material(0).duplicate()
+		var original: ShaderMaterial = flag.surface_get_material(0)
+		var mat := ShaderMaterial.new()
+		mat.shader = FLAG_SHADER
+		for property: Dictionary in original.shader.get_shader_uniform_list():
+			var key: String = property.name
+			var value: Variant = original.get_shader_parameter(key)
+			if value != null: mat.set_shader_parameter(key,value)
 		mat.set_shader_parameter("national_flag",true)
 		mat.set_shader_parameter("banner",banners.get_banner(root,tag))
 		if flag_clip.fps > 0.0:
@@ -125,44 +239,20 @@ func flag_material(tag: String) -> Material:
 	return flag_materials[tag]
 
 
-## 取变换后的模型水平包围盒，以实际占地沿街拼接民居、中心建筑和堡垒。
+## 返回模型按实际比例和角度得到的水平占地。
 func _footprint(mesh: ArrayMesh, factor: float, yaw: float) -> Rect2:
 	var b: AABB = Transform3D(Basis(Vector3.UP,yaw).scaled(Vector3.ONE*factor),Vector3.ZERO) * mesh.get_aabb()
 	return Rect2(Vector2(b.position.x,b.position.z),Vector2(b.size.x,b.size.z))
 
 
-func _pack(box: Rect2, occupied: Array, target: Vector2, wall := false, dry := Callable()) -> Vector2:
-	if occupied.is_empty():
-		return Vector2.ZERO if not dry.is_valid() or dry.call(Vector2.ZERO) else Vector2.INF
-	var best := Vector2.INF
-	var cost := INF
-	for prev: Rect2 in occupied:
-		var mid := prev.get_center()
-		var half := (prev.size+box.size)*.5+Vector2(.065,.065)
-		for side: Vector2 in [Vector2(half.x,0),Vector2(-half.x,0),Vector2(0,half.y),Vector2(0,-half.y)]:
-			var center := mid+side
-			var d := (center-target)*Vector2(1.,1.14)
-			var candidate := Rect2(center-box.size*.5,box.size)
-			var clear := true
-			var contact := 0.
-			for other: Rect2 in occupied:
-				if candidate.intersects(other):
-					clear = false
-					break
-				if wall:
-					var shared := candidate.grow(.08).intersection(other)
-					if shared.has_area(): contact += maxf(shared.size.x,shared.size.y)
-			var score := d.length_squared() - contact*box.size.length()
-			if clear and score < cost and (not dry.is_valid() or dry.call(candidate.position-box.position)):
-				cost = score
-				best = candidate.position-box.position
-	return best
+func _dry_plot(province: int, origin: Vector2, box: Rect2) -> bool:
+	var start := Vector2i((origin+box.position).floor())
+	var end := Vector2i((origin+box.end).ceil())
+	return GameSession.session.settlement_plot_dry(province,Rect2i(start,end-start))
 
 
-func _town_names(style: String, tier: int, districts: Vector3i) -> Array:
-	var names := ["%s_city_%d" % [style,tier]]
-	for i in [4,9,17][tier-1]:
-		names.append("%s_house_%d_%d" % [style,tier,1+i%4])
+func _district_names(districts: Vector3i) -> Array[String]:
+	var names: Array[String] = []
 	for i in 3:
 		if districts[i] > 0:
 			names.append("%s_building_%02d" % [["tax","production","manpower"][i],districts[i]])
@@ -173,7 +263,13 @@ func requirements(group: int, rows: Array) -> Dictionary:
 	var names := {}
 	for row: Dictionary in rows:
 		if group == 0 or group == 2:
-			for name: String in _town_names(row.style,row.tier,row.districts): names[name] = true
+			names["%s_city_%d" % [row.style,row.tier]] = true
+			if group == 2:
+				for grade in range(1,5):
+					for variant in range(1,5):
+						var house := "%s_house_%d_%d" % [row.style,grade,variant]
+						if grade <= row.budget and catalog.has(house): names[house] = true
+				for name: String in _district_names(row.districts): names[name] = true
 			if not row.fort.is_empty(): names[row.fort] = true
 			for landmark: Dictionary in urban.get(row.province,[]): names[landmark.model] = true
 		elif group == 3:
@@ -184,90 +280,218 @@ func requirements(group: int, rows: Array) -> Dictionary:
 	return names
 
 
-func _town(style: String, tier: int, districts: Vector3i) -> Dictionary:
-	var key := [style,tier,districts]
-	if towns.has(key): return towns[key]
-	var pieces := []
-	var occupied := []
-	var names := _town_names(style,tier,districts)
-	var count: int = [4,9,17][tier-1]
-	var whole := Rect2()
-	var first := 0
-	if districts != Vector3i.ZERO:
-		var core := _town(style,tier,Vector3i.ZERO)
-		pieces = core.pieces.duplicate()
-		occupied = core.plots.duplicate()
-		whole = core.box
-		first = count+1
-	for i in range(first,names.size()):
-		var name: String = names[i]
-		var mesh := model(name)
-		if mesh == null:
-			continue
-		var factor: float = catalog[name].scale * 1.35
-		var yaw := [0.,PI,-.04,PI*.5][i%4] as float
-		var box := _footprint(mesh,factor,yaw)
-		var target := Vector2(.25,-.10) if i<=count else [Vector2(-2,-2),Vector2(-2,1.8),Vector2(2,1.8)][i-count-1] as Vector2
-		var at := _pack(box,occupied,target)
-		box.position += at
-		whole = box if occupied.is_empty() else whole.merge(box)
-		occupied.append(box)
-		pieces.append([mesh,factor,at,yaw])
-	towns[key] = {"pieces":pieces,"box":whole,"plots":occupied}
-	return towns[key]
+## 按原版四邻入列顺序走各圈；镜像地图 Z 轴后，对应北、南、东、西。
+static func _street_ring(distance: int) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	for side: int in [-1,1]:
+		for x in distance:
+			var z := side*(distance-x)
+			cells.append(Vector2i(x,z))
+			if x != 0: cells.append(Vector2i(-x,z))
+	cells.append(Vector2i(distance,0))
+	cells.append(Vector2i(-distance,0))
+	return cells
 
 
-## 城区和堡垒按同一块已知干地缩放；奇观不能改变它们的位置或尺寸。
-static func town_fit(box: Rect2, yaw: float, radius: float) -> float:
-	var edge := box.size*.5
-	var c := absf(cos(yaw))
-	var s := absf(sin(yaw))
-	return minf(1.,radius*.96/maxf(.01,maxf(c*edge.x+s*edge.y,s*edge.x+c*edge.y)))
+func _free(box: Rect2, plots: Array[Rect2]) -> bool:
+	for other: Rect2 in plots:
+		if box.intersects(other): return false
+	return true
 
 
-func _dry_position(at: Vector2, world_box: Rect2, province: int, site: Vector4, yaw: float, center: Vector2, fit: float) -> bool:
-	var origin := Vector2(site.x,site.y)+(at-center).rotated(-yaw)*fit
-	var start := Vector2i((origin+world_box.position).floor())
-	var end := Vector2i((origin+world_box.end).ceil())
-	return GameSession.session.settlement_plot_dry(province,Rect2i(start,end-start))
+func _landmark(row: Dictionary, center: Vector2, yaw: float, plots: Array[Rect2]) -> Array:
+	var mesh := model(row.model)
+	if mesh == null: return []
+	var width: float = _environment.dimensions.x
+	var source := Vector2(row.site.x,row.site.y)-center
+	source.x = wrapf(source.x,-width*.5,width*.5)
+	var reach := 3.5
+	var desired := source.limit_length(reach)
+	var phase := desired.posmod(.25)
+	var angle: float = row.site.w-yaw
+	var stock_scale: float = row.landmark_scale
+	if desired == source and _dry_plot(row.host,center+source,_footprint(mesh,stock_scale,row.site.w)):
+		var offset := source.rotated(yaw)
+		var box := _footprint(mesh,stock_scale,angle)
+		plots.append(Rect2(offset+box.position,box.size))
+		return [mesh,stock_scale,offset,angle,row.site.z]
+	for fraction: float in [1.,.9,.8,.7,.6,.5,.4,.3,.2,.12,.06]:
+		var factor := stock_scale*fraction
+		var local := _footprint(mesh,factor,angle)
+		var world := _footprint(mesh,factor,row.site.w)
+		var best := desired.rotated(yaw)
+		var cost := desired.distance_squared_to(source)
+		if _free(Rect2(best+local.position,local.size),plots) and _dry_plot(row.host,center+desired,world):
+			plots.append(Rect2(best+local.position,local.size))
+			return [mesh,factor,best,angle,row.site.z]
+		best = Vector2.INF
+		cost = INF
+		for z in range(-14,15):
+			for x in range(-14,15):
+				var at := phase+Vector2(x,z)*.25
+				if at.length_squared() > reach*reach+.0001: continue
+				var score := at.distance_squared_to(source)
+				if score >= cost: continue
+				var offset := at.rotated(yaw)
+				if not _free(Rect2(offset+local.position,local.size),plots): continue
+				if not _dry_plot(row.host,center+at,world): continue
+				best = offset
+				cost = score
+		if best.is_finite():
+			plots.append(Rect2(best+local.position,local.size))
+			return [mesh,factor,best,angle,row.site.z]
+	return []
 
 
-## 同一省的地块、城级、文化、街区和堡垒不变时，直接复用上次成功的奇观摆位。
-func layout(style: String, tier: int, districts: Vector3i, fort: String, province: int, yaw: float, site: Vector4) -> Dictionary:
-	var key := [style,tier,districts,fort,province,site,yaw] if urban.has(province) else [style,tier,districts,fort]
-	if layouts.has(key):
-		return layouts[key]
-	var town := _town(style,tier,districts)
-	var area: Rect2 = town.box
-	var plots: Array = town.plots.duplicate()
-	var city: Array = town.pieces.duplicate()
-	var castle := []
-	if not fort.is_empty():
-		var mesh := model(fort)
-		if mesh != null:
-			var factor: float = catalog[fort].scale * 1.35
-			var box := _footprint(mesh,factor,0.)
-			var at := _pack(box,town.plots,area.get_center()+area.size*Vector2(.24,-.4),true)
-			box.position += at
-			castle.append([mesh,factor,at,0.0])
-			plots.append(box)
-			area = area.merge(box)
-	for row: Dictionary in urban.get(province,[]):
-		var mesh := model(row.model)
-		if mesh == null: continue
-		var angle: float = row.site.w-yaw
-		var fit := town_fit(area,yaw,site.z)
-		for fraction: float in [1.,.90,.80,.70,.60,.50,.40,.30,.20,.12,.06]:
-			var factor: float = row.landmark_scale*fraction/fit
-			var box := _footprint(mesh,factor,angle)
-			var world_box := _footprint(mesh,factor*fit,yaw+angle)
-			var dry := _dry_position.bind(world_box,province,site,yaw,area.get_center(),fit)
-			var at := _pack(box,plots,town.box.get_center()-town.box.size*.18,true,dry)
-			if not at.is_finite(): continue
-			box.position += at
-			city.append([mesh,factor,at,angle])
-			plots.append(box)
-			break
-	layouts[key] = {"city":city,"fort":castle,"box":area}
-	return layouts[key]
+## 原版城区以单位格排列；仅给城心、独立建筑和奇观保留实际占地。
+func _piece(name: String, at: Vector2, heading: float, plots: Array[Rect2], reserve := true) -> Array:
+	var mesh := model(name)
+	if mesh == null: return []
+	var factor: float = catalog[name].scale
+	var local := _footprint(mesh,factor,heading)
+	local.position += at
+	if not _free(local,plots): return []
+	if reserve: plots.append(local)
+	return [mesh,factor,at,heading]
 
+
+## 原版以省份编号初始化随机序列，每个抽样合并两次更新的高 15 位。
+static func _city_roll(state: int) -> Vector2i:
+	var first := (state*214013+2531011)&0xffffffff
+	var second := (first*214013+2531011)&0xffffffff
+	return Vector2i(second,((first >> 16)&0x7fff)|(((second >> 16)&0x7fff) << 15))
+
+
+static func _house_grade(budget: int, at: Vector2) -> int:
+	var grade := clampi(floori(float(budget)/at.length())+1,1,4)
+	while grade > 1 and grade*3 >= budget: grade -= 1
+	return grade
+
+
+## 地块或建设数据未变化时，堡垒与城区共享同一份布局。
+func layout(row: Dictionary, full := true) -> Dictionary:
+	var province: int = row.province
+	var signature := [row.site,row.style,row.tier,row.budget,row.districts,row.fort]
+	var plan: Dictionary = layouts.get(province,{})
+	if plan.is_empty() or plan.key != signature:
+		plan = _layout_core(row,signature)
+		layouts[province] = plan
+	if full and plan.has("plots"):
+		_fill_streets(row,plan)
+	return plan
+
+
+func _layout_core(row: Dictionary, signature: Array) -> Dictionary:
+	var province: int = row.province
+	var site: Vector4 = row.site
+	var yaw := site.w
+	var center := Vector2(site.x,site.y)
+	var axis := Vector2(.5,0.).rotated(-yaw)
+	var city := []
+	var fort := []
+	var plots: Array[Rect2] = [FLAG_PLAZA]
+	var center_name := "%s_city_%d" % [row.style,row.tier]
+	var mesh := model(center_name)
+	if mesh != null:
+		var factor: float = catalog[center_name].scale
+		plots.append(_footprint(mesh,factor,0.))
+		city.append([mesh,factor,Vector2.ZERO,0.])
+	for landmark: Dictionary in urban.get(province,[]):
+		var piece := _landmark(landmark,center,yaw,plots)
+		if not piece.is_empty(): city.append(piece)
+	var limit := _street_limit(row.budget)
+	var valid := {}
+	if not row.fort.is_empty():
+		var piece := _fort_yard(row,center,axis,limit,plots,valid)
+		if not piece.is_empty(): fort.append(piece)
+	return {"key":signature,"city":city,"fort":fort,"plots":plots,"valid":valid}
+
+
+func _street_limit(budget: int) -> int:
+	return clampi(ceili(sqrt(float(budget)*2.))+2,5,24)
+
+
+## 原版先消耗民居预算，再从街区队列末尾回找独立建筑的位置。
+func _fort_yard(row: Dictionary, center: Vector2, axis: Vector2, limit: int, plots: Array[Rect2], valid: Dictionary) -> Array:
+	var province: int = row.province
+	var yaw: float = row.site.w
+	var budget: int = row.budget
+	var state := province
+	var queue: Array[Vector2i] = [Vector2i.ZERO]
+	var seen := {Vector2i.ZERO:true}
+	var cursor := 0
+	while cursor < queue.size() and budget > 0:
+		var cell := queue[cursor]
+		cursor += 1
+		for step: Vector2i in [Vector2i.UP,Vector2i.DOWN,Vector2i.RIGHT,Vector2i.LEFT]:
+			var next := cell+step
+			if absi(next.x)+absi(next.y) > limit or seen.has(next): continue
+			seen[next] = true
+			queue.append(next)
+		if cell == Vector2i.ZERO: continue
+		var at := Vector2(cell)
+		var dry: bool = GameSession.session.settlement_cell_dry(province,center+at.rotated(-yaw),axis)
+		valid[cell] = dry
+		if dry:
+			budget -= _house_grade(budget,at)
+			state = _city_roll(_city_roll(state).x).x
+	var heading := -deg_to_rad(_city_roll(state).y % 360)
+	for i in range(queue.size()-1,maxi(cursor,1)-1,-4):
+		var cell := queue[i]
+		var at := Vector2(cell)
+		var dry: bool = GameSession.session.settlement_cell_dry(province,center+at.rotated(-yaw),axis)
+		valid[cell] = dry
+		if not dry: continue
+		var piece := _piece(row.fort,at,heading,plots)
+		if not piece.is_empty(): return piece
+	for distance in range(1,limit+1):
+		for cell: Vector2i in _street_ring(distance):
+			var at := Vector2(cell)
+			var dry: bool = valid[cell] if valid.has(cell) else GameSession.session.settlement_cell_dry(province,center+at.rotated(-yaw),axis)
+			valid[cell] = dry
+			if not dry: continue
+			var piece := _piece(row.fort,at,heading,plots)
+			if not piece.is_empty(): return piece
+	return []
+
+
+func _fill_streets(row: Dictionary, plan: Dictionary) -> void:
+	var province: int = row.province
+	var site: Vector4 = row.site
+	var yaw := site.w
+	var center := Vector2(site.x,site.y)
+	var axis := Vector2(.5,0.).rotated(-yaw)
+	var plots: Array[Rect2] = plan.plots
+	var valid: Dictionary = plan.valid
+	var city: Array = plan.city
+	var budget: int = row.budget
+	var state := province
+	var remaining := _district_names(row.districts)
+	var limit := _street_limit(budget)
+	for distance in range(1,limit+1):
+		if budget <= 0 and remaining.is_empty(): break
+		for cell: Vector2i in _street_ring(distance):
+			if budget <= 0 and remaining.is_empty(): break
+			var at := Vector2(cell)
+			var dry: bool = valid[cell] if valid.has(cell) else GameSession.session.settlement_cell_dry(province,center+at.rotated(-yaw),axis)
+			if not dry: continue
+			if not remaining.is_empty():
+				var piece := _piece(remaining[0],at,0.,plots)
+				if not piece.is_empty():
+					city.append(piece)
+					remaining.pop_front()
+					continue
+			if budget <= 0: continue
+			# 离城心越远越偏向小宅，每档房屋从剩余扩张预算扣除相应点数。
+			var grade := _house_grade(budget,at)
+			var choice := _city_roll(state)
+			var turn := _city_roll(choice.x)
+			state = turn.x
+			var name := "%s_house_%d_%d" % [row.style,grade,1+(choice.y&3)]
+			if not catalog.has(name): continue
+			budget -= grade
+			var piece := _piece(name,at,float(turn.y&3)*PI*.5,plots,false)
+			if not piece.is_empty():
+				city.append(piece)
+	plan.erase("plots")
+	plan.erase("valid")

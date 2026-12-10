@@ -231,7 +231,7 @@ func _dispatch_action(value: Variant, action: Dictionary, rounded: bool = false)
 	if action.has("arg_key"):
 		var as_int: bool = rounded or action.get("arg_type") == "int"
 		args[action.arg_key] = int(round(_number(value))) if as_int else value
-	var result: Dictionary = _dispatch.call(action.command, args)
+	var result: Dictionary = await _dispatch.call(action.command, args)
 	if _feedback != null:
 		_feedback.report_command_result(action.get("feedback_channel", ""), result)
 

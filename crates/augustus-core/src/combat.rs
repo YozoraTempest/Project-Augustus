@@ -6,6 +6,8 @@
 //! 国家修正尚未实现，调用时传入中性值，不另造替代项。
 //! 火炮后排、雇佣兵和要塞区域阻挡不在本阶段。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{GameDate, Money, UnitKind};
@@ -139,7 +141,7 @@ impl PhaseKind {
 
 /// 各国共用的定义值，以及旧档还没有国家军事配置时沿用的统一兵种。
 /// 新开局的等级、兵种和累计数值在 [`CountryMilitary`]，不读这里的兵种。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CombatRules {
     pub width: u32,
     pub max_morale: Money,
@@ -706,6 +708,9 @@ pub(crate) struct CombatantRef {
 pub struct BattleSide {
     pub(crate) armies: Vec<u32>,
     pub(crate) strength_lost: u64,
+    /// Attributed losses of armies still on this side. Older saves only have the total.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) losses_by_army: BTreeMap<u32, u64>,
     /// 累计加入兵力，含增援。胜方士气下限用它，不用战后剩余。
     #[serde(default)]
     pub(crate) joined_strength: u64,
@@ -735,6 +740,7 @@ fn empty_side() -> BattleSide {
     BattleSide {
         armies: Vec::new(),
         strength_lost: 0,
+        losses_by_army: BTreeMap::new(),
         joined_strength: 0,
         front: Vec::new(),
         reserve: Vec::new(),
@@ -827,6 +833,10 @@ pub struct ReportedSide {
     pub(crate) strength: u64,
     pub(crate) morale: u32,
     pub(crate) lost: u64,
+    /// Losses attributable to countries in the final roster. The side total also includes
+    /// losses from detached armies and unattributed losses from older saves.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) losses_by_country: BTreeMap<String, u64>,
 }
 
 /// 一个省份最近一场已经结束的战斗。进行中的战斗另存在 [`Battle`]。

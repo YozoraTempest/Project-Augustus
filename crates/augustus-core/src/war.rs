@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::GameDate;
+use crate::world::snapshot::Shared;
 
 /// 战争进行状态。首版只有进行中，结束后的记录不保存在这里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +93,7 @@ pub enum CasusBelli {
         province: u32,
     },
     Coalition,
+    Insult,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,14 +294,14 @@ impl Truce {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct WarState {
     #[serde(default)]
-    pub(crate) active: BTreeMap<u32, War>,
+    pub(crate) active: Shared<BTreeMap<u32, War>>,
     #[serde(skip)]
-    pub(crate) by_country: BTreeMap<String, BTreeSet<u32>>,
+    pub(crate) by_country: Shared<BTreeMap<String, BTreeSet<u32>>>,
     #[serde(default = "first_war_id")]
     pub(crate) next_id: u32,
     /// 旧档没有停战字段时视为没有停战。
     #[serde(default)]
-    pub(crate) truces: Vec<Truce>,
+    pub(crate) truces: Shared<Vec<Truce>>,
 }
 
 fn first_war_id() -> u32 {
@@ -309,10 +311,10 @@ fn first_war_id() -> u32 {
 impl Default for WarState {
     fn default() -> Self {
         Self {
-            active: BTreeMap::new(),
-            by_country: BTreeMap::new(),
+            active: Shared::default(),
+            by_country: Shared::default(),
             next_id: first_war_id(),
-            truces: Vec::new(),
+            truces: Shared::default(),
         }
     }
 }
@@ -415,6 +417,15 @@ impl War {
     }
 }
 
+/// 宣战后实际发生的变化；稳定度和厌战度计入本国上下限，扩张千分值计入受影响国家的上限。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclarationCost {
+    pub stability_delta: i8,
+    pub war_exhaustion_milli: u16,
+    pub aggressive_expansion_milli: i32,
+    pub breaks_truce: bool,
+}
+
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum WarError {
     #[error("unknown country")]
@@ -451,6 +462,8 @@ pub enum WarActionError {
     SubjectRestricted,
     #[error("casus belli is unavailable")]
     UnavailableCasusBelli,
+    #[error("war declaration costs have changed")]
+    DeclarationCostChanged,
     #[error("unknown war")]
     UnknownWar,
     #[error("only war leaders can call allies")]
@@ -470,6 +483,7 @@ impl WarActionError {
             Self::FriendlyTarget => "war.friendly_target",
             Self::SubjectRestricted => "war.subject_restricted",
             Self::UnavailableCasusBelli => "war.unavailable_casus_belli",
+            Self::DeclarationCostChanged => "war.declaration_cost_changed",
             Self::UnknownWar => "war.unknown_war",
             Self::NotWarLeader => "war.not_war_leader",
             Self::AlreadyParticipating => "war.already_participating",

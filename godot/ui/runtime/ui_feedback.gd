@@ -21,6 +21,7 @@ func _ready() -> void:
 		mat.set_shader_parameter("disabled", mode == 2)
 		_states.append(mat)
 	_music.volume_db = -14
+	_music.bus = AppSettings.AUDIO_BUSES.music
 	add_child(_music)
 	_music.finished.connect(_next_track)
 
@@ -41,6 +42,7 @@ func use_directory(directory: String, assets: AugustusAssetBridge) -> void:
 	_remaining.clear()
 	_last_track = ""
 	_sounds = _manifest("sound/all_sounds.asset", "sound")
+	_sounds["army_retreat"] = "give_flee_move_order.wav"
 	_tracks = _manifest("music/music.asset", "music")
 	if not get_tree().node_added.is_connected(_attach):
 		get_tree().node_added.connect(_attach)
@@ -87,17 +89,35 @@ func _next_track() -> void:
 		if _play_track(str(_remaining.pop_back())):
 			return
 
-func play_cue(key: String) -> void:
+func _load_wave(key: String) -> AudioStreamWAV:
 	if not _sounds.has(key):
+		return null
+	var bytes := _assets.read_content_bytes(_directory, "sound/" + str(_sounds[key]))
+	return AudioStreamWAV.load_from_buffer(bytes) if not bytes.is_empty() else null
+
+func create_battle_ambience() -> AudioStreamPlayer:
+	var wave := _load_wave("battle_background_shock")
+	if wave == null:
+		return null
+	wave.loop_end = roundi(wave.get_length() * wave.mix_rate)
+	wave.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	var voice := AudioStreamPlayer.new()
+	voice.stream = wave
+	voice.volume_db = -19
+	voice.bus = AppSettings.AUDIO_BUSES.effects
+	return voice
+
+func play_cue(key: String) -> void:
+	if key.is_empty():
 		return
 	if not _cues.has(key):
-		var bytes := _assets.read_content_bytes(_directory, "sound/" + str(_sounds[key]))
-		var wave := AudioStreamWAV.load_from_buffer(bytes) if not bytes.is_empty() else null
+		var wave := _load_wave(key)
 		if wave == null:
 			return
 		var voice := AudioStreamPlayer.new()
 		voice.stream = wave
 		voice.volume_db = -12
+		voice.bus = AppSettings.AUDIO_BUSES.effects
 		add_child(voice)
 		_cues[key] = voice
 	_cues[key].play()

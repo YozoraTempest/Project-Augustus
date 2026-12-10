@@ -3,90 +3,21 @@
 [ext_resource type="Script" path="res://scenes/settings/settings_dialog.gd" id="1_script"]
 [ext_resource type="Theme" path="res://ui/main_theme.tres" id="2_theme"]
 
-[node name="SettingsDialog" type="Window"]
+[node name="SettingsDialog" type="CanvasLayer"]
 process_mode = 3
-title = "设置"
-size = Vector2i(560, 380)
-min_size = Vector2i(560, 380)
-visible = false
-unresizable = true
-transient = true
-exclusive = true
-wrap_controls = true
-theme = ExtResource("2_theme")
+layer = 120
 script = ExtResource("1_script")
 
-[node name="Margin" type="MarginContainer" parent="."]
+[node name="Modal" type="ColorRect" parent="."]
+visible = false
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-theme_override_constants/margin_left = 24
-theme_override_constants/margin_top = 20
-theme_override_constants/margin_right = 24
-theme_override_constants/margin_bottom = 20
+mouse_force_pass_scroll_events = false
+color = Color(0.015, 0.02, 0.025, 0.18)
+theme = ExtResource("2_theme")
 
-[node name="Form" type="VBoxContainer" parent="Margin"]
-layout_mode = 2
-theme_override_constants/separation = 16
-
-[node name="Title" type="Label" parent="Margin/Form"]
-layout_mode = 2
-theme_override_font_sizes/font_size = 24
-text = "显示设置"
-
-[node name="ModeRow" type="HBoxContainer" parent="Margin/Form"]
-layout_mode = 2
-
-[node name="ModeLabel" type="Label" parent="Margin/Form/ModeRow"]
-layout_mode = 2
-size_flags_horizontal = 3
-text = "窗口模式"
-
-[node name="WindowMode" type="OptionButton" parent="Margin/Form/ModeRow"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(240, 0)
-layout_mode = 2
-
-[node name="ResolutionRow" type="HBoxContainer" parent="Margin/Form"]
-layout_mode = 2
-
-[node name="ResolutionLabel" type="Label" parent="Margin/Form/ResolutionRow"]
-layout_mode = 2
-size_flags_horizontal = 3
-text = "分辨率"
-
-[node name="Resolution" type="OptionButton" parent="Margin/Form/ResolutionRow"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(240, 0)
-layout_mode = 2
-
-[node name="VSync" type="CheckButton" parent="Margin/Form"]
-unique_name_in_owner = true
-layout_mode = 2
-text = "垂直同步"
-
-[node name="Error" type="Label" parent="Margin/Form"]
-unique_name_in_owner = true
-layout_mode = 2
-size_flags_vertical = 3
-theme_override_colors/font_color = Color(1, 0.55, 0.48, 1)
-autowrap_mode = 2
-
-[node name="Actions" type="HBoxContainer" parent="Margin/Form"]
-layout_mode = 2
-theme_override_constants/separation = 12
-alignment = 2
-
-[node name="Cancel" type="Button" parent="Margin/Form/Actions"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(100, 40)
-layout_mode = 2
-text = "取消"
-
-[node name="Apply" type="Button" parent="Margin/Form/Actions"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(140, 40)
-layout_mode = 2
-text = "应用并关闭"
+[node name="Panel" type="Control" parent="Modal"]
+mouse_filter = 2

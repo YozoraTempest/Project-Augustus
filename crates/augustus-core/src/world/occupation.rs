@@ -12,7 +12,9 @@
 use crate::DirtyDomains as D;
 use std::collections::BTreeMap;
 
-use crate::{GameDate, OCCUPATION_PHASE_DAYS, OccupationProgress, ProvinceKind, REGIMENT_STRENGTH};
+use crate::{
+    Army, GameDate, OCCUPATION_PHASE_DAYS, OccupationProgress, ProvinceKind, REGIMENT_STRENGTH,
+};
 
 use super::World;
 
@@ -22,8 +24,7 @@ struct OccupyingSide {
 }
 
 impl World {
-    /// 首都静态修正 `capital_city.fort_level = 1`，要塞建筑的 `fort_level` 大于 0。
-    /// 二者只要有一个成立，就不按无要塞省份推进。具体围城等级和叠堡规则不在本项。
+    /// 首都与已建成要塞所在的省份走围城流程，不走无要塞占领。
     pub fn province_is_fortified(&self, id: u32) -> bool {
         self.occupation_fort_level(id) > 0
     }
@@ -107,19 +108,22 @@ impl World {
     ) -> BTreeMap<String, u64> {
         let mut men = BTreeMap::new();
         for army in self.military.armies.values() {
-            if army.province != province
-                || army.movement.is_some()
-                || army.is_retreating()
-                || army.is_exiled()
-                || army.battle_id().is_some()
-                || army.strength() == 0
-                || !self.at_war(&army.country, controller)
-            {
+            if !self.can_besiege(army, province, controller) {
                 continue;
             }
             *men.entry(army.country.clone()).or_default() += army.strength();
         }
         men
+    }
+
+    pub(super) fn can_besiege(&self, army: &Army, province: u32, controller: &str) -> bool {
+        army.province == province
+            && army.movement.is_none()
+            && !army.is_retreating()
+            && !army.is_exiled()
+            && army.battle_id().is_none()
+            && army.strength() > 0
+            && self.at_war(&army.country, controller)
     }
 
     /// 至少 1000 人的一侧里，人数最多者推进；人数相同则标签较小的国家作为记录方。
@@ -203,12 +207,16 @@ impl World {
     }
 
     fn clear_occupation(&mut self, id: u32) {
-        if let Some(province) = self.provinces.get_mut(&id)
-            && province.occupation.take().is_some()
-        {
-            self.change_log
-                .province(D::MILITARY, id, province.owner.as_deref());
-        }
+        let Some(province) = self
+            .provinces
+            .get(&id)
+            .filter(|province| province.occupation.is_some())
+        else {
+            return;
+        };
+        self.change_log
+            .province(D::MILITARY, id, province.owner.as_deref());
+        self.provinces.get_mut(&id).unwrap().occupation = None;
     }
 
     /// 控制者改变后，取消该省里不属于新控制者、且尚未交付的招募。退款沿用原有规则，只退一次。
@@ -362,6 +370,72 @@ mod tests {
     }
 
     #[test]
+    fn construction_slots_block_new_buildings_and_allow_in_place_upgrades() {
+        use crate::{ConstructionError, ConstructionRules};
+
+        let mut province = land("AAA", 7);
+        province.terrain_building_slots = 1;
+        province
+            .buildings
+            .extend(["temple", "fort_15th"].map(str::to_owned));
+        let workshop = BuildingDefinition {
+            id: "workshop".to_owned(),
+            ..temple()
+        };
+        let fort = BuildingDefinition {
+            id: "fort_15th".to_owned(),
+            ..temple()
+        };
+        let cathedral = BuildingDefinition {
+            id: "cathedral".to_owned(),
+            replaces: Some("temple".to_owned()),
+            constructible: false,
+            ..temple()
+        };
+        let mut world = world_with(
+            vec![(1, province)],
+            vec![temple(), workshop, fort, cathedral],
+        )
+        .with_construction_rules(ConstructionRules {
+            arctic_provinces: [1].into_iter().collect(),
+            upgrades: [("cathedral".to_owned(), (0, 4))].into_iter().collect(),
+            ..ConstructionRules::default()
+        });
+        let country = world.countries.get_mut("AAA").unwrap();
+        country.adm_tech = Some(3);
+        country.finances.refund(Money::from(200));
+        assert_eq!(world.province_building_slot_capacity(1), Some(2));
+        assert_eq!(
+            &world.province_building_slot_requirements(1)[..4],
+            &[0, 0, 10, 20]
+        );
+        assert_eq!(
+            world.start_construction("AAA", 1, "workshop", date()),
+            Err(ConstructionError::NoBuildingSlots)
+        );
+        assert!(matches!(
+            world.start_construction("AAA", 1, "cathedral", date()),
+            Err(ConstructionError::Technology { level: 4, .. }),
+        ));
+        world.countries.get_mut("AAA").unwrap().adm_tech = Some(4);
+        assert_eq!(
+            world.construction_replacement(1, "cathedral"),
+            Some("temple")
+        );
+        world
+            .start_construction("AAA", 1, "cathedral", date())
+            .unwrap();
+        world.complete_constructions(date().checked_add_months(12).unwrap(), None);
+        let built = &world.province(1).unwrap().buildings;
+        assert!(built.contains("cathedral") && !built.contains("temple"));
+        assert_eq!(built.len(), 2);
+        assert_eq!(
+            world.country("AAA").unwrap().finances.treasury(),
+            Money::from(100)
+        );
+    }
+
+    #[test]
     fn one_thousand_men_advance_and_short_garrisons_do_not() {
         let mut world = world();
         world.declare_war("BBB", "AAA", date()).unwrap();
@@ -401,6 +475,10 @@ mod tests {
             29
         );
         assert_eq!(
+            world.siege_counter(1, &[&world.armies()[&1]]),
+            Some((vec![1], 100, 29. / 30.))
+        );
+        assert_eq!(
             world.province(1).unwrap().controller.as_deref(),
             Some("AAA")
         );
@@ -411,6 +489,7 @@ mod tests {
         assert_eq!(province.owner.as_deref(), Some("AAA"));
         assert_eq!(province.controller.as_deref(), Some("BBB"));
         assert!(province.occupation.is_none());
+        assert_eq!(world.siege_counter(1, &[&world.armies()[&1]]), None);
         assert!(world.take_control_changed());
         assert!(!world.take_control_changed());
         assert_eq!(
@@ -457,13 +536,23 @@ mod tests {
             world.province(1).unwrap().occupation.as_ref().unwrap().days,
             5
         );
+        assert_eq!(
+            world.siege_counter(1, &[&world.armies()[&1]]),
+            Some((vec![1], 100, 5. / 30.))
+        );
 
         world.military.armies.get_mut(&1).unwrap().retreating = true;
+        assert_eq!(world.siege_counter(1, &[&world.armies()[&1]]), None);
         tick(&mut world, 1);
         assert!(world.province(1).unwrap().occupation.is_none());
 
         world.military.armies.get_mut(&1).unwrap().retreating = false;
         world.military.armies.get_mut(&1).unwrap().regiments[0].strength = 1_000;
+        tick(&mut world, 1);
+        assert_eq!(
+            world.siege_counter(1, &[&world.armies()[&1]]),
+            Some((vec![1], 100, 1. / 30.))
+        );
         world.military.armies.get_mut(&1).unwrap().movement = Some(ArmyMovement {
             legs: vec![MovementLeg {
                 from: 1,
@@ -473,6 +562,7 @@ mod tests {
             }],
             leg_index: 0,
         });
+        assert_eq!(world.siege_counter(1, &[&world.armies()[&1]]), None);
         tick(&mut world, 1);
         assert!(world.province(1).unwrap().occupation.is_none());
     }

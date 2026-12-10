@@ -4,17 +4,21 @@ use crate::DirtyDomains as D;
 
 use std::collections::BTreeMap;
 
-use crate::{GameDate, Money, REGIMENT_STRENGTH, UnitKind};
+use crate::{
+    Army, GameDate, Money, REGIMENT_STRENGTH, UnitKind,
+    compute::{BatchSize, propose_then_resolve},
+};
 
 use super::World;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ArmyReinforcement {
-    men: u64,
-    cost: Money,
+/// 月初结算时一支军队得到的补员人数、费用以及资源短缺情况。
+pub struct ArmyReinforcement {
+    pub men: u64,
+    pub cost: Money,
     full: bool,
-    short_manpower: bool,
-    short_treasury: bool,
+    pub short_manpower: bool,
+    pub short_treasury: bool,
 }
 
 impl ArmyReinforcement {
@@ -50,30 +54,36 @@ struct CountryReinforcement {
     armies: BTreeMap<u32, ArmyReinforcement>,
 }
 
-struct RegimentState {
+struct RegimentDemand {
     index: usize,
     kind: UnitKind,
-    strength: u32,
+    wanted: u64,
 }
 
-struct ArmyState {
+struct ArmyDemand {
     id: u32,
-    province: u32,
-    regiments: Vec<RegimentState>,
+    full: bool,
+    regiments: Vec<RegimentDemand>,
 }
 
 impl World {
     /// 下一次月初结算军费、恢复人力、抵达并损耗之后，这支军队会得到的补员。
     pub fn army_reinforcement_text(&self, army_id: u32, date: GameDate) -> Option<String> {
+        self.army_reinforcement(army_id, date)
+            .as_ref()
+            .map(ArmyReinforcement::label)
+    }
+
+    /// 返回 `army_id` 对应军队在 `date` 后下一次月初结算的补员预测；不参加结算时返回空。
+    pub fn army_reinforcement(&self, army_id: u32, date: GameDate) -> Option<ArmyReinforcement> {
         let tag = self.armies().get(&army_id)?.country.clone();
-        let targets = self.army_states(&tag, Some(date));
-        let plan = self.reinforcement_plan(
+        let mut plan = self.reinforcement_plan(
             &tag,
             self.forecast_settled_treasury(&tag, date),
             self.manpower_before_reinforcement(&tag),
-            &targets,
+            Some(date),
         );
-        plan.armies.get(&army_id).map(ArmyReinforcement::label)
+        plan.armies.remove(&army_id)
     }
 
     /// 使用当前国库和人力给各国不满编团补员。调用方须先完成月初军费、人力恢复和损耗。
@@ -86,8 +96,7 @@ impl World {
                 .as_ref()
                 .expect("core_text")
                 .available;
-            let targets = self.army_states(&tag, None);
-            let plan = self.reinforcement_plan(&tag, treasury, manpower, &targets);
+            let plan = self.reinforcement_plan(&tag, treasury, manpower, None);
             for (army_id, index, men) in plan.grants {
                 self.change_log.army(D::MILITARY, army_id, &tag);
                 self.military
@@ -113,86 +122,99 @@ impl World {
         summary.available + summary.monthly_recovery
     }
 
-    fn army_states(&self, tag: &str, date: Option<GameDate>) -> Vec<ArmyState> {
-        let projected = date.and_then(|date| self.strengths_after_next_attrition(date));
-        self.military
-            .armies
-            .values()
-            .filter(|army| army.country == tag && army.battle_id().is_none() && !army.retreating)
-            .map(|army| {
-                if let Some((province, strengths)) = projected
-                    .as_ref()
-                    .and_then(|projected| projected.get(&army.id()))
-                {
-                    ArmyState {
-                        id: army.id(),
-                        province: *province,
-                        regiments: army
-                            .regiments
-                            .iter()
-                            .enumerate()
-                            .zip(strengths)
-                            .map(|((index, regiment), strength)| RegimentState {
-                                index,
-                                kind: regiment.kind,
-                                strength: *strength,
-                            })
-                            .collect(),
-                    }
-                } else {
-                    ArmyState {
-                        id: army.id(),
-                        province: army.province,
-                        regiments: army
-                            .regiments
-                            .iter()
-                            .enumerate()
-                            .map(|(index, regiment)| RegimentState {
-                                index,
-                                kind: regiment.kind,
-                                strength: regiment.strength,
-                            })
-                            .collect(),
-                    }
-                }
-            })
-            .collect()
-    }
-
     fn reinforcement_plan(
         &self,
         tag: &str,
+        treasury: Money,
+        manpower: u64,
+        date: Option<GameDate>,
+    ) -> CountryReinforcement {
+        let projected = date.and_then(|date| self.strengths_after_next_attrition(date));
+        let targets: Vec<_> = self
+            .military
+            .armies
+            .values()
+            .filter(|army| army.country == tag && army.battle_id().is_none() && !army.retreating)
+            .collect();
+        propose_then_resolve(
+            &targets,
+            16,
+            BatchSize::Ordinary,
+            |army| army.regiments.len(),
+            |army| {
+                self.reinforcement_demand(
+                    tag,
+                    army,
+                    projected.as_ref().and_then(|plan| plan.get(&army.id())),
+                )
+            },
+            |demands| self.resolve_reinforcement(treasury, manpower, demands),
+        )
+    }
+
+    fn reinforcement_demand(
+        &self,
+        tag: &str,
+        army: &Army,
+        projected: Option<&(u32, Vec<u32>)>,
+    ) -> ArmyDemand {
+        let province = projected.map_or(army.province, |(province, _)| *province);
+        let rate = self.monthly_reinforcement_men(tag, self.reinforcement_location(province, tag));
+        let mut has_live_regiment = false;
+        let mut all_live_full = true;
+        let mut regiments = Vec::new();
+        for (index, regiment) in army.regiments.iter().enumerate() {
+            let strength = projected.map_or(regiment.strength, |(_, strengths)| strengths[index]);
+            if strength == 0 {
+                continue;
+            }
+            has_live_regiment = true;
+            if strength < REGIMENT_STRENGTH {
+                all_live_full = false;
+                let wanted = u64::from(REGIMENT_STRENGTH - strength).min(rate);
+                if wanted > 0 {
+                    regiments.push(RegimentDemand {
+                        index,
+                        kind: regiment.kind,
+                        wanted,
+                    });
+                }
+            }
+        }
+        ArmyDemand {
+            id: army.id(),
+            full: has_live_regiment && all_live_full,
+            regiments,
+        }
+    }
+
+    // 军队按编号、团按表内顺序竞争同一国库和人力；每次分配会改变后续可用额度。
+    fn resolve_reinforcement(
+        &self,
         mut treasury: Money,
         mut manpower: u64,
-        targets: &[ArmyState],
+        demands: Vec<ArmyDemand>,
     ) -> CountryReinforcement {
         let mut grants = Vec::new();
         let mut armies = BTreeMap::new();
         let mut total_men = 0_u64;
         let mut total_cost = Money::ZERO;
         let mut blocked: Option<ReinforcementBlock> = None;
-        for army in targets {
-            let rate = self
-                .monthly_reinforcement_men(tag, self.reinforcement_location(army.province, tag));
+        for army in demands {
             let mut report = ArmyReinforcement {
                 men: 0,
                 cost: Money::ZERO,
-                full: army.regiments.iter().any(|regiment| regiment.strength > 0)
-                    && army.regiments.iter().all(|regiment| {
-                        regiment.strength == 0 || regiment.strength >= REGIMENT_STRENGTH
-                    }),
+                full: army.full,
                 short_manpower: false,
                 short_treasury: false,
             };
-            for regiment in &army.regiments {
-                if regiment.strength == 0 || regiment.strength >= REGIMENT_STRENGTH {
-                    continue;
-                }
-                let wanted = u64::from(REGIMENT_STRENGTH - regiment.strength).min(rate);
-                if wanted == 0 {
-                    continue;
-                }
-                let cost_of = |men| self.military_rules.reinforcement_cost(regiment.kind, men);
+            for RegimentDemand {
+                index,
+                kind,
+                wanted,
+            } in army.regiments
+            {
+                let cost_of = |men| self.military_rules.reinforcement_cost(kind, men);
                 if let Some(reason) = blocked {
                     match reason {
                         ReinforcementBlock::Treasury => report.short_treasury = true,
@@ -233,7 +255,7 @@ impl World {
                 report.cost += cost;
                 grants.push((
                     army.id,
-                    regiment.index,
+                    index,
                     u32::try_from(affordable).expect("core_text"),
                 ));
                 if affordable < by_manpower {
@@ -584,6 +606,41 @@ mod tests {
         assert_eq!(strength(&world, other, 0), 1_000);
         assert_eq!(world.country_manpower("AAA").unwrap().available, 0);
         assert_eq!(world.country_manpower("BBB").unwrap().available, 900);
+    }
+
+    #[test]
+    fn reversed_army_demands_award_shared_resources_in_army_order() {
+        use crate::compute::testing::{Mode, with_plan};
+
+        let mut world = world();
+        fund(&mut world, "AAA", Money::new(75, 2));
+        set_manpower(&mut world, "AAA", 150);
+        let armies: Vec<_> = (0..16)
+            .map(|_| {
+                add_army(
+                    &mut world,
+                    "AAA",
+                    1,
+                    vec![regiment(UnitKind::Infantry, 900)],
+                )
+            })
+            .collect();
+        for (workers, mode) in [(1, Mode::Serial), (4, Mode::Reversed)] {
+            let mut actual = world.clone();
+            with_plan(workers, mode, || actual.reinforce_armies());
+            assert_eq!(strength(&actual, armies[0], 0), 1_000);
+            assert_eq!(strength(&actual, armies[1], 0), 950);
+            assert!(
+                armies[2..]
+                    .iter()
+                    .all(|&id| strength(&actual, id, 0) == 900)
+            );
+            assert_eq!(actual.country_manpower("AAA").unwrap().available, 0);
+            assert_eq!(
+                actual.country("AAA").unwrap().finances.treasury(),
+                Money::ZERO
+            );
+        }
     }
 
     #[test]

@@ -14,14 +14,18 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
+use serde_json::json;
 
 use crate::combat::{UnitPips, enemy_strength_blocks_retreat};
 use crate::military::ArmyPlan;
-use crate::{Command, GameDate, Money, REGIMENT_STRENGTH, UnitKind};
+use crate::{
+    Command, CommandError, CommandOutcome, GameDate, Money, PeaceTerms, REGIMENT_STRENGTH,
+    UnitKind, WarRole,
+};
 
 use crate::EventSink;
 
-use super::World;
+use super::{World, economy::RecruitBudget};
 
 /// 从本国视角低于这个战争分数时提出白和平。-25 点，单位是千分点。
 const LOSING_WARSCORE_MILLI: i64 = -25_000;
@@ -62,8 +66,17 @@ pub struct WarAiDecision {
     pub date: GameDate,
     pub country: String,
     pub peace: Vec<PeaceChoice>,
+    pub diplomacy: Vec<WarDiplomacyChoice>,
     pub recruit: RecruitChoice,
     pub armies: Vec<ArmyChoice>,
+}
+
+/// A deterministic wartime diplomatic action selected from public treaty quotes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WarDiplomacyChoice {
+    pub action: String,
+    pub target: String,
+    pub reason: String,
 }
 
 /// 对该敌人的和谈选择。`action` 为 `cede`、`white_peace`、`skip` 或 `failed`。
@@ -97,6 +110,48 @@ pub struct ArmyChoice {
 }
 
 impl World {
+    pub fn ai_trace_enabled(&self) -> bool {
+        self.ai_trace_enabled
+    }
+
+    pub(crate) fn set_ai_trace_enabled(&mut self, enabled: bool) {
+        self.ai_trace_enabled = enabled;
+    }
+
+    pub(crate) fn diplomacy_report(&self, country: &str) -> Option<serde_json::Value> {
+        self.country(country)?;
+        let alliances: Vec<_> = self
+            .diplomacy
+            .alliances
+            .iter()
+            .filter(|(left, right)| left == country || right == country)
+            .map(|(left, right)| json!([left, right]))
+            .collect();
+        let opinions: Vec<_> = self.countries().keys()
+            .filter(|target| target.as_str() != country)
+            .map(|target| json!({
+                "target": target,
+                "opinion_milli": self.opinion_milli(country, target),
+                "aggressive_expansion_milli": self.diplomacy.aggressive_expansion_milli(country, target),
+            })).collect();
+        let pool = self.diplomacy.diplomat_pool(country);
+        Some(json!({
+            "country": country,
+            "yesman": self.yesman_enabled(),
+            "alliances": alliances,
+            "military_access": self.diplomacy.military_access.iter()
+                .filter(|(from, _)| from == country)
+                .map(|(from, to)| json!({"from": from, "to": to})).collect::<Vec<_>>(),
+            "subject": self.diplomacy.subject(country),
+            "diplomats": pool.tasks(),
+            "claims": self.diplomacy.claims(country).cloned().unwrap_or_default(),
+            "coalitions": self.diplomacy.coalitions.iter()
+                .filter(|(_, members)| members.contains(country))
+                .map(|(target, members)| json!({"target": target, "members": members})).collect::<Vec<_>>(),
+            "opinions": opinions,
+        }))
+    }
+
     /// 每个新游戏日调用一次。`player` 为空、或该国不在战争中时什么都不做。
     #[cfg(test)]
     pub(crate) fn direct_war_ai(
@@ -105,44 +160,49 @@ impl World {
         date: GameDate,
     ) -> Vec<WarAiDecision> {
         match player.filter(|tag| self.country(tag).is_some()) {
-            Some(player) => self.direct_war_ai_observed(Some(player), date, None),
+            Some(player) => self.direct_war_ai_observed(&[player], date, None),
             None => Vec::new(),
         }
     }
 
     pub(crate) fn direct_war_ai_observed(
         &mut self,
-        player: Option<&str>,
+        humans: &[&str],
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) -> Vec<WarAiDecision> {
-        let tags: BTreeSet<_> = self
+        let tags: Vec<_> = self
             .war_state
             .by_country
             .keys()
             .map(String::as_str)
-            .filter(|&tag| Some(tag) != player)
+            .filter(|tag| !humans.contains(tag))
             .map(str::to_owned)
             .collect();
         let mut decisions = Vec::new();
         let mut powers = None;
-        for tag in tags {
-            if self.wars_of(&tag).next().is_none() {
+        let mut budgets = BTreeMap::new();
+        for (index, tag) in tags.iter().enumerate() {
+            if self.wars_of(tag).next().is_none() {
                 continue;
             }
-            let peace = self.offer_peace(&tag, date, sink.as_deref_mut());
+            let diplomacy =
+                self.plan_wartime_diplomacy(tag, date, sink.as_deref_mut(), &mut budgets);
+            let peace = self.offer_peace(tag, date, sink.as_deref_mut(), &mut budgets);
             // Peace can end battles or bankrupt the payer. Recruitment and moves only issue orders.
-            if peace
-                .iter()
-                .any(|choice| matches!(choice.action.as_str(), "cede" | "white_peace"))
+            if !diplomacy.is_empty()
+                || peace
+                    .iter()
+                    .any(|choice| matches!(choice.action.as_str(), "cede" | "white_peace"))
             {
                 powers = None;
             }
-            if self.wars_of(&tag).next().is_none() {
+            if self.wars_of(tag).next().is_none() {
                 decisions.push(WarAiDecision {
                     date,
-                    country: tag,
+                    country: tag.clone(),
                     peace,
+                    diplomacy,
                     recruit: RecruitChoice {
                         action: "skip".to_owned(),
                         province: None,
@@ -152,19 +212,92 @@ impl World {
                 });
                 continue;
             }
-            let recruit = self.recruit_for_war(&tag, date);
+            if !budgets.contains_key(tag) {
+                let missing = tags[index..].iter().filter(|&other| {
+                    !budgets.contains_key(other) && self.wars_of(other).next().is_some()
+                });
+                let fresh = self.recruit_budgets(missing.map(String::as_str));
+                budgets.extend(fresh);
+            }
+            let recruit = self.recruit_for_war(tag, date, budgets.remove(tag).unwrap());
             let powers = powers.get_or_insert_with(|| self.army_powers());
-            let armies = self.order_armies(&tag, player, date, powers);
+            let armies = self.order_armies(tag, humans, date, powers);
             decisions.push(WarAiDecision {
                 date,
-                country: tag,
+                country: tag.clone(),
                 peace,
+                diplomacy,
                 recruit,
                 armies,
             });
         }
-        self.prune_war_plans(player);
+        self.prune_war_plans(humans);
         decisions
+    }
+
+    /// Selects separate peace with a secondary enemy before negotiating with the war leader.
+    /// Targets are collected from all active wars in sorted order, then quoted and executed through
+    /// the same public treaty command used by player diplomacy.
+    fn plan_wartime_diplomacy(
+        &mut self,
+        country: &str,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+        budgets: &mut BTreeMap<String, RecruitBudget>,
+    ) -> Vec<WarDiplomacyChoice> {
+        let mut candidates = BTreeSet::new();
+        for war in self.wars_of(country) {
+            let Some(side) = war.side_of(country) else {
+                continue;
+            };
+            if war.leader(side) != country {
+                continue;
+            };
+            let enemy_side = side.opposite();
+            let enemy_leader = war.leader(enemy_side);
+            for (target, participant) in war.participants(enemy_side) {
+                if target != enemy_leader && participant.role != WarRole::Subject {
+                    candidates.insert((war.id(), target.clone()));
+                }
+            }
+        }
+        let mut choices = Vec::new();
+        for (war_id, target) in candidates {
+            let Ok(quote) = self.quote_peace_order_in_war(
+                war_id,
+                country,
+                &target,
+                PeaceTerms::default(),
+                date,
+            ) else {
+                continue;
+            };
+            if !quote.accepted || quote.score_milli > LOSING_WARSCORE_MILLI {
+                continue;
+            };
+            let command = Command::NegotiatePeace {
+                war_id,
+                proposer: country.to_owned(),
+                target: target.clone(),
+                offer: false,
+                provinces: Vec::new(),
+                ducats_loans: 0,
+                annul_alliances: Vec::new(),
+                return_cores: Vec::new(),
+            };
+            if self
+                .execute_ai_peace(command, date, sink.as_deref_mut(), budgets)
+                .is_ok()
+            {
+                choices.push(WarDiplomacyChoice {
+                    action: "separate_peace".to_owned(),
+                    target,
+                    reason: "secondary_enemy_high_warscore".to_owned(),
+                });
+                break;
+            }
+        }
+        choices
     }
 
     /// 先按接受判定割让已控制的省份；分数明显不利时才提出白和平。
@@ -173,6 +306,7 @@ impl World {
         country: &str,
         date: GameDate,
         mut sink: Option<&mut EventSink>,
+        budgets: &mut BTreeMap<String, RecruitBudget>,
     ) -> Vec<PeaceChoice> {
         let enemies: Vec<String> = self
             .wars_of(country)
@@ -191,6 +325,36 @@ impl World {
                     ducats_loans: 0,
                     reason: "no_active_war".to_owned(),
                 });
+                continue;
+            }
+            if self.peace_has_coalition_risk(country, &enemy, date) {
+                choices.push(
+                    match self.execute_ai_peace(
+                        Command::MakePeace {
+                            proposer: country.to_owned(),
+                            target: enemy.clone(),
+                            provinces: Vec::new(),
+                        },
+                        date,
+                        sink.as_deref_mut(),
+                        budgets,
+                    ) {
+                        Ok(_) => PeaceChoice {
+                            enemy,
+                            action: "white_peace".to_owned(),
+                            provinces: Vec::new(),
+                            ducats_loans: 0,
+                            reason: "coalition_risk".to_owned(),
+                        },
+                        Err(error) => PeaceChoice {
+                            enemy,
+                            action: "failed".to_owned(),
+                            provinces: Vec::new(),
+                            ducats_loans: 0,
+                            reason: error.error_code().to_owned(),
+                        },
+                    },
+                );
                 continue;
             }
             if let Some((provinces, spare_score)) = self.affordable_demands(country, &enemy, date) {
@@ -219,7 +383,7 @@ impl World {
                     }
                 };
                 let (action, reason) =
-                    match self.execute_with_events(command, date, sink.as_deref_mut()) {
+                    match self.execute_ai_peace(command, date, sink.as_deref_mut(), budgets) {
                         Ok(_) => ("cede", "demands_accepted".to_owned()),
                         Err(error) => ("failed", error.error_code().to_owned()),
                     };
@@ -235,7 +399,7 @@ impl World {
             let (offer, reason) = self.white_peace_choice(country, &enemy, date);
             if offer {
                 choices.push(
-                    match self.execute_with_events(
+                    match self.execute_ai_peace(
                         Command::MakePeace {
                             proposer: country.to_owned(),
                             target: enemy.clone(),
@@ -243,6 +407,7 @@ impl World {
                         },
                         date,
                         sink.as_deref_mut(),
+                        budgets,
                     ) {
                         Ok(_) => PeaceChoice {
                             enemy,
@@ -271,6 +436,51 @@ impl World {
             }
         }
         choices
+    }
+
+    /// 和约可能归还税源、改变陆军上限或导致破产。只丢弃本次命令影响的国家预算。
+    fn execute_ai_peace(
+        &mut self,
+        command: Command,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+        budgets: &mut BTreeMap<String, RecruitBudget>,
+    ) -> Result<CommandOutcome, CommandError> {
+        let mut earlier = self.take_change_log();
+        let result = self.execute_with_events(command, date, sink);
+        for tag in &self.change_log.countries {
+            budgets.remove(tag);
+            // 新首都的自治度归零；它若还被第三国占领，增收也归第三国。
+            if let Some(controller) = self.countries[tag]
+                .capital
+                .and_then(|id| self.province_tax_country(id))
+            {
+                budgets.remove(controller);
+            }
+        }
+        let delta = &mut self.change_log;
+        delta.domains.insert(earlier.domains);
+        delta.countries.append(&mut earlier.countries);
+        delta.provinces.append(&mut earlier.provinces);
+        delta.armies.append(&mut earlier.armies);
+        delta.month_ticked |= earlier.month_ticked;
+        result
+    }
+
+    fn peace_has_coalition_risk(&self, country: &str, enemy: &str, date: GameDate) -> bool {
+        let Ok(sheet) = self.peace_sheet(country, enemy, date) else {
+            return false;
+        };
+        let provinces: Vec<_> = sheet
+            .provinces
+            .into_iter()
+            .filter(|demand| demand.controlled_by_offerer)
+            .map(|demand| demand.province)
+            .collect();
+        !provinces.is_empty()
+            && self
+                .quote_peace(country, enemy, &provinces, date)
+                .is_ok_and(|quote| !quote.coalition_risk_countries.is_empty())
     }
 
     /// 只考虑提出方已经控制的省份，按费用从低到高装进当前战争分数。
@@ -302,7 +512,7 @@ impl World {
         }
         self.quote_peace(country, enemy, &chosen, date)
             .ok()
-            .filter(|quote| quote.accepted)
+            .filter(|quote| quote.accepted && quote.coalition_risk_countries.is_empty())
             .map(|quote| (chosen, quote.score_milli - quote.cost_milli))
     }
 
@@ -312,6 +522,9 @@ impl World {
             Ok(quote) => quote,
             Err(error) => return (false, error.error_code().to_owned()),
         };
+        if !quote.coalition_risk_countries.is_empty() {
+            return (true, "coalition_risk".to_owned());
+        }
         if quote.score_milli >= 0 {
             return (false, "nonnegative_warscore".to_owned());
         }
@@ -336,32 +549,19 @@ impl World {
     }
 
     /// 战争期间在陆军上限内最多保持一笔步兵招募。维护费已经超过税收时不再下单。
-    fn recruit_for_war(&mut self, country: &str, date: GameDate) -> RecruitChoice {
-        let Some(limit) = self.country_land_force_limit(country) else {
-            return skip_recruit("no_force_limit");
-        };
-        let queued = self
-            .recruitments()
-            .values()
-            .flatten()
-            .filter(|order| order.country == country)
-            .count() as u64;
-        if queued > 0 {
+    fn recruit_for_war(
+        &mut self,
+        country: &str,
+        date: GameDate,
+        budget: RecruitBudget,
+    ) -> RecruitChoice {
+        if budget.queued {
             return skip_recruit("recruitment_pending");
         }
-        let fielded = self
-            .armies()
-            .values()
-            .filter(|army| army.country == country)
-            .map(|army| army.regiments.len() as u64)
-            .sum::<u64>();
-        if fielded >= limit {
+        if budget.fielded >= budget.limit {
             return skip_recruit("force_limit_reached");
         }
-        let Some(budget) = self.country_monthly_budget(country) else {
-            return skip_recruit("no_budget");
-        };
-        if budget.army_maintenance > budget.tax {
+        if budget.monthly_maintenance > budget.monthly_tax {
             return skip_recruit("maintenance_exceeds_tax");
         }
         let extra = self.military_rules.annual_maintenance(UnitKind::Infantry) / Money::from(12);
@@ -369,7 +569,9 @@ impl World {
             .country(country)
             .map(|state| state.finances.treasury())
             .unwrap_or(Money::ZERO);
-        if budget.army_maintenance + extra > budget.tax && treasury < extra * Money::from(12) {
+        if budget.monthly_maintenance + extra > budget.monthly_tax
+            && treasury < extra * Money::from(12)
+        {
             return skip_recruit("insufficient_recruitment_reserves");
         }
         let province = self
@@ -409,7 +611,7 @@ impl World {
     fn order_armies(
         &mut self,
         country: &str,
-        player: Option<&str>,
+        humans: &[&str],
         date: GameDate,
         powers: &BTreeMap<u32, u64>,
     ) -> Vec<ArmyChoice> {
@@ -427,7 +629,7 @@ impl World {
             .iter()
             .flat_map(|&tag| self.owned_land.get(tag).into_iter().flatten().copied())
             .collect();
-        let picture = self.war_picture(player, &enemies, powers);
+        let picture = self.war_picture(humans, &enemies, powers);
         let siege_targets: Vec<_> = enemy_land
             .iter()
             .copied()
@@ -461,7 +663,7 @@ impl World {
     }
 
     /// 军队消失、属于玩家，或国家已经不在战争中时，计划不再保留。
-    fn prune_war_plans(&mut self, player: Option<&str>) {
+    fn prune_war_plans(&mut self, humans: &[&str]) {
         let ids: Vec<u32> = self.military.war_plans.keys().copied().collect();
         let mut keep = BTreeSet::new();
         for id in ids {
@@ -473,7 +675,7 @@ impl World {
             else {
                 continue;
             };
-            if Some(country.as_str()) != player && self.wars_of(&country).next().is_some() {
+            if !humans.contains(&country.as_str()) && self.wars_of(&country).next().is_some() {
                 keep.insert(id);
             }
         }
@@ -514,23 +716,20 @@ impl World {
     fn own_snaps(&self, country: &str, powers: &BTreeMap<u32, u64>) -> Vec<OwnArmy> {
         let max = self.country_morale_milli(country);
         let mut snaps = Vec::new();
+        let mut routes = Vec::new();
         for (&id, army) in &self.military.armies {
             if army.country != country {
                 continue;
             }
             let men = army.strength();
             let zero = men == 0 || army.regiments.is_empty();
-            let speed = if army.regiments.is_empty() {
+            // 流放和没有兵力的军队不会被派出去。
+            let speed = if army.is_exiled() || zero {
                 Money::ZERO
             } else {
                 army.march_speed(&self.military_rules)
             };
-            // 流放和没有兵力的军队不会被派出去，省掉一次寻路。
-            let travel = if army.is_exiled() || zero || speed <= Money::ZERO {
-                BTreeMap::new()
-            } else {
-                self.land_travel_days(country, army.province, speed, false, &BTreeSet::new())
-            };
+            routes.push((army.province, speed));
             let morale_ready =
                 !zero && u64::from(army.average_morale(max)).saturating_mul(2) >= u64::from(max);
             snaps.push(OwnArmy {
@@ -546,15 +745,23 @@ impl World {
                 exiled: army.is_exiled(),
                 zero,
                 morale_ready,
-                travel,
+                travel: BTreeMap::new(),
             });
+        }
+        // 当前国家的和谈结束后才取通行条件；本批所有军令在寻路完成后按编号提交。
+        for (army, travel) in
+            snaps
+                .iter_mut()
+                .zip(self.land_travel_batch(country, &routes, &BTreeSet::new()))
+        {
+            army.travel = travel;
         }
         snaps
     }
 
     fn war_picture(
         &self,
-        player: Option<&str>,
+        humans: &[&str],
         enemies: &BTreeSet<&str>,
         powers: &BTreeMap<u32, u64>,
     ) -> WarPicture {
@@ -570,16 +777,16 @@ impl World {
                 .map(crate::Battle::province)
                 .collect(),
         };
-        let player_friendly = player.is_some_and(|tag| !enemies.contains(tag));
         for (&id, army) in &self.military.armies {
             if army.is_retreating() || army.is_exiled() || army.strength() == 0 {
                 continue;
             }
             let power = powers.get(&id).copied().unwrap_or(0);
-            if player_friendly && Some(army.country.as_str()) == player {
+            let is_enemy = enemies.contains(army.country.as_str());
+            if !is_enemy && humans.contains(&army.country.as_str()) {
                 *picture.player_power.entry(army.province).or_default() += power;
             }
-            if enemies.contains(army.country.as_str()) {
+            if is_enemy {
                 *picture.hostile_power.entry(army.province).or_default() += power;
                 *picture.hostile_men.entry(army.province).or_default() += army.strength();
                 if let Some(movement) = &army.movement {
@@ -928,17 +1135,17 @@ impl World {
         snaps: &[OwnArmy],
         blocked: &BTreeSet<u32>,
     ) -> BTreeMap<u32, BTreeMap<u32, u32>> {
-        snaps
+        let (ids, routes): (Vec<_>, Vec<_>) = snaps
             .iter()
             .filter(|army| army.morale_ready && !army.locked() && army.men > 0)
             .filter_map(|army| {
                 let unit = self.military.armies.get(&army.id)?;
                 let speed = unit.march_speed(&self.military_rules);
-                Some((
-                    army.id,
-                    self.land_travel_days(country, army.province, speed, false, blocked),
-                ))
+                Some((army.id, (army.province, speed)))
             })
+            .unzip();
+        ids.into_iter()
+            .zip(self.land_travel_batch(country, &routes, blocked))
             .collect()
     }
 
@@ -2026,6 +2233,26 @@ mod tests {
     }
 
     #[test]
+    fn wartime_ai_reports_secondary_peace_choice_in_multilateral_war() {
+        let mut world = sample(false, vec![link(1, 2, 1), link(2, 3, 1)]);
+        world.diplomacy.add_alliance("BBB", "CCC");
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        assert!(world.war_between("AAA", "CCC").is_some());
+        world.provinces.get_mut(&1).unwrap().controller = Some("CCC".to_owned());
+        let decisions = world.direct_war_ai(Some("CCC"), date());
+        let aaa = decisions
+            .iter()
+            .find(|decision| decision.country == "AAA")
+            .unwrap();
+        assert!(
+            aaa.diplomacy
+                .iter()
+                .all(|choice| choice.action == "separate_peace")
+        );
+        assert!(aaa.diplomacy.iter().any(|choice| choice.target == "CCC"));
+    }
+
+    #[test]
     fn favorable_cession_and_losing_white_peace_follow_the_shared_rule() {
         let mut winning = sample(false, vec![link(1, 2, 1)]);
         winning.declare_war("AAA", "BBB", date()).unwrap();
@@ -2047,6 +2274,123 @@ mod tests {
             losing.province(2).unwrap().controller.as_deref(),
             Some("BBB")
         );
+    }
+
+    #[test]
+    fn cession_invalidates_affected_recruitment_budgets_and_passage() {
+        let mut world = sample(false, vec![link(1, 2, 1)]);
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        world.provinces.get_mut(&1).unwrap().controller = Some("BBB".into());
+        let routes = [(1, Money::ONE); 4];
+        assert!(world.land_travel_batch("AAA", &routes, &Default::default())[0].contains_key(&2));
+        let mut budgets: BTreeMap<_, _> = world
+            .recruit_budgets(["AAA", "BBB", "CCC"])
+            .into_iter()
+            .collect();
+        let original_limit = budgets["BBB"].limit;
+        world.change_log.mark(crate::DirtyDomains::CLOCK);
+        world
+            .execute_ai_peace(
+                crate::Command::MakePeace {
+                    proposer: "BBB".into(),
+                    target: "AAA".into(),
+                    provinces: vec![1],
+                },
+                date(),
+                None,
+                &mut budgets,
+            )
+            .unwrap();
+        assert_eq!(world.province(1).unwrap().owner.as_deref(), Some("BBB"));
+        assert_eq!(
+            budgets.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["CCC"]
+        );
+        assert!(world.recruit_budgets(["BBB"])[0].1.limit > original_limit);
+        assert!(!world.land_travel_batch("AAA", &routes, &Default::default())[0].contains_key(&2));
+        assert!(
+            world
+                .change_log()
+                .domains
+                .contains(crate::DirtyDomains::CLOCK)
+        );
+        assert!(world.change_log().provinces.contains(&1));
+    }
+
+    #[test]
+    fn cession_recalculates_tax_collected_by_a_third_country_in_the_new_capital() {
+        let mut world = build(
+            &[(1, "AAA"), (2, "BBB"), (3, "CCC"), (4, "AAA")],
+            vec![link(1, 2, 1)],
+        );
+        world.countries.get_mut("AAA").unwrap().capital = Some(1);
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        world.provinces.get_mut(&1).unwrap().controller = Some("BBB".into());
+        world.provinces.get_mut(&4).unwrap().controller = Some("CCC".into());
+        let mut budgets: BTreeMap<_, _> = world
+            .recruit_budgets(["AAA", "BBB", "CCC"])
+            .into_iter()
+            .collect();
+        let previous_tax = budgets["CCC"].monthly_tax;
+        world
+            .execute_ai_peace(
+                crate::Command::MakePeace {
+                    proposer: "BBB".into(),
+                    target: "AAA".into(),
+                    provinces: vec![1],
+                },
+                date(),
+                None,
+                &mut budgets,
+            )
+            .unwrap();
+        assert_eq!(world.countries["AAA"].capital, Some(4));
+        assert!(!budgets.contains_key("CCC"));
+        let budget = world.recruit_budgets(["CCC"])[0].1;
+        assert!(budget.monthly_tax > previous_tax);
+        assert_eq!(
+            budget.monthly_tax,
+            world.country_monthly_budget("CCC").unwrap().tax
+        );
+    }
+
+    #[test]
+    fn parallel_paths_keep_simulation_decisions_events_and_saved_world_identical() {
+        let starting = GameDate::new(1444, 11, 29).unwrap();
+        let mut base = build(
+            &[(1, "AAA"), (2, "BBB"), (3, "BBB"), (4, "BBB"), (5, "BBB")],
+            vec![link(1, 2, 1), link(2, 3, 2), link(3, 4, 3), link(4, 5, 4)],
+        );
+        base.declare_war("AAA", "BBB", starting).unwrap();
+        station(&mut base, 1, "AAA", 1, 5);
+        for id in 2..=5 {
+            station(&mut base, id, "BBB", id, 2);
+        }
+        let run = || {
+            let mut world = base.clone();
+            let mut simulation = Simulation::new(starting);
+            let mut sink = crate::EventSink::new(256);
+            let step =
+                simulation.advance_days_with_events(&mut world, 7, Some("AAA"), Some(&mut sink));
+            let save = SavedGame::capture(&world, &simulation, "AAA");
+            let bytes = serde_json::to_vec(&save).unwrap();
+            let restored = save.restore(&base).unwrap();
+            let mut world = restored.world;
+            let mut simulation = restored.simulation;
+            let resumed =
+                simulation.advance_days_with_events(&mut world, 3, Some("AAA"), Some(&mut sink));
+            (
+                step.decisions,
+                step.peace_decisions,
+                sink.into_events(),
+                bytes,
+                resumed.decisions,
+                serde_json::to_vec(&SavedGame::capture(&world, &simulation, "AAA")).unwrap(),
+            )
+        };
+        let parallel = run();
+        assert!(parallel.0.iter().any(|decision| decision.armies.len() >= 4));
+        assert_eq!(parallel, crate::compute::with_serial(run));
     }
 
     #[test]
@@ -2283,13 +2627,13 @@ mod tests {
         );
         world.countries.get_mut("AAA").unwrap().capital = Some(3);
         world.provinces.get_mut(&3).unwrap().garrison = Some(1_000);
-        assert_eq!(world.siege_required_men(3), Some(3_000));
+        assert_eq!(world.siege_required_men(3), Some(6_000));
         world.declare_war("AAA", "BBB", date()).unwrap();
         station(&mut world, 1, "AAA", 1, 3);
         station(&mut world, 2, "BBB", 1, 2);
         station(&mut world, 3, "BBB", 2, 2);
-        station(&mut world, 4, "BBB", 3, 1);
-        station(&mut world, 5, "BBB", 4, 2);
+        station(&mut world, 4, "BBB", 3, 3);
+        station(&mut world, 5, "BBB", 4, 3);
         station(&mut world, 6, "BBB", 5, 2);
         open(&mut world);
         assert_eq!(
@@ -2313,9 +2657,9 @@ mod tests {
         let mut world = build(&[(1, "AAA"), (2, "BBB")], vec![link(1, 2, 1)]);
         world.countries.get_mut("AAA").unwrap().capital = Some(1);
         world.provinces.get_mut(&1).unwrap().garrison = Some(1_000);
-        assert_eq!(world.siege_required_men(1), Some(3_000));
+        assert_eq!(world.siege_required_men(1), Some(6_000));
         world.declare_war("AAA", "BBB", date()).unwrap();
-        station(&mut world, 2, "BBB", 2, 3);
+        station(&mut world, 2, "BBB", 2, 6);
         station(&mut world, 4, "BBB", 2, 1);
         let choices = world.direct_war_ai(Some("AAA"), date());
         let decision = choices
@@ -2455,7 +2799,7 @@ mod tests {
         siege.countries.get_mut("AAA").unwrap().capital = Some(1);
         siege.provinces.get_mut(&1).unwrap().garrison = Some(1_000);
         siege.declare_war("AAA", "BBB", date()).unwrap();
-        station(&mut siege, 2, "BBB", 1, 3);
+        station(&mut siege, 2, "BBB", 1, 6);
         station(&mut siege, 4, "BBB", 1, 1);
         siege.direct_war_ai(Some("AAA"), date());
         assert!(siege.armies()[&2].movement.is_none());
@@ -2493,9 +2837,9 @@ mod tests {
         world.countries.get_mut("AAA").unwrap().capital = Some(1);
         world.provinces.get_mut(&1).unwrap().garrison = Some(1_000);
         world.declare_war("AAA", "BBB", date()).unwrap();
-        station(&mut world, 2, "BBB", 1, 3);
+        station(&mut world, 2, "BBB", 1, 6);
         station(&mut world, 4, "BBB", 2, 1);
-        station(&mut world, 8, "AAA", 3, 3);
+        station(&mut world, 8, "AAA", 3, 6);
         world.move_army("AAA", 8, 1, date()).unwrap();
         world.direct_war_ai(Some("AAA"), date());
         assert!(world.armies()[&2].movement.is_none());

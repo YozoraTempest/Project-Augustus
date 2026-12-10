@@ -273,15 +273,21 @@ impl World {
     }
 
     pub(crate) fn expire_bankruptcies(&mut self, date: GameDate) {
-        for (tag, country) in &mut self.countries {
-            if country
-                .finances
-                .bankrupt_until()
-                .is_some_and(|until| until <= date)
-            {
-                country.finances.bankrupt_until = None;
-                self.change_log.country(D::TREASURY | D::MODIFIERS, tag);
-            }
+        let expired: Vec<_> = self
+            .countries
+            .iter()
+            .filter(|(_, country)| {
+                country
+                    .finances
+                    .bankrupt_until()
+                    .is_some_and(|until| until <= date)
+            })
+            .map(|(tag, _)| tag.clone())
+            .collect();
+        for tag in expired {
+            let country = self.countries.get_mut(&tag).unwrap();
+            country.finances.bankrupt_until = None;
+            self.change_log.country(D::TREASURY | D::MODIFIERS, &tag);
         }
     }
 

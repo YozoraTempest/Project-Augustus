@@ -1,0 +1,641 @@
+# SPDX-License-Identifier: GPL-3.0-only
+extends RefCounted
+
+const SOURCE := "interface/provinceview.gui"
+const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
+const Buildings := preload("res://scenes/game/binders/eu4_province_build_menu.gd")
+const HudChanges := preload("res://scenes/game/hud_changes.gd")
+signal province_requested(id: int)
+signal claim_requested(id: int, tag: String)
+signal owner_requested(tag: String)
+signal recruitment_requested(id: int)
+signal construction_failed(message: String)
+signal area_highlight_changed(members: PackedInt64Array)
+# 原文件还包含州、思潮、招募和历史等重叠子窗口；只组装省份页使用的分支。
+const CONTENT := {
+	"provinceview": "provinceview_bg_large provinceview_foreign_bg_large trade_icon military_icon province_terrain top_section_window province_window state_window buildings_window",
+	"top_section_window": "province_tab_button states_tab_button province_banner_foreign province_banner provincename capitalname area_name region_name move_capital move_trade_port have_capital close_button",
+	"province_window": "tax_base_increase_button tax_base_exploit_button tax_base_value prod_base_increase_button prod_base_exploit_button prod_base_value mp_base_increase_button mp_base_exploit_button mp_base_value development_icon development_value tax tax_value production production_value total total_value religion_title religion bad_religion_icon religion_button religion_icon claims_title add_core_button abandon_core_button claim_province_button cores_box progress_bar_window unrest_title unrest_value local_autonomy_title local_autonomy_value inc_autonomy_button dec_autonomy_button culture_title change_culture_button culture build_landunit_button build_merc_button build_navy_button occupied_by transfer_occupation_button occupied_by_shield sailor sailor_value manpower manpower_value supply supply_value warscore_icon warscore_value no_building_fort maintenance_icon fort_maintenance_checkbox defensiveness_icon garrison_value building_fort fort_number tradepower tradepower_value tradevalue tradevalue_value goodsproduced goodsproduced_value resource_icon resource_price_value resource_price_gold queue_window foreign_province_window buildings_button tradegoods_province_window",
+	"progress_bar_window": "mutually_progress_frame mutually_progress mutually_progress_icon mutually_cancel",
+	"state_window": "states_view_bg state_name income_label income_value governing_capacity_label governing_capacity_value prosperity_progress_frame prosperity edict_overlay edict_icon current_edict view_edicts_button is_state concentrate_development centralize_state abandon_state core_all stateviews_listbox sort_state_core sort_state_devastation sort_state_province_name sort_state_shield sort_state_development sort_state_religion sort_state_province_culture sort_state_unrest sort_state_fort provinces_listbox",
+	"state_province_entry": "core_status name name_overlay owner development religion culture sp_unrest fort_level sp_devastation",
+	"building_progress_entry": "building required_development building_currentlybuilding building_canbuild",
+	"foreign_province_window": "shield country_name demographics_header military_header trade_header miltech_icon miltech_value button_diploaction",
+	"buildings_window": "great_projects_window general_buildings_window province_values_window building_close_button select_building_large",
+	"select_building_large": "background back_button window_title list1",
+	"general_buildings_window": "provinceview_building_bg province_improvements_label",
+	"province_values_window": "province_values_label naval_forcelimit_icon naval_forcelimit_value land_forcelimit_icon land_forcelimit_value province_governing_cost_icon capacity_value build_allowed_icon build_allowed_value build_cost_modifier_icon build_cost_modifier build_time_modifier_icon build_time_modifier",
+	"great_projects_window": "great_projects_window_bg header_label great_projects_list",
+	"great_project_entry": "great_project_pic name_label tier_0_icon tier_1_icon tier_2_icon tier_3_icon",
+}
+const DYNAMIC := {
+	"tax_base_value":"base_tax", "prod_base_value":"base_production", "mp_base_value":"base_manpower",
+	"development_value":"development", "provincename":"name", "capitalname":"city_name",
+	"area_name":"area_name", "region_name":"region_name", "country_name":"owner_name",
+	"culture":"culture", "religion":"religion", "supply_value":"supply_limit",
+	"garrison_value":"garrison", "fort_number":"fort_level", "manpower_value":"local_manpower",
+}
+var mounted := false
+var _shortcuts: Dictionary = {}
+var ui: UiRuntime
+var directory: String
+var view: UiView
+var flags: UiFlagCache
+var _last_decor: Array
+var _buildings: Buildings
+var _tooltip: Tooltip
+var _war_hover: Control
+var _core_progress: TextureProgressBar
+var _current: Dictionary
+var _military_level: Variant
+var _state_open := false
+var _buildings_open := true
+var _area_data: Array = []
+var _area_members := PackedInt64Array()
+var _sort_column := "development"
+var _descending := true
+const AREA_COLUMNS := {
+	"sort_state_core": "player_core",
+	"sort_state_province_name": "name", "sort_state_shield": "owner", "sort_state_development": "development",
+	"sort_state_religion": "religion", "sort_state_province_culture": "culture", "sort_state_unrest": "unrest", "sort_state_fort": "fort_level",
+}
+
+func open(root: String, runtime: UiRuntime) -> bool:
+	if root.is_empty():
+		return false
+	var loaded := GameSession.assets.load_ui_document(root, SOURCE)
+	if not loaded.ok:
+		return false
+	var document: Dictionary = loaded.document.duplicate()
+	var roots: Array = []
+	var has_panel := false
+	for spec: Dictionary in document.roots:
+		if spec.name == "provinceview":
+			roots.append(_branch(spec))
+			has_panel = true
+		elif str(spec.source_type).to_lower() == "positiontype":
+			roots.append(spec)
+	if not has_panel:
+		return false
+	document.roots = roots
+	var templates := {}
+	for key in ["great_project_entry", "building_progress_entry", "new_buildings_entry2", "state_province_entry", "pasha_state_view", "janissaries_state_view"]:
+		if document.templates.has(key): templates[key] = _branch(document.templates[key])
+	document.templates = templates
+	document.coordinate_space = "baseline_1080"
+	document.id = SOURCE
+	ui = runtime
+	directory = root
+	flags = UiFlagCache.new(GameSession.assets)
+	ui.responsive = true
+	GameSession.ui_font_cache.use_directory(root)
+	ui.open_spec(document, GameSession.ui_font_cache)
+	ui.show_window("provinceview")
+	view = ui.view
+	# 原版将红光铺在按钮下面，由按钮遮住中间，只露出边缘。
+	var religion_glow := view.get_control("bad_religion_icon")
+	religion_glow.hide()
+	religion_glow.self_modulate.a = 0.2
+	var pulse := religion_glow.create_tween().set_loops().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	pulse.tween_property(religion_glow, "self_modulate:a", 1.0, 0.85)
+	pulse.tween_property(religion_glow, "self_modulate:a", 0.2, 0.85)
+	view.get_control("top_section_window").position = ui.positions.get("top_section_position_big", Vector2(42, -68))
+	for key in ["tax_base_value", "prod_base_value", "mp_base_value"]:
+		view.get_control(key).position.y += ui.positions.get("development_value_vertical_position_exploitable", Vector2(0,59)).y
+	for key in ["provinceview_bg_large", "provinceview_foreign_bg_large", "provinceview_building_bg", "great_projects_window_bg", "states_view_bg"]:
+		view.get_control(key).mouse_filter = Control.MOUSE_FILTER_STOP
+	# 原脚本的示例数字不属于任何省份。尚无模拟数据的栏位用短横线。
+	for key in ["sailor_value", "tradepower_value", "naval_forcelimit_value", "land_forcelimit_value", "capacity_value", "build_allowed_value", "build_cost_modifier", "build_time_modifier"]:
+		view.set_text(key, "—")
+	view.set_visible("state_window", false)
+	view.set_visible("tradegoods_province_window", false)
+	# 州背景和省份标题使用同一区域，只有标签和关闭按钮应留在州页上方。
+	var header := view.get_control("top_section_window")
+	header.get_parent().move_child(header, -1)
+	_tooltip = Tooltip.new()
+	ui.get_parent().add_child(_tooltip)
+	_tooltip.setup(ui, directory, flags)
+	var meter := view.get_control("mutually_progress")
+	var strip := GameSession.assets.resolve_eu4_sprite(str(meter.get_meta("eu4_sprite")))
+	_core_progress = TextureProgressBar.new()
+	_core_progress.texture_under = ui.font_cache.texture_from_path(str(strip.get("absolute_path_2", "")))
+	_core_progress.texture_progress = ui.font_cache.texture_from_path(str(strip.get("absolute_path_1", "")))
+	_core_progress.max_value = 1000
+	_core_progress.nine_patch_stretch = true
+	_core_progress.size = Vector2(78, 9)
+	meter.add_child(_core_progress)
+	view.set_sprite_frame("mutually_progress_icon", 2)
+	mounted = true
+	return true
+
+func _branch(spec: Dictionary) -> Dictionary:
+	var node := spec.duplicate()
+	var children: Array = []
+	var names: PackedStringArray = str(CONTENT.get(spec.name, "")).split(" ", false)
+	for child: Dictionary in spec.children:
+		if not CONTENT.has(spec.name) or child.name in names:
+			children.append(_branch(child))
+	node.children = children
+	if node.name in ["provincename", "capitalname"]:
+		node.kind = "text"
+	elif node.name == "building_canbuild":
+		# 原版把高亮声明为按钮；这里只绘制动效，不用按钮的按压和禁用着色。
+		node.kind = "icon"
+	elif node.name in ["great_projects_list", "provinces_listbox", "stateviews_listbox"]:
+		node.kind = "list"
+	elif node.name == "list1":
+		node.kind = "container"
+	elif str(node.source_type).to_lower() == "checkboxtype" and str(node.name).begins_with("build_"):
+		node.kind = "button"
+	if node.kind == "text":
+		for field: Dictionary in node.extensions:
+			if str(field.key).to_lower() != "bordersize": continue
+			node.layout = node.layout.duplicate(true)
+			var mode: Dictionary = node.layout.mode
+			for axis: Dictionary in field.value.value:
+				if axis.key not in ["x", "y"] or not mode.position is Dictionary: continue
+				var inset := int(axis.value.value)
+				mode.position[axis.key] += inset
+				if axis.key == "x":
+					var dims: Dictionary = mode.size if mode.size is Dictionary else mode.max_size
+					if dims.has("x"): dims.x = maxi(1, int(dims.x) - 2 * inset)
+			break
+	if node.name == "queue_window":
+		for child: Dictionary in children:
+			if child.name in ["demographics_header", "military_header", "trade_header"]:
+				child.name = "own_" + str(child.name)
+	if node.name == "tradegoods_province_window":
+		for child: Dictionary in children:
+			if child.name == "close_button": child.name = "close_goods"
+	return node
+
+func connect_controls(close: Callable) -> void:
+	for button: BaseButton in ui.focus.find_children("*", "BaseButton", true, false):
+		button.disabled = true
+		button.focus_mode = Control.FOCUS_NONE
+		var shortcut := str(button.get_meta("eu4_shortcut", ""))
+		if shortcut.is_empty(): continue
+		var key := OS.find_keycode_from_string(shortcut)
+		if key != KEY_NONE:
+			if not _shortcuts.has(key): _shortcuts[key] = []
+			_shortcuts[key].append(button)
+	for key in ["add_core_button","mutually_cancel","inc_autonomy_button","dec_autonomy_button","fort_maintenance_checkbox"]:
+		view.set_disabled(key, false)
+	_buildings = Buildings.new(ui, _tooltip)
+	_buildings.open_requested.connect(_open_building_picker)
+	_buildings.close_requested.connect(close_building_picker)
+	_buildings.construction_failed.connect(construction_failed.emit)
+	# 建筑页签与右栏边框重叠，放在边框上方才能点中。
+	view.get_control("buildings_button").reparent(ui.focus)
+	_connect("close_button", close)
+	var tips := {
+		"close_button": "CLOSE", "building_close_button": "CLOSE", "build_landunit_button": "MACRO_LAND_UNITS_TAB",
+		"claim_province_button": "FABRICATECLAIMTITLE", "mutually_cancel": "CANCEL_CORE_PROGRESS",
+	}
+	for control: String in tips:
+		view.set_tooltip(control, GameSession.assets.localisation_source(tips[control]))
+	_connect("shield", _request_owner)
+	_connect("button_diploaction", _request_owner)
+	_connect("build_landunit_button", func() -> void: recruitment_requested.emit(int(_current.id)))
+	_connect("building_close_button", _show_buildings.bind(false))
+	_connect("buildings_button", _show_buildings.bind(true))
+	_tooltip.bind_tip(view.get_control("buildings_button"), str(GameSession.assets.localisation_source("LEDGER_BUILDINGS")))
+	_connect("resource_icon", func() -> void:
+		close_building_picker()
+		view.set_visible("tradegoods_province_window", true))
+	_connect("close_goods", view.set_visible.bind("tradegoods_province_window", false))
+	_connect("province_tab_button", _show_state.bind(false))
+	_connect("states_tab_button", _show_state.bind(true))
+	for key: String in AREA_COLUMNS:
+		_connect(key, _sort_area.bind(AREA_COLUMNS[key]))
+	_connect("claim_province_button", func() -> void: claim_requested.emit(int(_current.id), str(_current.owner)))
+	for key in ["warscore_icon", "warscore_value"]:
+		var control := view.get_control(key)
+		control.mouse_entered.connect(func() -> void: _war_hover = control; _war_total(control))
+		control.mouse_exited.connect(func() -> void:
+			if _war_hover == control: _war_hover = null)
+
+func press_shortcut(code: Key) -> bool:
+	var active_tab := view.get_control("states_tab_button" if _state_open else "province_tab_button")
+	var goods_open := view.get_control("tradegoods_province_window").is_visible_in_tree()
+	if code == KEY_ESCAPE and not goods_open and close_building_picker(): return true
+	for button: BaseButton in _shortcuts.get(code, []):
+		if button.disabled or not button.is_visible_in_tree() or button == active_tab: continue
+		if goods_open and not view.get_control("tradegoods_province_window").is_ancestor_of(button): continue
+		button.pressed.emit()
+		return true
+	return false
+
+func begin_slide_out() -> void:
+	_war_hover = null
+	_tooltip.hide()
+	if _state_open: area_highlight_changed.emit(PackedInt64Array())
+
+func _show_buildings(opened: bool) -> void:
+	_buildings_open = opened
+	_apply_building_visibility()
+
+func _open_building_picker() -> void:
+	if _current.get("kind") != "land" or _state_open: return
+	_tooltip.hide()
+	view.set_visible("tradegoods_province_window", false)
+	_buildings.show_picker()
+	_refresh_construction()
+	_apply_building_visibility()
+
+func close_building_picker() -> bool:
+	if not _buildings.hide_picker(): return false
+	_tooltip.hide()
+	_show_buildings(true)
+	return true
+
+func _apply_building_visibility() -> void:
+	var overview := not _state_open and not _buildings.picker_visible()
+	view.set_visible("buildings_window", overview and _buildings_open)
+	view.set_visible("buildings_button", overview and not _buildings_open)
+
+func _request_owner() -> void:
+	if _current.get("owner") != null: owner_requested.emit(str(_current.owner))
+
+func _connect(key: String, callback: Callable) -> void:
+	view.set_disabled(key, false)
+	view.bind_button(key, callback)
+
+func province_id() -> int:
+	return int(_current.get("id", 0))
+
+
+func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
+	if not reset and _current == p and _military_level == military_level:
+		return
+	var changed: bool = _current.get("id") != p.id
+	_current = p
+	_military_level = military_level
+	if changed:
+		close_state()
+		close_building_picker()
+		_buildings_open = true
+		_area_data.clear()
+		_tooltip.hide()
+		view.set_visible("tradegoods_province_window", false)
+	var same_faith: Variant = p.get("same_faith")
+	view.set_visible("bad_religion_icon", same_faith != null and not same_faith)
+	for key: String in DYNAMIC:
+		var v: Variant = p.get(DYNAMIC[key])
+		var value := str(v) if v != null else ""
+		if key in ["manpower_value", "garrison_value"] and v != null:
+			for at in range(value.length() - 3, 0, -3): value = value.insert(at, ",")
+		var condition: Variant = p.get("accepted_culture") if key == "culture" else (same_faith if key == "religion" else null)
+		if condition != null: value = ("§G" if condition else "§R") + value + "§!"
+		view.set_text(key, value)
+	view.set_button_text("province_tab_button", str(p.name))
+	view.set_button_text("states_tab_button", str(p.get("area_name") if p.get("area_name") != null else ""))
+	var owner := str(p.owner) if p.get("owner") != null else ""
+	var foreign := owner.is_empty() or owner != GameSession.get_player_country()
+	var controlled: bool = not owner.is_empty() and p.get("controller") == owner
+	var occupied: bool = not controlled and p.get("controller") != null
+	var land: bool = p.get("kind") == "land"
+	if changed: _refresh_construction()
+	view.set_disabled("buildings_button", not land)
+	view.set_visible("foreign_province_window", foreign)
+	view.set_visible("queue_window", not foreign)
+	for key in ["queue_header","land_amount","land_amount_icon","naval_amount","naval_amount_icon"]:
+		view.set_visible(key, controlled)
+	view.set_text("land_amount", str(p.get("land_orders", 0)))
+	view.set_text("naval_amount", "0")
+	for key in ["build_landunit_button","build_merc_button","build_navy_button"]:
+		view.set_visible(key, not occupied)
+	for key in ["occupied_by", "transfer_occupation_button", "occupied_by_shield"]:
+		view.set_visible(key, occupied)
+	view.set_disabled("build_landunit_button", foreign or not controlled)
+	view.set_disabled("states_tab_button", not p.get("area_name"))
+	view.set_visible("abandon_core_button", not foreign and p.get("is_core", false))
+	view.set_visible("claim_province_button", foreign and not owner.is_empty())
+	view.set_disabled("claim_province_button", not p.get("can_claim", false))
+	_apply_tabs()
+	for key in ["shield","button_diploaction","miltech_icon","miltech_value"]:
+		view.set_visible(key, not owner.is_empty())
+	view.set_text("miltech_value", str(military_level) if military_level != null else "")
+	var income: Variant = p.get("monthly_tax")
+	var production: Variant = p.get("monthly_production")
+	view.set_text("tax_value", _income(income))
+	view.set_text("production_value", _income(production))
+	view.set_text("total_value", _income(float(income) + float(production)) if income != null and production != null else "—")
+	var unrest: Variant = p.get("unrest")
+	view.set_text("unrest_value", ("§R" if float(unrest) > 0 else ("§G" if float(unrest) < 0 else "§Y")) + _decimal(unrest, 1) + "§!" if unrest != null else "—")
+	view.set_text("goodsproduced_value", _decimal(p.get("goods_produced")))
+	view.set_text("tradevalue_value", _decimal(p.get("trade_value")))
+	view.set_text("land_forcelimit_value", _decimal(p.get("land_force_limit")))
+	view.set_text("resource_price_value", _decimal(p.get("trade_good_price")))
+	view.set_text("tradegoods_name", str(p.trade_good) if p.get("trade_good") != null else "")
+	for price in ["tradegoods_base_price_value", "tradegoods_current_price_value"]:
+		view.set_text(price, _decimal(p.get("trade_good_price")))
+	view.set_text("tradegoods_production_value", _decimal(p.get("goods_produced")))
+	_war_cost(p)
+	show_coring(p.get("coring_completes_on"), p.get("coring_progress_permille"))
+	var fort := int(p.get("fort_level", 0)) > 0
+	if fort:
+		view.set_sprite_frame("fort_maintenance_checkbox", 1 if p.get("fort_mothballed", false) else 2)
+		var fort_tip := "FORT_MAIN_DRO" if p.get("can_toggle_fort_mothball", false) else "FORT_MAIN_NONC"
+		var fort_button := view.get_control("fort_maintenance_checkbox")
+		var fort_source := str(GameSession.assets.localisation_source(fort_tip))
+		if fort_button.get_meta("lobby_tip_text", "") != fort_source:
+			_tooltip.bind_tip(fort_button, fort_source)
+	for key in ["fort_number","garrison_value","maintenance_icon","defensiveness_icon"]:
+		view.set_visible(key, fort)
+	view.set_visible("no_building_fort", not fort)
+	var decor := [p.id, owner, p.get("controller"), foreign, p.get("cores", []), p.get("claims", []), p.get("building_keys", []), p.get("great_projects", []), fort, p.get("religion_icon"), p.get("trade_good_frame")]
+	if not reset and _last_decor == decor:
+		return
+	_last_decor = decor
+	var cache := ui.font_cache
+	var terrain := str(p.get("terrain_key")) if p.get("terrain_key") != null else ""
+	_picture("province_terrain", cache.texture_for("GFX_combat_terrain_" + terrain) if not terrain.is_empty() else null)
+	var religious: int = int(p.religion_icon) if p.get("religion_icon") != null else 0
+	view.set_visible("religion_icon", religious > 0)
+	if religious > 0: view.set_sprite_frame("religion_icon", religious)
+	if not owner.is_empty():
+		_button_image(view.get_control("shield"), flags.get_flag(directory, owner, "GFX_shield_medium"))
+	if occupied:
+		_button_image(view.get_control("occupied_by_shield"), flags.get_flag(directory, str(p.controller), "GFX_shield_small"))
+	var cores := view.get_control("cores_box") as HBoxContainer
+	for child in cores.get_children(): child.free()
+	cores.alignment = BoxContainer.ALIGNMENT_BEGIN
+	for kind in ["cores", "claims"]:
+		for tag: String in p.get(kind, []):
+			var badge := TextureRect.new()
+			badge.texture = flags.get_flag(directory, tag, "GFX_shield_small" if kind == "cores" else "GFX_shield_small_claim")
+			badge.tooltip_text = str(GameSession.assets.localisation_source(tag))
+			badge.mouse_filter = Control.MOUSE_FILTER_PASS
+			cores.add_child(badge)
+	var frame := int(p.trade_good_frame) if p.get("trade_good_frame") != null else 0
+	view.set_visible("resource_icon", frame > 0)
+	if frame > 0:
+		view.set_sprite_frame("resource_icon", frame)
+		view.set_tooltip("resource_icon", str(p.get("trade_good", "")))
+	# 建筑图集自带等级数字；军事栏用没有数字的底图，单独叠加当前等级。
+	_picture("building_fort", cache.texture_for("GFX_fort" if p.get("fort_building_key") else "GFX_fort0") if fort else null)
+	_sites(p.get("great_projects", []))
+
+
+func show_coring(completes: Variant, progress: Variant) -> void:
+	view.set_visible("progress_bar_window", completes != null)
+	if completes == null:
+		return
+	_core_progress.value = float(progress)
+	var tip := str(GameSession.assets.localisation_source("TIME_UNTIL_CORE")).replace("$COUNTRY$", str(_current.owner_name)).replace("$DATE$", str(completes))
+	if _core_progress.get_meta("lobby_tip_text", "") != tip:
+		_tooltip.bind_tip(_core_progress, tip)
+		_tooltip.bind_tip(view.get_control("mutually_progress_icon"), tip)
+
+
+func _refresh_construction() -> void:
+	var data := {}
+	if _current.get("kind") == "land":
+		data = GameSession.backend.get_construction_info(province_id()) if _buildings.picker_visible() else GameSession.backend.get_construction_overview(province_id())
+	_buildings.present(_current, data, _current.get("owner") == GameSession.get_player_country())
+
+
+func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String, reset: bool) -> void:
+	var project_dirty := reset or (date_stamp != 0 and (_buildings.has_project() or _buildings.picker_visible()))
+	var area_dirty := _state_open and (reset or _area_data.any(func(row: Dictionary) -> bool: return HudChanges.autonomy_expires(row, date_stamp)))
+	var war_total_dirty := reset
+	for change in commits:
+		var slots_changed := HudChanges.has_domain(change, HudChanges.CONSTRUCTION | HudChanges.PROVINCE_ECO | HudChanges.MAP_CONTROL)
+		var country_modifiers := HudChanges.has_domain(change, HudChanges.MODIFIERS)
+		project_dirty = project_dirty or (slots_changed and province_id() in change.provinces)
+		if _buildings.picker_visible() and player in change.countries:
+			project_dirty = project_dirty or HudChanges.has_domain(change, HudChanges.TREASURY | HudChanges.MODIFIERS)
+		if _state_open and not area_dirty:
+			if slots_changed:
+				for id in _area_members:
+					if id in change.provinces:
+						area_dirty = true
+						break
+			if country_modifiers:
+				area_dirty = area_dirty or _area_data.any(func(row: Dictionary) -> bool: return row.owner != null and row.owner in change.countries)
+		war_total_dirty = war_total_dirty or ((slots_changed or country_modifiers) and _current.get("owner") in change.countries)
+	if project_dirty: _refresh_construction()
+	if area_dirty:
+		if reset:
+			var members := GameSession.backend.get_area_provinces(province_id())
+			if members != _area_members:
+				_area_members = members
+				area_highlight_changed.emit(_area_members)
+		_fill_area(reset)
+	if war_total_dirty and _war_hover != null and _war_hover.is_visible_in_tree(): _war_total(_war_hover)
+
+func _sites(sites: Array) -> void:
+	var list := view.get_control("great_projects_list") as ScrollContainer
+	var items := list.get_node("Items") as VBoxContainer
+	for child in items.get_children(): child.free()
+	view.set_visible("great_projects_window", not sites.is_empty())
+	if sites.is_empty(): return
+	for site: Dictionary in sites:
+		var row := ui.instance_template("great_project_entry", items)
+		if row == null: continue
+		row.custom_minimum_size = row.size
+		var label := view.get_control_in(row, "name_label")
+		UiRichText.set_source(label, str(site.name), ui.font_cache)
+		var pic := view.get_control_in(row, "great_project_pic") as TextureRect
+		var art := ui.font_cache.texture_for("GFX_great_project_" + str(site.key))
+		if art != null: pic.texture = art
+		for tier in 4:
+			var icon := view.get_control_in(row, "tier_%d_icon" % tier)
+			icon.modulate = Color.WHITE if tier <= int(site.tier) else Color(0.38,0.38,0.38)
+
+func _picture(key: String, texture: Texture2D) -> void:
+	var icon := view.get_control(key) as TextureRect
+	icon.texture = texture
+	icon.visible = texture != null
+
+func _button_image(button: Button, texture: Texture2D) -> void:
+	if texture == null:
+		button.hide()
+		return
+	var style := StyleBoxTexture.new()
+	style.texture = texture
+	button.custom_minimum_size = texture.get_size()
+	button.size = texture.get_size()
+	button.show()
+	for state in ["normal","hover","pressed","disabled","focus"]:
+		button.add_theme_stylebox_override(state, style)
+
+func _decimal(value: Variant, digits: int = 2) -> String:
+	return "—" if value == null else ("%.*f" % [digits, float(value)])
+
+func _income(value: Variant) -> String:
+	if value == null: return "—"
+	return ("§G" if float(value) > 0 else ("§R" if float(value) < 0 else "§Y")) + _decimal(value) + "§!"
+
+func _war_cost(p: Dictionary) -> void:
+	var value: Variant = p.get("war_cost_milli")
+	var tip := ""
+	if value != null:
+		var amount := float(value) / 1000.0
+		view.set_text("warscore_value", "%d%%" % floori(amount))
+		tip = str(GameSession.assets.localisation_source("WARSCORE_COST_VAL")).replace("$VALUE$", "%.2f" % amount) + "\n--------------\n"
+		for pair in [["WARSCORE_COST_DEV", "war_cost_dev"], ["WARSCORE_COST_CAPITAL", "war_cost_capital"]]:
+			if p[pair[1]] != 0:
+				tip += str(GameSession.assets.localisation_source(pair[0])).replace("$VALUE$", "§G+%.2f§!" % (float(p[pair[1]]) / 1000.0))
+		tip += "\n" + str(GameSession.assets.localisation_source("WARSCORE_COST_DEMAND_PROVINCE_FACTOR")).replace("$PERCENT|%=-0$", "§G%d%%§!" % int(p.war_demand_percent))
+		tip += "\n\n" + str(GameSession.assets.localisation_source("WARSCORE_COST_DESC"))
+	else:
+		view.set_text("warscore_value", "—")
+	for key in ["warscore_icon", "warscore_value"]:
+		var control := view.get_control(key)
+		control.mouse_filter = Control.MOUSE_FILTER_PASS
+		if not control.has_meta("province_cost_tip") or control.get_meta("province_cost_tip") != tip:
+			control.set_meta("province_cost_tip", tip)
+			_tooltip.bind_tip(control, tip)
+			if _war_hover == control and control.is_visible_in_tree(): _war_total(control)
+
+func _war_total(control: Control) -> void:
+	var tip: String = control.get_meta("province_cost_tip", "")
+	if tip.is_empty(): return
+	var tag := str(_current.owner)
+	var adj := str(GameSession.assets.localisation_source(tag + "_ADJ"))
+	var total := GameSession.backend.get_country_province_cost_milli(tag)
+	var line := str(GameSession.assets.localisation_source("WARSCORE_COST_TOTAL")).replace("$ADJ$", adj if not adj.is_empty() else str(_current.owner_name)).replace("$VALUE$", str(floori(total / 1000.0)))
+	var complete := tip + "\n\n" + line
+	if control.get_meta("lobby_tip_text", "") != complete: _tooltip.bind_tip(control, complete)
+
+func _show_state(opened: bool) -> void:
+	if _state_open == opened or _current.is_empty(): return
+	if opened: close_building_picker()
+	_state_open = opened
+	_apply_tabs()
+	if opened:
+		_area_members = GameSession.backend.get_area_provinces(int(_current.id))
+		_fill_area()
+	else:
+		_area_members = PackedInt64Array()
+	area_highlight_changed.emit(_area_members)
+
+func close_state() -> void:
+	if _state_open: _show_state(false)
+
+func _apply_tabs() -> void:
+	var foreign: bool = _current.get("owner") != GameSession.get_player_country()
+	view.set_visible("state_window", _state_open)
+	view.set_visible("province_window", not _state_open)
+	_apply_building_visibility()
+	# 州贴图在红叉下预留了透明凹口，由同位置的绿色省份底图补齐卷轴。
+	view.set_visible("provinceview_bg_large", _state_open or not foreign)
+	view.set_visible("provinceview_foreign_bg_large", not _state_open and foreign)
+	view.set_visible("province_banner", not _state_open and not foreign)
+	view.set_visible("province_banner_foreign", not _state_open and foreign)
+	for key in ["trade_icon","military_icon","province_terrain","provincename","capitalname","area_name","region_name"]:
+		view.set_visible(key, not _state_open)
+	var capital: bool = _current.get("is_country_capital", false)
+	view.set_visible("have_capital", not _state_open and capital)
+	view.set_visible("move_capital", not _state_open and not foreign and not capital)
+	view.set_visible("move_trade_port", not _state_open and not foreign)
+
+func _fill_area(reset := false) -> void:
+	var data: Array = []
+	for id in _area_members:
+		var p: Dictionary = GameSession.backend.get_province_info(id)
+		if p.get("kind") == "land":
+			var row := {"player_core": int(GameSession.get_player_country() in p.get("cores", []))}
+			for key in ["id", "name", "owner", "development", "culture", "religion", "religion_icon", "unrest", "fort_level",
+					"is_country_capital", "state_pashas", "state_janissaries", "monthly_tax", "monthly_production", "autonomy_cooldown_until"]:
+				row[key] = p.get(key)
+			data.append(row)
+	if not reset and _area_data == data: return
+	_area_data = data
+	_draw_area()
+
+func _sort_area(column: String) -> void:
+	_descending = not _descending if column == _sort_column else false
+	_sort_column = column
+	_draw_area()
+
+func _draw_area() -> void:
+	var list := view.get_control("provinces_listbox") as ScrollContainer
+	var items := list.get_node("Items") as VBoxContainer
+	for old in items.get_children(): old.free()
+	var income := 0.0
+	var player := GameSession.get_player_country()
+	var own := _area_data.any(func(p: Dictionary) -> bool: return p.get("owner") == player and not player.is_empty())
+	var tag := player if own else (str(_current.owner) if _current.get("owner") != null else "")
+	var capital := _area_data.any(func(p: Dictionary) -> bool: return p.get("owner") == tag and p.get("is_country_capital", false))
+	var title := "§Y%s§!" % _current.area_name
+	view.set_text("state_name", str(GameSession.assets.localisation_source("CAPITAL_STATE_OF")).replace("$NAME|Y$", title) if capital else title)
+	view.set_visible("is_state", capital)
+	view.set_visible("abandon_state", capital and own)
+	view.set_text("governing_capacity_label", str(GameSession.assets.localisation_source("GOVERNING_CAPACITY")) + ":")
+	view.set_text("governing_capacity_value", "—")
+	view.set_text("current_edict", str(GameSession.assets.localisation_source("NO_CURRRENT_EDICT")))
+	var label := view.get_control("income_label") as RichTextLabel
+	var parts := str(GameSession.assets.localisation_source("STATE_INCOME_LABEL")).split("@$OWNER$", true, 1)
+	label.clear()
+	label.add_text(parts[0])
+	if parts.size() == 2:
+		var flag := flags.get_banner(directory, tag) if not tag.is_empty() else null
+		if flag != null: label.add_image(flag, 23, 14, Color.WHITE, INLINE_ALIGNMENT_CENTER)
+		elif not tag.is_empty(): label.add_text(tag)
+		label.add_text(parts[1])
+	var panels := view.get_control("stateviews_listbox") as ScrollContainer
+	var actions := panels.get_node("Items") as VBoxContainer
+	for child in actions.get_children(): child.free()
+	for spec in [["state_pashas", "pasha_state_view", "add_pasha_button"], ["state_janissaries", "janissaries_state_view", "create_janissaries_button"]]:
+		if own and _area_data.any(func(p: Dictionary) -> bool: return p.get("owner") == tag and p.get(spec[0], false)):
+			var action := ui.instance_template(spec[1], actions)
+			action.custom_minimum_size.y = action.size.y
+			(view.get_control_in(action, spec[2]) as Button).disabled = true
+			for child in action.get_children():
+				if child is Control:
+					panels.custom_minimum_size.x = maxf(panels.custom_minimum_size.x, child.position.x + child.size.x)
+	panels.visible = actions.get_child_count() > 0
+	# 两个原版列表纵向相接；不能让透明列表盖住省份行或底部按钮。
+	list.size.y = panels.position.y - list.position.y
+	var rows := _area_data.duplicate()
+	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var first: Variant = a.get(_sort_column)
+		var second: Variant = b.get(_sort_column)
+		if first == second: return a.id < b.id
+		if first == null: return false
+		if second == null: return true
+		if _sort_column == "unrest": return float(first) > float(second) if _descending else float(first) < float(second)
+		return first > second if _descending else first < second)
+	for p: Dictionary in rows:
+		var row := ui.instance_template("state_province_entry", items)
+		row.custom_minimum_size.y = row.size.y
+		for pair in [["name","name"],["development","development"],["culture","culture"],["fort_level","fort_level"]]:
+			var value: Variant = p.get(pair[1])
+			view.set_text_in_any(row, [pair[0]], str(value) if value != null else "—")
+		var unrest: Variant = p.get("unrest")
+		var color := "§Y" if unrest == null or float(unrest) == 0 else ("§R" if float(unrest) > 0 else "§G")
+		view.set_text_in_any(row, ["sp_unrest"], "—" if unrest == null else "%s%s%%§!" % [color, _decimal(unrest, 1).trim_suffix(".0")])
+		view.set_text_in_any(row, ["sp_devastation"], "—")
+		view.get_control_in(row, "core_status").visible = p.player_core != 0
+		var owner := view.get_control_in(row, "owner") as Button
+		_button_image(owner, flags.get_flag(directory, str(p.owner), "GFX_shield_small") if p.get("owner") != null else null)
+		if owner.visible: owner.pressed.connect(owner_requested.emit.bind(str(p.owner)))
+		var religion := view.get_control_in(row, "religion") as TextureRect
+		religion.texture = ui.font_cache.inline_icon("GFX_icon_religion_small", int(p.religion_icon)) if p.get("religion_icon") != null else null
+		var select := view.get_control_in(row, "name_overlay") as Button
+		select.pressed.connect(_select_area_province.bind(int(p.id)))
+		if p.owner == tag:
+			for key in ["monthly_tax", "monthly_production"]:
+				if p.get(key) != null: income += float(p[key])
+	# 原版行模板宽度只写到中段，最后一列在模板右边；列表不能裁掉这些列。
+	if items.get_child_count() > 0:
+		var last_column := view.get_control_in(items.get_child(0), "sp_devastation")
+		var scrollbar_width := list.get_v_scroll_bar().get_combined_minimum_size().x if rows.size() * items.get_child(0).size.y > list.size.y else 0.0
+		list.size.x = last_column.position.x + last_column.size.x + scrollbar_width
+	view.set_text("income_value", _decimal(income) + "¤" if not tag.is_empty() else "—")
+
+func _select_area_province(id: int) -> void:
+	_show_state(false)
+	province_requested.emit(id)
+
+func clear_selection() -> void:
+	close_state()
+	close_building_picker()
+	view.set_visible("bad_religion_icon", false)
+	_current = {}
+	_area_data.clear()
+	_war_hover = null
+	_tooltip.hide()

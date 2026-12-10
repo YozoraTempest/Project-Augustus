@@ -54,10 +54,8 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 		extent = extent.max(next + texture.get_size())
 		next += offset
 	row.size = extent
-	row.scale = Vector2.ONE * 1.30
 	row.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	var drawn := extent * row.scale
-	row.position = Vector2((host.size.x - drawn.x) / 2.0, -drawn.y - 10.0)
+	row.position = Vector2((host.size.x - extent.x) / 2.0, -extent.y - 10.0)
 	return row
 
 static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory: String, bind_tip: Callable) -> void:

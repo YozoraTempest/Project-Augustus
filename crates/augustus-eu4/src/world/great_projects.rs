@@ -20,16 +20,22 @@ use crate::{
     script,
 };
 
-pub(super) fn load(content: &ContentRoot, opening: Date) -> Result<BTreeMap<u32, i32>, Error> {
+#[derive(Debug, Default)]
+pub(super) struct Projects {
+    pub garrisons: BTreeMap<u32, i32>,
+    pub sites: BTreeMap<u32, Vec<(String, u32)>>,
+}
+
+pub(super) fn load(content: &ContentRoot, opening: Date) -> Result<Projects, Error> {
     let files = match content.text_files("common/great_projects") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(BTreeMap::new());
+            return Ok(Projects::default());
         }
         Err(error) => return Err(error),
     };
     let mut seen = BTreeSet::new();
-    let mut by_province = BTreeMap::new();
+    let mut projects = Projects::default();
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
@@ -86,6 +92,7 @@ pub(super) fn load(content: &ContentRoot, opening: Date) -> Result<BTreeMap<u32,
                 built.ok_or_else(|| Error::invalid(&file.path, format!("{id} has no date")))?;
             let starting_tier = starting_tier
                 .ok_or_else(|| Error::invalid(&file.path, format!("{id} has no starting tier")))?;
+            projects.sites.entry(start).or_default().push((id.clone(), if built > opening { 0 } else { starting_tier }));
             // 晚于开局才建成的项目不参与 1444 驻军。
             if built > opening {
                 continue;
@@ -99,13 +106,13 @@ pub(super) fn load(content: &ContentRoot, opening: Date) -> Result<BTreeMap<u32,
             if permille == 0 {
                 continue;
             }
-            by_province
+            projects.garrisons
                 .entry(start)
                 .and_modify(|total: &mut i32| *total = total.saturating_add(permille))
                 .or_insert(permille);
         }
     }
-    Ok(by_province)
+    Ok(projects)
 }
 
 /// 只取该档 `country_modifiers.garrison_size`。没有这项时返回 None。
@@ -236,7 +243,7 @@ late_incomplete = {
             jomini::common::Date::from_ymd(1444, 11, 11),
         );
         let _ = fs::remove_dir_all(&root);
-        let loaded = loaded.unwrap();
+        let loaded = loaded.unwrap().garrisons;
         assert_eq!(loaded.get(&1841).copied(), Some(150));
         assert_eq!(loaded.get(&41).copied(), Some(100));
         assert!(!loaded.contains_key(&126));
@@ -282,7 +289,7 @@ province_only = {
             jomini::common::Date::from_ymd(1444, 11, 11),
         );
         let _ = fs::remove_dir_all(&root);
-        let loaded = loaded.unwrap();
+        let loaded = loaded.unwrap().garrisons;
         assert_eq!(loaded.get(&12).copied(), Some(159));
         assert_eq!(loaded.get(&13).copied(), Some(-159));
         assert!(!loaded.contains_key(&14));
@@ -381,7 +388,7 @@ second = {
             jomini::common::Date::from_ymd(1444, 11, 11),
         );
         let _ = fs::remove_dir_all(&root);
-        assert_eq!(loaded.unwrap().get(&10).copied(), Some(150));
+        assert_eq!(loaded.unwrap().garrisons.get(&10).copied(), Some(150));
     }
 
     #[test]
@@ -393,6 +400,6 @@ second = {
             jomini::common::Date::from_ymd(1444, 11, 11),
         );
         let _ = fs::remove_dir_all(&root);
-        assert!(loaded.unwrap().is_empty());
+        assert!(loaded.unwrap().garrisons.is_empty());
     }
 }

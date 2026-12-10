@@ -20,6 +20,8 @@ pub struct Province {
     /// 保存国家标签，通过 World::province_owner 查询对应实体；无主省份为 None。
     pub owner: Option<String>,
     pub controller: Option<String>,
+    #[serde(default)]
+    pub city_name: Option<String>,
     pub culture: Option<String>,
     pub religion: Option<String>,
     pub trade_good: Option<String>,
@@ -52,10 +54,12 @@ pub struct Province {
     /// 地形提供的补给加成来自地图内容，不随存档变化；读档时由当前内容重新填入。
     #[serde(skip)]
     pub terrain_supply: u32,
+    /// 地形提供的建筑槽位，读档时随当前地图恢复。
+    #[serde(skip)]
+    pub terrain_building_slots: i32,
 }
 
-/// 无要塞占领的阶段长度，也是围城已累计天数的存档上限。
-/// 围城阶段长度的公式在围城模块；防御、围城能力和战术差都是 0 时同样是 30。
+/// 无要塞占领的固定阶段长度。要塞围城使用独立计算的阶段长度。
 pub const OCCUPATION_PHASE_DAYS: u32 = 30;
 
 /// 无要塞占领已累计的天数。满一个阶段后立即改变控制者并清除，因此存档中的天数小于阶段长度。
@@ -116,6 +120,7 @@ impl Province {
             kind,
             owner: None,
             controller: None,
+            city_name: None,
             culture: None,
             religion: None,
             trade_good: None,
@@ -132,6 +137,7 @@ impl Province {
             fort_mothballed: false,
             siege: None,
             terrain_supply: 0,
+            terrain_building_slots: 0,
         }
     }
 

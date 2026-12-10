@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::{PeaceError, UnitKind, format_warscore_milli};
+use crate::{DiplomaticAction, PeaceError, UnitKind, format_warscore_milli};
 use serde_json::{Map, Value, json};
 
 use super::command_args::{self, Args};
@@ -78,6 +78,45 @@ impl SessionRead<'_> {
                         })
                         .map_err(|e| Failure::new(e.error_code(), e)),
                 ));
+            }
+        } else if let Some(target) = scope
+            .strip_prefix("diplomacy:")
+            .filter(|tag| !tag.trim().is_empty())
+        {
+            use DiplomaticAction as A;
+            for (kind, diplomatic_action) in [
+                ("offer_alliance", A::OfferAlliance),
+                ("break_alliance", A::BreakAlliance),
+                ("request_military_access", A::RequestMilitaryAccess),
+                ("cancel_military_access", A::CancelMilitaryAccess),
+                ("improve_relations", A::SendImproveRelations),
+                ("recall_diplomat", A::RecallDiplomat),
+                ("demand_vassalization", A::DemandVassalization),
+                ("release_subject", A::ReleaseSubject),
+                ("send_insult", A::SendInsult),
+                ("send_scornful_insult", A::SendScornfulInsult),
+            ] {
+                let quote = world.quote_diplomatic_action(country, target, diplomatic_action, date);
+                let result = if quote.allowed {
+                    Ok(Value::Null)
+                } else {
+                    Err(Failure::new(
+                        quote.error_code.unwrap_or("diplomacy.invalid"),
+                        "Diplomatic action is unavailable",
+                    ))
+                };
+                let mut entry = action(kind, json!({"target": target}), result);
+                entry["quote"] = json!({
+                    "allowed": quote.allowed,
+                    "accepted": quote.accepted,
+                    "needs_acceptance": diplomatic_action.needs_acceptance(),
+                    "score": quote.score,
+                    "reasons": quote.reasons.iter().map(|reason| json!({
+                        "factor": format!("{:?}", reason.factor), "score": reason.score
+                    })).collect::<Vec<_>>(),
+                    "error_code": quote.error_code,
+                });
+                actions.push(entry);
             }
         } else if let Some(enemy) = scope
             .strip_prefix("war:")

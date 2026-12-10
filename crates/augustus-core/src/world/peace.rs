@@ -10,9 +10,10 @@ use crate::diplomacy::{
 
 use crate::events::{EventKind, EventSink, emit};
 use crate::peace::{
-    PeaceError, PeaceQuote, PeaceSheet, PeaceTerms, ProvinceCost, TreatyError, ViewerBattle,
-    WarScoreView, accepts_terms, clamp_battle_milli, clamp_warscore_milli, format_warscore_milli,
-    land_battle_milli, occupation_share_milli, province_cost_milli, truce_expiry,
+    MAX_WARSCORE_MILLI, PeaceError, PeaceNegotiationSheet, PeaceQuote, PeaceSheet, PeaceTerms,
+    ProvinceCost, TreatyError, ViewerBattle, WarScoreView, accepts_terms, clamp_battle_milli,
+    clamp_warscore_milli, format_warscore_milli, land_battle_milli, occupation_share_milli,
+    province_cost_milli, truce_expiry,
 };
 use crate::{
     BattleScore, CasusBelli, GameDate, Money, ProvinceKind, ReportedSide, Truce, War, WarRole,
@@ -21,10 +22,27 @@ use crate::{
 
 use super::World;
 
+const ANNUL_ALLIANCE_COST_MILLI: i64 = 10_000;
+const RETURN_CORE_COST_PER_DEVELOPMENT_MILLI: i64 = 600;
+
+fn tribute_parties<'a>(offerer: &'a str, target: &'a str, offer: bool) -> (&'a str, &'a str) {
+    if offer {
+        (target, offerer)
+    } else {
+        (offerer, target)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PeaceScope {
     war_id: u32,
     separate: Option<WarSide>,
+}
+
+#[derive(Default)]
+struct PricedExtensions {
+    cost_milli: i64,
+    alliance_cooldown_until: Option<GameDate>,
 }
 
 impl PeaceScope {
@@ -56,6 +74,23 @@ impl PeaceScope {
 }
 
 impl World {
+    /// 按拥有者的陆地索引合计割地基准成本（千分点）；不计战因及未占领附加价。
+    pub fn country_province_cost_milli(&self, tag: &str) -> Option<i64> {
+        let capital = self.country(tag)?.capital;
+        Some(
+            self.owned_land
+                .get(tag)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| {
+                    self.provinces[id]
+                        .development
+                        .total()
+                        .map(|dev| province_cost_milli(dev, capital == Some(*id), true))
+                })
+                .sum(),
+        )
+    }
     /// 从该国视角读取一场进行中的战争。分数来自已结束战斗和当前占领，不在界面重算规则。
     pub fn war_score(&self, viewer: &str, war_id: u32) -> Option<WarScoreView> {
         let war = self.war_state.active.get(&war_id)?;
@@ -84,6 +119,23 @@ impl World {
         let war = self
             .war_between(offerer, target)
             .ok_or(PeaceError::NotAtWar)?;
+        Self::peace_scope_in(war, offerer, target)
+    }
+
+    fn peace_scope_in_war(
+        &self,
+        war_id: u32,
+        offerer: &str,
+        target: &str,
+    ) -> Result<PeaceScope, TreatyError> {
+        let war = self
+            .war(war_id)
+            .filter(|war| war.binds(offerer, target))
+            .ok_or(PeaceError::NotAtWar)?;
+        Self::peace_scope_in(war, offerer, target)
+    }
+
+    fn peace_scope_in(war: &War, offerer: &str, target: &str) -> Result<PeaceScope, TreatyError> {
         let side = war.side_of(offerer).unwrap();
         let opposite = side.opposite();
         let separate = match (war.leader(side) == offerer, war.leader(opposite) == target) {
@@ -156,7 +208,7 @@ impl World {
         date: GameDate,
     ) -> Result<PeaceQuote, PeaceError> {
         let scope = self.leader_peace_scope(offerer, target)?;
-        self.quote_treaty(
+        self.quote_priced_treaty(
             scope,
             (offerer, target),
             PeaceTerms {
@@ -164,9 +216,9 @@ impl World {
                 ducats_loans,
                 ..PeaceTerms::default()
             },
+            PricedExtensions::default(),
             date,
         )
-        .map_err(TreatyError::legacy)
     }
 
     pub fn quote_peace_treaty(
@@ -192,6 +244,18 @@ impl World {
         self.peace_envoy(offerer, date).map(|_| ())
     }
 
+    /// Checks the two country tags in `war_id` and whether the proposer has a free envoy on `date`.
+    pub fn check_peace_negotiation_in_war(
+        &self,
+        war_id: u32,
+        offerer: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Result<(), TreatyError> {
+        self.peace_scope_in_war(war_id, offerer, target)?;
+        self.peace_envoy(offerer, date).map(|_| ())
+    }
+
     fn peace_envoy(&self, offerer: &str, date: GameDate) -> Result<usize, TreatyError> {
         self.diplomacy
             .diplomat_pool(offerer)
@@ -208,7 +272,31 @@ impl World {
         terms: PeaceTerms<'_>,
         date: GameDate,
     ) -> Result<PeaceQuote, TreatyError> {
-        let quote = self.quote_peace_treaty(offerer, target, terms, date)?;
+        let scope = self.peace_scope(offerer, target)?;
+        self.quote_order_in_scope(scope, (offerer, target), terms, date)
+    }
+
+    /// Quotes an order in the selected war. Accepted terms require an available proposer envoy.
+    pub fn quote_peace_order_in_war(
+        &self,
+        war_id: u32,
+        offerer: &str,
+        target: &str,
+        terms: PeaceTerms<'_>,
+        date: GameDate,
+    ) -> Result<PeaceQuote, TreatyError> {
+        let scope = self.peace_scope_in_war(war_id, offerer, target)?;
+        self.quote_order_in_scope(scope, (offerer, target), terms, date)
+    }
+
+    fn quote_order_in_scope(
+        &self,
+        scope: PeaceScope,
+        (offerer, target): (&str, &str),
+        terms: PeaceTerms<'_>,
+        date: GameDate,
+    ) -> Result<PeaceQuote, TreatyError> {
+        let quote = self.quote_treaty(scope, (offerer, target), terms, date)?;
         if quote.accepted {
             self.peace_envoy(offerer, date)?;
         }
@@ -222,30 +310,24 @@ impl World {
         terms: PeaceTerms<'_>,
         date: GameDate,
     ) -> Result<PeaceQuote, TreatyError> {
-        let PeaceTerms {
-            provinces,
-            ducats_loans,
-            annul_alliances,
-            return_cores,
-        } = terms;
-        let score = self.treaty_score(scope, offerer, target);
-        let war = &self.war_state.active[&scope.war_id];
-        let demands = self.demand_costs(war, offerer, target, provinces)?;
-        if ducats_loans > 5 {
-            return Err(PeaceError::InvalidDucatsLoans { ducats_loans }.into());
-        }
-        let ducats = self
-            .country_loan_size(target)
-            .ok_or(PeaceError::UnknownCountry)?
-            * Money::from(ducats_loans);
-        let mut cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
-            + i64::from(ducats_loans) * 5_000;
+        let extensions = self.price_peace_extensions((offerer, target), terms, date)?;
+        Ok(self.quote_priced_treaty(scope, (offerer, target), terms, extensions, date)?)
+    }
+
+    fn price_peace_extensions(
+        &self,
+        (offerer, target): (&str, &str),
+        terms: PeaceTerms<'_>,
+        date: GameDate,
+    ) -> Result<PricedExtensions, TreatyError> {
+        let (recipient, payer) = tribute_parties(offerer, target, terms.offer);
+        let mut cost_milli = 0;
         let mut allies = BTreeSet::new();
-        for ally in annul_alliances {
-            if !allies.insert(ally.as_str()) || !self.diplomacy.allied(target, ally) {
+        for ally in terms.annul_alliances {
+            if !allies.insert(ally.as_str()) || !self.diplomacy.allied(payer, ally) {
                 return Err(TreatyError::InvalidAllianceAnnulment);
             }
-            cost_milli += 10_000;
+            cost_milli += ANNUL_ALLIANCE_COST_MILLI;
         }
         let alliance_cooldown_until = if allies.is_empty() {
             None
@@ -255,26 +337,75 @@ impl World {
                     .ok_or(PeaceError::DateOutOfRange)?,
             )
         };
-        let mut transfers: BTreeSet<_> = provinces.iter().copied().collect();
-        for (id, recipient) in return_cores {
+        let mut transfers: BTreeSet<_> = terms.provinces.iter().copied().collect();
+        for (id, core_holder) in terms.return_cores {
             let province = self
                 .province(*id)
                 .filter(|province| {
                     self.is_active_land(*id)
-                        && province.owner.as_deref() == Some(target)
-                        && recipient != target
-                        && recipient != offerer
-                        && self.country(recipient).is_some()
-                        && province.cores.contains(recipient)
+                        && province.owner.as_deref() == Some(payer)
+                        && self.core_return_recipient(core_holder, payer, recipient)
+                        && province.cores.contains(core_holder)
                 })
                 .ok_or(TreatyError::InvalidCoreReturn)?;
             if !transfers.insert(*id) {
                 return Err(TreatyError::InvalidCoreReturn);
             }
-            cost_milli += province.development.total().unwrap_or(0) as i64 * 600;
+            cost_milli += province.development.total().unwrap_or(0) as i64
+                * RETURN_CORE_COST_PER_DEVELOPMENT_MILLI;
         }
-        let white_peace = transfers.is_empty() && ducats_loans == 0 && allies.is_empty();
-        let accepted = accepts_terms(score.total_milli, cost_milli, white_peace);
+        Ok(PricedExtensions {
+            cost_milli,
+            alliance_cooldown_until,
+        })
+    }
+
+    fn quote_priced_treaty(
+        &self,
+        scope: PeaceScope,
+        (offerer, target): (&str, &str),
+        terms: PeaceTerms<'_>,
+        extensions: PricedExtensions,
+        date: GameDate,
+    ) -> Result<PeaceQuote, PeaceError> {
+        let PeaceTerms {
+            offer,
+            provinces,
+            ducats_loans,
+            annul_alliances,
+            return_cores,
+        } = terms;
+        let score = self.treaty_score(scope, offerer, target);
+        let war = &self.war_state.active[&scope.war_id];
+        let (recipient, payer) = tribute_parties(offerer, target, offer);
+        let demands = self.demand_costs(war, recipient, payer, provinces)?;
+        if ducats_loans > 5 {
+            return Err(PeaceError::InvalidDucatsLoans { ducats_loans });
+        }
+        let ducats = self
+            .country_loan_size(payer)
+            .ok_or(PeaceError::UnknownCountry)?
+            * Money::from(ducats_loans);
+        let cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
+            + i64::from(ducats_loans) * 5_000
+            + extensions.cost_milli;
+        let white_peace = provinces.is_empty()
+            && ducats_loans == 0
+            && annul_alliances.is_empty()
+            && return_cores.is_empty();
+        let acceptance_score_milli = if offer {
+            (-score.total_milli).max(0)
+        } else {
+            score.total_milli
+        };
+        if offer && cost_milli > MAX_WARSCORE_MILLI {
+            return Err(PeaceError::TributeOverLimit);
+        }
+        let accepted = if offer {
+            accepts_terms(cost_milli, acceptance_score_milli, white_peace)
+        } else {
+            accepts_terms(acceptance_score_milli, cost_milli, white_peace)
+        };
         let truce_until =
             truce_expiry(date, cost_milli / 1_000).ok_or(PeaceError::DateOutOfRange)?;
         let reason = if white_peace {
@@ -285,6 +416,12 @@ impl World {
                 format_warscore_milli(score.total_milli),
                 format_warscore_milli(cost_milli)
             )
+        } else if offer {
+            PeaceError::InsufficientTribute {
+                offered: format_warscore_milli(cost_milli),
+                required: format_warscore_milli(acceptance_score_milli),
+            }
+            .to_string()
         } else {
             format!(
                 "Insufficient war score: current {}, required {}",
@@ -293,33 +430,40 @@ impl World {
             )
         };
         let ae_impacts =
-            self.quote_cession_ae(war, scope.separate.is_some(), offerer, target, &demands);
+            self.quote_cession_ae(war, scope.separate.is_some(), recipient, payer, &demands);
         let separate_party = scope.separate_party(war, offerer, target);
         let coalition_risk_countries = ae_impacts
             .iter()
             .filter_map(|(observer, &increase)| {
-                let ends_hostility = war.binds(offerer, observer)
+                let ends_hostility = war.binds(recipient, observer)
                     && separate_party.as_ref().is_none_or(|(_, party)| {
-                        party.contains(offerer) || party.contains(observer)
+                        party.contains(recipient) || party.contains(observer)
                     });
-                let annuls_alliance = observer == target && allies.contains(offerer);
-                let opinion = self.opinion_total_milli(observer, offerer).unwrap()
+                let annuls_alliance =
+                    observer == payer && annul_alliances.iter().any(|ally| ally == recipient);
+                let opinion = self.opinion_total_milli(observer, recipient).unwrap()
                     + 200_000 * i64::from(ends_hostility)
                     - 50_000 * i64::from(annuls_alliance)
                     - i64::from(increase);
-                let ae = self.diplomacy.aggressive_expansion_milli(observer, offerer) + increase;
+                let ae = self
+                    .diplomacy
+                    .aggressive_expansion_milli(observer, recipient)
+                    + increase;
                 (ae >= COALITION_JOIN_AE_MILLI && opinion < 0).then(|| observer.clone())
             })
             .collect();
         Ok(PeaceQuote {
+            offer,
+            white_peace,
             ducats_loans,
             ducats,
             score_milli: score.total_milli,
+            acceptance_score_milli,
             cost_milli,
             accepted,
             reason,
             demands,
-            alliance_cooldown_until,
+            alliance_cooldown_until: extensions.alliance_cooldown_until,
             ae_impacts,
             coalition_risk_countries,
             truce_until,
@@ -334,8 +478,7 @@ impl World {
         date: GameDate,
     ) -> Result<PeaceSheet, PeaceError> {
         let scope = self.leader_peace_scope(offerer, target)?;
-        self.sheet_in_scope(scope, offerer, target, date)
-            .map_err(TreatyError::legacy)
+        self.sheet_in_scope(scope, offerer, target, false, date)
     }
 
     /// Returns the score, eligible land and white-peace quote for the two tags on
@@ -347,7 +490,51 @@ impl World {
         date: GameDate,
     ) -> Result<PeaceSheet, TreatyError> {
         let scope = self.peace_scope(offerer, target)?;
-        self.sheet_in_scope(scope, offerer, target, date)
+        Ok(self.sheet_in_scope(scope, offerer, target, false, date)?)
+    }
+
+    /// Lists available cessions, alliance annulments, core returns and the price of one loan share.
+    pub fn peace_negotiation_sheet(
+        &self,
+        war_id: u32,
+        offerer: &str,
+        target: &str,
+        offer: bool,
+        date: GameDate,
+    ) -> Result<PeaceNegotiationSheet, TreatyError> {
+        let scope = self.peace_scope_in_war(war_id, offerer, target)?;
+        let sheet = self.sheet_in_scope(scope, offerer, target, offer, date)?;
+        let (recipient, payer) = tribute_parties(offerer, target, offer);
+        let annul_alliances = self
+            .diplomacy
+            .allies_of(payer)
+            .map(|tag| (tag.to_owned(), ANNUL_ALLIANCE_COST_MILLI))
+            .collect();
+        let mut return_cores = Vec::new();
+        for cost in &sheet.provinces {
+            for tag in &self.provinces[&cost.province].cores {
+                if self.core_return_recipient(tag, payer, recipient) {
+                    return_cores.push((
+                        cost.province,
+                        tag.clone(),
+                        cost.development as i64 * RETURN_CORE_COST_PER_DEVELOPMENT_MILLI,
+                    ));
+                }
+            }
+        }
+        Ok(PeaceNegotiationSheet {
+            sheet,
+            separate: scope.separate.is_some(),
+            loan_ducats: self
+                .country_loan_size(payer)
+                .ok_or(PeaceError::UnknownCountry)?,
+            annul_alliances,
+            return_cores,
+        })
+    }
+
+    fn core_return_recipient(&self, tag: &str, payer: &str, recipient: &str) -> bool {
+        tag != payer && tag != recipient && self.country(tag).is_some()
     }
 
     fn sheet_in_scope(
@@ -355,20 +542,34 @@ impl World {
         scope: PeaceScope,
         offerer: &str,
         target: &str,
+        offer: bool,
         date: GameDate,
-    ) -> Result<PeaceSheet, TreatyError> {
+    ) -> Result<PeaceSheet, PeaceError> {
         let score = self.treaty_score(scope, offerer, target);
+        let (recipient, payer) = tribute_parties(offerer, target, offer);
         let ids: Vec<_> = self
             .owned_land
-            .get(target)
+            .get(payer)
             .into_iter()
             .flatten()
             .copied()
             .collect();
-        let provinces =
-            self.demand_costs(&self.war_state.active[&scope.war_id], offerer, target, &ids)?;
-        let white_peace =
-            self.quote_treaty(scope, (offerer, target), PeaceTerms::default(), date)?;
+        let provinces = self.demand_costs(
+            &self.war_state.active[&scope.war_id],
+            recipient,
+            payer,
+            &ids,
+        )?;
+        let white_peace = self.quote_priced_treaty(
+            scope,
+            (offerer, target),
+            PeaceTerms {
+                offer,
+                ..PeaceTerms::default()
+            },
+            PricedExtensions::default(),
+            date,
+        )?;
         Ok(PeaceSheet {
             score,
             provinces,
@@ -383,7 +584,7 @@ impl World {
         target: &str,
         provinces: &[u32],
         date: GameDate,
-    ) -> Result<GameDate, PeaceError> {
+    ) -> Result<GameDate, TreatyError> {
         self.make_peace_with_ducats(offerer, target, provinces, 0, date)
     }
 
@@ -394,9 +595,9 @@ impl World {
         provinces: &[u32],
         ducats_loans: u32,
         date: GameDate,
-    ) -> Result<GameDate, PeaceError> {
-        self.leader_peace_scope(offerer, target)?;
+    ) -> Result<GameDate, TreatyError> {
         self.make_peace_observed(
+            None,
             offerer,
             target,
             PeaceTerms {
@@ -407,20 +608,30 @@ impl World {
             date,
             None,
         )
-        .map_err(TreatyError::legacy)
     }
 
     pub(crate) fn make_peace_observed(
         &mut self,
+        war_id: Option<u32>,
         offerer: &str,
         target: &str,
         terms: PeaceTerms<'_>,
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) -> Result<GameDate, TreatyError> {
-        let scope = self.peace_scope(offerer, target)?;
+        let scope = match war_id {
+            Some(id) => self.peace_scope_in_war(id, offerer, target)?,
+            None => self.peace_scope(offerer, target)?,
+        };
         let quote = self.quote_treaty(scope, (offerer, target), terms, date)?;
         if !quote.accepted {
+            if terms.offer {
+                return Err(PeaceError::InsufficientTribute {
+                    offered: format_warscore_milli(quote.cost_milli),
+                    required: format_warscore_milli(quote.acceptance_score_milli),
+                }
+                .into());
+            }
             return Err(PeaceError::InsufficientScore {
                 score: format_warscore_milli(quote.score_milli),
                 cost: format_warscore_milli(quote.cost_milli),
@@ -431,8 +642,9 @@ impl World {
         let arrives_on = date
             .checked_add_days(DIPLOMAT_RETURN_DAYS)
             .ok_or(PeaceError::DateOutOfRange)?;
+        let (recipient, payer) = tribute_parties(offerer, target, terms.offer);
         if terms.ducats_loans != 0 {
-            self.transfer_peace_ducats(offerer, target, quote.ducats, date, sink.as_deref_mut())
+            self.transfer_peace_ducats(recipient, payer, quote.ducats, date, sink.as_deref_mut())
                 .map_err(|_| PeaceError::DateOutOfRange)?;
         }
         self.diplomacy
@@ -444,7 +656,7 @@ impl World {
         let transferred = terms
             .provinces
             .iter()
-            .map(|&id| (id, offerer))
+            .map(|&id| (id, recipient))
             .chain(
                 terms
                     .return_cores
@@ -462,28 +674,32 @@ impl World {
         );
         if let Some(until) = quote.alliance_cooldown_until {
             for ally in terms.annul_alliances.iter().collect::<BTreeSet<_>>() {
-                let key = alliance_key(target, ally);
+                let key = alliance_key(payer, ally);
                 self.diplomacy.alliances.remove(&key);
+                self.sync_shared_sight(payer, ally);
                 self.diplomacy.alliance_cooldowns.insert(key, until);
-                self.settle_armies_after_passage_loss([target, ally], date);
-                for tag in [target, ally] {
+                self.settle_armies_after_passage_loss([payer, ally], date);
+                for tag in [payer, ally] {
                     self.change_log
                         .country(D::DIPLOMACY | D::MONARCH_PWR | D::MODIFIERS, tag);
                 }
                 emit(sink.as_deref_mut(), date, || EventKind::AllianceBroken {
-                    actor: target.to_owned(),
+                    actor: payer.to_owned(),
                     target: ally.to_owned(),
                 });
             }
         }
         for (observer, &increase) in &quote.ae_impacts {
-            self.apply_aggressive_expansion(observer, offerer, increase);
+            self.apply_aggressive_expansion(observer, recipient, increase);
         }
         emit(sink, date, || {
             let proposer = offerer.to_owned();
             let target = target.to_owned();
             let ceded = terms.provinces.to_vec();
             let ducats = quote.ducats;
+            let offered = terms.offer;
+            let returned_cores = terms.return_cores.to_vec();
+            let annulled_alliances = terms.annul_alliances.to_vec();
             match withdrawn {
                 Some(withdrawn) => EventKind::SeparatePeaceSigned {
                     war_id,
@@ -492,6 +708,9 @@ impl World {
                     withdrawn: withdrawn.into_iter().collect(),
                     ceded,
                     ducats,
+                    offered,
+                    returned_cores,
+                    annulled_alliances,
                 },
                 None => EventKind::PeaceSigned {
                     war_id,
@@ -499,6 +718,9 @@ impl World {
                     target,
                     ceded,
                     ducats,
+                    offered,
+                    returned_cores,
+                    annulled_alliances,
                 },
             }
         });
@@ -563,7 +785,10 @@ impl World {
                 .filter_map(|tag| self.country_land_force_limit(tag))
                 .sum();
             let attacker_limit = self.country_land_force_limit(war.attacker()).unwrap_or(0);
-            let losses = sides[loser_index].lost;
+            let losses = losing_countries
+                .iter()
+                .filter_map(|tag| sides[loser_index].losses_by_country.get(*tag))
+                .sum();
             let milli = land_battle_milli(losses, loser_limit.min(attacker_limit));
             let attacker_milli = if losing_side == WarSide::Attacker {
                 -milli
@@ -1336,7 +1561,7 @@ mod tests {
     #[test]
     fn ceding_an_unbuilt_capital_clears_its_garrison_and_forts_the_new_capital() {
         let opening = capital_cession_world(false);
-        assert_eq!(opening.province_fort_level(2), 1);
+        assert_eq!(opening.province_fort_level(2), 2);
         assert_eq!(opening.province_garrison(2), Some(1_000));
         assert_eq!(opening.province_garrison(4), None);
 
@@ -1352,7 +1577,7 @@ mod tests {
             assert_eq!(state.province_garrison(2), None);
             assert!(state.province_siege(2).is_none());
             assert_eq!(state.country("BBB").unwrap().capital, Some(4));
-            assert_eq!(state.province_fort_level(4), 1);
+            assert_eq!(state.province_fort_level(4), 2);
             assert_eq!(state.province_garrison(4), Some(1_000));
             assert!(state.province_siege(4).is_none());
         }
@@ -1436,6 +1661,7 @@ mod tests {
             strength: 0,
             morale: 0,
             lost,
+            losses_by_country: BTreeMap::from([(country.to_owned(), lost)]),
         }
     }
 
@@ -1508,7 +1734,7 @@ mod tests {
         });
 
         let rejected = world.make_peace("AAA", "BBB", &[2, 3], date);
-        assert_eq!(rejected, Err(PeaceError::NotCession));
+        assert_eq!(rejected, Err(PeaceError::NotCession.into()));
         assert_eq!(world.province(3).unwrap().owner.as_deref(), Some("CCC"));
         assert!(world.at_war("AAA", "BBB"));
 
@@ -1569,7 +1795,8 @@ mod tests {
             Err(PeaceError::InsufficientScore {
                 score: "0.000".to_owned(),
                 cost: "7.920".to_owned(),
-            })
+            }
+            .into())
         );
         assert!(poor.at_war("AAA", "BBB"));
         assert_eq!(poor.province(2).unwrap().owner.as_deref(), Some("BBB"));
@@ -1724,7 +1951,7 @@ mod tests {
         world.declare_war("AAA", "BBB", date()).unwrap();
         assert_eq!(
             world.make_peace_with_ducats("AAA", "BBB", &[], 6, date()),
-            Err(PeaceError::InvalidDucatsLoans { ducats_loans: 6 })
+            Err(PeaceError::InvalidDucatsLoans { ducats_loans: 6 }.into())
         );
         assert!(world.war_between("AAA", "BBB").is_some());
         assert_eq!(
@@ -1763,5 +1990,147 @@ mod tests {
             Money::from(20)
         );
         assert!(world.war_between("AAA", "BBB").is_none());
+    }
+
+    #[test]
+    fn offered_tribute_uses_the_proposers_assets_and_keeps_the_proposers_envoy() {
+        use crate::{BattleScore, Command, EventKind, EventSink, PeaceTerms};
+
+        let mut world = sample();
+        let date = date();
+        let war_id = world.declare_war("AAA", "BBB", date).unwrap();
+        world
+            .war_state
+            .active
+            .get_mut(&war_id)
+            .unwrap()
+            .record_battle(BattleScore::new(
+                1,
+                date,
+                -10_000,
+                "AAA".into(),
+                1_000,
+                BTreeSet::new(),
+            ));
+        world.diplomacy.add_alliance("AAA", "CCC");
+        world
+            .provinces
+            .get_mut(&5)
+            .unwrap()
+            .cores
+            .insert("CCC".into());
+        world
+            .countries
+            .get_mut("AAA")
+            .unwrap()
+            .finances
+            .refund(Money::from(100));
+
+        let view = world
+            .peace_negotiation_sheet(war_id, "AAA", "BBB", true, date)
+            .unwrap();
+        assert_eq!(
+            view.sheet
+                .provinces
+                .iter()
+                .map(|cost| cost.province)
+                .collect::<Vec<_>>(),
+            [1, 5]
+        );
+        assert_eq!(view.annul_alliances, [("CCC".into(), 10_000)]);
+        assert_eq!(view.return_cores, [(5, "CCC".into(), 5_400)]);
+        let terms = PeaceTerms {
+            offer: true,
+            ducats_loans: 1,
+            ..PeaceTerms::default()
+        };
+        let quote = world
+            .quote_peace_order_in_war(war_id, "AAA", "BBB", terms, date)
+            .unwrap();
+        assert_eq!(
+            (
+                quote.score_milli,
+                quote.acceptance_score_milli,
+                quote.cost_milli
+            ),
+            (-10_000, 10_000, 5_000)
+        );
+        assert!(!quote.accepted);
+        let order = |war_id, provinces, annul_alliances, return_cores| Command::NegotiatePeace {
+            war_id,
+            proposer: "AAA".into(),
+            target: "BBB".into(),
+            offer: true,
+            provinces,
+            ducats_loans: 1,
+            annul_alliances,
+            return_cores,
+        };
+        let before =
+            serde_json::to_value(SavedGame::capture(&world, &Simulation::new(date), "AAA"))
+                .unwrap();
+        assert_eq!(
+            world
+                .execute(order(war_id, vec![], vec![], vec![]), date)
+                .unwrap_err()
+                .error_code(),
+            "peace.insufficient_tribute"
+        );
+        assert_eq!(
+            world
+                .execute(order(war_id + 1, vec![1], vec![], vec![]), date)
+                .unwrap_err()
+                .error_code(),
+            "peace.not_at_war"
+        );
+        assert_eq!(
+            world
+                .execute(order(war_id, vec![2], vec![], vec![]), date)
+                .unwrap_err()
+                .error_code(),
+            "peace.not_cession"
+        );
+        assert_eq!(
+            serde_json::to_value(SavedGame::capture(&world, &Simulation::new(date), "AAA"))
+                .unwrap(),
+            before
+        );
+
+        let mut events = EventSink::default();
+        world
+            .execute_with_events(
+                order(war_id, vec![1], vec!["CCC".into()], vec![(5, "CCC".into())]),
+                date,
+                Some(&mut events),
+            )
+            .unwrap();
+        assert_eq!(
+            world.country("AAA").unwrap().finances.treasury(),
+            Money::from(100) - quote.ducats
+        );
+        assert_eq!(
+            world.country("BBB").unwrap().finances.treasury(),
+            quote.ducats
+        );
+        assert_eq!(world.province(1).unwrap().owner.as_deref(), Some("BBB"));
+        assert_eq!(world.province(5).unwrap().owner.as_deref(), Some("CCC"));
+        assert!(!world.diplomacy.allied("AAA", "CCC"));
+        assert!(world.diplomacy.aggressive_expansion_milli("AAA", "BBB") > 0);
+        assert_eq!(world.diplomacy.aggressive_expansion_milli("BBB", "AAA"), 0);
+        assert!(world.war(war_id).is_none());
+        assert!(world.truce_between("AAA", "BBB").unwrap().active_on(date));
+        assert_eq!(
+            world.diplomacy.diplomat_pool("AAA").available_slot(date),
+            Some(1)
+        );
+        assert_eq!(
+            world.diplomacy.diplomat_pool("BBB").available_slot(date),
+            Some(0)
+        );
+        assert!(events.query(0, None, None).any(|event| matches!(
+            &event.kind,
+            EventKind::PeaceSigned { proposer, target, offered: true, .. }
+                if proposer == "AAA" && target == "BBB"
+        )));
     }
 }

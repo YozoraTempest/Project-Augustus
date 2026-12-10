@@ -15,6 +15,10 @@ use augustus_core::{
 #[derive(Debug, Default)]
 pub struct Evolution {
     pub wars: usize,
+    pub alliance_activity: usize,
+    pub multilateral_war_activity: usize,
+    pub separate_peace_activity: usize,
+    pub coalition_activity: usize,
     pub cores_completed: usize,
     pub buildings_completed: usize,
     pub bankruptcies: usize,
@@ -161,6 +165,14 @@ impl HeadlessRun<'_> {
             for event in events.query(0, None, None) {
                 match event.kind.event_type() {
                     EventType::WarDeclared => evolution.wars += 1,
+                    EventType::AllianceFormed | EventType::AllianceBroken => {
+                        evolution.alliance_activity += 1;
+                    }
+                    EventType::WarJoined => evolution.multilateral_war_activity += 1,
+                    EventType::SeparatePeaceSigned => evolution.separate_peace_activity += 1,
+                    EventType::CoalitionJoined | EventType::CoalitionLeft => {
+                        evolution.coalition_activity += 1;
+                    }
                     EventType::CoreCompleted => evolution.cores_completed += 1,
                     EventType::BuildingCompleted => evolution.buildings_completed += 1,
                     EventType::BankruptcyDeclared => evolution.bankruptcies += 1,

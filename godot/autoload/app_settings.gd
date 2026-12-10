@@ -1,17 +1,24 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Node
 
+signal gui_scale_changed
+
 # 显示偏好和 EU4 安装目录共用 user://settings.cfg，不另建文件。
 # 返回主菜单或重新开局不会清除设置。
 const LAUNCHER_SIZE := Vector2i(960, 600)
 # 日常游戏窗口和界面调试都按这个尺寸。没单独保存分辨率时用它，不跟屏幕走。
 const GAME_SIZE := Vector2i(1920, 1080)
+const AUDIO_BUSES := {"master": &"Master", "music": &"Music", "effects": &"Effects"}
+const GUI_SCALE_MIN := 0.8
+const GUI_SCALE_MAX := 1.4
 
 var config_path := "user://settings.cfg"
 var window_mode: Window.Mode = Window.MODE_WINDOWED
 var vsync_enabled := true
 var has_custom_resolution := false
 var game_resolution := Vector2i.ZERO
+var audio_levels := {"master": 100, "music": 100, "effects": 100}
+var gui_scale := 1.0
 var eu4_directory := ""
 var _config_error := OK
 var _game_window_active := false
@@ -23,6 +30,7 @@ func _ready() -> void:
 		push_warning("无法读取设置：" + error_string(error))
 	# 启动器自己决定窗口大小。这里只恢复垂直同步，避免一启动就铺成游戏分辨率。
 	_apply_vsync()
+	_apply_audio()
 
 
 func load_settings() -> Error:
@@ -36,11 +44,15 @@ func load_settings() -> Error:
 	var height := int(config.get_value("display", "height", 0))
 	has_custom_resolution = width > 0 and height > 0
 	game_resolution = Vector2i(width, height) if has_custom_resolution else Vector2i.ZERO
+	for channel: String in AUDIO_BUSES:
+		audio_levels[channel] = clampi(int(config.get_value("audio", channel, 100)), 0, 100)
 	eu4_directory = _normalize_directory(str(config.get_value("game", "eu4_directory", "")))
+	_set_gui_scale(_read_gui_scale(config))
 	return OK
 
 
-func save_and_apply(mode: Window.Mode, enable_vsync: bool, resolution: Vector2i) -> Error:
+func save_and_apply(mode: Window.Mode, enable_vsync: bool, resolution: Vector2i, levels: Dictionary = {},
+		new_gui_scale := 0.0) -> Error:
 	var config := _load_config()
 	if config == null:
 		return _config_error
@@ -50,8 +62,15 @@ func save_and_apply(mode: Window.Mode, enable_vsync: bool, resolution: Vector2i)
 		config.set_value("display", "width", resolution.x)
 		config.set_value("display", "height", resolution.y)
 	else:
-		config.erase_section_key("display", "width")
-		config.erase_section_key("display", "height")
+		for key in ["width", "height"]:
+			if config.has_section_key("display", key):
+				config.erase_section_key("display", key)
+	for channel: String in AUDIO_BUSES:
+		if levels.has(channel):
+			config.set_value("audio", channel, clampi(int(levels[channel]), 0, 100))
+	if new_gui_scale > 0.0:
+		config.set_value("display", "gui_scale", snappedf(clampf(new_gui_scale, GUI_SCALE_MIN, GUI_SCALE_MAX), 0.1))
+	var display_changed := window_mode != mode or vsync_enabled != enable_vsync or game_resolution != resolution
 	var error := config.save(config_path)
 	if error != OK:
 		return error
@@ -60,8 +79,37 @@ func save_and_apply(mode: Window.Mode, enable_vsync: bool, resolution: Vector2i)
 	vsync_enabled = enable_vsync
 	has_custom_resolution = resolution.x > 0 and resolution.y > 0
 	game_resolution = resolution if has_custom_resolution else Vector2i.ZERO
-	apply_game_window(true)
+	for channel: String in AUDIO_BUSES:
+		if levels.has(channel):
+			audio_levels[channel] = int(config.get_value("audio", channel))
+	_apply_audio()
+	if display_changed and _game_window_active:
+		apply_game_window(true)
+	else:
+		_apply_vsync()
+	_set_gui_scale(_read_gui_scale(config))
 	return OK
+
+
+func _read_gui_scale(config: ConfigFile) -> float:
+	return snappedf(clampf(float(config.get_value("display", "gui_scale", 1.0)), GUI_SCALE_MIN, GUI_SCALE_MAX), 0.1)
+
+
+func _set_gui_scale(value: float) -> void:
+	if not is_equal_approx(gui_scale, value):
+		gui_scale = value
+		gui_scale_changed.emit()
+
+
+func _apply_audio() -> void:
+	for channel: String in AUDIO_BUSES:
+		var bus := AudioServer.get_bus_index(AUDIO_BUSES[channel])
+		if bus == -1:
+			AudioServer.add_bus()
+			bus = AudioServer.bus_count - 1
+			AudioServer.set_bus_name(bus, AUDIO_BUSES[channel])
+		AudioServer.set_bus_volume_linear(bus, float(audio_levels[channel]) / 100.0)
+		AudioServer.set_bus_mute(bus, audio_levels[channel] == 0)
 
 
 func set_eu4_directory(path: String) -> Error:

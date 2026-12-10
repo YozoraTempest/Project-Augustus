@@ -1,108 +1,55 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use augustus_core::{
-    GameDate, ModifierBreakdown, ModifierKey, ModifierSource, ModifierValue, Money, World,
+    AcceptanceFactor, DiplomatTask, DiplomaticAction, GameDate, ModifierBreakdown, ModifierKey,
+    ModifierSource, ModifierValue, Money, OpinionModifierKind, World,
 };
-use augustus_eu4::{interface::RichSegment, world::OpeningWorld};
+use augustus_eu4::world::OpeningWorld;
+use godot::prelude::*;
 
-#[derive(Debug)]
-pub(crate) struct TooltipDocument {
-    id: String,
-    title: Vec<RichSegment>,
-    subtitle: Option<Vec<RichSegment>>,
-    blocks: Vec<TooltipBlock>,
-    lockable: bool,
-    subscribe_scope: Option<String>,
+type Localise<'a> = &'a dyn Fn(&str) -> Option<&'a str>;
+
+pub(crate) struct Tooltip {
+    text: String,
+    delayed_text: String,
+    scope: Option<String>,
 }
 
-#[derive(Debug)]
-enum TooltipBlock {
-    Paragraph(Vec<RichSegment>),
-    BreakdownTable {
-        title: &'static str,
-        rows: Vec<ModifierLine>,
-    },
-    Divider,
-    ActionHint(Vec<RichSegment>),
+struct Text<'a> {
+    lines: Vec<String>,
+    loc: Localise<'a>,
 }
 
-#[derive(Debug)]
-struct ModifierLine {
-    source_label: String,
-    delta_text: String,
-    polarity: Polarity,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Polarity {
-    Positive,
-    Negative,
-    Neutral,
-}
-
-impl ModifierLine {
-    fn new(source_label: String, delta_text: String, value: Money) -> Self {
-        let polarity = match value.cmp(&Money::ZERO) {
-            std::cmp::Ordering::Greater => Polarity::Positive,
-            std::cmp::Ordering::Less => Polarity::Negative,
-            std::cmp::Ordering::Equal => Polarity::Neutral,
-        };
+impl<'a> Text<'a> {
+    fn new(loc: Localise<'a>) -> Self {
         Self {
-            source_label,
-            delta_text,
-            polarity,
+            lines: Vec::new(),
+            loc,
         }
     }
 
-    fn amount(label: &str, value: Money) -> Self {
-        Self::new(label.to_owned(), format!("{value:+.3}"), value)
+    fn raw(&self, key: &str, variables: &[(&str, &str)]) -> Option<String> {
+        let mut text = (self.loc)(key)?.to_owned();
+        for (placeholder, value) in variables {
+            text = text.replace(placeholder, value);
+        }
+        Some(text.replace("§W", "§!"))
     }
-}
 
-fn plain(value: impl Into<String>) -> Vec<RichSegment> {
-    vec![RichSegment::Plain(value.into())]
-}
-
-impl TooltipDocument {
-    fn new(id: &str, title: &str, subtitle: Option<String>, scope: Option<String>) -> Self {
-        Self {
-            id: id.to_owned(),
-            title: plain(title),
-            subtitle: subtitle.map(plain),
-            blocks: Vec::new(),
-            lockable: false,
-            subscribe_scope: scope,
+    fn add(&mut self, key: &str, variables: &[(&str, &str)]) {
+        if let Some(text) = self.raw(key, variables) {
+            self.lines.push(text.trim().into());
         }
     }
 
-    fn paragraph(&mut self, text: impl Into<String>) {
-        self.blocks.push(TooltipBlock::Paragraph(plain(text)));
-    }
-
-    fn concept(&mut self, text: &str, id: &str, label: &str) {
-        self.blocks.push(TooltipBlock::Paragraph(vec![
-            RichSegment::Plain(text.to_owned()),
-            RichSegment::ConceptLink {
-                target_id: id.to_owned(),
-                label: label.to_owned(),
-            },
-        ]));
-        self.lockable = true;
-    }
-
-    fn hint(&mut self, text: &str) {
-        self.blocks.push(TooltipBlock::ActionHint(plain(text)));
-    }
-
-    fn breakdown(&mut self, title: &'static str, rows: Vec<ModifierLine>) {
-        if !rows.is_empty() {
-            self.blocks
-                .push(TooltipBlock::BreakdownTable { title, rows });
-            self.lockable = true;
+    fn value(&mut self, key: &str, value: &str) {
+        if let Some(label) = (self.loc)(key) {
+            self.lines
+                .push(format!("{}: {value}", label.trim_end_matches(':')));
         }
     }
 
-    fn modifiers(&mut self, title: &'static str, breakdown: ModifierBreakdown) {
+    fn breakdown(&mut self, key: &str, breakdown: ModifierBreakdown) {
         let lower_is_better = matches!(
             breakdown.key,
             Some(
@@ -114,480 +61,621 @@ impl TooltipDocument {
                     | ModifierKey::MonthlyAutonomyChange
             )
         );
-        let benefit = |delta: Money| if lower_is_better { -delta } else { delta };
-        self.breakdown(
-            title,
-            breakdown
-                .entries
-                .into_iter()
-                .map(|entry| {
-                    let source_label = match entry.source {
-                        ModifierSource::BaseRule => "基础规则".into(),
-                        ModifierSource::Building { id } => id,
-                        ModifierSource::Stability { level } => format!("稳定度 {level:+}"),
-                        ModifierSource::LocalAutonomy { permille } => {
-                            format!("地方自治度 {}%", Money::new(i64::from(permille), 1))
-                        }
-                        ModifierSource::Overextension { permille } => {
-                            format!("过度扩张 {}%", Money::new(i64::from(permille), 1))
-                        }
-                        ModifierSource::NonCorePenalty => "非核心省份".into(),
-                        ModifierSource::AutonomyChange => "自治度调整".into(),
-                        ModifierSource::ArmyMaintenance { permille } => {
-                            format!("陆军维护 {}%", Money::new(i64::from(permille), 1))
-                        }
-                        ModifierSource::Bankruptcy => "破产".into(),
-                        ModifierSource::Monument { province } => format!("省份 {province} 的奇观"),
-                        ModifierSource::PeaceStatus => "和平".into(),
-                        ModifierSource::WarStatus => "战争".into(),
-                    };
-                    match entry.value {
-                        ModifierValue::Flat(value) => {
-                            ModifierLine::new(source_label, format!("{value:+.3}"), benefit(value))
-                        }
-                        ModifierValue::Permille(value) => ModifierLine::new(
-                            source_label,
-                            format!("{:+}%", Money::new(value, 1)),
-                            benefit(Money::from(value)),
-                        ),
-                    }
-                })
-                .collect(),
-        );
+        if !breakdown.entries.is_empty() && !key.is_empty() {
+            self.add(key, &[]);
+        }
+        for entry in breakdown.entries {
+            let (source, level) = match entry.source {
+                ModifierSource::BaseRule => ("base_values".into(), String::new()),
+                ModifierSource::Building { id }
+                | ModifierSource::NationalTraditions { id }
+                | ModifierSource::GovernmentReform { id }
+                | ModifierSource::Religion { id } => (id, String::new()),
+                ModifierSource::Stability { level } => ("stability".into(), format!(" {level:+}")),
+                ModifierSource::Technology { branch, level } => (
+                    ["adm_tech", "dip_tech", "mil_tech"][branch].into(),
+                    format!(" {level}"),
+                ),
+                ModifierSource::LocalAutonomy { permille } => (
+                    "local_autonomy".into(),
+                    format!(" {}%", Money::new(i64::from(permille), 1)),
+                ),
+                ModifierSource::Overextension { permille } => (
+                    "GOVSC_OVEREXTENSION".into(),
+                    format!(" {}%", Money::new(i64::from(permille), 1)),
+                ),
+                ModifierSource::NonCorePenalty => ("non_core".into(), String::new()),
+                ModifierSource::AutonomyChange => ("LOCAL_AUTONOMY_MOD".into(), String::new()),
+                ModifierSource::ArmyMaintenance { permille } => (
+                    "EXPENSEAM".into(),
+                    format!(" {}%", Money::new(i64::from(permille), 1)),
+                ),
+                ModifierSource::Bankruptcy => ("bankruptcy".into(), String::new()),
+                ModifierSource::Monument { province } => {
+                    ("GREAT_PROJECT_OUTLINER".into(), format!(" {province}"))
+                }
+                ModifierSource::PeaceStatus => ("IS_ATPEACE".into(), String::new()),
+                ModifierSource::WarStatus => ("IS_ATWAR".into(), String::new()),
+            };
+            let Some(source) = (self.loc)(&source) else {
+                continue;
+            };
+            let (value, formatted) = match entry.value {
+                ModifierValue::Flat(value) => (value, format!("{value:+.3}")),
+                ModifierValue::Permille(value) => {
+                    (Money::from(value), format!("{:+}%", Money::new(value, 1)))
+                }
+            };
+            let benefit = if lower_is_better { -value } else { value };
+            self.lines.push(format!(
+                "  {}{level}: {}",
+                source.trim_end_matches(':'),
+                colored(benefit, &formatted)
+            ));
+        }
     }
+
+    fn done(self, scope: Option<String>) -> Tooltip {
+        Tooltip {
+            text: self.lines.join("\n"),
+            delayed_text: String::new(),
+            scope,
+        }
+    }
+}
+
+fn colored(value: Money, formatted: &str) -> String {
+    let color = if value > Money::ZERO {
+        'G'
+    } else if value < Money::ZERO {
+        'R'
+    } else {
+        'Y'
+    };
+    format!("§{color}{formatted}§!")
+}
+
+fn cash(value: Money) -> String {
+    format!("{}¤", colored(value, &format!("{value:+.2}")))
 }
 
 pub(crate) fn get_tooltip(
     id: &str,
-    world: Option<&World>,
+    opening: &OpeningWorld,
     country: Option<&str>,
     province: Option<u32>,
+    observer: Option<&str>,
     date: GameDate,
-) -> Option<TooltipDocument> {
-    if let Some(concept) = id
-        .strip_prefix("concept:")
-        .or_else(|| id.strip_prefix("concept."))
-    {
-        return concept_document(id, concept);
+) -> Option<Tooltip> {
+    let loc = |key: &str| opening.loaded_text(key);
+    let text = Text::new(&loc);
+    let world = opening.state();
+    if id.starts_with("finance.") {
+        finance_tooltip(text, id, world, country?, date)
+    } else if id.starts_with("diplomacy.") {
+        diplomacy_tooltip(
+            text,
+            id,
+            world,
+            country?,
+            observer.or(country)?,
+            date,
+            &|tag| opening.display_name(tag),
+        )
+    } else if id.starts_with("country.") {
+        country_tooltip(text, id, world, country?)
+    } else if id.starts_with("province.") {
+        province_tooltip(text, id, opening, province?, date)
+    } else {
+        None
     }
-    let world = world?;
+}
+
+fn diplomacy_tooltip(
+    mut text: Text<'_>,
+    id: &str,
+    world: &World,
+    target: &str,
+    observer: &str,
+    date: GameDate,
+    name: &dyn Fn(&str) -> String,
+) -> Option<Tooltip> {
+    let target_country = world.country(target)?;
+    let diplomacy = world.diplomacy();
+    let loc = text.loc;
+    let label = |key: &str, fallback: &str| loc(key).unwrap_or(fallback).to_owned();
+    let mut value = |source: &str, amount: Money| {
+        text.lines.push(format!(
+            "{source}: {}",
+            colored(amount, &format!("{amount:+.3}"))
+        ));
+    };
     match id {
-        "finance.treasury"
-        | "finance.balance"
-        | "finance.balance_breakdown"
-        | "finance.loan"
-        | "finance.bankruptcy" => finance_tooltip(id, world, country?, date),
-        "country.manpower" | "country.power.adm" | "country.power.dip" | "country.power.mil"
-        | "country.stability" => country_tooltip(id, world, country?),
-        "province.production" | "province.autonomy" | "province.coring" => {
-            province_tooltip(id, world, province?, date)
+        "diplomacy.opinion" => {
+            let observer_country = world.country(observer)?;
+            let score = Money::new(i64::from(world.opinion_milli(observer, target)?), 3);
+            value(&format!("{} → {}", name(observer), name(target)), score);
+            if observer_country.religion.is_some() && target_country.religion.is_some() {
+                if observer_country.religion == target_country.religion {
+                    value(&label("same_religion", "同宗教"), Money::new(25, 0));
+                } else {
+                    value(&label("different_religion", "不同宗教"), Money::new(-10, 0));
+                }
+            }
+            if diplomacy.allied(observer, target) {
+                value(&label("ALLIANCE", "同盟"), Money::new(50, 0));
+            }
+            if diplomacy.subject_pair(observer, target) {
+                value(&label("SUBJECT", "附庸关系"), Money::new(50, 0));
+            }
+            if world.at_war(observer, target) {
+                value(&label("IS_ATWAR", "交战中"), Money::new(-200, 0));
+            }
+            for modifier in diplomacy.opinion_modifiers(observer, target) {
+                let source = match modifier.kind {
+                    OpinionModifierKind::ImprovedRelations => {
+                        label("improved_relation", "改善关系")
+                    }
+                    OpinionModifierKind::DishonoredCall => label("dishonored_alliance", "拒绝参战"),
+                    OpinionModifierKind::Insulted => label("insulted", "受到侮辱"),
+                    OpinionModifierKind::ScornfullyInsulted => label("scornfully_insulted", "受到轻蔑侮辱"),
+                    OpinionModifierKind::AggressiveExpansion => {
+                        label("aggressive_expansion", "侵略扩张")
+                    }
+                };
+                value(&source, Money::new(i64::from(modifier.value_milli), 3));
+            }
         }
-        _ => None,
+        "diplomacy.acceptance" => {
+            world.country(observer)?;
+            let quote = world.quote_diplomatic_action(
+                observer,
+                target,
+                DiplomaticAction::OfferAlliance,
+                date,
+            );
+            let outcome = if quote.accepted { "接受" } else { "拒绝" };
+            value(&format!("外交接受度 · {outcome}"), Money::from(quote.score));
+            for reason in quote.reasons {
+                let source = match reason.factor {
+                    AcceptanceFactor::Base => label("base_values", "基础值"),
+                    AcceptanceFactor::Opinion => label("OPINION", "好感度"),
+                    AcceptanceFactor::SameReligion => label("same_religion", "同宗教"),
+                    AcceptanceFactor::ExistingAlliances => label("ALLIANCE", "现有同盟"),
+                    AcceptanceFactor::TargetAtWar | AcceptanceFactor::AtWar => {
+                        label("IS_ATWAR", "交战中")
+                    }
+                    AcceptanceFactor::RelativeArmyStrength => "相对陆军实力".to_owned(),
+                    AcceptanceFactor::AlliedOrSubject => "同盟或附庸关系".to_owned(),
+                };
+                value(&source, Money::from(reason.score));
+            }
+            if !quote.allowed {
+                text.lines.push("当前不能提出结盟。".to_owned());
+            }
+        }
+        "diplomacy.ae" => {
+            world.country(observer)?;
+            let ae = diplomacy.aggressive_expansion_milli(observer, target);
+            let heading = label("aggressive_expansion", "侵略扩张");
+            value(
+                &format!("{heading} · {} → {}", name(observer), name(target)),
+                Money::new(-i64::from(ae), 3),
+            );
+            text.lines.push(if ae >= 50_000 {
+                "侵略扩张已达到包围网风险阈值。".to_owned()
+            } else {
+                "侵略扩张尚未达到包围网风险阈值。".to_owned()
+            });
+            if let Some(members) = diplomacy.coalition_members(target) {
+                text.lines
+                    .push(format!("当前包围网成员：{}", members.len()));
+            }
+        }
+        "diplomacy.diplomats" => {
+            let pool = diplomacy.diplomat_pool(target);
+            let available = pool.tasks().iter().filter(|task| {
+                matches!(task, DiplomatTask::Idle)
+                    || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
+            }).count();
+            text.lines
+                .push(format!("可用外交官：{available} / {}", pool.tasks().len()));
+            for task in pool.tasks() {
+                let line = match task {
+                    DiplomatTask::Idle => "空闲".to_owned(),
+                    DiplomatTask::Returning { arrives_on } if *arrives_on <= date => {
+                        "空闲".to_owned()
+                    }
+                    DiplomatTask::Returning { arrives_on } => format!("返程，{arrives_on} 抵达"),
+                    DiplomatTask::ImprovingRelations { target } => {
+                        format!("改善与 {} 的关系", name(target))
+                    }
+                    DiplomatTask::FabricatingClaim {
+                        target_country,
+                        completes_on,
+                        ..
+                    } => {
+                        format!("对 {} 制造宣称，{completes_on} 完成", name(target_country))
+                    }
+                };
+                text.lines.push(line);
+            }
+        }
+        _ => return None,
     }
+    Some(text.done(Some(format!("country:{target}"))))
+}
+
+fn finance_tooltip(
+    mut text: Text,
+    id: &str,
+    world: &World,
+    tag: &str,
+    date: GameDate,
+) -> Option<Tooltip> {
+    let finances = &world.country(tag)?.finances;
+    let scope = Some(format!("country:{tag}"));
+    if id == "finance.treasury" {
+        let amount = format!("{:.2}", finances.treasury());
+        let have = text
+            .raw("YOU_HAVE_CASH", &[("$CURRENT$", &amount)])
+            .unwrap_or_default();
+        let mut details = Text::new(text.loc);
+        if let Some(last) = finances.last_settlement() {
+            text.add(
+                "CASH_IRO",
+                &[
+                    ("$YOU_HAVE$", &have),
+                    ("$MONTHLY$", &format!("{:+.2}", last.balance())),
+                ],
+            );
+            details.add("CASH_DRO", &[]);
+            for (key, value) in [
+                ("INCOMETAX", last.tax),
+                ("INCOMEPROD", last.production),
+                ("INCOMEVASSAL", last.vassal_income),
+                ("EXPENSEAM", -last.army_maintenance),
+                ("EXPENSEFORTM", -last.fort_maintenance),
+                ("EXPENSEINTEREST", -last.loan_interest),
+                ("EXPENSEDIPLOMATIC", -last.vassal_fee),
+            ] {
+                if !value.is_zero() {
+                    details.value(key, &cash(value));
+                }
+            }
+        } else {
+            if let Some(heading) = (text.loc)("CASH_IRO").and_then(|source| source.lines().next()) {
+                text.lines.push(heading.to_owned());
+            }
+            text.lines.push(have);
+            if let Some(description) = details.raw("CASH_DRO", &[]) {
+                details.lines.push(
+                    description
+                        .split("\n\n")
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .into(),
+                );
+            }
+        }
+        let mut tooltip = text.done(scope);
+        tooltip.delayed_text = details.lines.join("\n");
+        return Some(tooltip);
+    }
+    let budget = world.country_monthly_budget(tag)?;
+    let bankrupt_until = finances.bankrupt_until().filter(|&until| date < until);
+    match id {
+        "finance.balance" => {
+            text.add("CV_BALANCE", &[("$VAL$", &cash(budget.balance()))]);
+            for (key, value) in [
+                ("INCOMETAX", budget.tax),
+                ("INCOMEPROD", budget.production),
+                ("INCOMEVASSAL", budget.vassal_income),
+                ("EXPENSEAM", -budget.army_maintenance),
+                ("EXPENSEFORTM", -budget.fort_maintenance),
+                ("EXPENSEINTEREST", -budget.loan_interest),
+                ("EXPENSEDIPLOMATIC", -budget.vassal_fee),
+            ] {
+                text.value(key, &cash(value));
+            }
+            text.breakdown(
+                "GLOBAL_TAX_MODIFIER",
+                world.country_modifier_breakdown(tag, ModifierKey::GlobalTaxModifier)?,
+            );
+            text.breakdown(
+                "PRODUCTION_EFFICIENCY",
+                world.country_modifier_breakdown(tag, ModifierKey::ProductionEfficiency)?,
+            );
+        }
+        "finance.income" | "finance.expenses" => {
+            let (key, value) = if id == "finance.income" {
+                ("CV_INCOMES_TOTAL_DESC", budget.total_income())
+            } else {
+                ("CV_EXPENSES_TOTAL_DESC", budget.total_expense())
+            };
+            text.add(key, &[("$VAL$", &format!("{value:.2}¤"))]);
+        }
+        "finance.loan" => {
+            text.add(
+                "CV_TAKE_LOAN",
+                &[("$AMOUNT$", &format!("{:.2}", world.country_loan_size(tag)?))],
+            );
+            text.value(
+                "INCOMELOAN",
+                &format!(
+                    "{} / {}",
+                    finances.loans().len(),
+                    world.country_loan_limit(tag)?
+                ),
+            );
+            text.add(
+                "TIME_MONTHS",
+                &[(
+                    "$MONTHS|Y$",
+                    &format!("§Y{}§!", world.economy_rules().loan_months),
+                )],
+            );
+            text.breakdown(
+                "LOAN_INTEREST_DESCRIPTION",
+                world.country_modifier_breakdown(tag, ModifierKey::InterestRate)?,
+            );
+        }
+        "finance.repay_loan" => {
+            text.add(
+                "CV_REPAY_LOAN_TITLE",
+                &[("$VAL$", &finances.loans().len().to_string())],
+            );
+            text.add(
+                if finances.loans().is_empty() {
+                    "CV_ECONOMY_LOAN_NOREPAY_BUTTON_DESC"
+                } else {
+                    "CV_ECONOMY_LOAN_REPAY_BUTTON_DESC"
+                },
+                &[],
+            );
+        }
+        "finance.bankruptcy" => {
+            text.add("DOMESTIC_GO_BANKRUPT", &[]);
+            if let Some(until) = bankrupt_until {
+                text.add("BANKRUPT_UNTIL", &[("$DATE$", &until.to_string())]);
+                text.breakdown(
+                    "LAND_MORALE",
+                    world.country_modifier_breakdown(tag, ModifierKey::LandMoraleModifier)?,
+                );
+            } else {
+                text.add(
+                    if finances.loans().is_empty() {
+                        "VOLUNTEER_BANKRUPT_NO_LOANS"
+                    } else {
+                        "VOLUNTEER_BANKRUPT"
+                    },
+                    &[],
+                );
+            }
+        }
+        _ => return None,
+    }
+    Some(text.done(scope))
+}
+
+fn country_tooltip(mut text: Text, id: &str, world: &World, tag: &str) -> Option<Tooltip> {
+    let country = world.country(tag)?;
+    match id {
+        "country.manpower" => {
+            let summary = world.country_manpower(tag)?;
+            if let Some(body) = text.raw(
+                "MANPOWER_IRO",
+                &[
+                    ("$MAX$", &summary.capacity.to_string()),
+                    ("$YEARLY$", &summary.monthly_recovery.to_string()),
+                ],
+            ) {
+                text.lines.push(
+                    body.lines()
+                        .take_while(|line| !line.contains("$NEED$") && !line.contains("$USED$"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+            }
+            text.breakdown(
+                "MANPOWER_SPEED_TT",
+                world.country_modifier_breakdown(tag, ModifierKey::GlobalManpowerModifier)?,
+            );
+        }
+        "country.stability" | "country.boost_stability" => {
+            let power = &country.monarch_power;
+            text.add(
+                "STABILITY_VAL",
+                &[(
+                    "$VAL|0+=$",
+                    &colored(
+                        Money::from(i64::from(country.stability)),
+                        &format!("{:+}", country.stability),
+                    ),
+                )],
+            );
+            if id == "country.boost_stability" {
+                if let Ok(cost) = world.quote_stability(tag) {
+                    text.add(
+                        if power.adm < cost {
+                            "STABILITY_BOOST_NOPOWER"
+                        } else {
+                            "STABILITY_BOOST_SPEND"
+                        },
+                        &[
+                            ("$POWER_COST$", &cost.to_string()),
+                            ("$POWER_AVAILABLE$", &power.adm.to_string()),
+                        ],
+                    );
+                } else {
+                    text.add("STABILITY_BOOST_MAXED", &[]);
+                }
+            } else {
+                text.add("STAB_DRO", &[]);
+            }
+            text.add("STAB_CURRENT_EFFECTS", &[]);
+            text.breakdown(
+                "GLOBAL_TAX_MODIFIER",
+                world.country_modifier_breakdown(tag, ModifierKey::GlobalTaxModifier)?,
+            );
+            text.breakdown(
+                "BASE_UNREST",
+                world.country_modifier_breakdown(tag, ModifierKey::GlobalUnrest)?,
+            );
+        }
+        "country.power.adm" | "country.power.dip" | "country.power.mil" => {
+            let power = &country.monarch_power;
+            let ruler = country.monarch.as_ref();
+            let (name, points, skill, icon) = match id {
+                "country.power.adm" => ("ADM_POWER", power.adm, ruler.map(|r| r.adm), "£adm£"),
+                "country.power.dip" => ("DIP_POWER", power.dip, ruler.map(|r| r.dip), "£dip£"),
+                _ => ("MIL_POWER", power.mil, ruler.map(|r| r.mil), "£mil£"),
+            };
+            let rules = world.politics_rules();
+            let base = rules.base_monthly_power;
+            let skill = skill.unwrap_or(rules.fallback_ruler_skill);
+            text.value(name, &format!("§Y{points}§! / {} {icon}", power.cap));
+            let reason = format!(
+                "{}: §G+{base}§!\n{icon}: §G+{skill}§!",
+                (text.loc)("base_values").unwrap_or_default()
+            );
+            text.add(
+                "AND_MONTHLY_THE_FOLLOWING",
+                &[
+                    ("$VAL|Y1$", &format!("§G+{}§!", base.saturating_add(skill))),
+                    ("$DESC$", &reason),
+                ],
+            );
+        }
+        _ => return None,
+    }
+    Some(text.done(Some(format!("country:{tag}"))))
+}
+
+fn province_tooltip(
+    mut text: Text,
+    id: &str,
+    opening: &OpeningWorld,
+    province_id: u32,
+    date: GameDate,
+) -> Option<Tooltip> {
+    let world = opening.state();
+    let province = world.province(province_id)?;
+    if !world.is_active_land(province_id) {
+        return None;
+    }
+    let modifier = |key| world.province_modifier_breakdown(province_id, key);
+    match id {
+        "province.production" => {
+            let amount = world.province_monthly_production(province_id)?;
+            text.value("INCOMEPROD", &format!("§G{amount:.3}§!¤"));
+            text.add(
+                "PROV_PRODUCTION_DESCR",
+                &[(
+                    "$YEARLY|Y2$",
+                    &format!("§Y{:.2}§!", amount * Money::from(12)),
+                )],
+            );
+            text.breakdown(
+                "LOCAL_PRODUCTION_EFFICIENCY",
+                modifier(ModifierKey::LocalProductionEfficiency)?,
+            );
+            text.breakdown(
+                "PRODUCTION_EFFICIENCY",
+                modifier(ModifierKey::ProductionEfficiency)?,
+            );
+            text.breakdown(
+                "local_autonomy",
+                modifier(ModifierKey::LocalAutonomyEffect)?,
+            );
+        }
+        "province.autonomy" => {
+            let value = world.province_effective_autonomy_milli(province_id)?;
+            text.value(
+                "local_autonomy",
+                &format!("§Y{}%§!", Money::new(i64::from(value), 3)),
+            );
+            text.add("PROVINCE_LOCAL_AUTONOMY_DESC", &[]);
+            text.breakdown("", modifier(ModifierKey::LocalAutonomyEffect)?);
+            text.breakdown(
+                "LOCAL_AUTONOMY_MOD",
+                modifier(ModifierKey::MonthlyAutonomyChange)?,
+            );
+        }
+        "province.coring" => {
+            text.add("CV_BUILD_CORE", &[]);
+            if let Some(project) = &province.coring {
+                text.add(
+                    "FINISHED_ON",
+                    &[("$DATE$", &project.task.completes_on.to_string())],
+                );
+            }
+            if let Some(project) = province.coring.clone().or_else(|| {
+                world
+                    .quote_coring(province.owner.as_deref()?, province_id, date)
+                    .ok()
+            }) {
+                text.add(
+                    "TOTAL_CORE_POWER_COST",
+                    &[("$VALUE|Y$", &format!("§Y{}§!", project.paid_adm))],
+                );
+                text.breakdown("", modifier(ModifierKey::CoreCreationCost)?);
+            }
+        }
+        _ => return None,
+    }
+    Some(text.done(Some(format!("province:{province_id}"))))
 }
 
 pub(crate) fn debug_province_tooltip(
     opening: &OpeningWorld,
     id: u32,
     date: GameDate,
-) -> Option<TooltipDocument> {
+) -> Option<Tooltip> {
     let world = opening.state();
     let province = world.province(id)?;
-    let title = format!("#{id} {} ({:?})", opening.province_name(id), province.kind);
-    let mut doc = TooltipDocument::new("debug.province", &title, None, None);
+    let loc = |key: &str| opening.loaded_text(key);
+    let mut text = Text::new(&loc);
     let development = &province.development;
     let points = |value: Option<u32>| value.map_or_else(|| "—".into(), |n| n.to_string());
-    doc.paragraph(format!(
-        "Owner: {} · Controller: {}\nDevelopment: {}/{}/{}\nFort {} · Garrison {}/{}",
-        province.owner.as_deref().unwrap_or("—"),
-        province.controller.as_deref().unwrap_or("—"),
-        points(development.tax),
-        points(development.production),
-        points(development.manpower),
-        world.province_fort_level(id),
-        world.province_garrison(id).unwrap_or_default(),
-        world.province_garrison_cap(id),
+    text.lines.push(format!(
+        "§Y#{id} {} ({:?})§!\nOwner: {} · Controller: {}\nDevelopment: {}/{}/{}\nFort {} · Garrison {}/{}",
+        opening.province_name(id), province.kind,
+        province.owner.as_deref().unwrap_or("—"), province.controller.as_deref().unwrap_or("—"),
+        points(development.tax), points(development.production), points(development.manpower),
+        world.province_fort_level(id), world.province_garrison(id).unwrap_or_default(), world.province_garrison_cap(id),
     ));
     if world.is_active_land(id) {
         if let Some(autonomy) = world.province_effective_autonomy_milli(id) {
-            doc.paragraph(format!("Autonomy: {}%", Money::new(i64::from(autonomy), 3)));
+            text.value(
+                "local_autonomy",
+                &format!("{}%", Money::new(i64::from(autonomy), 3)),
+            );
         }
         if let Some(breakdown) = world.province_unrest_breakdown(id, date) {
-            doc.modifiers("Unrest", breakdown);
+            text.breakdown("BASE_UNREST", breakdown);
         }
-        doc.modifiers(
-            "Autonomy effects",
+        text.breakdown(
+            "local_autonomy",
             world.province_modifier_breakdown(id, ModifierKey::LocalAutonomyEffect)?,
         );
-        doc.concept("See also ", "concept:autonomy", "local autonomy");
     }
-    Some(doc)
+    Some(text.done(None))
 }
 
-fn finance_tooltip(id: &str, world: &World, tag: &str, date: GameDate) -> Option<TooltipDocument> {
-    let country = world.country(tag)?;
-    let finances = &country.finances;
-    let (title, subtitle) = match id {
-        "finance.treasury" => ("国库", format!("{:.3} 杜卡特", finances.treasury())),
-        "finance.balance" | "finance.balance_breakdown" => (
-            "月度收支",
-            format!(
-                "{:+.3} 杜卡特",
-                world.country_monthly_budget(tag)?.balance()
-            ),
-        ),
-        "finance.loan" => (
-            "贷款",
-            format!(
-                "{} / {} 笔",
-                finances.loans().len(),
-                world.country_loan_limit(tag)?
-            ),
-        ),
-        "finance.bankruptcy" => (
-            "破产",
-            finances
-                .bankrupt_until()
-                .filter(|&until| date < until)
-                .map_or_else(
-                    || "未处于破产状态".into(),
-                    |until| format!("持续至 {until}"),
-                ),
-        ),
-        _ => unreachable!(),
+pub(crate) fn document(tooltip: Option<Tooltip>) -> VarDictionary {
+    let Some(tooltip) = tooltip else {
+        return VarDictionary::new();
     };
-    let mut doc = TooltipDocument::new(id, title, Some(subtitle), Some(format!("country:{tag}")));
-    match id {
-        "finance.treasury" | "finance.balance" | "finance.balance_breakdown" => {
-            if id == "finance.treasury"
-                && let Some(last) = finances.last_settlement()
-            {
-                doc.paragraph(format!(
-                    "最近月结：{}.{}（{} 结算）",
-                    last.month.year(),
-                    last.month.month(),
-                    last.settled_on
-                ));
-                doc.breakdown(
-                    "实际收支",
-                    vec![
-                        ModifierLine::amount("税收", last.tax),
-                        ModifierLine::amount("基础陆军维护", -last.base_maintenance()),
-                        ModifierLine::amount("超额陆军维护", -last.excess_maintenance),
-                        ModifierLine::amount("净收支", last.balance()),
-                    ],
-                );
-            }
-            let budget = world.country_monthly_budget(tag)?;
-            doc.breakdown(
-                "月度预算",
-                vec![
-                    ModifierLine::amount("税收", budget.tax),
-                    ModifierLine::amount("生产", budget.production),
-                    ModifierLine::amount("要塞维护", -budget.fort_maintenance),
-                    ModifierLine::amount("陆军维护", -budget.army_maintenance),
-                    ModifierLine::amount("贷款利息", -budget.loan_interest),
-                ],
-            );
-            doc.modifiers(
-                "国家税收修正",
-                world.country_modifier_breakdown(tag, ModifierKey::GlobalTaxModifier)?,
-            );
-            doc.modifiers(
-                "国家生产效率修正",
-                world.country_modifier_breakdown(tag, ModifierKey::ProductionEfficiency)?,
-            );
-            doc.concept(
-                "下一次月初按当时的预算结算。了解",
-                "concept:monthly_balance",
-                "月度收支",
-            );
-        }
-        "finance.loan" => {
-            doc.paragraph(format!(
-                "每笔新贷款本金为 {:.3} 杜卡特，期限为 {} 个月。",
-                world.country_loan_size(tag)?,
-                world.economy_rules().loan_months
-            ));
-            doc.modifiers(
-                "利率修正",
-                world.country_modifier_breakdown(tag, ModifierKey::InterestRate)?,
-            );
-            doc.concept("余额不足时可能需要续借。了解", "concept:interest", "利息");
-            doc.hint("可以在经济面板提前偿还贷款。");
-        }
-        "finance.bankruptcy" => {
-            doc.concept(
-                "破产将清理债务、降低稳定度并取消国内项目。了解",
-                "concept:bankruptcy",
-                "破产",
-            );
-            doc.modifiers(
-                "陆军士气修正",
-                world.country_modifier_breakdown(tag, ModifierKey::LandMoraleModifier)?,
-            );
-        }
-        _ => unreachable!(),
-    }
-    Some(doc)
-}
-
-fn country_tooltip(id: &str, world: &World, tag: &str) -> Option<TooltipDocument> {
-    let country = world.country(tag)?;
-    let (title, subtitle) = match id {
-        "country.manpower" => {
-            let summary = world.country_manpower(tag)?;
-            (
-                "人力",
-                format!(
-                    "{} / {}（每月 +{}）",
-                    summary.available, summary.capacity, summary.monthly_recovery
-                ),
-            )
-        }
-        "country.stability" => ("稳定度", format!("{:+}", country.stability)),
-        _ => {
-            let power = &country.monarch_power;
-            let (title, points, skill) = match id {
-                "country.power.adm" => (
-                    "行政点数",
-                    power.adm,
-                    country.monarch.as_ref().map(|ruler| ruler.adm),
-                ),
-                "country.power.dip" => (
-                    "外交点数",
-                    power.dip,
-                    country.monarch.as_ref().map(|ruler| ruler.dip),
-                ),
-                "country.power.mil" => (
-                    "军事点数",
-                    power.mil,
-                    country.monarch.as_ref().map(|ruler| ruler.mil),
-                ),
-                _ => unreachable!(),
-            };
-            let rules = world.politics_rules();
-            let gain = rules
-                .base_monthly_power
-                .saturating_add(skill.unwrap_or(rules.fallback_ruler_skill));
-            (title, format!("{points} / {}（每月 +{gain}）", power.cap))
-        }
+    let mut document = vdict! {
+        "text" => tooltip.text.as_str(),
+        "subscribe_scope" => &tooltip.scope.map_or_else(Variant::nil, |scope| GString::from(scope.as_str()).to_variant()),
     };
-    let mut doc = TooltipDocument::new(id, title, Some(subtitle), Some(format!("country:{tag}")));
-    match id {
-        "country.manpower" => {
-            doc.concept("招募和补员消耗人力。了解", "concept:manpower", "人力");
-            doc.modifiers(
-                "国家人力修正",
-                world.country_modifier_breakdown(tag, ModifierKey::GlobalManpowerModifier)?,
-            );
-        }
-        "country.stability" => {
-            doc.modifiers(
-                "国家税收修正",
-                world.country_modifier_breakdown(tag, ModifierKey::GlobalTaxModifier)?,
-            );
-            doc.modifiers(
-                "全国叛乱度修正",
-                world.country_modifier_breakdown(tag, ModifierKey::GlobalUnrest)?,
-            );
-            if let Ok(cost) = world.quote_stability(tag) {
-                doc.paragraph(format!("提升一级需要 {cost} 行政点数。"));
-            }
-            doc.concept("了解", "concept:stability", "稳定度");
-            doc.hint("可在内政面板提升稳定度。");
-        }
-        _ => doc.concept(
-            "每月获得基础点数及君主能力所提供的点数。了解",
-            "concept:monarch_power",
-            "君主点数",
-        ),
+    if !tooltip.delayed_text.is_empty() {
+        document.set("delayed_text", tooltip.delayed_text.as_str());
     }
-    Some(doc)
-}
-
-fn province_tooltip(
-    id: &str,
-    world: &World,
-    province_id: u32,
-    date: GameDate,
-) -> Option<TooltipDocument> {
-    let province = world.province(province_id)?;
-    if !world.is_active_land(province_id) {
-        return None;
-    }
-    let (title, subtitle) = match id {
-        "province.production" => (
-            "生产收入",
-            world
-                .province_monthly_production(province_id)
-                .map(|money| format!("{money:.3} 杜卡特 / 月")),
-        ),
-        "province.autonomy" => (
-            "地方自治度",
-            world
-                .province_effective_autonomy_milli(province_id)
-                .map(|value| format!("{}%", Money::new(i64::from(value), 3))),
-        ),
-        "province.coring" => (
-            "核心化",
-            province
-                .coring
-                .as_ref()
-                .map(|project| format!("预计完成于 {}", project.task.completes_on)),
-        ),
-        _ => unreachable!(),
-    };
-    let mut doc =
-        TooltipDocument::new(id, title, subtitle, Some(format!("province:{province_id}")));
-    match id {
-        "province.production" => {
-            doc.modifiers(
-                "地方生产效率",
-                world.province_modifier_breakdown(
-                    province_id,
-                    ModifierKey::LocalProductionEfficiency,
-                )?,
-            );
-            doc.modifiers(
-                "国家生产效率",
-                world
-                    .province_modifier_breakdown(province_id, ModifierKey::ProductionEfficiency)?,
-            );
-            doc.modifiers(
-                "自治度影响",
-                world.province_modifier_breakdown(province_id, ModifierKey::LocalAutonomyEffect)?,
-            );
-            doc.concept(
-                "生产收入取决于商品价格、生产发展度和",
-                "concept:autonomy",
-                "地方自治度",
-            );
-        }
-        "province.autonomy" => {
-            doc.modifiers(
-                "自治度影响",
-                world.province_modifier_breakdown(province_id, ModifierKey::LocalAutonomyEffect)?,
-            );
-            doc.modifiers(
-                "月度自治度变化",
-                world
-                    .province_modifier_breakdown(province_id, ModifierKey::MonthlyAutonomyChange)?,
-            );
-            doc.blocks.push(TooltipBlock::Divider);
-            doc.concept(
-                "自治度会影响该省的税收、生产和人力。了解",
-                "concept:autonomy",
-                "地方自治度",
-            );
-            doc.hint("可在省份内政面板调整自治度。");
-        }
-        "province.coring" => {
-            let project = province.coring.clone().or_else(|| {
-                world
-                    .quote_coring(province.owner.as_deref()?, province_id, date)
-                    .ok()
-            });
-            if let Some(project) = project {
-                doc.paragraph(format!("核心化花费 {} 行政点数。", project.paid_adm));
-            }
-            doc.modifiers(
-                "核心化花费修正",
-                world.province_modifier_breakdown(province_id, ModifierKey::CoreCreationCost)?,
-            );
-            doc.concept("非核心省份会增加过度扩张。了解", "concept:core", "核心省份");
-            doc.hint("控制该省时可在省份内政面板开始核心化。");
-        }
-        _ => unreachable!(),
-    }
-    Some(doc)
-}
-
-fn concept_document(id: &str, concept: &str) -> Option<TooltipDocument> {
-    let (title, explanation) = match concept {
-        "treasury" => (
-            "国库",
-            "国库存放国家可用的杜卡特。收入增加国库，支出和偿还贷款减少国库。",
-        ),
-        "monthly_balance" => (
-            "月度收支",
-            "月度净收入为税收与生产收入扣除军队、要塞及贷款利息。",
-        ),
-        "interest" => ("利息", "未偿还贷款按月收取利息，到期时需要偿还本金。"),
-        "loan" => ("贷款", "向国库借入一笔杜卡特，需偿还本金并支付利息。"),
-        "bankruptcy" => (
-            "破产",
-            "无法继续借款弥补负债时可能触发破产。破产期间国家能力受损。",
-        ),
-        "manpower" => ("人力", "人力储备会恢复，可用于招募并补充受损团的兵员。"),
-        "monarch_power" => (
-            "君主点数",
-            "行政、外交和军事点数分别积累，受到储存上限约束。",
-        ),
-        "stability" => ("稳定度", "稳定度影响税收和叛乱度，可用行政点数提升。"),
-        "autonomy" => (
-            "地方自治度",
-            "地方自治度越高，国家获得的税收、生产收入和人力越少。",
-        ),
-        "core" => (
-            "核心省份",
-            "核心代表国家在省份中的行政整合，可消除该省带来的过度扩张。",
-        ),
-        "production" => (
-            "生产收入",
-            "由省份生产的商品、商品价格和生产效率决定的收入。",
-        ),
-        _ => return None,
-    };
-    let mut doc = TooltipDocument::new(id, title, None, None);
-    doc.paragraph(explanation);
-    Some(doc)
-}
-
-pub(crate) mod godot_encoding {
-    use super::*;
-    use godot::prelude::*;
-
-    fn segments(values: Vec<RichSegment>) -> Array<VarDictionary> {
-        values.into_iter().map(|value| match value {
-            RichSegment::Plain(text) => vdict! { "kind" => "plain", "text" => text.as_str() },
-            RichSegment::ConceptLink { target_id, label } => vdict! {
-                "kind" => "concept", "target_id" => target_id.as_str(), "label" => label.as_str(),
-            },
-            RichSegment::PushColor(rgb) => vdict! {
-                "kind" => "push_color", "r" => i64::from(rgb.r), "g" => i64::from(rgb.g), "b" => i64::from(rgb.b),
-            },
-            RichSegment::PopColor => vdict! { "kind" => "pop_color" },
-            RichSegment::InlineIcon { sprite, frame, height_px } => vdict! {
-                "kind" => "icon", "sprite" => sprite.as_str(), "frame" => i64::from(frame),
-                "height_px" => &height_px.map_or_else(Variant::nil, |height| i64::from(height).to_variant()),
-            },
-        }).collect()
-    }
-
-    pub(crate) fn document(document: Option<TooltipDocument>) -> VarDictionary {
-        let Some(doc) = document else {
-            return VarDictionary::new();
-        };
-        let blocks: Array<VarDictionary> = doc.blocks.into_iter().map(|block| match block {
-            TooltipBlock::Paragraph(text) => vdict! { "kind" => "paragraph", "segments" => &segments(text) },
-            TooltipBlock::ActionHint(text) => vdict! { "kind" => "action_hint", "segments" => &segments(text) },
-            TooltipBlock::Divider => vdict! { "kind" => "divider" },
-            TooltipBlock::BreakdownTable { title, rows } => {
-                let rows: Array<VarDictionary> = rows.into_iter().map(|row| vdict! {
-                    "source_label" => row.source_label.as_str(), "delta_text" => row.delta_text.as_str(),
-                    "polarity" => match row.polarity { Polarity::Positive => "positive", Polarity::Negative => "negative", Polarity::Neutral => "neutral" },
-                }).collect();
-                vdict! { "kind" => "breakdown_table", "title" => title, "rows" => &rows }
-            }
-        }).collect();
-        vdict! {
-            "id" => doc.id.as_str(), "title" => &segments(doc.title),
-            "subtitle" => &doc.subtitle.map_or_else(Variant::nil, |value| segments(value).to_variant()),
-            "blocks" => &blocks, "lockable" => doc.lockable,
-            "subscribe_scope" => &doc.subscribe_scope.map_or_else(Variant::nil, |scope| GString::from(scope.as_str()).to_variant()),
-        }
-    }
+    document
 }
 
 #[cfg(test)]
@@ -595,115 +683,81 @@ mod tests {
     use super::*;
     use crate::ui_bridge::tests::{date, world};
 
-    fn rows(doc: &TooltipDocument) -> impl Iterator<Item = &ModifierLine> {
-        doc.blocks
-            .iter()
-            .filter_map(|block| match block {
-                TooltipBlock::BreakdownTable { rows, .. } => Some(rows),
-                _ => None,
-            })
-            .flatten()
-    }
-
     #[test]
-    fn treasury_preserves_stability_tax_source_and_concept() {
-        let world = world(2);
-        let doc = get_tooltip("finance.treasury", Some(&world), Some("AAA"), None, date()).unwrap();
-        assert_eq!(doc.subscribe_scope.as_deref(), Some("country:AAA"));
-        assert!(doc.lockable);
-        assert!(
-            rows(&doc)
-                .any(|row| row.source_label == "稳定度 +2" && row.polarity == Polarity::Positive)
-        );
-        assert!(doc.blocks.iter().any(|block| matches!(block, TooltipBlock::Paragraph(segments) if segments.iter().any(|segment| matches!(segment, RichSegment::ConceptLink { target_id, .. } if target_id == "concept:monthly_balance")))));
-    }
-
-    #[test]
-    fn stability_tooltip_marks_reduced_unrest_as_beneficial() {
-        let world = world(1);
-        let doc =
-            get_tooltip("country.stability", Some(&world), Some("AAA"), None, date()).unwrap();
-        assert!(rows(&doc).any(|row| row.source_label == "稳定度 +2"
-            && row.delta_text == "-2.000"
-            && row.polarity == Polarity::Positive));
-    }
-
-    #[test]
-    fn loan_tooltip_marks_the_positive_interest_rate_as_costly() {
+    fn diplomacy_tooltip_uses_explicit_observer_and_date() {
         let mut world = world(1);
+        let loc = |_: &str| None;
+        let names = |tag: &str| tag.to_owned();
+        let opinion = diplomacy_tooltip(
+            Text::new(&loc),
+            "diplomacy.opinion",
+            &world,
+            "BBB",
+            "AAA",
+            date(),
+            &names,
+        )
+        .unwrap();
+        assert!(opinion.text.contains("AAA → BBB"));
         world
             .execute(
-                augustus_core::Command::TakeLoan {
-                    country: "AAA".into(),
+                augustus_core::Command::SendImproveRelations {
+                    actor: "AAA".into(),
+                    target: "BBB".into(),
                 },
                 date(),
             )
             .unwrap();
-        let loan = &world.country("AAA").unwrap().finances.loans()[0];
-        assert!(loan.annual_interest_permille > 0);
-        let rate = Money::new(i64::from(loan.annual_interest_permille), 1);
-        let doc = get_tooltip("finance.loan", Some(&world), Some("AAA"), None, date()).unwrap();
-        assert!(rows(&doc).any(|row| row.source_label == "基础规则"
-            && row.delta_text == format!("{rate:+}%")
-            && row.polarity == Polarity::Negative));
-    }
-
-    #[test]
-    fn production_carries_building_bonus_and_autonomy_penalty() {
-        let world = world(2);
-        let doc = get_tooltip(
-            "province.production",
-            Some(&world),
-            Some("AAA"),
-            Some(2),
-            date(),
-        )
-        .unwrap();
-        assert!(rows(&doc).any(|row| row.source_label == "workshop"
-            && row.delta_text == "+0.500"
-            && row.polarity == Polarity::Positive));
-        assert!(
-            rows(&doc).any(|row| row.source_label.starts_with("地方自治度")
-                && row.polarity == Polarity::Negative)
-        );
-    }
-
-    #[test]
-    fn autonomy_and_coring_documents_include_rule_sources_and_hints() {
-        let world = world(2);
-        let autonomy =
-            get_tooltip("province.autonomy", Some(&world), None, Some(2), date()).unwrap();
-        assert!(
-            rows(&autonomy)
-                .any(|row| row.source_label == "非核心省份" && row.polarity == Polarity::Negative)
-        );
-        let coring = get_tooltip("province.coring", Some(&world), None, Some(2), date()).unwrap();
-        assert_eq!(coring.subscribe_scope.as_deref(), Some("province:2"));
-        assert!(
-            coring
-                .blocks
-                .iter()
-                .any(|block| matches!(block, TooltipBlock::ActionHint(_)))
-        );
-        assert!(coring.blocks.iter().any(|block| matches!(block, TooltipBlock::Paragraph(segments) if segments.iter().any(|segment| matches!(segment, RichSegment::ConceptLink { target_id, .. } if target_id == "concept:core")))));
-    }
-
-    #[test]
-    fn absent_entities_are_empty_and_concepts_are_world_independent() {
-        let world = world(1);
-        assert!(get_tooltip("finance.loan", Some(&world), Some("ZZZ"), None, date()).is_none());
-        assert!(
-            get_tooltip(
-                "province.coring",
-                Some(&world),
-                Some("AAA"),
-                Some(999),
-                date()
+        world
+            .execute(
+                augustus_core::Command::RecallDiplomat {
+                    actor: "AAA".into(),
+                    target: "BBB".into(),
+                },
+                date(),
             )
-            .is_none()
-        );
-        assert!(get_tooltip("country.manpower", None, Some("AAA"), None, date()).is_none());
-        assert!(get_tooltip("concept:interest", None, None, None, date()).is_some());
-        assert!(get_tooltip("concept:unknown", None, None, None, date()).is_none());
+            .unwrap();
+        let diplomats = |on| {
+            diplomacy_tooltip(
+                Text::new(&loc),
+                "diplomacy.diplomats",
+                &world,
+                "AAA",
+                "AAA",
+                on,
+                &names,
+            )
+            .unwrap()
+            .text
+        };
+        assert!(diplomats(date()).starts_with("可用外交官：1 / 2"));
+        assert!(diplomats(date().checked_add_days(15).unwrap()).starts_with("可用外交官：2 / 2"));
+    }
+
+    #[test]
+    fn treasury_and_current_balance_are_separate_stock_tooltips() {
+        let world = world(2);
+        let loc = |key: &str| match key {
+            "CASH_IRO" => Some(
+                "§YTreasury§!\n$YOU_HAVE$, and the previous monthly balance was §Y$MONTHLY$§W¤.",
+            ),
+            "YOU_HAVE_CASH" => Some("You have §Y$CURRENT$§W¤"),
+            "CASH_DRO" => Some("How ducats are spent.\n\nLast month's result was the following:\n"),
+            "GLOBAL_TAX_MODIFIER" => Some("National Tax Modifier"),
+            "CV_BALANCE" => Some("Balance: $VAL$"),
+            "stability" => Some("Stability"),
+            _ => None,
+        };
+        let doc =
+            finance_tooltip(Text::new(&loc), "finance.treasury", &world, "AAA", date()).unwrap();
+        let cash = world.country("AAA").unwrap().finances.treasury();
+        assert_eq!(doc.scope.as_deref(), Some("country:AAA"));
+        assert!(doc.text.contains(&format!("You have §Y{cash:.2}§!¤")));
+        assert_eq!(doc.delayed_text, "How ducats are spent.");
+        assert!(!doc.text.contains('$'));
+        let balance =
+            finance_tooltip(Text::new(&loc), "finance.balance", &world, "AAA", date()).unwrap();
+        assert!(balance.text.contains("Stability +2: §G"));
+        assert!(balance.delayed_text.is_empty());
     }
 }

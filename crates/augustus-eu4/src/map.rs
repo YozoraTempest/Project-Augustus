@@ -179,6 +179,11 @@ impl ProvinceMap {
         &self.neighbors
     }
 
+    /// 指定省份是原版海峡通道任一端时返回 true。
+    pub fn has_strait(&self, id: u32) -> bool {
+        self.sea_crossings.iter().any(|&(a, b)| a == id || b == id)
+    }
+
     /// 按像素坐标查询省份：左上角为 (0, 0)，向右、向下递增。
     /// 无省份的像素返回 `Ok(None)`，坐标越界返回错误。
     pub fn province_at(&self, x: u32, y: u32) -> Result<Option<u32>, Error> {

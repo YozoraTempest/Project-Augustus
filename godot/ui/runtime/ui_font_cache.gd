@@ -88,6 +88,8 @@ func font_for(font_name: String) -> Font:
 	var page_path := str(sprite_info.get("absolute_path_1", ""))
 	if page_path.is_empty() and not pages.is_empty():
 		page_path = font_path.get_base_dir().path_join(str((pages[0] as Dictionary).get("file", "")))
+	if page_path.is_empty() and font_path.is_absolute_path():
+		page_path = font_path.get_basename() + ".tga"
 	var texture: Texture2D = texture_from_path(page_path) if not page_path.is_empty() else null
 	if texture == null:
 		return null

@@ -4,7 +4,44 @@ use std::{collections::BTreeMap, io::ErrorKind};
 
 use augustus_core::Money;
 
+use super::colonial_goods::{Catalog, Rule};
 use crate::{Error, content::ContentRoot, script};
+
+/// 读取商品权重，图集按定义顺序从第 1 帧起排列。
+pub(super) fn goods(content: &ContentRoot) -> Result<Catalog, Error> {
+    let files = match content.text_files("common/tradegoods") {
+        Ok(files) => files,
+        Err(Error::Read { source, .. }) if source.kind() == ErrorKind::NotFound => {
+            return Ok(Catalog::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let mut catalog = Catalog::default();
+    for path in files {
+        let file = content.read(path)?;
+        let tape = script::parse(&file)?;
+        for (key, _, value) in tape.windows1252_reader().fields() {
+            if let Ok(body) = value.read_object() {
+                let id = key.read_string();
+                let index = catalog.frames.len() as u32 + 1;
+                catalog.frames.entry(id.clone()).or_insert(index);
+                catalog.rules.remove(&id);
+                if body.fields().any(|(key, _, value)| {
+                    key.read_str() == "is_latent" && value.read_str().is_ok_and(|s| s == "yes")
+                }) {
+                    continue;
+                }
+                if let Some((_, op, value)) =
+                    body.fields().find(|(key, _, _)| key.read_str() == "chance")
+                {
+                    script::equal(&file, op, "chance")?;
+                    catalog.rules.insert(id, Rule::read(&file, &value)?);
+                }
+            }
+        }
+    }
+    Ok(catalog)
+}
 
 pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, Money>, Error> {
     let files = match content.text_files("common/prices") {
@@ -51,6 +88,20 @@ mod tests {
     use augustus_core::EconomyRules;
 
     use super::*;
+
+    #[test]
+    fn goods_use_definition_order_across_files_not_alphabetical_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let goods_dir = dir.path().join("common/tradegoods");
+        fs::create_dir_all(&goods_dir).unwrap();
+        fs::write(goods_dir.join("00.txt"), "wool = { } cloth = { }").unwrap();
+        fs::write(goods_dir.join("01.txt"), "cloth = { } glass = { }").unwrap();
+        let values = goods(&ContentRoot::new(dir.path())).unwrap().frames;
+        assert_eq!(
+            (values["wool"], values["cloth"], values["glass"]),
+            (1, 2, 3)
+        );
+    }
 
     #[test]
     fn loads_prices_across_files_and_preserves_explicit_zero() {

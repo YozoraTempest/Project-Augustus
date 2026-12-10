@@ -1,38 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-only
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_test_disabled, depth_draw_never, world_vertex_coords, shadows_disabled;
-stencil_mode read, compare_not_equal, 1;
+stencil_mode read, compare_equal, 0;
+#include "res://scenes/map/map_visibility.gdshaderinc"
 
 uniform sampler2D terrain_depth : hint_depth_texture, filter_nearest, repeat_disable;
-uniform sampler2D province_ids : filter_nearest, repeat_disable;
-uniform sampler2D surface_kind : filter_nearest, repeat_disable;
-uniform sampler2D owners : filter_nearest, repeat_disable;
-uniform sampler2D historical_palette : filter_nearest, repeat_disable;
-uniform bool historical_preview = false;
+uniform sampler2D known_country_labels : filter_nearest, repeat_disable;
+uniform sampler2D province_label_bounds : filter_nearest, repeat_disable;
 uniform bool countries = false;
 uniform vec2 dimensions;
 uniform sampler2D font_page : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
 uniform float opacity = 1.;
 uniform float units_per_texel = 1.;
-uniform float visible_span = 2048.;
 uniform float incline = 0.;
+uniform bool limit_province_distance = false;
+uniform vec2 label_eye;
 varying flat vec4 glyph_rect;
 varying flat vec2 map_center;
 varying flat vec4 map_to_uv;
 varying flat float ink_opacity;
-varying flat uint region;
 varying flat float atlas_ink;
 
-uint number(vec4 pixel) {
-    uvec4 b=uvec4(round(pixel*255.));
-    return b.r | (b.g<<8u) | (b.b<<16u) | (b.a<<24u);
-}
 void vertex() {
-    region=uint(round(INSTANCE_CUSTOM.r));
+    uint region=uint(round(INSTANCE_CUSTOM.r));
+    ivec2 at=ivec2(int(region%256u),int(region/256u));
     atlas_ink=INSTANCE_CUSTOM.g;
     vec2 x_axis=MODEL_MATRIX[0].xz, y_axis=MODEL_MATRIX[1].xz;
-    float fraction=64.*length(x_axis)/max(visible_span,1.);
-    ink_opacity=opacity*(1.-smoothstep(countries ? .15 : .18, countries ? .26 : .32,fraction));
+    ink_opacity=opacity;
+    if (limit_province_distance) {
+        // 原版用候选块最近边缘的距离；同一块内的各字共用透明度。
+        vec4 bounds=texelFetch(province_label_bounds,at,0);
+        vec2 delta=label_eye-(bounds.xy+bounds.zw)*.5;
+        delta.x=mod(delta.x+dimensions.x*.5,dimensions.x)-dimensions.x*.5;
+        delta=max(abs(delta)-(bounds.zw-bounds.xy)*.5,vec2(0.));
+        ink_opacity*=clamp((250000.-dot(delta,delta))/127500.,0.,1.);
+    }
+    if (player_fog) {
+        if (countries) {
+            if (at.y>=textureSize(known_country_labels,0).y || texelFetch(known_country_labels,at,0).r<.5) ink_opacity=0.;
+        } else if (province_sight(region)==0u) {
+            ink_opacity=0.;
+        }
+    }
     if (atlas_ink>.5) {
         vec2 page=vec2(textureSize(font_page,0))*units_per_texel;
         glyph_rect=vec4(min(UV,UV2),max(UV,UV2));
@@ -51,26 +60,17 @@ void vertex() {
 }
 void fragment() {
     vec4 glyph = vec4(0.,0.,0.,1.);
-    // 屏幕上真正可见的坡面决定归属；倾斜相机下不能拿浮在坡面上方的字顶点判海陆。
-    float z=textureLod(terrain_depth,SCREEN_UV,0.).r;
-    vec4 eye=INV_PROJECTION_MATRIX*vec4(SCREEN_UV*2.-1.,z,1.);
-    vec3 ground=(INV_VIEW_MATRIX*vec4(eye.xyz/eye.w,1.)).xyz;
     if (atlas_ink > .5) {
+        // 字形依地形深度贴合坡面；整行的所有权与视野在排版和顶点阶段检查。
+        float z=textureLod(terrain_depth,SCREEN_UV,0.).r;
+        vec4 eye=INV_PROJECTION_MATRIX*vec4(SCREEN_UV*2.-1.,z,1.);
+        vec3 ground=(INV_VIEW_MATRIX*vec4(eye.xyz/eye.w,1.)).xyz;
         vec2 delta=ground.xz-map_center;
         vec2 at=.5*(glyph_rect.xy+glyph_rect.zw)+vec2(dot(delta,map_to_uv.xy),dot(delta,map_to_uv.zw));
-        vec4 sample_ink=texture(font_page,at);
+        vec4 sample_ink=texture(font_page,at,-.75);
         if (any(lessThan(at,glyph_rect.xy)) || any(greaterThan(at,glyph_rect.zw)) || sample_ink.a<.025) discard;
         glyph=sample_ink;
     }
-    vec2 uv=vec2(fract(ground.x/dimensions.x),ground.z/dimensions.y);
-    uint id=number(textureLod(province_ids,uv,0.));
-    if (countries) {
-        uint i=id*2u;
-        bool strait=(historical_preview?texelFetch(historical_palette,ivec2(int((i+1u)%256u),int((i+1u)/256u)),0):textureLod(surface_kind,uv,0.)).a<.5;
-        id=number(historical_preview?texelFetch(historical_palette,ivec2(int(i%256u),int(i/256u)),0):textureLod(owners,uv,0.));
-        // 国名布局已逐字检查水道两岸；不在狭窄海峡中间切断笔画。
-        if (!strait && id!=region) discard;
-    } else if (id!=region) discard;
     // Mapfont 的黑色实心与灰色描边共用同一图集，边缘随字形和地形一起投影。
     ALBEDO = glyph.rgb;
     float core = 1. - smoothstep(.003,.085,glyph.r);

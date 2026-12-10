@@ -35,6 +35,11 @@ impl DirtyDomains {
     pub fn is_empty(self) -> bool {
         self == Self::EMPTY
     }
+
+    /// 返回用于跨语言传输的变化域位掩码。
+    pub fn bits(self) -> u32 {
+        self.0
+    }
 }
 
 impl BitOr for DirtyDomains {

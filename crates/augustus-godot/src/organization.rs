@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use augustus_core::ArmyOrganizationError;
 use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
 
@@ -21,7 +22,7 @@ pub(crate) fn disband_info(world: &OpeningWorld, id: u32, player: &str) -> VarDi
             );
             info.set("manpower_returned", quote.manpower_returned as i64);
         }
-        Err(error) => info.set("error", error.to_string().as_str()),
+        Err(error) => info.set("error", error_message(world, id, &error).as_str()),
     }
     info
 }
@@ -58,13 +59,56 @@ pub(crate) fn info(world: &OpeningWorld, id: u32, player: Option<&str>) -> VarDi
         candidates.push(&details);
     }
     info.set("candidates", &candidates);
-    let reason = state
-        .quote_split_army(&army.country, id, 1)
+    let quote = state.quote_split_army(&army.country, id, 1);
+    let reason = quote
+        .as_ref()
         .err()
-        .map_or_else(String::new, |error| error.to_string());
-    info.set("can_split", reason.is_empty());
+        .map_or_else(String::new, |error| error_message(world, id, error));
+    info.set("can_split", quote.is_ok());
     info.set("split_reason", reason.as_str());
     info
+}
+
+pub(crate) fn error_message(
+    world: &OpeningWorld,
+    id: u32,
+    error: &ArmyOrganizationError,
+) -> String {
+    let key = match error {
+        ArmyOrganizationError::UnknownCountry => "FE_NO_COUNTRY_SELECTED",
+        ArmyOrganizationError::UnknownArmy | ArmyOrganizationError::NotPlayerArmy => "ARMY_NONE",
+        ArmyOrganizationError::InBattle => "UNIT_IN_BATTLE",
+        ArmyOrganizationError::DifferentProvince => "NO_REORGANISE_UNITS_DIFFERENT_LOCATION",
+        ArmyOrganizationError::NothingToMerge => "NO_REORGANISE_SINGLE_UNIT",
+        ArmyOrganizationError::ArmyMoving => {
+            if let Some(army) = world.state().armies().get(&id) {
+                if army.is_retreating() {
+                    "UNIT_MOVEMENT_RETREATING"
+                } else if let Some(movement) = &army.movement {
+                    if let Some(source) = world.loaded_text("UNIT_RELOCATION") {
+                        return source
+                            .replace("$PROVINCE$", &world.province_name(movement.destination()))
+                            .replace("$DATE$", &movement.arrives_on().to_string());
+                    }
+                    "UNIT_MOVEMENT_LABEL"
+                } else {
+                    "UNIT_MOVEMENT_LABEL"
+                }
+            } else {
+                "ARMY_NONE"
+            }
+        }
+        ArmyOrganizationError::InvalidRegimentCount => {
+            if let Some(label) = world.loaded_text("UV_REGIMENTS") {
+                return format!("{label} ≥ 2");
+            }
+            "UV_REGIMENTS"
+        }
+        _ => "OOS_TITLE",
+    };
+    world
+        .loaded_text(key)
+        .map_or_else(|| error.to_string(), str::to_owned)
 }
 
 pub(crate) fn split_result(result: Result<u32, String>) -> VarDictionary {

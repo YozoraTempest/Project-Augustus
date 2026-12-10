@@ -14,6 +14,7 @@ var baseline_layout := false
 var responsive_layout := false
 var flow_layout := false
 const BASELINE_SIZE := Vector2(1920, 1080)
+const WINDOW_MOTION := preload("res://ui/runtime/ui_window_motion.gd")
 
 
 func build_document(document: Dictionary, parent: Control) -> Array:
@@ -111,7 +112,6 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 	control.visible = layout.visible
 	_apply_theme_token(control, _string(data.style.theme_token))
 	if data.interaction.pass_through == true:
-		control.set_meta("ui_pass_through", true)
 		control.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	elif not (control is BaseButton or control is Range or control is ScrollContainer or control is LineEdit or control is RichTextLabel):
 		control.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -357,9 +357,19 @@ func _apply_meta(control: Control, data: Dictionary) -> void:
 	control.set_meta("ui_slots", data.slots)
 	if data.interaction.tooltip_ref != null:
 		control.set_meta("ui_tooltip_ref", {"tooltip_id": data.interaction.tooltip_ref, "scope_args": {}})
+	var delayed_key := _string(data.interaction.get("delayed_tooltip_key"))
+	var tooltip_key := _string(data.interaction.tooltip_key)
+	if data.interaction.pass_through != true and not tooltip_key.is_empty() and not delayed_key.is_empty() and assets != null and assets.backend != null:
+		var text := str(assets.backend.localisation_source(tooltip_key))
+		var delayed := str(assets.backend.localisation_source(delayed_key))
+		if not text.is_empty() and not delayed.strip_edges().is_empty():
+			control.set_meta("ui_text_tooltip", [text, delayed])
+			control.tooltip_text = ""
 	if mode.kind == "absolute":
 		control.set_meta("eu4_show_position", mode.show_position if mode.show_position != null else mode.position)
 		control.set_meta("eu4_hide_position", mode.hide_position)
+		if data.kind in ["window", "container"]:
+			WINDOW_MOTION.read_definition(control, mode, data.extensions)
 		var orientation := _string(mode.anchor)
 		if not orientation.is_empty() and orientation.to_upper() not in ["UPPER_LEFT", "CENTER", "CENTER_UP", "CENTER_DOWN", "CENTER_LEFT", "CENTER_RIGHT", "LOWER_LEFT", "UPPER_RIGHT", "LOWER_RIGHT"]:
 			control.set_meta("eu4_orientation_unsupported", orientation)
@@ -714,6 +724,7 @@ static func apply_responsive_rules(control: Control, view_size: Vector2) -> void
 		if rule.size_override != null:
 			extent.x = _axis(rule.size_override, "x") if rule.size_override.has("x") else extent.x
 			extent.y = _axis(rule.size_override, "y") if rule.size_override.has("y") else extent.y
+	start += WINDOW_MOTION.current_offset(control)
 	control.offset_left = start.x
 	control.offset_top = start.y
 	control.offset_right = start.x + extent.x

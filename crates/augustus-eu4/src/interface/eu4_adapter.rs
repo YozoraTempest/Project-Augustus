@@ -126,12 +126,23 @@ fn lower_node(source: &GuiNode) -> UiNode {
         text_align: alignment,
         theme_token: None,
     };
+    let tooltip_field = |key| property(&source.properties, key).and_then(value::scalar_text)
+        .filter(|value| !value.trim().is_empty());
+    let delayed_tooltip_key = tooltip_field("delayedTooltipText");
+    let tooltip_key = if delayed_tooltip_key.is_some() {
+        tooltip_field("instantTooltipText")
+            .or_else(|| source.tooltip.as_ref().filter(|value| !value.trim().is_empty()).cloned())
+            .or_else(|| tooltip_field("pdx_tooltip"))
+    } else {
+        source.tooltip.clone()
+    };
     node.interaction = UiInteractionSpec {
         pass_through: source.always_transparent,
         moveable: source.moveable.unwrap_or(false),
         shortcut: source.shortcut.clone(),
         click_sound: source.click_sound.clone(),
-        tooltip_key: source.tooltip.clone(),
+        tooltip_key,
+        delayed_tooltip_key,
         tooltip_ref: None,
     };
     node.extensions.clone_from(&source.properties);
@@ -235,6 +246,18 @@ mod tests {
             panic!("expected absolute placement")
         };
         layout
+    }
+
+    #[test]
+    fn lowers_stock_tooltip_sections_but_ignores_an_empty_delay() {
+        let doc = lower(r#"guiButtonType = { instantTooltipText = "TIP" delayedTooltipText = "TIP_DELAYED" }
+            guiButtonType = { tooltip = "TIP" delayedTooltipText = "" }"#);
+        assert_eq!(doc.roots[0].interaction.tooltip_key.as_deref(), Some("TIP"));
+        assert_eq!(
+            doc.roots[0].interaction.delayed_tooltip_key.as_deref(),
+            Some("TIP_DELAYED")
+        );
+        assert!(doc.roots[1].interaction.delayed_tooltip_key.is_none());
     }
 
     #[test]

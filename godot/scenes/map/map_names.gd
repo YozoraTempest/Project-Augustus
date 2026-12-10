@@ -4,6 +4,9 @@ extends Control
 const TILE := 192.0
 const FACE := 100
 const INK := preload("res://scenes/map/map_ink.gdshader")
+const CAMERA_MOTION := preload("res://scenes/map/camera_motion.gd")
+const DETAIL_HEIGHT := 400.0
+const MAX_FADE_STEP := 0.5
 var view: ProvinceMapView
 var shown := 0
 var _stands := []
@@ -15,6 +18,10 @@ var _bins := [{},{}]
 var _parked := [{},{},{},{}]
 var _waiting := [{},{},{},{}]
 var _opening_country := false
+var _political_palette: Texture2D
+var _player_fog := false
+var _province_mix := -1.
+var _target_province_mix := 0.
 
 
 ## 原版地图字图已包含深色字心与浅色轮廓。按字图度量把四个角放在共用基线上。
@@ -149,10 +156,17 @@ func bind_surface() -> void:
 	_bins = [{},{}]
 	_waiting = [{},{},{},{}]
 	_parked = [{},{},{},{}]
+	_province_mix = -1.
 	_levels.clear()
 	_materials.clear()
+	if _political_palette != null:
+		_political_palette.changed.disconnect(_refresh_country_knowledge)
+		_political_palette = null
 	if view._relief == null or view._frontend_framed:
 		return
+	_political_palette = GameSession.renderer.get_political_palette()
+	# 归属可在省份视野字节不变时更新。等 Rust 完成查找表上传再读取新归属。
+	_political_palette.changed.connect(_refresh_country_knowledge, CONNECT_DEFERRED)
 	for parent: Node in [view.map_viewport,view._neighbor]:
 		var stand := Node3D.new()
 		parent.add_child(stand)
@@ -170,18 +184,32 @@ func bind_surface() -> void:
 		if GameSession.cartographic_font is FontFile:
 			mat.set_shader_parameter("units_per_texel",float(FACE)/GameSession.cartographic_font.fixed_size)
 		mat.set_shader_parameter("dimensions",view.map_sprite.texture.get_size())
-		mat.set_shader_parameter("province_ids",GameSession.renderer.get_map_texture())
-		mat.set_shader_parameter("surface_kind",GameSession.renderer.get_political_texture())
-		mat.set_shader_parameter("owners",GameSession.renderer.get_owner_texture())
 		_materials.append(mat)
-	set_preview()
 	rebuild(0)
 	rebuild(1)
 
 
-func set_preview() -> void:
+func set_player_view(lookup: Texture2D) -> void:
+	_player_fog = lookup != null
 	for mat in _materials:
-		GameSession.apply_preview(mat)
+		mat.set_shader_parameter("player_fog", _player_fog)
+		mat.set_shader_parameter("player_visibility", lookup)
+	_refresh_country_knowledge()
+	_coverage.fill(Rect2())
+	camera_changed()
+
+
+func _refresh_country_knowledge() -> void:
+	if _materials.is_empty():
+		return
+	var known_lookup: ImageTexture
+	if _player_fog:
+		var known: PackedByteArray = GameSession.session.get_known_country_labels()
+		var height := ceili(known.size()/256.0)
+		if height > 0:
+			known.resize(256*height)
+			known_lookup = ImageTexture.create_from_image(Image.create_from_data(256,height,false,Image.FORMAT_R8,known))
+	_materials[0].set_shader_parameter("known_country_labels", known_lookup)
 
 
 ## 每行只属于一个分块。剔除范围取自整条曲线，跨块长国名不会在块边突然消失。
@@ -207,6 +235,8 @@ func rebuild(level: int) -> void:
 		return
 	var bins := {}
 	var tiles: Dictionary = GameSession.ink_tiles[level]
+	if level == 1:
+		_materials[1].set_shader_parameter("province_label_bounds", province_label_bounds(tiles))
 	for owner in tiles:
 		var bounds: Rect2 = tiles[owner].bounds
 		for y in range(floori(bounds.position.y/TILE),floori(bounds.end.y/TILE)+1):
@@ -225,6 +255,25 @@ func rebuild(level: int) -> void:
 	_opening_country = level == 0
 	camera_changed()
 	_opening_country = false
+
+
+## 按省编号上传每行所属的地块范围；同一瓦片里的不同名称各自判定距离。
+static func province_label_bounds(tiles: Dictionary) -> ImageTexture:
+	var data := PackedFloat32Array()
+	for tile: Dictionary in tiles.values():
+		for row: Dictionary in tile.rows:
+			var at := int(row.id)*4
+			if at+4 > data.size():
+				data.resize((at/1024+1)*1024)
+			var bounds: Vector4 = row.bounds
+			data[at] = bounds.x
+			data[at+1] = bounds.y
+			data[at+2] = bounds.z
+			data[at+3] = bounds.w
+	if data.is_empty():
+		return null
+	var image := Image.create_from_data(256,data.size()/1024,false,Image.FORMAT_RGBAF,data.to_byte_array())
+	return ImageTexture.create_from_image(image)
 
 
 func _mount(index: int, key: Vector2i, tile: Dictionary) -> void:
@@ -267,6 +316,8 @@ func _show_tiles(index: int, level: int, rect: Rect2) -> void:
 	for key in wanted:
 		if _active[index].has(key): continue
 		var tile: Dictionary = tiles[key]
+		if level == 1 and not view.visibility_states.is_empty() and not tile.rows.any(func(row: Dictionary): return view.province_visibility(int(row.id)) != 0):
+			continue
 		if not tile.has("batches"):
 			if level == 1 or not _opening_country:
 				_waiting[index][key] = true
@@ -290,7 +341,13 @@ func show_opening_countries() -> void:
 
 
 ## 移图时地名和国名均逐行排版；跨经线副本共享进度，开局与换剧本的当屏国名即时显示。
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if _levels.is_empty():
+		set_process(false)
+		return
+	if view._draw_armies and _province_mix != _target_province_mix:
+		_province_mix = step_detail_fade(_province_mix,_target_province_mix,delta)
+		camera_changed()
 	var deadline := Time.get_ticks_usec()+1500
 	for index in [0,2,1,3]:
 		var level: int = index%2
@@ -310,7 +367,12 @@ func _process(_delta: float) -> void:
 			_mount(index,key,tile)
 			_waiting[index].erase(key)
 			if Time.get_ticks_usec() >= deadline: return
-	set_process(false)
+	set_process(view._draw_armies and _province_mix != _target_province_mix)
+
+
+## 按帧时间推进两层的共同过渡；镜头反向经过阈值时从当前透明度折返。
+static func step_detail_fade(current: float, target: float, delta: float) -> float:
+	return move_toward(current,target,minf(delta,MAX_FADE_STEP))
 
 
 func camera_changed() -> void:
@@ -318,20 +380,32 @@ func camera_changed() -> void:
 		return
 	var extent := Vector2(view.map_viewport.size) / view.camera.zoom
 	var span := extent.y
-	# 选国时书签默认聚焦到省份；保留国名，继续推近才过渡到省名。
-	var lod_span := span * (1.65 if not view._draw_armies else 1.0)
-	var near := 1. - smoothstep(255., 310., lod_span)
-	var flat := view.projection == MapMode.ViewType.FLAT and not view._frontend_framed
+	var near: float
+	var far: float
+	if view._draw_armies:
+		_target_province_mix = float(CAMERA_MOTION.height_for_span(span) <= DETAIL_HEIGHT)
+		if _province_mix < 0.:
+			_province_mix = _target_province_mix
+		elif _province_mix != _target_province_mix:
+			set_process(true)
+		near = _province_mix
+		far = 1. - _province_mix
+		_materials[1].set_shader_parameter("label_eye", view.camera.position + Vector2(0.,30.))
+	else:
+		# 选国书签仍显示国名；继续推进才过渡到省名。
+		near = 1. - smoothstep(255., 310., span * 1.65)
+		far = smoothstep(285., 365., span * 1.65)
+	_materials[1].set_shader_parameter("limit_province_distance", view._draw_armies)
+	var map_ink_visible := not view._frontend_framed
 	extent.y /= cos(view._pitch)
 	var rect := Rect2(view.camera.position - extent*.5, extent)
 	rect.size.y += 49.*tan(view._pitch)
 	for level in 2:
-		var opacity := near if level == 1 else smoothstep(285., 365., lod_span)
-		_materials[level].set_shader_parameter("visible_span",span)
+		var opacity := near if level == 1 else far
 		_materials[level].set_shader_parameter("incline",tan(view._pitch))
 		_materials[level].set_shader_parameter("opacity", opacity)
 		for i in [level,level+2]:
-			var visible_now: bool = flat and opacity > .001 and (i<2 or view._neighbor.visible)
+			var visible_now: bool = map_ink_visible and opacity > .001 and (i<2 or view._neighbor.visible)
 			if visible_now:
 				var local_rect := rect
 				if i>=2: local_rect.position.x -= view._neighbor.position.x
@@ -341,4 +415,4 @@ func camera_changed() -> void:
 			else:
 				_waiting[i].clear()
 			_levels[i].visible = visible_now
-	shown = GameSession.ink_counts[int(near >= 0.5)] if flat else 0
+	shown = GameSession.ink_counts[int(near >= 0.5)] if map_ink_visible else 0

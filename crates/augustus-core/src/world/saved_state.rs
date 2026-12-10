@@ -3,13 +3,130 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    Country, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY, MIN_STABILITY, Money, Province,
-    ProvinceKind, SaveError, WorldError,
+    Country, DiplomacyState, DiplomatTask, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY,
+    MIN_STABILITY, Money, OpinionModifierKind, Province, ProvinceKind, SaveError, WorldError,
 };
 
 use super::World;
 
 impl World {
+    pub(crate) fn restore_diplomacy(
+        &mut self,
+        diplomacy: DiplomacyState,
+        date: GameDate,
+    ) -> Result<(), SaveError> {
+        let countries = |tag: &str| self.country(tag).is_some();
+        for (left, right) in &diplomacy.alliances {
+            if left >= right || !countries(left) || !countries(right) {
+                return Err(SaveError::InvalidWar);
+            }
+        }
+        // 到期后游戏仍保留同盟冷却记录。
+        for (left, right) in diplomacy.alliance_cooldowns.keys() {
+            if left >= right || !countries(left) || !countries(right) {
+                return Err(SaveError::InvalidWar);
+            }
+        }
+        for (left, right) in diplomacy.insult_cbs.keys().chain(diplomacy.insult_opinion_expirations.keys()) {
+            if left == right || !countries(left) || !countries(right) {
+                return Err(SaveError::InvalidWar);
+            }
+        }
+        for (grantee, grantor) in &diplomacy.military_access {
+            if grantee == grantor || !countries(grantee) || !countries(grantor) {
+                return Err(SaveError::InvalidWar);
+            }
+        }
+        for (subject, relation) in &diplomacy.subjects {
+            if subject == &relation.overlord
+                || !countries(subject)
+                || !countries(&relation.overlord)
+            {
+                return Err(SaveError::InvalidWar);
+            }
+            let mut seen = BTreeSet::new();
+            let mut current = relation.overlord.as_str();
+            while let Some(next) = diplomacy
+                .subjects
+                .get(current)
+                .map(|tie| tie.overlord.as_str())
+            {
+                if !seen.insert(current) || next == subject {
+                    return Err(SaveError::InvalidWar);
+                }
+                current = next;
+            }
+        }
+        for ((observer, target), modifiers) in &diplomacy.opinions {
+            if observer == target || !countries(observer) || !countries(target) {
+                return Err(SaveError::InvalidWar);
+            }
+            for modifier in modifiers {
+                if modifier.value_milli.unsigned_abs() > modifier.max_abs_milli
+                    || modifier.yearly_decay_milli > modifier.max_abs_milli
+                    || (modifier.kind == OpinionModifierKind::AggressiveExpansion
+                        && modifier.value_milli > 0)
+                {
+                    return Err(SaveError::InvalidWar);
+                }
+            }
+        }
+        for (tag, pool) in &diplomacy.diplomats {
+            if !countries(tag) {
+                return Err(SaveError::InvalidWar);
+            }
+            for task in pool.tasks() {
+                match task {
+                    DiplomatTask::Idle => {}
+                    DiplomatTask::Returning { .. } => {}
+                    DiplomatTask::ImprovingRelations { target } => {
+                        if target == tag || !countries(target) {
+                            return Err(SaveError::InvalidWar);
+                        }
+                    }
+                    DiplomatTask::FabricatingClaim {
+                        target_country,
+                        started_on,
+                        completes_on,
+                        ..
+                    } => {
+                        // 宣称到期时再检查省份；目标失效时只归还外交官。
+                        if target_country == tag
+                            || !countries(target_country)
+                            || *started_on > date
+                            || *completes_on <= *started_on
+                        {
+                            return Err(SaveError::InvalidWar);
+                        }
+                    }
+                }
+            }
+        }
+        for (country, claims) in &diplomacy.claims {
+            if !countries(country) {
+                return Err(SaveError::InvalidWar);
+            }
+            for province in claims {
+                if !self.is_active_land(*province) {
+                    return Err(SaveError::InvalidWar);
+                }
+            }
+        }
+        // 参战后国家仍是包围网成员；入盟门槛不用于读档。
+        for (target, members) in &diplomacy.coalitions {
+            if !countries(target) {
+                return Err(SaveError::InvalidWar);
+            }
+            for member in members {
+                if member == target || !countries(member) {
+                    return Err(SaveError::InvalidWar);
+                }
+            }
+        }
+        self.diplomacy = diplomacy.into();
+        Ok(())
+    }
+
     pub(crate) fn restore_state(
         &self,
         countries: Vec<Country>,
@@ -62,6 +179,9 @@ impl World {
             if !(MIN_STABILITY..=MAX_STABILITY).contains(&country.stability) {
                 return Err(WorldError::InvalidStability(country.tag().into()).into());
             }
+            if country.war_exhaustion_milli > crate::country::MAX_WAR_EXHAUSTION_MILLI {
+                return Err(WorldError::InvalidWarExhaustion(country.tag().into()).into());
+            }
         }
         for (id, province) in &mut provinces {
             if province.local_autonomy_milli > MAX_AUTONOMY_MILLI
@@ -85,20 +205,23 @@ impl World {
             }
             // 地形是地图内容。旧档没有该字段，也不能让存档里的副本覆盖当前内容。
             province.terrain_supply = self.provinces[id].terrain_supply;
+            province.terrain_building_slots = self.provinces[id].terrain_building_slots;
         }
         let mut restored = Self::with_garrison_monuments(
             countries,
             provinces,
             self.active_provinces.iter().copied(),
             self.buildings.values().cloned(),
-            self.military_rules.clone(),
+            (*self.military_rules).clone(),
             self.land_connections(),
-            self.monument_garrison_permille.clone(),
+            (*self.monument_garrison_permille).clone(),
         )?;
         restored.province_regions = self.province_regions.clone();
+        restored.visibility = self.visibility.opening_data();
         restored.politics_rules = self.politics_rules.clone();
         restored.economy_rules = self.economy_rules.clone();
-        for (&id, province) in &restored.provinces {
+        restored.construction_rules = self.construction_rules.clone();
+        for (&id, province) in restored.provinces.iter() {
             if let Some(project) = &province.construction {
                 // 项目已扣过费用，只恢复状态，不能重新执行建造命令。
                 if !restored.active_provinces.contains(&id)

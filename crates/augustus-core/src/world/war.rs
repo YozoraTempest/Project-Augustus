@@ -4,19 +4,47 @@ use crate::DirtyDomains as D;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::country::MAX_WAR_EXHAUSTION_MILLI;
 use crate::diplomacy::{
-    AcceptanceFactor, AcceptanceReason, DIPLOMAT_RETURN_DAYS, OpinionModifier, OpinionModifierKind,
-    alliance_key,
+    AcceptanceFactor, AcceptanceReason, DIPLOMAT_RETURN_DAYS, MAX_AE_MILLI, OpinionModifier,
+    OpinionModifierKind, alliance_key,
 };
 use crate::events::{EventKind, EventSink, emit};
 use crate::{
-    CasusBelli, CommandError, DiplomacyError, DiplomatTask, DiplomaticQuote, MIN_STABILITY,
-    WarActionError, WarParticipant, WarRole, WarSide,
+    CasusBelli, CommandError, DeclarationCost, DiplomacyError, DiplomatTask, DiplomaticQuote,
+    MIN_STABILITY, WarActionError, WarParticipant, WarRole, WarSide,
 };
 
 use crate::{GameDate, SaveError, War, WarError, WarState};
 
 use super::World;
+
+const NO_CB_STABILITY_COST: i8 = 2;
+const TRUCE_STABILITY_COST: i8 = 5;
+
+fn stability_costs(cb: CasusBelli, breaks_truce: bool) -> impl Iterator<Item = (i8, &'static str)> {
+    [
+        breaks_truce.then_some((TRUCE_STABILITY_COST, "STABHIT_FROM_TRUCE")),
+        (cb == CasusBelli::NoCb).then_some((NO_CB_STABILITY_COST, "STABHIT_FROM_NO_CB")),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+pub struct DeclarationPreview {
+    pub war: War,
+    pub attacker_allies: Vec<(String, bool)>,
+    pub defender_refusals: Vec<String>,
+    pub cost: DeclarationCost,
+    pub manpower: [u64; 2],
+}
+
+impl DeclarationPreview {
+    /// 列出宣战稳定惩罚的原始扣点与本地化键；有多项原因时按停战、无战争理由的顺序返回。
+    pub fn stability_costs(&self) -> impl Iterator<Item = (i8, &'static str)> {
+        stability_costs(self.war.casus_belli(), self.cost.breaks_truce)
+    }
+}
 
 impl World {
     pub(crate) fn clone_wars(&self) -> WarState {
@@ -76,6 +104,9 @@ impl World {
         {
             result.push(CasusBelli::Coalition);
         }
+        if self.diplomacy.insult_cb_until(attacker, defender).is_some() {
+            result.push(CasusBelli::Insult);
+        }
         result.push(CasusBelli::NoCb);
         result
     }
@@ -102,6 +133,15 @@ impl World {
     ) -> Result<(), WarError> {
         self.check_declaration(attacker, defender, Some(on))
             .map_err(WarActionError::legacy)
+    }
+
+    /// 检查 `attacker` 与 `defender` 的外交关系是否允许玩家宣战。有效停战按报价计费。
+    pub fn check_player_declaration(
+        &self,
+        attacker: &str,
+        defender: &str,
+    ) -> Result<(), WarActionError> {
+        self.check_declaration(attacker, defender, None)
     }
 
     fn check_declaration(
@@ -151,8 +191,10 @@ impl World {
     ) -> Result<u32, WarError> {
         self.check_declaration(attacker, defender, Some(started_on))
             .map_err(WarActionError::legacy)?;
-        self.start_war(attacker, defender, None, Vec::new(), started_on, None)
-            .map_err(WarActionError::legacy)
+        let plan = self
+            .plan_declaration(attacker, defender, None, &[], started_on, false)
+            .map_err(WarActionError::legacy)?;
+        Ok(self.start_war([attacker, defender], plan, started_on, None))
     }
 
     pub(crate) fn declare_war_order(
@@ -160,44 +202,49 @@ impl World {
         [attacker, defender]: [&str; 2],
         cb: Option<CasusBelli>,
         call_allies: Vec<String>,
+        expected: Option<DeclarationCost>,
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) -> Result<(), CommandError> {
-        if self.diplomacy.subject(attacker).is_some() {
-            return Err(DiplomacyError::SubjectRestricted.into());
-        }
-        self.check_declaration(attacker, defender, Some(date))?;
-        let slot = self
-            .diplomacy
-            .diplomat_pool(attacker)
-            .available_slot(date)
-            .ok_or(DiplomacyError::NoDiplomat)?;
-        let arrives_on = date
-            .checked_add_days(DIPLOMAT_RETURN_DAYS)
-            .ok_or(DiplomacyError::ReturnDateOutOfRange)?;
-        let id = self.start_war(
+        let (slot, arrives_on) =
+            self.declaration_diplomat(attacker, defender, date, expected.is_some())?;
+        let plan = self.plan_declaration(
             attacker,
             defender,
             cb,
-            call_allies,
+            &call_allies,
             date,
-            sink.as_deref_mut(),
+            expected.is_some(),
         )?;
-        if self.war(id).unwrap().casus_belli() == CasusBelli::NoCb {
+        let cost = plan.cost;
+        if expected.is_some_and(|expected| expected != cost) {
+            return Err(WarActionError::DeclarationCostChanged.into());
+        }
+        if cost.breaks_truce {
+            self.war_state.truces.retain(|truce| {
+                let [left, right] = truce.countries();
+                !plan.war.binds(left, right)
+            });
+        }
+        self.start_war([attacker, defender], plan, date, sink.as_deref_mut());
+        if cost.stability_delta != 0 || cost.war_exhaustion_milli != 0 {
             let country = self.country_mut(attacker).unwrap();
             let from = country.stability;
-            let to = (from - 2).max(MIN_STABILITY);
+            let to = from + cost.stability_delta;
             country.stability = to;
+            country.war_exhaustion_milli += cost.war_exhaustion_milli;
+            self.change_log
+                .country(D::TREASURY | D::MODIFIERS, attacker);
             if from != to {
-                self.change_log
-                    .country(D::TREASURY | D::MODIFIERS, attacker);
-                emit(sink, date, || EventKind::StabilityChanged {
+                emit(sink.as_deref_mut(), date, || EventKind::StabilityChanged {
                     country: attacker.to_owned(),
                     from,
                     to,
                 });
             }
-            self.apply_no_cb_aggressive_expansion(attacker, defender);
+        }
+        if cost.aggressive_expansion_milli != 0 {
+            self.apply_aggressive_expansion(defender, attacker, cost.aggressive_expansion_milli);
         }
         self.diplomacy
             .diplomats
@@ -207,16 +254,54 @@ impl World {
         Ok(())
     }
 
-    fn start_war(
-        &mut self,
+    fn declaration_diplomat(
+        &self,
+        attacker: &str,
+        defender: &str,
+        date: GameDate,
+        allow_truce_break: bool,
+    ) -> Result<(usize, GameDate), CommandError> {
+        if self.diplomacy.subject(attacker).is_some() {
+            return Err(DiplomacyError::SubjectRestricted.into());
+        }
+        self.check_declaration(attacker, defender, (!allow_truce_break).then_some(date))?;
+        let slot = self
+            .diplomacy
+            .diplomat_pool(attacker)
+            .available_slot(date)
+            .ok_or(DiplomacyError::NoDiplomat)?;
+        let arrives_on = date
+            .checked_add_days(DIPLOMAT_RETURN_DAYS)
+            .ok_or(DiplomacyError::ReturnDateOutOfRange)?;
+        Ok((slot, arrives_on))
+    }
+
+    /// 用与宣战命令相同的规则预演指定国家、理由和邀约；不改日期、外交官或战争表。
+    pub fn quote_declaration(
+        &self,
         attacker: &str,
         defender: &str,
         cb: Option<CasusBelli>,
-        call_allies: Vec<String>,
+        call_allies: &[String],
         date: GameDate,
-        mut sink: Option<&mut EventSink>,
-    ) -> Result<u32, WarActionError> {
-        let available = self.available_casus_belli(attacker, defender);
+    ) -> Result<DeclarationPreview, CommandError> {
+        self.declaration_diplomat(attacker, defender, date, true)?;
+        Ok(self.plan_declaration(attacker, defender, cb, call_allies, date, true)?)
+    }
+
+    fn plan_declaration(
+        &self,
+        attacker: &str,
+        defender: &str,
+        cb: Option<CasusBelli>,
+        call_allies: &[String],
+        date: GameDate,
+        allow_truce_break: bool,
+    ) -> Result<DeclarationPreview, WarActionError> {
+        let mut available = self.available_casus_belli(attacker, defender);
+        if !self.diplomacy.insult_cb_until(attacker, defender).is_some_and(|until| date < until) {
+            available.retain(|cb| *cb != CasusBelli::Insult);
+        }
         let cb = cb.unwrap_or(available[0]);
         if !available.contains(&cb) {
             return Err(WarActionError::UnavailableCasusBelli);
@@ -225,8 +310,15 @@ impl World {
         let mut war = War::new(id, attacker, defender, date, cb);
         for side in [WarSide::Attacker, WarSide::Defender] {
             let subjects = self.subject_participants(war.leader(side), date);
-            self.add_participants(&mut war, side, subjects, date)?;
+            self.check_participants(&war, side, &subjects, date, allow_truce_break)?;
+            war.participants_mut(side).extend(subjects);
         }
+        let breaks_truce = war.attackers().keys().any(|attacker| {
+            war.defenders().keys().any(|defender| {
+                self.truce_between(attacker, defender)
+                    .is_some_and(|truce| truce.active_on(date))
+            })
+        });
         if self.coalition_warning(attacker)
             && let Some(members) = self.diplomacy.coalition_members(attacker)
             && members.contains(defender)
@@ -239,12 +331,13 @@ impl World {
             self.call_coalition(&mut war, WarSide::Attacker, members, date);
         }
         let mut refusals = Vec::new();
-        for ally in self.allies_of(defender) {
+        for ally in self.diplomacy.allies_of(defender) {
             if war.participants(WarSide::Defender).contains_key(ally) {
                 continue;
             }
             if self
                 .evaluate_call(&war, defender, ally, date)
+                .map(|quote| self.apply_yesman_to_quote(quote))
                 .map_or(true, |quote| !quote.accepted)
             {
                 refusals.push(ally.to_owned());
@@ -253,15 +346,77 @@ impl World {
                 self.add_participants(&mut war, WarSide::Defender, group, date)?;
             }
         }
-        for ally in call_allies.into_iter().collect::<BTreeSet<_>>() {
+        // BTreeSet preserves the existing command's tag-order when calls conflict.
+        let selected: BTreeSet<_> = call_allies.iter().map(String::as_str).collect();
+        let mut accepted_calls = BTreeSet::new();
+        for ally in selected {
             if self
-                .evaluate_call(&war, attacker, &ally, date)
+                .evaluate_call(&war, attacker, ally, date)
+                .map(|quote| self.apply_yesman_to_quote(quote))
                 .is_ok_and(|quote| quote.accepted)
             {
-                let group = self.participant_group(&ally, WarRole::Ally, date);
+                let group = self.participant_group(ally, WarRole::Ally, date);
                 self.add_participants(&mut war, WarSide::Attacker, group, date)?;
+                accepted_calls.insert(ally);
             }
         }
+        let attacker_allies = self
+            .diplomacy
+            .allies_of(attacker)
+            .map(|ally| {
+                let accepted = accepted_calls.contains(ally)
+                    || self
+                        .evaluate_call(&war, attacker, ally, date)
+                        .map(|quote| self.apply_yesman_to_quote(quote))
+                        .is_ok_and(|quote| quote.accepted);
+                (ally.to_owned(), accepted)
+            })
+            .collect();
+        let nominal: i8 = stability_costs(cb, breaks_truce)
+            .map(|(points, _)| points)
+            .sum();
+        let country = self.country(attacker).unwrap();
+        let stability = country.stability;
+        let ae = self
+            .diplomacy
+            .aggressive_expansion_milli(defender, attacker);
+        let cost = DeclarationCost {
+            stability_delta: (stability - nominal).max(MIN_STABILITY) - stability,
+            // 名义稳定惩罚每点折合 1 厌战度及 10 基础扩张；项目扩张值记录在目标国关系中。
+            war_exhaustion_milli: (nominal as u16 * 1_000)
+                .min(MAX_WAR_EXHAUSTION_MILLI.saturating_sub(country.war_exhaustion_milli)),
+            aggressive_expansion_milli: (i32::from(nominal) * 10_000).min(MAX_AE_MILLI - ae),
+            breaks_truce,
+        };
+        let manpower = [WarSide::Attacker, WarSide::Defender].map(|side| {
+            war.participants(side)
+                .keys()
+                .filter_map(|tag| self.country(tag)?.manpower.as_ref())
+                .map(|pool| pool.available)
+                .sum()
+        });
+        Ok(DeclarationPreview {
+            war,
+            attacker_allies,
+            defender_refusals: refusals,
+            cost,
+            manpower,
+        })
+    }
+
+    fn start_war(
+        &mut self,
+        [attacker, defender]: [&str; 2],
+        plan: DeclarationPreview,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) -> u32 {
+        let DeclarationPreview {
+            war,
+            defender_refusals,
+            ..
+        } = plan;
+        let id = war.id();
         self.war_state.insert(war);
         emit(sink.as_deref_mut(), date, || EventKind::WarDeclared {
             war_id: id,
@@ -269,6 +424,10 @@ impl World {
             defender: defender.to_owned(),
         });
         for side in [WarSide::Attacker, WarSide::Defender] {
+            let (leader, opposing_leader) = match side {
+                WarSide::Attacker => (attacker, defender),
+                WarSide::Defender => (defender, attacker),
+            };
             let countries: Vec<_> = self
                 .war(id)
                 .unwrap()
@@ -279,16 +438,18 @@ impl World {
             for country in countries {
                 self.change_log
                     .country(D::DIPLOMACY | D::MODIFIERS, &country);
-                if country != self.war_leader(id, side).unwrap() {
+                if country != leader {
                     emit(sink.as_deref_mut(), date, || EventKind::WarJoined {
                         war_id: id,
                         country,
                         side,
+                        leader: leader.to_owned(),
+                        opposing_leader: opposing_leader.to_owned(),
                     });
                 }
             }
         }
-        for ally in refusals {
+        for ally in defender_refusals {
             self.diplomacy
                 .alliances
                 .remove(&alliance_key(defender, &ally));
@@ -309,7 +470,7 @@ impl World {
                 target: defender.to_owned(),
             });
         }
-        Ok(id)
+        id
     }
 
     fn call_coalition(
@@ -327,18 +488,6 @@ impl World {
             // A conflicting member keeps its membership and the rest of the coalition can join.
             let _ = self.add_participants(war, side, group, date);
         }
-    }
-
-    fn allies_of<'a>(&'a self, country: &'a str) -> impl Iterator<Item = &'a str> {
-        self.diplomacy.alliances.iter().filter_map(move |(a, b)| {
-            if a == country {
-                Some(b.as_str())
-            } else if b == country {
-                Some(a.as_str())
-            } else {
-                None
-            }
-        })
     }
 
     fn subject_participants(&self, root: &str, date: GameDate) -> BTreeMap<String, WarParticipant> {
@@ -389,6 +538,7 @@ impl World {
         side: WarSide,
         group: &BTreeMap<String, WarParticipant>,
         date: GameDate,
+        allow_truce_break: bool,
     ) -> Result<(), WarActionError> {
         let friends = war.participants(side);
         let enemies = war.participants(side.opposite());
@@ -398,9 +548,10 @@ impl World {
                     country == enemy
                         || self.at_war(country, enemy)
                         || self.war_allies(country, enemy)
-                        || self
-                            .truce_between(country, enemy)
-                            .is_some_and(|truce| truce.active_on(date))
+                        || (!allow_truce_break
+                            && self
+                                .truce_between(country, enemy)
+                                .is_some_and(|truce| truce.active_on(date)))
                 })
                 || friends
                     .keys()
@@ -420,7 +571,7 @@ impl World {
         group: BTreeMap<String, WarParticipant>,
         date: GameDate,
     ) -> Result<(), WarActionError> {
-        self.check_participants(war, side, &group, date)?;
+        self.check_participants(war, side, &group, date, false)?;
         for (country, participant) in group {
             war.participants_mut(side)
                 .entry(country)
@@ -441,7 +592,7 @@ impl World {
             .ok_or(WarActionError::UnknownWar)
             .and_then(|war| self.evaluate_call(war, caller, ally, date))
         {
-            Ok(quote) => quote,
+            Ok(quote) => self.apply_yesman_to_quote(quote),
             Err(error) => DiplomaticQuote {
                 allowed: false,
                 accepted: false,
@@ -473,7 +624,7 @@ impl World {
             return Err(WarActionError::ParticipationConflict);
         }
         let group = self.participant_group(ally, WarRole::Ally, date);
-        self.check_participants(war, side, &group, date)?;
+        self.check_participants(war, side, &group, date, false)?;
         let reasons = vec![
             AcceptanceReason {
                 factor: AcceptanceFactor::Base,
@@ -512,7 +663,8 @@ impl World {
         mut sink: Option<&mut EventSink>,
     ) -> Result<(), WarActionError> {
         let war = self.war(war_id).ok_or(WarActionError::UnknownWar)?;
-        if !self.evaluate_call(war, caller, ally, date)?.accepted {
+        let quote = self.apply_yesman_to_quote(self.evaluate_call(war, caller, ally, date)?);
+        if !quote.accepted {
             return Err(WarActionError::CallRefused);
         }
         let side = war.side_of(caller).unwrap();
@@ -527,6 +679,10 @@ impl World {
                 war_id,
                 country,
                 side,
+                leader: caller.to_owned(),
+                opposing_leader: self.war_state.active[&war_id]
+                    .leader(side.opposite())
+                    .to_owned(),
             });
         }
         for country in self.war_state.active[&war_id]
@@ -794,6 +950,287 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn declaration_preview_matches_committed_war_and_no_cb_costs() {
+        use crate::{CasusBelli, OpinionModifier, OpinionModifierKind, WarSide};
+
+        let mut world = sample();
+        world.diplomacy.add_alliance("AAA", "CCC");
+        world.diplomacy.add_opinion_modifier(
+            "CCC",
+            "AAA",
+            OpinionModifier {
+                kind: OpinionModifierKind::ImprovedRelations,
+                value_milli: 80_000,
+                yearly_decay_milli: 0,
+                max_abs_milli: 100_000,
+            },
+        );
+        let date = date();
+        let calls = vec!["CCC".to_owned()];
+        let preview = world
+            .quote_declaration("AAA", "BBB", Some(CasusBelli::NoCb), &calls, date)
+            .unwrap();
+        assert_eq!(preview.attacker_allies, [("CCC".to_owned(), true)]);
+        assert!(
+            preview
+                .war
+                .participants(WarSide::Attacker)
+                .contains_key("CCC")
+        );
+        assert_eq!(preview.cost.stability_delta, -2);
+        assert_eq!(preview.cost.war_exhaustion_milli, 2_000);
+        assert_eq!(preview.cost.aggressive_expansion_milli, 20_000);
+        assert!(world.wars_of("AAA").next().is_none());
+        assert_eq!(world.country("AAA").unwrap().stability, 0);
+
+        world
+            .declare_war_order(
+                ["AAA", "BBB"],
+                Some(CasusBelli::NoCb),
+                calls,
+                Some(preview.cost),
+                date,
+                None,
+            )
+            .unwrap();
+        assert_eq!(world.war(preview.war.id()), Some(&preview.war));
+        assert_eq!(
+            world.country("AAA").unwrap().stability,
+            preview.cost.stability_delta
+        );
+        assert_eq!(
+            world.country("AAA").unwrap().war_exhaustion_milli,
+            preview.cost.war_exhaustion_milli
+        );
+        assert_eq!(
+            world.diplomacy.aggressive_expansion_milli("BBB", "AAA"),
+            preview.cost.aggressive_expansion_milli
+        );
+        assert!(
+            world
+                .quote_declaration("AAA", "BBB", None, &[], date)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn breaking_truce_requires_current_player_quote_in_lockstep() {
+        use crate::lockstep::{Host, Proposal};
+        use crate::{CasusBelli, Command, CommandOutcome, DeclarationCost, SubjectKind, Truce};
+
+        let mut world = sample();
+        let date = date();
+        let until = date.checked_add_days(365).unwrap();
+        world
+            .diplomacy
+            .add_subject("BBB", "CCC", SubjectKind::Vassal);
+        for target in ["BBB", "CCC"] {
+            world
+                .war_state
+                .truces
+                .push(Truce::new(["AAA".to_owned(), target.to_owned()], until));
+        }
+        let before = world
+            .quote_declaration("AAA", "BBB", Some(CasusBelli::NoCb), &[], date)
+            .unwrap();
+        assert_eq!(world.check_player_declaration("AAA", "BBB"), Ok(()));
+        assert_eq!(
+            world.declaration_error("AAA", "BBB", date),
+            Err(WarError::Truce { until })
+        );
+        assert_eq!(
+            world.declare_war("AAA", "BBB", date),
+            Err(WarError::Truce { until })
+        );
+        assert_eq!(
+            world.execute(
+                Command::DeclareWar {
+                    attacker: "AAA".into(),
+                    defender: "BBB".into(),
+                },
+                date,
+            ),
+            Err(WarError::Truce { until }.into())
+        );
+        assert_eq!(
+            world.execute(
+                Command::DeclareWarWithOptions {
+                    attacker: "AAA".into(),
+                    defender: "BBB".into(),
+                    cb: Some(CasusBelli::NoCb),
+                    call_allies: Vec::new(),
+                },
+                date,
+            ),
+            Err(WarError::Truce { until }.into())
+        );
+        assert_eq!(
+            before.cost,
+            DeclarationCost {
+                stability_delta: -3,
+                war_exhaustion_milli: 7_000,
+                aggressive_expansion_milli: 70_000,
+                breaks_truce: true,
+            }
+        );
+        assert_eq!(
+            before.stability_costs().collect::<Vec<_>>(),
+            [(5, "STABHIT_FROM_TRUCE"), (2, "STABHIT_FROM_NO_CB")]
+        );
+        assert!(before.war.involves("CCC"));
+        world.country_mut("AAA").unwrap().monarch_power.adm = 999;
+        let mut host = Host::local(&mut world, 1, Some("AAA")).unwrap();
+        let mut simulation = Simulation::new(date);
+        let submit = |host: &mut Host, sequence, command| {
+            host.submit(
+                1,
+                Proposal {
+                    generation: 1,
+                    seat: 1,
+                    sequence,
+                    command,
+                },
+            )
+            .unwrap();
+        };
+        let quoted = |expected| Command::DeclareWarQuoted {
+            attacker: "AAA".into(),
+            defender: "BBB".into(),
+            cb: CasusBelli::NoCb,
+            call_allies: Vec::new(),
+            expected,
+        };
+        submit(
+            &mut host,
+            1,
+            Command::BoostStability {
+                country: "AAA".into(),
+            },
+        );
+        submit(&mut host, 2, quoted(before.cost));
+        let (_, outcome) = host
+            .seal_local(&mut world, &mut simulation, Vec::new(), false, None)
+            .unwrap();
+        assert_eq!(
+            outcome.receipts[0].result,
+            Ok((CommandOutcome::Applied, false))
+        );
+        assert_eq!(
+            outcome.receipts[1].result,
+            Err(crate::WarActionError::DeclarationCostChanged.into())
+        );
+        assert_eq!(world.country("AAA").unwrap().stability, 1);
+        assert_eq!(world.country("AAA").unwrap().war_exhaustion_milli, 0);
+        assert!(world.truce_between("AAA", "BBB").is_some());
+        assert!(!world.at_war("AAA", "BBB"));
+        let current = world
+            .quote_declaration("AAA", "BBB", Some(CasusBelli::NoCb), &[], date)
+            .unwrap();
+        assert_eq!(current.cost.stability_delta, -4);
+        submit(&mut host, 3, quoted(current.cost));
+        let (_, outcome) = host
+            .seal_local(&mut world, &mut simulation, Vec::new(), false, None)
+            .unwrap();
+        assert_eq!(
+            outcome.receipts[0].result,
+            Ok((CommandOutcome::Applied, false))
+        );
+        assert!(world.at_war("AAA", "BBB"));
+        assert!(world.at_war("AAA", "CCC"));
+        assert!(world.truce_between("AAA", "BBB").is_none());
+        assert!(world.truce_between("AAA", "CCC").is_none());
+        assert_eq!(world.country("AAA").unwrap().stability, -3);
+        assert_eq!(world.country("AAA").unwrap().war_exhaustion_milli, 7_000);
+        assert_eq!(
+            world.diplomacy.aggressive_expansion_milli("BBB", "AAA"),
+            70_000
+        );
+        let restored = SavedGame::capture(&world, &simulation, "AAA")
+            .restore(&world)
+            .unwrap();
+        assert_eq!(
+            restored.world.country("AAA").unwrap().war_exhaustion_milli,
+            7_000
+        );
+    }
+
+    #[test]
+    fn declaration_does_not_force_allied_country_to_break_truce() {
+        use crate::{CasusBelli, Truce};
+        let mut world = sample();
+        let date = date();
+        world.diplomacy.add_alliance("AAA", "CCC");
+        world.war_state.truces.push(Truce::new(
+            ["BBB".into(), "CCC".into()],
+            date.checked_add_days(365).unwrap(),
+        ));
+        world.set_yesman(true);
+        let quote = world
+            .quote_declaration(
+                "AAA",
+                "BBB",
+                Some(CasusBelli::NoCb),
+                &["CCC".to_owned()],
+                date,
+            )
+            .unwrap();
+        assert_eq!(quote.attacker_allies, [("CCC".to_owned(), false)]);
+        assert!(!quote.cost.breaks_truce);
+        assert!(!quote.war.involves("CCC"));
+    }
+
+    #[test]
+    fn yesman_forces_call_to_arms_quote_and_execution() {
+        let mut world = sample();
+        let date = date();
+        world.diplomacy.add_alliance("AAA", "CCC");
+        world.diplomacy.add_opinion_modifier(
+            "CCC",
+            "AAA",
+            crate::OpinionModifier {
+                kind: crate::OpinionModifierKind::ImprovedRelations,
+                value_milli: -100_000,
+                yearly_decay_milli: 0,
+                max_abs_milli: 200_000,
+            },
+        );
+        let war_id = world.declare_war("AAA", "BBB", date).unwrap();
+        let default_quote = world.quote_call_to_arms(war_id, "AAA", "CCC", date);
+        assert!(default_quote.allowed);
+        assert!(!default_quote.accepted);
+        assert!(
+            world
+                .execute_with_events(
+                    crate::Command::CallToArms {
+                        war_id,
+                        caller: "AAA".into(),
+                        ally: "CCC".into(),
+                    },
+                    date,
+                    None,
+                )
+                .is_err()
+        );
+        world.set_yesman(true);
+        let forced_quote = world.quote_call_to_arms(war_id, "AAA", "CCC", date);
+        assert!(forced_quote.accepted);
+        assert_eq!(forced_quote.score, default_quote.score + 1_000);
+        assert_eq!(
+            world.execute_with_events(
+                crate::Command::CallToArms {
+                    war_id,
+                    caller: "AAA".into(),
+                    ally: "CCC".into(),
+                },
+                date,
+                None,
+            ),
+            Ok(crate::CommandOutcome::Applied)
+        );
+        assert!(world.war(war_id).unwrap().involves("CCC"));
     }
 
     #[test]

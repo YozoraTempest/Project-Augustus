@@ -21,12 +21,33 @@ func open_for_army(backend: AugustusSession, army_id: int) -> String:
 		return info.error
 	# 固定本次确认的军队编号，防止界面刷新后误操作另一支军队。
 	_army_id = army_id
-	dialog_text = "%s\n驻扎：%s\n解散：%d 团 · %d 人\n全国月度维护费减少：%s 金币\n返还人力：%d 人\n招募费用不返还" % [info.name, info.province_name, info.regiment_count, info.strength, info.monthly_maintenance, info.manpower_returned]
+	title = _text("CONFIRM_DISBAND_TITLE")
+	ok_button_text = _text("DISBAND_UNIT")
+	cancel_button_text = _text("CANCEL")
+	var confirmation := PackedStringArray([
+		"%s · %s" % [info.name, info.province_name],
+		_text("CONFIRM_DISBAND_DESC"),
+		"",
+		"%s %d" % [_text("UV_REGIMENTS"), info.regiment_count],
+		_text("MIL_SCORE_MEN").replace("$VAL$", str(info.strength)).strip_edges(),
+		"%s (%s): −%s" % [_text("EXPENSEAM"), _text("MONTHLY"), info.monthly_maintenance],
+		_text("DISBAND_UNIT_RETURN_MANPOWER").replace("$NUMBER|Y$", str(info.manpower_returned)),
+	])
+	dialog_text = "\n".join(confirmation)
 	_was_paused = get_tree().paused
 	_opened = true
 	get_tree().paused = true
-	popup_centered()
+	get_label().autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	popup_centered(Vector2i(480, 0))
 	return ""
+
+
+static func _text(key: String) -> String:
+	var plain := ""
+	for segment: Dictionary in GameSession.assets.localise_rich_text(key):
+		if segment.kind == "plain":
+			plain += segment.text
+	return plain
 
 
 func _confirm() -> void:

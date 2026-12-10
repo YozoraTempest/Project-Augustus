@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{GameDate, Money};
+use crate::{GameDate, ModifierKey, ModifierSource, Money};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Loan {
@@ -26,7 +26,7 @@ pub struct BankruptcyState {
     pub until: GameDate,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct EconomyRules {
     pub goods_produced_per_dev: Money,
     pub default_trade_good_price: Money,
@@ -40,6 +40,11 @@ pub struct EconomyRules {
     pub bankruptcy_years: u32,
     pub bankruptcy_morale_penalty_permille: i64,
     pub trade_good_prices: BTreeMap<String, Money>,
+    pub base_vassal_tribute_permille: i64,
+    pub base_income_modifiers: BTreeMap<ModifierKey, i64>,
+    pub opening_income_modifiers: BTreeMap<String, Vec<(ModifierKey, ModifierSource, i64)>>,
+    pub positive_stability_tax_permille: i64,
+    pub negative_stability_tax_permille: i64,
 }
 
 impl Default for EconomyRules {
@@ -57,6 +62,11 @@ impl Default for EconomyRules {
             bankruptcy_years: 5,
             bankruptcy_morale_penalty_permille: -500,
             trade_good_prices: BTreeMap::new(),
+            base_vassal_tribute_permille: 100,
+            base_income_modifiers: BTreeMap::new(),
+            opening_income_modifiers: BTreeMap::new(),
+            positive_stability_tax_permille: 50,
+            negative_stability_tax_permille: -100,
         }
     }
 }

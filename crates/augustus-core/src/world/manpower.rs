@@ -51,6 +51,22 @@ impl World {
         }
     }
 
+    /// 给定省份 ID，返回该省向拥有者人力上限贡献的人数；无主或非活跃陆地不贡献。
+    pub fn province_manpower(&self, id: u32) -> Option<u64> {
+        let province = self.province(id)?;
+        if !self.active_provinces.contains(&id)
+            || province.kind != ProvinceKind::Land
+            || province.owner.is_none()
+        {
+            return None;
+        }
+        let base = Money::from(province.development.manpower?)
+            * Money::from(self.military_rules.manpower.per_development);
+        let contribution =
+            (base * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO)).floor();
+        Some(u64::try_from(contribution).unwrap_or(u64::MAX))
+    }
+
     fn manpower_capacities(&self) -> BTreeMap<String, u64> {
         let mut capacities: BTreeMap<_, _> =
             self.countries.keys().map(|tag| (tag.clone(), 0)).collect();
@@ -65,11 +81,9 @@ impl World {
                 if landed.insert(tag) {
                     *capacity += rules.base_capacity;
                 }
-                let base = Money::from(province.development.manpower.expect("core_text"))
-                    * Money::from(rules.per_development);
-                let modifiers = self.autonomy_modifier(*id);
-                let contribution = (base * modifiers.apply(Money::ONE, Money::ZERO)).floor();
-                *capacity += u64::try_from(contribution).unwrap_or(u64::MAX);
+                *capacity += self
+                    .province_manpower(*id)
+                    .expect("active owned land has manpower");
             }
         }
         capacities

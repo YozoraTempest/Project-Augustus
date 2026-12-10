@@ -13,6 +13,7 @@ const DATE_STEPS := {
 const MONTH_NAMES := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 const MONTH_LENGTHS := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 const UI_FLAG_CACHE := preload("res://ui/runtime/ui_flag_cache.gd")
+const SAVE_BROWSER := preload("res://scenes/save/save_browser.gd")
 
 var _flags: UiFlagCache
 var _bookmarks: Array = []
@@ -23,6 +24,10 @@ var _shield_countries := {}
 var _shield_row: Control
 var _preview_cache := {}
 var _tab_group := ButtonGroup.new()
+var _save_browser: Node
+var _browsing_saves := false
+var _save_path := ""
+
 func _ready() -> void:
 	if not GameSession.has_game() or GameSession.is_started():
 		get_tree().change_scene_to_file.call_deferred(GAME_SCENE if GameSession.is_started() else LAUNCHER)
@@ -31,7 +36,6 @@ func _ready() -> void:
 	_backend = GameSession.backend
 	_flags = UI_FLAG_CACHE.new(GameSession.assets)
 	_date = GameSession.requested_date if GameSession.scenario_pending() else _backend.get_start_date()
-	save_dialog.file_selected.connect(_load_saved_game)
 	GameSession.scenario_finished.connect(_on_scenario_finished)
 	map_view.selection_changed.connect(_refresh_selection)
 	map_view.country_picked.connect(func(_tag: String) -> void: GameSession.ui_feedback.play_cue("country_select"))
@@ -60,13 +64,19 @@ func _build_chrome() -> void:
 		return
 	_ui.show_window("lobby")
 	_view = _ui.view
+	save_error.title = _localise("MENU_BAR_LOAD_GAME")
+	save_error.ok_button_text = _localise("OK")
+	# 历史开局直接隐藏自建国家工具栏，避免原版收起动画把它画在剧本描述上。
+	var designer_panel := _view.get_control("nation_designer_bottom_panel")
+	if designer_panel != null:
+		designer_panel.hide()
 	_single = UiView.new(_view.get_control("singleplayer"), null, _ui)
 	_empty = UiView.new(_view.get_control("no_player"), null, _ui)
 	_tips = LobbyTooltip.new()
 	add_child(_tips)
 	_tips.setup(_ui, str(_backend.get_game_directory()), _flags)
 	_ui.action_requested.connect(_on_gui_action)
-	for hidden in ["ironman_icon", "ironman_label", "save_games", "nation_designer_bottom_panel", "random_new_world_loading_window", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
+	for hidden in ["ironman_icon", "ironman_label", "save_games", "random_new_world_loading_window", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
 		_view.set_visible(hidden, false)
 	var year := _view.get_control("year") as LineEdit
 	if year != null:
@@ -87,8 +97,10 @@ func _build_chrome() -> void:
 	_fill_bookmarks()
 	CountrySelectPresentation.dlcs(_view, GameSession.assets.get_dlcs())
 	_block_panels(_ui.focus)
+	_mount_save_browser()
 	_ui.z_index = 20
 	resized.connect(_fit_lobby)
+	AppSettings.gui_scale_changed.connect(_fit_lobby)
 	_fit_lobby()
 	_show_date()
 
@@ -130,16 +142,10 @@ func _bind_start_tab(button: Button, index: int) -> void:
 	button.button_group = _tab_group
 	button.button_pressed = index == 0
 	_tips.bind_tip(button, _localise(["START_OPTION_HISTORIC", "START_OPTION_SAVEGAME"][index]))
-	if index == 0:
-		save_dialog.visibility_changed.connect(func() -> void:
-			if not save_dialog.visible:
-				button.button_pressed = true)
-	if index == 1:
-		button.pressed.connect(_open_save_picker)
+	button.pressed.connect(_show_saves.bind(index == 1))
 
 func _fill_bookmarks() -> void:
-	_bookmarks.assign(GameSession.assets.get_bookmarks())
-	_bookmarks.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return _stamp(a.date) < _stamp(b.date))
+	_bookmarks = GameSession.bookmarks
 	_view.bind_list("bookmarks_list", "bookmark_entry", _bookmarks, _bind_bookmark_row)
 	var list := _view.get_control("bookmarks_list") as ScrollContainer
 	if list != null:
@@ -200,11 +206,7 @@ func _show_bookmark() -> void:
 	if not GameSession.scenario_pending():
 		GameSession.applied_bookmark = index
 		GameSession.applied_custom_date = GameSession.custom_date
-	var countries := {}
-	for tag in entry.get("countries", []):
-		countries[tag] = false
-	for tag in entry.get("easy_countries", []):
-		countries[tag] = not GameSession.custom_date
+	var countries := GameSession.bookmark_shields(entry, GameSession.custom_date)
 	if GameSession.custom_date:
 		var landed: Variant = GameSession.preview_landed if GameSession.preview_active else _backend.get_landed_country_tags()
 		for tag in countries.keys():
@@ -239,7 +241,12 @@ func _on_gui_action(eu4_name: String, _properties: Dictionary) -> void:
 		_step_date(DATE_STEPS[eu4_name])
 		return
 	match eu4_name:
-		"play_button": _open_mode_dialog()
+		"play_button":
+			if _browsing_saves:
+				if not _save_path.is_empty():
+					_load_saved_game(_save_path)
+			else:
+				_open_mode_dialog()
 		"back_button": _return_to_menu()
 		"option_button":
 			var dialog := SETTINGS_SCENE.instantiate()
@@ -260,8 +267,7 @@ func _date_parts(value: String) -> Vector3i:
 	return Vector3i(int(parts[1]), int(parts[0]), int(parts[2])) if parts.size() == 3 else Vector3i.ZERO
 
 func _stamp(value: String) -> int:
-	var parts := _date_parts(value)
-	return parts.y * 10000 + parts.x * 100 + parts.z
+	return GameSession.date_stamp(value)
 
 func _period_for(value: String) -> int:
 	var index := 0
@@ -322,13 +328,12 @@ func _show_date() -> void:
 		return
 	_view.set_text("year", parts[0])
 	_view.set_text("year_label", _localise("FE_THE_WORLD_1453").replace("1453", parts[0]))
-	_view.set_text("daymonth", "%s %s" % [MONTH_NAMES[int(parts[1]) - 1], parts[2]])
+	_view.set_text("daymonth", "%s %s" % [_localise(MONTH_NAMES[int(parts[1]) - 1]), parts[2]])
 	for key: String in DATE_STEPS:
 		_view.set_disabled(key, _date_after_step(DATE_STEPS[key]) == _date)
 	var pending := GameSession.scenario_pending()
 	_view.set_text("select_label", _localise("CREATING_THE_WORLD" if pending else "FE_SELECT_NATION"))
-	_view.set_disabled("play_button", pending or _chosen_country.is_empty())
-	_view.set_tooltip("play_button", "正在读取 %s 的历史…" % _date if pending else "")
+	_update_play_button()
 
 func _refresh_selection() -> void:
 	if _backend == null or _view == null:
@@ -354,7 +359,7 @@ func _refresh_selection() -> void:
 	_chosen_country = tag
 	_view.set_visible("no_player", false)
 	_view.set_visible("singleplayer", true)
-	_view.set_disabled("play_button", GameSession.scenario_pending())
+	_update_play_button()
 	_single.set_text("selected_nation_label", str(info.get("name", tag)))
 	_set_first_text(["selected_fog", "selected_nation_subtitle"], CountrySelectPresentation.summary(info, _localise))
 	_set_first_text(["selected_country_stats", "country_stats"], CountrySelectPresentation.stats(info, _localise))
@@ -390,7 +395,7 @@ func _clear_country() -> void:
 		return
 	_view.set_visible("no_player", true)
 	_view.set_visible("singleplayer", false)
-	_view.set_disabled("play_button", true)
+	_update_play_button()
 	_empty.set_text("selected_nation_label", _localise("FE_NO_COUNTRY_SELECTED"))
 	_set_first_text(["selected_fog", "selected_nation_subtitle"], "")
 	_set_first_text(["selected_country_stats", "country_stats"], "")
@@ -418,11 +423,38 @@ func _on_scenario_finished(error: String) -> void:
 		_center_bookmark()
 		_show_save_error(error)
 
-func _open_save_picker() -> void:
-	var error := save_dialog.open_for_loading()
-	if not error.is_empty():
-		_tab_group.get_buttons()[0].button_pressed = true
-		_show_save_error(error)
+func _mount_save_browser() -> void:
+	_save_browser = SAVE_BROWSER.new()
+	add_child(_save_browser)
+	_save_browser.attach(_view, _ui, "save_games_list", false)
+	_save_browser.failed.connect(_show_save_error)
+	_save_browser.selected.connect(func(path: String) -> void:
+		_save_path = path
+		_update_play_button())
+	var checkbox := _view.get_control("show_unsafe_checkbox") as BaseButton
+	checkbox.disabled = false
+	checkbox.focus_mode = Control.FOCUS_ALL
+	_view.set_tooltip("location_button", GameSession.assets.localise_eu4("SOCIAL_STATUS_UNAVAILABLE"))
+	for name in ["location_button", "delete_all_button"]:
+		_view.get_control(name).modulate = Color(0.62, 0.62, 0.62)
+
+func _show_saves(shown: bool) -> void:
+	if _browsing_saves == shown:
+		return
+	_browsing_saves = shown
+	_view.set_visible("bookmarks", not shown)
+	_view.set_visible("datewidget", not shown)
+	_view.set_visible("save_games", shown)
+	if shown:
+		var error: String = _save_browser.open(true)
+		if not error.is_empty():
+			_show_save_error(error)
+	_update_play_button()
+
+func _update_play_button() -> void:
+	var pending := GameSession.scenario_pending()
+	_view.set_disabled("play_button", _save_path.is_empty() if _browsing_saves else pending or _chosen_country.is_empty())
+	_view.set_tooltip("play_button", _localise("MENU_BAR_LOAD") if _browsing_saves else (_localise("LOADING_HISTORY") if pending else ""))
 
 func _return_to_menu() -> void:
 	get_tree().change_scene_to_file(MAIN_MENU)

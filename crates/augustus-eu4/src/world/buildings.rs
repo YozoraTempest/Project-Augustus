@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use augustus_core::{BuildingDefinition, Money};
+use augustus_core::{BuildingDefinition, ConstructionRules, Money};
 use jomini::{Windows1252Encoding, text::ValueReader};
 
 use crate::{
@@ -22,10 +22,14 @@ struct PendingBuilding {
     fort_level: u32,
     replaces: Option<String>,
     manufactory: bool,
+    slots: Money,
     path: PathBuf,
 }
 
-pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, BuildingDefinition>, Error> {
+pub(super) fn load(
+    content: &ContentRoot,
+    slot_bonuses: &mut BTreeMap<String, Money>,
+) -> Result<BTreeMap<String, BuildingDefinition>, Error> {
     let files = match content.text_files("common/buildings") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
@@ -53,6 +57,7 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, BuildingDef
             let mut fort_level = 0;
             let mut replaces = None;
             let mut manufactory = false;
+            let mut slots = Money::ZERO;
             for (key, operator, value) in object.fields() {
                 let name = key.read_str();
                 match name.as_ref() {
@@ -121,6 +126,10 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, BuildingDef
                                     script::equal(&file, operator, "fort_level")?;
                                     fort_level = whole_u32(&value, &file, "fort_level")?;
                                 }
+                                "allowed_num_of_buildings" => {
+                                    script::equal(&file, operator, "allowed_num_of_buildings")?;
+                                    slots = decimal(&value, &file)?;
+                                }
                                 _ => (),
                             }
                         }
@@ -139,6 +148,7 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, BuildingDef
                 fort_level,
                 replaces,
                 manufactory,
+                slots,
                 path: file.path.clone(),
             };
             if buildings.insert(id.clone(), definition).is_some() {
@@ -159,6 +169,9 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, BuildingDef
     buildings
         .into_iter()
         .map(|(id, pending)| {
+            if pending.slots != Money::ZERO {
+                slot_bonuses.insert(id.clone(), pending.slots);
+            }
             let cost = pending
                 .cost
                 .or_else(|| pending.manufactory.then_some(prototype_cost).flatten())
@@ -192,6 +205,74 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, BuildingDef
             ))
         })
         .collect()
+}
+
+pub(super) fn slot_rules(content: &ContentRoot) -> Result<ConstructionRules, Error> {
+    let mut rules = ConstructionRules::default();
+    let file = content.read("common/defines.lua")?;
+    for line in String::from_utf8_lossy(&file.bytes).lines() {
+        let line = line.split("--").next().unwrap_or_default();
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim() == "MAX_BUILDING_SLOTS"
+        {
+            rules.slot_limit = value
+                .trim()
+                .trim_end_matches(',')
+                .trim()
+                .parse()
+                .map_err(|_| Error::invalid(&file.path, "invalid MAX_BUILDING_SLOTS"))?;
+            break;
+        }
+    }
+    match content.text_files("common/static_modifiers") {
+        Ok(paths) => {
+            for path in paths {
+                let file = content.read(path)?;
+                let tape = script::parse(&file)?;
+                for (key, _, value) in tape.windows1252_reader().fields() {
+                    let target = match key.read_str().as_ref() {
+                        "city" => &mut rules.city_slots,
+                        "development" => &mut rules.slots_per_development,
+                        "arctic" => &mut rules.arctic_slots,
+                        _ => continue,
+                    };
+                    let fields = value
+                        .read_object()
+                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                    for (key, _, value) in fields.fields() {
+                        if key.read_str() == "allowed_num_of_buildings" {
+                            *target = decimal(&value, &file)?;
+                        }
+                    }
+                }
+            }
+        }
+        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+    }
+    if rules.arctic_slots != Money::ZERO {
+        match content.read("map/climate.txt") {
+            Ok(file) => {
+                let tape = script::parse(&file)?;
+                for (key, _, value) in tape.windows1252_reader().fields() {
+                    if key.read_str() != "arctic" {
+                        continue;
+                    }
+                    let ids = value
+                        .read_array()
+                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                    for id in ids.values() {
+                        rules
+                            .arctic_provinces
+                            .insert(whole_u32(&id, &file, "arctic province")?);
+                    }
+                }
+            }
+            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(rules)
 }
 
 fn whole_u32(
@@ -240,7 +321,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("common/buildings")).unwrap();
         fs::write(root.join("common/buildings/00_buildings.txt"), BUILDINGS).unwrap();
-        let buildings = load(&ContentRoot::new(&root)).unwrap();
+        let buildings = load(&ContentRoot::new(&root), &mut Default::default()).unwrap();
         assert_eq!(buildings["regimental_camp"].land_forcelimit, Money::from(1));
         assert_eq!(
             buildings["conscription_center"].land_forcelimit,
@@ -304,7 +385,7 @@ temple = {
 ",
         )
         .unwrap();
-        let loaded = super::load(&ContentRoot::new(&root));
+        let loaded = super::load(&ContentRoot::new(&root), &mut Default::default());
         let _ = fs::remove_dir_all(&root);
         let temple = &loaded.unwrap()["temple"];
         assert_eq!(temple.local_regiment_cost, Money::new(-1, 1));
@@ -318,7 +399,7 @@ temple = {
         let buildings = root.path().join("common/buildings");
         fs::create_dir_all(&buildings).unwrap();
         fs::write(buildings.join("00_buildings.txt"), format!("{BUILDINGS} workshop = {{ cost = 100 time = 12 modifier = {{ local_production_efficiency = 0.5 }} }}")).unwrap();
-        let result = super::load(&ContentRoot::new(root.path())).unwrap();
+        let result = super::load(&ContentRoot::new(root.path()), &mut Default::default()).unwrap();
         let constructible: Vec<_> = result
             .values()
             .filter(|definition| definition.constructible)

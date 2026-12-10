@@ -226,6 +226,7 @@ pub struct UiInteractionSpec {
     pub shortcut: Option<String>,
     pub click_sound: Option<String>,
     pub tooltip_key: Option<String>,
+    pub delayed_tooltip_key: Option<String>,
     pub tooltip_ref: Option<String>,
 }
 

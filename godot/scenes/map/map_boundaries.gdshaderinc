@@ -1,57 +1,87 @@
 // SPDX-License-Identifier: GPL-3.0-only
-uniform sampler2D border_lines : filter_nearest, repeat_disable;
-uniform sampler2D border_links : filter_nearest, repeat_disable;
-uniform sampler2D border_segments : filter_nearest, repeat_disable;
+uniform uint diplomacy_hover_country = 0u;
 
-ivec2 entry_texel(int i) {return ivec2(i % 1024,i / 1024);}
+uniform bool show_selected_area = false;
+uniform sampler2D selected_area_mask : filter_nearest, repeat_disable;
+
+bool in_selected_area(uint id) {
+    ivec2 t = ivec2(int(id & 255u), int(id >> 8u));
+    return t.y < textureSize(selected_area_mask, 0).y && texelFetch(selected_area_mask,t,0).r > .5;
+}
 
 // 在片元处计算投影到线段（含端点）的精确距离；转角和三岔处共用同一端点。
-vec4 boundary_distances(vec2 uv, out vec2 pigment_uv, out vec2 band_uv, out vec2 other_bank, out vec2 shore_land, out float shore) {
+vec4 boundary_distances(vec2 uv, bool surface_edges, bool war_active, float sea_blend, out vec2 pigment_uv, out vec2 band_uv, out vec2 other_bank, out vec4 band_stroke, out vec2 shore_land, out float shore, out float diplomacy_edge, out float war_ink) {
     vec2 p = map_uv(uv)*terrain_map_size;
-    ivec2 tile = clamp(ivec2(floor(p*.25)),ivec2(0),textureSize(border_lines,0)-ivec2(1));
-    ivec4 header = ivec4(round(texelFetch(border_lines,tile,0)*255.));
+    ivec4 header = boundary_tile(p);
     int first = header.r+header.g*256+header.b*65536;
     uint selected = country_mode ? selected_country : selected_province;
     vec4 d = vec4(8.);
     pigment_uv = uv;
     band_uv = uv;
     other_bank = uv;
+    band_stroke = vec4(0.);
     shore_land = uv;
     shore = 8.;
+    diplomacy_edge = 8.;
+    war_ink = 0.;
+    WarCoverage fog = war_start();
+    float fog_shore = 2.2;
+    bool need_ids = player_fog || (!country_mode && selected!=0u);
     bool hide_band = false;
     bool band_sets_fill = false;
     for (int i=0;i<header.a;i++) {
-        int index = int(unpack_id(texelFetch(border_links,entry_texel(first+i),0)))*3;
-        vec4 segment = texelFetch(border_segments,entry_texel(index),0);
-        vec2 q = p-segment.xy;
-        q.x -= round(q.x/terrain_map_size.x)*terrain_map_size.x;
-        vec2 axis = segment.zw-segment.xy;
-        float along = clamp(dot(q,axis)/max(dot(axis,axis),1e-8),0.,1.);
-        float dist = length(q-along*axis);
-        if (dist>2.2) continue;
+        bool broad_sea;
+        int index = boundary_segment_index(first+i,war_active && sea_blend>0.,broad_sea);
+        if (index < 0) continue;
+        vec2 q, axis;
+        float axis2, along;
+        float dist = boundary_distance(index,p,q,axis,axis2,along);
+        if (dist>2.2 && (!broad_sea || dist>=9.)) continue;
         vec4 sides = texelFetch(border_segments,entry_texel(index+1),0);
         bool area = sides.x < 0.;
         bool wet_a = sides.y<0., wet_b = sides.w<0.;
         bool waste_a = abs(sides.x)>1., waste_b = sides.z>1.;
         sides=abs(sides);
         sides.xz=fract(sides.xz);
+        uint pid_a = 0u, pid_b = 0u;
+        if (need_ids) {
+            pid_a = province_at(sides.xy);
+            pid_b = province_at(sides.zw);
+        }
+        if (war_active) war_add_edge(fog,q,axis,axis2,pid_a,pid_b,broad_sea);
+        if (war_active && wet_a!=wet_b) fog_shore = min(fog_shore,dist);
+        if (dist>2.2 || !surface_edges || (player_fog && (province_sight(pid_a) == 0u ||
+            province_sight(pid_b) == 0u))) continue;
+        uint owner_a=owner_at(sides.xy), owner_b=owner_at(sides.zw);
+        // 只选中成员与非成员之间的边；三岔处也允许光带跨过第三个省份的端点。
+        if (diplomacy_hover_country != 0u) {
+            bool owned_a = !wet_a && !waste_a && owner_a == diplomacy_hover_country;
+            bool owned_b = !wet_b && !waste_b && owner_b == diplomacy_hover_country;
+            if (owned_a != owned_b) diplomacy_edge = min(diplomacy_edge,dist);
+        }
+        if (selected!=0u) {
+            uint a=country_mode ? owner_a : pid_a;
+            uint b=country_mode ? owner_b : pid_b;
+            bool picked = (a==selected)!=(b==selected);
+            if (!country_mode && show_selected_area && !picked) picked = in_selected_area(a)!=in_selected_area(b);
+            if (picked) d.z=min(d.z,dist);
+        }
         vec2 tangent=axis, delta=q-along*axis;
         bool junction=false;
         if (along==0. || along==1.) {
-            vec4 joins=texelFetch(border_segments,entry_texel(index+2),0);
-            vec2 joined=along==0. ? joins.xy : joins.zw;
-            junction=dot(joined,joined)<1e-8;
-            if (!junction) tangent=joined;
+            vec2 angles=texelFetch(border_segments,entry_texel(index+2),0).xy;
+            float angle=along==0. ? angles.x : angles.y;
+            junction=angle>PI;
+            if (!junction) tangent=vec2(cos(angle),sin(angle));
         }
         bool side_a=tangent.x*delta.y-tangent.y*delta.x>=0.;
         if (junction) {
             uint here=province_at(uv);
-            if (here==province_at(sides.xy)) side_a=true;
-            else if (here==province_at(sides.zw)) side_a=false;
+            if (here==(need_ids?pid_a:province_at(sides.xy))) side_a=true;
+            else if (here==(need_ids?pid_b:province_at(sides.zw))) side_a=false;
             else continue;
         }
         vec2 side=side_a?sides.xy:sides.zw;
-        uint owner_a=owner_at(sides.xy), owner_b=owner_at(sides.zw);
         bool national=owner_a!=owner_b && !wet_a && !wet_b;
         // 荒地即使投票填成邻国颜色也仍是不可通行地块。笔带只占可通行一侧。
         bool waste_rim=(waste_a!=waste_b) && !wet_a && !wet_b;
@@ -64,15 +94,13 @@ vec4 boundary_distances(vec2 uv, out vec2 pigment_uv, out vec2 band_uv, out vec2
             d.y=dist;
             band_uv=side;
             other_bank=side_a?sides.zw:sides.xy;
+            float length_on_edge = sqrt(axis2);
+            float distance_along = texelFetch(border_segments,entry_texel(index+2),0).z;
+            band_stroke=vec4(distance_along+along*length_on_edge,side_a?1.:-1.,axis/length_on_edge);
             hide_band=waste_rim ? (side_a ? waste_a : waste_b) : (side_a ? owner_a : owner_b)==0u;
             band_sets_fill=waste_rim;
         }
         if (province_line && area && owner_a!=0u && owner_a==owner_b) d.w=min(d.w,dist);
-        if (selected!=0u) {
-            uint a=country_mode?owner_a:province_at(sides.xy);
-            uint b=country_mode?owner_b:province_at(sides.zw);
-            if ((a==selected)!=(b==selected)) d.z=min(d.z,dist);
-        }
         if (province_line && dist<d.x) {
             d.x=dist;
             pigment_uv = national ? side : uv;
@@ -80,6 +108,7 @@ vec4 boundary_distances(vec2 uv, out vec2 pigment_uv, out vec2 band_uv, out vec2
     }
     if (band_sets_fill && d.y<=d.x) pigment_uv=band_uv;
     if (hide_band) d.y=8.;
+    if (war_active) war_ink=war_finish(fog,uv,sea_blend*smoothstep(.4,2.2,fog_shore));
     return d;
 }
 
@@ -89,37 +118,79 @@ float stroke_coverage(float dist,float width,float pixel) {
     return clamp((min(width,dist+h)-max(-width,dist-h))/(2.*h),0.,1.);
 }
 
-vec3 paint_boundaries(vec3 base, vec2 uv, vec2 side_uv, float footprint, float water, vec4 dist) {
-    uint selected = country_mode ? selected_country : selected_province;
+const float BORDER_STRIP_WIDTH = 1.5;
+
+// EU4 border.shader + eu4.exe 1412DDFE3：两种高光共用全局 sin 相位与固定宽度。
+vec3 paint_border_glow(vec3 base, vec4 material, vec3 glow_color, float dist, float footprint, float latitude) {
+    float amount = .8 + .15*sin(TIME*2.5);
+    float glow = smoothstep(0.,1.,amount-min(dist/BORDER_STRIP_WIDTH,.5));
+    vec3 ink = clamp(material.rgb + glow_color*clamp(glow-.35*material.a,0.,1.),0.,1.);
+    float alpha = max(material.a,glow-.2)*stroke_coverage(dist,BORDER_STRIP_WIDTH*.5,footprint);
+    vec3 composed = mix(base,season_finish(ink,latitude),alpha);
+    // shortcut: RestoreScene 的局部亮部贡献在同一条带内合成；完整全屏 Bloom 后处理接入时移除。
+    vec3 bloom = mix(base,ink,alpha);
+    float bloom_weight = max(max(bloom.r,max(bloom.g,bloom.b))-.5,0.)*.8;
+    return clamp(composed+bloom*bloom_weight*min(1.,2.*alpha)*glow,0.,1.);
+}
+
+vec3 paint_boundaries(vec3 base, vec2 side_uv, vec2 other_uv, vec4 stroke, vec2 dx, vec2 dy, float footprint, float water, vec4 dist, float diplomacy_edge, float latitude) {
+    float glow_reach = BORDER_STRIP_WIDTH*.5+max(.02,.5*footprint);
+    bool red = diplomacy_edge < glow_reach;
+    bool yellow = dist.z < glow_reach && !(red && dist.z==diplomacy_edge);
+    const vec3 selection_ink = vec3(1.,.8,0.);
+    const vec3 diplomacy_ink = vec3(1.,0.,0.);
     float aa = clamp(.55*footprint,.025,.65);
     float near_view = 1.-smoothstep(.35,1.5,footprint);
     float thin = (1.-smoothstep(.115-aa,.115+aa,dist.x))*mix(.33,.64,near_view);
     float far_view = smoothstep(.58,1.65,footprint);
     thin = mix(thin,.45*stroke_coverage(dist.x,.115,footprint),far_view);
     float area = (1.-smoothstep(.16-aa,.42+aa,dist.w))*.74*near_view;
+    bool country_strip = use_borders && border_tint_ready && dist.y < 2.2;
+    // 双岸纹理的中缝透出地表；同一条边不再叠加省界暗线。
+    if ((country_strip && dist.y == dist.x) || (yellow && dist.z == dist.x) ||
+        (red && diplomacy_edge == dist.x)) thin = 0.;
+    if (yellow && dist.z == dist.w) area = 0.;
     base = mix(base,vec3(.064,.060,.052),max(thin*mix(1.,.58,water),area));
-    if (use_borders && dist.y < 2.2) {
-        vec3 under = base;
-        float cross_strip = clamp(dist.y/1.34,0.,1.);
-        vec2 strip = vec2(dot(uv*terrain_map_size,vec2(.32,.24)),.5+.49*cross_strip);
-        vec4 diffuse = textureLod(country_border,strip,0.);
-        float tint = border_tint_ready ? textureLod(border_tint,strip,0.).r : .65;
-        vec3 pigment = owner_at(side_uv)==0u ? base : political_at(side_uv).rgb;
-        vec3 band = mix(base,pigment,.52)*(.88+.10*tint) + vec3(.048) + diffuse.rgb;
-        float edge = 1.-smoothstep(1.18-aa,1.18+aa,dist.y);
-        float lip = stroke_coverage(abs(dist.y-1.16),.075,footprint);
-        float seam = stroke_coverage(dist.y,.125,footprint);
-        base = mix(base,band,mix(.63,.96,diffuse.a)*edge);
-        base = mix(base,vec3(.025,.027,.026),max(.96*seam,.90*lip));
-        float hairline = stroke_coverage(dist.y,min(.82,.34*footprint),footprint);
-        base = mix(base,mix(under,vec3(.045,.04,.035),.78*hairline),far_view);
+    if (country_strip) {
+        // 横跨两岸共 1.5 地图单位；border.shader 的沿边 UV 倍率为 .4。
+        const float border_width = BORDER_STRIP_WIDTH;
+        const float border_tile = .4;
+        vec2 tangent = stroke.zw;
+        vec2 normal = vec2(-tangent.y,tangent.x);
+        vec2 strip_dx = vec2(dot(dx*terrain_map_size,tangent)*border_tile,dot(dx*terrain_map_size,normal)/border_width);
+        vec2 strip_dy = vec2(dot(dy*terrain_map_size,tangent)*border_tile,dot(dy*terrain_map_size,normal)/border_width);
+        float half_texel = .5/float(textureSize(country_border,0).y);
+        vec2 strip = vec2(stroke.x*border_tile,clamp(.5+stroke.y*dist.y/border_width,half_texel,1.-half_texel));
+        vec4 diffuse = textureGrad(country_border,strip,strip_dx,strip_dy);
+        vec4 data = textureGrad(border_tint,strip,strip_dx,strip_dy);
+        vec3 bank = political_at(side_uv).rgb;
+        vec3 other = owner_at(other_uv)==0u ? bank : political_at(other_uv).rgb;
+        vec3 tint0 = stroke.y > 0. ? bank : other;
+        vec3 tint1 = stroke.y > 0. ? other : bank;
+        // 普通国界每岸的三路遮罩使用同一国色，data.a 在线带两岸之间取色。
+        vec3 band = clamp(diffuse.rgb + dot(data.rgb,vec3(1.))*mix(tint0,tint1,data.a),0.,1.);
+        float coverage = stroke_coverage(dist.y,border_width*.5,footprint);
+        bool yellow_bank = yellow && dist.z == dist.y;
+        bool red_bank = red && diplomacy_edge == dist.y;
+        // 同一段国界在普通笔带本身增加发光，不重复叠一条新线。
+        if (yellow_bank || red_bank) {
+            base = paint_border_glow(base,vec4(band,diffuse.a),red_bank?diplomacy_ink:selection_ink,dist.y,footprint,latitude);
+            yellow = yellow && !yellow_bank;
+            red = red && !red_bank;
+        } else {
+            base = mix(base,band,diffuse.a*coverage);
+        }
     }
-    if (selected!=0u && dist.z < 1.65+aa) {
-        float pulse = .5+.5*cos(TIME*2.25);
-        float halo = 1.-smoothstep(.12, mix(.55,1.5,pulse)+aa, dist.z);
-        float core = 1.-smoothstep(.14-aa, mix(.22,.37,pulse)+aa, dist.z);
-        base = mix(base, mix(vec3(.48,.32,.07),vec3(1.,.70,.10),pulse),halo*mix(.23,.87,pulse));
-        base = mix(base, mix(vec3(.55,.39,.09),vec3(1.,.85,.25),pulse),core*mix(.47,1.,pulse));
+    // border1.dds 是普通省界的黑色窄芯；国盾悬停在岸线也使用同宽笔带。
+    if (yellow) {
+        float v=clamp(.5+dist.z/BORDER_STRIP_WIDTH,.5,1.);
+        float alpha=use_borders?textureLod(province_border,vec2(.5,v),0.).a:.5*stroke_coverage(dist.z,.115,footprint);
+        base = paint_border_glow(base,vec4(0.,0.,0.,alpha),selection_ink,dist.z,footprint,latitude);
+    }
+    if (red) {
+        float v=clamp(.5+diplomacy_edge/BORDER_STRIP_WIDTH,.5,1.);
+        float alpha=use_borders?textureLod(province_border,vec2(.5,v),0.).a:.5*stroke_coverage(diplomacy_edge,.115,footprint);
+        base = paint_border_glow(base,vec4(0.,0.,0.,alpha),diplomacy_ink,diplomacy_edge,footprint,latitude);
     }
     return base;
 }

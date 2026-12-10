@@ -68,6 +68,23 @@ pub enum DebugCommand {
         country_b: String,
         white_peace: bool,
     },
+    Yesman {
+        enabled: bool,
+    },
+    AddOpinion {
+        from: String,
+        to: String,
+        delta: i32,
+    },
+    AddAe {
+        from: String,
+        to: String,
+        amount: u32,
+    },
+    ForceAlliance {
+        country_a: String,
+        country_b: String,
+    },
     Help {
         topic: Option<String>,
     },
@@ -111,6 +128,7 @@ impl<'a> DebugContext<'a> {
         if !enabled {
             return Err(DebugError::Disabled);
         }
+        world.set_ai_trace_enabled(true);
         Ok(Self {
             world,
             simulation,
@@ -197,6 +215,10 @@ const USAGE: &[&str] = &[
     "rm_core <province> <country>",
     "war [attacker] <defender>",
     "peace [country_a] <country_b>",
+    "yesman <on|off>",
+    "add_opinion <from> <to> <delta>",
+    "add_ae <from> <to> <amount>",
+    "force_alliance <country_a> <country_b>",
     "inspect <country|province|army|war> <id>",
     "inspect modifiers <country|province> <id> <key>",
     "help [command]",
@@ -319,6 +341,20 @@ pub fn parse_console_line(input: &str) -> Result<DebugCommand, DebugError> {
             province: parse(province, "province")?,
             country: (*country).into(),
         },
+        ("add_opinion", [from, to, delta]) => AddOpinion {
+            from: (*from).into(),
+            to: (*to).into(),
+            delta: parse(delta, "delta")?,
+        },
+        ("add_ae", [from, to, amount]) => AddAe {
+            from: (*from).into(),
+            to: (*to).into(),
+            amount: parse(amount, "amount")?,
+        },
+        ("force_alliance", [country_a, country_b]) => ForceAlliance {
+            country_a: (*country_a).into(),
+            country_b: (*country_b).into(),
+        },
         ("war" | "peace", [right] | [_, right]) => {
             let left = if args.len() == 2 {
                 args[0].to_owned()
@@ -344,16 +380,16 @@ pub fn parse_console_line(input: &str) -> Result<DebugCommand, DebugError> {
         ("inspect", args) => Inspect {
             target: parse_inspect(args)?,
         },
-        ("ai" | "fog_of_war", [value]) => {
+        ("ai" | "fog_of_war" | "yesman", [value]) => {
             let enabled = match *value {
                 "on" | "true" | "1" => true,
                 "off" | "false" | "0" => false,
                 _ => return Err(DebugError::InvalidArgument("enabled")),
             };
-            if name == "ai" {
-                SetAiEnabled { enabled }
-            } else {
-                SetFogOfWar { enabled }
+            match name {
+                "ai" => SetAiEnabled { enabled },
+                "yesman" => Yesman { enabled },
+                _ => SetFogOfWar { enabled },
             }
         }
         _ if USAGE
@@ -420,6 +456,7 @@ pub fn execute_debug(
             if ctx.player.as_deref() != Some(&tag) {
                 world.change_log.mark(D::CLOCK);
             }
+            world.track_player_visibility(Some(&tag));
             *ctx.player = Some(tag);
             return Ok(DebugOutcome::PlayerChanged {
                 country: ctx.player.clone(),
@@ -429,6 +466,7 @@ pub fn execute_debug(
             if ctx.player.take().is_some() {
                 world.change_log.mark(D::CLOCK);
             }
+            world.track_player_visibility(None);
             return Ok(DebugOutcome::PlayerChanged { country: None });
         }
         AdvanceDays { days } if days <= MAX_ADVANCE_DAYS => return Ok(advance(ctx, days)),
@@ -568,6 +606,63 @@ pub fn execute_debug(
                     .map_err(|error| DebugError::InvalidArgument(error.error_code()))?,
             }
         }
+        Yesman { enabled } => {
+            world.set_yesman(enabled);
+            world.change_log.mark(D::DIPLOMACY);
+            DebugOutcome::Applied
+        }
+        AddOpinion { from, to, delta } => {
+            let from = country(world, Some(&from))?;
+            let to = country(world, Some(&to))?;
+            if from == to {
+                return Err(DebugError::InvalidArgument("to"));
+            }
+            world.diplomacy.add_opinion_modifier(
+                &from,
+                &to,
+                crate::OpinionModifier {
+                    kind: crate::OpinionModifierKind::ImprovedRelations,
+                    value_milli: delta.saturating_mul(1_000),
+                    yearly_decay_milli: 0,
+                    max_abs_milli: 200_000,
+                },
+            );
+            world.change_log.country(D::DIPLOMACY, &from);
+            world.change_log.country(D::DIPLOMACY, &to);
+            DebugOutcome::Applied
+        }
+        AddAe { from, to, amount } => {
+            let from = country(world, Some(&from))?;
+            let to = country(world, Some(&to))?;
+            if from == to {
+                return Err(DebugError::InvalidArgument("to"));
+            }
+            let amount =
+                i32::try_from(amount).map_err(|_| DebugError::InvalidArgument("amount"))?;
+            let amount = amount
+                .saturating_mul(1_000)
+                .min(crate::diplomacy::MAX_AE_MILLI);
+            world.apply_aggressive_expansion_debug(&from, &to, amount);
+            DebugOutcome::Applied
+        }
+        ForceAlliance {
+            country_a,
+            country_b,
+        } => {
+            let left = country(world, Some(&country_a))?;
+            let right = country(world, Some(&country_b))?;
+            if left == right {
+                return Err(DebugError::InvalidArgument("country_b"));
+            }
+            world.diplomacy.add_alliance(&left, &right);
+            world
+                .change_log
+                .country(D::DIPLOMACY | D::MONARCH_PWR, &left);
+            world
+                .change_log
+                .country(D::DIPLOMACY | D::MONARCH_PWR, &right);
+            DebugOutcome::Applied
+        }
         ForcePeace {
             country_a,
             country_b,
@@ -585,6 +680,7 @@ pub fn execute_debug(
             white_peace: false, ..
         } => return Err(DebugError::NotImplemented),
     };
+    world.refresh_player_visibility();
     *ctx.debug_tainted = true;
     Ok(outcome)
 }
@@ -892,6 +988,84 @@ pub(crate) mod tests {
         SetAiEnabled { enabled: false }
     );
     parses!(parses_fog, "fow on", SetFogOfWar { enabled: true });
+    parses!(parses_yesman, "yesman on", Yesman { enabled: true });
+
+    #[test]
+    fn debug_context_enables_peace_ai_trace() {
+        let mut game = Game::new();
+        assert!(!game.world.ai_trace_enabled());
+        game.exec("help").unwrap();
+        assert!(game.world.ai_trace_enabled());
+    }
+
+    #[test]
+    fn diplomacy_debug_commands_change_state() {
+        let mut game = Game::new();
+        let before = game.world.opinion_milli("AAA", "BBB").unwrap();
+        game.exec("add_opinion AAA BBB 20").unwrap();
+        assert_eq!(
+            game.world.opinion_milli("AAA", "BBB"),
+            Some(before + 20_000)
+        );
+        game.exec("add_ae AAA BBB 50").unwrap();
+        assert_eq!(
+            game.world
+                .diplomacy()
+                .aggressive_expansion_milli("AAA", "BBB"),
+            50_000
+        );
+        game.exec("add_ae AAA BBB 2147483647").unwrap();
+        assert_eq!(
+            game.world
+                .diplomacy()
+                .aggressive_expansion_milli("AAA", "BBB"),
+            crate::diplomacy::MAX_AE_MILLI
+        );
+        assert!(game.exec("force_alliance AAA AAA").is_err());
+        game.exec("force_alliance AAA BBB").unwrap();
+        assert!(game.world.diplomacy().allied("AAA", "BBB"));
+        assert!(game.tainted);
+    }
+
+    #[test]
+    fn diplomacy_debug_rejects_self_without_changing_save() {
+        let mut game = Game::new();
+        let encode = |game: &Game| {
+            SaveCodec::encode_json(&SaveEnvelope {
+                debug_tainted: game.tainted,
+                schema_version: SAVE_SCHEMA_VERSION,
+                module_id: "test".into(),
+                content_root: "test".into(),
+                opening_date: date(),
+                game: SavedGame::capture(&game.world, &game.sim, "AAA"),
+            })
+            .unwrap()
+        };
+        let before = encode(&game);
+        for line in ["add_opinion AAA AAA 20", "add_ae AAA AAA 50"] {
+            assert_eq!(
+                game.exec(line).unwrap_err(),
+                DebugError::InvalidArgument("to")
+            );
+        }
+        let after = encode(&game);
+        assert_eq!(after, before);
+        let loaded = SaveCodec::decode_json(&after).unwrap();
+        loaded.game.restore(&world()).unwrap();
+    }
+
+    #[test]
+    fn yesman_is_runtime_only_and_resets_when_loading_a_save() {
+        let mut game = Game::new();
+        game.exec("yesman on").unwrap();
+        assert!(game.world.yesman_enabled());
+        game.exec("yesman off").unwrap();
+        assert!(!game.world.yesman_enabled());
+        game.exec("yesman on").unwrap();
+        let saved = SavedGame::capture(&game.world, &game.sim, "AAA");
+        let restored = saved.restore(&game.world).unwrap();
+        assert!(!restored.world.yesman_enabled());
+    }
 
     #[test]
     fn errors_distinguish_syntax_command_and_argument() {

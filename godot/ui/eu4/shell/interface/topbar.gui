@@ -167,14 +167,14 @@ guiTypes = {
 			name = "boost_stability"
 			position = { x = 300 y = 80 }
 			size = { x = 120 y = 26 }
-			buttonText = "提升稳定度"
+			buttonText = "BOOST"
 			buttonFont = "vic_18"
 		}
 		guiButtonType = {
 			name = "open_economy"
 			position = { x = 425 y = 80 }
 			size = { x = 80 y = 26 }
-			buttonText = "财政"
+			buttonText = "HEADER_ECONOMY"
 			buttonFont = "vic_18"
 		}
 		checkboxType = {

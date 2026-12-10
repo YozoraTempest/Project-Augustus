@@ -138,6 +138,8 @@ pub struct InkPath {
     pub text: String,
     pub spine: Vec<[f32; 2]>,
     pub height: f32,
+    /// 地块包围框的像素索引，顺序为左、上、右、下，包含右侧和下侧。
+    pub bounds: [i32; 4],
 }
 
 /// 一批文字与其对应的省份分组快照；同一份分组用于路径选择和最终字形贴地。
@@ -259,6 +261,11 @@ impl ProvinceMap {
             }
         };
         let solve = |(&key, group): (&u32, &Territory)| {
+            let id = owners.map_or(key, |t| t[key as usize]);
+            // 不为离散的一省飞地重复标国名；单省国家的主体仍有名称。
+            if group.count < 2 && homes.get(&id).is_some_and(|&(_, main, _)| key != main) {
+                return None;
+            }
             let b = group.bounds;
             let center = [
                 (b[0] + b[2] + 1) as f32 * 0.5,
@@ -267,7 +274,6 @@ impl ProvinceMap {
             let size = [(b[2] - b[0] + 1) as f32, (b[3] - b[1] + 1) as f32];
             let mut best = 0.;
             let mut result = None;
-            let id = owners.map_or(key, |t| t[key as usize]);
             let region = group.dominant_region();
             let away = homes.get(&id).and_then(|&(_, main, home_region)| {
                 if key != main && home_region != 0 && home_region != region {
@@ -543,6 +549,7 @@ impl ProvinceMap {
                     text,
                     spine,
                     height,
+                    bounds: b,
                 })?;
             if owners.is_some() {
                 let mut cache = self.ink_cache.lock().unwrap();
@@ -826,17 +833,19 @@ mod tests {
                 0
             } else {
                 match x {
-                    15..65 => 1,
-                    65..77 => 2,
-                    77..140 => 3,
+                    15..40 => 1,
+                    40..65 => 2,
+                    65..77 => 3,
+                    77..109 => 4,
+                    109..140 => 5,
                     _ => 0,
                 }
             }
         });
-        m.prepare_ink_straits(vec![false; 4]);
-        let divided = m.ink_paths(Some(&[0, 7, 9, 7]));
+        m.prepare_ink_straits(vec![false; 6]);
+        let divided = m.ink_paths(Some(&[0, 7, 7, 9, 7, 7]));
         assert_eq!(divided.iter().filter(|p| p.id == 7).count(), 2);
-        let united = m.ink_paths(Some(&[0, 7, 7, 7]));
+        let united = m.ink_paths(Some(&[0, 7, 7, 7, 7, 7]));
         assert_eq!(united.len(), 1);
     }
 
@@ -910,8 +919,14 @@ mod tests {
                 }
             }
         });
-        let names = m.ink_paths(Some(&[0, 77, 77, 88, 77]));
-        assert_eq!(names.iter().filter(|p| p.id == 77).count(), 2);
-        assert_eq!(names.iter().filter(|p| p.id == 88).count(), 1);
+        let owners = [0, 77, 77, 88, 77];
+        let named = m.letter_paths(Some(&owners), &BTreeMap::new(), |id, _| {
+            (id.to_string(), 2.)
+        });
+        let homeland = named.paths.iter().find(|p| p.id == 77).unwrap();
+        assert_eq!(homeland.bounds, [16, 16, 71, 47]);
+        assert_eq!(named.paths.iter().filter(|p| p.id == 77).count(), 1);
+        assert_eq!(named.paths.iter().filter(|p| p.id == 88).count(), 1);
+        assert_ne!(named.groups[4], homeland.group);
     }
 }

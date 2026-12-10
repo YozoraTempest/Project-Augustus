@@ -5,8 +5,10 @@ use crate::DirtyDomains as D;
 use std::collections::BTreeMap;
 
 use crate::{
-    EconomyError, GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey,
-    ModifierScope, ModifierSource, ModifierValue, Money, MonthlyBudget, Province, ProvinceKind,
+    Army, EconomyError, GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry,
+    ModifierKey, ModifierScope, ModifierSource, ModifierValue, Money, MonthlyBudget, Province,
+    ProvinceKind,
+    compute::{BatchSize, ordered, per_owner},
     economy::AnnualBudget,
 };
 
@@ -24,8 +26,34 @@ impl CountryArmyCost {
     }
 }
 
-fn vassal_tribute(monthly_tax: Money) -> Money {
-    monthly_tax * Money::new(1, 1)
+#[derive(Default)]
+struct BudgetInputs<'a> {
+    income_provinces: Vec<u32>,
+    fort_provinces: Vec<u32>,
+    armies: Vec<&'a Army>,
+    queued: bool,
+}
+
+impl BudgetInputs<'_> {
+    fn estimated_cost(&self) -> usize {
+        1 + self.income_provinces.len()
+            + self.fort_provinces.len()
+            + self
+                .armies
+                .iter()
+                .map(|army| army.regiments.len())
+                .sum::<usize>()
+    }
+}
+
+/// 招募判断只读取控制者实收月税和当前陆军费用，生产、附庸、堡垒、贷款不参与。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RecruitBudget {
+    pub limit: u64,
+    pub fielded: u64,
+    pub queued: bool,
+    pub monthly_tax: Money,
+    pub monthly_maintenance: Money,
 }
 
 impl World {
@@ -62,20 +90,26 @@ impl World {
             .expect("registered country")
     }
 
-    fn modified_annual_production(
-        &self,
-        id: u32,
-        province: &Province,
-        country_rate: &ModifierBreakdown,
-    ) -> Option<Money> {
-        let development = Money::from(province.development.production?);
+    /// 给定省份，返回年商品产量与按当前价格计算的年贸易值；没有基础生产时返回空。
+    pub fn province_goods_output(&self, province: &Province) -> Option<(Money, Money)> {
         let rules = &self.economy_rules;
+        let quantity = Money::from(province.development.production?) * rules.goods_produced_per_dev;
         let price = province
             .trade_good
             .as_deref()
             .map_or(rules.default_trade_good_price, |good| {
                 rules.trade_good_price(good)
             });
+        Some((quantity, quantity * price))
+    }
+
+    fn modified_annual_production(
+        &self,
+        id: u32,
+        province: &Province,
+        country_rate: &ModifierBreakdown,
+    ) -> Option<Money> {
+        let (_, trade_value) = self.province_goods_output(province)?;
         let local_rate = ModifierBreakdown::rate(
             province
                 .buildings
@@ -87,13 +121,7 @@ impl World {
         let rate = local_rate
             .apply(country_rate.apply(Money::ONE, Money::ZERO), Money::ZERO)
             .max(Money::ZERO);
-        Some(
-            development
-                * rules.goods_produced_per_dev
-                * price
-                * rate
-                * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO),
-        )
+        Some(trade_value * rate * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO))
     }
 
     pub(super) fn annual_income_gain(&self, id: u32, building: &str, tag: &str) -> Money {
@@ -129,16 +157,49 @@ impl World {
         }
     }
 
+    pub(super) fn collect_country_income_modifiers(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+        modifiers: &mut ModifierAccumulator,
+    ) {
+        if let Some(&permille) = self.economy_rules.base_income_modifiers.get(&key) {
+            modifiers.push(ModifierEntry {
+                scope: ModifierScope::Global,
+                source: ModifierSource::BaseRule,
+                value: ModifierValue::Permille(permille),
+            });
+        }
+        if let Some(entries) = self.economy_rules.opening_income_modifiers.get(tag) {
+            for (_, source, permille) in entries.iter().filter(|(entry, _, _)| *entry == key) {
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: source.clone(),
+                    value: ModifierValue::Permille(*permille),
+                });
+            }
+        }
+    }
+
+    /// 返回忠诚附庸缴给指定宗主国的月税比例，包含基础分成及宗主国修正。
+    pub fn vassal_tribute_rate(&self, overlord: &str) -> Option<Money> {
+        let bonus = self.country_modifier_breakdown(overlord, ModifierKey::VassalIncome)?;
+        let base = Money::new(self.economy_rules.base_vassal_tribute_permille, 3);
+        Some((base + Money::new(bonus.permille_total, 3)).clamp(Money::ZERO, Money::ONE))
+    }
+
     pub fn country_monthly_budget(&self, tag: &str) -> Option<MonthlyBudget> {
         self.country(tag)?;
         let mut budget = self.country_annual_budget(tag).monthly();
         for (subject, overlord) in self.vassal_tribute_links(Some(tag)) {
+            let rate = self
+                .vassal_tribute_rate(overlord)
+                .expect("registered overlord");
             if subject == tag {
-                budget.vassal_fee = vassal_tribute(budget.tax);
+                budget.vassal_fee = budget.tax * rate;
             }
             if overlord == tag {
-                budget.vassal_income +=
-                    vassal_tribute(self.country_annual_budget(subject).monthly().tax);
+                budget.vassal_income += self.country_annual_budget(subject).monthly().tax * rate;
             }
         }
         Some(budget)
@@ -209,48 +270,129 @@ impl World {
         &self,
         limits: &BTreeMap<String, u64>,
     ) -> BTreeMap<String, AnnualBudget> {
-        let mut budgets: BTreeMap<_, _> = self
-            .countries
-            .keys()
-            .map(|tag| (tag.clone(), AnnualBudget::default()))
+        let inputs: Vec<_> = self
+            .budget_inputs(self.countries.keys().map(String::as_str), true)
+            .into_iter()
             .collect();
-        let rates: BTreeMap<_, _> = self
-            .countries
-            .keys()
-            .map(|tag| {
-                (
-                    tag.as_str(),
-                    (
-                        self.country_tax_modifier(tag),
-                        self.production_modifier(tag),
-                    ),
-                )
-            })
-            .collect();
-        for &id in &self.active_provinces {
-            if let Some(tag) = self.province_tax_country(id) {
-                self.add_province_income(
-                    id,
-                    &rates[tag].0,
-                    &rates[tag].1,
-                    budgets.get_mut(tag).expect("income country is registered"),
+        let size = if self.active_provinces.len() >= 1_024 {
+            BatchSize::Heavy
+        } else {
+            BatchSize::Ordinary
+        };
+        per_owner(
+            &inputs,
+            32,
+            size,
+            |(_, sources)| sources.estimated_cost(),
+            |(tag, sources)| {
+                let mut budget = AnnualBudget::default();
+                let tax = self.country_tax_modifier(tag);
+                let production = self.production_modifier(tag);
+                for &id in &sources.income_provinces {
+                    self.add_province_income(id, &tax, &production, &mut budget);
+                }
+                budget.fort_maintenance = sources
+                    .fort_provinces
+                    .iter()
+                    .map(|&id| self.annual_fort_maintenance(id))
+                    .sum();
+                let upkeep = self.army_cost_from(
+                    tag,
+                    limits.get(*tag).copied().unwrap_or(0),
+                    sources.armies.iter().copied(),
                 );
+                self.add_army_and_interest(tag, upkeep, &mut budget);
+                ((*tag).to_owned(), budget)
+            },
+        )
+        .into_iter()
+        .collect()
+    }
+
+    /// 一次按收税国、堡垒拥有国和军队归属分组；每组保留省份和军队编号顺序。
+    fn budget_inputs<'a>(
+        &'a self,
+        tags: impl IntoIterator<Item = &'a str>,
+        full_budget: bool,
+    ) -> BTreeMap<&'a str, BudgetInputs<'a>> {
+        let mut inputs: BTreeMap<_, BudgetInputs<'_>> = tags
+            .into_iter()
+            .map(|tag| (tag, BudgetInputs::default()))
+            .collect();
+        if inputs.is_empty() {
+            return inputs;
+        }
+        for &id in &self.active_provinces {
+            if let Some(sources) = self
+                .province_tax_country(id)
+                .and_then(|tag| inputs.get_mut(tag))
+            {
+                sources.income_provinces.push(id);
             }
-            if let Some(tag) = self.provinces[&id].owner.as_deref() {
-                budgets
+            if full_budget && let Some(tag) = self.provinces[&id].owner.as_deref() {
+                inputs
                     .get_mut(tag)
                     .expect("fort owner is registered")
-                    .fort_maintenance += self.annual_fort_maintenance(id);
+                    .fort_provinces
+                    .push(id);
             }
         }
-        for (tag, budget) in &mut budgets {
-            self.add_army_and_interest(
-                tag,
-                self.army_cost_at_limit(tag, None, limits.get(tag).copied().unwrap_or(0)),
-                budget,
-            );
+        for army in self.armies().values() {
+            if let Some(sources) = inputs.get_mut(army.country.as_str()) {
+                sources.armies.push(army);
+            }
         }
-        budgets
+        if !full_budget {
+            for order in self.recruitments().values().flatten() {
+                if let Some(sources) = inputs.get_mut(order.country.as_str()) {
+                    sources.queued = true;
+                }
+            }
+        }
+        inputs
+    }
+
+    /// 按国家计算招募预算。各省年税先求和、再除以 12，与完整月预算的舍入一致。
+    pub(super) fn recruit_budgets<'a>(
+        &'a self,
+        tags: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<(String, RecruitBudget)> {
+        let inputs: Vec<_> = self.budget_inputs(tags, false).into_iter().collect();
+        per_owner(
+            &inputs,
+            32,
+            BatchSize::Ordinary,
+            |(_, sources)| sources.estimated_cost(),
+            |(tag, sources)| {
+                let limit = whole_limit(self.raw_land_force_limit(tag));
+                let fielded = sources
+                    .armies
+                    .iter()
+                    .map(|army| army.regiments.len() as u64)
+                    .sum();
+                let monthly = Money::from(12);
+                let rate = self.country_tax_modifier(tag);
+                let annual_tax: Money = sources
+                    .income_provinces
+                    .iter()
+                    .map(|&id| {
+                        self.modified_annual_tax(id, &self.provinces[&id], &rate)
+                            .expect("active province has tax")
+                    })
+                    .sum();
+                let upkeep = self.army_cost_from(tag, limit, sources.armies.iter().copied());
+                (
+                    (*tag).to_owned(),
+                    RecruitBudget {
+                        limit,
+                        fielded,
+                        queued: sources.queued,
+                        monthly_tax: annual_tax / monthly,
+                        monthly_maintenance: upkeep.total_annual() / monthly,
+                    },
+                )
+            },
+        )
     }
 
     pub(super) fn refresh_operating_costs(&self, tag: &str, limit: u64, budget: &mut AnnualBudget) {
@@ -264,27 +406,49 @@ impl World {
             .sum();
     }
 
-    pub(crate) fn settle_monthly_finances(
+    /// 读取同一月初快照的省份、军队和贷款，为各国准备全年收支。
+    pub(crate) fn prepare_monthly_budgets(&self) -> BTreeMap<String, AnnualBudget> {
+        self.annual_budgets(&self.land_force_limits())
+    }
+
+    /// 根据军力、关系与宗主修正确定缴纳贡金的对象和比例，按附庸标签返回。
+    pub(crate) fn prepare_tribute_terms(&self) -> Vec<(String, String, Money)> {
+        self.vassal_tribute_links(None)
+            .map(|(subject, overlord)| {
+                let rate = self
+                    .vassal_tribute_rate(overlord)
+                    .expect("registered overlord");
+                (subject.to_owned(), overlord.to_owned(), rate)
+            })
+            .collect()
+    }
+
+    /// 按日期结算各国账本，再以已入账的实际税额计算贡金，保留结算余量的影响。
+    pub(crate) fn settle_prepared_monthly_finances(
         &mut self,
         date: GameDate,
-    ) -> BTreeMap<String, AnnualBudget> {
-        let budgets = self.annual_budgets(&self.land_force_limits());
-        for (tag, country) in &mut self.countries {
+        budgets: &BTreeMap<String, AnnualBudget>,
+        terms: Vec<(String, String, Money)>,
+    ) {
+        self.settle_country_budgets(date, budgets);
+        self.settle_tribute_terms(terms);
+    }
+
+    fn settle_country_budgets(&mut self, date: GameDate, budgets: &BTreeMap<String, AnnualBudget>) {
+        ordered(&mut self.countries, |(tag, country)| {
             country.finances.settle(budgets[tag], date);
             self.change_log.country(D::TREASURY, tag);
-        }
-        let tributes: Vec<_> = self
-            .vassal_tribute_links(None)
-            .map(|(subject, overlord)| {
-                let tax = self.countries[subject]
-                    .finances
-                    .last_settlement()
-                    .expect("monthly finances settled")
-                    .tax;
-                (subject.to_owned(), overlord.to_owned(), vassal_tribute(tax))
-            })
-            .collect();
-        for (subject, overlord, tribute) in tributes {
+        });
+    }
+
+    fn settle_tribute_terms(&mut self, terms: Vec<(String, String, Money)>) {
+        ordered(terms, |(subject, overlord, rate)| {
+            let tribute = self.countries[&subject]
+                .finances
+                .last_settlement()
+                .expect("monthly finances settled")
+                .tax
+                * rate;
             self.countries
                 .get_mut(&subject)
                 .expect("known subject")
@@ -295,7 +459,18 @@ impl World {
                 .expect("known overlord")
                 .finances
                 .settle_tribute(tribute, Money::ZERO);
-        }
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn settle_monthly_finances(
+        &mut self,
+        date: GameDate,
+    ) -> BTreeMap<String, AnnualBudget> {
+        let budgets = self.prepare_monthly_budgets();
+        self.settle_country_budgets(date, &budgets);
+        let terms = self.prepare_tribute_terms();
+        self.settle_tribute_terms(terms);
         budgets
     }
 
@@ -339,13 +514,22 @@ impl World {
         exclude_army: Option<u32>,
         limit: u64,
     ) -> CountryArmyCost {
-        let mut base_annual = Money::ZERO;
-        let mut regiments = 0_u64;
-        for army in self
+        let armies = self
             .armies()
             .values()
-            .filter(|army| army.country == tag && Some(army.id()) != exclude_army)
-        {
+            .filter(|army| army.country == tag && Some(army.id()) != exclude_army);
+        self.army_cost_from(tag, limit, armies)
+    }
+
+    fn army_cost_from<'a>(
+        &self,
+        tag: &str,
+        limit: u64,
+        armies: impl IntoIterator<Item = &'a Army>,
+    ) -> CountryArmyCost {
+        let mut base_annual = Money::ZERO;
+        let mut regiments = 0_u64;
+        for army in armies {
             regiments += army.regiments.len() as u64;
             base_annual += army
                 .regiments
@@ -401,6 +585,13 @@ impl World {
         raw
     }
 
+    /// 按省份编号取得对拥有者陆军上限的贡献，保留小数；非活跃或无主陆地没有贡献。
+    pub fn local_land_force_limit(&self, id: u32) -> Option<Money> {
+        let province = self.province(id)?;
+        (self.is_active_land(id) && province.owner.is_some())
+            .then(|| self.province_force_limit(province))
+    }
+
     /// 批量结算按所有者累加有效陆地，各国只加一次基础上限；所有省份相加后再取整。
     pub(super) fn land_force_limits(&self) -> BTreeMap<String, u64> {
         let mut amounts: BTreeMap<&str, Money> = BTreeMap::new();
@@ -434,11 +625,16 @@ fn whole_limit(raw: Money) -> u64 {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::AnnualBudget;
+    use super::{AnnualBudget, ModifierKey, ModifierSource};
     use crate::{
         Army, BuildingDefinition, CombatRules, Country, CountryFinances, Development, GameDate,
-        ManpowerRules, MilitaryRules, Money, Province, ProvinceKind, Regiment, SavedGame,
-        Simulation, UnitKind, World,
+        LandConnection, ManpowerRules, MilitaryRules, Money, Province, ProvinceKind, Regiment,
+        SavedGame, Simulation, UnitKind, World,
+        compute::{
+            BatchSize,
+            testing::{Mode, benchmark, with_plan},
+        },
+        world::movement::RouteRequest,
     };
 
     fn date() -> GameDate {
@@ -544,6 +740,246 @@ mod tests {
                 retreat_return: None,
             },
         );
+    }
+
+    fn annual_fields(budget: &AnnualBudget) -> [Money; 6] {
+        [
+            budget.tax,
+            budget.production,
+            budget.fort_maintenance,
+            budget.loan_interest,
+            budget.base_maintenance,
+            budget.excess_maintenance,
+        ]
+    }
+
+    #[test]
+    fn budget_batches_match_serial_and_single_country_calculations() {
+        let tags: Vec<_> = (0..34)
+            .map(|n| format!("X{n:02}"))
+            .chain(["AAA".into(), "BBB".into()])
+            .collect();
+        let mut occupied = province(5, 3, 1);
+        occupied.controller = Some("BBB".into());
+        occupied.buildings.insert("fort".into());
+        let mut fort = building("fort", 0, None);
+        fort.tax_modifier = Money::new(175, 3);
+        fort.fort_level = 2;
+        let mut world = World::new(
+            tags.iter().map(|tag| Country::new(tag.as_str())),
+            BTreeMap::from([(1, occupied), (2, province(3, 1, 1))]),
+            [1, 2],
+            [fort],
+            rules(1, Money::ZERO),
+            [],
+        )
+        .unwrap();
+        add_regiments(&mut world, 2, 600);
+        world.set_army_maintenance("AAA", 333).unwrap();
+        let limits = world.land_force_limits();
+        let annual = || world.annual_budgets(&limits);
+        let recruit = || world.recruit_budgets(tags.iter().map(String::as_str));
+        let annual_parallel = annual();
+        let recruit_parallel = recruit();
+        for (tag, budget) in &recruit_parallel {
+            let expected = world.country_monthly_budget(tag).unwrap();
+            assert_eq!(budget.monthly_tax, expected.tax, "{tag}");
+            assert_eq!(
+                budget.monthly_maintenance, expected.army_maintenance,
+                "{tag}"
+            );
+            assert_eq!(annual_parallel[tag].monthly(), expected, "{tag}");
+        }
+        for (workers, mode) in [
+            (1, Mode::Serial),
+            (2, Mode::Fixed),
+            (4, Mode::Fixed),
+            (4, Mode::Candidate),
+            (4, Mode::Reversed),
+        ] {
+            with_plan(workers, mode, || {
+                for (tag, budget) in annual() {
+                    assert_eq!(annual_fields(&annual_parallel[&tag]), annual_fields(&budget), "{tag}");
+                }
+                assert_eq!(recruit_parallel, recruit());
+            });
+        }
+        assert!(annual_parallel["BBB"].tax > Money::ZERO);
+        assert_eq!(annual_parallel["BBB"].fort_maintenance, Money::ZERO);
+        assert!(annual_parallel["AAA"].fort_maintenance > Money::ZERO);
+        assert!(annual_parallel["AAA"].excess_maintenance > Money::ZERO);
+    }
+
+    #[test]
+    #[ignore = "release 测量：固定的财政输入"]
+    fn stage_batch_profile_budget() {
+        for (tags, per_tag) in [(64, 12), (192, 24)] {
+            let countries: Vec<_> = (0..tags).map(|n| format!("B{n:02X}")).collect();
+            let provinces = (0..(tags * per_tag))
+                .map(|n| {
+                    let mut land = province(3 + n % 6, 1 + n % 3, 2);
+                    let tag = &countries[(n / per_tag) as usize];
+                    land.owner = Some(tag.clone());
+                    land.controller = Some(tag.clone());
+                    land.cores.insert(tag.clone());
+                    (n + 1, land)
+                })
+                .collect();
+            let world = World::new(
+                countries.iter().map(|tag| Country::new(tag.as_str())),
+                provinces,
+                1..=tags * per_tag,
+                [],
+                rules(6, Money::new(1, 1)),
+                [],
+            )
+            .unwrap();
+            let limits = world.land_force_limits();
+            let size = if tags * per_tag >= 1_024 {
+                BatchSize::Heavy
+            } else {
+                BatchSize::Ordinary
+            };
+            let run = || world.annual_budgets(&limits);
+            let serial = with_plan(1, Mode::Serial, run);
+            let parallel = run();
+            assert_eq!(parallel.len(), serial.len());
+            for (tag, budget) in serial {
+                assert_eq!(annual_fields(&parallel[&tag]), annual_fields(&budget), "{tag}");
+            }
+            benchmark(&format!("budget-{tags}x{per_tag}"), size, run);
+        }
+    }
+
+    #[test]
+    fn travel_batches_match_serial_and_canonical_land_ties() {
+        let mut foreign = province(1, 1, 1);
+        foreign.owner = Some("BBB".into());
+        foreign.controller = Some("BBB".into());
+        let mut provinces: BTreeMap<_, _> = (1..=9).map(|id| (id, province(1, 1, 1))).collect();
+        provinces.insert(9, foreign);
+        let world = World::new(
+            [Country::new("AAA"), Country::new("BBB")],
+            provinces,
+            1..=9,
+            [],
+            rules(1, Money::ZERO),
+            [
+                (9, 6, 2),
+                (9, 5, 2),
+                (1, 2, 2),
+                (2, 4, 1),
+                (1, 3, 1),
+                (3, 4, 2),
+            ]
+            .map(|(from, to, distance)| LandConnection { from, to, distance }),
+        )
+        .unwrap();
+        assert_eq!(world.nearest_owned_land("AAA", 9), Some(5));
+        let blocked = Default::default();
+        let date = date();
+        let movement = world
+            .land_route(
+                "AAA",
+                1,
+                4,
+                Money::ONE,
+                date,
+                RouteRequest {
+                    kept: None,
+                    exiled: false,
+                    blocked: &blocked,
+                },
+            )
+            .unwrap();
+        assert_eq!(movement.current_leg().to, 2);
+        assert_eq!(movement.arrives_on(), date.checked_add_days(3).unwrap());
+
+        let blocked = [3].into_iter().collect();
+        let routes = [
+            (1, Money::ONE),
+            (4, Money::from(2)),
+            (7, Money::ONE),
+            (8, Money::ZERO),
+            (99, Money::ONE),
+            (2, Money::ONE),
+            (4, Money::ONE),
+            (1, Money::ONE),
+        ];
+        let run = || world.land_travel_batch("AAA", &routes, &blocked);
+        let serial = with_plan(1, Mode::Serial, run);
+        assert_eq!(serial[0], BTreeMap::from([(1, 0), (2, 2), (4, 3)]));
+        assert_eq!(serial[2], BTreeMap::from([(7, 0)]));
+        assert!(serial[3].is_empty());
+        assert!(serial[4].is_empty());
+        for (workers, mode) in [
+            (2, Mode::Fixed),
+            (4, Mode::Fixed),
+            (4, Mode::Candidate),
+            (4, Mode::Reversed),
+        ] {
+            assert_eq!(with_plan(workers, mode, run), serial);
+        }
+    }
+
+    #[test]
+    #[ignore = "release 测量：固定的陆路图和请求"]
+    fn stage_batch_profile_routes() {
+        let mut provinces = BTreeMap::new();
+        let mut links = Vec::new();
+        for (offset, side) in [(0, 32), (1_024, 16), (1_280, 8)] {
+            for n in 0..side * side {
+                let from = offset + n + 1;
+                provinces.insert(from, province(3, 3, 3));
+                for (to, adjacent) in [
+                    (from + 1, n % side + 1 < side),
+                    (from + side, n / side + 1 < side),
+                ] {
+                    if adjacent {
+                        links.push(LandConnection {
+                            from,
+                            to,
+                            distance: 1 + (from + to) % 11,
+                        });
+                    }
+                }
+            }
+        }
+        let world = World::new(
+            [Country::new("AAA")],
+            provinces,
+            1..=1_344,
+            [],
+            rules(1, Money::ZERO),
+            links,
+        )
+        .unwrap();
+        for (count, heavy) in [(12, 4), (48, 16)] {
+            let routes: Vec<_> = (0..count)
+                .map(|n| {
+                    let start = if n < heavy {
+                        1 + n * 19
+                    } else if n % 2 == 0 {
+                        1_025 + n
+                    } else {
+                        1_281 + n
+                    };
+                    (start, Money::from(1 + n % 3))
+                })
+                .collect();
+            let blocked = Default::default();
+            let size = if count >= 20 {
+                BatchSize::Heavy
+            } else {
+                BatchSize::Ordinary
+            };
+            let run = || world.land_travel_batch("AAA", &routes, &blocked);
+            let serial = with_plan(1, Mode::Serial, run);
+            assert_eq!(run(), serial);
+            assert_eq!(with_plan(2, Mode::Fixed, run), serial);
+            assert_eq!(with_plan(4, Mode::Candidate, run), serial);
+            benchmark(&format!("routes-{count}-heavy-{heavy}"), size, run);
+        }
     }
 
     #[test]
@@ -791,7 +1227,7 @@ mod tests {
     }
 
     #[test]
-    fn production_uses_price_building_and_autonomy() {
+    fn production_uses_price_country_efficiency_building_and_autonomy() {
         let mut workshop = building("workshop", 0, None);
         workshop.local_production_efficiency = Money::new(5, 1);
         let mut land = province(0, 5, 0);
@@ -802,13 +1238,27 @@ mod tests {
         let world = opened(rules(1, Money::ZERO), land, vec![workshop]).with_economy_rules(
             crate::EconomyRules {
                 trade_good_prices: BTreeMap::from([("cloth".into(), Money::from(3))]),
+                opening_income_modifiers: BTreeMap::from([(
+                    "AAA".into(),
+                    vec![(
+                        ModifierKey::ProductionEfficiency,
+                        ModifierSource::Technology {
+                            branch: 0,
+                            level: 3,
+                        },
+                        20,
+                    )],
+                )]),
                 ..crate::EconomyRules::default()
             },
         );
-        assert_eq!(world.province_annual_production(1), Some(Money::new(36, 1)));
+        assert_eq!(
+            world.province_annual_production(1),
+            Some(Money::new(3648, 3))
+        );
         assert_eq!(
             world.country_monthly_budget("AAA").unwrap().production,
-            Money::new(3, 1)
+            Money::new(304, 3)
         );
         let breakdown = world
             .province_modifier_breakdown(1, crate::ModifierKey::LocalProductionEfficiency)
@@ -868,7 +1318,7 @@ mod tests {
     fn capital_fort_is_free_and_cannot_be_mothballed() {
         let mut world = opened(rules(1, Money::ZERO), province(0, 0, 0), vec![]);
         world.countries.get_mut("AAA").unwrap().capital = Some(1);
-        assert_eq!(world.province_fort_level(1), 1);
+        assert_eq!(world.province_fort_level(1), 2);
         assert_eq!(
             world
                 .country_monthly_budget("AAA")
