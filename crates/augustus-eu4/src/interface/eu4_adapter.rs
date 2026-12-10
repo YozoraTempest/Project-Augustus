@@ -126,12 +126,21 @@ fn lower_node(source: &GuiNode) -> UiNode {
         text_align: alignment,
         theme_token: None,
     };
-    let tooltip_field = |key| property(&source.properties, key).and_then(value::scalar_text)
-        .filter(|value| !value.trim().is_empty());
+    let tooltip_field = |key| {
+        property(&source.properties, key)
+            .and_then(value::scalar_text)
+            .filter(|value| !value.trim().is_empty())
+    };
     let delayed_tooltip_key = tooltip_field("delayedTooltipText");
     let tooltip_key = if delayed_tooltip_key.is_some() {
         tooltip_field("instantTooltipText")
-            .or_else(|| source.tooltip.as_ref().filter(|value| !value.trim().is_empty()).cloned())
+            .or_else(|| {
+                source
+                    .tooltip
+                    .as_ref()
+                    .filter(|value| !value.trim().is_empty())
+                    .cloned()
+            })
             .or_else(|| tooltip_field("pdx_tooltip"))
     } else {
         source.tooltip.clone()
@@ -250,8 +259,10 @@ mod tests {
 
     #[test]
     fn lowers_stock_tooltip_sections_but_ignores_an_empty_delay() {
-        let doc = lower(r#"guiButtonType = { instantTooltipText = "TIP" delayedTooltipText = "TIP_DELAYED" }
-            guiButtonType = { tooltip = "TIP" delayedTooltipText = "" }"#);
+        let doc = lower(
+            r#"guiButtonType = { instantTooltipText = "TIP" delayedTooltipText = "TIP_DELAYED" }
+            guiButtonType = { tooltip = "TIP" delayedTooltipText = "" }"#,
+        );
         assert_eq!(doc.roots[0].interaction.tooltip_key.as_deref(), Some("TIP"));
         assert_eq!(
             doc.roots[0].interaction.delayed_tooltip_key.as_deref(),

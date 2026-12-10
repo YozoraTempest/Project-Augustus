@@ -19,3 +19,10 @@ cargo run --locked -- --version
 项目代码采用 [GNU GPLv3](LICENSE)（`GPL-3.0-only`）。EU4 游戏文件由玩家自行提供，不随项目分发。
 
 本项目与 Paradox Interactive 无隶属关系。
+
+## 文档与参与贡献
+
+- [参与贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md)
+- [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)
+- [分阶段路线图（docs/ROADMAP.md）](docs/ROADMAP.md)
+- [响应式声明式 UI RFC（docs/RFC_REACTIVE_UI.md）](docs/RFC_REACTIVE_UI.md)

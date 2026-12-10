@@ -372,22 +372,7 @@ func _refresh_selection() -> void:
 func _set_flag(tag: String) -> void:
 	if _view == null or _backend == null:
 		return
-	var host := _single.get_control("player_shield")
-	if host == null:
-		return
-	var shield := host.get_node_or_null("CountryFlag") as TextureRect
-	if shield == null:
-		shield = TextureRect.new()
-		shield.name = "CountryFlag"
-		shield.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		shield.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		shield.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		host.add_child(shield)
-		shield.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	shield.texture = null if tag.is_empty() else _flags.get_flag(str(_backend.get_game_directory()), tag)
-
-	if shield.texture != null:
-		host.custom_minimum_size = shield.texture.get_size()
+	CountrySelectPresentation.set_flag(_single, tag, str(_backend.get_game_directory()), _flags)
 
 func _clear_country() -> void:
 	_chosen_country = ""

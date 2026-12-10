@@ -92,7 +92,11 @@ pub(super) fn load(content: &ContentRoot, opening: Date) -> Result<Projects, Err
                 built.ok_or_else(|| Error::invalid(&file.path, format!("{id} has no date")))?;
             let starting_tier = starting_tier
                 .ok_or_else(|| Error::invalid(&file.path, format!("{id} has no starting tier")))?;
-            projects.sites.entry(start).or_default().push((id.clone(), if built > opening { 0 } else { starting_tier }));
+            projects
+                .sites
+                .entry(start)
+                .or_default()
+                .push((id.clone(), if built > opening { 0 } else { starting_tier }));
             // 晚于开局才建成的项目不参与 1444 驻军。
             if built > opening {
                 continue;
@@ -106,7 +110,8 @@ pub(super) fn load(content: &ContentRoot, opening: Date) -> Result<Projects, Err
             if permille == 0 {
                 continue;
             }
-            projects.garrisons
+            projects
+                .garrisons
                 .entry(start)
                 .and_modify(|total: &mut i32| *total = total.saturating_add(permille))
                 .or_insert(permille);

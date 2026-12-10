@@ -415,7 +415,10 @@ mod tests {
         );
         assert!(matches!(
             world.start_construction("AAA", 1, "cathedral", date()),
-            Err(ConstructionError::Technology { level: 4, .. }),
+            Err(ConstructionError::Technology {
+                branch: 0,
+                level: 4
+            }),
         ));
         world.countries.get_mut("AAA").unwrap().adm_tech = Some(4);
         assert_eq!(

@@ -675,6 +675,7 @@ mod tests {
             .await
             .structured_content
             .unwrap();
+        assert_eq!(query["ok"], true);
         assert_eq!(query["data"]["country"], "AAA");
         assert_eq!(query["data"]["yesman"], false);
 
@@ -720,6 +721,24 @@ mod tests {
                 );
             }
         }
+
+        let toggle = server
+            .debug_exec(Parameters(DebugArgs {
+                line: Some("yesman off".into()),
+                kind: None,
+                args: Map::new(),
+            }))
+            .await;
+        assert_eq!(toggle.structured_content.unwrap()["ok"], true);
+        let query = server
+            .query_state(Parameters(KindArgs {
+                kind: "diplomacy".into(),
+                args: Map::new(),
+            }))
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(query["data"]["yesman"], false);
     }
 
     #[tokio::test]

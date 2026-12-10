@@ -79,7 +79,10 @@ pub(crate) fn preview(
     data.set("defender_name", world.display_name(target).as_str());
     data.set("goals", &goals);
     data.set("stability_delta", i64::from(plan.cost.stability_delta));
-    data.set("war_exhaustion_milli", i64::from(plan.cost.war_exhaustion_milli));
+    data.set(
+        "war_exhaustion_milli",
+        i64::from(plan.cost.war_exhaustion_milli),
+    );
     data.set("ae_milli", i64::from(plan.cost.aggressive_expansion_milli));
     data.set("breaks_truce", plan.cost.breaks_truce);
     let mut reasons: Array<VarDictionary> = Array::new();

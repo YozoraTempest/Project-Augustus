@@ -43,13 +43,15 @@ enum Transit {
     Exiled,
 }
 
+type LandPredecessors = HashMap<u32, (u64, u32)>;
+
 /// 在正边价图中查找最近的目标；同总价按省份编号出队，同价路径保留编号较小的前驱。
 /// 返回目标及起点到目标所需的前驱表；找不到目标时返回 `None`。
 fn find_land_goal<I: IntoIterator<Item = (u32, u64)>>(
     from: u32,
     edges: impl Fn(u32) -> I,
     goal: impl Fn(u32) -> bool,
-) -> Option<(u32, HashMap<u32, (u64, u32)>)> {
+) -> Option<(u32, LandPredecessors)> {
     let mut best = HashMap::from([(from, (0, from))]);
     let mut queue = BinaryHeap::from([Reverse((0, from))]);
     while let Some(Reverse((cost, id))) = queue.pop() {
@@ -609,7 +611,12 @@ impl World {
         if heavy_batch {
             ROUTE_CALIBRATION.with_borrow_mut(|calibration| {
                 calibrated_per_owner(
-                    calibration, routes, PARALLEL_AT, BatchSize::Heavy, estimate, travel,
+                    calibration,
+                    routes,
+                    PARALLEL_AT,
+                    BatchSize::Heavy,
+                    estimate,
+                    travel,
                 )
             })
         } else {

@@ -32,6 +32,7 @@ func _run() -> void:
 	_expect(await preload("res://tests/debug_attached_smoke.gd").run(self, _expect) == true, "attached debug assertions ran to completion")
 	_failures.append_array(await load("res://tests/m15_acceptance_smoke.gd").new().run(self))
 	_failures.append_array(await load("res://tests/m2a_diplomacy_smoke.gd").new().run(self))
+	_check_reorganization_rows()
 	if _failures.is_empty():
 		print("[HEADLESS_SMOKE] PASS")
 		quit(0)
@@ -40,6 +41,35 @@ func _run() -> void:
 	for failure in _failures:
 		print("[HEADLESS_SMOKE] %s" % failure)
 	quit(1)
+
+
+func _check_reorganization_rows() -> void:
+	var directory := OS.get_environment("AUGUSTUS_TEST_EU4_DIR")
+	if directory.is_empty():
+		return
+	var game := root.get_node("GameSession")
+	game.ui_font_cache.use_directory(directory)
+	var draft: Variant = load("res://scenes/game/binders/eu4_army_reorganization.gd").new()
+	root.add_child(draft)
+	var ready: bool = draft.setup(directory)
+	_expect(ready, "native reorganization opens")
+	if ready:
+		var first := {"name": "First", "unit": null, "kind": "Infantry", "kind_id": "infantry", "strength": 1000}
+		var second := {"name": "Second", "unit": null, "kind": "Cavalry", "kind_id": "cavalry", "strength": 500}
+		draft.begin({"name": "First Army", "regiments": [first, second]})
+		var row: Control = draft._rows[0][0]
+		var old_second: Control = draft._rows[0][1]
+		draft.dismiss()
+		draft.begin({"name": "Second Army", "regiments": [second]})
+		_expect(draft._rows[0][0] == row and row.tooltip_text.begins_with("Second\n"),
+			"new army reuses regiment rows and replaces their contents")
+		_expect(not old_second.visible and draft.summaries[0].count == 1,
+			"shorter army hides surplus regiment rows")
+		var transfer := draft._ui.view.get_control_in(row, "transferbutton") as Button
+		transfer.pressed.emit()
+		_expect(draft.summaries[1].count == 1 and draft.summaries[0].count == 0,
+			"reused row transfers a regiment exactly once")
+	draft.free()
 
 
 func _check_core_scenes() -> void:

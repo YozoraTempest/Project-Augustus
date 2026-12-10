@@ -3557,11 +3557,14 @@ mod coalitions {
     }
 }
 
-
 #[test]
 fn insult_applies_opinion_cost_and_a_temporary_reciprocal_cb() {
     let mut world = world_with_setup(DiplomacyState::default(), false, false, |_, countries| {
-        countries.iter_mut().find(|c| c.tag() == "AAA").unwrap().prestige = 20;
+        countries
+            .iter_mut()
+            .find(|c| c.tag() == "AAA")
+            .unwrap()
+            .prestige = 20;
     });
     let before = world.opinion_milli("BBB", "AAA").unwrap();
     let date = opening();
@@ -3569,19 +3572,46 @@ fn insult_applies_opinion_cost_and_a_temporary_reciprocal_cb() {
     assert!(quote.allowed && quote.accepted);
     assert!(!DiplomaticAction::SendInsult.needs_acceptance());
     let (actor, target) = pair();
-    world.execute(Command::SendInsult { actor, target }, date).unwrap();
+    world
+        .execute(Command::SendInsult { actor, target }, date)
+        .unwrap();
     assert_eq!(world.opinion_milli("BBB", "AAA"), Some(before - 50_000));
     assert_eq!(world.country("AAA").unwrap().prestige, 20);
     let until = date.checked_add_months(12).unwrap();
     assert_eq!(world.diplomacy().insult_cb_until("BBB", "AAA"), Some(until));
-    assert!(world.available_casus_belli("BBB", "AAA").contains(&CasusBelli::Insult));
-    assert!(!world.available_casus_belli("AAA", "BBB").contains(&CasusBelli::Insult));
-    assert!(!world.quote_diplomatic_action("AAA", "BBB", DiplomaticAction::SendScornfulInsult, date).allowed);
-    assert!(world.quote_declaration("BBB", "AAA", Some(CasusBelli::Insult), &[], date).is_ok());
-    assert!(world.quote_declaration("BBB", "AAA", Some(CasusBelli::Insult), &[], until).is_err());
+    assert!(
+        world
+            .available_casus_belli("BBB", "AAA")
+            .contains(&CasusBelli::Insult)
+    );
+    assert!(
+        !world
+            .available_casus_belli("AAA", "BBB")
+            .contains(&CasusBelli::Insult)
+    );
+    assert!(
+        !world
+            .quote_diplomatic_action("AAA", "BBB", DiplomaticAction::SendScornfulInsult, date)
+            .allowed
+    );
+    assert!(
+        world
+            .quote_declaration("BBB", "AAA", Some(CasusBelli::Insult), &[], date)
+            .is_ok()
+    );
+    assert!(
+        world
+            .quote_declaration("BBB", "AAA", Some(CasusBelli::Insult), &[], until)
+            .is_err()
+    );
     let (actor, target) = pair();
-    world.execute(Command::SendScornfulInsult { actor, target }, until).unwrap();
+    world
+        .execute(Command::SendScornfulInsult { actor, target }, until)
+        .unwrap();
     assert_eq!(world.opinion_milli("BBB", "AAA"), Some(before - 100_000));
     assert_eq!(world.country("AAA").unwrap().prestige, 15);
-    assert_eq!(world.diplomacy().insult_cb_until("BBB", "AAA"), until.checked_add_months(12));
+    assert_eq!(
+        world.diplomacy().insult_cb_until("BBB", "AAA"),
+        until.checked_add_months(12)
+    );
 }

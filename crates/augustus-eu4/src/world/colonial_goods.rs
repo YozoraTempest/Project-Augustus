@@ -256,8 +256,8 @@ fn conditions(body: &Object) -> Vec<Condition> {
             let op = op.unwrap_or(Operator::Equal);
             let node = match key.as_str() {
                 "factor" => return None,
-            // 无主省份的预览不指定殖民者，两个国家作用域都为空。
-            "FROM" | "owner" => Condition::AbsentScope,
+                // 无主省份的预览不指定殖民者，两个国家作用域都为空。
+                "FROM" | "owner" => Condition::AbsentScope,
                 "AND" | "OR" | "NOT" | "NOR" | "any_neighbor_province" => {
                     if let Ok(nested) = value.read_object() {
                         let children = conditions(&nested);

@@ -115,7 +115,10 @@ pub(crate) fn overview(
             };
             if let Some(country) = state.country(tag) {
                 row.set("stability", i64::from(country.stability));
-                row.set("exhaustion", f64::from(country.war_exhaustion_milli) / 1000.0);
+                row.set(
+                    "exhaustion",
+                    f64::from(country.war_exhaustion_milli) / 1000.0,
+                );
             }
             if !ours {
                 let availability = state.check_peace_negotiation_in_war(id, player, tag, date);
@@ -219,7 +222,13 @@ fn war_labels(
             "CORE_WAR_NAME",
             Some(province),
         ),
-        CasusBelli::Insult => ("insult", "cb_insult", "superiority_insult_mutual", "INSULT_WAR_NAME", None),
+        CasusBelli::Insult => (
+            "insult",
+            "cb_insult",
+            "superiority_insult_mutual",
+            "INSULT_WAR_NAME",
+            None,
+        ),
         CasusBelli::Coalition => (
             "coalition",
             "cb_super_badboy",

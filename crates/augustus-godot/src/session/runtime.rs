@@ -28,7 +28,11 @@ pub(super) type CommandResult = Result<(CommandOutcome, bool), (&'static str, St
 
 fn new_local_host(world: &mut OpeningWorld, player: Option<&str>) -> Result<Host, FrameError> {
     static GENERATION: AtomicU64 = AtomicU64::new(1);
-    Host::local(world.state_mut(), GENERATION.fetch_add(1, Ordering::Relaxed), player)
+    Host::local(
+        world.state_mut(),
+        GENERATION.fetch_add(1, Ordering::Relaxed),
+        player,
+    )
 }
 
 pub(super) enum Receipt {
@@ -91,9 +95,16 @@ impl State {
             return 0;
         }
         self.host
-            .seal(self.world.state_mut(), &mut self.simulation, Vec::new(), true, &mut self.events)
+            .seal(
+                self.world.state_mut(),
+                &mut self.simulation,
+                Vec::new(),
+                true,
+                &mut self.events,
+            )
             .expect("local day due")
-            .1.days
+            .1
+            .days
     }
 
     pub(super) fn set_paused(&mut self, paused: bool) {
@@ -110,7 +121,13 @@ impl State {
 
     fn apply_control(&mut self, control: Control) {
         self.host
-            .seal(self.world.state_mut(), &mut self.simulation, vec![control], false, &mut self.events)
+            .seal(
+                self.world.state_mut(),
+                &mut self.simulation,
+                vec![control],
+                false,
+                &mut self.events,
+            )
             .expect("validated local clock control");
     }
 
@@ -125,21 +142,33 @@ impl State {
         }
         let subject = CommandSubject::from_command(&self.world, &command);
         let sequence = self.host.sequence(1).unwrap() + 1;
-        self.host.submit(1, Proposal { generation: self.host.generation(), seat: 1, sequence, command })
+        self.host
+            .submit(
+                1,
+                Proposal {
+                    generation: self.host.generation(),
+                    seat: 1,
+                    sequence,
+                    command,
+                },
+            )
             .map_err(|error| ("session.command_rejected", error.to_string()))?;
-        let (_, mut outcome) = self.host.seal_local(
-            self.world.state_mut(),
-            &mut self.simulation,
-            Vec::new(),
-            false,
-            events.then_some(&mut self.events),
-        ).expect("accepted local input");
+        let (_, mut outcome) = self
+            .host
+            .seal_local(
+                self.world.state_mut(),
+                &mut self.simulation,
+                Vec::new(),
+                false,
+                events.then_some(&mut self.events),
+            )
+            .expect("accepted local input");
         outcome.receipts.pop().unwrap().result.map_err(|error| {
-                (
-                    error.error_code(),
-                    player_command(&self.world, player, &subject, &error),
-                )
-            })
+            (
+                error.error_code(),
+                player_command(&self.world, player, &subject, &error),
+            )
+        })
     }
 
     pub(super) fn save(
@@ -207,11 +236,8 @@ impl State {
                 history
                     .events
                     .query(self.debug_cursor, None, None)
-                    .filter_map(|event| {
-                        country_event_parties(&event.kind)
-                            .is_some()
-                            .then(|| (event.date, event.kind.clone()))
-                    }),
+                    .filter(|event| country_event_parties(&event.kind).is_some())
+                    .map(|event| (event.date, event.kind.clone())),
             );
         }
         events.extend(self.collect_events());
@@ -542,14 +568,17 @@ mod tests {
         );
         serial_clock.set_paused(true);
 
-        let runtime = Runtime::start(State::new(
-            opening,
-            Simulation::new(start),
-            Some("FRA".into()),
-            None,
-            false,
-            true,
-        ).unwrap())
+        let runtime = Runtime::start(
+            State::new(
+                opening,
+                Simulation::new(start),
+                Some("FRA".into()),
+                None,
+                false,
+                true,
+            )
+            .unwrap(),
+        )
         .unwrap();
         let (entered, ready) = mpsc::channel();
         let (release, wait) = mpsc::channel();

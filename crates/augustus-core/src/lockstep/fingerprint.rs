@@ -96,12 +96,24 @@ fn calendar_date(date: GameDate) -> (i16, u8, u8) {
     (date.year(), date.month(), date.day())
 }
 
-pub(super) fn state(frame: &FrameState, world: &World, simulation: &Simulation) -> Result<StateFingerprint, FrameError> {
+pub(super) fn state(
+    frame: &FrameState,
+    world: &World,
+    simulation: &Simulation,
+) -> Result<StateFingerprint, FrameError> {
     super::ensure_replayable(world)?;
     let mut result = StateFingerprint::default();
     let clock = simulation.clock();
     result.field("session", frame)?;
-    result.field("calendar", (calendar_date(simulation.opening_date()), calendar_date(clock.date()), clock.is_paused(), clock.speed().multiplier()))?;
+    result.field(
+        "calendar",
+        (
+            calendar_date(simulation.opening_date()),
+            calendar_date(clock.date()),
+            clock.is_paused(),
+            clock.speed().multiplier(),
+        ),
+    )?;
     world.fingerprint_state(&mut result)?;
     Ok(result)
 }

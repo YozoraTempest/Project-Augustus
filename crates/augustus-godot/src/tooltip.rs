@@ -218,7 +218,9 @@ fn diplomacy_tooltip(
                     }
                     OpinionModifierKind::DishonoredCall => label("dishonored_alliance", "拒绝参战"),
                     OpinionModifierKind::Insulted => label("insulted", "受到侮辱"),
-                    OpinionModifierKind::ScornfullyInsulted => label("scornfully_insulted", "受到轻蔑侮辱"),
+                    OpinionModifierKind::ScornfullyInsulted => {
+                        label("scornfully_insulted", "受到轻蔑侮辱")
+                    }
                     OpinionModifierKind::AggressiveExpansion => {
                         label("aggressive_expansion", "侵略扩张")
                     }

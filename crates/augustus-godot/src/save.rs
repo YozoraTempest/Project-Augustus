@@ -91,8 +91,8 @@ impl SaveFile {
 
     pub fn read(path: &Path) -> Result<Self, String> {
         let bytes = read_json(path)?;
-        let envelope = SaveCodec::decode_json(&bytes)
-            .map_err(|error| crate::error_text::save(&error))?;
+        let envelope =
+            SaveCodec::decode_json(&bytes).map_err(|error| crate::error_text::save(&error))?;
         if envelope.module_id != "eu4" {
             return Err("存档来自其他游戏模块".to_owned());
         }

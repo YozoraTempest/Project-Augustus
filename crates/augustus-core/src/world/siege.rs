@@ -489,9 +489,9 @@ impl World {
                 .iter()
                 .find(|group| group.contains(&besieger))
                 .or_else(|| {
-                    groups.iter().find(|group| {
-                        group.iter().all(|tag| self.same_war_side(tag, besieger))
-                    })
+                    groups
+                        .iter()
+                        .find(|group| group.iter().all(|tag| self.same_war_side(tag, besieger)))
                 })
                 .map(Vec::as_slice)
         })?;
@@ -949,7 +949,10 @@ impl World {
     }
 
     fn clear_siege(&mut self, id: u32) {
-        let Some(province) = self.provinces.get(&id).filter(|province| province.siege.is_some())
+        let Some(province) = self
+            .provinces
+            .get(&id)
+            .filter(|province| province.siege.is_some())
         else {
             return;
         };

@@ -28,6 +28,10 @@
 | 5. 存档策略 | 已演进至 **`SaveCodec` v2**（收归 `augustus-core`，支持 `v1 → v2` 自动迁移、`debug_tainted` 标记与观战模式存档，干净存档保持逐字节确定性一致） |
 | 6. M3 生态边界 | `ContentStack` 多层叠加与 `replace_paths`、`UiOverlayPatch` 及 `UiRuntime.register_dynamic_overlay` 钩子已就位；完整 Mod / Trigger-Effect 脚本虚拟机排入 M3 |
 
+### 1.4 仓库协作与发布流程（GitHub Flow）
+
+仓库统一采用 **GitHub Flow**，`main` 是唯一受保护的主干。日常开发从 `main` 创建特性分支，并通过以 `main` 为目标的 Pull Request 合入。`Check (ubuntu-latest)` 与 `Check (windows-latest)` 均通过后方可合入。合并后 GitHub 自动删除特性分支，版本发布使用 `v*` Tag。
+
 ---
 
 ## 2. 现行分层架构与 Crate 依赖边界

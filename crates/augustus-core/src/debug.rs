@@ -1055,6 +1055,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn yesman_forces_diplomatic_quote_and_command() {
+        let mut game = Game::new();
+        let quote = |game: &Game| {
+            game.world.quote_diplomatic_action(
+                "AAA",
+                "BBB",
+                crate::DiplomaticAction::OfferAlliance,
+                date(),
+            )
+        };
+        assert!(!game.world.yesman_enabled());
+        let normal = quote(&game);
+        assert!(normal.allowed && !normal.accepted);
+        game.exec("yesman on").unwrap();
+        let forced = quote(&game);
+        assert!(forced.allowed && forced.accepted);
+        assert_eq!(forced.score, normal.score + 1_000);
+        game.exec("yesman off").unwrap();
+        assert_eq!(quote(&game), normal);
+
+        game.exec("yesman on").unwrap();
+        assert_eq!(
+            game.world.execute(
+                crate::Command::OfferAlliance {
+                    actor: "AAA".into(),
+                    target: "BBB".into(),
+                },
+                date(),
+            ),
+            Ok(crate::CommandOutcome::Applied)
+        );
+        assert!(game.world.diplomacy().allied("AAA", "BBB"));
+    }
+
+    #[test]
     fn yesman_is_runtime_only_and_resets_when_loading_a_save() {
         let mut game = Game::new();
         game.exec("yesman on").unwrap();

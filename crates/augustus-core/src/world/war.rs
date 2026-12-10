@@ -236,7 +236,7 @@ impl World {
             self.change_log
                 .country(D::TREASURY | D::MODIFIERS, attacker);
             if from != to {
-                emit(sink.as_deref_mut(), date, || EventKind::StabilityChanged {
+                emit(sink, date, || EventKind::StabilityChanged {
                     country: attacker.to_owned(),
                     from,
                     to,
@@ -299,7 +299,11 @@ impl World {
         allow_truce_break: bool,
     ) -> Result<DeclarationPreview, WarActionError> {
         let mut available = self.available_casus_belli(attacker, defender);
-        if !self.diplomacy.insult_cb_until(attacker, defender).is_some_and(|until| date < until) {
+        if !self
+            .diplomacy
+            .insult_cb_until(attacker, defender)
+            .is_some_and(|until| date < until)
+        {
             available.retain(|cb| *cb != CasusBelli::Insult);
         }
         let cb = cb.unwrap_or(available[0]);

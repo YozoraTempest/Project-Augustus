@@ -2,7 +2,11 @@
 
 //! 地图资源桥接。地图状态由 AugustusSession 持有，渲染器只缓存 Godot 资源句柄。
 
-use std::{collections::{BTreeMap, BTreeSet}, sync::Arc, thread::{self, JoinHandle}};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    thread::{self, JoinHandle},
+};
 
 use augustus_eu4::world::ScenarioGeography;
 use godot::{
@@ -10,7 +14,10 @@ use godot::{
     prelude::*,
 };
 
-use crate::{exploration_fog::{self, SurfaceKey}, session::AugustusSession};
+use crate::{
+    exploration_fog::{self, SurfaceKey},
+    session::AugustusSession,
+};
 
 #[path = "political_map.rs"]
 pub(crate) mod political_map;
@@ -116,7 +123,8 @@ impl AugustusMapRenderer {
         ground: PackedFloat32Array,
         rebind: bool,
     ) -> VarDictionary {
-        self.exploration.request(states.as_slice(), grid, ground.as_slice(), rebind)
+        self.exploration
+            .request(states.as_slice(), grid, ground.as_slice(), rebind)
     }
 
     /// 在主线程提交已完成的羊皮纹理。后台任务等待时返回空字典。
@@ -140,7 +148,12 @@ struct Exploration {
 
 impl Exploration {
     fn bind(&mut self, geography: Option<Arc<ScenarioGeography>>) {
-        if self.geography.as_ref().zip(geography.as_ref()).is_some_and(|(a,b)| Arc::ptr_eq(a,b)) {
+        if self
+            .geography
+            .as_ref()
+            .zip(geography.as_ref())
+            .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+        {
             return;
         }
         self.geography = geography;
@@ -150,8 +163,15 @@ impl Exploration {
         self.shown = None;
     }
 
-    fn request(&mut self, states: &[u8], grid: Vector2i, ground: &[f32], rebind: bool) -> VarDictionary {
-        let grid = if grid.x > 1 && grid.y > 1 && ground.len() == grid.x as usize * grid.y as usize {
+    fn request(
+        &mut self,
+        states: &[u8],
+        grid: Vector2i,
+        ground: &[f32],
+        rebind: bool,
+    ) -> VarDictionary {
+        let grid = if grid.x > 1 && grid.y > 1 && ground.len() == grid.x as usize * grid.y as usize
+        {
             [grid.x as usize, grid.y as usize]
         } else {
             [0, 0]
@@ -162,14 +182,22 @@ impl Exploration {
             known: states.iter().map(|&state| state != 0).collect(),
         });
         if self.wanted == wanted {
-            return if rebind { self.update(true) } else { VarDictionary::new() };
+            return if rebind {
+                self.update(true)
+            } else {
+                VarDictionary::new()
+            };
         }
-        self.shown = self.shown.take().filter(|(shown, _)| {
-            wanted.as_ref().is_some_and(|key| shown.can_show_in(key))
-        });
+        self.shown = self
+            .shown
+            .take()
+            .filter(|(shown, _)| wanted.as_ref().is_some_and(|key| shown.can_show_in(key)));
         self.queued_ground = wanted.as_ref().and_then(|key| {
             let ready = self.shown.as_ref().is_some_and(|(shown, _)| shown == key);
-            let underway = self.running.as_ref().is_some_and(|(running, _)| running == key);
+            let underway = self
+                .running
+                .as_ref()
+                .is_some_and(|(running, _)| running == key);
             (!ready && !underway).then(|| ground.to_vec())
         });
         self.wanted = wanted;
@@ -181,24 +209,31 @@ impl Exploration {
         if self.running.is_some() {
             return;
         }
-        let Some(ground) = self.queued_ground.take() else { return };
+        let Some(ground) = self.queued_ground.take() else {
+            return;
+        };
         let key = self.wanted.as_ref().unwrap().clone();
-        let SurfaceKey { grid, ref known, .. } = key;
+        let SurfaceKey {
+            grid, ref known, ..
+        } = key;
         let known = known.clone();
         let geography = self.geography.as_ref().unwrap().clone();
-        self.running = Some((key, thread::spawn(move || {
-            let map = geography.map();
-            let summary = map.summary();
-            let width = summary.width as usize;
-            let ids = map.province_ids();
-            let rim = exploration_fog::rim(ids, &known, width);
-            let heights = if grid[0] > 0 {
-                exploration_fog::relief(ids, &known, width, grid[0], &ground)
-            } else {
-                Vec::new()
-            };
-            ([summary.width, summary.height], rim, heights)
-        })));
+        self.running = Some((
+            key,
+            thread::spawn(move || {
+                let map = geography.map();
+                let summary = map.summary();
+                let width = summary.width as usize;
+                let ids = map.province_ids();
+                let rim = exploration_fog::rim(ids, &known, width);
+                let heights = if grid[0] > 0 {
+                    exploration_fog::relief(ids, &known, width, grid[0], &ground)
+                } else {
+                    Vec::new()
+                };
+                ([summary.width, summary.height], rim, heights)
+            }),
+        ));
     }
 
     fn poll(&mut self) -> VarDictionary {
@@ -209,7 +244,10 @@ impl Exploration {
         if self.wanted.as_ref() == Some(&key)
             && let Ok((dimensions, rim, heights)) = job.join()
             && let Some(image) = Image::create_from_data(
-                dimensions[0] as i32, dimensions[1] as i32, false, Format::R8,
+                dimensions[0] as i32,
+                dimensions[1] as i32,
+                false,
+                Format::R8,
                 &PackedByteArray::from(rim.as_slice()),
             )
             && let Some(texture) = ImageTexture::create_from_image(&image)
@@ -217,7 +255,7 @@ impl Exploration {
             let mut surface = VarDictionary::new();
             surface.set("rim", &texture);
             surface.set("heights", &PackedFloat32Array::from(heights.as_slice()));
-            self.shown = Some((key,surface));
+            self.shown = Some((key, surface));
             changed = true;
         }
         self.start();
@@ -228,7 +266,13 @@ impl Exploration {
         let mut update = VarDictionary::new();
         update.set("pending", self.running.is_some());
         if include_surface {
-            update.set("surface", &self.shown.as_ref().map_or_else(VarDictionary::new, |(_,surface)| surface.clone()));
+            update.set(
+                "surface",
+                &self
+                    .shown
+                    .as_ref()
+                    .map_or_else(VarDictionary::new, |(_, surface)| surface.clone()),
+            );
         }
         update
     }

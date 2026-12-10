@@ -27,7 +27,11 @@ impl World {
                 return Err(SaveError::InvalidWar);
             }
         }
-        for (left, right) in diplomacy.insult_cbs.keys().chain(diplomacy.insult_opinion_expirations.keys()) {
+        for (left, right) in diplomacy
+            .insult_cbs
+            .keys()
+            .chain(diplomacy.insult_opinion_expirations.keys())
+        {
             if left == right || !countries(left) || !countries(right) {
                 return Err(SaveError::InvalidWar);
             }

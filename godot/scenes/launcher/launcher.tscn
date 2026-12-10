@@ -72,6 +72,7 @@ text = "Project Augustus"
 
 [node name="ListLabel" type="Label" parent="Margin/Body/Sidebar/Side"]
 layout_mode = 2
+theme_override_colors/font_color = Color(0.72, 0.78, 0.84, 1)
 text = "游戏"
 
 [node name="GameList" type="VBoxContainer" parent="Margin/Body/Sidebar/Side"]
@@ -119,6 +120,7 @@ theme_override_constants/separation = 14
 
 [node name="GameTitle" type="Label" parent="Margin/Body/Center/Art/ArtCenter/ArtText"]
 layout_mode = 2
+theme_override_colors/font_color = Color(1, 0.84, 0.43, 1)
 theme_override_font_sizes/font_size = 42
 text = "欧陆风云 IV"
 horizontal_alignment = 1
@@ -131,6 +133,7 @@ color = Color(0.93, 0.76, 0.38, 1)
 
 [node name="GameSubtitle" type="Label" parent="Margin/Body/Center/Art/ArtCenter/ArtText"]
 layout_mode = 2
+theme_override_colors/font_color = Color(0.78, 0.82, 0.86, 1)
 theme_override_font_sizes/font_size = 18
 text = "开局 1444.11.11"
 horizontal_alignment = 1
@@ -148,6 +151,7 @@ text = "开始游戏"
 [node name="Directory" type="Label" parent="Margin/Body/Center"]
 unique_name_in_owner = true
 layout_mode = 2
+theme_override_colors/font_color = Color(0.75, 0.8, 0.86, 1)
 text = "尚未设置安装目录"
 horizontal_alignment = 2
 autowrap_mode = 1

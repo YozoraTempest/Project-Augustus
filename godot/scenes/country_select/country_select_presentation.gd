@@ -58,6 +58,23 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 	row.position = Vector2((host.size.x - extent.x) / 2.0, -extent.y - 10.0)
 	return row
 
+static func set_flag(view: UiView, tag: String, directory: String, flags: UiFlagCache) -> void:
+	var host := view.get_control("player_shield")
+	if host == null:
+		return
+	var shield := host.get_node_or_null("CountryFlag") as TextureRect
+	if shield == null:
+		shield = TextureRect.new()
+		shield.name = "CountryFlag"
+		shield.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		shield.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		shield.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		host.add_child(shield)
+		shield.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	shield.texture = null if tag.is_empty() else flags.get_flag(directory, tag)
+	if shield.texture != null:
+		host.custom_minimum_size = shield.texture.get_size()
+
 static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory: String, bind_tip: Callable) -> void:
 	var host := _list_host(view, "diplomatic_listbox")
 	if host == null:

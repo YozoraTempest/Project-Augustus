@@ -799,7 +799,11 @@ mod tests {
         ] {
             with_plan(workers, mode, || {
                 for (tag, budget) in annual() {
-                    assert_eq!(annual_fields(&annual_parallel[&tag]), annual_fields(&budget), "{tag}");
+                    assert_eq!(
+                        annual_fields(&annual_parallel[&tag]),
+                        annual_fields(&budget),
+                        "{tag}"
+                    );
                 }
                 assert_eq!(recruit_parallel, recruit());
             });
@@ -811,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "release 测量：固定的财政输入"]
+    #[ignore = "release benchmark: fixed budget inputs"]
     fn stage_batch_profile_budget() {
         for (tags, per_tag) in [(64, 12), (192, 24)] {
             let countries: Vec<_> = (0..tags).map(|n| format!("B{n:02X}")).collect();
@@ -845,7 +849,11 @@ mod tests {
             let parallel = run();
             assert_eq!(parallel.len(), serial.len());
             for (tag, budget) in serial {
-                assert_eq!(annual_fields(&parallel[&tag]), annual_fields(&budget), "{tag}");
+                assert_eq!(
+                    annual_fields(&parallel[&tag]),
+                    annual_fields(&budget),
+                    "{tag}"
+                );
             }
             benchmark(&format!("budget-{tags}x{per_tag}"), size, run);
         }
@@ -923,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "release 测量：固定的陆路图和请求"]
+    #[ignore = "release benchmark: fixed overland graph and route requests"]
     fn stage_batch_profile_routes() {
         let mut provinces = BTreeMap::new();
         let mut links = Vec::new();

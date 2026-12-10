@@ -328,25 +328,34 @@ impl OpeningWorld {
         let content = ContentRoot::from_stack(stack.clone());
         let map = &geography.map;
         let mut countries = geography.country_defs.clone();
-        let (buildings, mut construction_rules, monument_garrisons, country_history, religions) =
-            std::thread::scope(|scope| {
-                let buildings = scope.spawn(|| {
-                    let mut rules = buildings::slot_rules(&content)?;
-                    let definitions = buildings::load(&content, &mut rules.building_slots)?;
-                    Ok::<_, Error>((definitions, rules))
-                });
-                let monuments = scope.spawn(|| great_projects::load(&content, at));
-                let religions = scope.spawn(|| religions::load(&content));
-                let histories = history::apply_countries(&content, at, &mut countries.states);
-                let (definitions, rules) = buildings.join().expect("buildings worker")?;
-                Ok::<_, Error>((
-                    definitions,
-                    rules,
-                    monuments.join().expect("great projects worker")?,
-                    histories?,
-                    religions.join().expect("religions worker")?,
-                ))
-            })?;
+        let (
+            buildings,
+            mut construction_rules,
+            monument_garrisons,
+            country_history,
+            religions,
+            advisors,
+        ) = std::thread::scope(|scope| {
+            let buildings = scope.spawn(|| {
+                let mut rules = buildings::slot_rules(&content)?;
+                let definitions = buildings::load(&content, &mut rules.building_slots)?;
+                Ok::<_, Error>((definitions, rules))
+            });
+            let monuments = scope.spawn(|| great_projects::load(&content, at));
+            let people =
+                scope.spawn(|| (religions::load(&content), history::load_advisors(&content)));
+            let histories = history::apply_countries(&content, at, &mut countries.states);
+            let (definitions, rules) = buildings.join().expect("buildings worker")?;
+            let (religions, advisors) = people.join().expect("religion and advisor worker");
+            Ok::<_, Error>((
+                definitions,
+                rules,
+                monuments.join().expect("great projects worker")?,
+                histories?,
+                religions?,
+                advisors,
+            ))
+        })?;
         let mut provinces = geography.provinces.clone();
         let national_ideas = ideas::load(
             &content,
@@ -413,7 +422,7 @@ impl OpeningWorld {
                 predecessor = previous.replaces.as_deref();
             }
         }
-        let advisors = history::load_advisors(&content)?;
+        let advisors = advisors?;
         assign_opening_military(
             &opening_military,
             &tech_tables,
@@ -474,7 +483,10 @@ impl OpeningWorld {
     }
 
     /// 按省 ID 填充当日所有者、底色和占领色；首项为地图背景，国家编号顺序同国家定义。
-    pub fn political_preview(&self, date: &str) -> Result<(Vec<u32>, Vec<ProvincePigments>), Error> {
+    pub fn political_preview(
+        &self,
+        date: &str,
+    ) -> Result<(Vec<u32>, Vec<ProvincePigments>), Error> {
         let at = Date::parse(date).map_err(|_| Error::invalid("opening date", date))?;
         let n = self
             .map()
@@ -1015,13 +1027,13 @@ mod tests {
         state.move_army("FRA", army, target, date).unwrap();
         assert_ne!(state.player_visibility()[revealed as usize], 2);
         let mut simulation = Simulation::new(date);
-        simulation.advance_days(&mut state, days as u32, None);
+        simulation.advance_days(&mut state, days, None);
         assert_eq!(state.armies()[&army].province, target);
         assert_eq!(state.player_visibility()[revealed as usize], 2);
         let date = simulation.clock().date();
         let route = state.quote_movement("FRA", army, home, date).unwrap();
         state.move_army("FRA", army, home, date).unwrap();
-        simulation.advance_days(&mut state, route.days_remaining(date) as u32, None);
+        simulation.advance_days(&mut state, route.days_remaining(date), None);
         assert_eq!(state.player_visibility()[revealed as usize], 1);
         let save = SavedGame::capture(&state, &simulation, "FRA");
         let restored = serde_json::from_slice::<SavedGame>(&serde_json::to_vec(&save).unwrap())
@@ -1162,7 +1174,10 @@ mod tests {
         let later =
             OpeningWorld::from_geography(&stack, opening.shared_geography(), "1595.12.21").unwrap();
         assert_eq!(
-            later.state().province_owner(id).map(|country| country.tag()),
+            later
+                .state()
+                .province_owner(id)
+                .map(|country| country.tag()),
             Some("SPA")
         );
         assert_eq!(later.colony_status(id), None);

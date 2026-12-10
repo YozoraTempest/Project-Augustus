@@ -591,11 +591,23 @@ impl World {
                 Ok(CommandOutcome::Applied)
             }
             Command::SendInsult { actor, target } => {
-                self.apply_diplomatic_action(actor, target, DiplomaticAction::SendInsult, date, sink)?;
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::SendInsult,
+                    date,
+                    sink,
+                )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SendScornfulInsult { actor, target } => {
-                self.apply_diplomatic_action(actor, target, DiplomaticAction::SendScornfulInsult, date, sink)?;
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::SendScornfulInsult,
+                    date,
+                    sink,
+                )?;
                 Ok(CommandOutcome::Applied)
             }
             Command::DeclareWar { attacker, defender } => {
@@ -619,7 +631,12 @@ impl World {
                 expected,
             } => {
                 self.declare_war_order(
-                    [&attacker, &defender], Some(cb), call_allies, Some(expected), date, sink,
+                    [&attacker, &defender],
+                    Some(cb),
+                    call_allies,
+                    Some(expected),
+                    date,
+                    sink,
                 )?;
                 Ok(CommandOutcome::Applied)
             }

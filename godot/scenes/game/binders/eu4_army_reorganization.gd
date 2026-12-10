@@ -113,8 +113,13 @@ func begin(army: Dictionary, target: Dictionary = {}) -> void:
 	_right.resize(_regiments.size())
 	for index in _right.size():
 		_right[index] = int(index >= army.regiments.size())
-	for list in _lists:
-		list.scroll_vertical = 0
+	for side in 2:
+		_lists[side].scroll_vertical = 0
+		for index: int in _rows[side]:
+			var row: Control = _rows[side][index]
+			row.hide()
+			if index < _regiments.size():
+				_bind_regiment(row, _regiments[index])
 	show_error("")
 	show()
 	_render()
@@ -146,11 +151,6 @@ func dismiss() -> void:
 	_armies = [{}, {}]
 	_regiments = []
 	_right.clear()
-	for side in 2:
-		for row: Control in _rows[side].values():
-			row.get_parent().remove_child(row)
-			row.queue_free()
-		_rows[side].clear()
 
 
 func show_error(message: String) -> void:
@@ -210,7 +210,8 @@ func _render() -> void:
 			if row == null:
 				row = _ui.instance_template(TEMPLATES[side], host)
 				_rows[side][index] = row
-				_setup_row(row, regiment, kind, index)
+				_setup_row(row, index)
+				_bind_regiment(row, regiment)
 			row.show()
 			host.move_child(row, count)
 			count += 1
@@ -225,23 +226,28 @@ func _render() -> void:
 	draft_changed.emit()
 
 
-func _setup_row(row: Control, regiment: Dictionary, kind: int, index: int) -> void:
+func _setup_row(row: Control, index: int) -> void:
 	var view := _ui.view
 	row.custom_minimum_size.y = 36
 	row.set_meta("regiment_index", index)
-	var icon := view.get_control_in(row, "unit_type") as TextureRect
-	icon.texture = _ui.font_cache.inline_icon("GFX_unit_types_strip", maxi(1, kind + 1))
 	for label: RichTextLabel in row.find_children("*", "RichTextLabel", true, false):
 		label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	var unit := str(regiment.kind) if regiment.unit == null else GameSession.assets.localise_eu4(str(regiment.unit))
-	view.set_text_in_any(row, ["subunit_name"], regiment.name)
-	view.set_text_in_any(row, ["subunit_type"], unit)
 	row.mouse_filter = Control.MOUSE_FILTER_PASS
-	row.tooltip_text = "%s\n%s" % [regiment.name, unit]
 	var transfer := view.get_control_in(row, "transferbutton") as Button
 	transfer.focus_mode = Control.FOCUS_NONE
 	transfer.tooltip_text = GameSession.assets.localisation_source("TRANSFER_SUB_DRO")
 	transfer.pressed.connect(_transfer_one.bind(index))
+
+
+func _bind_regiment(row: Control, regiment: Dictionary) -> void:
+	var view := _ui.view
+	var kind := KINDS.find(regiment.kind_id)
+	var icon := view.get_control_in(row, "unit_type") as TextureRect
+	icon.texture = _ui.font_cache.inline_icon("GFX_unit_types_strip", maxi(1, kind + 1))
+	var unit := str(regiment.kind) if regiment.unit == null else GameSession.assets.localise_eu4(str(regiment.unit))
+	view.set_text_in_any(row, ["subunit_name"], regiment.name)
+	view.set_text_in_any(row, ["subunit_type"], unit)
+	row.tooltip_text = "%s\n%s" % [regiment.name, unit]
 
 
 func _bind(key: String, action: Callable) -> Button:

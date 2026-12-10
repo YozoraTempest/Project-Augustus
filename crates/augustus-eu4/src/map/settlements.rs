@@ -349,9 +349,10 @@ fn place(
                 if y == 0 { i } else { i - w },
                 if i + w < ids.len() { i + w } else { i },
             ];
-            for (j, (dx, dy)) in neighbors
-                .into_iter()
-                .zip([(-1., 0.), (1., 0.), (0., -1.), (0., 1.)])
+            for (j, (dx, dy)) in
+                neighbors
+                    .into_iter()
+                    .zip([(-1., 0.), (1., 0.), (0., -1.), (0., 1.)])
             {
                 if kinds[ids[j] as usize] != ProvinceKind::Sea {
                     continue;
@@ -391,7 +392,10 @@ fn place(
         };
         let mut city = cities[k];
         if h.city_authored {
-            city = Candidate { point: h.city, score: 0. };
+            city = Candidate {
+                point: h.city,
+                score: 0.,
+            };
         }
         for (kind, v, yaw) in [
             (Kind::City, city, city_yaw(k as u32, h.city_yaw)),
@@ -484,7 +488,11 @@ mod tests {
             },
             Hint::default(),
         ];
-        let kinds = [ProvinceKind::Wasteland, ProvinceKind::Land, ProvinceKind::Sea];
+        let kinds = [
+            ProvinceKind::Wasteland,
+            ProvinceKind::Land,
+            ProvinceKind::Sea,
+        ];
         let (sites, _) = place(w, &ids, &water, Some(&river), &kinds, &hints);
         assert_eq!(sites[0].point, hints[1].city);
         assert!((sites[0].yaw - std::f32::consts::TAU / 100.).abs() < 0.00001);

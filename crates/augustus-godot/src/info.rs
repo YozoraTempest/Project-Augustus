@@ -476,7 +476,11 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
     }
     let presentation = world.country_presentation(tag);
     if let Some(presentation) = presentation {
-        text(&mut info, "government_key", presentation.government.as_deref());
+        text(
+            &mut info,
+            "government_key",
+            presentation.government.as_deref(),
+        );
         let reforms: Array<GString> = presentation
             .government_reforms
             .iter()
@@ -714,7 +718,10 @@ pub(crate) fn peace_sheet(
     battles.extend(score.battles.iter().map(|battle| {
         let contribution = loc("WAR_SCORE_BATTLE_OF")
             .replace("$NAME$", &world.province_name(battle.province))
-            .replace("$VAL$", &format!("{}%", format_warscore_milli(battle.milli)));
+            .replace(
+                "$VAL$",
+                &format!("{}%", format_warscore_milli(battle.milli)),
+            );
         let losses =
             loc("COMPACT_BATTLE_RESULT_LOSSES").replace("$NUMBER$", &battle.losses.to_string());
         format!(
@@ -727,9 +734,10 @@ pub(crate) fn peace_sheet(
         "battle_text",
         crate::error_text::plain(world, &battles.join("\n")).as_str(),
     );
-    let occupation = loc("ADM_SCORE_OCCUPATION")
-        .trim_end()
-        .replace("$VAL$", &format!("{}%", format_warscore_milli(score.occupation_milli)));
+    let occupation = loc("ADM_SCORE_OCCUPATION").trim_end().replace(
+        "$VAL$",
+        &format!("{}%", format_warscore_milli(score.occupation_milli)),
+    );
     info.set(
         "occupation_text",
         crate::error_text::plain(
@@ -751,9 +759,8 @@ pub(crate) fn peace_sheet(
     } else {
         player
     });
-    let control = |key| {
-        crate::error_text::plain(world, &format!("{} {recipient}", loc(key).trim_end()))
-    };
+    let control =
+        |key| crate::error_text::plain(world, &format!("{} {recipient}", loc(key).trim_end()));
     let controlled = control("CONTROLLED_BY");
     let uncontrolled = control("NOT_CONTROLLED_BY");
     let mut provinces: Array<VarDictionary> = Array::new();

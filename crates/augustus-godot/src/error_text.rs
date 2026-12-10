@@ -556,7 +556,10 @@ pub(crate) fn construction(error: &ConstructionError) -> String {
         ConstructionError::AlreadyBuilt => "该建筑或其升级已经建成".to_owned(),
         ConstructionError::AlreadyConstructing => "该省份已有进行中的建造项目".to_owned(),
         ConstructionError::NoBuildingSlots => "该省份没有空余建筑槽位".to_owned(),
-        ConstructionError::Technology { branch, level } => format!("需要{branch}科技 {level} 级"),
+        ConstructionError::Technology { branch, level } => {
+            let name = ["行政", "外交", "军事"][*branch];
+            format!("需要{name}科技 {level} 级")
+        }
         ConstructionError::InsufficientFunds { cost, available } => {
             format!("国库不足，需要 {cost}，当前只有 {available}")
         }

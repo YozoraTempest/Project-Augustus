@@ -211,12 +211,7 @@ pub(crate) fn error_reason(
         }
         ConstructionError::NoBuildingSlots => format!("{}: 0", loc("BUILDING_SLOTS_REMAINING")),
         ConstructionError::Technology { branch, level } => {
-            let key = match *branch {
-                "行政" => "adm_tech",
-                "外交" => "dip_tech",
-                "军事" => "mil_tech",
-                _ => return crate::error_text::construction(error),
-            };
+            let key = ["adm_tech", "dip_tech", "mil_tech"][*branch];
             loc("MACRO_WRONG_TECH")
                 .replace("$BUILDING$", &name)
                 .replace("$TECH$", loc(key))

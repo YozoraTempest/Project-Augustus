@@ -536,8 +536,10 @@ impl AugustusSession {
                 colors[id as usize][0][..3].copy_from_slice(&rgb);
             }
         }
-        for ((pixel, owner), [base, occupation]) in
-            pixels.chunks_exact_mut(PALETTE_STRIDE).zip(&display).zip(colors)
+        for ((pixel, owner), [base, occupation]) in pixels
+            .chunks_exact_mut(PALETTE_STRIDE)
+            .zip(&display)
+            .zip(colors)
         {
             pixel[..4].copy_from_slice(&owner.to_le_bytes());
             pixel[4..8].copy_from_slice(&base);
@@ -1056,11 +1058,20 @@ impl AugustusSession {
     }
 
     #[func]
-    fn queue_append_army_waypoints(&mut self, armies: PackedInt64Array, destination: i64) -> VarDictionary {
+    fn queue_append_army_waypoints(
+        &mut self,
+        armies: PackedInt64Array,
+        destination: i64,
+    ) -> VarDictionary {
         self.queue_march_orders(armies, destination, true)
     }
 
-    fn queue_march_orders(&mut self, armies: PackedInt64Array, destination: i64, append: bool) -> VarDictionary {
+    fn queue_march_orders(
+        &mut self,
+        armies: PackedInt64Array,
+        destination: i64,
+        append: bool,
+    ) -> VarDictionary {
         let Some(player) = self.player_country.clone() else {
             return bridge_command_failure(BridgeCommandError::NotStarted);
         };
@@ -1073,9 +1084,17 @@ impl AugustusSession {
             let mut moved_armies = Vec::new();
             for army in armies.into_iter().filter_map(|id| u32::try_from(id).ok()) {
                 let command = if append {
-                    Command::AppendArmyWaypoint { country: player.clone(), army_id: army, destination }
+                    Command::AppendArmyWaypoint {
+                        country: player.clone(),
+                        army_id: army,
+                        destination,
+                    }
                 } else {
-                    Command::MoveArmy { country: player.clone(), army_id: army, destination }
+                    Command::MoveArmy {
+                        country: player.clone(),
+                        army_id: army,
+                        destination,
+                    }
                 };
                 if let Ok((_, moved)) = state.execute(command, &player, false) {
                     accepted = true;
@@ -1453,9 +1472,17 @@ impl AugustusSession {
                 let quote =
                     player.map(|player| state.quote_diplomatic_action(player, &tag, action, date));
                 view.set(allowed, quote.as_ref().is_some_and(|quote| quote.allowed));
-                let command = allowed.strip_prefix("can_").expect("action availability key");
-                view.set(format!("{command}_accepted").as_str(), quote.as_ref().is_some_and(|quote| quote.accepted));
-                view.set(format!("{command}_needs_acceptance").as_str(), action.needs_acceptance());
+                let command = allowed
+                    .strip_prefix("can_")
+                    .expect("action availability key");
+                view.set(
+                    format!("{command}_accepted").as_str(),
+                    quote.as_ref().is_some_and(|quote| quote.accepted),
+                );
+                view.set(
+                    format!("{command}_needs_acceptance").as_str(),
+                    action.needs_acceptance(),
+                );
                 if let Some(code) = quote.and_then(|quote| quote.error_code) {
                     view.set(error, code);
                 }
@@ -1464,22 +1491,35 @@ impl AugustusSession {
         if include_actions && let Some(player) = player {
             let join = state.quote_join_coalition(player, &tag, date);
             view.set("can_join_coalition", join.is_ok());
-            if let Err(error) = join { view.set("join_coalition_code", error.error_code()); }
-            view.set("can_leave_coalition", relations.coalition_members(&tag).is_some_and(|members| members.contains(player)));
-            let claim_targets: Array<VarDictionary> = state.owned_land_provinces(player)
+            if let Err(error) = join {
+                view.set("join_coalition_code", error.error_code());
+            }
+            view.set(
+                "can_leave_coalition",
+                relations
+                    .coalition_members(&tag)
+                    .is_some_and(|members| members.contains(player)),
+            );
+            let claim_targets: Array<VarDictionary> = state
+                .owned_land_provinces(player)
                 .filter_map(|id| state.land_neighbors(id))
                 .flat_map(|neighbors| neighbors.keys().copied())
-                .collect::<BTreeSet<_>>().into_iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .filter(|&id| state.quote_claim(player, &tag, id, date).is_ok())
                 .map(|id| {
                     let mut row = VarDictionary::new();
                     row.set("id", i64::from(id));
                     row.set("name", world.province_name(id).as_str());
                     row
-                }).collect();
+                })
+                .collect();
             view.set("can_fabricate_claim", !claim_targets.is_empty());
             view.set("claim_targets", &claim_targets);
-            view.set("player_prestige", i64::from(state.country(player).unwrap().prestige));
+            view.set(
+                "player_prestige",
+                i64::from(state.country(player).unwrap().prestige),
+            );
         }
         view.set("prestige", i64::from(state.country(&tag).unwrap().prestige));
         for (key, opinion) in [
@@ -1506,24 +1546,44 @@ impl AugustusSession {
     fn get_diplomatic_quote(&self, action: GString, target: GString) -> VarDictionary {
         use augustus_core::AcceptanceFactor as F;
         let mut view = VarDictionary::new();
-        let (Some(world), Some(player)) = (&self.world, self.player_country.as_deref()) else { return view; };
+        let (Some(world), Some(player)) = (&self.world, self.player_country.as_deref()) else {
+            return view;
+        };
         let action = action.to_string();
-        let Some((_, _, kind)) = COUNTRY_DIPLOMATIC_ACTIONS.iter().find(|(allowed, _, _)| allowed.strip_prefix("can_") == Some(action.as_str())) else { return view; };
+        let Some((_, _, kind)) = COUNTRY_DIPLOMATIC_ACTIONS
+            .iter()
+            .find(|(allowed, _, _)| allowed.strip_prefix("can_") == Some(action.as_str()))
+        else {
+            return view;
+        };
         let target = target.to_string();
-        let quote = world.state().quote_diplomatic_action(player, &target, *kind, self.world_date(world));
+        let quote =
+            world
+                .state()
+                .quote_diplomatic_action(player, &target, *kind, self.world_date(world));
         view.set("allowed", quote.allowed);
         view.set("accepted", quote.accepted);
         view.set("needs_acceptance", kind.needs_acceptance());
         view.set("score", i64::from(quote.score));
         let positive: i32 = quote.reasons.iter().map(|r| r.score.max(0)).sum();
         let negative: i32 = quote.reasons.iter().map(|r| r.score.min(0)).sum();
-        view.set("positive", i64::from(positive + (quote.score - positive - negative).max(0)));
-        view.set("negative", i64::from(negative + (quote.score - positive - negative).min(0)));
-        if let Some(code) = quote.error_code { view.set("error_code", code); }
+        view.set(
+            "positive",
+            i64::from(positive + (quote.score - positive - negative).max(0)),
+        );
+        view.set(
+            "negative",
+            i64::from(negative + (quote.score - positive - negative).min(0)),
+        );
+        if let Some(code) = quote.error_code {
+            view.set("error_code", code);
+        }
         let mut reasons = Array::<VarDictionary>::new();
         if kind.needs_acceptance() {
             for reason in quote.reasons {
-                let text = |key: &str, fallback: &str| world.loaded_text(key).unwrap_or(fallback).to_owned();
+                let text = |key: &str, fallback: &str| {
+                    world.loaded_text(key).unwrap_or(fallback).to_owned()
+                };
                 let label = match reason.factor {
                     F::Base => text("base_values", "Base Value"),
                     F::Opinion => text("OPINION", "Opinion"),
@@ -1532,8 +1592,12 @@ impl AugustusSession {
                     F::TargetAtWar | F::AtWar => text("IS_ATWAR", "At War"),
                     F::RelativeArmyStrength => text("DIPLO_ARMY_SIZE", "$WHO$ Army Strength: ")
                         .replace("$WHO$", &world.display_name(player)),
-                    F::AlliedOrSubject => format!("{}{}{}",
-                        text("attitude_allied", "Ally"), text("OR", " or "), text("LEDGER_SUBJECT", "Subject")),
+                    F::AlliedOrSubject => format!(
+                        "{}{}{}",
+                        text("attitude_allied", "Ally"),
+                        text("OR", " or "),
+                        text("LEDGER_SUBJECT", "Subject")
+                    ),
                 };
                 let mut row = VarDictionary::new();
                 row.set("label", label.trim());
@@ -3398,10 +3462,8 @@ impl AugustusSession {
         country: String,
         events: bool,
     ) -> runtime::CommandResult {
-        self.call_runtime(false, move |state| {
-            state.execute(command, &country, events)
-        })
-        .unwrap_or_else(|| Err(("session.not_started", "模拟线程已退出".into())))
+        self.call_runtime(false, move |state| state.execute(command, &country, events))
+            .unwrap_or_else(|| Err(("session.not_started", "模拟线程已退出".into())))
     }
 
     fn reset_debug_timeline(&mut self) {

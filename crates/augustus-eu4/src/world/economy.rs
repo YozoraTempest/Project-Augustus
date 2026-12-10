@@ -217,7 +217,10 @@ pub(super) fn load(content: &ContentRoot) -> Result<EconomyRules, Error> {
                         .base_income_modifiers
                         .extend(rates.into_iter().filter(|&(_, rate)| rate != 0));
                 } else {
-                    let rate = rates.get(&ModifierKey::GlobalTaxModifier).copied().unwrap_or(0);
+                    let rate = rates
+                        .get(&ModifierKey::GlobalTaxModifier)
+                        .copied()
+                        .unwrap_or(0);
                     match block.as_ref() {
                         "stability" => stability = rate,
                         "positive_stability" => positive = Some(rate),

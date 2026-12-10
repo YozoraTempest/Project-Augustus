@@ -222,7 +222,7 @@ impl World {
                 .ok_or(ConstructionError::UnavailableBuilding)?;
             if [country.adm_tech, country.dip_tech, country.mil_tech][index].unwrap_or(0) < level {
                 return Err(ConstructionError::Technology {
-                    branch: ["行政", "外交", "军事"][index],
+                    branch: index,
                     level,
                 });
             }

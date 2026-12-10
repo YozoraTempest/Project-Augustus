@@ -183,7 +183,8 @@ pub(super) fn apply_countries(
                     );
                     seats.push((day, country.capital.unwrap()));
                 } else if name == "add_prestige" {
-                    country.prestige = (i64::from(country.prestige) + integer(&value, &file)?).clamp(-100, 100) as i8;
+                    country.prestige = (i64::from(country.prestige) + integer(&value, &file)?)
+                        .clamp(-100, 100) as i8;
                 } else if name == "government_rank" {
                     presentation.government_rank = u8::try_from(integer(&value, &file)?)
                         .ok()
@@ -338,7 +339,11 @@ pub(super) struct PoliticalTimeline {
 }
 
 /// 首次开局临时保留省份文件及其解析结果，时间轴和开局回放共享；换日期仍读取调用方的内容栈。
-pub(super) type ParsedProvince<'a> = (&'a ContentFile, jomini::TextTape<'a>);
+pub(super) struct ParsedProvince<'a> {
+    id: u32,
+    file: &'a ContentFile,
+    tape: jomini::TextTape<'a>,
+}
 
 impl PoliticalTimeline {
     pub(super) fn read<'a>(
@@ -401,7 +406,11 @@ impl PoliticalTimeline {
                     line.push((date, owner, paint));
                 }
             }
-            parsed.push((file, tape));
+            parsed.push(ParsedProvince {
+                id: id as u32,
+                file,
+                tape,
+            });
         }
         // A parse error in an earlier file takes precedence over the next read failure.
         read_status?;
@@ -439,10 +448,7 @@ pub(super) fn apply_provinces(
     let mut discoveries: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let mut colonies = BTreeMap::new();
     let mut apply =
-        |file: &ContentFile, parsed: Option<&jomini::TextTape<'_>>| -> Result<(), Error> {
-            let id = history_id(file)?
-                .parse::<u32>()
-                .map_err(|_| Error::invalid(&file.path, "invalid province history filename"))?;
+        |id: u32, file: &ContentFile, parsed: Option<&jomini::TextTape<'_>>| -> Result<(), Error> {
             let province = provinces.get_mut(&id).ok_or_else(|| {
                 Error::invalid(
                     &file.path,
@@ -474,12 +480,16 @@ pub(super) fn apply_provinces(
             Ok(())
         };
     if let Some(prepared) = prepared {
-        for (file, tape) in prepared {
-            apply(file, Some(tape))?;
+        for ParsedProvince { id, file, tape } in prepared {
+            apply(*id, file, Some(tape))?;
         }
     } else {
         for path in content.text_files("history/provinces")? {
-            apply(&content.read(path)?, None)?;
+            let file = content.read(path)?;
+            let id = history_id(&file)?
+                .parse::<u32>()
+                .map_err(|_| Error::invalid(&file.path, "invalid province history filename"))?;
+            apply(id, &file, None)?;
         }
     }
     Ok(ProvinceHistory {
@@ -1449,33 +1459,39 @@ mod province_politics_tests {
 
     #[test]
     fn shared_province_file_matches_fresh_replay_and_keeps_same_day_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("history/provinces");
-        std::fs::create_dir_all(&folder).unwrap();
-        let body = "owner = AAA base_tax = 2 1450.1.1 = { owner = AAA } 1444.11.11 = { owner = BBB add_base_tax = 3 } 1444.11.11 = { controller = --- add_base_tax = 1 } 1445.1.1 = { controller = AAA }";
-        std::fs::write(folder.join("1 - Test.txt"), body).unwrap();
+        let dir = province_files(&[(
+            "1 - Test.txt",
+            "owner = AAA base_tax = 2 1450.1.1 = { owner = AAA } \
+             1444.11.11 = { owner = BBB add_base_tax = 3 } \
+             1444.1.1 = { base_tax = 5 } \
+             1444.11.11 = { controller = --- add_base_tax = 1 add_core = AAA } \
+             1445.1.1 = { controller = AAA remove_core = AAA }",
+        )]);
         let root = ContentRoot::new(dir.path());
         let files = vec![root.read("history/provinces/1 - Test.txt").unwrap()];
         let countries = BTreeMap::from([("AAA".into(), [1, 2, 3]), ("BBB".into(), [4, 5, 6])]);
         let at = Date::from_ymd(1444, 11, 11);
         let (timeline, cached) = PoliticalTimeline::read(&files, &countries, 1, Ok(())).unwrap();
-        let initial = BTreeMap::from([(1, Province::new(ProvinceKind::Land))]);
-        let mut fresh = initial.clone();
-        let mut shared = initial;
-        let buildings = BTreeMap::new();
-        apply_provinces(&root, None, at, &countries, &mut fresh, &buildings).unwrap();
-        apply_provinces(
-            &root,
-            Some(&cached),
-            at,
-            &countries,
-            &mut shared,
-            &buildings,
-        )
-        .unwrap();
-        assert_eq!(shared, fresh);
-        assert_eq!(shared[&1].controller, None);
-        assert_eq!(shared[&1].development.tax, Some(6));
+        for (date, controller) in [(at, None), (Date::from_ymd(1445, 1, 1), Some("AAA"))] {
+            let mut fresh = BTreeMap::from([(1, Province::new(ProvinceKind::Land))]);
+            let mut shared = fresh.clone();
+            let buildings = BTreeMap::new();
+            apply_provinces(&root, None, date, &countries, &mut fresh, &buildings).unwrap();
+            apply_provinces(
+                &root,
+                Some(&cached),
+                date,
+                &countries,
+                &mut shared,
+                &buildings,
+            )
+            .unwrap();
+            assert_eq!(shared, fresh);
+            assert_eq!(shared[&1].owner.as_deref(), Some("BBB"));
+            assert_eq!(shared[&1].controller.as_deref(), controller);
+            assert_eq!(shared[&1].development.tax, Some(9));
+            assert_eq!(shared[&1].cores.contains("AAA"), date == at);
+        }
         assert_eq!(timeline.sample(1, at), (2, [4, 5, 6], None));
         assert_eq!(
             timeline.sample(1, Date::from_ymd(1445, 1, 1)),

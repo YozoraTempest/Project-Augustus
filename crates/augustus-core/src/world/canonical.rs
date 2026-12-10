@@ -5,7 +5,10 @@ use crate::lockstep::{FrameError, StateFingerprint};
 use super::World;
 
 impl World {
-    pub(crate) fn fingerprint_state(&self, target: &mut StateFingerprint) -> Result<(), FrameError> {
+    pub(crate) fn fingerprint_state(
+        &self,
+        target: &mut StateFingerprint,
+    ) -> Result<(), FrameError> {
         target.entries("countries", self.country_entries())?;
         target.entries("provinces", self.province_entries())?;
         target.field("military", &self.military)?;
@@ -15,8 +18,14 @@ impl World {
         Ok(())
     }
 
-    pub(crate) fn fingerprint_content(&self, target: &mut StateFingerprint) -> Result<(), FrameError> {
-        target.field("construction_rules", (&self.construction_rules, &self.buildings))?;
+    pub(crate) fn fingerprint_content(
+        &self,
+        target: &mut StateFingerprint,
+    ) -> Result<(), FrameError> {
+        target.field(
+            "construction_rules",
+            (&self.construction_rules, &self.buildings),
+        )?;
         target.field("military_rules", &self.military_rules)?;
         target.field("politics_rules", &self.politics_rules)?;
         target.field("economy_rules", &self.economy_rules)?;

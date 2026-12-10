@@ -81,8 +81,8 @@ pub enum ConstructionError {
     AlreadyConstructing,
     #[error("province has no free building slots")]
     NoBuildingSlots,
-    #[error("requires {branch} technology level {level}")]
-    Technology { branch: &'static str, level: u32 },
+    #[error("requires technology branch {branch} level {level}")]
+    Technology { branch: usize, level: u32 },
     #[error("insufficient treasury: required {cost}, available {available}")]
     InsufficientFunds { cost: Money, available: Money },
     #[error("construction completion date is outside the game calendar")]

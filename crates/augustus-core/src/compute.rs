@@ -97,7 +97,12 @@ pub fn per_owner<T: Sync, U: Send>(
     if workers < 2 {
         return items.iter().map(calculate).collect();
     }
-    fixed_blocks(shared_pool(), items, cost_blocks(items, workers, &cost), &calculate)
+    fixed_blocks(
+        shared_pool(),
+        items,
+        cost_blocks(items, workers, &cost),
+        &calculate,
+    )
 }
 
 fn fixed_blocks<T: Sync, U: Send>(

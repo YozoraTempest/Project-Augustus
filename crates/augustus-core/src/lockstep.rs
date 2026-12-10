@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Command, CommandError, CommandOutcome, EventSink, GameClock, GameSpeed, SavedGame, Simulation, World};
+use crate::{
+    Command, CommandError, CommandOutcome, EventSink, GameClock, GameSpeed, SavedGame, Simulation,
+    World,
+};
 
 pub(crate) mod fingerprint;
 pub use fingerprint::{StateFingerprint, content_fingerprint};
@@ -92,7 +95,11 @@ pub enum FrameError {
     #[error("seat {seat} already accepted input {sequence}")]
     DuplicateInput { seat: SeatId, sequence: u64 },
     #[error("seat {seat} expected input {expected}, received {actual}")]
-    InputGap { seat: SeatId, expected: u64, actual: u64 },
+    InputGap {
+        seat: SeatId,
+        expected: u64,
+        actual: u64,
+    },
     #[error("frame or input number exceeds the session range")]
     CounterLimit,
     #[error("regiment count exceeds the command range")]
@@ -135,7 +142,10 @@ struct FrameState {
 impl FrameState {
     fn generation_is(&self, actual: u64) -> Result<(), FrameError> {
         if self.generation != actual {
-            return Err(FrameError::Generation { expected: self.generation, actual });
+            return Err(FrameError::Generation {
+                expected: self.generation,
+                actual,
+            });
         }
         Ok(())
     }
@@ -165,11 +175,18 @@ impl FrameState {
             return Err(FrameError::CommandRange);
         }
         if proposal.sequence <= seen {
-            return Err(FrameError::DuplicateInput { seat: proposal.seat, sequence: proposal.sequence });
+            return Err(FrameError::DuplicateInput {
+                seat: proposal.seat,
+                sequence: proposal.sequence,
+            });
         }
         let expected = next_number(seen)?;
         if proposal.sequence != expected {
-            return Err(FrameError::InputGap { seat: proposal.seat, expected, actual: proposal.sequence });
+            return Err(FrameError::InputGap {
+                seat: proposal.seat,
+                expected,
+                actual: proposal.sequence,
+            });
         }
         Ok(())
     }
@@ -178,11 +195,17 @@ impl FrameState {
         self.generation_is(frame.generation)?;
         let expected = next_number(self.last_frame)?;
         if frame.number != expected {
-            return Err(FrameError::FrameGap { expected, actual: frame.number });
+            return Err(FrameError::FrameGap {
+                expected,
+                actual: frame.number,
+            });
         }
         let mut accepted = BTreeMap::new();
         for input in &frame.commands {
-            let seen = self.water.get(&input.seat).ok_or(FrameError::UnknownSeat(input.seat))?;
+            let seen = self
+                .water
+                .get(&input.seat)
+                .ok_or(FrameError::UnknownSeat(input.seat))?;
             let seen = accepted.entry(input.seat).or_insert(*seen);
             self.check_input(input, *seen)?;
             *seen = input.sequence;
@@ -218,42 +241,70 @@ impl FrameState {
         let mut receipts = Vec::with_capacity(frame.commands.len());
         for input in &frame.commands {
             let moving = match input.command {
-                Command::MoveArmy { army_id, .. }
-                | Command::AppendArmyWaypoint { army_id, .. } => Some(army_id),
+                Command::MoveArmy { army_id, .. } | Command::AppendArmyWaypoint { army_id, .. } => {
+                    Some(army_id)
+                }
                 _ => None,
             };
             fn movement(world: &World, id: u32) -> Option<&crate::ArmyMovement> {
-                world.armies().get(&id).and_then(|army| army.movement.as_ref())
+                world
+                    .armies()
+                    .get(&id)
+                    .and_then(|army| army.movement.as_ref())
             }
             let before = moving.and_then(|id| movement(world, id)).cloned();
-            let result = world.execute_with_events(input.command.clone(), date, sink.as_deref_mut()).map(|outcome| {
-                let moved = moving.is_some_and(|id| before.as_ref() != movement(world, id));
-                (outcome, moved)
-            });
+            let result = world
+                .execute_with_events(input.command.clone(), date, sink.as_deref_mut())
+                .map(|outcome| {
+                    let moved = moving.is_some_and(|id| before.as_ref() != movement(world, id));
+                    (outcome, moved)
+                });
             self.water.insert(input.seat, input.sequence);
-            receipts.push(CommandReceipt { seat: input.seat, sequence: input.sequence, result });
+            receipts.push(CommandReceipt {
+                seat: input.seat,
+                sequence: input.sequence,
+                result,
+            });
         }
         for control in &frame.controls {
             match *control {
                 Control::Pause(value) => simulation.set_paused(value),
-                Control::Speed(speed) => simulation.set_speed(GameSpeed::from_multiplier(speed).unwrap()),
+                Control::Speed(speed) => {
+                    simulation.set_speed(GameSpeed::from_multiplier(speed).unwrap())
+                }
                 Control::Assign { seat, peer } => self.seats.get_mut(&seat).unwrap().peer = peer,
             }
         }
         let days = if frame.advance {
-            let humans = self.seats.values().filter(|seat| seat.peer.is_some()).map(|seat| seat.country.as_str()).collect::<Vec<_>>();
-            u32::from(simulation.advance_sealed_day(world, self.ai_enabled.then_some(humans.as_slice()), sink))
+            let humans = self
+                .seats
+                .values()
+                .filter(|seat| seat.peer.is_some())
+                .map(|seat| seat.country.as_str())
+                .collect::<Vec<_>>();
+            u32::from(simulation.advance_sealed_day(
+                world,
+                self.ai_enabled.then_some(humans.as_slice()),
+                sink,
+            ))
         } else {
             0
         };
         self.last_frame = frame.number;
-        Ok(FrameOutcome { frame: frame.number, days, receipts })
+        Ok(FrameOutcome {
+            frame: frame.number,
+            days,
+            receipts,
+        })
     }
 
     fn checkpoint(&self, world: &World, simulation: &Simulation) -> Result<Checkpoint, FrameError> {
         ensure_replayable(world)?;
         let clock = simulation.clock();
-        let normalized = Simulation::from_clock(simulation.opening_date(), GameClock::restore(clock.date(), clock.speed(), Duration::ZERO));
+        let normalized = Simulation::from_clock(
+            simulation.opening_date(),
+            GameClock::restore(clock.date(), clock.speed(), Duration::ZERO),
+        );
         Ok(Checkpoint {
             protocol: PROTOCOL_VERSION,
             frame: self.clone(),
@@ -285,35 +336,84 @@ pub struct Host {
 
 impl Host {
     /// 建立网络主机。席位国必须存在且唯一；日志最多保留 `history_limit` 帧。
-    pub fn new(world: &mut World, generation: u64, seats: SeatRoster, ai_enabled: bool, history_limit: usize) -> Result<Self, FrameError> {
+    pub fn new(
+        world: &mut World,
+        generation: u64,
+        seats: SeatRoster,
+        ai_enabled: bool,
+        history_limit: usize,
+    ) -> Result<Self, FrameError> {
         ensure_replayable(world)?;
         Self::start(world, generation, seats, ai_enabled, history_limit, false)
     }
 
     /// 建立单机主机：席位和对端编号均为 1；无席位时全 AI 观战。
-    pub fn local(world: &mut World, generation: u64, player: Option<&str>) -> Result<Self, FrameError> {
-        let seats = player.map(|country| (1, Seat { country: country.to_owned(), peer: Some(1) })).into_iter().collect();
+    pub fn local(
+        world: &mut World,
+        generation: u64,
+        player: Option<&str>,
+    ) -> Result<Self, FrameError> {
+        let seats = player
+            .map(|country| {
+                (
+                    1,
+                    Seat {
+                        country: country.to_owned(),
+                        peer: Some(1),
+                    },
+                )
+            })
+            .into_iter()
+            .collect();
         Self::start(world, generation, seats, true, 0, true)
     }
 
-    fn start(world: &mut World, generation: u64, seats: SeatRoster, ai_enabled: bool, history_limit: usize, local: bool) -> Result<Self, FrameError> {
+    fn start(
+        world: &mut World,
+        generation: u64,
+        seats: SeatRoster,
+        ai_enabled: bool,
+        history_limit: usize,
+        local: bool,
+    ) -> Result<Self, FrameError> {
         let water = seats.keys().copied().map(|id| (id, 0)).collect();
-        let state = FrameState { generation, last_frame: 0, seats, water, ai_enabled };
+        let state = FrameState {
+            generation,
+            last_frame: 0,
+            seats,
+            water,
+            ai_enabled,
+        };
         state.validate_roster(world)?;
         if !local {
             world.enable_lockstep_exploration();
         }
-        Ok(Self { state, pending: Vec::new(), history: VecDeque::new(), history_limit, local })
+        Ok(Self {
+            state,
+            pending: Vec::new(),
+            history: VecDeque::new(),
+            history_limit,
+            local,
+        })
     }
 
     /// 验证独立认证的 `peer` 和连续输入号，返回该提案将进入的帧号。
     pub fn submit(&mut self, peer: PeerId, proposal: Proposal) -> Result<u64, FrameError> {
         self.state.generation_is(proposal.generation)?;
-        let seat = self.state.seats.get(&proposal.seat).ok_or(FrameError::UnknownSeat(proposal.seat))?;
+        let seat = self
+            .state
+            .seats
+            .get(&proposal.seat)
+            .ok_or(FrameError::UnknownSeat(proposal.seat))?;
         if seat.peer != Some(peer) {
             return Err(FrameError::Peer(proposal.seat));
         }
-        let seen = self.pending.iter().rev().find(|input| input.seat == proposal.seat).map_or(self.state.water[&proposal.seat], |input| input.sequence);
+        let seen = self
+            .pending
+            .iter()
+            .rev()
+            .find(|input| input.seat == proposal.seat)
+            .map_or(self.state.water[&proposal.seat], |input| input.sequence);
         self.state.check_input(&proposal, seen)?;
         let number = next_number(self.state.last_frame)?;
         self.pending.push(proposal);
@@ -321,17 +421,38 @@ impl Host {
     }
 
     /// 封好并执行一帧；规则失败写入回执，整帧结构错误时保留待封提案。
-    pub fn seal(&mut self, world: &mut World, simulation: &mut Simulation, controls: Vec<Control>, advance: bool, sink: &mut EventSink) -> Result<(SealedFrame, FrameOutcome), FrameError> {
+    pub fn seal(
+        &mut self,
+        world: &mut World,
+        simulation: &mut Simulation,
+        controls: Vec<Control>,
+        advance: bool,
+        sink: &mut EventSink,
+    ) -> Result<(SealedFrame, FrameOutcome), FrameError> {
         self.seal_with_sink(world, simulation, controls, advance, Some(sink))
     }
 
     /// 单机沿用调用方的事件订阅选择；所有命令照常生成回执。
-    pub fn seal_local(&mut self, world: &mut World, simulation: &mut Simulation, controls: Vec<Control>, advance: bool, sink: Option<&mut EventSink>) -> Result<(SealedFrame, FrameOutcome), FrameError> {
+    pub fn seal_local(
+        &mut self,
+        world: &mut World,
+        simulation: &mut Simulation,
+        controls: Vec<Control>,
+        advance: bool,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(SealedFrame, FrameOutcome), FrameError> {
         assert!(self.local);
         self.seal_with_sink(world, simulation, controls, advance, sink)
     }
 
-    fn seal_with_sink(&mut self, world: &mut World, simulation: &mut Simulation, controls: Vec<Control>, advance: bool, sink: Option<&mut EventSink>) -> Result<(SealedFrame, FrameOutcome), FrameError> {
+    fn seal_with_sink(
+        &mut self,
+        world: &mut World,
+        simulation: &mut Simulation,
+        controls: Vec<Control>,
+        advance: bool,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(SealedFrame, FrameOutcome), FrameError> {
         if !self.local {
             ensure_replayable(world)?;
         }
@@ -359,13 +480,21 @@ impl Host {
         }
     }
 
-    pub fn last_frame(&self) -> u64 { self.state.last_frame }
+    pub fn last_frame(&self) -> u64 {
+        self.state.last_frame
+    }
 
-    pub fn generation(&self) -> u64 { self.state.generation }
+    pub fn generation(&self) -> u64 {
+        self.state.generation
+    }
 
-    pub fn seats(&self) -> &SeatRoster { &self.state.seats }
+    pub fn seats(&self) -> &SeatRoster {
+        &self.state.seats
+    }
 
-    pub fn sequence(&self, seat: SeatId) -> Option<u64> { self.state.water.get(&seat).copied() }
+    pub fn sequence(&self, seat: SeatId) -> Option<u64> {
+        self.state.water.get(&seat).copied()
+    }
 
     /// 本地主机墙钟已积满一天时返回 true；封帧消费者不调用它。
     pub fn day_due(simulation: &Simulation) -> bool {
@@ -374,8 +503,14 @@ impl Host {
     }
 
     /// 返回 `after` 之后的连续封帧；窗口外的客户端改收检查点。
-    pub fn frames_after(&self, after: u64) -> Result<impl Iterator<Item = &SealedFrame>, FrameError> {
-        let oldest = self.history.front().map_or(self.last_frame(), |first| first.number - 1);
+    pub fn frames_after(
+        &self,
+        after: u64,
+    ) -> Result<impl Iterator<Item = &SealedFrame>, FrameError> {
+        let oldest = self
+            .history
+            .front()
+            .map_or(self.last_frame(), |first| first.number - 1);
         if !(oldest..=self.last_frame()).contains(&after) {
             return Err(FrameError::History(after));
         }
@@ -383,14 +518,22 @@ impl Host {
     }
 
     /// 在完整帧边界捕获权威状态及水位，要求待封队列为空。
-    pub fn checkpoint(&self, world: &World, simulation: &Simulation) -> Result<Checkpoint, FrameError> {
+    pub fn checkpoint(
+        &self,
+        world: &World,
+        simulation: &Simulation,
+    ) -> Result<Checkpoint, FrameError> {
         if !self.pending.is_empty() {
             return Err(FrameError::PendingInput);
         }
         self.state.checkpoint(world, simulation)
     }
 
-    pub fn fingerprint(&self, world: &World, simulation: &Simulation) -> Result<StateFingerprint, FrameError> {
+    pub fn fingerprint(
+        &self,
+        world: &World,
+        simulation: &Simulation,
+    ) -> Result<StateFingerprint, FrameError> {
         fingerprint::state(&self.state, world, simulation)
     }
 }
@@ -405,12 +548,20 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
-    pub fn last_frame(&self) -> u64 { self.frame.last_frame }
+    pub fn last_frame(&self) -> u64 {
+        self.frame.last_frame
+    }
 
-    pub fn generation(&self) -> u64 { self.frame.generation }
+    pub fn generation(&self) -> u64 {
+        self.frame.generation
+    }
 
     /// 以双方已确认的内容恢复完整世界，随后可接收检查点之后的封帧。
-    pub fn restore(self, content: &World, buffer_window: usize) -> Result<(World, Simulation, Replica), FrameError> {
+    pub fn restore(
+        self,
+        content: &World,
+        buffer_window: usize,
+    ) -> Result<(World, Simulation, Replica), FrameError> {
         if self.protocol != PROTOCOL_VERSION {
             return Err(FrameError::Checkpoint);
         }
@@ -423,12 +574,24 @@ impl Checkpoint {
         self.frame.validate_roster(&world)?;
         world.enable_lockstep_exploration();
         simulation.set_paused(self.paused);
-        Ok((world, simulation, Replica { state: self.frame, buffered: BTreeMap::new(), buffer_window }))
+        Ok((
+            world,
+            simulation,
+            Replica {
+                state: self.frame,
+                buffered: BTreeMap::new(),
+                buffer_window,
+            },
+        ))
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameArrival { Contiguous, Buffered, Duplicate }
+pub enum FrameArrival {
+    Contiguous,
+    Buffered,
+    Duplicate,
+}
 
 /// 按序消费已认证主机发布的封帧，缓存缺口后的帧。
 pub struct Replica {
@@ -449,19 +612,36 @@ impl Replica {
             return Err(FrameError::ReceiveWindow(frame.number));
         }
         if let Some(existing) = self.buffered.get(&frame.number) {
-            return if existing == &frame { Ok(FrameArrival::Duplicate) } else { Err(FrameError::FrameConflict(frame.number)) };
+            return if existing == &frame {
+                Ok(FrameArrival::Duplicate)
+            } else {
+                Err(FrameError::FrameConflict(frame.number))
+            };
         }
-        let arrival = if frame.number == next { FrameArrival::Contiguous } else { FrameArrival::Buffered };
+        let arrival = if frame.number == next {
+            FrameArrival::Contiguous
+        } else {
+            FrameArrival::Buffered
+        };
         self.buffered.insert(frame.number, frame);
         Ok(arrival)
     }
 
     /// 执行至多一帧。缺下一帧时返回 `None`，错误帧不修改该帧的世界或水位。
-    pub fn apply_next(&mut self, world: &mut World, simulation: &mut Simulation, sink: &mut EventSink) -> Result<Option<FrameOutcome>, FrameError> {
+    pub fn apply_next(
+        &mut self,
+        world: &mut World,
+        simulation: &mut Simulation,
+        sink: &mut EventSink,
+    ) -> Result<Option<FrameOutcome>, FrameError> {
         ensure_replayable(world)?;
         let next = next_number(self.last_frame())?;
-        let Some(frame) = self.buffered.remove(&next) else { return Ok(None) };
-        self.state.apply(world, simulation, &frame, Some(sink)).map(Some)
+        let Some(frame) = self.buffered.remove(&next) else {
+            return Ok(None);
+        };
+        self.state
+            .apply(world, simulation, &frame, Some(sink))
+            .map(Some)
     }
 
     /// 已收到后续帧而下一帧缺失时，返回应该向主机索要的帧号。
@@ -470,13 +650,23 @@ impl Replica {
         (self.buffered.first_key_value()?.0 > &next).then_some(next)
     }
 
-    pub fn last_frame(&self) -> u64 { self.state.last_frame }
+    pub fn last_frame(&self) -> u64 {
+        self.state.last_frame
+    }
 
-    pub fn seats(&self) -> &SeatRoster { &self.state.seats }
+    pub fn seats(&self) -> &SeatRoster {
+        &self.state.seats
+    }
 
-    pub fn sequence(&self, seat: SeatId) -> Option<u64> { self.state.water.get(&seat).copied() }
+    pub fn sequence(&self, seat: SeatId) -> Option<u64> {
+        self.state.water.get(&seat).copied()
+    }
 
-    pub fn fingerprint(&self, world: &World, simulation: &Simulation) -> Result<StateFingerprint, FrameError> {
+    pub fn fingerprint(
+        &self,
+        world: &World,
+        simulation: &Simulation,
+    ) -> Result<StateFingerprint, FrameError> {
         fingerprint::state(&self.state, world, simulation)
     }
 }

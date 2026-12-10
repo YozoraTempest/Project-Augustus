@@ -98,8 +98,7 @@ impl World {
             return Err(DiplomacyError::AlreadyInCoalition);
         }
         if opinion >= 0
-            || self.diplomacy.aggressive_expansion_milli(country, target)
-                < COALITION_JOIN_AE_MILLI
+            || self.diplomacy.aggressive_expansion_milli(country, target) < COALITION_JOIN_AE_MILLI
             || self.diplomacy.allied(country, target)
             || self.diplomacy.subject_pair(country, target)
             || self.diplomacy.subject(country).is_some()
@@ -423,15 +422,31 @@ impl World {
             A::SendInsult | A::SendScornfulInsult => {
                 let scornful = action == A::SendScornfulInsult;
                 let value_milli = if scornful { -100_000 } else { -50_000 };
-                let kind = if scornful { OpinionModifierKind::ScornfullyInsulted } else { OpinionModifierKind::Insulted };
+                let kind = if scornful {
+                    OpinionModifierKind::ScornfullyInsulted
+                } else {
+                    OpinionModifierKind::Insulted
+                };
                 let pair = (target.clone(), actor.clone());
                 let modifiers = self.diplomacy.opinions.entry(pair.clone()).or_default();
-                modifiers.retain(|m| !matches!(m.kind, OpinionModifierKind::Insulted | OpinionModifierKind::ScornfullyInsulted));
-                modifiers.push(OpinionModifier {
-                    kind, value_milli, yearly_decay_milli: 5_000, max_abs_milli: value_milli.unsigned_abs(),
+                modifiers.retain(|m| {
+                    !matches!(
+                        m.kind,
+                        OpinionModifierKind::Insulted | OpinionModifierKind::ScornfullyInsulted
+                    )
                 });
-                self.diplomacy.insult_cbs.insert(pair.clone(), date.checked_add_months(12).unwrap());
-                self.diplomacy.insult_opinion_expirations.insert(pair, date.checked_add_months(120).unwrap());
+                modifiers.push(OpinionModifier {
+                    kind,
+                    value_milli,
+                    yearly_decay_milli: 5_000,
+                    max_abs_milli: value_milli.unsigned_abs(),
+                });
+                self.diplomacy
+                    .insult_cbs
+                    .insert(pair.clone(), date.checked_add_months(12).unwrap());
+                self.diplomacy
+                    .insult_opinion_expirations
+                    .insert(pair, date.checked_add_months(120).unwrap());
                 if scornful {
                     self.country_mut(&actor).expect("known actor").prestige -= 5;
                 }
@@ -532,13 +547,22 @@ impl World {
                 true
             }
         });
-        let expired: Vec<_> = self.diplomacy.insult_opinion_expirations.iter()
+        let expired: Vec<_> = self
+            .diplomacy
+            .insult_opinion_expirations
+            .iter()
             .filter(|(_, until)| **until <= date)
-            .map(|(pair, _)| pair.clone()).collect();
+            .map(|(pair, _)| pair.clone())
+            .collect();
         for pair in expired {
             self.diplomacy.insult_opinion_expirations.remove(&pair);
             if let Some(modifiers) = self.diplomacy.opinions.get_mut(&pair) {
-                modifiers.retain(|m| !matches!(m.kind, OpinionModifierKind::Insulted | OpinionModifierKind::ScornfullyInsulted));
+                modifiers.retain(|m| {
+                    !matches!(
+                        m.kind,
+                        OpinionModifierKind::Insulted | OpinionModifierKind::ScornfullyInsulted
+                    )
+                });
             }
             self.change_log.country(D::DIPLOMACY, &pair.0);
             self.change_log.country(D::DIPLOMACY, &pair.1);

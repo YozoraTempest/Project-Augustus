@@ -2862,7 +2862,7 @@ mod tests {
 
         let mut marching = build(
             &[(1, "AAA"), (2, "BBB"), (4, "BBB")],
-            vec![link(2, 4, 1), link(4, 1, 5)],
+            vec![link(2, 4, 2), link(4, 1, 5)],
         );
         marching.declare_war("AAA", "BBB", date()).unwrap();
         station(&mut marching, 1, "AAA", 1, 2);
@@ -2876,15 +2876,22 @@ mod tests {
                 .destination(),
             1
         );
+        let mut underway = marching.clone();
         marching.direct_war_ai(Some("AAA"), date());
-        assert_eq!(
-            marching.armies()[&2]
-                .movement
-                .as_ref()
-                .unwrap()
-                .destination(),
-            2
-        );
+        assert_eq!(marching.armies()[&2].province, 2);
+        assert!(marching.armies()[&2].movement.is_none());
         assert_eq!(marching.military.war_plans[&2].role, "recover");
+
+        let current_leg = underway.armies()[&2]
+            .movement
+            .as_ref()
+            .unwrap()
+            .current_leg()
+            .clone();
+        underway.direct_war_ai(Some("AAA"), date().checked_add_days(1).unwrap());
+        let reroute = underway.armies()[&2].movement.as_ref().unwrap();
+        assert_eq!(reroute.destination(), 2);
+        assert_eq!(reroute.current_leg(), &current_leg);
+        assert_eq!(underway.military.war_plans[&2].role, "recover");
     }
 }

@@ -37,10 +37,26 @@ pub(crate) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 10
         "cancel_military_access_code",
         DiplomaticAction::CancelMilitaryAccess,
     ),
-    ("can_demand_vassalization", "demand_vassalization_code", DiplomaticAction::DemandVassalization),
-    ("can_release_subject", "release_subject_code", DiplomaticAction::ReleaseSubject),
-    ("can_send_insult", "send_insult_code", DiplomaticAction::SendInsult),
-    ("can_send_scornful_insult", "send_scornful_insult_code", DiplomaticAction::SendScornfulInsult),
+    (
+        "can_demand_vassalization",
+        "demand_vassalization_code",
+        DiplomaticAction::DemandVassalization,
+    ),
+    (
+        "can_release_subject",
+        "release_subject_code",
+        DiplomaticAction::ReleaseSubject,
+    ),
+    (
+        "can_send_insult",
+        "send_insult_code",
+        DiplomaticAction::SendInsult,
+    ),
+    (
+        "can_send_scornful_insult",
+        "send_scornful_insult_code",
+        DiplomaticAction::SendScornfulInsult,
+    ),
 ];
 
 type Fields = BTreeMap<&'static str, Value>;
@@ -885,7 +901,9 @@ fn diplomacy_country(
                 relation.insert(allowed, Value::Bool(quote.allowed));
                 if let Some(key) = match action {
                     DiplomaticAction::OfferAlliance => Some("offer_alliance_accepted"),
-                    DiplomaticAction::RequestMilitaryAccess => Some("request_military_access_accepted"),
+                    DiplomaticAction::RequestMilitaryAccess => {
+                        Some("request_military_access_accepted")
+                    }
                     DiplomaticAction::DemandVassalization => Some("demand_vassalization_accepted"),
                     _ => None,
                 } {
@@ -901,10 +919,15 @@ fn diplomacy_country(
                 matches!(task, DiplomatTask::ImprovingRelations { target } if target == other)
             });
             let join = world.quote_join_coalition(tag, other, date);
-            let can_claim = available > 0 && matches!(relation.get("claim_targets"), Some(Value::Rows(rows)) if !rows.is_empty());
+            let can_claim = available > 0
+                && matches!(relation.get("claim_targets"), Some(Value::Rows(rows)) if !rows.is_empty());
             relation.extend([
                 ("can_join_coalition", Value::Bool(join.is_ok())),
-                ("join_coalition_code", join.err().map_or(Value::Nil, |error| Value::from(error.error_code()))),
+                (
+                    "join_coalition_code",
+                    join.err()
+                        .map_or(Value::Nil, |error| Value::from(error.error_code())),
+                ),
                 ("can_leave_coalition", Value::Bool(coalition)),
                 ("can_fabricate_claim", Value::Bool(can_claim)),
                 ("is_allied", Value::Bool(allied)),

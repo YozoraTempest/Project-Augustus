@@ -46,10 +46,10 @@ fn verify(
 }
 
 #[test]
-#[ignore = "requires AUGUSTUS_EU4_DIR and runs a full 30-year vanilla campaign"]
 fn vanilla_thirty_year_determinism() {
-    let game_dir =
-        env::var_os("AUGUSTUS_EU4_DIR").expect("set AUGUSTUS_EU4_DIR to the EU4 install");
+    let Some(game_dir) = env::var_os("AUGUSTUS_EU4_DIR") else {
+        return;
+    };
     let started = Instant::now();
     let opening = OpeningWorld::load(game_dir).expect("load vanilla 1444 start");
     println!(

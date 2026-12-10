@@ -79,8 +79,11 @@ fn march_waypoints_and_cancellation_replay_as_ordered() {
         1..=3,
         [],
         rules,
-        [(1, 2, 10), (2, 3, 10), (1, 3, 4)]
-            .map(|(from, to, distance)| crate::LandConnection { from, to, distance }),
+        [(1, 2, 10), (2, 3, 10), (1, 3, 4)].map(|(from, to, distance)| crate::LandConnection {
+            from,
+            to,
+            distance,
+        }),
     )
     .unwrap();
     content.spawn_starting_armies();
@@ -121,16 +124,35 @@ fn march_waypoints_and_cancellation_replay_as_ordered() {
         host.submit(7, proposal(index as u64 + 1, command)).unwrap();
     }
     let (frame, result) = host
-        .seal(&mut live, &mut sim, vec![Control::Pause(false)], true, &mut events)
+        .seal(
+            &mut live,
+            &mut sim,
+            vec![Control::Pause(false)],
+            true,
+            &mut events,
+        )
         .unwrap();
-    assert!(result.receipts.iter().all(|receipt| receipt.result == Ok((CommandOutcome::Applied, true))));
+    assert!(
+        result
+            .receipts
+            .iter()
+            .all(|receipt| receipt.result == Ok((CommandOutcome::Applied, true)))
+    );
     replica.insert(frame).unwrap();
-    assert_eq!(replica.apply_next(&mut copy, &mut copy_sim, &mut events).unwrap(), Some(result));
+    assert_eq!(
+        replica
+            .apply_next(&mut copy, &mut copy_sim, &mut events)
+            .unwrap(),
+        Some(result)
+    );
     assert!(live.armies()[&second].movement.is_none());
     assert!(copy.armies()[&second].movement.is_none());
 
     let before = live.armies()[&first].movement.clone().unwrap();
-    assert_eq!(before.legs().iter().map(|leg| leg.to).collect::<Vec<_>>(), [2, 3]);
+    assert_eq!(
+        before.legs().iter().map(|leg| leg.to).collect::<Vec<_>>(),
+        [2, 3]
+    );
     assert!(before.current_leg().progress(sim.clock().date()) > 0.0);
     host.submit(7, proposal(6, append(first, 1))).unwrap();
     host.submit(7, proposal(7, append(first, 1))).unwrap();
@@ -138,14 +160,27 @@ fn march_waypoints_and_cancellation_replay_as_ordered() {
     let (frame, result) = host
         .seal(&mut live, &mut sim, vec![], false, &mut events)
         .unwrap();
-    assert_eq!(result.receipts[0].result, Ok((CommandOutcome::Applied, true)));
-    assert_eq!(result.receipts[1].result, Ok((CommandOutcome::Applied, false)));
+    assert_eq!(
+        result.receipts[0].result,
+        Ok((CommandOutcome::Applied, true))
+    );
+    assert_eq!(
+        result.receipts[1].result,
+        Ok((CommandOutcome::Applied, false))
+    );
     assert_eq!(
         result.receipts[2].result,
-        Err(CommandError::Movement(crate::MovementError::InvalidDestination))
+        Err(CommandError::Movement(
+            crate::MovementError::InvalidDestination
+        ))
     );
     replica.insert(frame).unwrap();
-    assert_eq!(replica.apply_next(&mut copy, &mut copy_sim, &mut events).unwrap(), Some(result));
+    assert_eq!(
+        replica
+            .apply_next(&mut copy, &mut copy_sim, &mut events)
+            .unwrap(),
+        Some(result)
+    );
     let after = live.armies()[&first].movement.as_ref().unwrap();
     assert_eq!(copy.armies()[&first].movement.as_ref(), Some(after));
     assert_eq!(&after.legs()[..2], before.legs());
@@ -246,24 +281,60 @@ fn insult_commands_replay_and_survive_checkpoint_roundtrip() {
     let mut checkpoint = host.checkpoint(&live, &sim).unwrap();
     assert_eq!(checkpoint.protocol, 3);
     checkpoint.protocol = 2;
-    assert!(matches!(checkpoint.restore(&content, 2), Err(FrameError::Checkpoint)));
-    let (mut copy, mut copy_sim, mut replica) = host.checkpoint(&live, &sim)
-        .unwrap().restore(&content, 2).unwrap();
+    assert!(matches!(
+        checkpoint.restore(&content, 2),
+        Err(FrameError::Checkpoint)
+    ));
+    let (mut copy, mut copy_sim, mut replica) = host
+        .checkpoint(&live, &sim)
+        .unwrap()
+        .restore(&content, 2)
+        .unwrap();
     let before = live.opinion_milli("BBB", "AAA").unwrap();
     let reverse = live.opinion_milli("AAA", "BBB").unwrap();
-    host.submit(7, proposal(1, Command::SendScornfulInsult {
-        actor: "AAA".into(), target: "BBB".into(),
-    })).unwrap();
-    host.submit(8, Proposal {
-        seat: 2,
-        ..proposal(1, Command::SendInsult { actor: "BBB".into(), target: "AAA".into() })
-    }).unwrap();
+    host.submit(
+        7,
+        proposal(
+            1,
+            Command::SendScornfulInsult {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+        ),
+    )
+    .unwrap();
+    host.submit(
+        8,
+        Proposal {
+            seat: 2,
+            ..proposal(
+                1,
+                Command::SendInsult {
+                    actor: "BBB".into(),
+                    target: "AAA".into(),
+                },
+            )
+        },
+    )
+    .unwrap();
     let mut events = EventSink::for_commit();
-    let (frame, outcome) = host.seal(&mut live, &mut sim, vec![], false, &mut events).unwrap();
-    assert!(outcome.receipts.iter().all(|receipt| receipt.result.is_ok()));
+    let (frame, outcome) = host
+        .seal(&mut live, &mut sim, vec![], false, &mut events)
+        .unwrap();
+    assert!(
+        outcome
+            .receipts
+            .iter()
+            .all(|receipt| receipt.result.is_ok())
+    );
     let frame = serde_json::from_slice(&serde_json::to_vec(&frame).unwrap()).unwrap();
     replica.insert(frame).unwrap();
-    assert_eq!(replica.apply_next(&mut copy, &mut copy_sim, &mut events).unwrap(), Some(outcome));
+    assert_eq!(
+        replica
+            .apply_next(&mut copy, &mut copy_sim, &mut events)
+            .unwrap(),
+        Some(outcome)
+    );
 
     let bytes = serde_json::to_vec(&host.checkpoint(&live, &sim).unwrap()).unwrap();
     let checkpoint: Checkpoint = serde_json::from_slice(&bytes).unwrap();
@@ -273,8 +344,14 @@ fn insult_commands_replay_and_survive_checkpoint_roundtrip() {
         assert_eq!(state.country("BBB").unwrap().prestige, 0);
         assert_eq!(state.opinion_milli("BBB", "AAA"), Some(before - 100_000));
         assert_eq!(state.opinion_milli("AAA", "BBB"), Some(reverse - 50_000));
-        assert_eq!(state.diplomacy().insult_cb_until("BBB", "AAA"), date.checked_add_months(12));
-        assert_eq!(state.diplomacy().insult_cb_until("AAA", "BBB"), date.checked_add_months(12));
+        assert_eq!(
+            state.diplomacy().insult_cb_until("BBB", "AAA"),
+            date.checked_add_months(12)
+        );
+        assert_eq!(
+            state.diplomacy().insult_cb_until("AAA", "BBB"),
+            date.checked_add_months(12)
+        );
     }
 
     restored.settle_monthly_diplomacy(GameDate::new(1445, 1, 1).unwrap(), None);
@@ -283,7 +360,15 @@ fn insult_commands_replay_and_survive_checkpoint_roundtrip() {
     let cb_expiry = date.checked_add_months(12).unwrap();
     restored.settle_diplomat_tasks(cb_expiry, None);
     assert_eq!(restored.diplomacy().insult_cb_until("BBB", "AAA"), None);
-    restored.execute(Command::SendInsult { actor: "AAA".into(), target: "BBB".into() }, cb_expiry).unwrap();
+    restored
+        .execute(
+            Command::SendInsult {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            cb_expiry,
+        )
+        .unwrap();
     assert_eq!(restored.opinion_milli("BBB", "AAA"), Some(before - 50_000));
     restored.settle_diplomat_tasks(cb_expiry.checked_add_months(120).unwrap(), None);
     assert_eq!(restored.opinion_milli("BBB", "AAA"), Some(before));

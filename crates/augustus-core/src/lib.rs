@@ -12,8 +12,8 @@ mod diplomacy;
 mod dirty;
 mod economy;
 pub mod events;
-pub mod lockstep;
 mod loan;
+pub mod lockstep;
 mod manpower;
 mod military;
 mod modifier;
@@ -83,8 +83,8 @@ pub use time::{GameClock, GameDate, GameSpeed};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
 pub(crate) use war::WarState;
 pub use war::{
-    BattleScore, CasusBelli, DeclarationCost, Truce, War, WarActionError, WarError, WarParticipant, WarRole,
-    WarSide, WarStatus,
+    BattleScore, CasusBelli, DeclarationCost, Truce, War, WarActionError, WarError, WarParticipant,
+    WarRole, WarSide, WarStatus,
 };
 pub use world::{
     ArmyChoice, PeaceAiAction, PeaceAiDecision, PeaceChoice, RecruitChoice, SupplyForecast,

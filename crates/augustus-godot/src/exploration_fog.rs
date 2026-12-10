@@ -16,9 +16,11 @@ impl SurfaceKey {
     pub(crate) fn can_show_in(&self, current: &Self) -> bool {
         self.generation == current.generation
             && self.grid == current.grid
-            && self.known.iter().enumerate().all(|(id, &known)| {
-                !known || current.known.get(id) == Some(&true)
-            })
+            && self
+                .known
+                .iter()
+                .enumerate()
+                .all(|(id, &known)| !known || current.known.get(id) == Some(&true))
     }
 }
 
@@ -162,7 +164,11 @@ mod tests {
 
     #[test]
     fn pending_surface_can_only_show_a_subset_of_the_current_map_and_view() {
-        let old = SurfaceKey { generation: 1, grid: [3, 2], known: vec![false, true, false] };
+        let old = SurfaceKey {
+            generation: 1,
+            grid: [3, 2],
+            known: vec![false, true, false],
+        };
         let mut current = old.clone();
         current.known[2] = true;
         assert!(old.can_show_in(&current));

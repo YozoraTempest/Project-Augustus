@@ -449,7 +449,7 @@ mod tests {
 
         let fixture = crate::debug::tests::world();
         let (mut countries, provinces) = fixture.capture_entities();
-        countries.extend((0..30).map(|n| Country::new(&format!("X{n:02}"))));
+        countries.extend((0..30).map(|n| Country::new(format!("X{n:02}"))));
         let mut diplomacy = DiplomacyState::default();
         diplomacy.add_subject("AAA", "BBB", SubjectKind::Vassal);
         let fixture = World::new(

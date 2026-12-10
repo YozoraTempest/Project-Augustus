@@ -221,7 +221,8 @@ impl DiplomacyState {
 
     /// Records passage for the grantee's armies; military access does not grant shared sight.
     pub fn grant_military_access(&mut self, grantee: &str, grantor: &str) {
-        self.military_access.insert((grantee.into(), grantor.into()));
+        self.military_access
+            .insert((grantee.into(), grantor.into()));
     }
 
     pub fn add_subject(&mut self, overlord: &str, subject: &str, kind: SubjectKind) {
@@ -274,7 +275,9 @@ impl DiplomacyState {
     }
 
     pub fn insult_cb_until(&self, attacker: &str, defender: &str) -> Option<GameDate> {
-        self.insult_cbs.get(&(attacker.to_owned(), defender.to_owned())).copied()
+        self.insult_cbs
+            .get(&(attacker.to_owned(), defender.to_owned()))
+            .copied()
     }
 
     pub fn diplomat_pool(&self, tag: &str) -> DiplomatPool {
@@ -377,7 +380,10 @@ pub enum DiplomaticAction {
 impl DiplomaticAction {
     /// Returns whether the recipient can refuse a legal diplomatic offer.
     pub fn needs_acceptance(self) -> bool {
-        matches!(self, Self::OfferAlliance | Self::RequestMilitaryAccess | Self::DemandVassalization)
+        matches!(
+            self,
+            Self::OfferAlliance | Self::RequestMilitaryAccess | Self::DemandVassalization
+        )
     }
 }
 

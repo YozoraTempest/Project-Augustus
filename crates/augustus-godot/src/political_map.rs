@@ -188,7 +188,10 @@ mod tests {
         let mut provinces = opening.state().provinces().clone();
         provinces.get_mut(&1).unwrap().controller = Some("FRA".into());
         *opening.state_mut() = World::new(
-            [opening.state().countries()["FRA"].clone(), Country::new("ENG")],
+            [
+                opening.state().countries()["FRA"].clone(),
+                Country::new("ENG"),
+            ],
             provinces,
             [1, 2],
             [],
