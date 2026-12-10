@@ -4,6 +4,7 @@ extends RefCounted
 
 signal action_requested(eu4_name: String, properties: Dictionary)
 
+var positions: Dictionary = {}
 var assets: UiFontCache
 var diagnostics: PackedStringArray = PackedStringArray()
 # 主菜单的窗口本身没有底图，不能再铺一层占位色块。
@@ -50,6 +51,10 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 	var kind: String = data.kind
 	var layout: Dictionary = data.layout
 	var mode: Dictionary = layout.mode
+	if _string(data.source_type).to_lower() == "positiontype":
+		var point: Variant = mode.position
+		positions[_string(data.name)] = Vector2(_axis(point, "x"), _axis(point, "y"))
+		return null
 	var items: Dictionary = {} if layout.items == null else layout.items
 	var control: Control
 	var child_parent: Control
@@ -73,6 +78,8 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 		"grid": control = _grid(mode, items)
 		"list":
 			control = _list(mode, items)
+			if _property_map(data.extensions).get("scrollbartype") == "standardlistbox_slider":
+				_skin_list_bar((control as ScrollContainer).get_v_scroll_bar())
 			child_parent = control.get_node("Items")
 		"scrollbar": control = _scrollbar(data)
 		"edit_box": control = _edit_box(data)
@@ -100,7 +107,7 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 			control.set_meta("ui_base_offsets", Vector4(control.offset_left, control.offset_top, control.offset_right, control.offset_bottom))
 	else:
 		_apply_flow_size(control, mode, parent)
-	control.clip_contents = layout.clipping
+	control.clip_contents = control is ScrollContainer or layout.clipping
 	control.visible = layout.visible
 	_apply_theme_token(control, _string(data.style.theme_token))
 	if data.interaction.pass_through == true:
@@ -178,7 +185,7 @@ func _text(data: Dictionary) -> RichTextLabel:
 	label.autowrap_mode = TextServer.AUTOWRAP_OFF if flow_layout else TextServer.AUTOWRAP_WORD_SMART
 	label.add_theme_font_size_override("normal_font_size", _font_size(_string(data.style.font)))
 	_attach_bitmap_font(label, _string(data.style.font))
-	label.add_theme_color_override("default_color", Color(0.95, 0.91, 0.82))
+	label.add_theme_color_override("default_color", Color.WHITE)
 	UiRichText.set_source(label, _string(data.style.text), assets, true)
 	if baseline_layout:
 		# 行顶对齐字盒顶，字形再按基线落下。写了居中才在字盒宽度里居中。
@@ -190,7 +197,7 @@ func _text(data: Dictionary) -> RichTextLabel:
 func _button(data: Dictionary) -> Button:
 	var button := Button.new()
 	button.text = _localise(_string(data.style.text))
-	button.clip_text = true
+	button.clip_text = not flow_layout
 	if baseline_layout:
 		# buttonText 留在按钮底图里。旁边的文本框仍是单独的控件，不挪到按钮上。
 		button.alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -218,7 +225,7 @@ func _button(data: Dictionary) -> Button:
 	var eu4_name := _string(data.get("name"))
 	button.set_meta("eu4_sprite", sprite)
 	button.set_meta("eu4_sprite_sheet", _full_texture(sprite))
-	button.set_meta("eu4_sprite_frames", _sprite_frames(sprite))
+	button.set_meta("eu4_sprite_frames", _sprite_frames(sprite, button))
 	button.set_meta("eu4_shortcut", _string(data.interaction.shortcut))
 	button.set_meta("eu4_clicksound", _string(data.interaction.click_sound))
 	button.pressed.connect(func() -> void: action_requested.emit(eu4_name, properties))
@@ -235,7 +242,7 @@ func _checkbox(data: Dictionary) -> CheckButton:
 		checkbox.icon = _placed_texture(sprite, 1)
 		checkbox.expand_icon = true
 		checkbox.set_meta("eu4_sprite_sheet", texture)
-		checkbox.set_meta("eu4_sprite_frames", _sprite_frames(sprite))
+		checkbox.set_meta("eu4_sprite_frames", _sprite_frames(sprite, checkbox))
 	checkbox.toggled.connect(func(pressed: bool) -> void:
 		if texture != null:
 			checkbox.icon = _placed_texture(sprite, 2 if pressed else 1)
@@ -278,7 +285,7 @@ func _edit_box(data: Dictionary) -> LineEdit:
 	var edit_font := _string(data.style.font)
 	edit.add_theme_font_size_override("font_size", _font_size(edit_font))
 	_attach_bitmap_font(edit, edit_font)
-	edit.add_theme_color_override("font_color", Color(0.96, 0.91, 0.78))
+	edit.add_theme_color_override("font_color", Color.WHITE)
 	return edit
 
 
@@ -292,8 +299,58 @@ func _list(mode: Dictionary, items: Dictionary) -> ScrollContainer:
 	scroll.add_child(host)
 	return scroll
 
+func _skin_list_bar(bar: VScrollBar) -> void:
+	var knob := _full_texture("GFX_scroll_drager")
+	var track := _full_texture("GFX_scroll_track")
+	var up := _full_texture("GFX_scroll_up")
+	var down := _full_texture("GFX_scroll_down")
+	if knob == null or track == null or up == null or down == null:
+		return
+	for suffix in ["", "_highlight", "_pressed"]:
+		bar.add_theme_icon_override("decrement" + suffix, up)
+		bar.add_theme_icon_override("increment" + suffix, down)
+	var empty := StyleBoxEmpty.new()
+	for state in ["scroll", "scroll_focus", "grabber", "grabber_highlight", "grabber_pressed"]:
+		bar.add_theme_stylebox_override(state, empty)
+	# 滚动范围和两端箭头由列表管理；中段使用固定大小的原版滑块贴图。
+	var slider := VSlider.new()
+	slider.name = "ListThumb"
+	slider.focus_mode = Control.FOCUS_NONE
+	slider.mouse_filter = Control.MOUSE_FILTER_PASS
+	slider.scrollable = false
+	slider.step = 1
+	var rail := StyleBoxTexture.new()
+	rail.texture = track
+	for side in [SIDE_LEFT, SIDE_RIGHT]:
+		rail.set_texture_margin(side, track.get_width() / 2.0)
+	for side in [SIDE_TOP, SIDE_BOTTOM]:
+		rail.set_texture_margin(side, 4)
+	slider.add_theme_stylebox_override("slider", rail)
+	for state in ["grabber_area", "grabber_area_highlight"]:
+		slider.add_theme_stylebox_override(state, empty)
+	for state in ["grabber", "grabber_highlight", "grabber_disabled"]:
+		slider.add_theme_icon_override(state, knob)
+	bar.add_child(slider)
+	slider.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	slider.offset_top = up.get_height()
+	slider.offset_bottom = -down.get_height()
+	var sync := func() -> void:
+		slider.set_block_signals(true)
+		slider.max_value = maxf(bar.max_value - bar.page - bar.min_value, 0)
+		slider.value = slider.max_value - (bar.value - bar.min_value)
+		slider.set_block_signals(false)
+	bar.changed.connect(sync)
+	bar.value_changed.connect(sync.unbind(1))
+	slider.value_changed.connect(func(value: float) -> void: bar.value = bar.min_value + slider.max_value - value)
+	sync.call()
+
+
 func _apply_meta(control: Control, data: Dictionary) -> void:
 	var mode: Dictionary = data.layout.mode
+	if control is BaseButton:
+		var cue := _string(data.interaction.click_sound)
+		var silent: bool = _property_map(data.extensions).get("no_clicksound", "") in ["yes", "true", "1"]
+		control.set_meta("eu4_clicksound", "" if silent else ("click" if cue.is_empty() else cue))
 	control.set_meta("eu4_name", _string(data.name))
 	control.set_meta("eu4_kind", data.kind)
 	control.set_meta("eu4_type", _string(data.source_type))
@@ -495,12 +552,14 @@ func _full_texture(sprite: String) -> Texture2D:
 func _placed_texture(sprite: String, frame_number: int) -> Texture2D:
 	return assets.inline_icon(sprite, frame_number) if _sprite_frames(sprite) > 1 else _full_texture(sprite)
 
-func _sprite_frames(sprite: String) -> int:
+func _sprite_frames(sprite: String, button: BaseButton = null) -> int:
 	if assets == null or assets.backend == null or not assets.backend.has_method("resolve_eu4_sprite"):
 		return 1
 	var info: Variant = assets.backend.resolve_eu4_sprite(sprite)
 	if not info is Dictionary:
 		return 1
+	if button != null:
+		button.set_meta("eu4_effect", str(info.get("effect_file", "")).get_file().get_basename().to_lower())
 	# 没写 noOfFrames 时绑定给出的是空值，键仍在，不能当成缺省 1 以外的类型去转。
 	var raw: Variant = (info as Dictionary).get("frames")
 	if raw is int or raw is float:
@@ -560,7 +619,7 @@ func _font_size(font_name: String) -> int:
 	if assets != null:
 		var bitmap: Variant = assets.font_for(font_name)
 		if bitmap != null:
-			return int(bitmap.get_meta("eu4_line_height", bitmap.get_height()))
+			return int(bitmap.get_meta("eu4_face"))
 	var digits := ""
 	for character: String in font_name:
 		if character.is_valid_int():

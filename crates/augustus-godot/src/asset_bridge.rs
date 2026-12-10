@@ -87,6 +87,17 @@ impl AugustusAssetBridge {
         resolve_sprite(&self.ui_sessions, name.to_string().as_str())
     }
 
+    /// 返回词条原文，保留 EU4 颜色码和占位符，供调用方拼接后一次排版；缺失时返回空串。
+    #[func]
+    fn localisation_source(&self, key: GString) -> GString {
+        let key = key.to_string();
+        self.ui_sessions
+            .last()
+            .and_then(|ui| ui.localisation.raw(&key))
+            .unwrap_or_default()
+            .into()
+    }
+
     #[func]
     fn localise_eu4(&self, key: GString) -> GString {
         localise(&self.ui_sessions, key.to_string().as_str())
@@ -245,14 +256,17 @@ impl AugustusAssetBridge {
 
     #[func]
     fn load_bitmap_font_data(&self, font_name_or_path: GString) -> VarDictionary {
-        let Some(session) = &self.session else {
-            return VarDictionary::new();
-        };
-        let session_ref = session.bind();
-        let Some(root) = session_ref.content_root() else {
-            return VarDictionary::new();
-        };
-        let path = Path::new(root).join(font_name_or_path.to_string().replace('\\', "/"));
+        let mut path = PathBuf::from(font_name_or_path.to_string().replace('\\', "/"));
+        if path.is_relative() {
+            let Some(session) = &self.session else {
+                return VarDictionary::new();
+            };
+            let session = session.bind();
+            let Some(root) = session.content_root() else {
+                return VarDictionary::new();
+            };
+            path = Path::new(root).join(path);
+        }
         let Ok(bytes) = std::fs::read(&path) else {
             return VarDictionary::new();
         };
@@ -440,6 +454,22 @@ pub(crate) fn resolve_sprite(sessions: &[UiSession], name: &str) -> VarDictionar
             continue;
         };
         info.set("name", sprite.name.as_str());
+        if let Some(effect) = sprite
+            .properties
+            .iter()
+            .find(|f| f.key.eq_ignore_ascii_case("effectFile"))
+            .and_then(|f| augustus_eu4::interface::UiScalar::from_value(&f.value))
+        {
+            let file = effect.to_text().replace('\\', "/");
+            info.set("effect_file", file.as_str());
+        }
+        if sprite.kind.eq_ignore_ascii_case("bitmapfont") {
+            let mut palette = VarDictionary::new();
+            for (code, color) in sprite.font_text_colors() {
+                palette.set(code.as_str(), color.hex().as_str());
+            }
+            info.set("text_colors", &palette);
+        }
         match sprite.texture_file.as_deref() {
             Some(texture) => {
                 info.set("texture_file", texture);

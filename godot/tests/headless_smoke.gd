@@ -382,6 +382,11 @@ func _check_native_ui() -> void:
 		"BBCode-like text is shown literally")
 	_expect(rich.get_theme_font_size("normal_font_size") == 22 and view.get_control("card").get_theme_stylebox("panel") is StyleBoxFlat,
 		"built-in heading and panel theme tokens style the native controls")
+	var mark := bridge.localisation_source("TOPBAR_TITLE")
+	view.set_rich_text("rich", mark + "\n" + bridge.localisation_source("PROVINCE_HEADING"))
+	var painted: Array = rich.get_meta("ui_rich_segments")
+	_expect(rich.get_parsed_text() == "国家概况\n省份" and painted[0].kind == "push_color" and painted[-1].kind == "pop_color",
+		"composed localised lines render their colors without printing formatting tags")
 	var icon := {"kind": "icon", "sprite": "GFX_augustus_coin", "frame": 1, "height_px": 20}
 	var segments: Array = bridge.compile_rich_text("[url=hack]")
 	segments.append(icon)

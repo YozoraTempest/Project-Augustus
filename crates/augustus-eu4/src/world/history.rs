@@ -155,18 +155,24 @@ pub(super) fn apply_countries(
                         "historical_rival" | "add_historical_rival" => {
                             if let Some(other) = text {
                                 presentation.diplomacy.push(DiplomaticTie {
+                                    allied_or_subject: false,
+                                    presentation_only_subject: false,
                                     label: "historical_rival".to_owned(),
                                     other,
                                     icon: "GFX_rival_indication".to_owned(),
+                                    tooltip: None,
                                 });
                             }
                         }
                         "historical_friend" | "add_historical_friend" => {
                             if let Some(other) = text {
                                 presentation.diplomacy.push(DiplomaticTie {
+                                    allied_or_subject: false,
+                                    presentation_only_subject: false,
                                     label: "historical_friend".to_owned(),
                                     other,
                                     icon: "GFX_diplomacy_action_relation".to_owned(),
+                                    tooltip: None,
                                 });
                             }
                         }

@@ -12,7 +12,6 @@ signal preview_changed
 var preview_palette: ImageTexture
 var preview_landed := {}
 var _preview_bytes := PackedByteArray()
-var _lettering_palette := PackedByteArray()
 var preview_active := false
 var bookmark_index := -1
 var applied_bookmark := -1
@@ -25,8 +24,9 @@ var session: AugustusSession
 var sea_reflection: Cubemap
 var relief: RefCounted
 var ink_tiles := [{}, {}]
-var settlement_library: RefCounted
 var ink_counts := [0,0]
+var _bookmark_tiles := {}
+var _ink_date := ""
 var _glyphs := {}
 signal map_names_changed(level: int)
 var _ink_job := -1
@@ -34,10 +34,11 @@ var _label_dirty := false
 var _discard_country_job := false
 var _territory_changed := false
 var cartographic_font: Font
-var map_font_atlas: ImageTexture
+var map_font_atlas: Texture2D
 var _map_fallback := SystemFont.new()
 var map_frame: Array[MultiMesh] = []
 var forest: RefCounted
+var settlement_library: RefCounted
 var renderer: AugustusMapRenderer
 var assets: AugustusAssetBridge
 var ui_font_cache: UiFontCache
@@ -46,7 +47,16 @@ var ui_feedback_bus: UiFeedbackBus
 var ui_tooltip_manager: UiTooltipManager
 var _ui_revision := -1
 var backend: AugustusSession
-var game_directory := ""
+var game_directory := "":
+	set(value):
+		if game_directory == value:
+			return
+		game_directory = value
+		if not value.is_empty() and DisplayServer.get_name() == "Windows":
+			var icon := value.path_join("assets/icon.ico")
+			if FileAccess.file_exists(icon):
+				DisplayServer.set_native_icon.call_deferred(icon)
+var ui_feedback := preload("res://ui/runtime/ui_feedback.gd").new()
 var startup_country := ""
 var map_projection := MapMode.ViewType.FLAT
 var _startup_requested := false
@@ -73,6 +83,8 @@ func _ready() -> void:
 	ui_tooltip_manager = UiTooltipManager.new(session, ui_root_context, ui_font_cache)
 	add_child(ui_tooltip_manager)
 	backend = session
+	add_child(ui_feedback)
+	preview_changed.connect(_refresh_forest_ownership)
 	var arguments := OS.get_cmdline_user_args()
 	var index := arguments.find("--game-dir")
 	if index >= 0 and index + 1 < arguments.size():
@@ -168,6 +180,7 @@ func dispatch_command(kind: String, args: Dictionary = {}) -> Dictionary:
 	if result.ok:
 		if kind == "make_peace" and not args.get("provinces", []).is_empty():
 			_territory_changed = true
+			_refresh_forest_ownership()
 			refresh_country_labels()
 		world_changed.emit()
 	return result
@@ -322,14 +335,16 @@ func choose_date(date: String) -> void:
 			preview_palette.update(image)
 		preview_active = true
 		preview_changed.emit()
-		if _lettering_palette != _preview_bytes:
-			_lettering_palette = _preview_bytes
-			refresh_country_labels()
+		if _ink_date != date:
+			if session.has_bookmark_labels(date):
+				_show_bookmark_labels(date)
+			else:
+				refresh_country_labels()
+				_ink_date = date
 	else:
 		if preview_active:
 			_end_preview()
-			_lettering_palette.clear()
-			refresh_country_labels()
+			_restore_date_labels()
 	_poll_scenario()
 
 
@@ -362,14 +377,12 @@ func _poll_scenario() -> void:
 			_end_preview()
 			requested_date = ""
 			if error.is_empty():
-				refresh_country_labels()
 				applied_bookmark = bookmark_index
 				applied_custom_date = custom_date
 			else:
 				bookmark_index = applied_bookmark
 				custom_date = applied_custom_date
-				_lettering_palette.clear()
-				refresh_country_labels()
+				_restore_date_labels()
 			scenario_finished.emit(error)
 		return
 	if requested_date.is_empty():
@@ -385,8 +398,7 @@ func _poll_scenario() -> void:
 		requested_date = ""
 		bookmark_index = applied_bookmark
 		custom_date = applied_custom_date
-		_lettering_palette.clear()
-		refresh_country_labels()
+		_restore_date_labels()
 		scenario_finished.emit(error)
 
 
@@ -402,6 +414,30 @@ func start_game(country: String) -> String:
 	return error
 
 
+## scene 为已加载的游戏场景。交接期间保留最后一个选国画面，游戏首帧画好后恢复输入。
+func reveal_game_after_draw(scene: PackedScene) -> void:
+	var tree := get_tree()
+	var cover := CanvasLayer.new()
+	cover.layer = 100
+	add_child(cover)
+	var still := TextureRect.new()
+	var headless := DisplayServer.get_name() == "headless"
+	if not headless:
+		still.texture = ImageTexture.create_from_image(get_viewport().get_texture().get_image())
+	still.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	cover.add_child(still)
+	still.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var was_paused := tree.paused
+	tree.paused = true
+	tree.change_scene_to_packed(scene)
+	await tree.scene_changed
+	await tree.process_frame
+	if not headless:
+		await RenderingServer.frame_post_draw
+	cover.queue_free()
+	tree.paused = was_paused
+
+
 func load_game(directory: String) -> String:
 	return _complete_opening(directory, session.load_map(directory))
 
@@ -414,6 +450,7 @@ func _complete_opening(directory: String, error: String) -> String:
 	if error.is_empty():
 		_loaded = true
 		game_directory = directory
+		ui_feedback.use_directory(directory, assets)
 		map_projection = MapMode.ViewType.FLAT
 		_last_tick_usec = 0
 		renderer.bind_session(session)
@@ -444,6 +481,7 @@ func load_saved_game(path: String) -> String:
 		_territory_changed = true
 		_loaded = true
 		game_directory = session.get_game_directory()
+		ui_feedback.use_directory(game_directory, assets)
 		map_projection = MapMode.ViewType.FLAT
 		_last_tick_usec = 0
 		renderer.bind_session(session)
@@ -468,9 +506,7 @@ func _prepare_landscape() -> void:
 	relief = null
 	forest = null
 	settlement_library = null
-	ink_tiles = [{}, {}]
-	ink_counts = [0, 0]
-	var details := session.landscape_images()
+	var details := session.take_landscape_images()
 	if not details.has("height_coast"):
 		return
 	relief = preload("res://scenes/map/relief_field.gd").new()
@@ -479,11 +515,14 @@ func _prepare_landscape() -> void:
 	session.set_ink_ground(relief.cells,dimensions,relief.heights)
 	map_frame = preload("res://scenes/map/forest.gd").build_frames(game_directory,dimensions)
 	_glyphs.clear()
-	_lettering_palette.clear()
 	preview_palette = null
-	_ink_job = 1
-	_label_dirty = true
+	ink_tiles = [{}, {}]
+	_bookmark_tiles.clear()
+	ink_counts = [0,0]
+	_ink_date = session.get_start_date() if not is_started() else ""
+	_label_dirty = false
 	_discard_country_job = false
+	_ink_job = 1
 	session.begin_lettering(false)
 	_map_fallback.font_names = PackedStringArray(["Palatino Linotype", "Georgia", "Microsoft YaHei"])
 	cartographic_font = ui_font_cache.font_for("tahoma_60")
@@ -501,6 +540,10 @@ func _prepare_landscape() -> void:
 		forest = preload("res://scenes/map/forest.gd").new()
 		forest.build(game_directory, details.forest, dimensions, relief)
 
+	_publish_labels(session.opening_labels(), 0)
+	if not _ink_date.is_empty():
+		_bookmark_tiles[_ink_date] = [ink_tiles[0], ink_counts[0]]
+
 
 func _refresh_forest_ownership() -> void:
 	if forest != null:
@@ -513,15 +556,35 @@ func _publish_labels(rows: Array, level: int) -> void:
 	map_names_changed.emit(level)
 
 
+func _restore_date_labels() -> void:
+	var date := session.get_start_date()
+	if session.has_bookmark_labels(date):
+		_show_bookmark_labels(date)
+	else:
+		refresh_country_labels()
+
+
+func _show_bookmark_labels(date: String) -> void:
+	var rows := session.bookmark_labels(date)
+	_ink_date = date
+	_label_dirty = false
+	_discard_country_job = _ink_job == 0
+	if _bookmark_tiles.has(date):
+		ink_tiles[0] = _bookmark_tiles[date][0]
+		ink_counts[0] = _bookmark_tiles[date][1]
+		map_names_changed.emit(0)
+	else:
+		_publish_labels(rows, 0)
+		_bookmark_tiles[date] = [ink_tiles[0], ink_counts[0]]
+
+
 func refresh_country_labels() -> void:
-	_refresh_forest_ownership()
+	_ink_date = ""
 	_label_dirty = true
 	_discard_country_job = _ink_job == 0
 
 
 func _poll_labels() -> void:
-	if relief == null:
-		return
 	if _ink_job >= 0:
 		if not session.lettering_ready():
 			return
@@ -601,9 +664,10 @@ func clear_game() -> void:
 	session.return_to_opening()
 	if _debug_console != null:
 		_debug_console.update_badge()
+	_refresh_forest_ownership()
 	if _territory_changed:
 		_territory_changed = false
-		refresh_country_labels()
+		_restore_date_labels()
 	map_projection = MapMode.ViewType.FLAT
 	_last_tick_usec = 0
 
@@ -640,6 +704,7 @@ func publish_debug_change(method: String, result: Dictionary) -> void:
 	if not result.ok:
 		return
 	if result.data.get("control_changed", false):
+		_refresh_forest_ownership()
 		_territory_changed = true
 		refresh_country_labels()
 	if _debug_console != null:

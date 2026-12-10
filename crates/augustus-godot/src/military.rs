@@ -47,6 +47,11 @@ pub(crate) fn stance(world: &OpeningWorld, player: Option<&str>, country: &str) 
             .subject(player)
             .is_some_and(|relation| relation.overlord == country)
         || state.war_allies(player, country)
+        || world.country_presentation(player).is_some_and(|p| {
+            p.diplomacy
+                .iter()
+                .any(|tie| tie.other == country && tie.presentation_only_subject)
+        })
     {
         Stance::Ally
     } else {
@@ -257,6 +262,7 @@ pub(crate) fn recruitment_info(
     id: u32,
     player: Option<&str>,
     date: GameDate,
+    selected: Option<&VarDictionary>,
 ) -> VarDictionary {
     let mut info = VarDictionary::new();
     let state = world.state();
@@ -288,8 +294,29 @@ pub(crate) fn recruitment_info(
         info.set("combat_status", combat_status.as_str());
     }
     let mut armies: Array<VarDictionary> = Array::new();
+    let selected_id = selected
+        .and_then(|info| info.get("id"))
+        .and_then(|id| id.try_to::<i64>().ok());
     for army in state.armies().values().filter(|army| army.province == id) {
-        armies.push(&army_info(world, army, date, player));
+        match selected {
+            None => armies.push(&army_info(world, army, date, player)),
+            Some(full) if selected_id == Some(i64::from(army.id())) => armies.push(full),
+            Some(_) => {
+                let mut row = VarDictionary::new();
+                row.set("id", i64::from(army.id()));
+                row.set("name", army_name(world, army).as_str());
+                row.set("stance", stance(world, player, &army.country).name());
+                row.set("strength", army.strength() as i64);
+                row.set("in_battle", army.battle_id().is_some());
+                row.set("retreating", army.is_retreating());
+                if army.movement.is_some() {
+                    row.set("movement", &VarDictionary::new());
+                } else {
+                    row.set("movement", &Variant::nil());
+                }
+                armies.push(&row);
+            }
+        }
     }
     info.set("armies", &armies);
     info

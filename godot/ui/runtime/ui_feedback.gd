@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: GPL-3.0-only
+extends Node
+
+const STATE_SHADER := preload("res://ui/runtime/ui_button_state.gdshader")
+var _states: Array[ShaderMaterial] = []
+var _sounds := {}
+var _tracks := {}
+var _remaining: Array = []
+var _last_track := ""
+var _cues: Dictionary[String, AudioStreamPlayer] = {}
+var _directory := ""
+var _assets: AugustusAssetBridge
+var _music := AudioStreamPlayer.new()
+
+func _ready() -> void:
+	process_mode = PROCESS_MODE_ALWAYS
+	for mode in 3:
+		var mat := ShaderMaterial.new()
+		mat.shader = STATE_SHADER
+		mat.set_shader_parameter("lift", [0.1, -0.1, 0.0][mode])
+		mat.set_shader_parameter("disabled", mode == 2)
+		_states.append(mat)
+	_music.volume_db = -14
+	add_child(_music)
+	_music.finished.connect(_next_track)
+
+func disabled_material() -> ShaderMaterial:
+	return _states[2]
+
+func use_directory(directory: String, assets: AugustusAssetBridge) -> void:
+	if directory == _directory:
+		return
+	_directory = directory
+	_assets = assets
+	_music.stop()
+	_music.stream = null
+	for voice: AudioStreamPlayer in _cues.values():
+		voice.stop()
+		voice.queue_free()
+	_cues.clear()
+	_remaining.clear()
+	_last_track = ""
+	_sounds = _manifest("sound/all_sounds.asset", "sound")
+	_tracks = _manifest("music/music.asset", "music")
+	if not get_tree().node_added.is_connected(_attach):
+		get_tree().node_added.connect(_attach)
+		for button in get_tree().root.find_children("*", "BaseButton", true, false):
+			_attach(button)
+	if not _play_track("maintheme"):
+		_next_track()
+
+func _manifest(path: String, kind: String) -> Dictionary:
+	var entries := {}
+	var source := RegEx.create_from_string("#[^\n]*").sub(_assets.read_content_text(_directory, path), "", true)
+	var block := RegEx.create_from_string("\\b" + kind + "\\s*=\\s*\\{([^{}]*)\\}")
+	var field := RegEx.create_from_string("\\b(name|file)\\s*=\\s*(?:\"([^\"]+)\"|([^\\s}]+))")
+	for entry in block.search_all(source):
+		var pair := {}
+		for part in field.search_all(entry.get_string(1)):
+			pair[part.get_string(1)] = part.get_string(2) if part.get_string(2) != "" else part.get_string(3)
+		if pair.has_all(["name", "file"]):
+			entries[pair.name] = pair.file
+	return entries
+
+func _play_track(key: String) -> bool:
+	if not _tracks.has(key):
+		return false
+	var bytes := _assets.read_content_bytes(_directory, "music/" + str(_tracks[key]))
+	var song := AudioStreamOggVorbis.load_from_buffer(bytes) if not bytes.is_empty() else null
+	if song == null:
+		return false
+	song.loop = false
+	_music.stream = song
+	_music.play()
+	_last_track = key
+	return true
+
+func _next_track() -> void:
+	if _remaining.is_empty():
+		_remaining = _tracks.keys()
+		_remaining.erase("maintheme")
+		_remaining.erase("theendofanera_endcredits")
+		_remaining.shuffle()
+		if _remaining.size() > 1 and _remaining.back() == _last_track:
+			_remaining.push_front(_remaining.pop_back())
+	while not _remaining.is_empty():
+		if _play_track(str(_remaining.pop_back())):
+			return
+
+func play_cue(key: String) -> void:
+	if not _sounds.has(key):
+		return
+	if not _cues.has(key):
+		var bytes := _assets.read_content_bytes(_directory, "sound/" + str(_sounds[key]))
+		var wave := AudioStreamWAV.load_from_buffer(bytes) if not bytes.is_empty() else null
+		if wave == null:
+			return
+		var voice := AudioStreamPlayer.new()
+		voice.stream = wave
+		voice.volume_db = -12
+		add_child(voice)
+		_cues[key] = voice
+	_cues[key].play()
+
+func _attach(node: Node) -> void:
+	if not (node is Button or node is TextureButton):
+		return
+	var button := node as BaseButton
+	var activate := _activate.bind(button)
+	if button.pressed.is_connected(activate):
+		return
+	button.pressed.connect(activate)
+	if button.has_meta("eu4_effect"):
+		button.draw.connect(_draw_state.bind(button))
+		button.button_down.connect(_physical_press.bind(button, true))
+		button.button_up.connect(_physical_press.bind(button, false))
+
+func _activate(button: BaseButton) -> void:
+	var cue := str(button.get_meta("eu4_clicksound", "click"))
+	play_cue(cue)
+
+func _physical_press(button: BaseButton, down: bool) -> void:
+	button.set_meta("_eu4_down", down)
+	button.queue_redraw()
+
+func _draw_state(button: BaseButton) -> void:
+	if button.get_meta("menu_local_visual", false):
+		return
+	var effect := str(button.get_meta("eu4_effect"))
+	var mode := -1
+	if button.disabled:
+		mode = 2
+	elif effect not in ["buttonstate_onlydisable", "static_button"]:
+		var down := bool(button.get_meta("_eu4_down", false)) if button.toggle_mode else button.get_draw_mode() in [BaseButton.DRAW_PRESSED, BaseButton.DRAW_HOVER_PRESSED]
+		if down:
+			mode = -1 if effect == "buttonstate_nodowneffect" else 1
+		elif button.is_hovered():
+			mode = 0
+	var mat := _states[mode] if mode >= 0 else null
+	if button.material != mat:
+		button.material = mat

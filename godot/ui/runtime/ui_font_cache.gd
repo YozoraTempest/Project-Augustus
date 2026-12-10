@@ -78,7 +78,7 @@ func font_for(font_name: String) -> Font:
 	if _fonts.has(font_name):
 		return _fonts[font_name]
 	var sprite_info: Dictionary = backend.resolve_eu4_sprite(font_name)
-	var font_path := str(sprite_info.get("texture_file", ""))
+	var font_path := str(sprite_info.get("absolute_path", ""))
 	if font_path.is_empty():
 		font_path = font_name
 	var data: Dictionary = backend.load_bitmap_font_data(font_path)
@@ -108,6 +108,7 @@ func font_for(font_name: String) -> Font:
 		font.set_glyph_size(0, cache_size, id, Vector2(int(glyph.get("width", 0)), int(glyph.get("height", 0))))
 		font.set_glyph_offset(0, cache_size, id, Vector2(int(glyph.get("xoffset", 0)), int(glyph.get("yoffset", 0)) - baseline))
 		font.set_glyph_advance(0, face, id, Vector2(int(glyph.get("xadvance", 0)), 0))
+	font.set_meta("eu4_text_colors", sprite_info.get("text_colors", {}))
 	font.set_meta("eu4_face", face)
 	font.set_meta("eu4_line_height", line_height)
 	_fonts[font_name] = font

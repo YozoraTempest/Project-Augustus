@@ -77,6 +77,7 @@ func _ready() -> void:
 	_topbar_binder.setup(directory, _economy_view_binder.toggle, _diplomacy_view_binder.toggle)
 	info_panel.setup_ui(str(backend.get_game_directory()))
 	resized.connect(_layout_topbar_binder)
+	_topbar_binder.resized.connect(_layout_topbar_binder)
 	_layout_topbar_binder()
 	var modes := ProvinceMapView.add_surface_modes($TopBar/Top/Header, str(backend.get_game_directory()), map_view)
 	modes.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -158,10 +159,11 @@ func _flush_world_refresh() -> void:
 		_refresh_selection(false)
 
 func _refresh_selection(select_tab: bool = true) -> void:
+	var world_changed := _refresh_queued or not select_tab
 	_refresh_queued = false
 	if select_tab:
 		_show_military_overview(false)
-	map_view.refresh_armies()
+	if world_changed: map_view.refresh_armies()
 	# 地图模块决定选中了什么；游戏场景只查询并显示对应信息。
 	var province_id := map_view.selected_province
 	var province_info: Dictionary = {}
@@ -177,7 +179,7 @@ func _refresh_selection(select_tab: bool = true) -> void:
 		province_info = backend.get_province_info(province_id)
 		if province_info.get("owner") != null:
 			country_info = backend.get_country_info(province_info.owner)
-	info_panel.show_info(province_info, country_info, backend.get_construction_info(province_id), backend.get_recruitment_info(province_id), map_view.selected_army, backend.get_army_organization_info(map_view.selected_army))
+	info_panel.show_info(province_info, country_info, backend.get_construction_info(province_id), backend.get_recruitment_panel(province_id, army), map_view.selected_army, backend.get_army_organization_info(map_view.selected_army))
 	# 日期推进会刷新财政；保留玩家手动选中的信息页签。
 	if select_tab:
 		info_panel.tabs.current_tab = 3 if not army.is_empty() else (1 if map_view.mode == MapMode.Type.COUNTRY else 0)
