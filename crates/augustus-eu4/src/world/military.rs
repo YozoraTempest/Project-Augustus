@@ -23,6 +23,9 @@ pub(super) fn load(
     let mut refund_progress = None;
     let mut infantry_speed = None;
     let mut cavalry_speed = None;
+    let mut artillery_cost = None;
+    let mut artillery_days = None;
+    let mut artillery_speed = None;
     let mut supply_base = None;
     let mut extra_cost = None;
     let mut monthly_reinforce = None;
@@ -50,6 +53,9 @@ pub(super) fn load(
             "MONTHLY_REINFORCE" => monthly_reinforce = Some(parse(value, &file.path, key)?),
             "EXTRA_LAND_REINFORCE_COST" => reinforce_cost = Some(parse(value, &file.path, key)?),
             "INFANTRY_SPEED" => infantry_speed = Some(parse(value, &file.path, key)?),
+            "ARTILLERY_COST" => artillery_cost = Some(parse(value, &file.path, key)?),
+            "ARTILLERY_TIME" => artillery_days = Some(parse(value, &file.path, key)?),
+            "ARTILLERY_SPEED" => artillery_speed = Some(parse(value, &file.path, key)?),
             "CAVALRY_SPEED" => cavalry_speed = Some(parse(value, &file.path, key)?),
             "SUPPLYLIMIT_BASE_MULTIPLIER" => supply_base = Some(parse(value, &file.path, key)?),
             "STARTING_ARMY_SIZE" => starting_army = Some(parse(value, &file.path, key)?),
@@ -79,6 +85,12 @@ pub(super) fn load(
         cavalry_days: required(cavalry_days, &file.path, "CAVALRY_TIME")?,
         infantry_speed: speed(infantry_speed, "INFANTRY_SPEED")?,
         cavalry_speed: speed(cavalry_speed, "CAVALRY_SPEED")?,
+        artillery_cost: artillery_cost.unwrap_or(Money::from(30)),
+        artillery_days: artillery_days.unwrap_or(120),
+        artillery_speed: speed(
+            Some(artillery_speed.unwrap_or(Money::new(7, 1))),
+            "ARTILLERY_SPEED",
+        )?,
         recruitment_full_refund_progress: required(
             refund_progress,
             &file.path,

@@ -40,7 +40,7 @@ use crate::{
     Army, BuildingDefinition, Country, GameDate, ModifierAccumulator, ModifierBreakdown,
     ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue, Money,
     OCCUPATION_PHASE_DAYS, Province, ProvinceKind, REGIMENT_STRENGTH, SiegeProgress, SiegeRoll,
-    WorldError,
+    UnitKind, WorldError,
 };
 
 use crate::combat::thousandths;
@@ -244,10 +244,15 @@ fn artillery_bonus(fort_level: i32, strength: i64, cap: i64, factor: i64) -> i64
     bonus
 }
 
-/// 本项没有炮兵单位。兵力合计是 0，缺省上限和因子给出的加成也是 0。
-fn active_artillery_bonus(fort_level: u32) -> i32 {
+/// Shared by phase resolution, AI and the siege readout.
+pub fn siege_artillery_bonus(fort_level: u32, strength: u64) -> i32 {
     let fort = i32::try_from(fort_level).unwrap_or(i32::MAX);
-    let bonus = artillery_bonus(fort, 0, ARTILLERY_LEVEL_CAP, ARTILLERY_LEVEL_FACTOR);
+    let bonus = artillery_bonus(
+        fort,
+        i64::try_from(strength).unwrap(),
+        ARTILLERY_LEVEL_CAP,
+        ARTILLERY_LEVEL_FACTOR,
+    );
     i32::try_from(bonus).unwrap_or(0)
 }
 
@@ -413,6 +418,10 @@ impl World {
 
     /// 推进围城所需的人数。没有要塞时为空。
     /// 驻军为 0 时是 1 个满员团。否则按要塞等级换算团数，不按当前人数的三倍。
+    pub fn artillery_bonus_at_siege(&self, id: u32, strength: u64) -> i32 {
+        siege_artillery_bonus(self.province_fort_level(id), strength)
+    }
+
     pub fn siege_required_men(&self, id: u32) -> Option<u64> {
         let level = self.province_fort_level(id);
         if level == 0 {
@@ -511,8 +520,14 @@ impl World {
                     100
                 } else {
                     let leader = self.siege_general_pips(id, controller, side.members);
-                    let outcome =
-                        self.siege_phase_outcomes(id, siege.status, siege.breaches, leader);
+                    let artillery = self.siege_artillery_strength(id, controller, side.members);
+                    let outcome = self.siege_phase_outcomes(
+                        id,
+                        siege.status,
+                        siege.breaches,
+                        leader,
+                        artillery,
+                    );
                     let wins = (1..=SIEGE_DICE_SIDES)
                         .filter(|&roll| outcome(roll).surrender)
                         .count();
@@ -779,12 +794,23 @@ impl World {
             .unwrap_or_default()
     }
 
+    fn siege_artillery_strength(&self, id: u32, controller: &str, members: &[&str]) -> u64 {
+        self.armies()
+            .values()
+            .filter(|army| {
+                members.contains(&army.country.as_str()) && self.can_besiege(army, id, controller)
+            })
+            .map(|army| army.composition(UnitKind::Artillery).1)
+            .sum()
+    }
+
     fn siege_phase_outcomes(
         &self,
         id: u32,
         status: u32,
         breaches: u32,
         leader: i32,
+        artillery_strength: u64,
     ) -> impl Fn(u32) -> PhaseOutcome + use<> {
         let fort_level = self.province_fort_level(id);
         let mothballed = self
@@ -793,7 +819,7 @@ impl World {
         let province_fort = i32::try_from(fort_level).unwrap_or(i32::MAX);
         // 能进结算说明攻方侧非空。国家 fort_level 仍传 0。
         let obsolete = obsolete_fort_term(true, mothballed, 0, province_fort);
-        let artillery = active_artillery_bonus(fort_level);
+        let artillery = siege_artillery_bonus(fort_level, artillery_strength);
         move |roll| {
             phase_outcome(
                 roll, status, fort_level, breaches, obsolete, artillery, leader,
@@ -813,7 +839,8 @@ impl World {
         let roll = self.military.siege_random.roll_to(SIEGE_DICE_SIDES);
         let controller = self.provinces[&id].controller.as_deref().unwrap();
         let leader = self.siege_general_pips(id, controller, side.members);
-        let outcome = self.siege_phase_outcomes(id, status, breaches, leader)(roll);
+        let artillery = self.siege_artillery_strength(id, controller, side.members);
+        let outcome = self.siege_phase_outcomes(id, status, breaches, leader, artillery)(roll);
         if outcome.surrender {
             self.finish_siege(id, side, date, sink);
             return;
@@ -1015,6 +1042,9 @@ mod tests {
             cavalry_days: 90,
             infantry_speed: Money::from(1),
             cavalry_speed: Money::from(1),
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::from(1),
             recruitment_full_refund_progress: Money::ONE,
             land_maintenance_factor: Money::ZERO,
             monthly_reinforce: Money::ZERO,
@@ -1909,6 +1939,80 @@ mod tests {
         assert_eq!(progress.besieger, "CCC");
         assert_eq!(progress.days, 1);
         assert_eq!(progress.status, 0);
+    }
+
+    #[test]
+    fn only_eligible_artillery_changes_the_same_siege_roll() {
+        let mut defender = Country::new("AAA");
+        defender.capital = Some(1);
+        let mut world = world_of(
+            vec![defender, Country::new("BBB"), Country::new("CCC")],
+            vec![(1, land("AAA", 4)), (2, land("BBB", 4))],
+            vec![],
+            vec![LandConnection {
+                from: 1,
+                to: 2,
+                distance: 1,
+            }],
+        );
+        world.declare_war("BBB", "AAA", date()).unwrap();
+        station_regiments(&mut world, 1, "BBB", 1, 6);
+        station_regiments(&mut world, 2, "CCC", 1, 10);
+        station_regiments(&mut world, 3, "BBB", 2, 10);
+        for army in [2, 3] {
+            for regiment in &mut world.military.armies.get_mut(&army).unwrap().regiments {
+                regiment.kind = UnitKind::Artillery;
+            }
+        }
+        let mut damaged = world.clone();
+        let mut full = world.clone();
+        for branch in [&mut damaged, &mut full] {
+            branch
+                .military
+                .armies
+                .get_mut(&1)
+                .unwrap()
+                .regiments
+                .extend((0..10).map(|_| crate::Regiment::fresh(UnitKind::Artillery, 1_000)));
+        }
+        for regiment in &mut damaged.military.armies.get_mut(&1).unwrap().regiments[6..] {
+            regiment.strength = 200;
+        }
+        let strength = |branch: &World| branch.siege_artillery_strength(1, "AAA", &["BBB"]);
+        assert_eq!(
+            [strength(&world), strength(&damaged), strength(&full)],
+            [0, 2_000, 10_000]
+        );
+        assert_eq!(
+            [&world, &damaged, &full].map(|w| w.artillery_bonus_at_siege(1, strength(w))),
+            [0, 1, 5]
+        );
+        let days = world.siege_phase_days(1) + 1;
+        for branch in [&mut world, &mut damaged] {
+            tick(branch, days);
+        }
+        let mut simulation = crate::Simulation::new(date());
+        simulation.advance_days(&mut full, 1, None);
+        let save = crate::SavedGame::capture(&full, &simulation, "BBB");
+        let decoded: crate::SavedGame =
+            serde_json::from_slice(&serde_json::to_vec(&save).unwrap()).unwrap();
+        let mut restored = decoded.restore(&full).unwrap();
+        simulation.advance_days(&mut full, days - 1, None);
+        restored
+            .simulation
+            .advance_days(&mut restored.world, days - 1, None);
+        assert_eq!(
+            serde_json::to_vec(&crate::SavedGame::capture(&full, &simulation, "BBB")).unwrap(),
+            serde_json::to_vec(&crate::SavedGame::capture(
+                &restored.world,
+                &restored.simulation,
+                "BBB"
+            ))
+            .unwrap(),
+        );
+        let progress = [&world, &damaged, &full].map(|w| w.province_siege(1).unwrap());
+        assert_eq!(progress[0].last_roll, progress[2].last_roll);
+        assert!(progress[2].status > progress[0].status);
     }
 
     #[test]

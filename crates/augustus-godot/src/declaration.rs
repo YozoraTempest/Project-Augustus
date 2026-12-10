@@ -130,6 +130,7 @@ pub(crate) fn preview(
 
         let mut infantry = 0;
         let mut cavalry = 0;
+        let mut artillery = 0;
         for regiment in state
             .armies()
             .values()
@@ -139,10 +140,12 @@ pub(crate) fn preview(
             match regiment.kind {
                 UnitKind::Infantry => infantry += i64::from(regiment.strength),
                 UnitKind::Cavalry => cavalry += i64::from(regiment.strength),
+                UnitKind::Artillery => artillery += i64::from(regiment.strength),
             }
         }
         forces.set("infantry", infantry);
         forces.set("cavalry", cavalry);
+        forces.set("artillery", artillery);
         forces.set("manpower", plan.manpower[index] as i64);
         data.set(key, &rows);
         data.set(format!("{key}_forces").as_str(), &forces);

@@ -17,16 +17,18 @@ pub const REGIMENT_STRENGTH: u32 = 1_000;
 pub enum UnitKind {
     Infantry,
     Cavalry,
+    Artillery,
 }
 
 impl UnitKind {
-    pub const ALL: [Self; 2] = [Self::Infantry, Self::Cavalry];
+    pub const ALL: [Self; 3] = [Self::Infantry, Self::Cavalry, Self::Artillery];
 
     /// 与存档和界面命令使用的标识一致。
     pub const fn id(self) -> &'static str {
         match self {
             Self::Infantry => "infantry",
             Self::Cavalry => "cavalry",
+            Self::Artillery => "artillery",
         }
     }
 }
@@ -218,6 +220,9 @@ pub struct MilitaryRules {
     pub cavalry_days: u32,
     pub infantry_speed: Money,
     pub cavalry_speed: Money,
+    pub artillery_cost: Money,
+    pub artillery_days: u32,
+    pub artillery_speed: Money,
     /// 取消招募时仍可全退金币的进度上界，恰好等于上界也全退。
     pub recruitment_full_refund_progress: Money,
     pub land_maintenance_factor: Money,
@@ -251,6 +256,7 @@ impl MilitaryRules {
         match kind {
             UnitKind::Infantry => self.infantry_cost,
             UnitKind::Cavalry => self.cavalry_cost,
+            UnitKind::Artillery => self.artillery_cost,
         }
     }
 
@@ -258,6 +264,7 @@ impl MilitaryRules {
         match kind {
             UnitKind::Infantry => self.infantry_days,
             UnitKind::Cavalry => self.cavalry_days,
+            UnitKind::Artillery => self.artillery_days,
         }
     }
 
@@ -280,6 +287,7 @@ impl MilitaryRules {
         match kind {
             UnitKind::Infantry => self.infantry_speed,
             UnitKind::Cavalry => self.cavalry_speed,
+            UnitKind::Artillery => self.artillery_speed,
         }
     }
 
@@ -287,6 +295,7 @@ impl MilitaryRules {
         match kind {
             UnitKind::Infantry => self.manpower.infantry_cost,
             UnitKind::Cavalry => self.manpower.cavalry_cost,
+            UnitKind::Artillery => u64::from(REGIMENT_STRENGTH),
         }
     }
 

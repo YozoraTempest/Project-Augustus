@@ -161,6 +161,9 @@ impl World {
             || military_rules.cavalry_days == 0
             || military_rules.infantry_speed <= Money::ZERO
             || military_rules.cavalry_speed <= Money::ZERO
+            || military_rules.artillery_speed <= Money::ZERO
+            || military_rules.artillery_cost < Money::ZERO
+            || military_rules.artillery_days == 0
             || !(Money::ZERO..=Money::ONE)
                 .contains(&military_rules.recruitment_full_refund_progress)
             || military_rules.land_maintenance_factor < Money::ZERO
@@ -307,7 +310,8 @@ impl World {
         let mut land_routes: BTreeMap<u32, BTreeMap<u32, u32>> = BTreeMap::new();
         let slowest_speed = military_rules
             .infantry_speed
-            .min(military_rules.cavalry_speed);
+            .min(military_rules.cavalry_speed)
+            .min(military_rules.artillery_speed);
         for connection in connections {
             let LandConnection { from, to, distance } = connection;
             // 最慢兵种的天数能表示时，更快的兵种也不会超出范围。

@@ -575,22 +575,57 @@ impl World {
         {
             return skip_recruit("insufficient_recruitment_reserves");
         }
-        let province = self
-            .owned_land
-            .get(country)
-            .into_iter()
-            .flatten()
-            .copied()
-            .find(|&id| {
-                self.quote_recruitment(country, id, UnitKind::Infantry, date)
-                    .is_ok()
+        let provinces = || self.owned_land.get(country).into_iter().flatten().copied();
+        let mut artillery = None;
+        if self
+            .country_military(country)
+            .is_some_and(|m| m.artillery.is_some())
+        {
+            // Train guns where they will join a screened army, not in a detached battery.
+            let screened: BTreeSet<_> = self
+                .armies()
+                .values()
+                .filter(|army| {
+                    army.country == country
+                        && army.movement.is_none()
+                        && !army.is_retreating()
+                        && !army.is_exiled()
+                        && army.battle_id().is_none()
+                })
+                .map(|army| {
+                    let guns = army.composition(UnitKind::Artillery).0;
+                    (army.province, army.regiments.len() - guns > (guns + 1) * 2)
+                })
+                .fold(BTreeMap::new(), |mut first, (province, screened)| {
+                    first.entry(province).or_insert(screened);
+                    first
+                })
+                .into_iter()
+                .filter_map(|(province, screened)| screened.then_some(province))
+                .collect();
+            let annual = self.military_rules.annual_maintenance(UnitKind::Artillery);
+            artillery = provinces().filter(|id| screened.contains(id)).find(|&id| {
+                self.quote_recruitment(country, id, UnitKind::Artillery, date)
+                    .is_ok_and(|quote| {
+                        budget.monthly_maintenance + annual / Money::from(12) <= budget.monthly_tax
+                            || treasury - quote.cost >= annual
+                    })
             });
-        if let Some(province) = province {
+        }
+        let order = artillery.map(|id| (id, UnitKind::Artillery)).or_else(|| {
+            provinces()
+                .find(|&id| {
+                    self.quote_recruitment(country, id, UnitKind::Infantry, date)
+                        .is_ok()
+                })
+                .map(|id| (id, UnitKind::Infantry))
+        });
+        if let Some((province, kind)) = order {
             return match self.execute(
                 Command::StartRecruitment {
                     country: country.to_owned(),
                     province,
-                    kind: UnitKind::Infantry,
+                    kind,
                 },
                 date,
             ) {
@@ -733,12 +768,16 @@ impl World {
             routes.push((army.province, speed));
             let morale_ready =
                 !zero && u64::from(army.average_morale(max)).saturating_mul(2) >= u64::from(max);
+            let (guns, artillery) = army.composition(UnitKind::Artillery);
             snaps.push(OwnArmy {
                 id,
                 province: army.province,
                 dest: army.movement.as_ref().map(crate::ArmyMovement::destination),
                 power: powers.get(&id).copied().unwrap_or(0),
                 men,
+                artillery,
+                guns: guns as u32,
+                siege_pips: self.army_general(id).map_or(0, |leader| leader.siege),
                 regiments: u32::try_from(army.regiments.len()).unwrap_or(u32::MAX),
                 moving: army.movement.is_some(),
                 in_battle: army.battle_id().is_some(),
@@ -1011,10 +1050,18 @@ impl World {
         }
         let supply = self.province_supply_limit(target);
         let mut candidates = reachable(plan, P_SIEGE, target, &BTreeSet::new());
-        candidates.sort_by(|left, right| {
-            let left_key = siege_key(left, plan.old, target);
-            let right_key = siege_key(right, plan.old, target);
-            left_key.cmp(&right_key)
+        candidates.sort_by_key(|army| {
+            let (sticky, present, travel, men, id) = siege_key(army, plan.old, target);
+            let bonus = self.artillery_bonus_at_siege(target, army.artillery);
+            (
+                sticky,
+                present,
+                Reverse(bonus),
+                Reverse(army.siege_pips),
+                travel,
+                men,
+                id,
+            )
         });
         let (mut ids, short_supply) =
             if let Some(ids) = gather(&candidates, required, supply, false) {
@@ -1040,6 +1087,38 @@ impl World {
                 .find(|army| stack.saturating_add(army.power) > threat)?;
             ids.push(extra.id);
             threat_added = true;
+        }
+        // An established screen can take a nearby battery without exceeding local supply.
+        if let Some(supply) = supply.filter(|_| !short_supply) {
+            let assigned = ids.iter().map(|id| snap(plan.snaps, *id));
+            let (strength, guns, regiments) =
+                assigned.fold((0_u64, 0_u32, 0_u32), |totals, army| {
+                    (
+                        totals.0 + army.artillery,
+                        totals.1 + army.guns,
+                        totals.2 + army.regiments,
+                    )
+                });
+            let bonus = self.artillery_bonus_at_siege(target, strength);
+            if let Some(extra) = candidates
+                .iter()
+                .filter(|army| {
+                    !ids.contains(&army.id)
+                        && army.guns > 0
+                        && regiments + army.regiments <= supply
+                        && (guns + army.guns) * 2 <= regiments + army.regiments
+                        && self.artillery_bonus_at_siege(target, strength + army.artillery) > bonus
+                })
+                .min_by_key(|army| {
+                    (
+                        Reverse(self.artillery_bonus_at_siege(target, strength + army.artillery)),
+                        army.travel[&target],
+                        army.id,
+                    )
+                })
+            {
+                ids.push(extra.id);
+            }
         }
         Some(SiegePick {
             ids,
@@ -1876,6 +1955,9 @@ struct OwnArmy {
     dest: Option<u32>,
     power: u64,
     men: u64,
+    artillery: u64,
+    guns: u32,
+    siege_pips: u8,
     regiments: u32,
     moving: bool,
     in_battle: bool,
@@ -1966,6 +2048,9 @@ mod tests {
             cavalry_days: 90,
             infantry_speed: Money::from(1),
             cavalry_speed: Money::from(1),
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::from(1),
             recruitment_full_refund_progress: Money::new(1, 1),
             land_maintenance_factor: if maintenance {
                 Money::from(100)
@@ -2368,6 +2453,16 @@ mod tests {
         for id in 2..=5 {
             station(&mut base, id, "BBB", id, 2);
         }
+        let mut military = crate::CountryMilitary::from_shared(&base.military_rules.combat);
+        military.level = 7;
+        military.select_unit(UnitKind::Artillery, "houfnice", military.infantry.clone());
+        base.countries.get_mut("BBB").unwrap().military = Some(military);
+        base.military
+            .armies
+            .get_mut(&2)
+            .unwrap()
+            .regiments
+            .push(crate::Regiment::fresh(UnitKind::Artillery, 1_000));
         let run = || {
             let mut world = base.clone();
             let mut simulation = Simulation::new(starting);
@@ -2666,6 +2761,36 @@ mod tests {
         assert!(world.army_general(2).is_some());
         assert_eq!(world.armies()[&2].province, 1);
         assert_eq!(world.province_siege(1).unwrap().besieger, "BBB");
+    }
+
+    #[test]
+    fn ai_recruits_screened_artillery_and_besieges_with_a_general() {
+        let mut world = build(&[(1, "AAA"), (2, "BBB"), (3, "BBB")], vec![link(1, 2, 1)]);
+        world.countries.get_mut("AAA").unwrap().capital = Some(1);
+        world.provinces.get_mut(&1).unwrap().garrison = Some(1_000);
+        let country = world.countries.get_mut("BBB").unwrap();
+        country.monarch_power.mil = 50;
+        let mut military = crate::CountryMilitary::from_shared(&world.military_rules.combat);
+        military.level = 7;
+        military.select_unit(UnitKind::Artillery, "houfnice", military.infantry.clone());
+        country.military = Some(military);
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        station(&mut world, 2, "BBB", 2, 8);
+        let budget = world.recruit_budgets(["BBB"]).remove(0).1;
+        assert_eq!(world.recruit_for_war("BBB", date(), budget).action, "order");
+        let order = world.recruitment(2).unwrap();
+        assert_eq!(order.kind, UnitKind::Artillery);
+        let ready = order.completes_on;
+        world.complete_recruitments(ready, None);
+        assert_eq!(
+            world.armies()[&2].composition(UnitKind::Artillery),
+            (1, 1_000)
+        );
+        Simulation::new(ready).advance_days(&mut world, 10, Some("AAA"));
+        assert!(world.army_general(2).is_some());
+        assert_eq!(world.armies()[&2].province, 1);
+        assert_eq!(world.province_siege(1).unwrap().besieger, "BBB");
+        assert!(world.armies()[&2].composition(UnitKind::Artillery).1 > 0);
     }
 
     #[test]

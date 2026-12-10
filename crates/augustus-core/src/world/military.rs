@@ -157,18 +157,15 @@ impl World {
         let country = self
             .country(country)
             .ok_or(RecruitmentError::UnknownCountry)?;
-        if let Some(military) = &country.military
-            && military.unit(kind).is_none()
+        let military = country.military.as_ref();
+        if military.is_some_and(|military| military.unit(kind).is_none())
+            || (kind == UnitKind::Artillery && military.is_none())
         {
             return Err(RecruitmentError::NoUnit {
                 country: country.tag().to_owned(),
-                group: military.unit_group.clone(),
-                level: military.level,
-                kind: match kind {
-                    UnitKind::Infantry => "infantry",
-                    UnitKind::Cavalry => "cavalry",
-                }
-                .to_owned(),
+                group: military.map(|m| m.unit_group.clone()).unwrap_or_default(),
+                level: military.map(|m| m.level).unwrap_or_default(),
+                kind: kind.id().to_owned(),
             });
         }
         let state = self
@@ -457,6 +454,9 @@ mod tests {
             cavalry_days: 90,
             infantry_speed: Money::from(1),
             cavalry_speed: Money::from(2),
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::from(2),
             recruitment_full_refund_progress: Money::new(1, 1),
             land_maintenance_factor: Money::from(1),
             monthly_reinforce: Money::ZERO,
@@ -489,6 +489,9 @@ mod tests {
             cavalry_days: 90,
             infantry_speed: Money::from(1),
             cavalry_speed: Money::from(1),
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::from(1),
             recruitment_full_refund_progress: Money::new(1, 1),
             land_maintenance_factor: Money::ZERO,
             monthly_reinforce: Money::ZERO,
@@ -556,6 +559,73 @@ mod tests {
 
     fn available_manpower(world: &World) -> u64 {
         world.country_manpower("AAA").unwrap().available
+    }
+
+    #[test]
+    fn artillery_command_requires_unlocked_unit_and_completes_after_reload() {
+        let mut world = world();
+        let opening = date();
+        world.military_rules.monthly_reinforce = Money::new(1, 1);
+        world.military_rules.extra_land_reinforce_cost = Money::ONE;
+        fund(&mut world, 100);
+        let mut military = crate::CountryMilitary::from_shared(&world.military_rules.combat);
+        military.level = 6;
+        world.countries.get_mut("AAA").unwrap().military = Some(military.clone());
+        let order = crate::Command::StartRecruitment {
+            country: "AAA".into(),
+            province: 1,
+            kind: UnitKind::Artillery,
+        };
+        assert!(matches!(
+            world.quote_recruitment("AAA", 1, UnitKind::Artillery, opening),
+            Err(RecruitmentError::NoUnit { level: 6, .. })
+        ));
+        assert!(world.execute(order.clone(), opening).is_err());
+        assert!(world.recruitment_queue(1).is_empty());
+        military.level = 7;
+        military.select_unit(UnitKind::Artillery, "houfnice", military.infantry.clone());
+        world.countries.get_mut("AAA").unwrap().military = Some(military);
+        let before = available_manpower(&world);
+        let quote = world
+            .quote_recruitment("AAA", 1, UnitKind::Artillery, opening)
+            .unwrap();
+        assert_eq!(quote.cost, Money::from(30));
+        assert_eq!(quote.manpower, 1_000);
+        world.execute(order, opening).unwrap();
+        assert_eq!(available_manpower(&world), before - 1_000);
+        assert_eq!(
+            world.country("AAA").unwrap().finances.treasury(),
+            Money::from(70)
+        );
+        let sim = crate::Simulation::new(opening);
+        let saved = crate::SavedGame::capture(&world, &sim, "AAA");
+        let decoded: crate::SavedGame =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let mut restored = decoded.restore(&world).unwrap().world;
+        for branch in [&mut world, &mut restored] {
+            branch.complete_recruitments(quote.completes_on, None);
+            let army = branch.armies().values().next().unwrap();
+            assert_eq!(army.composition(UnitKind::Artillery), (1, 1_000));
+            assert_eq!(army.regiments[0].unit, "houfnice");
+            let id = army.id();
+            branch.military.armies.get_mut(&id).unwrap().regiments[0].strength = 950;
+            let manpower = available_manpower(branch);
+            let treasury = branch.country("AAA").unwrap().finances.treasury();
+            branch.reinforce_armies();
+            assert_eq!(
+                branch.armies()[&id].composition(UnitKind::Artillery),
+                (1, 1_000)
+            );
+            assert_eq!(available_manpower(branch), manpower - 50);
+            assert_eq!(
+                branch.country("AAA").unwrap().finances.treasury(),
+                treasury - Money::new(15, 1)
+            );
+        }
+        assert_eq!(
+            serde_json::to_vec(world.military()).unwrap(),
+            serde_json::to_vec(restored.military()).unwrap()
+        );
     }
 
     #[test]

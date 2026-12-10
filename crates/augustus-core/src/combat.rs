@@ -214,6 +214,7 @@ impl CombatRules {
         match kind {
             UnitKind::Infantry => &self.infantry,
             UnitKind::Cavalry => &self.cavalry,
+            UnitKind::Artillery => &self.infantry, // legacy fallback; recruited artillery uses country values
         }
     }
 }
@@ -233,6 +234,10 @@ pub struct CountryMilitary {
     pub infantry_unit: String,
     /// 当前骑兵。这一级没有可用骑兵时为空。
     pub cavalry_unit: String,
+    #[serde(default)]
+    pub artillery_unit: String,
+    #[serde(default)]
+    pub artillery: Option<UnitCombat>,
     pub infantry: UnitCombat,
     /// 这一级没有可用骑兵时为空。招募骑兵会报告国家和等级，不另选默认兵种。
     pub cavalry: Option<UnitCombat>,
@@ -250,6 +255,8 @@ impl CountryMilitary {
             level: 0,
             infantry_unit: String::new(),
             cavalry_unit: String::new(),
+            artillery_unit: String::new(),
+            artillery: None,
             infantry: rules.infantry.clone(),
             cavalry: Some(rules.cavalry.clone()),
             max_morale: rules.max_morale,
@@ -262,6 +269,7 @@ impl CountryMilitary {
         match kind {
             UnitKind::Infantry => Some(&self.infantry),
             UnitKind::Cavalry => self.cavalry.as_ref(),
+            UnitKind::Artillery => self.artillery.as_ref(),
         }
     }
 
@@ -269,6 +277,7 @@ impl CountryMilitary {
         match kind {
             UnitKind::Infantry => &self.infantry_unit,
             UnitKind::Cavalry => &self.cavalry_unit,
+            UnitKind::Artillery => &self.artillery_unit,
         }
     }
 
@@ -286,6 +295,7 @@ impl CountryMilitary {
             && self.morale_milli().is_some()
             && self.infantry.non_negative()
             && self.cavalry.as_ref().is_none_or(UnitCombat::non_negative)
+            && self.artillery.as_ref().is_none_or(UnitCombat::non_negative)
     }
 
     /// 升级只更换国家当前招募的兵种。已经存在的团继续使用自己保存的点数。
@@ -299,6 +309,10 @@ impl CountryMilitary {
             UnitKind::Cavalry => {
                 self.cavalry_unit = name;
                 self.cavalry = Some(unit);
+            }
+            UnitKind::Artillery => {
+                self.artillery_unit = name;
+                self.artillery = Some(unit);
             }
         }
     }

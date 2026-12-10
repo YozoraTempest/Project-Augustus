@@ -110,6 +110,7 @@ pub(crate) fn unit_label(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::Infantry => "步兵",
         UnitKind::Cavalry => "骑兵",
+        UnitKind::Artillery => "炮兵",
     }
 }
 
@@ -143,6 +144,7 @@ fn localized_unit_kind(world: &OpeningWorld, kind: UnitKind) -> &str {
         .loaded_text(match kind {
             UnitKind::Infantry => "INFANTRY",
             UnitKind::Cavalry => "CAVALRY",
+            UnitKind::Artillery => "ARTILLERY",
         })
         .unwrap_or_default()
 }

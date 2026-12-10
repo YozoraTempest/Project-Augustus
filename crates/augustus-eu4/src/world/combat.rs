@@ -162,6 +162,8 @@ fn technology(content: &ContentRoot) -> Result<Technology, Error> {
 }
 
 struct TechLevel {
+    artillery_fire: Money,
+    artillery_shock: Money,
     enables: Vec<String>,
     infantry_fire: Money,
     infantry_shock: Money,
@@ -237,6 +239,8 @@ impl OpeningMilitary {
                 format!("{tag} military technology {level} is past the last technology"),
             ));
         }
+        let mut artillery_fire = Money::ZERO;
+        let mut artillery_shock = Money::ZERO;
         let mut infantry_fire = Money::ZERO;
         let mut infantry_shock = Money::ZERO;
         let mut cavalry_fire = Money::ZERO;
@@ -250,6 +254,8 @@ impl OpeningMilitary {
             .iter()
             .take(usize::try_from(level).unwrap_or(0) + 1)
         {
+            artillery_fire += tech.artillery_fire;
+            artillery_shock += tech.artillery_shock;
             infantry_fire += tech.infantry_fire;
             infantry_shock += tech.infantry_shock;
             cavalry_fire += tech.cavalry_fire;
@@ -287,7 +293,17 @@ impl OpeningMilitary {
             unit_group,
             historical_units,
         )?;
+        let artillery = choose_named(
+            &self.units,
+            UnitKind::Artillery,
+            &enabled,
+            unit_group,
+            historical_units,
+        )?;
         let military = CountryMilitary {
+            artillery_unit: artillery.map(|unit| unit.name.clone()).unwrap_or_default(),
+            artillery: artillery
+                .map(|unit| with_damage(&unit.combat, artillery_fire, artillery_shock)),
             unit_group: unit_group.to_owned(),
             technology_group: technology_group.to_owned(),
             level,
@@ -331,6 +347,8 @@ fn read_levels(content: &ContentRoot) -> Result<Vec<TechLevel>, Error> {
             .read_object()
             .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
         let mut level = TechLevel {
+            artillery_fire: Money::ZERO,
+            artillery_shock: Money::ZERO,
             enables: Vec::new(),
             infantry_fire: Money::ZERO,
             infantry_shock: Money::ZERO,
@@ -353,10 +371,13 @@ fn read_levels(content: &ContentRoot) -> Result<Vec<TechLevel>, Error> {
                     );
                 }
                 "infantry_fire" | "infantry_shock" | "cavalry_fire" | "cavalry_shock"
-                | "military_tactics" | "land_morale" | "combat_width" => {
+                | "artillery_fire" | "artillery_shock" | "military_tactics" | "land_morale"
+                | "combat_width" => {
                     script::equal(&file, operator, &name)?;
                     let amount = decimal(&value, &file, &name)?;
                     match name.as_str() {
+                        "artillery_fire" => level.artillery_fire += amount,
+                        "artillery_shock" => level.artillery_shock += amount,
                         "infantry_fire" => level.infantry_fire += amount,
                         "infantry_shock" => level.infantry_shock += amount,
                         "cavalry_fire" => level.cavalry_fire += amount,
@@ -439,7 +460,7 @@ fn load_units(content: &ContentRoot, names: &[String]) -> Result<Vec<LoadedUnit>
                     match text.as_ref() {
                         "infantry" => kind = Some(UnitKind::Infantry),
                         "cavalry" => kind = Some(UnitKind::Cavalry),
-                        // 火炮和后排不在本阶段。启用了也不当作步兵或骑兵。
+                        "artillery" => kind = Some(UnitKind::Artillery),
                         _ => other_type = true,
                     }
                     continue;
@@ -757,6 +778,9 @@ mod tests {
                 }
                 technology = {
                     enable = later_infantry
+                    enable = fixture_artillery
+                    artillery_fire = 1
+                    artillery_shock = 0.05
                 }
             "#,
         )
@@ -940,6 +964,9 @@ mod tests {
                     military_tactics = 0.25
                     combat_width = 9
                     enable = later_infantry
+                    enable = fixture_artillery
+                    artillery_fire = 1
+                    artillery_shock = 0.05
                 }
             "#,
         )
@@ -965,6 +992,12 @@ mod tests {
         )
         .unwrap();
 
+        fs::write(
+            root.join("common/units/fixture_artillery.txt"),
+            unit_text("artillery", "western", 3),
+        )
+        .unwrap();
+
         let opening = OpeningMilitary::load(&ContentRoot::new(&root)).unwrap();
         let western = opening
             .resolve(
@@ -976,6 +1009,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(western.level, 3);
+        assert!(western.artillery.is_none());
+        let unlocked = opening
+            .resolve("FRA", "western", "western", NO_HISTORY, 4)
+            .unwrap();
+        assert_eq!(unlocked.artillery_unit, "fixture_artillery");
+        let gun = unlocked.artillery.unwrap();
+        assert_eq!(gun.fire_damage, Money::ONE);
+        assert_eq!(gun.shock_damage, Money::new(5, 2));
         assert_eq!(western.width, 20);
         assert_eq!(western.infantry.fire_damage, Money::new(35, 2));
         assert_eq!(western.infantry.shock_damage, Money::new(2, 1));

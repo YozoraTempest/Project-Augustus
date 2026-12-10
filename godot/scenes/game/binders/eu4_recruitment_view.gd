@@ -154,7 +154,7 @@ func _refresh() -> void:
 		var button := _ui.find_named("build_unit_banner", row) as Button
 		button.disabled = not offer.get("can_recruit", false)
 		if offer.is_empty():
-			_tooltip.bind_tip(button, "炮兵尚未开放招募" if kind == "artillery" else _loc("MACRO_NOT_CONTROLLED").replace("$PROV$", str(info.get("province_name", ""))))
+			_tooltip.bind_tip(button, _loc("MACRO_NOT_CONTROLLED").replace("$PROV$", str(info.get("province_name", ""))))
 			_set_row_text(row, "unit_cost", "—")
 			_set_row_text(row, "unit_buildtime", "")
 			continue

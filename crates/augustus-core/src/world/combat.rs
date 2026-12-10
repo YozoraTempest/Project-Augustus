@@ -901,16 +901,96 @@ impl World {
         if !deployed[0] || !deployed[1] {
             self.deploy_side(battle_id, 0);
             self.deploy_side(battle_id, 1);
+            for side in 0..2 {
+                self.expose_artillery(battle_id, side);
+            }
             return;
         }
         self.drop_invalid_from_lines(battle_id, 0);
         self.drop_invalid_from_lines(battle_id, 1);
+        // A broken screen must not make the enemy withdraw its whole front
+        // before the surviving guns are promoted.
+        for side in 0..2 {
+            if self.military.battles[&battle_id]
+                .side(side)
+                .front
+                .iter()
+                .all(Option::is_none)
+            {
+                self.expose_artillery(battle_id, side);
+            }
+        }
         let snapshots = [
             self.military.battles[&battle_id].side(0).front.clone(),
             self.military.battles[&battle_id].side(1).front.clone(),
         ];
         self.rearrange_side(battle_id, 0, &snapshots[1]);
         self.rearrange_side(battle_id, 1, &snapshots[0]);
+        for side in 0..2 {
+            self.expose_artillery(battle_id, side);
+        }
+    }
+
+    /// Ordinary troops screen guns first. Surplus guns fill open front slots.
+    fn expose_artillery(&mut self, battle_id: u32, side: usize) {
+        let line = self.military.battles[&battle_id].side(side);
+        let guns: Vec<_> = line
+            .reserve
+            .iter()
+            .filter(|unit| self.is_artillery(unit))
+            .cloned()
+            .collect();
+        let screened = line
+            .front
+            .iter()
+            .flatten()
+            .chain(&line.reserve)
+            .filter(|unit| !self.is_artillery(unit))
+            .count();
+        if guns.len() <= screened {
+            return;
+        }
+        let line = self
+            .military
+            .battles
+            .get_mut(&battle_id)
+            .unwrap()
+            .side_mut(side);
+        for (slot, gun) in center_out(line.front.len())
+            .into_iter()
+            .filter(|&slot| line.front[slot].is_none())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .zip(guns.into_iter().skip(screened))
+        {
+            line.reserve
+                .retain(|unit| (unit.army_id, unit.index) != (gun.army_id, gun.index));
+            line.front[slot] = Some(gun);
+        }
+    }
+
+    fn is_artillery(&self, unit: &CombatantRef) -> bool {
+        self.regiment_snapshot(unit)
+            .is_some_and(|regiment| regiment.kind == UnitKind::Artillery)
+    }
+
+    /// Rear assignment is derived from the saved front and ordered reserve.
+    fn rear_artillery(
+        &self,
+        front: &[Option<CombatantRef>],
+        reserve: &[CombatantRef],
+    ) -> Vec<Option<CombatantRef>> {
+        let mut guns = reserve.iter().filter(|unit| self.is_artillery(unit));
+        let mut rear = vec![None; front.len()];
+        for slot in center_out(front.len()) {
+            if front[slot]
+                .as_ref()
+                .is_some_and(|unit| !self.is_artillery(unit))
+            {
+                rear[slot] = guns.next().cloned();
+            }
+        }
+        rear
     }
 
     fn deploy_side(&mut self, battle_id: u32, side: usize) {
@@ -960,7 +1040,7 @@ impl World {
         for regiment in cavalry.iter().take(plan.cavalry) {
             place_one(regiment, &mut front, &mut placed, &mut cursor);
         }
-        // 后排支撑列尚未实现，中性为没有后排。额外步兵只补在前排外侧。
+        // 额外步兵只补在前排外侧。
         for regiment in infantry.iter().skip(plan.core).take(plan.extra_infantry) {
             place_one(regiment, &mut front, &mut placed, &mut cursor);
         }
@@ -1001,6 +1081,26 @@ impl World {
     }
 
     fn rearrange_side(&mut self, battle_id: u32, side: usize, enemy: &[Option<CombatantRef>]) {
+        let exposed: Vec<_> = self.military.battles[&battle_id]
+            .side(side)
+            .front
+            .iter()
+            .enumerate()
+            .filter_map(|(index, unit)| {
+                unit.as_ref()
+                    .filter(|unit| self.is_artillery(unit))
+                    .map(|_| index)
+            })
+            .collect();
+        let line = self
+            .military
+            .battles
+            .get_mut(&battle_id)
+            .unwrap()
+            .side_mut(side);
+        for slot in exposed {
+            line.reserve.push(line.front[slot].take().unwrap());
+        }
         self.pull_outermost(battle_id, side, enemy);
         self.add_unlisted_to_reserve(battle_id, side);
         self.refill_front(battle_id, side, enemy);
@@ -1124,7 +1224,8 @@ impl World {
                 continue;
             }
             let Some(choice) = reserve_units.iter().find(|regiment| {
-                !used.contains(&(regiment.unit.army_id, regiment.unit.index))
+                regiment.kind != UnitKind::Artillery
+                    && !used.contains(&(regiment.unit.army_id, regiment.unit.index))
                     && self.attack_target(slot, &regiment.unit, enemy).is_some()
             }) else {
                 continue;
@@ -1185,6 +1286,7 @@ impl World {
             self.military.battles[&battle_id].side(0).reserve.clone(),
             self.military.battles[&battle_id].side(1).reserve.clone(),
         ];
+        let rears = [0, 1].map(|side| self.rear_artillery(&fronts[side], &reserves[side]));
         let battle = &self.military.battles[&battle_id];
         let generals = [0, 1].map(|side| {
             battle
@@ -1231,21 +1333,31 @@ impl World {
                     .get(slot)
                     .and_then(|entry| entry.as_ref())
                     .is_none();
-                self.queue_strike(PendingStrike {
-                    attacker: unit,
-                    defender: &target,
-                    phase,
-                    die,
-                    elapsed,
-                    defender_penalty: penalties[defender_side],
-                    same_column_empty,
-                });
+                for (attacker, rear) in std::iter::once((unit, false))
+                    .chain(rears[attacker_side][slot].iter().map(|gun| (gun, true)))
+                {
+                    self.queue_strike(PendingStrike {
+                        attacker,
+                        rear,
+                        support: rears[defender_side][target_slot].as_ref(),
+                        defender: &target,
+                        phase,
+                        die,
+                        elapsed,
+                        defender_penalty: penalties[defender_side],
+                        same_column_empty,
+                    });
+                }
             }
             for unit in fronts[attacker_side].iter().flatten() {
                 self.add_pending(unit, 0, daily_morale_loss(average, false));
             }
             for unit in &reserves[attacker_side] {
-                self.add_pending(unit, 0, daily_morale_loss(average, true));
+                let rear = rears[attacker_side]
+                    .iter()
+                    .flatten()
+                    .any(|gun| (gun.army_id, gun.index) == (unit.army_id, unit.index));
+                self.add_pending(unit, 0, daily_morale_loss(average, !rear));
             }
         }
     }
@@ -1253,6 +1365,8 @@ impl World {
     fn queue_strike(&mut self, strike: PendingStrike<'_>) {
         let PendingStrike {
             attacker,
+            rear,
+            support,
             defender,
             phase,
             die,
@@ -1271,7 +1385,16 @@ impl World {
         let defender_unit = self.combatant_unit(defender);
         let (phase_off, _) = attacker_unit.phase_pips(phase);
         let (_, phase_def) = defender_unit.phase_pips(phase);
+        let backing = support.map(|gun| self.combatant_unit(gun));
+        let phase_support = backing.as_ref().map_or(0, |gun| gun.phase_pips(phase).1);
+        let morale_support = backing.as_ref().map_or(0, |gun| gun.morale_pips().1);
         let margin = phase_off - phase_def;
+        let scalar = if rear { FRONT_SCALAR / 2 } else { FRONT_SCALAR };
+        let exposure = if defender_regiment.kind == UnitKind::Artillery {
+            2
+        } else {
+            1
+        };
         let (morale_off, _) = attacker_unit.morale_pips();
         let (_, morale_def) = defender_unit.morale_pips();
         let tech = thousandths(match phase {
@@ -1285,10 +1408,10 @@ impl World {
         );
         let men = strength_damage(StrengthStrike {
             die,
-            margin,
+            margin: margin - phase_support / 2,
             strength: i64::from(attacker_regiment.strength),
             discipline: NEUTRAL_DISCIPLINE,
-            front_scalar: FRONT_SCALAR,
+            front_scalar: scalar,
             defender_tactics: tactics,
             tech_multiplier: tech,
             ability: NEUTRAL_ABILITY,
@@ -1300,11 +1423,11 @@ impl World {
         });
         let morale = morale_damage(MoraleStrike {
             die,
-            margin: margin + morale_off - morale_def,
+            margin: margin + morale_off - morale_def - (phase_support + morale_support) / 2,
             max_morale: i64::from(attacker_max),
             strength: i64::from(attacker_regiment.strength),
             discipline: NEUTRAL_DISCIPLINE,
-            front_scalar: FRONT_SCALAR,
+            front_scalar: scalar,
             defender_tactics: tactics,
             ability: NEUTRAL_ABILITY,
             tech_multiplier: tech,
@@ -1312,7 +1435,7 @@ impl World {
             defender_received: 0,
             attacker_dealt: 0,
         });
-        self.add_pending(defender, men, morale);
+        self.add_pending(defender, men * exposure, morale * exposure);
     }
 
     fn add_pending(&mut self, unit: &CombatantRef, men: i64, morale: i64) {
@@ -2400,6 +2523,7 @@ impl World {
             match regiment.kind {
                 UnitKind::Infantry => infantry += i64::from(regiment.strength),
                 UnitKind::Cavalry => cavalry += i64::from(regiment.strength),
+                UnitKind::Artillery => {}
             }
         }
         cavalry_support_penalty(
@@ -2459,6 +2583,8 @@ impl World {
 
 struct PendingStrike<'a> {
     attacker: &'a CombatantRef,
+    rear: bool,
+    support: Option<&'a CombatantRef>,
     defender: &'a CombatantRef,
     phase: PhaseKind,
     die: i32,
@@ -2513,6 +2639,9 @@ mod tests {
             cavalry_days: 90,
             infantry_speed: Money::from(1),
             cavalry_speed: Money::from(1),
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::from(1),
             recruitment_full_refund_progress: Money::new(1, 1),
             land_maintenance_factor: Money::ZERO,
             monthly_reinforce: Money::new(1, 1),
@@ -2931,6 +3060,49 @@ mod tests {
             quarter: 4,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn artillery_fires_from_cover_and_takes_losses_when_exposed() {
+        let mut base = world(vec![(1, province("AAA", 1))], vec![]);
+        station(&mut base, 1, "AAA", 1, 1);
+        station(&mut base, 2, "BBB", 1, 1);
+        base.declare_war("AAA", "BBB", date()).unwrap();
+        let mut covered = base.clone();
+        covered
+            .military
+            .armies
+            .get_mut(&2)
+            .unwrap()
+            .regiments
+            .push(Regiment::fresh(UnitKind::Artillery, 1_000));
+        let mut exposed = base.clone();
+        exposed.military.armies.get_mut(&2).unwrap().regiments[0].kind = UnitKind::Artillery;
+        for branch in [&mut base, &mut covered, &mut exposed] {
+            branch.resolve_battles(date(), None);
+        }
+        assert!(strength(&covered, 1) < strength(&base, 1));
+        assert_eq!(
+            covered.armies()[&2].composition(UnitKind::Artillery),
+            (1, 1_000)
+        );
+        assert_eq!(
+            1_000 - strength(&exposed, 2),
+            2 * (1_000 - strength(&base, 2))
+        );
+        covered.military.armies.get_mut(&2).unwrap().regiments[0].morale = 0;
+        let save = crate::SavedGame::capture(&covered, &crate::Simulation::new(date()), "AAA");
+        let decoded: crate::SavedGame =
+            serde_json::from_slice(&serde_json::to_vec(&save).unwrap()).unwrap();
+        let mut restored = decoded.restore(&base).unwrap().world;
+        for branch in [&mut covered, &mut restored] {
+            branch.resolve_battles(date().checked_add_days(1).unwrap(), None);
+            assert!(branch.armies()[&2].composition(UnitKind::Artillery).1 < 1_000);
+        }
+        assert_eq!(
+            serde_json::to_vec(covered.military()).unwrap(),
+            serde_json::to_vec(restored.military()).unwrap()
+        );
     }
 
     #[test]
