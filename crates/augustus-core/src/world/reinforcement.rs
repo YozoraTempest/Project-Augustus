@@ -10,6 +10,7 @@ use crate::{
 };
 
 use super::World;
+use super::supply::{next_supply_date, province_at, regiment_loss};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// 月初结算时一支军队得到的补员人数、费用以及资源短缺情况。
@@ -76,14 +77,42 @@ impl World {
 
     /// 返回 `army_id` 对应军队在 `date` 后下一次月初结算的补员预测；不参加结算时返回空。
     pub fn army_reinforcement(&self, army_id: u32, date: GameDate) -> Option<ArmyReinforcement> {
-        let tag = self.armies().get(&army_id)?.country.clone();
-        let mut plan = self.reinforcement_plan(
-            &tag,
-            self.forecast_settled_treasury(&tag, date),
-            self.manpower_before_reinforcement(&tag),
-            Some(date),
-        );
+        let tag = &self.armies().get(&army_id)?.country;
+        let next = next_supply_date(date)?;
+        let mut plan = self.reinforcement_plan(tag, Some(next), || {
+            let (budget, annual_income) = self.budget_before_reinforcement(tag);
+            (
+                self.forecast_settled_treasury(tag, next, annual_income, budget.balance()),
+                self.manpower_before_reinforcement(tag),
+            )
+        });
         plan.armies.remove(&army_id)
+    }
+
+    pub(super) fn forecast_reinforcement_cost(
+        &self,
+        tag: &str,
+        date: GameDate,
+        annual_income: Money,
+        operating_balance: Money,
+    ) -> Money {
+        if self.military_rules.extra_land_reinforce_cost.is_zero()
+            || self.military_rules.land_maintenance_factor.is_zero()
+            || self.monthly_reinforcement_men(tag, Money::ONE) == 0
+        {
+            return Money::ZERO;
+        }
+        let Some(next) = next_supply_date(date) else {
+            return Money::ZERO;
+        };
+        let treasury = self.forecast_settled_treasury(tag, next, annual_income, operating_balance);
+        if treasury <= Money::ZERO {
+            return Money::ZERO;
+        }
+        self.reinforcement_plan(tag, Some(next), || {
+            (treasury, self.manpower_before_reinforcement(tag))
+        })
+        .cost
     }
 
     /// 使用当前国库和人力给各国不满编团补员。调用方须先完成月初军费、人力恢复和损耗。
@@ -96,7 +125,7 @@ impl World {
                 .as_ref()
                 .expect("core_text")
                 .available;
-            let plan = self.reinforcement_plan(&tag, treasury, manpower, None);
+            let plan = self.reinforcement_plan(&tag, None, || (treasury, manpower));
             for (army_id, index, men) in plan.grants {
                 self.change_log.army(D::MILITARY, army_id, &tag);
                 self.military
@@ -107,7 +136,7 @@ impl World {
                     .strength += men;
             }
             let country = self.countries.get_mut(&tag).expect("core_text");
-            country.finances.spend(plan.cost);
+            country.finances.settle_reinforcement(plan.cost);
             country.manpower.as_mut().expect("core_text").available -= plan.men;
             if plan.men > 0 {
                 self.change_log.country(D::TREASURY | D::MANPOWER, &tag);
@@ -125,30 +154,37 @@ impl World {
     fn reinforcement_plan(
         &self,
         tag: &str,
-        treasury: Money,
-        manpower: u64,
-        date: Option<GameDate>,
+        on: Option<GameDate>,
+        available: impl FnOnce() -> (Money, u64),
     ) -> CountryReinforcement {
-        let projected = date.and_then(|date| self.strengths_after_next_attrition(date));
         let targets: Vec<_> = self
             .military
             .armies
             .values()
             .filter(|army| army.country == tag && army.battle_id().is_none() && !army.retreating)
             .collect();
+        let supply = on.map(|on| self.reinforcement_supply_load(&targets, on));
         propose_then_resolve(
             &targets,
             16,
             BatchSize::Ordinary,
             |army| army.regiments.len(),
             |army| {
-                self.reinforcement_demand(
-                    tag,
-                    army,
-                    projected.as_ref().and_then(|plan| plan.get(&army.id())),
-                )
+                let province = on.map_or(army.province, |on| province_at(army, on));
+                let overload = supply
+                    .as_ref()
+                    .and_then(|loads| loads.get(&province).copied());
+                self.reinforcement_demand(tag, army, province, overload)
             },
-            |demands| self.resolve_reinforcement(treasury, manpower, demands),
+            |demands| {
+                let (treasury, manpower) = if demands.iter().any(|army| !army.regiments.is_empty())
+                {
+                    available()
+                } else {
+                    (Money::ZERO, 0)
+                };
+                self.resolve_reinforcement(treasury, manpower, demands)
+            },
         )
     }
 
@@ -156,15 +192,18 @@ impl World {
         &self,
         tag: &str,
         army: &Army,
-        projected: Option<&(u32, Vec<u32>)>,
+        province: u32,
+        overload: Option<(u32, u32)>,
     ) -> ArmyDemand {
-        let province = projected.map_or(army.province, |(province, _)| *province);
         let rate = self.monthly_reinforcement_men(tag, self.reinforcement_location(province, tag));
         let mut has_live_regiment = false;
         let mut all_live_full = true;
         let mut regiments = Vec::new();
         for (index, regiment) in army.regiments.iter().enumerate() {
-            let strength = projected.map_or(regiment.strength, |(_, strengths)| strengths[index]);
+            let loss = overload.map_or(0, |(total, limit)| {
+                regiment_loss(regiment.strength, total, limit)
+            });
+            let strength = regiment.strength.saturating_sub(loss);
             if strength == 0 {
                 continue;
             }
@@ -790,27 +829,55 @@ mod tests {
             &mut world,
             "AAA",
             1,
-            vec![
-                regiment(UnitKind::Infantry, 1_000),
-                regiment(UnitKind::Infantry, 1_000),
-            ],
+            vec![regiment(UnitKind::Infantry, 1_000)],
+        );
+        let start = GameDate::new(1444, 11, 30).unwrap();
+        add_army(
+            &mut world,
+            "BBB",
+            2,
+            vec![regiment(UnitKind::Infantry, 1_000); 5],
+        );
+        let next = start.add_days(1);
+        let peaceful = world.reinforcement_plan("AAA", Some(next), || {
+            panic!("满编且未超补给，无需计算人力和国库")
+        });
+        assert!(peaceful.armies[&army].full);
+        assert_eq!(
+            world
+                .forecast_country_monthly_budget("AAA", start)
+                .unwrap()
+                .army_reinforcement,
+            Money::ZERO
+        );
+        world.diplomacy.grant_military_access("BBB", "AAA");
+        add_army(
+            &mut world,
+            "BBB",
+            1,
+            vec![regiment(UnitKind::Infantry, 1_000)],
+        );
+        assert_eq!(
+            world
+                .forecast_country_monthly_budget("AAA", start)
+                .unwrap()
+                .army_reinforcement,
+            Money::new(25, 2)
         );
         assert_eq!(
             reinforcement_text(&world, army),
-            "core_text：+100 core_text，0.500 core_text"
+            "core_text：+50 core_text，0.250 core_text"
         );
 
-        let start = GameDate::new(1444, 11, 30).unwrap();
         let mut simulation = Simulation::new(start);
         simulation.set_paused(false);
         simulation.advance(&mut world, Duration::from_secs(1));
 
         assert_eq!(strength(&world, army, 0), 1_000);
-        assert_eq!(strength(&world, army, 1), 1_000);
-        assert_eq!(world.country_manpower("AAA").unwrap().available, 9_900);
+        assert_eq!(world.country_manpower("AAA").unwrap().available, 9_950);
         assert_eq!(
             world.country("AAA").unwrap().finances.treasury(),
-            Money::from(10) - Money::new(416, 3) - Money::new(5, 1)
+            Money::from(10) - Money::new(208, 3) - Money::new(25, 2)
         );
     }
 

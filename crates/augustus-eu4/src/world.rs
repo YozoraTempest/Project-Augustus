@@ -338,7 +338,7 @@ impl OpeningWorld {
         ) = std::thread::scope(|scope| {
             let buildings = scope.spawn(|| {
                 let mut rules = buildings::slot_rules(&content)?;
-                let definitions = buildings::load(&content, &mut rules.building_slots)?;
+                let definitions = buildings::load(&content, &mut rules)?;
                 Ok::<_, Error>((definitions, rules))
             });
             let monuments = scope.spawn(|| great_projects::load(&content, at));

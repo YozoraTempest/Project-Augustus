@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::events::{EventKind, EventSink, emit};
 use crate::{
-    ArmyOrganizationError, AutonomyAction, ConstructionError, DeclarationCost, DiplomacyError,
-    DiplomaticAction, EconomyError, GameDate, MovementError, PeaceError, PoliticsError,
-    RecruitmentError, UnitKind, WarActionError, WarError, World,
+    ArmyOrganizationError, AutonomyAction, ConstructionError, ConstructionRefund, DeclarationCost,
+    DiplomacyError, DiplomaticAction, EconomyError, GameDate, MovementError, PeaceError,
+    PoliticsError, RecruitmentError, UnitKind, WarActionError, WarError, World,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +32,13 @@ pub enum Command {
         country: String,
         province: u32,
         building: String,
+    },
+    CancelConstruction {
+        country: String,
+        province: u32,
+        building: String,
+        order_id: u32,
+        expected_refund: ConstructionRefund,
     },
     StartRecruitment {
         country: String,
@@ -215,6 +222,7 @@ impl Command {
             | Self::CancelCoring { country, .. }
             | Self::ChangeAutonomy { country, .. }
             | Self::StartConstruction { country, .. }
+            | Self::CancelConstruction { country, .. }
             | Self::StartRecruitment { country, .. }
             | Self::CancelRecruitment { country, .. }
             | Self::MoveArmy { country, .. }
@@ -404,6 +412,25 @@ impl World {
                 building,
             } => {
                 self.start_construction(&country, province, &building, date)?;
+                self.change_log
+                    .province(D::CONSTRUCTION | D::TREASURY, province, Some(&country));
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelConstruction {
+                country,
+                province,
+                building,
+                order_id,
+                expected_refund,
+            } => {
+                self.cancel_construction(
+                    &country,
+                    province,
+                    &building,
+                    order_id,
+                    expected_refund,
+                    date,
+                )?;
                 self.change_log
                     .province(D::CONSTRUCTION | D::TREASURY, province, Some(&country));
                 Ok(CommandOutcome::Applied)

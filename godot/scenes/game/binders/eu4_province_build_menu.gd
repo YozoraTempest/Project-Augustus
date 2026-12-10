@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
 const SLOT_TEMPLATE := "building_progress_entry"
 const DEFAULT_ART := "GFX_building_default"
@@ -9,6 +10,7 @@ const SMALL_PICKER_MAX_HEIGHT := 813
 
 signal open_requested
 signal close_requested
+signal refresh_requested
 signal construction_failed(message: String)
 
 var _ui: UiRuntime
@@ -26,14 +28,20 @@ var _choice_state: Array = []
 var _slot_state: Array = []
 var _province_id := 0
 var _province_name := ""
-var _queue: Dictionary
-var _queue_name: Label
-var _queue_date: Label
+var _queue: Control
+var _queue_progress: TextureProgressBar
+var _queue_icon: Button
+var _queue_cancel: Button
+var _confirmation: Window
+var _pending := false
+var _generation := 0
+var _dispatch: Callable
 var _glow: ShaderMaterial
 var _gray: ShaderMaterial
 var _red: ShaderMaterial
 
 func _init(ui: UiRuntime, tooltip: Tooltip) -> void:
+	_dispatch = GameSession.dispatch_command
 	_ui = ui
 	_tooltip = tooltip
 	var view := ui.view
@@ -42,9 +50,13 @@ func _init(ui: UiRuntime, tooltip: Tooltip) -> void:
 		_pickers.append(picker)
 		if picker == null: continue
 		picker.hide()
-		view.get_control_in(picker, "background").mouse_filter = Control.MOUSE_FILTER_STOP
+		var background := view.get_control_in(picker, "background")
+		if background != null: background.mouse_filter = Control.MOUSE_FILTER_STOP
 		var back := view.get_control_in(picker, "back_button") as Button
+		if back == null: continue
 		back.disabled = false
+		# 两种布局的列表都盖到了退出按钮；把按钮放在前面接收点击。
+		picker.move_child(back, -1)
 		back.pressed.connect(close_requested.emit)
 	_picker = _pickers[0] if _pickers[0] != null else _pickers[1]
 	var list := _picker_list()
@@ -55,7 +67,7 @@ func _init(ui: UiRuntime, tooltip: Tooltip) -> void:
 	for button: Button in _grid.find_children("*", "Button", false, false):
 		var key := str(button.get_meta("eu4_name")).trim_prefix("build_")
 		button.focus_mode = Control.FOCUS_NONE
-		button.pressed.connect(_construct.bind(key))
+		button.pressed.connect(_choose.bind(key))
 		var marker := _icon(button)
 		marker.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 		var cost := view.get_control_in(_grid, key + "_cost") as RichTextLabel
@@ -66,11 +78,17 @@ func _init(ui: UiRuntime, tooltip: Tooltip) -> void:
 	var shade := "float gray = dot(COLOR.rgb, vec3(0.299, 0.587, 0.114));"
 	_gray = _material(shade + "COLOR.rgb = vec3(gray);")
 	_red = _material(shade + "COLOR.rgb = mix(vec3(gray), vec3(0.95, 0.09, 0.05), 0.47);")
-	_queue = _make_slot(view.get_control("queue_window"))
-	_queue.row.position = Vector2(64, 82)
-	_queue.row.hide()
-	_queue_name = _queue_label(Vector2(125, 92))
-	_queue_date = _queue_label(Vector2(125, 112))
+	_queue = view.get_control("construction_progress_window")
+	if _queue != null:
+		_queue.hide()
+		_queue_progress = attach_progress(view.get_control("construction_mutually_progress"), ui.font_cache)
+		if _queue_progress != null: _queue_progress.mouse_filter = Control.MOUSE_FILTER_PASS
+		_queue_icon = view.get_control("construction_mutually_progress_icon") as Button
+		_queue_cancel = view.get_control("construction_mutually_cancel") as Button
+		if _queue_icon != null:
+			view.set_sprite_frame("construction_mutually_progress_icon", 4)
+			_queue_icon.pressed.connect(_confirm_cancel)
+		if _queue_cancel != null: _queue_cancel.pressed.connect(_confirm_cancel)
 	_fit_picker_list()
 	fit_resolution(ui.get_viewport_rect().size.y)
 
@@ -91,14 +109,14 @@ func _picker_list() -> ScrollContainer:
 	return _ui.view.get_control_in(_picker, "list1") as ScrollContainer
 
 func present(province: Dictionary, data: Dictionary, owned: bool) -> void:
-	var changed := _province_id != int(province.id)
-	_province_id = int(province.id)
-	_province_name = str(province.name)
+	var id := int(province.get("id", 0))
+	var changed := _province_id != id
+	_province_id = id
+	_province_name = str(province.get("name", ""))
 	_options.clear()
 	for option: Dictionary in data.get("options", []):
 		_options[str(option.id)] = option
 	var project: Variant = data.get("project")
-	var previous_project := _project
 	_project = project if project is Dictionary else {}
 	_built = province.get("building_keys", PackedStringArray())
 	var in_progress := str(_project.get("id", ""))
@@ -108,17 +126,18 @@ func present(province: Dictionary, data: Dictionary, owned: bool) -> void:
 	var count := maxi(int(data.get("slot_count", requirements.size())), capacity)
 	var controlled: bool = province.get("controller") == province.get("owner")
 	var used := _built.size() + int(not in_progress.is_empty() and replaces.is_empty())
-	var state := [_built, capacity, count, requirements, in_progress, replaces, owned, controlled]
+	var state := [_built, capacity, count, requirements, in_progress, replaces, owned, controlled, _can_cancel()]
 	if _slot_state != state:
 		_slot_state = state
 		_show_slots(capacity, maxi(count, used), requirements, in_progress, replaces, owned, controlled)
 	_ui.view.set_text("build_allowed_value", "%d/%d" % [used, capacity] if not data.is_empty() else "—")
-	if changed or previous_project.get("id") != _project.get("id") or previous_project.get("completes_on") != _project.get("completes_on"):
-		_show_project(in_progress)
+	if changed: dismiss_confirmation()
 	if not in_progress.is_empty():
 		var slot_index := _built.find(replaces) if not replaces.is_empty() else _built.size()
-		_update_progress(_slots[slot_index])
-		_update_progress(_queue)
+		if slot_index >= 0:
+			var slot := _slots[slot_index]
+			if slot.progress != null: slot.progress.value = float(_project.get("progress", 0))
+			_tip(slot.button, _project_tip())
 	if picker_visible(): _show_choices()
 
 func show_picker() -> void:
@@ -130,11 +149,34 @@ func has_project() -> bool:
 
 func hide_picker() -> bool:
 	if not picker_visible(): return false
+	dismiss_confirmation()
 	_picker.hide()
 	return true
 
 func picker_visible() -> bool:
 	return _picker.visible
+
+func dismiss_confirmation() -> void:
+	_generation += 1
+	if is_instance_valid(_confirmation):
+		_confirmation.hide()
+
+func show_project(visible_here: bool) -> void:
+	if _queue == null: return
+	_queue.visible = visible_here and has_project()
+	if not _queue.visible: return
+	var tip := _project_tip()
+	if _queue_progress != null:
+		_queue_progress.value = float(_project.get("progress", 0))
+		_tip(_queue_progress, tip)
+	var can_cancel := _can_cancel()
+	if _queue_icon != null:
+		_queue_icon.disabled = not can_cancel
+		_tip(_queue_icon, tip)
+	if _queue_cancel != null:
+		_queue_cancel.disabled = not can_cancel
+		_queue_cancel.visible = can_cancel
+		if can_cancel: _tip(_queue_cancel, _loc("CANCEL_BUILDING") + "\n" + _cancel_text())
 
 func _show_slots(capacity: int, count: int, requirements: Array,
 		in_progress: String, replaces: String, owned: bool, controlled: bool) -> void:
@@ -148,7 +190,7 @@ func _show_slots(capacity: int, count: int, requirements: Array,
 		if i == _slots.size():
 			var created := _make_slot(host)
 			created.row.position += first + Vector2(i % columns, floori(float(i) / columns)) * step
-			created.button.pressed.connect(open_requested.emit)
+			created.button.pressed.connect(_slot_clicked.bind(i))
 			_slots.append(created)
 		var slot := _slots[i]
 		var working := i == project_index
@@ -160,8 +202,9 @@ func _show_slots(capacity: int, count: int, requirements: Array,
 		slot.button.visible = not locked or at > 0
 		if slot.button.visible:
 			_art(slot.button, "GFX_locked_building_slot" if locked else _building_art(id))
-		slot.button.disabled = not opens_picker
-		slot.button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if opens_picker else Control.CURSOR_ARROW
+		var interactive := opens_picker or (working and _can_cancel())
+		slot.button.disabled = not interactive
+		slot.button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if interactive else Control.CURSOR_ARROW
 		slot.glow.visible = opens_picker and id.is_empty() and controlled
 		slot.active.visible = working
 		slot.development.visible = at > 0
@@ -176,7 +219,7 @@ func _show_slots(capacity: int, count: int, requirements: Array,
 
 func _show_choices() -> void:
 	var project_id := str(_project.get("id", ""))
-	var state := [_province_id, _built, _options.duplicate(), project_id]
+	var state := [_province_id, _built, _options.duplicate(), project_id, _can_cancel()]
 	if _choice_state == state: return
 	_choice_state = state
 	for key: String in _choices:
@@ -184,7 +227,7 @@ func _show_choices() -> void:
 		var option: Dictionary = _options.get(key, {})
 		var button: Button = choice.button
 		_art(button, _building_art(key))
-		button.disabled = not option.get("can_build", false)
+		button.disabled = not option.get("can_build", false) and not (key == project_id and _can_cancel())
 		button.mouse_default_cursor_shape = Control.CURSOR_ARROW if button.disabled else Control.CURSOR_POINTING_HAND
 		var status := str(option.get("status", "unavailable"))
 		button.material = (_red if status == "unaffordable" else _gray) if button.disabled and key not in _built and key != project_id else null
@@ -228,27 +271,89 @@ func _fit_picker_list() -> void:
 	_grid.custom_minimum_size.y = extent.y
 	list.size.x = extent.x
 
-func _construct(key: String) -> void:
-	if not picker_visible() or not _options.get(key, {}).get("can_build", false): return
+func _slot_clicked(index: int) -> void:
+	if _slots[index].active.visible:
+		_confirm_cancel()
+	else:
+		open_requested.emit()
+
+func _choose(key: String) -> void:
+	if not picker_visible(): return
+	if key == _project.get("id"):
+		_confirm_cancel()
+		return
+	var quote: Dictionary = _options.get(key, {})
+	if not quote.get("can_build", false): return
+	var question := _loc("CONFIRMBUILDTEXTLEDGER").replace("$BUILDING$", _building_name(key)).replace("$PROVINCE$", _province_name)
+	var price := _loc("BUILDING_COST2").replace("$AMOUNT$", "%.2f" % float(quote.cost)).replace("$TIME$", str(quote.months))
+	var body := question + "\n" + price
+	var maintenance := float(quote.get("monthly_maintenance", 0))
+	if maintenance > 0:
+		body += "\n" + _loc("BUILDING_MAINTENANCE_COST").replace("$AMOUNT$", "%.2f" % maintenance)
+	for effect: String in quote.get("effects", PackedStringArray()):
+		body += "\n" + effect
+	_confirm(_loc("CONFIRMBUILDTITLE"), body, "start_construction",
+		{"province_id": _province_id, "building": key})
+
+func _can_cancel() -> bool:
+	return _project.has_all(["order_id", "refund_permille", "refund"])
+
+func _cancel_text() -> String:
+	return _loc("CANCEL_BUILDING_PROGRESS").replace("$BUILDING$", str(_project.get("name", ""))).replace("$PROVINCE$", _province_name).replace(
+		"$PERCENTAGE_RETURNED|%1Y$", "§Y%.1f%%§! (§Y%s§!¤)" % [float(_project.refund_permille) / 10.0, _project.refund])
+
+func _confirm_cancel(notice := "") -> void:
+	if _can_cancel():
+		var args := {"province_id": _province_id, "building": str(_project.id),
+			"order_id": int(_project.order_id), "refund_permille": int(_project.refund_permille),
+			"refund": str(_project.refund)}
+		var message := _cancel_text()
+		if not notice.is_empty(): message = notice + "\n" + message
+		_confirm(_loc("CANCEL_BUILDING"), message, "cancel_construction", args)
+
+func _confirm(title: String, message: String, command: String, args: Dictionary) -> void:
+	if _pending or is_instance_valid(_confirmation): return
 	_tooltip.hide()
-	var error := await GameSession.start_construction(_province_id, key)
-	if not error.is_empty(): construction_failed.emit(error)
+	var apply := _submit.bind(command, args)
+	_confirmation = StockDialog.open(_ui, title, message, apply, func() -> void: _confirmation = null)
+	if _confirmation == null:
+		var dialog := ConfirmationDialog.new()
+		dialog.title = title
+		dialog.ok_button_text = _loc("OK")
+		dialog.cancel_button_text = _loc("CANCEL")
+		var content := RichTextLabel.new()
+		content.custom_minimum_size.x = 320
+		content.fit_content = true
+		content.scroll_active = false
+		dialog.add_child(content)
+		UiRichText.set_source(content, message, _ui.font_cache)
+		_ui.add_child(dialog)
+		dialog.confirmed.connect(apply)
+		dialog.close_requested.connect(dialog.hide)
+		dialog.visibility_changed.connect(func() -> void:
+			if not dialog.visible:
+				_confirmation = null
+				dialog.queue_free())
+		_confirmation = dialog
+		dialog.popup_centered()
 
-func _show_project(id: String) -> void:
-	var active := not id.is_empty()
-	_queue.row.visible = active
-	_queue_name.visible = active
-	_queue_date.visible = active
-	if not active: return
-	_art(_queue.button, _building_art(id))
-	_queue.button.disabled = true
-	_queue.active.show()
-	_queue_name.text = str(_project.name)
-	_queue_date.text = str(_project.completes_on)
-
-func _update_progress(slot: Dictionary) -> void:
-	slot.progress.value = clampf(float(_project.get("progress", 0)), 0, 100)
-	_tip(slot.button, _project_tip())
+func _submit(command: String, args: Dictionary) -> void:
+	if _pending or args.province_id != _province_id: return
+	_pending = true
+	var generation := _generation
+	var result: Dictionary = await _dispatch.call(command, args)
+	_pending = false
+	if generation != _generation: return
+	if result.ok:
+		if command == "start_construction": close_requested.emit()
+	refresh_requested.emit()
+	if not result.ok:
+		var message := str(result.message)
+		if command == "cancel_construction" and result.get("code") == "construction.refund_changed" \
+				and args.province_id == _province_id and _can_cancel() and _project.order_id == args.order_id:
+			_confirm_cancel(message)
+		else:
+			construction_failed.emit(message)
 
 func _make_slot(host: Control) -> Dictionary:
 	var row := _ui.instance_template(SLOT_TEMPLATE, host)
@@ -264,24 +369,11 @@ func _make_slot(host: Control) -> Dictionary:
 	var active := view.get_control_in(row, "building_currentlybuilding") as TextureRect
 	active.hide()
 	var meter := view.get_control_in(row, "building_progress")
-	meter.hide()
 	var progress := attach_progress(meter, _ui.font_cache)
-	active.visibility_changed.connect(func() -> void: meter.visible = active.visible)
+	if meter != null:
+		meter.hide()
+		active.visibility_changed.connect(func() -> void: meter.visible = active.visible)
 	return {"row": row, "button": button, "glow": glow, "development": development, "active": active, "progress": progress}
-
-func _queue_label(position: Vector2) -> Label:
-	var label := Label.new()
-	label.position = position
-	label.size.x = 98
-	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var face := _ui.font_cache.font_for("vic_18")
-	if face != null:
-		label.add_theme_font_override("font", face)
-		label.add_theme_font_size_override("font_size", int(face.get_meta("eu4_face")))
-	_queue.row.get_parent().add_child(label)
-	label.hide()
-	return label
 
 func _art(button: Button, sprite: String) -> void:
 	if button.get_meta("province_build_art", "") == sprite: return
@@ -289,7 +381,7 @@ func _art(button: Button, sprite: String) -> void:
 	var texture := _build_texture(sprite)
 	var style := StyleBoxTexture.new()
 	style.texture = texture
-	apply_dynamic_sprite_size(button, texture)
+	if texture != null: apply_dynamic_sprite_size(button, texture)
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 		button.add_theme_stylebox_override(state, style)
 
@@ -302,16 +394,17 @@ static func apply_dynamic_sprite_size(control: Control, texture: Texture2D) -> v
 	control.size = extent
 
 static func attach_progress(meter: TextureRect, cache: UiFontCache) -> TextureProgressBar:
+	if meter == null: return null
 	var strip := GameSession.assets.resolve_eu4_sprite(str(meter.get_meta("eu4_sprite")))
-	var native: Variant = strip.get("size")
-	var declared: Vector2 = meter.get_meta("eu4_box", Vector2.ZERO)
-	if native is Vector2:
-		meter.size = Vector2(declared.x if declared.x > 0.0 else native.x,
-			declared.y if declared.y > 0.0 else native.y)
-	meter.texture = null
 	var progress := TextureProgressBar.new()
 	progress.texture_under = cache.texture_from_path(str(strip.get("absolute_path_2", "")))
 	progress.texture_progress = cache.texture_from_path(str(strip.get("absolute_path_1", "")))
+	var texture := progress.texture_under if progress.texture_under != null else progress.texture_progress
+	var native: Vector2 = strip.get("size", texture.get_size() if texture != null else Vector2.ZERO)
+	var declared: Vector2 = meter.get_meta("eu4_box", Vector2.ZERO)
+	meter.texture = null
+	meter.size = Vector2(declared.x if declared.x > 0.0 else native.x,
+		declared.y if declared.y > 0.0 else native.y)
 	progress.nine_patch_stretch = true
 	progress.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	meter.add_child(progress)

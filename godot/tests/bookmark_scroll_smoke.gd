@@ -29,6 +29,11 @@ func _run() -> void:
 	var full_text := description.get_parsed_text()
 	var bar := description.get_v_scroll_bar()
 	_expect(full_text.begins_with("Rumors of Ottoman weakness"), "Use the actual Ottoman bookmark description")
+	var initial_width := description.get_global_rect().size.x
+	_expect(bar.is_visible_in_tree() == (description.get_content_height() > description.size.y),
+		"The actual bookmark description scrolls only when it exceeds the template")
+	lobby._view.set_text("scenario_description", full_text.repeat(2))
+	await process_frame
 	_expect(bar.is_visible_in_tree() and bar.max_value > bar.page, "Show the scrollbar for the long description")
 	_expect(bar.get_node_or_null("ListThumb") != null and bar.has_theme_icon_override("increment"), "Use the stock thumb and arrow sprites")
 	var point := description.get_global_rect().get_center()
@@ -55,7 +60,21 @@ func _run() -> void:
 	_expect(navigation.zoom_target == zoom_target, "Wheel over the description box still does not zoom the map without a scrollbar")
 	_wheel(Vector2(root.size) * 0.5, MOUSE_BUTTON_WHEEL_DOWN)
 	_expect(navigation.zoom_target != zoom_target, "Wheel still zooms the map outside its panels")
-	await _check_template(lobby._ui.font_cache, directory, full_text)
+	var settings := root.get_node("AppSettings")
+	var old_scale: float = settings.gui_scale
+	settings._set_gui_scale(0.7)
+	root.size = Vector2i(1366, 768)
+	await create_timer(0.36).timeout
+	_expect(description.get_global_rect().size.x < initial_width and not bar.is_visible_in_tree(),
+		"Resizing and changing GUI Scale keeps fitting text free of a bar")
+	lobby._view.set_text("scenario_description", full_text.repeat(2))
+	await process_frame
+	var resized_bar := bar.get_global_rect().get_center()
+	_wheel(resized_bar, MOUSE_BUTTON_WHEEL_DOWN)
+	_expect(bar.is_visible_in_tree() and bar.value > 0.0, "The overflow bar follows the resized panel and still receives input")
+	settings._set_gui_scale(old_scale)
+	root.size = Vector2i(1920, 1080)
+	await _check_template(lobby._ui.font_cache, directory, full_text.repeat(2))
 	if not _failed:
 		print("[BOOKMARK_SCROLL] PASS")
 	quit(int(_failed))
@@ -91,6 +110,30 @@ func _check_template(cache: UiFontCache, directory: String, content: String) -> 
 		and is_equal_approx(moved_bar.size.y, original_bar.size.y - 20.0), "The original definition determines the bar position and height")
 	_wheel(moved_bar.get_global_rect().get_center(), MOUSE_BUTTON_WHEEL_DOWN)
 	_expect(moved_bar.value > 0.0 and is_zero_approx(original_bar.value), "The resized scrollbar's wheel target moves with the template")
+	var sample := "A sentence that fits at the full width."
+	UiRichText.set_source(moved, sample, cache)
+	var font := moved.get_theme_font("normal_font")
+	var face := moved.get_theme_font_size("normal_font_size")
+	var fit_width := ceilf(font.get_string_size(sample, HORIZONTAL_ALIGNMENT_LEFT, -1, face).x) + 1.0
+	moved.size = Vector2(fit_width - moved_bar.size.x, font.get_height(face))
+	await process_frame
+	_expect(moved_bar.is_visible_in_tree(), "A narrow text viewport wraps and scrolls")
+	moved.size.x = fit_width
+	await process_frame
+	_expect(not moved_bar.is_visible_in_tree() and moved.get_line_count() == 1,
+		"An already open bar gives back its width when the text fits without it")
+	UiRichText.set_source(moved, "%s\n%s" % [sample, sample], cache)
+	await process_frame
+	_expect(moved_bar.is_visible_in_tree(), "Updated text that overflows brings the bar back")
+	UiRichText.set_source(moved, sample, cache)
+	await process_frame
+	_expect(not moved_bar.is_visible_in_tree(), "Updated text gets the full width again when it fits")
+	moved.size.x -= 2 * moved_bar.size.x
+	await process_frame
+	_expect(moved_bar.is_visible_in_tree(), "A narrower viewport wraps the text again")
+	moved.size.y = 2 * font.get_height(face)
+	await process_frame
+	_expect(not moved_bar.is_visible_in_tree(), "A taller viewport fits the wrapped text and drops the bar")
 	host.free()
 
 

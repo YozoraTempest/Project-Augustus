@@ -30,7 +30,8 @@ mod war;
 mod world;
 
 pub use building::{
-    BuildingDefinition, Construction, ConstructionError, ConstructionQuote, ConstructionRules,
+    BuildingDefinition, Construction, ConstructionError, ConstructionQuote, ConstructionRefund,
+    ConstructionRules,
 };
 pub(crate) use combat::ReportedSide;
 pub use combat::{
