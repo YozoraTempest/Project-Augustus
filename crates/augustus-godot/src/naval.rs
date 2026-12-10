@@ -88,6 +88,8 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         row.set("position", position(fleet.province));
         row.set("location", world.province_name(fleet.province).as_str());
         row.set("in_port", state.port_sea(fleet.province).is_some());
+        row.set("engaged", state.fleet_engaged(id));
+        row.set("retreating", fleet.retreating);
         let mut ships = Array::<VarDictionary>::new();
         let mut counts = [0i64; 4];
         for (&ship_id, model) in &fleet.ships {
@@ -96,6 +98,9 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
             ship.set("name", world.display_name(model).as_str());
             let kind = state.ship_definition(model).unwrap().kind;
             ship.set("kind", kind.id());
+            let condition = fleet.ship_condition(ship_id);
+            ship.set("hull", i64::from(condition.hull));
+            ship.set("morale", i64::from(condition.morale));
             counts[ShipKind::ALL.iter().position(|&item| item == kind).unwrap()] += 1;
             ships.push(&ship);
         }
@@ -114,6 +119,35 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
             );
         }
         rows.push(&row);
+    }
+    rows
+}
+
+pub(crate) fn strait_blockades(world: &OpeningWorld, player: &str) -> Array<VarDictionary> {
+    let state = world.state();
+    let mut rows = Array::new();
+    let sight = state.player_visibility();
+    for (from, to, sea) in state.straits() {
+        if [from, to, sea]
+            .into_iter()
+            .all(|id| sight.get(id as usize).copied() != Some(2))
+            || !state.strait_blockaded(player, from, to)
+        {
+            continue;
+        }
+        let point = |id| {
+            world
+                .map()
+                .province_anchor(id)
+                .map(|[x, y]| Vector2::new(x as f32 + 0.5, y as f32 + 0.5))
+        };
+        if let Some((a, b)) = point(from).zip(point(to)) {
+            let mut row = VarDictionary::new();
+            row.set("from", a);
+            row.set("to", b);
+            row.set("sea", i64::from(sea));
+            rows.push(&row);
+        }
     }
     rows
 }

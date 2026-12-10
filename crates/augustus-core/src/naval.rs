@@ -2,7 +2,7 @@
 
 use crate::{Money, TimedTask};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,6 +35,8 @@ pub struct ShipDefinition {
     pub sailors: u32,
     pub speed: Money,
     pub annual_maintenance: Money,
+    pub hull: u32,
+    pub cannons: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -43,6 +45,9 @@ pub struct NavalRules {
     pub ports: BTreeMap<u32, u32>,
     pub port_anchors: BTreeMap<u32, [u32; 2]>,
     pub sea_edges: BTreeMap<u32, BTreeMap<u32, u32>>,
+    pub straits: BTreeMap<u32, BTreeMap<u32, u32>>,
+    pub inland_seas: BTreeSet<u32>,
+    pub galley_inland_bonus: Money,
     pub sailors_per_development: u32,
     pub recovery_months: u32,
     pub min_monthly_sailors: u32,
@@ -56,6 +61,31 @@ pub struct Fleet {
     pub province: u32,
     pub ships: BTreeMap<u32, String>,
     pub movement: Option<Voyage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub condition: BTreeMap<u32, ShipCondition>,
+    #[serde(default)]
+    pub retreating: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShipCondition {
+    pub hull: u32,
+    pub morale: u32,
+}
+
+impl Default for ShipCondition {
+    fn default() -> Self {
+        Self {
+            hull: 1000,
+            morale: 1000,
+        }
+    }
+}
+
+impl Fleet {
+    pub fn ship_condition(&self, id: u32) -> ShipCondition {
+        self.condition.get(&id).copied().unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +139,8 @@ pub enum NavalError {
     Route,
     #[error("Fleets must be stationary and in the same location to regroup")]
     Stationary,
+    #[error("Fleet is engaged in battle or retreating")]
+    Engaged,
     #[error("Select some, but not all, ships in the fleet")]
     Split,
     #[error("The port has another country's shipbuilding queue")]
@@ -129,6 +161,7 @@ impl NavalError {
             Self::Fleet => "naval.unknown_fleet",
             Self::Route => "naval.no_route",
             Self::Stationary => "naval.regroup_location",
+            Self::Engaged => "naval.engaged",
             Self::Split => "naval.split",
             Self::Queue => "naval.foreign_queue",
             Self::Limit => "naval.limit",

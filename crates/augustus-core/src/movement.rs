@@ -90,6 +90,8 @@ pub enum MovementError {
     NoRoute,
     #[error("enemy fort zone of control blocks the route")]
     FortZone,
+    #[error("enemy fleet blocks the strait")]
+    StraitBlockade,
     #[error("arrival date is outside the game calendar")]
     DateOutOfRange,
     #[error("army is engaged in battle")]
@@ -120,6 +122,7 @@ impl MovementError {
             Self::NoAccess => "movement.no_access",
             Self::NoRoute => "movement.no_route",
             Self::FortZone => "movement.fort_zone",
+            Self::StraitBlockade => "movement.strait_blockade",
             Self::DateOutOfRange => "movement.date_out_of_range",
             Self::InBattle => "movement.in_battle",
             Self::Retreating => "movement.retreating",

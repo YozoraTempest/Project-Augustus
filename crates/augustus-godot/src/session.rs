@@ -3096,6 +3096,14 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_strait_blockades(&self) -> Array<VarDictionary> {
+        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
+            return Array::new();
+        };
+        crate::naval::strait_blockades(world, player)
+    }
+
+    #[func]
     fn get_sailors(&self) -> VarDictionary {
         let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
             return VarDictionary::new();

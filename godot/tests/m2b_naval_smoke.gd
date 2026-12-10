@@ -30,16 +30,21 @@ func run(tree: SceneTree) -> Array[String]:
 func _prepare(directory: String) -> Error:
 	var assets := AugustusAssetBridge.new()
 	var paths := {
-		"map/definition.csv": "\n3;0;0;255;Channel;x\n4;255;255;0;Ocean;x\n",
-		"map/default.map": "\nsea_starts = { 3 4 }\n",
+		"map/definition.csv": "\n3;0;0;255;Channel;x\n4;255;255;0;Ocean;x\n5;255;0;255;East bank;x\n",
+		"map/default.map": "\nsea_starts = { 3 4 }\nadjacencies = \"adjacencies.csv\"\n",
+		"map/adjacencies.csv": "From;To;Type;Through;start_x;start_y;stop_x;stop_y;Comment\n1;5;sea;3;-1;-1;-1;-1;Channel strait\n",
+		"common/country_tags/00_m15.txt": '\nENG = "countries/Acceptance.txt"\n',
+		"history/countries/ENG - Acceptance.txt": "capital = 5\ntechnology_group = western\n",
+		"history/provinces/5 - East bank.txt": "owner = ENG\ncontroller = ENG\nbase_tax = 3\nbase_production = 3\nbase_manpower = 3\ntrade_goods = grain\n",
 		"common/technologies/dip.txt": "\ntechnology = { year = 1444 enable = fixture_heavy }\n",
-		"common/defines.lua": "\nLIGHT_SHIP_COST = 6,\nLIGHT_SHIP_TIME = 4,\nLIGHT_SHIP_MAINT_FACTOR = 0.1,\nHEAVY_SHIP_COST = 10,\nHEAVY_SHIP_TIME = 5,\nHEAVY_SHIP_MAINT_FACTOR = 0.1,\nMAX_SAILORS = 10,\nMIN_MONTHLY_SAILORS = 5,\nSAILOR_MAINTAINANCE = 0.02,\nNAVAL_TECH_MAINTENANCE_IMPACT = 0.02,\n",
+		"common/defines.lua": "\nLIGHT_SHIP_COST = 6,\nLIGHT_SHIP_TIME = 4,\nLIGHT_SHIP_MAINT_FACTOR = 0.1,\nHEAVY_SHIP_COST = 10,\nHEAVY_SHIP_TIME = 5,\nHEAVY_SHIP_MAINT_FACTOR = 0.1,\nMAX_SAILORS = 10,\nMIN_MONTHLY_SAILORS = 5,\nSAILOR_MAINTAINANCE = 0.02,\nNAVAL_TECH_MAINTENANCE_IMPACT = 0.02,\nGALLEY_BONUS_INLAND_SEA = 1.0,\n",
 	}
 	for path: String in paths:
 		var name := directory.path_join(path)
 		var text: String = assets.read_content_text(directory, path) + str(paths[path])
-		if path.ends_with("default.map"): text = text.replace("max_provinces = 3", "max_provinces = 5")
+		if path.ends_with("default.map"): text = text.replace("max_provinces = 3", "max_provinces = 6")
 		if path.ends_with("dip.txt"): text = text.replace("year = 1444 }", "year = 1444 enable = fixture_light }")
+		if path.ends_with("defines.lua"): text = text.replace("STARTING_ARMY_SIZE = 0", "STARTING_ARMY_SIZE = 1")
 		var handle := FileAccess.open(name, FileAccess.WRITE)
 		if handle == null: return FileAccess.get_open_error()
 		handle.store_string(text)
@@ -55,7 +60,7 @@ func _prepare(directory: String) -> Error:
 		var path := directory.path_join("common/units/fixture_%s.txt" % kind)
 		handle = FileAccess.open(path, FileAccess.WRITE)
 		if handle == null: return FileAccess.get_open_error()
-		handle.store_string("type = %s_ship\nsail_speed = 4\nsailors = 50\n" % kind)
+		handle.store_string("type = %s_ship\nsail_speed = 4\nsailors = 50\nhull_size = 10\nbase_cannons = 10\n" % kind)
 		handle.close()
 	# Strip order is ocean → channel → port → inland on the map.
 	var map := directory.path_join("map/provinces.bmp")
@@ -63,7 +68,7 @@ func _prepare(directory: String) -> Error:
 	var colors := [Color.YELLOW, Color.BLUE, Color.RED, Color(0, 1, 0)]
 	for y in range(4):
 		for x in range(8):
-			var color: Color = colors[y]
+			var color: Color = Color.MAGENTA if y == 0 and x >= 6 else colors[y]
 			var offset := 54 + y * 24 + x * 3
 			pixels[offset] = color.b8
 			pixels[offset + 1] = color.g8
@@ -167,7 +172,58 @@ func _check(tree: SceneTree, game: Node, directory: String) -> Array[String]:
 	session.advance_days(4, PackedStringArray())
 	if not back.ok or session.get_fleets()[0].province != 1:
 		failures.append("Fleet could not return to port")
+	var strait_failure := await _blockade_order(tree, game)
+	if not strait_failure.is_empty(): failures.append(strait_failure)
 	return failures
+
+
+func _blockade_order(tree: SceneTree, game: Node) -> String:
+	var session: AugustusSession = game.session
+	session.exec_console_line("tag ENG")
+	session.exec_console_line("cash 200 ENG")
+	var order: Dictionary = await game.dispatch_command("build_ship", {"province_id": 5, "kind": "light"})
+	if not order.ok: return "Enemy ship order failed: %s" % [order]
+	session.advance_days(4, PackedStringArray())
+	var enemy: int = session.get_fleets()[0].id
+	order = await game.dispatch_command("move_fleet", {"fleet_id": enemy, "destination": 3})
+	if not order.ok: return "Enemy ship could not reach the channel: %s" % [order]
+	session.advance_days(4, PackedStringArray())
+	session.exec_console_line("tag FRA")
+	session.exec_console_line("war FRA ENG")
+	await tree.process_frame
+	var map := (load("res://scenes/map/province_map_view.tscn") as PackedScene).instantiate() as ProvinceMapView
+	tree.root.add_child(map)
+	map.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	map.show_map(session, game.renderer)
+	map.enable_fleet_markers()
+	await tree.process_frame
+	var army := 0
+	for marker: Dictionary in session.get_army_markers():
+		if marker.can_command:
+			army = marker.id
+			break
+	if army == 0 or map.fleet_markers._strait_blockades.size() != 1:
+		var rows: Array = map.fleet_markers._strait_blockades
+		map.free()
+		return "Expected one blockade painted at the channel, got %s (army %s)" % [rows, army]
+	var messages: Array[String] = []
+	var failed := func(message: String) -> void: messages.append(message)
+	game.army_move_failed.connect(failed)
+	map.movement_requested.connect(game.move_armies)
+	map._set_army_selection(PackedInt64Array([army]))
+	map.request_move_at(Vector2i(session.get_province_position(5)))
+	for frame in 240:
+		if not messages.is_empty(): break
+		await tree.process_frame
+	game.army_move_failed.disconnect(failed)
+	if messages.is_empty() or not messages[0].contains("海峡"):
+		map.free()
+		return "Map order did not report the Core blockade rejection: %s" % [messages]
+	session.exec_console_line("peace FRA ENG")
+	map.refresh_fleets()
+	var ended: bool = map.fleet_markers._strait_blockades.is_empty()
+	map.free()
+	return "" if ended else "The blockade remained on the map after peace"
 
 
 func _map_order(tree: SceneTree, game: Node, original: String, fleet: int) -> String:

@@ -110,12 +110,15 @@ func present(id: int, fleets: Dictionary) -> void:
 		if key != id and fleets[key].province == _fleet.province:
 			_others.append(key)
 	var stationary := not _fleet.has("next")
-	var can_merge := stationary and _merge_target(fleets) > 0
-	if _split_button != null: _split_button.disabled = not stationary or _fleet.ships.size() < 2
+	var can_regroup: bool = stationary and not _fleet.engaged and not _fleet.retreating
+	var can_merge := can_regroup and _merge_target(fleets) > 0
+	if _split_button != null: _split_button.disabled = not can_regroup or _fleet.ships.size() < 2
 	if _merge_button != null: _merge_button.disabled = not can_merge
 	if _cycle_button != null: _cycle_button.disabled = _others.is_empty()
 	var name := "舰队 %d" % id
 	var position_text: String = "%s → %s" % [_fleet.location, _fleet.destination] if not stationary else _fleet.location
+	if _fleet.engaged: position_text += " · 海战"
+	if _fleet.retreating: position_text += " · 撤退"
 	if _ui != null:
 		UiRuntime.set_window_shown(_panel, true)
 		UiRuntime.set_window_shown(_header, true)
@@ -136,19 +139,26 @@ func present(id: int, fleets: Dictionary) -> void:
 		for index in _labels.size():
 			var label := _labels[index]
 			label.visible = index < _fleet.ships.size()
-			if label.visible: label.text = _fleet.ships[index].name
+			if label.visible:
+				label.text = _fleet.ships[index].name
+				label.tooltip_text = _ship_condition(_fleet.ships[index])
 
 func _bind_ship(row: Control, ship: Dictionary, is_new: bool) -> void:
 	if is_new: row.custom_minimum_size.y = row.size.y
 	_ui.view.set_text_in_any(row, ["subunit_name"], ship.name)
+	row.tooltip_text = _ship_condition(ship)
 	var icon := _ui.view.get_control_in(row, "icon_type") as TextureRect
 	if icon != null:
 		icon.texture = _ui.font_cache.inline_icon(str(icon.get_meta("eu4_sprite", "")), ICONS[KINDS.find(ship.kind)])
 
 func _merge_target(fleets: Dictionary) -> int:
 	for id in _others:
-		if fleets.has(id) and not fleets[id].has("next"): return id
+		if fleets.has(id) and not fleets[id].has("next") and not fleets[id].engaged and not fleets[id].retreating: return id
 	return 0
+
+
+func _ship_condition(ship: Dictionary) -> String:
+	return "船体 %.1f%% · 士气 %.1f%%" % [float(ship.hull) / 10.0, float(ship.morale) / 10.0]
 
 func _cycle() -> void:
 	if not _others.is_empty():

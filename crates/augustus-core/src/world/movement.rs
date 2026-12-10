@@ -131,7 +131,8 @@ impl World {
             .flat_map(BTreeMap::keys)
             .copied()
             .filter(move |&id| {
-                self.provinces[&id].controller.as_deref() == controller
+                self.strait_sea(province, id).is_none()
+                    && self.provinces[&id].controller.as_deref() == controller
                     && self.hostile_fort(country, id)
             })
     }
@@ -184,13 +185,31 @@ impl World {
         })
     }
 
+    fn land_step(
+        &self,
+        country: &str,
+        at: LandPosition,
+        to: u32,
+        bypass_fort: bool,
+    ) -> Result<LandPosition, MovementError> {
+        if self.strait_blockaded(country, at.province, to) {
+            return Err(MovementError::StraitBlockade);
+        }
+        self.fort_step(country, at, to, bypass_fort)
+            .ok_or(MovementError::FortZone)
+    }
+
     fn route_step(
         &self,
         country: &str,
         at: LandPosition,
         to: u32,
         bypass: bool,
+        ignore_blockade: bool,
     ) -> Option<LandPosition> {
+        if !ignore_blockade && self.strait_blockaded(country, at.province, to) {
+            return None;
+        }
         self.fort_step(country, at, to, bypass).map(|next| {
             // Free provinces have identical onward options regardless of approach.
             if next.return_to.is_none() && (bypass || !self.in_hostile_zone(country, to)) {
@@ -279,8 +298,7 @@ impl World {
             ) {
                 return Err(MovementError::NoAccess);
             }
-            self.fort_step(&army.country, at, to, army.exiled || army.retreating)
-                .ok_or(MovementError::FortZone)
+            self.land_step(&army.country, at, to, army.exiled || army.retreating)
         } else {
             Ok(at)
         }
@@ -311,7 +329,7 @@ impl World {
         } else if !self.may_transit(country, destination, transit) {
             return Err(MovementError::NoAccess);
         }
-        let search = |bypass| {
+        let search = |bypass, ignore_blockade| {
             find_land_goal(
                 request.position,
                 |at| {
@@ -323,17 +341,20 @@ impl World {
                                 && self.may_transit(country, **next, transit)
                         })
                         .filter_map(move |(&next, &distance)| {
-                            self.route_step(country, at, next, bypass).map(|next| {
-                                (next, u64::from(MilitaryRules::travel_days(distance, speed)))
-                            })
+                            self.route_step(country, at, next, bypass, ignore_blockade)
+                                .map(|next| {
+                                    (next, u64::from(MilitaryRules::travel_days(distance, speed)))
+                                })
                         })
                 },
                 |at| at.province == destination,
             )
         };
         let bypass = request.exiled || request.retreating;
-        let Some((mut target, predecessors)) = search(bypass) else {
-            return Err(if !bypass && search(true).is_some() {
+        let Some((mut target, predecessors)) = search(bypass, false) else {
+            return Err(if search(bypass, true).is_some() {
+                MovementError::StraitBlockade
+            } else if !bypass && search(true, false).is_some() {
                 MovementError::FortZone
             } else {
                 MovementError::NoRoute
@@ -413,9 +434,7 @@ impl World {
             if !self.may_transit(country, leg.to, transit) {
                 return Err(MovementError::NoAccess);
             }
-            position = self
-                .fort_step(country, position, leg.to, army.exiled)
-                .ok_or(MovementError::FortZone)?;
+            position = self.land_step(country, position, leg.to, army.exiled)?;
         }
         let extension = self.land_route(
             country,
@@ -523,10 +542,11 @@ impl World {
                 .and_then(|province| province.owner.as_deref())
                 == Some(country.as_str());
         // 流放返回可以穿过停战后不能进入的土地，抵达本国省份后清除流放。
-        let next_position =
-            self.fort_step(&country, LandPosition::from(army), to, exiled || retreating);
+        let next_position = self
+            .land_step(&country, LandPosition::from(army), to, exiled || retreating)
+            .ok();
         if exiled {
-            if !self.is_active_land(to) {
+            if next_position.is_none() || !self.is_active_land(to) {
                 self.clear_movement(id, false);
                 return true;
             }
@@ -827,7 +847,7 @@ impl World {
                     !blocked.contains(*next) && self.may_transit(country, **next, transit)
                 })
                 .filter_map(move |(&next, &distance)| {
-                    self.route_step(country, at, next, false)
+                    self.route_step(country, at, next, false, false)
                         .map(|next| (next, MilitaryRules::travel_days(distance, speed)))
                 })
         }) {

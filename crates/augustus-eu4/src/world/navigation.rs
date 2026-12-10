@@ -11,10 +11,22 @@ pub(super) fn connections(
     provinces: &BTreeMap<u32, Province>,
 ) -> Vec<LandConnection> {
     let width = map.summary().width;
-    map.adjacent_pairs()
+    let mut edges = map.adjacent_pairs().clone();
+    edges.extend(map.sea_crossings().iter().filter_map(|(banks, through)| {
+        provinces
+            .get(through)
+            .is_some_and(|p| p.kind == ProvinceKind::Sea)
+            .then_some(*banks)
+    }));
+    edges
         .iter()
         .filter(|(from, to)| {
-            provinces[from].kind == ProvinceKind::Land && provinces[to].kind == ProvinceKind::Land
+            [from, to].into_iter().all(|id| {
+                provinces
+                    .get(id)
+                    .is_some_and(|p| p.kind == ProvinceKind::Land)
+                    && map.province_anchor(*id).is_some()
+            })
         })
         .map(|&(from, to)| {
             let [ax, ay] = map.province_anchor(from).expect("相邻省份存在于位图");

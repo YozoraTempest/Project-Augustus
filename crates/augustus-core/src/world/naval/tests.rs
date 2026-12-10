@@ -43,6 +43,8 @@ fn opening_with_extra_countries(extra: u32) -> World {
                     sailors: 50,
                     speed: Money::from(4),
                     annual_maintenance: Money::from(12),
+                    hull: 10,
+                    cannons: 10,
                 },
             )
         })
@@ -95,6 +97,255 @@ fn save(world: &World, simulation: &Simulation) -> SaveEnvelope {
         debug_tainted: false,
         game: SavedGame::capture(world, simulation, "AAA"),
     }
+}
+
+fn station_fleet(world: &mut World, id: u32, tag: &str, at: u32, kind: ShipKind) {
+    world.naval.last_id = world.naval.last_id.max(id);
+    world.naval.fleets.insert(
+        id,
+        Fleet {
+            country: tag.into(),
+            province: at,
+            movement: None,
+            ships: BTreeMap::from([(id, kind.id().to_owned())]),
+            condition: BTreeMap::new(),
+            retreating: false,
+        },
+    );
+}
+
+fn strait_front(world: &mut World) {
+    world.land_routes = BTreeMap::from([
+        (1, BTreeMap::from([(2, 20)])),
+        (2, BTreeMap::from([(1, 20), (3, 20)])),
+        (3, BTreeMap::from([(2, 20)])),
+    ])
+    .into();
+    world.naval_rules.straits =
+        BTreeMap::from([(2, BTreeMap::from([(3, 6)])), (3, BTreeMap::from([(2, 6)]))]);
+    world.set_province_controller(2, "AAA");
+    world.military.next_army_id = 2;
+    world.military.armies.insert(
+        1,
+        crate::Army {
+            id: 1,
+            country: "AAA".into(),
+            province: 1,
+            regiments: vec![crate::Regiment::fresh(crate::UnitKind::Infantry, 1_000)],
+            movement: None,
+            battle_id: None,
+            retreating: false,
+            retreat_shattered: None,
+            exiled: false,
+            retreat_previous: None,
+            retreat_return: None,
+            general: None,
+        },
+    );
+}
+
+#[test]
+fn strait_route_quote_and_crossing_follow_arrival_with_both_banks_exception() {
+    let mut world = opening();
+    world.force_war("AAA", "BBB", date()).unwrap();
+    strait_front(&mut world);
+    station_fleet(&mut world, 1, "BBB", 8, ShipKind::Light);
+    let movement = world.quote_movement("AAA", 1, 3, date()).unwrap();
+    world
+        .execute(
+            Command::MoveArmy {
+                country: "AAA".into(),
+                army_id: 1,
+                destination: 3,
+            },
+            date(),
+        )
+        .unwrap();
+    let mut simulation = Simulation::new(date());
+    let first = movement.legs()[0].arrives_on;
+    simulation.advance_days(&mut world, date().days_until(first) as u32, None);
+    assert_eq!(world.armies()[&1].province, 2);
+    let last = movement.arrives_on();
+    simulation.advance_days(&mut world, first.days_until(last) as u32 - 1, None);
+    let before_crossing = simulation.clock().date();
+    world.naval.fleets.get_mut(&1).unwrap().province = 6;
+    assert!(world.strait_blockaded("AAA", 2, 3));
+    assert!(world.strait_blockaded("AAA", 3, 2));
+    assert!(matches!(
+        world.quote_movement("AAA", 1, 3, before_crossing),
+        Err(crate::MovementError::StraitBlockade)
+    ));
+    assert!(
+        !world.land_travel_batch("AAA", &[(2.into(), Money::ONE)], &BTreeSet::new(),)[0]
+            .contains_key(&3)
+    );
+    simulation.advance_days(&mut world, 1, None);
+    assert_eq!(world.armies()[&1].province, 2);
+    assert!(world.armies()[&1].movement.is_none());
+
+    world.set_province_controller(3, "AAA");
+    assert!(!world.strait_blockaded("AAA", 2, 3));
+    assert!(world.quote_movement("AAA", 1, 3, last).is_ok());
+    assert!(
+        world.land_travel_batch("AAA", &[(2.into(), Money::ONE)], &BTreeSet::new(),)[0]
+            .contains_key(&3)
+    );
+    world.set_province_controller(3, "BBB");
+    world
+        .execute(
+            Command::MoveFleet {
+                country: "BBB".into(),
+                fleet: 1,
+                destination: 8,
+            },
+            last,
+        )
+        .unwrap();
+    assert!(world.strait_blockaded("AAA", 2, 3));
+    simulation.advance_days(&mut world, 16, None);
+    assert_eq!(world.fleets()[&1].province, 8);
+    assert!(!world.strait_blockaded("AAA", 2, 3));
+    assert!(
+        world
+            .quote_movement("AAA", 1, 3, simulation.clock().date())
+            .is_ok()
+    );
+}
+
+#[test]
+fn combat_uses_live_hostility_and_model_data_and_resumes_through_retreat() {
+    let mut content = opening_with_extra_countries(1);
+    content.naval_rules.inland_seas.insert(6);
+    content.naval_rules.galley_inland_bonus = Money::ONE;
+    let mut world = content.clone();
+    station_fleet(&mut world, 1, "AAA", 6, ShipKind::Galley);
+    station_fleet(&mut world, 2, "BBB", 6, ShipKind::Light);
+    station_fleet(&mut world, 3, "T00", 6, ShipKind::Transport);
+    world.diplomacy.add_alliance("AAA", "T00");
+    world.advance_navy(date());
+    assert!(!world.naval_battle_at(6));
+    assert!(
+        world
+            .fleets()
+            .values()
+            .all(|fleet| fleet.condition.is_empty())
+    );
+    world.force_war("AAA", "BBB", date()).unwrap();
+    let mut sim = Simulation::new(date());
+    sim.advance_days(&mut world, 1, None);
+    assert!(world.naval_battle_at(6));
+    assert_eq!(world.fleets()[&1].ship_condition(1).hull, 950);
+    assert_eq!(world.fleets()[&2].ship_condition(2).hull, 900);
+    assert!(world.fleets()[&3].condition.is_empty());
+    assert_eq!(
+        world.execute(sail(1, 1), sim.clock().date()),
+        Err(E::Engaged.into())
+    );
+
+    let bytes = SaveCodec::encode_json(&save(&world, &sim)).unwrap();
+    let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    for fleet in legacy["game"]["naval"]["fleets"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        let fields = fleet.as_object_mut().unwrap();
+        fields.remove("retreating");
+        fields.remove("condition");
+    }
+    let old = SaveCodec::decode_json(&serde_json::to_vec(&legacy).unwrap())
+        .unwrap()
+        .game
+        .restore(&content)
+        .unwrap();
+    assert!(
+        old.world
+            .fleets()
+            .values()
+            .all(|fleet| fleet.condition.is_empty() && !fleet.retreating)
+    );
+    let restored = SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&content)
+        .unwrap();
+    let (mut branch, mut branch_sim) = (restored.world, restored.simulation);
+    for (world, sim) in [(&mut world, &mut sim), (&mut branch, &mut branch_sim)] {
+        sim.advance_days(world, 5, None);
+        assert!(world.fleets()[&2].retreating);
+        assert!(world.fleets()[&2].movement.is_some());
+        assert!(!world.naval_battle_at(6));
+        sim.advance_days(world, 18, None);
+        assert_eq!(world.fleets()[&2].province, 2);
+        assert!(!world.fleets()[&2].retreating);
+    }
+    assert_eq!(
+        SaveCodec::encode_json(&save(&world, &sim)).unwrap(),
+        SaveCodec::encode_json(&save(&branch, &branch_sim)).unwrap()
+    );
+}
+
+#[test]
+fn separate_peace_drops_only_the_participants_that_left() {
+    let mut world = opening_with_extra_countries(1);
+    world.transfer_debug_province(5, "T00", true, date());
+    let other = world.force_war("BBB", "T00", date()).unwrap();
+    let war_id = world.force_war("AAA", "BBB", date()).unwrap();
+    world.war_state.add_participant(
+        war_id,
+        crate::WarSide::Defender,
+        "T00".into(),
+        crate::WarParticipant {
+            role: crate::WarRole::Ally,
+            joined_on: date(),
+            overlord: None,
+        },
+    );
+    for (id, tag) in [(1, "AAA"), (2, "BBB"), (3, "T00")] {
+        station_fleet(&mut world, id, tag, 6, ShipKind::Light);
+    }
+    assert!(world.fleet_engaged(3));
+    world
+        .execute(
+            Command::NegotiatePeace {
+                war_id,
+                proposer: "AAA".into(),
+                target: "T00".into(),
+                offer: false,
+                provinces: vec![],
+                ducats_loans: 0,
+                annul_alliances: vec![],
+                return_cores: vec![],
+            },
+            date(),
+        )
+        .unwrap();
+    assert!(!world.at_war("AAA", "T00"));
+    assert_eq!(world.war_between("BBB", "T00").unwrap().id(), other);
+    assert!(world.fleet_engaged(3));
+    world.advance_navy(date());
+    assert_eq!(world.fleets()[&1].ship_condition(1).hull, 950);
+    assert_eq!(world.fleets()[&2].ship_condition(2).hull, 900);
+    assert_eq!(world.fleets()[&3].ship_condition(3).hull, 1000);
+}
+
+#[test]
+fn ordinary_ai_sails_to_block_a_strait_but_avoids_an_enemy_fleet() {
+    let mut world = opening();
+    world.force_war("AAA", "BBB", date()).unwrap();
+    strait_front(&mut world);
+    station_fleet(&mut world, 1, "BBB", 2, ShipKind::Light);
+    station_fleet(&mut world, 2, "AAA", 6, ShipKind::Light);
+    world.direct_naval_ai(&["AAA"], date());
+    assert_eq!(world.fleets()[&1].movement.as_ref().unwrap().path, [8]);
+    world.naval.fleets.remove(&2);
+    let mut sim = Simulation::new(date());
+    sim.advance_days(&mut world, 1, None);
+    world.direct_naval_ai(&["AAA"], sim.clock().date());
+    assert_eq!(world.fleets()[&1].movement.as_ref().unwrap().path, [6]);
+    sim.advance_days(&mut world, 16, None);
+    assert_eq!(world.fleets()[&1].province, 6);
+    assert!(world.strait_blockaded("AAA", 2, 3));
 }
 
 #[test]

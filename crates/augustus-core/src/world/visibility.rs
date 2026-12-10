@@ -387,7 +387,12 @@ impl World {
             &mut next,
             fog.memory.get(tag),
             fog.map.discoveries_for(tag, group),
-            territory.chain(arms),
+            territory.chain(arms).chain(
+                self.fleets()
+                    .values()
+                    .filter(|fleet| providers.contains(fleet.country.as_str()))
+                    .map(|fleet| fleet.province),
+            ),
         );
         next
     }
@@ -522,6 +527,11 @@ impl World {
                     .contains(army.country.as_str())
                     .then_some(army.province)
             })
+            .chain(self.naval.fleets.values().filter_map(|fleet| {
+                providers
+                    .contains(fleet.country.as_str())
+                    .then_some(fleet.province)
+            }))
             .collect();
         if fog.territory.is_some()
             && army_provinces == fog.army_provinces

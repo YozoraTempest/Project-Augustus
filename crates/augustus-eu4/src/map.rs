@@ -59,7 +59,7 @@ pub struct ProvinceMap {
     ink_straits: lettering::InkStraits,
     ink_cache: std::sync::Mutex<BTreeMap<InkCacheKey, InkPath>>,
     nearby: Vec<(u32, u32, i32)>,
-    sea_crossings: BTreeSet<(u32, u32)>,
+    sea_crossings: BTreeMap<(u32, u32), u32>,
     pub(crate) regions: regions::LabelRegions,
     anchors: BTreeMap<u32, [u32; 2]>,
     land_contacts: BTreeSet<(u32, u32)>,
@@ -108,7 +108,7 @@ impl ProvinceMap {
         let sea_crossings = if let Some(path) = &config.adjacencies {
             adjacency::apply_crossings(&mut neighbors, &content.read(path)?)?
         } else {
-            BTreeSet::new()
+            BTreeMap::new()
         };
 
         Ok(Self {
@@ -181,7 +181,11 @@ impl ProvinceMap {
 
     /// 指定省份是原版海峡通道任一端时返回 true。
     pub fn has_strait(&self, id: u32) -> bool {
-        self.sea_crossings.iter().any(|&(a, b)| a == id || b == id)
+        self.sea_crossings.keys().any(|&(a, b)| a == id || b == id)
+    }
+
+    pub fn sea_crossings(&self) -> &BTreeMap<(u32, u32), u32> {
+        &self.sea_crossings
     }
 
     /// 按像素坐标查询省份：左上角为 (0, 0)，向右、向下递增。

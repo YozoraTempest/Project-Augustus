@@ -31,6 +31,17 @@ pub(super) fn load(
     for &id in map.mapped_province_ids().iter().filter(|&&id| sea(id)) {
         rules.sea_edges.insert(id, BTreeMap::new());
     }
+    for (&(from, to), &through) in map.sea_crossings() {
+        if land(from)
+            && land(to)
+            && rules.sea_edges.contains_key(&through)
+            && map.province_anchor(from).is_some()
+            && map.province_anchor(to).is_some()
+        {
+            rules.straits.entry(from).or_default().insert(to, through);
+            rules.straits.entry(to).or_default().insert(from, through);
+        }
+    }
     let mut coasts = BTreeMap::<u32, Vec<u32>>::new();
     for &(a, b) in map.adjacent_pairs() {
         match (sea(a), sea(b)) {
@@ -119,6 +130,8 @@ pub(super) fn load(
             let days = define(&text, &defines.path, &format!("{prefix}_TIME"))?;
             let upkeep: Money = define(&text, &defines.path, &format!("{prefix}_MAINT_FACTOR"))?;
             let speed = field_value(&fields, &unit.path, "sail_speed")?;
+            let hull = field_value::<u32>(&fields, &unit.path, "hull_size")?.max(1);
+            let cannons = field_value::<u32>(&fields, &unit.path, "base_cannons")?;
             let sailors = if fields.contains_key("sailors") {
                 field_value(&fields, &unit.path, "sailors")?
             } else {
@@ -145,10 +158,13 @@ pub(super) fn load(
                     speed,
                     sailors,
                     annual_maintenance: cost * upkeep,
+                    hull,
+                    cannons,
                 });
         }
     }
     if !rules.ships.is_empty() {
+        rules.galley_inland_bonus = define(&text, &defines.path, "GALLEY_BONUS_INLAND_SEA")?;
         let years: u32 = define(&text, &defines.path, "MAX_SAILORS")?;
         rules.recovery_months = years.saturating_mul(12);
         rules.min_monthly_sailors = define(&text, &defines.path, "MIN_MONTHLY_SAILORS")?;

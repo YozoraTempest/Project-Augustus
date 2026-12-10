@@ -77,6 +77,7 @@ pub struct ScenarioGeography {
     province_view: province_view::Catalog,
     colonial_goods: colonial_goods::Catalog,
     river_edges: BTreeSet<(u32, u32)>,
+    inland_seas: BTreeSet<u32>,
     terrain_names: BTreeMap<u32, String>,
     map: ProvinceMap,
     timeline: history::PoliticalTimeline,
@@ -287,6 +288,7 @@ impl OpeningWorld {
                 province_view: province_view::Catalog::load(&content, stack, attributes)?,
                 colonial_goods: colonial_goods::Catalog::load(&content, &map)?,
                 river_edges: std::mem::take(&mut layers.river_edges),
+                inland_seas: std::mem::take(&mut layers.inland_seas),
                 terrain_names: std::mem::take(&mut layers.names),
                 map,
                 provinces,
@@ -444,7 +446,8 @@ impl OpeningWorld {
             &national_ideas,
             &religions.income,
         )?;
-        let naval_rules = naval::load(&content, map, &provinces)?;
+        let mut naval_rules = naval::load(&content, map, &provinces)?;
+        naval_rules.inland_seas.clone_from(&geography.inland_seas);
         let connections = navigation::connections(map, &provinces);
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),

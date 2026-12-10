@@ -35,6 +35,7 @@ pub(super) fn run_day_reference(
     }
     // 月初先结算上月收支，再完成当天建设，避免新项目影响上月账目。
     world.complete_constructions(date, sink.as_deref_mut());
+    world.advance_navy(date);
     // 先抵达再结算补给，当天完成的招募不计入这次损耗。
     world.complete_movements(date, sink.as_deref_mut());
     if date.day() == 1 {
@@ -46,7 +47,6 @@ pub(super) fn run_day_reference(
         world.reinforce_garrisons();
     }
     world.complete_recruitments(date, sink.as_deref_mut());
-    world.advance_navy(date);
     // 行军、损耗和招募落地后，同一日期只结算一次。
     world.resolve_battles(date, sink.as_deref_mut());
     // 交战结算之后才推进占领：撤退离开的军队不再计进度，当天仍在进行的战斗也不会完成占领。

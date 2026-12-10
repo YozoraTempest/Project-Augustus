@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::{Error, content::ContentFile};
 
@@ -27,8 +27,8 @@ pub(super) fn calculate(pixels: &[u32], width: u32) -> BTreeSet<(u32, u32)> {
 pub(super) fn apply_crossings(
     pairs: &mut BTreeSet<(u32, u32)>,
     file: &ContentFile,
-) -> Result<BTreeSet<(u32, u32)>, Error> {
-    let mut straits = BTreeSet::new();
+) -> Result<BTreeMap<(u32, u32), u32>, Error> {
+    let mut straits = BTreeMap::new();
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(b';')
         .flexible(true)
@@ -49,8 +49,8 @@ pub(super) fn apply_crossings(
                 pairs.remove(&(a.min(b), a.max(b)));
             }
             Some(b"sea") => {
-                if let Some((a, b)) = id(0).zip(id(1)) {
-                    straits.insert((a.min(b), a.max(b)));
+                if let Some(((a, b), through)) = id(0).zip(id(1)).zip(id(3)) {
+                    straits.insert((a.min(b), a.max(b)), through);
                 }
             }
             _ => {}

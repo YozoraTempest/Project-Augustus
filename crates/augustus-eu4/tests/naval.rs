@@ -21,6 +21,12 @@ fn eu4_ship_definitions_and_coasts_drive_real_recruitment() {
         .collect();
     assert!(ports.len() >= 4);
     assert!(world.port_sea(183).is_none()); // Paris
+    assert_eq!(opening.map().sea_crossings().get(&(6, 12)), Some(&1258));
+    assert_eq!(world.strait_sea(12, 6), Some(1258));
+    assert!(world.land_neighbors(6).unwrap().contains_key(&12));
+    assert!(world.inland_sea(1355)); // explicit terrain_override in terrain.txt
+    let galley = world.ship_definition("galley").unwrap();
+    assert_eq!((galley.hull, galley.cannons), (8, 12));
     let models = ShipKind::ALL.map(|kind| {
         let def = world.ship_model(country, kind).unwrap();
         (

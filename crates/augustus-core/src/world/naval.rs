@@ -6,6 +6,7 @@ use std::{
 };
 
 use super::World;
+mod combat;
 use crate::{
     Command, DirtyDomains as D, Fleet, GameDate, Money, NavalError as E, NavalRules,
     ShipDefinition, ShipKind, ShipOrder, ShipQuote, TimedTask, Voyage, naval::NavalState,
@@ -161,14 +162,32 @@ impl World {
             .get(&id)
             .filter(|fleet| fleet.country == tag)
             .ok_or(E::Fleet)
+            .and_then(|fleet| {
+                if fleet.retreating || self.fleet_engaged(id) {
+                    Err(E::Engaged)
+                } else {
+                    Ok(fleet)
+                }
+            })
     }
 
     pub fn naval_path(&self, tag: &str, source: u32, destination: u32) -> Result<Vec<u32>, E> {
+        self.naval_path_avoiding(tag, source, destination, &BTreeSet::new())
+    }
+
+    fn naval_path_avoiding(
+        &self,
+        tag: &str,
+        source: u32,
+        destination: u32,
+        avoid: &BTreeSet<u32>,
+    ) -> Result<Vec<u32>, E> {
         let from = self.port_sea(source).unwrap_or(source);
         let to = self.port_sea(destination).unwrap_or(destination);
         if source == destination
             || !self.naval_rules.sea_edges.contains_key(&from)
             || !self.naval_rules.sea_edges.contains_key(&to)
+            || avoid.contains(&to)
             || (to != destination && !self.controls_port(tag, destination))
         {
             return Err(E::Route);
@@ -195,6 +214,9 @@ impl World {
                 continue;
             }
             for (&next, &days) in &self.naval_rules.sea_edges[&current] {
+                if avoid.contains(&next) {
+                    continue;
+                }
                 let next_cost = cost + u64::from(days);
                 if best.get(&next).is_none_or(|&previous| next_cost < previous) {
                     best.insert(next, next_cost);
@@ -262,9 +284,14 @@ impl World {
                 path,
             }
         };
-        self.naval.fleets.get_mut(&id).unwrap().movement = Some(voyage);
-        self.change_log.country(D::MILITARY, tag);
+        self.start_voyage(id, voyage);
         Ok(())
+    }
+
+    fn start_voyage(&mut self, id: u32, voyage: Voyage) {
+        self.naval.fleets.get_mut(&id).unwrap().movement = Some(voyage);
+        self.change_log
+            .country(D::MILITARY, &self.naval.fleets[&id].country);
     }
 
     pub(crate) fn merge_fleets(&mut self, tag: &str, id: u32, other: u32) -> Result<(), E> {
@@ -277,8 +304,10 @@ impl World {
         {
             return Err(E::Stationary);
         }
-        let ships = self.naval.fleets.remove(&other).unwrap().ships;
-        self.naval.fleets.get_mut(&id).unwrap().ships.extend(ships);
+        let other = self.naval.fleets.remove(&other).unwrap();
+        let fleet = self.naval.fleets.get_mut(&id).unwrap();
+        fleet.ships.extend(other.ships);
+        fleet.condition.extend(other.condition);
         self.change_log.country(D::MILITARY, tag);
         Ok(())
     }
@@ -302,6 +331,16 @@ impl World {
             country: tag.to_owned(),
             province: fleet.province,
             movement: None,
+            retreating: false,
+            condition: keys
+                .iter()
+                .filter_map(|key| {
+                    fleet
+                        .condition
+                        .remove(key)
+                        .map(|condition| (*key, condition))
+                })
+                .collect(),
             ships: keys
                 .into_iter()
                 .map(|key| (key, fleet.ships.remove(&key).unwrap()))
@@ -386,6 +425,9 @@ impl World {
             })
             .collect();
         for id in arrivals {
+            if self.fleet_engaged(id) {
+                continue;
+            }
             let fleet = &self.fleets()[&id];
             let mut voyage = fleet.movement.clone().unwrap();
             let arrival = voyage.path.remove(0);
@@ -395,6 +437,9 @@ impl World {
             fleet.movement = None;
             if landed {
                 fleet.province = arrival;
+            }
+            if landed {
+                self.remember_player_arrival(&country, arrival);
             }
             if landed
                 && let Some(&next) = voyage.path.first()
@@ -431,12 +476,15 @@ impl World {
                         province: port,
                         ships: BTreeMap::from([(order.id, order.model)]),
                         movement: None,
+                        condition: BTreeMap::new(),
+                        retreating: false,
                     },
                 );
             }
             self.change_log
                 .province(D::MILITARY | D::TREASURY, port, Some(&tag));
         }
+        self.resolve_naval_combat(date);
     }
 
     pub(crate) fn direct_naval_ai(&mut self, humans: &[&str], date: GameDate) {
@@ -445,12 +493,60 @@ impl World {
         }
         let mut active = BTreeSet::new();
         let mut sail = Vec::new();
+        let mut reserved = BTreeSet::new();
         for (&id, fleet) in self.fleets() {
             active.insert(fleet.country.clone());
-            if !humans.contains(&fleet.country.as_str())
-                && fleet.movement.is_none()
-                && let Some(destination) = self.port_sea(fleet.province)
+            if humans.contains(&fleet.country.as_str())
+                || fleet.retreating
+                || self.fleet_engaged(id)
             {
+                continue;
+            }
+            if let Some(voyage) = &fleet.movement {
+                reserved.insert((fleet.country.clone(), *voyage.path.last().unwrap()));
+                continue;
+            }
+            let wars: Vec<_> = self.wars_of(&fleet.country).collect();
+            let threats = if wars.is_empty() {
+                BTreeSet::new()
+            } else {
+                self.hostile_fleet_seas(&fleet.country)
+            };
+            let mut targets = BTreeSet::new();
+            if !wars.is_empty() {
+                for (a, b, sea) in self.straits() {
+                    for bank in [a, b] {
+                        if let Some(enemy) = self.provinces[&bank].controller.as_deref()
+                            && wars.iter().any(|war| {
+                                war.binds(&fleet.country, enemy)
+                                    && !self.controls_both_strait_banks(enemy, war, a, b)
+                            })
+                        {
+                            targets.insert(sea);
+                        }
+                    }
+                }
+            }
+            if targets.contains(&fleet.province) {
+                reserved.insert((fleet.country.clone(), fleet.province));
+                continue;
+            }
+            let safe = |destination| {
+                self.naval_path(&fleet.country, fleet.province, destination)
+                    .ok()
+                    .filter(|path| path.iter().all(|sea| !threats.contains(sea)))
+            };
+            let best = targets
+                .into_iter()
+                .filter(|&sea| !reserved.contains(&(fleet.country.clone(), sea)))
+                .filter_map(|sea| safe(sea).map(|path| (path.len(), sea)))
+                .min();
+            let destination = best.map(|(_, sea)| sea).or_else(|| {
+                self.port_sea(fleet.province)
+                    .filter(|&sea| !threats.contains(&sea))
+            });
+            if let Some(destination) = destination {
+                reserved.insert((fleet.country.clone(), destination));
                 sail.push(Command::MoveFleet {
                     country: fleet.country.clone(),
                     fleet: id,
@@ -539,6 +635,12 @@ impl World {
                 || self.country(&fleet.country).is_none()
                 || !valid_location(fleet.province)
                 || fleet.ships.is_empty()
+                || fleet.condition.iter().any(|(id, condition)| {
+                    !fleet.ships.contains_key(id)
+                        || condition.hull == 0
+                        || condition.hull > 1000
+                        || condition.morale > 1000
+                })
                 || !fleet.ships.iter().all(|(&id, model)| {
                     valid_id(id) && ships.insert(id) && self.ship_definition(model).is_some()
                 })
