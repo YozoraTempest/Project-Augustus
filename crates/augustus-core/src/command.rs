@@ -53,6 +53,14 @@ pub enum Command {
         army_id: u32,
         destination: u32,
     },
+    RecruitGeneral {
+        country: String,
+    },
+    AssignGeneral {
+        country: String,
+        army_id: u32,
+        general: Option<u32>,
+    },
     StopArmy {
         country: String,
         army_id: u32,
@@ -219,6 +227,8 @@ impl Command {
             | Self::CancelRecruitment { country, .. }
             | Self::MoveArmy { country, .. }
             | Self::AppendArmyWaypoint { country, .. }
+            | Self::RecruitGeneral { country, .. }
+            | Self::AssignGeneral { country, .. }
             | Self::StopArmy { country, .. }
             | Self::RetreatArmy { country, .. }
             | Self::MergeArmies { country, .. }
@@ -279,6 +289,8 @@ pub enum CommandError {
     #[error(transparent)]
     Recruitment(#[from] RecruitmentError),
     #[error(transparent)]
+    Leader(#[from] crate::LeaderError),
+    #[error(transparent)]
     Movement(#[from] MovementError),
     #[error(transparent)]
     Organization(#[from] ArmyOrganizationError),
@@ -316,6 +328,7 @@ impl CommandError {
             Self::Politics(error) => error.error_code(),
             Self::Construction(error) => error.error_code(),
             Self::Recruitment(error) => error.error_code(),
+            Self::Leader(error) => error.error_code(),
             Self::Movement(error) => error.error_code(),
             Self::Organization(error) => error.error_code(),
             Self::War(error) => error.error_code(),
@@ -452,6 +465,18 @@ impl World {
             } => {
                 self.append_army_waypoint(&country, army_id, destination, date)?;
                 self.change_log.army(D::MILITARY, army_id, &country);
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RecruitGeneral { country } => {
+                self.recruit_general(&country)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AssignGeneral {
+                country,
+                army_id,
+                general,
+            } => {
+                self.assign_general(&country, army_id, general)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::StopArmy { country, army_id } => {

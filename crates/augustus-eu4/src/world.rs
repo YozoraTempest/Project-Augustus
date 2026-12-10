@@ -75,6 +75,7 @@ pub struct CountryPresentation {
 pub struct ScenarioGeography {
     province_view: province_view::Catalog,
     colonial_goods: colonial_goods::Catalog,
+    river_edges: BTreeSet<(u32, u32)>,
     terrain_names: BTreeMap<u32, String>,
     map: ProvinceMap,
     timeline: history::PoliticalTimeline,
@@ -284,6 +285,7 @@ impl OpeningWorld {
             std::sync::Arc::new(ScenarioGeography {
                 province_view: province_view::Catalog::load(&content, stack, attributes)?,
                 colonial_goods: colonial_goods::Catalog::load(&content, &map)?,
+                river_edges: std::mem::take(&mut layers.river_edges),
                 terrain_names: std::mem::take(&mut layers.names),
                 map,
                 provinces,
@@ -452,6 +454,7 @@ impl OpeningWorld {
             monument_garrisons.garrisons,
         )
         .map_err(|error| Error::invalid(content.path(), error.to_string()))?
+        .with_river_edges(geography.river_edges.clone())
         .with_economy_rules(economy_rules)
         .with_construction_rules(construction_rules)
         .with_diplomacy(diplomacy)

@@ -51,8 +51,8 @@ pub use events::{EventKind, EventSink, EventType, SimulationEvent};
 pub use loan::{BankruptcyState, EconomyError, EconomyRules, Loan};
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{
-    Army, MilitaryRules, MilitaryState, REGIMENT_STRENGTH, Recruitment, RecruitmentError,
-    RecruitmentQuote, RecruitmentRefund, Regiment, UnitKind,
+    Army, Leader, LeaderError, MilitaryRules, MilitaryState, REGIMENT_STRENGTH, Recruitment,
+    RecruitmentError, RecruitmentQuote, RecruitmentRefund, Regiment, UnitKind,
 };
 pub use modifier::{
     ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,

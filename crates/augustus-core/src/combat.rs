@@ -734,6 +734,12 @@ pub struct Battle {
     pub(crate) elapsed_days: u32,
     pub(crate) rolls: [u8; 2],
     sides: [BattleSide; 2],
+    #[serde(default)]
+    pub(crate) entry_from: Option<u32>,
+    #[serde(default)]
+    pub(crate) terrain_penalty: u32,
+    #[serde(default)]
+    pub(crate) river_penalty: bool,
 }
 
 fn empty_side() -> BattleSide {
@@ -758,6 +764,9 @@ impl Battle {
             elapsed_days: 0,
             rolls: [0, 0],
             sides: [empty_side(), empty_side()],
+            entry_from: None,
+            terrain_penalty: 0,
+            river_penalty: false,
         }
     }
 
@@ -775,6 +784,10 @@ impl Battle {
 
     pub fn elapsed_days(&self) -> u32 {
         self.elapsed_days
+    }
+
+    pub fn entry_from(&self) -> Option<u32> {
+        self.entry_from
     }
 
     pub fn side_armies(&self, side: usize) -> &[u32] {

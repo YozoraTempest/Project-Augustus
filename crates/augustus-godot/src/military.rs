@@ -296,6 +296,9 @@ pub(crate) fn army_info(
         info.set("military_level", &Variant::nil());
         info.set("unit_group", &Variant::nil());
     }
+    if let Some(general) = army.general_id() {
+        info.set("general_name", format!("将领 {general}").as_str());
+    }
     let in_battle = army.battle_id().is_some();
     let retreating = army.is_retreating();
     info.set("in_battle", in_battle);

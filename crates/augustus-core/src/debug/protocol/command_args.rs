@@ -132,6 +132,16 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             army_id: army()?,
             destination: id("destination")?,
         },
+        "recruit_general" => Command::RecruitGeneral { country },
+        "assign_general" => Command::AssignGeneral {
+            country,
+            army_id: army()?,
+            general: if args.values.contains_key("general_id") {
+                Some(id("general_id")?)
+            } else {
+                None
+            },
+        },
         "stop_army" => Command::StopArmy {
             country,
             army_id: army()?,

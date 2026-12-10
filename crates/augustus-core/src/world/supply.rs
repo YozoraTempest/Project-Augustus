@@ -293,6 +293,7 @@ mod tests {
                 exiled: false,
                 retreat_previous: None,
                 retreat_return: None,
+                general: None,
             },
         );
         world.military.next_army_id = world.military.next_army_id.max(id + 1);

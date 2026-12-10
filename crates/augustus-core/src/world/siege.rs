@@ -284,11 +284,13 @@ fn phase_outcome(
     breaches: u32,
     obsolete: i32,
     artillery: i32,
+    leader: i32,
 ) -> PhaseOutcome {
     let total = i64::from(roll)
         + i64::from(status)
         + i64::from(breach_bonus(breaches))
         + i64::from(artillery)
+        + i64::from(leader)
         + i64::from(obsolete)
         - i64::from(fort_level);
     if total >= i64::from(SIEGE_WIN) {
@@ -508,7 +510,9 @@ impl World {
                 let chance = if province.garrison.unwrap_or(0) < SIEGE_GARRISON_SURRENDER {
                     100
                 } else {
-                    let outcome = self.siege_phase_outcomes(id, siege.status, siege.breaches);
+                    let leader = self.siege_general_pips(id, controller, side.members);
+                    let outcome =
+                        self.siege_phase_outcomes(id, siege.status, siege.breaches, leader);
                     let wins = (1..=SIEGE_DICE_SIDES)
                         .filter(|&roll| outcome(roll).surrender)
                         .count();
@@ -763,11 +767,24 @@ impl World {
         });
     }
 
+    fn siege_general_pips(&self, id: u32, controller: &str, members: &[&str]) -> i32 {
+        self.armies()
+            .values()
+            .filter(|army| {
+                members.contains(&army.country.as_str()) && self.can_besiege(army, id, controller)
+            })
+            .filter_map(|army| self.army_general(army.id()))
+            .map(|general| i32::from(general.siege))
+            .max()
+            .unwrap_or_default()
+    }
+
     fn siege_phase_outcomes(
         &self,
         id: u32,
         status: u32,
         breaches: u32,
+        leader: i32,
     ) -> impl Fn(u32) -> PhaseOutcome + use<> {
         let fort_level = self.province_fort_level(id);
         let mothballed = self
@@ -777,7 +794,11 @@ impl World {
         // 能进结算说明攻方侧非空。国家 fort_level 仍传 0。
         let obsolete = obsolete_fort_term(true, mothballed, 0, province_fort);
         let artillery = active_artillery_bonus(fort_level);
-        move |roll| phase_outcome(roll, status, fort_level, breaches, obsolete, artillery)
+        move |roll| {
+            phase_outcome(
+                roll, status, fort_level, breaches, obsolete, artillery, leader,
+            )
+        }
     }
 
     fn resolve_siege_phase(
@@ -790,7 +811,9 @@ impl World {
         sink: Option<&mut EventSink>,
     ) {
         let roll = self.military.siege_random.roll_to(SIEGE_DICE_SIDES);
-        let outcome = self.siege_phase_outcomes(id, status, breaches)(roll);
+        let controller = self.provinces[&id].controller.as_deref().unwrap();
+        let leader = self.siege_general_pips(id, controller, side.members);
+        let outcome = self.siege_phase_outcomes(id, status, breaches, leader)(roll);
         if outcome.surrender {
             self.finish_siege(id, side, date, sink);
             return;
@@ -1125,6 +1148,7 @@ mod tests {
                 exiled: false,
                 retreat_previous: None,
                 retreat_return: None,
+                general: None,
             },
         );
         world.military.next_army_id = world.military.next_army_id.max(id + 1);
@@ -1147,6 +1171,7 @@ mod tests {
                 exiled: false,
                 retreat_previous: None,
                 retreat_return: None,
+                general: None,
             },
         );
         world.military.next_army_id = world.military.next_army_id.max(id + 1);
@@ -1186,7 +1211,7 @@ mod tests {
         assert_eq!(max_siege_status(2), 12);
         assert_eq!(max_siege_status(3), 12);
 
-        let outcome = |roll, status, fort| phase_outcome(roll, status, fort, 0, 0, 0);
+        let outcome = |roll, status, fort| phase_outcome(roll, status, fort, 0, 0, 0, 0);
         let quiet = outcome(4, 0, 0);
         assert_eq!(quiet.result, SiegeRoll::StatusQuo);
         assert_eq!(quiet.status_bonus, 0);
@@ -1229,30 +1254,30 @@ mod tests {
 
     #[test]
     fn breach_score_orders_surrender_disease_then_breach() {
-        let breach = phase_outcome(14, 0, 1, 0, 0, 0);
+        let breach = phase_outcome(14, 0, 1, 0, 0, 0, 0);
         assert_eq!(breach.result, SiegeRoll::Breach);
         assert_eq!(breach.status_bonus, 2);
 
-        let capped = phase_outcome(14, 0, 1, 3, 0, 0);
+        let capped = phase_outcome(14, 0, 1, 3, 0, 0, 0);
         assert_eq!(capped.result, SiegeRoll::DefendersDesert);
         assert!(!capped.surrender);
 
-        let surrendered = phase_outcome(14, 10, 0, 0, 0, 0);
+        let surrendered = phase_outcome(14, 10, 0, 0, 0, 0, 0);
         assert!(surrendered.surrender);
         assert_eq!(surrendered.result, SiegeRoll::Surrender);
 
         // 过时项 26 使破墙分达到 14，但总点数被要塞等级压到 20 以下。自然 1 仍是疾病。
-        let disease = phase_outcome(1, 0, 10, 0, 26, 0);
+        let disease = phase_outcome(1, 0, 10, 0, 26, 0, 0);
         assert_eq!(disease.result, SiegeRoll::Disease);
         assert!(disease.disease);
         assert!(!disease.surrender);
 
         // 炮兵加成为 1 时，进破墙分的一半仍是 0。13 不破墙，完整加成把总点数推进缺水。
-        let half = phase_outcome(13, 0, 0, 0, 0, 1);
+        let half = phase_outcome(13, 0, 0, 0, 0, 1, 0);
         assert_eq!(half.result, SiegeRoll::WaterShortage);
 
         // 完整项 3 再除以 2 是 1，骰子 13 的破墙分是 14。
-        let helped = phase_outcome(13, 0, 8, 0, 3, 0);
+        let helped = phase_outcome(13, 0, 8, 0, 3, 0, 0);
         assert_eq!(helped.result, SiegeRoll::Breach);
         assert_eq!(next_status(10, helped.status_bonus, 1), 11);
         assert_eq!(phase_garrison_loss(1_000, 50), 50);

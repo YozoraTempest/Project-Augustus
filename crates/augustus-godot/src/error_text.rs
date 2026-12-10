@@ -445,6 +445,16 @@ pub(crate) fn command(error: &CommandError) -> String {
         CommandError::Politics(error) => politics(error),
         CommandError::Economy(error) => economy(error),
         CommandError::Diplomacy(error) => diplomacy(error),
+        CommandError::Leader(error) => match error {
+            augustus_core::LeaderError::Politics(error) => politics(error),
+            augustus_core::LeaderError::Army => "这支军队不归本国指挥".to_owned(),
+            augustus_core::LeaderError::Unavailable => {
+                "军队须停止行军且不在战斗、撤退、流亡或敌境中".to_owned()
+            }
+            augustus_core::LeaderError::General => "这名将领不属于本国".to_owned(),
+            augustus_core::LeaderError::Assigned => "这名将领已在指挥另一支军队".to_owned(),
+            augustus_core::LeaderError::Limit => "不能再招募将领".to_owned(),
+        },
     }
 }
 

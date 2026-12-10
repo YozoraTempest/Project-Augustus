@@ -219,6 +219,7 @@ impl World {
                 let fresh = self.recruit_budgets(missing.map(String::as_str));
                 budgets.extend(fresh);
             }
+            self.commission_wartime_general(tag, date);
             let recruit = self.recruit_for_war(tag, date, budgets.remove(tag).unwrap());
             let powers = powers.get_or_insert_with(|| self.army_powers());
             let armies = self.order_armies(tag, humans, date, powers);
@@ -2043,6 +2044,7 @@ mod tests {
                 exiled: false,
                 retreat_previous: None,
                 retreat_return: None,
+                general: None,
             },
         );
         world.military.next_army_id = world.military.next_army_id.max(id + 1);
@@ -2650,6 +2652,20 @@ mod tests {
         );
         assert_eq!(world.military.war_plans[&5].role, "siege");
         assert!(world.armies()[&6].movement.is_none());
+    }
+
+    #[test]
+    fn wartime_ai_commissions_a_general_and_besieges_with_them() {
+        let mut world = build(&[(1, "AAA"), (2, "BBB")], vec![link(1, 2, 1)]);
+        world.countries.get_mut("AAA").unwrap().capital = Some(1);
+        world.countries.get_mut("BBB").unwrap().monarch_power.mil = 50;
+        world.provinces.get_mut(&1).unwrap().garrison = Some(1_000);
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        station(&mut world, 2, "BBB", 2, 8);
+        advance(&mut world, 10, GameSpeed::Three);
+        assert!(world.army_general(2).is_some());
+        assert_eq!(world.armies()[&2].province, 1);
+        assert_eq!(world.province_siege(1).unwrap().besieger, "BBB");
     }
 
     #[test]

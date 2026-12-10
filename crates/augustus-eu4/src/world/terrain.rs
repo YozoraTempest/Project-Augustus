@@ -24,6 +24,7 @@ struct Category {
     name: String,
     supply_limit: u32,
     building_slots: i32,
+    defence: u32,
     water: bool,
     /// 该类别在地形段里出现过的最小调色板序号，树木改写用它打破平票。
     lowest_index: Option<u8>,
@@ -47,6 +48,7 @@ struct MapPaths {
 /// 开局规则已读过的三幅位图，交给渲染器消费。24 位河流图只有颜色，没有调色板序号。
 pub struct TerrainLayers {
     pub(super) names: BTreeMap<u32, String>,
+    pub(super) river_edges: BTreeSet<(u32, u32)>,
     pub terrain: IndexedBitmap,
     pub trees: IndexedBitmap,
     pub rivers: Option<IndexedBitmap>,
@@ -84,8 +86,10 @@ pub(super) fn apply(
         },
         provinces,
     )?;
+    let river_edges = super::navigation::river_edges(map, provinces, &rivers);
     Ok(TerrainLayers {
         names,
+        river_edges,
         terrain,
         trees,
         rivers: rivers.has_palette.then_some(rivers.image),
@@ -196,11 +200,16 @@ fn parse_tables(file: &ContentFile) -> Result<Tables, Error> {
             .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
         let mut supply_limit = 0;
         let mut building_slots = 0;
+        let mut defence = 0;
         let mut water = false;
         let mut overrides = Vec::new();
         for (key, operator, value) in object.fields() {
             let field = key.read_str();
             match field.as_ref() {
+                "defence" => {
+                    script::equal(file, operator, &field)?;
+                    defence = whole_number(&value, file, "defence")?;
+                }
                 "supply_limit" => {
                     script::equal(file, operator, &field)?;
                     supply_limit = whole_number(&value, file, "supply_limit")?;
@@ -236,6 +245,7 @@ fn parse_tables(file: &ContentFile) -> Result<Tables, Error> {
             name,
             supply_limit,
             building_slots,
+            defence,
             water,
             lowest_index: None,
         });
@@ -439,6 +449,7 @@ fn assign(
         names.insert(id, category.name.clone());
         let province = provinces.get_mut(&id).expect("已确认省份存在");
         province.terrain_supply = category.supply_limit;
+        province.terrain_defence = category.defence;
         province.terrain_building_slots = category.building_slots;
     }
     Ok(names)

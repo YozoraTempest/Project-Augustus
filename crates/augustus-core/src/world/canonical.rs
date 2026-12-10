@@ -29,12 +29,20 @@ impl World {
         target.field("military_rules", &self.military_rules)?;
         target.field("politics_rules", &self.politics_rules)?;
         target.field("economy_rules", &self.economy_rules)?;
-        target.field("navigation", (&self.active_provinces, &self.land_routes))?;
+        target.field(
+            "navigation",
+            (&self.active_provinces, &self.land_routes, &self.river_edges),
+        )?;
         target.entries(
             "province_terrain",
             self.active_provinces.iter().map(|id| {
                 let province = &self.provinces[id];
-                (id, province.terrain_supply, province.terrain_building_slots)
+                (
+                    id,
+                    province.terrain_supply,
+                    province.terrain_building_slots,
+                    province.terrain_defence,
+                )
             }),
         )?;
         target.field("regions", &self.province_regions)?;

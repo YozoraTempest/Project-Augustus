@@ -333,6 +333,7 @@ impl World {
                     exiled: false,
                     retreat_previous: None,
                     retreat_return: None,
+                    general: None,
                 },
             );
         }
@@ -350,7 +351,29 @@ impl World {
                     .is_some_and(|province| province.kind == ProvinceKind::Land)
         };
         let mut ids = BTreeSet::new();
+        let mut assigned = BTreeSet::new();
+        if military.next_general_id == 0
+            || military.generals.iter().any(|(&id, leader)| {
+                id == 0
+                    || id >= military.next_general_id
+                    || self.country(&leader.country).is_none()
+                    || [leader.fire, leader.shock, leader.maneuver, leader.siege]
+                        .into_iter()
+                        .any(|pip| pip > 6)
+            })
+        {
+            return Err(SaveError::InvalidMilitary);
+        }
         for (&id, army) in &military.armies {
+            if let Some(general) = army.general
+                && (!assigned.insert(general)
+                    || !military
+                        .generals
+                        .get(&general)
+                        .is_some_and(|leader| leader.country == army.country))
+            {
+                return Err(SaveError::InvalidMilitary);
+            }
             if id == 0
                 || id != army.id()
                 || !ids.insert(id)

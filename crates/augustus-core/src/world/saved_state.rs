@@ -209,6 +209,7 @@ impl World {
             }
             // 地形是地图内容。旧档没有该字段，也不能让存档里的副本覆盖当前内容。
             province.terrain_supply = self.provinces[id].terrain_supply;
+            province.terrain_defence = self.provinces[id].terrain_defence;
             province.terrain_building_slots = self.provinces[id].terrain_building_slots;
         }
         let mut restored = Self::with_garrison_monuments(
@@ -220,6 +221,7 @@ impl World {
             self.land_connections(),
             (*self.monument_garrison_permille).clone(),
         )?;
+        restored.river_edges = self.river_edges.clone();
         restored.province_regions = self.province_regions.clone();
         restored.diplomat_travel = self.diplomat_travel.clone();
         restored.visibility = self.visibility.opening_data();

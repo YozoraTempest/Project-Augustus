@@ -30,6 +30,42 @@ pub(super) fn connections(
         .collect()
 }
 
+/// EU4 has no river column in adjacencies.csv. Derive each land edge's crossing
+/// from the route between province anchors on the province and river bitmaps.
+pub(super) fn river_edges(
+    map: &ProvinceMap,
+    provinces: &BTreeMap<u32, Province>,
+    rivers: &crate::map::indexed::ClassifiedBitmap,
+) -> std::collections::BTreeSet<(u32, u32)> {
+    let width = i64::from(map.summary().width);
+    map.contacts()
+        .iter()
+        .copied()
+        .filter(|&(from, to)| {
+            if provinces[&from].kind != ProvinceKind::Land
+                || provinces[&to].kind != ProvinceKind::Land
+            {
+                return false;
+            }
+            let [ax, ay] = map.province_anchor(from).unwrap().map(i64::from);
+            let [bx, by] = map.province_anchor(to).unwrap().map(i64::from);
+            let mut dx = bx - ax;
+            if dx.abs() > width / 2 {
+                dx -= dx.signum() * width;
+            }
+            let dy = by - ay;
+            let steps = dx.abs().max(dy.abs()).max(1);
+            (0..=steps).any(|step| {
+                let x = (ax + dx * step / steps).rem_euclid(width);
+                let y = ay + dy * step / steps;
+                let index = (y * width + x) as usize;
+                let id = map.province_ids()[index];
+                (id == from || id == to) && rivers.classes[usize::from(rivers.image.indices[index])]
+            })
+        })
+        .collect()
+}
+
 /// 返回横、纵像素差的欧氏距离，向上取整且至少为 1；超出边价范围时取 u32 最大值。
 fn pixel_distance(dx: u32, dy: u32) -> u32 {
     let squared = u128::from(dx).pow(2) + u128::from(dy).pow(2);

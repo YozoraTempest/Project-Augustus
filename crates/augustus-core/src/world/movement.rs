@@ -76,6 +76,15 @@ fn find_land_goal<I: IntoIterator<Item = (u32, u64)>>(
 }
 
 impl World {
+    pub fn with_river_edges(mut self, edges: BTreeSet<(u32, u32)>) -> Self {
+        self.river_edges = edges.into();
+        self
+    }
+
+    pub fn crosses_river(&self, from: u32, to: u32) -> bool {
+        self.river_edges.contains(&(from.min(to), from.max(to)))
+    }
+
     pub fn land_neighbors(&self, province: u32) -> Option<&BTreeMap<u32, u32>> {
         self.land_routes.get(&province)
     }
@@ -361,7 +370,7 @@ impl World {
         {
             self.clear_movement(id, retreating);
             if !retreating {
-                self.engage_province(province, date, Some(id), sink);
+                self.engage_province(province, date, id, None, sink);
             }
             return true;
         }
@@ -406,7 +415,7 @@ impl World {
             if self.hostile_present(&country, to) {
                 self.clear_movement(id, false);
             }
-            self.engage_province(to, date, Some(id), sink);
+            self.engage_province(to, date, id, Some(province), sink);
         }
         true
     }

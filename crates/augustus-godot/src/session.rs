@@ -1936,6 +1936,52 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_general_options(&self, id: i64) -> VarDictionary {
+        let mut options = VarDictionary::new();
+        let (Some(world), Some(country), Ok(id)) =
+            (&self.world, &self.player_country, u32::try_from(id))
+        else {
+            return options;
+        };
+        let state = world.state();
+        let quote = state.quote_general(country);
+        let may_unassign = state.quote_general_assignment(country, id, None).is_ok();
+        options.set("can_recruit", quote.is_ok());
+        options.set(
+            "recruit_reason",
+            quote
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default()
+                .as_str(),
+        );
+        options.set("may_unassign", may_unassign);
+        let mut rows = Array::<VarDictionary>::new();
+        for (&general, leader) in state
+            .generals()
+            .iter()
+            .filter(|(_, leader)| leader.country == *country)
+        {
+            let mut row = VarDictionary::new();
+            row.set("id", i64::from(general));
+            row.set("name", format!("将领 {general}").as_str());
+            row.set("fire", i64::from(leader.fire));
+            row.set("shock", i64::from(leader.shock));
+            row.set("maneuver", i64::from(leader.maneuver));
+            row.set("siege", i64::from(leader.siege));
+            row.set(
+                "may_assign",
+                state
+                    .quote_general_assignment(country, id, Some(general))
+                    .is_ok(),
+            );
+            rows.push(&row);
+        }
+        options.set("generals", &rows);
+        options
+    }
+
+    #[func]
     fn get_army_info(&self, id: i64) -> VarDictionary {
         self.world
             .as_ref()
@@ -4406,6 +4452,16 @@ fn parse_player_command(
             country,
             army_id: army()?,
             destination: id("destination")?,
+        },
+        "recruit_general" => Command::RecruitGeneral { country },
+        "assign_general" => Command::AssignGeneral {
+            country,
+            army_id: army()?,
+            general: if get("general_id").is_some() {
+                Some(id("general_id")?)
+            } else {
+                None
+            },
         },
         "stop_army" => Command::StopArmy {
             country,

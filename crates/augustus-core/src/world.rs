@@ -8,6 +8,7 @@ mod combat;
 mod construction;
 mod diplomacy;
 mod economy;
+mod leaders;
 mod loans;
 mod manpower;
 mod military;
@@ -111,6 +112,7 @@ pub struct World {
     yesman: bool,
     // Debug-only runtime toggle for peace AI diagnostics. It is not serialized.
     ai_trace_enabled: bool,
+    river_edges: Shared<BTreeSet<(u32, u32)>>,
     land_routes: Shared<BTreeMap<u32, BTreeMap<u32, u32>>>,
     province_regions: Shared<BTreeMap<u32, u32>>,
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
@@ -338,6 +340,7 @@ impl World {
             diplomat_travel: None,
             yesman: false,
             ai_trace_enabled: false,
+            river_edges: Shared::default(),
             land_routes: land_routes.into(),
             province_regions: Shared::default(),
             monument_garrison_permille: monument_garrison_permille.into(),

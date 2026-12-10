@@ -104,11 +104,17 @@ pub struct Army {
     /// 要塞区域的 return。没有要塞状态时保持空。
     #[serde(default)]
     pub(crate) retreat_return: Option<u32>,
+    #[serde(default)]
+    pub(crate) general: Option<u32>,
 }
 
 impl Army {
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    pub fn general_id(&self) -> Option<u32> {
+        self.general
     }
 
     pub fn battle_id(&self) -> Option<u32> {
@@ -351,6 +357,12 @@ pub(crate) struct ArmyPlan {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MilitaryState {
+    #[serde(default)]
+    pub(crate) generals: Shared<BTreeMap<u32, Leader>>,
+    #[serde(default = "first_general_id")]
+    pub(crate) next_general_id: u32,
+    #[serde(default)]
+    pub(crate) general_random: RandomStream,
     pub(crate) armies: Shared<BTreeMap<u32, Army>>,
     // 每个省份按完成顺序保存订单。第 9 版之前每个省份只有一个对象，读取时视为仅含队首的队列。
     #[serde(deserialize_with = "deserialize_recruitments")]
@@ -375,9 +387,54 @@ pub struct MilitaryState {
     pub(crate) war_plans: Shared<BTreeMap<u32, ArmyPlan>>,
 }
 
+fn first_general_id() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leader {
+    pub country: String,
+    pub fire: u8,
+    pub shock: u8,
+    pub maneuver: u8,
+    pub siege: u8,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum LeaderError {
+    #[error(transparent)]
+    Politics(#[from] crate::PoliticsError),
+    #[error("army does not belong to this country")]
+    Army,
+    #[error("army must be stationary and outside hostile territory or combat")]
+    Unavailable,
+    #[error("general does not belong to this country")]
+    General,
+    #[error("general already commands another army")]
+    Assigned,
+    #[error("general identifiers exhausted")]
+    Limit,
+}
+
+impl LeaderError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::Politics(error) => error.error_code(),
+            Self::Army => "leader.foreign_army",
+            Self::Unavailable => "leader.army_unavailable",
+            Self::General => "leader.foreign_general",
+            Self::Assigned => "leader.already_assigned",
+            Self::Limit => "leader.limit",
+        }
+    }
+}
+
 impl Default for MilitaryState {
     fn default() -> Self {
         Self {
+            generals: Shared::default(),
+            next_general_id: first_general_id(),
+            general_random: RandomStream::default(),
             armies: Shared::default(),
             recruitments: Shared::default(),
             next_army_id: 1,

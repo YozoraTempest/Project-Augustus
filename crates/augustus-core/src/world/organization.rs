@@ -58,12 +58,9 @@ impl World {
         }
         for id in sources {
             let source = self.military.armies.remove(id).expect("core_text");
-            self.military
-                .armies
-                .get_mut(&target)
-                .expect("core_text")
-                .regiments
-                .extend(source.regiments);
+            let target = self.military.armies.get_mut(&target).expect("core_text");
+            target.general = target.general.or(source.general);
+            target.regiments.extend(source.regiments);
         }
         Ok(())
     }
@@ -106,6 +103,7 @@ impl World {
             exiled: army.exiled,
             retreat_previous: None,
             retreat_return: None,
+            general: None,
         };
         // 招募和拆分共用编号序列，已预留给招募的编号不会被重新分配。
         self.military.next_army_id += 1;

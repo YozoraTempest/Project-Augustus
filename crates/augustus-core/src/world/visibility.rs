@@ -632,6 +632,7 @@ mod tests {
                 exiled: false,
                 retreat_previous: None,
                 retreat_return: None,
+                general: None,
             },
         );
         w.diplomacy.add_alliance("BBB", "AAA");
