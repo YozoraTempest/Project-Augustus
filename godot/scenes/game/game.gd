@@ -62,6 +62,7 @@ func _ready() -> void:
 	AppSettings.apply_game_window()
 	backend = GameSession.backend
 	map_view.movement_requested.connect(GameSession.move_armies)
+	GameSession.army_move_failed.connect(func(message: String) -> void: _show_notice("ARMY", message))
 	map_view.diplomacy_requested.connect(_open_diplomacy)
 	_army.focus_requested.connect(map_view.focus_army)
 	_army.close_requested.connect(map_view.clear_selection)

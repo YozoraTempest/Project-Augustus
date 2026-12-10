@@ -1090,6 +1090,7 @@ impl AugustusSession {
         self.queue_runtime(false, move |state| {
             let mut accepted = false;
             let mut moved_armies = Vec::new();
+            let mut failure = None;
             for army in armies.into_iter().filter_map(|id| u32::try_from(id).ok()) {
                 let command = if append {
                     Command::AppendArmyWaypoint {
@@ -1104,19 +1105,28 @@ impl AugustusSession {
                         destination,
                     }
                 };
-                if let Ok((_, moved)) = state.execute(command, &player, false) {
-                    accepted = true;
-                    if moved {
-                        moved_armies.push(i64::from(army));
+                match state.execute(command, &player, false) {
+                    Ok((_, moved)) => {
+                        accepted = true;
+                        if moved {
+                            moved_armies.push(i64::from(army));
+                        }
+                    }
+                    Err(error) => {
+                        if failure.is_none() || error.0 == "movement.fort_zone" {
+                            failure = Some(error);
+                        }
                     }
                 }
             }
             let result = if accepted {
                 Ok((CommandOutcome::Applied, !moved_armies.is_empty()))
             } else {
-                Err(("movement.no_army", "没有军队接受命令".into()))
+                Err(failure
+                    .take()
+                    .unwrap_or_else(|| ("movement.no_army", "没有军队接受命令".into())))
             };
-            Receipt::ArmyMove(result, moved_armies)
+            Receipt::ArmyMove(result, moved_armies, failure)
         })
     }
 
@@ -1171,13 +1181,17 @@ impl AugustusSession {
             for (id, reply) in std::mem::take(&mut self.runtime_receipts) {
                 let mut reply = match reply {
                     Receipt::Command(command) => runtime_command_response(command),
-                    Receipt::ArmyMove(command, moved_armies) => {
+                    Receipt::ArmyMove(command, moved_armies, failure) => {
                         let mut reply = runtime_command_response(command);
+                        let mut payload: VarDictionary = reply.at("outcome").to();
                         if !moved_armies.is_empty() {
-                            let mut payload: VarDictionary = reply.at("outcome").to();
                             payload.set("moved_armies", &PackedInt64Array::from(moved_armies));
-                            reply.set("outcome", &payload);
                         }
+                        if let Some((code, message)) = failure {
+                            payload.set("partial_failure_code", code);
+                            payload.set("partial_failure_message", message.as_str());
+                        }
+                        reply.set("outcome", &payload);
                         reply
                     }
                     Receipt::Save(save) => {

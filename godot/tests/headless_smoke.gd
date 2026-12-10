@@ -34,6 +34,7 @@ func _run() -> void:
 	_expect(await preload("res://tests/debug_attached_smoke.gd").run(self, _expect) == true, "attached debug assertions ran to completion")
 	_failures.append_array(await load("res://tests/m15_acceptance_smoke.gd").new().run(self))
 	_failures.append_array(await load("res://tests/m2a_diplomacy_smoke.gd").new().run(self))
+	_failures.append_array(await load("res://tests/m2b_fort_zone_smoke.gd").new().run(self))
 	_check_reorganization_rows()
 	if _failures.is_empty():
 		print("[HEADLESS_SMOKE] PASS")

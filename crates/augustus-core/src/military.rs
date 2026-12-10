@@ -100,10 +100,10 @@ pub struct Army {
     /// 流放标志 207。停战后身处无法进入的土地时置位，沿任意陆地返回本国，抵达后清除。
     #[serde(default)]
     pub(crate) exiled: bool,
-    /// 要塞区域的 previous。没有要塞状态时保持空。
+    /// 最近跨过的普通行军路段的起点，用于回退或处理中途启用的要塞。
     #[serde(default)]
     pub(crate) retreat_previous: Option<u32>,
-    /// 要塞区域的 return。没有要塞状态时保持空。
+    /// 进入当前要塞控制区前的省份。自然返程、离开控制区或战斗撤退时清除。
     #[serde(default)]
     pub(crate) retreat_return: Option<u32>,
     #[serde(default)]

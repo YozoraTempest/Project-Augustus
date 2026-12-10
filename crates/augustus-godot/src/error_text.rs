@@ -614,6 +614,7 @@ fn movement(error: &MovementError) -> String {
         MovementError::InvalidDestination => "目标不是有效的陆地省份".to_owned(),
         MovementError::NoAccess => "军队无法进入目标省份".to_owned(),
         MovementError::NoRoute => "没有通往目标省份的可通行陆路".to_owned(),
+        MovementError::FortZone => "敌方要塞控制区阻断了通往目标省份的路线".to_owned(),
         MovementError::DateOutOfRange => "行军到达日期超出游戏历法范围".to_owned(),
         MovementError::InBattle => "军队正在交战，不能下达该命令".to_owned(),
         MovementError::Retreating => "军队正在撤退，到达前不能接受命令".to_owned(),

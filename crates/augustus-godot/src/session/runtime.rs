@@ -24,7 +24,8 @@ use crate::{
     save::SaveFile,
 };
 
-pub(super) type CommandResult = Result<(CommandOutcome, bool), (&'static str, String)>;
+pub(super) type CommandFailure = (&'static str, String);
+pub(super) type CommandResult = Result<(CommandOutcome, bool), CommandFailure>;
 
 fn new_local_host(world: &mut OpeningWorld, player: Option<&str>) -> Result<Host, FrameError> {
     static GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -37,7 +38,7 @@ fn new_local_host(world: &mut OpeningWorld, player: Option<&str>) -> Result<Host
 
 pub(super) enum Receipt {
     Command(CommandResult),
-    ArmyMove(CommandResult, Vec<i64>),
+    ArmyMove(CommandResult, Vec<i64>, Option<CommandFailure>),
     Save(Result<(), String>),
     Debug(DebugResult<Reply>),
 }

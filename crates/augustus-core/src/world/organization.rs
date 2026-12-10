@@ -101,8 +101,8 @@ impl World {
             retreating: false,
             retreat_shattered: Some(false),
             exiled: army.exiled,
-            retreat_previous: None,
-            retreat_return: None,
+            retreat_previous: army.retreat_previous,
+            retreat_return: army.retreat_return,
             general: None,
         };
         // 招募和拆分共用编号序列，已预留给招募的编号不会被重新分配。

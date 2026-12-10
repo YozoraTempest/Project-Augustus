@@ -1846,7 +1846,7 @@ impl World {
     }
 
     /// 低士气先走远端。评分只看 1 到 10 步，而且每一步都要能进入。
-    /// 要塞区域阻挡尚未实现；退路仍受现有通行规则限制，不绕过要隘。
+    /// 战斗撤退不受要塞控制区约束，仍须满足通行权和地形。
     fn far_retreat_destination(&self, country: &str, from: u32) -> Option<u32> {
         let mut seen = BTreeSet::from([from]);
         let mut queue = VecDeque::from([(from, 0_u32)]);
@@ -2574,13 +2574,14 @@ impl World {
     ) -> Result<ArmyMovement, MovementError> {
         self.land_route(
             country,
-            from,
             destination,
             speed,
             started_on,
             super::movement::RouteRequest {
                 kept: None,
                 exiled: false,
+                retreating: true,
+                position: from.into(),
                 blocked: &BTreeSet::new(),
             },
         )
@@ -3411,13 +3412,14 @@ mod tests {
         let movement = world
             .land_route(
                 "AAA",
-                1,
                 2,
                 shattered,
                 date(),
                 crate::world::movement::RouteRequest {
                     kept: None,
                     exiled: false,
+                    retreating: true,
+                    position: 1.into(),
                     blocked: &std::collections::BTreeSet::new(),
                 },
             )

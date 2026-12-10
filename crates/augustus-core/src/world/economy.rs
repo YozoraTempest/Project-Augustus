@@ -893,13 +893,14 @@ mod tests {
         let movement = world
             .land_route(
                 "AAA",
-                1,
                 4,
                 Money::ONE,
                 date,
                 RouteRequest {
                     kept: None,
                     exiled: false,
+                    retreating: false,
+                    position: 1.into(),
                     blocked: &blocked,
                 },
             )
@@ -909,14 +910,14 @@ mod tests {
 
         let blocked = [3].into_iter().collect();
         let routes = [
-            (1, Money::ONE),
-            (4, Money::from(2)),
-            (7, Money::ONE),
-            (8, Money::ZERO),
-            (99, Money::ONE),
-            (2, Money::ONE),
-            (4, Money::ONE),
-            (1, Money::ONE),
+            (1.into(), Money::ONE),
+            (4.into(), Money::from(2)),
+            (7.into(), Money::ONE),
+            (8.into(), Money::ZERO),
+            (99.into(), Money::ONE),
+            (2.into(), Money::ONE),
+            (4.into(), Money::ONE),
+            (1.into(), Money::ONE),
         ];
         let run = || world.land_travel_batch("AAA", &routes, &blocked);
         let serial = with_plan(1, Mode::Serial, run);
@@ -976,7 +977,7 @@ mod tests {
                     } else {
                         1_281 + n
                     };
-                    (start, Money::from(1 + n % 3))
+                    (start.into(), Money::from(1 + n % 3))
                 })
                 .collect();
             let blocked = Default::default();

@@ -651,7 +651,7 @@ impl World {
         date: GameDate,
         powers: &BTreeMap<u32, u64>,
     ) -> Vec<ArmyChoice> {
-        let snaps = self.own_snaps(country, powers);
+        let snaps = self.own_snaps(country, powers, date);
         let old = self.military.war_plans.clone();
         let enemies: BTreeSet<_> = self
             .wars_of(country)
@@ -749,7 +749,12 @@ impl World {
             .unwrap_or_else(zero_pips)
     }
 
-    fn own_snaps(&self, country: &str, powers: &BTreeMap<u32, u64>) -> Vec<OwnArmy> {
+    fn own_snaps(
+        &self,
+        country: &str,
+        powers: &BTreeMap<u32, u64>,
+        date: GameDate,
+    ) -> Vec<OwnArmy> {
         let max = self.country_morale_milli(country);
         let mut snaps = Vec::new();
         let mut routes = Vec::new();
@@ -765,7 +770,10 @@ impl World {
             } else {
                 army.march_speed(&self.military_rules)
             };
-            routes.push((army.province, speed));
+            routes.push(
+                self.command_route_start(army)
+                    .map_or((army.into(), Money::ZERO), |position| (position, speed)),
+            );
             let morale_ready =
                 !zero && u64::from(army.average_morale(max)).saturating_mul(2) >= u64::from(max);
             let (guns, artillery) = army.composition(UnitKind::Artillery);
@@ -789,11 +797,21 @@ impl World {
             });
         }
         // 当前国家的和谈结束后才取通行条件；本批所有军令在寻路完成后按编号提交。
-        for (army, travel) in
+        for (army, mut travel) in
             snaps
                 .iter_mut()
                 .zip(self.land_travel_batch(country, &routes, &BTreeSet::new()))
         {
+            if let Some(movement) = &self.armies()[&army.id].movement {
+                let current = movement.current_leg();
+                let remaining = u32::try_from(date.days_until(current.arrives_on)).unwrap_or(0);
+                for days in travel.values_mut() {
+                    *days = days.saturating_add(remaining);
+                }
+                if date == current.started_on {
+                    travel.insert(army.province, 0);
+                }
+            }
             army.travel = travel;
         }
         snaps
@@ -1221,7 +1239,7 @@ impl World {
             .filter_map(|army| {
                 let unit = self.military.armies.get(&army.id)?;
                 let speed = unit.march_speed(&self.military_rules);
-                Some((army.id, (army.province, speed)))
+                Some((army.id, (self.command_route_start(unit).ok()?, speed)))
             })
             .unzip();
         ids.into_iter()
@@ -1508,7 +1526,14 @@ impl World {
             if !into_lost && !leave_siege && !spare_siege && !spare_occupy {
                 continue;
             }
-            let Some(home) = self.nearest_home(plan.country, &army.travel) else {
+            let home = if army.travel.contains_key(&army.province)
+                && self.is_safe_home(plan.country, army.province)
+            {
+                Some(army.province)
+            } else {
+                self.nearest_home(plan.country, &army.travel)
+            };
+            let Some(home) = home else {
                 continue;
             };
             if !army.moving && home == army.province {
@@ -2368,7 +2393,7 @@ mod tests {
         let mut world = sample(false, vec![link(1, 2, 1)]);
         world.declare_war("AAA", "BBB", date()).unwrap();
         world.provinces.get_mut(&1).unwrap().controller = Some("BBB".into());
-        let routes = [(1, Money::ONE); 4];
+        let routes = [(1.into(), Money::ONE); 4];
         assert!(world.land_travel_batch("AAA", &routes, &Default::default())[0].contains_key(&2));
         let mut budgets: BTreeMap<_, _> = world
             .recruit_budgets(["AAA", "BBB", "CCC"])
@@ -2604,6 +2629,239 @@ mod tests {
         simulation.set_paused(false);
         simulation.advance_days(world, 1, Some("AAA"));
         simulation
+    }
+
+    fn fort_front() -> World {
+        let mut world = build(
+            &[
+                (1, "AAA"),
+                (2, "BBB"),
+                (3, "BBB"),
+                (4, "BBB"),
+                (5, "BBB"),
+                (6, "CCC"),
+            ],
+            vec![
+                link(1, 2, 2),
+                link(2, 3, 2),
+                link(2, 4, 2),
+                link(2, 5, 2),
+                link(4, 3, 2),
+                link(2, 6, 2),
+            ],
+        );
+        let fort = crate::BuildingDefinition {
+            id: "fort_15th".into(),
+            cost: Money::from(200),
+            months: 30,
+            tax_modifier: Money::ZERO,
+            local_production_efficiency: Money::ZERO,
+            land_forcelimit: Money::ZERO,
+            local_regiment_cost: Money::ZERO,
+            regiment_recruit_speed: Money::ZERO,
+            fort_level: 2,
+            replaces: None,
+            constructible: false,
+        };
+        world.buildings.insert(fort.id.clone(), fort);
+        for id in [4, 5, 6] {
+            world
+                .provinces
+                .get_mut(&id)
+                .unwrap()
+                .buildings
+                .insert("fort_15th".into());
+            world.sync_province_fort(id);
+        }
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        station(&mut world, 1, "AAA", 1, 8);
+        let morale = world.country_morale_milli("AAA");
+        for regiment in &mut world.military.armies.get_mut(&1).unwrap().regiments {
+            regiment.morale = morale;
+        }
+        world
+    }
+
+    #[test]
+    fn fort_zone_quote_and_orders_share_overlap_return_and_exceptions() {
+        use crate::{Command, MovementError};
+        let mut world = fort_front();
+        let order = |destination| Command::MoveArmy {
+            country: "AAA".into(),
+            army_id: 1,
+            destination,
+        };
+        assert_eq!(
+            world.quote_movement("AAA", 1, 3, date()),
+            Err(MovementError::FortZone)
+        );
+        assert_eq!(
+            world.execute(order(3), date()).unwrap_err().error_code(),
+            "movement.fort_zone"
+        );
+
+        world.execute(order(2), date()).unwrap();
+        let arrival = world.armies()[&1].movement.as_ref().unwrap().arrives_on();
+        world.complete_movements(arrival, None);
+        assert!(world.quote_movement("AAA", 1, 1, arrival).is_ok());
+        assert!(world.quote_movement("AAA", 1, 4, arrival).is_ok());
+        assert!(world.quote_movement("AAA", 1, 5, arrival).is_ok());
+
+        world.set_fort_mothballed(4, true).unwrap();
+        assert_eq!(
+            world.quote_movement("AAA", 1, 3, arrival),
+            Err(MovementError::FortZone)
+        );
+        world.provinces.get_mut(&5).unwrap().controller = Some("AAA".into());
+        assert!(world.quote_movement("AAA", 1, 3, arrival).is_ok());
+        world.set_fort_mothballed(4, false).unwrap();
+        world.provinces.get_mut(&4).unwrap().controller = Some("AAA".into());
+        assert!(world.quote_movement("AAA", 1, 3, arrival).is_ok());
+
+        world.provinces.get_mut(&4).unwrap().controller = Some("BBB".into());
+        world.execute(order(4), arrival).unwrap();
+        let leg = world.armies()[&1].movement.as_ref().unwrap().arrives_on();
+        world.complete_movements(leg, None);
+        assert_eq!(
+            world.quote_movement("AAA", 1, 3, leg),
+            Err(MovementError::FortZone)
+        );
+        let back = world.quote_movement("AAA", 1, 1, leg).unwrap();
+        assert_eq!(
+            back.legs().iter().map(|leg| leg.to).collect::<Vec<_>>(),
+            [2, 1]
+        );
+        world.send_army_home(1, leg);
+        let home = world.armies()[&1].movement.as_ref().unwrap().arrives_on();
+        world.complete_movements(home, None);
+        assert_eq!(world.armies()[&1].province, 1);
+        assert!(!world.armies()[&1].is_exiled());
+    }
+
+    #[test]
+    fn fort_zone_rechecks_in_flight_and_restores_v4_return_context() {
+        let mut world = fort_front();
+        world.set_fort_mothballed(4, true).unwrap();
+        world.set_fort_mothballed(5, true).unwrap();
+        world.move_army("AAA", 1, 3, date()).unwrap();
+        let first = world.armies()[&1]
+            .movement
+            .as_ref()
+            .unwrap()
+            .current_leg()
+            .arrives_on;
+        world.complete_movements(first, None);
+        world.set_fort_mothballed(4, false).unwrap();
+        let army = &world.armies()[&1];
+        let routes = [
+            (army.into(), Money::ONE),
+            (1.into(), Money::from(2)),
+            (3.into(), Money::ONE),
+            (army.into(), Money::from(3)),
+        ];
+        let run = || world.land_travel_batch("AAA", &routes, &Default::default());
+        use crate::compute::testing::{Mode, with_plan};
+        let travel = with_plan(1, Mode::Serial, run);
+        assert_eq!(travel, with_plan(4, Mode::Fixed, run));
+        assert_eq!(travel, with_plan(4, Mode::Reversed, run));
+        assert_eq!(travel[0].keys().copied().collect::<Vec<_>>(), [1, 2, 4]);
+
+        let save = SavedGame::capture(&world, &Simulation::new(first), "AAA");
+        let encoded = serde_json::to_vec(&save).unwrap();
+        let mut restored = serde_json::from_slice::<SavedGame>(&encoded)
+            .unwrap()
+            .restore(&world)
+            .unwrap()
+            .world;
+        let arrival = army.movement.as_ref().unwrap().arrives_on();
+        for state in [&mut world, &mut restored] {
+            state.complete_movements(arrival, None);
+            assert_eq!(state.armies()[&1].province, 2);
+            assert!(state.armies()[&1].movement.is_none());
+            let route = state.quote_movement("AAA", 1, 1, arrival).unwrap();
+            assert_eq!(route.current_leg().to, 1);
+        }
+        let clock = Simulation::new(arrival);
+        let continuous = serde_json::to_vec(&SavedGame::capture(&world, &clock, "AAA")).unwrap();
+        let resumed = serde_json::to_vec(&SavedGame::capture(&restored, &clock, "AAA")).unwrap();
+        assert!(
+            continuous == resumed,
+            "resumed game must serialize identically"
+        );
+    }
+
+    #[test]
+    fn fort_zone_ai_enters_a_real_siege_instead_of_marching_through() {
+        let mut world = fort_front();
+        world.set_fort_mothballed(5, true).unwrap();
+        assert_eq!(
+            world.quote_movement("AAA", 1, 3, date()),
+            Err(crate::MovementError::FortZone)
+        );
+        Simulation::new(date()).advance_days(&mut world, 10, Some("BBB"));
+        let province = world.armies()[&1].province;
+        assert_eq!(province, 4);
+        assert_eq!(world.province_siege(province).unwrap().besieger, "AAA");
+        let date = date().checked_add_days(10).unwrap();
+        assert!(world.quote_movement("AAA", 1, 3, date).is_err());
+        world.provinces.get_mut(&province).unwrap().garrison = Some(0);
+        world.tick_sieges(date, None);
+        assert_eq!(
+            world.province(province).unwrap().controller.as_deref(),
+            Some("AAA")
+        );
+        assert_eq!(
+            world
+                .quote_movement("AAA", 1, 3, date)
+                .unwrap()
+                .current_leg()
+                .to,
+            3
+        );
+    }
+
+    #[test]
+    fn fort_zone_leaves_allied_passage_and_battle_retreat_intact() {
+        let mut world = fort_front();
+        world.diplomacy.add_alliance("AAA", "CCC");
+        assert!(world.can_enter("AAA", 6));
+        station(&mut world, 3, "AAA", 6, 1);
+        assert!(world.quote_movement("AAA", 3, 2, date()).is_ok());
+
+        let player = world.military.armies.get_mut(&1).unwrap();
+        player.province = 2;
+        player.retreat_previous = Some(3);
+        player.retreat_return = Some(3);
+        assert_eq!(
+            world.quote_movement("AAA", 1, 1, date()),
+            Err(crate::MovementError::FortZone)
+        );
+        station(&mut world, 2, "BBB", 2, 3);
+        world.engage_province(2, date(), 1, Some(3), None);
+        let battle = world.armies()[&1].battle_id().unwrap();
+        world
+            .military
+            .battles
+            .get_mut(&battle)
+            .unwrap()
+            .elapsed_days = 12;
+        let withdrawal = date().checked_add_days(12).unwrap();
+        world
+            .execute(
+                crate::Command::RetreatArmy {
+                    country: "AAA".into(),
+                    army_id: 1,
+                },
+                withdrawal,
+            )
+            .unwrap();
+        let army = &world.armies()[&1];
+        assert!(army.is_retreating());
+        let route = army.movement.as_ref().unwrap();
+        assert_eq!(route.current_leg().to, 1);
+        world.complete_movements(route.arrives_on(), None);
+        assert_eq!(world.armies()[&1].province, 1);
+        assert!(!world.armies()[&1].is_retreating());
     }
 
     #[test]
