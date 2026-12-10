@@ -787,3 +787,235 @@ fn a_retreating_carrier_takes_its_cargo_to_a_safe_port() {
         .unwrap();
     assert_eq!(world.armies()[&1].province, 4);
 }
+
+fn expedition_opening() -> World {
+    let mut world = opening_with_extra_countries(38);
+    strait_front(&mut world);
+    world.transfer_debug_province(3, "AAA", true, date());
+    world.transfer_debug_province(4, "BBB", true, date());
+    world.transfer_debug_province(5, "AAA", true, date());
+    world.set_province_controller(2, "BBB");
+    world.naval_rules.ports.extend([(2, 10), (5, 6)]);
+    world.naval_rules.straits.clear();
+    world.land_routes =
+        BTreeMap::from([(1, BTreeMap::from([(3, 8)])), (3, BTreeMap::from([(1, 8)]))]).into();
+    world.military.armies.get_mut(&1).unwrap().province = 3;
+    station_fleet(&mut world, 1, "AAA", 6, ShipKind::Transport);
+    world.fill_unset_morale();
+    world.force_war("AAA", "BBB", date()).unwrap();
+    world
+}
+
+fn dispatch_island_expedition(mut world: World) -> (World, Simulation) {
+    let mut sim = Simulation::new(date());
+    sim.advance_days(&mut world, 1, Some("BBB"));
+    assert_eq!(world.naval.expeditions["AAA"].target, 4);
+    assert_eq!(
+        world.armies()[&1].movement.as_ref().unwrap().destination(),
+        1
+    );
+    assert_eq!(world.fleets()[&1].movement.as_ref().unwrap().path, [1]);
+    station_fleet(&mut world, 2, "BBB", 8, ShipKind::Heavy);
+    sim.advance_days(&mut world, 12, Some("BBB"));
+    assert_eq!(world.armies()[&1].province, 1);
+    assert_eq!(world.fleets()[&1].province, 1);
+    assert_eq!(world.embarked_armies(1).count(), 0);
+    world
+        .execute(
+            Command::MoveFleet {
+                country: "BBB".into(),
+                fleet: 2,
+                destination: 4,
+            },
+            sim.clock().date(),
+        )
+        .unwrap();
+    sim.advance_days(&mut world, 3, Some("BBB"));
+    assert!(!world.armies().contains_key(&1));
+    assert_eq!(world.embarked_armies(1).count(), 1);
+    assert_eq!(world.fleets()[&1].movement.as_ref().unwrap().path, [8]);
+    (world, sim)
+}
+
+#[test]
+fn ordinary_ai_waits_for_clear_seas_and_takes_the_island_after_reload() {
+    use crate::compute::testing::{Mode, with_plan};
+    let content = expedition_opening();
+    let (world, sim) = with_plan(1, Mode::Serial, || {
+        dispatch_island_expedition(content.clone())
+    });
+    let (parallel, parallel_sim) = with_plan(4, Mode::Candidate, || {
+        dispatch_island_expedition(content.clone())
+    });
+    let bytes = SaveCodec::encode_json(&save(&world, &sim)).unwrap();
+    assert_eq!(
+        bytes,
+        SaveCodec::encode_json(&save(&parallel, &parallel_sim)).unwrap()
+    );
+    let restored = SaveCodec::decode_json(&bytes)
+        .unwrap()
+        .game
+        .restore(&content)
+        .unwrap();
+    assert_eq!(restored.world.naval.expeditions, world.naval.expeditions);
+    let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    legacy["game"]["naval"]
+        .as_object_mut()
+        .unwrap()
+        .remove("expeditions");
+    let legacy = SaveCodec::decode_json(&serde_json::to_vec(&legacy).unwrap())
+        .unwrap()
+        .game
+        .restore(&content)
+        .unwrap();
+    assert!(legacy.world.naval.expeditions.is_empty());
+    assert_eq!(legacy.world.embarked_armies(1).count(), 1);
+
+    let finish = |mut world: World, mut sim: Simulation, workers, mode| {
+        with_plan(workers, mode, || {
+            sim.advance_days(&mut world, 65, Some("BBB"));
+            assert_eq!(world.armies()[&1].province, 4);
+            assert_eq!(
+                world.province(4).unwrap().controller.as_deref(),
+                Some("AAA")
+            );
+            assert!(world.naval.expeditions.is_empty());
+            assert_eq!(world.embarked_armies(1).count(), 0);
+            SaveCodec::encode_json(&save(&world, &sim)).unwrap()
+        })
+    };
+    assert_eq!(
+        finish(world, sim, 1, Mode::Serial),
+        finish(restored.world, restored.simulation, 4, Mode::Candidate)
+    );
+}
+
+#[test]
+fn ordinary_ai_reroutes_loaded_carrier_when_pickup_port_falls() {
+    let mut world = expedition_opening();
+    let mut sim = Simulation::new(date());
+    sim.advance_days(&mut world, 13, Some("BBB"));
+    assert_eq!(world.embarked_armies(1).count(), 1);
+    assert_eq!(world.fleets()[&1].province, 6);
+    world.transfer_debug_province(1, "BBB", true, sim.clock().date());
+    sim.advance_days(&mut world, 2, Some("BBB"));
+    assert!(world.naval.expeditions["AAA"].returning);
+    assert!(!world.armies().contains_key(&1));
+    for _ in 0..38 {
+        sim.advance_days(&mut world, 1, Some("BBB"));
+        if world.armies().contains_key(&1) {
+            break;
+        }
+    }
+    assert_eq!(world.armies()[&1].province, 5);
+    assert_eq!(world.embarked_armies(1).count(), 0);
+    assert_eq!(
+        world.province(4).unwrap().controller.as_deref(),
+        Some("BBB")
+    );
+    assert!(world.naval.expeditions.is_empty());
+}
+
+#[test]
+fn separate_peace_cancels_the_landing_without_ending_other_hostilities() {
+    let mut world = expedition_opening();
+    world.transfer_debug_province(5, "T00", true, date());
+    world.transfer_debug_province(4, "T00", true, date());
+    let war_id = world.war_between("AAA", "BBB").unwrap().id();
+    world.war_state.add_participant(
+        war_id,
+        crate::WarSide::Defender,
+        "T00".into(),
+        crate::WarParticipant {
+            role: crate::WarRole::Ally,
+            joined_on: date(),
+            overlord: None,
+        },
+    );
+    let mut sim = Simulation::new(date());
+    let humans = ["BBB", "T00"];
+    for _ in 0..13 {
+        assert!(sim.advance_sealed_day(&mut world, Some(&humans), None));
+    }
+    assert_eq!(world.embarked_armies(1).count(), 1);
+    world
+        .execute(
+            Command::NegotiatePeace {
+                war_id,
+                proposer: "AAA".into(),
+                target: "T00".into(),
+                offer: false,
+                provinces: vec![],
+                ducats_loans: 0,
+                annul_alliances: vec![],
+                return_cores: vec![],
+            },
+            sim.clock().date(),
+        )
+        .unwrap();
+    for _ in 0..37 {
+        assert!(sim.advance_sealed_day(&mut world, Some(&humans), None));
+    }
+    assert!(world.at_war("AAA", "BBB"));
+    assert!(!world.at_war("AAA", "T00"));
+    assert_eq!(world.armies()[&1].province, 1);
+    assert_eq!(
+        world.province(4).unwrap().controller.as_deref(),
+        Some("T00")
+    );
+    assert!(world.naval.expeditions.is_empty());
+}
+
+#[test]
+fn intercepted_carrier_returns_surviving_cargo_after_transport_loss() {
+    let mut world = expedition_opening();
+    let army = world.military.armies.get_mut(&1).unwrap();
+    army.regiments.push(army.regiments[0].clone());
+    world.naval.last_id = 2;
+    world
+        .naval
+        .fleets
+        .get_mut(&1)
+        .unwrap()
+        .ships
+        .insert(2, ShipKind::Transport.id().into());
+    let mut sim = Simulation::new(date());
+    sim.advance_days(&mut world, 13, Some("BBB"));
+    assert_eq!(world.transport_load(1).unwrap().loaded, 2);
+    // The first transport is sunk and the demoralized survivor has to retreat.
+    let carrier = world.naval.fleets.get_mut(&1).unwrap();
+    carrier.condition.insert(
+        1,
+        crate::ShipCondition {
+            hull: 1,
+            morale: 1000,
+        },
+    );
+    carrier.condition.insert(
+        2,
+        crate::ShipCondition {
+            hull: 1000,
+            morale: 0,
+        },
+    );
+    station_fleet(&mut world, 3, "BBB", 6, ShipKind::Heavy);
+    sim.advance_days(&mut world, 1, Some("BBB"));
+    assert!(world.naval.expeditions["AAA"].returning);
+    assert_eq!(world.transport_load(1).unwrap().capacity, 1);
+    assert_eq!(world.transport_load(1).unwrap().loaded, 1);
+    assert!(!world.armies().contains_key(&1));
+    assert!(world.fleets()[&1].retreating);
+    for _ in 0..18 {
+        sim.advance_days(&mut world, 1, Some("BBB"));
+        if world.armies().contains_key(&1) {
+            break;
+        }
+    }
+    assert_eq!(world.armies()[&1].province, 1);
+    assert_eq!(world.armies()[&1].regiments.len(), 1);
+    assert_eq!(
+        world.province(4).unwrap().controller.as_deref(),
+        Some("BBB")
+    );
+    assert!(world.naval.expeditions.is_empty());
+}

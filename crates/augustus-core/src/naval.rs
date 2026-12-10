@@ -115,11 +115,25 @@ pub struct ShipOrder {
 pub(crate) struct NavalState {
     pub fleets: BTreeMap<u32, Fleet>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub expeditions: BTreeMap<String, Expedition>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cargo: BTreeMap<u32, BTreeMap<u32, Army>>,
     pub orders: BTreeMap<u32, Vec<ShipOrder>>,
     // Absent entries are full pools, including when opening old v4 saves.
     pub sailors: BTreeMap<String, u32>,
     pub last_id: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Expedition {
+    pub army: u32,
+    pub carrier: u32,
+    pub port: u32,
+    pub sea: u32,
+    pub target: u32,
+    pub enemy: String,
+    pub regiments: usize,
+    pub returning: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

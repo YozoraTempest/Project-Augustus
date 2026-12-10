@@ -7,6 +7,7 @@ use std::{
 
 use super::World;
 mod combat;
+mod expedition;
 mod transport;
 use crate::{
     Command, DirtyDomains as D, Fleet, GameDate, Money, NavalError as E, NavalRules,
@@ -520,12 +521,18 @@ impl World {
         if self.naval_rules.ports.is_empty() {
             return;
         }
+        self.direct_expeditions(humans, date);
         let mut active = BTreeSet::new();
         let mut sail = Vec::new();
         let mut reserved = BTreeSet::new();
         for (&id, fleet) in self.fleets() {
             active.insert(fleet.country.clone());
             if humans.contains(&fleet.country.as_str())
+                || self
+                    .naval
+                    .expeditions
+                    .get(&fleet.country)
+                    .is_some_and(|task| task.carrier == id)
                 || self.naval.cargo.contains_key(&id)
                 || fleet.retreating
                 || self.fleet_engaged(id)
@@ -715,6 +722,20 @@ impl World {
             }
         }
         if state.sailors.keys().any(|tag| self.country(tag).is_none()) {
+            return Err(crate::SaveError::InvalidNaval);
+        }
+        // Commands between days can invalidate a task. Restore the reservation and
+        // let the next AI day handle it, just as in an uninterrupted game.
+        if state.expeditions.iter().any(|(tag, task)| {
+            self.country(tag).is_none()
+                || self.country(&task.enemy).is_none()
+                || task.army == 0
+                || !valid_id(task.carrier)
+                || task.regiments == 0
+                || self.port_sea(task.port).is_none()
+                || !self.naval_rules.sea_edges.contains_key(&task.sea)
+                || !self.is_active_land(task.target)
+        }) {
             return Err(crate::SaveError::InvalidNaval);
         }
         for (&id, armies) in &state.cargo {

@@ -759,7 +759,7 @@ impl World {
         let mut snaps = Vec::new();
         let mut routes = Vec::new();
         for (&id, army) in &self.military.armies {
-            if army.country != country {
+            if army.country != country || self.expedition_army(country, id) {
                 continue;
             }
             let men = army.strength();
