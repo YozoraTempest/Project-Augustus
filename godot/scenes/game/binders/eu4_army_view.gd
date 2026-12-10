@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+signal fleet_requested(id: int)
 signal close_requested
 signal focus_requested(army_id: int)
 signal unit_selected(id: int)
@@ -176,6 +177,8 @@ func _mount(directory: String, main: Dictionary, card: Dictionary, sub: Dictiona
 		if leader_list != null:
 			ARMY_ROWS.fit_clip(leader_list, _ui.top_level_template("leader_entry"))
 	_bind_controls()
+	var embark := _view.get_control_in(_card, "attach_to_transport_button") as BaseButton
+	if embark != null: embark.pressed.connect(func(): _embark(_army_id))
 	_morale = _add_morale(_card)
 	_retreat = TextureButton.new()
 	_retreat.texture_normal = _ui.font_cache.texture_for("GFX_unitpanel_retreat")
@@ -420,6 +423,7 @@ func _present_selection(armies: Dictionary) -> void:
 		var entry: Control = _selection_cards[id]
 		host.move_child(entry.get_parent(), index)
 		_paint_card(entry, army, entry.get_meta("morale"))
+		_present_embark(entry, id)
 		var split := GameSession.backend.get_army_organization_info(id)
 		var reason := _stationary_reason(army)
 		_set_button(_view.get_control_in(entry, "newunitbutton02"), split.get("can_split", false),
@@ -451,6 +455,8 @@ func _make_selection_card(id: int) -> Control:
 				button.pressed.connect(_split_selection_army.bind(id))
 			"disbandbutton":
 				button.pressed.connect(func(): disband_requested.emit(id))
+			"attach_to_transport_button":
+				button.pressed.connect(_embark.bind(id))
 			_:
 				_set_button(button, false, "未开放")
 	for name in ["loot_capability", "siege_capability"]:
@@ -467,6 +473,7 @@ func _on_card_input(event: InputEvent, id: int, button: MouseButton) -> void:
 
 func _present_summary(army: Dictionary) -> void:
 	_paint_card(_card, army, _morale)
+	_present_embark(_card, _army_id)
 	for index in range(1, 4):
 		var total := 0
 		var count := 0
@@ -481,6 +488,26 @@ func _present_summary(army: Dictionary) -> void:
 	_retreat.visible = _retreat.texture_normal != null and army.get("in_battle", false)
 	GameSession.ui_tooltip_manager.set_text_tooltip(_retreat, str(army.get("retreat_tooltip", "")),
 		str(army.get("retreat_delayed_tooltip", "")))
+
+
+func _present_embark(card: Control, army: int) -> void:
+	var offer := GameSession.backend.get_embark_offer(army)
+	var button := _view.get_control_in(card, "attach_to_transport_button") as BaseButton
+	if button == null: return
+	var fleet: int = offer.get("fleet", 0)
+	var title := "登上舰队 %d · %d/%d 团" % [fleet, offer.get("loaded", 0), offer.get("capacity", 0)] if fleet > 0 else "搭乘运输船"
+	_set_button(button, fleet > 0, title, offer.get("reason", ""))
+
+
+func _embark(army: int) -> void:
+	var offer := GameSession.backend.get_embark_offer(army)
+	var fleet: int = offer.get("fleet", 0)
+	if fleet == 0:
+		command_failed.emit(offer.get("reason", "无法装船"))
+		return
+	var receipt := await GameSession.dispatch_command("embark_army", {"army_id": army, "fleet_id": fleet})
+	if receipt.ok: fleet_requested.emit(fleet)
+	else: command_failed.emit(receipt.message)
 
 
 func _paint_card(card: Control, army: Dictionary, morale: Array[TextureProgressBar]) -> void:

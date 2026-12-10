@@ -90,6 +90,26 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         row.set("in_port", state.port_sea(fleet.province).is_some());
         row.set("engaged", state.fleet_engaged(id));
         row.set("retreating", fleet.retreating);
+        let load = state.transport_load(id).unwrap();
+        row.set("capacity", load.capacity as i64);
+        row.set("loaded", load.loaded as i64);
+        let mut cargo = Array::<VarDictionary>::new();
+        for army in state.embarked_armies(id) {
+            let mut item = VarDictionary::new();
+            item.set("id", i64::from(army.id()));
+            item.set("regiments", army.regiments.len() as i64);
+            item.set("strength", army.strength() as i64);
+            cargo.push(&item);
+        }
+        row.set("cargo", &cargo);
+        let embark = if load.capacity > load.loaded && state.port_sea(fleet.province).is_some() {
+            state.armies().values().find(|army| {
+                army.province == fleet.province && state.quote_embark(player, id, army.id()).is_ok()
+            })
+        } else {
+            None
+        };
+        row.set("embark_army", embark.map_or(0, |army| i64::from(army.id())));
         let mut ships = Array::<VarDictionary>::new();
         let mut counts = [0i64; 4];
         for (&ship_id, model) in &fleet.ships {
@@ -121,6 +141,35 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         rows.push(&row);
     }
     rows
+}
+
+pub(crate) fn embark_offer(world: &OpeningWorld, player: &str, army: u32) -> VarDictionary {
+    let state = world.state();
+    let mut offer = VarDictionary::new();
+    let mut reason = augustus_core::NavalError::EmbarkPort;
+    if let Some(unit) = state
+        .armies()
+        .get(&army)
+        .filter(|unit| unit.country == player)
+    {
+        for (&id, _) in state
+            .fleets()
+            .iter()
+            .filter(|(_, fleet)| fleet.country == player && fleet.province == unit.province)
+        {
+            match state.quote_embark(player, id, army) {
+                Ok(load) => {
+                    offer.set("fleet", i64::from(id));
+                    offer.set("loaded", load.loaded as i64);
+                    offer.set("capacity", load.capacity as i64);
+                    return offer;
+                }
+                Err(error) => reason = error,
+            }
+        }
+    }
+    offer.set("reason", crate::error_text::naval(&reason).as_str());
+    offer
 }
 
 pub(crate) fn strait_blockades(world: &OpeningWorld, player: &str) -> Array<VarDictionary> {

@@ -360,7 +360,13 @@ impl World {
         {
             return Err(SaveError::InvalidMilitary);
         }
-        for (&id, army) in &military.armies {
+        let land = military.armies.iter().map(|(id, army)| (id, army, false));
+        let at_sea = self
+            .naval
+            .cargo
+            .values()
+            .flat_map(|armies| armies.iter().map(|(id, army)| (id, army, true)));
+        for (&id, army, aboard) in land.chain(at_sea) {
             if let Some(general) = army.general
                 && (!assigned.insert(general)
                     || !military
@@ -374,7 +380,18 @@ impl World {
                 || id != army.id()
                 || !ids.insert(id)
                 || self.country(&army.country).is_none()
-                || !valid_province(army.province)
+                || if aboard {
+                    army.province != 0
+                        || army.movement.is_some()
+                        || army.battle_id().is_some()
+                        || army.is_retreating()
+                        || army.is_exiled()
+                        || army.retreat_return.is_some()
+                        || army.retreat_previous.is_some()
+                        || army.strength() == 0
+                } else {
+                    !valid_province(army.province)
+                }
                 || army.regiments.is_empty()
                 || army
                     .regiments

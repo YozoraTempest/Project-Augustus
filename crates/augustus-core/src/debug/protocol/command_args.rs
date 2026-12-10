@@ -132,6 +132,17 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             fleet: id("fleet_id")?,
             destination: id("destination")?,
         },
+        "embark_army" => Command::EmbarkArmy {
+            country,
+            fleet: id("fleet_id")?,
+            army: id("army_id")?,
+        },
+        "land_army" => Command::LandArmy {
+            country,
+            fleet: id("fleet_id")?,
+            army: id("army_id")?,
+            destination: id("destination")?,
+        },
         "merge_fleets" => Command::MergeFleets {
             country,
             fleet: id("fleet_id")?,

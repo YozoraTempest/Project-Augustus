@@ -165,6 +165,7 @@ impl World {
             }
         }
         for &id in opponents.keys() {
+            self.settle_transport_losses(id);
             let fleet = self.naval.fleets.get_mut(&id).unwrap();
             if fleet.ships.is_empty() {
                 self.change_log.country(D::TREASURY, &fleet.country);

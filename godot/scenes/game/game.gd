@@ -68,6 +68,7 @@ func _ready() -> void:
 	map_view.fleet_movement_requested.connect(_move_fleet)
 	GameSession.army_move_failed.connect(func(message: String) -> void: _show_notice("ARMY", message))
 	map_view.diplomacy_requested.connect(_open_diplomacy)
+	_army.fleet_requested.connect(_select_transport)
 	_army.focus_requested.connect(map_view.focus_army)
 	_army.close_requested.connect(map_view.clear_selection)
 	_army.unit_selected.connect(map_view.select_army)
@@ -231,7 +232,20 @@ func _open_diplomacy(tag: String) -> void:
 	_court.open_page("diplomacy", tag)
 
 
+func _select_transport(fleet: int) -> void:
+	map_view.refresh_fleets()
+	map_view.select_fleet(fleet)
+
+
 func _move_fleet(fleet: int, destination: int) -> void:
+	var army: int = _fleet_view.landing_army(fleet)
+	if army > 0:
+		var receipt := await GameSession.dispatch_command("land_army", {"fleet_id": fleet, "army_id": army, "destination": destination})
+		if receipt.ok:
+			_fleet_view.finish_landing(fleet)
+			if map_view.selected_fleet == fleet: map_view.select_army(army)
+		else: _show_notice("NAVY", receipt.message)
+		return
 	var result := await GameSession.dispatch_command("move_fleet", {"fleet_id": fleet, "destination": destination})
 	if not result.ok: _show_notice("NAVY", result.message)
 

@@ -21,7 +21,7 @@ mod movement;
 mod naval;
 pub use naval::{
     Fleet, NavalError, NavalRules, ShipCondition, ShipDefinition, ShipKind, ShipOrder, ShipQuote,
-    Voyage,
+    TransportLoad, Voyage,
 };
 mod organization;
 mod peace;

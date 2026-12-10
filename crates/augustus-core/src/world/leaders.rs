@@ -141,8 +141,7 @@ impl World {
                 .filter(|leader| leader.country == country)
                 .ok_or(LeaderError::General)?;
             if self
-                .armies()
-                .values()
+                .all_armies()
                 .any(|other| other.id() != army_id && other.general == Some(id))
             {
                 return Err(LeaderError::Assigned);

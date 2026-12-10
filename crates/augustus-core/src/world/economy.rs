@@ -375,7 +375,7 @@ impl World {
                     .push(id);
             }
         }
-        for army in self.armies().values() {
+        for army in self.all_armies() {
             if let Some(sources) = inputs.get_mut(army.country.as_str()) {
                 sources.armies.push(army);
             }
@@ -553,8 +553,7 @@ impl World {
         limit: u64,
     ) -> CountryArmyCost {
         let armies = self
-            .armies()
-            .values()
+            .all_armies()
             .filter(|army| army.country == tag && Some(army.id()) != exclude_army);
         self.army_cost_from(tag, limit, armies)
     }

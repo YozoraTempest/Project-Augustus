@@ -3096,6 +3096,16 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_embark_offer(&self, army: i64) -> VarDictionary {
+        let (Some(world), Some(player), Ok(id)) =
+            (&self.world, &self.player_country, u32::try_from(army))
+        else {
+            return VarDictionary::new();
+        };
+        crate::naval::embark_offer(world, player, id)
+    }
+
+    #[func]
     fn get_strait_blockades(&self) -> Array<VarDictionary> {
         let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
             return Array::new();
@@ -4508,6 +4518,17 @@ fn parse_player_command(
         "move_fleet" => Command::MoveFleet {
             country,
             fleet: id("fleet_id")?,
+            destination: id("destination")?,
+        },
+        "embark_army" => Command::EmbarkArmy {
+            country,
+            fleet: id("fleet_id")?,
+            army: id("army_id")?,
+        },
+        "land_army" => Command::LandArmy {
+            country,
+            fleet: id("fleet_id")?,
+            army: id("army_id")?,
             destination: id("destination")?,
         },
         "merge_fleets" => Command::MergeFleets {

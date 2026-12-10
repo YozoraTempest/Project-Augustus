@@ -7,6 +7,7 @@ use std::{
 
 use super::World;
 mod combat;
+mod transport;
 use crate::{
     Command, DirtyDomains as D, Fleet, GameDate, Money, NavalError as E, NavalRules,
     ShipDefinition, ShipKind, ShipOrder, ShipQuote, TimedTask, Voyage, naval::NavalState,
@@ -253,13 +254,13 @@ impl World {
         TimedTask::new(date, date.checked_add_days(days).ok_or(E::Limit)?).ok_or(E::Limit)
     }
 
-    pub(crate) fn move_fleet(
-        &mut self,
+    pub fn quote_voyage(
+        &self,
         tag: &str,
         id: u32,
         destination: u32,
         date: GameDate,
-    ) -> Result<(), E> {
+    ) -> Result<Voyage, E> {
         let fleet = self.fleet(tag, id)?;
         let voyage = if let Some(current) = &fleet.movement {
             // Preserve progress on the current leg, even when given a new destination.
@@ -284,6 +285,17 @@ impl World {
                 path,
             }
         };
+        Ok(voyage)
+    }
+
+    pub(crate) fn move_fleet(
+        &mut self,
+        tag: &str,
+        id: u32,
+        destination: u32,
+        date: GameDate,
+    ) -> Result<(), E> {
+        let voyage = self.quote_voyage(tag, id, destination, date)?;
         self.start_voyage(id, voyage);
         Ok(())
     }
@@ -304,6 +316,9 @@ impl World {
         {
             return Err(E::Stationary);
         }
+        if let Some(cargo) = self.naval.cargo.remove(&other) {
+            self.naval.cargo.entry(id).or_default().extend(cargo);
+        }
         let other = self.naval.fleets.remove(&other).unwrap();
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
         fleet.ships.extend(other.ships);
@@ -323,6 +338,20 @@ impl World {
             || !keys.iter().all(|key| fleet.ships.contains_key(key))
         {
             return Err(E::Split);
+        }
+        let available = self.transport_slots(
+            fleet
+                .ships
+                .iter()
+                .filter(|(key, _)| !keys.contains(key))
+                .map(|(_, model)| model),
+        );
+        let required = self.transport_load(id).unwrap().loaded;
+        if available < required {
+            return Err(E::Capacity {
+                required,
+                available,
+            });
         }
         let new_id = self.naval.last_id.checked_add(1).ok_or(E::Limit)?;
         self.naval.last_id = new_id;
@@ -497,6 +526,7 @@ impl World {
         for (&id, fleet) in self.fleets() {
             active.insert(fleet.country.clone());
             if humans.contains(&fleet.country.as_str())
+                || self.naval.cargo.contains_key(&id)
                 || fleet.retreating
                 || self.fleet_engaged(id)
             {
@@ -686,6 +716,21 @@ impl World {
         }
         if state.sailors.keys().any(|tag| self.country(tag).is_none()) {
             return Err(crate::SaveError::InvalidNaval);
+        }
+        for (&id, armies) in &state.cargo {
+            let Some(fleet) = state.fleets.get(&id) else {
+                return Err(crate::SaveError::InvalidNaval);
+            };
+            if armies.is_empty()
+                || armies
+                    .values()
+                    .map(|army| army.regiments.len())
+                    .sum::<usize>()
+                    > self.transport_slots(fleet.ships.values())
+                || armies.values().any(|army| army.country != fleet.country)
+            {
+                return Err(crate::SaveError::InvalidNaval);
+            }
         }
         self.naval = state.into();
         Ok(())

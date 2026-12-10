@@ -71,6 +71,9 @@ pub(super) fn load(
                 .min_by_key(|&&id| (distance(point, anchor(id)), id))
                 .unwrap()
         });
+        rules
+            .landing_coasts
+            .insert(land, waters.into_iter().collect());
         rules.ports.insert(land, water);
         if let Some(point) = positions.get(&land) {
             rules.port_anchors.insert(land, *point);

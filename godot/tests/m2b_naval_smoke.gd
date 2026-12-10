@@ -20,6 +20,10 @@ func run(tree: SceneTree) -> Array[String]:
 		await tree.process_frame
 		failures = await _check(tree, game, directory)
 		game.session.return_to_opening()
+		if failures.is_empty():
+			var failure := await _transport_order(tree, game, directory)
+			if not failure.is_empty(): failures.append(failure)
+		game.session.return_to_opening()
 		tree.root.size = original_size
 	else:
 		failures.append("Naval content could not be created: %s" % error)
@@ -37,13 +41,13 @@ func _prepare(directory: String) -> Error:
 		"history/countries/ENG - Acceptance.txt": "capital = 5\ntechnology_group = western\n",
 		"history/provinces/5 - East bank.txt": "owner = ENG\ncontroller = ENG\nbase_tax = 3\nbase_production = 3\nbase_manpower = 3\ntrade_goods = grain\n",
 		"common/technologies/dip.txt": "\ntechnology = { year = 1444 enable = fixture_heavy }\n",
-		"common/defines.lua": "\nLIGHT_SHIP_COST = 6,\nLIGHT_SHIP_TIME = 4,\nLIGHT_SHIP_MAINT_FACTOR = 0.1,\nHEAVY_SHIP_COST = 10,\nHEAVY_SHIP_TIME = 5,\nHEAVY_SHIP_MAINT_FACTOR = 0.1,\nMAX_SAILORS = 10,\nMIN_MONTHLY_SAILORS = 5,\nSAILOR_MAINTAINANCE = 0.02,\nNAVAL_TECH_MAINTENANCE_IMPACT = 0.02,\nGALLEY_BONUS_INLAND_SEA = 1.0,\n",
+		"common/defines.lua": "\nLIGHT_SHIP_COST = 6,\nLIGHT_SHIP_TIME = 4,\nLIGHT_SHIP_MAINT_FACTOR = 0.1,\nTRANSPORT_COST = 8,\nTRANSPORT_TIME = 4,\nTRANSPORT_MAINT_FACTOR = 0.1,\nHEAVY_SHIP_COST = 10,\nHEAVY_SHIP_TIME = 5,\nHEAVY_SHIP_MAINT_FACTOR = 0.1,\nMAX_SAILORS = 10,\nMIN_MONTHLY_SAILORS = 5,\nSAILOR_MAINTAINANCE = 0.02,\nNAVAL_TECH_MAINTENANCE_IMPACT = 0.02,\nGALLEY_BONUS_INLAND_SEA = 1.0,\n",
 	}
 	for path: String in paths:
 		var name := directory.path_join(path)
 		var text: String = assets.read_content_text(directory, path) + str(paths[path])
 		if path.ends_with("default.map"): text = text.replace("max_provinces = 3", "max_provinces = 6")
-		if path.ends_with("dip.txt"): text = text.replace("year = 1444 }", "year = 1444 enable = fixture_light }")
+		if path.ends_with("dip.txt"): text = text.replace("year = 1444 }", "year = 1444 enable = fixture_light enable = fixture_transport }")
 		if path.ends_with("defines.lua"): text = text.replace("STARTING_ARMY_SIZE = 0", "STARTING_ARMY_SIZE = 1")
 		var handle := FileAccess.open(name, FileAccess.WRITE)
 		if handle == null: return FileAccess.get_open_error()
@@ -56,11 +60,11 @@ func _prepare(directory: String) -> Error:
 	if handle == null: return FileAccess.get_open_error()
 	handle.store_string(original)
 	handle.close()
-	for kind: String in ["light", "heavy"]:
+	for kind: String in ["light", "heavy", "transport"]:
 		var path := directory.path_join("common/units/fixture_%s.txt" % kind)
 		handle = FileAccess.open(path, FileAccess.WRITE)
 		if handle == null: return FileAccess.get_open_error()
-		handle.store_string("type = %s_ship\nsail_speed = 4\nsailors = 50\nhull_size = 10\nbase_cannons = 10\n" % kind)
+		handle.store_string("type = %s\nsail_speed = 4\nsailors = 50\nhull_size = 10\nbase_cannons = 10\n" % (kind if kind == "transport" else kind + "_ship"))
 		handle.close()
 	# Strip order is ocean → channel → port → inland on the map.
 	var map := directory.path_join("map/provinces.bmp")
@@ -271,3 +275,112 @@ func _click(window: Window, point: Vector2) -> void:
 	click = click.duplicate()
 	click.pressed = false
 	window.push_input(click)
+
+
+func _transport_order(tree: SceneTree, game: Node, directory: String) -> String:
+	var error: String = game.load_game(directory)
+	if error.is_empty(): error = game.start_game("FRA")
+	if not error.is_empty(): return error
+	var session: AugustusSession = game.session
+	session.set_debug_enabled(true)
+	session.exec_console_line("cash 200 FRA")
+	var army := 0
+	for marker: Dictionary in session.get_army_markers():
+		if marker.can_command and session.get_army_info(marker.id).province == 1:
+			army = marker.id
+			break
+	if army == 0: return "Transport fixture has no army at the friendly port"
+	var order: Dictionary = await game.dispatch_command("build_ship", {"province_id": 1, "kind": "light"})
+	if not order.ok: return "Could not build the non-transport: %s" % [order]
+	var needed: int = session.get_army_info(army).regiments.size()
+	for index in needed:
+		order = await game.dispatch_command("build_ship", {"province_id": 1, "kind": "transport"})
+		if not order.ok: return "Could not build the transport: %s" % [order]
+	session.advance_days(4 * (needed + 1), PackedStringArray())
+	var fleet: int = session.get_fleets()[0].id
+	order = await game.dispatch_command("embark_army", {"army_id": army, "fleet_id": fleet})
+	if order.get("code") != "naval.transport_capacity": return "Overload was not rejected: %s" % [order]
+	for row: Dictionary in session.get_fleets():
+		if row.id != fleet:
+			order = await game.dispatch_command("merge_fleets", {"fleet_id": fleet, "other": row.id})
+			if not order.ok: return "Could not merge transports: %s" % [order]
+
+	var scene := (load("res://scenes/game/game.tscn") as PackedScene).instantiate() as Control
+	tree.root.add_child(scene)
+	error = await _sail_and_land(tree, game, scene, army, fleet, needed, directory)
+	scene.free()
+	return error
+
+
+func _sail_and_land(tree: SceneTree, game: Node, scene: Control, army: int, fleet: int, needed: int, directory: String) -> String:
+	var session: AugustusSession = game.session
+	var view: ProvinceMapView = scene.map_view
+	view.refresh_fleets()
+	view.select_fleet(fleet)
+	var panel: Control = scene._fleet_view
+	var original := OS.get_environment("AUGUSTUS_TEST_EU4_DIR")
+	if original.is_empty():
+		panel._embark_button.pressed.emit()
+	else:
+		var stock: Control = load("res://scenes/game/binders/eu4_army_view.gd").new()
+		tree.root.add_child(stock)
+		stock.fleet_requested.connect(scene._select_transport)
+		var error := await _click_stock_embark(tree, game, stock, original, army)
+		stock.free()
+		if not error.is_empty(): return error
+	for frame in 240:
+		if session.get_army_info(army).is_empty(): break
+		await tree.process_frame
+	if not session.get_army_info(army).is_empty() or session.get_fleets()[0].loaded != needed:
+		return "The Godot embark button did not load the army"
+	view.request_move_at(Vector2i(session.get_province_position(3)))
+	for frame in 240:
+		if session.get_fleets()[0].has("next"): break
+		await tree.process_frame
+	if not session.get_fleets()[0].has("next"): return "The map did not order the transport voyage"
+	var save_path := directory.path_join("transport.augustus")
+	var error: String = await game.save_game(save_path)
+	if error.is_empty(): error = game.load_saved_game(save_path)
+	if not error.is_empty() or session.get_fleets()[0].loaded != needed or not session.get_fleets()[0].has("next"):
+		return "Could not restore the loaded voyage: " + error
+	session.advance_days(4, PackedStringArray())
+	if session.get_fleets()[0].province != 3: return "The restored transport missed its destination"
+	var order: Dictionary = await game.dispatch_command("land_army", {"army_id": army, "fleet_id": fleet, "destination": 2})
+	if order.get("code") != "naval.illegal_landing": return "Illegal destination was not rejected: %s" % [order]
+	session.exec_console_line("war FRA ENG")
+	await tree.process_frame
+	view.refresh_fleets()
+	view.select_fleet(fleet)
+	panel._land_button.pressed.emit()
+	view.request_move_at(Vector2i(session.get_province_position(5)))
+	for frame in 240:
+		if not session.get_army_info(army).is_empty(): break
+		await tree.process_frame
+	var landed := session.get_army_info(army)
+	if landed.get("province") != 5 or not landed.get("in_battle", false) or session.get_fleets()[0].loaded != 0:
+		return "The map did not land the army into the island battle: %s" % [landed]
+	return ""
+
+
+func _click_stock_embark(tree: SceneTree, game: Node, stock: Control, directory: String, army: int) -> String:
+	var main: Dictionary = game.assets.load_ui_document(directory, "interface/unitpanel_main.gui").document
+	var card: Dictionary = game.assets.load_ui_document(directory, "interface/unitpanel_card.gui").document.duplicate(true)
+	var sub: Dictionary = game.assets.load_ui_document(directory, "interface/unitpanel_sub.gui").document
+	var source: Dictionary = stock._spec_child(stock._spec_child(card.templates.unitpanel, "actual"), "attach_to_transport_button")
+	source.layout.mode.position.y += 28
+	if not stock._mount(directory, main, card, sub): return "Could not open the original army card"
+	stock.layout_hud(1.0)
+	stock.present(army)
+	for frame in 15: await tree.process_frame
+	var button := stock._view.get_control_in(stock._card, "attach_to_transport_button") as BaseButton
+	if button == null or button.disabled or not is_equal_approx(button.position.y, float(source.layout.mode.position.y)):
+		return "Embark button did not follow its authored layout or offer"
+	var rect := button.get_global_rect()
+	_click(tree.root, rect.get_center() - Vector2(0, 28 * button.get_global_transform().get_scale().y))
+	await tree.process_frame
+	if game.session.get_army_info(army).is_empty(): return "Old embark coordinates still issued a command"
+	_click(tree.root, rect.get_center())
+	for frame in 240:
+		if game.session.get_army_info(army).is_empty(): return ""
+		await tree.process_frame
+	return "Hit region of the moved original embark button did not issue its command"

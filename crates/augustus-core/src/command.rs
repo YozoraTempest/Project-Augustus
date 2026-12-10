@@ -43,6 +43,17 @@ pub enum Command {
         fleet: u32,
         destination: u32,
     },
+    EmbarkArmy {
+        country: String,
+        fleet: u32,
+        army: u32,
+    },
+    LandArmy {
+        country: String,
+        fleet: u32,
+        army: u32,
+        destination: u32,
+    },
     MergeFleets {
         country: String,
         fleet: u32,
@@ -252,6 +263,8 @@ impl Command {
             | Self::StartConstruction { country, .. }
             | Self::BuildShip { country, .. }
             | Self::MoveFleet { country, .. }
+            | Self::EmbarkArmy { country, .. }
+            | Self::LandArmy { country, .. }
             | Self::MergeFleets { country, .. }
             | Self::SplitFleet { country, .. }
             | Self::CancelConstruction { country, .. }
@@ -473,6 +486,23 @@ impl World {
                 destination,
             } => {
                 self.move_fleet(&country, fleet, destination, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::EmbarkArmy {
+                country,
+                fleet,
+                army,
+            } => {
+                self.embark_army(&country, fleet, army)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::LandArmy {
+                country,
+                fleet,
+                army,
+                destination,
+            } => {
+                self.land_army(&country, fleet, army, destination, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::MergeFleets {

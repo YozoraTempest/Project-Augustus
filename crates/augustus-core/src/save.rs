@@ -164,8 +164,8 @@ impl SavedGame {
         // 军队路线校验依赖已恢复的战争关系和通行权。
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_diplomacy(self.diplomacy, self.clock.date)?;
-        world.restore_military(self.military, self.clock.date)?;
         world.restore_navy(self.naval, self.clock.date)?;
+        world.restore_military(self.military, self.clock.date)?;
         if !(allow_observer && self.player_country.is_empty())
             && world.country(&self.player_country).is_none()
         {
