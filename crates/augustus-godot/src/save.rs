@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 
 use augustus_core::{
     GameDate, MIN_SUPPORTED_SAVE_SCHEMA_VERSION, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError,
@@ -140,10 +140,12 @@ impl SaveFile {
         if bytes.len() > MAX_EXPANDED_SAVE {
             return Err("存档超出压缩大小限制".to_owned());
         }
-        let encoded = PackedByteArray::from(bytes.as_slice())
-            .compress(CompressionMode::GZIP)
-            .map_err(|()| "无法压缩存档".to_owned())?;
-        SaveCodec::write_encoded_atomic(path, encoded.as_slice())
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder
+            .write_all(&bytes)
+            .map_err(|error| error.to_string())?;
+        let encoded = encoder.finish().map_err(|error| error.to_string())?;
+        SaveCodec::write_encoded_atomic(path, &encoded)
             .map_err(|error| crate::error_text::save(&error))
     }
 

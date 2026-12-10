@@ -12,9 +12,6 @@ const START_SPAN := 677.0
 const END_SPAN := 762.0
 const ENTRY_HOLD := 0.55
 const ENTRY_TRAVEL := 1.65
-const PANEL_TRAVEL := 74.0
-# 原版社交栏的右沿距屏幕中线 436 - 100 + 392 = 728 像素。
-const FRONTEND_FIT_WIDTH := 1456.0
 const ACTIVE_BUTTONS := ["single_player_button", "settings_button", "exit_button"]
 
 @onready var host: Control = %Host
@@ -25,8 +22,8 @@ var _gui: UiRuntime
 var _layout: Control
 var _map_view: ProvinceMapView
 var _moving: Array[Control] = []
-var _offsets: Array[float] = []
-var _entry := 0.0
+var _social_panel: Control
+var _social_background: Control
 
 
 func _ready() -> void:
@@ -42,6 +39,8 @@ func _ready() -> void:
 	var reveal := create_tween()
 	reveal.tween_interval(ENTRY_HOLD)
 	reveal.tween_method(_set_entry, 0.0, 1.0, ENTRY_TRAVEL)
+	for panel: Control in _moving:
+		UiRuntime.set_window_shown(panel, true)
 
 
 func _start_game() -> void:
@@ -75,6 +74,7 @@ func _start_game() -> void:
 
 func _open_settings() -> void:
 	var dialog := SETTINGS_SCENE.instantiate()
+	dialog.frontend = true
 	add_child(dialog)
 	dialog.popup_centered()
 
@@ -93,6 +93,7 @@ func _dress_from_eu4() -> void:
 	if directory.is_empty():
 		directory = AppSettings.eu4_directory.strip_edges()
 	if directory.is_empty() or not DirAccess.dir_exists_absolute(directory) or GameSession.assets == null:
+		_build_local()
 		return
 	_gui = GUI_FILE.new()
 	_gui.responsive = true
@@ -100,17 +101,21 @@ func _dress_from_eu4() -> void:
 	if not _gui.open(directory, "interface/frontend.gui", GameSession.assets):
 		_gui.queue_free()
 		_gui = null
+		_build_local()
 		return
 	_gui.show_window("mainmenu")
-	_gui.set_named_visible("new_content", false)
 	_layout = _gui.focus
 	if _layout == null or _gui.view == null:
 		return
-	for panel_name in ["mainmenu_panel_bottom", "PersistentSocialButtons"]:
-		var panel := _gui.find_named(panel_name) as Control
-		if panel != null:
+	for panel: Control in _layout.get_children():
+		if panel.get_meta("eu4_name", "") == "new_content":
+			panel.hide()
+		elif panel.has_meta("ui_window_motion"):
 			_moving.append(panel)
-			_offsets.append(panel.offset_top)
+			panel.hide()
+	_social_panel = _gui.find_named("PersistentSocialButtons")
+	if _social_panel != null:
+		_social_background = _gui.find_named("background", _social_panel)
 	_fill_social(directory)
 	_fill_version(directory)
 	_fill_continue()
@@ -121,11 +126,29 @@ func _dress_from_eu4() -> void:
 	_gui.view.bind_button("exit_button", _quit_game)
 
 
+func _build_local() -> void:
+	var center := CenterContainer.new()
+	host.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var buttons := VBoxContainer.new()
+	center.add_child(buttons)
+	for item in [["单人游戏", _start_game], ["设置", _open_settings], ["退出", _quit_game]]:
+		var button := Button.new()
+		button.text = item[0]
+		button.set_meta("eu4_name", ACTIVE_BUTTONS[buttons.get_child_count()])
+		button.pressed.connect(item[1])
+		buttons.add_child(button)
+
+
 func _fill_version(directory: String) -> void:
 	var version := _gui.find_named("version_label") as RichTextLabel
 	if version == null:
 		return
-	var parsed: Variant = JSON.parse_string(GameSession.assets.read_content_text(directory, "launcher-settings.json")) if GameSession.assets != null else null
+	var content := GameSession.assets.read_content_text(directory, "launcher-settings.json")
+	if content.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(content)
 	if parsed is Dictionary and parsed.has("rawVersion"):
 		version.text = "EU4 " + str(parsed.rawVersion)
 
@@ -155,22 +178,21 @@ func _show_menu_map() -> void:
 
 
 func _set_entry(progress: float) -> void:
-	_entry = smoothstep(0.0, 1.0, progress)
 	if _map_view != null:
-		_map_view.frame_frontend_camera(EUROPE, lerpf(START_SPAN, END_SPAN, _entry))
-	for i in _moving.size():
-		if is_instance_valid(_moving[i]):
-			var target := _offsets[i] + PANEL_TRAVEL * (1.0 - _entry)
-			var delta := target - _moving[i].offset_top
-			_moving[i].offset_top += delta
-			_moving[i].offset_bottom += delta
+		_map_view.frame_frontend_camera(EUROPE, lerpf(START_SPAN, END_SPAN, smoothstep(0.0, 1.0, progress)))
 
 
 func _fit_menu() -> void:
 	if _gui != null and size.y > 0.0:
-		var width_limit := size.x / FRONTEND_FIT_WIDTH
-		var native_scale := minf(1.0, minf(width_limit, size.y / UiBuilder.BASELINE_SIZE.y))
-		_gui.fit_window(size, minf(native_scale * AppSettings.gui_scale, width_limit))
+		var factor := minf(1.0, size.y / UiBuilder.BASELINE_SIZE.y) * AppSettings.gui_scale
+		_gui.fit_window(size, factor)
+		if _social_background != null:
+			# 使用分辨率规则选中的社交栏底图测量右端，保留窄屏缩放。
+			var right := _social_panel.offset_left + _social_background.get_rect().end.x
+			if right > 0.0:
+				var limit := size.x * (1.0 - _social_panel.anchor_left) / right
+				if limit < factor:
+					_gui.fit_window(size, limit)
 
 
 func _fill_social(directory: String) -> void:
@@ -180,29 +202,39 @@ func _fill_social(directory: String) -> void:
 	var tips := preload("res://scenes/country_select/lobby_tooltip.gd").new()
 	host.add_child(tips)
 	tips.setup(_gui, directory)
-	# 图标按原版模板的宽度排布；HBox 只提供区域，不重新排列这一行的图标。
 	var row := Node2D.new()
 	box.add_child(row)
-	var width := 0.0
-	var height := 0.0
+	var entries: Array[Control] = []
 	for icon_name in ["homepage", "forum", "wiki", "twitter", "discord"]:
 		var item := _gui.instance_template("frontend_link_item", row)
 		if item == null:
 			return
-		item.position.x = width
-		width += item.size.x
-		height = maxf(height, item.size.y)
-		var button := item.get_child(0) as Button
+		entries.append(item)
+		var button := _gui.find_named("button", item) as Button
 		var texture := _gui.font_cache.texture_for(icon_name)
 		if button != null and texture != null:
 			var style := StyleBoxTexture.new()
 			style.texture = texture
 			button.add_theme_stylebox_override("disabled", style)
 			tips.bind_tip(button, GameSession.assets.localisation_source(icon_name + "_button_tooltip"))
+	var actual := box as BoxContainer
+	var gap := actual.get_theme_constant("separation")
+	var first_on_top := _gui.find_named("frontend_links").get_meta("ui_layout_data", {}).get("extensions", []) as Array
+	for field: Dictionary in first_on_top:
+		if str(field.key).to_lower() == "first_on_top" and str(field.value.get("value", "")) in ["yes", "true", "1"]:
+			for index in entries.size():
+				entries[index].z_index = entries.size() - index
+			break
 	var fit := func() -> void:
-		var factor := minf(box.size.x / width, 1.0)
-		row.scale = Vector2.ONE * factor
-		row.position = Vector2((box.size.x - width * factor) * 0.5, height * (1.0 - factor) * 0.5)
+		var width := 0.0
+		for entry in entries:
+			width += entry.size.x
+		var spacing := minf(gap, (box.size.x - width) / (entries.size() - 1))
+		var remaining := box.size.x - width - spacing * (entries.size() - 1)
+		var x := remaining * (float(actual.alignment) / 2.0)
+		for entry in entries:
+			entry.position.x = x
+			x += entry.size.x + spacing
 	box.resized.connect(fit)
 	fit.call()
 

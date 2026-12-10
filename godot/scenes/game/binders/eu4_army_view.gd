@@ -13,8 +13,8 @@ signal merge_requested(target: int, sources: PackedInt64Array)
 signal reorganize_requested(army_id: int, right_indices: PackedInt32Array, select_right: bool, target_id: int)
 
 const REORGANIZATION := preload("res://scenes/game/binders/eu4_army_reorganization.gd")
-const TEXT_LAYOUT := preload("res://scenes/game/binders/eu4_economy_art.gd")
-const UNIT_SPRITE := "GFX_unit_types_strip"
+const ARMY_ROWS := preload("res://scenes/game/binders/eu4_army_rows.gd")
+const WINDOW_MOTION := preload("res://ui/runtime/ui_window_motion.gd")
 const KINDS := ["infantry", "cavalry", "artillery"]
 const ACTIONS := {
 	"goto_siege_button": "查看围城", "allow_attach": "允许友军跟随", "detach_unit_button": "脱离友军",
@@ -25,7 +25,7 @@ const ACTIONS := {
 	"enable_carpet_siege": "分兵围城", "next_unit_button": "下一支军队", "prev_unit_button": "上一支军队",
 }
 const CARD := [
-	"unitpanel_bg_pc", "land_units", "army_professionalism_level", "unit_drill_frame", "unit_morale_bar_bg",
+	"unitpanel_bg_pc", "land_units", "army_professionalism_level", "unit_drill_frame", "unit_morale_bar_bg", "unit_morale", "unit_morale_yellow",
 	"unit_morale_frame", "unit_shattered_retreat_icon", "unit_exile_icon", "unitname", "unitstrength_land",
 	"leader_button", "no_leader_glow_button", "unitleader", "unitlocation", "unitattrition", "loot_capability_icon", "loot_capability",
 	"siege_capability_icon", "siege_capability", "attach_to_transport_button", "conform_to_template_button",
@@ -33,16 +33,13 @@ const CARD := [
 	"remove_unit_from_selection_button",
 ]
 
-var native_size := Vector2(515, 548)
 var _ui: UiRuntime
 var _view: UiView
 var _army_id := 0
 var _list: ScrollContainer
 var _rows: VBoxContainer
 var _row_data: Array = []
-var _morale: TextureProgressBar
-var _morale_green: Texture2D
-var _morale_yellow: Texture2D
+var _morale: Array[TextureProgressBar]
 var _selection_list: ScrollContainer
 var _selection_cards: Dictionary = {}
 var _selected := PackedInt64Array()
@@ -56,9 +53,15 @@ var _merge_reason := ""
 var _can_merge := false
 var _army: Dictionary
 var _details: Control
+var _header: Control
+var _card_host: Control
 var _card: Control
 var _right_card: Control
-var _right_morale: TextureProgressBar
+var _right_morale: Array[TextureProgressBar]
+var _card_step := 0.0
+var _details_art: Control
+var _header_art: Control
+var _card_art: Control
 var _hud_scale := 1.0
 var _retreat: TextureButton
 
@@ -79,78 +82,85 @@ func setup(directory: String) -> bool:
 	var sub := assets.load_ui_document(directory, "interface/unitpanel_sub.gui")
 	if not main.ok or not card.ok or not sub.ok:
 		return false
-	var panel: Dictionary = main.document.templates.single_unitpanel.duplicate(true)
-	var header: Dictionary = main.document.templates.multi_unitpanel.duplicate(true)
-	var summary := _spec_child(card.document.templates.unitpanel, "actual").duplicate(true)
-	var row: Dictionary = sub.document.templates.subunit_entry.duplicate(true)
-	_place_spec(panel, Vector2(2, 56), native_size)
-	_place_spec(header, Vector2(83, -58), Vector2(500, 100))
-	_place_spec(summary, Vector2(0, -12), Vector2(515, 104))
+	if not main.document.templates.has_all(["single_unitpanel", "multi_unitpanel"]) \
+			or not card.document.templates.has("unitpanel") or not sub.document.templates.has("subunit_entry"):
+		return false
+	return _mount(directory, main.document, card.document, sub.document)
+
+
+func _mount(directory: String, main: Dictionary, card: Dictionary, sub: Dictionary) -> bool:
+	var panel: Dictionary = main.templates.single_unitpanel.duplicate(true)
+	var header: Dictionary = main.templates.multi_unitpanel.duplicate(true)
+	var card_spec: Dictionary = card.templates.unitpanel.duplicate(true)
+	var summary := _spec_child(card_spec, "actual")
+	var row: Dictionary = sub.templates.subunit_entry.duplicate(true)
 	panel.children = panel.children.filter(func(child: Dictionary) -> bool:
 		return child.name in ACTIONS or child.name in ["regiment_bg", "subunitlist", "rebel_suppression_icon", "rebel_suppression"] or child.name.begins_with("lu_"))
-	_place_spec(_spec_child(header, "unitlist"), Vector2(-83, 81), Vector2(513, 473))
 	summary.children = summary.children.filter(func(child: Dictionary) -> bool: return child.name in CARD)
 	row.children = row.children.filter(func(child: Dictionary) -> bool:
 		return child.name in ["band_regiment", "icon_type", "subunit_amount", "subunit_name", "subunit_type", "subunit_drill_frame"])
-	_swap_sprite(panel, "regiment_bg", "GFX_ap1_regiment_bg")
-	_swap_sprite(summary, "unitpanel_bg_pc", "GFX_ap1_unitpanel_bg")
-	_swap_sprite(header, "multiselect_bg", "GFX_ap1_multiselection_bg")
-	_as_readonly_text(_spec_child(summary, "unitname"), Vector2(156, 22))
-	_as_readonly_text(_spec_child(row, "subunit_name"), Vector2(195, 20))
-	_spec_child(row, "subunit_amount").layout.mode.max_size.y = 20
+	for name in ["unitname", "subunit_name"]:
+		var label := _spec_child(summary if name == "unitname" else row, name)
+		label.kind = "text"
 	var types := _spec_child(summary, "land_units")
 	for index in range(1, 4):
 		var icon := _spec_child(types, "unit%d_type" % index)
 		icon.kind = "icon"
-		icon.style.sprite = UNIT_SPRITE
-		icon.style.frame = index
-		icon.style.scale = 0.6
-		_spec_child(panel, "lu_unit_type_%d" % index).style.frame = index
-	_spec_child(panel, "rebel_suppression_icon").layout.mode.anchor = "UPPER_LEFT"
-	_spec_child(panel, "rebel_suppression_icon").layout.mode.position.y = 207
-	_spec_child(panel, "subunitlist").layout.mode.position = {"x": 17, "y": 146}
-	_spec_child(panel, "subunitlist").layout.mode.size = {"x": 345, "y": 302}
-	row.layout.mode.size = {"x": 330, "y": 50}
-	for item: Dictionary in row.children:
-		item.layout.mode.position.x += 33
-	for spec: Dictionary in [panel, summary, header, row]:
-		TEXT_LAYOUT.prepare_text(spec)
-	var selection_card := summary.duplicate(true)
-	for child: Dictionary in selection_card.children:
-		child.layout.mode.position.y -= 35
-	var document: Dictionary = main.document.duplicate()
+		var strip := _spec_child(panel, "lu_unit_type_%d" % index)
+		if strip.style.frame == null:
+			strip.style.frame = index
+	var document := main.duplicate()
 	document.coordinate_space = "baseline_1080"
-	document.roots = [panel, summary, header]
-	document.templates = {"subunit_entry": row, "army_preview": summary, "army_selection": selection_card}
+	document.roots = [panel, header]
+	card_spec.children = [summary]
+	document.templates = {"subunit_entry": row, "army_preview": card_spec}
 	GameSession.ui_font_cache.use_directory(directory)
 	_ui = UiRuntime.new()
+	_ui.responsive = true
 	add_child(_ui)
 	_ui.open_spec(document, GameSession.ui_font_cache)
 	_view = _ui.view
-	size = native_size
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for name in ["regiment_bg", "unitpanel_bg_pc", "multiselect_bg"]:
-		_view.get_control(name).mouse_filter = Control.MOUSE_FILTER_STOP
-	for label: RichTextLabel in _ui.find_children("*", "RichTextLabel", true, false):
-		label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_card_host = Control.new()
+	_card_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ui.add_child(_card_host)
+	_ui.move_child(_card_host, 1)
+	_card = ARMY_ROWS.mount_template(_ui, "army_preview", _card_host)
+	_card_step = _card.size.y
+	_details_art = _view.get_control("regiment_bg")
+	_header_art = _view.get_control("multiselect_bg")
+	_card_art = _view.get_control_in(_card, "unitpanel_bg_pc")
+	for art in [_details_art, _header_art, _card_art]:
+		art.mouse_filter = Control.MOUSE_FILTER_STOP
+	_view.get_control_in(_card, "unitname").autowrap_mode = TextServer.AUTOWRAP_OFF
 	_list = _view.get_control("subunitlist")
 	_selection_list = _view.get_control("unitlist")
 	_selection_list.hide()
 	_rows = _list.get_node("Items")
-	_rows.add_theme_constant_override("separation", 0)
-	_card = _view.get_control("actual")
+	var template := _ui.top_level_template("subunit_entry")
+	ARMY_ROWS.fit_clip(_list, template)
+	ARMY_ROWS.fit_clip(_selection_list, _card)
+	var selection_tail := Control.new()
+	selection_tail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	selection_tail.custom_minimum_size.y = maxf(0.0, ARMY_ROWS.content_bounds(_card).end.y - _card_step)
+	_selection_list.get_node("Items").add_child(selection_tail)
 	_details = _view.get_control("single_unitpanel")
+	_header = _view.get_control("multi_unitpanel")
+	for panel_root in [_details, _header, _card_host]:
+		panel_root.hide()
 	_bind_controls()
-	_make_morale_bar()
+	_morale = _add_morale(_card)
 	_retreat = TextureButton.new()
 	_retreat.texture_normal = _ui.font_cache.texture_for("GFX_unitpanel_retreat")
-	_retreat.position = Vector2(379, 514)
 	_retreat.focus_mode = Control.FOCUS_NONE
 	_retreat.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_retreat.set_meta("eu4_clicksound", "")
 	_retreat.pressed.connect(func(): retreat_requested.emit(_army_id))
 	_retreat.hide()
-	add_child(_retreat)
+	_details.add_child(_retreat)
+	# 撤退按钮属于模拟命令，原版军队窗口只有撤退状态图标。
+	_retreat.position = Vector2(_view.get_control("detach_unit_button").position.x,
+		_details_art.get_rect().end.y - _retreat.get_minimum_size().y)
 	_make_reorganization(directory)
 	return true
 
@@ -163,7 +173,9 @@ func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> vo
 		_dismiss_reorganization()
 		_army_id = 0
 		_selected.clear()
-		hide()
+		_retreat.hide()
+		for panel_root in [_details, _card_host, _header]:
+			UiRuntime.set_window_shown(panel_root, false, _card if panel_root == _card_host else panel_root, _hide_after_slide)
 		return
 	var selected := PackedInt64Array([id])
 	var armies := {}
@@ -184,6 +196,7 @@ func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> vo
 	_army = army
 	_selected = selected
 	show()
+	UiRuntime.set_window_shown(_header, not _reorg.visible)
 	var multiple := _selected.size() > 1
 	_org_data = GameSession.backend.get_army_organization_info(id)
 	_merge_reason = _selection_merge_reason(armies)
@@ -211,6 +224,11 @@ func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> vo
 			_dismiss_reorganization()
 			var draft_reason := _merge_reason if multiple else reason
 			show_error(draft_reason if not draft_reason.is_empty() else _loc("UNIT_PANEL") + " · " + _loc("CANCEL"))
+
+
+func _hide_after_slide() -> void:
+	if _army_id == 0 and not (_details.visible or _card_host.visible or _header.visible):
+		hide()
 
 
 func _selection_merge_reason(armies: Dictionary) -> String:
@@ -242,8 +260,8 @@ static func _stationary(army: Dictionary) -> bool:
 
 
 func _set_panel_mode(multiple: bool) -> void:
-	_details.visible = not multiple and not _reorg.visible
-	_card.visible = not multiple or _reorg.visible
+	UiRuntime.set_window_shown(_details, not multiple and not _reorg.visible)
+	UiRuntime.set_window_shown(_card_host, not multiple or _reorg.visible, _card)
 	_selection_list.visible = multiple and not _reorg.visible
 	if multiple:
 		_retreat.hide()
@@ -293,16 +311,17 @@ func _present_selection(armies: Dictionary) -> void:
 	for id: int in _selection_cards.keys():
 		if not armies.has(id):
 			var old: Control = _selection_cards[id]
-			host.remove_child(old)
-			old.queue_free()
+			var slot := old.get_parent()
+			host.remove_child(slot)
+			slot.queue_free()
 			_selection_cards.erase(id)
 	for index in _selected.size():
 		var id := _selected[index]
 		var army: Dictionary = armies[id]
 		if not _selection_cards.has(id):
-			_selection_cards[id] = _make_selection_card(id, host)
+			_selection_cards[id] = _make_selection_card(id)
 		var entry: Control = _selection_cards[id]
-		host.move_child(entry, index)
+		host.move_child(entry.get_parent(), index)
 		_paint_card(entry, army, entry.get_meta("morale"))
 		var split := GameSession.backend.get_army_organization_info(id)
 		var reason := _stationary_reason(army)
@@ -311,16 +330,15 @@ func _present_selection(armies: Dictionary) -> void:
 		_set_button(_view.get_control_in(entry, "disbandbutton"), _stationary(army), _loc("DISBAND_UNIT"), reason)
 
 
-func _make_selection_card(id: int, host: Node) -> Control:
-	var entry := _ui.instance_template("army_selection", host)
-	entry.custom_minimum_size.y = 94
+func _make_selection_card(id: int) -> Control:
+	var entry := ARMY_ROWS.instance(_ui, "army_preview", _selection_list, true)
+	entry.get_parent().custom_minimum_size.y = _card_step
 	var background := _view.get_control_in(entry, "unitpanel_bg_pc")
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
 	var title := _view.get_control_in(entry, "unitname")
 	title.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	title.gui_input.connect(_on_card_input.bind(id, MOUSE_BUTTON_LEFT))
-	for label: RichTextLabel in entry.find_children("*", "RichTextLabel", true, false):
-		label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	title.autowrap_mode = TextServer.AUTOWRAP_OFF
 	for button: Button in entry.find_children("*", "Button", true, false):
 		button.focus_mode = Control.FOCUS_NONE
 		match button.get_meta("eu4_name"):
@@ -340,7 +358,7 @@ func _make_selection_card(id: int, host: Node) -> Control:
 				_set_button(button, false, "未开放")
 	for name in ["loot_capability", "siege_capability"]:
 		_view.set_text_in_any(entry, [name], "—")
-	entry.set_meta("morale", _add_morale(entry, _morale.texture_under))
+	entry.set_meta("morale", _add_morale(entry))
 	return entry
 
 
@@ -368,7 +386,7 @@ func _present_summary(army: Dictionary) -> void:
 		str(army.get("retreat_delayed_tooltip", "")))
 
 
-func _paint_card(card: Control, army: Dictionary, morale: TextureProgressBar) -> void:
+func _paint_card(card: Control, army: Dictionary, morale: Array[TextureProgressBar]) -> void:
 	var movement: Variant = army.get("movement")
 	var supply: Variant = army.get("supply")
 	var location_tip := str(army.province_name)
@@ -399,9 +417,7 @@ func _paint_card(card: Control, army: Dictionary, morale: TextureProgressBar) ->
 		var icon := _view.get_control_in(card, item[0])
 		icon.mouse_filter = Control.MOUSE_FILTER_PASS
 		icon.tooltip_text = _loc(item[1])
-	morale.texture_progress = _morale_yellow if army.morale_ratio < 0.5 else _morale_green
-	morale.value = army.morale_ratio
-	morale.tooltip_text = army.morale_tooltip
+	_paint_morale(morale, army.morale_ratio, army.morale_tooltip)
 	for kind in KINDS.size():
 		var total := 0
 		for entry: Dictionary in army.composition:
@@ -420,44 +436,47 @@ func _present_rows(regiments: Array) -> void:
 		_rows.remove_child(child)
 		child.queue_free()
 	for index in regiments.size():
-		var row: Control = _rows.get_child(index) if index < _rows.get_child_count() else _ui.instance_template("subunit_entry", _rows)
-		row.custom_minimum_size.y = 50
+		var row: Control = _rows.get_child(index).get_child(0) if index < _rows.get_child_count() else ARMY_ROWS.instance(_ui, "subunit_entry", _list)
 		var data: Dictionary = regiments[index]
 		var kind := KINDS.find(str(data.get("kind_id", "")))
 		var icon := _view.get_control_in(row, "icon_type") as TextureRect
-		icon.texture = _ui.font_cache.inline_icon(UNIT_SPRITE, maxi(1, kind + 1))
+		icon.texture = _ui.font_cache.inline_icon(str(icon.get_meta("eu4_sprite")), maxi(1, kind + 1))
 		var unit := str(data.kind) if data.unit == null else GameSession.assets.localise_eu4(str(data.unit))
 		var title := str(data.name)
+		_view.get_control_in(row, "subunit_name").autowrap_mode = TextServer.AUTOWRAP_OFF
 		for pair: Array in [["subunit_name", title], ["subunit_type", unit], ["subunit_amount", _number(data.strength)]]:
-			var label := _view.get_control_in(row, pair[0]) as RichTextLabel
-			label.autowrap_mode = TextServer.AUTOWRAP_OFF
 			_view.set_text_in_any(row, [pair[0]], pair[1])
 		row.mouse_filter = Control.MOUSE_FILTER_PASS
 		row.tooltip_text = "%s · %s\n%s" % [title, unit, _loc("REGIMENT_STRENGTH").replace("$VALUE$", _number(data.strength))]
 
 
-func _make_morale_bar() -> void:
-	var fill := GameSession.assets.resolve_eu4_sprite("GFX_unitpanel_morale_progressbar")
-	var yellow := GameSession.assets.resolve_eu4_sprite("GFX_unitpanel_morale_progressbar_yellow")
-	_morale_green = _ui.font_cache.texture_from_path(str(fill.get("absolute_path_1", "")))
-	_morale_yellow = _ui.font_cache.texture_from_path(str(yellow.get("absolute_path_1", "")))
-	var under := _ui.font_cache.texture_from_path(str(fill.get("absolute_path_2", "")))
-	_morale = _add_morale(_card, under)
+func _add_morale(card: Control) -> Array[TextureProgressBar]:
+	var bars: Array[TextureProgressBar] = []
+	for key in ["unit_morale", "unit_morale_yellow"]:
+		var source := _view.get_control_in(card, key) as TextureRect
+		var fill := GameSession.assets.resolve_eu4_sprite(str(source.get_meta("eu4_sprite")))
+		var morale := TextureProgressBar.new()
+		morale.max_value = 1.0
+		morale.step = 0.0
+		morale.fill_mode = TextureProgressBar.FILL_BOTTOM_TO_TOP
+		morale.mouse_filter = Control.MOUSE_FILTER_STOP
+		morale.texture_progress = _ui.font_cache.texture_from_path(str(fill.get("absolute_path_1", "")))
+		morale.texture_under = _ui.font_cache.texture_from_path(str(fill.get("absolute_path_2", "")))
+		morale.nine_patch_stretch = source.size.x > 0.0 and source.size.y > 0.0
+		source.self_modulate.a = 0.0
+		source.add_child(morale)
+		if morale.nine_patch_stretch:
+			morale.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		bars.append(morale)
+	return bars
 
 
-func _add_morale(card: Control, under: Texture2D) -> TextureProgressBar:
-	var back := _view.get_control_in(card, "unit_morale_bar_bg")
-	var frame := _view.get_control_in(card, "unit_morale_frame")
-	var morale := TextureProgressBar.new()
-	morale.max_value = 1.0
-	morale.step = 0.0
-	morale.fill_mode = TextureProgressBar.FILL_BOTTOM_TO_TOP
-	morale.mouse_filter = Control.MOUSE_FILTER_STOP
-	morale.texture_under = under
-	morale.position = back.position - Vector2(0, 2)
-	back.get_parent().add_child(morale)
-	back.get_parent().move_child(morale, frame.get_index())
-	return morale
+func _paint_morale(bars: Array[TextureProgressBar], ratio: float, tooltip: String) -> void:
+	for index in bars.size():
+		var bar := bars[index]
+		bar.visible = index == int(ratio < 0.5)
+		bar.value = ratio
+		bar.tooltip_text = tooltip
 
 
 func _merge_selection() -> void:
@@ -466,11 +485,13 @@ func _merge_selection() -> void:
 
 
 func _make_reorganization(directory: String) -> void:
-	_right_card = _ui.instance_template("army_preview", self)
-	_right_card.position = _card.position + Vector2(0, 94)
+	var right_slot := Control.new()
+	right_slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	right_slot.position.y = _card_step
+	_card_host.add_child(right_slot)
+	_right_card = ARMY_ROWS.mount_template(_ui, "army_preview", right_slot)
 	_right_card.hide()
-	for label: RichTextLabel in _right_card.find_children("*", "RichTextLabel", true, false):
-		label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_view.get_control_in(_right_card, "unitname").autowrap_mode = TextServer.AUTOWRAP_OFF
 	for button: Button in _right_card.find_children("*", "Button", true, false):
 		button.focus_mode = Control.FOCUS_NONE
 		button.disabled = true
@@ -479,7 +500,7 @@ func _make_reorganization(directory: String) -> void:
 	_view.get_control_in(_right_card, "select_army_button").pressed.connect(func(): _reorg.commit(true))
 	for name in ["unit_shattered_retreat_icon", "unit_exile_icon"]:
 		_view.get_control_in(_right_card, name).hide()
-	_right_morale = _add_morale(_right_card, _morale.texture_under)
+	_right_morale = _add_morale(_right_card)
 	var pulse := create_tween().set_loops().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	pulse.tween_method(_leader_pulse, 0.20, 1.0, 0.85)
 	pulse.tween_method(_leader_pulse, 1.0, 0.20, 0.85)
@@ -487,6 +508,7 @@ func _make_reorganization(directory: String) -> void:
 	_reorg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_reorg_ready = _reorg.setup(directory)
 	if _reorg_ready:
+		right_slot.position = _reorg.draft_positions.get("unitlist_offset", Vector2(0.0, _card_step))
 		_reorg.commit_requested.connect(_commit_reorganization)
 		_reorg.draft_changed.connect(_present_draft)
 
@@ -531,8 +553,10 @@ func _toggle_reorganization() -> void:
 	_reorg_target_id = _selected[1] if _selected.size() == 2 else 0
 	_reorg_target = GameSession.backend.get_army_info(_reorg_target_id) if _reorg_target_id > 0 else {}
 	show_error("")
-	_details.hide()
-	_card.show()
+	# 编组卡占用单独的原版位置，普通选中栏不再盖在卡片上。
+	WINDOW_MOTION.set_immediate(_header, false)
+	WINDOW_MOTION.set_immediate(_details, false)
+	WINDOW_MOTION.set_immediate(_card_host, true)
 	_selection_list.hide()
 	_retreat.hide()
 	_right_card.show()
@@ -551,30 +575,48 @@ func layout_hud(topbar_scale: float) -> void:
 
 
 func _layout() -> void:
-	var viewport := get_viewport_rect().size
-	var army_origin := Vector2(17, 178 if viewport.y < 750 else 208)
-	var army_scale := minf(_hud_scale, viewport.y / (army_origin.y + native_size.y))
-	var dimensions: Vector2 = REORGANIZATION.NATIVE_SIZE
-	var draft_scale := minf(_hud_scale, (viewport.y - 24.0) / dimensions.y)
-	var cards_edge := army_origin.x + native_size.x + 10.0
-	if _reorg.visible:
-		var beside := (viewport.x - 12.0 - cards_edge * army_scale) / dimensions.x
-		if beside < draft_scale * 0.8:
-			# 窄屏一起缩小摘要和编组窗口，保留两侧摘要的完整点击区。
-			var compact := (viewport.x - 12.0) / (cards_edge + dimensions.x)
-			army_scale = minf(army_scale, compact)
-			draft_scale = minf(draft_scale, compact)
-		else:
-			draft_scale = minf(draft_scale, beside)
-	position = (army_origin * army_scale).round()
-	scale = Vector2.ONE * army_scale
-	if not _reorg.visible:
+	if _ui == null:
 		return
-	var cards_right := position.x + (native_size.x + 10.0) * army_scale
-	var centered := (viewport - dimensions * draft_scale) * 0.5
-	var origin := Vector2(maxf(cards_right, centered.x), centered.y).round()
-	_reorg.position = get_global_transform().affine_inverse() * origin
-	_reorg.scale = Vector2.ONE * (draft_scale / army_scale)
+	var viewport := get_viewport_rect().size
+	var army_scale := _hud_scale
+	_fit_army(viewport, army_scale)
+	var detail_end := _details.position - WINDOW_MOTION.current_offset(_details) + _details_art.get_rect().end
+	var header_end := _header.position - WINDOW_MOTION.current_offset(_header) + _header_art.get_rect().end
+	var edge := detail_end.max(header_end)
+	army_scale = minf(army_scale, minf(viewport.x / maxf(1.0, edge.x), viewport.y / maxf(1.0, edge.y)))
+	if _reorg.visible:
+		var bounds: Rect2 = _reorg.fit_window(viewport, 1.0)
+		var reference: Vector2 = _reorg.anchor_point(viewport)
+		var left := reference - bounds.position
+		var right := bounds.end - reference
+		var limit := minf(_axis_fit(reference, left), _axis_fit(viewport - reference, right))
+		var cards_right := _card_host.position.x - WINDOW_MOTION.current_offset(_card_host).x + ARMY_ROWS.content_bounds(_card).end.x
+		# 在原版锚点处缩放两层；不平移编组窗口，也不让它遮住草稿卡按钮。
+		if reference.x > 0.0 and cards_right + left.x > 0.0:
+			limit = minf(limit, reference.x / (cards_right + left.x))
+		army_scale = minf(army_scale, limit)
+	_fit_army(viewport, army_scale)
+	if _reorg.visible:
+		_reorg.fit_window(viewport, army_scale)
+
+
+static func _axis_fit(space: Vector2, extent: Vector2) -> float:
+	return minf(space.x / extent.x if extent.x > 0.0 else INF, space.y / extent.y if extent.y > 0.0 else INF)
+
+
+func _fit_army(viewport: Vector2, factor: float) -> void:
+	for list in [_list, _selection_list]:
+		ARMY_ROWS.place_list(list, false)
+	_ui.fit_window(viewport, factor)
+	for list in [_list, _selection_list]:
+		ARMY_ROWS.place_list(list, true)
+	# 摘要是独立模板：用多选列表起点落位，单选时与详情栏对齐。
+	var origin := _header.position - WINDOW_MOTION.current_offset(_header) + ARMY_ROWS.row_origin(_selection_list)
+	if _reorg.visible:
+		origin = _reorg.draft_positions.get("unitlist_start", origin)
+	else:
+		origin.x = _details.position.x - WINDOW_MOTION.current_offset(_details).x
+	_card_host.position = origin + WINDOW_MOTION.current_offset(_card_host)
 
 
 func close_reorganization() -> bool:
@@ -606,6 +648,7 @@ func _dismiss_reorganization() -> void:
 	_reorg_target = {}
 	_layout()
 	_right_card.hide()
+	UiRuntime.set_window_shown(_header, true)
 	_set_panel_mode(_selected.size() > 1)
 	_view.get_control("no_leader_glow_button").show()
 	var select_button := _view.get_control("select_army_button") as Button
@@ -636,9 +679,7 @@ func _present_draft() -> void:
 		for index in range(1, 4):
 			_view.set_text_in_any(card, ["unit%d_count" % index], _number(draft.strengths[index - 1]))
 		_view.get_control_in(card, "no_leader_glow_button").visible = not empty
-		morale.texture_progress = _morale_yellow if army.morale_ratio < 0.5 else _morale_green
-		morale.value = 0.0 if empty else army.morale_ratio
-		morale.tooltip_text = "" if empty else str(army.morale_tooltip)
+		_paint_morale(morale, 0.0 if empty else army.morale_ratio, "" if empty else str(army.morale_tooltip))
 		var select_button := _view.get_control_in(card, "select_army_button") as Button
 		select_button.text = GameSession.assets.localise_eu4("SELECT")
 		select_button.tooltip_text = GameSession.assets.localise_eu4("SELECT_THIS_UNIT")
@@ -685,24 +726,6 @@ static func _spec_child(spec: Dictionary, name: String) -> Dictionary:
 		if child.name == name:
 			return child
 	return {}
-
-
-static func _place_spec(spec: Dictionary, point: Vector2, dimensions: Vector2) -> void:
-	spec.layout.mode.position = {"x": point.x, "y": point.y}
-	spec.layout.mode.show_position = null
-	spec.layout.mode.hide_position = null
-	spec.layout.mode.size = {"x": dimensions.x, "y": dimensions.y}
-	spec.layout.responsive_rules = []
-
-
-static func _swap_sprite(spec: Dictionary, child_name: String, sprite: String) -> void:
-	_spec_child(spec, child_name).style.sprite = sprite
-
-
-static func _as_readonly_text(spec: Dictionary, dimensions: Vector2) -> void:
-	spec.kind = "text"
-	spec.layout.mode.size = {"x": dimensions.x, "y": dimensions.y}
-	spec.layout.mode.max_size = {"x": dimensions.x, "y": dimensions.y}
 
 
 static func _number(amount: int) -> String:

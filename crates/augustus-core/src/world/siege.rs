@@ -2082,7 +2082,7 @@ mod tests {
         world.military.siege_random =
             serde_json::from_value(serde_json::json!({"state": 23})).unwrap();
         let mut simulation = Simulation::new(date());
-        simulation.set_speed(GameSpeed::Normal);
+        simulation.set_speed(GameSpeed::Two);
         simulation.advance_days(&mut world, 1, None);
         world
             .provinces
@@ -2191,14 +2191,16 @@ mod tests {
 
         let mut normal = Simulation::new(date());
         normal.set_paused(false);
-        normal.set_speed(GameSpeed::Normal);
+        normal.set_speed(GameSpeed::Two);
         let mut fast = Simulation::new(date());
         fast.set_paused(false);
-        fast.set_speed(GameSpeed::Octuple);
+        fast.set_speed(GameSpeed::Five);
         let mut slow_world = prepare(6_000);
         let mut fast_world = prepare(6_000);
         assert_eq!(normal.advance(&mut slow_world, Duration::from_secs(8)), 8);
-        assert_eq!(fast.advance(&mut fast_world, Duration::from_secs(1)), 8);
+        for _ in 0..8 {
+            assert_eq!(fast.advance(&mut fast_world, Duration::ZERO), 1);
+        }
         assert_eq!(slow_world.province_siege(1), fast_world.province_siege(1));
 
         // 读档使用每团 1000 人的正常编制；7 团超过围城门槛且不超过补给上限。

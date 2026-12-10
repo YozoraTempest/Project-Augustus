@@ -9,6 +9,11 @@ signal shield_hover_changed(tag: String)
 
 const GUI := "interface/countrydiplomacyview.gui"
 const FRAME := "countrydiplomacyview"
+const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
+const BACKGROUND := "domesticpanel_bg_bottom"
+const RELATION_ROW := "countrydiplomacyview_diplistitem"
+const ENEMY_SHIELD := "countrydiplomacyview_shielditem"
+const RIVAL_SHIELD := "countrydiplomacyview_shielditem_rival"
 const CATEGORY := "diploactionentry_category"
 const ACTION := "diploactionentry"
 const Opinions := preload("res://scenes/game/binders/diplomacy_opinions.gd")
@@ -23,8 +28,9 @@ const STATS := {
 	"stability": ["stability", "HINT_STABILITY_TITLE"], "prestige": ["", "HINT_PRESTIGE_TITLE"],
 	"ideas": ["", "HINT_IDEAS_TITLE"], "score": ["", "HINT_SCORE_TITLE"], "corruption": ["", "corruption"],
 	"adm": ["adm_tech", "HINT_ADMTECH_TITLE"], "dip": ["dip_tech", "HINT_DIPTECH_TITLE"],
-	"mil": ["mil_tech", "HINT_MILTECH_TITLE"], "naval_forcelimit": ["", "NAVAL_FORCELIMIT"],
+	"mil": ["mil_tech", "HINT_MILTECH_TITLE"],
 }
+const MILITARY_STATS := ["land_forcelimit", "naval_forcelimit", "manpower"]
 const GROUPS := ["alliance", "influence", "relation", "dynasty", "covert", "economy", "access", "favors", "great_powers"]
 const GROUP_ROWS := {
 	"alliance": ["ALLIANCETITLE", "OFFERSUPPORTINDEPENDENCETITLE", "FORMJOINCOALITIONTITLE", "OFFERCONDOTTIERITITLE"],
@@ -75,7 +81,7 @@ const ACTION_DESCRIPTIONS := {
 	"INTERVENEINWARTITLE": "INTERVENE_LONG_DESC", "BREAKALLIANCETITLE": "BREAKALLIANCEDESC2",
 }
 const RELATIONS := {
-	"wars": ["GFX_diplomacy_action_declarewar", "ATWARWITH"],
+	"wars": ["GFX_diplomacy_war", "ATWARWITH"],
 	"allies": ["GFX_diplomacy_alliances", "ALLIEDWITH"],
 	"truces": ["GFX_diplomacy_truce", "TRUCEWITH"],
 	"overlords": ["GFX_diplomacy_amvassal", "WEAKSUBJECTSLIST"],
@@ -84,8 +90,6 @@ const RELATIONS := {
 	"access_granted": ["GFX_diplomacy_giveaccess", "CD_GIVESACCESS"],
 }
 const SUBTABS := ["show_diploactions", "show_opinions", "show_diplofeedback"]
-const MATCHUP_SHIELD := Rect2(0, 0, 32, 32)
-const RELATION_SHIELD := Rect2(34, 1, 28, 29)
 const READ_COUNTRY := 1
 const READ_RELATIONS := 2
 const READ_COURT := 4
@@ -116,13 +120,14 @@ var _country: Dictionary
 var _diplomacy: Dictionary
 var _context: UiDataContext
 var _relation: Dictionary
-var _heir_name_box: Rect2
-var _heir_age_box: Rect2
-var _right: VBoxContainer
+var _right: Container
 var _notice: RichTextLabel
 var _action_sheet: Control
 var _page_body: Control
 var _page_size := Vector2.ZERO
+var _host_origin := Vector2.ZERO
+var _background_sprite := ""
+var _list_extension := 0.0
 var _expanded := {}
 var _opinions := Opinions.new()
 var _subtab := 0
@@ -132,13 +137,14 @@ var _pending_refresh := 0
 var _has_heir_age := false
 
 
-func setup(directory: String) -> void:
+func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 	if available or directory.is_empty():
 		return
 	var loaded := GameSession.assets.load_ui_document(directory, GUI)
-	if not loaded.ok or not loaded.document.templates.has_all([FRAME, CATEGORY, ACTION, Opinions.ENTRY]):
+	if not loaded.ok or not loaded.document.templates.has_all([FRAME, CATEGORY, ACTION, Opinions.ENTRY, RELATION_ROW, ENEMY_SHIELD, RIVAL_SHIELD]):
 		return
 	_directory = directory
+	_host_origin = host_origin
 	_flags = UiFlagCache.new(GameSession.assets)
 	var doc: Dictionary = loaded.document.duplicate()
 	var frame: Dictionary = doc.templates[FRAME].duplicate(true)
@@ -147,56 +153,48 @@ func setup(directory: String) -> void:
 		"label_ruler", "monarch_gender", "monarch_heir_label", "heir_gender", "monarch_heir_name",
 		"monarch_heir_info", "label_enemies", "enemies_box", "label_rivals", "rivals_box",
 		"diplomatic_listbox", "diploaction_list", "button_view_player_country",
-		"relation_bg", "relation_bg_2", "relation_value", "relation_value_2", "techgroup_icon",
-		"land_forcelimit_icon", "land_forcelimit_value", "manpower_icon", "manpower_value"]
+		"relation_bg", "relation_bg_2", "relation_value", "relation_value_2", "techgroup_icon"]
 	keep.append_array(SUBTABS)
 	keep.append_array(Opinions.CONTROLS)
-	for stat: String in STATS:
+	var stats := STATS.keys() + MILITARY_STATS
+	for stat: String in stats:
 		keep.append_array([stat + "_icon", stat + "_value"])
 	for power: String in POWERS:
 		keep.append_array(["ruler_" + power + "_icon", "ruler_" + power + "_value"])
 	frame.children = frame.children.filter(func(item: Dictionary) -> bool: return item.name in keep)
-	frame.layout.mode.show_position = {"x": 7, "y": 10}
-	var height := get_viewport_rect().size.y
-	var art := "huge" if height >= 1080 else ("large" if height >= 900 else "standard")
+	_background_sprite = str(Layout.child(frame, BACKGROUND).style.sprite)
 	for item: Dictionary in frame.children:
-		item.layout.responsive_rules = []
-		if item.kind == "text":
-			_prepare_text(item)
-		match item.name:
-			"domesticpanel_bg_bottom":
-				item.style.sprite = "GFX_country_diplomacy_view_bg_bottom_" + art
-			"label_nation", "label_fog":
-				_move(item, Vector2(-25, 0))
-			"enemies_box", "rivals_box":
-				item.kind = "container"
-				# 两行盾牌中心落在底图的 y=331 和 y=371，分隔线穿过中点。
-				if item.name == "rivals_box":
-					_move(item, Vector2(0, 9))
-			"button_view_player_country":
-				item.layout.mode.position = {"x": 398, "y": 0}
+		if item.kind == "text" and item.name not in ["window_title", "monarch_heir_label", "label_enemies", "label_rivals"]:
+			item.style.text = ""
+	var relation: Dictionary = doc.templates[RELATION_ROW].duplicate(true)
 	doc.roots = [frame]
+	for item: Dictionary in loaded.document.roots:
+		if str(item.source_type).to_lower() == "positiontype":
+			doc.roots.append(item)
 	doc.templates = {CATEGORY: _action_template(doc.templates[CATEGORY], "category_icon"),
-		ACTION: _action_template(doc.templates[ACTION], "action_icon"), Opinions.ENTRY: doc.templates[Opinions.ENTRY]}
+		ACTION: _action_template(doc.templates[ACTION], "action_icon"), Opinions.ENTRY: doc.templates[Opinions.ENTRY],
+		RELATION_ROW: relation, ENEMY_SHIELD: doc.templates[ENEMY_SHIELD], RIVAL_SHIELD: doc.templates[RIVAL_SHIELD]}
 	doc.coordinate_space = "baseline_1080"
 	runtime = UiRuntime.new()
 	add_child(runtime)
 	GameSession.ui_font_cache.use_directory(directory)
 	runtime.open_spec(doc, GameSession.ui_font_cache)
 	view = runtime.view
-	var background := view.get_control("domesticpanel_bg_bottom") as TextureRect
+	var background := view.get_control(BACKGROUND) as TextureRect
 	if background.texture == null:
 		return
+	for stat: String in stats:
+		var label := view.get_control(stat + "_value") as RichTextLabel
+		if label == null:
+			continue
+		label.autowrap_mode = TextServer.AUTOWRAP_OFF
+		if label.horizontal_alignment == HORIZONTAL_ALIGNMENT_RIGHT:
+			# 统计框在 position + maxWidth 处右对齐，borderSize 只挪动左边和顶部。
+			var source := Layout.child(frame, stat + "_value")
+			label.offset_right += float(UiBuilder._extension_object(source.extensions, "bordersize").get("x", 0.0))
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
-	size = background.texture.get_size()
-	view.get_control(FRAME).size = size
-	for kind: String in ["enemies", "rivals"]:
-		var label := view.get_control("label_" + kind) as RichTextLabel
-		var row := view.get_control(kind + "_box")
-		# vic_18 的字形比行盒中心高 1 像素。
-		label.position.y = row.position.y + 1
-		label.size.y = row.size.y
-		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	runtime.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	runtime.position = -_host_origin
 	view.set_tooltip("close_button", _text("CLOSE"))
 	view.bind_button("close_button", close_requested.emit)
 	_shield = view.get_control("countryshield") as Button
@@ -209,21 +207,12 @@ func setup(directory: String) -> void:
 	_shield_glow.hide()
 	view.bind_button("countryshield", _go_to_capital)
 	var home := view.get_control("button_view_player_country") as Button
-	home.position.y = size.y - 80
 	home.tooltip_text = _text("VIEW_PLAYER_COUNTRY")
 	view.bind_button("button_view_player_country", present.bind(""))
-	var relationships := view.get_control("diplomatic_listbox") as ScrollContainer
-	relationships.size = Vector2(251, size.y - 467)
-	relationships.get_node("Items").add_theme_constant_override("separation", 0)
 	var actions := view.get_control("diploaction_list") as ScrollContainer
-	actions.position = Vector2(325, 355)
-	actions.size = Vector2(218, size.y - 441)
 	_right = actions.get_node("Items")
-	_right.add_theme_constant_override("separation", 1)
-	_opinions.setup(runtime, directory, _flags, size.y, present)
+	_opinions.setup(runtime, directory, _flags, present)
 	_notice = _label("", 15)
-	_notice.position = Vector2(326, size.y - 132)
-	_notice.size = Vector2(208, 48)
 	_notice.add_theme_color_override("default_color", Color("#ffb49a"))
 	_notice.hide()
 	view.get_control(FRAME).add_child(_notice)
@@ -231,15 +220,9 @@ func setup(directory: String) -> void:
 		view.bind_button(SUBTABS[index], _open_subtab.bind(index))
 	view.set_tooltip(SUBTABS[0], _text("SHOW_DIPLOMATIC_ACTIONS"))
 	view.set_tooltip(SUBTABS[2], _text("SHOW_DIPLOMATIC_FEEDBACK"))
-	for node: Control in runtime.find_children("*", "RichTextLabel", true, false):
-		(node as RichTextLabel).autowrap_mode = TextServer.AUTOWRAP_OFF
 	_notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var heir_name := view.get_control("monarch_heir_name")
-	var heir_age := view.get_control("monarch_heir_info")
-	_heir_name_box = heir_name.get_rect()
-	_heir_age_box = heir_age.get_rect()
 	heir_name.clip_contents = true
-	heir_age.clip_contents = true
 	for button: BaseButton in runtime.find_children("*", "BaseButton", true, false):
 		button.focus_mode = Control.FOCUS_NONE
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -250,20 +233,81 @@ func setup(directory: String) -> void:
 	GameSession.world_committed.connect(_on_world_committed)
 	visibility_changed.connect(_queue_refresh.bind(REFRESH_ALL))
 	visibility_changed.connect(_on_page_visibility)
-	_page_size = size
 	var panel := view.get_control(FRAME)
+	var header := view.get_control("domesticpanel_bg_top") as TextureRect
+	header.set_script(Layout.ArtHit)
+	header.mouse_filter = Control.MOUSE_FILTER_STOP
 	_page_body = Control.new()
+	_page_body.set_meta("eu4_box", panel.get_meta("eu4_box", Vector2.ZERO))
 	_page_body.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(_page_body)
-	panel.move_child(_page_body, 1)
+	_page_body.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	panel.move_child(_page_body, background.get_index() + 1)
 	for child: Control in panel.get_children():
-		if child != _page_body and child.get_meta("eu4_name", "") not in ["domesticpanel_bg_top", "window_title", "close_button"]:
+		if child != _page_body and child.get_meta("eu4_name", "") not in ["domesticpanel_bg_top", BACKGROUND, "window_title", "close_button"]:
 			child.reparent(_page_body, false)
 	_action_sheet = ActionSheet.new()
+	_action_sheet.host_header = header
 	_action_sheet.hide()
 	panel.add_child(_action_sheet)
-	panel.move_child(_action_sheet, 2)
+	panel.move_child(_action_sheet, _page_body.get_index() + 1)
+	panel.move_child(view.get_control("close_button"), -1)
 	_action_sheet.connect("closed", _on_action_sheet_closed)
+	_layout_page()
+	_action_sheet.resized.connect(_update_page_size)
+	get_viewport().size_changed.connect(_layout_page)
+
+
+func motion_definition() -> Control:
+	return view.get_control(FRAME)
+
+
+func _layout_page() -> void:
+	var resolution := get_viewport_rect().size
+	runtime.set_layout_resolution(resolution)
+	var band := Layout.diplomacy_band(runtime.positions, resolution.y)
+	var background := view.get_control(BACKGROUND) as TextureRect
+	# Mod 自己声明了条件贴图时，直接采用它的选择。
+	if _background_sprite.ends_with("_standard") and not _has_conditional_sprite(background):
+		var art := GameSession.ui_font_cache.texture_for(_background_sprite.trim_suffix("standard") + str(band[0]))
+		if art != null:
+			background.texture = art
+			Layout.fit_intrinsic_art(background, art)
+	# 条件布局会保留既有的位移；这里只叠加列表档位的变化。
+	var extension := float(band[1])
+	for slot: String in ["diploaction_list", "diploopinion_list", "diplomatic_listbox"]:
+		view.get_control(slot).size.y += extension - _list_extension
+	view.get_control("button_view_player_country").position.y += extension - _list_extension
+	_list_extension = extension
+	var actions := view.get_control("diploaction_list") as ScrollContainer
+	# 行动错误提示是本项目的内容，沿用行动列表的底边和宽度。
+	_notice.size = Vector2(actions.size.x, 48)
+	_notice.position = Vector2(actions.position.x, actions.get_rect().end.y - _notice.size.y)
+	var panel := view.get_control(FRAME)
+	_page_size = panel.position - _host_origin + background.get_rect().end
+	_update_page_size()
+	_last_relations.clear()
+	_queue_refresh(REFRESH_ALL)
+
+
+static func _has_conditional_sprite(control: Control) -> bool:
+	var source: Dictionary = control.get_meta("ui_layout_source", {})
+	for condition: Dictionary in source.get("extensions", []):
+		if str(condition.key).to_lower() != "if_resolution" or condition.value.type != "object":
+			continue
+		for field: Dictionary in condition.value.value:
+			if str(field.key).to_lower() in ["spritetype", "quadtexturesprite"]:
+				return true
+	return false
+
+
+func _update_page_size() -> void:
+	var extent := _page_size
+	if _action_sheet.visible:
+		var panel := view.get_control(FRAME)
+		var header := view.get_control("domesticpanel_bg_top")
+		extent = panel.position - _host_origin + header.get_rect().end.max(_action_sheet.get_rect().end)
+	size = extent
 
 
 ## 空标签或玩家国家打开好感列表，外国打开互动页；分类展开状态跟随本局面板。
@@ -326,7 +370,7 @@ func _on_world_committed(change: Dictionary) -> void:
 	var pair_dirty := target_dirty or GameSession.get_player_country() in affected
 	if change.month_ticked or (pair_dirty and domains & (DIPLOMACY | MAP_CONTROL)):
 		parts |= READ_COUNTRY | READ_RELATIONS
-	if target_dirty and domains & (MONARCH_PWR | MANPOWER | PROVINCE_ECO | MODIFIERS):
+	if target_dirty and domains & (MONARCH_PWR | MANPOWER | PROVINCE_ECO | MILITARY | MODIFIERS):
 		parts |= READ_COUNTRY
 	if target_dirty and domains & (PROVINCE_ECO | MODIFIERS):
 		parts |= READ_RELATIONS
@@ -400,7 +444,14 @@ func _present_country() -> void:
 		if name_key == "prestige":
 			continue
 		_stat(name_key, _country.get(STATS[name_key][0]), _format(STATS[name_key][1], {"COUNTRY": name}))
-	_stat("manpower", _country.get("manpower", {}).get("available"), _text("manpower"))
+	var soldiers: Variant = null
+	if _country.has("armies"):
+		soldiers = 0
+		for army: Dictionary in _country.armies:
+			soldiers += int(army.strength)
+	_stat("land_forcelimit", soldiers, _format("DIP_LAND_FORCE", {"NAME|Y": name}))
+	_stat("naval_forcelimit", null, _format("DIP_NAVAL_FORCE", {"NAME|Y": name}))
+	_stat("manpower", _country.get("manpower", {}).get("available"), _format("DIP_MANPOWER_V", {"NAME": name}))
 	view.set_visible("button_view_player_country", foreign)
 	view.set_disabled(SUBTABS[0], not foreign)
 
@@ -421,7 +472,6 @@ func _present_court(court: Dictionary) -> void:
 
 func _present_diplomacy() -> void:
 	_stat("prestige", _diplomacy.get("prestige"), _text("HINT_PRESTIGE_TITLE"))
-	_stat("land_forcelimit", _diplomacy.get("land_force_limit"), _text("LAND_FORCELIMIT"))
 	_set_opinion("relation", _diplomacy.get("target_opinion"), tag, _name(GameSession.get_player_country()))
 	_set_opinion("relation_2", _diplomacy.get("player_opinion"), GameSession.get_player_country(), str(_country.get("name", tag)))
 	_present_relations()
@@ -435,17 +485,11 @@ func _present_heir(heir: Dictionary) -> void:
 	view.set_text("monarch_heir_name", person)
 	view.set_text("monarch_heir_info", "" if age < 0 else _format("AGE", {"AGE": age}))
 	age_label.visible = age >= 0
-	# 年龄沿用原版右边线；按实际字宽留出区域，不挤掉短年龄旁的姓名。
-	var age_width := minf(float(age_label.get_content_width()), _heir_age_box.size.x)
-	age_label.size.x = age_width
-	age_label.position.x = _heir_age_box.end.x - age_width
-	var name_end := minf(_heir_name_box.end.x, age_label.position.x - 4.0) if age_label.visible else _heir_name_box.end.x
-	name_label.size.x = name_end - _heir_name_box.position.x
 	_tooltip(name_label, person if name_label.get_content_width() > name_label.size.x else "")
 
 
 func _present_shield(country_name: String, rank_name: String) -> void:
-	var flag := _flags.get_flag(_directory, tag)
+	var flag := _flags.get_flag(_directory, tag, _shield.get_meta("eu4_sprite"))
 	var capital: Variant = _country.get("capital")
 	_capital = 0
 	if capital is int and capital > 0 and GameSession.backend.get_province_position(capital).x >= 0.0:
@@ -457,8 +501,7 @@ func _present_shield(country_name: String, rank_name: String) -> void:
 	if flag != null:
 		var style := StyleBoxTexture.new()
 		style.texture = flag
-		_shield.custom_minimum_size = flag.get_size()
-		_shield.size = flag.get_size()
+		Layout.fit_intrinsic_art(_shield, flag)
 		for state: String in ["normal", "hover", "pressed", "disabled", "focus"]:
 			_shield.add_theme_stylebox_override(state, style)
 	_update_shield_glow(flag != null and GameSession.is_recommended_opening_country(tag))
@@ -515,9 +558,15 @@ func _icon_frame(slot: String, frame: int, tip: Variant) -> void:
 
 
 func _stat(key: String, value: Variant, tip: String) -> void:
-	var text := "—" if value == null else str(value)
-	if key == "manpower" and value != null and int(value) >= 1000:
-		text = "%.1fk" % (float(value) / 1000.0)
+	var text := "–" if value == null else str(value)
+	if value != null and key in ["land_forcelimit", "manpower"]:
+		var count := int(value)
+		if count >= 1000000:
+			@warning_ignore("integer_division")
+			text = "%dM" % (count / 1000000)
+		elif count >= 1000:
+			@warning_ignore("integer_division")
+			text = "%dk" % (count / 1000)
 	view.set_text(key + "_value", text)
 	if key in POWERS and value != null:
 		tip = _format("CV_DIPLOMACY_TECH_LEVEL", {"NAME": tip, "LEVEL|Y": value})
@@ -549,11 +598,8 @@ func _present_relations() -> void:
 	if _last_relations == relations:
 		return
 	_last_relations = relations
-	var enemies := view.get_control("enemies_box")
-	var matchups := maxi(relations[1].size(), relations[2].size())
-	var pitch := _shield_pitch(enemies.size.x, MATCHUP_SHIELD.size.x, matchups)
-	_fill_shields(enemies, relations[1], MATCHUP_SHIELD, pitch)
-	_fill_shields(view.get_control("rivals_box"), relations[2], MATCHUP_SHIELD, pitch)
+	_fill_shields(view.get_control("enemies_box"), relations[1], ENEMY_SHIELD)
+	_fill_shields(view.get_control("rivals_box"), relations[2], RIVAL_SHIELD)
 	var host := view.get_control("diplomatic_listbox").get_node("Items")
 	_clear(host)
 	var index := 3
@@ -562,11 +608,11 @@ func _present_relations() -> void:
 		index += 1
 		if tags.is_empty():
 			continue
-		var row := Control.new()
-		row.custom_minimum_size.y = 38
-		host.add_child(row)
-		var icon := _texture(GameSession.ui_font_cache.inline_icon(RELATIONS[key][0]), Vector2(31, 31))
-		icon.position = Vector2(3, 2)
+		var row := runtime.instance_template(RELATION_ROW, host)
+		row.custom_minimum_size.y = row.size.y
+		var icon := view.get_control_in(row, "icon") as TextureRect
+		icon.texture = GameSession.ui_font_cache.inline_icon(RELATIONS[key][0])
+		Layout.fit_intrinsic_art(icon, icon.texture)
 		var names := PackedStringArray()
 		for country: String in tags:
 			names.append(_name(country))
@@ -574,30 +620,42 @@ func _present_relations() -> void:
 			"LIST": ", ".join(names), "SUBJECTTYPE": _text("vassal"),
 			"SUBJECTTYPES": _text("HEADER_SUBJECTS"),
 		}))
-		row.add_child(icon)
-		_fill_shields(row, tags, RELATION_SHIELD, _shield_pitch(205, RELATION_SHIELD.size.x, tags.size()), false)
+		_fill_shields(view.get_control_in(row, "box"), tags, ENEMY_SHIELD)
 
 
-static func _shield_pitch(width: float, shield_width: float, count: int) -> float:
-	return minf(29.0, (width - shield_width) / maxi(1, count - 1))
-
-
-func _fill_shields(host: Control, countries: Variant, slot: Rect2, pitch: float, clear_first := true) -> void:
-	if clear_first:
-		_clear(host)
+func _fill_shields(host: Control, countries: Variant, template: String) -> void:
+	_clear(host)
+	if countries.is_empty():
+		return
+	var canvas := Control.new()
+	canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	host.add_child(canvas)
+	var definition := runtime.top_level_template(template)
+	var right := definition.size.x
 	for index in countries.size():
 		var other := str(countries[index])
-		var mark := TextureButton.new()
-		mark.texture_normal = _flags.get_flag(_directory, other, "GFX_shield_small")
-		mark.ignore_texture_size = true
-		mark.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
-		mark.size = slot.size
-		mark.position = slot.position + Vector2(index * pitch, 0)
+		var item := runtime.instance_template(template, canvas)
+		var mark := view.get_control_in(item, "shield") as Button
+		var flag := _flags.get_flag(_directory, other, mark.get_meta("eu4_sprite"))
+		if flag != null:
+			var style := StyleBoxTexture.new()
+			style.texture = flag
+			for state: String in ["normal", "hover", "pressed", "disabled", "focus"]:
+				mark.add_theme_stylebox_override(state, style)
+			Layout.fit_intrinsic_art(mark, flag)
+		right = maxf(right, mark.position.x + mark.size.x * mark.scale.x)
 		mark.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		mark.focus_mode = Control.FOCUS_NONE
 		mark.tooltip_text = _name(other)
 		mark.pressed.connect(present.bind(other))
-		host.add_child(mark)
+	var gaps: int = countries.size() - 1
+	var free_width := maxf(0.0, host.size.x - right)
+	var pitch := minf(definition.size.x + float(host.get_meta("spacing")), free_width / maxi(1, gaps))
+	var remaining := free_width - pitch * gaps
+	var alignment: String = host.get_meta("alignment")
+	var start := remaining if alignment == "right" else (remaining * 0.5 if alignment == "center" else 0.0)
+	for index in countries.size():
+		(canvas.get_child(index) as Control).position.x += start + index * pitch
 
 
 func _open_subtab(index: int) -> void:
@@ -820,7 +878,7 @@ func _peace_hint() -> String:
 
 func _action_row(template: String, title: String, sprite: String, press: Callable, enabled: bool, hint: String, acceptance: int = 0, quote: Dictionary = {}) -> Control:
 	var row := runtime.instance_template(template, _right)
-	row.custom_minimum_size = Vector2(202, 26)
+	row.custom_minimum_size.y = row.size.y
 	var button := view.get_control_in(row, "button_diploaction") as Button
 	var icon := view.get_control_in(row, "category_icon" if template == CATEGORY else "action_icon") as TextureRect
 	var caption := _text(title)
@@ -844,9 +902,6 @@ func _action_row(template: String, title: String, sprite: String, press: Callabl
 		ai_accept.visible = acceptance != 0
 		if ai_accept.visible:
 			ai_accept.texture = GameSession.ui_font_cache.inline_icon("GFX_diplomacy_arrowupdown", acceptance)
-			# 原帧 195×27，勾叉 38×38 缩至 19×19；图标距按钮的右/上边分别 3/5 像素。
-			ai_accept.size = Vector2(19, 19)
-			ai_accept.position = button.position + Vector2(button.size.x - ai_accept.size.x - 3, 5)
 		var description := _action_description(title)
 		if not enabled:
 			description += "\n\n§R" + (hint if not hint.is_empty() else _text("DISABLED")) + "§!"
@@ -876,10 +931,9 @@ func _open_action(action: String, title: String, claims: Array) -> void:
 	_notice.hide()
 	_action_sheet.call("open_for", _directory, action, tag, title, claims)
 	if _action_sheet.visible:
-		_set_shield_hovered(false)
-		_page_body.hide()
+		_set_body_visible(false)
 		_context.set_active(false)
-		size.y = view.get_control(FRAME).position.y + _action_sheet.size.y
+		_update_page_size()
 
 
 func close_action_sheet() -> bool:
@@ -890,11 +944,23 @@ func close_action_sheet() -> bool:
 
 
 func _on_action_sheet_closed() -> void:
-	_page_body.show()
+	_set_body_visible(true)
 	_context.set_active(is_visible_in_tree())
 	size = _page_size
 	_last_rows.clear()
 	_queue_refresh(REFRESH_ALL)
+
+
+func set_declaration_visible(shown: bool) -> void:
+	_set_body_visible(not shown)
+	_context.set_active(not shown and is_visible_in_tree())
+
+
+func _set_body_visible(shown: bool) -> void:
+	if not shown:
+		_set_shield_hovered(false)
+	_page_body.visible = shown
+	view.set_visible(BACKGROUND, shown)
 
 
 func _foreign() -> bool:
@@ -948,15 +1014,6 @@ static func _tooltip(control: Control, tip: String) -> void:
 	control.mouse_filter = Control.MOUSE_FILTER_PASS if not tip.is_empty() else Control.MOUSE_FILTER_IGNORE
 
 
-static func _texture(image: Texture2D, extent: Vector2) -> TextureRect:
-	var node := TextureRect.new()
-	node.texture = image
-	node.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	node.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	node.size = extent
-	return node
-
-
 static func _clear(host: Node) -> void:
 	for node: Node in host.get_children():
 		host.remove_child(node)
@@ -964,41 +1021,7 @@ static func _clear(host: Node) -> void:
 
 
 static func _action_template(source: Dictionary, icon_name: String) -> Dictionary:
-	var spec := source.duplicate(true)
-	spec.layout.mode.position = {"x": 0, "y": 0}
+	var spec := source.duplicate()
 	spec.children = spec.children.filter(func(item: Dictionary) -> bool:
 		return item.name in ["button_diploaction", "expand", icon_name, "diplomat", "ai_accept"])
-	for item: Dictionary in spec.children:
-		match item.name:
-			"button_diploaction":
-				item.layout.mode.position = {"x": 0, "y": 0}
-				item.layout.mode.size = {"x": 202, "y": 26}
-			"expand":
-				item.layout.mode.position = {"x": 7, "y": 7}
-			"diplomat":
-				item.layout.mode.position = {"x": 2, "y": 3}
-			"ai_accept":
-				pass
-			_:
-				item.layout.mode.position = {"x": 169, "y": 2}
 	return spec
-
-
-static func _move(spec: Dictionary, offset: Vector2) -> void:
-	var point: Dictionary = spec.layout.mode.position
-	point.x += offset.x
-	point.y += offset.y
-
-
-static func _prepare_text(spec: Dictionary) -> void:
-	if spec.name not in ["window_title", "monarch_heir_label", "label_enemies", "label_rivals"]:
-		spec.style.text = ""
-	for property: Dictionary in spec.extensions:
-		if str(property.key).to_lower() != "bordersize":
-			continue
-		for axis: Dictionary in property.value.value:
-			if axis.key in ["x", "y"]:
-				spec.layout.mode.position[axis.key] += int(axis.value.value)
-				if axis.key == "x":
-					spec.layout.mode.max_size.x -= 2 * int(axis.value.value)
-		break

@@ -2,9 +2,9 @@
 
 //! 开局当天仍有效的外交关系，以及大厅展示用的标签与图标。
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroU32};
 
-use augustus_core::{Country, DiplomacyState, SubjectKind};
+use augustus_core::{Country, DiplomacyState, Money, SubjectKind};
 
 use super::{CountryPresentation, DiplomaticTie};
 use jomini::common::Date;
@@ -25,6 +25,27 @@ const NAMED_RELATIONS: &[&str] = &[
     "union",
     "dependency",
 ];
+
+pub(super) fn diplomat_speed(content: &ContentRoot) -> Result<Option<NonZeroU32>, Error> {
+    let file = content.read("common/defines.lua")?;
+    String::from_utf8_lossy(&file.bytes)
+        .lines()
+        .filter_map(|line| line.split("--").next()?.split_once('='))
+        .find(|(key, _)| key.trim() == "DIPLOMAT_SPEED")
+        .map(|(_, value)| {
+            let value = value
+                .trim()
+                .trim_end_matches(',')
+                .trim()
+                .parse::<Money>()
+                .ok();
+            value
+                .and_then(|speed| u32::try_from(speed.checked_mul(Money::from(1000))?).ok())
+                .and_then(NonZeroU32::new)
+                .ok_or_else(|| Error::invalid(&file.path, "DIPLOMAT_SPEED must be positive"))
+        })
+        .transpose()
+}
 
 pub(super) fn apply(
     content: &ContentRoot,

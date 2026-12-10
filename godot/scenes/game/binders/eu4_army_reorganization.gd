@@ -4,17 +4,19 @@ extends Control
 signal draft_changed
 signal commit_requested(right_indices: PackedInt32Array, select_right: bool)
 
-const NATIVE_SIZE := Vector2(762, 565)
-const TEXT_LAYOUT := preload("res://scenes/game/binders/eu4_economy_art.gd")
+const ARMY_ROWS := preload("res://scenes/game/binders/eu4_army_rows.gd")
 const KINDS := ["infantry", "cavalry", "artillery"]
 const SIDES := ["left", "right"]
 const TEMPLATES := ["reorg_entry", "reorg_entry_right"]
 
 var summaries: Array[Dictionary] = [{}, {}]
+var draft_positions: Dictionary
 var _armies: Array[Dictionary] = [{}, {}]
 var _regiments: Array = []
 var _right := PackedByteArray()
 var _ui: UiRuntime
+var _panel: Control
+var _background: Control
 var _lists: Array[ScrollContainer] = []
 var _rows: Array[Dictionary] = [{}, {}]
 var _error: Label
@@ -25,68 +27,60 @@ func _init() -> void:
 
 
 func setup(directory: String) -> bool:
+	if directory.is_empty():
+		return false
 	var assets := GameSession.assets
 	var main := assets.load_ui_document(directory, "interface/reorg_window_main.gui")
 	var sub := assets.load_ui_document(directory, "interface/reorg_window_sub.gui")
 	if not main.ok or not sub.ok:
 		return false
-	var panel: Dictionary = main.document.templates.reorg_window.duplicate(true)
-	_place(panel, Vector2.ZERO, NATIVE_SIZE)
+	if not main.document.templates.has("reorg_window") or not sub.document.templates.has_all(TEMPLATES):
+		return false
+	return _mount(main.document, sub.document)
+
+
+func _mount(main: Dictionary, sub: Dictionary) -> bool:
+	var panel: Dictionary = main.templates.reorg_window.duplicate(true)
 	panel.children = panel.children.filter(func(child: Dictionary) -> bool: return child.name != "naval_window")
 	for spec: Dictionary in panel.children:
 		match spec.name:
 			"reorg_bg":
 				spec.kind = "icon"
-			"reorg_label":
-				_place(spec, Vector2(125, 8), Vector2(512, 30))
-			"unitname_1", "unitname_2":
-				_place(spec, Vector2(65 if spec.name == "unitname_1" else 424, 32), Vector2(260, 23))
-				spec.style.font = "vic_18"
-			"closebutton":
-				_place(spec, Vector2(310, 526))
-			"select_button_left", "select_button_right":
-				_place(spec, Vector2(100 if spec.name == "select_button_left" else 459, 526))
-			"left_list", "right_list":
-				_place(spec, Vector2(32 if spec.name == "left_list" else 391, 157), Vector2(339, 364))
 			"sort_type_left", "sort_condition_left", "sort_type_right", "sort_condition_right":
 				spec.interaction.tooltip_key = ""
 			"army_window":
 				for item: Dictionary in spec.children:
 					if item.name.begins_with("lu_unit_type_") and item.kind == "button":
 						item.kind = "icon"
-						item.style.frame = int(item.name.split("_")[3])
-	TEXT_LAYOUT.prepare_text(panel)
-	var document: Dictionary = main.document.duplicate()
+						if item.style.frame == null:
+							item.style.frame = int(item.name.split("_")[3])
+	var document := main.duplicate()
 	document.coordinate_space = "baseline_1080"
 	document.roots = [panel]
+	for spec: Dictionary in sub.roots:
+		if spec.name in ["unitlist_start", "unitlist_offset"]:
+			document.roots.append(spec)
 	document.templates = {}
 	for side in 2:
-		var row: Dictionary = sub.document.templates[TEMPLATES[side]].duplicate(true)
-		_place(row, Vector2.ZERO, Vector2(321, 36))
+		var row: Dictionary = sub.templates[TEMPLATES[side]].duplicate(true)
 		row.children = row.children.filter(func(child: Dictionary) -> bool:
 			return child.name in ["band_reorg_regiment", "unit_type", "subunit_drill_frame",
 				"subunit_name", "subunit_type", "subunit_strength", "transferbutton"])
-		TEXT_LAYOUT.prepare_text(row)
-		for item: Dictionary in row.children:
-			item.layout.mode.position.x += 20 if side == 0 else 15
-			match item.name:
-				"subunit_name", "subunit_type":
-					item.layout.mode.max_size = {"x": 174 if side == 0 else 155, "y": 20}
-					if item.name == "subunit_name":
-						item.layout.mode.position.y = 1
-				"subunit_strength":
-					_place(item, Vector2(200 if side == 0 else 230, 10), Vector2(67, 22))
 		document.templates[row.name] = row
 	_ui = UiRuntime.new()
+	_ui.responsive = true
 	add_child(_ui)
-	size = NATIVE_SIZE
 	_ui.open_spec(document, GameSession.ui_font_cache)
-	_ui.view.get_control("reorg_window").mouse_filter = Control.MOUSE_FILTER_STOP
-	for label: RichTextLabel in _ui.find_children("*", "RichTextLabel", true, false):
-		label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	draft_positions = _ui.positions
+	_panel = _ui.view.get_control("reorg_window")
+	_background = _ui.view.get_control("reorg_bg")
+	_background.mouse_filter = Control.MOUSE_FILTER_STOP
 	for side in 2:
 		var suffix: String = SIDES[side]
-		_lists.append(_ui.view.get_control(suffix + "_list") as ScrollContainer)
+		var list := _ui.view.get_control(suffix + "_list") as ScrollContainer
+		_lists.append(list)
+		var template := _ui.top_level_template(TEMPLATES[side])
+		ARMY_ROWS.fit_clip(list, template, true)
 		for heading in ["sort_type_", "sort_condition_"]:
 			var button := _ui.view.get_control(heading + suffix) as Button
 			button.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -97,14 +91,29 @@ func setup(directory: String) -> bool:
 			button.tooltip_text = GameSession.assets.localisation_source("UNIT_REORG_TRANSFER").get_slice("\n", 0)
 	_bind("closebutton", commit)
 	_error = Label.new()
-	_error.position = Vector2(165, 495)
-	_error.size = Vector2(432, 24)
 	_error.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_error.add_theme_color_override("font_color", Color(1.0, 0.73, 0.61))
 	_error.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_error.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_error)
+	_panel.add_child(_error)
 	return true
+
+
+func fit_window(viewport: Vector2, factor: float) -> Rect2:
+	for list in _lists:
+		ARMY_ROWS.place_list(list, false)
+	_ui.fit_window(viewport, factor)
+	for list in _lists:
+		ARMY_ROWS.place_list(list, true)
+	var close := _ui.view.get_control("closebutton")
+	var title := _ui.view.get_control("reorg_label")
+	_error.size = title.size
+	_error.position = Vector2(title.position.x, close.position.y - _error.size.y)
+	return Rect2((_panel.position + _background.position) * factor, _background.size * factor)
+
+
+func anchor_point(viewport: Vector2) -> Vector2:
+	return viewport * Vector2(_panel.anchor_left, _panel.anchor_top)
 
 
 func begin(army: Dictionary, target: Dictionary = {}) -> void:
@@ -117,7 +126,7 @@ func begin(army: Dictionary, target: Dictionary = {}) -> void:
 		_lists[side].scroll_vertical = 0
 		for index: int in _rows[side]:
 			var row: Control = _rows[side][index]
-			row.hide()
+			row.get_parent().hide()
 			if index < _regiments.size():
 				_bind_regiment(row, _regiments[index])
 	show_error("")
@@ -199,7 +208,7 @@ func _render() -> void:
 			var row: Control = _rows[side].get(index)
 			if _right[index] != side:
 				if row != null:
-					row.hide()
+					row.get_parent().hide()
 				continue
 			var regiment: Dictionary = _regiments[index]
 			var kind := KINDS.find(regiment.kind_id)
@@ -208,12 +217,12 @@ func _render() -> void:
 				strengths[kind] += regiment.strength
 			strength += regiment.strength
 			if row == null:
-				row = _ui.instance_template(TEMPLATES[side], host)
+				row = ARMY_ROWS.instance(_ui, TEMPLATES[side], _lists[side], true)
 				_rows[side][index] = row
 				_setup_row(row, index)
 				_bind_regiment(row, regiment)
-			row.show()
-			host.move_child(row, count)
+			row.get_parent().show()
+			host.move_child(row.get_parent(), count)
 			count += 1
 			view.set_text_in_any(row, ["subunit_strength"], number(regiment.strength))
 		summaries[side] = {"name": names[side], "count": count, "strength": strength, "strengths": strengths}
@@ -228,10 +237,7 @@ func _render() -> void:
 
 func _setup_row(row: Control, index: int) -> void:
 	var view := _ui.view
-	row.custom_minimum_size.y = 36
 	row.set_meta("regiment_index", index)
-	for label: RichTextLabel in row.find_children("*", "RichTextLabel", true, false):
-		label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	row.mouse_filter = Control.MOUSE_FILTER_PASS
 	var transfer := view.get_control_in(row, "transferbutton") as Button
 	transfer.focus_mode = Control.FOCUS_NONE
@@ -243,7 +249,7 @@ func _bind_regiment(row: Control, regiment: Dictionary) -> void:
 	var view := _ui.view
 	var kind := KINDS.find(regiment.kind_id)
 	var icon := view.get_control_in(row, "unit_type") as TextureRect
-	icon.texture = _ui.font_cache.inline_icon("GFX_unit_types_strip", maxi(1, kind + 1))
+	icon.texture = _ui.font_cache.inline_icon(str(icon.get_meta("eu4_sprite")), maxi(1, kind + 1))
 	var unit := str(regiment.kind) if regiment.unit == null else GameSession.assets.localise_eu4(str(regiment.unit))
 	view.set_text_in_any(row, ["subunit_name"], regiment.name)
 	view.set_text_in_any(row, ["subunit_type"], unit)
@@ -261,13 +267,6 @@ func _set_enabled(key: String, enabled: bool) -> void:
 	var button := _ui.view.get_control(key) as Button
 	button.disabled = not enabled
 	button.material = null if enabled else GameSession.ui_feedback.disabled_material()
-
-
-static func _place(spec: Dictionary, point: Vector2, dimensions := Vector2.ZERO) -> void:
-	spec.layout.mode.position = {"x": point.x, "y": point.y}
-	spec.layout.mode.anchor = "UPPER_LEFT"
-	if dimensions != Vector2.ZERO:
-		spec.layout.mode.size = {"x": dimensions.x, "y": dimensions.y}
 
 
 static func number(amount: int) -> String:

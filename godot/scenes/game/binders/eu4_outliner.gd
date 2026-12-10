@@ -2,6 +2,7 @@
 extends Control
 
 const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
+const StockList := preload("res://ui/runtime/ui_stock_list.gd")
 const SOURCE := "interface/outliner.gui"
 const HEADER := "outliner_header_entry"
 const OPTIONS := "outliner_configuration"
@@ -68,23 +69,20 @@ class BitmapLine extends Control:
 		line.draw(get_canvas_item(), line_origin())
 
 
+var dock_from_right := 0.0
+var dock_from_top := 0.0
 var _map: ProvinceMapView
 var _ui: UiRuntime
 var _tooltip: Tooltip
-var _panel_clip: Control
 var _panel: Control
 var _options: Control
-var _options_origin: Vector2
 var _scroll: ScrollContainer
 var _items: VBoxContainer
 var _top: TextureRect
 var _bottom: TextureRect
-var _backdrop: TextureRect
 var _toggle: Button
 var _groups := {}
 var _indent := 0.0
-var _width := 0.0
-var _list_top := 0.0
 var _available_height := INF
 var _refresh_pending := false
 var _last_update: Array = []
@@ -102,54 +100,38 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	_queue_refresh()
 
 
-# 高度用控件本地坐标，缩放和靠右位置由对局 HUD 管理。
-func set_available_height(pixels: float) -> void:
-	var available := maxf(0.0, pixels)
-	if not is_equal_approx(_available_height, available):
-		_available_height = available
-		_layout_panel()
+func layout_hud(view_size: Vector2, factor: float, bottom_clearance: float) -> void:
+	if _panel == null or not _ui.visible:
+		return
+	_ui.fit_window(view_size, factor)
+	dock_from_top = _panel.offset_top
+	dock_from_right = -_panel.offset_left
+	_available_height = maxf(0.0, view_size.y / factor - dock_from_top - bottom_clearance)
+	_layout_panel()
 
 
 func toggle_panel() -> void:
-	var opened := not UiRuntime.is_window_shown(_panel_clip)
-	if opened:
-		show()
-		_queue_refresh()
-	else:
+	var opened := not UiRuntime.is_window_shown(_panel)
+	if not opened:
 		close_options()
-	UiRuntime.set_window_shown(_panel_clip, opened, _panel, func() -> void:
-		if not opened: hide())
+	UiRuntime.set_window_shown(_panel, opened)
+	if opened:
+		_queue_refresh()
 
 
 func close_options() -> bool:
 	if _options == null or not _options.visible:
 		return false
-	_options.hide()
+	UiRuntime.set_window_shown(_options, false)
 	return true
-
-
-func _notification(what: int) -> void:
-	if what == NOTIFICATION_TRANSFORM_CHANGED and _options != null and _options.visible:
-		_layout_options()
 
 
 func _mount(source: Dictionary, directory: String) -> bool:
 	if not source.templates.has("outliner") or not source.templates.has(HEADER):
 		return false
-	var panel: Dictionary = source.templates.outliner.duplicate(true)
-	var header: Dictionary = source.templates[HEADER]
-	_indent = -float(header.children[0].layout.mode.position.x)
-	_width = float(panel.layout.mode.size.x) + _indent
-	var source_origin: Dictionary = panel.layout.mode.show_position
-	panel.layout.mode.anchor = "UPPER_LEFT"
-	var roots: Array = [panel]
+	var roots: Array = [source.templates.outliner]
 	if source.templates.has(OPTIONS):
-		var settings: Dictionary = source.templates[OPTIONS].duplicate(true)
-		var anchor: Dictionary = settings.layout.mode.position
-		_options_origin = Vector2(_width + float(anchor.x), float(anchor.y) - float(source_origin.y))
-		settings.layout.mode.anchor = "UPPER_LEFT"
-		settings.layout.mode.show_position = {"x": _options_origin.x, "y": _options_origin.y}
-		roots.append(settings)
+		roots.append(source.templates[OPTIONS])
 	for spec: Dictionary in source.roots:
 		if spec.name == "outliner_bottom":
 			roots.append(spec)
@@ -159,6 +141,7 @@ func _mount(source: Dictionary, directory: String) -> bool:
 	document.coordinate_space = "baseline_1080"
 	GameSession.ui_font_cache.use_directory(directory)
 	_ui = UiRuntime.new()
+	_ui.responsive = true
 	add_child(_ui)
 	_ui.open_spec(document, GameSession.ui_font_cache)
 	_tooltip = Tooltip.new()
@@ -169,35 +152,20 @@ func _mount(source: Dictionary, directory: String) -> bool:
 	_top = _ui.find_named("outliner_top") as TextureRect
 	_bottom = _ui.find_named("outliner_bottom") as TextureRect
 	_toggle = _ui.find_named("button_outliner_options") as Button
-	var background := _ui.font_cache.texture_for("GFX_outliner_standard")
-	if _scroll == null or _top == null or _bottom == null or _toggle == null or background == null:
+	if _scroll == null or _top == null or _bottom == null or _toggle == null:
 		return false
 	if _top.texture == null or _bottom.texture == null:
 		return false
 	mouse_filter = MOUSE_FILTER_IGNORE
-	_panel_clip = Control.new()
-	_panel_clip.mouse_filter = MOUSE_FILTER_IGNORE
-	_panel_clip.clip_contents = true
-	_ui.add_child(_panel_clip)
 	_panel = _ui.find_named("outliner")
-	_panel.reparent(_panel_clip, false)
-	_panel.position = Vector2(_indent, 0)
-	_bottom.reparent(_panel_clip, false)
-	_list_top = _scroll.position.y
-	_scroll.position.x = -_indent
-	_scroll.size.x = _width
-	# 基准坐标渲染默认关闭裁剪，滚动区只显示当前可用高度里的行。
+	dock_from_right = -_panel.offset_left
+	dock_from_top = _panel.offset_top
+	_bottom.reparent(_panel, false)
 	_scroll.clip_contents = true
 	_scroll.follow_focus = true
 	_items = _scroll.get_node("Items") as VBoxContainer
-	_backdrop = TextureRect.new()
-	_backdrop.texture = background
-	_backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_backdrop.mouse_filter = MOUSE_FILTER_IGNORE
-	_scroll.get_parent().add_child(_backdrop)
-	_scroll.get_parent().move_child(_backdrop, _scroll.get_index())
-	_backdrop.position.y = _list_top
-	_bottom.position.x = _indent
+	_prepare_list_art()
+	_bottom.position.x = _top.position.x
 	for category: String in CATEGORIES:
 		_create_group(category)
 	_toggle.flat = false
@@ -209,6 +177,40 @@ func _mount(source: Dictionary, directory: String) -> bool:
 	return true
 
 
+func _prepare_list_art() -> void:
+	var banner := _ui.find_named("outliner_header", _ui.top_level_template(HEADER)) as TextureRect
+	var span := _painted_span(banner, banner.texture)
+	var spacing := _items.get_theme_constant("separation")
+	for category: String in CATEGORIES:
+		var template := _ui.top_level_template(CATEGORIES[category])
+		var button := _ui.find_named("outliner_standard", template) as Button
+		var style := button.get_theme_stylebox("normal") as StyleBoxTexture
+		if style == null:
+			continue
+		var art := _painted_span(button, style.texture)
+		span = Vector2(minf(span.x, art.x), maxf(span.y, art.y))
+		# 用行底图填到下一行，保留声明的行距和按钮原有点击区。
+		style.expand_margin_bottom = maxf(0.0, template.size.y + spacing - button.get_rect().end.y)
+	# 展开裁剪区以显示伸出的像素，条目和滚动条仍以原版列表边缘定位。
+	_indent = maxf(0.0, -span.x)
+	var overflow := maxf(0.0, span.y - _scroll.size.x)
+	_scroll.offset_left -= _indent
+	_scroll.offset_right += overflow
+	var stock := _scroll as StockList
+	if stock != null:
+		stock.bar_offset.x += _indent if stock.bar_left else -overflow
+
+
+static func _painted_span(control: Control, texture: Texture2D) -> Vector2:
+	if texture == null:
+		return Vector2.ZERO
+	var image := texture.get_image()
+	if image.is_compressed():
+		image.decompress()
+	var ink := image.get_used_rect()
+	return Vector2.ONE * control.position.x + Vector2(ink.position.x, ink.end.x) * (control.size.x / image.get_width())
+
+
 func _mount_options() -> void:
 	_options = _ui.find_named(OPTIONS)
 	if _options == null:
@@ -218,13 +220,6 @@ func _mount_options() -> void:
 	_options.mouse_filter = MOUSE_FILTER_STOP
 	_ui.move_child(_options, -1)
 	var back := _ui.find_named("Background", _options) as Button
-	var style := back.get_theme_stylebox("normal").duplicate() as StyleBoxTexture
-	# opaque_blue 使用 eu3dialog.gfx 中定义的 32 px 九宫格边角。
-	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
-		style.set_texture_margin(side, 32)
-	style.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
-	style.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
-	back.add_theme_stylebox_override("normal", style)
 	back.mouse_filter = MOUSE_FILTER_IGNORE
 	back.focus_mode = FOCUS_NONE
 	back.size = _options.size
@@ -244,12 +239,10 @@ func _mount_options() -> void:
 		var indent := -checkbox.position.x
 		if row.get_index() == 0:
 			# 列表的裁剪区从原版复选框起，保留勾选框的负偏移。
-			list.position.x -= indent
-			list.size.x = _options.size.x - list.position.x
+			list.offset_left -= indent
 		checkbox.position.x += indent
-		var title := _bitmap_label(row, "outliner_list_text", 0.0)
-		title.position.x += indent
-		title.size.x = list.size.x - title.position.x - list.get_v_scroll_bar().get_combined_minimum_size().x
+		var title := _bitmap_label(row, "outliner_list_text")
+		title.get_parent_control().position.x += indent
 		title.text = item.title
 		_skin_checkbox(checkbox)
 		checkbox.set_meta("outliner_category", item.key)
@@ -258,8 +251,6 @@ func _mount_options() -> void:
 		checkbox.toggled.connect(_set_category_enabled.bind(item.key))
 	var close := _ui.find_named("close_button", _options) as Button
 	close.pressed.connect(close_options)
-	set_notify_transform(true)
-	get_viewport().size_changed.connect(_layout_options)
 
 
 func _skin_checkbox(checkbox: Button) -> void:
@@ -280,21 +271,7 @@ func _set_category_enabled(enabled: bool, category: String) -> void:
 
 
 func _toggle_options() -> void:
-	if not close_options():
-		_options.show()
-		_layout_options()
-
-
-func _layout_options() -> void:
-	if not _options.visible:
-		return
-	var inverse := get_global_transform_with_canvas().affine_inverse()
-	var viewport := get_viewport_rect()
-	var start := inverse * viewport.position
-	var end := inverse * viewport.end
-	var available := (end - start) / _options.size
-	_options.scale = Vector2.ONE * minf(1.0, minf(available.x, available.y))
-	_options.position = _options_origin.clamp(start, end - _options.size * _options.scale)
+	UiRuntime.set_window_shown(_options, not UiRuntime.is_window_shown(_options))
 
 
 func _list_box() -> VBoxContainer:
@@ -309,8 +286,23 @@ func _create_group(category: String) -> void:
 	_items.add_child(group)
 	var header := _ui.instance_template(HEADER, group)
 	header.custom_minimum_size.y = header.size.y
+	var template := _ui.top_level_template(CATEGORIES[category])
+	var button := _ui.find_named("outliner_standard", template) as Button
+	var style := button.get_theme_stylebox("normal") as StyleBoxTexture
+	if style != null:
+		# 标题下沿透出的地方沿用行底图，只铺到下一条目，金边和底色都不叠画。
+		var backing := TextureRect.new()
+		backing.texture = style.texture
+		backing.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		backing.mouse_filter = MOUSE_FILTER_IGNORE
+		header.add_child(backing)
+		header.move_child(backing, 0)
+		backing.anchor_bottom = 1.0
+		backing.offset_left = button.position.x
+		backing.offset_right = button.get_rect().end.x
+		backing.offset_bottom = group.get_theme_constant("separation")
 	_shift_children(header)
-	var title := _bitmap_label(header, "entry_text", 4.0)
+	var title := _bitmap_label(header, "entry_text")
 	title.text = GameSession.assets.localise_eu4(category)
 	var rows := _list_box()
 	group.add_child(rows)
@@ -322,57 +314,46 @@ func _shift_children(row: Control) -> void:
 		item.position.x += _indent
 
 
-func _bitmap_label(row: Control, slot: String, inset: float) -> BitmapLine:
+func _bitmap_label(row: Control, slot: String) -> BitmapLine:
 	var original := _ui.find_named(slot, row) as RichTextLabel
 	var label := BitmapLine.new()
-	label.set_meta("eu4_name", slot)
+	label.name = "BitmapLine"
 	label.mouse_filter = MOUSE_FILTER_IGNORE
 	label.font = original.get_theme_font("normal_font")
 	label.face = original.get_theme_font_size("normal_font_size")
 	label.baseline = label.font.get_ascent(label.face)
 	label.line.set_horizontal_alignment(original.horizontal_alignment)
 	label.line.set_text_overrun_behavior(TextServer.OVERRUN_TRIM_ELLIPSIS)
-	label.position = original.position + Vector2(inset, 0)
-	label.size = Vector2(original.size.x - inset * 2, row.size.y)
-	row.remove_child(original)
-	original.queue_free()
-	row.add_child(label)
+	original.add_child(label)
+	label.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	label.resized.connect(label._fit_width)
 	label._fit_width()
 	return label
 
 
 func _layout_panel() -> void:
-	if _backdrop == null:
+	if _items == null:
 		return
-	var footer_height := _bottom.texture.get_height()
+	var list_top := _scroll.position.y
+	var footer_height := _bottom.size.y
 	var list_height := minf(_items.get_combined_minimum_size().y,
-		maxf(0.0, _available_height - _list_top - footer_height))
-	var top_end := maxf(_top.position.y + _top.size.y, _toggle.position.y + _toggle.size.y)
-	var height := top_end
-	# 空列表仍参与布局，重新勾选分类时才能收到其最小高度变化。
-	_scroll.visible = _available_height > _list_top + footer_height
-	_backdrop.visible = list_height > 0.0
-	_bottom.visible = _available_height >= _list_top + footer_height
-	if _bottom.visible:
-		height = _list_top + list_height + footer_height
+		maxf(0.0, _available_height - list_top - footer_height))
+	# 内容高度随条目数量变化，列表的横向布局仍取自原版。
+	_scroll.visible = _available_height > list_top + footer_height
+	_bottom.visible = _available_height >= list_top + footer_height
 	_scroll.size.y = list_height
-	_backdrop.size = Vector2(_width - _indent, list_height)
-	_bottom.position.y = _list_top + list_height
-	custom_minimum_size = Vector2(_width, minf(height, _available_height))
-	size = custom_minimum_size
-	_panel_clip.size = size
+	_bottom.position.y = list_top + list_height
 
 
 func _queue_refresh() -> void:
-	if not _refresh_pending and is_visible_in_tree():
+	if not _refresh_pending and is_visible_in_tree() and UiRuntime.is_window_shown(_panel):
 		_refresh_pending = true
 		_refresh.call_deferred()
 
 
 func _refresh() -> void:
 	_refresh_pending = false
-	if not is_visible_in_tree():
+	if not is_visible_in_tree() or not UiRuntime.is_window_shown(_panel):
 		return
 	var backend := GameSession.backend
 	var player := GameSession.get_player_country()
@@ -423,10 +404,12 @@ func _set_rows(category: String, entries: Array[Dictionary]) -> void:
 		if row.get_meta("outliner_values", {}) == entry:
 			continue
 		row.set_meta("outliner_values", entry)
-		var info := _ui.find_named("info_text", row) as BitmapLine
-		var title := _ui.find_named("entry_text", row) as BitmapLine
+		var info_box := _ui.find_named("info_text", row)
+		var title_box := _ui.find_named("entry_text", row)
+		var info := info_box.get_node("BitmapLine") as BitmapLine
+		var title := title_box.get_node("BitmapLine") as BitmapLine
 		info.text = entry.get("value", "")
-		title.left_inset = maxf(0.0, info.position.x + info.line.get_line_width() - title.position.x)
+		title.left_inset = maxf(0.0, info_box.position.x + info.line.get_line_width() - title_box.position.x)
 		title.text = entry.name
 		var button := _ui.find_named("outliner_standard", row) as Button
 		_tooltip.bind_tip(button, "%s\n%s" % [entry.name, entry.tip] if entry.has("tip") else entry.name)
@@ -446,16 +429,16 @@ func _set_rows(category: String, entries: Array[Dictionary]) -> void:
 func _update_group_visibility(category: String) -> void:
 	var group: Dictionary = _groups[category]
 	var has_country := category == "ARMIES" and not GameSession.get_player_country().is_empty()
-	group.root.visible = group.enabled and (not group.rows.is_empty() or has_country)
+	group.host.visible = not group.rows.is_empty()
+	group.root.visible = group.enabled and (group.host.visible or has_country)
 
 
 func _create_row(category: String, host: VBoxContainer, target: int) -> Control:
 	var row := _ui.instance_template(CATEGORIES[category], host)
 	row.custom_minimum_size.y = row.size.y
-	row.clip_contents = true
 	_shift_children(row)
-	_bitmap_label(row, "info_text", 4.0)
-	_bitmap_label(row, "entry_text", 4.0)
+	_bitmap_label(row, "info_text")
+	_bitmap_label(row, "entry_text")
 	var button := _ui.find_named("outliner_standard", row) as Button
 	button.flat = false
 	button.remove_theme_stylebox_override("focus")
@@ -463,8 +446,6 @@ func _create_row(category: String, host: VBoxContainer, target: int) -> Control:
 		button.pressed.connect(_map.focus_army.bind(target))
 	else:
 		button.pressed.connect(_map.focus_province.bind(target))
-	button.mouse_entered.connect(func() -> void: button.self_modulate = Color(1.35, 1.35, 1.35))
-	button.mouse_exited.connect(func() -> void: button.self_modulate = Color.WHITE)
 	return row
 
 

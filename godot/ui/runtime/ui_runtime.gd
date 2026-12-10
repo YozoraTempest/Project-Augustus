@@ -23,16 +23,20 @@ var _template_specs: Dictionary = {}
 var _template_nodes: Dictionary = {}
 var _template_host: Control
 var _builder: UiBuilder
+var _layout_resolution := Vector2.ZERO
 var _dynamic_overlays: Dictionary = {}
 var _context: UiDataContext
 var _bindings: UiBindingEngine
 
 func _init() -> void:
 	diagnostics = DIAGNOSTICS_SCRIPT.new()
-	resized.connect(_on_runtime_resized)
 	visibility_changed.connect(_sync_context_visibility)
 	tree_entered.connect(_sync_context_visibility)
 	tree_exited.connect(_release_context)
+
+func _ready() -> void:
+	get_viewport().size_changed.connect(_on_viewport_resized)
+	_on_viewport_resized()
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
@@ -117,6 +121,9 @@ func _mount_document(document: Dictionary, cache: UiFontCache) -> void:
 	_builder.baseline_layout = document.coordinate_space == "baseline_1080"
 	_builder.flow_layout = document.coordinate_space == "flow_layout"
 	_builder.responsive_layout = responsive
+	if _layout_resolution == Vector2.ZERO and is_inside_tree():
+		_layout_resolution = get_viewport_rect().size
+	_builder.layout_resolution = _layout_resolution
 	_builder.action_requested.connect(_relay_action)
 	_mounted = _builder.build_document(document, self)
 	positions = _builder.positions
@@ -131,8 +138,6 @@ func _mount_document(document: Dictionary, cache: UiFontCache) -> void:
 	for entry in _builder.diagnostics:
 		diagnostics.skipped_binding(entry)
 	_collect_conditional(self)
-	if not _conditional.is_empty() and is_inside_tree():
-		_apply_resolution(get_viewport_rect().size)
 	view = VIEW_SCRIPT.new(self, diagnostics, self)
 
 func show_window(window_name: String) -> void:
@@ -169,25 +174,32 @@ static func is_window_shown(target: Control) -> bool:
 func find_named(eu4_name: String, within: Control = null) -> Control:
 	return _search(within if within != null else (focus if focus != null else self), eu4_name)
 
-func fit_window(view_size: Vector2, factor: float) -> void:
+func fit_window(view_size: Vector2, factor: float, resolution := Vector2.ZERO) -> void:
 	if view_size.x <= 0.0 or view_size.y <= 0.0 or factor <= 0.0:
 		return
 	set_anchors_preset(Control.PRESET_TOP_LEFT, true)
 	scale = Vector2.ONE * factor
 	size = view_size / factor
-	_apply_resolution(view_size)
+	set_layout_resolution(view_size if resolution == Vector2.ZERO else resolution)
 
-func _on_runtime_resized() -> void:
-	if not _conditional.is_empty():
-		_apply_resolution(size * scale)
+func _on_viewport_resized() -> void:
+	if is_inside_tree():
+		set_layout_resolution(get_viewport_rect().size)
 
-func _apply_resolution(view_size: Vector2) -> void:
+## 更新原版 if_resolution 的实际屏幕分辨率，不改变页面宿主的几何。
+func set_layout_resolution(resolution: Vector2) -> void:
+	if resolution == _layout_resolution:
+		return
+	_layout_resolution = resolution
+	if _builder == null:
+		return
+	_builder.layout_resolution = resolution
 	for control in _conditional:
 		if is_instance_valid(control):
-			UiBuilder.apply_responsive_rules(control, view_size)
+			_builder.apply_responsive_rules(control)
 
 func _collect_conditional(node: Control) -> void:
-	if node.has_meta("ui_responsive_rules"):
+	if node.has_meta("ui_layout_source"):
 		_conditional.append(node)
 	for child in node.get_children():
 		if child is Control:
@@ -221,7 +233,7 @@ func instance_template(template_name: String, parent: Node) -> Control:
 	var start := _conditional.size()
 	_collect_conditional(instance)
 	for index in range(start, _conditional.size()):
-		UiBuilder.apply_responsive_rules(_conditional[index], size * scale)
+		_builder.apply_responsive_rules(_conditional[index])
 	return instance
 
 func register_dynamic_overlay(host_window: String, overlay_id: String, scope_provider: Callable) -> void:

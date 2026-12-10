@@ -461,6 +461,16 @@ impl OpeningWorld {
             histories.discoveries,
             &geography.province_view.geography.mainland_seeds,
         );
+        if let Some(speed) = diplomacy::diplomat_speed(&content)? {
+            state = state.with_diplomat_travel(
+                map.summary().width,
+                map.mapped_province_ids()
+                    .iter()
+                    .filter_map(|&id| map.province_anchor(id).map(|position| (id, position)))
+                    .collect(),
+                speed,
+            );
+        }
         // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();
@@ -1517,7 +1527,7 @@ mod tests {
     fn clock(date: GameDate) -> Simulation {
         let mut simulation = Simulation::new(date);
         simulation.set_paused(false);
-        simulation.set_speed(GameSpeed::Normal);
+        simulation.set_speed(GameSpeed::Two);
         simulation
     }
 

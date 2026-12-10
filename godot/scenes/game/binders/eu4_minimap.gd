@@ -37,9 +37,11 @@ var _visibility_material: ShaderMaterial
 var _outline := Rect2()
 var _dragging := false
 var _active_mode := -1
+var _art_dock: Control
+var _frame: TextureRect
 
 
-## 按原版偏移安装地图模式按钮和底图，并将边框实边对齐到屏幕右下角。
+## 从原版窗口加载地图模式，并在屏幕右下角挂载地图底图。
 func setup(directory: String, map: ProvinceMapView) -> void:
 	var controls := GameSession.assets.load_ui_document(directory, PANEL)
 	var art := GameSession.assets.load_ui_document(directory, FRAME)
@@ -56,6 +58,7 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 			document.roots.append(node)
 	document.roots.append(panel)
 	_runtime = UiRuntime.new()
+	_runtime.responsive = true
 	add_child(_runtime)
 	GameSession.ui_font_cache.use_directory(directory)
 	_runtime.open_spec(document, GameSession.ui_font_cache)
@@ -67,17 +70,22 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 		return
 	_map = map
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# 原版右下偏移落在边框内；顶边实像素从源图 y=9 开始。
-	var frame_top := Vector2(0.0, 9.0)
-	custom_minimum_size = -background.position - frame_top
-	world.size = _runtime.positions.get("minimap_size", world.size)
+	# menubar.gui 的底图使用相对右下角的负坐标，minimap_panel 自己声明了这个锚点。
+	_art_dock = Control.new()
+	_art_dock.mouse_filter = MOUSE_FILTER_IGNORE
+	_runtime.add_child(_art_dock)
+	_art_dock.set_anchors_and_offsets_preset(PRESET_BOTTOM_RIGHT)
+	_runtime.move_child(_art_dock, 0)
+	background.reparent(_art_dock, false)
+	world.reparent(_art_dock, false)
+	_frame = background
+	if _runtime.positions.has("minimap_size"):
+		world.size = _runtime.positions.minimap_size
 	_visibility_material = ShaderMaterial.new()
 	_visibility_material.shader = MAP_VISIBILITY
 	world.material = _visibility_material
 	_map.player_visibility_changed.connect(_sync_visibility)
 	_sync_visibility()
-	_runtime.set_anchors_preset(Control.PRESET_TOP_LEFT, true)
-	_runtime.position = custom_minimum_size
 	_blip_size = Vector2i(world.size.round())
 	_blip_surface = Control.new()
 	_blip_surface.name = "UnitBlips"
@@ -95,6 +103,9 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	_surface.mouse_force_pass_scroll_events = false
 	world.add_child(_surface)
 	_surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	world.resized.connect(func() -> void:
+		_blip_size = Vector2i(world.size.round())
+		_sync_blips())
 	_surface.gui_input.connect(_navigate)
 	_surface.draw.connect(_draw_outline)
 	visibility_changed.connect(func(): _dragging = false)
@@ -112,6 +123,15 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	if not _map.can_show_terrain():
 		_disable("custom_mapmode_1")
 	_sync_camera()
+
+
+func layout_hud(view_size: Vector2, factor: float) -> void:
+	if _frame != null:
+		_runtime.fit_window(view_size, factor)
+
+
+func dock_size() -> Vector2:
+	return (-_frame.position).max(Vector2.ZERO) if _frame != null else Vector2.ZERO
 
 
 func _sync_visibility() -> void:
@@ -156,8 +176,10 @@ func _panel_buttons(children: Array) -> Array:
 		if slot.begins_with("custom_mapmode_"):
 			var mode_index := int(slot.trim_prefix("custom_mapmode_")) - 1
 			if mode_index >= 0 and mode_index < MODES.size():
-				node.style.sprite = "GFX_mapmode_" + MODES[mode_index][0]
-				node.interaction.tooltip_key = MODES[mode_index][1]
+				if node.style.sprite == "GFX_mapmode_notselected":
+					node.style.sprite = "GFX_mapmode_" + MODES[mode_index][0]
+				if not node.interaction.tooltip_key:
+					node.interaction.tooltip_key = MODES[mode_index][1]
 		elif slot == "zoom_in" or slot == "zoom_out":
 			node.interaction.tooltip_key = slot.to_upper()
 		elif slot == "menu_button":

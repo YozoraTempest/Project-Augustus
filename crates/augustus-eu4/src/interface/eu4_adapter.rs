@@ -226,8 +226,12 @@ fn axes(value: &UiValue) -> Option<UiAxes> {
         return None;
     };
     Some(UiAxes {
-        x: property(fields, "x").and_then(UiScalar::from_value),
-        y: property(fields, "y").and_then(UiScalar::from_value),
+        x: property(fields, "x")
+            .or_else(|| property(fields, "width"))
+            .and_then(UiScalar::from_value),
+        y: property(fields, "y")
+            .or_else(|| property(fields, "height"))
+            .and_then(UiScalar::from_value),
     })
 }
 
@@ -317,11 +321,15 @@ mod tests {
     fn structures_ordered_resolution_rules_and_partial_overrides() {
         let doc = lower(
             "windowType = {
+            size = { Width = 600 HEIGHT = 650 }
             if_resolution = { min_width = 1000 max_width = 1920 position = { x = 8 } }
-            IF_RESOLUTION = { min_height = 800 max_height = 1080 size = { y = 2.50f } }
+            IF_RESOLUTION = { min_height = 800 max_height = 1080 size = { height = 2.50f } }
             if_resolution = invalid
         }",
         );
+        let size = absolute(&doc.roots[0]).size.as_ref().unwrap();
+        assert_eq!(size.x, UiScalar::Integer(600));
+        assert_eq!(size.y, UiScalar::Integer(650));
         let rules = &doc.roots[0].layout.responsive_rules;
         assert_eq!(rules.len(), 2);
         assert_eq!(

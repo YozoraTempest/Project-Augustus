@@ -4,9 +4,7 @@ use crate::DirtyDomains as D;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::diplomacy::{
-    COALITION_JOIN_AE_MILLI, DIPLOMAT_RETURN_DAYS, DiplomatTask, MAX_AE_MILLI, alliance_key,
-};
+use crate::diplomacy::{COALITION_JOIN_AE_MILLI, DiplomatTask, MAX_AE_MILLI, alliance_key};
 
 use crate::events::{EventKind, EventSink, emit};
 use crate::peace::{
@@ -232,35 +230,61 @@ impl World {
         self.quote_treaty(scope, (offerer, target), terms, date)
     }
 
-    /// Returns success when the two country tags may negotiate and the offerer has a
-    /// free envoy on `date`. Checking the button does not calculate province costs.
-    pub fn check_peace_negotiation(
-        &self,
-        offerer: &str,
-        target: &str,
-        date: GameDate,
-    ) -> Result<(), TreatyError> {
-        self.peace_scope(offerer, target)?;
-        self.peace_envoy(offerer, date).map(|_| ())
+    /// Checks whether the two countries can open a negotiation in their war.
+    pub fn check_peace_negotiation(&self, offerer: &str, target: &str) -> Result<(), TreatyError> {
+        self.peace_scope(offerer, target).map(|_| ())
     }
 
-    /// Checks the two country tags in `war_id` and whether the proposer has a free envoy on `date`.
+    /// Checks whether the two countries can open a negotiation in `war_id`.
     pub fn check_peace_negotiation_in_war(
+        &self,
+        war_id: u32,
+        offerer: &str,
+        target: &str,
+    ) -> Result<(), TreatyError> {
+        self.peace_scope_in_war(war_id, offerer, target).map(|_| ())
+    }
+
+    /// Checks whether the proposer can send a diplomat in `war_id` on `date`.
+    pub fn check_peace_dispatch_in_war(
         &self,
         war_id: u32,
         offerer: &str,
         target: &str,
         date: GameDate,
     ) -> Result<(), TreatyError> {
-        self.peace_scope_in_war(war_id, offerer, target)?;
-        self.peace_envoy(offerer, date).map(|_| ())
+        self.check_peace_negotiation_in_war(war_id, offerer, target)?;
+        self.peace_dispatch(offerer, target, date).map(|_| ())
     }
 
-    fn peace_envoy(&self, offerer: &str, date: GameDate) -> Result<usize, TreatyError> {
-        self.diplomacy
+    fn peace_dispatch(
+        &self,
+        offerer: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Result<(usize, GameDate), TreatyError> {
+        let slot = self
+            .diplomacy
             .diplomat_pool(offerer)
             .available_slot(date)
-            .ok_or(TreatyError::NoDiplomat)
+            .ok_or(TreatyError::NoDiplomat)?;
+        let arrives_on = self
+            .diplomat_return_date(offerer, target, date)
+            .ok_or(PeaceError::DateOutOfRange)?;
+        Ok((slot, arrives_on))
+    }
+
+    /// Quotes terms in the selected war without dispatching or requiring a diplomat.
+    pub fn quote_peace_treaty_in_war(
+        &self,
+        war_id: u32,
+        offerer: &str,
+        target: &str,
+        terms: PeaceTerms<'_>,
+        date: GameDate,
+    ) -> Result<PeaceQuote, TreatyError> {
+        let scope = self.peace_scope_in_war(war_id, offerer, target)?;
+        self.quote_treaty(scope, (offerer, target), terms, date)
     }
 
     /// Quotes the supplied terms for an order on `date`. Unlike a hypothetical
@@ -298,7 +322,7 @@ impl World {
     ) -> Result<PeaceQuote, TreatyError> {
         let quote = self.quote_treaty(scope, (offerer, target), terms, date)?;
         if quote.accepted {
-            self.peace_envoy(offerer, date)?;
+            self.peace_dispatch(offerer, target, date)?;
         }
         Ok(quote)
     }
@@ -638,10 +662,7 @@ impl World {
             }
             .into());
         }
-        let slot = self.peace_envoy(offerer, date)?;
-        let arrives_on = date
-            .checked_add_days(DIPLOMAT_RETURN_DAYS)
-            .ok_or(PeaceError::DateOutOfRange)?;
+        let (slot, arrives_on) = self.peace_dispatch(offerer, target, date)?;
         let (recipient, payer) = tribute_parties(offerer, target, terms.offer);
         if terms.ducats_loans != 0 {
             self.transfer_peace_ducats(recipient, payer, quote.ducats, date, sink.as_deref_mut())

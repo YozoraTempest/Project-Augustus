@@ -2,6 +2,7 @@
 extends Node
 
 const NOT_STARTED_MESSAGE := "请先开始游戏"
+const POLITICAL_PALETTE_STRIDE := 3 * 4
 
 signal clock_changed
 signal world_changed
@@ -198,13 +199,18 @@ func toggle_pause() -> void:
 		backend.toggle_runtime_pause()
 
 
-func set_game_speed(multiplier: int) -> void:
+func set_game_speed(level: int) -> void:
 	if not is_started():
 		return
 	_sync_scene_pause()
-	var error: String = backend.queue_game_speed(multiplier)
+	var error: String = backend.queue_game_speed(level)
 	if not error.is_empty():
 		push_error(error)
+
+func shift_game_speed(step: int) -> void:
+	if is_started():
+		_sync_scene_pause()
+		backend.queue_shift_game_speed(step)
 
 
 func dispatch_command(kind: String, args: Dictionary = {}) -> Dictionary:
@@ -377,6 +383,12 @@ func apply_preview(material: ShaderMaterial) -> void:
 	var palette: Texture2D = preview_palette if preview_active else renderer.get_political_palette()
 	material.set_shader_parameter("historical_preview", palette != null)
 	material.set_shader_parameter("historical_palette", palette)
+
+
+## 用预览中一块已归属的省份读取该国编号；每省的第一格保存所有者。
+func get_preview_country_render_id(tag: String) -> int:
+	var province := int(preview_landed.get(tag, 0))
+	return _preview_bytes.decode_u32(province * POLITICAL_PALETTE_STRIDE) if province > 0 else 0
 
 
 func scenario_pending() -> bool:

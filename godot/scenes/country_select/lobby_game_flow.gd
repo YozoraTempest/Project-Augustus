@@ -3,6 +3,7 @@ extends Control
 
 const GAME_SCENE := "res://scenes/game/game.tscn"
 const UI_RUNTIME := preload("res://ui/runtime/ui_runtime.gd")
+const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 @onready var map_view: ProvinceMapView = %MapView
 @onready var save_error: AcceptDialog = $SaveError
 
@@ -41,8 +42,9 @@ func _load_saved_game(path: String) -> void:
 	get_tree().change_scene_to_file(GAME_SCENE)
 
 func _show_save_error(message: String) -> void:
-	save_error.dialog_text = message
-	save_error.popup_centered()
+	if STOCK_DIALOG.open(self, save_error.title, message) == null:
+		save_error.dialog_text = message
+		save_error.popup_centered()
 
 func _overlay(source: String, window: String) -> UiRuntime:
 	var overlay := UI_RUNTIME.new()

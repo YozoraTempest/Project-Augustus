@@ -8,21 +8,26 @@ var _flags: UiFlagCache
 var _directory := ""
 var _source: Control
 var _positions: Dictionary
+var _border := Vector2(18, 18)
+var _max_width := 400.0
 
 func setup(ui: UiRuntime, directory: String, flags: UiFlagCache = null) -> void:
 	_flags = flags
 	_directory = directory
-	_positions = ui.positions
 	_cache = ui.font_cache
 	name = "LobbyTooltip"
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	z_index = 100
 	var style := StyleBoxTexture.new()
-	style.texture = _cache.texture_from_path(directory.path_join("gfx/interface/tiles_dialog.dds"))
+	var layout := _cache.tooltip_layout(directory)
+	_positions = layout.get("positions", ui.positions)
+	_border = layout.get("border", _border)
+	_max_width = layout.get("width", _max_width)
+	style.texture = layout.get("texture")
 	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
-		style.set_texture_margin(side, 18)
+		style.set_texture_margin(side, _border.x if side in [SIDE_LEFT, SIDE_RIGHT] else _border.y)
 	add_theme_stylebox_override("panel", style)
-	var face := _cache.font_for("vic_18")
+	var face: Font = layout.get("font")
 	if face != null:
 		_label.add_theme_font_override("normal_font", face)
 		_label.add_theme_font_size_override("normal_font_size", int(face.get_meta("eu4_face")))
@@ -63,17 +68,18 @@ func _enter(control: Control) -> void:
 	var tag := str(control.get_meta("lobby_tip_flag"))
 	_banner.texture = null if tag.is_empty() else _flags.get_banner(_directory, tag)
 	_banner.visible = _banner.texture != null
-	_banner.position = Vector2(18, 16)
+	_banner.position = _border
 	_banner.size = Vector2(64, 64)
 	UiRichText.set_source(_label, message, _cache)
 	_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	var width := clampf(ceilf(_label.get_content_width()), 64.0 if _banner.visible else 32.0, 364.0)
+	var width := minf(maxf(ceilf(_label.get_content_width()), _banner.size.x if _banner.visible else 0.0),
+		maxf(_max_width - _border.x * 2.0, 1.0))
 	_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_label.position = Vector2(18, 84 if _banner.visible else 16)
+	_label.position = _border + Vector2(0, _banner.size.y + _border.y * 0.25 if _banner.visible else 0.0)
 	_label.size = Vector2(width, 0)
 	_label.size.y = _label.get_content_height()
-	size = Vector2(width + 36, _label.position.y + _label.size.y + 16)
+	size = Vector2(width + _border.x * 2.0, _label.position.y + _label.size.y + _border.y)
 	_place(get_global_mouse_position())
 	show()
 

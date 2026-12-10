@@ -108,6 +108,7 @@ fn normalize_widget(type_key: &str, fields: Vec<UiField>, source: &ContentSource
         children: Vec::new(),
         source: source.clone(),
     };
+    let mut effective_font = None;
     for field in fields {
         if is_widget_object(&field) {
             let UiValue::Object(body) = field.value else {
@@ -117,9 +118,19 @@ fn normalize_widget(type_key: &str, fields: Vec<UiField>, source: &ContentSource
                 .push(normalize_widget(&field.key, body, source));
             continue;
         }
-        if !apply_known(&mut node, &field) {
+        if field.key.eq_ignore_ascii_case("font") {
+            // 原版按文件顺序设置字体；先写的声明仍留在扩展字段里。
+            if let Some(font) = value::scalar_text(&field.value) {
+                node.font = Some(font);
+                effective_font = Some(node.properties.len());
+            }
+            node.properties.push(field);
+        } else if !apply_known(&mut node, &field) {
             node.properties.push(field);
         }
+    }
+    if let Some(index) = effective_font {
+        node.properties.remove(index);
     }
     node
 }
@@ -161,7 +172,6 @@ fn apply_known(node: &mut GuiNode, field: &UiField) -> bool {
         "spritetype" => take_text(&mut node.sprite, &field.value),
         "quadtexturesprite" => take_text(&mut node.quad_texture_sprite, &field.value),
         "text" => take_text(&mut node.text, &field.value),
-        "font" => take_text(&mut node.font, &field.value),
         "buttontext" => take_text(&mut node.button_text, &field.value),
         "buttonfont" => take_text(&mut node.button_font, &field.value),
         "maxwidth" => take_scalar(&mut node.max_width, &field.value),
@@ -255,7 +265,7 @@ fn vec2_from(value: &UiValue) -> Option<UiVec2> {
     parse_vec2(value)
 }
 
-fn parse_vec2(value: &UiValue) -> Option<UiVec2> {
+pub(super) fn parse_vec2(value: &UiValue) -> Option<UiVec2> {
     let UiValue::Object(fields) = value else {
         return None;
     };
@@ -263,9 +273,9 @@ fn parse_vec2(value: &UiValue) -> Option<UiVec2> {
     let mut y = None;
     let mut properties = Vec::new();
     for field in fields {
-        match field.key.as_str() {
-            "x" if x.is_none() => x = UiScalar::from_value(&field.value),
-            "y" if y.is_none() => y = UiScalar::from_value(&field.value),
+        match field.key.to_ascii_lowercase().as_str() {
+            "x" | "width" if x.is_none() => x = UiScalar::from_value(&field.value),
+            "y" | "height" if y.is_none() => y = UiScalar::from_value(&field.value),
             _ => properties.push(field.clone()),
         }
     }
@@ -274,4 +284,31 @@ fn parse_vec2(value: &UiValue) -> Option<UiVec2> {
         y: y?,
         properties,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_font_declaration_wins() {
+        let document = parse_gui_bytes(
+            Path::new("interface/topbar.gui"),
+            br#"instantTextBoxType = {
+                name = "text_diplomats"
+                font = "ToolTip_Font"
+                text = ""
+                font = "vic_18"
+            }"#,
+        )
+        .unwrap();
+
+        let diplomats = document.find("text_diplomats").unwrap();
+        assert_eq!(diplomats.font.as_deref(), Some("vic_18"));
+        assert_eq!(diplomats.properties[0].key, "font");
+        assert_eq!(
+            diplomats.properties[0].value,
+            UiValue::String("ToolTip_Font".into())
+        );
+    }
 }

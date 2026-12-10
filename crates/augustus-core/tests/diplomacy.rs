@@ -2165,10 +2165,7 @@ mod multilateral_war {
         let quote = world
             .quote_peace_treaty("BBB", "CCC", PeaceTerms::default(), opening())
             .unwrap();
-        assert_eq!(
-            world.check_peace_negotiation("BBB", "CCC", opening()),
-            Ok(())
-        );
+        assert_eq!(world.check_peace_negotiation("BBB", "CCC"), Ok(()));
         assert_eq!(
             world
                 .peace_treaty_sheet("BBB", "CCC", opening())
@@ -2789,15 +2786,28 @@ mod multilateral_war {
     }
 
     #[test]
-    fn offer_button_and_order_quote_wait_for_the_returning_envoy() {
+    fn viewing_peace_does_not_wait_for_the_returning_envoy_but_sending_does() {
         let mut world = world();
         world
             .execute(declare("AAA", "BBB", None, &[]), opening())
             .unwrap();
         improve(&mut world, "DDD");
+        assert_eq!(world.check_peace_negotiation("AAA", "BBB"), Ok(()));
+        let war_id = war_id(&world);
         assert_eq!(
-            world.check_peace_negotiation("AAA", "BBB", opening()),
+            world.check_peace_negotiation_in_war(war_id, "AAA", "BBB"),
+            Ok(())
+        );
+        assert_eq!(
+            world.check_peace_dispatch_in_war(war_id, "AAA", "BBB", opening()),
             Err(TreatyError::NoDiplomat)
+        );
+        let terms = PeaceTerms::default();
+        assert!(
+            world
+                .quote_peace_treaty_in_war(war_id, "AAA", "BBB", terms, opening())
+                .unwrap()
+                .accepted
         );
         assert_eq!(
             world.quote_peace_order("AAA", "BBB", PeaceTerms::default(), opening()),

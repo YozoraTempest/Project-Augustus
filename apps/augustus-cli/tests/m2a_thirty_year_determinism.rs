@@ -3,7 +3,7 @@
 use std::{env, fs, path::Path, time::Instant};
 
 use augustus_cli::{HeadlessReport, HeadlessRun};
-use augustus_core::{Command, GameDate, SAVE_SCHEMA_VERSION, World};
+use augustus_core::{Command, GameDate, World};
 use augustus_eu4::world::OpeningWorld;
 
 // GameDate uses a 365-day calendar. Compare the 15-year checkpoint and 30-year end.
@@ -131,7 +131,7 @@ fn synthetic_thirty_year_determinism() {
 }
 
 #[test]
-fn synthetic_year_fifteen_savecodec_v3_checkpoint() {
+fn synthetic_year_fifteen_save_checkpoint() {
     let start = GameDate::new(1444, 11, 11).unwrap();
     let report = verify(
         &synthetic::world_with_separate_peace(start),
@@ -146,7 +146,6 @@ fn synthetic_year_fifteen_savecodec_v3_checkpoint() {
         },
     );
     assert!(report.evolution.separate_peace_activity > 0);
-    assert_eq!(SAVE_SCHEMA_VERSION, 3);
     assert_eq!(report.checkpoint_date, GameDate::new(1459, 11, 11).unwrap());
     assert_eq!(report.final_date, GameDate::new(1474, 11, 11).unwrap());
     assert!(report.bytes > 0);

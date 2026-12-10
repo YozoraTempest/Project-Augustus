@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 3;
+pub const SAVE_SCHEMA_VERSION: u32 = 4;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -73,7 +73,7 @@ struct SavedClock {
     opening_date: GameDate,
     date: GameDate,
     speed: u32,
-    // 一秒模拟进度等于一天，保留纳秒部分可避免读档丢失不足一天的进度。
+    // 只保留未结算日已等过的现实时间；到期的日结须在当前会话提交。
     progress_nanos: u32,
 }
 
@@ -112,8 +112,12 @@ impl SavedGame {
             clock: SavedClock {
                 opening_date: simulation.opening_date(),
                 date: clock.date(),
-                speed: clock.speed().multiplier(),
-                progress_nanos: clock.progress().subsec_nanos(),
+                speed: clock.speed().level(),
+                progress_nanos: if clock.progress() < clock.speed().day_interval() {
+                    clock.progress().as_nanos() as u32
+                } else {
+                    0
+                },
             },
             countries,
             provinces,
@@ -144,9 +148,10 @@ impl SavedGame {
         content: &World,
         allow_observer: bool,
     ) -> Result<RestoredGame, SaveError> {
-        let speed = GameSpeed::from_multiplier(self.clock.speed)
-            .filter(|_| {
-                self.clock.progress_nanos < 1_000_000_000
+        let progress = Duration::from_nanos(u64::from(self.clock.progress_nanos));
+        let speed = GameSpeed::from_level(self.clock.speed)
+            .filter(|speed| {
+                (progress.is_zero() || progress < speed.day_interval())
                     && self.clock.opening_date <= self.clock.date
             })
             .ok_or(SaveError::InvalidClock)?;
@@ -169,11 +174,7 @@ impl SavedGame {
             player_country: self.player_country,
             simulation: Simulation::from_clock(
                 self.clock.opening_date,
-                GameClock::restore(
-                    self.clock.date,
-                    speed,
-                    Duration::from_nanos(u64::from(self.clock.progress_nanos)),
-                ),
+                GameClock::restore(self.clock.date, speed, progress),
             ),
             world,
         })
@@ -211,14 +212,14 @@ impl SaveCodec {
         let header: Header = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
         match header.schema_version {
             SAVE_SCHEMA_VERSION => serde_json::from_slice(bytes).map_err(SaveCodecError::Decode),
-            2 | MIN_SUPPORTED_SAVE_SCHEMA_VERSION => {
+            1..=3 => {
                 let value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
-                let value = if header.schema_version == 2 {
-                    value
-                } else {
-                    migrate_v1_to_v2(value)
+                let value = match header.schema_version {
+                    1 => migrate_v2_to_v3(migrate_v1_to_v2(value)),
+                    2 => migrate_v2_to_v3(value),
+                    _ => value,
                 };
-                serde_json::from_value(migrate_v2_to_v3(value)).map_err(SaveCodecError::Decode)
+                serde_json::from_value(migrate_v3_to_v4(value)).map_err(SaveCodecError::Decode)
             }
             found => Err(SaveCodecError::UnsupportedSchemaVersion {
                 found,
@@ -408,6 +409,37 @@ fn ensure_schema_version(found: u32) -> Result<(), SaveCodecError> {
     Ok(())
 }
 
+fn migrate_v3_to_v4(mut envelope: Value) -> Value {
+    envelope["schema_version"] = json!(SAVE_SCHEMA_VERSION);
+    if let Some(clock) = envelope
+        .get_mut("game")
+        .and_then(|game| game.get_mut("clock"))
+        .and_then(Value::as_object_mut)
+    {
+        let level = match clock.get("speed").and_then(Value::as_u64) {
+            Some(1) => GameSpeed::Two,
+            Some(2) => GameSpeed::Three,
+            Some(4) => GameSpeed::Four,
+            Some(8) => GameSpeed::Five,
+            _ => {
+                clock.insert("speed".into(), json!(0));
+                return envelope;
+            }
+        };
+        clock.insert("speed".into(), json!(level.level()));
+        if let Some(progress) = clock.get("progress_nanos").and_then(Value::as_u64) {
+            // V3 用十亿纳秒表示一整天；按对应新档恢复日内比例。
+            let elapsed = if progress < 1_000_000_000 {
+                (u128::from(progress) * level.day_interval().as_nanos() / 1_000_000_000) as u32
+            } else {
+                u32::MAX
+            };
+            clock.insert("progress_nanos".into(), json!(elapsed));
+        }
+    }
+    envelope
+}
+
 impl SaveError {
     pub fn error_code(&self) -> &'static str {
         match self {
@@ -491,7 +523,7 @@ pub(crate) mod codec_tests {
 
     #[test]
     fn rejects_unsupported_schema_before_decoding_payload() {
-        for found in [0, 4, 99] {
+        for found in [0, SAVE_SCHEMA_VERSION + 1, 99] {
             let error =
                 SaveCodec::decode_json(format!(r#"{{"schema_version":{found}}}"#).as_bytes())
                     .unwrap_err();
@@ -575,6 +607,40 @@ pub(crate) mod codec_tests {
     }
 
     #[test]
+    fn speed_and_partial_day_round_trip_and_migrate_from_multipliers() {
+        use crate::{GameSpeed, Simulation};
+        use serde_json::json;
+        use std::time::Duration;
+
+        let world = content();
+        let mut simulation = Simulation::new(envelope().opening_date);
+        simulation.set_speed(GameSpeed::One);
+        simulation.set_paused(false);
+        simulation.accrue_time(Duration::from_millis(1_250));
+        let saved = capture(&world, &simulation);
+        let current = SaveCodec::decode_json(&SaveCodec::encode_json(&saved).unwrap()).unwrap();
+        let clock = current.game.restore(&world).unwrap().simulation;
+        assert_eq!(clock.clock().speed(), GameSpeed::One);
+        assert!(clock.clock().is_paused());
+        assert_eq!(clock.clock().day_fraction(), 0.625);
+
+        let mut previous = serde_json::to_value(saved).unwrap();
+        previous["schema_version"] = json!(3);
+        for (multiplier, speed, fractional) in [
+            (1, GameSpeed::Two, 0.5),
+            (2, GameSpeed::Three, 0.5),
+            (4, GameSpeed::Four, 0.5),
+            (8, GameSpeed::Five, 0.0),
+        ] {
+            previous["game"]["clock"]["speed"] = json!(multiplier);
+            previous["game"]["clock"]["progress_nanos"] = json!(500_000_000);
+            let migrated = decode(&previous).game.restore(&world).unwrap().simulation;
+            assert_eq!(migrated.clock().speed(), speed);
+            assert_eq!(migrated.clock().day_fraction(), fractional);
+        }
+    }
+
+    #[test]
     fn v2_preserves_m1_projects_resources_and_finances() {
         use crate::{AutonomyAction, Command, Simulation};
         let mut world = content();
@@ -653,7 +719,7 @@ pub(crate) mod codec_tests {
             .unwrap()
             .remove("army_maintenance_permille");
         let migrated = decode(&value);
-        assert_eq!(migrated.schema_version, 3);
+        assert_eq!(migrated.schema_version, SAVE_SCHEMA_VERSION);
         let restored = migrated.game.restore(&world).unwrap().world;
         let country = restored.country("AAA").unwrap();
         assert_eq!(country.monarch_power, crate::MonarchPowerPool::default());

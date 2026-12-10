@@ -269,7 +269,7 @@ fn static_v1_save_migrates_and_continues_identically_after_resave() {
     let content = fixture_world();
     let bytes = include_bytes!("fixtures/save_schema_v1.json");
     let migrated = SaveCodec::decode_json(bytes).unwrap();
-    assert_eq!(migrated.schema_version, 3);
+    assert_eq!(migrated.schema_version, SAVE_SCHEMA_VERSION);
     let current = SaveCodec::encode_json(&migrated).unwrap();
     let reloaded = SaveCodec::decode_json(&current).unwrap();
     let left = migrated.game.restore(&content).unwrap();

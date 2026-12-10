@@ -2,6 +2,7 @@
 class_name TopbarBinder
 extends Control
 
+const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const TOOLTIPS := {
 	"treasury": {"id": "finance.treasury", "scope": "player"},
 	"manpower": {"id": "country.manpower", "scope": "player"},
@@ -46,7 +47,7 @@ const DIPLOMACY_SLICE := "diplomacy.country"
 const DIPLOMATS_TIP := {"id": "diplomacy.diplomats", "scope": "player"}
 const ALERTS := [
 	{"id": "low_stability", "path": "politics.stability", "threshold": 0, "below": true,
-		"sprite": "GFX_icon_stability", "banner": "GFX_alerticon_banner", "tip": "alert_low_stability_instant"},
+		"frame": 59, "banner": "GFX_alerticon_banner", "tip": "alert_low_stability_instant"},
 	{"id": "high_overextension", "path": "politics.overextension_permille", "threshold": 1000,
 		"sprite": "GFX_alerticons", "frame": 57, "banner": "GFX_alerticon_banner", "tip": "alert_high_overextension_instant"},
 	{"id": "loans", "path": "finances.loans_count", "threshold": 0,
@@ -63,6 +64,7 @@ var _age_year := -1
 var _alert_items: Dictionary = {}
 var _alert_origin: Vector2
 var _alert_step: Vector2
+var _stock := false
 
 
 func setup(directory: String, toggle_economy: Callable = Callable(), toggle_court: Callable = Callable(),
@@ -74,14 +76,18 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 	runtime = UiRuntime.new()
 	add_child(runtime)
 	var mounted := _open_original(directory)
-	var original: bool = mounted and runtime.view.root.get_meta("eu4_name", "") == "topbar" \
-		and runtime.view.has_control("topbar_upper_left_bg")
+	if mounted and runtime.view.root.get_meta("eu4_name", "") == "topbar":
+		var background := runtime.view.get_control("topbar_upper_left_bg") as TextureRect
+		_stock = background != null and background.texture != null
+		if not _stock:
+			mounted = false
+			runtime.responsive = false
 	var speed_controls := get_node_or_null("SpeedControlsBinder") as SpeedControlsBinder
 	if speed_controls != null:
 		speed_controls.setup(runtime, runtime.view if mounted else null)
 	var bindings := BINDINGS.duplicate(true)
 	var actions := ACTIONS.duplicate()
-	if original:
+	if _stock:
 		view = runtime.view
 		_setup_original_art(toggle_court)
 		actions.erase("open_economy")
@@ -98,9 +104,14 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 		if view.has_control("text_diplomats"):
 			bindings.text_diplomats = {"tooltip_ref": DIPLOMATS_TIP}
 		if toggle_diplomacy.is_valid():
-			_place_action("open_diplomacy", "icon_diplomat", "text_diplomats",
-				GameSession.assets.localise_eu4("HEADER_DIPLOMACY"))
-			if view.get_control("open_diplomacy") is BaseButton:
+			view.alias_control("open_diplomacy", ["open_diplomacy", "icon_diplomat"])
+			var diplomacy := view.get_control("open_diplomacy") as BaseButton
+			if diplomacy != null:
+				diplomacy.disabled = false
+				diplomacy.focus_mode = Control.FOCUS_ALL
+				diplomacy.mouse_filter = Control.MOUSE_FILTER_STOP
+				diplomacy.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+				diplomacy.accessibility_name = GameSession.assets.localise_eu4("HEADER_DIPLOMACY")
 				view.bind_button("open_diplomacy", toggle_diplomacy)
 				bindings.open_diplomacy = {"tooltip_ref": DIPLOMATS_TIP}
 	else:
@@ -114,7 +125,7 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 	for slice in ["finances", "manpower", "politics"]:
 		context.subscribe(slice, "player")
 	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": actions}, context, _dispatch)
-	if original:
+	if _stock:
 		context.subscribe("clock", "root")
 		if view.has_control("text_diplomats"):
 			context.subscribe(DIPLOMACY_SLICE, "player", "immediate", {"summary_only": true})
@@ -130,6 +141,22 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 				_update_count(context.resolve(path), slot)
 		_setup_alerts(context)
 	_feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_error)
+
+
+func layout_hud(view_size: Vector2, factor: float) -> void:
+	if _stock:
+		runtime.fit_window(view_size, factor)
+	else:
+		scale = Vector2.ONE * factor
+
+
+func hud_width(view_size: Vector2) -> float:
+	if _stock:
+		runtime.set_layout_resolution(view_size)
+		var background := view.get_control("topbar_upper_left_bg")
+		return view.root.offset_left + background.offset_right
+	var summary := view.get_control("topbar_summary")
+	return maxf(get_combined_minimum_size().x, summary.get_combined_minimum_size().x if summary != null else 0.0)
 
 
 func _setup_fallback(mounted: bool, bindings: Dictionary) -> void:
@@ -163,18 +190,8 @@ func _setup_fallback(mounted: bool, bindings: Dictionary) -> void:
 
 
 func _setup_original_art(toggle_court: Callable) -> void:
-	var background := view.get_control("topbar_upper_left_bg")
-	custom_minimum_size = background.size
 	_flags = UiFlagCache.new(GameSession.assets)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# 原版字盒从左上各留 4 像素；右对齐数字仍贴原来的右边缘。
-	var text_inset := StyleBoxEmpty.new()
-	text_inset.content_margin_left = 4
-	text_inset.content_margin_top = 4
-	for name in ["text_gold", "text_manpower", "text_stability", "text_ADM", "text_DIP", "text_MIL", "PlayerNationText", "age_title"]:
-		var label := view.get_control(name) as RichTextLabel
-		if label != null:
-			label.add_theme_stylebox_override("normal", text_inset)
 	for name in ["pause_window", "powerprojection_topbar", "liberty_desire_topbar", "government_reforms_progress"]:
 		runtime.set_named_visible(name, false)
 	# 政体指标共用一个槽位。模拟尚未提供对应数值，关闭这五组原版示例。
@@ -234,9 +251,6 @@ func _place_action(action: String, icon: String, value: String, description: Str
 	button.accessibility_name = description
 	button.tooltip_text = description
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var rect := graphic.get_rect().merge(label.get_rect())
-	button.position = rect.position
-	button.size = Vector2(rect.size.x, graphic.size.y)
 	var empty := StyleBoxEmpty.new()
 	var highlight := StyleBoxFlat.new()
 	highlight.bg_color = Color(1.0, 0.82, 0.46, 0.09)
@@ -248,6 +262,14 @@ func _place_action(action: String, icon: String, value: String, description: Str
 	for state in ["hover", "pressed", "focus"]:
 		button.add_theme_stylebox_override(state, highlight)
 	view.root.add_child(button)
+	var place_button := func() -> void:
+		var left := graphic.get_global_rect().merge(label.get_global_rect())
+		var inverse := button.get_parent_control().get_global_transform().affine_inverse()
+		button.position = inverse * left.position
+		button.size = inverse * left.end - button.position
+	for widget in [graphic, label]:
+		widget.item_rect_changed.connect(place_button)
+	place_button.call()
 
 
 func _update_country(value: Variant) -> void:
@@ -310,26 +332,35 @@ func _update_diplomats(value: Variant) -> void:
 
 
 func _setup_alerts(context: UiDataContext) -> void:
+	var alerts_parent := runtime.find_named("alerts_parent", runtime)
+	if alerts_parent == null:
+		return
+	alerts_parent.show()
 	var alerts := UiRuntime.new()
 	add_child(alerts)
-	if not alerts.open(_directory, "interface/alerts.gui", GameSession.assets):
+	var loaded := GameSession.assets.load_ui_document(_directory, "interface/alerts.gui")
+	if not loaded.ok:
 		alerts.free()
 		return
+	var document: Dictionary = loaded.document.duplicate()
+	document.coordinate_space = "baseline_1080"
+	alerts.open_spec(document, GameSession.ui_font_cache)
 	var template := alerts.top_level_template("alerticon_window")
 	if template == null:
 		alerts.free()
 		return
-	_alert_origin = alerts.positions.get("alerticon_startposition", Vector2(140, 78)) + template.position
-	_alert_step = alerts.positions.get("alerticon_offset", Vector2(45, 0))
+	_alert_origin = alerts.positions.get("alerticon_startposition", Vector2.ZERO) + template.position
+	_alert_step = alerts.positions.get("alerticon_offset", Vector2.ZERO)
 	for item: Dictionary in ALERTS:
-		var banner_texture := alerts.font_cache.inline_icon(item.banner)
-		var icon_texture := alerts.font_cache.inline_icon(item.sprite, item.get("frame", 1))
-		if banner_texture == null or icon_texture == null:
-			continue
-		var flag := alerts.instance_template("alerticon_window", view.root)
+		var flag := alerts.instance_template("alerticon_window", alerts_parent)
 		var banner := alerts.find_named("alerticon_banner", flag) as Button
 		var icon := alerts.find_named("alerticon", flag) as TextureRect
 		if banner == null or icon == null:
+			flag.free()
+			continue
+		var banner_texture := alerts.font_cache.inline_icon(item.banner)
+		var icon_texture := alerts.font_cache.inline_icon(item.get("sprite", icon.get_meta("eu4_sprite")), item.get("frame", 1))
+		if banner_texture == null or icon_texture == null:
 			flag.free()
 			continue
 		flag.name = item.id
@@ -340,14 +371,12 @@ func _setup_alerts(context: UiDataContext) -> void:
 		if not banner.disabled:
 			banner.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 			banner.pressed.connect(func() -> void: _dispatch("open_economy", {}))
-		# 原版图标的位置按单帧对齐，导入模板的控件宽度是整张图集的宽度。
-		var frame_size := Vector2(icon.size.x / int(icon.get_meta("eu4_sprite_frames", 1)), icon.size.y)
+		if icon.texture == null or icon.size == icon.texture.get_size():
+			icon.size = icon_texture.get_size()
 		icon.texture = icon_texture
-		icon.position += (frame_size - icon_texture.get_size()) * 0.5
-		icon.size = icon_texture.get_size()
 		_alert_items[item.id] = flag
 		context.watch(item.path, _update_alerts.bind(context))
-	alerts.free()
+	alerts.hide()
 	_update_alerts(null, context)
 
 
@@ -368,8 +397,8 @@ func _button_picture(button: Button, texture: Texture2D) -> void:
 	var style := StyleBoxTexture.new()
 	style.texture = texture
 	button.flat = false
-	button.custom_minimum_size = texture.get_size()
-	button.size = texture.get_size()
+	if button.size == Vector2.ZERO:
+		button.size = texture.get_size()
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 		button.add_theme_stylebox_override(state, style)
 
@@ -379,12 +408,18 @@ func _exit_tree() -> void:
 
 
 func _open_original(directory: String) -> bool:
-	if runtime.open(directory, "interface/topbar.gui", GameSession.assets):
+	var loaded := GameSession.assets.load_ui_document(directory, "interface/topbar.gui") if not directory.is_empty() else {}
+	if loaded.get("ok", false):
+		var document: Dictionary = loaded.document
+		GameSession.ui_font_cache.use_directory(directory)
+		runtime.responsive = document.templates.has("topbar")
+		runtime.open_spec(document, GameSession.ui_font_cache)
 		for name in ["topbar", "augustus_topbar"]:
 			if runtime.view.has_control(name):
 				runtime.show_window(name)
 				return true
 		runtime.diagnostics.missing_control("topbar")
+	runtime.responsive = false
 	return false
 
 
@@ -412,6 +447,8 @@ func _dispatch(command: String, args: Dictionary) -> Dictionary:
 func _show_error(_code: String, message: String) -> void:
 	if view.has_control("topbar_error"):
 		view.set_text("topbar_error", message)
+		return
+	if STOCK_DIALOG.open(self, "", message) != null:
 		return
 	var dialog := AcceptDialog.new()
 	dialog.dialog_text = message

@@ -8,6 +8,7 @@ signal confirmed_peace(tag: String, provinces: PackedInt64Array, ducats_loans: i
 const SHEET := "peace_view"
 const GUI := "interface/peaceview.gui"
 const ENTRY := "peace_entry"
+const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const PEACE_SLICE := "diplomacy.peace"
 const CB_SPRITES := {"no_cb": "GFX_nocasusbelli", "conquest": "GFX_cb_conquest",
 	"reconquest": "GFX_cb_core", "coalition": "GFX_cb_super_badboy"}
@@ -20,25 +21,16 @@ const CATEGORIES := [
 	["annul_treaties", "annultreaty", "PEACE_ANNUL", "annul_alliances"],
 	["treaties", "treaties", "PEACE_TREATIES", ""],
 ]
-const SHIELDS := {"player_shield": 92, "opponent_shield": 92, "BelligerentShieldButton": 32,
-	"ShieldButton": 32, "country_flag": 22, "country_flag_2": 22}
+const SHIELDS := ["player_shield", "opponent_shield", "ShieldButton", "country_flag", "country_flag_2"]
 const CONDITIONAL_ROW_ICONS := ["wargoal_icon", "desire_icon", "claim_button",
 	"core_button", "perma_claim_button", "unlawful_territory"]
-# peace_list_button 的 402×29 帧在 x=212、275、338、368 划分数值列。
-const ROW_CELLS := {
-	"country_flag": Rect2i(7, 6, 22, 16), "text": Rect2i(32, 0, 151, 29),
-	"country_flag_2": Rect2i(187, 6, 22, 16),
-	"overex": Rect2i(213, 0, 62, 29), "score": Rect2i(276, 0, 62, 29),
-	"dip_cost": Rect2i(339, 0, 29, 29), "prestige": Rect2i(369, 0, 28, 29),
-}
 
 var available := false
 var _runtime: UiRuntime
 var _view: UiView
 var _flags: UiFlagCache
 var _directory := ""
-var _origin := Vector2.ZERO
-var _room := Vector2.ZERO
+var _frame: Dictionary
 var _backend: AugustusSession
 var _tag := ""
 var _war_id := 0
@@ -58,34 +50,24 @@ var _context: UiDataContext
 func setup(directory: String) -> void:
 	var loaded := GameSession.assets.load_ui_document(directory, GUI)
 	if not loaded.ok or not loaded.document.templates.has_all([SHEET, ENTRY,
-			"BelligerentShieldItem", "affected_allies_shield_item", "affected_enemies_shield_item"]):
+			"affected_allies_shield_item", "affected_enemies_shield_item"]):
 		return
 	_directory = directory
 	GameSession.ui_font_cache.use_directory(directory)
 	_flags = UiFlagCache.new(GameSession.assets)
 	var document: Dictionary = loaded.document.duplicate(true)
-	var frame: Dictionary = document.templates[SHEET]
-	var start: Dictionary = frame.layout.mode.position
-	_origin = Vector2(start.x, start.y)
-	_set_origin(frame)
-	frame.layout.mode.fullscreen = false
-	frame.layout.mode.anchor = "UPPER_LEFT"
-	document.roots = [frame]
+	_frame = document.templates[SHEET]
+	document.roots = [_frame]
 	document.coordinate_space = "baseline_1080"
-	for spec: Dictionary in frame.children:
+	for spec: Dictionary in _frame.children:
 		_prepare_shield(spec)
-	for key: String in [ENTRY, "BelligerentShieldItem", "affected_allies_shield_item", "affected_enemies_shield_item"]:
+		if spec.name == "belligerents_box":
+			# 原版保留的旧占位；各分类均通过右侧参战国列表切换谈判对象。
+			spec.layout.visible = false
+	for key: String in [ENTRY, "affected_allies_shield_item", "affected_enemies_shield_item"]:
 		var row: Dictionary = document.templates[key]
-		_set_origin(row)
-		if key == ENTRY:
-			row.layout.mode.size = {"x": 402, "y": 29}
 		for item: Dictionary in row.children:
 			_prepare_shield(item)
-			if key == ENTRY and ROW_CELLS.has(item.name):
-				var cell: Rect2i = ROW_CELLS[item.name]
-				item.layout.mode.position = {"x": cell.position.x, "y": cell.position.y}
-				item.layout.mode.show_position = item.layout.mode.position
-				item.layout.mode.size = {"x": cell.size.x, "y": cell.size.y}
 			if item.name in CONDITIONAL_ROW_ICONS:
 				item.layout.visible = false
 	_runtime = UiRuntime.new()
@@ -96,23 +78,13 @@ func setup(directory: String) -> void:
 	var offer := _view.get_control("peace_view_offer_bg") as TextureRect
 	if demand.texture == null or offer.texture == null:
 		return
-	_room = Vector2(_origin.x + demand.position.x + maxf(demand.size.x, offer.size.x), -_origin.y + 5)
+	_runtime.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	for bg: TextureRect in [demand, offer]:
 		bg.mouse_filter = Control.MOUSE_FILTER_STOP
-	# 两张底图的数值凹槽都在和谈窗口的 x=385 至 437；标题和接受图标沿用原版锚点。
-	var offer_score := _view.get_control("offer_score") as RichTextLabel
-	offer_score.position.x = 385.0
-	offer_score.size.x = 52.0
-	offer_score.autowrap_mode = TextServer.AUTOWRAP_OFF
-	offer_score.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var desc := _view.get_control("desc") as RichTextLabel
 	desc.scroll_active = true
 	desc.mouse_filter = Control.MOUSE_FILTER_STOP
 	desc.set_meta("ui_text_tooltip", ["", ""])
-	for key: String in ["affected_allies", "affected_enemies"]:
-		_view.get_control(key).get_node("Items").add_theme_constant_override("separation", 2)
-	for key: String in ["affected_allies", "affected_enemies", "belligerents_box"]:
-		(_view.get_control(key) as ScrollContainer).vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	for key: String in ["demand_tab", "offer_tab"]:
 		var button := _view.get_control(key) as Button
 		button.toggle_mode = false
@@ -206,9 +178,23 @@ func _exit_tree() -> void:
 func _layout() -> void:
 	if not available:
 		return
-	var factor := minf(AppSettings.gui_scale, minf(size.x / _room.x, size.y / _room.y))
+	_runtime.set_layout_resolution(get_viewport_rect().size)
+	var spec := UiBuilder.resolve_node_for_resolution(_frame, get_viewport_rect().size)
+	var panel := _view.get_control(SHEET)
+	var demand := _view.get_control("peace_view_demand_bg")
+	var offer := _view.get_control("peace_view_offer_bg")
+	var bounds := demand.get_rect().merge(offer.get_rect())
+	bounds.position += panel.position
+	var anchor := Layout.anchor_reference(spec, size)
+	var far_side := size - anchor
+	var factor := AppSettings.gui_scale
+	for axis: int in [0, 1]:
+		if bounds.position[axis] < 0.0 and anchor[axis] > 0.0:
+			factor = minf(factor, anchor[axis] / -bounds.position[axis])
+		if bounds.end[axis] > 0.0 and far_side[axis] > 0.0:
+			factor = minf(factor, far_side[axis] / bounds.end[axis])
 	_runtime.scale = Vector2.ONE * factor
-	_runtime.position = Vector2(_origin.x * factor, size.y + _origin.y * factor)
+	_runtime.position = anchor
 
 
 func _apply_view(info: Dictionary, offer: bool) -> void:
@@ -306,7 +292,6 @@ func _render_shields() -> void:
 		_info.player_name + "\n" + _loc("PO_WENOTLEAD" if player != our_leader else "PO_WELEAD"), "")
 	_render_participants("affected_allies", "affected_allies_shield_item", players)
 	_render_participants("affected_enemies", "affected_enemies_shield_item", enemies)
-	_render_participants("belligerents_box", "BelligerentShieldItem", enemies)
 	var sprite: String = CB_SPRITES.get(_war.get("cb_kind", ""), "GFX_cb_core")
 	_assign_icon("war_cb_icon", sprite)
 	_assign_icon("war_wargoal_icon", sprite)
@@ -321,8 +306,8 @@ func _render_participants(list: String, template: String, countries: Array) -> v
 	var host := _clear_list(list)
 	for country: Dictionary in countries:
 		var side := _runtime.instance_template(template, host)
-		var is_belligerent := template == "BelligerentShieldItem"
-		var shield := _view.get_control_in(side, "BelligerentShieldButton" if is_belligerent else "ShieldButton")
+		side.custom_minimum_size.y = side.size.y
+		var shield := _view.get_control_in(side, "ShieldButton")
 		var leader: bool = country.role == "leader"
 		var can_select: bool = country.can_negotiate and list != "affected_allies"
 		var tip := _negotiation_tip(country.name, not leader) if can_select else str(country.get("peace_error", ""))
@@ -332,9 +317,7 @@ func _render_participants(list: String, template: String, countries: Array) -> v
 		if can_select:
 			shield.mouse_filter = Control.MOUSE_FILTER_STOP
 			shield.gui_input.connect(_on_shield_input.bind(country.tag))
-		if is_belligerent:
-			_view.get_control_in(side, "leader").visible = leader
-		elif list == "affected_allies":
+		if list == "affected_allies":
 			_view.get_control_in(side, "Opinion_icon").visible = false
 		else:
 			_view.get_control_in(side, "no_peace").visible = not can_select
@@ -372,7 +355,7 @@ func _refresh_catalog() -> void:
 	if _category == CATEGORIES.size() - 1:
 		var row := _runtime.instance_template(ENTRY, host)
 		var button := _view.get_control_in(row, "select") as Button
-		row.custom_minimum_size.y = button.size.y
+		row.custom_minimum_size.y = row.size.y
 		_row_text(row, "text", _loc("WHITEPEACEWE_3"))
 		button.tooltip_text = _loc("WHITE_PEACE")
 		for slot: String in ["score", "overex", "dip_cost", "prestige"]:
@@ -395,8 +378,7 @@ func _refresh_catalog() -> void:
 	for option: Dictionary in options:
 		var row := _runtime.instance_template(ENTRY, host)
 		var button := _view.get_control_in(row, "select") as Button
-		row.custom_minimum_size.y = button.size.y
-		row.clip_contents = true
+		row.custom_minimum_size.y = row.size.y
 		button.toggle_mode = true
 		button.set_pressed_no_signal(_is_selected(kind, option))
 		button.set_meta("peace_term", option)
@@ -410,23 +392,19 @@ func _refresh_catalog() -> void:
 		_row_text(row, "score", _percent(option.cost_milli))
 		for name: String in ["overex", "dip_cost", "prestige"]:
 			_row_text(row, name, "-")
-		_set_shield(_view.get_control_in(row, "country_flag"), _option_party(kind, option, "recipient"), "", "GFX_flag_small")
-		_set_shield(_view.get_control_in(row, "country_flag_2"), _option_party(kind, option, "payer"), "", "GFX_flag_small")
+		_set_shield(_view.get_control_in(row, "country_flag"), _option_party(kind, option, "recipient"), "")
+		_set_shield(_view.get_control_in(row, "country_flag_2"), _option_party(kind, option, "payer"), "")
 		button.toggled.connect(_toggle_term.bind(kind, option, button))
 
 
 func _row_text(row: Control, slot: String, text: String) -> void:
 	var label := _view.get_control_in(row, slot) as RichTextLabel
-	label.autowrap_mode = TextServer.AUTOWRAP_OFF
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if slot == "text" else HORIZONTAL_ALIGNMENT_CENTER
-	label.clip_contents = true
 	UiRichText.set_source(label, text, GameSession.ui_font_cache)
 
 
 func _row_frame(button: Button) -> void:
 	var style := GameSession.ui_font_cache.frame_style(button.get_meta("eu4_sprite_sheet"),
-		5, (4 if _offer else 1) if button.button_pressed else 0)
+		button.get_meta("eu4_sprite_frames"), (4 if _offer else 1) if button.button_pressed else 0)
 	for state: String in ["normal", "hover", "pressed", "focus"]:
 		button.add_theme_stylebox_override(state, style)
 
@@ -596,16 +574,18 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 	summary.append(_negotiation_tip(_info.target_name, _info.separate))
 	_view.set_text("desc", "\n".join(summary))
 	_view.set_text("cash", money)
-	_view.set_text("offer_score", _percent(_quote.cost_milli) if _quote.has("cost_milli") else "—")
+	# 原版提议价值四舍五入到整点，直接显示数字。
+	_view.set_text("offer_score", str(roundi(float(_quote.cost_milli) / 1000.0)) if _quote.has("cost_milli") else "—")
 	_view.set_disabled("deccash", _terms.ducats_loans == 0)
 	_view.set_disabled("inccash", _terms.ducats_loans == 5)
 	var cash_help := _loc("PEACE_VIEW_GOLD_ADD_REMOVE")
 	cash_help = cash_help.replace("$GOLD|+$", str(_info.loan_ducats)).replace("$WS|+1$", _percent(5000))
 	for key: String in ["inccash", "deccash"]:
 		GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control(key), cash_help, "")
-	_view.set_disabled("send", not accepted)
+	_view.set_disabled("send", not _quote.get("can_send", false))
 	var tip := _loc("PEACE_WILL_PROBABLY_ACCEPT" if accepted else "PEACE_WILL_PROBABLY_NOT_ACCEPT")
-	_view.set_tooltip("send", tip + "\n" + str(_quote.get("reason", "")))
+	var send_error := str(_quote.get("send_error", ""))
+	_view.set_tooltip("send", send_error if not send_error.is_empty() else tip + "\n" + str(_quote.get("reason", "")))
 	for key: String in ["terms_accepted", "terms_declined"]:
 		_view.set_visible(key, accepted == (key == "terms_accepted"))
 		_view.get_control(key).mouse_filter = Control.MOUSE_FILTER_PASS
@@ -624,7 +604,7 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 
 func _send() -> void:
 	_refresh_quote()
-	if not _quote.get("accepted", false):
+	if not _quote.get("can_send", false):
 		return
 	confirmed_peace.emit(_tag, _terms.provinces, _terms.ducats_loans, _war_id,
 		_offer, _terms.annul_alliances, _terms.return_cores)
@@ -635,13 +615,10 @@ func _negotiation_tip(country: String, separate: bool) -> String:
 	return _loc("NEGOTIATE_SEPARATE_PEACE_WITH" if separate else "NEGOTIATE_PEACE_WITH_WARLEADER").replace("$COUNTRY|Y$", country)
 
 
-func _set_shield(slot: Control, tag: String, tip: String, art := "GFX_shield_thin") -> void:
+func _set_shield(slot: Control, tag: String, tip: String) -> void:
 	var icon := slot as TextureRect
-	if art == "GFX_flag_small":
-		icon.texture = _flags.get_banner(_directory, tag)
-		icon.stretch_mode = TextureRect.STRETCH_SCALE
-	else:
-		icon.texture = _flags.get_flag(_directory, tag, "GFX_shield_small" if icon.size.x == 32 else art)
+	icon.texture = _flags.get_flag(_directory, tag, icon.get_meta("eu4_sprite"))
+	Layout.fit_intrinsic_art(icon, icon.texture)
 	if not tip.is_empty():
 		GameSession.ui_tooltip_manager.set_text_tooltip(icon, tip, "")
 
@@ -655,8 +632,8 @@ func _assign_icon(slot: String, sprite: String) -> void:
 	icon.mouse_filter = Control.MOUSE_FILTER_PASS
 
 
-func _clear_list(key: String) -> VBoxContainer:
-	var host := _view.get_control(key).get_node("Items") as VBoxContainer
+func _clear_list(key: String) -> Container:
+	var host := _view.get_control(key).get_node("Items") as Container
 	for row: Node in host.get_children():
 		host.remove_child(row)
 		row.queue_free()
@@ -664,18 +641,8 @@ func _clear_list(key: String) -> VBoxContainer:
 
 
 static func _prepare_shield(spec: Dictionary) -> void:
-	if not SHIELDS.has(spec.name):
-		return
-	var pixels: int = SHIELDS[spec.name]
-	spec.kind = "icon"
-	spec.style.sprite = ""
-	spec.layout.mode.size = {"x": pixels, "y": 16 if pixels == 22 else pixels}
-
-
-static func _set_origin(spec: Dictionary) -> void:
-	spec.layout.mode.position = {"x": 0, "y": 0}
-	spec.layout.mode.show_position = spec.layout.mode.position
-	spec.layout.mode.hide_position = spec.layout.mode.position
+	if spec.name in SHIELDS:
+		Layout.flag_icon(spec)
 
 
 static func _percent(milli: int, signed_value := false) -> String:

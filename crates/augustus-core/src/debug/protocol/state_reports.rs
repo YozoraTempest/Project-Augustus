@@ -13,7 +13,7 @@ pub fn clock_report(simulation: &Simulation) -> Value {
     json!({
         "date": clock.date().to_string(),
         "paused": clock.is_paused(),
-        "speed": clock.speed().multiplier(),
+        "speed": clock.speed().level(),
     })
 }
 

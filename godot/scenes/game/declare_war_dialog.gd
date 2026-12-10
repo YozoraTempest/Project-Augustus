@@ -8,6 +8,7 @@ const CONFIRM_GUI := "interface/eu3dialog.gui"
 const CONFIRM_SHEET := "DefaultConfirm"
 const SHEET := "DeclareWarDialog"
 const DIPLOMACY := "countrydiplomacyview"
+const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const GOAL := SHEET + "_wargoalentry"
 const FRIEND := SHEET + "_allyentry"
 const ENEMY := SHEET + "_enemyentry"
@@ -21,7 +22,12 @@ var _view: UiView
 var _flags: UiFlagCache
 var _directory := ""
 var _document: Dictionary
-var _height_band := -1
+var _host_origin := Vector2.ZERO
+var _host_header: TextureRect
+var _host_backing: TextureRect
+var _seam: Layout.ArtHit
+var _confirm_spec: Dictionary
+var _list_insets: Dictionary[String, float] = {}
 var _backend: AugustusSession
 var _tag := ""
 var _goal := ""
@@ -34,18 +40,21 @@ var _confirmation: Window
 var _confirm_runtime: UiRuntime
 
 
-func setup(directory: String) -> void:
+func setup(directory: String, host_origin: Vector2, host_header: TextureRect, host_backing: TextureRect) -> void:
 	var loaded := GameSession.assets.load_ui_document(directory, GUI)
 	if not loaded.ok or not loaded.document.templates.has_all([SHEET, DIPLOMACY, GOAL, FRIEND, ENEMY]):
 		return
 	_directory = directory
 	_flags = UiFlagCache.new(GameSession.assets)
 	_document = loaded.document
+	_host_origin = host_origin
+	_host_header = host_header
+	_host_backing = host_backing
 	if not _setup_confirmation(directory):
 		return
 	_runtime = UiRuntime.new()
 	add_child(_runtime)
-	_layout_sheet()
+	_mount_sheet()
 	get_viewport().size_changed.connect(_layout_sheet)
 	GameSession.world_committed.connect(func(change: Dictionary) -> void:
 		if visible and not _pending and (change.reset or change.domains != 0 or change.date_changed):
@@ -58,10 +67,7 @@ func _setup_confirmation(directory: String) -> bool:
 		return false
 	var document: Dictionary = loaded.document.duplicate()
 	var frame: Dictionary = document.templates[CONFIRM_SHEET].duplicate(true)
-	frame.layout.mode.anchor = "UPPER_LEFT"
-	frame.layout.mode.position = {"x": 15, "y": 0}
-	frame.layout.mode.show_position = frame.layout.mode.position
-	frame.layout.mode.hide_position = frame.layout.mode.position
+	_confirm_spec = frame
 	var background := _child(frame, "Background")
 	background.kind = "icon"
 	background.layout.mode.size = frame.layout.mode.size
@@ -82,17 +88,7 @@ func _setup_confirmation(directory: String) -> bool:
 	_confirmation.add_child(_confirm_runtime)
 	_confirm_runtime.open_spec(document, GameSession.ui_font_cache)
 	var view := _confirm_runtime.view
-	var art := view.get_control("Background") as TextureRect
-	var tiled := NinePatchRect.new()
-	tiled.texture = art.texture
-	tiled.size = art.size
-	for side: Side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
-		tiled.set_patch_margin(side, 32)
-	tiled.axis_stretch_horizontal = NinePatchRect.AXIS_STRETCH_MODE_TILE
-	tiled.axis_stretch_vertical = NinePatchRect.AXIS_STRETCH_MODE_TILE
-	tiled.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	art.add_child(tiled)
-	art.texture = null
+	_confirm_runtime.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	var description := view.get_control("Description") as RichTextLabel
 	description.scroll_active = true
 	view.bind_button("DeclineButton", _cancel_confirmation)
@@ -102,55 +98,16 @@ func _setup_confirmation(directory: String) -> bool:
 	return true
 
 
-func _layout_sheet() -> void:
-	var resolution := get_viewport_rect().size
-	var source: Dictionary = _document.templates[SHEET]
-	var band: int = _resolution_rule(_child(source, "Background"), resolution)
-	if _height_band == band:
-		return
-	_height_band = band
+func _mount_sheet() -> void:
 	var document := _document.duplicate()
 	var frame: Dictionary = document.templates[SHEET].duplicate(true)
-	# 底图在子页内向上 15 px；在共同页签坐标系里把它放回外交页的原点。
-	frame.layout.mode.position = {"x": 12, "y": 15}
-	frame.layout.mode.show_position = frame.layout.mode.position
-	frame.layout.mode.hide_position = frame.layout.mode.position
 	frame.children = frame.children.filter(func(spec: Dictionary) -> bool: return spec.name not in OMIT)
-	var backdrop := _child(frame, "Background")
-	# 宣战底图只画下半窗。外交页的上半窗和它共用描边，顺序不可颠倒。
-	var chrome: Dictionary = document.templates[DIPLOMACY]
-	var header := _child(chrome, "domesticpanel_bg_top").duplicate(true)
-	var header_dy := int(backdrop.layout.mode.position.y) - int(header.layout.mode.position.y)
-	# 两张底图的金边不在同一纹理列；保留原版页眉和正文各自的 x。
-	header.layout.mode.position.y = backdrop.layout.mode.position.y
-	frame.children.push_front(header)
-	for name: String in ["window_title", "close_button"]:
-		var item := _child(chrome, name).duplicate(true)
-		if name == "window_title":
-			item.layout.mode.position.x = 22
-			item.layout.mode.position.y = 77
-		else:
-			item.layout.mode.position.y += header_dy
-		frame.children.append(item)
 	for item: Dictionary in frame.children:
-		_apply_resolution(item, resolution)
 		match item.name:
 			"LeftShield", "RightShield":
-				item.kind = "icon"
-				item.style.sprite = ""
-				item.layout.mode.size = {"x": 92, "y": 92}
+				Layout.flag_icon(item)
 			"AgreeButton":
 				item.style.text = "CONFIRM"
-			"no_wargoal_name":
-				item.layout.mode.max_size.x = 165
-			"allies", "enemies":
-				var template: Dictionary = document.templates[FRIEND if item.name == "allies" else ENEMY]
-				# 原版列表在左边留出旗帜，在右边留出响应图标和滚动条。
-				var flag_x: int = _child(template, "country_flag").layout.mode.position.x
-				item.layout.mode.position.x += flag_x
-				item.layout.mode.size.x += 14 - flag_x
-		if item.name.ends_with("_total_amount_icon"):
-			item.style.sprite = "GFX_icon_manpower"
 		if item.name.ends_with("_value"):
 			item.style.text = ""
 	document.roots = [frame]
@@ -162,50 +119,86 @@ func _layout_sheet() -> void:
 	var background := _view.get_control("Background") as TextureRect
 	if background == null or background.texture == null:
 		return
-	_install_seam_backing(background, _child(chrome, "domesticpanel_bg_bottom").style.sprite)
-	var header_art := _view.get_control("domesticpanel_bg_top")
-	header_art.mouse_filter = Control.MOUSE_FILTER_STOP
+	_runtime.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	background.set_script(Layout.ArtHit)
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
+	_seam = Layout.ArtHit.new()
+	_seam.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_seam.stretch_mode = TextureRect.STRETCH_SCALE
+	_seam.mouse_filter = Control.MOUSE_FILTER_STOP
+	var panel := background.get_parent()
+	panel.add_child(_seam)
+	panel.move_child(_seam, background.get_index())
 	var description := _view.get_control("Description") as RichTextLabel
 	description.scroll_active = true
 	description.mouse_filter = Control.MOUSE_FILTER_PASS
-	var goal_list := _view.get_control("war_goals") as ScrollContainer
-	goal_list.size.y = _view.get_control("no_wargoal_banner").position.y - goal_list.position.y
 	for name: String in ["allies", "enemies", "war_goals"]:
 		_view.get_control(name).clip_contents = true
 	_view.bind_button("AgreeButton", _confirm)
 	_view.bind_button("DeclineButton", close_requested.emit)
-	_view.bind_button("close_button", close_requested.emit)
-	_tooltip("close_button", _loc("CLOSE"))
 	_view.bind_button("no_wargoal_banner", _choose.bind("no_cb", 0))
+	var no_goal := _view.get_control("no_wargoal_banner")
+	no_goal.get_parent().move_child(no_goal, _view.get_control("war_goals").get_index())
 	for shield: String in ["LeftShield", "RightShield"]:
 		var icon := _view.get_control(shield) as TextureRect
 		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		icon.mouse_filter = Control.MOUSE_FILTER_PASS
 	available = true
-	_view.get_control(SHEET).size = background.texture.get_size() + background.position
-	size = Vector2(maxf(header_art.size.x, background.size.x), background.size.y)
-	if not _data.is_empty():
-		_present()
+	_layout_sheet()
 
 
-func _install_seam_backing(background: TextureRect, sprite: String) -> void:
-	var atlas := AtlasTexture.new()
-	atlas.atlas = GameSession.ui_font_cache.texture_for(sprite)
-	atlas.region = Rect2(17, 119, 541, 13)
-	atlas.filter_clip = true
-	var backing := TextureRect.new()
-	backing.name = "DiplomacySeamBacking"
-	backing.texture = atlas
-	backing.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	backing.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	backing.position = background.position + atlas.region.position
-	backing.size = Vector2(547, 13)
-	# 绸带与金框之间只有一段缺底；两端外侧的镂空仍由原贴图控制。
-	var frame := background.get_parent()
-	frame.add_child(backing)
-	frame.move_child(backing, 0)
+func _layout_sheet() -> void:
+	if not available:
+		return
+	var resolution := get_viewport_rect().size
+	_runtime.set_layout_resolution(resolution)
+	var root := _view.get_control(SHEET)
+	var background := _view.get_control("Background") as TextureRect
+	var diplomacy := UiBuilder.resolve_node_for_resolution(_document.templates[DIPLOMACY], resolution)
+	var top := UiBuilder.resolve_node_for_resolution(_child(diplomacy, "domesticpanel_bg_top"), resolution)
+	# 两张底图的金边在不同纹理列。横向共用窗口原点，纵向对齐页眉图顶端。
+	_runtime.position = Layout.shown(diplomacy) - _host_origin - root.position
+	_runtime.position.y += Layout.shown(top).y - background.position.y
+	_layout_seam(root, background)
+	size = _runtime.position + root.position + background.get_rect().end
+	for side: String in ["allies", "enemies"]:
+		var list := _view.get_control(side) as ScrollContainer
+		var row: Dictionary = _document.templates[FRIEND if side == "allies" else ENEMY]
+		var flag_x := Layout.shown(_child(row, "country_flag")).x
+		# 左侧扩展裁剪范围，让负坐标的旗帜可见；列表右缘与外置滚动条保持原位。
+		var change: float = flag_x - _list_insets.get(side, 0.0)
+		list.position.x += change
+		list.size.x -= change
+		_list_insets[side] = flag_x
+
+
+func _layout_seam(panel: Control, art: Layout.ArtHit) -> void:
+	var to_panel := panel.get_global_transform().affine_inverse()
+	var source := Rect2(to_panel * _host_backing.global_position, _host_backing.size)
+	var header_end := to_panel * (_host_header.get_global_transform() * _host_header.size)
+	var start := maxf(header_end.y, source.position.y)
+	var image := art.art_image()
+	var ratio := art.size.y / image.get_height()
+	var title := _view.get_control("Title")
+	var limit := clampi(ceili((title.position.y - art.position.y) / ratio), 0, image.get_height())
+	var row := clampi(floori((start - art.position.y) / ratio), 0, limit)
+	var center := floori(image.get_width() * 0.5)
+	# 只补页眉和宣战标题之间、底图尚未遮满的接缝。
+	while row < limit and image.get_pixel(center, row).a < 1.0:
+		row += 1
+	var end := minf(art.position.y + row * ratio, source.end.y)
+	_seam.visible = end > start
+	if not _seam.visible:
+		return
+	var scale_y := _host_backing.texture.get_height() / source.size.y
+	var slice := AtlasTexture.new()
+	slice.atlas = _host_backing.texture
+	slice.region = Rect2(0, (start - source.position.y) * scale_y, slice.atlas.get_width(), (end - start) * scale_y)
+	slice.filter_clip = true
+	_seam.texture = slice
+	_seam.position = Vector2(source.position.x, start)
+	_seam.size = Vector2(source.size.x, end - start)
 
 
 static func _child(parent: Dictionary, wanted: String) -> Dictionary:
@@ -213,38 +206,6 @@ static func _child(parent: Dictionary, wanted: String) -> Dictionary:
 		if item.name == wanted:
 			return item
 	return {}
-
-
-static func _resolution_rule(spec: Dictionary, resolution: Vector2) -> int:
-	var rules: Array = spec.layout.responsive_rules
-	for index in rules.size():
-		var rule: Dictionary = rules[index]
-		if (rule.min_height == null or resolution.y >= rule.min_height) \
-				and (rule.max_height == null or resolution.y <= rule.max_height) \
-				and (rule.min_width == null or resolution.x >= rule.min_width) \
-				and (rule.max_width == null or resolution.x <= rule.max_width):
-			return index
-	return -1
-
-
-static func _apply_resolution(spec: Dictionary, resolution: Vector2) -> void:
-	# 用视口一次性选中底图及控件覆盖，之后由 Court 对整页统一缩放。
-	var index := _resolution_rule(spec, resolution)
-	if index >= 0:
-		var rule: Dictionary = spec.layout.responsive_rules[index]
-		var mode: Dictionary = spec.layout.mode
-		if rule.offset_override != null:
-			mode.position = rule.offset_override if mode.position == null else mode.position.merged(rule.offset_override, true)
-		if rule.size_override != null:
-			mode.size = rule.size_override if mode.size == null else mode.size.merged(rule.size_override, true)
-		var variants: Array = spec.extensions.filter(func(item: Dictionary) -> bool: return item.key == "if_resolution")
-		for field: Dictionary in variants[index].value.value:
-			match str(field.key).to_lower():
-				"spritetype":
-					spec.style.sprite = field.value.value
-				"maxheight":
-					mode.max_size.y = field.value.value
-	spec.layout.responsive_rules = []
 
 
 func open_for_country(backend: AugustusSession, tag: String) -> String:
@@ -316,7 +277,7 @@ func _render() -> void:
 		if item.kind == "no_cb":
 			continue
 		var row := _runtime.instance_template(GOAL, box)
-		row.custom_minimum_size.y = 25
+		row.custom_minimum_size.y = row.size.y
 		var text := _loc(GOAL_KEYS[item.kind])
 		if item.has("province_name"):
 			text += " · " + str(item.province_name)
@@ -347,12 +308,9 @@ func _render_allies(side: String) -> void:
 		var row := _runtime.instance_template(FRIEND if friendly else ENEMY, list)
 		row.custom_minimum_size.y = row.size.y
 		var flag := _view.get_control_in(row, "country_flag") as TextureRect
-		flag.texture = _flags.get_flag(_directory, item.tag, "GFX_flag_smallest")
-		if flag.texture != null:
-			flag.size = flag.texture.get_size()
+		flag.texture = _flags.get_flag(_directory, item.tag, flag.get_meta("eu4_sprite"))
+		Layout.fit_intrinsic_art(flag, flag.texture)
 		var title := _view.get_control_in(row, "name") as RichTextLabel
-		title.autowrap_mode = TextServer.AUTOWRAP_OFF
-		title.clip_contents = true
 		UiRichText.set_source(title, item.name, GameSession.ui_font_cache)
 		var button := _view.get_control_in(row, "call_checkbox") as Button
 		var promise := _view.get_control_in(row, "promise_land_checkbox") as Button
@@ -365,7 +323,7 @@ func _render_allies(side: String) -> void:
 		button.disabled = not toggles
 		button.toggle_mode = true
 		button.set_pressed_no_signal(checked)
-		_button_frame(button, 3 if cobelligerent else (2 if checked else 1), 4.0)
+		_button_frame(button, 3 if cobelligerent else (2 if checked else 1))
 		if forced or (friendly and not toggles):
 			button.material = GameSession.ui_feedback.disabled_material()
 		var tip := _loc("DIPLOMACYACTION_ACCEPT" if item.accepted else "DIPLOMACYACTION_NOACCEPT")
@@ -422,13 +380,19 @@ func _confirm() -> void:
 		view.set_text("Description", _loc("CONFIRM_DECLARE_WAR_DESC_PREPEND")
 			+ _stability_text(_data) + "\n\n" + _exhaustion_text(_data) + "\n" + _expansion_text(_data))
 		view.get_control("Description").mouse_filter = Control.MOUSE_FILTER_STOP
-		var bounds := Vector2(530, 320)
 		var screen := get_viewport_rect().size
-		var factor := minf(AppSettings.gui_scale, minf(screen.x / bounds.x, screen.y / bounds.y))
+		_confirm_runtime.set_layout_resolution(screen)
+		var panel := view.get_control(CONFIRM_SHEET)
+		var art := view.get_control("Background")
+		var band := view.get_control("message_band")
+		var bounds := Rect2(Vector2.ZERO, panel.size).merge(art.get_rect()).merge(band.get_rect())
+		var factor := minf(AppSettings.gui_scale, minf(screen.x / bounds.size.x, screen.y / bounds.size.y))
 		_confirm_runtime.scale = Vector2.ONE * factor
-		var popup_size := Vector2i((bounds * factor).ceil())
-		_confirmation.popup_centered(popup_size)
-		_confirmation.size = popup_size
+		_confirm_runtime.position = -(panel.position + bounds.position) * factor
+		var spec := UiBuilder.resolve_node_for_resolution(_confirm_spec, screen)
+		var start := Layout.anchor_reference(spec, screen) + (panel.position + bounds.position) * factor
+		_confirmation.min_size = Vector2i((bounds.size * factor).ceil())
+		_confirmation.popup(Rect2i(Vector2i(start), _confirmation.min_size))
 		view.get_control("DeclineButton").grab_focus()
 		return
 	_submit()
@@ -498,8 +462,8 @@ static func _milli(value: int) -> String:
 	return str(float(value) / 1000.0).trim_suffix(".0")
 
 
-func _clear_list(key: String) -> VBoxContainer:
-	var host := _view.get_control(key).get_node("Items") as VBoxContainer
+func _clear_list(key: String) -> Container:
+	var host := _view.get_control(key).get_node("Items") as Container
 	for row: Node in host.get_children():
 		host.remove_child(row)
 		row.queue_free()
@@ -508,44 +472,30 @@ func _clear_list(key: String) -> VBoxContainer:
 
 func _set_shield(slot: String, tag: String, country_name: String) -> void:
 	var icon := _view.get_control(slot) as TextureRect
-	icon.texture = _flags.get_flag(_directory, tag, "standarddialogshield")
+	icon.texture = _flags.get_flag(_directory, tag, str(icon.get_meta("eu4_sprite", "standarddialogshield")))
+	Layout.fit_intrinsic_art(icon, icon.texture)
 	_tooltip(slot, country_name)
 
 
 static func _row(source: Dictionary) -> Dictionary:
 	var spec := source.duplicate(true)
-	spec.layout.mode.position = {"x": 0, "y": 0}
-	spec.layout.mode.show_position = spec.layout.mode.position
-	spec.layout.mode.hide_position = spec.layout.mode.position
-	spec.layout.mode.size.x = 175
 	var is_goal: bool = source.name == GOAL
-	var flag_x: int = 0 if is_goal else _child(spec, "country_flag").layout.mode.position.x
+	var flag_x := 0.0 if is_goal else Layout.shown(_child(spec, "country_flag")).x
 	for item: Dictionary in spec.children:
-		item.layout.mode.position.x -= flag_x
+		Layout.shift(item, Vector2(-flag_x, 0))
 		match item.name:
 			"name":
 				item.interaction.pass_through = true
-				if is_goal:
-					item.layout.mode.max_size.x = 156
-				else:
-					item.layout.mode.position.x += 4
-					item.layout.mode.max_size.x = 127
-			"banner":
-				item.layout.mode.size = {"x": 170, "y": 24}
 			"country_flag":
-				item.kind = "icon"
-			"call_checkbox":
-				# 24 px 原图有透明边；命中区停在本行，不挡住下一行。
-				item.layout.mode.size = {"x": 24, "y": 20}
+				Layout.flag_icon(item)
 			"favors_cost":
 				item.layout.visible = false
 	return spec
 
 
-static func _button_frame(button: Button, frame: int, lower_margin := 0.0) -> void:
+static func _button_frame(button: Button, frame: int) -> void:
 	var style := StyleBoxTexture.new()
 	style.texture = GameSession.ui_font_cache.inline_icon(str(button.get_meta("eu4_sprite")), frame)
-	style.expand_margin_bottom = lower_margin
 	for state: String in ["normal", "hover", "pressed", "disabled", "hover_pressed"]:
 		button.add_theme_stylebox_override(state, style)
 

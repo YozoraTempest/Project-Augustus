@@ -2052,7 +2052,7 @@ mod tests {
         let mut simulation = Simulation::new(date());
         simulation.set_paused(false);
         simulation.set_speed(speed);
-        let elapsed = Duration::from_secs(u64::from(days)) / speed.multiplier();
+        let elapsed = speed.day_interval() * days;
         assert_eq!(simulation.advance_for(world, elapsed, Some("AAA")), days);
         simulation
     }
@@ -2064,7 +2064,7 @@ mod tests {
         station(&mut world, 1, "AAA", 1, 1);
         station(&mut world, 2, "BBB", 2, 2);
         station(&mut world, 3, "CCC", 3, 1);
-        advance(&mut world, 1, GameSpeed::Normal);
+        advance(&mut world, 1, GameSpeed::Two);
 
         assert!(world.armies()[&1].movement.is_none());
         assert!(world.armies()[&3].movement.is_none());
@@ -2077,7 +2077,7 @@ mod tests {
                 .all(|leg| leg.from != 3 && leg.to != 3)
         );
         let ongoing = world.armies()[&2].movement.clone();
-        advance(&mut world, 2, GameSpeed::Normal);
+        advance(&mut world, 2, GameSpeed::Two);
         assert_eq!(world.armies()[&2].province, 2);
         assert_eq!(world.armies()[&2].movement, ongoing);
     }
@@ -2088,7 +2088,7 @@ mod tests {
         blocked.declare_war("AAA", "BBB", date()).unwrap();
         station(&mut blocked, 1, "AAA", 1, 1);
         station(&mut blocked, 2, "BBB", 2, 2);
-        advance(&mut blocked, 1, GameSpeed::Normal);
+        advance(&mut blocked, 1, GameSpeed::Two);
         assert!(blocked.armies()[&2].movement.is_none());
         assert_eq!(blocked.armies()[&2].province, 2);
 
@@ -2096,7 +2096,7 @@ mod tests {
         weaker.declare_war("AAA", "BBB", date()).unwrap();
         station(&mut weaker, 1, "AAA", 1, 3);
         station(&mut weaker, 2, "BBB", 2, 1);
-        advance(&mut weaker, 1, GameSpeed::Normal);
+        advance(&mut weaker, 1, GameSpeed::Two);
         assert!(weaker.armies()[&2].movement.is_none());
 
         let mut tired = sample(false, vec![link(1, 2, 1)]);
@@ -2106,7 +2106,7 @@ mod tests {
         tired.military.armies.get_mut(&2).unwrap().regiments[0].morale = 100;
         tired.military.armies.get_mut(&2).unwrap().retreating = true;
         tired.military.armies.get_mut(&2).unwrap().retreat_shattered = Some(true);
-        advance(&mut tired, 1, GameSpeed::Normal);
+        advance(&mut tired, 1, GameSpeed::Two);
         assert!(tired.armies()[&2].movement.is_none());
         assert!(tired.armies()[&2].is_retreating());
     }
@@ -2119,7 +2119,7 @@ mod tests {
         for regiment in &mut world.military.armies.get_mut(&2).unwrap().regiments {
             regiment.morale = 100;
         }
-        advance(&mut world, 1, GameSpeed::Normal);
+        advance(&mut world, 1, GameSpeed::Two);
         let movement = world.armies()[&2].movement.as_ref().unwrap();
         assert_eq!(movement.destination(), 2);
         assert!(
@@ -2135,7 +2135,7 @@ mod tests {
         let mut world = sample(false, vec![link(1, 2, 1)]);
         world.declare_war("AAA", "BBB", date()).unwrap();
         let before = world.country("BBB").unwrap().finances.treasury();
-        let simulation = advance(&mut world, 1, GameSpeed::Normal);
+        let simulation = advance(&mut world, 1, GameSpeed::Two);
         assert_eq!(world.recruitment_queue(2).len(), 1);
         assert_eq!(world.recruitment_queue(2)[0].country, "BBB");
         assert_eq!(
@@ -2148,7 +2148,7 @@ mod tests {
         assert_eq!(world.country("BBB").unwrap().finances.treasury(), spent);
 
         let mut paused = Simulation::new(simulation.clock().date());
-        paused.set_speed(GameSpeed::Octuple);
+        paused.set_speed(GameSpeed::Five);
         assert_eq!(
             paused.advance_for(&mut world, Duration::from_secs(3), Some("AAA")),
             0
@@ -2158,7 +2158,7 @@ mod tests {
         let mut broke = sample(false, vec![]);
         broke.declare_war("AAA", "BBB", date()).unwrap();
         broke.countries.get_mut("BBB").unwrap().finances = Default::default();
-        advance(&mut broke, 1, GameSpeed::Normal);
+        advance(&mut broke, 1, GameSpeed::Two);
         assert!(broke.recruitment_queue(2).is_empty());
         assert_eq!(
             broke.country("BBB").unwrap().finances.treasury(),
@@ -2176,7 +2176,7 @@ mod tests {
             .unwrap()
             .available = 0;
         let rich = no_men.country("BBB").unwrap().finances.treasury();
-        advance(&mut no_men, 1, GameSpeed::Normal);
+        advance(&mut no_men, 1, GameSpeed::Two);
         assert!(no_men.recruitment_queue(2).is_empty());
         assert_eq!(no_men.country("BBB").unwrap().finances.treasury(), rich);
 
@@ -2184,7 +2184,7 @@ mod tests {
         over_budget.declare_war("AAA", "BBB", date()).unwrap();
         station(&mut over_budget, 2, "BBB", 2, 1);
         let rich = over_budget.country("BBB").unwrap().finances.treasury();
-        advance(&mut over_budget, 1, GameSpeed::Normal);
+        advance(&mut over_budget, 1, GameSpeed::Two);
         assert!(over_budget.recruitment_queue(2).is_empty());
         assert_eq!(
             over_budget.country("BBB").unwrap().finances.treasury(),
@@ -2198,12 +2198,12 @@ mod tests {
         let mut slow = sample(false, links.clone());
         slow.declare_war("AAA", "BBB", date()).unwrap();
         station(&mut slow, 2, "BBB", 2, 2);
-        advance(&mut slow, 1, GameSpeed::Normal);
+        advance(&mut slow, 1, GameSpeed::Two);
 
         let mut fast = sample(false, links);
         fast.declare_war("AAA", "BBB", date()).unwrap();
         station(&mut fast, 2, "BBB", 2, 2);
-        advance(&mut fast, 1, GameSpeed::Octuple);
+        advance(&mut fast, 1, GameSpeed::Five);
 
         assert_eq!(
             slow.country("BBB").unwrap().finances.treasury(),
@@ -2258,7 +2258,7 @@ mod tests {
         winning.declare_war("AAA", "BBB", date()).unwrap();
         let aaa = winning.provinces.get_mut(&1).unwrap();
         aaa.controller = Some("BBB".to_owned());
-        advance(&mut winning, 1, GameSpeed::Normal);
+        advance(&mut winning, 1, GameSpeed::Two);
         assert!(!winning.at_war("AAA", "BBB"));
         assert_eq!(winning.province(1).unwrap().owner.as_deref(), Some("BBB"));
         assert!(winning.recruitment_queue(2).is_empty());
@@ -2267,7 +2267,7 @@ mod tests {
         losing.declare_war("AAA", "BBB", date()).unwrap();
         losing.provinces.get_mut(&2).unwrap().controller = Some("AAA".to_owned());
         station(&mut losing, 2, "BBB", 2, 2);
-        advance(&mut losing, 1, GameSpeed::Normal);
+        advance(&mut losing, 1, GameSpeed::Two);
         assert!(!losing.at_war("AAA", "BBB"));
         assert_eq!(losing.province(2).unwrap().owner.as_deref(), Some("BBB"));
         assert_eq!(
@@ -2442,7 +2442,7 @@ mod tests {
         assert!(simulation.clock().is_paused());
         let step = simulation.advance_days(&mut paused, 1, Some("AAA"));
         assert!(simulation.clock().is_paused());
-        assert_eq!(simulation.clock().speed(), GameSpeed::Normal);
+        assert_eq!(simulation.clock().speed(), GameSpeed::Two);
         assert_eq!(step.days, 1);
         assert_eq!(
             simulation.clock().date(),
@@ -2463,7 +2463,7 @@ mod tests {
         let mut running = sample(false, links);
         running.declare_war("AAA", "BBB", date()).unwrap();
         station(&mut running, 2, "BBB", 2, 2);
-        advance(&mut running, 1, GameSpeed::Normal);
+        advance(&mut running, 1, GameSpeed::Two);
         assert_eq!(paused.armies()[&2].movement, running.armies()[&2].movement);
         assert_eq!(
             paused.country("BBB").unwrap().finances.treasury(),

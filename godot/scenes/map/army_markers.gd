@@ -14,6 +14,7 @@ const MARCH_LEAN := 5.
 const LAND_UNIT_MOVEMENT_SPEED := 12.
 const BATCH := 5
 const BUILD_USEC := 1600
+const CARD_GAP := 3.
 
 @onready var view: ProvinceMapView = get_parent()
 var _armies: Dictionary[int, Dictionary] = {}
@@ -27,9 +28,9 @@ var _battle_voice: AudioStreamPlayer
 var _battle_in_view := false
 var _buttons: Dictionary[int, Counter] = {}
 var _leans: Dictionary[int, float] = {}
-var _slots: Dictionary[int, int] = {}
+var _slots: Dictionary[int, float] = {}
 var _pending: Dictionary[int, bool] = {}
-var _placements: Dictionary[int, Vector2] = {}
+var _placements: Dictionary[int, Rect2] = {}
 var _selected := 0
 var _selected_ids := PackedInt64Array()
 var _selected_stacks: Dictionary[int, Array] = {}
@@ -37,6 +38,8 @@ var _last_clicked_army := 0
 var _last_clicked_stack := []
 var _selected_data: Dictionary
 var _art: Dictionary
+var _card_resolution := Vector2.ZERO
+var _card_margin := Vector2.ZERO
 var _figures: Figures
 var _orders: Node3D
 var _near := false
@@ -63,6 +66,7 @@ var _ring_art: Texture2D
 
 func _ready() -> void:
 	GameSession.clock_changed.connect(_sync_battle_pause)
+	AppSettings.gui_scale_changed.connect(_resize_counters)
 	# 只有已选路线需要按新日期重读整日进度；兵牌只跟随军队和视野变化。
 	GameSession.world_committed.connect(func(change: Dictionary) -> void:
 		if change.date_changed and _ribbon != null: _clock_dirty = true)
@@ -77,7 +81,6 @@ func show_armies(armies: Array[Dictionary]) -> void:
 	_stack_for = {}
 	_stack_key = {}
 	_battle_sides = {}
-	_slots = {}
 	var groups := {}
 	for row in armies:
 		if view.province_visibility(int(row.province)) == 2:
@@ -97,7 +100,6 @@ func show_armies(armies: Array[Dictionary]) -> void:
 	for id: int in ids:
 		if old.has(id) and not old[id].has("destination_position") and _armies[id].has("destination_position"):
 			_leans[id] = 0.
-	var province_slots := {}
 	for key: Array in groups:
 		var members: Array = groups[key]
 		var top: int = members[0]
@@ -108,9 +110,8 @@ func show_armies(armies: Array[Dictionary]) -> void:
 			_battle_sides[top] = sides
 		_stacks[top] = members
 		_stack_key[top] = key
-		_slots[top] = province_slots.get(key[0],0)
-		province_slots[key[0]] = _slots[top]+(48 if _battle_sides.has(top) else 36)
 		for member: int in members: _stack_for[member] = top
+	_layout_slots()
 	_figure_groups = Figures.groups(_armies)
 	_figure_for.clear()
 	for group in _figure_groups:
@@ -153,12 +154,16 @@ func army_ids_in_rect(rect: Rect2) -> PackedInt64Array:
 	var ids := PackedInt64Array()
 	if not _near or not is_visible_in_tree(): return ids
 	for top: int in _placements:
+		var bounds := _placements[top]
 		if _battle_sides.has(top):
+			var split := Counter.battle_divider(_art) * AppSettings.gui_scale
 			for side in 2:
-				if rect.intersects(Rect2(_placements[top]+Vector2(side*Counter.BATTLE_HALF,0),Vector2(Counter.BATTLE_HALF,Counter.BATTLE_SIZE.y))):
+				var side_bounds := Rect2(bounds.position + Vector2(split if side else 0., 0.),
+					Vector2(bounds.size.x - split if side else split, bounds.size.y))
+				if rect.intersects(side_bounds):
 					for id: int in _battle_sides[top][side]:
 						if _can_command(id): ids.append(id)
-		elif rect.intersects(Rect2(_placements[top],_card_size(top))):
+		elif rect.intersects(bounds):
 			for id: int in _stacks[top]:
 				if _can_command(id): ids.append(id)
 	if _figures != null:
@@ -220,7 +225,7 @@ func _press_stack(top: int) -> void:
 	var stack := _stack_key[top]
 	var representative := top
 	if _battle_sides.has(top):
-		var side := int(_buttons[top].get_local_mouse_position().x>=Counter.BATTLE_HALF)
+		var side := int(_buttons[top].get_local_mouse_position().x >= Counter.battle_divider(_art))
 		ids = _battle_sides[top][side]
 		if ids.is_empty(): return
 		stack = stack + [side]
@@ -257,7 +262,7 @@ func new_map() -> void:
 		var speed := match_.get_string(1).to_float()
 		if speed > 0.: _arrow_movement_speed = speed
 	if view._draw_armies:
-		if _art.is_empty(): _art = Counter.load_art()
+		_load_counter_art(get_viewport_rect().size)
 		if not view.map_viewport.disable_3d: _prepare_orders()
 		else: _ring_art = GameSession.assets.load_texture(GameSession.game_directory.path_join("gfx/models/Mapitems/Selection_diffuse.dds"))
 	refresh()
@@ -265,6 +270,25 @@ func new_map() -> void:
 
 func refresh() -> void:
 	_needs_refresh = true
+	_dirty = true
+
+
+func _resize_counters() -> void:
+	_dirty = true
+	if not _near: return
+	# 设置菜单暂停地图处理；当前可见兵牌仍要在应用设置时立刻重排。
+	for top: int in _stacks: _place(top)
+	if not _pending.is_empty(): _build_visible()
+
+
+func _load_counter_art(resolution: Vector2) -> void:
+	_card_resolution = resolution
+	_art = Counter.load_art(resolution)
+	for button: Counter in _buttons.values():
+		button.art = _art
+		button.tag = ""
+	_revision += 1
+	_layout_slots()
 	_dirty = true
 
 
@@ -293,13 +317,15 @@ func _process(delta: float) -> void:
 		_near = true
 		show()
 		_dirty = true
+	if _art.get("responsive", false) and get_viewport_rect().size != _card_resolution:
+		_load_counter_art(get_viewport_rect().size)
 	# 按帧推进已有路线；本帧才收到的新路线从零开始显示。
 	var animated := _ribbon!=null and _front<_ribbon.distances[-1]
 	if animated: _front = minf(_ribbon.distances[-1],_front+delta*_reveal_rate)
 	var stamp := Vector4(view.camera.position.x, view.camera.position.y, zoom, view._pitch)
 	var full := _dirty or _clock_dirty or stamp != _stamp or size != _extent
 	if full:
-		var half := (Vector2(view.map_viewport.size)*.5 + Vector2(84,64))/view.camera.zoom
+		var half := (Vector2(view.map_viewport.size)*.5 + _card_margin*AppSettings.gui_scale)/view.camera.zoom
 		half.y = half.y / cos(view._pitch) + 55.*tan(view._pitch)
 		var wanted := Rect2(view.camera.position-half,half*2.)
 		if _needs_refresh or not _bounds.encloses(wanted):
@@ -451,7 +477,7 @@ func _build_visible() -> void:
 			_buttons[id] = b
 		b.sync(details,_selected_stacks.get(id,[]),sides if _battle_sides.has(id) else [],_armies[id])
 		b.set_meta("revision",_revision)
-		_position_button(b,_placements[id])
+		_position_button(b,_placements[id].position)
 		count += 1
 		if count >= BATCH or Time.get_ticks_usec() >= until: break
 
@@ -468,6 +494,7 @@ func _counter_input(event: InputEvent, counter: Counter, id: int) -> void:
 
 func _position_button(b: BaseButton, point: Vector2) -> void:
 	b.position = point
+	b.scale = Vector2.ONE*AppSettings.gui_scale
 	b.show()
 
 
@@ -475,7 +502,7 @@ func _march_lean(id: int, leg_length: float) -> float:
 	return minf(_leans.get(id,MARCH_LEAN),leg_length*.5)
 
 
-func _display_pose(id: int, army: Dictionary, slot: int) -> Vector3:
+func _display_pose(id: int, army: Dictionary, slot: float) -> Vector3:
 	var width := float(view.map_sprite.texture.get_width())
 	var anchor: Vector2 = army.position
 	if army.has("destination_position"):
@@ -491,10 +518,30 @@ func _display_pose(id: int, army: Dictionary, slot: int) -> Vector3:
 	return Vector3(anchor.x,anchor.y,slot)
 
 
-func _card_size(id: int) -> Vector2:
-	if _battle_sides.has(id): return Counter.BATTLE_SIZE
-	if _armies[id].has("siege_chance"): return Counter.siege_size(_stacks[id].size())
-	return Counter.counter_size(_stacks[id].size())
+func _card_bounds(id: int) -> Rect2:
+	if _battle_sides.has(id): return Counter.card_bounds(_art, 0, false, true)
+	if _armies[id].has("siege_chance"):
+		var lead: String = _armies[id].country
+		var count := _stacks[id].filter(func(member: int) -> bool: return _armies[member].country==lead).size()
+		return Counter.card_bounds(_art, count, true, false)
+	return Counter.card_bounds(_art, _stacks[id].size(), false, false)
+
+
+func _layout_slots() -> void:
+	# 同省不同牌的错位由地图安排，以实际牌高保留间距。
+	_slots.clear()
+	_card_margin = Vector2.ZERO
+	for shape: Rect2 in [Counter.card_bounds(_art, 99, false, false), Counter.card_bounds(_art, 99, true, false),
+			Counter.card_bounds(_art, 0, false, true)]:
+		_card_margin = _card_margin.max(shape.position.abs()).max(shape.end.abs())
+	var province_bottom := {}
+	for id: int in _stacks:
+		var province: int = _armies[id].province
+		var bounds := _card_bounds(id)
+		var slot: float = province_bottom[province] - bounds.position.y if province_bottom.has(province) else 0.
+		_slots[id] = slot
+		province_bottom[province] = bounds.end.y + slot + CARD_GAP
+		_card_margin.y = maxf(_card_margin.y, bounds.end.y + slot)
 
 
 func _anchor_army(members: Array, fallback: int) -> int:
@@ -505,7 +552,7 @@ func _anchor_army(members: Array, fallback: int) -> int:
 
 
 ## 兵模、普通兵牌和选中环共用一个驻地编队位置；屏幕上的兵牌错位仍由 slot 控制。
-func _figure_pose(id: int, army: Dictionary, slot: int) -> Vector3:
+func _figure_pose(id: int, army: Dictionary, slot: float) -> Vector3:
 	var pose := _display_pose(id,army,slot)
 	if _figure_for.has(id):
 		var offset: Vector2 = _figure_for[id].offset
@@ -514,7 +561,7 @@ func _figure_pose(id: int, army: Dictionary, slot: int) -> Vector3:
 	return pose
 
 
-func _group_pose(id: int, army: Dictionary, slot: int) -> Vector3:
+func _group_pose(id: int, army: Dictionary, slot: float) -> Vector3:
 	if _figure_for.has(id):
 		var members: Array = _figure_for[id].members
 		id = _anchor_army(members,members[0])
@@ -523,16 +570,22 @@ func _group_pose(id: int, army: Dictionary, slot: int) -> Vector3:
 
 
 func _place(id: int) -> void:
+	if not _art.get("battle_visible" if _battle_sides.has(id) else "unit_visible", true):
+		_cull(id)
+		return
 	var anchor_id := _anchor_army(_stacks[id],id)
 	var pose := _display_pose(anchor_id,_armies[anchor_id],_slots[id]) if _battle_sides.has(id) else _group_pose(anchor_id,_armies[anchor_id],_slots[id])
 	var point := view.project_marker(Vector2(pose.x,pose.y))
-	var place := point + Vector2(-Counter.BATTLE_HALF if _battle_sides.has(id) else -40.,3.+pose.z)
-	if not point.is_finite() or not Rect2(Vector2.ZERO,size).intersects(Rect2(place,_card_size(id))):
+	# 先投影世界挂点，再缩放兵牌和同省错位的屏幕尺寸。
+	var factor := AppSettings.gui_scale
+	var card := _card_bounds(id)
+	var bounds := Rect2(point + (card.position + Vector2(0., pose.z)) * factor, card.size * factor)
+	if not point.is_finite() or not Rect2(Vector2.ZERO,size).intersects(bounds):
 		_cull(id)
 		return
-	_placements[id] = place
+	_placements[id] = bounds
 	var b: Counter = _buttons.get(id)
-	if b != null: _position_button(b,place)
+	if b != null: _position_button(b,bounds.position)
 	if b == null or b.get_meta("revision",-1)!=_revision: _pending[id] = true
 
 

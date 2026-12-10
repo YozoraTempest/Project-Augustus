@@ -4,6 +4,8 @@ extends RefCounted
 const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
 const SLOT_TEMPLATE := "building_progress_entry"
 const DEFAULT_ART := "GFX_building_default"
+# EU4 的建造页选择函数按视口高度 > 0x32d 切到大页。
+const SMALL_PICKER_MAX_HEIGHT := 813
 
 signal open_requested
 signal close_requested
@@ -12,6 +14,7 @@ signal construction_failed(message: String)
 var _ui: UiRuntime
 var _tooltip: Tooltip
 var _picker: Control
+var _pickers: Array[Control] = []
 var _grid: Control
 var _slots: Array[Dictionary] = []
 var _choices: Dictionary = {}
@@ -34,36 +37,31 @@ func _init(ui: UiRuntime, tooltip: Tooltip) -> void:
 	_ui = ui
 	_tooltip = tooltip
 	var view := ui.view
-	_picker = view.get_control("select_building_large")
-	var overview := _picker.get_parent() as Control
-	var offset := overview.position + _picker.position
-	_picker.reparent(overview.get_parent(), false)
-	_picker.position = offset
-	_picker.hide()
-	view.get_control_in(_picker, "background").mouse_filter = Control.MOUSE_FILTER_STOP
-	var back := view.get_control_in(_picker, "back_button") as Button
-	back.disabled = false
-	back.pressed.connect(close_requested.emit)
-	var host := view.get_control_in(_picker, "list1")
-	host.clip_contents = false
+	for name in ["select_building", "select_building_large"]:
+		var picker := view.get_control(name)
+		_pickers.append(picker)
+		if picker == null: continue
+		picker.hide()
+		view.get_control_in(picker, "background").mouse_filter = Control.MOUSE_FILTER_STOP
+		var back := view.get_control_in(picker, "back_button") as Button
+		back.disabled = false
+		back.pressed.connect(close_requested.emit)
+	_picker = _pickers[0] if _pickers[0] != null else _pickers[1]
+	var list := _picker_list()
+	var host := list.get_node("Items") as VBoxContainer
 	_grid = ui.instance_template("new_buildings_entry2", host)
-	var empty_style := StyleBoxEmpty.new()
+	_grid.custom_minimum_size = _grid.size
+	_grid.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	for button: Button in _grid.find_children("*", "Button", false, false):
 		var key := str(button.get_meta("eu4_name")).trim_prefix("build_")
 		button.focus_mode = Control.FOCUS_NONE
 		button.pressed.connect(_construct.bind(key))
-		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-			button.add_theme_stylebox_override(state, empty_style)
-		var art := _icon(button)
-		art.set_meta("eu4_name", key + "_art")
-		art.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		var marker := _icon(button)
+		marker.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 		var cost := view.get_control_in(_grid, key + "_cost") as RichTextLabel
-		cost.autowrap_mode = TextServer.AUTOWRAP_OFF
-		cost.size.x = button.size.x
-		_choices[key] = {"button": button, "art": art, "cost": cost, "marker": marker}
-	for item: Control in _grid.get_children():
-		if str(item.get_meta("eu4_name")).ends_with("_arrow"): _grid.move_child(item, -1)
+		_choices[key] = {"button": button, "cost": cost, "marker": marker}
+	# 原版列表可画到名义宽度之外；滚动区域应覆盖网格中最后一列按钮。
+	_grid.resized.connect(_fit_picker_list)
 	_glow = _material("COLOR.a *= 0.79 + 0.21 * sin(TIME * 3.8);")
 	var shade := "float gray = dot(COLOR.rgb, vec3(0.299, 0.587, 0.114));"
 	_gray = _material(shade + "COLOR.rgb = vec3(gray);")
@@ -73,6 +71,24 @@ func _init(ui: UiRuntime, tooltip: Tooltip) -> void:
 	_queue.row.hide()
 	_queue_name = _queue_label(Vector2(125, 92))
 	_queue_date = _queue_label(Vector2(125, 112))
+	_fit_picker_list()
+	fit_resolution(ui.get_viewport_rect().size.y)
+
+func fit_resolution(height: float) -> void:
+	var selected := _pickers[int(height > SMALL_PICKER_MAX_HEIGHT)]
+	if selected == null or selected == _picker: return
+	var opened := picker_visible()
+	_picker.hide()
+	_picker = selected
+	_grid.reparent(_picker_list().get_node("Items"), false)
+	_fit_picker_list()
+	UiRuntime.WINDOW_MOTION.set_immediate(_picker, opened)
+
+func picker_background() -> Control:
+	return _ui.view.get_control_in(_picker, "background")
+
+func _picker_list() -> ScrollContainer:
+	return _ui.view.get_control_in(_picker, "list1") as ScrollContainer
 
 func present(province: Dictionary, data: Dictionary, owned: bool) -> void:
 	var changed := _province_id != int(province.id)
@@ -131,7 +147,7 @@ func _show_slots(capacity: int, count: int, requirements: Array,
 	for i in count:
 		if i == _slots.size():
 			var created := _make_slot(host)
-			created.row.position = first + Vector2(i % columns, floori(float(i) / columns)) * step
+			created.row.position += first + Vector2(i % columns, floori(float(i) / columns)) * step
 			created.button.pressed.connect(open_requested.emit)
 			_slots.append(created)
 		var slot := _slots[i]
@@ -167,19 +183,18 @@ func _show_choices() -> void:
 		var choice: Dictionary = _choices[key]
 		var option: Dictionary = _options.get(key, {})
 		var button: Button = choice.button
-		var art: TextureRect = choice.art
-		art.texture = _build_texture(_building_art(key))
+		_art(button, _building_art(key))
 		button.disabled = not option.get("can_build", false)
 		button.mouse_default_cursor_shape = Control.CURSOR_ARROW if button.disabled else Control.CURSOR_POINTING_HAND
 		var status := str(option.get("status", "unavailable"))
-		art.material = (_red if status == "unaffordable" else _gray) if button.disabled and key not in _built and key != project_id else null
+		button.material = (_red if status == "unaffordable" else _gray) if button.disabled and key not in _built and key != project_id else null
 		var marker: TextureRect = choice.marker
 		marker.texture = _ui.font_cache.inline_icon("GFX_building_currentlybuilding") if key == project_id else (
 			_ui.font_cache.texture_for("GFX_built_building_icon") if key in _built else (
 			_ui.font_cache.texture_for("GFX_obsolete_building_icon") if status == "obsolete" else null))
 		if marker.texture:
-			marker.size = marker.texture.get_size()
-			marker.position = button.size - marker.size
+			marker.offset_left = -marker.texture.get_width()
+			marker.offset_top = -marker.texture.get_height()
 		var price: Variant = option.get("cost")
 		var value := "—" if price == null else str(price)
 		if "." in value: value = value.rstrip("0").trim_suffix(".")
@@ -198,6 +213,20 @@ func _show_choices() -> void:
 			var date: Variant = option.get("completes_on")
 			if date != null: tip += "\n" + _project_line(_building_name(key), str(date))
 		_tip(button, tip)
+	_fit_picker_list()
+
+func _fit_picker_list() -> void:
+	var list := _picker_list()
+	var declared: Vector2 = list.get_meta("eu4_box")
+	var extent := declared
+	extent.y = _grid.get_meta("eu4_box").y
+	for item: Control in _grid.get_children():
+		var right_bottom := _grid.position + item.position + item.size * item.scale
+		extent.y = maxf(extent.y, right_bottom.y)
+		if item is Button:
+			extent.x = maxf(extent.x, right_bottom.x)
+	_grid.custom_minimum_size.y = extent.y
+	list.size.x = extent.x
 
 func _construct(key: String) -> void:
 	if not picker_visible() or not _options.get(key, {}).get("can_build", false): return
@@ -234,14 +263,10 @@ func _make_slot(host: Control) -> Dictionary:
 	development.hide()
 	var active := view.get_control_in(row, "building_currentlybuilding") as TextureRect
 	active.hide()
-	var strip := GameSession.assets.resolve_eu4_sprite("GFX_building_progress")
-	var progress := TextureProgressBar.new()
-	progress.texture_under = _ui.font_cache.texture_from_path(str(strip.get("absolute_path_2", "")))
-	progress.texture_progress = _ui.font_cache.texture_from_path(str(strip.get("absolute_path_1", "")))
-	progress.position = Vector2(0, 32)
-	progress.size = Vector2(48, 16)
-	progress.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	active.add_child(progress)
+	var meter := view.get_control_in(row, "building_progress")
+	meter.hide()
+	var progress := attach_progress(meter, _ui.font_cache)
+	active.visibility_changed.connect(func() -> void: meter.visible = active.visible)
 	return {"row": row, "button": button, "glow": glow, "development": development, "active": active, "progress": progress}
 
 func _queue_label(position: Vector2) -> Label:
@@ -264,10 +289,34 @@ func _art(button: Button, sprite: String) -> void:
 	var texture := _build_texture(sprite)
 	var style := StyleBoxTexture.new()
 	style.texture = texture
-	button.custom_minimum_size = texture.get_size()
-	button.size = texture.get_size()
+	apply_dynamic_sprite_size(button, texture)
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 		button.add_theme_stylebox_override(state, style)
+
+static func apply_dynamic_sprite_size(control: Control, texture: Texture2D) -> void:
+	var declared: Vector2 = control.get_meta("eu4_box", Vector2.ZERO)
+	var native := texture.get_size()
+	var extent := Vector2(declared.x if declared.x > 0.0 else native.x,
+		declared.y if declared.y > 0.0 else native.y)
+	control.custom_minimum_size = Vector2.ZERO
+	control.size = extent
+
+static func attach_progress(meter: TextureRect, cache: UiFontCache) -> TextureProgressBar:
+	var strip := GameSession.assets.resolve_eu4_sprite(str(meter.get_meta("eu4_sprite")))
+	var native: Variant = strip.get("size")
+	var declared: Vector2 = meter.get_meta("eu4_box", Vector2.ZERO)
+	if native is Vector2:
+		meter.size = Vector2(declared.x if declared.x > 0.0 else native.x,
+			declared.y if declared.y > 0.0 else native.y)
+	meter.texture = null
+	var progress := TextureProgressBar.new()
+	progress.texture_under = cache.texture_from_path(str(strip.get("absolute_path_2", "")))
+	progress.texture_progress = cache.texture_from_path(str(strip.get("absolute_path_1", "")))
+	progress.nine_patch_stretch = true
+	progress.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	meter.add_child(progress)
+	progress.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	return progress
 
 func _build_texture(sprite: String) -> Texture2D:
 	if _textures.has(sprite): return _textures[sprite]

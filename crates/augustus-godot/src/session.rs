@@ -953,7 +953,7 @@ impl AugustusSession {
         )
     }
 
-    /// 日期、暂停与倍速都来自同一个核心时钟，界面只读取结果。
+    /// 日期、暂停与档位都来自同一个核心时钟，界面只读取结果。
     #[func]
     fn get_clock_state(&self) -> VarDictionary {
         let Some(simulation) = &self.simulation else {
@@ -963,7 +963,7 @@ impl AugustusSession {
         let mut state = VarDictionary::new();
         state.set("date", clock.date().to_string().as_str());
         state.set("paused", clock.is_paused());
-        state.set("speed", i64::from(clock.speed().multiplier()));
+        state.set("speed", i64::from(clock.speed().level()));
         state
     }
 
@@ -1017,18 +1017,26 @@ impl AugustusSession {
     }
 
     #[func]
-    fn queue_game_speed(&self, multiplier: i64) -> GString {
-        let Some(speed) = u32::try_from(multiplier)
-            .ok()
-            .and_then(GameSpeed::from_multiplier)
-        else {
-            return "只支持 1×、2×、4×、8× 倍速".into();
+    fn queue_game_speed(&self, level: i64) -> GString {
+        let Some(speed) = u32::try_from(level).ok().and_then(GameSpeed::from_level) else {
+            return "游戏速度档位须为 1 至 5".into();
         };
         let Some(runtime) = &self.runtime else {
             return "请先开始游戏".into();
         };
         runtime.notify(move |state| state.set_speed(speed));
         GString::new()
+    }
+
+    #[func]
+    fn queue_shift_game_speed(&self, step: i64) {
+        if let Some(runtime) = &self.runtime {
+            runtime.notify(move |state| {
+                let current = i64::from(state.simulation.clock().speed().level());
+                let level = (current + step.signum()).clamp(1, i64::from(GameSpeed::Five.level()));
+                state.set_speed(GameSpeed::from_level(level as u32).unwrap());
+            });
+        }
     }
 
     /// 提交面板或地图命令，返回立即拒绝或正数 request_id；执行回执从 poll_simulation 获取。
@@ -1200,12 +1208,9 @@ impl AugustusSession {
     }
 
     #[func]
-    fn set_game_speed(&mut self, multiplier: i64) -> GString {
-        let Some(speed) = u32::try_from(multiplier)
-            .ok()
-            .and_then(GameSpeed::from_multiplier)
-        else {
-            return "只支持 1×、2×、4×、8× 倍速".into();
+    fn set_game_speed(&mut self, level: i64) -> GString {
+        let Some(speed) = u32::try_from(level).ok().and_then(GameSpeed::from_level) else {
+            return "游戏速度档位须为 1 至 5".into();
         };
         if self.runtime.is_some() {
             return self
@@ -1881,13 +1886,13 @@ impl AugustusSession {
             return 0.0;
         };
         let clock = simulation.clock();
-        let elapsed = if self.runtime_suspended || clock.is_paused() {
-            0.0
+        let elapsed = if self.runtime_suspended {
+            Duration::ZERO
         } else {
             self.runtime_clock_at
-                .map_or(0.0, |at| at.elapsed().as_secs_f64())
+                .map_or(Duration::ZERO, |at| at.elapsed())
         };
-        (clock.day_fraction() + elapsed * f64::from(clock.speed().multiplier())).min(1.0)
+        clock.day_fraction_after(elapsed)
     }
 
     #[func]
@@ -2536,7 +2541,8 @@ impl AugustusSession {
             || world.start_date(),
             |simulation| simulation.clock().date(),
         );
-        match world.state().quote_peace_order_in_war(
+        let state = world.state();
+        match state.quote_peace_treaty_in_war(
             war_id,
             &proposer,
             &target,
@@ -2549,7 +2555,18 @@ impl AugustusSession {
             },
             date,
         ) {
-            Ok(quote) => crate::info::peace_quote(&quote, world),
+            Ok(quote) => {
+                let dispatch = state.check_peace_dispatch_in_war(war_id, &proposer, &target, date);
+                let mut result = crate::info::peace_quote(&quote, world);
+                result.set("can_send", quote.accepted && dispatch.is_ok());
+                if let Err(error) = dispatch {
+                    result.set(
+                        "send_error",
+                        crate::error_text::player_treaty(world, &target, &error).as_str(),
+                    );
+                }
+                result
+            }
             Err(error) => {
                 crate::info::peace_error(&crate::error_text::player_treaty(world, &target, &error))
             }
@@ -2761,11 +2778,7 @@ impl AugustusSession {
         else {
             return VarDictionary::new();
         };
-        let date = self.simulation.as_ref().map_or_else(
-            || world.start_date(),
-            |simulation| simulation.clock().date(),
-        );
-        crate::war_overview::overview(world, player, id, date)
+        crate::war_overview::overview(world, player, id)
     }
 
     /// 为指定国家列出玩家已发现的其他有领土国家，包含双向好感（整点）及筛选条件。
@@ -4074,7 +4087,7 @@ fn projection_view<'a>(
             |clock| clock.date(),
         ),
         paused: clock.is_none_or(|clock| clock.is_paused()),
-        speed: clock.map_or(1, |clock| clock.speed().multiplier()),
+        speed: clock.map_or(GameSpeed::Two.level(), |clock| clock.speed().level()),
         started: simulation.is_some(),
         manual_advance_revision: simulation.and_then(Simulation::manual_advance_revision),
         province_name,

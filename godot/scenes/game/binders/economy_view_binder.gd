@@ -53,13 +53,13 @@ var _feedback_id: int
 var _original := false
 
 
-func setup(directory: String) -> void:
+func setup(directory: String, shell_origin: Variant = null) -> void:
 	if view != null:
 		return
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	runtime = UiRuntime.new()
 	add_child(runtime)
-	_original = _open_original(directory)
+	_original = _open_original(directory, shell_origin)
 	if not _original:
 		_open_fallback()
 	view = runtime.view
@@ -100,23 +100,24 @@ func toggle() -> void:
 	visible = not visible
 
 
-func _open_original(directory: String) -> bool:
+func motion_definition() -> Control:
+	return runtime.focus if _original else null
+
+
+func _open_original(directory: String, shell_origin: Variant) -> bool:
 	if directory.is_empty():
 		return false
 	var loaded := GameSession.assets.load_ui_document(directory, ORIGINAL)
 	if not loaded.ok or not loaded.document.templates.has("countryeconomyview"):
 		return false
 	var document: Dictionary = loaded.document.duplicate()
-	var templates: Dictionary = document.templates.duplicate()
-	var economy: Dictionary = templates.countryeconomyview.duplicate(true)
-	ART.prepare_window(economy)
-	for key in ["countryeconomyview_listitem", "countryeconomyview_listitem_slider", "countryeconomyview_loanrepayitem"]:
-		if templates.has(key):
-			templates[key] = templates[key].duplicate(true)
-			ART.prepare_text(templates[key])
-	document.roots = [economy]
-	document.templates = templates
+	document.roots = [document.templates.countryeconomyview]
 	document.coordinate_space = "baseline_1080"
+	var slider_spec: Dictionary = document.templates.get(ART.SLIDER_TEMPLATE, {})
+	if slider_spec.is_empty():
+		return false
+	document.templates = document.templates.duplicate()
+	document.templates[ART.SLIDER_TEMPLATE] = ART.slider_with_parts(slider_spec)
 	GameSession.ui_font_cache.use_directory(directory)
 	runtime.open_spec(document, GameSession.ui_font_cache)
 	runtime.source_file = ORIGINAL
@@ -136,7 +137,7 @@ func _open_original(directory: String) -> bool:
 		complete = false
 	if not _has_slots(candidate, loan, ["loan_amount_interest", "loan_expire", "pay_button"]):
 		complete = false
-	if not candidate.get_control_in(slider, "slider") is HSlider:
+	if not candidate.get_control_in(slider, "slider_frame") is Control:
 		candidate.diagnostics.missing_control("slider")
 		complete = false
 	if not complete:
@@ -144,8 +145,12 @@ func _open_original(directory: String) -> bool:
 	var background := candidate.get_control("background") as TextureRect
 	if background == null or background.texture == null:
 		return false
-	size = background.texture.get_size()
-	ART.finish_window(candidate, size)
+	# 国家页宿主以底图左上角为原点；原窗口保留脚本声明的动效位移。
+	var own_origin := runtime.focus.position + background.position
+	runtime.focus.position -= shell_origin if shell_origin is Vector2 else own_origin
+	size = (runtime.focus.position + background.position + background.size).max(background.size)
+	ART.finish_window(candidate, slider_spec)
+	ART.prepare_loan_list(candidate, loan)
 	candidate.alias_template("budget_entry", budget)
 	candidate.alias_template("loan_entry", loan)
 	candidate.set_visible(LOAN_PANEL, false)

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use augustus_core::{CasusBelli, GameDate, UnitKind, War, WarRole, WarSide};
+use augustus_core::{CasusBelli, UnitKind, War, WarRole, WarSide};
 use augustus_eu4::world::OpeningWorld;
 use godot::{builtin::vdict, prelude::*};
 
@@ -18,12 +18,7 @@ pub(crate) fn player_wars(world: &OpeningWorld, player: &str) -> Array<VarDictio
     rows
 }
 
-pub(crate) fn overview(
-    world: &OpeningWorld,
-    player: &str,
-    id: u32,
-    date: GameDate,
-) -> VarDictionary {
+pub(crate) fn overview(world: &OpeningWorld, player: &str, id: u32) -> VarDictionary {
     let state = world.state();
     let Some(war) = state.war(id) else {
         return VarDictionary::new();
@@ -121,7 +116,7 @@ pub(crate) fn overview(
                 );
             }
             if !ours {
-                let availability = state.check_peace_negotiation_in_war(id, player, tag, date);
+                let availability = state.check_peace_negotiation_in_war(id, player, tag);
                 let can_negotiate = availability.is_ok();
                 let error = availability.err().map_or_else(String::new, |error| {
                     crate::error_text::player_treaty(world, tag, &error)

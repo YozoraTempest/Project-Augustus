@@ -63,10 +63,10 @@ func _check_reorganization_rows() -> void:
 		var old_second: Control = draft._rows[0][1]
 		draft.dismiss()
 		draft.begin({"name": "Second Army", "regiments": [second]})
-		_expect(draft._rows[0][0] == row and row.tooltip_text.begins_with("Second\n"),
+		_expect(draft._rows[0][0] == row and row.is_visible_in_tree() and row.tooltip_text.begins_with("Second\n"),
 			"new army reuses regiment rows and replaces their contents")
-		_expect(not old_second.visible and draft.summaries[0].count == 1,
-			"shorter army hides surplus regiment rows")
+		_expect(not old_second.get_parent().visible and draft.summaries[0].count == 1,
+			"shorter army hides surplus regiment slots")
 		var transfer := draft._ui.view.get_control_in(row, "transferbutton") as Button
 		transfer.pressed.emit()
 		_expect(draft.summaries[1].count == 1 and draft.summaries[0].count == 0,

@@ -10,28 +10,28 @@ const FIGURES := {
 	"selected_nation_status_label": "government_name",
 }
 
-static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, map_view: ProvinceMapView, directory: String, bind_tip: Callable, offset: Vector2, template: Control = null) -> Control:
+static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, map_view: ProvinceMapView, directory: String, bind_tip: Callable, ui: UiRuntime) -> Control:
 	if host == null:
 		return null
 	var row := Control.new()
 	row.name = "BookmarkShields"
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	host.add_child(row)
-	var glow := _sprite("GFX_shield_thin_glow", flags.assets, directory)
+	var template := ui.top_level_template("shield")
+	var sprite: String = template.get_meta("eu4_sprite", "GFX_shield_thin") if template != null else "GFX_shield_thin"
+	var offset: Vector2 = ui.positions.get("shield_offset", Vector2(70, 0))
 	var shortcut := str(flags.assets.localisation_source("SHORTCUT_SHIELD"))
 	var easy := str(flags.assets.localisation_source("BOOKMARK_COUNTRY_EASY"))
 	var next := Vector2.ZERO
 	var extent := Vector2.ZERO
 	for tag: String in countries:
-		var texture := flags.get_flag(directory, tag)
+		var texture := flags.get_flag(directory, tag, sprite)
 		if texture == null:
 			continue
-		if countries[tag] and glow != null:
-			var light := TextureRect.new()
-			light.texture = glow
-			light.position = next + Vector2(8, -5)
+		var light := ui.instance_template("shield_thin_glow", row) as TextureRect if countries[tag] else null
+		if light != null:
+			light.position += next
 			light.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			row.add_child(light)
 			var pulse := light.create_tween().set_loops().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 			pulse.tween_property(light, "self_modulate:a", 0.22, 1.1)
 			pulse.tween_property(light, "self_modulate:a", 1.0, 1.1)
@@ -39,6 +39,8 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 		mark.set_meta("eu4_effect", template.get_meta("eu4_effect", "maskedflag") if template else "maskedflag")
 		mark.set_meta("eu4_clicksound", template.get_meta("eu4_clicksound", "country_select") if template else "country_select")
 		mark.texture_normal = texture
+		mark.ignore_texture_size = true
+		mark.stretch_mode = TextureButton.STRETCH_SCALE
 		mark.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		mark.focus_mode = Control.FOCUS_NONE
 		var hit := BitMap.new()
@@ -48,14 +50,34 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 		if countries[tag] and not easy.is_empty():
 			message = easy if message.is_empty() else message + "\n" + easy
 		bind_tip.call(mark, message)
-		mark.position = next
+		var item := ui.instance_template("shield", row) as Button
+		if item != null:
+			UiFlagCache.fit_host(item, texture)
+			item.position += next
+			item.self_modulate.a = 0.0
+			item.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			item.focus_mode = Control.FOCUS_NONE
+			item.add_child(mark)
+			mark.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			extent = extent.max(item.position + item.size * item.scale)
+		else:
+			row.add_child(mark)
+			mark.position = next
+			mark.size = texture.get_size()
+			extent = extent.max(mark.get_rect().end)
 		mark.pressed.connect(map_view.select_country.bind(tag))
-		row.add_child(mark)
-		extent = extent.max(next + texture.get_size())
+		mark.mouse_entered.connect(map_view.set_country_outline_hover.bind(tag))
+		mark.mouse_exited.connect(map_view.clear_country_outline_hover.bind(tag))
+		mark.tree_exiting.connect(map_view.clear_country_outline_hover.bind(tag))
 		next += offset
-	row.size = extent
-	row.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	row.position = Vector2((host.size.x - extent.x) / 2.0, -extent.y - 10.0)
+	var anchor: Vector2 = ui.positions.get("shield_position", Vector2(0.0, -extent.y - 10.0))
+	var preset := Control.PRESET_CENTER_BOTTOM if ui.positions.has("shield_position") else Control.PRESET_CENTER_TOP
+	row.set_anchors_preset(preset)
+	# The bookmark strip centers a slot per country, not the combined shield texture bounds.
+	row.offset_left = anchor.x - (int(countries.size() * offset.x * 0.5) if ui.positions.has("shield_position") else extent.x * 0.5)
+	row.offset_top = anchor.y
+	row.offset_right = row.offset_left + extent.x
+	row.offset_bottom = row.offset_top + extent.y
 	return row
 
 static func set_flag(view: UiView, tag: String, directory: String, flags: UiFlagCache) -> void:
@@ -71,9 +93,8 @@ static func set_flag(view: UiView, tag: String, directory: String, flags: UiFlag
 		shield.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		host.add_child(shield)
 		shield.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	shield.texture = null if tag.is_empty() else flags.get_flag(directory, tag)
-	if shield.texture != null:
-		host.custom_minimum_size = shield.texture.get_size()
+	shield.texture = null if tag.is_empty() else flags.get_flag(directory, tag, host.get_meta("eu4_sprite", "GFX_shield_thin"))
+	UiFlagCache.fit_host(host, shield.texture)
 
 static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory: String, bind_tip: Callable) -> void:
 	var host := _list_host(view, "diplomatic_listbox")
@@ -160,18 +181,6 @@ static func national_ideas(view: UiView, info: Dictionary, directory: String, bi
 
 static func _frame(sprite: String, frame: int) -> Texture2D:
 	return GameSession.ui_font_cache.inline_icon(sprite, frame)
-
-static func dlcs(view: UiView, entries: Array) -> void:
-	for column in 2:
-		var host := _list_host(view, "enabled_dlc_list_%d" % column)
-		if host == null:
-			continue
-		_clear(host)
-		for index in range(column, entries.size(), 2):
-			var label := Label.new()
-			label.text = str(entries[index].get("name", entries[index].get("id", "")))
-			label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			host.add_child(label)
 
 static func summary(info: Dictionary, localise: Callable) -> String:
 	return "%s %s" % [info.get("province_count", 0), localise.call("PROVINCES")]

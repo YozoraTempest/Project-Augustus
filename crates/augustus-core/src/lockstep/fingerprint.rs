@@ -111,7 +111,7 @@ pub(super) fn state(
             calendar_date(simulation.opening_date()),
             calendar_date(clock.date()),
             clock.is_paused(),
-            clock.speed().multiplier(),
+            clock.speed().level(),
         ),
     )?;
     world.fingerprint_state(&mut result)?;

@@ -115,7 +115,7 @@ impl State {
 
     pub(super) fn set_speed(&mut self, speed: GameSpeed) {
         if self.simulation.clock().speed() != speed {
-            self.apply_control(Control::Speed(speed.multiplier()));
+            self.apply_control(Control::Speed(speed.level()));
         }
     }
 
@@ -434,21 +434,23 @@ impl Drop for Runtime {
 fn run(mut state: State, receiver: Receiver<Work>, output: &Mutex<Published>, stop: &AtomicBool) {
     let mut accounted_through = Instant::now();
     while !stop.load(Ordering::Acquire) {
-        let clock = state.simulation.clock();
-        let request = if state.suspended || clock.is_paused() {
-            match receiver.recv() {
-                Ok(request) => Some(request),
-                Err(_) => break,
-            }
-        } else {
-            let delay = Duration::from_secs_f64(
-                (1.0 - clock.day_fraction()) / f64::from(clock.speed().multiplier()),
-            )
-            .saturating_sub(accounted_through.elapsed());
+        let wait = state
+            .simulation
+            .clock()
+            .time_until_day()
+            .filter(|_| !state.suspended);
+        let request = if let Some(wait) = wait {
+            // 五档为零等待，仍先收队列中的输入，再开始下一次日结。
+            let delay = wait.saturating_sub(accounted_through.elapsed());
             match receiver.recv_timeout(delay) {
                 Ok(request) => Some(request),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match receiver.recv() {
+                Ok(request) => Some(request),
+                Err(_) => break,
             }
         };
         if stop.load(Ordering::Acquire) {
@@ -463,8 +465,13 @@ fn run(mut state: State, receiver: Receiver<Work>, output: &Mutex<Published>, st
         accounted_through = accounted_through.max(at);
         let player = state.player.clone();
         let complete = if let Some(work) = request {
+            let clock_mode = |state: &State| {
+                let clock = state.simulation.clock();
+                (state.suspended, clock.is_paused(), clock.speed())
+            };
+            let before = clock_mode(&state);
             let complete = (work.job)(&mut state);
-            if work.exclude_duration {
+            if work.exclude_duration || before != clock_mode(&state) {
                 accounted_through = Instant::now();
             }
             Some(complete)
@@ -527,7 +534,7 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(state.simulation.clock().date(), start);
-        state.set_speed(GameSpeed::Octuple);
+        state.set_speed(GameSpeed::Four);
         state.set_paused(false);
         state.simulation.accrue_time(Duration::from_millis(50));
         let progress = state.simulation.clock().day_fraction();
@@ -539,7 +546,7 @@ mod tests {
         let days = Map::from_iter([("days".into(), Value::from(1))]);
         debug_runtime_mutation(&mut state, "advance", &days).unwrap();
         assert_eq!(state.simulation.clock().date(), last);
-        assert_eq!(state.advance(Duration::from_millis(125)), 0);
+        assert_eq!(state.advance(Duration::from_millis(200)), 0);
         state.set_paused(false);
         assert!(state.simulation.clock().is_paused());
         assert_eq!(state.simulation.clock().day_fraction(), 0.);
@@ -559,9 +566,8 @@ mod tests {
             country: "FRA".into(),
         };
         serial.execute(loan.clone(), start).unwrap();
-        serial_clock.set_speed(GameSpeed::Octuple);
+        serial_clock.set_speed(GameSpeed::Five);
         serial_clock.set_paused(false);
-        serial_clock.accrue_time(Duration::from_millis(125));
         assert_eq!(
             serial_clock.advance_one_day_for(&mut serial, Duration::ZERO, Some("FRA")),
             1
@@ -591,9 +597,8 @@ mod tests {
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(runtime.poll().unwrap().update.is_none());
         assert!(runtime.enqueue(2, false, |state| {
-            state.set_speed(GameSpeed::Octuple);
+            state.set_speed(GameSpeed::Five);
             state.set_paused(false);
-            state.simulation.accrue_time(Duration::from_millis(125));
             assert_eq!(state.advance(Duration::ZERO), 1);
             state.set_paused(true);
             Receipt::Debug(Ok(Reply::from(serde_json::Value::Null)))
