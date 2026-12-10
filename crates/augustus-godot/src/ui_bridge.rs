@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{
-    DiplomaticAction, DirtyDomains as D, GameDate, Money, WarRole, World, WorldChangeLog,
+    DiplomaticAction, DirtyDomains as D, GameDate, Money, MonthlyBudget, WarRole, World,
+    WorldChangeLog,
 };
 
 pub(crate) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 10] = [
@@ -162,8 +163,15 @@ impl SliceKind {
     fn domains(self) -> D {
         match self {
             Self::Clock => D::CLOCK,
-            Self::Finances => D::TREASURY,
-            Self::Economy => D::TREASURY | D::MODIFIERS,
+            Self::Finances | Self::Economy => {
+                D::TREASURY
+                    | D::MODIFIERS
+                    | D::DIPLOMACY
+                    | D::MILITARY
+                    | D::MANPOWER
+                    | D::MAP_CONTROL
+                    | D::PROVINCE_ECO
+            }
             Self::Politics => D::MONARCH_PWR | D::MODIFIERS,
             Self::Manpower => D::MANPOWER | D::MAP_CONTROL | D::PROVINCE_ECO,
             Self::DiplomacyCountry => D::DIPLOMACY | D::MILITARY | D::PROVINCE_ECO | D::MAP_CONTROL,
@@ -336,14 +344,20 @@ impl Subscription {
                 scope.country(view.player).is_some_and(|tag| {
                     change.countries.is_empty()
                         || change.countries.contains(tag)
-                        || (self.kind == SliceKind::Economy
+                        || (matches!(self.kind, SliceKind::Finances | SliceKind::Economy)
                             && view.world.is_some_and(|world| {
-                                change.countries.iter().any(|country| {
-                                    world
-                                        .diplomacy()
-                                        .subject(country)
-                                        .is_some_and(|tie| tie.overlord == tag)
-                                })
+                                // Other armies can change supply where this country reinforces.
+                                change.domains.intersects(D::MILITARY | D::MAP_CONTROL)
+                                    || change.countries.iter().any(|country| {
+                                        world
+                                            .diplomacy()
+                                            .subject(country)
+                                            .is_some_and(|tie| tie.overlord == tag)
+                                            || world
+                                                .diplomacy()
+                                                .subject(tag)
+                                                .is_some_and(|tie| tie.overlord == *country)
+                                    })
                             }))
                 })
             }
@@ -388,6 +402,8 @@ pub(crate) struct PatchBatch {
     revision: u64,
     patches: BTreeMap<String, Fields>,
     projected_slices: usize,
+    #[cfg(test)]
+    budget_forecasts: usize,
 }
 
 #[derive(Debug)]
@@ -595,6 +611,8 @@ impl UiSubscriptionEngine {
             ..PatchBatch::default()
         };
         let (country_index, province_index) = (&mut self.country_index, &mut self.province_index);
+        // Finance and Economy read the same immutable world for this poll.
+        let mut budgets = BTreeMap::new();
         self.pending.retain(|id| {
             let sub = self.subscriptions.get_mut(id).unwrap();
             let limited = !sub.force_full
@@ -618,7 +636,7 @@ impl UiSubscriptionEngine {
                 SliceKind::LedgerProvinces => {
                     virtual_page(view, sub.kind, &sub.query, province_index).into_fields()
                 }
-                _ => project(view, sub.kind, &sub.scope, &sub.query),
+                _ => project(view, sub.kind, &sub.scope, &sub.query, &mut budgets),
             };
             let mut patch = Fields::new();
             for (&key, value) in &fields {
@@ -642,6 +660,10 @@ impl UiSubscriptionEngine {
             batch.projected_slices += 1;
             false
         });
+        #[cfg(test)]
+        {
+            batch.budget_forecasts = budgets.len();
+        }
         self.total_projections += batch.projected_slices as u64;
         self.last_delivered = Some(self.revision);
         if since_rev == Some(self.revision) && batch.projected_slices == 0 {
@@ -676,7 +698,13 @@ impl UiSubscriptionEngine {
     }
 }
 
-fn project(view: &View<'_>, kind: SliceKind, scope: &SliceScope, query: &VirtualQuery) -> Fields {
+fn project<'a>(
+    view: &View<'a>,
+    kind: SliceKind,
+    scope: &SliceScope,
+    query: &VirtualQuery,
+    budgets: &mut BTreeMap<&'a str, MonthlyBudget>,
+) -> Fields {
     if kind == SliceKind::Clock {
         return Fields::from([
             ("date", Value::Text(view.date.to_string())),
@@ -703,7 +731,14 @@ fn project(view: &View<'_>, kind: SliceKind, scope: &SliceScope, query: &Virtual
         return Fields::new();
     };
     match kind {
-        SliceKind::Finances | SliceKind::Economy => finances(world, tag, view.date, kind),
+        SliceKind::Finances | SliceKind::Economy => {
+            let budget = budgets.entry(country.tag()).or_insert_with(|| {
+                world
+                    .forecast_country_monthly_budget(tag, view.date)
+                    .unwrap()
+            });
+            finances(world, tag, view.date, kind, budget)
+        }
         SliceKind::DiplomacyCountry => {
             diplomacy_country(world, tag, view.date, view.province_name, query)
         }
@@ -1197,9 +1232,14 @@ fn diplomacy_peace(
     fields
 }
 
-fn finances(world: &World, tag: &str, date: GameDate, kind: SliceKind) -> Fields {
+fn finances(
+    world: &World,
+    tag: &str,
+    date: GameDate,
+    kind: SliceKind,
+    budget: &MonthlyBudget,
+) -> Fields {
     let finances = &world.country(tag).unwrap().finances;
-    let budget = world.country_monthly_budget(tag).unwrap();
     let treasury = finances.treasury();
     let mut fields = Fields::from([
         ("treasury", money(treasury)),
@@ -1207,7 +1247,10 @@ fn finances(world: &World, tag: &str, date: GameDate, kind: SliceKind) -> Fields
         ("monthly_tax", money(budget.tax)),
         ("monthly_production", money(budget.production)),
         ("fort_maintenance", money(budget.fort_maintenance)),
-        ("army_maintenance", money(budget.army_maintenance)),
+        (
+            "army_maintenance",
+            money(budget.army_maintenance + budget.army_reinforcement),
+        ),
         ("loan_interest", money(budget.loan_interest)),
         ("loans_count", number(finances.loans().len() as i64)),
         (
@@ -1229,6 +1272,7 @@ fn finances(world: &World, tag: &str, date: GameDate, kind: SliceKind) -> Fields
                 "excess_army_maintenance",
                 money(budget.excess_army_maintenance),
             ),
+            ("army_reinforcement", money(budget.army_reinforcement)),
             ("vassal_income", money(budget.vassal_income)),
             ("vassal_fee", money(budget.vassal_fee)),
             ("total_income", money(budget.total_income())),
@@ -1881,6 +1925,7 @@ pub(crate) mod tests {
                 SliceKind::DiplomacyCountry,
                 &SliceScope::Player,
                 &query,
+                &mut BTreeMap::new(),
             );
             let Value::Rows(relations) = &fields["relations"] else {
                 panic!("missing relation rows")
@@ -1917,6 +1962,7 @@ pub(crate) mod tests {
             SliceKind::DiplomacyCountry,
             &SliceScope::Player,
             &query,
+            &mut BTreeMap::new(),
         );
         assert_eq!(fields["tag"], Value::from("AAA"));
         let Value::Rows(relations) = &fields["relations"] else {
@@ -1932,6 +1978,7 @@ pub(crate) mod tests {
                 summary_only: true,
                 ..query
             },
+            &mut BTreeMap::new(),
         );
         assert_eq!(overview["relations"], Value::Rows(Vec::new()));
 
@@ -1955,6 +2002,7 @@ pub(crate) mod tests {
                     war_id: Some(war_id),
                     ..Default::default()
                 },
+                &mut BTreeMap::new(),
             )
         };
         assert_eq!(peace(id)["war_id"], number(id));
@@ -1969,6 +2017,7 @@ pub(crate) mod tests {
                 offer: true,
                 ..Default::default()
             },
+            &mut BTreeMap::new(),
         );
         assert_eq!(summary["war_id"], number(id));
         assert_eq!(summary["offer"], Value::Bool(true));
@@ -2238,12 +2287,15 @@ pub(crate) mod tests {
             SliceKind::Economy,
             &SliceScope::Player,
             &VirtualQuery::default(),
+            &mut BTreeMap::new(),
         );
         assert_eq!(subject["tax_modifier_percent"], Value::from("10.0%"));
         assert_eq!(subject["production_modifier_percent"], Value::from("0.0%"));
         assert_eq!(subject["trade_modifier_percent"], Value::from("0.0%"));
         assert_eq!(subject["vassal_modifier_percent"], Value::from("0.0%"));
-        let budget = world.country_monthly_budget("AAA").unwrap();
+        let budget = world
+            .forecast_country_monthly_budget("AAA", date())
+            .unwrap();
         assert!(budget.vassal_fee > Money::ZERO);
         assert_eq!(subject["vassal_fee"], money(budget.vassal_fee));
         assert_eq!(subject["total_expense"], money(budget.vassal_fee));
@@ -2251,14 +2303,23 @@ pub(crate) mod tests {
         let mut engine = UiSubscriptionEngine::default();
         register(
             &mut engine,
-            scope,
+            scope.clone(),
             SliceKind::Economy,
             RefreshPolicy::Immediate,
         );
+        assert!(engine.subscribe_slice(
+            "topbar".into(),
+            scope,
+            SliceKind::Finances,
+            RefreshPolicy::Immediate,
+            VirtualQuery::default(),
+        ));
         let first = engine
             .poll_ui_patches(&view(&world), Some(0), 0, 0)
             .unwrap();
         let fields = &first.patches["panel"];
+        assert_eq!(first.projected_slices, 2);
+        assert_eq!(first.budget_forecasts, 1);
         assert_eq!(fields["production_modifier_percent"], Value::from("2.0%"));
         assert_eq!(fields["trade_modifier_percent"], Value::from("2.0%"));
         assert_eq!(fields["tariff_modifier_percent"], Value::from("0.0%"));
@@ -2267,6 +2328,10 @@ pub(crate) mod tests {
         assert_eq!(fields["vassal_tribute_percent"], Value::from("35.0%"));
         assert_eq!(fields["vassal_income"], subject["vassal_fee"]);
         assert_eq!(fields["total_income"], subject["vassal_fee"]);
+        assert_eq!(
+            first.patches["topbar"]["monthly_balance"],
+            fields["monthly_balance"]
+        );
 
         world
             .execute(
@@ -2281,10 +2346,17 @@ pub(crate) mod tests {
         let updated = engine
             .poll_ui_patches(&view(&world), Some(first.revision), 1, 1)
             .unwrap();
-        let new_budget = world.country_monthly_budget("BBB").unwrap();
+        let new_budget = world
+            .forecast_country_monthly_budget("BBB", date())
+            .unwrap();
+        assert_eq!(updated.budget_forecasts, 1);
         assert_eq!(
             updated.patches["panel"]["vassal_income"],
             money(new_budget.vassal_income)
+        );
+        assert_eq!(
+            updated.patches["topbar"]["monthly_balance"],
+            updated.patches["panel"]["monthly_balance"]
         );
     }
 
@@ -2312,6 +2384,7 @@ pub(crate) mod tests {
                 SliceKind::Economy,
                 &SliceScope::Player,
                 &VirtualQuery::default(),
+                &mut BTreeMap::new(),
             );
             assert_eq!(fields["can_declare_bankruptcy"], Value::Bool(expected));
         }
@@ -2338,7 +2411,7 @@ pub(crate) mod tests {
                 .projected_slices,
             0
         );
-        engine.observe(&view(&world), change(2, D::MANPOWER, "AAA"));
+        engine.observe(&view(&world), change(2, D::MONARCH_PWR, "AAA"));
         assert_eq!(
             engine
                 .poll_ui_patches(&view(&world), Some(1), 2, 2)

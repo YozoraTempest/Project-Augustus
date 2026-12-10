@@ -43,7 +43,7 @@ const LOAN_SHEET := {
 }
 const INCOME := {"monthly_tax": "INCOMETAX", "monthly_production": "INCOMEPROD", "vassal_income": "INCOMEVASSAL"}
 const EXPENSES := {"base_army_maintenance": "BASE_MAINTENANCE", "excess_army_maintenance": "ARMY_MAINTENANCE_OVERFORCE",
-	"naval_maintenance": "EXPENSEFM", "fort_maintenance": "EXPENSEFORTM", "loan_interest": "EXPENSEINTEREST", "vassal_fee": "EXPENSEDIPLOMATIC"}
+	"army_reinforcement": "MODIFIER_REINFORCE_COST", "naval_maintenance": "EXPENSEFM", "fort_maintenance": "EXPENSEFORTM", "loan_interest": "EXPENSEINTEREST", "vassal_fee": "EXPENSEDIPLOMATIC"}
 const LOAN_PANEL := "countryeconomyview_repayloan"
 
 var runtime: UiRuntime

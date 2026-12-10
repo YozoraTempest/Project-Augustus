@@ -48,6 +48,8 @@ var _buildings: Buildings
 var _tooltip: Tooltip
 var _war_hover: Control
 var _core_progress: TextureProgressBar
+var _coring_active := false
+var _occupation_caption := ""
 var _current: Dictionary
 var _military_level: Variant
 var _state_open := false
@@ -108,6 +110,7 @@ func open(root: String, runtime: UiRuntime) -> bool:
 	ui.open_spec(document, GameSession.ui_font_cache)
 	ui.show_window("provinceview")
 	view = ui.view
+	_present_occupation("")
 	# 原版将红光铺在按钮下面，由按钮遮住中间，只露出边缘。
 	var religion_glow := view.get_control("bad_religion_icon")
 	religion_glow.hide()
@@ -129,8 +132,9 @@ func open(root: String, runtime: UiRuntime) -> bool:
 	ui.get_parent().add_child(_tooltip)
 	_tooltip.setup(ui, directory, flags)
 	_core_progress = Buildings.attach_progress(view.get_control("mutually_progress"), ui.font_cache)
-	_core_progress.max_value = 1000
-	_core_progress.mouse_filter = Control.MOUSE_FILTER_PASS
+	if _core_progress != null:
+		_core_progress.max_value = 1000
+		_core_progress.mouse_filter = Control.MOUSE_FILTER_PASS
 	view.set_sprite_frame("mutually_progress_icon", 2)
 	mounted = true
 	return true
@@ -147,6 +151,10 @@ func _branch(spec: Dictionary) -> Dictionary:
 	node.children = children
 	if node.name in ["provincename", "capitalname"]:
 		node.kind = "text"
+	elif node.name == "occupied_by":
+		var source: String = node.style.text if node.style.text != null else ""
+		_occupation_caption = GameSession.assets.localisation_source(source)
+		if _occupation_caption.is_empty(): _occupation_caption = source
 	elif node.name == "building_canbuild":
 		# 原版把高亮声明为按钮；这里只绘制动效，不用按钮的按压和禁用着色。
 		node.kind = "icon"
@@ -154,6 +162,16 @@ func _branch(spec: Dictionary) -> Dictionary:
 		node.kind = "list"
 	elif str(node.source_type).to_lower() == "checkboxtype" and str(node.name).begins_with("build_"):
 		node.kind = "button"
+	if node.name == "province_window":
+		# 核心化和建筑工程共用原版进度条的位置；建筑分支保留同一组布局声明。
+		for child: Dictionary in children.duplicate():
+			if child.name != "progress_bar_window": continue
+			var construction := child.duplicate(true)
+			construction.name = "construction_progress_window"
+			for control: Dictionary in construction.children:
+				control.name = "construction_" + str(control.name)
+			children.insert(children.find(child) + 1, construction)
+			break
 	if node.name == "queue_window":
 		for child: Dictionary in children:
 			if child.name in ["demographics_header", "military_header", "trade_header"]:
@@ -178,6 +196,7 @@ func connect_controls(close: Callable) -> void:
 	_buildings = Buildings.new(ui, _tooltip)
 	_buildings.open_requested.connect(_open_building_picker)
 	_buildings.close_requested.connect(close_building_picker)
+	_buildings.refresh_requested.connect(_refresh_construction)
 	_buildings.construction_failed.connect(construction_failed.emit)
 	_connect("close_button", close)
 	var tips := {
@@ -220,6 +239,7 @@ func press_shortcut(code: Key) -> bool:
 	return false
 
 func begin_slide_out() -> void:
+	_buildings.dismiss_confirmation()
 	_war_hover = null
 	_tooltip.hide()
 	if _state_open: area_highlight_changed.emit(PackedInt64Array())
@@ -305,8 +325,7 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 	view.set_disabled("build_navy_button", foreign or not controlled)
 	for key in ["build_landunit_button","build_merc_button"]:
 		view.set_visible(key, not occupied)
-	for key in ["occupied_by", "transfer_occupation_button", "occupied_by_shield"]:
-		view.set_visible(key, occupied)
+	_present_occupation(str(p.controller_name) if occupied else "")
 	view.set_disabled("build_landunit_button", foreign or not controlled)
 	view.set_disabled("states_tab_button", not p.get("area_name"))
 	view.set_visible("abandon_core_button", not foreign and p.get("is_core", false))
@@ -376,22 +395,33 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 	_sites(p.get("great_projects", []))
 
 
+func _present_occupation(controller_name: String) -> void:
+	var occupied := not controller_name.is_empty()
+	view.set_text("occupied_by", _occupation_caption.replace("$WHO$", controller_name) if occupied else "")
+	for key in ["occupied_by", "transfer_occupation_button", "occupied_by_shield"]:
+		view.set_visible(key, occupied)
+
+
 func show_coring(completes: Variant, progress: Variant) -> void:
-	view.set_visible("progress_bar_window", completes != null)
-	if completes == null:
+	_coring_active = completes != null
+	view.set_visible("progress_bar_window", _coring_active)
+	_buildings.show_project(not _coring_active)
+	if completes == null or _core_progress == null:
 		return
 	_core_progress.value = float(progress)
 	var tip := str(GameSession.assets.localisation_source("TIME_UNTIL_CORE")).replace("$COUNTRY$", str(_current.owner_name)).replace("$DATE$", str(completes))
 	if _core_progress.get_meta("lobby_tip_text", "") != tip:
 		_tooltip.bind_tip(_core_progress, tip)
-		_tooltip.bind_tip(view.get_control("mutually_progress_icon"), tip)
+		var icon := view.get_control("mutually_progress_icon")
+		if icon != null: _tooltip.bind_tip(icon, tip)
 
 
 func _refresh_construction() -> void:
 	var data := {}
-	if _current.get("kind") == "land":
+	if not _current.is_empty() and _current.get("kind") == "land":
 		data = GameSession.backend.get_construction_info(province_id()) if _buildings.picker_visible() else GameSession.backend.get_construction_overview(province_id())
 	_buildings.present(_current, data, _current.get("owner") == GameSession.get_player_country())
+	_buildings.show_project(not _coring_active)
 
 
 func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String, reset: bool) -> void:
@@ -627,9 +657,11 @@ func _select_area_province(id: int) -> void:
 	province_requested.emit(id)
 
 func clear_selection() -> void:
+	_buildings.dismiss_confirmation()
 	close_state()
 	close_building_picker()
 	view.set_visible("bad_religion_icon", false)
+	_present_occupation("")
 	_current = {}
 	_area_data.clear()
 	_war_hover = null

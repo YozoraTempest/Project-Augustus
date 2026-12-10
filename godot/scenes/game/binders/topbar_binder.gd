@@ -12,17 +12,19 @@ const TOOLTIPS := {
 	"stability": {"id": "country.stability", "scope": "player"},
 }
 const BINDINGS := {
-	"treasury": {"aliases": ["text_gold"], "text": "finances.treasury", "tooltip_ref": TOOLTIPS.treasury},
+	"treasury": {"aliases": ["text_gold"], "text": {"path": "finances.treasury", "fmt": "compact_thousands"},
+		"tooltip_ref": TOOLTIPS.treasury},
 	"monthly_balance": {"aliases": ["text_monthly_balance"], "text": "finances.monthly_balance",
 		"tooltip_ref": {"id": "finance.balance", "scope": "player"},
 		"color": {"if_true": "finances.balance_negative", "true": "debt", "false": "positive"}},
 	"monthly_tax": {"text": "finances.monthly_tax"},
 	"army_maintenance": {"text": "finances.army_maintenance"},
 	"treasury_icon": {"aliases": ["icon_gold"], "tooltip_ref": TOOLTIPS.treasury,
-		"sprite_frame": {"frame_if": "finances.treasury_negative", "true": 2, "false": 1}},
+		"sprite_frame": {"frame_if": "finances.balance_negative", "true": 2, "false": 1}},
 	"monthly_balance_icon": {"sprite_frame": {"frame_if": "finances.balance_negative", "true": 2, "false": 1}},
-	"manpower": {"aliases": ["text_manpower"], "text": "manpower.available", "tooltip_ref": TOOLTIPS.manpower},
-	"sailors": {"aliases": ["text_sailors"], "text": "manpower.sailors"},
+	"manpower": {"aliases": ["text_manpower"], "text": {"path": "manpower.available", "fmt": "compact_thousands"},
+		"tooltip_ref": TOOLTIPS.manpower},
+	"sailors": {"aliases": ["text_sailors"], "text": {"path": "manpower.sailors", "fmt": "compact_thousands"}},
 	"admin_power": {"aliases": ["text_ADM"], "text": "politics.adm", "tooltip_ref": TOOLTIPS.adm},
 	"diplomatic_power": {"aliases": ["text_DIP"], "text": "politics.dip", "tooltip_ref": TOOLTIPS.dip},
 	"military_power": {"aliases": ["text_MIL"], "text": "politics.mil", "tooltip_ref": TOOLTIPS.mil},
@@ -42,8 +44,6 @@ const ICON_TOOLTIPS := {"icon_manpower": "manpower", "icon_ADM": "adm", "icon_DI
 	"icon_MIL": "mil", "icon_stability": "stability"}
 const AGES := {1400: "age_of_discovery", 1530: "age_of_reformation",
 	1620: "age_of_absolutism", 1710: "age_of_revolutions"}
-const ORIGINAL_COUNTS := {"text_gold": "finances.treasury", "text_manpower": "manpower.available",
-	"text_stability": "politics.stability"}
 const DIPLOMACY_SLICE := "diplomacy.country"
 const DIPLOMATS_TIP := {"id": "diplomacy.diplomats", "scope": "player"}
 const ALERTS := [
@@ -96,9 +96,8 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 		for slot: String in bindings.keys():
 			if view.get_control_any(_names(slot)) == null:
 				bindings.erase(slot)
-		for slot in ["treasury", "manpower", "stability"]:
-			if bindings.has(slot) and view.has_control(BINDINGS[slot].aliases[0]):
-				bindings[slot].erase("text")
+		if view.has_control("text_stability"):
+			bindings.stability.erase("text")
 		for icon: String in ICON_TOOLTIPS:
 			if view.has_control(icon):
 				bindings[icon] = {"tooltip_ref": TOOLTIPS[ICON_TOOLTIPS[icon]]}
@@ -137,11 +136,9 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 		context.watch("clock.date", _update_age)
 		_update_country(GameSession.get_player_country())
 		_update_age(GameSession.get_clock_state().get("date", ""))
-		for slot: String in ORIGINAL_COUNTS:
-			if view.has_control(slot):
-				var path: String = ORIGINAL_COUNTS[slot]
-				context.watch(path, _update_count.bind(slot))
-				_update_count(context.resolve(path), slot)
+		if view.has_control("text_stability"):
+			context.watch("politics.stability", _update_stability)
+			_update_stability(context.resolve("politics.stability"))
 		_setup_alerts(context)
 	_feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_error)
 
@@ -326,17 +323,8 @@ func _update_age(value: Variant) -> void:
 		view.set_sprite_frame("age_icon", index)
 
 
-func _update_count(value: Variant, slot: String) -> void:
-	var text := ""
-	if value != null:
-		match slot:
-			"text_gold": text = str(int(str(value).to_float()))
-			"text_stability": text = "%+d" % int(value)
-			"text_manpower":
-				text = str(value)
-				for offset in range(text.length() - 3, 0, -3):
-					text = text.insert(offset, ",")
-	view.set_text(slot, text)
+func _update_stability(value: Variant) -> void:
+	view.set_text("text_stability", "" if value == null else "%+d" % int(value))
 
 
 func _update_diplomats(value: Variant) -> void:

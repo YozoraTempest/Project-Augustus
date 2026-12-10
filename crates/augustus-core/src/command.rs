@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::events::{EventKind, EventSink, emit};
 use crate::{
-    ArmyOrganizationError, AutonomyAction, ConstructionError, DeclarationCost, DiplomacyError,
-    DiplomaticAction, EconomyError, GameDate, MovementError, PeaceError, PoliticsError,
-    RecruitmentError, UnitKind, WarActionError, WarError, World,
+    ArmyOrganizationError, AutonomyAction, ConstructionError, ConstructionRefund, DeclarationCost,
+    DiplomacyError, DiplomaticAction, EconomyError, GameDate, MovementError, PeaceError,
+    PoliticsError, RecruitmentError, UnitKind, WarActionError, WarError, World,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +52,13 @@ pub enum Command {
         country: String,
         fleet: u32,
         ships: Vec<u32>,
+    },
+    CancelConstruction {
+        country: String,
+        province: u32,
+        building: String,
+        order_id: u32,
+        expected_refund: ConstructionRefund,
     },
     StartRecruitment {
         country: String,
@@ -247,6 +254,7 @@ impl Command {
             | Self::MoveFleet { country, .. }
             | Self::MergeFleets { country, .. }
             | Self::SplitFleet { country, .. }
+            | Self::CancelConstruction { country, .. }
             | Self::StartRecruitment { country, .. }
             | Self::CancelRecruitment { country, .. }
             | Self::MoveArmy { country, .. }
@@ -482,6 +490,25 @@ impl World {
             } => {
                 let new_fleet_id = self.split_fleet(&country, fleet, ships)?;
                 Ok(CommandOutcome::FleetSplit { new_fleet_id })
+            }
+            Command::CancelConstruction {
+                country,
+                province,
+                building,
+                order_id,
+                expected_refund,
+            } => {
+                self.cancel_construction(
+                    &country,
+                    province,
+                    &building,
+                    order_id,
+                    expected_refund,
+                    date,
+                )?;
+                self.change_log
+                    .province(D::CONSTRUCTION | D::TREASURY, province, Some(&country));
+                Ok(CommandOutcome::Applied)
             }
             Command::StartRecruitment {
                 country,

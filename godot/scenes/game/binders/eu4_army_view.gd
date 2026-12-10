@@ -517,7 +517,7 @@ func _paint_card(card: Control, army: Dictionary, morale: Array[TextureProgressB
 		var icon := _view.get_control_in(card, item[0])
 		icon.mouse_filter = Control.MOUSE_FILTER_PASS
 		icon.tooltip_text = _loc(item[1])
-	_paint_morale(morale, army.morale_ratio, army.morale_tooltip)
+	_paint_morale(morale, army.morale_ratio, army.get("morale_reduced_maintenance", false), army.morale_tooltip)
 	for kind in KINDS.size():
 		var total := 0
 		for entry: Dictionary in army.composition:
@@ -571,10 +571,10 @@ func _add_morale(card: Control) -> Array[TextureProgressBar]:
 	return bars
 
 
-func _paint_morale(bars: Array[TextureProgressBar], ratio: float, tooltip: String) -> void:
+func _paint_morale(bars: Array[TextureProgressBar], ratio: float, yellow: bool, tooltip: String) -> void:
 	for index in bars.size():
 		var bar := bars[index]
-		bar.visible = index == int(ratio < 0.5)
+		bar.visible = index == int(yellow)
 		bar.value = ratio
 		bar.tooltip_text = tooltip
 
@@ -785,7 +785,8 @@ func _present_draft() -> void:
 		for index in range(1, 4):
 			_view.set_text_in_any(card, ["unit%d_count" % index], _number(draft.strengths[index - 1]))
 		_view.get_control_in(card, "no_leader_glow_button").visible = not empty
-		_paint_morale(morale, 0.0 if empty else army.morale_ratio, "" if empty else str(army.morale_tooltip))
+		_paint_morale(morale, 0.0 if empty else army.morale_ratio,
+			not empty and army.get("morale_reduced_maintenance", false), "" if empty else str(army.morale_tooltip))
 		var select_button := _view.get_control_in(card, "select_army_button") as Button
 		select_button.text = GameSession.assets.localise_eu4("SELECT")
 		select_button.tooltip_text = GameSession.assets.localise_eu4("SELECT_THIS_UNIT")

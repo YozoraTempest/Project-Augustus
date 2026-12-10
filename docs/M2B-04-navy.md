@@ -15,4 +15,4 @@
 
 - `cargo test -p augustus-core --locked naval::tests` 覆盖四类舰、队列、海路、拒绝分支、水手、金币维护、编组、AI、旧 v4 以及续算。
 - 设置 `AUGUSTUS_EU4_DIR` 后运行 `cargo test -p augustus-eu4 --release --locked --test naval`，用实际 1444 法国原版内容下单并完工。
-- Godot 的 `headless_smoke.gd` 包含 B04 测试。无 EU4 GUI 时使用合成港口和备用界面。设置 `AUGUSTUS_TEST_EU4_DIR` 后同一测试加载原版舰船构建声明，移动测试模板的造舰槽，点击移开前和移开后的位置，检查权威造舰回执及港口舰队地图点击，再实际航行到海区并返港。
+- CI 独立运行 Godot 的 `m2b_naval_headless.gd`。无 EU4 GUI 时使用合成港口和备用界面。设置 `AUGUSTUS_TEST_EU4_DIR` 后同一测试加载原版舰船构建声明，移动测试模板的造舰槽，点击移开前和移开后的位置，检查权威造舰回执及港口舰队地图点击，再实际航行到海区并返港。

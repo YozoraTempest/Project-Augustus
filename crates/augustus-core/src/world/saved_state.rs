@@ -260,6 +260,7 @@ impl World {
                     || restored.country(&project.country).is_none()
                     || !restored.buildings.contains_key(&project.building)
                     || province.buildings.contains(&project.building)
+                    || project.paid_cost < Money::ZERO
                     || project.started_on > date
                     || project.completes_on <= date
                 {

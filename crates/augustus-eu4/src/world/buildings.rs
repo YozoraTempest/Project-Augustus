@@ -28,7 +28,7 @@ struct PendingBuilding {
 
 pub(super) fn load(
     content: &ContentRoot,
-    slot_bonuses: &mut BTreeMap<String, Money>,
+    rules: &mut ConstructionRules,
 ) -> Result<BTreeMap<String, BuildingDefinition>, Error> {
     let files = match content.text_files("common/buildings") {
         Ok(files) => files,
@@ -55,6 +55,7 @@ pub(super) fn load(
             let mut local_regiment_cost = Money::ZERO;
             let mut regiment_recruit_speed = Money::ZERO;
             let mut fort_level = 0;
+            let mut effects = BTreeMap::new();
             let mut replaces = None;
             let mut manufactory = false;
             let mut slots = Money::ZERO;
@@ -101,7 +102,11 @@ pub(super) fn load(
                             .map_err(|error| Error::invalid(&file.path, error.to_string()))?
                             .fields()
                         {
-                            match key.read_str().as_ref() {
+                            let key = key.read_str();
+                            if let Ok(decimal) = decimal(&value, &file) {
+                                effects.insert(key.to_string(), decimal);
+                            }
+                            match key.as_ref() {
                                 "local_production_efficiency" => {
                                     script::equal(&file, operator, "local_production_efficiency")?;
                                     local_production_efficiency = decimal(&value, &file)?;
@@ -137,6 +142,7 @@ pub(super) fn load(
                     _ => (),
                 }
             }
+            rules.building_effects.insert(id.clone(), effects);
             let definition = PendingBuilding {
                 cost,
                 months,
@@ -170,7 +176,7 @@ pub(super) fn load(
         .into_iter()
         .map(|(id, pending)| {
             if pending.slots != Money::ZERO {
-                slot_bonuses.insert(id.clone(), pending.slots);
+                rules.building_slots.insert(id.clone(), pending.slots);
             }
             let cost = pending
                 .cost

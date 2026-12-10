@@ -20,6 +20,7 @@ var shield: Texture2D
 var caption := ""
 var relation := 2
 var morale := 1.
+var morale_yellow := false
 var tag := ""
 var stack_count := 1
 var stack_selected := false
@@ -239,15 +240,17 @@ func _update_display() -> void:
 	var number := short_strength(strength)
 	var tint := _relation(army)
 	var ratio := clampf(weighted_morale/float(maxi(strength,1)),0.,1.)
+	var yellow: bool = army.get("morale_reduced_maintenance", false)
 	var count := _members.size() if _siege.is_empty() else _members.filter(func(member: Dictionary) -> bool: return member.country==army.country).size()
 	var fitting := card_bounds(art, count, not _siege.is_empty(), false).size
-	if tag != army.country or caption != number or relation != tint or morale != ratio or stack_count!=count or stack_selected!=selected or size!=fitting:
+	if tag != army.country or caption != number or relation != tint or morale != ratio or morale_yellow != yellow or stack_count!=count or stack_selected!=selected or size!=fitting:
 		if tag != army.country:
 			tag = army.country
 			shield = _flag(art.get("unit", {}).get("holder_shield", {}), tag)
 		caption = number
 		relation = tint
 		morale = ratio
+		morale_yellow = yellow
 		stack_count = count
 		stack_selected = selected
 		size = fitting
@@ -323,8 +326,8 @@ func _draw_unit_layer(key: String, layer: Dictionary) -> void:
 		"holder_shield":
 			_draw_picture(shield, layer.size)
 		"unit_panel_moral_bar", "unit_panel_moral_bar_yellow":
-			if (key.ends_with("_yellow")) == (morale >= 0.25 and morale < 0.5):
-				_draw_meter(layer, morale, morale < 0.25)
+			if key.ends_with("_yellow") == morale_yellow:
+				_draw_meter(layer, morale)
 		"siege_progress_bar":
 			_draw_meter(layer, float(_siege.siege_phase))
 		"siege_progress":
@@ -371,9 +374,9 @@ func _draw_frame(layer: Dictionary, index: int) -> void:
 	draw_texture_rect_region(sheet, Rect2(Vector2.ZERO, layer.size), Rect2(Vector2(dim.x * frame, 0), dim))
 
 
-func _draw_meter(layer: Dictionary, ratio: float, low := false) -> void:
+func _draw_meter(layer: Dictionary, ratio: float) -> void:
 	var split := clampf(ratio, 0., 1.)
-	for range_ in [[layer.empty if low else layer.texture, 0., split], [layer.empty, split, 1.]]:
+	for range_ in [[layer.texture, 0., split], [layer.empty, split, 1.]]:
 		var texture: Texture2D = range_[0]
 		var start: float = range_[1]
 		var length: float = range_[2] - start
@@ -381,8 +384,7 @@ func _draw_meter(layer: Dictionary, ratio: float, low := false) -> void:
 		var source := texture.get_size()
 		draw_texture_rect_region(texture,
 			Rect2(Vector2(layer.size.x * start, 0), layer.size * Vector2(length, 1)),
-			Rect2(Vector2(source.x * start, 0), source * Vector2(length, 1)),
-			Color(.4,.4,.4) if low and start == split else Color.WHITE)
+			Rect2(Vector2(source.x * start, 0), source * Vector2(length, 1)))
 
 
 func _draw_label(layer: Dictionary, value: String) -> void:

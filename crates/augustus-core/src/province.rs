@@ -28,6 +28,9 @@ pub struct Province {
     pub development: Development,
     pub buildings: BTreeSet<String>,
     pub construction: Option<Construction>,
+    /// 本省最后一次开工的编号。工程完工或取消时保留，避免旧确认指向新工程。
+    #[serde(default)]
+    pub construction_order_id: u32,
     #[serde(default)]
     pub cores: BTreeSet<String>,
     #[serde(default)]
@@ -130,6 +133,7 @@ impl Province {
             development: Development::default(),
             buildings: BTreeSet::new(),
             construction: None,
+            construction_order_id: 0,
             cores: BTreeSet::new(),
             coring: None,
             local_autonomy_milli: 0,

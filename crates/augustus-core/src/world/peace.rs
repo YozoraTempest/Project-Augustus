@@ -1754,6 +1754,7 @@ mod tests {
         world.provinces.get_mut(&2).unwrap().construction = Some(Construction {
             building: "temple".to_owned(),
             country: "BBB".to_owned(),
+            paid_cost: Money::from(100),
             started_on: date,
             completes_on: date.checked_add_months(12).unwrap(),
         });

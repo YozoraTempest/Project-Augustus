@@ -511,7 +511,7 @@ func _apply() -> void:
 	var error := AppSettings.save_and_apply(WINDOW_MODES[_mode_index], _vsync.button_pressed, resolution, levels, _draft_gui_scale)
 	_error.text = ""
 	if error == OK:
-		_fit()
+		queue_free()
 	elif _gui != null:
 		_error.text = _loc("SM_WP", "Could not save settings.") + "\n" + error_string(error)
 	else:

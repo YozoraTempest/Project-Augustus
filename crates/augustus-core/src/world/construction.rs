@@ -5,9 +5,9 @@ use crate::DirtyDomains as D;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    BuildingDefinition, Construction, ConstructionError, ConstructionQuote, ConstructionRules,
-    GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierScope, ModifierSource,
-    ModifierValue, Money, Province, ProvinceKind,
+    BuildingDefinition, Construction, ConstructionError, ConstructionQuote, ConstructionRefund,
+    ConstructionRules, GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry,
+    ModifierScope, ModifierSource, ModifierValue, Money, Province, ProvinceKind,
 };
 
 use crate::events::{EventKind, EventSink, emit};
@@ -236,6 +236,9 @@ impl World {
         if province.construction.is_some() {
             return Err(ConstructionError::AlreadyConstructing);
         }
+        if province.construction_order_id == u32::MAX {
+            return Err(ConstructionError::OrderIdsExhausted);
+        }
         if completed.buildings.len() > province.buildings.len()
             && completed.buildings.len() > self.building_slot_capacity(id, &completed)
         {
@@ -273,13 +276,88 @@ impl World {
             .expect("core_text")
             .finances
             .spend(quote.cost);
-        self.provinces.get_mut(&id).expect("core_text").construction = Some(Construction {
+        let province = self.provinces.get_mut(&id).expect("core_text");
+        province.construction_order_id += 1;
+        province.construction = Some(Construction {
             building: building.to_owned(),
             country: country.to_owned(),
+            paid_cost: quote.cost,
             started_on: date,
             completes_on: quote.completes_on,
         });
         Ok(())
+    }
+
+    /// 返回国家 `country` 在日期 `date` 取消省份 `id` 的指定工程时，应退的比例和金币。
+    pub fn quote_cancel_construction(
+        &self,
+        country: &str,
+        id: u32,
+        building: &str,
+        date: GameDate,
+    ) -> Result<ConstructionRefund, ConstructionError> {
+        self.country(country)
+            .ok_or(ConstructionError::UnknownCountry)?;
+        let project = self
+            .province(id)
+            .filter(|province| {
+                self.active_provinces.contains(&id) && province.kind == ProvinceKind::Land
+            })
+            .and_then(|province| province.construction.as_ref())
+            .filter(|project| {
+                project.building == building
+                    && (project.started_on..project.completes_on).contains(&date)
+            })
+            .ok_or(ConstructionError::NoMatchingConstruction)?;
+        if project.country != country {
+            return Err(ConstructionError::NotPlayerConstruction);
+        }
+        let progress = Money::new(i64::from(project.progress(date).progress_permille), 3);
+        // 原版按向下取整的千分比比较 NMilitary.REGAIN_COST_BEFORE_PROGRESS。
+        let refund = if progress > self.military_rules.recruitment_full_refund_progress {
+            ConstructionRefund {
+                permille: 500,
+                money: (project.paid_cost / Money::TWO).trunc_with_scale(3),
+            }
+        } else {
+            ConstructionRefund {
+                permille: 1_000,
+                money: project.paid_cost,
+            }
+        };
+        Ok(refund)
+    }
+
+    /// 取消省份 `id` 的指定未完订单；只有日期 `date` 的实际退款和已确认的报价一致时才返还金币。
+    pub fn cancel_construction(
+        &mut self,
+        country: &str,
+        id: u32,
+        building: &str,
+        order_id: u32,
+        expected_refund: ConstructionRefund,
+        date: GameDate,
+    ) -> Result<(), ConstructionError> {
+        let refund = self.quote_cancel_construction(country, id, building, date)?;
+        let province = self.provinces.get_mut(&id).expect("quoted province");
+        if province.construction_order_id != order_id {
+            return Err(ConstructionError::NoMatchingConstruction);
+        }
+        if refund != expected_refund {
+            return Err(ConstructionError::RefundChanged);
+        }
+        province.construction = None;
+        self.countries
+            .get_mut(country)
+            .expect("quoted country")
+            .finances
+            .refund(refund.money);
+        Ok(())
+    }
+
+    /// 返回建筑脚本中声明的省份修正，用于建造报价展示。
+    pub fn construction_effects(&self, building: &str) -> Option<&BTreeMap<String, Money>> {
+        self.construction_rules.building_effects.get(building)
     }
 
     /// 已付款的建设不因失去控制而取消或退款，仍按完工日建成。
@@ -341,4 +419,158 @@ pub(super) fn remove_obsolete(
         }
     }
     province.buildings.retain(|id| !obsolete.contains(id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Command, CommandError, Country, Development, SavedGame, Simulation};
+
+    #[test]
+    fn construction_cancel_refunds_paid_cost_at_the_scripted_progress_boundary() {
+        let started_on = GameDate::new(1445, 1, 1).unwrap();
+        let paid = Money::new(100_001, 3);
+        let mut country = Country::new("AAA");
+        country.finances.refund(paid);
+        let mut province = Province::new(ProvinceKind::Land);
+        province.owner = Some("AAA".into());
+        province.controller = province.owner.clone();
+        province.development = Development {
+            tax: Some(1),
+            production: Some(1),
+            manpower: Some(1),
+        };
+        let content = |cost| {
+            let mut rules = crate::save::codec_tests::rules();
+            rules.recruitment_full_refund_progress = Money::new(1, 1);
+            World::new(
+                [country.clone(), Country::new("BBB")],
+                BTreeMap::from([(1, province.clone())]),
+                [1],
+                [BuildingDefinition {
+                    id: "castle".into(),
+                    cost,
+                    months: 30,
+                    tax_modifier: Money::ZERO,
+                    local_production_efficiency: Money::ZERO,
+                    land_forcelimit: Money::ZERO,
+                    local_regiment_cost: Money::ZERO,
+                    regiment_recruit_speed: Money::ZERO,
+                    fort_level: 0,
+                    replaces: None,
+                    constructible: true,
+                }],
+                rules,
+                [],
+            )
+            .unwrap()
+        };
+        let mut world = content(paid);
+        world
+            .start_construction("AAA", 1, "castle", started_on)
+            .unwrap();
+        let mut same_day = world.clone();
+        let saved = SavedGame::capture(&world, &Simulation::new(started_on), "AAA");
+        let saved: SavedGame =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let mut world = saved.restore(&content(Money::from(999))).unwrap().world;
+        let project = world.province(1).unwrap().construction.as_ref().unwrap();
+        let completes_on = project.completes_on;
+        assert_eq!(project.paid_cost, paid);
+        assert_eq!(
+            world.country("AAA").unwrap().finances.treasury(),
+            Money::ZERO
+        );
+        assert_eq!(
+            project.progress(started_on.add_days(92)).progress_permille,
+            100
+        );
+
+        let full = ConstructionRefund {
+            permille: 1_000,
+            money: paid,
+        };
+        let half = ConstructionRefund {
+            permille: 500,
+            money: Money::from(50),
+        };
+        for (date, expected) in [
+            (started_on, full),
+            (started_on.add_days(92), full),
+            (started_on.add_days(93), half),
+            (completes_on.add_days(-1), half),
+        ] {
+            assert_eq!(
+                world.quote_cancel_construction("AAA", 1, "castle", date),
+                Ok(expected)
+            );
+        }
+        assert_eq!(
+            world.quote_cancel_construction("AAA", 1, "castle", completes_on),
+            Err(ConstructionError::NoMatchingConstruction)
+        );
+        let date = started_on.add_days(93);
+        let order_id = world.province(1).unwrap().construction_order_id;
+        let cancel = |country: &str, building: &str, order_id, expected_refund| {
+            Command::CancelConstruction {
+                country: country.into(),
+                province: 1,
+                building: building.into(),
+                order_id,
+                expected_refund,
+            }
+        };
+        let old_quote = serde_json::to_vec(&cancel("AAA", "castle", order_id, full)).unwrap();
+        let old_quote: Command = serde_json::from_slice(&old_quote).unwrap();
+        for (command, error) in [
+            (
+                cancel("BBB", "castle", order_id, half),
+                ConstructionError::NotPlayerConstruction,
+            ),
+            (
+                cancel("AAA", "temple", order_id, half),
+                ConstructionError::NoMatchingConstruction,
+            ),
+            (old_quote.clone(), ConstructionError::RefundChanged),
+        ] {
+            assert_eq!(
+                world.execute(command, date),
+                Err(CommandError::Construction(error))
+            );
+        }
+        assert_eq!(
+            world.country("AAA").unwrap().finances.treasury(),
+            Money::ZERO
+        );
+        assert!(world.province(1).unwrap().construction.is_some());
+        world
+            .execute(cancel("AAA", "castle", order_id, half), date)
+            .unwrap();
+        assert!(world.province(1).unwrap().construction.is_none());
+        assert_eq!(
+            world.execute(cancel("AAA", "castle", order_id, half), date),
+            Err(CommandError::Construction(
+                ConstructionError::NoMatchingConstruction
+            ))
+        );
+        assert_eq!(
+            world.country("AAA").unwrap().finances.treasury(),
+            half.money
+        );
+        assert_eq!(
+            world.country("BBB").unwrap().finances.treasury(),
+            Money::ZERO
+        );
+        same_day.execute(old_quote.clone(), started_on).unwrap();
+        same_day
+            .start_construction("AAA", 1, "castle", started_on)
+            .unwrap();
+        assert_eq!(
+            same_day.execute(old_quote, started_on),
+            Err(CommandError::Construction(
+                ConstructionError::NoMatchingConstruction
+            ))
+        );
+        assert!(same_day.province(1).unwrap().construction.is_some());
+    }
 }

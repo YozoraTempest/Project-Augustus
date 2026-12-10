@@ -27,8 +27,17 @@ func run(tree: SceneTree) -> Array[String]:
 		error = _session.start_simulation_runtime(_tree.paused)
 		_expect(error.is_empty(), "live binder runtime starts: %s" % error)
 		if error.is_empty():
+			# Direct session setup bypasses the game's button feedback setup.
+			_game.ui_feedback.use_directory(ProjectSettings.globalize_path(WORLD), _game.assets)
 			await _check_binders("")
 			await _check_binders(ProjectSettings.globalize_path(PARTIAL_MOD))
+			if not installed.is_empty():
+				var topbar := TopbarBinder.new()
+				_tree.root.add_child(topbar)
+				topbar.setup(installed)
+				_check_topbar_counts(topbar, "text_gold", "text_manpower")
+				_check_topbar_gold_trend(topbar)
+				topbar.free()
 			await _check_original_economy()
 		_session.return_to_opening()
 	return _failures
@@ -162,11 +171,11 @@ func _check_binders(directory: String) -> void:
 			and not province.view.diagnostics.missing_controls().has("provinceview"),
 			"alternate Mod window names do not report missing windows")
 	var treasury_name := "treasury" if native else "text_gold"
-	_expect(_text(topbar.view, treasury_name) == _session.get_country_finances("FRA").treasury,
+	var treasury: String = _session.get_country_finances("FRA").treasury
+	_expect(_text(topbar.view, treasury_name) == str(roundi(treasury.to_float())),
 		label + " topbar receives treasury patches")
-	_expect(topbar.view.get_control(treasury_name).get_meta("ui_tooltip_ref").tooltip_id == "finance.treasury",
-		label + " topbar treasury binds a structured tooltip")
-	_expect(_text(topbar.view, "manpower") == str(_session.get_country_manpower("FRA").available),
+	var manpower: int = _session.get_country_manpower("FRA").available
+	_expect(_text(topbar.view, "manpower") == "%dk" % roundi(manpower / 1000.0),
 		label + " topbar receives manpower patches")
 	(topbar.view.get_control("open_economy") as BaseButton).pressed.emit()
 	_expect(not economy.visible, label + " topbar action toggles economy visibility")
@@ -201,6 +210,14 @@ func _check_binders(directory: String) -> void:
 	await _wait_until(func() -> bool: return _session.get_country_economy_info("FRA").army_maintenance_permille == maintenance)
 	_expect(_session.get_country_economy_info("FRA").army_maintenance_permille == maintenance,
 		label + " slider dispatches integer permille")
+	var expenses := economy.view.get_control("expense_rows").get_node("Items")
+	var reinforcement_label: String = _game.assets.localise_eu4("MODIFIER_REINFORCE_COST")
+	economy._context.apply_patch("economy", {"army_reinforcement": "1.23"})
+	_expect(expenses.get_children().any(func(row: Control) -> bool:
+		var caption := economy.view.get_control_in(row, "name") as RichTextLabel
+		var amount := economy.view.get_control_in(row, "value") as RichTextLabel
+		return caption.get_parsed_text() == reinforcement_label and amount.get_parsed_text() == "1.23"),
+		label + " reinforcement forecast renders its own expense in the native ledger")
 	var host := economy.view.get_control("loans_list").get_node("Items")
 	if host.get_child_count() == 0:
 		(economy.view.get_control("take_loan") as Button).pressed.emit()
@@ -208,10 +225,12 @@ func _check_binders(directory: String) -> void:
 	var old_row := host.get_child(0) as Control if host.get_child_count() > 0 else null
 	_expect(old_row != null, label + " loan action produces a row")
 	if old_row != null:
+		var old_id: int = (old_row.get_meta("loan_context") as UiDataContext).resolve("loan.loan_id")
 		var repay := economy.view.get_control_in(old_row, "repay") as Button
 		repay.pressed.emit()
 		await _wait_until(func() -> bool: return host.get_child_count() == 0)
-		_expect(host.get_child_count() == 0, label + " repayment removes the loan row")
+		_expect(host.get_child_count() == 0 and _text(economy.view, "command_error").is_empty(),
+			label + " a single repayment removes the loan row without an error")
 		(economy.view.get_control("take_loan") as Button).pressed.emit()
 		await _wait_until(func() -> bool: return host.get_child_count() > 0)
 		var gameplay_handlers := 0
@@ -221,19 +240,69 @@ func _check_binders(directory: String) -> void:
 				sound_handlers += 1
 			else:
 				gameplay_handlers += 1
-		_expect(host.get_child_count() == 1 and host.get_child(0) == old_row and gameplay_handlers == 1 and sound_handlers == 1,
+		_expect(host.get_child_count() == 1 and host.get_child(0) == old_row and gameplay_handlers == 1 and sound_handlers == 1
+			and old_row.has_meta("loan_context") and old_row.get_meta("loan_context").resolve("loan.loan_id") != old_id,
 			label + " loan row reuse connects exactly one action to the new loan")
+		var errors: Array[Array] = []
+		var on_error := func(channel: String, code: String, message: String) -> void:
+			if channel == "economy":
+				errors.append([code, message])
+		_game.ui_feedback_bus.feedback_emitted.connect(on_error)
 		repay.pressed.emit()
 		repay.pressed.emit()
-		await _wait_until(func() -> bool: return not _text(economy.view, "command_error").is_empty())
-		_expect(not _text(economy.view, "command_error").is_empty(), label + " failed repayment reaches the feedback label")
+		await _wait_until(func() -> bool: return host.get_child_count() == 0 and not errors.is_empty())
+		_game.ui_feedback_bus.feedback_emitted.disconnect(on_error)
+		var error_text := _text(economy.view, "command_error")
+		_expect(host.get_child_count() == 0 and not error_text.is_empty() and errors == [["economy.unknown_loan", error_text]],
+			label + " one failed repayment remains visible after the loan row is recycled")
 	if not native:
 		for pair in [[topbar.view, "manpower"], [speed.view, "pause"], [province.view, "start_coring"], [economy.view, "pay_button"]]:
 			_expect(pair[0].diagnostics.missing_controls().has(pair[1]), "partial Mod records missing %s" % pair[1])
 			pair[0].diagnostics.missing_control(pair[1])
 			_expect(pair[0].diagnostics.missing_controls().count(pair[1]) == 1, "partial Mod deduplicates missing %s" % pair[1])
+	_check_topbar_counts(topbar, treasury_name, "manpower")
 	parent.free()
 	_expect(Node.get_orphan_node_ids().size() == orphans, label + " binders release all controls and pooled nodes")
+
+
+func _check_topbar_counts(topbar: TopbarBinder, gold: String, manpower: String) -> void:
+	var context := topbar.runtime._context
+	for sample in [["5000.000", 5000, "5k"], ["999.499", 999, "999"],
+			["999.500", 1000, "1k"], ["1499.999", 1499, "1k"],
+			["1500.000", 1500, "2k"], ["-1500.000", -1500, "-2k"], ["-0.499", 0, "0"]]:
+		context.apply_patch("finances", {"treasury": sample[0]})
+		context.apply_patch("manpower", {"available": sample[1]})
+		_expect(_text(topbar.view, gold) == sample[2] and _text(topbar.view, manpower) == sample[2],
+			"topbar %s abbreviates treasury %s and manpower %d" % [gold, sample[0], sample[1]])
+	for pair in [[gold, "finance.treasury"], [manpower, "country.manpower"]]:
+		var reference: Dictionary = topbar.view.get_control(pair[0]).get_meta("ui_tooltip_ref", {})
+		_expect(reference.get("tooltip_id") == pair[1] and reference.get("scope_args") == {"scope": "player"},
+			"topbar %s still binds its exact player tooltip" % pair[0])
+
+
+func _check_topbar_gold_trend(topbar: TopbarBinder) -> void:
+	var icon := topbar.view.get_control("icon_gold") as TextureRect
+	_expect(icon != null and icon.get_meta("eu4_sprite", "") == "GFX_icon_gold_strip",
+		"installed topbar uses the original two-frame gold sprite")
+	if icon == null:
+		return
+	var sheet := icon.get_meta("eu4_sprite_sheet", null) as Texture2D
+	_expect(sheet != null and icon.get_meta("eu4_sprite_frames", 0) == 2,
+		"installed gold sprite has a loaded two-frame texture")
+	if sheet == null:
+		return
+	var frame_size := Vector2(sheet.get_width() / 2.0, sheet.get_height())
+	var context := topbar.runtime._context
+	for sample in [[5000, "-1.000", 1], [-1500, "+1.000", 0], [-1500, "+0.000", 0]]:
+		context.apply_patch("finances", {"treasury": "%.3f" % sample[0], "treasury_negative": sample[0] < 0,
+			"monthly_balance": sample[1], "balance_negative": sample[1].to_float() < 0})
+		var frame := icon.texture as AtlasTexture
+		_expect(frame != null and frame.atlas == sheet
+			and frame.region == Rect2(Vector2(sample[2] * frame_size.x, 0), frame_size),
+			"gold sprite follows the monthly balance %s with treasury %d" % [sample[1], sample[0]])
+	var reference: Dictionary = icon.get_meta("ui_tooltip_ref", {})
+	_expect(reference.get("tooltip_id") == "finance.treasury" and reference.get("scope_args") == {"scope": "player"},
+		"gold sprite still binds the player treasury tooltip")
 
 
 func _check_original_economy() -> void:

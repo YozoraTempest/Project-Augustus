@@ -36,6 +36,8 @@ func _run() -> void:
 	_failures.append_array(await load("res://tests/m2a_diplomacy_smoke.gd").new().run(self))
 	_failures.append_array(await load("res://tests/m2b_fort_zone_smoke.gd").new().run(self))
 	_check_reorganization_rows()
+	await _check_text_scroll_fit()
+	await _check_settings_apply()
 	if _failures.is_empty():
 		print("[HEADLESS_SMOKE] PASS")
 		quit(0)
@@ -44,6 +46,60 @@ func _run() -> void:
 	for failure in _failures:
 		print("[HEADLESS_SMOKE] %s" % failure)
 	quit(1)
+
+
+func _check_text_scroll_fit() -> void:
+	var label := RichTextLabel.new()
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	root.add_child(label)
+	UiScrollbar.watch_text_viewport(label)
+	var sample := "A sentence that fits at the full width."
+	var face := label.get_theme_font_size("normal_font_size")
+	var font := label.get_theme_font("normal_font")
+	var fit_width := ceilf(font.get_string_size(sample, HORIZONTAL_ALIGNMENT_LEFT, -1, face).x) + 1.0
+	var bar := label.get_v_scroll_bar()
+	label.text = sample
+	label.size = Vector2(fit_width - bar.get_combined_minimum_size().x, ceilf(font.get_height(face)))
+	await process_frame
+	_expect(bar.is_visible_in_tree(), "a narrow text viewport wraps and scrolls")
+	label.size.x = fit_width
+	await process_frame
+	_expect(not bar.is_visible_in_tree() and label.get_line_count() == 1,
+		"an open text scrollbar gives back its width when the text fits without it")
+	label.text = sample + "\n" + sample
+	await process_frame
+	_expect(bar.is_visible_in_tree(), "replacing text with overflowing text restores the scrollbar")
+	label.text = sample
+	await process_frame
+	_expect(not bar.is_visible_in_tree(), "replacing overflowing text with fitting text hides the scrollbar")
+	label.free()
+
+
+func _check_settings_apply() -> void:
+	var settings := root.get_node("AppSettings")
+	var game := root.get_node("GameSession")
+	var config_path: String = settings.config_path
+	var scratch := ProjectSettings.globalize_path("res://").path_join("../target/tmp").simplify_path()
+	var path := scratch.path_join("settings-apply-%d.cfg" % OS.get_process_id())
+	_expect(DirAccess.make_dir_recursive_absolute(scratch) == OK, "settings smoke can create its scratch directory")
+	settings.config_path = path
+	# The stock layout is exercised separately with installed EU4 assets.
+	game.game_directory = ProjectSettings.globalize_path("res://tests/fixtures/m15_world")
+	var dialog: Node = load(AUXILIARY_SCENES.settings_dialog).instantiate()
+	root.add_child(dialog)
+	paused = false
+	dialog.popup_centered()
+	_expect(paused and dialog._gui == null, "native settings open and pause the game")
+	dialog._vsync.button_pressed = false
+	dialog._draft_gui_scale = 1.2
+	dialog._apply()
+	await process_frame
+	var config := ConfigFile.new()
+	_expect(not is_instance_valid(dialog) and not paused and config.load(path) == OK
+		and not config.get_value("display", "vsync", true) and is_equal_approx(config.get_value("display", "gui_scale", 0.0), 1.2),
+		"applying native settings saves the draft, closes the dialog and restores pause")
+	DirAccess.remove_absolute(path)
+	settings.config_path = config_path
 
 
 func _check_reorganization_rows() -> void:

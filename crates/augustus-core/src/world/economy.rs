@@ -191,6 +191,44 @@ impl World {
     pub fn country_monthly_budget(&self, tag: &str) -> Option<MonthlyBudget> {
         self.country(tag)?;
         let mut budget = self.country_annual_budget(tag).monthly();
+        self.add_forecast_tribute(tag, &mut budget, |subject| {
+            self.country_annual_budget(subject).monthly().tax
+        });
+        Some(budget)
+    }
+
+    /// 预测标识为 `tag` 的国家在 `date` 后下一个月初的经营收支。
+    /// 使用当前世界的修正、结算余量和预计补员；贷款本金等一次性资金流不计入收支。
+    pub fn forecast_country_monthly_budget(
+        &self,
+        tag: &str,
+        date: GameDate,
+    ) -> Option<MonthlyBudget> {
+        self.country(tag)?;
+        let (mut budget, annual_income) = self.budget_before_reinforcement(tag);
+        budget.army_reinforcement =
+            self.forecast_reinforcement_cost(tag, date, annual_income, budget.balance());
+        Some(budget)
+    }
+
+    pub(super) fn budget_before_reinforcement(&self, tag: &str) -> (MonthlyBudget, Money) {
+        let annual = self.country_annual_budget(tag);
+        let mut budget = self.countries[tag].finances.budget_for_settlement(annual);
+        self.add_forecast_tribute(tag, &mut budget, |subject| {
+            self.countries[subject]
+                .finances
+                .budget_for_settlement(self.country_annual_budget(subject))
+                .tax
+        });
+        (budget, annual.tax + annual.production)
+    }
+
+    fn add_forecast_tribute(
+        &self,
+        tag: &str,
+        budget: &mut MonthlyBudget,
+        subject_tax: impl Fn(&str) -> Money,
+    ) {
         for (subject, overlord) in self.vassal_tribute_links(Some(tag)) {
             let rate = self
                 .vassal_tribute_rate(overlord)
@@ -199,10 +237,9 @@ impl World {
                 budget.vassal_fee = budget.tax * rate;
             }
             if overlord == tag {
-                budget.vassal_income += self.country_annual_budget(subject).monthly().tax * rate;
+                budget.vassal_income += subject_tax(subject) * rate;
             }
         }
-        Some(budget)
     }
 
     fn add_province_income(
@@ -1419,6 +1456,75 @@ mod tests {
         assert_eq!(
             world.set_country_fort_mothballed("AAA", 42, true),
             Err(crate::EconomyError::InvalidProvince)
+        );
+    }
+
+    #[test]
+    fn monthly_cash_forecast_includes_reinforcement_at_current_maintenance() {
+        let mut military = rules(10, Money::ZERO);
+        military.monthly_reinforce = Money::new(1, 1);
+        military.extra_land_reinforce_cost = Money::from(2);
+        let mut home = province(12, 0, 10);
+        home.cores.insert("AAA".into());
+        let mut opening = opened(military, home, vec![]);
+        add_regiments(&mut opening, 1, 500);
+        opening
+            .countries
+            .get_mut("AAA")
+            .unwrap()
+            .finances
+            .refund(Money::from(10));
+        for (ratio, expected) in [(1_000, Money::new(-1_833, 3)), (0, Money::new(584, 3))] {
+            let mut world = opening.clone();
+            let start = date().add_days(-1);
+            world.set_army_maintenance("AAA", ratio).unwrap();
+            let forecast = world.forecast_country_monthly_budget("AAA", start).unwrap();
+            let mut simulation = Simulation::new(start);
+            simulation.set_paused(false);
+            assert_eq!(
+                simulation.advance(&mut world, std::time::Duration::from_secs(1)),
+                1
+            );
+            let finances = &world.country("AAA").unwrap().finances;
+            let actual = finances.treasury() - Money::from(10);
+            assert_eq!(actual, expected);
+            assert_eq!(forecast.balance(), actual);
+            let settlement = finances.last_settlement().unwrap();
+            assert_eq!(settlement.balance(), actual);
+            assert_eq!(settlement.army_reinforcement, forecast.army_reinforcement);
+        }
+    }
+
+    #[test]
+    fn monthly_cash_forecast_separates_maturing_loan_principal() {
+        let mut home = province(24, 0, 1);
+        home.cores.insert("AAA".into());
+        let mut world = opened(rules(10, Money::ZERO), home, vec![]);
+        world.take_loan("AAA", date()).unwrap();
+        let finances = &world.country("AAA").unwrap().finances;
+        let loan = &finances.loans()[0];
+        let (principal, start, treasury) = (
+            loan.principal,
+            loan.due_on.add_days(-1),
+            finances.treasury(),
+        );
+        let forecast = world.forecast_country_monthly_budget("AAA", start).unwrap();
+        let mut simulation = Simulation::new(start);
+        simulation.set_paused(false);
+        assert_eq!(
+            simulation.advance(&mut world, std::time::Duration::from_secs(1)),
+            1
+        );
+        let finances = &world.country("AAA").unwrap().finances;
+        assert!(finances.loans().is_empty());
+        assert!(forecast.balance() > Money::ZERO);
+        assert_eq!(
+            finances.last_settlement().unwrap().balance(),
+            forecast.balance()
+        );
+        assert_eq!(
+            finances.treasury() - treasury,
+            forecast.balance() - principal
         );
     }
 
