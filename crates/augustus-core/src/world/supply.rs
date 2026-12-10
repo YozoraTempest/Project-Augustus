@@ -86,38 +86,32 @@ impl World {
         }
     }
 
-    /// 下一次月初、抵达之后的逐团兵力。0 表示该团会因损耗解散。
-    pub(super) fn strengths_after_next_attrition(
+    /// 统计 `targets` 在 `on` 抵达后的驻地，只返回超载省份及其（团数，补给上限）。
+    /// 同一驻地的其他国家军队也计入团数。
+    pub(super) fn reinforcement_supply_load(
         &self,
-        date: GameDate,
-    ) -> Option<BTreeMap<u32, (u32, Vec<u32>)>> {
-        let on = next_supply_date(date)?;
-        let mut located = Vec::new();
-        for (&id, army) in &self.military.armies {
-            located.push((id, province_at(army, on), regiment_count_of(army)));
+        targets: &[&Army],
+        on: GameDate,
+    ) -> BTreeMap<u32, (u32, u32)> {
+        if targets.is_empty() {
+            return BTreeMap::new();
         }
-        let mut occupation: BTreeMap<u32, u32> = BTreeMap::new();
-        for (_, province, count) in &located {
-            let entry = occupation.entry(*province).or_default();
-            *entry = entry.saturating_add(*count);
+        let mut occupation: BTreeMap<_, _> = targets
+            .iter()
+            .map(|army| (province_at(army, on), 0_u32))
+            .collect();
+        for army in self.armies().values() {
+            if let Some(total) = occupation.get_mut(&province_at(army, on)) {
+                *total = total.saturating_add(regiment_count_of(army));
+            }
         }
-        let mut result = BTreeMap::new();
-        for (id, province, _) in located {
-            let army = &self.military.armies[&id];
-            let limit = self.land_supply_limit(province);
-            let total = occupation[&province];
-            let strengths = army
-                .regiments
-                .iter()
-                .map(|regiment| {
-                    let loss =
-                        limit.map_or(0, |limit| regiment_loss(regiment.strength, total, limit));
-                    regiment.strength.saturating_sub(loss)
-                })
-                .collect();
-            result.insert(id, (province, strengths));
-        }
-        Some(result)
+        occupation
+            .into_iter()
+            .filter_map(|(province, total)| {
+                let limit = self.land_supply_limit(province)?;
+                (total > limit).then_some((province, (total, limit)))
+            })
+            .collect()
     }
 
     pub fn province_supply_limit(&self, province: u32) -> Option<u32> {
@@ -151,7 +145,7 @@ fn development_sum(development: Development) -> u32 {
     u32::try_from(total).unwrap_or(u32::MAX)
 }
 
-fn next_supply_date(date: GameDate) -> Option<GameDate> {
+pub(super) fn next_supply_date(date: GameDate) -> Option<GameDate> {
     let (year, month) = if date.month() == 12 {
         (date.year().checked_add(1)?, 1)
     } else {
@@ -161,7 +155,7 @@ fn next_supply_date(date: GameDate) -> Option<GameDate> {
 }
 
 /// 与行军完成使用同一规则：抵达日当天已经算在目标省份。
-fn province_at(army: &Army, date: GameDate) -> u32 {
+pub(super) fn province_at(army: &Army, date: GameDate) -> u32 {
     let mut province = army.province;
     let Some(movement) = &army.movement else {
         return province;
@@ -186,7 +180,7 @@ fn army_loss(army: &Army, occupation: u32, limit: u32) -> u32 {
 }
 
 /// 超出上限时百分比为 min(5, 超出团数 × 10 / 上限)，每人损失按这个比例向下取整。
-fn regiment_loss(strength: u32, occupation: u32, limit: u32) -> u32 {
+pub(super) fn regiment_loss(strength: u32, occupation: u32, limit: u32) -> u32 {
     if occupation <= limit {
         return 0;
     }

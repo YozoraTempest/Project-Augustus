@@ -24,6 +24,9 @@ impl CommandSubject {
         match command {
             Command::StartConstruction {
                 province, building, ..
+            }
+            | Command::CancelConstruction {
+                province, building, ..
             } => Self::Construction(*province, building.clone()),
             Command::StartCoring { province, .. }
             | Command::CancelCoring { province, .. }
@@ -554,6 +557,9 @@ pub(crate) fn construction(error: &ConstructionError) -> String {
         ConstructionError::NotOwnedAndControlled => "只能在本国拥有并控制的省份操作".to_owned(),
         ConstructionError::UnavailableBuilding => "该建筑当前不可建造".to_owned(),
         ConstructionError::AlreadyBuilt => "该建筑或其升级已经建成".to_owned(),
+        ConstructionError::NoMatchingConstruction => "该省份已没有这项建造工程".to_owned(),
+        ConstructionError::RefundChanged => "退款已变化，请确认新的金额。".to_owned(),
+        ConstructionError::NotPlayerConstruction => "只能取消由本国下单的工程".to_owned(),
         ConstructionError::AlreadyConstructing => "该省份已有进行中的建造项目".to_owned(),
         ConstructionError::NoBuildingSlots => "该省份没有空余建筑槽位".to_owned(),
         ConstructionError::Technology { branch, level } => {
@@ -564,6 +570,7 @@ pub(crate) fn construction(error: &ConstructionError) -> String {
             format!("国库不足，需要 {cost}，当前只有 {available}")
         }
         ConstructionError::DateOutOfRange => "建造完成日期超出游戏历法范围".to_owned(),
+        ConstructionError::OrderIdsExhausted => "该省份已用完建造订单编号".to_owned(),
     }
 }
 

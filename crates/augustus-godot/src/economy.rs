@@ -16,7 +16,9 @@ pub(crate) fn country_economy_info(world: &World, tag: &str, date: GameDate) -> 
     };
     let finances = &country.finances;
     let treasury = finances.treasury();
-    let budget = world.country_monthly_budget(tag).expect("known country");
+    let budget = world
+        .forecast_country_monthly_budget(tag, date)
+        .expect("known country");
     let max_loans = world.country_loan_limit(tag).expect("known country");
     let bankrupt = finances.bankrupt_until().is_some_and(|until| date < until);
     let rules = world.economy_rules();
@@ -29,7 +31,11 @@ pub(crate) fn country_economy_info(world: &World, tag: &str, date: GameDate) -> 
         ("total_income", budget.total_income()),
         ("base_army_maintenance", budget.base_army_maintenance),
         ("excess_army_maintenance", budget.excess_army_maintenance),
-        ("army_maintenance", budget.army_maintenance),
+        (
+            "army_maintenance",
+            budget.army_maintenance + budget.army_reinforcement,
+        ),
+        ("army_reinforcement", budget.army_reinforcement),
         ("fort_maintenance", budget.fort_maintenance),
         ("loan_interest", budget.loan_interest),
         ("total_expense", budget.total_expense()),

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::{AutonomyAction, Command, UnitKind};
+use crate::{AutonomyAction, Command, ConstructionRefund, UnitKind};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -111,6 +111,16 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             province: province()?,
             building: text("building")?,
+        },
+        "cancel_construction" => Command::CancelConstruction {
+            country,
+            province: province()?,
+            building: text("building")?,
+            order_id: id("order_id")?,
+            expected_refund: ConstructionRefund {
+                permille: id("refund_permille")?,
+                money: text("refund")?.parse().map_err(|_| invalid("refund"))?,
+            },
         },
         "start_recruitment" => Command::StartRecruitment {
             country,

@@ -20,8 +20,8 @@ use augustus_core::debug::{
     },
 };
 use augustus_core::{
-    AutonomyAction, Command, CommandOutcome, DiplomatTask, DirtyDomains, EventKind, EventSink,
-    GameDate, GameSpeed, SavedGame, Simulation, WorldChangeLog,
+    AutonomyAction, Command, CommandOutcome, ConstructionRefund, DiplomatTask, DirtyDomains,
+    EventKind, EventSink, GameDate, GameSpeed, SavedGame, Simulation, WorldChangeLog,
 };
 use augustus_eu4::{
     content::ContentStack,
@@ -2114,18 +2114,25 @@ impl AugustusSession {
             .armies()
             .values()
             .map(|army| {
-                let (max, stance) = *status_by_country
+                let (max, stance, reduced_maintenance) = *status_by_country
                     .entry(army.country.as_str())
                     .or_insert_with(|| {
                         (
                             world.state().country_morale_milli(&army.country),
                             crate::military::stance(world, player.as_deref(), &army.country),
+                            crate::military::reduced_army_maintenance(world, &army.country),
                         )
                     });
                 (
                     army.id(),
                     (
-                        crate::military::marker_fingerprint(army, date, max, stance),
+                        crate::military::marker_fingerprint(
+                            army,
+                            date,
+                            max,
+                            stance,
+                            reduced_maintenance,
+                        ),
                         world
                             .state()
                             .country(&army.country)
@@ -4384,6 +4391,18 @@ fn parse_player_command(
             country,
             province: province()?,
             building: text("building")?,
+        },
+        "cancel_construction" => Command::CancelConstruction {
+            country,
+            province: province()?,
+            building: text("building")?,
+            order_id: id("order_id")?,
+            expected_refund: ConstructionRefund {
+                permille: id("refund_permille")?,
+                money: text("refund")?
+                    .parse()
+                    .map_err(|_| InvalidArgument("refund"))?,
+            },
         },
         "start_recruitment" => Command::StartRecruitment {
             country,

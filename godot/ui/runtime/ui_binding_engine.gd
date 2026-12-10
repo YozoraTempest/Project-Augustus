@@ -4,7 +4,7 @@ extends RefCounted
 
 const TARGETS := ["text", "rich_text", "visible", "disabled", "sprite_frame", "color_token",
 	"range_value", "button_text", "tooltip_ref", "list_items", "grid_items"]
-const FORMATS := ["money", "signed_money", "percent_1", "ratio", "int", "raw"]
+const FORMATS := ["money", "signed_money", "percent_1", "ratio", "int", "compact_thousands", "raw"]
 const PREDICATES := ["not", "eq", "ne", "gt", "lt", "in"]
 
 var _view: UiView
@@ -259,6 +259,12 @@ static func _format(kind: String, value: Variant, args: Array) -> Variant:
 				return "%s / %s" % [_text(args[0]), _text(args[1])]
 			return _number(value)
 		"int": return str(int(_number(value)))
+		"compact_thousands":
+			if value == null:
+				return ""
+			var amount := _number(value)
+			var whole := roundi(amount)
+			return "%dk" % roundi(amount / 1000.0) if absi(whole) >= 1000 else str(whole)
 		_: return value
 
 static func _number(value: Variant) -> float:

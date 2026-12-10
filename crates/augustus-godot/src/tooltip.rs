@@ -337,6 +337,7 @@ fn finance_tooltip(
                 ("INCOMEPROD", last.production),
                 ("INCOMEVASSAL", last.vassal_income),
                 ("EXPENSEAM", -last.army_maintenance),
+                ("MODIFIER_REINFORCE_COST", -last.army_reinforcement),
                 ("EXPENSEFORTM", -last.fort_maintenance),
                 ("EXPENSEINTEREST", -last.loan_interest),
                 ("EXPENSEDIPLOMATIC", -last.vassal_fee),
@@ -365,16 +366,17 @@ fn finance_tooltip(
         tooltip.delayed_text = details.lines.join("\n");
         return Some(tooltip);
     }
-    let budget = world.country_monthly_budget(tag)?;
     let bankrupt_until = finances.bankrupt_until().filter(|&until| date < until);
     match id {
         "finance.balance" => {
+            let budget = world.forecast_country_monthly_budget(tag, date)?;
             text.add("CV_BALANCE", &[("$VAL$", &cash(budget.balance()))]);
             for (key, value) in [
                 ("INCOMETAX", budget.tax),
                 ("INCOMEPROD", budget.production),
                 ("INCOMEVASSAL", budget.vassal_income),
                 ("EXPENSEAM", -budget.army_maintenance),
+                ("MODIFIER_REINFORCE_COST", -budget.army_reinforcement),
                 ("EXPENSEFORTM", -budget.fort_maintenance),
                 ("EXPENSEINTEREST", -budget.loan_interest),
                 ("EXPENSEDIPLOMATIC", -budget.vassal_fee),
@@ -391,6 +393,7 @@ fn finance_tooltip(
             );
         }
         "finance.income" | "finance.expenses" => {
+            let budget = world.forecast_country_monthly_budget(tag, date)?;
             let (key, value) = if id == "finance.income" {
                 ("CV_INCOMES_TOTAL_DESC", budget.total_income())
             } else {

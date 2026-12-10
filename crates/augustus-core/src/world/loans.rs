@@ -352,20 +352,25 @@ impl World {
         }
     }
 
-    pub(super) fn forecast_settled_treasury(&self, tag: &str, date: GameDate) -> Money {
-        let budget = self.country_annual_budget(tag);
-        let mut finances = self.countries[tag].finances.clone();
-        let Some(next) = GameDate::new(date.year(), date.month(), 1)
-            .and_then(|month| month.checked_add_months(1))
-        else {
-            return finances.treasury();
-        };
-        let credit = self.credit_terms(tag, budget.tax + budget.production);
-        finances.settle(budget, next);
-        credit.service_due_loans(&mut finances, next, |_| {});
+    pub(super) fn forecast_settled_treasury(
+        &self,
+        tag: &str,
+        next: GameDate,
+        annual_income: Money,
+        operating_balance: Money,
+    ) -> Money {
+        let current = &self.countries[tag].finances;
+        let settled = current.treasury() + operating_balance;
+        if settled >= Money::ZERO && current.loans().iter().all(|loan| loan.due_on > next) {
+            return settled;
+        }
+        let mut finances = current.clone();
         if finances.bankrupt_until().is_some_and(|until| until <= next) {
             finances.bankrupt_until = None;
         }
+        finances.refund(operating_balance);
+        let credit = self.credit_terms(tag, annual_income);
+        credit.service_due_loans(&mut finances, next, |_| {});
         let _ = self.resolve_deficit(&credit, &mut finances, next);
         finances.treasury()
     }
@@ -827,6 +832,7 @@ mod tests {
         province.construction = Some(crate::Construction {
             building: "workshop".into(),
             country: country.clone(),
+            paid_cost: Money::from(100),
             started_on: date(),
             completes_on: future,
         });

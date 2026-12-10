@@ -65,7 +65,16 @@ fn construction_view(
     if let Some(project) = project {
         let mut details = VarDictionary::new();
         details.set("id", project.building.as_str());
+        details.set("order_id", i64::from(province.construction_order_id));
         details.set("name", world.building_name(&project.building).as_str());
+        if let Some(refund) = player.and_then(|country| {
+            state
+                .quote_cancel_construction(country, id, &project.building, date)
+                .ok()
+        }) {
+            details.set("refund_permille", i64::from(refund.permille));
+            details.set("refund", refund.money.normalize().to_string().as_str());
+        }
         details.set(
             "replaces",
             state
@@ -74,13 +83,9 @@ fn construction_view(
         );
         details.set("started_on", project.started_on.to_string().as_str());
         details.set("completes_on", project.completes_on.to_string().as_str());
-        let total = project.started_on.days_until(project.completes_on);
-        let remaining = date.days_until(project.completes_on).max(0);
-        details.set("days_remaining", i64::from(remaining));
-        details.set(
-            "progress",
-            f64::from(total - remaining) / f64::from(total) * 100.0,
-        );
+        let progress = project.progress(date);
+        details.set("days_remaining", i64::from(progress.remaining_days));
+        details.set("progress", f64::from(progress.progress_permille) / 10.0);
         info.set("project", &details);
     } else {
         info.set("project", &Variant::nil());
@@ -101,6 +106,18 @@ fn construction_view(
                 .unwrap_or(""),
         );
         option.set("months", i64::from(definition.months));
+        money(
+            &mut option,
+            "monthly_maintenance",
+            Some(
+                Money::from(definition.fort_level)
+                    * state.economy_rules().fort_maintenance_per_level,
+            ),
+        );
+        option.set(
+            "effects",
+            &building_effects(world, &definition.id, definition.fort_level),
+        );
         option.set(
             "tax_bonus",
             format!(
@@ -217,8 +234,62 @@ pub(crate) fn error_reason(
                 .replace("$TECH$", loc(key))
                 .replace("$LEVEL|Y$", &format!("§Y{level}§!"))
         }
+        ConstructionError::NotPlayerConstruction => loc("CANNOT_CANCEL_OTHERS_BUILDING").replace(
+            "$OTHER$",
+            &province
+                .and_then(|p| p.construction.as_ref())
+                .map_or_else(String::new, |project| world.display_name(&project.country)),
+        ),
         _ => crate::error_text::construction(error),
     }
+}
+
+fn building_effects(world: &OpeningWorld, building: &str, fort_level: u32) -> PackedStringArray {
+    let mut lines = Vec::new();
+    if let Some(effects) = world.state().construction_effects(building) {
+        for (key, value) in effects {
+            if *value == Money::ZERO {
+                continue;
+            }
+            let upper = key.to_ascii_uppercase();
+            let label = world
+                .loaded_text(&upper)
+                .or_else(|| world.loaded_text(&format!("MODIFIER_{upper}")))
+                .unwrap_or(key);
+            let percentage = key.ends_with("_modifier")
+                || matches!(
+                    key.as_str(),
+                    "local_production_efficiency"
+                        | "local_regiment_cost"
+                        | "regiment_recruit_speed"
+                        | "local_development_cost"
+                        | "local_ship_cost"
+                        | "ship_recruit_speed"
+                );
+            let magnitude = if percentage {
+                format!("{:.1}%", (value.abs() * Money::from(100)).round_dp(1))
+            } else {
+                value.abs().normalize().to_string()
+            };
+            let sign = if *value < Money::ZERO { "-" } else { "+" };
+            let cost =
+                key.ends_with("_cost") || key.ends_with("_speed") || key == "local_governing_cost";
+            let color = if (*value < Money::ZERO) == cost {
+                "G"
+            } else {
+                "R"
+            };
+            lines.push(GString::from(
+                format!("{label}: §{color}{sign}{magnitude}§!").as_str(),
+            ));
+        }
+    }
+    if fort_level > 0
+        && let Some(text) = world.loaded_text("FORT_DESCRIPTION")
+    {
+        lines.push(GString::from(format!("\n{text}").as_str()));
+    }
+    PackedStringArray::from(lines.as_slice())
 }
 
 fn category(id: &str) -> &'static str {

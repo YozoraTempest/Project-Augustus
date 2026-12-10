@@ -23,3 +23,31 @@ func bind_scroll(target: ScrollContainer) -> void:
 		if is_inside_tree():
 			set_value_no_signal(next)
 )
+
+
+static func watch_text_viewport(label: RichTextLabel) -> void:
+	var queue_fit := func() -> void:
+		if not label.has_meta("ui_scroll_fit_pending"):
+			label.set_meta("ui_scroll_fit_pending", true)
+			_fit_text_viewport.call_deferred(label.get_instance_id())
+	label.resized.connect(queue_fit)
+	label.finished.connect(queue_fit)
+	queue_fit.call()
+
+
+static func _fit_text_viewport(label_id: int) -> void:
+	var label := instance_from_id(label_id) as RichTextLabel
+	if label == null:
+		return
+	var bar := label.get_v_scroll_bar()
+	if label.scroll_active and bar.visible:
+		# 滚动条会挤窄文本：先按全宽排版，避免滚动条被自己多挤出来的一行撑住。
+		var offset := bar.value
+		label.scroll_active = false
+		label.invalidate_paragraph(0)
+		label.get_content_height()
+		label.scroll_active = true
+		label.invalidate_paragraph(0)
+		label.get_content_height()
+		bar.value = offset
+	label.remove_meta("ui_scroll_fit_pending")

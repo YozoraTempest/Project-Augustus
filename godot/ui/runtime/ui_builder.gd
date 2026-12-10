@@ -233,6 +233,7 @@ func enable_stock_text_scroll(label: RichTextLabel) -> void:
 	bar.mouse_filter = Control.MOUSE_FILTER_STOP
 	bar.mouse_force_pass_scroll_events = false
 	_skin_stock_scrollbar(bar, label.get_meta("ui_stock_text_bar_type", "standardtext_slider"), true)
+	UiScrollbar.watch_text_viewport(label)
 
 
 func _button(data: Dictionary) -> Button:
@@ -502,6 +503,10 @@ func _apply_meta(control: Control, data: Dictionary) -> void:
 	control.set_meta("eu4_type", _string(data.source_type))
 	control.set_meta("eu4_style_scale", _style_scale(data))
 	control.set_meta("ui_slots", data.slots)
+	if _string(data.source_type).to_lower() == "eu3dialogtype":
+		var background := _extension_text(data.extensions, "background")
+		if not background.is_empty():
+			control.set_meta("eu4_dialog_background", background)
 	if data.interaction.tooltip_ref != null:
 		control.set_meta("ui_tooltip_ref", {"tooltip_id": data.interaction.tooltip_ref, "scope_args": {}})
 	var delayed_key := _string(data.interaction.get("delayed_tooltip_key"))
@@ -529,6 +534,7 @@ func _apply_window_layout(control: Control, data: Dictionary) -> void:
 func _apply_geometry(control: Control, data: Dictionary, parent: Node) -> void:
 	if baseline_layout:
 		_apply_baseline_geometry(control, data, parent)
+		_fit_dialog_background(control, data, parent)
 		return
 	# 已经显示的窗口用 show_position。没有这个字段的控件仍用 position。
 	var position: Variant = data.layout.mode.show_position
@@ -574,6 +580,26 @@ func _apply_geometry(control: Control, data: Dictionary, parent: Node) -> void:
 	if origo.is_empty() and orientation not in ["CENTER_UP", "CENTER_DOWN"]:
 		start -= anchor * extent
 	_place_geometry(control, data, start, extent, origo)
+	_fit_dialog_background(control, data, parent)
+
+
+func _fit_dialog_background(control: Control, data: Dictionary, parent: Node) -> void:
+	var background: String = parent.get_meta("eu4_dialog_background", "")
+	if background.is_empty() or data.name != background or not control is Button:
+		return
+	var style := control.get_theme_stylebox("normal") as StyleBoxTexture
+	if style == null or style.axis_stretch_horizontal != StyleBoxTexture.AXIS_STRETCH_MODE_TILE:
+		return
+	# 弹窗指定的九宫格背景由父窗口定尺寸；子控件明写的尺寸仍优先。
+	var declared: Variant = data.layout.mode.size
+	if not declared is Dictionary or not declared.has("x"):
+		control.anchor_right = control.anchor_left + 1.0
+		control.offset_right = control.offset_left
+	if not declared is Dictionary or not declared.has("y"):
+		control.anchor_bottom = control.anchor_top + 1.0
+		control.offset_bottom = control.offset_top
+	control.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	control.focus_mode = Control.FOCUS_NONE
 
 
 # 1920×1080 上：显示偏移加父参考点，不按控件自己的宽高回退，也不跟窗口缩放。

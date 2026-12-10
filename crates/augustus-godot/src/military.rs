@@ -171,6 +171,13 @@ fn numbered_name(world: &OpeningWorld, key: &str, number: u32, home: &str) -> St
         .replace("$HOME$", home)
 }
 
+pub(crate) fn reduced_army_maintenance(world: &OpeningWorld, tag: &str) -> bool {
+    world
+        .state()
+        .country(tag)
+        .is_some_and(|country| country.finances.army_maintenance_permille() < 1_000)
+}
+
 pub(crate) fn counter_info(
     world: &OpeningWorld,
     army: &Army,
@@ -193,6 +200,10 @@ pub(crate) fn counter_info(
     info.set(
         "morale_ratio",
         f64::from(current_morale.min(max_morale)) / f64::from(max_morale.max(1)),
+    );
+    info.set(
+        "morale_reduced_maintenance",
+        reduced_army_maintenance(world, &army.country),
     );
     info.set("morale", morale_text(current_morale, max_morale).as_str());
     let morale_tooltip = world
@@ -627,6 +638,7 @@ pub(crate) fn marker_fingerprint(
     date: GameDate,
     max_morale: u32,
     stance: Stance,
+    reduced_maintenance: bool,
 ) -> u64 {
     let mut fingerprint = u64::from(army.province) | (stance as u64) << 32;
     fingerprint = fingerprint
@@ -641,7 +653,7 @@ pub(crate) fn marker_fingerprint(
     fingerprint = fingerprint
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
         .wrapping_add(u64::from(army.is_retreating()))
-        .wrapping_add(u64::from(army.is_exiled()) << 1);
+        .wrapping_add(u64::from(army.is_exiled()) << 1 | u64::from(reduced_maintenance) << 2);
     if let Some(movement) = &army.movement {
         fingerprint = fingerprint
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
