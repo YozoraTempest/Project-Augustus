@@ -518,6 +518,70 @@ fn fleets_regroup_only_at_rest_and_a_queued_ship_and_voyage_round_trip() {
 }
 
 #[test]
+fn historical_save_versions_resume_the_same_war_without_creating_fleets() {
+    use crate::GameSpeed;
+    use serde_json::json;
+
+    let content = opening();
+    let mut world = content.clone();
+    world.force_war("AAA", "BBB", date()).unwrap();
+    let mut simulation = Simulation::new(date());
+    simulation.set_speed(GameSpeed::Two);
+    let current = serde_json::to_value(save(&world, &simulation)).unwrap();
+    let finish = |mut world: World, mut simulation: Simulation| {
+        simulation.advance_days(&mut world, 45, Some("AAA"));
+        SaveCodec::encode_json(&save(&world, &simulation)).unwrap()
+    };
+    let expected = finish(world, simulation);
+
+    for version in 1..=4 {
+        let mut input = current.clone();
+        input["schema_version"] = json!(version);
+        let game = input["game"].as_object_mut().unwrap();
+        game.remove("naval");
+        if version < 4 {
+            game.get_mut("clock").unwrap()["speed"] = json!(1);
+        }
+        if version < 3 {
+            game.remove("diplomacy");
+            for war in game.get_mut("wars").unwrap()["active"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                let war = war.as_object_mut().unwrap();
+                for field in [
+                    "attackers",
+                    "defenders",
+                    "casus_belli",
+                    "coalition_defense",
+                    "battles",
+                ] {
+                    war.remove(field);
+                }
+            }
+        }
+        if version == 1 {
+            game.get_mut("clock")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("opening_date");
+        }
+        let decoded = SaveCodec::decode_json(&serde_json::to_vec(&input).unwrap()).unwrap();
+        assert_eq!(decoded.schema_version, 4);
+        let restored = decoded.game.restore(&content).unwrap();
+        assert!(restored.world.at_war("AAA", "BBB"), "v{version}");
+        assert!(restored.world.fleets().is_empty(), "v{version}");
+        assert_eq!(restored.simulation.clock().speed(), GameSpeed::Two);
+        assert!(
+            expected == finish(restored.world, restored.simulation),
+            "v{version} continuation differs from the uninterrupted game"
+        );
+    }
+}
+
+#[test]
 fn ordinary_ai_builds_and_sails_and_sea_crews_consume_sailors() {
     let mut world = opening();
     world
@@ -887,6 +951,70 @@ fn ordinary_ai_waits_for_clear_seas_and_takes_the_island_after_reload() {
     assert_eq!(
         finish(world, sim, 1, Mode::Serial),
         finish(restored.world, restored.simulation, 4, Mode::Candidate)
+    );
+}
+
+#[test]
+fn lockstep_replays_a_loaded_expedition_from_the_checkpoint() {
+    use crate::EventSink;
+    use crate::compute::testing::{Mode, with_plan};
+    use crate::lockstep::{Checkpoint, Control, Host, Seat};
+
+    let content = expedition_opening();
+    let (mut live, mut sim) = dispatch_island_expedition(content.clone());
+    let seats = BTreeMap::from([(
+        1,
+        Seat {
+            country: "BBB".into(),
+            peer: Some(1),
+        },
+    )]);
+    let mut host = Host::new(&mut live, 1, seats, true, 0).unwrap();
+    let checkpoint = serde_json::to_vec(&host.checkpoint(&live, &sim).unwrap()).unwrap();
+    let (mut restored, mut restored_sim, mut replica) =
+        serde_json::from_slice::<Checkpoint>(&checkpoint)
+            .unwrap()
+            .restore(&content, 2)
+            .unwrap();
+    assert_eq!(restored.embarked_armies(1).count(), 1);
+    assert_eq!(restored.naval.expeditions["AAA"].target, 4);
+
+    for day in 0..65 {
+        let controls = if day == 0 {
+            vec![Control::Pause(false)]
+        } else {
+            Vec::new()
+        };
+        let (frame, outcome) = with_plan(1, Mode::Serial, || {
+            host.seal(
+                &mut live,
+                &mut sim,
+                controls,
+                true,
+                &mut EventSink::for_commit(),
+            )
+            .unwrap()
+        });
+        replica.insert(frame).unwrap();
+        let replay = with_plan(4, Mode::Candidate, || {
+            replica
+                .apply_next(
+                    &mut restored,
+                    &mut restored_sim,
+                    &mut EventSink::for_commit(),
+                )
+                .unwrap()
+        });
+        assert_eq!(replay, Some(outcome));
+    }
+    assert_eq!(
+        restored.province(4).unwrap().controller.as_deref(),
+        Some("AAA")
+    );
+    assert!(restored.naval.expeditions.is_empty());
+    assert_eq!(
+        SaveCodec::encode_json(&save(&live, &sim)).unwrap(),
+        SaveCodec::encode_json(&save(&restored, &restored_sim)).unwrap()
     );
 }
 
