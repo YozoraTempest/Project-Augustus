@@ -22,7 +22,7 @@
 //! 达到 `SIEGE_WIN` 投降。自然 1 造成疾病，除非修正后已经达到投降。
 //! 破墙分 = 骰子 + 过时要塞项 / 2 + 炮兵加成 / 2。两项都再向零截断。次数未满 `MAX_BREACH` 且总点数未到投降才破墙。
 //! 过时要塞项在攻方为空或要塞停用时为 0。国家 `fort_level` 还没有来源，调用处传 0，所以这项目前是 0。
-//! 炮兵加成按当前兵力计算。本项没有炮兵单位，兵力合计传 0，加成是 0。封锁和将领保持 0。
+//! 炮兵加成按当前围城一侧的有效炮兵兵力计算；将领取参战军队最高围城点数，封锁尚未接入。
 //! 破墙：次数 +1，状态 +2。不改控制者，不改要塞等级。
 //! 驻军按当前人数的整千数扣除：缺补给 10、缺粮 30、缺水及破墙 50、逃兵 100。
 //! 疾病按 `SIEGE_DISEASE_IMPACT` 乘团的最大兵力 `REGIMENT_STRENGTH` 扣除。
@@ -245,7 +245,7 @@ fn artillery_bonus(fort_level: i32, strength: i64, cap: i64, factor: i64) -> i64
 }
 
 /// Shared by phase resolution, AI and the siege readout.
-pub fn siege_artillery_bonus(fort_level: u32, strength: u64) -> i32 {
+fn siege_artillery_bonus(fort_level: u32, strength: u64) -> i32 {
     let fort = i32::try_from(fort_level).unwrap_or(i32::MAX);
     let bonus = artillery_bonus(
         fort,

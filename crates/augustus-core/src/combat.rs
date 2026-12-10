@@ -482,7 +482,7 @@ pub(crate) struct LinePlan {
     pub extra_infantry: usize,
 }
 
-/// `E` 是对方有效的非炮兵团数。本阶段没有炮兵，因此等于对方有效团数。
+/// `E` 是对方可占据前排列的有效团数，不重复计算受掩护的后排炮兵。
 pub(crate) fn line_plan(
     infantry: usize,
     cavalry: usize,

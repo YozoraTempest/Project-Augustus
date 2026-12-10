@@ -994,7 +994,13 @@ impl World {
     }
 
     fn deploy_side(&mut self, battle_id: u32, side: usize) {
-        let enemy = self.valid_regiments(battle_id, 1 - side).len();
+        let opposing = self.valid_regiments(battle_id, 1 - side);
+        let guns = opposing
+            .iter()
+            .filter(|regiment| regiment.kind == UnitKind::Artillery)
+            .count();
+        // Screened guns occupy the same columns as their front line, not extra ones.
+        let enemy = (opposing.len() - guns).max(guns);
         let mut listed = self.valid_regiments(battle_id, side);
         listed.sort_by(|left, right| {
             right
