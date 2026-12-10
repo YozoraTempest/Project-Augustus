@@ -1912,6 +1912,66 @@ mod tests {
     }
 
     #[test]
+    fn siege_general_changes_the_same_phase_roll() {
+        use crate::Command;
+
+        let mut aaa = Country::new("AAA");
+        aaa.capital = Some(1);
+        let mut bbb = Country::new("BBB");
+        bbb.monarch_power.mil = 50;
+        let mut world = world_of(
+            vec![aaa, bbb],
+            vec![(1, land("AAA", 4)), (2, land("BBB", 4))],
+            vec![],
+            vec![LandConnection {
+                from: 1,
+                to: 2,
+                distance: 1,
+            }],
+        );
+        world.declare_war("BBB", "AAA", date()).unwrap();
+        station(&mut world, 1, "BBB", 2, 6_000);
+        world
+            .execute(
+                Command::RecruitGeneral {
+                    country: "BBB".into(),
+                },
+                date(),
+            )
+            .unwrap();
+        world.military.generals.get_mut(&1).unwrap().siege = 4;
+        let mut without = world.clone();
+        world
+            .execute(
+                Command::AssignGeneral {
+                    country: "BBB".into(),
+                    army_id: 1,
+                    general: Some(1),
+                },
+                date(),
+            )
+            .unwrap();
+        for branch in [&mut world, &mut without] {
+            branch
+                .execute(
+                    Command::MoveArmy {
+                        country: "BBB".into(),
+                        army_id: 1,
+                        destination: 1,
+                    },
+                    date(),
+                )
+                .unwrap();
+            tick(branch, branch.siege_phase_days(1) + 1);
+        }
+        let led = world.province_siege(1).unwrap();
+        let unled = without.province_siege(1).unwrap();
+        assert_eq!(led.last_roll, unled.last_roll);
+        assert!(led.last_roll.is_some());
+        assert!(led.status > unled.status);
+    }
+
+    #[test]
     fn battle_pauses_the_phase_and_relief_arrives_as_defender() {
         let mut aaa = Country::new("AAA");
         aaa.capital = Some(1);

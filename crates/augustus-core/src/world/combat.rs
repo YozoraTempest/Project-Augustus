@@ -277,6 +277,15 @@ impl World {
                 || id != battle.id()
                 || !seen.insert(id)
                 || !self.active_provinces.contains(&battle.province())
+                || battle.entry_from().is_some_and(|from| {
+                    !self
+                        .land_neighbors(from)
+                        .is_some_and(|edges| edges.contains_key(&battle.province()))
+                })
+                || (battle.river_penalty
+                    && !battle
+                        .entry_from()
+                        .is_some_and(|from| self.crosses_river(from, battle.province())))
                 || battle.started_on() > date
                 || battle
                     .last_resolved
@@ -2679,6 +2688,23 @@ mod tests {
         assert_eq!(
             encode(&scenario, &simulation),
             encode(&restored.world, &restored.simulation)
+        );
+        let mut in_battle = SaveCodec::decode_json(&encode(&scenario, &simulation))
+            .unwrap()
+            .game
+            .restore(&content)
+            .unwrap();
+        assert_eq!(
+            in_battle.world.battle_in_province(1).unwrap().entry_from(),
+            Some(2)
+        );
+        simulation.advance_days(&mut scenario, 3, None);
+        in_battle
+            .simulation
+            .advance_days(&mut in_battle.world, 3, None);
+        assert_eq!(
+            encode(&scenario, &simulation),
+            encode(&in_battle.world, &in_battle.simulation)
         );
     }
 
