@@ -104,6 +104,13 @@ impl SessionEvents {
             .map_err(|error| Failure::new(error.error_code(), error))?;
         let data = match outcome {
             CommandOutcome::Applied => json!({}),
+            CommandOutcome::IdeaGroupSelected { group } => json!({"group": group}),
+            CommandOutcome::IdeaBought {
+                group,
+                idea,
+                branch,
+                paid,
+            } => json!({"group": group, "idea": idea, "branch": branch, "paid": paid}),
             CommandOutcome::TechnologyAdvanced {
                 branch,
                 level,

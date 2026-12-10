@@ -644,6 +644,266 @@ fn technology_purchase_replays_once_from_v4_content() {
 }
 
 #[test]
+fn ideas_replay_after_v4_checkpoint_and_unlock_both_rewards() {
+    use crate::{
+        Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaRules, ModifierKey, ModifierSource,
+        MonarchPowerKind as Branch, NationalIdeaRules, TechnologyLevel, TechnologyRules,
+    };
+
+    let at = date();
+    let mut content = world();
+    let country = content.country_mut("AAA").unwrap();
+    country.adm_tech = Some(0);
+    country.monarch_power.adm = 600;
+    country.monarch_power.dip = 120;
+    country.monarch_power.mil = 10;
+    let level = |idea_slots| TechnologyLevel {
+        year: at.year() as u32,
+        idea_slots,
+        modifiers: BTreeMap::new(),
+        expects_institution: BTreeMap::new(),
+    };
+    let tax = ModifierKey::GlobalTaxModifier;
+    let morale = ModifierKey::LandMoraleModifier;
+    let effect = |key, permille| IdeaEffect {
+        key,
+        permille,
+        script_key: String::new(),
+    };
+    let idea = |id: &str, effects| Idea {
+        id: id.into(),
+        effects,
+        ..Idea::default()
+    };
+    let group = IdeaGroup {
+        branch: Branch::Dip,
+        ideas: vec![
+            idea(
+                "first",
+                vec![
+                    effect(tax, 100),
+                    effect(ModifierKey::ProductionEfficiency, 100),
+                    effect(ModifierKey::CoreCreationCost, -250),
+                    effect(ModifierKey::VassalIncome, 100),
+                ],
+            ),
+            idea("second", vec![]),
+            idea("third", vec![]),
+        ],
+        bonus: idea("group_bonus", vec![effect(morale, 100)]),
+    };
+    let content = content
+        .with_technology_rules(TechnologyRules {
+            base_cost: 600,
+            levels: [vec![level(0), level(1)], Vec::new(), Vec::new()],
+            ..Default::default()
+        })
+        .with_idea_rules(IdeaRules {
+            cost: 40,
+            groups: BTreeMap::from([("group".into(), group.clone()), ("other".into(), group)]),
+            national: BTreeMap::from([(
+                "AAA".into(),
+                NationalIdeaRules {
+                    id: "national".into(),
+                    traditions: vec![effect(tax, 100)],
+                    ideas: vec![idea("national_first", vec![effect(tax, 150)])],
+                    ambition: idea("ambition", vec![effect(morale, 150)]),
+                },
+            )]),
+        });
+    let sim = Simulation::new(at);
+    let old = crate::SaveCodec::encode_json(&crate::SaveEnvelope {
+        schema_version: 4,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        opening_date: at,
+        debug_tainted: false,
+        game: SavedGame::capture(&content, &sim, "AAA"),
+    })
+    .unwrap();
+    assert!(!String::from_utf8_lossy(&old).contains("idea_groups"));
+    let restored = crate::SaveCodec::decode_json(&old)
+        .unwrap()
+        .game
+        .restore(&content)
+        .unwrap();
+    let (mut live, mut sim) = (restored.world, restored.simulation);
+    let select = |group: &str| Command::SelectIdeaGroup {
+        country: "AAA".into(),
+        group: group.into(),
+    };
+    let buy = |idea: &str, quoted_cost| Command::BuyIdea {
+        country: "AAA".into(),
+        group: "group".into(),
+        idea: idea.into(),
+        quoted_cost,
+    };
+    let morale_before = live.country_morale_milli("AAA");
+    let tax_before = live.country_monthly_budget("AAA").unwrap().tax;
+    assert!(tax_before > crate::Money::ZERO);
+    let production_before = live.province_monthly_production(1).unwrap();
+    let coring_before = live.quote_coring("AAA", 1, at).unwrap().paid_adm;
+    let tribute_before = live.vassal_tribute_rate("AAA").unwrap();
+    assert_eq!(
+        live.execute(select("group"), at),
+        Err(IdeaError::NoSlots.into())
+    );
+    assert_eq!(
+        live.execute(buy("first", 40), at),
+        Err(IdeaError::NotSelected.into())
+    );
+    live.execute(
+        Command::AdvanceTechnology {
+            country: "AAA".into(),
+            branch: Branch::Adm,
+            level: 1,
+            quoted_cost: 600,
+        },
+        at,
+    )
+    .unwrap();
+    let mut ai_world = live.clone();
+    let advance = Simulation::new(at).advance_days(&mut ai_world, 25, Some("BBB"));
+    let ai = ai_world.country("AAA").unwrap();
+    assert_eq!(ai.idea_groups()[0].purchased, 1);
+    assert_eq!(ai.monarch_power.dip, 86);
+    assert!(advance.peace_decisions.iter().any(|decision| {
+        decision.country == "AAA"
+            && decision
+                .actions
+                .iter()
+                .any(|action| matches!(action, crate::PeaceAiAction::BuyIdea { .. }))
+    }));
+
+    live.execute(select("group"), at).unwrap();
+    assert_eq!(
+        live.execute(select("group"), at),
+        Err(IdeaError::DuplicateGroup.into())
+    );
+    assert_eq!(
+        live.execute(select("other"), at),
+        Err(IdeaError::NoSlots.into())
+    );
+    assert_eq!(
+        live.execute(buy("third", 40), at),
+        Err(IdeaError::NotNext.into())
+    );
+    assert_eq!(
+        live.execute(buy("first", 39), at),
+        Err(IdeaError::PriceChanged {
+            quoted: 39,
+            actual: 40
+        }
+        .into())
+    );
+    live.country_mut("AAA").unwrap().monarch_power.dip = 39;
+    assert_eq!(
+        live.execute(buy("first", 40), at),
+        Err(IdeaError::InsufficientPower {
+            required: 40,
+            available: 39
+        }
+        .into())
+    );
+    live.country_mut("AAA").unwrap().monarch_power.dip = 120;
+    live.execute(buy("first", 40), at).unwrap();
+    assert!(live.country_monthly_budget("AAA").unwrap().tax > tax_before);
+    assert!(live.province_monthly_production(1).unwrap() > production_before);
+    assert_eq!(
+        live.quote_coring("AAA", 1, at).unwrap().paid_adm,
+        coring_before * 3 / 4
+    );
+    assert_eq!(
+        live.vassal_tribute_rate("AAA").unwrap(),
+        tribute_before + crate::Money::new(1, 1)
+    );
+    assert_eq!(live.national_idea_progress("AAA"), Some((0, false)));
+
+    let mut host = Host::new(&mut live, GENERATION, roster(), false, 2).unwrap();
+    let (mut copy, mut copy_sim, mut replica) = host
+        .checkpoint(&live, &sim)
+        .unwrap()
+        .restore(&content, 2)
+        .unwrap();
+    assert_eq!(
+        copy.country_monthly_budget("AAA"),
+        live.country_monthly_budget("AAA")
+    );
+    host.submit(7, proposal(1, buy("second", 40))).unwrap();
+    host.submit(7, proposal(2, buy("third", 40))).unwrap();
+    host.submit(7, proposal(3, buy("third", 40))).unwrap();
+    let mut events = EventSink::for_commit();
+    let (frame, outcome) = host
+        .seal(
+            &mut live,
+            &mut sim,
+            vec![Control::Pause(false)],
+            true,
+            &mut events,
+        )
+        .unwrap();
+    assert_eq!(outcome.days, 1);
+    assert!(matches!(
+        &outcome.receipts[1].result,
+        Ok((
+            CommandOutcome::IdeaBought {
+                branch: Branch::Dip,
+                paid: 40,
+                ..
+            },
+            _
+        ))
+    ));
+    assert_eq!(outcome.receipts[2].result, Err(IdeaError::Complete.into()));
+    replica.insert(frame).unwrap();
+    assert_eq!(
+        replica
+            .apply_next(&mut copy, &mut copy_sim, &mut events)
+            .unwrap(),
+        Some(outcome)
+    );
+
+    for world in [&live, &copy] {
+        let country = world.country("AAA").unwrap();
+        assert_eq!(country.monarch_power.dip, 0);
+        assert_eq!(country.monarch_power.mil, 10);
+        assert_eq!(world.national_idea_progress("AAA"), Some((1, true)));
+        let tax = world.country_modifier_breakdown("AAA", tax).unwrap();
+        assert_eq!(
+            tax.entries
+                .iter()
+                .filter(|entry| matches!(entry.source, ModifierSource::NationalTraditions { .. }))
+                .count(),
+            1
+        );
+        assert!(
+            tax.entries
+                .iter()
+                .any(|entry| matches!(entry.source, ModifierSource::NationalIdea { .. }))
+        );
+        let morale = world.country_modifier_breakdown("AAA", morale).unwrap();
+        assert_eq!(morale.permille_total, 250);
+        assert!(
+            morale
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.source, ModifierSource::IdeaGroupBonus { .. }))
+        );
+        assert!(
+            morale
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.source, ModifierSource::NationalAmbition { .. }))
+        );
+        assert_eq!(world.country_morale_milli("AAA"), morale_before * 5 / 4);
+    }
+    assert_eq!(
+        serde_json::to_vec(&SavedGame::capture(&live, &sim, "AAA")).unwrap(),
+        serde_json::to_vec(&SavedGame::capture(&copy, &copy_sim, "AAA")).unwrap()
+    );
+}
+
+#[test]
 fn land_model_selection_replays_after_checkpoint_without_refitting_twice() {
     use crate::{CountryMilitary, TechnologyRules, UnitKind, UnitModel, UnitSelectionError};
 

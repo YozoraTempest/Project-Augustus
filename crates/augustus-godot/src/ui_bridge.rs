@@ -107,12 +107,113 @@ impl RefreshPolicy {
     }
 }
 
+fn idea_effect_rows(effects: &[augustus_core::IdeaEffect]) -> Value {
+    Value::Rows(
+        effects
+            .iter()
+            .map(|effect| {
+                Fields::from([
+                    ("key", Value::from(effect.script_key.as_str())),
+                    ("permille", number(effect.permille)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn idea_fields(idea: &augustus_core::Idea) -> Fields {
+    Fields::from([
+        ("id", Value::from(idea.id.as_str())),
+        ("icon", Value::from(idea.icon.as_str())),
+        ("effects", idea_effect_rows(&idea.effects)),
+    ])
+}
+
+fn ideas(world: &World, country: &augustus_core::Country) -> Fields {
+    let tag = country.tag();
+    let rules = world.idea_rules();
+    let project = |id: &str, group: &augustus_core::IdeaGroup, purchased: usize| {
+        let next = group
+            .ideas
+            .get(purchased)
+            .and_then(|idea| world.quote_idea(tag, id, &idea.id).ok());
+        Fields::from([
+            ("id", Value::from(id)),
+            ("branch", Value::from(group.branch.id())),
+            ("purchased", number(purchased as u32)),
+            ("cost", number(next.map_or(rules.cost, |quote| quote.cost))),
+            (
+                "available",
+                next.map_or(Value::Nil, |quote| number(quote.available)),
+            ),
+            (
+                "ideas",
+                Value::Rows(group.ideas.iter().map(idea_fields).collect()),
+            ),
+            ("bonus", idea_effect_rows(&group.bonus.effects)),
+        ])
+    };
+    let selected = country
+        .idea_groups()
+        .iter()
+        .filter_map(|slot| {
+            Some(project(
+                &slot.group,
+                rules.groups.get(&slot.group)?,
+                slot.purchased,
+            ))
+        })
+        .collect();
+    let candidates = rules
+        .groups
+        .iter()
+        .filter(|(id, _)| world.quote_idea_group(tag, id).is_ok())
+        .map(|(id, group)| project(id, group, 0))
+        .collect();
+    let mut result = Fields::from([
+        (
+            "slots",
+            number(world.idea_group_slots(tag).unwrap_or_default()),
+        ),
+        ("used", number(country.idea_groups().len() as u32)),
+        ("selected", Value::Rows(selected)),
+        ("candidates", Value::Rows(candidates)),
+    ]);
+    if let Some(national) = rules.national.get(tag)
+        && let Some((unlocked, ambition)) = world.national_idea_progress(tag)
+    {
+        result.extend([
+            ("national", Value::from(national.id.as_str())),
+            ("unlocked", number(unlocked as u32)),
+            (
+                "purchased",
+                number(
+                    country
+                        .idea_groups()
+                        .iter()
+                        .map(|slot| slot.purchased as u32)
+                        .sum::<u32>(),
+                ),
+            ),
+            ("ambition_active", Value::Bool(ambition)),
+            ("ambition", idea_effect_rows(&national.ambition.effects)),
+            ("traditions", idea_effect_rows(&national.traditions)),
+            (
+                "national_ideas",
+                Value::Rows(national.ideas.iter().map(idea_fields).collect()),
+            ),
+        ]);
+    }
+    result
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SliceKind {
     Clock,
     Finances,
     Economy,
     Technology,
+    Ideas,
     Politics,
     Manpower,
     DiplomacyCountry,
@@ -131,6 +232,7 @@ impl SliceKind {
             "finances" => Self::Finances,
             "economy" => Self::Economy,
             "technology" => Self::Technology,
+            "ideas" => Self::Ideas,
             "politics" => Self::Politics,
             "manpower" => Self::Manpower,
             "diplomacy.country" => Self::DiplomacyCountry,
@@ -151,6 +253,7 @@ impl SliceKind {
             }
             Self::Finances
             | Self::Economy
+            | Self::Ideas
             | Self::Technology
             | Self::Politics
             | Self::Manpower
@@ -175,7 +278,7 @@ impl SliceKind {
                     | D::MAP_CONTROL
                     | D::PROVINCE_ECO
             }
-            Self::Technology | Self::Politics => D::MONARCH_PWR | D::MODIFIERS,
+            Self::Ideas | Self::Technology | Self::Politics => D::MONARCH_PWR | D::MODIFIERS,
             Self::Manpower => D::MANPOWER | D::MAP_CONTROL | D::PROVINCE_ECO,
             Self::DiplomacyCountry => D::DIPLOMACY | D::MILITARY | D::PROVINCE_ECO | D::MAP_CONTROL,
             Self::DiplomacyWars | Self::DiplomacyPeace => {
@@ -755,6 +858,7 @@ fn project<'a>(
         SliceKind::DiplomacyPeace => {
             diplomacy_peace(world, view.player.unwrap_or(tag), tag, view.date, query)
         }
+        SliceKind::Ideas => ideas(world, country),
         SliceKind::Technology => {
             let rows = augustus_core::TECHNOLOGY_BRANCHES
                 .into_iter()

@@ -174,6 +174,23 @@ impl World {
             {
                 return Err(WorldError::InvalidFinances(country.tag().into()).into());
             }
+            let slots = country
+                .adm_tech
+                .and_then(|level| self.technology_rules.levels[0].get(level as usize))
+                .map_or(0, |rule| rule.idea_slots as usize);
+            let mut groups = BTreeSet::new();
+            if country.idea_groups().len() > slots
+                || country.idea_groups().iter().any(|slot| {
+                    !groups.insert(&slot.group)
+                        || self
+                            .idea_rules
+                            .groups
+                            .get(&slot.group)
+                            .is_none_or(|group| slot.purchased > group.ideas.len())
+                })
+            {
+                return Err(WorldError::InvalidIdeaProgress(country.tag().into()).into());
+            }
             let pool = &country.monarch_power;
             if [pool.adm, pool.dip, pool.mil]
                 .into_iter()
@@ -252,6 +269,7 @@ impl World {
         restored.politics_rules = self.politics_rules.clone();
         restored.economy_rules = self.economy_rules.clone();
         restored.technology_rules = self.technology_rules.clone();
+        restored.idea_rules = self.idea_rules.clone();
         restored.construction_rules = self.construction_rules.clone();
         for (&id, province) in restored.provinces.iter() {
             if let Some(project) = &province.construction {

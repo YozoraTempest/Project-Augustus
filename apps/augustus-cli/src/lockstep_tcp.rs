@@ -205,6 +205,8 @@ impl Proof {
                     Ok((outcome, route_changed)) => {
                         let outcome = match outcome {
                             CommandOutcome::Applied => json!({"type": "applied"}),
+                            CommandOutcome::IdeaGroupSelected { group } => json!({"type": "idea_group_selected", "group": group}),
+                            CommandOutcome::IdeaBought { group, idea, branch, paid } => json!({"type": "idea_bought", "group": group, "idea": idea, "branch": branch, "paid": paid}),
                             CommandOutcome::TechnologyAdvanced { branch, level, paid } => json!({"type": "technology_advanced", "branch": branch, "level": level, "paid": paid}),
                             CommandOutcome::FleetSplit { new_fleet_id } => {
                                 json!({"type": "fleet_split", "new_fleet_id": new_fleet_id})

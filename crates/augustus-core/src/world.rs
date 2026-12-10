@@ -8,6 +8,11 @@ mod combat;
 mod construction;
 mod diplomacy;
 mod economy;
+mod ideas;
+pub use ideas::{
+    Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
+    NationalIdeaRules,
+};
 mod leaders;
 mod loans;
 mod manpower;
@@ -90,6 +95,8 @@ pub enum WorldError {
     InvalidWarExhaustion(String),
     #[error("country {0} has monarch power above its cap")]
     InvalidMonarchPower(String),
+    #[error("country {0} has invalid idea group progress")]
+    InvalidIdeaProgress(String),
     #[error("country {0} has invalid finances")]
     InvalidFinances(String),
     #[error("province {0} has invalid autonomy")]
@@ -111,6 +118,7 @@ pub struct World {
     military_rules: Shared<MilitaryRules>,
     politics_rules: PoliticsRules,
     economy_rules: EconomyRules,
+    idea_rules: Shared<IdeaRules>,
     technology_rules: Shared<crate::TechnologyRules>,
     military: MilitaryState,
     pub(crate) naval: Shared<crate::naval::NavalState>,
@@ -348,6 +356,7 @@ impl World {
             military_rules: military_rules.into(),
             politics_rules: PoliticsRules::default(),
             economy_rules: EconomyRules::default(),
+            idea_rules: Shared::default(),
             technology_rules: Shared::default(),
             military: MilitaryState::default(),
             naval: Default::default(),
@@ -470,6 +479,7 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        self.collect_idea_modifiers(tag, key, modifiers);
         self.collect_politics_country_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(tag, key, modifiers);
         if matches!(

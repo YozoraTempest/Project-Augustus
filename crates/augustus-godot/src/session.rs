@@ -4265,6 +4265,20 @@ fn command_outcome(outcome: CommandOutcome) -> VarDictionary {
     let mut payload = VarDictionary::new();
     match outcome {
         CommandOutcome::Applied => {}
+        CommandOutcome::IdeaGroupSelected { group } => {
+            payload.set("group", &GString::from(&group));
+        }
+        CommandOutcome::IdeaBought {
+            group,
+            idea,
+            branch,
+            paid,
+        } => {
+            payload.set("group", &GString::from(&group));
+            payload.set("idea", &GString::from(&idea));
+            payload.set("branch", branch.id());
+            payload.set("paid", i64::from(paid));
+        }
         CommandOutcome::TechnologyAdvanced {
             branch,
             level,
@@ -4484,6 +4498,16 @@ fn parse_player_command(
                 _ => return Err(InvalidArgument("kind")),
             },
             unit: text("unit")?,
+        },
+        "select_idea_group" => Command::SelectIdeaGroup {
+            country,
+            group: text("group")?,
+        },
+        "buy_idea" => Command::BuyIdea {
+            country,
+            group: text("group")?,
+            idea: text("idea")?,
+            quoted_cost: id("quoted_cost")?,
         },
         "advance_technology" => Command::AdvanceTechnology {
             country,

@@ -13,7 +13,10 @@ use crate::{
     content::{ContentFile, ContentRoot},
     script,
 };
-use augustus_core::Country;
+use augustus_core::{
+    Country, Idea, IdeaEffect, IdeaGroup as PurchasableGroup, IdeaRules, ModifierKey,
+    MonarchPowerKind, NationalIdeaRules,
+};
 
 use super::economy::{IncomeRates, income_rates};
 use super::history::CountryHistory;
@@ -23,6 +26,8 @@ pub(super) struct NationalIdeas {
     pub id: String,
     pub ideas: Vec<NationalIdea>,
     pub tradition_income: IncomeRates,
+    traditions: Vec<IdeaEffect>,
+    ambition: Idea,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -113,15 +118,16 @@ pub(super) fn load(
     countries: &BTreeMap<String, Country>,
     history: &CountryHistory,
     cultures: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, NationalIdeas>, Error> {
+) -> Result<(BTreeMap<String, NationalIdeas>, IdeaRules), Error> {
     let files = match content.text_files("common/ideas") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(BTreeMap::new());
+            return Ok((BTreeMap::new(), IdeaRules::default()));
         }
         Err(error) => return Err(error),
     };
     let mut groups = Vec::new();
+    let mut rules = IdeaRules::default();
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
@@ -132,6 +138,39 @@ pub(super) fn load(
                 continue;
             };
             if !is_free(&file, &object)? {
+                let branch = match object
+                    .fields()
+                    .find(|(key, _, _)| key.read_str() == "category")
+                    .and_then(|(_, _, value)| value.read_string().ok())
+                    .as_deref()
+                {
+                    Some("ADM") => MonarchPowerKind::Adm,
+                    Some("DIP") => MonarchPowerKind::Dip,
+                    Some("MIL") => MonarchPowerKind::Mil,
+                    _ => continue,
+                };
+                // Conditional government/DLC groups are not offered without a real eligibility rule.
+                if object
+                    .fields()
+                    .any(|(key, _, _)| key.read_str() == "trigger")
+                {
+                    continue;
+                }
+                let ideas: Vec<_> = idea_entries(content, &file, &object)?
+                    .into_iter()
+                    .map(NationalIdea::into_rule)
+                    .collect();
+                if !ideas.is_empty() {
+                    let bonus = section(content, &file, &object, "bonus", format!("{id}_bonus"))?;
+                    rules.groups.insert(
+                        id,
+                        PurchasableGroup {
+                            branch,
+                            ideas,
+                            bonus,
+                        },
+                    );
+                }
                 continue;
             }
             // 没写 trigger 的 free 组视为通过。default_ideas 因此能当最后的保底。
@@ -152,6 +191,9 @@ pub(super) fn load(
                     id: id.clone(),
                     ideas: idea_entries(content, &file, &object)?,
                     tradition_income,
+                    traditions: section(content, &file, &object, "start", format!("{id}_start"))?
+                        .effects,
+                    ambition: section(content, &file, &object, "bonus", format!("{id}_bonus"))?,
                 },
                 trigger,
             });
@@ -200,7 +242,99 @@ pub(super) fn load(
             assigned.insert(country.tag().to_owned(), groups[index].ideas.clone());
         }
     }
-    Ok(assigned)
+    if !rules.groups.is_empty() {
+        let file = content.read("common/defines.lua")?;
+        rules.cost = String::from_utf8_lossy(&file.bytes)
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split("--").next()?.split_once('=')?;
+                (key.trim() == "PS_BUY_IDEA").then_some(value)
+            })
+            .map(|value| value.trim().trim_end_matches(',').trim().parse())
+            .transpose()
+            .map_err(|_| Error::invalid(&file.path, "invalid PS_BUY_IDEA"))?
+            .unwrap_or(400);
+    }
+    rules.national = assigned
+        .iter()
+        .map(|(tag, pack)| {
+            (
+                tag.clone(),
+                NationalIdeaRules {
+                    id: pack.id.clone(),
+                    traditions: pack.traditions.clone(),
+                    ideas: pack
+                        .ideas
+                        .iter()
+                        .cloned()
+                        .map(NationalIdea::into_rule)
+                        .collect(),
+                    ambition: pack.ambition.clone(),
+                },
+            )
+        })
+        .collect();
+    Ok((assigned, rules))
+}
+
+fn section(
+    content: &ContentRoot,
+    file: &ContentFile,
+    group: &jomini::text::ObjectReader<'_, '_, Windows1252Encoding>,
+    key: &str,
+    id: String,
+) -> Result<Idea, Error> {
+    if let Some((_, _, value)) = group.fields().find(|(name, _, _)| name.read_str() == key) {
+        let object = value
+            .read_object()
+            .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+        return Ok(NationalIdea {
+            id,
+            icon: icon_for(content, file, &object)?,
+            modifiers: idea_modifiers(file, &object)?,
+        }
+        .into_rule());
+    }
+    Ok(Idea {
+        id,
+        ..Idea::default()
+    })
+}
+
+impl NationalIdea {
+    fn into_rule(self) -> Idea {
+        Idea {
+            id: self.id,
+            icon: self.icon,
+            effects: self
+                .modifiers
+                .iter()
+                .filter_map(IdeaModifier::supported)
+                .collect(),
+        }
+    }
+}
+
+impl IdeaModifier {
+    pub(super) fn supported(&self) -> Option<IdeaEffect> {
+        let key = match self.key.as_str() {
+            "global_tax_modifier" => ModifierKey::GlobalTaxModifier,
+            "production_efficiency" => ModifierKey::ProductionEfficiency,
+            "vassal_income" => ModifierKey::VassalIncome,
+            "land_morale" => ModifierKey::LandMoraleModifier,
+            "core_creation" => ModifierKey::CoreCreationCost,
+            _ => return None,
+        };
+        let ModifierAmount::Number(value) = self.amount else {
+            return None;
+        };
+        let permille = (value * 1000.0).round() as i64;
+        (permille != 0).then(|| IdeaEffect {
+            key,
+            script_key: self.key.clone(),
+            permille,
+        })
+    }
 }
 
 fn is_free(
@@ -551,9 +685,9 @@ mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use augustus_core::Country;
+    use augustus_core::{Country, ModifierKey, MonarchPowerKind};
 
-    use crate::content::ContentRoot;
+    use crate::content::{ContentLayer, ContentRoot, ContentStack, LayerKind};
     use crate::world::history::CountryHistory;
 
     use super::{IdeaModifier, ModifierAmount, load};
@@ -692,7 +826,74 @@ mod tests {
             presentations: BTreeMap::new(),
         };
         let cultures = BTreeMap::new();
-        let ideas = load(&ContentRoot::new(&root), &countries, &history, &cultures).unwrap();
+        let layer = root.join("mod");
+        fs::create_dir_all(layer.join("common/ideas")).unwrap();
+        fs::write(
+            root.join("common/defines.lua"),
+            "PS_BUY_IDEA = 375, -- mod price
+",
+        )
+        .unwrap();
+        let basic = "common/ideas/00_basic_ideas.txt";
+        fs::write(
+            root.join(basic),
+            "trade = { category = DIP previous = { vassal_income = 0.1 } }",
+        )
+        .unwrap();
+        fs::write(
+            layer.join(basic),
+            r#"
+            trade = {
+                category = DIP
+                bonus = { production_efficiency = 0.1 }
+                first = { vassal_income = 0.2 trade_efficiency = 0.15 }
+                second = { core_creation = -0.25 discipline = 0.05 }
+            }
+            unavailable = {
+                category = MIL
+                trigger = { has_government_attribute = something }
+                idea = { land_morale = 0.1 }
+            }
+        "#,
+        )
+        .unwrap();
+        let mut stack = ContentStack::single_base(root.clone());
+        stack.mounts.push(ContentLayer {
+            id: "idea-mod".into(),
+            kind: LayerKind::Mod,
+            root: layer,
+            replace_paths: Vec::new(),
+        });
+        let (ideas, rules) = load(
+            &ContentRoot::from_stack(stack),
+            &countries,
+            &history,
+            &cultures,
+        )
+        .unwrap();
+        assert_eq!(rules.cost, 375);
+        assert_eq!(
+            rules.groups.keys().collect::<Vec<_>>(),
+            [&"trade".to_owned()]
+        );
+        let group = &rules.groups["trade"];
+        assert_eq!(group.branch, MonarchPowerKind::Dip);
+        assert_eq!(
+            group
+                .ideas
+                .iter()
+                .map(|idea| idea.id.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert_eq!(group.ideas[0].effects.len(), 1);
+        assert_eq!(group.ideas[0].effects[0].key, ModifierKey::VassalIncome);
+        assert_eq!(group.ideas[1].effects.len(), 1);
+        assert_eq!(group.ideas[1].effects[0].permille, -250);
+        assert_eq!(
+            group.bonus.effects[0].key,
+            ModifierKey::ProductionEfficiency
+        );
         let mut flags = BTreeMap::new();
         let mut lit_flag = BTreeSet::new();
         lit_flag.insert("lit_new_magdeburg_laws".to_owned());
@@ -704,7 +905,8 @@ mod tests {
             flags,
             presentations: BTreeMap::new(),
         };
-        let with_flag = load(&ContentRoot::new(&root), &countries, &flagged, &cultures).unwrap();
+        let (with_flag, _) =
+            load(&ContentRoot::new(&root), &countries, &flagged, &cultures).unwrap();
         let _ = fs::remove_dir_all(&root);
         let group = ideas.get("TUR").unwrap();
         assert_eq!(group.id, "TUR_ideas");

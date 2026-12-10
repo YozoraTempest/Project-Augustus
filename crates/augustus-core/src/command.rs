@@ -17,6 +17,16 @@ pub enum Command {
         kind: UnitKind,
         unit: String,
     },
+    SelectIdeaGroup {
+        country: String,
+        group: String,
+    },
+    BuyIdea {
+        country: String,
+        group: String,
+        idea: String,
+        quoted_cost: u32,
+    },
     AdvanceTechnology {
         country: String,
         branch: crate::MonarchPowerKind,
@@ -268,6 +278,8 @@ impl Command {
     pub fn actor_country(&self) -> &str {
         match self {
             Self::SelectLandUnit { country, .. }
+            | Self::SelectIdeaGroup { country, .. }
+            | Self::BuyIdea { country, .. }
             | Self::AdvanceTechnology { country, .. }
             | Self::BoostStability { country }
             | Self::StartCoring { country, .. }
@@ -326,6 +338,15 @@ impl Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandOutcome {
     Applied,
+    IdeaGroupSelected {
+        group: String,
+    },
+    IdeaBought {
+        group: String,
+        idea: String,
+        branch: crate::MonarchPowerKind,
+        paid: u32,
+    },
     TechnologyAdvanced {
         branch: crate::MonarchPowerKind,
         level: u32,
@@ -348,6 +369,8 @@ pub enum CommandOutcome {
 pub enum CommandError {
     #[error(transparent)]
     Technology(#[from] crate::TechnologyError),
+    #[error(transparent)]
+    Idea(#[from] crate::IdeaError),
     #[error(transparent)]
     UnitSelection(#[from] crate::UnitSelectionError),
     #[error(transparent)]
@@ -396,6 +419,7 @@ impl From<WarActionError> for CommandError {
 impl CommandError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::Idea(error) => error.error_code(),
             Self::Technology(error) => error.error_code(),
             Self::UnitSelection(error) => error.error_code(),
             Self::Naval(error) => error.error_code(),
@@ -448,6 +472,27 @@ impl World {
             } => {
                 self.select_land_unit(&country, kind, &unit)?;
                 Ok(CommandOutcome::Applied)
+            }
+            Command::SelectIdeaGroup { country, group } => {
+                self.select_idea_group(&country, group.clone())?;
+                self.change_log.country(D::MODIFIERS, &country);
+                Ok(CommandOutcome::IdeaGroupSelected { group })
+            }
+            Command::BuyIdea {
+                country,
+                group,
+                idea,
+                quoted_cost,
+            } => {
+                let quote = self.buy_idea(&country, &group, &idea, quoted_cost)?;
+                self.change_log
+                    .country(D::MODIFIERS | D::MONARCH_PWR | D::MILITARY, &country);
+                Ok(CommandOutcome::IdeaBought {
+                    group,
+                    idea,
+                    branch: quote.branch,
+                    paid: quote.cost,
+                })
             }
             Command::AdvanceTechnology {
                 country,

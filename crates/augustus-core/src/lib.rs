@@ -98,3 +98,7 @@ pub use world::{
     TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,
     WarAiDecision, WarDiplomacyChoice, World, WorldError,
 };
+pub use world::{
+    Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
+    NationalIdeaRules,
+};

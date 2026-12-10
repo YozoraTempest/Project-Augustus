@@ -533,7 +533,7 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
                 && !lines.is_empty()
             {
                 let mut rows: Array<VarDictionary> = Array::new();
-                for effect in lines {
+                for effect in lines.iter().filter(|effect| effect.supported) {
                     let mut row = VarDictionary::new();
                     row.set("name", effect.name.as_str());
                     row.set("value", effect.value.as_str());
@@ -543,6 +543,7 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
                 tip.set("effect_rows", &rows);
                 let plain: Vec<_> = lines
                     .iter()
+                    .filter(|effect| effect.supported)
                     .map(|e| format!("{}: {}", e.name, e.value))
                     .collect();
                 tip.set("effects", plain.join("\n").as_str());

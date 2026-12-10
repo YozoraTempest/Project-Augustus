@@ -64,7 +64,19 @@ pub(super) fn load_country_income(
         };
         if let Some(ideas) = ideas.get(tag) {
             add(
-                &ideas.tradition_income,
+                // The active income traditions are provided by IdeaRules. Keep only legacy
+                // projections for the keys that do not yet have an economic consumer.
+                &ideas
+                    .tradition_income
+                    .iter()
+                    .filter(|(key, _)| {
+                        matches!(
+                            key,
+                            ModifierKey::TradeEfficiency | ModifierKey::GlobalTariffs
+                        )
+                    })
+                    .map(|(&key, &value)| (key, value))
+                    .collect(),
                 ModifierSource::NationalTraditions {
                     id: ideas.id.clone(),
                 },

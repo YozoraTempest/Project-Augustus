@@ -79,6 +79,16 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             kind: args.required("kind")?,
             unit: text("unit")?,
         },
+        "select_idea_group" => Command::SelectIdeaGroup {
+            country,
+            group: text("group")?,
+        },
+        "buy_idea" => Command::BuyIdea {
+            country,
+            group: text("group")?,
+            idea: text("idea")?,
+            quoted_cost: id("quoted_cost")?,
+        },
         "advance_technology" => Command::AdvanceTechnology {
             country,
             branch: args.required("branch")?,

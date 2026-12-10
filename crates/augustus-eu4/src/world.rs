@@ -61,6 +61,7 @@ pub struct NationalIdeaEffect {
     pub name: String,
     pub value: String,
     pub benefit: i8,
+    pub supported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -362,7 +363,7 @@ impl OpeningWorld {
             ))
         })?;
         let mut provinces = geography.provinces.clone();
-        let national_ideas = ideas::load(
+        let (national_ideas, idea_rules) = ideas::load(
             &content,
             &countries.states,
             &country_history,
@@ -473,6 +474,7 @@ impl OpeningWorld {
         .with_river_edges(geography.river_edges.clone())
         .with_economy_rules(economy_rules)
         .with_technology_rules(technology_rules)
+        .with_idea_rules(idea_rules)
         .with_construction_rules(construction_rules)
         .with_diplomacy(diplomacy)
         .with_province_regions(map.regions.province_regions())
@@ -637,6 +639,7 @@ impl OpeningWorld {
                         name: self.modifier_name(&modifier.key),
                         value: modifier.value_text(),
                         benefit: modifier.benefit(),
+                        supported: modifier.supported().is_some(),
                     })
                     .collect()
             })

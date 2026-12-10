@@ -8,8 +8,9 @@ const COURT := "interface/countrycourtview.gui"
 const COUNTRY := "interface/countryview.gui"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const TechnologyView := preload("res://scenes/game/binders/eu4_technology_view.gd")
+const IdeasView := preload("res://scenes/game/binders/eu4_ideas_view.gd")
 const MilitaryView := preload("res://scenes/game/binders/eu4_military_view.gd")
-const PAGE_TABS := {"court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy", "technology": "tab_technology", "military": "tab_military"}
+const PAGE_TABS := {"court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy", "technology": "tab_technology", "military": "tab_military", "ideas": "tab_ideas"}
 const POWERS := ["adm", "dip", "mil"]
 const TAB_TITLES := {
 	"tab_court": "CATEGORY_COURT", "tab_gov": "HEADER_GOVERNMENT",
@@ -124,6 +125,8 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	_install_page("economy", economy, directory)
 	if _view.has_control("tab_technology"):
 		_install_page("technology", TechnologyView.new(), directory)
+	if _view.has_control("tab_ideas"):
+		_install_page("ideas", IdeasView.new(), directory)
 	if _view.has_control("tab_military"):
 		_install_page("military", MilitaryView.new(), directory)
 	if diplomacy_page != null:
@@ -171,6 +174,9 @@ func _install_page(page: String, content: Control, directory: String) -> void:
 	content.call("setup", directory, art_origin)
 	content.connect("close_requested", close_requested.emit)
 	_pages[page] = content
+	content.resized.connect(func() -> void:
+		if active_page == page and content.visible:
+			_resize_to(content))
 
 
 ## 打开相应国家标签。外交页用 tag 指定国家，空值由外交页解释为玩家国家。
@@ -241,7 +247,7 @@ func set_shown(shown: bool) -> void:
 	if not available or shown == is_shown():
 		return
 	var motion := _motion_source
-	if _is_diplomacy_page() or active_page in ["economy", "technology", "military"]:
+	if _is_diplomacy_page() or active_page in ["economy", "technology", "military", "ideas"]:
 		var page_motion: Control = _pages[active_page].call("motion_definition")
 		if page_motion != null:
 			motion = page_motion

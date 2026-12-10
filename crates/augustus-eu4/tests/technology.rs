@@ -459,6 +459,61 @@ fn vanilla_models_keep_their_identity_across_research_and_v4_restore() {
 }
 
 #[test]
+fn vanilla_peace_ai_buys_ideas_with_the_researched_slot() {
+    let Some(path) = std::env::var_os("AUGUSTUS_EU4_DIR") else {
+        return;
+    };
+    let opening = OpeningWorld::load(path).unwrap();
+    let content = opening.state();
+    assert_eq!(content.idea_rules().cost, 400);
+    assert_eq!(
+        content.idea_rules().groups["influence_ideas"].ideas.len(),
+        7
+    );
+    let at = date(1466);
+    let mut world = seeded(content, at);
+    buy(&mut world, Branch::Adm, at);
+    world = seeded(&world, at);
+    buy(&mut world, Branch::Adm, at);
+    let mut save =
+        serde_json::to_value(SavedGame::capture(&world, &Simulation::new(at), "ENG")).unwrap();
+    let france = save["countries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|country| country["tag"] == "FRA")
+        .unwrap();
+    france["dip_tech"] = json!(5);
+    france["monarch_power"]["adm"] = json!(0);
+    france["monarch_power"]["dip"] = json!(800);
+    france["monarch_power"]["mil"] = json!(0);
+    let mut restored = serde_json::from_value::<SavedGame>(save)
+        .unwrap()
+        .restore(content)
+        .unwrap();
+    let advance = restored
+        .simulation
+        .advance_days(&mut restored.world, 32, Some("ENG"));
+    let france = restored.world.country("FRA").unwrap();
+    assert_eq!(france.idea_groups().len(), 1);
+    assert_eq!(france.idea_groups()[0].purchased, 1);
+    assert!(france.monarch_power.dip < 450);
+    assert!(
+        advance
+            .peace_decisions
+            .iter()
+            .any(|decision| decision.country == "FRA"
+                && decision.actions.iter().any(|action| matches!(
+                    action,
+                    PeaceAiAction::BuyIdea {
+                        quoted_cost: 400,
+                        ..
+                    }
+                )))
+    );
+}
+
+#[test]
 fn vanilla_peace_ai_buys_mil_seven_and_recruits_native_artillery() {
     let Some(path) = std::env::var_os("AUGUSTUS_EU4_DIR") else {
         return;

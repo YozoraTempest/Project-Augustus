@@ -46,6 +46,14 @@ pub enum PeaceAiAction {
         province: u32,
     },
     BoostStability,
+    SelectIdeaGroup {
+        group: String,
+    },
+    BuyIdea {
+        group: String,
+        idea: String,
+        quoted_cost: u32,
+    },
     AdvanceTechnology {
         branch: crate::MonarchPowerKind,
         level: u32,
@@ -128,6 +136,20 @@ impl PeaceAiDecision {
             PeaceAiAction::StartCoring { province } => Command::StartCoring {
                 country,
                 province: *province,
+            },
+            PeaceAiAction::SelectIdeaGroup { group } => Command::SelectIdeaGroup {
+                country,
+                group: group.clone(),
+            },
+            PeaceAiAction::BuyIdea {
+                group,
+                idea,
+                quoted_cost,
+            } => Command::BuyIdea {
+                country,
+                group: group.clone(),
+                idea: idea.clone(),
+                quoted_cost: *quoted_cost,
             },
             PeaceAiAction::AdvanceTechnology {
                 branch,
@@ -295,6 +317,7 @@ impl World {
                         );
                     }
                 }
+                self.invest_in_ideas(&mut decision, sink.as_deref_mut());
                 let budget = budget.monthly();
                 self.invest_in_production(&mut decision, &budget);
                 let declared_war = if let Some(armies) = &strategic_armies
@@ -352,6 +375,8 @@ impl World {
                             | PeaceAiAction::RepayLoan { .. }
                             | PeaceAiAction::StartCoring { .. }
                             | PeaceAiAction::AdvanceTechnology { .. }
+                            | PeaceAiAction::SelectIdeaGroup { .. }
+                            | PeaceAiAction::BuyIdea { .. }
                             | PeaceAiAction::BoostStability
                             | PeaceAiAction::StartConstruction { .. }
                             | PeaceAiAction::StartRecruitment { .. }
@@ -659,6 +684,90 @@ impl World {
             }
         }
         trace
+    }
+
+    fn invest_in_ideas(
+        &mut self,
+        decision: &mut PeaceAiDecision,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let tag = decision.country.clone();
+        let score = |idea: &crate::Idea| -> i64 {
+            idea.effects
+                .iter()
+                .map(|effect| {
+                    if effect.key == crate::ModifierKey::CoreCreationCost {
+                        -effect.permille
+                    } else {
+                        effect.permille
+                    }
+                })
+                .sum()
+        };
+        let reserve = |world: &World, branch, date| {
+            world
+                .quote_technology(&tag, branch, date)
+                .ok()
+                .filter(|quote| quote.ahead_years <= 1)
+                .map_or(0, |quote| quote.cost)
+        };
+        if self.idea_group_slots(&tag).unwrap_or(0) as usize
+            > self.countries[&tag].idea_groups().len()
+        {
+            let power = &self.countries[&tag].monarch_power;
+            let candidate = self
+                .idea_rules()
+                .groups
+                .iter()
+                .filter_map(|(id, group)| {
+                    self.quote_idea_group(&tag, id).ok()?;
+                    let utility = group.ideas.iter().map(score).sum::<i64>() + score(&group.bonus);
+                    let available = match group.branch {
+                        crate::MonarchPowerKind::Adm => power.adm,
+                        crate::MonarchPowerKind::Dip => power.dip,
+                        crate::MonarchPowerKind::Mil => power.mil,
+                    };
+                    (utility > 0
+                        && available
+                            >= self.idea_rules().cost.saturating_add(reserve(
+                                self,
+                                group.branch,
+                                decision.date,
+                            )))
+                    .then_some((utility, Reverse(id)))
+                })
+                .max();
+            if let Some((_, Reverse(group))) = candidate {
+                decision.order(
+                    self,
+                    PeaceAiAction::SelectIdeaGroup {
+                        group: group.clone(),
+                    },
+                    sink.as_deref_mut(),
+                );
+            }
+        }
+        let purchase = self.countries[&tag].idea_groups().iter().find_map(|slot| {
+            let idea = self
+                .idea_rules()
+                .groups
+                .get(&slot.group)?
+                .ideas
+                .get(slot.purchased)?;
+            let quote = self.quote_idea(&tag, &slot.group, &idea.id).ok()?;
+            (quote.available
+                >= quote
+                    .cost
+                    .saturating_add(reserve(self, quote.branch, decision.date)))
+            .then(|| PeaceAiAction::BuyIdea {
+                group: slot.group.clone(),
+                idea: idea.id.clone(),
+                quoted_cost: quote.cost,
+            })
+        });
+        if let Some(action) = purchase {
+            decision.order(self, action, sink);
+        }
     }
 
     fn manage_domestic_affairs(
