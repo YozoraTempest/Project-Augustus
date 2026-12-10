@@ -72,6 +72,23 @@ pub fn decode(kind: &str, values: &Map<String, Value>) -> Result<DebugCommand> {
             country_b: args.required("country_b")?,
             white_peace: args.optional("white_peace")?.unwrap_or(true),
         },
+        "yesman" => Yesman {
+            enabled: args.required("enabled")?,
+        },
+        "add_opinion" => AddOpinion {
+            from: args.required("from")?,
+            to: args.required("to")?,
+            delta: args.required("delta")?,
+        },
+        "add_ae" => AddAe {
+            from: args.required("from")?,
+            to: args.required("to")?,
+            amount: args.required("amount")?,
+        },
+        "force_alliance" => ForceAlliance {
+            country_a: args.required("country_a")?,
+            country_b: args.required("country_b")?,
+        },
         "help" => Help {
             topic: args.optional("topic")?,
         },

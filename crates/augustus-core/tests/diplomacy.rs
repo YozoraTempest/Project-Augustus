@@ -6,9 +6,9 @@ use augustus_core::{
     AcceptanceFactor, CasusBelli, CombatRules, Command, CommandError, Country, Development,
     DiplomacyError, DiplomacyState, DiplomatTask, DiplomaticAction, DirtyDomains, EventKind,
     EventSink, EventType, GameDate, LandConnection, ManpowerRules, MilitaryRules, Money,
-    OpinionModifier, OpinionModifierKind, PoliticsRules, Province, ProvinceKind,
-    SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, SubjectKind, WarError,
-    WarRole, WarSide, World,
+    OpinionModifier, OpinionModifierKind, PeaceAiAction, PeaceTerms, PoliticsRules, Province,
+    ProvinceKind, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, SubjectKind,
+    WarError, WarRole, WarSide, World,
 };
 
 const TAGS: [&str; 7] = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG"];
@@ -764,7 +764,7 @@ fn old_v2_with_missing_diplomacy_and_tribute_fields_restores() {
         settlement.remove("vassal_fee");
     }
     let envelope = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap()).unwrap();
-    assert_eq!(envelope.schema_version, 2);
+    assert_eq!(envelope.schema_version, SAVE_SCHEMA_VERSION);
     assert!(envelope.debug_tainted);
     let restored = envelope.game.restore(&world).unwrap();
     assert_eq!(restored.world.diplomacy(), &DiplomacyState::default());
@@ -2728,6 +2728,297 @@ mod multilateral_war {
             Err(SaveError::InvalidWar)
         ));
     }
+}
+
+#[test]
+fn save_codec_v1_migrates_to_current_schema() {
+    let mut json = serde_json::to_value(save(&world(), &Simulation::new(opening()))).unwrap();
+    json["schema_version"] = serde_json::json!(1);
+    let decoded = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+    assert_eq!(decoded.schema_version, SAVE_SCHEMA_VERSION);
+}
+
+#[test]
+fn save_codec_v2_migrates_to_current_schema() {
+    let mut json = serde_json::to_value(save(&world(), &Simulation::new(opening()))).unwrap();
+    json["schema_version"] = serde_json::json!(2);
+    let decoded = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+    assert_eq!(decoded.schema_version, SAVE_SCHEMA_VERSION);
+}
+
+#[test]
+fn save_codec_current_schema_roundtrips_diplomacy() {
+    let mut diplomacy = seeds();
+    diplomacy.add_historical_rival("AAA", "CCC");
+    let world = world_with(diplomacy, false);
+    let envelope = save(&world, &Simulation::new(opening()));
+    let decoded = SaveCodec::decode_json(&SaveCodec::encode_json(&envelope).unwrap()).unwrap();
+    assert_eq!(decoded.schema_version, SAVE_SCHEMA_VERSION);
+    assert!(decoded.game.restore(&world).is_ok());
+}
+
+#[test]
+fn corrupt_alliance_save_is_rejected_on_restore() {
+    let opening_world = world();
+    let mut json = serde_json::to_value(save(&opening_world, &Simulation::new(opening()))).unwrap();
+    json["game"]["diplomacy"]["alliances"] = serde_json::json!([["AAA", "UNKNOWN"]]);
+    let envelope = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(envelope.game.restore(&opening_world).is_err());
+}
+
+#[test]
+fn corrupt_subject_save_is_rejected_on_restore() {
+    let opening_world = world();
+    let mut json = serde_json::to_value(save(&opening_world, &Simulation::new(opening()))).unwrap();
+    json["game"]["diplomacy"]["subjects"] =
+        serde_json::json!({"AAA": {"overlord": "AAA", "kind": "vassal"}});
+    let envelope = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(envelope.game.restore(&opening_world).is_err());
+}
+
+#[test]
+fn corrupt_opinion_save_is_rejected_on_restore() {
+    let opening_world = world();
+    let mut json = serde_json::to_value(save(&opening_world, &Simulation::new(opening()))).unwrap();
+    json["game"]["diplomacy"]["opinions"] = serde_json::json!([[["AAA", "UNKNOWN"], []]]);
+    let envelope = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(envelope.game.restore(&opening_world).is_err());
+}
+
+#[test]
+fn corrupt_claim_save_is_rejected_on_restore() {
+    let opening_world = world();
+    let mut json = serde_json::to_value(save(&opening_world, &Simulation::new(opening()))).unwrap();
+    json["game"]["diplomacy"]["claims"] = serde_json::json!({"AAA": [999]});
+    let envelope = SaveCodec::decode_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(envelope.game.restore(&opening_world).is_err());
+}
+
+#[test]
+fn public_alliance_quote_is_deterministic() {
+    let world = world_with(seeds(), false);
+    let left =
+        world.quote_diplomatic_action("AAA", "BBB", DiplomaticAction::OfferAlliance, opening());
+    let right =
+        world.quote_diplomatic_action("AAA", "BBB", DiplomaticAction::OfferAlliance, opening());
+    assert_eq!(left, right);
+}
+
+#[test]
+fn public_alliance_quote_refuses_existing_alliance() {
+    let mut diplomacy = DiplomacyState::default();
+    diplomacy.add_alliance("AAA", "BBB");
+    let world = world_with(diplomacy, false);
+    let quote =
+        world.quote_diplomatic_action("AAA", "BBB", DiplomaticAction::OfferAlliance, opening());
+    assert!(!quote.allowed);
+    assert_eq!(quote.error_code, Some("diplomacy_already_allied"));
+}
+
+#[test]
+fn public_access_quote_is_allowed_for_neutral_neighbors() {
+    let world = world();
+    let quote = world.quote_diplomatic_action(
+        "AAA",
+        "BBB",
+        DiplomaticAction::RequestMilitaryAccess,
+        opening(),
+    );
+    assert!(quote.allowed);
+}
+
+#[test]
+fn public_access_quote_refuses_self_target() {
+    let world = world();
+    let quote = world.quote_diplomatic_action(
+        "AAA",
+        "AAA",
+        DiplomaticAction::RequestMilitaryAccess,
+        opening(),
+    );
+    assert!(!quote.allowed);
+}
+
+#[test]
+fn public_improve_quote_reports_diplomat_requirement() {
+    let mut world = world();
+    let first = world.quote_diplomatic_action(
+        "AAA",
+        "BBB",
+        DiplomaticAction::SendImproveRelations,
+        opening(),
+    );
+    assert!(first.allowed);
+    world
+        .execute(
+            Command::SendImproveRelations {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    let second = world.quote_diplomatic_action(
+        "AAA",
+        "BBB",
+        DiplomaticAction::SendImproveRelations,
+        opening(),
+    );
+    assert!(!second.allowed);
+}
+
+#[test]
+fn public_claim_quote_rejects_unknown_province() {
+    let world = world();
+    let quote =
+        world.quote_diplomatic_action("AAA", "UNKNOWN", DiplomaticAction::OfferAlliance, opening());
+    assert!(!quote.allowed);
+}
+
+#[test]
+fn public_peace_quote_requires_an_active_war() {
+    let world = world();
+    assert!(world.quote_peace("AAA", "BBB", &[], opening()).is_err());
+}
+
+#[test]
+fn public_treaty_quote_requires_opposing_war_leader() {
+    let world = world();
+    assert!(
+        world
+            .quote_peace_treaty("AAA", "BBB", PeaceTerms::default(), opening())
+            .is_err()
+    );
+}
+
+#[test]
+fn public_call_to_arms_quote_rejects_unknown_war() {
+    let world = world();
+    let quote = world.quote_call_to_arms(999, "AAA", "BBB", opening());
+    assert!(!quote.allowed);
+    assert_eq!(quote.error_code, Some("war.unknown_war"));
+}
+
+#[test]
+fn public_coalition_warning_is_false_without_aggressive_expansion() {
+    let world = world();
+    assert!(!world.coalition_warning("AAA"));
+}
+
+#[test]
+fn coalition_membership_is_empty_before_joining() {
+    let world = world();
+    assert!(world.diplomacy().coalition_members("AAA").is_none());
+}
+
+#[test]
+fn subject_lookup_is_empty_for_independent_country() {
+    let world = world();
+    assert!(world.diplomacy().subject("AAA").is_none());
+}
+
+#[test]
+fn public_war_leader_lookup_is_empty_without_war() {
+    let world = world();
+    assert!(world.war_leader(1, WarSide::Attacker).is_none());
+}
+
+#[test]
+fn peace_ai_public_entry_is_deterministic() {
+    let mut left = world_with(seeds(), false);
+    let mut right = left.clone();
+    let opening_date = opening();
+    let left_decisions = Simulation::new(opening_date)
+        .advance_days(&mut left, 1, Some("BBB"))
+        .peace_decisions;
+    let right_decisions = Simulation::new(opening_date)
+        .advance_days(&mut right, 1, Some("BBB"))
+        .peace_decisions;
+    assert_eq!(left_decisions, right_decisions);
+}
+
+#[test]
+fn peace_ai_default_trace_is_none() {
+    let mut world = world_with(seeds(), false);
+    let decisions = Simulation::new(opening())
+        .advance_days(&mut world, 1, Some("BBB"))
+        .peace_decisions;
+    assert!(decisions.iter().all(|decision| decision.trace.is_none()));
+}
+
+#[test]
+fn peace_ai_breaks_lowest_opinion_alliance_when_relation_slots_are_over_limit() {
+    let mut diplomacy = seeds();
+    for target in ["BBB", "CCC", "DDD", "EEE", "FFF"] {
+        diplomacy.add_alliance("AAA", target);
+    }
+    diplomacy.add_historical_rival("AAA", "BBB");
+    let mut world = world_with(diplomacy, false);
+    let decisions = Simulation::new(opening())
+        .advance_days(&mut world, 6, Some("BBB"))
+        .peace_decisions;
+    let decision = decisions
+        .iter()
+        .find(|decision| decision.country == "AAA")
+        .expect("AAA should receive a yearly diplomacy decision");
+    assert!(decision.actions.contains(&PeaceAiAction::BreakAlliance {
+        target: "BBB".into(),
+    }));
+    assert!(!world.diplomacy().allied("AAA", "BBB"));
+}
+
+#[test]
+fn peace_ai_keeps_alliances_at_relation_slot_limit() {
+    let mut diplomacy = seeds();
+    for target in ["BBB", "CCC", "DDD", "EEE"] {
+        diplomacy.add_alliance("AAA", target);
+    }
+    let mut world = world_with(diplomacy, false);
+    let decisions = Simulation::new(opening())
+        .advance_days(&mut world, 6, Some("BBB"))
+        .peace_decisions;
+    let decision = decisions.iter().find(|decision| decision.country == "AAA");
+    assert!(decision.is_none_or(|decision| {
+        !decision
+            .actions
+            .iter()
+            .any(|action| matches!(action, PeaceAiAction::BreakAlliance { .. }))
+    }));
+    assert!(world.diplomacy().allied("AAA", "BBB"));
+}
+
+#[test]
+fn war_between_is_empty_before_declaration() {
+    let world = world();
+    assert!(world.war_between("AAA", "BBB").is_none());
+}
+
+#[test]
+fn available_casus_belli_has_default_no_cb() {
+    let world = world();
+    assert_eq!(
+        world.available_casus_belli("AAA", "BBB"),
+        vec![CasusBelli::NoCb]
+    );
+}
+
+#[test]
+fn diplomacy_report_targets_are_stable() {
+    let world = world_with(seeds(), false);
+    assert_eq!(world.diplomacy().opinion_modifiers("AAA", "BBB").len(), 0);
+    assert_eq!(world.opinion_milli("AAA", "BBB"), Some(25_000));
+}
+
+#[test]
+fn save_restore_preserves_diplomat_pool() {
+    let mut world = world();
+    improve(&mut world, "BBB");
+    let sim = Simulation::new(opening());
+    let restored = save(&world, &sim).game.restore(&world).unwrap();
+    assert_eq!(
+        restored.world.diplomacy().diplomat_pool("AAA").tasks(),
+        world.diplomacy().diplomat_pool("AAA").tasks()
+    );
 }
 
 mod coalitions {

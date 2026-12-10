@@ -83,5 +83,5 @@ pub use war::{
 };
 pub use world::{
     ArmyChoice, PeaceAiAction, PeaceAiDecision, PeaceChoice, RecruitChoice, SupplyForecast,
-    WarAiDecision, World, WorldError,
+    WarAiDecision, WarDiplomacyChoice, World, WorldError,
 };

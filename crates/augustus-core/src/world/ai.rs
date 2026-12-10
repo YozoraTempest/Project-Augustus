@@ -14,10 +14,11 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
+use serde_json::json;
 
 use crate::combat::{UnitPips, enemy_strength_blocks_retreat};
 use crate::military::ArmyPlan;
-use crate::{Command, GameDate, Money, REGIMENT_STRENGTH, UnitKind};
+use crate::{Command, GameDate, Money, PeaceTerms, REGIMENT_STRENGTH, UnitKind, WarRole};
 
 use crate::EventSink;
 
@@ -62,8 +63,17 @@ pub struct WarAiDecision {
     pub date: GameDate,
     pub country: String,
     pub peace: Vec<PeaceChoice>,
+    pub diplomacy: Vec<WarDiplomacyChoice>,
     pub recruit: RecruitChoice,
     pub armies: Vec<ArmyChoice>,
+}
+
+/// A deterministic wartime diplomatic action selected from public treaty quotes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WarDiplomacyChoice {
+    pub action: String,
+    pub target: String,
+    pub reason: String,
 }
 
 /// 对该敌人的和谈选择。`action` 为 `cede`、`white_peace`、`skip` 或 `failed`。
@@ -97,6 +107,48 @@ pub struct ArmyChoice {
 }
 
 impl World {
+    pub fn ai_trace_enabled(&self) -> bool {
+        self.ai_trace_enabled
+    }
+
+    pub(crate) fn set_ai_trace_enabled(&mut self, enabled: bool) {
+        self.ai_trace_enabled = enabled;
+    }
+
+    pub(crate) fn diplomacy_report(&self, country: &str) -> Option<serde_json::Value> {
+        self.country(country)?;
+        let alliances: Vec<_> = self
+            .diplomacy
+            .alliances
+            .iter()
+            .filter(|(left, right)| left == country || right == country)
+            .map(|(left, right)| json!([left, right]))
+            .collect();
+        let opinions: Vec<_> = self.countries().keys()
+            .filter(|target| target.as_str() != country)
+            .map(|target| json!({
+                "target": target,
+                "opinion_milli": self.opinion_milli(country, target),
+                "aggressive_expansion_milli": self.diplomacy.aggressive_expansion_milli(country, target),
+            })).collect();
+        let pool = self.diplomacy.diplomat_pool(country);
+        Some(json!({
+            "country": country,
+            "yesman": self.yesman_enabled(),
+            "alliances": alliances,
+            "military_access": self.diplomacy.military_access.iter()
+                .filter(|(from, _)| from == country)
+                .map(|(from, to)| json!({"from": from, "to": to})).collect::<Vec<_>>(),
+            "subject": self.diplomacy.subject(country),
+            "diplomats": pool.tasks(),
+            "claims": self.diplomacy.claims(country).cloned().unwrap_or_default(),
+            "coalitions": self.diplomacy.coalitions.iter()
+                .filter(|(_, members)| members.contains(country))
+                .map(|(target, members)| json!({"target": target, "members": members})).collect::<Vec<_>>(),
+            "opinions": opinions,
+        }))
+    }
+
     /// 每个新游戏日调用一次。`player` 为空、或该国不在战争中时什么都不做。
     #[cfg(test)]
     pub(crate) fn direct_war_ai(
@@ -130,6 +182,7 @@ impl World {
             if self.wars_of(&tag).next().is_none() {
                 continue;
             }
+            let diplomacy = self.plan_wartime_diplomacy(&tag, date, sink.as_deref_mut());
             let peace = self.offer_peace(&tag, date, sink.as_deref_mut());
             // Peace can end battles or bankrupt the payer. Recruitment and moves only issue orders.
             if peace
@@ -143,6 +196,7 @@ impl World {
                     date,
                     country: tag,
                     peace,
+                    diplomacy,
                     recruit: RecruitChoice {
                         action: "skip".to_owned(),
                         province: None,
@@ -159,12 +213,67 @@ impl World {
                 date,
                 country: tag,
                 peace,
+                diplomacy,
                 recruit,
                 armies,
             });
         }
         self.prune_war_plans(player);
         decisions
+    }
+
+    /// Selects separate peace with a secondary enemy before negotiating with the war leader.
+    /// Targets are collected from all active wars in sorted order, then quoted and executed through
+    /// the same public treaty command used by player diplomacy.
+    fn plan_wartime_diplomacy(
+        &mut self,
+        country: &str,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) -> Vec<WarDiplomacyChoice> {
+        let mut candidates = BTreeSet::new();
+        for war in self.wars_of(country) {
+            let Some(side) = war.side_of(country) else {
+                continue;
+            };
+            if war.leader(side) != country {
+                continue;
+            };
+            let enemy_side = side.opposite();
+            let enemy_leader = war.leader(enemy_side);
+            for (target, participant) in war.participants(enemy_side) {
+                if target != enemy_leader && participant.role != WarRole::Subject {
+                    candidates.insert((war.id(), target.clone()));
+                }
+            }
+        }
+        let mut choices = Vec::new();
+        for (_, target) in candidates {
+            let Ok(quote) = self.quote_peace_treaty(country, &target, PeaceTerms::default(), date)
+            else {
+                continue;
+            };
+            if !quote.accepted || quote.score_milli > LOSING_WARSCORE_MILLI {
+                continue;
+            };
+            let command = Command::MakePeace {
+                proposer: country.to_owned(),
+                target: target.clone(),
+                provinces: Vec::new(),
+            };
+            if self
+                .execute_with_events(command, date, sink.as_deref_mut())
+                .is_ok()
+            {
+                choices.push(WarDiplomacyChoice {
+                    action: "separate_peace".to_owned(),
+                    target,
+                    reason: "secondary_enemy_high_warscore".to_owned(),
+                });
+                break;
+            }
+        }
+        choices
     }
 
     /// 先按接受判定割让已控制的省份；分数明显不利时才提出白和平。
@@ -191,6 +300,35 @@ impl World {
                     ducats_loans: 0,
                     reason: "no_active_war".to_owned(),
                 });
+                continue;
+            }
+            if self.peace_has_coalition_risk(country, &enemy, date) {
+                choices.push(
+                    match self.execute_with_events(
+                        Command::MakePeace {
+                            proposer: country.to_owned(),
+                            target: enemy.clone(),
+                            provinces: Vec::new(),
+                        },
+                        date,
+                        sink.as_deref_mut(),
+                    ) {
+                        Ok(_) => PeaceChoice {
+                            enemy,
+                            action: "white_peace".to_owned(),
+                            provinces: Vec::new(),
+                            ducats_loans: 0,
+                            reason: "coalition_risk".to_owned(),
+                        },
+                        Err(error) => PeaceChoice {
+                            enemy,
+                            action: "failed".to_owned(),
+                            provinces: Vec::new(),
+                            ducats_loans: 0,
+                            reason: error.error_code().to_owned(),
+                        },
+                    },
+                );
                 continue;
             }
             if let Some((provinces, spare_score)) = self.affordable_demands(country, &enemy, date) {
@@ -273,6 +411,22 @@ impl World {
         choices
     }
 
+    fn peace_has_coalition_risk(&self, country: &str, enemy: &str, date: GameDate) -> bool {
+        let Ok(sheet) = self.peace_sheet(country, enemy, date) else {
+            return false;
+        };
+        let provinces: Vec<_> = sheet
+            .provinces
+            .into_iter()
+            .filter(|demand| demand.controlled_by_offerer)
+            .map(|demand| demand.province)
+            .collect();
+        !provinces.is_empty()
+            && self
+                .quote_peace(country, enemy, &provinces, date)
+                .is_ok_and(|quote| !quote.coalition_risk_countries.is_empty())
+    }
+
     /// 只考虑提出方已经控制的省份，按费用从低到高装进当前战争分数。
     fn affordable_demands(
         &self,
@@ -302,7 +456,7 @@ impl World {
         }
         self.quote_peace(country, enemy, &chosen, date)
             .ok()
-            .filter(|quote| quote.accepted)
+            .filter(|quote| quote.accepted && quote.coalition_risk_countries.is_empty())
             .map(|quote| (chosen, quote.score_milli - quote.cost_milli))
     }
 
@@ -312,6 +466,9 @@ impl World {
             Ok(quote) => quote,
             Err(error) => return (false, error.error_code().to_owned()),
         };
+        if !quote.coalition_risk_countries.is_empty() {
+            return (true, "coalition_risk".to_owned());
+        }
         if quote.score_milli >= 0 {
             return (false, "nonnegative_warscore".to_owned());
         }
@@ -2023,6 +2180,26 @@ mod tests {
             slow.armies()[&2].movement
         );
         assert_eq!(restored.world.recruitment_queue(2).len(), 1);
+    }
+
+    #[test]
+    fn wartime_ai_reports_secondary_peace_choice_in_multilateral_war() {
+        let mut world = sample(false, vec![link(1, 2, 1), link(2, 3, 1)]);
+        world.diplomacy.add_alliance("BBB", "CCC");
+        world.declare_war("AAA", "BBB", date()).unwrap();
+        assert!(world.war_between("AAA", "CCC").is_some());
+        world.provinces.get_mut(&1).unwrap().controller = Some("CCC".to_owned());
+        let decisions = world.direct_war_ai(Some("CCC"), date());
+        let aaa = decisions
+            .iter()
+            .find(|decision| decision.country == "AAA")
+            .unwrap();
+        assert!(
+            aaa.diplomacy
+                .iter()
+                .all(|choice| choice.action == "separate_peace")
+        );
+        assert!(aaa.diplomacy.iter().any(|choice| choice.target == "CCC"));
     }
 
     #[test]

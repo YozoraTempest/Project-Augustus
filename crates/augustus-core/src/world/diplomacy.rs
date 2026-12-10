@@ -22,6 +22,24 @@ impl World {
         &self.diplomacy
     }
 
+    /// Returns whether debug diplomacy evaluations are forced positive.
+    pub fn yesman_enabled(&self) -> bool {
+        self.yesman
+    }
+
+    pub(crate) fn set_yesman(&mut self, enabled: bool) {
+        self.yesman = enabled;
+    }
+
+    pub(crate) fn apply_yesman_to_quote(&self, mut quote: DiplomaticQuote) -> DiplomaticQuote {
+        if self.yesman && quote.allowed {
+            quote.score = quote.score.saturating_add(1_000);
+            quote.accepted = true;
+            quote.error_code = None;
+        }
+        quote
+    }
+
     /// Opinion is directed from the observer towards the target, in thousandths of a point.
     pub fn opinion_milli(&self, observer: &str, target: &str) -> Option<i32> {
         Some(
@@ -139,7 +157,7 @@ impl World {
         date: GameDate,
     ) -> DiplomaticQuote {
         match self.evaluate_diplomatic_action(actor, target, action, date) {
-            Ok((_, quote)) => quote,
+            Ok((_, quote)) => self.apply_yesman_to_quote(quote),
             Err(error) => DiplomaticQuote {
                 allowed: false,
                 accepted: false,
@@ -298,6 +316,7 @@ impl World {
     ) -> Result<(), DiplomacyError> {
         use DiplomaticAction as A;
         let (slot, quote) = self.evaluate_diplomatic_action(&actor, &target, action, date)?;
+        let quote = self.apply_yesman_to_quote(quote);
         if !quote.accepted {
             return Err(DiplomacyError::Refused);
         }
