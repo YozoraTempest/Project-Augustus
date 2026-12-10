@@ -295,9 +295,31 @@ impl World {
                         );
                     }
                 }
-                self.choose_land_models(&mut decision);
                 let budget = budget.monthly();
                 self.invest_in_production(&mut decision, &budget);
+                let declared_war = if let Some(armies) = &strategic_armies
+                    && let Some((defender, allies)) = self
+                        .choose_war_target_with_allies(&tag, humans, date, opening, target, armies)
+                {
+                    let action = if allies.is_empty() {
+                        PeaceAiAction::DeclareWar { defender }
+                    } else {
+                        PeaceAiAction::DeclareWarWithAllies { defender, allies }
+                    };
+                    decision.order(self, action, sink.as_deref_mut());
+                    matches!(
+                        decision.actions.last(),
+                        Some(PeaceAiAction::DeclareWar { .. })
+                            | Some(PeaceAiAction::DeclareWarWithAllies { .. })
+                    )
+                } else {
+                    false
+                };
+                // The annual power sample predates refits. If we actually declare,
+                // keep those regiments ready and reconsider the models in peacetime.
+                if !declared_war {
+                    self.choose_land_models(&mut decision);
+                }
                 // Add one siege gun to an existing army when the budget can sustain it.
                 let bought_gun = count > 0
                     && count < limit
@@ -310,23 +332,8 @@ impl World {
                 if !bought_gun && count < target {
                     self.recruit_standing_army(&mut decision, UnitKind::Infantry, &budget);
                 }
-                if let Some(armies) = &strategic_armies
-                    && let Some((defender, allies)) = self
-                        .choose_war_target_with_allies(&tag, humans, date, opening, target, armies)
-                {
-                    let action = if allies.is_empty() {
-                        PeaceAiAction::DeclareWar { defender }
-                    } else {
-                        PeaceAiAction::DeclareWarWithAllies { defender, allies }
-                    };
-                    decision.order(self, action, sink.as_deref_mut());
-                    if matches!(
-                        decision.actions.last(),
-                        Some(PeaceAiAction::DeclareWar { .. })
-                            | Some(PeaceAiAction::DeclareWarWithAllies { .. })
-                    ) {
-                        self.set_fiscal_posture(&mut decision, false);
-                    }
+                if declared_war {
+                    self.set_fiscal_posture(&mut decision, false);
                 }
             }
             if !at_war
@@ -1660,6 +1667,84 @@ mod tests {
             world
                 .direct_war_ai_observed(&["CCC", "BBB"], assessment, None)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn annual_declaration_defers_refits_but_peaceful_assessment_keeps_them() {
+        use crate::{CountryMilitary, TechnologyRules, UnitModel};
+
+        let mut military = CountryMilitary::from_shared(&rules().combat);
+        military.infantry_unit = "old".into();
+        let mut improved = military.infantry.clone();
+        improved.offensive_shock += 2;
+        let mut world = scenario(300, |country, _| country.military = Some(military))
+            .with_technology_rules(TechnologyRules {
+                unit_models: vec![UnitModel {
+                    name: "new".into(),
+                    group: None,
+                    kind: UnitKind::Infantry,
+                    level: 0,
+                    combat: improved,
+                }],
+                ..Default::default()
+            });
+        world
+            .country_mut("BBB")
+            .unwrap()
+            .finances
+            .refund(Money::from(50));
+        let opening = GameDate::new(1443, 12, 1).unwrap();
+        let mut preparation = Simulation::new(opening);
+        recruit_army(&mut world, "AAA", 1, 3, opening, &mut preparation);
+        let at = preparation.clock().date();
+        recruit_army(&mut world, "BBB", 4, 1, at, &mut preparation);
+        let opening = day(1, 31);
+
+        // BBB is the only neighbor eligible for declaration unless player protection applies.
+        let mut peaceful = world.clone();
+        let actions = next_day(&mut peaceful, opening);
+        assert!(!peaceful.at_war("AAA", "BBB"));
+        assert!(actions.iter().any(
+            |action| matches!(action, PeaceAiAction::SelectLandUnit { unit, .. } if unit == "new")
+        ));
+        let refitted = &peaceful
+            .armies()
+            .values()
+            .find(|army| army.country == "AAA")
+            .unwrap()
+            .regiments;
+        assert!(
+            refitted
+                .iter()
+                .all(|regiment| regiment.unit == "new" && regiment.morale == 0)
+        );
+
+        let result = Simulation::new(opening).advance_days(&mut world, 1, Some("CCC"));
+        assert!(has_declaration(&result.peace_decisions, "BBB"));
+        assert!(world.at_war("AAA", "BBB"));
+        let attacker = result
+            .peace_decisions
+            .iter()
+            .find(|decision| decision.country == "AAA")
+            .unwrap();
+        assert!(
+            !attacker
+                .actions
+                .iter()
+                .any(|action| matches!(action, PeaceAiAction::SelectLandUnit { .. }))
+        );
+        assert_eq!(world.country_military("AAA").unwrap().infantry_unit, "old");
+        let regiments = &world
+            .armies()
+            .values()
+            .find(|army| army.country == "AAA")
+            .unwrap()
+            .regiments;
+        assert!(
+            regiments
+                .iter()
+                .all(|regiment| regiment.unit == "old" && regiment.morale > 0)
         );
     }
 
