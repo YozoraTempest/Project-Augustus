@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends SceneTree
 
+signal release_command_reply
+
 const CORE_SCENES := [
 	"res://scenes/launcher/opening_load.tscn",
 	"res://scenes/launcher/launcher.tscn",
@@ -646,6 +648,17 @@ func _check_binding_sheet() -> void:
 	runtime.bind_sheet(sheet, context, dispatch, feedback)
 	buy.pressed.emit()
 	_expect(calls.size() == count + 1 and buy.text == "CCC", "replacing a live sheet connects each action once")
+	# A successful repayment can recycle its row before the duplicate command is rejected.
+	var delayed := func(_command: String, _args: Dictionary) -> Dictionary:
+		await release_command_reply
+		return {"ok": false, "code": "loan_missing", "message": "Loan already repaid"}
+	var pending := runtime.bind_sheet(sheet, context, delayed, feedback)
+	observed.clear()
+	buy.pressed.emit()
+	pending.unbind()
+	release_command_reply.emit()
+	_expect(observed == ["loan_missing", ["buy", "loan_missing"]],
+		"an unbound row still delivers its pending rejection once to the original feedback channel")
 	runtime.free()
 	_expect(Node.get_orphan_node_ids().size() == orphan_count, "reactive runtime frees its pooled rows and controls")
 
