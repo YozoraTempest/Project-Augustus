@@ -26,6 +26,7 @@ mod siege;
 pub(crate) mod snapshot;
 mod starting_army;
 mod supply;
+mod technology;
 mod visibility;
 mod war;
 
@@ -41,6 +42,9 @@ use crate::{
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision, WarDiplomacyChoice};
 pub use peace_ai::{PeaceAiAction, PeaceAiDecision};
 pub use supply::SupplyForecast;
+pub use technology::{
+    TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorldError {
@@ -105,6 +109,7 @@ pub struct World {
     military_rules: Shared<MilitaryRules>,
     politics_rules: PoliticsRules,
     economy_rules: EconomyRules,
+    technology_rules: Shared<crate::TechnologyRules>,
     military: MilitaryState,
     pub(crate) naval: Shared<crate::naval::NavalState>,
     naval_rules: Shared<crate::NavalRules>,
@@ -341,6 +346,7 @@ impl World {
             military_rules: military_rules.into(),
             politics_rules: PoliticsRules::default(),
             economy_rules: EconomyRules::default(),
+            technology_rules: Shared::default(),
             military: MilitaryState::default(),
             naval: Default::default(),
             naval_rules: Default::default(),

@@ -4257,6 +4257,15 @@ fn command_outcome(outcome: CommandOutcome) -> VarDictionary {
     let mut payload = VarDictionary::new();
     match outcome {
         CommandOutcome::Applied => {}
+        CommandOutcome::TechnologyAdvanced {
+            branch,
+            level,
+            paid,
+        } => {
+            payload.set("branch", branch.id());
+            payload.set("level", i64::from(level));
+            payload.set("paid", i64::from(paid));
+        }
         CommandOutcome::FleetSplit { new_fleet_id } => {
             payload.set("new_fleet_id", i64::from(new_fleet_id));
         }
@@ -4458,6 +4467,13 @@ fn parse_player_command(
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "advance_technology" => Command::AdvanceTechnology {
+            country,
+            branch: augustus_core::MonarchPowerKind::from_id(&text("branch")?)
+                .ok_or(InvalidArgument("branch"))?,
+            level: id("level")?,
+            quoted_cost: id("quoted_cost")?,
+        },
         "boost_stability" => Command::BoostStability { country },
         "fabricate_claim" | "make_claim" => Command::FabricateClaim {
             country,

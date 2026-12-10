@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use serde::Serialize;
+
+use crate::{
+    Country, CountryMilitary, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey,
+    ModifierScope, ModifierSource, ModifierValue, MonarchPowerKind, Money, World,
+};
+
+pub const TECHNOLOGY_BRANCHES: [MonarchPowerKind; 3] = [
+    MonarchPowerKind::Adm,
+    MonarchPowerKind::Dip,
+    MonarchPowerKind::Mil,
+];
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TechnologyLevel {
+    pub year: u32,
+    pub idea_slots: u32,
+    /// Cumulative values at this level, in thousandths.
+    pub modifiers: BTreeMap<ModifierKey, i64>,
+    /// Institution expectations are content, but aren't charged until institutions exist.
+    pub expects_institution: BTreeMap<String, Money>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TechnologyRules {
+    pub base_cost: u32,
+    pub ahead_per_year: Money,
+    pub time_cost: Money,
+    pub levels: [Vec<TechnologyLevel>; 3],
+    /// Pre-resolved by the content loader using each country's unit history.
+    pub military: BTreeMap<String, Arc<[Option<CountryMilitary>]>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct TechnologyQuote {
+    pub current_level: u32,
+    pub next_level: u32,
+    pub historical_year: u32,
+    pub available: u32,
+    pub base_cost: u32,
+    pub ahead_years: u32,
+    pub ahead_cost: u32,
+    pub time_cost: u32,
+    pub cost: u32,
+}
+
+impl TechnologyQuote {
+    pub fn shortfall(self) -> u32 {
+        self.cost.saturating_sub(self.available)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TechnologyError {
+    #[error("unknown country")]
+    UnknownCountry,
+    #[error("technology is unavailable")]
+    Unavailable,
+    #[error("maximum technology level reached")]
+    MaximumLevel,
+    #[error("the requested technology is not the next level")]
+    NotNextLevel,
+    #[error("technology cost changed from {quoted} to {actual}")]
+    PriceChanged { quoted: u32, actual: u32 },
+    #[error("technology requires {required} points, but only {available} are available")]
+    InsufficientPower { required: u32, available: u32 },
+}
+
+impl TechnologyError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::UnknownCountry => "unknown_country",
+            Self::Unavailable => "technology_unavailable",
+            Self::MaximumLevel => "maximum_technology_level",
+            Self::NotNextLevel => "not_next_technology_level",
+            Self::PriceChanged { .. } => "technology_price_changed",
+            Self::InsufficientPower { .. } => "insufficient_monarch_power",
+        }
+    }
+}
+
+impl Country {
+    pub fn technology_level(&self, branch: MonarchPowerKind) -> Option<u32> {
+        match branch {
+            MonarchPowerKind::Adm => self.adm_tech,
+            MonarchPowerKind::Dip => self.dip_tech,
+            MonarchPowerKind::Mil => self.mil_tech,
+        }
+    }
+}
+
+fn branch_index(branch: MonarchPowerKind) -> usize {
+    match branch {
+        MonarchPowerKind::Adm => 0,
+        MonarchPowerKind::Dip => 1,
+        MonarchPowerKind::Mil => 2,
+    }
+}
+
+impl World {
+    pub fn with_technology_rules(mut self, rules: TechnologyRules) -> Self {
+        self.technology_rules = rules.into();
+        self
+    }
+
+    pub fn idea_group_slots(&self, tag: &str) -> Option<u32> {
+        let level = self.country(tag)?.adm_tech?;
+        Some(
+            self.technology_rules.levels[0]
+                .get(level as usize)?
+                .idea_slots,
+        )
+    }
+
+    fn military_at_technology(&self, tag: &str, level: u32) -> Option<&CountryMilitary> {
+        self.technology_rules
+            .military
+            .get(tag)?
+            .get(level as usize)?
+            .as_ref()
+    }
+
+    pub fn quote_technology(
+        &self,
+        tag: &str,
+        branch: MonarchPowerKind,
+        date: GameDate,
+    ) -> Result<TechnologyQuote, TechnologyError> {
+        let country = self.country(tag).ok_or(TechnologyError::UnknownCountry)?;
+        let rules = &self.technology_rules;
+        let levels = &rules.levels[branch_index(branch)];
+        let current_level = country
+            .technology_level(branch)
+            .ok_or(TechnologyError::Unavailable)?;
+        let current = levels
+            .get(current_level as usize)
+            .ok_or(TechnologyError::Unavailable)?;
+        let next_level = current_level + 1;
+        let next = levels
+            .get(next_level as usize)
+            .ok_or(TechnologyError::MaximumLevel)?;
+        if branch == MonarchPowerKind::Mil && self.military_at_technology(tag, next_level).is_none()
+        {
+            return Err(TechnologyError::Unavailable);
+        }
+        let ahead_years = next
+            .year
+            .saturating_sub(u32::try_from(date.year()).unwrap_or(0));
+        let base = Money::from(rules.base_cost);
+        let ahead = base * rules.ahead_per_year * Money::from(ahead_years);
+        // EU4 scales by the historical year of the current level (1444–1821).
+        let elapsed = current.year.saturating_sub(1444).min(1821 - 1444);
+        let time = base * rules.time_cost * Money::from(elapsed) / Money::from(1821 - 1444);
+        let points = |amount: Money| u32::try_from(amount.trunc()).unwrap_or(u32::MAX);
+        let ahead_cost = points(ahead);
+        let cost = points(base + ahead + time);
+        let available = match branch {
+            MonarchPowerKind::Adm => country.monarch_power.adm,
+            MonarchPowerKind::Dip => country.monarch_power.dip,
+            MonarchPowerKind::Mil => country.monarch_power.mil,
+        };
+        Ok(TechnologyQuote {
+            current_level,
+            next_level,
+            historical_year: next.year,
+            available,
+            base_cost: rules.base_cost,
+            ahead_years,
+            ahead_cost,
+            cost,
+            time_cost: cost
+                .saturating_sub(rules.base_cost)
+                .saturating_sub(ahead_cost),
+        })
+    }
+
+    pub(crate) fn advance_technology(
+        &mut self,
+        tag: &str,
+        branch: MonarchPowerKind,
+        level: u32,
+        quoted_cost: u32,
+        date: GameDate,
+    ) -> Result<(), TechnologyError> {
+        let quote = self.quote_technology(tag, branch, date)?;
+        if level != quote.next_level {
+            return Err(TechnologyError::NotNextLevel);
+        }
+        if quoted_cost != quote.cost {
+            return Err(TechnologyError::PriceChanged {
+                quoted: quoted_cost,
+                actual: quote.cost,
+            });
+        }
+        let military = (branch == MonarchPowerKind::Mil)
+            .then(|| self.military_at_technology(tag, level).cloned())
+            .flatten();
+        let country = self.country_mut(tag).expect("quoted country");
+        country
+            .monarch_power
+            .spend(branch, quote.cost)
+            .map_err(|_| TechnologyError::InsufficientPower {
+                required: quote.cost,
+                available: quote.available,
+            })?;
+        match branch {
+            MonarchPowerKind::Adm => country.adm_tech = Some(level),
+            MonarchPowerKind::Dip => country.dip_tech = Some(level),
+            MonarchPowerKind::Mil => {
+                country.mil_tech = Some(level);
+                country.military = military;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn collect_technology_modifiers(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+        modifiers: &mut ModifierAccumulator,
+    ) {
+        let Some(country) = self.country(tag) else {
+            return;
+        };
+        for (branch, kind) in TECHNOLOGY_BRANCHES.into_iter().enumerate() {
+            if let Some(level) = country.technology_level(kind)
+                && let Some(rule) = self.technology_rules.levels[branch].get(level as usize)
+                && let Some(&rate) = rule.modifiers.get(&key)
+                && rate != 0
+            {
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: ModifierSource::Technology { branch, level },
+                    value: ModifierValue::Permille(rate),
+                });
+            }
+        }
+    }
+}

@@ -46,6 +46,11 @@ pub enum PeaceAiAction {
         province: u32,
     },
     BoostStability,
+    AdvanceTechnology {
+        branch: crate::MonarchPowerKind,
+        level: u32,
+        quoted_cost: u32,
+    },
     StartConstruction {
         province: u32,
         building: String,
@@ -118,6 +123,16 @@ impl PeaceAiDecision {
             PeaceAiAction::StartCoring { province } => Command::StartCoring {
                 country,
                 province: *province,
+            },
+            PeaceAiAction::AdvanceTechnology {
+                branch,
+                level,
+                quoted_cost,
+            } => Command::AdvanceTechnology {
+                country,
+                branch: *branch,
+                level: *level,
+                quoted_cost: *quoted_cost,
             },
             PeaceAiAction::BoostStability => Command::BoostStability { country },
             PeaceAiAction::StartConstruction { province, building } => Command::StartConstruction {
@@ -229,6 +244,26 @@ impl World {
                 sink.as_deref_mut(),
             );
             if !at_war && self.countries[&tag].finances.bankrupt_until().is_none() {
+                for branch in crate::TECHNOLOGY_BRANCHES {
+                    if let Ok(quote) = self.quote_technology(&tag, branch, date)
+                        && quote.shortfall() == 0
+                        // Paying early is useful for near-term MIL strength, or when
+                        // a country's pool is almost full and future income would be lost.
+                        && (quote.ahead_years == 0
+                            || (branch == crate::MonarchPowerKind::Mil && quote.ahead_years <= 2)
+                            || quote.available + 12 >= self.countries[&tag].monarch_power.cap)
+                    {
+                        decision.order(
+                            self,
+                            PeaceAiAction::AdvanceTechnology {
+                                branch,
+                                level: quote.next_level,
+                                quoted_cost: quote.cost,
+                            },
+                            sink.as_deref_mut(),
+                        );
+                    }
+                }
                 let budget = budget.monthly();
                 self.invest_in_production(&mut decision, &budget);
                 if count < target {
@@ -268,6 +303,7 @@ impl World {
                             | PeaceAiAction::FortMothballed { .. }
                             | PeaceAiAction::RepayLoan { .. }
                             | PeaceAiAction::StartCoring { .. }
+                            | PeaceAiAction::AdvanceTechnology { .. }
                             | PeaceAiAction::BoostStability
                             | PeaceAiAction::StartConstruction { .. }
                             | PeaceAiAction::StartRecruitment { .. }

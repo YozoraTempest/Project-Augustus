@@ -112,6 +112,7 @@ pub(crate) enum SliceKind {
     Clock,
     Finances,
     Economy,
+    Technology,
     Politics,
     Manpower,
     DiplomacyCountry,
@@ -129,6 +130,7 @@ impl SliceKind {
             "clock" => Self::Clock,
             "finances" => Self::Finances,
             "economy" => Self::Economy,
+            "technology" => Self::Technology,
             "politics" => Self::Politics,
             "manpower" => Self::Manpower,
             "diplomacy.country" => Self::DiplomacyCountry,
@@ -149,6 +151,7 @@ impl SliceKind {
             }
             Self::Finances
             | Self::Economy
+            | Self::Technology
             | Self::Politics
             | Self::Manpower
             | Self::DiplomacyCountry => {
@@ -172,7 +175,7 @@ impl SliceKind {
                     | D::MAP_CONTROL
                     | D::PROVINCE_ECO
             }
-            Self::Politics => D::MONARCH_PWR | D::MODIFIERS,
+            Self::Technology | Self::Politics => D::MONARCH_PWR | D::MODIFIERS,
             Self::Manpower => D::MANPOWER | D::MAP_CONTROL | D::PROVINCE_ECO,
             Self::DiplomacyCountry => D::DIPLOMACY | D::MILITARY | D::PROVINCE_ECO | D::MAP_CONTROL,
             Self::DiplomacyWars | Self::DiplomacyPeace => {
@@ -282,6 +285,12 @@ impl Subscription {
         last_date: Option<GameDate>,
     ) -> bool {
         let domains = self.kind.domains();
+        if self.kind == SliceKind::Technology
+            && change.domains.intersects(D::CLOCK)
+            && last_date.is_none_or(|date| date.year() != view.date.year())
+        {
+            return true;
+        }
         if self.kind == SliceKind::ProvincePolitics
             && change.domains.intersects(D::CLOCK)
             && let SliceScope::Province(id) = self.scope
@@ -745,6 +754,44 @@ fn project<'a>(
         SliceKind::DiplomacyWars => diplomacy_wars(world, tag, view.date),
         SliceKind::DiplomacyPeace => {
             diplomacy_peace(world, view.player.unwrap_or(tag), tag, view.date, query)
+        }
+        SliceKind::Technology => {
+            let rows = augustus_core::TECHNOLOGY_BRANCHES
+                .into_iter()
+                .map(|branch| {
+                    let mut row = Fields::from([
+                        ("branch", Value::from(branch.id())),
+                        (
+                            "current_level",
+                            country.technology_level(branch).map_or(Value::Nil, number),
+                        ),
+                    ]);
+                    match world.quote_technology(tag, branch, view.date) {
+                        Ok(quote) => row.extend([
+                            ("next_level", number(quote.next_level)),
+                            ("historical_year", number(quote.historical_year)),
+                            ("base_cost", number(quote.base_cost)),
+                            ("ahead_years", number(quote.ahead_years)),
+                            ("ahead_cost", number(quote.ahead_cost)),
+                            ("time_cost", number(quote.time_cost)),
+                            ("cost", number(quote.cost)),
+                            ("available", number(quote.available)),
+                            ("shortfall", number(quote.shortfall())),
+                        ]),
+                        Err(error) => {
+                            row.insert("error", Value::from(error.error_code()));
+                        }
+                    }
+                    if branch == augustus_core::MonarchPowerKind::Adm {
+                        row.insert(
+                            "idea_slots",
+                            world.idea_group_slots(tag).map_or(Value::Nil, number),
+                        );
+                    }
+                    row
+                })
+                .collect();
+            Fields::from([("rows", Value::Rows(rows))])
         }
         SliceKind::Politics => {
             let rules = world.politics_rules();

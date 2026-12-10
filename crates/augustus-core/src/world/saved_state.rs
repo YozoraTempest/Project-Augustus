@@ -251,6 +251,7 @@ impl World {
         restored.visibility = self.visibility.opening_data();
         restored.politics_rules = self.politics_rules.clone();
         restored.economy_rules = self.economy_rules.clone();
+        restored.technology_rules = self.technology_rules.clone();
         restored.construction_rules = self.construction_rules.clone();
         for (&id, province) in restored.provinces.iter() {
             if let Some(project) = &province.construction {

@@ -570,3 +570,75 @@ fn local_observer_runs_ai_without_granting_a_country_seat() {
     );
     assert!(live.exploration_memory().is_empty());
 }
+
+#[test]
+fn technology_purchase_replays_once_from_v4_content() {
+    use crate::{MonarchPowerKind, TechnologyError, TechnologyLevel, TechnologyRules};
+
+    let at = date();
+    let mut content = world();
+    let country = content.country_mut("AAA").unwrap();
+    country.adm_tech = Some(0);
+    country.monarch_power.adm = 700;
+    let level = |idea_slots| TechnologyLevel {
+        year: at.year() as u32,
+        idea_slots,
+        modifiers: BTreeMap::new(),
+        expects_institution: BTreeMap::new(),
+    };
+    let content = content.with_technology_rules(TechnologyRules {
+        base_cost: 600,
+        levels: [vec![level(0), level(1)], Vec::new(), Vec::new()],
+        ..Default::default()
+    });
+    let mut live = content.clone();
+    let mut sim = Simulation::new(at);
+    let mut host = Host::new(&mut live, GENERATION, roster(), false, 2).unwrap();
+    let (mut copy, mut copy_sim, mut replica) = host
+        .checkpoint(&live, &sim)
+        .unwrap()
+        .restore(&content, 2)
+        .unwrap();
+    let command = Command::AdvanceTechnology {
+        country: "AAA".into(),
+        branch: MonarchPowerKind::Adm,
+        level: 1,
+        quoted_cost: 600,
+    };
+    host.submit(7, proposal(1, command.clone())).unwrap();
+    host.submit(7, proposal(2, command)).unwrap();
+    let mut events = EventSink::for_commit();
+    let (frame, result) = host
+        .seal(&mut live, &mut sim, vec![], false, &mut events)
+        .unwrap();
+    assert_eq!(
+        result.receipts[0].result,
+        Ok((
+            CommandOutcome::TechnologyAdvanced {
+                branch: MonarchPowerKind::Adm,
+                level: 1,
+                paid: 600,
+            },
+            false
+        ))
+    );
+    assert_eq!(
+        result.receipts[1].result,
+        Err(CommandError::Technology(TechnologyError::MaximumLevel))
+    );
+    replica.insert(frame).unwrap();
+    assert_eq!(
+        replica
+            .apply_next(&mut copy, &mut copy_sim, &mut events)
+            .unwrap(),
+        Some(result)
+    );
+    for world in [&live, &copy] {
+        assert_eq!(world.country("AAA").unwrap().monarch_power.adm, 100);
+        assert_eq!(world.idea_group_slots("AAA"), Some(1));
+    }
+    assert_eq!(
+        serde_json::to_vec(&SavedGame::capture(&live, &sim, "AAA")).unwrap(),
+        serde_json::to_vec(&SavedGame::capture(&copy, &copy_sim, "AAA")).unwrap()
+    );
+}

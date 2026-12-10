@@ -31,6 +31,22 @@ impl World {
         target.field("military_rules", &self.military_rules)?;
         target.field("politics_rules", &self.politics_rules)?;
         target.field("economy_rules", &self.economy_rules)?;
+        let tech = &self.technology_rules;
+        target.field(
+            "technology",
+            (
+                tech.base_cost,
+                tech.ahead_per_year,
+                tech.time_cost,
+                &tech.levels,
+            ),
+        )?;
+        target.entries(
+            "technology_military",
+            tech.military
+                .iter()
+                .map(|(tag, levels)| (tag, levels.as_ref())),
+        )?;
         target.field(
             "navigation",
             (&self.active_provinces, &self.land_routes, &self.river_edges),

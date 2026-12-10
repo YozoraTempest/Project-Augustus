@@ -12,6 +12,12 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    AdvanceTechnology {
+        country: String,
+        branch: crate::MonarchPowerKind,
+        level: u32,
+        quoted_cost: u32,
+    },
     BoostStability {
         country: String,
     },
@@ -256,7 +262,8 @@ impl Command {
     /// 返回实际发令国；命令目标和受益方不授予控制权。
     pub fn actor_country(&self) -> &str {
         match self {
-            Self::BoostStability { country }
+            Self::AdvanceTechnology { country, .. }
+            | Self::BoostStability { country }
             | Self::StartCoring { country, .. }
             | Self::CancelCoring { country, .. }
             | Self::ChangeAutonomy { country, .. }
@@ -313,6 +320,11 @@ impl Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandOutcome {
     Applied,
+    TechnologyAdvanced {
+        branch: crate::MonarchPowerKind,
+        level: u32,
+        paid: u32,
+    },
     FleetSplit {
         new_fleet_id: u32,
     },
@@ -328,6 +340,8 @@ pub enum CommandOutcome {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
+    #[error(transparent)]
+    Technology(#[from] crate::TechnologyError),
     #[error(transparent)]
     Naval(#[from] crate::NavalError),
     #[error(transparent)]
@@ -374,6 +388,7 @@ impl From<WarActionError> for CommandError {
 impl CommandError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::Technology(error) => error.error_code(),
             Self::Naval(error) => error.error_code(),
             Self::Diplomacy(error) => error.error_code(),
             Self::Politics(error) => error.error_code(),
@@ -417,6 +432,24 @@ impl World {
     ) -> Result<CommandOutcome, CommandError> {
         use crate::DirtyDomains as D;
         match command {
+            Command::AdvanceTechnology {
+                country,
+                branch,
+                level,
+                quoted_cost,
+            } => {
+                self.advance_technology(&country, branch, level, quoted_cost, date)?;
+                let mut domains = D::MONARCH_PWR | D::MODIFIERS;
+                if branch == crate::MonarchPowerKind::Mil {
+                    domains = domains | D::MILITARY;
+                }
+                self.change_log.country(domains, &country);
+                Ok(CommandOutcome::TechnologyAdvanced {
+                    branch,
+                    level,
+                    paid: quoted_cost,
+                })
+            }
             Command::BoostStability { country } => {
                 self.boost_stability(&country)?;
                 self.change_log

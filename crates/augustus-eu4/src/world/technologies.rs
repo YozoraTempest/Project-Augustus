@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use augustus_core::{Country, ModifierKey, ModifierSource};
+use augustus_core::{Money, TechnologyLevel, TechnologyRules};
 
 use crate::{Error, content::ContentRoot, script};
 
-use super::economy::{IncomeRates, income_rates};
+use super::economy::{IncomeRates, income_rates, parse_money};
 
 #[derive(Debug)]
 pub(super) struct TechTables {
@@ -17,7 +17,7 @@ pub(super) struct TechTables {
     group_order: Vec<String>,
     tables: [(u32, u32); 3],
     building_unlocks: BTreeMap<String, (usize, u32)>,
-    income_by_level: [Vec<IncomeRates>; 3],
+    levels: [Vec<TechnologyLevel>; 3],
 }
 
 impl TechTables {
@@ -47,19 +47,36 @@ impl TechTables {
         self.building_unlocks.get(id).copied()
     }
 
-    pub(super) fn income(&self, country: &Country) -> Vec<(ModifierKey, ModifierSource, i64)> {
-        let levels = [country.adm_tech, country.dip_tech, country.mil_tech];
-        let mut entries = Vec::new();
-        for (branch, level) in levels.into_iter().enumerate() {
-            if let Some(level) = level
-                && let Some(rates) = self.income_by_level[branch].get(level as usize)
-            {
-                entries.extend(rates.iter().filter(|&(_, &rate)| rate != 0).map(
-                    |(&key, &rate)| (key, ModifierSource::Technology { branch, level }, rate),
-                ));
+    pub(super) fn into_rules(self, content: &ContentRoot) -> Result<TechnologyRules, Error> {
+        let file = content.read("common/defines.lua")?;
+        let text = String::from_utf8_lossy(&file.bytes);
+        let find = |name: &str| -> Result<Money, Error> {
+            for line in text.lines() {
+                if let Some((key, value)) = line.split("--").next().unwrap_or("").split_once('=')
+                    && key.trim() == name
+                {
+                    return parse_money(
+                        value.trim().trim_end_matches(',').trim(),
+                        &file.path,
+                        name,
+                    );
+                }
             }
-        }
-        entries
+            Err(Error::invalid(&file.path, format!("missing {name}")))
+        };
+        let base_cost = u32::try_from(find("PS_ADVANCE_TECH")?)
+            .map_err(|_| Error::invalid(&file.path, "invalid PS_ADVANCE_TECH"))?;
+        Ok(TechnologyRules {
+            base_cost,
+            ahead_per_year: find("TECH_AHEAD_OF_TIME")?,
+            time_cost: find("TECH_TIME_COST")?,
+            levels: self.levels,
+            military: BTreeMap::new(),
+        })
+    }
+
+    pub(super) fn military_level_count(&self) -> usize {
+        self.levels[2].len()
     }
 }
 
@@ -76,7 +93,7 @@ pub(super) fn load(content: &ContentRoot, year: i16) -> Result<TechTables, Error
         group_order,
         tables: [adm, dip, mil],
         building_unlocks,
-        income_by_level: [adm_income, dip_income, mil_income],
+        levels: [adm_income, dip_income, mil_income],
     })
 }
 
@@ -137,13 +154,14 @@ fn table(
     year: i16,
     branch: usize,
     building_unlocks: &mut BTreeMap<String, (usize, u32)>,
-) -> Result<((u32, u32), Vec<IncomeRates>), Error> {
+) -> Result<((u32, u32), Vec<TechnologyLevel>), Error> {
     let file = content.read(format!("common/technologies/{field}.txt"))?;
     let mut gained = 0;
     let tape = script::parse(&file)?;
     let mut count = 0u32;
     let mut totals = IncomeRates::new();
-    let mut income_by_level = Vec::new();
+    let mut levels = Vec::new();
+    let mut idea_slots = 0;
     for (key, operator, value) in tape.windows1252_reader().fields() {
         if key.read_str() != "technology" {
             continue;
@@ -155,18 +173,41 @@ fn table(
         for (key, rate) in income_rates(&file, &tech)? {
             *totals.entry(key).or_default() += rate;
         }
-        income_by_level.push(totals.clone());
+        let mut historical_year = None;
+        let mut expects_institution = BTreeMap::new();
         for (key, _, value) in tech.fields() {
             let key = key.read_str();
             if key == "year" {
                 let reached = whole(&file, &value, "year")?;
                 gained += u32::from(reached > 1444 && reached <= year as u32);
+                historical_year = Some(reached);
+            } else if key == "allowed_idea_groups" {
+                idea_slots = whole(&file, &value, "allowed_idea_groups")?;
+            } else if key == "expects_institution" {
+                let institutions = value
+                    .read_object()
+                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                for (institution, _, value) in institutions.fields() {
+                    let name = institution.read_str();
+                    let rate = value
+                        .read_str()
+                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
+                    expects_institution
+                        .insert(name.to_string(), parse_money(&rate, &file.path, &name)?);
+                }
             } else if value.read_str().is_ok_and(|value| value == "yes") {
                 building_unlocks
                     .entry(key.into_owned())
                     .or_insert((branch, count));
             }
         }
+        levels.push(TechnologyLevel {
+            year: historical_year
+                .ok_or_else(|| Error::invalid(&file.path, "technology has no year"))?,
+            idea_slots,
+            modifiers: totals.clone(),
+            expects_institution,
+        });
         count = count
             .checked_add(1)
             .ok_or_else(|| Error::invalid(&file.path, "too many technology levels"))?;
@@ -174,7 +215,7 @@ fn table(
     if count == 0 {
         return Err(Error::invalid(&file.path, "technology table is empty"));
     }
-    Ok(((count, gained), income_by_level))
+    Ok(((count, gained), levels))
 }
 
 fn whole(

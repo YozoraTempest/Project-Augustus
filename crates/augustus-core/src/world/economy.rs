@@ -163,6 +163,7 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        self.collect_technology_modifiers(tag, key, modifiers);
         if let Some(&permille) = self.economy_rules.base_income_modifiers.get(&key) {
             modifiers.push(ModifierEntry {
                 scope: ModifierScope::Global,

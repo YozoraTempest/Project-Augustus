@@ -11,7 +11,7 @@ use crate::{
     script,
 };
 
-use super::{CountryPresentation, ideas::NationalIdeas, prices, technologies::TechTables};
+use super::{CountryPresentation, ideas::NationalIdeas, prices};
 
 pub(super) type IncomeRates = BTreeMap<ModifierKey, i64>;
 
@@ -46,7 +46,6 @@ pub(super) fn income_rates(
 pub(super) fn load_country_income(
     rules: &mut EconomyRules,
     content: &ContentRoot,
-    technologies: &TechTables,
     countries: &BTreeMap<String, Country>,
     presentations: &BTreeMap<String, CountryPresentation>,
     ideas: &BTreeMap<String, NationalIdeas>,
@@ -54,7 +53,7 @@ pub(super) fn load_country_income(
 ) -> Result<(), Error> {
     let reforms = reform_income(content)?;
     for (tag, country) in countries {
-        let mut entries = technologies.income(country);
+        let mut entries = Vec::new();
         let mut add = |rates: &IncomeRates, source: ModifierSource| {
             entries.extend(
                 rates
@@ -265,7 +264,7 @@ pub(super) fn load(content: &ContentRoot) -> Result<EconomyRules, Error> {
     Ok(rules)
 }
 
-fn parse_money(value: &str, path: &Path, key: &str) -> Result<Money, Error> {
+pub(super) fn parse_money(value: &str, path: &Path, key: &str) -> Result<Money, Error> {
     value
         .parse()
         .map_err(|_| Error::invalid(path, format!("{key} must be numeric")))
