@@ -7,7 +7,7 @@ use std::{
 
 use serde::Serialize;
 
-use crate::{Command, GameDate, Money, MonthlyBudget, UnitKind, economy::AnnualBudget};
+use crate::{CasusBelli, Command, GameDate, Money, MonthlyBudget, UnitKind, economy::AnnualBudget};
 
 use crate::EventSink;
 
@@ -87,6 +87,14 @@ impl PeaceAiDecision {
 
     fn order(&mut self, world: &mut World, action: PeaceAiAction, sink: Option<&mut EventSink>) {
         let country = self.country.clone();
+        if let PeaceAiAction::DeclareWarWithAllies { defender, allies } = &action {
+            if let Some(action) =
+                world.declare_war_with_allies(&country, defender, allies, self.date, sink)
+            {
+                self.actions.push(action);
+            }
+            return;
+        }
         let command = match &action {
             PeaceAiAction::ArmyMaintenance { ratio_permille } => Command::SetArmyMaintenance {
                 country,
@@ -123,14 +131,7 @@ impl PeaceAiDecision {
                 attacker: country,
                 defender: defender.clone(),
             },
-            PeaceAiAction::DeclareWarWithAllies { defender, allies } => {
-                Command::DeclareWarWithOptions {
-                    attacker: country,
-                    defender: defender.clone(),
-                    cb: None,
-                    call_allies: allies.clone(),
-                }
-            }
+            PeaceAiAction::DeclareWarWithAllies { .. } => unreachable!("handled above"),
             PeaceAiAction::OfferAlliance { target } => Command::OfferAlliance {
                 actor: country,
                 target: target.clone(),
@@ -279,6 +280,130 @@ impl World {
             }
         }
         decisions
+    }
+
+    fn preferred_casus_belli(&self, attacker: &str, defender: &str) -> Option<CasusBelli> {
+        let available = self.available_casus_belli(attacker, defender);
+        available
+            .iter()
+            .find(|cb| matches!(cb, CasusBelli::Reconquest { .. }))
+            .copied()
+            .or_else(|| {
+                available
+                    .iter()
+                    .find(|cb| matches!(cb, CasusBelli::Conquest { .. }))
+                    .copied()
+            })
+            .or_else(|| available.into_iter().find(|cb| *cb == CasusBelli::NoCb))
+    }
+
+    fn declare_war_with_allies(
+        &mut self,
+        attacker: &str,
+        defender: &str,
+        allies: &[String],
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) -> Option<PeaceAiAction> {
+        let cb = self.preferred_casus_belli(attacker, defender)?;
+        self.execute_with_events(
+            Command::DeclareWarWithOptions {
+                attacker: attacker.to_owned(),
+                defender: defender.to_owned(),
+                cb: Some(cb),
+                call_allies: Vec::new(),
+            },
+            date,
+            sink.as_deref_mut(),
+        )
+        .ok()?;
+        let war_id = self.war_between(attacker, defender)?.id();
+        let mut accepted = Vec::new();
+        for ally in allies {
+            let quote = self.quote_call_to_arms(war_id, attacker, ally, date);
+            if quote.accepted
+                && self
+                    .execute_with_events(
+                        Command::CallToArms {
+                            war_id,
+                            caller: attacker.to_owned(),
+                            ally: ally.clone(),
+                        },
+                        date,
+                        sink.as_deref_mut(),
+                    )
+                    .is_ok()
+            {
+                accepted.push(ally.clone());
+            }
+        }
+        Some(if accepted.is_empty() {
+            PeaceAiAction::DeclareWar {
+                defender: defender.to_owned(),
+            }
+        } else {
+            PeaceAiAction::DeclareWarWithAllies {
+                defender: defender.to_owned(),
+                allies: accepted,
+            }
+        })
+    }
+
+    fn subject_group_contains(&self, country: &str, root: &str) -> bool {
+        let mut current = country;
+        while let Some(relation) = self.diplomacy.subject(current) {
+            current = &relation.overlord;
+            if current == root {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn group_power(&self, root: &str, armies: &BTreeMap<String, (u64, u64)>) -> u64 {
+        armies
+            .iter()
+            .filter(|(country, _)| {
+                country.as_str() == root || self.subject_group_contains(country, root)
+            })
+            .map(|(_, (_, power))| *power)
+            .sum()
+    }
+
+    fn prospective_call_allies(
+        &self,
+        attacker: &str,
+        defender: &str,
+        date: GameDate,
+        cb: CasusBelli,
+    ) -> Vec<String> {
+        let mut preview = self.clone();
+        let Ok(_) = preview.execute(
+            Command::DeclareWarWithOptions {
+                attacker: attacker.to_owned(),
+                defender: defender.to_owned(),
+                cb: Some(cb),
+                call_allies: Vec::new(),
+            },
+            date,
+        ) else {
+            return Vec::new();
+        };
+        let Some(war_id) = preview.war_between(attacker, defender).map(|war| war.id()) else {
+            return Vec::new();
+        };
+        preview
+            .countries
+            .keys()
+            .filter(|ally| ally.as_str() != attacker && ally.as_str() != defender)
+            .filter(|ally| preview.diplomacy.allied(attacker, ally))
+            .filter(|ally| {
+                preview
+                    .quote_call_to_arms(war_id, attacker, ally, date)
+                    .accepted
+            })
+            .cloned()
+            .collect()
     }
 
     fn plan_diplomacy(
@@ -623,9 +748,8 @@ impl World {
         armies: &BTreeMap<String, (u64, u64)>,
     ) -> Option<(String, Vec<String>)> {
         let country = &self.countries[tag];
-        let (regiments, power) = armies.get(tag).copied().unwrap_or_default();
-        if power == 0
-            || regiments < target
+        let (regiments, _) = armies.get(tag).copied().unwrap_or_default();
+        if regiments < target
             || country.stability < 0
             || !country.finances.loans().is_empty()
             || self.country_overextension_permille(tag) != Some(0)
@@ -647,21 +771,40 @@ impl World {
                 {
                     return None;
                 }
-                let enemy_power = armies.get(enemy).map_or(0, |&(_, power)| power);
-                (u128::from(power) * 5 >= u128::from(enemy_power) * 8)
-                    .then_some((enemy_power, enemy))
+                let cb = self.preferred_casus_belli(tag, enemy)?;
+                let willing_allies = self.prospective_call_allies(tag, enemy, date, cb);
+                let mut offensive_roots = vec![tag.to_owned()];
+                offensive_roots.extend(willing_allies.iter().cloned());
+                let offensive_power: u128 = offensive_roots
+                    .iter()
+                    .map(|root| u128::from(self.group_power(root, armies)))
+                    .sum();
+                let mut defensive_roots = vec![enemy.to_owned()];
+                defensive_roots.extend(
+                    self.countries
+                        .keys()
+                        .filter(|ally| ally.as_str() != enemy)
+                        .filter(|ally| self.diplomacy.allied(enemy, ally))
+                        .cloned(),
+                );
+                if let Some(members) = self.diplomacy.coalition_members(enemy) {
+                    defensive_roots
+                        .extend(members.iter().filter(|member| *member != enemy).cloned());
+                }
+                defensive_roots.sort();
+                defensive_roots.dedup();
+                let defensive_power: u128 = defensive_roots
+                    .iter()
+                    .map(|root| u128::from(self.group_power(root, armies)))
+                    .sum();
+                (offensive_power * 5 >= defensive_power * 8).then_some((
+                    defensive_power,
+                    enemy.to_owned(),
+                    willing_allies,
+                ))
             })
-            .min()
-            .map(|(_, enemy)| {
-                let allies = self
-                    .countries
-                    .keys()
-                    .filter(|ally| ally.as_str() != tag && ally.as_str() != enemy)
-                    .filter(|ally| self.diplomacy.allied(tag, ally))
-                    .cloned()
-                    .collect();
-                (enemy.to_owned(), allies)
-            })
+            .min_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)))
+            .map(|(_, enemy, allies)| (enemy, allies))
     }
 }
 
@@ -1139,6 +1282,12 @@ mod tests {
             .finances
             .refund(Money::from(300));
         world.diplomacy.add_alliance("AAA", "CCC");
+        world
+            .provinces
+            .get_mut(&4)
+            .unwrap()
+            .cores
+            .insert("AAA".into());
         let opening = day(1, 1);
         let mut simulation = Simulation::new(opening);
         recruit_army(&mut world, "AAA", 1, 3, opening, &mut simulation);
@@ -1160,7 +1309,38 @@ mod tests {
         let (defender, allies) = declaration.expect("allied declaration");
         assert_eq!(defender, "BBB");
         assert_eq!(allies, &["CCC".to_owned()]);
+        assert_eq!(
+            world.wars_of("AAA").next().unwrap().casus_belli(),
+            CasusBelli::Reconquest { province: 4 }
+        );
         assert!(world.war_allies("AAA", "CCC"));
+    }
+
+    #[test]
+    fn refused_ally_is_excluded_from_war_power_and_call_list() {
+        let mut world = scenario(0, |_, _| {});
+        for tag in ["AAA", "BBB", "CCC"] {
+            world
+                .countries
+                .get_mut(tag)
+                .unwrap()
+                .finances
+                .refund(Money::from(1_000));
+        }
+        world.diplomacy.add_alliance("AAA", "CCC");
+        world.diplomacy.add_historical_rival("CCC", "AAA");
+        let opening = day(1, 1);
+        let mut simulation = Simulation::new(opening);
+        recruit_army(&mut world, "AAA", 1, 3, opening, &mut simulation);
+        recruit_army(&mut world, "BBB", 4, 10, opening, &mut simulation);
+        recruit_army(&mut world, "CCC", 5, 10, opening, &mut simulation);
+        let decisions = advance_to(
+            &mut simulation,
+            &mut world,
+            GameDate::new(1445, 2, 1).unwrap(),
+        );
+        assert!(!has_declaration(&decisions, "BBB"));
+        assert!(!world.at_war("AAA", "BBB"));
     }
 
     #[test]
