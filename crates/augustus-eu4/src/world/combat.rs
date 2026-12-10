@@ -8,9 +8,9 @@
 //! 步兵和骑兵按兵种组筛选：`unit_type` 与该组相同，没写 `unit_type` 则各组都能用。
 //! 同一兵种有多个时，用历史兵种名单里最后一项已经启用的；名单没有就用该级最后一项 `enable`。
 
-use std::{collections::BTreeSet, path::Path};
+use std::path::Path;
 
-use augustus_core::{CombatRules, CountryMilitary, Money, UnitCombat, UnitKind};
+use augustus_core::{CombatRules, CountryMilitary, Money, UnitCombat, UnitKind, UnitModel};
 
 use crate::{Error, content::ContentRoot, script};
 
@@ -178,7 +178,7 @@ struct TechLevel {
 pub(super) struct OpeningMilitary {
     base_width: u32,
     levels: Vec<TechLevel>,
-    units: Vec<LoadedUnit>,
+    units: Vec<UnitModel>,
 }
 
 impl OpeningMilitary {
@@ -204,23 +204,40 @@ impl OpeningMilitary {
                 "missing technology",
             ));
         }
+        let mut first_level = std::collections::BTreeMap::new();
         let mut names = Vec::new();
-        let mut seen = BTreeSet::new();
-        for level in &levels {
-            for name in &level.enables {
-                if seen.insert(name.clone()) {
+        for (level, tech) in levels.iter().enumerate() {
+            for name in &tech.enables {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    first_level.entry(name.clone())
+                {
+                    entry.insert(level as u32);
                     names.push(name.clone());
                 }
             }
         }
+        let units = load_units(content, &names)?
+            .into_iter()
+            .map(|unit| UnitModel {
+                level: first_level[&unit.name],
+                name: unit.name,
+                group: unit.group,
+                kind: unit.kind,
+                combat: unit.combat,
+            })
+            .collect();
         Ok(Self {
             base_width: positive_whole(
                 required(width, &file.path, "BASE_COMBAT_WIDTH")?,
                 &file.path,
             )?,
             levels,
-            units: load_units(content, &names)?,
+            units,
         })
+    }
+
+    pub(super) fn unit_models(&self) -> Vec<UnitModel> {
+        self.units.clone()
     }
 
     /// 从科技 0 累加到该科技组的 `start_level`。没写的键加 0。步兵缺失则失败，骑兵可以没有。
@@ -283,23 +300,26 @@ impl OpeningMilitary {
             UnitKind::Infantry,
             &enabled,
             unit_group,
+            level,
             historical_units,
-        )?
+        )
         .ok_or_else(|| missing_unit(tag, unit_group, level, "infantry"))?;
         let cavalry = choose_named(
             &self.units,
             UnitKind::Cavalry,
             &enabled,
             unit_group,
+            level,
             historical_units,
-        )?;
+        );
         let artillery = choose_named(
             &self.units,
             UnitKind::Artillery,
             &enabled,
             unit_group,
+            level,
             historical_units,
-        )?;
+        );
         let military = CountryMilitary {
             artillery_unit: artillery.map(|unit| unit.name.clone()).unwrap_or_default(),
             artillery: artillery
@@ -410,33 +430,23 @@ fn whole_width(value: Money) -> Result<u32, Error> {
 
 /// 启用名单里，历史兵种从后往前取第一项。没有就用启用顺序的最后一项。骑兵可以没有。
 fn choose_named<'a>(
-    units: &'a [LoadedUnit],
+    units: &'a [UnitModel],
     kind: UnitKind,
     enabled: &[String],
-    unit_group: &str,
+    group: &str,
+    level: u32,
     historical_units: &[impl AsRef<str>],
-) -> Result<Option<&'a LoadedUnit>, Error> {
-    let enabled_names: BTreeSet<&str> = enabled.iter().map(String::as_str).collect();
-    let selected = historical_units
+) -> Option<&'a UnitModel> {
+    let find = |name: &str| {
+        units
+            .iter()
+            .find(|unit| unit.name == name && unit.is_unlocked_for(group, level, kind))
+    };
+    historical_units
         .iter()
         .rev()
-        .find_map(|name| {
-            let name = name.as_ref();
-            if !enabled_names.contains(name) {
-                return None;
-            }
-            units
-                .iter()
-                .find(|unit| unit.name == name && unit.available_to(kind, unit_group))
-        })
-        .or_else(|| {
-            enabled.iter().rev().find_map(|name| {
-                units
-                    .iter()
-                    .find(|unit| unit.name == *name && unit.available_to(kind, unit_group))
-            })
-        });
-    Ok(selected)
+        .find_map(|name| find(name.as_ref()))
+        .or_else(|| enabled.iter().rev().find_map(|name| find(name)))
 }
 
 fn load_units(content: &ContentRoot, names: &[String]) -> Result<Vec<LoadedUnit>, Error> {

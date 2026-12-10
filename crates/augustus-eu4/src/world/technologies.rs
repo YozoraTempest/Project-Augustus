@@ -72,6 +72,7 @@ impl TechTables {
             time_cost: find("TECH_TIME_COST")?,
             levels: self.levels,
             military: BTreeMap::new(),
+            unit_models: Vec::new(),
         })
     }
 

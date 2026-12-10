@@ -32,6 +32,7 @@ pub struct TechnologyRules {
     pub time_cost: Money,
     pub levels: [Vec<TechnologyLevel>; 3],
     /// Pre-resolved by the content loader using each country's unit history.
+    pub unit_models: Vec<crate::UnitModel>,
     pub military: BTreeMap<String, Arc<[Option<CountryMilitary>]>>,
 }
 
@@ -199,6 +200,22 @@ impl World {
         let military = (branch == MonarchPowerKind::Mil)
             .then(|| self.military_at_technology(tag, level).cloned())
             .flatten();
+        let military = military.map(|mut next| {
+            if let Some(previous) = self.country_military(tag) {
+                for kind in crate::UnitKind::ALL {
+                    let name = previous.unit_name(kind);
+                    if let Some(model) = self
+                        .technology_rules
+                        .unit_models
+                        .iter()
+                        .find(|model| model.name == name && model.available(&next, kind))
+                    {
+                        next.select_unit(kind, name, model.combat_at(&next));
+                    }
+                }
+            }
+            next
+        });
         let country = self.country_mut(tag).expect("quoted country");
         country
             .monarch_power

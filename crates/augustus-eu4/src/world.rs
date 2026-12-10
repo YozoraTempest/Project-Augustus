@@ -455,6 +455,7 @@ impl OpeningWorld {
         let technology_groups = tech_tables.group_order().to_vec();
         let mut technology_rules = tech_tables.into_rules(&content)?;
         technology_rules.military = technology_military;
+        technology_rules.unit_models = opening_military.unit_models();
         let mut naval_rules = naval::load(&content, map, &provinces)?;
         naval_rules.inland_seas.clone_from(&geography.inland_seas);
         let connections = navigation::connections(map, &provinces);

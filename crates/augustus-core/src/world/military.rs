@@ -92,6 +92,7 @@ impl World {
             morale_pending: 0,
             unit,
             pips,
+            refit_pending: false,
         }
     }
 
@@ -211,6 +212,8 @@ impl World {
         Ok(RecruitmentQuote {
             cost,
             manpower,
+            unit: military.map_or_else(String::new, |m| m.unit_name(kind).to_owned()),
+            pips: military.and_then(|m| m.unit(kind)).map(UnitPips::from_unit),
             started_on: task.started_on,
             completes_on: task.completes_on,
         })
@@ -246,6 +249,7 @@ impl World {
                 completes_on: quote.completes_on,
                 paid_cost: Some(quote.cost),
                 paid_manpower: Some(quote.manpower),
+                unit: Some((quote.unit, quote.pips)),
             });
         Ok(())
     }
@@ -293,12 +297,16 @@ impl World {
 
     fn add_recruited_regiment(&mut self, province: u32, recruitment: Recruitment) {
         let morale = self.country_morale_milli(&recruitment.country);
-        let regiment = self.fresh_regiment(
+        let mut regiment = self.fresh_regiment(
             &recruitment.country,
             recruitment.kind,
             REGIMENT_STRENGTH,
             morale,
         );
+        if let Some((unit, pips)) = recruitment.unit {
+            regiment.unit = unit;
+            regiment.pips = pips;
+        }
         // 同国同省份的后续部队加入驻军，保留原军队编号。撤退中的军队不接收新兵。
         if let Some(army) = self.military.armies.values_mut().find(|army| {
             army.country == recruitment.country
@@ -434,6 +442,11 @@ impl World {
                     || *cost < crate::Money::ZERO
                 {
                     return Err(SaveError::InvalidMilitary);
+                }
+                if project.unit.is_none() {
+                    let model =
+                        self.fresh_regiment(&project.country, project.kind, REGIMENT_STRENGTH, 0);
+                    project.unit = Some((model.unit, model.pips));
                 }
                 previous_completion = Some(project.completes_on);
             }

@@ -1671,6 +1671,9 @@ impl World {
             winner_side: outcome.loser().map(|loser| 1 - loser),
             losses: [snapshot[0].lost, snapshot[1].lost],
         });
+        for army_id in (0..2).flat_map(|side| battle.side_armies(side)) {
+            self.apply_battle_refits(*army_id);
+        }
         self.reengage_after(&battle, date, sink);
     }
 
@@ -2054,6 +2057,7 @@ impl World {
         {
             army.battle_id = None;
             self.change_log.army(D::MILITARY, army_id, &army.country);
+            self.apply_battle_refits(army_id);
         }
     }
 
@@ -2225,6 +2229,7 @@ impl World {
             for army_id in battle.side_armies(side) {
                 if let Some(army) = self.military.armies.get_mut(army_id) {
                     army.battle_id = None;
+                    self.apply_battle_refits(*army_id);
                 }
             }
         }
@@ -2728,6 +2733,112 @@ mod tests {
             },
         );
         world.military.next_army_id = world.military.next_army_id.max(id + 1);
+    }
+
+    #[test]
+    fn refits_leave_active_combat_and_accepted_orders_unchanged() {
+        use crate::{
+            Command, CountryMilitary, SavedGame, TechnologyRules, UnitModel, UnitSelectionError,
+        };
+
+        let at = date();
+        let mut content = world(
+            vec![(1, province("AAA", 3)), (2, province("BBB", 3))],
+            vec![link(1, 2)],
+        );
+        let mut config = CountryMilitary::from_shared(&content.military_rules.combat);
+        config.infantry_unit = "old".into();
+        let mut upgraded = config.infantry.clone();
+        upgraded.offensive_shock += 2;
+        let mut locked = upgraded.clone();
+        locked.offensive_shock += 1;
+        let model = |name: &str, level, combat| UnitModel {
+            name: name.into(),
+            level,
+            combat,
+            group: None,
+            kind: UnitKind::Infantry,
+        };
+        content.country_mut("AAA").unwrap().military = Some(config.clone());
+        let content = content.with_technology_rules(TechnologyRules {
+            unit_models: vec![
+                model("old", 0, config.infantry.clone()),
+                model("new", 0, upgraded.clone()),
+                model("future", 1, locked),
+            ],
+            ..Default::default()
+        });
+        let mut world = content.clone();
+        world
+            .country_mut("AAA")
+            .unwrap()
+            .finances
+            .refund(Money::from(100));
+        station(&mut world, 1, "AAA", 1, 3);
+        station(&mut world, 2, "BBB", 1, 2);
+        let regiment = world.fresh_regiment("AAA", UnitKind::Infantry, 1_000, 2_000);
+        world
+            .military
+            .armies
+            .get_mut(&1)
+            .unwrap()
+            .regiments
+            .fill(regiment);
+        world
+            .start_recruitment("AAA", 1, UnitKind::Infantry, at)
+            .unwrap();
+        let order = world.recruitment(1).unwrap().clone();
+        let select = |unit: &str| Command::SelectLandUnit {
+            country: "AAA".into(),
+            kind: UnitKind::Infantry,
+            unit: unit.into(),
+        };
+        assert_eq!(
+            world.execute(select("future"), at),
+            Err(UnitSelectionError::NotUnlocked.into())
+        );
+        world.declare_war("AAA", "BBB", at).unwrap();
+        world.resolve_battles(at, None);
+        let battle_id = world.armies()[&1].battle_id().unwrap();
+        let before = world.armies()[&1].regiments[0].clone();
+        world.execute(select("new"), at).unwrap();
+        let after = &world.armies()[&1].regiments[0];
+        assert!(after.refit_pending);
+        assert_eq!(
+            (&after.unit, after.pips, after.morale),
+            (&before.unit, before.pips, before.morale)
+        );
+        assert_eq!(world.recruitment(1), Some(&order));
+        assert_eq!(
+            world.execute(select("new"), at),
+            Err(UnitSelectionError::AlreadySelected.into())
+        );
+
+        let snapshot = SavedGame::capture(&world, &Simulation::new(at), "AAA");
+        let decoded: SavedGame =
+            serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        let mut resumed = decoded.restore(&content).unwrap().world;
+        for state in [&mut world, &mut resumed] {
+            let loser = u8::from(state.battles()[&battle_id].side_armies(0).contains(&1));
+            state.finish(battle_id, BattleOutcome::Retreat { loser }, at, false, None);
+            let regiment = &state.armies()[&1].regiments[0];
+            assert_eq!(regiment.unit, "new");
+            assert_eq!(
+                regiment.pips.unwrap().offensive_shock,
+                upgraded.offensive_shock
+            );
+            assert_eq!(regiment.morale, 0);
+            assert!(!regiment.refit_pending);
+            state.complete_recruitments(order.completes_on, None);
+            let old = state.armies()[&1].regiments.last().unwrap();
+            assert_eq!(old.unit, "old");
+            assert_eq!(old.pips, before.pips);
+            assert!(old.morale > 0);
+        }
+        assert_eq!(
+            serde_json::to_vec(world.military()).unwrap(),
+            serde_json::to_vec(resumed.military()).unwrap()
+        );
     }
 
     #[test]

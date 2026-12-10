@@ -74,6 +74,11 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "select_land_unit" => Command::SelectLandUnit {
+            country,
+            kind: args.required("kind")?,
+            unit: text("unit")?,
+        },
         "advance_technology" => Command::AdvanceTechnology {
             country,
             branch: args.required("branch")?,

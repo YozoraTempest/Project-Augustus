@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use augustus_core::PeaceAiAction;
 use augustus_core::{
     Command, CommandError, CommandOutcome, ConstructionError, GameDate, ModifierKey,
     ModifierSource, MonarchPowerKind as Branch, RecruitmentError, SavedGame, ShipKind, Simulation,
-    TechnologyError, UnitKind, World,
+    TechnologyError, UnitKind, UnitPips, UnitSelectionError, World,
 };
 use augustus_eu4::world::OpeningWorld;
 use serde_json::json;
@@ -62,6 +63,111 @@ fn buy(world: &mut World, branch: Branch, at: GameDate) {
         Branch::Mil => pool.mil,
     };
     assert_eq!(left, quote.available - quote.cost);
+}
+
+fn siege_with_recruited_gun(content: &World, world: &World, sim: &Simulation, ai: bool) {
+    let (border, fort) = world
+        .owned_land_provinces("FRA")
+        .find_map(|border| {
+            world
+                .land_neighbors(border)?
+                .keys()
+                .find(|&&id| {
+                    world
+                        .province(id)
+                        .is_some_and(|province| province.owner.as_deref() == Some("ENG"))
+                        && world.province_fort_level(id) != 0
+                })
+                .map(|&fort| (border, fort))
+        })
+        .expect("France borders an English fort");
+    // Stage the actual recruited regiment with an infantry escort at the border.
+    // Research, recruitment, war, marching and siege all use normal commands or AI.
+    let mut save = serde_json::to_value(SavedGame::capture(
+        world,
+        sim,
+        if ai { "ENG" } else { "FRA" },
+    ))
+    .unwrap();
+    let armies = save["military"]["armies"].as_object_mut().unwrap();
+    let (army_id, gun) = armies
+        .iter()
+        .find_map(|(id, army)| {
+            (army["country"] == "FRA")
+                .then(|| {
+                    army["regiments"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|regiment| regiment["kind"] == "artillery")
+                        .cloned()
+                        .map(|gun| (id.clone(), gun))
+                })
+                .flatten()
+        })
+        .expect("completed French artillery");
+    let escort: Vec<_> = armies
+        .values()
+        .filter(|army| army["country"] == "FRA")
+        .flat_map(|army| army["regiments"].as_array().unwrap())
+        .filter(|regiment| regiment["kind"] == "infantry")
+        .take(12)
+        .cloned()
+        .chain([gun])
+        .collect();
+    let army = armies.get_mut(&army_id).unwrap();
+    army["regiments"] = json!(escort);
+    army["province"] = json!(border);
+    army["movement"] = serde_json::Value::Null;
+    armies.retain(|id, army| {
+        *id == army_id || (army["country"] != "FRA" && army["country"] != "ENG")
+    });
+    let restored = serde_json::from_value::<SavedGame>(save)
+        .unwrap()
+        .restore(content)
+        .unwrap();
+    let (mut world, mut sim) = (restored.world, restored.simulation);
+    let at = sim.clock().date();
+    let (attacker, defender) = if ai { ("ENG", "FRA") } else { ("FRA", "ENG") };
+    world
+        .execute(
+            Command::DeclareWar {
+                attacker: attacker.into(),
+                defender: defender.into(),
+            },
+            at,
+        )
+        .unwrap();
+    let army_id: u32 = army_id.parse().unwrap();
+    if !ai {
+        world
+            .execute(
+                Command::MoveArmy {
+                    country: "FRA".into(),
+                    army_id,
+                    destination: fort,
+                },
+                at,
+            )
+            .unwrap();
+    }
+    for _ in 0..90 {
+        sim.advance_days(&mut world, 1, ai.then_some("ENG"));
+        let army = &world.armies()[&army_id];
+        if world
+            .province_siege_for(army.province, "FRA")
+            .is_some_and(|siege| siege.days > 0)
+        {
+            assert!(
+                world.artillery_bonus_at_siege(
+                    army.province,
+                    army.composition(UnitKind::Artillery).1
+                ) > 0
+            );
+            return;
+        }
+    }
+    panic!("the French army did not progress a siege with its gun, AI={ai}");
 }
 
 #[test]
@@ -234,4 +340,195 @@ fn vanilla_peace_ai_buys_technology_using_the_normal_turn() {
     );
     assert!(world.country("ENG").unwrap().monarch_power.mil < quote.available);
     assert_eq!(world.country("FRA").unwrap().mil_tech, Some(3));
+}
+
+#[test]
+fn vanilla_models_keep_their_identity_across_research_and_v4_restore() {
+    let Some(path) = std::env::var_os("AUGUSTUS_EU4_DIR") else {
+        return;
+    };
+    let opening = OpeningWorld::load(path).unwrap();
+    let content = opening.state();
+    let at = date(1505);
+    let mut world = seeded(content, at);
+    let select = |kind, unit: &str| Command::SelectLandUnit {
+        country: "FRA".into(),
+        kind,
+        unit: unit.into(),
+    };
+    let infantry = UnitKind::Infantry;
+    let artillery = UnitKind::Artillery;
+    let old = world.country_military("FRA").unwrap().clone();
+    let old_pips = Some(UnitPips::from_unit(&old.infantry));
+    let old_armies = world.armies().clone();
+    assert_eq!(
+        world.execute(select(infantry, "western_longbow"), at),
+        Err(UnitSelectionError::NotUnlocked.into())
+    );
+    assert_eq!(
+        world.execute(select(artillery, "houfnice"), at),
+        Err(UnitSelectionError::NotUnlocked.into())
+    );
+    let province = world
+        .armies()
+        .values()
+        .find(|army| army.country == "FRA")
+        .unwrap()
+        .province;
+    world
+        .start_recruitment("FRA", province, infantry, at)
+        .unwrap();
+    let accepted = world.recruitment(province).unwrap().clone();
+    assert_eq!(accepted.unit, Some((old.infantry_unit.clone(), old_pips)));
+    for level in 4..=8 {
+        world = seeded(&world, at);
+        buy(&mut world, Branch::Mil, at);
+        if level == 5 {
+            assert_eq!(*world.armies(), old_armies);
+            assert_eq!(
+                world.execute(select(infantry, "eastern_medieval_infantry"), at),
+                Err(UnitSelectionError::NotUnlocked.into())
+            );
+            assert_eq!(
+                world.execute(select(artillery, "western_longbow"), at),
+                Err(UnitSelectionError::NotUnlocked.into())
+            );
+            world
+                .execute(select(infantry, "western_longbow"), at)
+                .unwrap();
+            let retained = world
+                .armies()
+                .values()
+                .filter(|army| army.country == "FRA")
+                .flat_map(|army| &army.regiments)
+                .filter(|regiment| regiment.kind == infantry);
+            for regiment in retained {
+                assert_eq!(regiment.unit, "western_longbow");
+                assert_eq!(regiment.morale, 0);
+            }
+        }
+        if level == 7 {
+            assert_eq!(world.unit_models("FRA", artillery).count(), 2);
+            world
+                .execute(select(artillery, "large_cast_bronze_mortar"), at)
+                .unwrap();
+            world
+                .start_recruitment("FRA", province, artillery, at)
+                .unwrap();
+        }
+    }
+    assert_eq!(world.recruitment(province), Some(&accepted));
+    let current = world.country_military("FRA").unwrap();
+    assert_eq!(current.infantry_unit, "western_longbow");
+    assert_eq!(current.artillery_unit, "large_cast_bronze_mortar");
+    assert!(current.infantry.fire_damage > old.infantry.fire_damage);
+    let artillery_order = world.recruitment_queue(province)[1].clone();
+    assert_eq!(
+        artillery_order.unit.as_ref().unwrap().0,
+        current.artillery_unit
+    );
+    let mut sim = Simulation::new(at);
+    let save = SavedGame::capture(&world, &sim, "FRA");
+    let same = save.restore(content).unwrap();
+    let (mut restored, mut restored_sim) = (same.world, same.simulation);
+    let days = at.days_until(artillery_order.completes_on) as u32;
+    sim.advance_days(&mut world, days, None);
+    restored_sim.advance_days(&mut restored, days, None);
+    for resumed in [&world, &restored] {
+        assert!(resumed.recruitment_queue(province).is_empty());
+        let regiments: Vec<_> = resumed
+            .armies()
+            .values()
+            .filter(|army| army.country == "FRA" && army.province == province)
+            .flat_map(|army| &army.regiments)
+            .collect();
+        assert!(
+            regiments
+                .iter()
+                .any(|regiment| regiment.unit == old.infantry_unit && regiment.pips == old_pips)
+        );
+        assert!(regiments.iter().any(|regiment| regiment.unit
+            == artillery_order.unit.as_ref().unwrap().0
+            && regiment.pips == artillery_order.unit.as_ref().unwrap().1));
+    }
+    assert_eq!(
+        serde_json::to_vec(&SavedGame::capture(&world, &sim, "FRA")).unwrap(),
+        serde_json::to_vec(&SavedGame::capture(&restored, &restored_sim, "FRA")).unwrap()
+    );
+    siege_with_recruited_gun(content, &world, &sim, false);
+}
+
+#[test]
+fn vanilla_peace_ai_buys_mil_seven_and_recruits_native_artillery() {
+    let Some(path) = std::env::var_os("AUGUSTUS_EU4_DIR") else {
+        return;
+    };
+    let opening = OpeningWorld::load(path).unwrap();
+    let at = date(1492);
+    let mut world = seeded(opening.state(), at);
+    for _ in 4..=6 {
+        buy(&mut world, Branch::Mil, at);
+        world = seeded(&world, at);
+    }
+    assert!(matches!(
+        world.quote_recruitment("FRA", 183, UnitKind::Artillery, at),
+        Err(RecruitmentError::NoUnit { .. })
+    ));
+    let mut sim = Simulation::new(at);
+    let advance = sim.advance_days(&mut world, 32, Some("ENG"));
+    let actions: Vec<_> = advance
+        .peace_decisions
+        .iter()
+        .filter(|decision| decision.country == "FRA")
+        .flat_map(|decision| &decision.actions)
+        .collect();
+    assert!(
+        actions.iter().any(|action| matches!(
+            action,
+            PeaceAiAction::AdvanceTechnology {
+                branch: Branch::Mil,
+                level: 7,
+                ..
+            }
+        )),
+        "{actions:?}"
+    );
+    let province = actions
+        .iter()
+        .find_map(|action| match action {
+            PeaceAiAction::StartRecruitment {
+                province,
+                unit_kind: UnitKind::Artillery,
+            } => Some(*province),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("France did not order its first unlocked gun: {actions:?}"));
+    let order = world
+        .recruitment_queue(province)
+        .iter()
+        .find(|order| order.kind == UnitKind::Artillery)
+        .unwrap()
+        .clone();
+    let (name, pips) = order.unit.as_ref().unwrap();
+    assert!(
+        world
+            .unit_models("FRA", UnitKind::Artillery)
+            .any(|model| model.name == *name && Some(UnitPips::from_unit(&model.combat)) == *pips)
+    );
+    sim.advance_days(
+        &mut world,
+        sim.clock().date().days_until(order.completes_on) as u32,
+        None,
+    );
+    assert!(
+        world
+            .armies()
+            .values()
+            .filter(|army| army.country == "FRA")
+            .flat_map(|army| &army.regiments)
+            .any(|regiment| regiment.kind == UnitKind::Artillery
+                && regiment.unit == *name
+                && regiment.pips == *pips)
+    );
+    siege_with_recruited_gun(opening.state(), &world, &sim, true);
 }

@@ -41,6 +41,7 @@ impl World {
                 &tech.levels,
             ),
         )?;
+        target.field("unit_models", &tech.unit_models)?;
         target.entries(
             "technology_military",
             tech.military

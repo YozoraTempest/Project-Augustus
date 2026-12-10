@@ -41,7 +41,7 @@ pub use building::{
 pub(crate) use combat::ReportedSide;
 pub use combat::{
     Battle, BattleOutcome, BattleReport, CombatRules, CountryMilitary, RETREAT_LOCK_DAYS,
-    UNSET_MORALE, UnitCombat, UnitPips,
+    UNSET_MORALE, UnitCombat, UnitModel, UnitPips,
 };
 pub use country::{Country, CourtPerson};
 
@@ -92,6 +92,7 @@ pub use war::{
     BattleScore, CasusBelli, DeclarationCost, Truce, War, WarActionError, WarError, WarParticipant,
     WarRole, WarSide, WarStatus,
 };
+pub use world::UnitSelectionError;
 pub use world::{
     ArmyChoice, PeaceAiAction, PeaceAiDecision, PeaceChoice, RecruitChoice, SupplyForecast,
     TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,

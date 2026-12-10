@@ -163,6 +163,8 @@ func _refresh() -> void:
 		_set_row_text(row, "unit_cost", price + "¤")
 		_set_row_text(row, "unit_buildtime", _loc("DURATION_DAYS").replace("$NUM$", str(offer.days)))
 		var tip := _loc("CONFORM_TO_TEMPLATE_MANPOWER_COST").strip_edges().replace("$VAL|Y$", "§Y%s§!" % offer.manpower_cost)
+		if not str(offer.get("unit", "")).is_empty():
+			tip = _loc(offer.unit) + "\n" + tip
 		if button.disabled:
 			tip += "\n" + str(offer.reason)
 		elif offer.completes_on != null:
@@ -204,6 +206,8 @@ func _fill_queue(items: Array) -> void:
 		var status := _loc("UNIT_QUEUED") if order.queued else "%d%%" % order.progress
 		var days := _loc("DURATION_DAYS").replace("$NUM$", str(order.days_remaining))
 		var tip := "%s · %s\n%s → %s" % [status, days, order.started_on, order.completes_on]
+		if not str(order.get("unit", "")).is_empty():
+			tip = _loc(order.unit) + "\n" + tip
 		if order.can_cancel:
 			tip += "\n%s\n%s %s %s" % [_loc("CANCEL_UNIT_PRODUCTION"), _loc("CANCEL_MIL_CON_REFUND"),
 				_loc("CANCEL_MIL_CON_REFUND_CASH").replace("$CASH|+1$", "§G%s§!" % order.refund_cost),

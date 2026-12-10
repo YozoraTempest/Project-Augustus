@@ -56,6 +56,9 @@ pub struct Regiment {
     /// 团自己的点数。旧档没有时用所属国家的当前兵种。
     #[serde(default)]
     pub pips: Option<UnitPips>,
+    /// A selection made during this regiment's battle takes effect on departure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) refit_pending: bool,
 }
 
 impl Regiment {
@@ -69,6 +72,7 @@ impl Regiment {
             morale_pending: 0,
             unit: String::new(),
             pips: None,
+            refit_pending: false,
         }
     }
 
@@ -190,6 +194,9 @@ pub struct Recruitment {
     pub(crate) paid_cost: Option<Money>,
     #[serde(default)]
     pub(crate) paid_manpower: Option<u64>,
+    /// Model and pips are fixed when the order is accepted.
+    #[serde(default)]
+    pub unit: Option<(String, Option<UnitPips>)>,
 }
 
 impl Recruitment {
@@ -340,6 +347,8 @@ impl MilitaryRules {
 pub struct RecruitmentQuote {
     pub cost: Money,
     pub manpower: u64,
+    pub unit: String,
+    pub pips: Option<UnitPips>,
     pub started_on: GameDate,
     pub completes_on: GameDate,
 }

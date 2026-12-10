@@ -12,6 +12,8 @@ mod leaders;
 mod loans;
 mod manpower;
 mod military;
+mod unit_selection;
+pub use unit_selection::UnitSelectionError;
 mod movement;
 mod naval;
 mod occupation;

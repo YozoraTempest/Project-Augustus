@@ -443,6 +443,12 @@ fn unit_offer(
     let mut offer = VarDictionary::new();
     offer.set("kind_id", kind.id());
     offer.set("kind", unit_label(kind));
+    offer.set(
+        "unit",
+        player
+            .and_then(|tag| state.country_military(tag))
+            .map_or("", |military| military.unit_name(kind)),
+    );
     money(&mut offer, "cost", Some(cost));
     offer.set("manpower_cost", manpower_cost as i64);
     offer.set("days", i64::from(days));
@@ -585,6 +591,10 @@ pub(crate) fn recruitment_details(
     details.set("stance", stance(world, player, &project.country).name());
     details.set("kind", unit_label(project.kind));
     details.set("kind_id", project.kind.id());
+    details.set(
+        "unit",
+        project.unit.as_ref().map_or("", |(unit, _)| unit.as_str()),
+    );
     details.set("started_on", project.started_on.to_string().as_str());
     details.set("completes_on", project.completes_on.to_string().as_str());
     let refund = player.and_then(|country| {

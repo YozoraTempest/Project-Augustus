@@ -219,16 +219,50 @@ impl CombatRules {
     }
 }
 
+/// A land model enabled by the MIL table and filtered by unit group.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnitModel {
+    pub name: String,
+    pub group: Option<String>,
+    pub kind: UnitKind,
+    pub level: u32,
+    pub combat: UnitCombat,
+}
+
+impl UnitModel {
+    pub fn is_unlocked_for(&self, group: &str, level: u32, kind: UnitKind) -> bool {
+        self.kind == kind
+            && self.level <= level
+            && self
+                .group
+                .as_deref()
+                .is_none_or(|candidate| candidate == group)
+    }
+
+    pub(crate) fn available(&self, military: &CountryMilitary, kind: UnitKind) -> bool {
+        self.is_unlocked_for(&military.unit_group, military.level, kind)
+    }
+
+    pub fn combat_at(&self, military: &CountryMilitary) -> UnitCombat {
+        let mut unit = self.combat.clone();
+        if let Some(current) = military.unit(self.kind) {
+            unit.fire_damage = current.fire_damage;
+            unit.shock_damage = current.shock_damage;
+        }
+        unit
+    }
+}
+
 /// 一个国家当前的军事等级、招募兵种和已累计数值。
 ///
-/// 新招募使用这里的兵种。已经存在的团各自保存兵种身份，不跟着这份选择改变。
+/// 新招募使用这里的兵种。在役团各自保存兵种身份，只通过主动选择换装。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountryMilitary {
     /// 兵种组。历史写了 `unit_type` 时用它，否则用科技组。
     pub unit_group: String,
     /// 科技组。开局等级只读该组的 `start_level`。
     pub technology_group: String,
-    /// 开局有效军事科技等级。
+    /// 当前有效军事科技等级。
     pub level: u32,
     /// 当前步兵。空字符串表示还没有选中的步兵。
     pub infantry_unit: String,
@@ -298,7 +332,7 @@ impl CountryMilitary {
             && self.artillery.as_ref().is_none_or(UnitCombat::non_negative)
     }
 
-    /// 升级只更换国家当前招募的兵种。已经存在的团继续使用自己保存的点数。
+    /// 更新国家配置。在役团和招募订单由 World 按各自规则更新。
     pub fn select_unit(&mut self, kind: UnitKind, name: impl Into<String>, unit: UnitCombat) {
         let name = name.into();
         match kind {

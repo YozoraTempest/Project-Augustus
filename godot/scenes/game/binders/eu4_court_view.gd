@@ -8,7 +8,8 @@ const COURT := "interface/countrycourtview.gui"
 const COUNTRY := "interface/countryview.gui"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const TechnologyView := preload("res://scenes/game/binders/eu4_technology_view.gd")
-const PAGE_TABS := {"court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy", "technology": "tab_technology"}
+const MilitaryView := preload("res://scenes/game/binders/eu4_military_view.gd")
+const PAGE_TABS := {"court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy", "technology": "tab_technology", "military": "tab_military"}
 const POWERS := ["adm", "dip", "mil"]
 const TAB_TITLES := {
 	"tab_court": "CATEGORY_COURT", "tab_gov": "HEADER_GOVERNMENT",
@@ -123,6 +124,8 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	_install_page("economy", economy, directory)
 	if _view.has_control("tab_technology"):
 		_install_page("technology", TechnologyView.new(), directory)
+	if _view.has_control("tab_military"):
+		_install_page("military", MilitaryView.new(), directory)
 	if diplomacy_page != null:
 		_install_page("diplomacy", diplomacy_page, directory)
 		diplomacy_page.resized.connect(func() -> void:
@@ -238,7 +241,7 @@ func set_shown(shown: bool) -> void:
 	if not available or shown == is_shown():
 		return
 	var motion := _motion_source
-	if _is_diplomacy_page() or active_page in ["economy", "technology"]:
+	if _is_diplomacy_page() or active_page in ["economy", "technology", "military"]:
 		var page_motion: Control = _pages[active_page].call("motion_definition")
 		if page_motion != null:
 			motion = page_motion

@@ -642,3 +642,79 @@ fn technology_purchase_replays_once_from_v4_content() {
         serde_json::to_vec(&SavedGame::capture(&copy, &copy_sim, "AAA")).unwrap()
     );
 }
+
+#[test]
+fn land_model_selection_replays_after_checkpoint_without_refitting_twice() {
+    use crate::{CountryMilitary, TechnologyRules, UnitKind, UnitModel, UnitSelectionError};
+
+    let at = date();
+    let mut content = world();
+    let mut military = CountryMilitary::from_shared(&content.military_rules().combat);
+    military.infantry_unit = "old".into();
+    let mut upgrade = military.infantry.clone();
+    upgrade.defensive_shock += 1;
+    content.country_mut("AAA").unwrap().military = Some(military);
+    content
+        .country_mut("AAA")
+        .unwrap()
+        .finances
+        .refund(crate::Money::from(100));
+    let infantry = UnitKind::Infantry;
+    let content = content.with_technology_rules(TechnologyRules {
+        unit_models: vec![UnitModel {
+            name: "new".into(),
+            group: None,
+            kind: infantry,
+            level: 0,
+            combat: upgrade,
+        }],
+        ..Default::default()
+    });
+    let mut live = content.clone();
+    live.start_recruitment("AAA", 1, infantry, at).unwrap();
+    let mut sim = Simulation::new(at);
+    let mut host = Host::new(&mut live, GENERATION, roster(), false, 2).unwrap();
+    let (mut copy, mut copy_sim, mut replica) = host
+        .checkpoint(&live, &sim)
+        .unwrap()
+        .restore(&content, 2)
+        .unwrap();
+    let choose = Command::SelectLandUnit {
+        country: "AAA".into(),
+        kind: infantry,
+        unit: "new".into(),
+    };
+    for sequence in [1, 2] {
+        host.submit(7, proposal(sequence, choose.clone())).unwrap();
+    }
+    let mut events = EventSink::for_commit();
+    let (frame, result) = host
+        .seal(&mut live, &mut sim, vec![], false, &mut events)
+        .unwrap();
+    assert_eq!(
+        result.receipts[0].result,
+        Ok((CommandOutcome::Applied, false))
+    );
+    assert_eq!(
+        result.receipts[1].result,
+        Err(UnitSelectionError::AlreadySelected.into())
+    );
+    replica.insert(frame).unwrap();
+    assert_eq!(
+        replica
+            .apply_next(&mut copy, &mut copy_sim, &mut events)
+            .unwrap(),
+        Some(result)
+    );
+    for world in [&live, &copy] {
+        assert_eq!(world.country_military("AAA").unwrap().infantry_unit, "new");
+        assert_eq!(
+            world.recruitment(1).unwrap().unit.as_ref().unwrap().0,
+            "old"
+        );
+    }
+    assert_eq!(
+        serde_json::to_vec(&SavedGame::capture(&live, &sim, "AAA")).unwrap(),
+        serde_json::to_vec(&SavedGame::capture(&copy, &copy_sim, "AAA")).unwrap()
+    );
+}

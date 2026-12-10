@@ -440,6 +440,7 @@ fn treaty_source(world: &OpeningWorld, target: &str, error: &TreatyError) -> Opt
 pub(crate) fn command(error: &CommandError) -> String {
     match error {
         CommandError::Technology(error) => error.to_string(),
+        CommandError::UnitSelection(error) => error.to_string(),
         CommandError::Construction(error) => construction(error),
         CommandError::Naval(error) => naval(error),
         CommandError::Recruitment(error) => recruitment(error),

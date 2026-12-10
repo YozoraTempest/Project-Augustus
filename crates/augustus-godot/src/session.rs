@@ -1873,6 +1873,14 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_land_unit_selection(&self) -> VarDictionary {
+        match (&self.world, &self.player_country) {
+            (Some(world), Some(country)) => crate::military_overview::land_models(world, country),
+            _ => VarDictionary::new(),
+        }
+    }
+
+    #[func]
     fn get_player_military_info(&self) -> VarDictionary {
         let (Some(world), Some(simulation), Some(country)) =
             (&self.world, &self.simulation, &self.player_country)
@@ -4467,6 +4475,16 @@ fn parse_player_command(
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "select_land_unit" => Command::SelectLandUnit {
+            country,
+            kind: match text("kind")?.as_str() {
+                "infantry" => augustus_core::UnitKind::Infantry,
+                "cavalry" => augustus_core::UnitKind::Cavalry,
+                "artillery" => augustus_core::UnitKind::Artillery,
+                _ => return Err(InvalidArgument("kind")),
+            },
+            unit: text("unit")?,
+        },
         "advance_technology" => Command::AdvanceTechnology {
             country,
             branch: augustus_core::MonarchPowerKind::from_id(&text("branch")?)

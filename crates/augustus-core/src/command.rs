@@ -12,6 +12,11 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    SelectLandUnit {
+        country: String,
+        kind: UnitKind,
+        unit: String,
+    },
     AdvanceTechnology {
         country: String,
         branch: crate::MonarchPowerKind,
@@ -262,7 +267,8 @@ impl Command {
     /// 返回实际发令国；命令目标和受益方不授予控制权。
     pub fn actor_country(&self) -> &str {
         match self {
-            Self::AdvanceTechnology { country, .. }
+            Self::SelectLandUnit { country, .. }
+            | Self::AdvanceTechnology { country, .. }
             | Self::BoostStability { country }
             | Self::StartCoring { country, .. }
             | Self::CancelCoring { country, .. }
@@ -343,6 +349,8 @@ pub enum CommandError {
     #[error(transparent)]
     Technology(#[from] crate::TechnologyError),
     #[error(transparent)]
+    UnitSelection(#[from] crate::UnitSelectionError),
+    #[error(transparent)]
     Naval(#[from] crate::NavalError),
     #[error(transparent)]
     Politics(#[from] PoliticsError),
@@ -389,6 +397,7 @@ impl CommandError {
     pub fn error_code(&self) -> &'static str {
         match self {
             Self::Technology(error) => error.error_code(),
+            Self::UnitSelection(error) => error.error_code(),
             Self::Naval(error) => error.error_code(),
             Self::Diplomacy(error) => error.error_code(),
             Self::Politics(error) => error.error_code(),
@@ -432,6 +441,14 @@ impl World {
     ) -> Result<CommandOutcome, CommandError> {
         use crate::DirtyDomains as D;
         match command {
+            Command::SelectLandUnit {
+                country,
+                kind,
+                unit,
+            } => {
+                self.select_land_unit(&country, kind, &unit)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::AdvanceTechnology {
                 country,
                 branch,
