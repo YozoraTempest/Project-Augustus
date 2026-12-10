@@ -920,7 +920,9 @@ fn write_message(writer: &mut impl Write, message: &impl Serialize) -> io::Resul
 mod tests {
     use super::*;
     use augustus_core::{
-        CombatRules, Country, ManpowerRules, MilitaryRules, Money, lockstep::Seat,
+        CombatRules, Country, Idea, IdeaEffect, IdeaGroup, IdeaRules, ManpowerRules, MilitaryRules,
+        ModifierKey, MonarchPowerKind, Money, NationalIdeaRules, TechnologyLevel, TechnologyRules,
+        lockstep::Seat,
     };
 
     #[test]
@@ -950,8 +952,17 @@ mod tests {
     }
 
     fn test_game() -> Game {
+        test_game_with_ideas(None)
+    }
+
+    fn test_game_with_ideas(ideas: Option<IdeaRules>) -> Game {
+        let mut country = Country::new("BBB");
+        if ideas.is_some() {
+            country.adm_tech = Some(0);
+            country.monarch_power.dip = 100;
+        }
         let mut world = World::new(
-            [Country::new("BBB")],
+            [country],
             BTreeMap::new(),
             [],
             [],
@@ -990,6 +1001,23 @@ mod tests {
             [],
         )
         .unwrap();
+        if let Some(ideas) = ideas {
+            world = world
+                .with_idea_rules(ideas)
+                .with_technology_rules(TechnologyRules {
+                    levels: [
+                        vec![TechnologyLevel {
+                            year: 1444,
+                            idea_slots: 1,
+                            modifiers: BTreeMap::new(),
+                            expects_institution: BTreeMap::new(),
+                        }],
+                        Vec::new(),
+                        Vec::new(),
+                    ],
+                    ..TechnologyRules::default()
+                });
+        }
         let simulation = Simulation::new(GameDate::new(1444, 11, 11).unwrap());
         let seats = SeatRoster::from([(
             7,
@@ -1009,7 +1037,10 @@ mod tests {
     }
 
     fn test_session(frames: usize) -> Session {
-        let game = test_game();
+        test_session_with_game(frames, test_game())
+    }
+
+    fn test_session_with_game(frames: usize, game: Game) -> Session {
         let checkpoint = game.host.checkpoint(&game.world, &game.simulation).unwrap();
         let state = game.identity.opening.clone();
         Session {
@@ -1046,6 +1077,122 @@ mod tests {
         assert_eq!(identity.differs(&old_protocol), Some("协议版本"));
         assert_eq!(identity.differs(&old_rules), Some("规则版本"));
         assert_eq!(identity.differs(&identity), None);
+    }
+
+    fn handshake_ideas() -> IdeaRules {
+        let idea = |id: &str, key, permille| Idea {
+            id: id.into(),
+            icon: "stock.dds".into(),
+            effects: vec![IdeaEffect {
+                key,
+                script_key: "stock_label".into(),
+                permille,
+            }],
+        };
+        let tax = ModifierKey::GlobalTaxModifier;
+        let morale = ModifierKey::LandMoraleModifier;
+        IdeaRules {
+            cost: 40,
+            groups: BTreeMap::from([(
+                "group".into(),
+                IdeaGroup {
+                    branch: MonarchPowerKind::Dip,
+                    ideas: vec![idea("first", tax, 100), idea("second", morale, 50)],
+                    bonus: idea("bonus", morale, 100),
+                },
+            )]),
+            national: BTreeMap::from([(
+                "BBB".into(),
+                NationalIdeaRules {
+                    id: "national".into(),
+                    traditions: idea("start", tax, 100).effects,
+                    ideas: vec![
+                        idea("national_first", morale, 100),
+                        idea("national_second", tax, 100),
+                    ],
+                    ambition: idea("ambition", morale, 100),
+                },
+            )]),
+        }
+    }
+
+    #[test]
+    fn idea_content_handshake_rejects_rule_changes_and_replays_with_cosmetic_changes() {
+        let rules = handshake_ideas();
+        let mutations: [fn(&mut IdeaRules); 10] = [
+            |rules| rules.cost += 1,
+            |rules| rules.groups.get_mut("group").unwrap().branch = MonarchPowerKind::Mil,
+            |rules| rules.groups.get_mut("group").unwrap().ideas.swap(0, 1),
+            |rules| {
+                rules.groups.get_mut("group").unwrap().ideas[0].effects[0].key =
+                    ModifierKey::ProductionEfficiency
+            },
+            |rules| rules.groups.get_mut("group").unwrap().bonus.effects[0].permille += 1,
+            |rules| rules.national.get_mut("BBB").unwrap().id = "another_pack".into(),
+            |rules| {
+                rules.national.remove("BBB");
+            },
+            |rules| rules.national.get_mut("BBB").unwrap().ideas.swap(0, 1),
+            |rules| rules.national.get_mut("BBB").unwrap().traditions[0].permille += 1,
+            |rules| rules.national.get_mut("BBB").unwrap().ambition.effects[0].permille += 1,
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client_rules = rules.clone();
+        let server = std::thread::spawn(move || {
+            let mut session = test_session_with_game(1, test_game_with_ideas(Some(rules)));
+            for _ in mutations {
+                let (mut stream, _) = listener.accept().unwrap();
+                configure(&stream).unwrap();
+                assert!(!session.serve(&mut stream, &mut false).unwrap());
+                assert_eq!(session.game.host.last_frame(), 0);
+            }
+            let (mut stream, _) = listener.accept().unwrap();
+            configure(&stream).unwrap();
+            assert!(session.serve(&mut stream, &mut false).unwrap());
+            let country = session.game.world.country("BBB").unwrap();
+            assert_eq!(country.idea_groups()[0].purchased, 2);
+            assert_eq!(country.monarch_power.dip, 20);
+        });
+        for mutate in mutations {
+            let mut rules = client_rules.clone();
+            mutate(&mut rules);
+            let error = join(
+                test_game_with_ideas(Some(rules)),
+                address,
+                false,
+                BTreeMap::new(),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "握手不一致：有效模拟内容（包括导航）");
+        }
+
+        let mut cosmetics = client_rules;
+        let group = cosmetics.groups.get_mut("group").unwrap();
+        group.ideas[0].icon = "mod.dds".into();
+        group.ideas[0].effects[0].script_key = "mod_label".into();
+        group.bonus.id = "mod_bonus_label".into();
+        cosmetics.national.get_mut("BBB").unwrap().ambition.icon = "mod_ambition.dds".into();
+        let mut commands = vec![Command::SelectIdeaGroup {
+            country: "BBB".into(),
+            group: "group".into(),
+        }];
+        commands.extend(["first", "second"].map(|idea| Command::BuyIdea {
+            country: "BBB".into(),
+            group: "group".into(),
+            idea: idea.into(),
+            quoted_cost: 40,
+        }));
+        join(
+            test_game_with_ideas(Some(cosmetics)),
+            address,
+            false,
+            BTreeMap::from([(1, commands)]),
+            None,
+        )
+        .unwrap();
+        server.join().unwrap();
     }
 
     #[test]

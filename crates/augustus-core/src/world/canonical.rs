@@ -1,8 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::lockstep::{FrameError, StateFingerprint};
+use crate::{
+    Idea, IdeaEffect, ModifierKey,
+    lockstep::{FrameError, StateFingerprint},
+};
 
 use super::World;
+
+// Modifier accumulation is independent of declaration order. Only the resolved
+// key and amount matter here, not the spelling used for UI localization.
+fn idea_effects(effects: &[IdeaEffect]) -> Vec<(ModifierKey, i64)> {
+    let mut effective: Vec<_> = effects
+        .iter()
+        .map(|effect| (effect.key, effect.permille))
+        .collect();
+    effective.sort_unstable();
+    effective
+}
+
+fn ordered_ideas(ideas: &[Idea]) -> impl serde::Serialize + '_ {
+    ideas
+        .iter()
+        .map(|idea| (&idea.id, idea_effects(&idea.effects)))
+        .collect::<Vec<_>>()
+}
 
 impl World {
     pub(crate) fn fingerprint_state(
@@ -42,6 +63,31 @@ impl World {
             ),
         )?;
         target.field("unit_models", &tech.unit_models)?;
+        let ideas = &self.idea_rules;
+        target.field("idea_cost", ideas.cost)?;
+        target.entries(
+            "idea_groups",
+            ideas.groups.iter().map(|(id, group)| {
+                (
+                    id,
+                    group.branch,
+                    ordered_ideas(&group.ideas),
+                    idea_effects(&group.bonus.effects),
+                )
+            }),
+        )?;
+        target.entries(
+            "national_ideas",
+            ideas.national.iter().map(|(tag, pack)| {
+                (
+                    tag,
+                    &pack.id,
+                    idea_effects(&pack.traditions),
+                    ordered_ideas(&pack.ideas),
+                    idea_effects(&pack.ambition.effects),
+                )
+            }),
+        )?;
         target.entries(
             "technology_military",
             tech.military
