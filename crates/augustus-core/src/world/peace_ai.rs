@@ -63,6 +63,9 @@ pub enum PeaceAiAction {
     OfferAlliance {
         target: String,
     },
+    BreakAlliance {
+        target: String,
+    },
     SendImproveRelations {
         target: String,
     },
@@ -133,6 +136,10 @@ impl PeaceAiDecision {
             },
             PeaceAiAction::DeclareWarWithAllies { .. } => unreachable!("handled above"),
             PeaceAiAction::OfferAlliance { target } => Command::OfferAlliance {
+                actor: country,
+                target: target.clone(),
+            },
+            PeaceAiAction::BreakAlliance { target } => Command::BreakAlliance {
                 actor: country,
                 target: target.clone(),
             },
@@ -425,6 +432,39 @@ impl World {
             .collect();
         let mut candidates: Vec<_> = neighbors.into_iter().collect();
         candidates.sort();
+        if self.diplomacy.used_relation_slots(&tag) > crate::diplomacy::BASE_RELATION_SLOTS {
+            let weakest_alliance = self
+                .countries
+                .keys()
+                .filter(|target| target.as_str() != tag)
+                .filter(|target| self.diplomacy.allied(&tag, target))
+                .min_by_key(|target| {
+                    (
+                        self.opinion_milli(&tag, target).unwrap_or(i32::MAX),
+                        (*target).clone(),
+                    )
+                })
+                .cloned();
+            if let Some(target) = weakest_alliance {
+                let quote = self.quote_diplomatic_action(
+                    &tag,
+                    &target,
+                    crate::DiplomaticAction::BreakAlliance,
+                    date,
+                );
+                if quote.allowed && quote.accepted {
+                    decision.order(
+                        self,
+                        PeaceAiAction::BreakAlliance { target },
+                        sink.as_deref_mut(),
+                    );
+                } else {
+                    trace
+                        .skipped
+                        .push(format!("{target}:break_alliance_refused"));
+                }
+            }
+        }
         for target in &candidates {
             trace.evaluated_targets.push(target.clone());
             if self.diplomacy.allied(&tag, target) {

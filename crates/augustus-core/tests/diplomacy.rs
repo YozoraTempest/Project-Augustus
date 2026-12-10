@@ -6,9 +6,9 @@ use augustus_core::{
     AcceptanceFactor, CasusBelli, CombatRules, Command, CommandError, Country, Development,
     DiplomacyError, DiplomacyState, DiplomatTask, DiplomaticAction, DirtyDomains, EventKind,
     EventSink, EventType, GameDate, LandConnection, ManpowerRules, MilitaryRules, Money,
-    OpinionModifier, OpinionModifierKind, PeaceTerms, PoliticsRules, Province, ProvinceKind,
-    SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, SubjectKind, WarError,
-    WarRole, WarSide, World,
+    OpinionModifier, OpinionModifierKind, PeaceAiAction, PeaceTerms, PoliticsRules, Province,
+    ProvinceKind, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, SubjectKind,
+    WarError, WarRole, WarSide, World,
 };
 
 const TAGS: [&str; 7] = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG"];
@@ -2944,6 +2944,47 @@ fn peace_ai_default_trace_is_none() {
         .advance_days(&mut world, 1, Some("BBB"))
         .peace_decisions;
     assert!(decisions.iter().all(|decision| decision.trace.is_none()));
+}
+
+#[test]
+fn peace_ai_breaks_lowest_opinion_alliance_when_relation_slots_are_over_limit() {
+    let mut diplomacy = seeds();
+    for target in ["BBB", "CCC", "DDD", "EEE", "FFF"] {
+        diplomacy.add_alliance("AAA", target);
+    }
+    diplomacy.add_historical_rival("AAA", "BBB");
+    let mut world = world_with(diplomacy, false);
+    let decisions = Simulation::new(opening())
+        .advance_days(&mut world, 6, Some("BBB"))
+        .peace_decisions;
+    let decision = decisions
+        .iter()
+        .find(|decision| decision.country == "AAA")
+        .expect("AAA should receive a yearly diplomacy decision");
+    assert!(decision.actions.contains(&PeaceAiAction::BreakAlliance {
+        target: "BBB".into(),
+    }));
+    assert!(!world.diplomacy().allied("AAA", "BBB"));
+}
+
+#[test]
+fn peace_ai_keeps_alliances_at_relation_slot_limit() {
+    let mut diplomacy = seeds();
+    for target in ["BBB", "CCC", "DDD", "EEE"] {
+        diplomacy.add_alliance("AAA", target);
+    }
+    let mut world = world_with(diplomacy, false);
+    let decisions = Simulation::new(opening())
+        .advance_days(&mut world, 6, Some("BBB"))
+        .peace_decisions;
+    let decision = decisions.iter().find(|decision| decision.country == "AAA");
+    assert!(decision.is_none_or(|decision| {
+        !decision
+            .actions
+            .iter()
+            .any(|action| matches!(action, PeaceAiAction::BreakAlliance { .. }))
+    }));
+    assert!(world.diplomacy().allied("AAA", "BBB"));
 }
 
 #[test]
