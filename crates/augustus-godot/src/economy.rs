@@ -30,6 +30,7 @@ pub(crate) fn country_economy_info(world: &World, tag: &str, date: GameDate) -> 
         ("base_army_maintenance", budget.base_army_maintenance),
         ("excess_army_maintenance", budget.excess_army_maintenance),
         ("army_maintenance", budget.army_maintenance),
+        ("naval_maintenance", budget.naval_maintenance),
         ("fort_maintenance", budget.fort_maintenance),
         ("loan_interest", budget.loan_interest),
         ("total_expense", budget.total_expense()),

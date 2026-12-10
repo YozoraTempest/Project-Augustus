@@ -104,6 +104,7 @@ impl SessionEvents {
             .map_err(|error| Failure::new(error.error_code(), error))?;
         let data = match outcome {
             CommandOutcome::Applied => json!({}),
+            CommandOutcome::FleetSplit { new_fleet_id } => json!({"new_fleet_id": new_fleet_id}),
             CommandOutcome::ArmySplit { new_army_id } => json!({"new_army_id": new_army_id}),
             CommandOutcome::ArmyReorganized {
                 army_id,

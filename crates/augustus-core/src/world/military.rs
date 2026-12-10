@@ -202,18 +202,17 @@ impl World {
             });
         }
         // 队列末单的完成日就是新订单的开始日；空队列从当天下单。
-        let started_on = self
+        let tail = self
             .recruitment_queue(province)
             .last()
-            .map(|order| order.completes_on)
-            .unwrap_or(date);
+            .map(|order| order.completes_on);
+        let task =
+            crate::TimedTask::append(date, tail, days).ok_or(RecruitmentError::DateOutOfRange)?;
         Ok(RecruitmentQuote {
             cost,
             manpower,
-            started_on,
-            completes_on: started_on
-                .checked_add_days(days)
-                .ok_or(RecruitmentError::DateOutOfRange)?,
+            started_on: task.started_on,
+            completes_on: task.completes_on,
         })
     }
 

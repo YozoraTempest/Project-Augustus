@@ -261,6 +261,7 @@ impl World {
     }
 
     fn add_army_and_interest(&self, tag: &str, upkeep: CountryArmyCost, budget: &mut AnnualBudget) {
+        budget.naval_maintenance = self.annual_naval_maintenance(tag);
         budget.base_maintenance = upkeep.base_annual;
         budget.excess_maintenance = upkeep.excess_annual;
         budget.loan_interest = self.country_annual_interest(tag);

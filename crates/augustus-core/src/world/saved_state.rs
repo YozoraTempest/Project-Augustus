@@ -244,6 +244,7 @@ impl World {
             self.land_connections(),
             (*self.monument_garrison_permille).clone(),
         )?;
+        restored.naval_rules = self.naval_rules.clone();
         restored.river_edges = self.river_edges.clone();
         restored.province_regions = self.province_regions.clone();
         restored.diplomat_travel = self.diplomat_travel.clone();

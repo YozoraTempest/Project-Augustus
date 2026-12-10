@@ -6,6 +6,7 @@ signal mode_changed(mode: MapMode.Type)
 signal selection_changed
 signal country_picked(tag: String)
 signal movement_requested(army_ids: PackedInt64Array, destination: int, token: RefCounted, append: bool)
+signal fleet_movement_requested(fleet: int, destination: int)
 signal diplomacy_requested(tag: String)
 signal player_visibility_changed
 
@@ -37,6 +38,8 @@ var mode := MapMode.Type.COUNTRY
 var _draw_armies := true
 var selected_province := 0
 var selected_country := ""
+var selected_fleet := 0
+var fleet_markers: Control
 var selected_army := 0
 var selected_armies := PackedInt64Array()
 var _backend: AugustusSession
@@ -504,6 +507,30 @@ func _change_mode(next_mode: MapMode.Type) -> bool:
 	return true
 
 
+func enable_fleet_markers() -> void:
+	fleet_markers = preload("res://scenes/map/fleet_markers.gd").new()
+	add_child(fleet_markers)
+	move_child(fleet_markers, army_markers.get_index())
+	fleet_markers.setup(self)
+
+
+func refresh_fleets() -> void:
+	if fleet_markers == null: return
+	fleet_markers.refresh()
+	if selected_fleet != 0 and not fleet_markers.fleets.has(selected_fleet):
+		selected_fleet = 0
+
+
+func select_fleet(id: int) -> void:
+	if fleet_markers == null or not fleet_markers.fleets.has(id): return
+	_set_army_selection(PackedInt64Array())
+	selected_province = 0
+	selected_country = ""
+	selected_fleet = id
+	fleet_markers.update_positions()
+	_update_selection()
+
+
 func select_at(pixel: Vector2i, from_map_click := false) -> void:
 	if _backend == null:
 		return
@@ -721,7 +748,7 @@ func select_armies(ids: PackedInt64Array) -> void:
 	for id in ids:
 		if id not in own and not _player_army(id).is_empty():
 			own.append(id)
-	if own == selected_armies:
+	if own == selected_armies and selected_fleet == 0:
 		return
 	_set_army_selection(own)
 	selected_province = 0
@@ -750,6 +777,7 @@ func _player_army(id: int) -> Dictionary:
 
 
 func _set_army_selection(ids: PackedInt64Array) -> void:
+	selected_fleet = 0
 	selected_armies = ids
 	selected_army = ids[0] if not ids.is_empty() else 0
 	army_markers.set_selected_armies(ids)
@@ -912,6 +940,9 @@ func _path_point(from: Vector2, to: Vector2, fraction: float) -> Vector2:
 
 
 func move_selected_to(destination: int, append := false) -> bool:
+	if selected_fleet != 0:
+		fleet_movement_requested.emit(selected_fleet, destination)
+		return true
 	if _backend == null or _backend.get_province_kind(destination) != "land":
 		return false
 	var army_ids := PackedInt64Array()
@@ -1131,6 +1162,7 @@ func _notification(what: int) -> void:
 
 
 func _process(delta: float) -> void:
+	if fleet_markers != null: fleet_markers.update_positions()
 	if _exploration_pending and _apply_exploration_update(_renderer.poll_exploration_surface()):
 		army_markers.refresh()
 		if _models != null: _models.invalidate()

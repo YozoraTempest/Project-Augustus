@@ -3070,6 +3070,32 @@ impl AugustusSession {
             .map_or(0, |world| world.landed_country_count() as i64)
     }
 
+    #[func]
+    fn get_shipyard(&self, province: i64) -> VarDictionary {
+        let (Some(world), Some(player), Ok(port)) =
+            (&self.world, &self.player_country, u32::try_from(province))
+        else {
+            return VarDictionary::new();
+        };
+        crate::naval::shipyard(world, player, port, self.world_date(world))
+    }
+
+    #[func]
+    fn get_fleets(&self) -> Array<VarDictionary> {
+        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
+            return Array::new();
+        };
+        crate::naval::fleets(world, player, self.world_date(world))
+    }
+
+    #[func]
+    fn get_sailors(&self) -> VarDictionary {
+        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
+            return VarDictionary::new();
+        };
+        crate::naval::sailors(world, player)
+    }
+
     /// 信息字典是当前世界的只读结果；未知编号或未载入时返回空字典。
     #[func]
     fn get_province_info(&self, id: i64) -> VarDictionary {
@@ -4206,6 +4232,9 @@ fn command_outcome(outcome: CommandOutcome) -> VarDictionary {
     let mut payload = VarDictionary::new();
     match outcome {
         CommandOutcome::Applied => {}
+        CommandOutcome::FleetSplit { new_fleet_id } => {
+            payload.set("new_fleet_id", i64::from(new_fleet_id));
+        }
         CommandOutcome::ArmySplit { new_army_id } => {
             payload.set("new_army_id", i64::from(new_army_id));
         }
@@ -4449,6 +4478,35 @@ fn parse_player_command(
             country,
             province: province()?,
             building: text("building")?,
+        },
+        "build_ship" => Command::BuildShip {
+            country,
+            province: province()?,
+            kind: {
+                let kind = text("kind")?;
+                augustus_core::ShipKind::ALL
+                    .into_iter()
+                    .find(|item| item.id() == kind)
+                    .ok_or(InvalidArgument("kind"))?
+            },
+        },
+        "move_fleet" => Command::MoveFleet {
+            country,
+            fleet: id("fleet_id")?,
+            destination: id("destination")?,
+        },
+        "merge_fleets" => Command::MergeFleets {
+            country,
+            fleet: id("fleet_id")?,
+            other: id("other")?,
+        },
+        "split_fleet" => Command::SplitFleet {
+            country,
+            fleet: id("fleet_id")?,
+            ships: list("ships")?
+                .into_iter()
+                .map(|value| u32::try_from(value).map_err(|_| InvalidArgument("ships")))
+                .collect::<Result<_, _>>()?,
         },
         "start_recruitment" => Command::StartRecruitment {
             country,

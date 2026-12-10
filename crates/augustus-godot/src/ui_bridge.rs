@@ -165,7 +165,7 @@ impl SliceKind {
             Self::Finances => D::TREASURY,
             Self::Economy => D::TREASURY | D::MODIFIERS,
             Self::Politics => D::MONARCH_PWR | D::MODIFIERS,
-            Self::Manpower => D::MANPOWER,
+            Self::Manpower => D::MANPOWER | D::MAP_CONTROL | D::PROVINCE_ECO,
             Self::DiplomacyCountry => D::DIPLOMACY | D::MILITARY | D::PROVINCE_ECO | D::MAP_CONTROL,
             Self::DiplomacyWars | Self::DiplomacyPeace => {
                 D::DIPLOMACY | D::MILITARY | D::MAP_CONTROL | D::PROVINCE_ECO

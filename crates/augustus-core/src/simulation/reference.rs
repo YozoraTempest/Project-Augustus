@@ -22,6 +22,7 @@ pub(super) fn run_day_reference(
         world.settle_monthly_diplomacy(date, sink.as_deref_mut());
         let budgets = world.settle_monthly_finances(date);
         world.recover_monthly_manpower();
+        world.recover_sailors();
         world.settle_monthly_politics();
         for (tag, budget) in budgets {
             world.settle_country_debt(
@@ -45,6 +46,7 @@ pub(super) fn run_day_reference(
         world.reinforce_garrisons();
     }
     world.complete_recruitments(date, sink.as_deref_mut());
+    world.advance_navy(date);
     // 行军、损耗和招募落地后，同一日期只结算一次。
     world.resolve_battles(date, sink.as_deref_mut());
     // 交战结算之后才推进占领：撤退离开的军队不再计进度，当天仍在进行的战斗也不会完成占领。
@@ -61,6 +63,9 @@ pub(super) fn run_day_reference(
         AiControl::Disabled => Vec::new(),
         AiControl::Enabled(humans) => world.direct_war_ai_observed(humans, date, sink),
     };
+    if let AiControl::Enabled(humans) = ai {
+        world.direct_naval_ai(humans, date);
+    }
     world.refresh_player_visibility();
     (war, peace)
 }

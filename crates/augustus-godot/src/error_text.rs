@@ -437,6 +437,7 @@ fn treaty_source(world: &OpeningWorld, target: &str, error: &TreatyError) -> Opt
 pub(crate) fn command(error: &CommandError) -> String {
     match error {
         CommandError::Construction(error) => construction(error),
+        CommandError::Naval(error) => naval(error),
         CommandError::Recruitment(error) => recruitment(error),
         CommandError::Movement(error) => movement(error),
         CommandError::Organization(error) => organization(error),
@@ -574,6 +575,28 @@ pub(crate) fn construction(error: &ConstructionError) -> String {
             format!("国库不足，需要 {cost}，当前只有 {available}")
         }
         ConstructionError::DateOutOfRange => "建造完成日期超出游戏历法范围".to_owned(),
+    }
+}
+
+pub(crate) fn naval(error: &augustus_core::NavalError) -> String {
+    use augustus_core::NavalError::*;
+    match error {
+        Country => "请选择有效的国家".to_owned(),
+        Port => "只能在港口建造舰船".to_owned(),
+        Control => "只能在本国拥有并控制的港口造舰".to_owned(),
+        Technology => "当前外交科技尚未解锁这一类舰船".to_owned(),
+        Funds { cost, available } => format!(
+            "需要 {} 金币，国库只有 {}",
+            cost.normalize(),
+            available.normalize()
+        ),
+        Sailors { cost, available } => format!("需要 {cost} 水手，目前只有 {available}"),
+        Fleet => "找不到可指挥的舰队".to_owned(),
+        Route => "没有可用的海路通往该目的地".to_owned(),
+        Stationary => "须待舰队停下后，才能合并同一地点的舰队、拆分或改派正在靠港的舰队".to_owned(),
+        Split => "请选择要从舰队中分出的部分舰船".to_owned(),
+        Queue => "该港口已有其他国家的造舰队列".to_owned(),
+        Limit => "造舰或航行命令超出游戏限制".to_owned(),
     }
 }
 

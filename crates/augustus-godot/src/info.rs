@@ -23,6 +23,8 @@ pub(crate) fn province_info(
     info.set("id", i64::from(id));
     info.set("name", world.province_name(id).as_str());
     info.set("kind", kind_name(province.kind));
+    info.set("port", world.state().port_sea(id).is_some());
+    info.set("ship_orders", world.state().ship_queue(id).len() as i64);
     info.set("colony", &colony_info(world, id));
     info.set(
         "land_orders",

@@ -33,6 +33,26 @@ pub enum Command {
         province: u32,
         building: String,
     },
+    BuildShip {
+        country: String,
+        province: u32,
+        kind: crate::ShipKind,
+    },
+    MoveFleet {
+        country: String,
+        fleet: u32,
+        destination: u32,
+    },
+    MergeFleets {
+        country: String,
+        fleet: u32,
+        other: u32,
+    },
+    SplitFleet {
+        country: String,
+        fleet: u32,
+        ships: Vec<u32>,
+    },
     StartRecruitment {
         country: String,
         province: u32,
@@ -223,6 +243,10 @@ impl Command {
             | Self::CancelCoring { country, .. }
             | Self::ChangeAutonomy { country, .. }
             | Self::StartConstruction { country, .. }
+            | Self::BuildShip { country, .. }
+            | Self::MoveFleet { country, .. }
+            | Self::MergeFleets { country, .. }
+            | Self::SplitFleet { country, .. }
             | Self::StartRecruitment { country, .. }
             | Self::CancelRecruitment { country, .. }
             | Self::MoveArmy { country, .. }
@@ -268,6 +292,9 @@ impl Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandOutcome {
     Applied,
+    FleetSplit {
+        new_fleet_id: u32,
+    },
     ArmySplit {
         new_army_id: u32,
     },
@@ -280,6 +307,8 @@ pub enum CommandOutcome {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
+    #[error(transparent)]
+    Naval(#[from] crate::NavalError),
     #[error(transparent)]
     Politics(#[from] PoliticsError),
     #[error(transparent)]
@@ -324,6 +353,7 @@ impl From<WarActionError> for CommandError {
 impl CommandError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::Naval(error) => error.error_code(),
             Self::Diplomacy(error) => error.error_code(),
             Self::Politics(error) => error.error_code(),
             Self::Construction(error) => error.error_code(),
@@ -420,6 +450,38 @@ impl World {
                 self.change_log
                     .province(D::CONSTRUCTION | D::TREASURY, province, Some(&country));
                 Ok(CommandOutcome::Applied)
+            }
+            Command::BuildShip {
+                country,
+                province,
+                kind,
+            } => {
+                self.start_ship(&country, province, kind, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::MoveFleet {
+                country,
+                fleet,
+                destination,
+            } => {
+                self.move_fleet(&country, fleet, destination, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::MergeFleets {
+                country,
+                fleet,
+                other,
+            } => {
+                self.merge_fleets(&country, fleet, other)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SplitFleet {
+                country,
+                fleet,
+                ships,
+            } => {
+                let new_fleet_id = self.split_fleet(&country, fleet, ships)?;
+                Ok(CommandOutcome::FleetSplit { new_fleet_id })
             }
             Command::StartRecruitment {
                 country,

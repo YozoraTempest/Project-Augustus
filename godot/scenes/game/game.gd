@@ -49,6 +49,9 @@ var _world_commits: Array[Dictionary] = []
 var _selected_province_data := {}
 var _show_province_during_siege := false
 var _recruiting_province := 0
+var _shipyard_province := 0
+var _shipyard: Control
+var _fleet_view: Control
 var _peace_from_overview := false
 var _peace_pending: Dictionary[int, bool] = {}
 
@@ -62,6 +65,7 @@ func _ready() -> void:
 	AppSettings.apply_game_window()
 	backend = GameSession.backend
 	map_view.movement_requested.connect(GameSession.move_armies)
+	map_view.fleet_movement_requested.connect(_move_fleet)
 	GameSession.army_move_failed.connect(func(message: String) -> void: _show_notice("ARMY", message))
 	map_view.diplomacy_requested.connect(_open_diplomacy)
 	_army.focus_requested.connect(map_view.focus_army)
@@ -85,6 +89,7 @@ func _ready() -> void:
 	# 复用开局页已生成的纹理，进入游戏无需再次读取游戏文件。
 	map_view.show_map(backend, GameSession.renderer)
 	map_view.set_mode(MapMode.Type.PROVINCE)
+	map_view.enable_fleet_markers()
 	if opening_camera.is_finite():
 		map_view.begin_opening_camera(opening_camera)
 	var directory := str(backend.get_game_directory())
@@ -111,6 +116,22 @@ func _ready() -> void:
 	_topbar_binder.setup(directory, _toggle_economy if _court.available else Callable(),
 		_toggle_court if _court.available else Callable(), toggle_diplomacy)
 	province_view.setup(directory)
+	_shipyard = preload("res://scenes/game/binders/eu4_shipyard.gd").new()
+	add_child(_shipyard)
+	var shipyard_host := province_view.runtime.view.get_control("province_window") if province_view.uses_eu4_window() else null
+	_shipyard.setup(directory, shipyard_host)
+	if _shipyard.get_parent() == self:
+		_shipyard.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
+	_shipyard.close_requested.connect(_set_shipyard.bind(0))
+	province_view.shipyard_requested.connect(_set_shipyard)
+	_fleet_view = preload("res://scenes/game/binders/eu4_fleet_view.gd").new()
+	add_child(_fleet_view)
+	_fleet_view.setup(directory)
+	if _fleet_view._fallback != null:
+		_fleet_view.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
+	_fleet_view.close_requested.connect(map_view.clear_selection)
+	_fleet_view.fleet_requested.connect(map_view.select_fleet)
+	_fleet_view.command_failed.connect(func(message: String) -> void: _show_notice("NAVY", message))
 	province_view.close_requested.connect(map_view.clear_selection)
 	_siege.setup(directory)
 	_siege.close_requested.connect(map_view.clear_selection)
@@ -210,7 +231,21 @@ func _open_diplomacy(tag: String) -> void:
 	_court.open_page("diplomacy", tag)
 
 
+func _move_fleet(fleet: int, destination: int) -> void:
+	var result := await GameSession.dispatch_command("move_fleet", {"fleet_id": fleet, "destination": destination})
+	if not result.ok: _show_notice("NAVY", result.message)
+
+
+func _set_shipyard(province_id: int) -> void:
+	_shipyard_province = province_id
+	if province_id > 0:
+		province_view.close_building_picker()
+		_set_recruitment(0)
+	_shipyard.present(province_id)
+
+
 func _set_recruitment(province_id: int) -> void:
+	if province_id > 0 and _shipyard_province > 0: _set_shipyard(0)
 	_recruiting_province = province_id
 	if province_id > 0:
 		province_view.close_building_picker()
@@ -232,13 +267,15 @@ func _input(event: InputEvent) -> void:
 		pass
 	elif _army.close_reorganization():
 		pass
+	elif _shipyard_province > 0:
+		_set_shipyard(0)
 	elif _recruiting_province > 0:
 		_set_recruitment(0)
 	elif province_view.close_building_picker():
 		pass
 	elif _court.is_shown():
 		_court.set_shown(false)
-	elif _siege.visible or map_view.selected_army > 0:
+	elif _siege.visible or map_view.selected_army > 0 or map_view.selected_fleet > 0:
 		map_view.clear_selection()
 	else:
 		return
@@ -454,6 +491,9 @@ func _flush_world_refresh() -> void:
 	var id := map_view.selected_province
 	var previous_sight := map_view.province_visibility(id)
 	map_view.refresh_armies(armies_changed)
+	if reset or date_changed or armies_changed:
+		map_view.refresh_fleets()
+		_fleet_view.present(map_view.selected_fleet, map_view.fleet_markers.fleets)
 	if had_army and (date_changed or armies_changed):
 		_army.present(map_view.selected_army, map_view.selected_armies)
 	if id == 0:
@@ -474,9 +514,12 @@ func _flush_world_refresh() -> void:
 func _refresh_selection() -> void:
 	var id := map_view.selected_province
 	_show_province_during_siege = false
-	if id > 0 or map_view.selected_army > 0:
+	if id > 0 or map_view.selected_army > 0 or map_view.selected_fleet > 0:
 		_court.set_shown(false)
 	_army.present(map_view.selected_army, map_view.selected_armies)
+	_fleet_view.present(map_view.selected_fleet, map_view.fleet_markers.fleets)
+	if _shipyard_province > 0 and _shipyard_province != id:
+		_set_shipyard(0)
 	if _recruiting_province > 0 and _recruiting_province != id:
 		_set_recruitment(0)
 	_refresh_province(id)
@@ -502,6 +545,8 @@ func _refresh_province(id: int, reset := false) -> void:
 	if id == 0:
 		province_view.set_panel_open(false)
 	var owner: Variant = province.get("owner")
+	if _shipyard_province > 0 and (owner != GameSession.get_player_country() or province.get("controller") != owner):
+		_set_shipyard(0)
 	if _recruiting_province > 0 and (owner != GameSession.get_player_country() or province.get("controller") != owner):
 		_set_recruitment(0)
 	province_view.show_info(province, backend.get_province_owner_military_level(id) if owner != null else null, reset)

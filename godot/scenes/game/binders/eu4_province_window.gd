@@ -8,6 +8,7 @@ const HudChanges := preload("res://scenes/game/hud_changes.gd")
 signal province_requested(id: int)
 signal claim_requested(id: int, tag: String)
 signal owner_requested(tag: String)
+signal shipyard_requested(id: int)
 signal recruitment_requested(id: int)
 signal construction_failed(message: String)
 signal area_highlight_changed(members: PackedInt64Array)
@@ -187,6 +188,7 @@ func connect_controls(close: Callable) -> void:
 		view.set_tooltip(control, GameSession.assets.localisation_source(tips[control]))
 	_connect("shield", _request_owner)
 	_connect("button_diploaction", _request_owner)
+	_connect("build_navy_button", func() -> void: shipyard_requested.emit(int(_current.id)))
 	_connect("build_landunit_button", func() -> void: recruitment_requested.emit(int(_current.id)))
 	_connect("building_close_button", _show_buildings.bind(false))
 	_connect("buildings_button", _show_buildings.bind(true))
@@ -298,8 +300,10 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 	for key in ["queue_header","land_amount","land_amount_icon","naval_amount","naval_amount_icon"]:
 		view.set_visible(key, controlled)
 	view.set_text("land_amount", str(p.get("land_orders", 0)))
-	view.set_text("naval_amount", "0")
-	for key in ["build_landunit_button","build_merc_button","build_navy_button"]:
+	view.set_text("naval_amount", str(p.get("ship_orders", 0)))
+	view.set_visible("build_navy_button", p.get("port", false) and not occupied)
+	view.set_disabled("build_navy_button", foreign or not controlled)
+	for key in ["build_landunit_button","build_merc_button"]:
 		view.set_visible(key, not occupied)
 	for key in ["occupied_by", "transfer_occupation_button", "occupied_by_shield"]:
 		view.set_visible(key, occupied)

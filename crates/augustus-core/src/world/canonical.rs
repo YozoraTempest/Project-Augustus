@@ -12,6 +12,7 @@ impl World {
         target.entries("countries", self.country_entries())?;
         target.entries("provinces", self.province_entries())?;
         target.field("military", &self.military)?;
+        target.field("naval", &self.naval)?;
         target.field("wars", &self.war_state)?;
         target.field("diplomacy", &self.diplomacy)?;
         target.entries("exploration", self.exploration_memory())?;
@@ -26,6 +27,7 @@ impl World {
             "construction_rules",
             (&self.construction_rules, &self.buildings),
         )?;
+        target.field("naval_rules", &self.naval_rules)?;
         target.field("military_rules", &self.military_rules)?;
         target.field("politics_rules", &self.politics_rules)?;
         target.field("economy_rules", &self.economy_rules)?;

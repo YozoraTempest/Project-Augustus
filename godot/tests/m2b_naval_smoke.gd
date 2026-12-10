@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: GPL-3.0-only
+extends RefCounted
+
+const FIXTURE := "res://tests/fixtures/m15_world"
+const TOOLS := preload("res://tests/m2a_diplomacy_smoke.gd")
+const SHIPYARD := preload("res://scenes/game/binders/eu4_shipyard.gd")
+const FLEET_VIEW := preload("res://scenes/game/binders/eu4_fleet_view.gd")
+
+
+func run(tree: SceneTree) -> Array[String]:
+	var directory := ProjectSettings.globalize_path("res://../target/tmp/m2b-naval-%d" % OS.get_process_id())
+	var tools := TOOLS.new()
+	var error := tools._copy_fixture(ProjectSettings.globalize_path(FIXTURE), directory)
+	if error == OK: error = _prepare(directory)
+	var failures: Array[String] = []
+	if error == OK:
+		var game := tree.root.get_node("GameSession")
+		failures = await _check(tree, game, directory)
+		game.session.return_to_opening()
+	else:
+		failures.append("Naval content could not be created: %s" % error)
+	tools._remove_fixture(directory)
+	return failures
+
+
+func _prepare(directory: String) -> Error:
+	var assets := AugustusAssetBridge.new()
+	var paths := {
+		"map/definition.csv": "\n3;0;0;255;Channel;x\n4;255;255;0;Ocean;x\n",
+		"map/default.map": "\nsea_starts = { 3 4 }\n",
+		"common/technologies/dip.txt": "\ntechnology = { year = 1444 enable = fixture_heavy }\n",
+		"common/defines.lua": "\nLIGHT_SHIP_COST = 6,\nLIGHT_SHIP_TIME = 4,\nLIGHT_SHIP_MAINT_FACTOR = 0.1,\nHEAVY_SHIP_COST = 10,\nHEAVY_SHIP_TIME = 5,\nHEAVY_SHIP_MAINT_FACTOR = 0.1,\nMAX_SAILORS = 10,\nMIN_MONTHLY_SAILORS = 5,\nSAILOR_MAINTAINANCE = 0.02,\nNAVAL_TECH_MAINTENANCE_IMPACT = 0.02,\n",
+	}
+	for path: String in paths:
+		var name := directory.path_join(path)
+		var text: String = assets.read_content_text(directory, path) + str(paths[path])
+		if path.ends_with("default.map"): text = text.replace("max_provinces = 3", "max_provinces = 5")
+		if path.ends_with("dip.txt"): text = text.replace("year = 1444 }", "year = 1444 enable = fixture_light }")
+		var handle := FileAccess.open(name, FileAccess.WRITE)
+		if handle == null: return FileAccess.get_open_error()
+		handle.store_string(text)
+	var static_files := DirAccess.get_files_at(directory.path_join("common/static_modifiers"))
+	if static_files.is_empty(): return ERR_FILE_NOT_FOUND
+	var modifiers := directory.path_join("common/static_modifiers").path_join(static_files[0])
+	var original := assets.read_content_text(directory, "common/static_modifiers".path_join(static_files[0])).replace("land_forcelimit = 0.1", "land_forcelimit = 0.1 local_sailors = 60")
+	var handle := FileAccess.open(modifiers, FileAccess.WRITE)
+	if handle == null: return FileAccess.get_open_error()
+	handle.store_string(original)
+	handle.close()
+	for kind: String in ["light", "heavy"]:
+		var path := directory.path_join("common/units/fixture_%s.txt" % kind)
+		handle = FileAccess.open(path, FileAccess.WRITE)
+		if handle == null: return FileAccess.get_open_error()
+		handle.store_string("type = %s_ship\nsail_speed = 4\nsailors = 50\n" % kind)
+		handle.close()
+	# Strip order is ocean → channel → port → inland on the map.
+	var map := directory.path_join("map/provinces.bmp")
+	var pixels := FileAccess.get_file_as_bytes(map)
+	var colors := [Color.YELLOW, Color.BLUE, Color.RED, Color(0, 1, 0)]
+	for y in range(4):
+		for x in range(8):
+			var color: Color = colors[y]
+			var offset := 54 + y * 24 + x * 3
+			pixels[offset] = color.b8
+			pixels[offset + 1] = color.g8
+			pixels[offset + 2] = color.r8
+	var bitmap := FileAccess.open(map, FileAccess.WRITE)
+	if bitmap == null: return FileAccess.get_open_error()
+	bitmap.store_buffer(pixels)
+	return OK
+
+
+func _check(tree: SceneTree, game: Node, directory: String) -> Array[String]:
+	var error: String = game.load_game(directory)
+	if error.is_empty(): error = game.start_game("FRA")
+	if not error.is_empty(): return ["Naval opening failed: " + error]
+	var session: AugustusSession = game.session
+	session.set_debug_enabled(true)
+	session.exec_console_line("cash 200 FRA")
+	await tree.process_frame
+	var inland: Dictionary = await game.dispatch_command("build_ship", {"province_id": 2, "kind": "light"})
+	var locked: Dictionary = await game.dispatch_command("build_ship", {"province_id": 1, "kind": "heavy"})
+	if inland.code != "naval.not_port" or locked.code != "naval.technology":
+		return ["Naval command rejections differed: %s %s" % [inland, locked]]
+	var crew := session.get_sailors()
+
+	var port: Control = SHIPYARD.new()
+	tree.root.add_child(port)
+	var original := OS.get_environment("AUGUSTUS_TEST_EU4_DIR")
+	var failures: Array[String] = []
+	var layout := {}
+	var host := Control.new()
+	tree.root.add_child(host)
+	host.position = Vector2(80, 120)
+	host.size = Vector2(800, 570)
+	if not original.is_empty():
+		var loaded: Dictionary = game.assets.load_ui_document(original, "interface/provinceview.gui")
+		if loaded.ok:
+			layout = loaded.document.duplicate(true)
+	var button: BaseButton
+	if layout.is_empty():
+		port.setup("", null)
+		port.present(1)
+		button = port._rows[0]
+		button.pressed.emit()
+	else:
+		var stock: Control = SHIPYARD.new()
+		tree.root.add_child(stock)
+		if not stock._mount_document(original, layout, host):
+			failures.append("Stock shipyard did not mount")
+		else:
+			var original_button: BaseButton = stock._ui.find_named("build_unit_banner", stock._rows[0])
+			var original_rect := original_button.get_global_rect()
+			stock.free()
+			for spec: Dictionary in layout.roots:
+				if spec.name == "build_unit": spec.layout.mode.position.x += 71
+			if not port._mount_document(original, layout, host):
+				failures.append("Modified shipyard did not mount")
+			else:
+				port.present(1)
+				button = port._ui.find_named("build_unit_banner", port._rows[0])
+				await tree.process_frame
+				var moved := button.get_global_rect()
+				if not moved.position.is_equal_approx(original_rect.position + Vector2(71, 0)):
+					failures.append("Shipyard hit region did not follow its declaration")
+				_click(tree.root, Vector2(original_rect.position.x + 4, moved.get_center().y))
+				await tree.process_frame
+				if not session.get_shipyard(1).queue.is_empty(): failures.append("Click outside moved ship template issued a command")
+				_click(tree.root, Vector2(moved.position.x + 220, moved.position.y + 10))
+	if button == null or button.disabled:
+		failures.append("Shipyard failed to present an affordable offer: " + str(session.get_shipyard(1)))
+	for frame in 240:
+		if not session.get_shipyard(1).queue.is_empty(): break
+		await tree.process_frame
+	var queue: Array = session.get_shipyard(1).queue
+	if queue.size() != 1 or session.get_sailors().available != crew.available - 50:
+		failures.append("Shipyard click did not commit one order and charge sailors: %s" % [queue])
+	port.free()
+	host.free()
+	if not failures.is_empty(): return failures
+
+	session.advance_days(4, PackedStringArray())
+	var fleets := session.get_fleets()
+	if fleets.size() != 1 or fleets[0].province != 1 or fleets[0].counts[0] != 1:
+		return ["Ship completion did not create a light fleet at the port"]
+	var fleet := int(fleets[0].id)
+	var rejected: Dictionary = await game.dispatch_command("move_fleet", {"fleet_id": fleet, "destination": 2})
+	if rejected.code != "naval.no_route":
+		return ["Fleet commands disagreed with water navigation: %s" % [rejected]]
+	var map_result := await _map_order(tree, game, original, fleet)
+	if not map_result.is_empty(): return [map_result]
+	session.advance_days(4, PackedStringArray())
+	var at_sea: Array = session.get_fleets()
+	if at_sea.size() != 1 or at_sea[0].province != 4 or at_sea[0].has("next"):
+		return ["Fleet did not arrive at the sea zone: %s" % [at_sea]]
+	var display: Control = FLEET_VIEW.new()
+	tree.root.add_child(display)
+	display.setup(original)
+	display.present(fleet, {fleet: at_sea[0]})
+	if not display.visible: failures.append("Selected fleet did not open its details")
+	display.free()
+	var back: Dictionary = await game.dispatch_command("move_fleet", {"fleet_id": fleet, "destination": 1})
+	session.advance_days(4, PackedStringArray())
+	if not back.ok or session.get_fleets()[0].province != 1:
+		failures.append("Fleet could not return to port")
+	return failures
+
+
+func _map_order(tree: SceneTree, game: Node, original: String, fleet: int) -> String:
+	var map := (load("res://scenes/map/province_map_view.tscn") as PackedScene).instantiate() as ProvinceMapView
+	tree.root.add_child(map)
+	map.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	map.show_map(game.session, game.renderer)
+	# Test the authored marker with the same synthetic naval world as the fallback.
+	var fixture_root: String = game.game_directory
+	if not original.is_empty(): game.game_directory = original
+	map.enable_fleet_markers()
+	game.game_directory = fixture_root
+	await tree.process_frame
+	var anchor := Vector2i(1, 0)
+	if not map.fleet_markers._markers.has(anchor):
+		map.free()
+		return "Port fleet missing its map marker"
+	var marker: Control = map.fleet_markers._markers[anchor]
+	var hit := marker.get_meta("hit") as BaseButton
+	_click(tree.root, hit.get_global_rect().get_center())
+	if map.selected_fleet != fleet or map.selected_army != 0:
+		map.free()
+		return "Map marker did not select only the fleet"
+	var receipts: Array[Dictionary] = []
+	map.fleet_movement_requested.connect(func(id: int, destination: int) -> void:
+		var result: Dictionary = await game.dispatch_command("move_fleet", {"fleet_id": id, "destination": destination})
+		receipts.append(result))
+	map.request_move_at(Vector2i(game.session.get_province_position(4)))
+	for frame in 240:
+		if not receipts.is_empty(): break
+		await tree.process_frame
+	map.free()
+	return "" if receipts.size() == 1 and receipts[0].ok else "Map destination did not commit a fleet order: %s" % [receipts]
+
+
+func _click(window: Window, point: Vector2) -> void:
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.position = point
+	click.pressed = true
+	window.push_input(click)
+	click = click.duplicate()
+	click.pressed = false
+	window.push_input(click)

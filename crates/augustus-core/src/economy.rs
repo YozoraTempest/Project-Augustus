@@ -17,6 +17,8 @@ pub struct MonthlySettlement {
     #[serde(default)]
     pub fort_maintenance: Money,
     #[serde(default)]
+    pub naval_maintenance: Money,
+    #[serde(default)]
     pub loan_interest: Money,
     // 旧存档只结算过税收，其历史军费为零，不追溯扣款。
     #[serde(default)]
@@ -35,6 +37,7 @@ impl MonthlySettlement {
         self.tax + self.production + self.vassal_income
             - self.vassal_fee
             - self.army_maintenance
+            - self.naval_maintenance
             - self.fort_maintenance
             - self.loan_interest
     }
@@ -47,6 +50,7 @@ impl MonthlySettlement {
 /// 当前世界状态对应的月度预算，与已发生的结算记录分开。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonthlyBudget {
+    pub naval_maintenance: Money,
     pub tax: Money,
     pub production: Money,
     pub fort_maintenance: Money,
@@ -65,7 +69,11 @@ impl MonthlyBudget {
     }
 
     pub fn total_expense(&self) -> Money {
-        self.vassal_fee + self.army_maintenance + self.fort_maintenance + self.loan_interest
+        self.vassal_fee
+            + self.naval_maintenance
+            + self.army_maintenance
+            + self.fort_maintenance
+            + self.loan_interest
     }
 
     pub fn balance(&self) -> Money {
@@ -75,6 +83,7 @@ impl MonthlyBudget {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct AnnualBudget {
+    pub naval_maintenance: Money,
     pub tax: Money,
     pub production: Money,
     pub base_maintenance: Money,
@@ -87,6 +96,7 @@ impl AnnualBudget {
     pub fn monthly(self) -> MonthlyBudget {
         let months = Money::from(12);
         MonthlyBudget {
+            naval_maintenance: self.naval_maintenance / months,
             tax: self.tax / months,
             production: self.production / months,
             fort_maintenance: self.fort_maintenance / months,
@@ -110,6 +120,8 @@ const fn first_loan_id() -> u32 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CountryFinances {
     treasury: Money,
+    #[serde(default)]
+    naval_remainder: Money,
     last_settlement: Option<MonthlySettlement>,
     // 以年税额为单位保存除以 12 后的余量，后续月份补入，避免逐月舍入丢钱。
     tax_remainder: Money,
@@ -138,6 +150,7 @@ impl Default for CountryFinances {
     fn default() -> Self {
         Self {
             treasury: Money::ZERO,
+            naval_remainder: Money::ZERO,
             last_settlement: None,
             tax_remainder: Money::ZERO,
             maintenance_remainder: Money::ZERO,
@@ -205,6 +218,7 @@ impl CountryFinances {
     }
 
     pub(crate) fn settle(&mut self, annual: AnnualBudget, settled_on: GameDate) {
+        let naval_maintenance = monthly_amount(annual.naval_maintenance, &mut self.naval_remainder);
         let tax = monthly_amount(annual.tax, &mut self.tax_remainder);
         let production = monthly_amount(annual.production, &mut self.production_remainder);
         let fort_maintenance = monthly_amount(annual.fort_maintenance, &mut self.fort_remainder);
@@ -221,6 +235,7 @@ impl CountryFinances {
             production,
             fort_maintenance,
             loan_interest,
+            naval_maintenance,
             army_maintenance: base_maintenance + excess_maintenance,
             excess_maintenance,
             vassal_income: Money::ZERO,

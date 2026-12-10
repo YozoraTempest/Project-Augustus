@@ -16,6 +16,7 @@ mod history;
 mod ideas;
 mod manpower;
 mod military;
+mod naval;
 mod navigation;
 mod prices;
 mod province_view;
@@ -443,6 +444,7 @@ impl OpeningWorld {
             &national_ideas,
             &religions.income,
         )?;
+        let naval_rules = naval::load(&content, map, &provinces)?;
         let connections = navigation::connections(map, &provinces);
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
@@ -454,6 +456,7 @@ impl OpeningWorld {
             monument_garrisons.garrisons,
         )
         .map_err(|error| Error::invalid(content.path(), error.to_string()))?
+        .with_naval_rules(naval_rules)
         .with_river_edges(geography.river_edges.clone())
         .with_economy_rules(economy_rules)
         .with_construction_rules(construction_rules)

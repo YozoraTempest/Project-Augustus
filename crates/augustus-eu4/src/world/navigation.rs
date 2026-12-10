@@ -67,7 +67,7 @@ pub(super) fn river_edges(
 }
 
 /// 返回横、纵像素差的欧氏距离，向上取整且至少为 1；超出边价范围时取 u32 最大值。
-fn pixel_distance(dx: u32, dy: u32) -> u32 {
+pub(super) fn pixel_distance(dx: u32, dy: u32) -> u32 {
     let squared = u128::from(dx).pow(2) + u128::from(dy).pow(2);
     let floor = squared.isqrt();
     u32::try_from((floor + u128::from(floor * floor < squared)).max(1)).unwrap_or(u32::MAX)

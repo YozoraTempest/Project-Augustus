@@ -5,6 +5,7 @@ extends Control
 signal close_requested
 signal province_requested(id: int)
 signal owner_requested(tag: String)
+signal shipyard_requested(id: int)
 signal recruitment_requested(id: int)
 signal area_highlight_changed(members: PackedInt64Array)
 
@@ -93,6 +94,7 @@ func setup(directory: String) -> void:
 			_colonial = colonial
 		_original.province_requested.connect(province_requested.emit)
 		_original.owner_requested.connect(owner_requested.emit)
+		_original.shipyard_requested.connect(shipyard_requested.emit)
 		_original.recruitment_requested.connect(recruitment_requested.emit)
 		_original.construction_failed.connect(func(message: String) -> void: _show_error("", message))
 		_original.claim_requested.connect(_claim_province)
@@ -249,6 +251,8 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 		_context.rebind_entity("province.politics", scope)
 		if view.has_control("province_command_error"):
 			view.set_text("province_command_error", "")
+	if view.has_control("fallback_shipyard"):
+		view.set_visible("fallback_shipyard", province.get("port", false) and province.get("owner") == GameSession.get_player_country())
 	# The transition panel supplies presentation fields absent from the bridge slices.
 	_context.apply_patch("details", {
 		"kind": province.get("kind"), "owner": province.get("owner_name", province.get("owner")),
@@ -361,9 +365,11 @@ func _open_fallback() -> void:
 			UiSpec.button("start_coring", {"text": _loc("CV_BUILD_CORE")}), UiSpec.button("cancel_coring", {"text": _loc("CANCEL_CORE_PROGRESS")}),
 			UiSpec.button("raise_autonomy", {"text": _loc("can_increase_autonomy")}), UiSpec.button("lower_autonomy", {"text": _loc("can_decrease_autonomy")}),
 			UiSpec.button("toggle_fort_mothball"),
-		]), UiSpec.text("province_command_error"),
+		]), UiSpec.button("fallback_shipyard", {"text": "建造舰船"}), UiSpec.text("province_command_error"),
 	])
 	runtime.open_spec(UiSpec.document("m1.province", [panel]))
+	runtime.view.bind_button("fallback_shipyard", func() -> void: shipyard_requested.emit(_province_id))
+	runtime.view.set_visible("fallback_shipyard", false)
 	var body := runtime.view.get_control("province_summary")
 	body.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	body.minimum_size_changed.connect(_fit_fallback.bind(body))

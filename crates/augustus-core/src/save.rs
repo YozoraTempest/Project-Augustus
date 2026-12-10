@@ -61,6 +61,8 @@ pub struct SavedGame {
     provinces: BTreeMap<u32, Province>,
     military: MilitaryState,
     #[serde(default)]
+    naval: crate::naval::NavalState,
+    #[serde(default)]
     wars: WarState,
     #[serde(default)]
     diplomacy: DiplomacyState,
@@ -95,6 +97,8 @@ pub enum SaveError {
     InvalidConstruction(u32),
     #[error("save military, movement, recruitment, or army identifiers are invalid")]
     InvalidMilitary,
+    #[error("save naval state or routes are invalid")]
+    InvalidNaval,
     #[error("save war state is invalid")]
     InvalidWar,
     #[error("save exploration references unknown countries or inactive provinces")]
@@ -122,6 +126,7 @@ impl SavedGame {
             countries,
             provinces,
             military: world.military().clone(),
+            naval: (*world.naval).clone(),
             wars: world.clone_wars(),
             diplomacy: world.diplomacy().clone(),
             exploration: world.exploration_memory().clone(),
@@ -160,6 +165,7 @@ impl SavedGame {
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_diplomacy(self.diplomacy, self.clock.date)?;
         world.restore_military(self.military, self.clock.date)?;
+        world.restore_navy(self.naval, self.clock.date)?;
         if !(allow_observer && self.player_country.is_empty())
             && world.country(&self.player_country).is_none()
         {
@@ -448,6 +454,7 @@ impl SaveError {
             Self::InvalidClock => "save.invalid_clock",
             Self::InvalidConstruction(_) => "save.invalid_construction",
             Self::InvalidMilitary => "save.invalid_military",
+            Self::InvalidNaval => "save.invalid_naval",
             Self::InvalidWar => "save.invalid_war",
             Self::InvalidExploration => "save.invalid_exploration",
             Self::InvalidWorld(_) => "save.invalid_world",
@@ -482,6 +489,7 @@ pub(crate) mod codec_tests {
                 countries: Vec::new(),
                 provinces: Default::default(),
                 military: MilitaryState::default(),
+                naval: Default::default(),
                 wars: WarState::default(),
                 diplomacy: Default::default(),
                 exploration: Default::default(),

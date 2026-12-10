@@ -13,6 +13,7 @@ mod loans;
 mod manpower;
 mod military;
 mod movement;
+mod naval;
 mod occupation;
 mod organization;
 mod peace;
@@ -105,6 +106,8 @@ pub struct World {
     politics_rules: PoliticsRules,
     economy_rules: EconomyRules,
     military: MilitaryState,
+    pub(crate) naval: Shared<crate::naval::NavalState>,
+    naval_rules: Shared<crate::NavalRules>,
     war_state: WarState,
     pub(crate) diplomacy: Shared<crate::DiplomacyState>,
     diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
@@ -339,6 +342,8 @@ impl World {
             politics_rules: PoliticsRules::default(),
             economy_rules: EconomyRules::default(),
             military: MilitaryState::default(),
+            naval: Default::default(),
+            naval_rules: Default::default(),
             war_state: WarState::default(),
             diplomacy: Shared::default(),
             diplomat_travel: None,

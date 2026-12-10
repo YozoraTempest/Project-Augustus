@@ -18,6 +18,10 @@ mod manpower;
 mod military;
 mod modifier;
 mod movement;
+mod naval;
+pub use naval::{
+    Fleet, NavalError, NavalRules, ShipDefinition, ShipKind, ShipOrder, ShipQuote, Voyage,
+};
 mod organization;
 mod peace;
 mod politics;

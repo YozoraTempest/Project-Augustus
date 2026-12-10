@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::{Money, TimedTask};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShipKind {
+    Light,
+    Heavy,
+    Galley,
+    Transport,
+}
+
+impl ShipKind {
+    pub const ALL: [Self; 4] = [Self::Light, Self::Heavy, Self::Galley, Self::Transport];
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Heavy => "heavy",
+            Self::Galley => "galley",
+            Self::Transport => "transport",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShipDefinition {
+    pub id: String,
+    pub kind: ShipKind,
+    pub dip_tech: u32,
+    pub cost: Money,
+    pub days: u32,
+    pub sailors: u32,
+    pub speed: Money,
+    pub annual_maintenance: Money,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct NavalRules {
+    pub ships: BTreeMap<String, ShipDefinition>,
+    pub ports: BTreeMap<u32, u32>,
+    pub port_anchors: BTreeMap<u32, [u32; 2]>,
+    pub sea_edges: BTreeMap<u32, BTreeMap<u32, u32>>,
+    pub sailors_per_development: u32,
+    pub recovery_months: u32,
+    pub min_monthly_sailors: u32,
+    pub sailor_upkeep: Money,
+    pub tech_maintenance: Money,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fleet {
+    pub country: String,
+    pub province: u32,
+    pub ships: BTreeMap<u32, String>,
+    pub movement: Option<Voyage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voyage {
+    pub path: Vec<u32>,
+    pub leg: TimedTask,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShipQuote {
+    pub model: String,
+    pub cost: Money,
+    pub sailors: u32,
+    pub task: TimedTask,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShipOrder {
+    pub id: u32,
+    pub country: String,
+    pub model: String,
+    pub task: TimedTask,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct NavalState {
+    pub fleets: BTreeMap<u32, Fleet>,
+    pub orders: BTreeMap<u32, Vec<ShipOrder>>,
+    // Absent entries are full pools, including when opening old v4 saves.
+    pub sailors: BTreeMap<String, u32>,
+    pub last_id: u32,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum NavalError {
+    #[error("Unknown country")]
+    Country,
+    #[error("Select a port")]
+    Port,
+    #[error("The port must be owned and controlled by your country")]
+    Control,
+    #[error("No ship of this class is enabled by your diplomatic technology")]
+    Technology,
+    #[error("Requires {cost} ducats, only {available} available")]
+    Funds { cost: Money, available: Money },
+    #[error("Requires {cost} sailors, only {available} available")]
+    Sailors { cost: u32, available: u32 },
+    #[error("No usable fleet with that identifier")]
+    Fleet,
+    #[error("No sea route to this destination")]
+    Route,
+    #[error("Fleets must be stationary and in the same location to regroup")]
+    Stationary,
+    #[error("Select some, but not all, ships in the fleet")]
+    Split,
+    #[error("The port has another country's shipbuilding queue")]
+    Queue,
+    #[error("Naval order exceeds the game limit")]
+    Limit,
+}
+
+impl NavalError {
+    pub const fn error_code(&self) -> &'static str {
+        match self {
+            Self::Country => "naval.unknown_country",
+            Self::Port => "naval.not_port",
+            Self::Control => "naval.not_controlled",
+            Self::Technology => "naval.technology",
+            Self::Funds { .. } => "naval.funds",
+            Self::Sailors { .. } => "naval.sailors",
+            Self::Fleet => "naval.unknown_fleet",
+            Self::Route => "naval.no_route",
+            Self::Stationary => "naval.regroup_location",
+            Self::Split => "naval.split",
+            Self::Queue => "naval.foreign_queue",
+            Self::Limit => "naval.limit",
+        }
+    }
+}

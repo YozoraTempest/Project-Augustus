@@ -18,6 +18,7 @@ mod map_renderer;
 mod military;
 mod military_overview;
 mod movement;
+mod naval;
 mod organization;
 mod relief_light;
 mod river_field;

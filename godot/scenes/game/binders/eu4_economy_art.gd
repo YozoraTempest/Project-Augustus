@@ -11,7 +11,7 @@ const EXPENSES := [
 	["EXPENSECOURT"], ["EXPENSE_STATE_MAINTENANCE"], ["EXPENSEINTEREST", "loan_interest"],
 	["EXPENSEDIPLOMATIC", "vassal_fee"], ["EXPENSEFORTM", "fort_maintenance"], ["COLONIESMAINTENANCE", "", true],
 	["MISSIONARIESMAINTENANCE", "", true], ["EXPENSE_CORRUPTION", "", true],
-	["EXPENSEAM", "army_maintenance", true], ["EXPENSEFM", "", true],
+	["EXPENSEAM", "army_maintenance", true], ["EXPENSEFM", "naval_maintenance", true],
 ]
 const RATE_FIELDS := {
 	"INCOMETAX": "tax_modifier_percent", "INCOMEPROD": "production_modifier_percent",
