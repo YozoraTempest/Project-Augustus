@@ -840,7 +840,7 @@ mod tests {
         );
         let next = start.add_days(1);
         let peaceful = world.reinforcement_plan("AAA", Some(next), || {
-            panic!("满编且未超补给，无需计算人力和国库")
+            panic!("a full army within its supply limit should not query manpower or treasury")
         });
         assert!(peaceful.armies[&army].full);
         assert_eq!(
