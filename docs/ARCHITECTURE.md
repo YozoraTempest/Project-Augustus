@@ -237,7 +237,7 @@ M1.5 已按 [《细粒度响应式声明式 UI 架构 RFC》](./RFC_REACTIVE_UI.
 | 薄 Binder | 订阅 Slice / Scope | 职责与特性 |
 | --- | --- | --- |
 | `topbar_binder.gd`（`TopbarBinder`） | `finances` / `manpower` / `politics`（`player`） | 声明式绑定国库/月收支/人力/三点/稳定度与 `TOOLTIPS`，接入 `UiFeedbackBus("topbar")`，对缺失槽位以 `UiSpec` 补充降级，未实现 M2 指标显式占位 `—` |
-| `speed_controls_binder.gd`（`SpeedControlsBinder`） | `clock`（`root`） | 声明式绑定日期、运行/暂停态、1×–8× 倍速切换与空格键暂停，隐藏时自动休眠订阅 |
+| `speed_controls_binder.gd`（`SpeedControlsBinder`） | `clock`（`root`） | 绑定日期、暂停态和五个速度档位；空格暂停，正负键切档，隐藏时休眠订阅 |
 | `province_view_binder.gd`（`ProvinceViewBinder`） | `province.core` / `province.politics`（`province:<id>`）、`clock`（`root`） | 切换选中省份时通过 `rebind_entity` 无重建切流，绑定生产/自治度/造核进度/要塞封存命令与动态 `scope_path` Tooltip |
 | `economy_view_binder.gd`（`EconomyViewBinder`） | `economy`（`player`） | 绑定收支总览、收支明细与未偿贷款 `UiListController`（`list_items` + 行级 `LOAN_SHEET`）、陆军维护滑块 `commit` 动作与破产二次确认 |
 

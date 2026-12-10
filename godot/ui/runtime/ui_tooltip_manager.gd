@@ -2,8 +2,9 @@
 class_name UiTooltipManager
 extends CanvasLayer
 
-const CARD_WIDTH := 360.0
-const PADDING := Vector2(18, 16)
+var _card_width := 360.0
+var _padding := Vector2(18, 16)
+var _positions: Dictionary
 const DETAIL_DELAY_MS := 1000
 const DIVIDER_HEIGHT := 13.0
 
@@ -13,6 +14,7 @@ var _cache: UiFontCache
 var _art_directory := ""
 var _face: Font
 var _normal_style: StyleBox
+var _fallback_style: StyleBox
 var _native_tooltip: PopupPanel
 var _native_extent := Vector2.ZERO
 var _pointer_position := Vector2.INF
@@ -42,6 +44,7 @@ func _init(backend: Object = null, context: UiDataContext = null, cache: UiFontC
 	style.border_color = Color("897960")
 	style.set_border_width_all(1)
 	_normal_style = style
+	_fallback_style = style
 
 func _ready() -> void:
 	var game := get_node_or_null("/root/GameSession")
@@ -57,22 +60,27 @@ func _load_art() -> void:
 	if _cache == null or game == null:
 		return
 	var directory: String = game.game_directory
-	if directory.is_empty() or _art_directory == directory:
-		return
-	var texture := _cache.texture_from_path(directory.path_join("gfx/interface/tiles_dialog.dds"))
-	if texture == null:
+	if _art_directory == directory:
 		return
 	_art_directory = directory
-	_face = _cache.font_for(directory.path_join("gfx/fonts/vic_18.fnt"))
+	var layout := _cache.tooltip_layout(directory)
+	_face = layout.get("font")
+	_card_width = layout.get("width", 360.0)
+	_padding = layout.get("border", Vector2(18, 16))
+	_positions = layout.get("positions", {})
 	if is_instance_valid(_label):
 		_apply_face(_label)
 	if is_instance_valid(_details):
 		_apply_face(_details)
+	_normal_style = _fallback_style
+	if layout.get("texture") == null:
+		return
 	var style := StyleBoxTexture.new()
-	style.texture = texture
+	style.texture = layout.texture
 	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
-		style.set_texture_margin(side, 18)
-		style.set_content_margin(side, PADDING.x if side == SIDE_LEFT or side == SIDE_RIGHT else PADDING.y)
+		var margin := _padding.x if side in [SIDE_LEFT, SIDE_RIGHT] else _padding.y
+		style.set_texture_margin(side, margin)
+		style.set_content_margin(side, margin)
 	_normal_style = style
 
 func _make_label() -> RichTextLabel:
@@ -92,7 +100,7 @@ func _apply_face(label: RichTextLabel) -> void:
 
 func _measure(label: RichTextLabel, text: String, bounds: Rect2) -> Vector2:
 	var width := _natural_width(label, text)
-	return _wrap(label, _fit_width(width, bounds)) + PADDING * 2
+	return _wrap(label, _fit_width(width, bounds)) + _padding * 2
 
 func _natural_width(label: RichTextLabel, text: String) -> float:
 	UiRichText.set_source(label, text, _cache)
@@ -101,7 +109,7 @@ func _natural_width(label: RichTextLabel, text: String) -> float:
 
 func _fit_width(width: float, bounds: Rect2) -> float:
 	return clampf(width, 32.0,
-		maxf(32.0, minf(CARD_WIDTH, bounds.size.x) - PADDING.x * 2))
+		maxf(32.0, minf(_card_width, bounds.size.x) - _padding.x * 2))
 
 func _wrap(label: RichTextLabel, width: float) -> Vector2:
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -155,7 +163,7 @@ func _place_native(popup: PopupPanel) -> void:
 	var pointer := viewport.get_screen_transform() * mouse
 	if popup.is_embedded():
 		pointer = source.get_window().get_screen_transform().affine_inverse() * pointer
-	var rect := placement_rect(_native_bounds(popup), pointer, _native_extent, {}, true)
+	var rect := placement_rect(_native_bounds(popup), pointer, _native_extent, _positions, true)
 	popup.content_scale_factor = rect.size.x / _native_extent.x
 	popup.size = Vector2i(rect.size.ceil())
 	popup.position = Vector2i(rect.position.floor())
@@ -283,7 +291,7 @@ func _show() -> void:
 		add_child(_card)
 		_label = _make_label()
 		_card.add_child(_label)
-		_label.position = PADDING
+	_label.position = _padding
 	_card.add_theme_stylebox_override("panel", _normal_style)
 	var bounds := get_viewport().get_visible_rect()
 	if _revealed:
@@ -308,14 +316,14 @@ func _show_details(bounds: Rect2) -> void:
 				_divider.draw_line(Vector2(x, y), Vector2(minf(x + 3, _divider.size.x), y), Color("b4aa99"), 1.0))
 	var width := _fit_width(maxf(_natural_width(_label, _text), _natural_width(_details, _delayed_text)), bounds)
 	var intro := _wrap(_label, width)
-	_divider.position = PADDING + Vector2(0, intro.y)
+	_divider.position = _padding + Vector2(0, intro.y)
 	_divider.size = Vector2(minf(width, 90.0), DIVIDER_HEIGHT)
 	_divider.queue_redraw()
 	_divider.show()
 	_details.position = _divider.position + Vector2(0, DIVIDER_HEIGHT)
 	var details := _wrap(_details, width)
 	_details.show()
-	_extent = Vector2(width, intro.y + DIVIDER_HEIGHT + details.y) + PADDING * 2
+	_extent = Vector2(width, intro.y + DIVIDER_HEIGHT + details.y) + _padding * 2
 
 func _pointer() -> Vector2:
 	return _pointer_position if _pointer_position.is_finite() else get_viewport().get_mouse_position()
@@ -323,7 +331,7 @@ func _pointer() -> Vector2:
 func _place_card() -> void:
 	if not is_instance_valid(_source):
 		return
-	var rect := placement_rect(get_viewport().get_visible_rect(), _pointer(), _extent, {}, true)
+	var rect := placement_rect(get_viewport().get_visible_rect(), _pointer(), _extent, _positions, true)
 	_card.size = _extent
 	_card.scale = Vector2.ONE * (rect.size.x / _extent.x)
 	_card.position = rect.position

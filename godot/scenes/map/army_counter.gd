@@ -1,6 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends BaseButton
 
+const UNIT_LAYERS := [
+	"unit_panel_bg", "unit_panel_relation", "unit_strength", "holder_shield",
+	"unit_panel_moral_bar", "unit_panel_moral_bar_yellow",
+]
+const SIEGE_LAYERS := ["seige_panel_extension", "seige_icon", "siege_progress", "siege_progress_bar"]
+const BATTLE_LAYERS := [
+	"unit_attacker_panel_relation", "unit_defender_panel_relation", "attackar_panel_moral_bar",
+	"defender_panel_moral_bar", "unit_panel_bg", "swords", "attacker_unit_strength",
+	"defender_unit_strength", "attackar_shield", "defender_shield",
+]
+const FALLBACK_UNIT := Rect2(-40, 3, 83, 32)
+const FALLBACK_SIEGE := Rect2(-40, 3, 146, 32)
+const FALLBACK_BATTLE := Rect2(-72, 3, 144, 45)
+
 var art: Dictionary
 var shield: Texture2D
 var caption := ""
@@ -13,87 +27,157 @@ var _members: Array[Dictionary] = []
 var _selection: Array = []
 var _battle: Array[Dictionary] = []
 var _siege: Dictionary = {}
-const ORIGIN := Vector2(0,21)
-const BODY_SIZE := Vector2(83,32)
-const STACK_HEIGHT := 35.
-const STACK_ICONS := 5
-const BATTLE_SIZE := Vector2(144,45)
-const BATTLE_HALF := BATTLE_SIZE.x*.5
-const BATTLE_METER := Rect2(1,1,30,8)
-const SIEGE_METER := Rect2(-8,-6,7,14)
-const SIEGE_LAYERS := ["seige_panel_extension","seige_icon","siege_progress","siege_progress_bar"]
-const BATTLE_LAYERS := [
-	"unit_attacker_panel_relation","unit_defender_panel_relation","attackar_panel_moral_bar",
-	"defender_panel_moral_bar","unit_panel_bg","swords","attacker_unit_strength",
-	"defender_unit_strength","attackar_shield","defender_shield",
-]
 
 
-## 从原版 unit_mapicon 取图层位置、图集与字体；所有兵牌共用同一份资源。
-static func load_art() -> Dictionary:
+## 兵牌与地图命中测试共用同一份原版布局；投影后的世界坐标是根窗口的参考点。
+static func load_art(resolution: Vector2) -> Dictionary:
 	var assets := GameSession.assets
-	var result := assets.load_ui_document(GameSession.game_directory, "interface/mapicons.gui")
-	if not result.ok:
-		return {}
-	var win: Dictionary = {}
-	var combat: Dictionary = {}
-	for node: Dictionary in result.document.roots:
-		if node.name == "unit_mapicon":
-			win = node
-		elif node.name == "combat_mapicon":
-			combat = node
-	var art := {"flags": UiFlagCache.new(assets), "positions": {}}
-	var cache := GameSession.ui_font_cache
-	for layer: Dictionary in win.get("children", []):
-		var key: String = layer.name
-		if not key.begins_with("unitgroup_icon_") and key not in ["unit_panel_bg", "unit_panel_relation", "unit_strength", "holder_shield", "unit_panel_moral_bar", "unit_panel_moral_bar_yellow"]:
+	var loaded := assets.load_ui_document(GameSession.game_directory, "interface/mapicons.gui")
+	return compile_art(loaded.document, resolution) if loaded.ok else {}
+
+
+static func compile_art(document: Dictionary, resolution: Vector2) -> Dictionary:
+	var builder := UiBuilder.new()
+	var art := {"flags": UiFlagCache.new(GameSession.assets), "stacks": [], "responsive": false}
+	for source: Dictionary in document.roots:
+		if source.name not in ["unit_mapicon", "combat_mapicon"]:
 			continue
-		var layout: Dictionary = layer.layout.mode
-		var position: Dictionary = layout.position
-		art.positions[key] = Vector2(float(position.x), float(position.y)) - ORIGIN
-		var sprite := str(layer.style.sprite) if layer.style.sprite != null else ""
-		if key == "unit_strength":
-			art.font = cache.font_for(str(layer.style.font))
-			art.text_width = float(layout.max_size.x) if layout.max_size.x != null else 50.0
-		elif key == "holder_shield":
-			art.shield = sprite
-		elif key.begins_with("unit_panel_moral_bar"):
-			var info := assets.resolve_eu4_sprite(sprite)
-			art[key] = cache.texture_from_path(str(info.get("absolute_path_1", "")))
-			art.empty_bar = cache.texture_from_path(str(info.get("absolute_path_2", "")))
-		elif key.begins_with("unitgroup_icon_"):
-			if not art.has("stack_shields"): art.stack_shields = cache.texture_for(sprite)
+		var node := UiBuilder.resolve_node_for_resolution(source, resolution)
+		var mode: Dictionary = node.layout.mode
+		var window_size := _axes(mode.size)
+		var origin := _position(mode) - builder._baseline_reference(mode.anchor.to_upper(), window_size)
+		origin -= builder._baseline_reference(builder._extension_text(node.extensions, "origo").to_upper(), window_size)
+		var combat: bool = node.name == "combat_mapicon"
+		art.responsive = art.responsive or not source.layout.responsive_rules.is_empty()
+		var layers := {}
+		for child: Dictionary in node.children:
+			var key: String = child.name
+			var stack := not combat and key.begins_with("unitgroup_icon_")
+			if not stack and key not in (BATTLE_LAYERS if combat else UNIT_LAYERS + SIEGE_LAYERS):
+				continue
+			if stack:
+				art.stacks.append(key)
+			art.responsive = art.responsive or not child.layout.responsive_rules.is_empty()
+			var resolved := UiBuilder.resolve_node_for_resolution(child, resolution)
+			if resolved.layout.visible:
+				layers[key] = _layer(resolved, builder, origin, window_size)
+		if combat:
+			art.battle = layers
+			art.battle_visible = node.layout.visible
+			art.battle_origin = origin.x + window_size.x * 0.5
 		else:
-			art[key] = cache.texture_for(sprite)
-	art.siege = _load_layers(win,SIEGE_LAYERS,ORIGIN)
-	art.battle = _load_layers(combat,BATTLE_LAYERS,Vector2(-3,0))
+			art.unit = layers
+			art.unit_visible = node.layout.visible
+	art.stacks.sort_custom(func(a: String, b: String) -> bool: return a.get_slice("_", 2).to_int() < b.get_slice("_", 2).to_int())
+	art.cards = [[], []]
+	for siege in [false, true]:
+		for count in range(1, art.stacks.size() + 2):
+			var bounds := _layer_bounds(art.get("unit", {}), _active_keys(art, count, siege))
+			art.cards[int(siege)].append(bounds if bounds.has_area() else (FALLBACK_SIEGE if siege else FALLBACK_UNIT))
+	art.battle_bounds = _layer_bounds(art.get("battle", {}), BATTLE_LAYERS)
+	if not art.battle_bounds.has_area():
+		art.battle_bounds = FALLBACK_BATTLE
 	return art
 
 
-static func _load_layers(window: Dictionary, keys: Array, origin: Vector2) -> Dictionary:
+static func _layer(node: Dictionary, builder: UiBuilder, origin: Vector2, window_size: Vector2) -> Dictionary:
 	var cache := GameSession.ui_font_cache
-	var result := {}
-	for node: Dictionary in window.get("children",[]):
-		var key: String = node.name
-		if key not in keys: continue
-		var layout: Dictionary = node.layout.mode
-		var point: Dictionary = layout.position
-		var layer := {"position":Vector2(float(point.x),float(point.y))-origin}
-		var sprite := str(node.style.sprite) if node.style.sprite!=null else ""
-		if key.ends_with("_shield"):
-			layer.sprite = sprite
-		elif key.ends_with("_bar"):
-			var info := GameSession.assets.resolve_eu4_sprite(sprite)
-			layer.texture = cache.texture_from_path(str(info.get("absolute_path_1","")))
-			layer.empty = cache.texture_from_path(str(info.get("absolute_path_2","")))
-			if node.style.rotation_deg!=null: layer.rotation = float(node.style.rotation_deg)
-		elif sprite.is_empty():
-			layer.font = cache.font_for(str(node.style.font))
-			layer.width = float(layout.max_size.x)
-		else:
-			layer.texture = cache.texture_for(sprite)
-		result[key] = layer
-	return result
+	var mode: Dictionary = node.layout.mode
+	var style: Dictionary = node.style
+	var sprite := str(style.sprite) if style.sprite != null else ""
+	var info := GameSession.assets.resolve_eu4_sprite(sprite)
+	var is_flag: bool = node.name.ends_with("_shield")
+	var is_meter: bool = node.name.ends_with("_bar") or node.name.ends_with("_bar_yellow")
+	var is_text: bool = node.kind == "text"
+	var texture: Texture2D = null
+	var empty: Texture2D = null
+	var font: Font = null
+	var frames := maxi(1, int(info.frames)) if info.get("frames") != null else 1
+	var extent := Vector2.ZERO
+	if is_text:
+		font = cache.font_for(str(style.font))
+		extent = _axes(mode.max_size)
+	elif is_flag or is_meter:
+		texture = cache.texture_from_path(str(info.get("absolute_path_1", "")))
+		empty = cache.texture_from_path(str(info.get("absolute_path_2", ""))) if is_meter else null
+		if info.get("size") is Vector2:
+			extent = info.size
+		elif texture != null:
+			extent = texture.get_size()
+	else:
+		texture = cache.texture_from_path(str(info.get("absolute_path", "")))
+		if texture != null:
+			extent = texture.get_size() / Vector2(frames, 1)
+	if mode.size is Dictionary:
+		if mode.size.x != null: extent.x = float(mode.size.x)
+		if mode.size.y != null: extent.y = float(mode.size.y)
+	if style.scale != null:
+		extent *= float(style.scale)
+	var point := origin + _position(mode) + builder._baseline_reference(mode.anchor.to_upper(), window_size)
+	point -= builder._baseline_reference(builder._extension_text(node.extensions, "origo").to_upper(), extent)
+	if is_text:
+		var inset := _axes(builder._extension_object(node.extensions, "bordersize"))
+		point += inset
+		extent = (extent - inset * 2.).max(Vector2.ZERO)
+	# mapicons.gui 的 rotation 是弧度。
+	var angle := -float(style.rotation_deg) if style.rotation_deg != null else 0.
+	var xf := Transform2D(angle, point)
+	if not is_zero_approx(angle):
+		if node.name in ["unit_panel_moral_bar", "unit_panel_moral_bar_yellow"]:
+			# 原版从精灵左下角旋转士气条，progress.shader 沿纵轴反向采样纹理。
+			xf.origin.y += extent.y
+			xf.y = -xf.y
+		elif is_meter:
+			xf.origin += Vector2(-extent.x * 0.5, -extent.y).rotated(angle)
+	var align := {"center": HORIZONTAL_ALIGNMENT_CENTER, "right": HORIZONTAL_ALIGNMENT_RIGHT,
+		"fill": HORIZONTAL_ALIGNMENT_FILL}
+	return {"xf": xf, "size": extent, "texture": texture, "empty": empty,
+		"sprite": sprite, "font": font, "align": align.get(style.text_align, HORIZONTAL_ALIGNMENT_LEFT),
+		"frames": frames, "frame": maxi(0, int(style.frame) - 1) if style.frame != null else 0}
+
+
+static func _position(mode: Dictionary) -> Vector2:
+	return _axes(mode.show_position if mode.show_position is Dictionary else mode.position)
+
+
+static func _axes(value: Variant) -> Vector2:
+	return Vector2(UiBuilder._axis(value, "x"), UiBuilder._axis(value, "y"))
+
+
+static func _active_keys(art_: Dictionary, count: int, siege: bool) -> Array:
+	var keys := UNIT_LAYERS + SIEGE_LAYERS if siege else UNIT_LAYERS.duplicate()
+	if count > 1:
+		keys.append_array(art_.stacks.slice(0, mini(count, art_.stacks.size() - 1)))
+		if count >= art_.stacks.size() and not art_.stacks.is_empty():
+			keys.append(art_.stacks[-1])
+	return keys
+
+
+static func _layer_bounds(layers: Dictionary, keys: Array) -> Rect2:
+	var bounds := Rect2()
+	for key: String in keys:
+		if not layers.has(key): continue
+		var layer: Dictionary = layers[key]
+		var source := Rect2(Vector2.ZERO, layer.size)
+		if not source.has_area(): continue
+		var box: Rect2 = layer.xf * source
+		bounds = bounds.merge(box) if bounds.has_area() else box
+	return bounds
+
+
+static func card_bounds(shared: Dictionary, count: int, siege: bool, combat: bool) -> Rect2:
+	if combat: return shared.get("battle_bounds", FALLBACK_BATTLE)
+	if shared.is_empty(): return FALLBACK_SIEGE if siege else FALLBACK_UNIT
+	var forms: Array = shared.cards[int(siege)]
+	return forms[clampi(count - 1, 0, forms.size() - 1)]
+
+
+static func battle_divider(shared: Dictionary) -> float:
+	var box := card_bounds(shared, 0, false, true)
+	var sword: Dictionary = shared.get("battle", {}).get("swords", {})
+	var x: float = shared.get("battle_origin", 0.)
+	if not sword.is_empty(): x = (sword.xf * (sword.size * 0.5)).x
+	return clampf(x - box.position.x, 0., box.size.x)
 
 
 static func short_strength(value: int) -> String:
@@ -106,19 +190,11 @@ static func short_strength(value: int) -> String:
 
 func setup(shared: Dictionary) -> void:
 	art = shared
-	size = BODY_SIZE
+	size = card_bounds(art, 1, false, false).size
 	focus_mode = Control.FOCUS_NONE
 	# 左键由地图统一区分点选与框选，拖过原兵牌时不另外触发按钮。
 	button_mask = 0
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-
-
-static func counter_size(count: int) -> Vector2:
-	return Vector2(BODY_SIZE.x,STACK_HEIGHT) if count>1 else BODY_SIZE
-
-
-static func siege_size(count: int) -> Vector2:
-	return Vector2(146.,counter_size(count).y)
 
 
 func set_stack_selection(ids: Array) -> void:
@@ -139,8 +215,7 @@ func sync(armies: Array[Dictionary], selected_ids: Array, sides: Array = [], mar
 
 func _update_display() -> void:
 	if not _battle.is_empty():
-		size = BATTLE_SIZE
-		pivot_offset = size*.5
+		size = card_bounds(art, 0, false, true).size
 		set_meta("province",_members[0].province)
 		tooltip_text = "  ⚔  ".join(PackedStringArray([_battle[0].get("tip",""),_battle[1].get("tip","")]))
 		queue_redraw()
@@ -165,18 +240,17 @@ func _update_display() -> void:
 	var tint := _relation(army)
 	var ratio := clampf(weighted_morale/float(maxi(strength,1)),0.,1.)
 	var count := _members.size() if _siege.is_empty() else _members.filter(func(member: Dictionary) -> bool: return member.country==army.country).size()
-	var fitting := counter_size(count) if _siege.is_empty() else siege_size(count)
+	var fitting := card_bounds(art, count, not _siege.is_empty(), false).size
 	if tag != army.country or caption != number or relation != tint or morale != ratio or stack_count!=count or stack_selected!=selected or size!=fitting:
 		if tag != army.country:
 			tag = army.country
-			if art.has("shield"): shield = art.flags.get_flag(GameSession.game_directory,tag,art.shield)
+			shield = _flag(art.get("unit", {}).get("holder_shield", {}), tag)
 		caption = number
 		relation = tint
 		morale = ratio
 		stack_count = count
 		stack_selected = selected
 		size = fitting
-		pivot_offset = size*.5
 		queue_redraw()
 	set_meta("province",army.province)
 	var assets := GameSession.assets
@@ -219,118 +293,115 @@ func _battle_face(side: Array) -> Dictionary:
 
 
 func _draw() -> void:
-	if not _battle.is_empty():
-		_draw_battle()
+	var combat := not _battle.is_empty()
+	var siege := not _siege.is_empty()
+	var bounds := card_bounds(art, stack_count, siege, combat)
+	var layers: Dictionary = art.get("battle" if combat else "unit", {})
+	if not art.has("battle" if combat else "unit") or (layers.has("unit_panel_bg") and layers.unit_panel_bg.texture == null):
+		_draw_fallback(combat, siege)
 		return
-	if not _siege.is_empty(): _draw_siege()
-	_draw_counter()
-	if stack_count<2: return
-	var sheet: Texture2D = art.get("stack_shields")
-	if sheet==null: return
-	var dim := sheet.get_size()*Vector2(1./6.,1.)
-	var frames := _stack_frames()
-	for i in frames.size():
-		var pos: Vector2 = art.positions["unitgroup_icon_%d" % (i+1)]
-		draw_texture_rect_region(sheet,Rect2(pos,dim),Rect2(Vector2(dim.x*frames[i],0),dim))
-
-
-func _draw_battle() -> void:
-	var layers: Dictionary = art.get("battle",{})
-	if layers.is_empty(): return
-	for side in 2:
-		var face := _battle[side]
-		if face.is_empty(): continue
-		var relation_layer: Dictionary = layers.unit_attacker_panel_relation if side==0 else layers.unit_defender_panel_relation
-		_draw_frame(relation_layer,5,face.relation)
-	var bg: Dictionary = layers.unit_panel_bg
-	if bg.texture!=null: draw_texture(bg.texture,bg.position)
-	_draw_frame(layers.swords,2,0)
-	for side in 2:
-		var face := _battle[side]
-		if face.is_empty(): continue
-		_draw_label(layers.attacker_unit_strength if side==0 else layers.defender_unit_strength,face.number)
-		var bar: Dictionary = layers.attackar_panel_moral_bar if side==0 else layers.defender_panel_moral_bar
-		# GUI 的 32×8 槽定位在金边上，实际填色只占两侧金边之间的 30 像素。
-		_draw_meter(bar,face.ratio,Rect2(bar.position+BATTLE_METER.position,BATTLE_METER.size))
-		var flag: Dictionary = layers.attackar_shield if side==0 else layers.defender_shield
-		var texture: Texture2D = art.flags.get_flag(GameSession.game_directory,face.leader,flag.sprite)
-		if texture!=null: draw_texture(texture,flag.position)
-
-
-func _draw_siege() -> void:
-	var layers: Dictionary = art.get("siege",{})
-	if layers.is_empty(): return
-	for key: String in ["seige_panel_extension","seige_icon"]:
+	var active := BATTLE_LAYERS if combat else _active_keys(art, stack_count, siege)
+	for key: String in layers:
+		if key not in active: continue
 		var layer: Dictionary = layers[key]
-		if layer.texture!=null: draw_texture(layer.texture,layer.position)
-	var bar: Dictionary = layers.siege_progress_bar
-	var track := Rect2(bar.position+SIEGE_METER.position,SIEGE_METER.size)
-	# 城堡右侧 7×14 的槽从底部填充；DDS 的末行透明，不占槽宽。
-	draw_set_transform(track.position+Vector2(0,track.size.y),-float(bar.rotation),Vector2.ONE)
-	_draw_meter(bar,float(_siege.siege_phase),Rect2(0,0,track.size.y,track.size.x),1)
-	draw_set_transform(Vector2.ZERO,0.,Vector2.ONE)
-	_draw_label(layers.siege_progress,"%d%%" % int(_siege.siege_chance))
+		var xf: Transform2D = layer.xf
+		xf.origin -= bounds.position
+		draw_set_transform_matrix(xf)
+		if combat:
+			_draw_combat_layer(key, layer)
+		else:
+			_draw_unit_layer(key, layer)
+	draw_set_transform_matrix(Transform2D.IDENTITY)
 
 
-func _draw_frame(layer: Dictionary, total: int, frame: int) -> void:
+func _draw_unit_layer(key: String, layer: Dictionary) -> void:
+	match key:
+		"unit_panel_relation":
+			_draw_frame(layer, relation)
+		"unit_strength":
+			_draw_label(layer, caption)
+		"holder_shield":
+			_draw_picture(shield, layer.size)
+		"unit_panel_moral_bar", "unit_panel_moral_bar_yellow":
+			if (key.ends_with("_yellow")) == (morale >= 0.25 and morale < 0.5):
+				_draw_meter(layer, morale, morale < 0.25)
+		"siege_progress_bar":
+			_draw_meter(layer, float(_siege.siege_phase))
+		"siege_progress":
+			_draw_label(layer, "%d%%" % int(_siege.siege_chance))
+		_:
+			var frame: int = layer.frame
+			if key.begins_with("unitgroup_icon_"):
+				if key == art.stacks[-1]: frame = 5
+				elif key == art.stacks[0] and stack_selected: frame = 4
+			_draw_frame(layer, frame)
+
+
+func _draw_combat_layer(key: String, layer: Dictionary) -> void:
+	if key in ["unit_panel_bg", "swords"]:
+		_draw_frame(layer, layer.frame)
+		return
+	var face := _battle[int(key.begins_with("defender") or key.begins_with("unit_defender"))]
+	if face.is_empty(): return
+	if key.ends_with("_shield"):
+		_draw_picture(_flag(layer, face.leader), layer.size)
+	elif key.ends_with("_strength"):
+		_draw_label(layer, face.number)
+	elif key.ends_with("_bar"):
+		_draw_meter(layer, face.ratio)
+	else:
+		_draw_frame(layer, face.relation)
+
+
+func _flag(layer: Dictionary, country: String) -> Texture2D:
+	if layer.is_empty() or layer.texture == null: return null
+	return art.flags.get_flag(GameSession.game_directory, country, layer.sprite)
+
+
+func _draw_picture(texture: Texture2D, extent: Vector2) -> void:
+	if texture != null:
+		draw_texture_rect(texture, Rect2(Vector2.ZERO, extent), false)
+
+
+func _draw_frame(layer: Dictionary, index: int) -> void:
 	var sheet: Texture2D = layer.texture
-	if sheet==null: return
-	var dim := sheet.get_size()/Vector2(total,1)
-	draw_texture_rect_region(sheet,Rect2(layer.position,dim),Rect2(Vector2(dim.x*frame,0),dim))
+	if sheet == null: return
+	var dim := sheet.get_size() / Vector2(layer.frames, 1)
+	var frame := clampi(index, 0, layer.frames - 1)
+	draw_texture_rect_region(sheet, Rect2(Vector2.ZERO, layer.size), Rect2(Vector2(dim.x * frame, 0), dim))
 
 
-func _draw_meter(layer: Dictionary, ratio: float, track: Rect2, transparent_rows := 0) -> void:
-	var split := clampf(ratio,0.,1.)
-	for range_ in [[layer.texture,0.,split],[layer.empty,split,1.]]:
+func _draw_meter(layer: Dictionary, ratio: float, low := false) -> void:
+	var split := clampf(ratio, 0., 1.)
+	for range_ in [[layer.empty if low else layer.texture, 0., split], [layer.empty, split, 1.]]:
 		var texture: Texture2D = range_[0]
-		var begin: float = range_[1]
-		var length: float = range_[2]-begin
-		if texture==null or length<=0.: continue
-		var source := texture.get_size()-Vector2(0,transparent_rows)
+		var start: float = range_[1]
+		var length: float = range_[2] - start
+		if texture == null or length <= 0.: continue
+		var source := texture.get_size()
 		draw_texture_rect_region(texture,
-			Rect2(track.position+Vector2(track.size.x*begin,0),track.size*Vector2(length,1)),
-			Rect2(Vector2(source.x*begin,0),source*Vector2(length,1)))
+			Rect2(Vector2(layer.size.x * start, 0), layer.size * Vector2(length, 1)),
+			Rect2(Vector2(source.x * start, 0), source * Vector2(length, 1)),
+			Color(.4,.4,.4) if low and start == split else Color.WHITE)
 
 
 func _draw_label(layer: Dictionary, value: String) -> void:
-	var font: Font = layer.font if layer.font!=null else get_theme_default_font()
-	var pt := int(font.get_meta("eu4_face",12))
-	draw_string(font,layer.position+Vector2(0,font.get_ascent(pt)),value,HORIZONTAL_ALIGNMENT_CENTER,layer.width,pt,Color.WHITE)
+	var font: Font = layer.font if layer.font != null else get_theme_default_font()
+	var pt := int(font.get_meta("eu4_face", 12))
+	if font.get_height(pt) <= layer.size.y:
+		draw_string(font, Vector2(0, font.get_ascent(pt)), value, layer.align, layer.size.x, pt)
 
 
-func _stack_frames() -> PackedInt32Array:
-	var frames := PackedInt32Array()
-	if stack_count<2: return frames
-	frames.resize(mini(stack_count,STACK_ICONS))
-	if stack_selected: frames[0] = 4
-	if stack_count>STACK_ICONS: frames.append(5)
-	return frames
-
-
-func _draw_counter() -> void:
-	if art.get("unit_panel_bg") == null or art.get("unit_panel_relation") == null:
-		draw_rect(Rect2(0, 0, 80, 24), [Color.DARK_GREEN, Color.MIDNIGHT_BLUE, Color.DIM_GRAY, Color.DARK_RED][relation])
-		draw_string(get_theme_default_font(), Vector2(0,17), caption, HORIZONTAL_ALIGNMENT_CENTER, 80, 14)
+func _draw_fallback(combat: bool, siege: bool) -> void:
+	var colors := [Color.DARK_GREEN, Color.MIDNIGHT_BLUE, Color.DIM_GRAY, Color.DARK_RED]
+	if combat:
+		var half := size * Vector2(0.5, 1)
+		for i in 2:
+			if _battle[i].is_empty(): continue
+			var point := Vector2(half.x * i, 0)
+			draw_rect(Rect2(point, half), colors[_battle[i].relation])
+			draw_string(get_theme_default_font(), point + Vector2(0, 24), _battle[i].number, HORIZONTAL_ALIGNMENT_CENTER, half.x, 14)
 		return
-	var pos: Dictionary = art.positions
-	draw_texture(art.unit_panel_bg,pos.unit_panel_bg)
-	var sheet: Texture2D = art.unit_panel_relation
-	var dim := sheet.get_size()*Vector2(.2,1.)
-	draw_texture_rect_region(sheet,Rect2(pos.unit_panel_relation,dim),Rect2(Vector2(dim.x*relation,0),dim))
-	var font: Font = art.font if art.get("font") != null else get_theme_default_font()
-	var pt := int(font.get_meta("eu4_face",12))
-	draw_string(font,pos.unit_strength+Vector2(0,font.get_ascent(pt)),caption,HORIZONTAL_ALIGNMENT_CENTER,art.text_width,pt,Color.WHITE)
-	# 槽贴图沿原图长轴采样，顺时针转成右侧竖条；量由下往上，低士气用红色。
-	var full: Texture2D = art.get("unit_panel_moral_bar") if morale >= 0.5 else (art.get("unit_panel_moral_bar_yellow") if morale >= 0.25 else art.get("empty_bar"))
-	if shield!=null: draw_texture(shield,pos.holder_shield)
-	if full == null or art.get("empty_bar") == null:
-		return
-	var bar: Vector2 = full.get_size()
-	var center: Vector2 = pos.unit_panel_bg + Vector2(48,14)
-	draw_set_transform(center,PI*.5,Vector2.ONE)
-	var backdrop := Color(.4,.4,.4) if morale<.25 else Color.WHITE
-	draw_texture_rect(art.empty_bar,Rect2(-bar*.5,bar),false,backdrop)
-	var cut := bar.x*(1.-morale)
-	if morale>0:
-		draw_texture_rect_region(full,Rect2(Vector2(cut,0)-bar*.5,Vector2(bar.x-cut,bar.y)),Rect2(cut,0,bar.x-cut,bar.y))
-	draw_set_transform(Vector2.ZERO,0.,Vector2.ONE)
+	draw_rect(Rect2(Vector2.ZERO, size), colors[relation])
+	var text := caption + (" · %d%%" % int(_siege.siege_chance) if siege else "")
+	draw_string(get_theme_default_font(), Vector2(0, 21), text, HORIZONTAL_ALIGNMENT_CENTER, size.x, 14)

@@ -6,6 +6,7 @@ signal diplomacy_visibility_changed(shown: bool)
 
 const COURT := "interface/countrycourtview.gui"
 const COUNTRY := "interface/countryview.gui"
+const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const PAGE_TABS := {"court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy"}
 const POWERS := ["adm", "dip", "mil"]
 const TAB_TITLES := {
@@ -21,7 +22,7 @@ const PRUNED_COURT := ["court_select", "election_info", "monarch_heir_claim",
 	"monarch_heir_crown_icon", "monarch_queen_crown_icon", "support_heir_button"]
 const ADVISOR_SLOTS := ["advisor_name", "advisor_button", "advisor_indicator_religion",
 	"advisor_indicator_culture", "advisor_skill_icon", "ability_skill", "power",
-	"progress_bar_frame"]
+	"power_progress", "progress_bar_frame"]
 
 var available := false
 var active_page := "court"
@@ -60,24 +61,17 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	var meter_spec := _child(advisor, "power_progress")
 	if background_spec.is_empty() or list_spec.is_empty() or meter_spec.is_empty():
 		return
-	var start: Variant = court.layout.mode.show_position
-	var art_anchor := _point(start if start != null else court.layout.mode.position)
-	art_origin = art_anchor + _point(background_spec.layout.mode.position)
-	var row_origin := _point(list_spec.layout.mode.position)
-	var meter_sprite := assets.resolve_eu4_sprite(meter_spec.style.sprite)
+	art_origin = Layout.art_left_top(court, background_spec)
 	# 同一个原版坐标系里，标签的定位以国家窗口为准、页面内容以宫廷窗口为准。
-	_translate(court, -art_origin)
-	_translate(country, -art_origin)
+	Layout.shift(court, -art_origin)
+	Layout.shift(country, -art_origin)
 	court.children = court.children.filter(func(item: Dictionary) -> bool:
-		return item.kind != "list" and item.name not in PRUNED_COURT)
+		return (item.kind != "list" or item.name == "abilities_listbox") and item.name not in PRUNED_COURT)
 	for item: Dictionary in court.children:
 		_prepare_text(item)
-	var first_focus := _point(_child(court, "national_focus_ADM").layout.mode.position)
 	for kind: String in POWERS:
 		var row := advisor.duplicate(true)
 		row.name = "advisor_" + kind
-		var focus := _point(_child(court, "national_focus_" + kind.to_upper()).layout.mode.position)
-		_translate(row, row_origin + Vector2(0, focus.y - first_focus.y) - _point(row.layout.mode.position))
 		row.children = row.children.filter(func(item: Dictionary) -> bool: return item.name in ADVISOR_SLOTS)
 		for item: Dictionary in row.children:
 			_prepare_text(item)
@@ -86,7 +80,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 			elif item.name == "advisor_name":
 				item.style.text = "NO_ADVISOR"
 			item.name += "_" + kind
-		court.children.append(row)
+		list_spec.children.append(row)
 	document.roots = [court, country]
 	document.templates = {}
 	document.coordinate_space = "baseline_1080"
@@ -100,15 +94,22 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	if background == null or background.texture == null:
 		_ui.queue_free()
 		return
-	size = background.texture.get_size()
+	size = background.size
 	_ui.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	_ui.size = size
 	_motion_source = _view.get_control("countrycourtview")
-	_motion_source.size = size
 	_pages.court = _motion_source
+	background.resized.connect(func() -> void:
+		if active_page == "court":
+			_resize_to(_motion_source))
+	# 顾问行的君主点数槽伸出列表宽度；保留声明的窗口和子槽，不裁掉右栏。
+	var advisors := _view.get_control("abilities_listbox") as ScrollContainer
+	advisors.clip_contents = false
+	advisors.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	for kind: String in POWERS:
+		var advisor_row := _view.get_control("advisor_" + kind)
+		advisor_row.custom_minimum_size.y = advisor_row.size.y
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
-	for label: RichTextLabel in _ui.find_children("*", "RichTextLabel", true, false):
-		label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	for button: BaseButton in _ui.find_children("*", "BaseButton", true, false):
 		button.disabled = true
 		button.focus_mode = Control.FOCUS_NONE
@@ -124,11 +125,13 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 		diplomacy_page.resized.connect(func() -> void:
 			if active_page == "diplomacy" and diplomacy_page.visible:
 				_resize_to(diplomacy_page))
-	if war_sheet != null and _pages.has("diplomacy"):
+	if war_sheet != null and diplomacy_page != null and diplomacy_page.available:
 		_war_sheet = war_sheet
 		_war_sheet.reparent(_ui, false)
 		_ui.move_child(_war_sheet, _view.get_control("countryview").get_index())
-		_war_sheet.call("setup", directory)
+		var diplo_view: UiView = diplomacy_page.view
+		_war_sheet.call("setup", directory, art_origin, diplo_view.get_control("domesticpanel_bg_top"),
+			diplo_view.get_control("domesticpanel_bg_bottom"))
 		_war_sheet.connect("close_requested", close_war_sheet)
 		_war_sheet.resized.connect(func() -> void:
 			if _war_sheet.visible:
@@ -148,7 +151,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	_view.set_tooltip("assign_heir_button", _text("ASSIGN_HEIR_TITLE"))
 	_view.set_tooltip("disinherit_button", _text("DISINHERITTITLE"))
 	for kind: String in POWERS:
-		_install_meter(kind, _point(meter_spec.layout.mode.position), meter_sprite)
+		_install_meter(kind)
 		_view.set_tooltip("advisor_button_" + kind, _text("SELECT_ADVISOR"))
 	available = true
 	GameSession.world_committed.connect(func(change: Dictionary) -> void:
@@ -159,7 +162,7 @@ func _install_page(page: String, content: Control, directory: String) -> void:
 	content.hide()
 	_ui.add_child(content)
 	_ui.move_child(content, _view.get_control("countryview").get_index())
-	content.call("setup", directory)
+	content.call("setup", directory, art_origin)
 	content.connect("close_requested", close_requested.emit)
 	_pages[page] = content
 
@@ -192,7 +195,8 @@ func open_war_sheet(backend: AugustusSession, tag: String) -> String:
 		return GameSession.assets.localise_eu4("FE_NO_COUNTRY_SELECTED")
 	var error: String = _war_sheet.call("open_for_country", backend, tag)
 	if error.is_empty():
-		_pages.diplomacy.hide()
+		_pages.diplomacy.call("close_action_sheet")
+		_pages.diplomacy.call("set_declaration_visible", true)
 		_war_sheet.show()
 		_resize_to(_war_sheet)
 	return error
@@ -202,15 +206,16 @@ func close_war_sheet() -> bool:
 	if _war_sheet == null or not _war_sheet.visible:
 		return active_page == "diplomacy" and _pages.diplomacy.call("close_action_sheet")
 	_war_sheet.call("dismiss")
-	_pages.diplomacy.show()
+	_pages.diplomacy.call("set_declaration_visible", false)
 	_resize_to(_pages.diplomacy)
 	return true
 
 
 func _resize_to(page: Control) -> void:
-	if size == page.size:
+	var extent := _view.get_control("background").size if page == _motion_source else page.size
+	if size == extent:
 		return
-	size = page.size
+	size = extent
 	_ui.size = size
 	minimum_size_changed.emit()
 
@@ -229,14 +234,19 @@ func _shortcut_input(event: InputEvent) -> void:
 func set_shown(shown: bool) -> void:
 	if not available or shown == is_shown():
 		return
+	var motion := _motion_source
+	if _is_diplomacy_page() or active_page == "economy":
+		var page_motion: Control = _pages[active_page].call("motion_definition")
+		if page_motion != null:
+			motion = page_motion
 	if shown:
 		show()
-		UiRuntime.set_window_shown(_ui, true, _motion_source)
+		UiRuntime.set_window_shown(_ui, true, motion)
 		_refresh()
 		GameSession.ui_feedback.play_cue(PAGE_TABS[active_page])
 	else:
 		close_war_sheet()
-		UiRuntime.set_window_shown(_ui, false, _motion_source, hide)
+		UiRuntime.set_window_shown(_ui, false, motion, hide)
 	diplomacy_visibility_changed.emit(shown and _is_diplomacy_page())
 
 
@@ -300,18 +310,19 @@ func _show_person(prefix: String, gender: String, title: String, age: String, pe
 		_view.set_text("%s_%s_value" % [prefix, kind], str(skill) if present and skill != null else "")
 
 
-func _install_meter(kind: String, where: Vector2, sprite: Dictionary) -> void:
-	var row := _view.get_control("advisor_" + kind)
+func _install_meter(kind: String) -> void:
+	var slot := _view.get_control("power_progress_" + kind) as TextureRect
+	var sprite := GameSession.assets.resolve_eu4_sprite(slot.get_meta("eu4_sprite"))
 	var meter := TextureProgressBar.new()
 	meter.texture_under = _ui.font_cache.texture_from_path(str(sprite.get("absolute_path_2", "")))
 	meter.texture_progress = _ui.font_cache.texture_from_path(str(sprite.get("absolute_path_1", "")))
 	meter.nine_patch_stretch = true
 	meter.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	meter.position = where
-	# progressbartype 的尺寸是 122×17，DDS 保留更高分辨率来缩放。
-	meter.size = Vector2(122, 17)
-	row.add_child(meter)
-	row.move_child(meter, 0)
+	if slot.get_meta("eu4_box") == Vector2.ZERO and sprite.has("size"):
+		slot.size = sprite.size
+	slot.texture = null
+	slot.add_child(meter)
+	meter.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_meters[kind] = meter
 
 
@@ -330,32 +341,8 @@ static func _child(parent: Dictionary, wanted: String) -> Dictionary:
 	return {}
 
 
-static func _point(point: Variant) -> Vector2:
-	return Vector2(float(point.get("x", 0)), float(point.get("y", 0))) if point is Dictionary else Vector2.ZERO
-
-
-static func _translate(spec: Dictionary, offset: Vector2) -> void:
-	var mode: Dictionary = spec.layout.mode
-	for key in ["position", "show_position", "hide_position"]:
-		if mode[key] is Dictionary:
-			var point := _point(mode[key]) + offset
-			mode[key].x = point.x
-			mode[key].y = point.y
-
-
 static func _prepare_text(spec: Dictionary) -> void:
 	if spec.kind != "text":
 		return
 	if spec.name != "window_title":
 		spec.style.text = ""
-	# 原版边距属于文字内容，不属于图片和按钮的坐标。
-	for property: Dictionary in spec.extensions:
-		if str(property.key).to_lower() != "bordersize":
-			continue
-		var mode: Dictionary = spec.layout.mode
-		for axis: Dictionary in property.value.value:
-			if axis.key in ["x", "y"]:
-				mode.position[axis.key] += int(axis.value.value)
-				if axis.key == "x":
-					mode.max_size.x -= 2 * int(axis.value.value)
-		break

@@ -50,7 +50,7 @@ static func render(label: RichTextLabel, segments: Array, cache: UiFontCache = n
 	label.set_meta("ui_rich_segments", segments.duplicate(true))
 
 static func _keep_tooltip_hover(label: RichTextLabel) -> void:
-	if not label.has_meta("ui_tooltip_ref") and not label.has_meta("ui_text_tooltip"):
+	if not (label.has_meta("ui_tooltip_ref") or label.has_meta("ui_text_tooltip") or label.has_meta("ui_stock_text_scroll")):
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 static func restore_subtree(node: Node, cache: UiFontCache) -> void:

@@ -8,7 +8,7 @@ const BINDINGS := {
 	"pause": {"button_text": {"path": "console.paused", "if_true": "Resume", "if_false": "Pause"}},
 }
 const ACTIONS := {
-	"command": {"on_commit": {"command": "submit", "arg_key": "line", "feedback_channel": CHANNEL}},
+	"command": {"aliases": ["console_edit"], "on_commit": {"command": "submit", "arg_key": "line", "feedback_channel": CHANNEL}},
 	"step_day": {"on_click": {"command": "submit", "args": {"line": "advance 1"}, "feedback_channel": CHANNEL}},
 	"step_month": {"on_click": {"command": "submit", "args": {"line": "advance 30"}, "feedback_channel": CHANNEL}},
 	"step_year": {"on_click": {"command": "submit", "args": {"line": "advance 365"}, "feedback_channel": CHANNEL}},
@@ -21,6 +21,7 @@ var runtime: UiRuntime
 var _context: UiDataContext
 var _line_edit: LineEdit
 var _log: RichTextLabel
+var _stock: UiRuntime
 var _history: Array[String] = []
 var _cursor := 0
 var _draft := ""
@@ -31,22 +32,33 @@ func _ready() -> void:
 	runtime = UiRuntime.new()
 	runtime.name = "DebugConsolePanel"
 	add_child(runtime)
-	runtime.open_spec(_document())
+	_mount_stock()
+	runtime.open_spec(_document(_stock != null))
 	var panel := runtime.view.get_control("console_panel")
 	panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	panel.position = Vector2(20, 72)
 	panel.size = Vector2(540, 300)
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	if _stock != null:
+		var place_toolbar := func() -> void:
+			var rect := _stock.focus.get_global_rect()
+			panel.size = Vector2(rect.size.x, 0)
+			panel.position = rect.position - Vector2(0, panel.size.y)
+		place_toolbar.call()
+		_stock.focus.item_rect_changed.connect(place_toolbar)
+		AppSettings.gui_scale_changed.connect(place_toolbar)
+		panel.visibility_changed.connect(func() -> void: _stock.visible = panel.visible)
 	var badge := runtime.view.get_control("DebugBadge")
 	badge.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
 	badge.offset_left = -104
 	badge.offset_right = -20
 	badge.offset_top = 12
-	_line_edit = runtime.view.get_control("command") as LineEdit
+	if _stock == null:
+		_line_edit = runtime.view.get_control("command") as LineEdit
+		_log = runtime.view.get_control("output") as RichTextLabel
 	_line_edit.placeholder_text = "help"
 	_line_edit.gui_input.connect(_command_key)
-	_log = runtime.view.get_control("output") as RichTextLabel
-	_log.fit_content = false
+	_log.fit_content = _stock != null
 	_log.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_log.selection_enabled = true
 	_log.scroll_following = true
@@ -67,19 +79,84 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	session_host.ui_feedback_bus.unregister_consumer(CHANNEL, _feedback_id)
 
-static func _document() -> Dictionary:
+func _mount_stock() -> void:
+	var directory := GameSession.game_directory
+	if directory.is_empty() or GameSession.assets == null:
+		return
+	var loaded := GameSession.assets.load_ui_document(directory, "interface/core.gui")
+	if not loaded.ok or not loaded.document.templates.has("console_wnd") or not loaded.document.templates.has("console_entry_wnd"):
+		return
+	var definition: Dictionary = loaded.document.templates.console_wnd
+	var spec: Dictionary = loaded.document.duplicate()
+	spec.coordinate_space = "baseline_1080"
+	spec.roots = [definition]
+	var stock := UiRuntime.new()
+	stock.responsive = true
+	runtime.add_child(stock)
+	GameSession.ui_font_cache.use_directory(directory)
+	stock.open_spec(spec, GameSession.ui_font_cache)
+	stock.show_window("console_wnd")
+	var list := stock.find_named("console_list") as ScrollContainer
+	var edit := stock.find_named("console_edit") as LineEdit
+	if list == null or edit == null:
+		stock.free()
+		return
+	var entry := stock.instance_template("console_entry_wnd", list.get_node("Items"))
+	var output := stock.find_named("console_text", entry) as RichTextLabel
+	if output == null:
+		stock.free()
+		return
+	# 同一个输出文档保留跨行选取；行盒从原版条目模板取得。
+	entry.custom_minimum_size = entry.size
+	var line_height := entry.size.y
+	output.resized.connect(func() -> void:
+		entry.custom_minimum_size.y = maxf(output.get_rect().end.y, line_height)
+		list.set_deferred("scroll_vertical", int(list.get_v_scroll_bar().max_value)))
+	for item: Dictionary in definition.children:
+		for field: Dictionary in item.extensions:
+			var name := str(field.key).to_lower()
+			var value := str(field.value.get("value", ""))
+			if item.name == "console_list" and name == "background" and not value.is_empty():
+				var style := StyleBoxTexture.new()
+				style.texture = stock.font_cache.texture_for(value)
+				list.add_theme_stylebox_override("panel", style)
+			elif item.name == "console_edit" and name == "texturefile" and not value.is_empty():
+				var style := StyleBoxTexture.new()
+				style.texture = stock.font_cache.texture_from_path(directory.path_join(value.replace("\\", "/").replace("//", "/")))
+				edit.add_theme_stylebox_override("normal", style)
+			elif item.name == "console_edit" and name == "bordersize" and field.value.has("value") and field.value.value is Array:
+				var inset := {}
+				for axis: Dictionary in field.value.value:
+					inset[str(axis.key)] = float(axis.value.get("value", "0"))
+				var normal := edit.get_theme_stylebox("normal").duplicate() as StyleBox
+				for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
+					normal.set_content_margin(side, inset.get("x" if side in [SIDE_LEFT, SIDE_RIGHT] else "y", 0.0))
+				edit.add_theme_stylebox_override("normal", normal)
+	_stock = stock
+	list.mouse_filter = Control.MOUSE_FILTER_STOP
+	_line_edit = edit
+	_line_edit.clear()
+	_log = output
+	_stock.focus.mouse_filter = Control.MOUSE_FILTER_STOP
+	var fit := func() -> void: _stock.fit_window(get_viewport().get_visible_rect().size, AppSettings.gui_scale)
+	fit.call()
+	get_viewport().size_changed.connect(fit)
+	AppSettings.gui_scale_changed.connect(fit)
+	_stock.hide()
+
+static func _document(stock := false) -> Dictionary:
+	var controls := [UiSpec.row("shortcuts", {"gap": 6}, [
+		UiSpec.button("step_day", {"text": "+1d", "min_size": Vector2(48, 0)}),
+		UiSpec.button("step_month", {"text": "+30d", "min_size": Vector2(56, 0)}),
+		UiSpec.button("step_year", {"text": "+1y", "min_size": Vector2(48, 0)}),
+		UiSpec.button("pause", {"min_size": Vector2(80, 0)}),
+		UiSpec.button("dump_ui", {"text": "Dump UI Diagnostics", "min_size": Vector2(172, 0)}),
+	])]
+	if not stock:
+		controls.append(UiSpec.text("output", {"grow": 1, "min_size": Vector2(0, 200)}))
+		controls.append(UiSpec.edit_box("command"))
 	return UiSpec.document("native://debug_console", [
-		UiSpec.panel("console_panel", {"theme_token": "panel.card", "gap": 6, "padding": [8, 8, 8, 8]}, [
-			UiSpec.row("shortcuts", {"gap": 6}, [
-				UiSpec.button("step_day", {"text": "+1d", "min_size": Vector2(48, 0)}),
-				UiSpec.button("step_month", {"text": "+30d", "min_size": Vector2(56, 0)}),
-				UiSpec.button("step_year", {"text": "+1y", "min_size": Vector2(48, 0)}),
-				UiSpec.button("pause", {"min_size": Vector2(80, 0)}),
-				UiSpec.button("dump_ui", {"text": "Dump UI Diagnostics", "min_size": Vector2(172, 0)}),
-			]),
-			UiSpec.text("output", {"grow": 1, "min_size": Vector2(0, 200)}),
-			UiSpec.edit_box("command"),
-		]),
+		UiSpec.panel("console_panel", {"theme_token": "panel.card", "gap": 6, "padding": [8, 8, 8, 8]}, controls),
 		UiSpec.text("DebugBadge", {"text": "DEBUG", "text_align": "right"}),
 	])
 

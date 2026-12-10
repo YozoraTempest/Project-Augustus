@@ -30,7 +30,11 @@ func open(directory: String, parent: Control, close: Callable) -> bool:
 			break
 	if document.roots.size() != 1 or document.roots[0].name != "colonisationpanel":
 		return false
-	document.templates = {}
+	var templates := {}
+	for name in ["aggressiveness_window", "ferocity_window"]:
+		if document.templates.has(name):
+			templates[name] = document.templates[name]
+	document.templates = templates
 	document.coordinate_space = "baseline_1080"
 	_directory = directory
 	_flags = UiFlagCache.new(GameSession.assets)
@@ -42,9 +46,7 @@ func open(directory: String, parent: Control, close: Callable) -> bool:
 	ui.focus.hide()
 	view = ui.view
 	view.get_control("background").mouse_filter = Control.MOUSE_FILTER_STOP
-	(view.get_control("modifiers") as HBoxContainer).alignment = BoxContainer.ALIGNMENT_BEGIN
-	for key in ["aggressiveness_box", "ferocity_box"]:
-		(view.get_control(key) as HBoxContainer).alignment = BoxContainer.ALIGNMENT_END
+	(view.get_control("aggressiveness_label") as RichTextLabel).autowrap_mode = TextServer.AUTOWRAP_OFF
 	for name: String in ["send_colonist", "abandon_colony"]:
 		var button := view.get_control(name) as Button
 		button.disabled = true
@@ -93,6 +95,8 @@ func present(province: Dictionary, colony: Dictionary) -> void:
 		var tag: Variant = province.get("controller", province.get("owner"))
 		shield.texture = _flags.get_flag(_directory, str(tag), "GFX_shield_small") if tag != null else null
 		shield.visible = shield.texture != null
+		if shield.visible:
+			preload("res://scenes/game/binders/eu4_province_build_menu.gd").apply_dynamic_sprite_size(shield, shield.texture)
 	var faith := int(province.get("religion_icon") if province.get("religion_icon") != null else 0)
 	view.set_visible("religion_icon", faith > 0)
 	if faith > 0:
@@ -118,8 +122,8 @@ func present(province: Dictionary, colony: Dictionary) -> void:
 	view.set_visible("natives_icon", has_portrait)
 	if has_portrait:
 		view.set_sprite_frame("natives_icon", portrait)
-	_present_native_rating("aggressiveness_box", "GFX_aggressiveness_icon", colony.get("native_aggressiveness"))
-	_present_native_rating("ferocity_box", "GFX_ferocity_icon", colony.get("native_ferocity"))
+	_present_native_rating("aggressiveness", colony.get("native_aggressiveness"))
+	_present_native_rating("ferocity", colony.get("native_ferocity"))
 
 
 func dismiss_tooltip() -> void:
@@ -139,28 +143,6 @@ static func _branch(spec: Dictionary) -> Dictionary:
 			if child.name == "tribal_owner": child.name = "colony_owner_name"
 	elif spec.name == "controller_shield":
 		node.kind = "icon"
-		node.layout = node.layout.duplicate(true)
-		node.layout.mode.position.y = 11
-	elif spec.name == "aggressiveness_label":
-		node.layout = node.layout.duplicate(true)
-		node.layout.mode.max_size.x = 112
-	elif spec.name == "region_text":
-		node.layout = node.layout.duplicate(true)
-		node.layout.mode.position.y += 18
-	if node.kind == "text":
-		if node.style.text_align == "centre":
-			node.style = node.style.duplicate()
-			node.style.text_align = "center"
-		for field: Dictionary in node.extensions:
-			if str(field.key).to_lower() != "bordersize": continue
-			node.layout = node.layout.duplicate(true)
-			var mode: Dictionary = node.layout.mode
-			for axis: Dictionary in field.value.value:
-				if axis.key not in ["x", "y"]: continue
-				var inset := int(axis.value.value)
-				mode.position[axis.key] += inset
-				if axis.key == "x": mode.max_size.x -= 2 * inset
-			break
 	return node
 
 
@@ -180,20 +162,32 @@ func _present_modifiers(modifiers: Array) -> void:
 		icon.tooltip_text = item.name
 
 
-func _present_native_rating(name: String, sprite: String, rating: Variant) -> void:
+func _present_native_rating(name: String, rating: Variant) -> void:
 	var count := int(rating) if rating != null else 0
-	var box := view.get_control(name) as HBoxContainer
+	var box := view.get_control(name + "_box") as HBoxContainer
 	if box.get_child_count() == count: return
 	for child in box.get_children(): child.free()
 	if count <= 0: return
-	var texture := ui.font_cache.texture_for(sprite)
-	if texture == null: return
-	var separation := 1
-	if count > 1:
-		separation = mini(separation, floori((100.0 - count * texture.get_width()) / (count - 1)))
-	box.add_theme_constant_override("separation", separation)
 	for index in count:
-		_add_icon(box, texture)
+		var entry := ui.instance_template(name + "_window", box)
+		if entry != null:
+			entry.custom_minimum_size = entry.size
+	_reflow_native_rating(box)
+	var reflow := _reflow_native_rating.bind(box)
+	if not box.resized.is_connected(reflow):
+		box.resized.connect(reflow)
+
+
+static func _reflow_native_rating(box: HBoxContainer) -> void:
+	var count := box.get_child_count()
+	var separation: int = box.get_meta("spacing")
+	if count > 1:
+		var widths := 0.0
+		for item: Control in box.get_children():
+			widths += item.get_combined_minimum_size().x
+		separation = mini(separation, floori((float(box.get_meta("eu4_box").x) - widths) / (count - 1)))
+	if box.get_theme_constant("separation") != separation:
+		box.add_theme_constant_override("separation", separation)
 
 
 static func _add_icon(box: HBoxContainer, texture: Texture2D) -> TextureRect:

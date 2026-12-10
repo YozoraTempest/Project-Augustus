@@ -45,7 +45,7 @@ var _click_origin := Vector2.INF
 var _click_counter: BaseButton
 var _selection_box: Panel
 var _diplomacy_map_active := false
-var _diplomacy_hover_country := 0
+var _country_outline_hover := ""
 var _camera_target := Vector3.INF
 var _neighbor: Node3D
 var _other_sprite: Sprite2D
@@ -234,6 +234,7 @@ static func apply_terrain(material: ShaderMaterial, backend: AugustusSession, re
 
 func _on_scenario_finished(_error: String) -> void:
 	_update_season()
+	_refresh_country_outline_hover()
 
 
 func _create_relief(renderer: AugustusMapRenderer) -> void:
@@ -330,6 +331,7 @@ func _show_current_preview() -> void:
 		return
 	_update_season()
 	GameSession.apply_preview(_flat_material())
+	_refresh_country_outline_hover()
 	if GameSession.forest != null:
 		for mat: ShaderMaterial in GameSession.forest.canopies.values():
 			GameSession.apply_preview(mat)
@@ -382,8 +384,7 @@ func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
 	_create_relief(renderer)
 	var details := renderer.get_surface_details()
 	fog_paper = details.get("fog_paper")
-	_diplomacy_hover_country = 0
-	_flat_material().set_shader_parameter("diplomacy_hover_country", 0)
+	set_country_outline_hover("")
 	_season_config = details.get("seasons",{})
 	_season_day = -1
 	_season_values = {}
@@ -509,14 +510,10 @@ func select_at(pixel: Vector2i, from_map_click := false) -> void:
 	var province_id := _backend.province_at(pixel)
 	if province_id < 0:
 		return
-	if province_visibility(province_id) == 0:
-		if not _diplomacy_map_active: clear_selection()
-		return
 	if _diplomacy_map_active:
 		_pick_diplomacy_owner(province_id)
 		return
-	var kind := _backend.get_province_kind(province_id)
-	if kind in ["sea", "lake"]:
+	if not _is_selectable_land(province_id):
 		clear_selection()
 		return
 	_set_army_selection(PackedInt64Array())
@@ -528,14 +525,18 @@ func select_at(pixel: Vector2i, from_map_click := false) -> void:
 	else:
 		selected_province = province_id
 		selected_country = ""
-		if from_map_click and kind=="land":
+		if from_map_click:
 			var owner := _backend.get_province_owner(province_id)
 			GameSession.ui_feedback.play_cue("player_province" if not owner.is_empty() and owner==_backend.get_player_country() else "click_enemyprovince")
 	_update_selection()
 
 
+func _is_selectable_land(id: int) -> bool:
+	return id > 0 and _backend != null and province_visibility(id) > 0 and _backend.get_province_kind(id) == "land"
+
+
 func select_province(id: int) -> void:
-	if id <= 0 or _backend == null or province_visibility(id) == 0 or _backend.get_province_kind(id) in ["sea", "lake"]:
+	if not _is_selectable_land(id):
 		clear_selection()
 		return
 	var changed_mode := _change_mode(MapMode.Type.PROVINCE)
@@ -559,10 +560,28 @@ func set_diplomacy_map_active(active: bool) -> void:
 
 
 func set_diplomacy_hover(tag: String) -> void:
-	var id := _backend.get_country_render_id(tag) if _diplomacy_map_active and not tag.is_empty() else 0
-	if id != _diplomacy_hover_country:
-		_diplomacy_hover_country = id
-		_flat_material().set_shader_parameter("diplomacy_hover_country", id)
+	set_country_outline_hover(tag if _diplomacy_map_active else "")
+
+
+## 只显示指定国家的脉动红边；空标签关闭红边，不改地图点击模式或选择。
+func set_country_outline_hover(tag: String) -> void:
+	_country_outline_hover = tag
+	_refresh_country_outline_hover()
+
+
+func clear_country_outline_hover(tag: String) -> void:
+	if tag == _country_outline_hover:
+		set_country_outline_hover("")
+
+
+func _refresh_country_outline_hover() -> void:
+	if _backend == null:
+		return
+	var id := 0
+	if not _country_outline_hover.is_empty():
+		id = (GameSession.get_preview_country_render_id(_country_outline_hover) if GameSession.preview_active
+			else _backend.get_country_render_id(_country_outline_hover))
+	_flat_material().set_shader_parameter("diplomacy_hover_country", id)
 
 
 ## 平滑移向省份坐标，保留当前选择和目标缩放。
@@ -924,7 +943,8 @@ func _right_click_province(id: int, append := false) -> void:
 
 
 func _pick_diplomacy_owner(id: int) -> void:
-	if province_visibility(id) == 0: return
+	if not _is_selectable_land(id):
+		return
 	var owner := _backend.get_province_owner(id)
 	if not owner.is_empty():
 		diplomacy_requested.emit(owner)

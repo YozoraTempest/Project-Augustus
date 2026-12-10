@@ -90,18 +90,22 @@ func _build_chrome() -> void:
 		year.text_submitted.connect(_submit_year)
 	var description := _view.get_control("scenario_description") as RichTextLabel
 	if description != null:
-		description.size = _view.get_control("bottom").size - 2 * description.position
-		description.scroll_active = true
-		description.mouse_filter = Control.MOUSE_FILTER_PASS
+		var builder := UiBuilder.new()
+		builder.assets = _ui.font_cache
+		builder.enable_stock_text_scroll(description)
 	_fill_start_tabs()
 	_fill_bookmarks()
-	CountrySelectPresentation.dlcs(_view, GameSession.assets.get_dlcs())
 	_block_panels(_ui.focus)
 	_mount_save_browser()
 	_ui.z_index = 20
 	resized.connect(_fit_lobby)
 	AppSettings.gui_scale_changed.connect(_fit_lobby)
 	_fit_lobby()
+	for name in ["left", "right", "bottom"]:
+		var panel := _view.get_control(name)
+		if panel != null and panel.has_meta("ui_window_motion"):
+			panel.hide()
+			UiRuntime.set_window_shown(panel, true)
 	_show_date()
 
 func _block_panels(node: Node) -> void:
@@ -149,9 +153,7 @@ func _fill_bookmarks() -> void:
 	_view.bind_list("bookmarks_list", "bookmark_entry", _bookmarks, _bind_bookmark_row)
 	var list := _view.get_control("bookmarks_list") as ScrollContainer
 	if list != null:
-		# GUI 的列表宽度是条目区；滚动条占用右侧预留的一列。
 		var bar := list.get_v_scroll_bar()
-		list.offset_right += bar.get_combined_minimum_size().x
 		var items := list.get_node("Items")
 		if items.get_child_count() > 0:
 			bar.custom_step = (items.get_child(0) as Control).custom_minimum_size.y
@@ -217,7 +219,8 @@ func _show_bookmark() -> void:
 			return
 		_shield_row.free()
 	_shield_countries = countries
-	_shield_row = CountrySelectPresentation.shields(_view.get_control("bottom"), countries, _flags, map_view, str(_backend.get_game_directory()), _tips.bind_tip, _ui.positions.get("shield_offset", Vector2(70, 0)), _ui.top_level_template("shield"))
+	var host := _ui.focus if _ui.positions.has("shield_position") else _view.get_control("bottom")
+	_shield_row = CountrySelectPresentation.shields(host, countries, _flags, map_view, str(_backend.get_game_directory()), _tips.bind_tip, _ui)
 
 func _center_bookmark() -> void:
 	var index := GameSession.bookmark_index
@@ -250,6 +253,7 @@ func _on_gui_action(eu4_name: String, _properties: Dictionary) -> void:
 		"back_button": _return_to_menu()
 		"option_button":
 			var dialog := SETTINGS_SCENE.instantiate()
+			dialog.frontend = true
 			add_child(dialog)
 			dialog.popup_centered()
 		"mapmode_terrain": map_view.set_surface_terrain(true)

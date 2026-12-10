@@ -25,7 +25,6 @@ func attach(view: UiView, templates: UiRuntime, list_name: String, wide: bool) -
 	_wide = "_wide" if wide else ""
 	_flags = UiFlagCache.new(GameSession.assets)
 	_list.mouse_filter = Control.MOUSE_FILTER_STOP
-	_list.get_node("Items").add_theme_constant_override("separation", 2)
 	var checkbox := view.get_control("show_unsafe_checkbox") as BaseButton
 	if checkbox != null:
 		setup_checkbox(view, "show_unsafe_checkbox", checkbox, false)
@@ -118,7 +117,7 @@ func _add_save(host: Node, file: Dictionary, info: Dictionary, compatible: bool)
 	shield.focus_mode = Control.FOCUS_NONE
 	var tag := str(info.get("country", ""))
 	if not tag.is_empty():
-		shield.icon = _flags.get_flag(str(info.get("directory", GameSession.game_directory)), tag, "GFX_shield_small")
+		shield.icon = _flags.get_flag(str(info.get("directory", GameSession.game_directory)), tag, shield.get_meta("eu4_sprite", "GFX_shield_small"))
 		shield.expand_icon = true
 	shield.visible = shield.icon != null
 	var button := view.get_control("save_game") as BaseButton

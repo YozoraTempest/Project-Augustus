@@ -102,7 +102,7 @@ func _check_hidden_economy() -> void:
 	_expect(_session.dispatch_command("take_loan", {}).ok, "taking a loan while the panel is hidden succeeds")
 	var start: String = _session.get_clock_state().date
 	var crossed_month := false
-	_session.set_game_speed(8)
+	_session.set_game_speed(4)
 	for day in 30:
 		_session.set_game_paused(false)
 		var tick := _session.advance_time(1_000_000)
@@ -111,7 +111,7 @@ func _check_hidden_economy() -> void:
 		crossed_month = crossed_month or str(_session.get_clock_state().date).ends_with(".1")
 		await _tree.create_timer(0.0).timeout
 	_expect(start == "1444.11.11" and _session.get_clock_state().date == "1444.12.11" and crossed_month,
-		"8× advances exactly 30 days across the December settlement")
+		"Level 4 advances exactly 30 days across the December settlement")
 	_expect(_session.ui_bridge_stats().total_projections == before.total_projections,
 		"30 hidden days including month end project exactly zero economy slices")
 	var latest := _session.get_country_economy_info("FRA")
@@ -171,6 +171,10 @@ func _check_binders(directory: String) -> void:
 	(topbar.view.get_control("open_economy") as BaseButton).pressed.emit()
 	_expect(not economy.visible, label + " topbar action toggles economy visibility")
 	(topbar.view.get_control("open_economy") as BaseButton).pressed.emit()
+	(speed.view.get_control("speed_3") as BaseButton).pressed.emit()
+	await _wait_until(func() -> bool: return _session.get_clock_state().speed == 3)
+	_expect(_session.get_clock_state().speed == 3,
+		label + " the third fallback level reaches the clock")
 	(speed.view.get_control("speed_4") as BaseButton).pressed.emit()
 	(speed.view.get_control("pause") as BaseButton).pressed.emit()
 	await _wait_until(func() -> bool: return _session.get_clock_state().speed == 4 and not _session.get_clock_state().paused)

@@ -7,27 +7,15 @@ const BINDINGS := {
 	"speed_state": {"aliases": ["TimeState"], "text": "display.state"},
 	"pause": {"aliases": ["PauseTime"], "disabled": {"not": "clock.is_started"},
 		"button_text": "display.pause_action"},
-	"speed_1": {"aliases": ["Speed1"], "disabled": {"not": "clock.is_started"},
-		"button_text": {"path": "clock.speed", "predicate": "eq", "operand": 1, "true": "1×✓", "false": "1×"}},
-	"speed_2": {"aliases": ["Speed2"], "disabled": {"not": "clock.is_started"},
-		"button_text": {"path": "clock.speed", "predicate": "eq", "operand": 2, "true": "2×✓", "false": "2×"}},
-	"speed_4": {"aliases": ["Speed4"], "disabled": {"not": "clock.is_started"},
-		"button_text": {"path": "clock.speed", "predicate": "eq", "operand": 4, "true": "4×✓", "false": "4×"}},
-	"speed_8": {"aliases": ["Speed8"], "disabled": {"not": "clock.is_started"},
-		"button_text": {"path": "clock.speed", "predicate": "eq", "operand": 8, "true": "8×✓", "false": "8×"}},
 	"speed_down": {"aliases": ["speed_decrease", "DecreaseSpeed"], "disabled": {"not": "clock.is_started"}},
 	"speed_up": {"aliases": ["speed_increase", "IncreaseSpeed"], "disabled": {"not": "clock.is_started"}},
 }
 const ACTIONS := {
 	"pause": {"aliases": ["PauseTime"], "trigger": "click", "command": "toggle_pause"},
-	"speed_1": {"aliases": ["Speed1"], "trigger": "click", "command": "set_speed", "args": {"speed": 1}},
-	"speed_2": {"aliases": ["Speed2"], "trigger": "click", "command": "set_speed", "args": {"speed": 2}},
-	"speed_4": {"aliases": ["Speed4"], "trigger": "click", "command": "set_speed", "args": {"speed": 4}},
-	"speed_8": {"aliases": ["Speed8"], "trigger": "click", "command": "set_speed", "args": {"speed": 8}},
 	"speed_down": {"aliases": ["speed_decrease", "DecreaseSpeed"], "trigger": "click", "command": "shift_speed", "args": {"step": -1}},
 	"speed_up": {"aliases": ["speed_increase", "IncreaseSpeed"], "trigger": "click", "command": "shift_speed", "args": {"step": 1}},
 }
-const SPEEDS := [1, 2, 4, 8]
+const MAX_SPEED := 5
 const ORIGINAL := "interface/speed_controls.gui"
 const ORIGINAL_BINDINGS := {
 	"DateText": {"text": "clock.date"},
@@ -59,14 +47,33 @@ func setup_original(directory: String) -> void:
 		return
 	_original = true
 	view = runtime.view
-	custom_minimum_size = Vector2(254, 107)
 	var kept := ["icon_date_bg", "DateText"] + ORIGINAL_ACTIONS.keys()
 	for child: Control in view.root.get_children():
 		child.visible = child.get_meta("eu4_name", "") in kept
 	view.set_tooltip("button_speeddown", GameSession.assets.localisation_source("DECREASE_SPEED"))
 	view.set_tooltip("button_speedup", GameSession.assets.localisation_source("INCREASE_SPEED"))
-	runtime.position.x = custom_minimum_size.x
 	_bind_clock(ORIGINAL_BINDINGS, ORIGINAL_ACTIONS)
+
+
+func hud_width(view_size: Vector2) -> float:
+	if not _original:
+		return view.get_control("clock").get_combined_minimum_size().x
+	runtime.set_layout_resolution(view_size)
+	var left := 0.0
+	for child: Control in view.root.get_children():
+		if child.visible or child.get_meta("eu4_name", "") == "button_outliner":
+			left = minf(left, view.root.offset_left + child.offset_left)
+	return -left
+
+
+func layout_hud(view_size: Vector2, factor: float) -> void:
+	if _original:
+		runtime.fit_window(view_size, factor)
+		return
+	var clock_size := view.get_control("clock").get_combined_minimum_size()
+	position = Vector2(view_size.x - clock_size.x * factor, 0.0)
+	size = clock_size
+	scale = Vector2.ONE * factor
 
 
 func _open_original(directory: String) -> bool:
@@ -79,6 +86,7 @@ func _open_original(directory: String) -> bool:
 	document.roots = [document.templates.speed_controls]
 	GameSession.ui_font_cache.use_directory(directory)
 	runtime = UiRuntime.new()
+	runtime.responsive = true
 	add_child(runtime)
 	runtime.open_spec(document, GameSession.ui_font_cache)
 	runtime.show_window("speed_controls")
@@ -100,6 +108,13 @@ func setup(_host: UiRuntime, original: UiView) -> void:
 	view = original
 	var bindings := BINDINGS.duplicate()
 	var actions := ACTIONS.duplicate()
+	for level in range(1, MAX_SPEED + 1):
+		var slot := "speed_%d" % level
+		var aliases := ["Speed%d" % level]
+		bindings[slot] = {"aliases": aliases, "disabled": {"not": "clock.is_started"},
+			"button_text": {"path": "clock.speed", "predicate": "eq", "operand": level,
+				"true": "%d ✓" % level, "false": str(level)}}
+		actions[slot] = {"aliases": aliases, "trigger": "click", "command": "set_speed", "args": {"speed": level}}
 	if view == null or not _has_clock(view):
 		var diagnostics: UiDiagnostics = view.diagnostics if view != null else null
 		runtime = UiRuntime.new()
@@ -108,8 +123,8 @@ func setup(_host: UiRuntime, original: UiView) -> void:
 			runtime.diagnostics = diagnostics
 		var controls: Array = [UiSpec.text("date", {"min_size": Vector2(140, 28)}),
 			UiSpec.text("speed_state", {"min_size": Vector2(80, 28)}), UiSpec.button("pause")]
-		for speed in SPEEDS:
-			controls.append(UiSpec.button("speed_%d" % speed, {"min_size": Vector2(48, 28)}))
+		for level in range(1, MAX_SPEED + 1):
+			controls.append(UiSpec.button("speed_%d" % level, {"min_size": Vector2(48, 28)}))
 		runtime.open_spec(UiSpec.document("m1.speed_controls", [UiSpec.row("clock", {"gap": 6}, controls)]))
 		view = runtime.view
 		for name in ["speed_up", "speed_down"]:
@@ -158,10 +173,9 @@ func _update_state(_value: Variant) -> void:
 	if _original:
 		view.set_tooltip("speed_indicator", pause_action)
 		view.set_tooltip("button_pause", pause_action)
-		var index := maxi(SPEEDS.find(int(_context.resolve("clock.speed", 1))), 0)
-		var frame: int = [1, 2, 4, 5][index]
-		_context.apply_patch("display", {"indicator": frame + (5 if paused else 0),
-			"slowest": not started or index == 0, "fastest": not started or index == SPEEDS.size() - 1})
+		var level := clampi(int(_context.resolve("clock.speed", 1)), 1, MAX_SPEED)
+		_context.apply_patch("display", {"indicator": level + (MAX_SPEED if paused else 0),
+			"slowest": not started or level == 1, "fastest": not started or level == MAX_SPEED})
 	else:
 		var state := GameSession.assets.localise_eu4("CORE_PAUSED" if paused else "SOCIAL_DSTATUS_PLAYING") if started else ""
 		_context.apply_patch("display", {"state": state, "pause_action": pause_action})
@@ -169,19 +183,23 @@ func _update_state(_value: Variant) -> void:
 
 func _dispatch(command: String, args: Dictionary) -> Dictionary:
 	match command:
-		"toggle_pause": await GameSession.toggle_pause()
-		"set_speed": await GameSession.set_game_speed(args.speed)
-		"shift_speed":
-			var speed: int = GameSession.get_clock_state().get("speed", 1)
-			var index := clampi(SPEEDS.find(speed) + int(args.step), 0, SPEEDS.size() - 1)
-			await GameSession.set_game_speed(SPEEDS[index])
+		"toggle_pause": GameSession.toggle_pause()
+		"set_speed": GameSession.set_game_speed(args.speed)
+		"shift_speed": GameSession.shift_game_speed(args.step)
 	return {"ok": true}
 
 
 func _input(event: InputEvent) -> void:
 	if not event is InputEventKey:
 		return
-	if event.keycode != KEY_SPACE or event.alt_pressed or event.ctrl_pressed or event.meta_pressed or event.shift_pressed:
+	if not is_visible_in_tree() or not GameSession.is_started() or event.alt_pressed or event.ctrl_pressed or event.meta_pressed:
+		return
+	var pause_key: bool = event.keycode == KEY_SPACE and not event.shift_pressed
+	var speed_step := 0
+	match event.keycode:
+		KEY_PLUS, KEY_EQUAL, KEY_KP_ADD: speed_step = 1
+		KEY_MINUS, KEY_KP_SUBTRACT: speed_step = -1
+	if not pause_key and speed_step == 0:
 		return
 	var viewport := get_viewport()
 	var focus := viewport.gui_get_focus_owner()
@@ -195,4 +213,7 @@ func _input(event: InputEvent) -> void:
 		node = node.get_parent()
 	viewport.set_input_as_handled()
 	if event.pressed and not event.echo:
-		GameSession.toggle_pause()
+		if pause_key:
+			GameSession.toggle_pause()
+		else:
+			GameSession.shift_game_speed(speed_step)

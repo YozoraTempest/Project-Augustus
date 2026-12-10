@@ -10,7 +10,10 @@ const EASING := {
 }
 
 static func read_definition(target: Control, mode: Dictionary, extensions: Array) -> void:
+	target.remove_meta(DEFINITION)
 	var shown: Variant = _point(mode.get("show_position"))
+	if shown == null:
+		shown = _point(mode.get("position"))
 	var hidden: Variant = _point(mode.get("hide_position"))
 	if shown == null or hidden == null:
 		return

@@ -112,6 +112,7 @@ func setup(directory: String) -> void:
 		bindings["local_autonomy_value"] = {"text": "display.autonomy_number", "tooltip_ref": TOOLTIPS.autonomy}
 		bindings["production_value"] = {"tooltip_ref": TOOLTIPS.production}
 		resized.connect(_fit_original)
+		get_viewport().size_changed.connect(_fit_original)
 		AppSettings.gui_scale_changed.connect(_fit_original)
 		_fit_original()
 	elif _open_original(directory):
@@ -163,9 +164,31 @@ func uses_eu4_window() -> bool:
 
 
 func _fit_original() -> void:
-	runtime.fit_window(size, minf(AppSettings.gui_scale, minf(size.y / 730.0, size.x / 900.0)))
+	var panels: Array[Control] = []
+	for name in ["provinceview_bg_large", "provinceview_foreign_bg_large", "states_view_bg",
+			"provinceview_building_bg", "great_projects_window_bg"]:
+		panels.append(runtime.view.get_control(name))
+	_original._buildings.fit_resolution(get_viewport_rect().size.y)
+	panels.append(_original._buildings.picker_background())
+	_fit_from_art(runtime, panels)
 	if _colonial != null:
-		_colonial.ui.fit_window(size, minf(AppSettings.gui_scale, minf(size.y / 538.0, size.x / 345.0)))
+		_fit_from_art(_colonial.ui, [_colonial.view.get_control("background")])
+
+
+func _fit_from_art(ui: UiRuntime, panels: Array[Control]) -> void:
+	var resolution := get_viewport_rect().size
+	ui.set_layout_resolution(resolution)
+	var frame := ui.focus
+	var unscaled := frame.get_global_transform().affine_inverse()
+	var origin := Vector2(frame.offset_left, frame.offset_top) - UiRuntime.WINDOW_MOTION.current_offset(frame)
+	var extent := Vector2.ONE
+	# 这些页以视口左下为基点。让底图所占空间决定最小适配尺寸。
+	for panel in panels:
+		if panel == null:
+			continue
+		var rect: Rect2 = (unscaled * panel.get_global_transform()) * Rect2(Vector2.ZERO, panel.size)
+		extent = extent.max(Vector2(origin.x + rect.end.x, -origin.y - rect.position.y))
+	ui.fit_window(size, minf(AppSettings.gui_scale, minf(size.x / extent.x, size.y / extent.y)), resolution)
 
 
 func close_building_picker() -> bool:

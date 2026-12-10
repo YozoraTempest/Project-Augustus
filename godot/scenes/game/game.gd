@@ -5,6 +5,7 @@ const MAIN_MENU := "res://scenes/main_menu/main_menu.tscn"
 const LAUNCHER := "res://scenes/launcher/launcher.tscn"
 const COUNTRY_SELECT := "res://scenes/country_select/country_select.tscn"
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
+const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const IN_GAME_MENU := "interface/menubar.gui"
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
 const MENU_LABELS := {
@@ -42,6 +43,7 @@ var _menu_runtime: UiRuntime
 var _menu_art: Control
 var _menu_close: Button
 var _settings_dialog: CanvasLayer
+var _notice_dialog: Window
 var _menu_was_paused := false
 var _world_commits: Array[Dictionary] = []
 var _selected_province_data := {}
@@ -77,7 +79,7 @@ func _ready() -> void:
 	_war_overview.peace_requested.connect(_open_peace_dialog)
 	GameSession.world_committed.connect(_queue_world_refresh)
 	save_dialog.file_selected.connect(_save_or_load_game)
-	save_dialog.visibility_changed.connect(_sync_menu_map_filter)
+	save_dialog.open_changed.connect(_sync_menu_map_filter)
 	save_error_dialog.visibility_changed.connect(_sync_menu_map_filter)
 	# 复用开局页已生成的纹理，进入游戏无需再次读取游戏文件。
 	map_view.show_map(backend, GameSession.renderer)
@@ -101,7 +103,6 @@ func _ready() -> void:
 		_diplomacy.free()
 	_court.close_requested.connect(_court.set_shown.bind(false))
 	_speed_controls.reparent(self, false)
-	_speed_controls.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	_speed_controls.setup_original(directory)
 	var toggle_diplomacy := Callable()
 	if _court.available and _diplomacy.available:
@@ -116,9 +117,7 @@ func _ready() -> void:
 	_siege.armies_requested.connect(map_view.select_armies)
 	_siege.merge_requested.connect(_merge_armies)
 	_siege.country_requested.connect(_open_diplomacy)
-	if province_view.uses_eu4_window() and _recruit.setup(directory):
-		_recruit.reparent(province_view.runtime.focus, false)
-		_recruit.position = _recruit.native_rect.position
+	if province_view.uses_eu4_window() and _recruit.setup(directory, province_view.runtime.view.get_control("province_window")):
 		_recruit.close_requested.connect(_set_recruitment.bind(0))
 		province_view.recruitment_requested.connect(_set_recruitment)
 	province_view.province_requested.connect(map_view.select_province)
@@ -150,56 +149,40 @@ func _ready() -> void:
 
 
 func _layout_hud() -> void:
-	var bar := _topbar_binder.get_combined_minimum_size()
-	var fallback_bar := _topbar_binder.view.get_control("topbar_summary")
-	if fallback_bar != null:
-		bar = bar.max(fallback_bar.get_combined_minimum_size())
-	var clock := _speed_controls.get_combined_minimum_size()
-	var factor := minf(AppSettings.gui_scale, size.x / (bar.x + clock.x + 8.0))
-	_topbar_binder.scale = Vector2.ONE * factor
+	var bar := _topbar_binder.hud_width(size)
+	var clock := _speed_controls.hud_width(size)
+	var factor := minf(AppSettings.gui_scale, size.x / maxf(1.0, bar + clock))
+	_topbar_binder.layout_hud(size, factor)
 	if _court.available:
 		var court_top: float = _court.art_origin.y * factor
 		var court_scale := minf(factor, minf(maxf(1.0, size.y - court_top) / _court.size.y,
 			size.x / (_court.art_origin.x + _court.size.x)))
 		_court.position = Vector2(_court.art_origin.x * court_scale, court_top)
 		_court.scale = Vector2.ONE * court_scale
-	_speed_controls.offset_left = -clock.x
-	_speed_controls.offset_top = 0.0
-	_speed_controls.offset_right = 0.0
-	_speed_controls.offset_bottom = clock.y
-	_speed_controls.scale = Vector2.ONE * factor
-	_speed_controls.pivot_offset = Vector2(clock.x, 0)
-	var right_panel_top := ceilf(clock.y * factor) + 8.0
-	_layout_right_hud(factor, right_panel_top)
+	_speed_controls.layout_hud(size, factor)
+	_layout_right_hud(factor)
 	_army.layout_hud(factor)
-	_siege.fit_window(size, minf(factor, size.y / 620.0))
+	_siege.fit_panel(size, factor)
 	_pause_banner.fit_window(size, factor)
 
 
-func _layout_right_hud(top_scale: float, top: float) -> void:
-	var mini: Vector2 = _minimap.custom_minimum_size
-	var feed: Vector2 = _messages.custom_minimum_size
-	var feed_dock: float = _messages.dock_from_bottom
-	var scale_factor := minf(top_scale, maxf(1.0, size.y - top) / (maxf(mini.y, feed_dock) + 90.0))
-	var mini_pos := size - mini * scale_factor
-	var feed_pos := Vector2(size.x - feed.x * scale_factor, size.y - feed_dock * scale_factor)
-	_outliner.set_available_height(maxf(0.0, feed_pos.y - top) / scale_factor)
-	for panel: Control in [_outliner, _messages, _minimap]:
-		panel.scale = Vector2.ONE * scale_factor
-	_minimap.position = mini_pos
-	_messages.position = feed_pos
-	_outliner.position = Vector2(size.x - _outliner.custom_minimum_size.x * scale_factor, top).round()
-	var rail_width := ceilf(maxf(mini.x, maxf(feed.x, _outliner.custom_minimum_size.x)) * scale_factor)
+func _layout_right_hud(top_scale: float) -> void:
+	_minimap.layout_hud(size, top_scale)
+	_messages.layout_hud(size, top_scale)
+	var mini: Vector2 = _minimap.dock_size()
+	var clearance := maxf(mini.y, _messages.dock_from_bottom)
+	_outliner.layout_hud(size, top_scale, clearance)
+	var rail_width := ceilf(maxf(mini.x, maxf(_messages.dock_from_right, _outliner.dock_from_right)) * top_scale)
 	var tools_bar: HBoxContainer = %MapControls
 	var tools_size := tools_bar.get_combined_minimum_size()
 	tools_bar.scale = Vector2.ONE * minf(top_scale, maxf(1.0, size.x - rail_width - 20.0) / maxf(1.0, tools_size.x))
 	tools_bar.pivot_offset = tools_size
 	tools_bar.offset_right = -rail_width - 8.0
 	tools_bar.offset_left = tools_bar.offset_right - tools_size.x
-	var war_dock_right := size.x - maxf(320.0, mini.x + 1.0) * scale_factor
+	var war_dock_right := size.x - mini.x * top_scale
 	if not _minimap.visible:
 		war_dock_right = size.x + tools_bar.offset_right - tools_size.x * tools_bar.scale.x - 8.0
-	_war_overview.layout_hud(size, scale_factor, war_dock_right)
+	_war_overview.layout_hud(size, top_scale, war_dock_right)
 
 
 func _toggle_court() -> void:
@@ -293,6 +276,7 @@ func _mount_in_game_menu(directory: String) -> void:
 		var document: Dictionary = loaded.document.duplicate()
 		document.coordinate_space = "baseline_1080"
 		document.roots = [document.templates.menu]
+		_menu_runtime.responsive = true
 		_menu_runtime.open_spec(document, GameSession.ui_font_cache)
 		_menu_runtime.show_window("menu")
 		for child: Control in _menu_runtime.focus.get_children():
@@ -306,6 +290,7 @@ func _mount_in_game_menu(directory: String) -> void:
 		var controls: Array = []
 		for slot: String in MENU_LABELS:
 			controls.append(UiSpec.button(slot, {"text": GameSession.assets.localise_eu4(MENU_LABELS[slot]), "min_size": Vector2(192, 30)}))
+		_menu_runtime.responsive = false
 		_menu_runtime.open_spec(UiSpec.document("m1.in_game_menu", [
 			UiSpec.panel("menu_card", {"gap": 4, "padding": [16, 16, 16, 16], "theme_token": "panel.card"}, controls),
 		]))
@@ -332,7 +317,8 @@ func _mount_in_game_menu(directory: String) -> void:
 		if slot == "menu_close_button":
 			_menu_close = button
 			var esc := InputEventKey.new()
-			esc.keycode = KEY_ESCAPE
+			var key := OS.find_keycode_from_string(str(button.get_meta("eu4_shortcut", "")))
+			esc.keycode = key if key != KEY_NONE else KEY_ESCAPE
 			button.shortcut = Shortcut.new()
 			button.shortcut.events = [esc]
 	menu_layer.resized.connect(_layout_in_game_menu)
@@ -347,13 +333,17 @@ func _sync_menu_map_filter() -> void:
 
 
 func _menu_modal_active() -> bool:
-	return _settings_dialog != null or save_dialog.visible or save_error_dialog.visible
+	return _settings_dialog != null or is_instance_valid(_notice_dialog) or save_dialog.is_open() or save_error_dialog.visible
 
 
 func _layout_in_game_menu() -> void:
+	_menu_runtime.set_layout_resolution(menu_layer.size)
 	var art_size := _menu_art.size.max(_menu_art.get_combined_minimum_size())
-	var available := (menu_layer.size - Vector2(24, 24)).max(Vector2.ONE)
+	var available := menu_layer.size.max(Vector2.ONE)
 	var factor := minf(AppSettings.gui_scale, minf(available.x / art_size.x, available.y / art_size.y))
+	if _menu_art is TextureRect:
+		_menu_runtime.fit_window(menu_layer.size, factor)
+		return
 	var art_origin := _menu_art.position
 	if _menu_art.get_parent_control() != _menu_runtime:
 		art_origin += _menu_art.get_parent_control().position
@@ -414,7 +404,7 @@ func _save_or_load_game(path: String) -> void:
 	if save_dialog.file_mode == FileDialog.FILE_MODE_OPEN_FILE:
 		var load_error := GameSession.load_saved_game(path)
 		if load_error.is_empty():
-			get_tree().reload_current_scene()
+			get_tree().reload_current_scene.call_deferred()
 		else:
 			_show_notice.call_deferred("SAVEGAME_ERROR_LOADING", load_error)
 		return
@@ -426,9 +416,21 @@ func _save_or_load_game(path: String) -> void:
 
 
 func _show_notice(title_key: String, message: String) -> void:
-	save_error_dialog.title = GameSession.assets.localise_eu4(title_key)
+	var title := GameSession.assets.localise_eu4(title_key)
+	if is_instance_valid(_notice_dialog):
+		_notice_dialog.hide()
+	_notice_dialog = STOCK_DIALOG.open(self, title, message, Callable(), _notice_closed)
+	if _notice_dialog != null:
+		_sync_menu_map_filter()
+		return
+	save_error_dialog.title = title
 	save_error_dialog.dialog_text = message
 	save_error_dialog.popup_centered()
+
+
+func _notice_closed() -> void:
+	_notice_dialog = null
+	_sync_menu_map_filter()
 
 
 func _queue_world_refresh(change: Dictionary) -> void:

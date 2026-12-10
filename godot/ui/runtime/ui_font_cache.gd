@@ -9,6 +9,8 @@ var _atlas_frames: Dictionary = {}
 var _inline_icons: Dictionary = {}
 var _frame_styles: Dictionary = {}
 var _directory := ""
+var _tip_directory := ""
+var _tip_layout: Dictionary
 
 func _init(asset_backend: AugustusAssetBridge = null) -> void:
 	backend = asset_backend
@@ -24,6 +26,47 @@ func use_directory(directory: String) -> void:
 	_atlas_frames.clear()
 	_frame_styles.clear()
 	_inline_icons.clear()
+	_tip_directory = ""
+	_tip_layout.clear()
+
+## 大厅、对局和原生弹窗共用 core.gui 的提示框与 frontend.gui 的光标偏移。
+func tooltip_layout(directory: String) -> Dictionary:
+	if backend == null or directory.is_empty():
+		return {}
+	if directory == _tip_directory:
+		return _tip_layout
+	_tip_directory = directory
+	_tip_layout = {}
+	var core := backend.load_ui_document(directory, "interface/core.gui")
+	if core.ok:
+		for spec: Dictionary in core.document.roots:
+			if spec.name != "ToolTip":
+				continue
+			_tip_layout.font = font_for(spec.style.font)
+			_tip_layout.width = spec.layout.mode.max_size.x
+			for field: Dictionary in spec.extensions:
+				match str(field.key).to_lower():
+					"texturefile":
+						var path := directory.path_join(str(field.value.value).replace("\\", "/")).simplify_path()
+						if not FileAccess.file_exists(path):
+							path = path.get_basename() + ".dds"
+						_tip_layout.texture = texture_from_path(path)
+					"bordersize":
+						var border := Vector2.ZERO
+						for axis: Dictionary in field.value.value:
+							if axis.key in ["x", "y"]:
+								border[0 if axis.key == "x" else 1] = float(axis.value.value)
+						_tip_layout.border = border
+			break
+	var frontend := backend.load_ui_document(directory, "interface/frontend.gui")
+	var offsets := {}
+	if frontend.ok:
+		for spec: Dictionary in frontend.document.roots:
+			if str(spec.source_type).to_lower() == "positiontype" and str(spec.name).begins_with("tooltip_offset_"):
+				var point: Dictionary = spec.layout.mode.position
+				offsets[spec.name] = Vector2(point.x, point.y)
+	_tip_layout.positions = offsets
+	return _tip_layout
 
 # Shared frames and style boxes are immutable after creation.
 func atlas_frame(sheet: Texture2D, frames: int, index: int) -> AtlasTexture:

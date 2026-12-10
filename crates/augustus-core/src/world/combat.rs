@@ -2679,9 +2679,11 @@ mod tests {
         let mut fast_clock = Simulation::new(date());
         slow_clock.set_paused(false);
         fast_clock.set_paused(false);
-        fast_clock.set_speed(GameSpeed::Octuple);
+        fast_clock.set_speed(GameSpeed::Five);
         assert_eq!(slow_clock.advance(&mut slow, Duration::from_secs(8)), 8);
-        assert_eq!(fast_clock.advance(&mut fast, Duration::from_secs(1)), 8);
+        for _ in 0..8 {
+            assert_eq!(fast_clock.advance(&mut fast, Duration::ZERO), 1);
+        }
         assert_eq!(strength(&slow, 1), strength(&fast, 1));
         assert_eq!(strength(&slow, 2), strength(&fast, 2));
         assert_eq!(

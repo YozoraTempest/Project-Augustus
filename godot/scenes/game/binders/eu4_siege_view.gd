@@ -8,8 +8,8 @@ signal merge_requested(target: int, sources: PackedInt64Array)
 signal country_requested(tag: String)
 
 const SOURCE := "interface/siege.gui"
+const ProvinceArt := preload("res://scenes/game/binders/eu4_province_build_menu.gd")
 const UNKNOWN := "—"
-const MORALE_SIZE := Vector2(136, 18)
 const RESULT_FRAMES := {
 	"STATUS_QUO": 1, "SUPPLIES_SHORTAGE": 2, "FOOD_SHORTAGE": 3,
 	"WATER_SHORTAGE": 4, "BREACH": 5, "DEF_DESERT": 6, "SIEGE_DISEASE": 7,
@@ -20,8 +20,10 @@ var available := false
 var _armies := PackedInt64Array()
 var _directory := ""
 var _flags: UiFlagCache
+var _shortcuts: Dictionary = {}
 var _phase_pie: Control
 var _phase := 0.0
+var _phase_radius := 0.0
 var _morale: TextureProgressBar
 
 
@@ -72,18 +74,28 @@ func setup(directory: String) -> void:
 		view.bind_button(slot, _open_country.bind(slot))
 	view.set_sprite_frame("unit_type_2", 2)
 	view.set_sprite_frame("unit_type_3", 3)
-	for slot in ["open_province_view", "open_unit_view"]:
+	for slot in ["closebutton", "open_province_view", "open_unit_view", "merge_button"]:
 		var button := view.get_control(slot) as Button
-		var style := button.get_theme_stylebox("normal") as StyleBoxTexture
-		# 原版按钮字面比底纹中心向左、向下各 1 像素。
-		style.set_content_margin(SIDE_RIGHT, 2)
-		style.set_content_margin(SIDE_TOP, 2)
+		var key := OS.find_keycode_from_string(str(button.get_meta("eu4_shortcut", "")))
+		if key != KEY_NONE:
+			_shortcuts[key] = button
 	_tooltip("closebutton", _loc("CLOSE"))
 	_tooltip("open_province_view", _loc("OPEN_PROVINCE_VIEW"))
 	_tooltip("open_unit_view", _loc("OPEN_UNIT_VIEW"))
 	_tooltip("modifier_roll_icon", _loc("SIEGE_BONUS_DICE"))
 	_setup_meters()
 	UiRuntime.WINDOW_MOTION.set_immediate(focus, false)
+
+
+func fit_panel(view_size: Vector2, factor: float) -> void:
+	if not available:
+		return
+	set_layout_resolution(view_size)
+	var backdrop := view.get_control("siege_attacker_bg")
+	var origin := Vector2(focus.offset_left, focus.offset_top) - UiRuntime.WINDOW_MOTION.current_offset(focus)
+	var bounds: Rect2 = (focus.get_global_transform().affine_inverse() * backdrop.get_global_transform()) * Rect2(Vector2.ZERO, backdrop.size)
+	var extent := Vector2(origin.x + bounds.end.x, -origin.y - bounds.position.y)
+	fit_window(view_size, minf(factor, minf(view_size.x / maxf(1.0, extent.x), view_size.y / maxf(1.0, extent.y))))
 
 
 func present(province: Dictionary) -> void:
@@ -131,26 +143,23 @@ func present(province: Dictionary) -> void:
 	_set_action_available("merge_button", _armies.size() > 1)
 	_tooltip("merge_button", _loc("SIEGE_MERGE_UNITS" if _armies.size() > 1 else
 		"SIEGE_MERGE_UNITS_MERGED" if _armies.size() == 1 else "SIEGE_MERGE_UNITS_DEFENDER"))
-	if not visible:
-		show()
-		UiRuntime.set_window_shown(focus, true)
+	show()
+	UiRuntime.set_window_shown(focus, true)
 
 
 func dismiss() -> void:
-	if visible:
-		hide()
-		UiRuntime.WINDOW_MOTION.set_immediate(focus, false)
+	if available and UiRuntime.is_window_shown(focus):
+		UiRuntime.set_window_shown(focus, false, focus, hide)
 		_armies.clear()
 
 
 func try_shortcut(key: Key) -> bool:
-	if not visible:
+	if not available or not UiRuntime.is_window_shown(focus):
 		return false
-	match key:
-		KEY_V: province_requested.emit()
-		KEY_B: _select_armies()
-		KEY_G: _merge_armies()
-		_: return false
+	var button: Button = _shortcuts.get(key)
+	if button == null or button.disabled or not button.is_visible_in_tree():
+		return false
+	button.pressed.emit()
 	return true
 
 
@@ -177,43 +186,43 @@ func _present_phase(province: Dictionary, siege: Dictionary) -> void:
 
 
 func _setup_meters() -> void:
-	var chart := view.get_control("siege_tick_pie_overlay")
-	_phase_pie = Control.new()
-	_phase_pie.position = Vector2(9, 5)
-	_phase_pie.size = Vector2(40, 40)
-	_phase_pie.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_phase_pie.show_behind_parent = true
+	_phase_pie = view.get_control("siege_tick_pie")
+	var pie := GameSession.assets.resolve_eu4_sprite(str(_phase_pie.get_meta("eu4_sprite")))
+	_phase_radius = float(pie.get("size", 0.0))
 	_phase_pie.draw.connect(_draw_phase)
-	chart.add_child(_phase_pie)
+	_phase_pie.resized.connect(_phase_pie.queue_redraw)
 	for side: String in ["defender", "attacker"]:
 		var slot := view.get_control(side + "_morale") as TextureRect
-		slot.texture = null
+		var meter := ProvinceArt.attach_progress(slot, font_cache)
 		var neutral := ColorRect.new()
 		neutral.color = Color("384048")
-		neutral.size = MORALE_SIZE
 		neutral.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		slot.add_child(neutral)
+		slot.move_child(neutral, 0)
+		neutral.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		view.set_text(side + "_morale_text", _loc("MORALE"))
+		if side == "attacker":
+			_morale = meter
+			_morale.step = 0.0
+			_morale.max_value = 1.0
+		meter.hide()
 	_tooltip("defender_morale_frame", "%s: %s" % [_loc("MORALE"), UNKNOWN])
-	var art := GameSession.assets.resolve_eu4_sprite("GFX_combat_morale")
-	_morale = TextureProgressBar.new()
-	_morale.step = 0.0
-	_morale.max_value = 1.0
-	_morale.texture_under = font_cache.texture_from_path(str(art.get("absolute_path_2", "")))
-	_morale.texture_progress = font_cache.texture_from_path(str(art.get("absolute_path_1", "")))
-	_morale.nine_patch_stretch = true
-	_morale.size = MORALE_SIZE
-	_morale.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	view.get_control("attacker_morale").add_child(_morale)
 
 
 func _draw_phase() -> void:
-	var center := Vector2(20, 20)
-	_phase_pie.draw_circle(center, 20, Color("808080"), true, -1.0, true)
+	if _phase_radius <= 0.0:
+		return
+	# PieChartType 的坐标在圆的上边中点，圆框由后面的图标独立覆盖。
+	var box: Vector2 = _phase_pie.get_meta("eu4_box")
+	var diameter := _phase_radius * 2.0
+	_phase_pie.draw_set_transform(Vector2.ZERO, 0.0,
+		Vector2(box.x / diameter if box.x > 0.0 else 1.0, box.y / diameter if box.y > 0.0 else 1.0))
+	var center := Vector2(0, _phase_radius)
+	_phase_pie.draw_circle(center, _phase_radius, Color("808080"), true, -1.0, true)
 	if _phase > 0.0:
 		var points := PackedVector2Array([center])
 		for i in 33:
-			points.append(center + Vector2.from_angle(-PI / 2.0 + TAU * _phase * i / 32.0) * 20.0)
+			points.append(center + Vector2.from_angle(-PI / 2.0 + TAU * _phase * i / 32.0) * _phase_radius)
 		_phase_pie.draw_colored_polygon(points, Color("00ff00"))
 
 
@@ -221,12 +230,11 @@ func _shield(slot: String, tag: String, title: String) -> void:
 	var button := view.get_control(slot) as Button
 	if button.get_meta("country", "") != tag:
 		button.set_meta("country", tag)
-		var texture := _flags.get_flag(_directory, tag)
+		var texture := _flags.get_flag(_directory, tag, str(button.get_meta("eu4_sprite")))
 		if texture != null:
 			var style := StyleBoxTexture.new()
 			style.texture = texture
-			button.custom_minimum_size = texture.get_size()
-			button.size = texture.get_size()
+			ProvinceArt.apply_dynamic_sprite_size(button, texture)
 			for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 				button.add_theme_stylebox_override(state, style)
 		button.visible = texture != null

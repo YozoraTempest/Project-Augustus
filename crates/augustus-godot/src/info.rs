@@ -670,7 +670,7 @@ pub(crate) fn country_info(
     info.set("declare_war_reason", reason.as_str());
     info.set("declare_war_code", code);
     if let Some(player) = player {
-        let peace = world.state().check_peace_negotiation(player, tag, date);
+        let peace = world.state().check_peace_negotiation(player, tag);
         info.set("can_offer_peace", peace.is_ok());
         info.set(
             "peace_code",

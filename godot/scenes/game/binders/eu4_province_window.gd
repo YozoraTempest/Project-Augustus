@@ -19,9 +19,10 @@ const CONTENT := {
 	"progress_bar_window": "mutually_progress_frame mutually_progress mutually_progress_icon mutually_cancel",
 	"state_window": "states_view_bg state_name income_label income_value governing_capacity_label governing_capacity_value prosperity_progress_frame prosperity edict_overlay edict_icon current_edict view_edicts_button is_state concentrate_development centralize_state abandon_state core_all stateviews_listbox sort_state_core sort_state_devastation sort_state_province_name sort_state_shield sort_state_development sort_state_religion sort_state_province_culture sort_state_unrest sort_state_fort provinces_listbox",
 	"state_province_entry": "core_status name name_overlay owner development religion culture sp_unrest fort_level sp_devastation",
-	"building_progress_entry": "building required_development building_currentlybuilding building_canbuild",
+	"building_progress_entry": "building required_development building_progress building_currentlybuilding building_canbuild",
 	"foreign_province_window": "shield country_name demographics_header military_header trade_header miltech_icon miltech_value button_diploaction",
-	"buildings_window": "great_projects_window general_buildings_window province_values_window building_close_button select_building_large",
+	"buildings_window": "great_projects_window general_buildings_window province_values_window building_close_button select_building select_building_large",
+	"select_building": "background back_button window_title list1",
 	"select_building_large": "background back_button window_title list1",
 	"general_buildings_window": "provinceview_building_bg province_improvements_label",
 	"province_values_window": "province_values_label naval_forcelimit_icon naval_forcelimit_value land_forcelimit_icon land_forcelimit_value province_governing_cost_icon capacity_value build_allowed_icon build_allowed_value build_cost_modifier_icon build_cost_modifier build_time_modifier_icon build_time_modifier",
@@ -69,14 +70,28 @@ func open(root: String, runtime: UiRuntime) -> bool:
 	var document: Dictionary = loaded.document.duplicate()
 	var roots: Array = []
 	var has_panel := false
+	var positions := {}
 	for spec: Dictionary in document.roots:
 		if spec.name == "provinceview":
 			roots.append(_branch(spec))
 			has_panel = true
 		elif str(spec.source_type).to_lower() == "positiontype":
 			roots.append(spec)
+			positions[spec.name] = spec.layout.mode.position
 	if not has_panel:
 		return false
+	for panel: Dictionary in roots:
+		if panel.name != "provinceview": continue
+		for window: Dictionary in panel.children:
+			if window.name == "top_section_window" and positions.has("top_section_position_big"):
+				window.layout.mode.position = positions.top_section_position_big
+			elif window.name == "province_window" and positions.has("development_value_vertical_position_exploitable"):
+				var offset: Dictionary = positions.development_value_vertical_position_exploitable
+				for label: Dictionary in window.children:
+					if label.name not in ["tax_base_value", "prod_base_value", "mp_base_value"]: continue
+					var position: Dictionary = label.layout.mode.position
+					label.layout.mode.position = {"x": float(position.get("x", 0)) + float(offset.get("x", 0)),
+						"y": float(position.get("y", 0)) + float(offset.get("y", 0))}
 	document.roots = roots
 	var templates := {}
 	for key in ["great_project_entry", "building_progress_entry", "new_buildings_entry2", "state_province_entry", "pasha_state_view", "janissaries_state_view"]:
@@ -99,9 +114,6 @@ func open(root: String, runtime: UiRuntime) -> bool:
 	var pulse := religion_glow.create_tween().set_loops().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	pulse.tween_property(religion_glow, "self_modulate:a", 1.0, 0.85)
 	pulse.tween_property(religion_glow, "self_modulate:a", 0.2, 0.85)
-	view.get_control("top_section_window").position = ui.positions.get("top_section_position_big", Vector2(42, -68))
-	for key in ["tax_base_value", "prod_base_value", "mp_base_value"]:
-		view.get_control(key).position.y += ui.positions.get("development_value_vertical_position_exploitable", Vector2(0,59)).y
 	for key in ["provinceview_bg_large", "provinceview_foreign_bg_large", "provinceview_building_bg", "great_projects_window_bg", "states_view_bg"]:
 		view.get_control(key).mouse_filter = Control.MOUSE_FILTER_STOP
 	# 原脚本的示例数字不属于任何省份。尚无模拟数据的栏位用短横线。
@@ -115,21 +127,17 @@ func open(root: String, runtime: UiRuntime) -> bool:
 	_tooltip = Tooltip.new()
 	ui.get_parent().add_child(_tooltip)
 	_tooltip.setup(ui, directory, flags)
-	var meter := view.get_control("mutually_progress")
-	var strip := GameSession.assets.resolve_eu4_sprite(str(meter.get_meta("eu4_sprite")))
-	_core_progress = TextureProgressBar.new()
-	_core_progress.texture_under = ui.font_cache.texture_from_path(str(strip.get("absolute_path_2", "")))
-	_core_progress.texture_progress = ui.font_cache.texture_from_path(str(strip.get("absolute_path_1", "")))
+	_core_progress = Buildings.attach_progress(view.get_control("mutually_progress"), ui.font_cache)
 	_core_progress.max_value = 1000
-	_core_progress.nine_patch_stretch = true
-	_core_progress.size = Vector2(78, 9)
-	meter.add_child(_core_progress)
+	_core_progress.mouse_filter = Control.MOUSE_FILTER_PASS
 	view.set_sprite_frame("mutually_progress_icon", 2)
 	mounted = true
 	return true
 
 func _branch(spec: Dictionary) -> Dictionary:
 	var node := spec.duplicate()
+	node.layout = spec.layout.duplicate()
+	node.layout.mode = spec.layout.mode.duplicate()
 	var children: Array = []
 	var names: PackedStringArray = str(CONTENT.get(spec.name, "")).split(" ", false)
 	for child: Dictionary in spec.children:
@@ -141,25 +149,10 @@ func _branch(spec: Dictionary) -> Dictionary:
 	elif node.name == "building_canbuild":
 		# 原版把高亮声明为按钮；这里只绘制动效，不用按钮的按压和禁用着色。
 		node.kind = "icon"
-	elif node.name in ["great_projects_list", "provinces_listbox", "stateviews_listbox"]:
+	elif node.name in ["great_projects_list", "provinces_listbox", "stateviews_listbox", "list1"]:
 		node.kind = "list"
-	elif node.name == "list1":
-		node.kind = "container"
 	elif str(node.source_type).to_lower() == "checkboxtype" and str(node.name).begins_with("build_"):
 		node.kind = "button"
-	if node.kind == "text":
-		for field: Dictionary in node.extensions:
-			if str(field.key).to_lower() != "bordersize": continue
-			node.layout = node.layout.duplicate(true)
-			var mode: Dictionary = node.layout.mode
-			for axis: Dictionary in field.value.value:
-				if axis.key not in ["x", "y"] or not mode.position is Dictionary: continue
-				var inset := int(axis.value.value)
-				mode.position[axis.key] += inset
-				if axis.key == "x":
-					var dims: Dictionary = mode.size if mode.size is Dictionary else mode.max_size
-					if dims.has("x"): dims.x = maxi(1, int(dims.x) - 2 * inset)
-			break
 	if node.name == "queue_window":
 		for child: Dictionary in children:
 			if child.name in ["demographics_header", "military_header", "trade_header"]:
@@ -185,8 +178,6 @@ func connect_controls(close: Callable) -> void:
 	_buildings.open_requested.connect(_open_building_picker)
 	_buildings.close_requested.connect(close_building_picker)
 	_buildings.construction_failed.connect(construction_failed.emit)
-	# 建筑页签与右栏边框重叠，放在边框上方才能点中。
-	view.get_control("buildings_button").reparent(ui.focus)
 	_connect("close_button", close)
 	var tips := {
 		"close_button": "CLOSE", "building_close_button": "CLOSE", "build_landunit_button": "MACRO_LAND_UNITS_TAB",
@@ -250,8 +241,13 @@ func close_building_picker() -> bool:
 	return true
 
 func _apply_building_visibility() -> void:
-	var overview := not _state_open and not _buildings.picker_visible()
-	view.set_visible("buildings_window", overview and _buildings_open)
+	var picker_open := _buildings.picker_visible()
+	var overview := not _state_open and not picker_open
+	var overview_open := overview and _buildings_open
+	view.set_visible("buildings_window", not _state_open and (overview_open or picker_open))
+	for key in ["general_buildings_window", "province_values_window", "building_close_button"]:
+		view.set_visible(key, overview_open)
+	view.set_visible("great_projects_window", overview_open and not _current.get("great_projects", []).is_empty())
 	view.set_visible("buildings_button", overview and not _buildings_open)
 
 func _request_owner() -> void:
@@ -358,16 +354,14 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 		_button_image(view.get_control("shield"), flags.get_flag(directory, owner, "GFX_shield_medium"))
 	if occupied:
 		_button_image(view.get_control("occupied_by_shield"), flags.get_flag(directory, str(p.controller), "GFX_shield_small"))
-	var cores := view.get_control("cores_box") as HBoxContainer
-	for child in cores.get_children(): child.free()
-	cores.alignment = BoxContainer.ALIGNMENT_BEGIN
+	var badges: Array = []
 	for kind in ["cores", "claims"]:
 		for tag: String in p.get(kind, []):
-			var badge := TextureRect.new()
-			badge.texture = flags.get_flag(directory, tag, "GFX_shield_small" if kind == "cores" else "GFX_shield_small_claim")
-			badge.tooltip_text = str(GameSession.assets.localisation_source(tag))
-			badge.mouse_filter = Control.MOUSE_FILTER_PASS
-			cores.add_child(badge)
+			badges.append({"id": kind + ":" + tag, "tag": tag, "sprite": "GFX_shield_small" if kind == "cores" else "GFX_shield_small_claim"})
+	view.bind_overlapping("cores_box", badges, func(badge: TextureRect, item: Dictionary) -> void:
+		badge.texture = flags.get_flag(directory, item.tag, item.sprite)
+		badge.custom_minimum_size = badge.texture.get_size() if badge.texture != null else Vector2.ZERO
+		badge.tooltip_text = str(GameSession.assets.localisation_source(item.tag)))
 	var frame := int(p.trade_good_frame) if p.get("trade_good_frame") != null else 0
 	view.set_visible("resource_icon", frame > 0)
 	if frame > 0:
@@ -429,7 +423,6 @@ func _sites(sites: Array) -> void:
 	var list := view.get_control("great_projects_list") as ScrollContainer
 	var items := list.get_node("Items") as VBoxContainer
 	for child in items.get_children(): child.free()
-	view.set_visible("great_projects_window", not sites.is_empty())
 	if sites.is_empty(): return
 	for site: Dictionary in sites:
 		var row := ui.instance_template("great_project_entry", items)
@@ -455,8 +448,7 @@ func _button_image(button: Button, texture: Texture2D) -> void:
 		return
 	var style := StyleBoxTexture.new()
 	style.texture = texture
-	button.custom_minimum_size = texture.get_size()
-	button.size = texture.get_size()
+	Buildings.apply_dynamic_sprite_size(button, texture)
 	button.show()
 	for state in ["normal","hover","pressed","disabled","focus"]:
 		button.add_theme_stylebox_override(state, style)
@@ -584,12 +576,10 @@ func _draw_area() -> void:
 			var action := ui.instance_template(spec[1], actions)
 			action.custom_minimum_size.y = action.size.y
 			(view.get_control_in(action, spec[2]) as Button).disabled = true
-			for child in action.get_children():
-				if child is Control:
-					panels.custom_minimum_size.x = maxf(panels.custom_minimum_size.x, child.position.x + child.size.x)
 	panels.visible = actions.get_child_count() > 0
-	# 两个原版列表纵向相接；不能让透明列表盖住省份行或底部按钮。
-	list.size.y = panels.position.y - list.position.y
+	var list_size: Vector2 = list.get_meta("eu4_box")
+	# 动态州行动出现时才限制省份行，避免两个可滚动区域相互遮挡。
+	list.size = Vector2(list_size.x, minf(list_size.y, panels.position.y - list.position.y) if panels.visible else list_size.y)
 	var rows := _area_data.duplicate()
 	rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		var first: Variant = a.get(_sort_column)
@@ -621,10 +611,11 @@ func _draw_area() -> void:
 			for key in ["monthly_tax", "monthly_production"]:
 				if p.get(key) != null: income += float(p[key])
 	# 原版行模板宽度只写到中段，最后一列在模板右边；列表不能裁掉这些列。
+	var width := list.size.x
 	if items.get_child_count() > 0:
-		var last_column := view.get_control_in(items.get_child(0), "sp_devastation")
-		var scrollbar_width := list.get_v_scroll_bar().get_combined_minimum_size().x if rows.size() * items.get_child(0).size.y > list.size.y else 0.0
-		list.size.x = last_column.position.x + last_column.size.x + scrollbar_width
+		for column: Control in items.get_child(0).get_children():
+			width = maxf(width, column.position.x + column.size.x)
+	RenderingServer.canvas_item_set_custom_rect(list.get_canvas_item(), true, Rect2(Vector2.ZERO, Vector2(width, list.size.y)))
 	view.set_text("income_value", _decimal(income) + "¤" if not tag.is_empty() else "—")
 
 func _select_area_province(id: int) -> void:

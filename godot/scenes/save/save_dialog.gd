@@ -3,8 +3,10 @@ extends Window
 class_name GameSaveDialog
 
 signal file_selected(path: String)
+signal open_changed
 
 const SAVE_BROWSER := preload("res://scenes/save/save_browser.gd")
+const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 
 var file_mode := FileDialog.FILE_MODE_OPEN_FILE
 var compressed := true
@@ -19,6 +21,7 @@ var _selected_path := ""
 var _candidate_path := ""
 var _confirm: ConfirmationDialog
 var _notice: AcceptDialog
+var _local_picker: FileDialog
 
 
 func _ready() -> void:
@@ -42,6 +45,10 @@ func open_for_loading() -> String:
 	return _open(FileDialog.FILE_MODE_OPEN_FILE, "")
 
 
+func is_open() -> bool:
+	return _opened
+
+
 func _open(mode: FileDialog.FileMode, suggested_name: String) -> String:
 	if _opened:
 		return ""
@@ -50,17 +57,21 @@ func _open(mode: FileDialog.FileMode, suggested_name: String) -> String:
 	if _runtime != null:
 		_runtime.free()
 	_runtime = UiRuntime.new()
+	_runtime.responsive = true
 	add_child(_runtime)
 	var panel := "save" if saving else "load"
 	var path := "interface/ingame%smenu.gui" % panel
 	var loaded := GameSession.assets.load_ui_document(GameSession.game_directory, path)
-	if not loaded.ok:
-		return "无法读取存档菜单布局"
 	_confirm.title = GameSession.assets.localise_eu4("CONFIRMSAVETITLE")
 	_confirm.ok_button_text = GameSession.assets.localise_eu4("OK")
 	_confirm.cancel_button_text = GameSession.assets.localise_eu4("CANCEL")
 	_notice.title = GameSession.assets.localise_eu4("SAVEGAME_ERROR_WRITING" if saving else "SAVEGAME_ERROR_LOADING")
 	_notice.ok_button_text = _confirm.ok_button_text
+	if not loaded.ok:
+		return _open_local(saving, suggested_name)
+	var definition: Dictionary = loaded.document.templates.get("menu_" + panel, {})
+	if definition.is_empty():
+		return _open_local(saving, suggested_name)
 	GameSession.ui_font_cache.use_directory(GameSession.game_directory)
 	var document: Dictionary = loaded.document.duplicate()
 	document.coordinate_space = "baseline_1080"
@@ -69,7 +80,7 @@ func _open(mode: FileDialog.FileMode, suggested_name: String) -> String:
 	if _row_templates == null:
 		loaded = GameSession.assets.load_ui_document(GameSession.game_directory, "interface/frontend.gui")
 		if not loaded.ok:
-			return "无法读取存档列表布局"
+			return _open_local(saving, suggested_name)
 		document = loaded.document.duplicate()
 		document.roots = []
 		_row_templates = UiRuntime.new()
@@ -89,7 +100,10 @@ func _open(mode: FileDialog.FileMode, suggested_name: String) -> String:
 	var art := view.get_control("save_load_game_bg")
 	_filename = view.get_control("game_name") as LineEdit if saving else null
 	if saving:
-		_style_filename(art)
+		for child: Dictionary in definition.children:
+			if child.name == "game_name":
+				_style_filename(child.extensions)
+				break
 		_filename.text = suggested_name.get_basename() if suggested_name.ends_with(SAVE_BROWSER.EXTENSION) else suggested_name
 		_filename.text_changed.connect(func(_value: String) -> void: _update_action())
 		_filename.text_submitted.connect(func(_value: String) -> void: _submit())
@@ -104,18 +118,18 @@ func _open(mode: FileDialog.FileMode, suggested_name: String) -> String:
 	var error: String = _browser.open(not saving)
 	if not error.is_empty():
 		return error
-	_was_paused = get_tree().paused
-	_opened = true
-	get_tree().paused = true
+	_pause_processing()
 	var bounds := art.size
-	var available := get_tree().root.get_visible_rect().size - Vector2(20, 20)
-	var factor := minf(AppSettings.gui_scale, minf(available.x / bounds.x, available.y / bounds.y))
-	_runtime.focus.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	_runtime.focus.position = -art.position
-	_runtime.scale = Vector2.ONE * factor
+	var screen := get_tree().root.get_visible_rect().size
+	var factor := minf(AppSettings.gui_scale, minf(screen.x / bounds.x, screen.y / bounds.y))
+	_runtime.fit_window(screen, factor)
+	# 窗口宿主裁在背景边缘，弹出位置仍由原版锚点和背景偏移决定。
+	var art_origin := (_runtime.focus.position + art.position) * factor
+	_runtime.position = -art_origin
 	var popup_size := Vector2i((bounds * factor).ceil())
 	popup_centered(popup_size)
 	size = popup_size
+	position += Vector2i((art_origin - (screen - Vector2(popup_size)) * 0.5).round())
 	if _filename != null:
 		_filename.grab_focus()
 		_filename.caret_column = _filename.text.length()
@@ -124,15 +138,70 @@ func _open(mode: FileDialog.FileMode, suggested_name: String) -> String:
 	return ""
 
 
-func _style_filename(art: Control) -> void:
-	# 金框已经画在存档底图上；透明编辑区贴合金框。
+func _open_local(saving: bool, suggested_name: String) -> String:
+	_runtime.free()
+	_runtime = null
+	var directory := ProjectSettings.globalize_path(SAVE_BROWSER.SAVE_DIRECTORY)
+	var error := DirAccess.make_dir_recursive_absolute(directory)
+	if error != OK:
+		return "无法打开存档目录：" + error_string(error)
+	var picker := FileDialog.new()
+	_local_picker = picker
+	picker.name = "LocalSavePicker"
+	picker.access = FileDialog.ACCESS_FILESYSTEM
+	picker.file_mode = file_mode
+	picker.current_dir = directory
+	picker.root_subfolder = directory
+	picker.filters = PackedStringArray(["*.augustus"])
+	if saving:
+		picker.current_file = suggested_name if suggested_name.ends_with(SAVE_BROWSER.EXTENSION) else suggested_name + SAVE_BROWSER.EXTENSION
+	picker.process_mode = Node.PROCESS_MODE_ALWAYS
+	picker.transient = true
+	picker.exclusive = true
+	get_parent().add_child(picker)
+	_pause_processing()
+	picker.visibility_changed.connect(func() -> void:
+		if not picker.visible:
+			_restore_processing()
+			_local_picker = null
+			picker.queue_free())
+	picker.file_selected.connect(_select_local_file.bind(saving), CONNECT_DEFERRED)
+	picker.popup_centered_ratio(0.65)
+	return ""
+
+
+func _select_local_file(path: String, saving: bool) -> void:
+	var directory := DirAccess.open(path.get_base_dir())
+	if directory == null or directory.is_link(path.get_file()):
+		_show_notice("请选择普通存档文件。")
+		return
+	if not path.to_lower().ends_with(SAVE_BROWSER.EXTENSION):
+		_show_notice("存档文件名必须以 " + SAVE_BROWSER.EXTENSION + " 结尾。")
+		return
+	if not saving:
+		var info := GameSession.session.inspect_save(path)
+		if not str(info.get("error", "")).is_empty():
+			_show_notice(GameSession.assets.localise_eu4(info.get("error_key", "SAVEGAME_ERROR_LOADING")))
+			return
+	file_selected.emit(path)
+
+
+func _style_filename(extensions: Array) -> void:
+	# 金框画在底图上，只替换编辑框的样式。
 	var style := StyleBoxEmpty.new()
-	style.content_margin_left = 5
-	style.content_margin_right = 5
+	for field: Dictionary in extensions:
+		if str(field.key).to_lower() != "bordersize" or field.value.type != "object":
+			continue
+		for axis: Dictionary in field.value.value:
+			var width := float(axis.value.value)
+			if str(axis.key).to_lower() == "x":
+				style.content_margin_left = width
+				style.content_margin_right = width
+			else:
+				style.content_margin_top = width
+				style.content_margin_bottom = width
 	for state in ["normal", "read_only", "focus"]:
 		_filename.add_theme_stylebox_override(state, style)
-	_filename.position = art.position + Vector2(108, 378)
-	_filename.size = Vector2(282, 27)
 
 
 func _on_window_input(event: InputEvent) -> void:
@@ -176,8 +245,10 @@ func _submit() -> void:
 		return
 	if FileAccess.file_exists(path):
 		_candidate_path = path
-		_confirm.dialog_text = GameSession.assets.localise_eu4("CONFIRMSAVETEXT").replace("$NAME$", filename)
-		_confirm.popup_centered()
+		var message := GameSession.assets.localise_eu4("CONFIRMSAVETEXT").replace("$NAME$", filename)
+		if STOCK_DIALOG.open(self, _confirm.title, message, _finish.bind(path)) == null:
+			_confirm.dialog_text = message
+			_confirm.popup_centered()
 		return
 	_finish(path)
 
@@ -188,15 +259,26 @@ func _finish(path: String) -> void:
 
 
 func _show_notice(message: String) -> void:
-	_notice.dialog_text = message
-	_notice.popup_centered()
+	if STOCK_DIALOG.open(self if visible else get_parent(), _notice.title, message) == null:
+		_notice.dialog_text = message
+		_notice.popup_centered()
+
+
+func _pause_processing() -> void:
+	_was_paused = get_tree().paused
+	_opened = true
+	get_tree().paused = true
+	open_changed.emit()
 
 
 func _restore_processing() -> void:
 	if _opened:
-		get_tree().paused = _was_paused
 		_opened = false
+		get_tree().paused = _was_paused
+		open_changed.emit()
 
 
 func _exit_tree() -> void:
+	if is_instance_valid(_local_picker):
+		_local_picker.queue_free()
 	_restore_processing()

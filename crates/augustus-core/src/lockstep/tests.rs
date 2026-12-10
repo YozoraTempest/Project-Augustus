@@ -254,11 +254,11 @@ fn rules_are_revalidated_in_sealed_order_and_invalid_frames_do_not_commit() {
     );
     assert_eq!(host.sequence(1), Some(2));
     let mut forged = sealed.clone();
-    forged.controls.push(Control::Speed(3));
+    forged.controls.push(Control::Speed(8));
     replica.insert(forged).unwrap();
     assert!(matches!(
         replica.apply_next(&mut copy, &mut copy_sim, &mut events),
-        Err(FrameError::Speed(3))
+        Err(FrameError::Speed(8))
     ));
     assert_eq!((replica.last_frame(), replica.sequence(1)), (0, Some(0)));
     assert!(copy.province(1).unwrap().construction.is_none());
@@ -279,8 +279,8 @@ fn insult_commands_replay_and_survive_checkpoint_roundtrip() {
     let mut sim = Simulation::new(date);
     let mut host = Host::new(&mut live, GENERATION, roster(), false, 2).unwrap();
     let mut checkpoint = host.checkpoint(&live, &sim).unwrap();
-    assert_eq!(checkpoint.protocol, 3);
-    checkpoint.protocol = 2;
+    assert_eq!(checkpoint.protocol, PROTOCOL_VERSION);
+    checkpoint.protocol = PROTOCOL_VERSION - 1;
     assert!(matches!(
         checkpoint.restore(&content, 2),
         Err(FrameError::Checkpoint)
@@ -462,7 +462,7 @@ fn checkpoint_replay_buffers_missing_frames_without_reexecuting_duplicates() {
         .seal(
             &mut live,
             &mut sim,
-            vec![Control::Speed(8)],
+            vec![Control::Speed(5)],
             true,
             &mut events,
         )

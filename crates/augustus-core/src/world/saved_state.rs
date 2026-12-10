@@ -221,6 +221,7 @@ impl World {
             (*self.monument_garrison_permille).clone(),
         )?;
         restored.province_regions = self.province_regions.clone();
+        restored.diplomat_travel = self.diplomat_travel.clone();
         restored.visibility = self.visibility.opening_data();
         restored.politics_rules = self.politics_rules.clone();
         restored.economy_rules = self.economy_rules.clone();

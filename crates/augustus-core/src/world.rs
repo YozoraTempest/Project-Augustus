@@ -106,6 +106,7 @@ pub struct World {
     military: MilitaryState,
     war_state: WarState,
     pub(crate) diplomacy: Shared<crate::DiplomacyState>,
+    diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
     // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.
     yesman: bool,
     // Debug-only runtime toggle for peace AI diagnostics. It is not serialized.
@@ -334,6 +335,7 @@ impl World {
             military: MilitaryState::default(),
             war_state: WarState::default(),
             diplomacy: Shared::default(),
+            diplomat_travel: None,
             yesman: false,
             ai_trace_enabled: false,
             land_routes: land_routes.into(),

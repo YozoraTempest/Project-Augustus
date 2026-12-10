@@ -1050,7 +1050,7 @@ fn diplomacy_peace(
     if query.summary_only {
         let status = war
             .ok_or_else(|| augustus_core::TreatyError::from(augustus_core::PeaceError::NotAtWar))
-            .and_then(|war| world.check_peace_negotiation_in_war(war.id(), offerer, target, date));
+            .and_then(|war| world.check_peace_dispatch_in_war(war.id(), offerer, target, date));
         return Fields::from([
             ("target", Value::from(target)),
             ("war_id", war.map_or(Value::Nil, |war| number(war.id()))),
@@ -1828,7 +1828,7 @@ pub(crate) mod tests {
             player: Some("AAA"),
             date: date(),
             paused: false,
-            speed: 8,
+            speed: 5,
             started: true,
             manual_advance_revision: None,
             province_name: &|id| {
@@ -1975,6 +1975,114 @@ pub(crate) mod tests {
         );
         assert!(!summary.contains_key("provinces"));
         assert!(!summary.contains_key("white_peace_accepted"));
+    }
+
+    #[test]
+    #[ignore = "需要本机 EU4 目录，设置 AUGUSTUS_EU4_DIR"]
+    fn declaration_diplomat_returns_and_refreshes_open_subscriptions() {
+        use augustus_core::{CasusBelli, DiplomatTask, WarSide};
+        use augustus_eu4::world::OpeningWorld;
+
+        let mut opening = OpeningWorld::load(std::env::var("AUGUSTUS_EU4_DIR").unwrap()).unwrap();
+        let day = opening.start_date();
+        let world = opening.state_mut();
+        let quote = world
+            .quote_declaration("FRA", "BUR", Some(CasusBelli::NoCb), &["PRO".into()], day)
+            .unwrap();
+        assert_eq!(
+            world.diplomacy().diplomat_pool("FRA").tasks(),
+            &[DiplomatTask::Idle, DiplomatTask::Idle]
+        );
+        world
+            .execute(
+                Command::DeclareWarQuoted {
+                    attacker: "FRA".into(),
+                    defender: "BUR".into(),
+                    cb: CasusBelli::NoCb,
+                    call_allies: vec!["PRO".into()],
+                    expected: quote.cost,
+                },
+                day,
+            )
+            .unwrap();
+        let war_id = world.war_between("FRA", "BUR").unwrap().id();
+        assert_eq!(
+            world.war(war_id).unwrap().side_of("PRO"),
+            Some(WarSide::Attacker)
+        );
+        let pool = world.diplomacy().diplomat_pool("FRA");
+        let [DiplomatTask::Returning { arrives_on }, DiplomatTask::Idle] = pool.tasks() else {
+            panic!(
+                "expected exactly one returning diplomat, got {:?}",
+                pool.tasks()
+            );
+        };
+        let days = (1..=100)
+            .find(|&offset| day.checked_add_days(offset) == Some(*arrives_on))
+            .unwrap();
+        assert!(days < 15);
+        eprintln!(
+            "FRA → BUR: two free before the quote, one after declaring with PRO, home {arrives_on} ({days} days)"
+        );
+
+        world
+            .execute(
+                Command::SendImproveRelations {
+                    actor: "FRA".into(),
+                    target: "POR".into(),
+                },
+                day,
+            )
+            .unwrap();
+        assert_eq!(
+            world.check_peace_negotiation_in_war(war_id, "FRA", "BUR"),
+            Ok(())
+        );
+        let mut engine = UiSubscriptionEngine::default();
+        for (id, scope, kind) in [
+            ("topbar", SliceScope::Player, SliceKind::DiplomacyCountry),
+            (
+                "peace",
+                SliceScope::Country("BUR".into()),
+                SliceKind::DiplomacyPeace,
+            ),
+        ] {
+            assert!(engine.subscribe_slice(
+                id.into(),
+                scope,
+                kind,
+                RefreshPolicy::Immediate,
+                VirtualQuery {
+                    summary_only: true,
+                    war_id: Some(war_id),
+                    ..Default::default()
+                }
+            ));
+        }
+        let publish = |world: &mut World, engine: &mut UiSubscriptionEngine, date, since, frame| {
+            let changes = world.take_change_log();
+            let view = View {
+                player: Some("FRA"),
+                date,
+                ..view(world)
+            };
+            engine.observe(&view, changes);
+            engine.poll_ui_patches(&view, since, frame, frame).unwrap()
+        };
+        let before = publish(world, &mut engine, day, None, 1);
+        assert_eq!(before.patches["topbar"]["diplomats_available"], number(0));
+        assert_eq!(before.patches["peace"]["can_send"], Value::Bool(false));
+        let mut sim = Simulation::new(day);
+        assert_eq!(sim.advance_days(world, days, Some("FRA")).days, days);
+        let after = publish(
+            world,
+            &mut engine,
+            sim.clock().date(),
+            Some(before.revision),
+            2,
+        );
+        assert_eq!(after.patches["topbar"]["diplomats_available"], number(1));
+        assert_eq!(after.patches["peace"]["can_send"], Value::Bool(true));
     }
 
     #[test]

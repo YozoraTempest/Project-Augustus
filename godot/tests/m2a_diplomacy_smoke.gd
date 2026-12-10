@@ -4,7 +4,10 @@ extends RefCounted
 const WORLD := "res://tests/fixtures/m15_world"
 const DIPLOMACY := preload("res://scenes/game/binders/eu4_diplomacy_page.gd")
 const COURT := preload("res://scenes/game/binders/eu4_court_view.gd")
+const WAR := preload("res://scenes/game/declare_war_dialog.gd")
 const PEACE := preload("res://scenes/game/peace_dialog.gd")
+const WAR_OVERVIEW := preload("res://scenes/game/binders/eu4_war_overview.gd")
+const LAYOUT := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 
 var _failures: Array[String] = []
 
@@ -104,6 +107,25 @@ func _check_native(tree: SceneTree, session: AugustusSession, directory: String)
 		_expect(not peace.open_for_country(session, "FRA").is_empty() and not peace.visible,
 			"native peace sheet stays closed when no treaty can be negotiated")
 	peace.free()
+
+	var dock := Control.new()
+	var overview := WAR_OVERVIEW.new()
+	tree.root.add_child(dock)
+	tree.root.add_child(overview)
+	overview.setup(directory, session, dock)
+	if overview._view != null:
+		overview.layout_hud(Vector2(1280, 720), 1.0, 900)
+		var force := overview._view.get_control("ourinf") as RichTextLabel
+		var counter := overview._view.get_control("ticking_war_score") as TextureRect
+		_expect(force.position.is_equal_approx(Vector2(110, 349)) and force.size.x == 30.0
+			and force.horizontal_alignment == HORIZONTAL_ALIGNMENT_RIGHT,
+			"war overview preserves the authored force column and alignment")
+		_expect(counter.texture != null and counter.position.is_equal_approx(Vector2(685, 422)),
+			"war overview gets its ticking score art from the declared .gfx sprite")
+	else:
+		_expect(false, "installed EU4 war overview mounts")
+	overview.free()
+	dock.free()
 	_expect(Node.get_orphan_node_ids().size() == orphans, "native diplomacy and peace leave zero orphan nodes")
 
 
@@ -124,16 +146,327 @@ func _check_foreign_actions(tree: SceneTree, session: AugustusSession, directory
 			var claims: Array = session.get_country_diplomacy("ENG", true).get("claim_targets", [])
 			_expect(claims.size() == 2, "the two English provinces both adjoin France")
 			var previous_size := tree.root.size
+			await _check_native_resize(tree, session, directory)
 			var heights: Array[float] = []
 			for extent: Vector2i in [Vector2i(1280, 720), Vector2i(1920, 1080)]:
 				tree.root.size = extent
 				await tree.process_frame
 				heights.append(await _check_action_page(tree, session, directory, claims, extent.y == 1080))
 			_expect(heights[0] > 0.0 and heights[1] > heights[0], "large native diplomacy layout exposes more list space")
+			await _check_modified_layout(tree, directory)
+			session.return_to_opening()
+			await _check_war_shields(tree, session, directory, world)
 			tree.root.size = previous_size
 		session.return_to_opening()
 	session.set_debug_enabled(debug_was_enabled)
 	_remove_fixture(world)
+
+
+func _check_native_resize(tree: SceneTree, session: AugustusSession, directory: String) -> void:
+	var compact := Vector2i(1280, 620)
+	var tall := Vector2i(1920, 1080)
+	tree.root.size = compact
+	await tree.process_frame
+	var court := COURT.new()
+	var diplomacy := DIPLOMACY.new()
+	var declaration := WAR.new()
+	declaration.hide()
+	court.add_child(declaration)
+	tree.root.add_child(court)
+	court.setup(directory, diplomacy, declaration)
+	_expect(court.available and diplomacy.available and declaration.available, "native country and declare war pages mount")
+	if not (court.available and diplomacy.available and declaration.available):
+		court.free()
+		return
+	court.open_page("court")
+	_expect(court._ui.position.x < 0.0, "opening Court starts its native slide")
+	var advisors := court._view.get_control("abilities_listbox")
+	for kind: String in COURT.POWERS:
+		var row := court._view.get_control("advisor_" + kind)
+		_expect(advisors.is_ancestor_of(row) and row.is_ancestor_of(court._meters[kind]),
+			"Court advisor and power meter retain their list and artwork parents")
+	await tree.create_timer(0.35).timeout
+	court.open_page("economy")
+	var economy: Control = court._pages.economy
+	var motion: Control = economy.motion_definition()
+	court.set_shown(false)
+	_expect(motion != null and motion.has_meta("ui_window_motion") and court._ui.visible and not court.is_shown(),
+		"economy uses native slide-out before the country page hides")
+	await tree.create_timer(0.35).timeout
+	court.open_page("diplomacy", "ENG")
+	var entrance: Dictionary = court._ui.get_meta(UiRuntime.WINDOW_MOTION.ACTIVE, {})
+	if not entrance.is_empty():
+		await (entrance.tween as Tween).finished
+	var home := diplomacy.view.get_control("button_view_player_country")
+	var relations := diplomacy.view.get_control("diplomatic_listbox")
+	var compact_home := home.position
+	var compact_relations := relations.size
+	var peace := PEACE.new()
+	peace.hide()
+	tree.root.add_child(peace)
+	peace.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	peace.setup(directory)
+	await tree.process_frame
+	_check_peace_bars(peace)
+	var compact_peace_origin := _peace_anchor(peace)
+	tree.root.size = tall
+	await tree.process_frame
+	_expect(home.position.x > compact_home.x and relations.size.y > compact_relations.y,
+		"resizing open diplomacy applies both its authored home-button position and its longer list band")
+	_expect(peace.available and compact_peace_origin.is_equal_approx(_peace_anchor(peace)),
+		"peace keeps its native lower-left anchor across viewport heights")
+	_check_peace_bars(peace)
+	peace.free()
+	tree.root.size = compact
+	await tree.process_frame
+	_expect(home.position.is_equal_approx(compact_home) and relations.size.is_equal_approx(compact_relations),
+		"resizing diplomacy back restores its compact geometry")
+	var error: String = court.open_war_sheet(session, "ENG")
+	_expect(error.is_empty(), "the native declare war preview opens: %s" % error)
+	if error.is_empty():
+		var goals := declaration._view.get_control("war_goals")
+		var background := declaration._view.get_control("Background") as TextureRect
+		var compact_goals := goals.get_rect()
+		var compact_art := background.texture
+		_check_declaration_bar(declaration, Vector2(compact))
+		for height: int in [compact.y, 780, 880, 900, 1060, tall.y]:
+			tree.root.size = Vector2i(tall.x, height)
+			await tree.process_frame
+			var header := diplomacy.view.get_control("domesticpanel_bg_top")
+			var backing := diplomacy.view.get_control("domesticpanel_bg_bottom")
+			var relative := header.get_global_transform().affine_inverse() * background.global_position
+			var seam := declaration._seam
+			var backing_strip := seam.texture as AtlasTexture
+			_expect(relative.is_equal_approx(Vector2(background.position.x - header.position.x, 0))
+				and not backing.is_visible_in_tree() and declaration.get_index() > diplomacy.get_index()
+				and not diplomacy.view.get_control("diploaction_list").is_visible_in_tree(),
+				"declare war replaces the diplomacy body and keeps its authored horizontal inset at height %d" % height)
+			_expect(seam.is_visible_in_tree() and backing_strip != null and backing_strip.atlas == backing.texture
+				and is_equal_approx(seam.global_position.y, header.get_global_rect().end.y)
+				and seam.get_global_rect().end.y <= declaration._view.get_control("Title").global_position.y
+				and declaration.get_index() < court._view.get_control("countryview").get_index(),
+				"declare war backs only the join below the header; the country tabs remain above it at height %d" % height)
+			if height == 780:
+				_check_subpage_map(tree, court, background, seam)
+		tree.root.size = tall
+		await tree.process_frame
+		var source := LAYOUT.child(declaration._document.templates[WAR.SHEET], "war_goals")
+		var extent := LAYOUT.point(UiBuilder.resolve_node_for_resolution(source, Vector2(tall)).layout.mode.size)
+		_expect(background.texture != compact_art and goals.size.is_equal_approx(extent),
+			"large declare war uses both the taller art and the exact authored goal-list extent")
+		_check_declaration_bar(declaration, Vector2(tall))
+		tree.root.size = compact
+		await tree.process_frame
+		_expect(background.texture == compact_art and goals.get_rect().is_equal_approx(compact_goals),
+			"resizing declare war back restores the compact art and goal list")
+		declaration._choose("no_cb", 0)
+		var revision := session.get_world_revision()
+		(declaration._view.get_control("AgreeButton") as Button).pressed.emit()
+		_expect(declaration._confirmation.visible, "declare war with stability cost opens the stock confirmation")
+		if declaration._confirmation.visible:
+			await tree.process_frame
+			var view: UiView = declaration._confirm_runtime.view
+			var confirm := view.get_control("AgreeButton") as Button
+			var bounds := Rect2(Vector2.ZERO, Vector2(declaration._confirmation.size))
+			_expect(confirm.position.is_equal_approx(Vector2(274, 270))
+				and bounds.encloses(confirm.get_global_rect()),
+				"second confirmation keeps its authored button position and clickable area inside the modal: local %s, global %s in %s, embedded = %s" % [confirm.position, confirm.get_global_rect(), bounds, tree.root.gui_embed_subwindows])
+			var cancel := view.get_control("DeclineButton")
+			var p := cancel.get_global_rect().get_center()
+			if declaration._confirmation.is_embedded():
+				_click_at(tree.root, Vector2(declaration._confirmation.position) + p)
+			else:
+				_click_at(declaration._confirmation, p)
+			_expect(not declaration._confirmation.visible and session.get_world_revision() == revision,
+				"the stock confirmation's Cancel still dismisses without sending a declaration")
+		var closed := [false]
+		court.close_requested.connect(func() -> void: closed[0] = true)
+		_click_at(tree.root, diplomacy.view.get_control("close_button").get_global_rect().get_center())
+		_expect(closed[0], "the transparent top of the declaration leaves the diplomacy close button clickable")
+		var decline := declaration._view.get_control("DeclineButton")
+		tree.root.size = Vector2i(1280, 780)
+		await tree.process_frame
+		_click_at(tree.root, decline.get_global_rect().get_center())
+		_expect(diplomacy.view.get_control("diploaction_list").is_visible_in_tree()
+			and diplomacy.view.get_control("domesticpanel_bg_bottom").is_visible_in_tree(),
+			"cancelling the declaration restores the diplomatic actions and full art")
+		_expect(court.open_war_sheet(session, "ENG").is_empty() and court.close_war_sheet()
+			and diplomacy.view.get_control("domesticpanel_bg_bottom").is_visible_in_tree(),
+			"the Escape handler closes the declaration and restores diplomacy")
+		_expect(court.open_war_sheet(session, "ENG").is_empty(), "declaration can reopen after Escape")
+		var economy_tab := court._view.get_control("tab_economy")
+		_click_at(tree.root, economy_tab.get_global_rect().get_center())
+		_expect(court.active_page == "economy" and not declaration.visible, "the country tab closes the declaration")
+		court.open_page("diplomacy", "ENG")
+		_expect(diplomacy.view.get_control("diploaction_list").is_visible_in_tree()
+			and diplomacy.view.get_control("domesticpanel_bg_bottom").is_visible_in_tree(),
+			"switching back from another country tab restores standard diplomacy")
+	court.free()
+
+
+func _check_declaration_bar(declaration: Control, resolution: Vector2) -> void:
+	for key: String in ["allies", "enemies"]:
+		var list := declaration._view.get_control(key) as ScrollContainer
+		var source := LAYOUT.child(declaration._document.templates[WAR.SHEET], key)
+		var spec := UiBuilder.resolve_node_for_resolution(source, resolution)
+		var edge := LAYOUT.shown(spec).x + LAYOUT.point(spec.layout.mode.size).x
+		_expect(list.get_v_scroll_bar().get_parent() == list.get_parent()
+			and is_equal_approx(list.get_v_scroll_bar().position.x, edge),
+			"declare-war %s bar stays at the declared right edge despite the flags to its left: %s versus %s, parent %s, script %s, source_type %s" % [key, list.get_v_scroll_bar().position, edge, list.get_v_scroll_bar().get_parent(), list.get_script(), source.source_type])
+
+
+func _check_peace_bars(peace: Control) -> void:
+	if not peace.available:
+		return
+	for pair: Array in [["affected_allies", Vector2(-70, 0)], ["affected_enemies", Vector2(-15, 0)]]:
+		var list := peace._view.get_control(pair[0]) as ScrollContainer
+		var bar := list.get_v_scroll_bar()
+		_expect(bar.get_parent() == list.get_parent()
+			and bar.position.is_equal_approx(list.position + Vector2(list.size.x, 0) + pair[1]),
+			"peace participant list %s applies the authored offset to its bar: %s versus %s, parent %s, script %s" % [pair[0], bar.position, list.position + Vector2(list.size.x, 0) + pair[1], bar.get_parent(), list.get_script()])
+
+
+func _peace_anchor(peace: Control) -> Vector2:
+	if not peace.available:
+		return Vector2.INF
+	var transform: Transform2D = peace._view.get_control(PEACE.SHEET).get_global_transform()
+	return (transform.origin - Vector2(0.0, peace.size.y)) / transform.get_scale()
+
+
+func _check_modified_layout(tree: SceneTree, directory: String) -> void:
+	var fixture := ProjectSettings.globalize_path("res://../target/tmp/m2a-diplo-layout-%d" % OS.get_process_id())
+	DirAccess.make_dir_recursive_absolute(fixture.path_join("interface"))
+	var original := FileAccess.get_file_as_string(directory.path_join(PEACE.GUI))
+	var old_position := "position = { x = 472 y = 4 }"
+	var moved_position := "position = { x = 394 y = 36 }"
+	var modified := original.replace(old_position, moved_position)
+	_expect(not original.is_empty() and modified != original, "peace regression fixture changes the authored cancel location")
+	if modified != original:
+		DirAccess.make_dir_recursive_absolute(fixture.path_join("gfx"))
+		var gfx := FileAccess.open(fixture.path_join("interface/moved_peace.gfx"), FileAccess.WRITE)
+		gfx.store_line("spriteTypes = {")
+		for sprite: String in ["GFX_peace_demand_bg", "GFX_peace_offer_bg", "GFX_closebutton2"]:
+			var source: String = GameSession.assets.resolve_eu4_sprite(sprite).absolute_path
+			var art := "gfx/" + source.get_file()
+			DirAccess.copy_absolute(source, fixture.path_join(art))
+			gfx.store_line('spriteType = { name = "%s" texturefile = "%s" }' % [sprite, art])
+		gfx.store_line("}")
+		gfx.close()
+		var file := FileAccess.open(fixture.path_join(PEACE.GUI), FileAccess.WRITE)
+		file.store_string(modified)
+		file.close()
+		var peace := PEACE.new()
+		tree.root.add_child(peace)
+		peace.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		peace.setup(fixture)
+		var control := peace._view.get_control("cancel") as Button
+		_expect(peace.available and control.position.is_equal_approx(Vector2(394, 36)),
+			"changed peace .gui position moves the displayed cancel button")
+		var received: Array[bool] = [false]
+		peace.close_requested.connect(func() -> void: received[0] = true)
+		await tree.process_frame
+		var old_center := control.get_global_rect().get_center() + Vector2(78, -32) * control.get_global_transform().get_scale()
+		_click_at(tree.root, old_center)
+		_expect(not received[0], "peace cancel hitbox no longer activates at its old authored position")
+		_click_at(tree.root, control.get_global_rect().get_center())
+		_expect(received[0], "mouse input hits the cancel button at its moved position")
+		peace.free()
+	GameSession.assets.load_ui_document(directory, PEACE.GUI)
+	_remove_fixture(fixture)
+
+
+func _check_war_shields(tree: SceneTree, session: AugustusSession, directory: String, world: String) -> void:
+	var error := session.load_opening(world)
+	if error.is_empty():
+		error = session.start_game("FRA")
+	_expect(error.is_empty(), "war shield fixture starts: %s" % error)
+	if not error.is_empty():
+		return
+	var declaration := session.dispatch_command("declare_war", {"defender": "ENG"})
+	var wars := session.get_player_wars()
+	_expect(declaration.ok and wars.size() == 1, "fixture has one visible war shield: %s" % declaration)
+	if wars.size() != 1:
+		return
+	tree.root.size = Vector2i(1280, 720)
+	var dock := Control.new()
+	dock.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tree.root.add_child(dock)
+	var overview := WAR_OVERVIEW.new()
+	tree.root.add_child(overview)
+	overview.setup(directory, session, dock)
+	overview.layout_hud(Vector2(tree.root.size), 1.0, 920)
+	await tree.process_frame
+	var id: int = wars[0].id
+	var row: Control = overview._shields[id]
+	var frame := overview._hud.view.get_control_in(row, "button_war_overview_item") as Button
+	var flag := overview._hud.view.get_control_in(row, "waroverview_icon") as TextureRect
+	var badge := overview._hud.view.get_control_in(row, "war_enthusiasm_icon") as TextureRect
+	var score := overview._hud.view.get_control_in(row, "progress") as RichTextLabel
+	var style := frame.get_theme_stylebox("normal") as StyleBoxTexture
+	_expect(row.get_parent().get_meta("eu4_name", "") == WAR_OVERVIEW.SHIELD_LIST
+		and row.get_parent().get_parent().get_meta("eu4_name", "") == WAR_OVERVIEW.SHIELD_WINDOW
+		and row.get_global_rect().position.is_equal_approx(Vector2(660, 655)),
+		"war shield sits in the right-aligned native menubar list at the closed log endpoint")
+	_expect(style != null and style.texture != null and frame.size == style.texture.get_size() and frame.position == Vector2(-3, -15)
+		and flag.texture != null and flag.size == flag.texture.get_size() and flag.position == Vector2(-1, -14)
+		and badge.texture != null and badge.size == badge.texture.get_size() and badge.position == Vector2(40, 20)
+		and score.get_parsed_text() == "0%" and score.position == Vector2(1, 42)
+		and score.horizontal_alignment == HORIZONTAL_ALIGNMENT_CENTER,
+		"stock shield art, frame, score and medal use their native slots")
+	var old_center := frame.get_global_rect().get_center()
+	overview.free()
+	dock.free()
+
+	var fixture := ProjectSettings.globalize_path("res://../target/tmp/m2a-war-dock-%d" % OS.get_process_id())
+	DirAccess.make_dir_recursive_absolute(fixture.path_join("interface"))
+	var original := FileAccess.get_file_as_string(directory.path_join(WAR_OVERVIEW.MENUBAR))
+	var list := original.find('name = "WarOverviewButtonList"')
+	var position := "position = { x = -20 y = 0 }"
+	var start := original.find(position, list) if list >= 0 else -1
+	_expect(start >= 0, "fixture locates the authored war shield list position")
+	if start >= 0:
+		var file := FileAccess.open(fixture.path_join(WAR_OVERVIEW.MENUBAR), FileAccess.WRITE)
+		file.store_string(original.substr(0, start) + "position = { x = 70 y = 0 }" + original.substr(start + position.length()))
+		file.close()
+		DirAccess.copy_absolute(directory.path_join(WAR_OVERVIEW.OVERVIEW), fixture.path_join(WAR_OVERVIEW.OVERVIEW))
+		var art: String = GameSession.assets.resolve_eu4_sprite("GFX_button_war_overview").absolute_path
+		DirAccess.copy_absolute(art, fixture.path_join("war_button.dds"))
+		file = FileAccess.open(fixture.path_join("interface/war_button.gfx"), FileAccess.WRITE)
+		file.store_line('spriteTypes = { spriteType = { name = "GFX_button_war_overview" texturefile = "war_button.dds" } }')
+		file.close()
+		dock = Control.new()
+		dock.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tree.root.add_child(dock)
+		overview = WAR_OVERVIEW.new()
+		tree.root.add_child(overview)
+		overview.setup(fixture, session, dock)
+		overview.layout_hud(Vector2(tree.root.size), 1.0, 920)
+		await tree.process_frame
+		row = overview._shields[id]
+		frame = overview._hud.view.get_control_in(row, "button_war_overview_item") as Button
+		var moved_center := frame.get_global_rect().get_center()
+		_expect(moved_center.is_equal_approx(old_center + Vector2(90, 0)),
+			"edited menubar list declaration moves the displayed war button and its hit rectangle")
+		_click_at(tree.root, old_center)
+		_expect(not overview.visible, "war button no longer accepts clicks at its old position")
+		score = overview._hud.view.get_control_in(row, "progress") as RichTextLabel
+		var score_point := score.get_global_rect().position + Vector2(score.size.x, score.get_content_height()) * 0.5
+		_click_at(tree.root, score_point)
+		_expect(overview.visible and overview.selected_id == id, "clicking the moved war score opens the matching war overview")
+		overview.free()
+		dock.free()
+		GameSession.assets.load_ui_document(directory, WAR_OVERVIEW.MENUBAR)
+		_remove_fixture(fixture)
+
+
+func _click_at(viewport: Viewport, point: Vector2) -> void:
+	for down: bool in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = down
+		event.position = point
+		event.global_position = point
+		viewport.push_input(event, true)
 
 
 func _check_action_page(tree: SceneTree, session: AugustusSession, directory: String, claims: Array, submit: bool) -> float:
@@ -166,6 +499,7 @@ func _check_action_page(tree: SceneTree, session: AugustusSession, directory: St
 	_expect(list != null and background != null and background.get_global_rect().encloses(list.get_global_rect()),
 		"native diplomatic actions fit their layout band")
 	var height := list.size.y if list != null else 0.0
+	await _check_opinion_click(tree, diplomacy)
 	if list != null and claims.size() == 2:
 		var receipts: Array = []
 		var record := func(_id: int, result: Dictionary) -> void: receipts.append(result)
@@ -211,8 +545,13 @@ func _check_action_page(tree: SceneTree, session: AugustusSession, directory: St
 					return part.kind == "push_color"), "acceptance text uses its native white font, without green or red colouring")
 			await tree.create_timer(0.1).timeout
 			_expect(session.get_world_revision() == alliance_before and receipts.is_empty(), "opening an alliance does not submit a command")
-			_press_named(alliance_sheet, "DeclineButton")
-			diplomacy.close_action_sheet()
+			if submit:
+				_expect(court.close_war_sheet(), "the Escape handler closes an alliance subpage")
+			else:
+				var cancel := _visible_control(alliance_sheet, "DeclineButton")
+				_click_at(tree.root, cancel.get_global_rect().get_center())
+			_expect(not diplomacy._action_sheet.visible and list.is_visible_in_tree() and background.is_visible_in_tree(),
+				"closing the alliance subpage restores the diplomatic actions and full art")
 		await tree.process_frame
 		await _check_alliance_rows(tree, list, session, diplomacy)
 		receipts.clear()
@@ -237,13 +576,43 @@ func _check_action_page(tree: SceneTree, session: AugustusSession, directory: St
 		GameSession._runtime_replied.disconnect(record)
 		await _check_special_rows(tree, court, diplomacy)
 	if close != null:
-		(close as BaseButton).pressed.emit()
+		var alliance := _action_buttons(list, "ALLIANCETITLE")
+		if alliance.size() == 1 and not alliance[0].disabled:
+			alliance[0].pressed.emit()
+		_click_at(tree.root, close.get_global_rect().get_center())
 		await tree.create_timer(0.35).timeout
-		_expect(not court.is_shown() and not court.is_visible_in_tree(), "the shared close button closes the country window")
+		_expect(not court.is_shown() and not court.is_visible_in_tree() and not diplomacy._action_sheet.visible,
+			"the shared close button closes the country window and its subpage")
 	court.free()
 	await tree.process_frame
 	_expect(Node.get_orphan_node_ids().size() == orphans, "native action dialogs leave zero orphan nodes")
 	return height
+
+
+func _check_opinion_click(tree: SceneTree, diplomacy: Control) -> void:
+	var home: Control = diplomacy.view.get_control("button_view_player_country")
+	_click_at(tree.root, home.get_global_rect().get_center())
+	_expect(diplomacy.tag == "FRA" and diplomacy._subtab == 1,
+		"mouse input at the responsive home button opens the player's opinion list")
+	await tree.process_frame
+	var opinions: Control = diplomacy.view.get_control("diploopinion_list")
+	var buttons := _named_buttons(opinions, "button_diploaction")
+	_expect(buttons.size() >= 2, "foreign fixture populates at least two virtual opinion rows")
+	if buttons.size() >= 2:
+		var pitch: float = buttons[1].get_parent().position.y - buttons[0].get_parent().position.y
+		var row := diplomacy.runtime.top_level_template("countryactionentry") as Control
+		var items := opinions.get_node("Items")
+		_expect(items.has_meta("ui_list_spacing") and is_equal_approx(pitch, row.size.y + items.get_meta("ui_list_spacing", 0.0)),
+			"virtual opinion rows use the list's authored spacing")
+		for button: BaseButton in buttons:
+			if button.get_parent().get_meta("opinion_tag") == "ENG":
+				_click_at(tree.root, button.get_global_rect().get_center())
+				break
+	_expect(diplomacy.tag == "ENG" and diplomacy._subtab == 0,
+		"mouse input on the opinion row opens the matching foreign country's actions")
+	diplomacy.present("ENG")
+	await tree.process_frame
+	await tree.process_frame
 
 
 func _check_chrome(tree: SceneTree, court: Control, header: Control, title: Control, close: Control) -> void:
@@ -277,18 +646,41 @@ func _check_action_chrome(tree: SceneTree, court: Control, sheet: Control, heade
 	_expect(body != null and agree != null, "action sheet retains its native body and confirm button")
 	if body == null or agree == null or header == null:
 		return
-	var head := header.get_global_rect()
 	var panel := body.get_global_rect()
 	var bounds := tree.root.get_visible_rect().grow(1.0)
 	bounds = bounds.grow_individual(maxf(0.0, -court.position.x), 0.0, 0.0, 0.0)
-	# 原版页眉582px，动作底图573px，共享左边缘，右边缘相差9px。
-	var inset := (head.end.x - panel.end.x) / court.scale.x
-	_expect(absf(head.position.x - panel.position.x) <= 2.0 and absf(inset - 9.0) <= 1.0
-		and panel.position.y >= head.position.y - 2.0 and panel.position.y < head.end.y
-		and bounds.encloses(panel), "action body shares both edges of the header and its frame stays inside the viewport")
+	var name: String = sheet.get_meta("eu4_name")
+	_expect(panel.position.is_equal_approx(header.get_global_rect().position) and bounds.encloses(panel)
+		and not court._pages.diplomacy.view.get_control("diploaction_list").is_visible_in_tree()
+		and not court._pages.diplomacy.view.get_control("domesticpanel_bg_bottom").is_visible_in_tree(),
+		"embedded action replaces the diplomacy body and its full artwork at the header")
+	_check_subpage_map(tree, court, body)
 	var confirm_key := "OK" if sheet.get_meta("eu4_name", "") == "FabricateClaimDialog" else "CONFIRM"
 	_expect(panel.encloses(agree.get_global_rect()) and agree.text == GameSession.assets.localisation_source(confirm_key),
 		"action sheet fits its localized Confirm button inside the shared frame")
+
+
+func _check_subpage_map(tree: SceneTree, court: Control, art: Control, seam: Control = null) -> void:
+	var counter := [0]
+	var map := Button.new()
+	map.size = tree.root.size
+	map.pressed.connect(func() -> void: counter[0] += 1)
+	tree.root.add_child(map)
+	tree.root.move_child(map, court.get_index())
+	var frame := art.get_global_rect()
+	var below := Vector2(frame.get_center().x, frame.end.y + 2.0)
+	if tree.root.get_visible_rect().has_point(below):
+		_click_at(tree.root, below)
+		_expect(counter[0] == 1, "map receives a click immediately below %s at %s" % [art.get_parent().get_meta("eu4_name"), below])
+	counter[0] = 0
+	_click_at(tree.root, frame.get_center())
+	_expect(counter[0] == 0, "visible %s art shields the underlying map" % art.get_parent().get_meta("eu4_name"))
+	_click_at(tree.root, frame.end - Vector2.ONE)
+	_expect(counter[0] == 1, "transparent %s corner lets the map receive a click" % art.get_parent().get_meta("eu4_name"))
+	if seam != null:
+		_click_at(tree.root, seam.get_global_rect().get_center())
+		_expect(counter[0] == 1, "the visible declare-war join still shields the map")
+	map.free()
 
 
 func _check_alliance_rows(tree: SceneTree, list: ScrollContainer, session: AugustusSession, diplomacy: Control) -> void:

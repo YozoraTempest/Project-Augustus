@@ -87,7 +87,7 @@ impl Simulation {
         self.clock.set_speed(speed);
     }
 
-    /// 把经过的现实时间记入当前倍速的进度；由调用方选择下一次日结的时机。
+    /// 记录当前档位日结所需的现实时间；由调用方决定何时提交下一日。
     pub fn accrue_time(&mut self, elapsed: Duration) {
         self.clock.accrue_time(elapsed);
     }
@@ -99,7 +99,7 @@ impl Simulation {
     }
 
     /// 与 [`Self::advance`] 相同，并在每个新游戏日结算后运行战时 AI，月初同时运行非玩家的财政与内政 AI。
-    /// 暂停不进入新日期；倍速只改变同一段现实时间跨过的日期数，不会把同一天结算两次。
+    /// 暂停不进入新日期；每个游戏日按同一顺序结算一次。
     pub fn advance_for(
         &mut self,
         world: &mut World,
@@ -122,7 +122,7 @@ impl Simulation {
         })
     }
 
-    /// 界面每一帧最多结算一个游戏日，避免卡顿时在主线程上连跨多天。
+    /// 一次实时调度最多结算一个游戏日，便于在日结之间处理玩家命令。
     pub fn advance_one_day_for(
         &mut self,
         world: &mut World,
@@ -174,7 +174,7 @@ impl Simulation {
     }
 
     /// 连续推进指定数量的游戏日，日结顺序与 [`Self::advance_for`] 相同。
-    /// 倍速保持不变；到达历法末日时自动暂停、清空日内进度，其余日期保留暂停状态和日内进度。
+    /// 档位保持不变；到达历法末日时自动暂停、清空日内进度，其余日期保留暂停状态和日内进度。
     pub fn advance_days(
         &mut self,
         world: &mut World,

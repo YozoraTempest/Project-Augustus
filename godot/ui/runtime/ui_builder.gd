@@ -13,7 +13,9 @@ var plain_windows := false
 var baseline_layout := false
 var responsive_layout := false
 var flow_layout := false
+var layout_resolution := Vector2.ZERO
 const BASELINE_SIZE := Vector2(1920, 1080)
+const STOCK_LIST := preload("res://ui/runtime/ui_stock_list.gd")
 const WINDOW_MOTION := preload("res://ui/runtime/ui_window_motion.gd")
 
 
@@ -49,6 +51,8 @@ func _collect_named(node: Dictionary, window_name: String, matches: Array) -> vo
 
 
 func build_node(data: Dictionary, parent: Control) -> Control:
+	var source := data
+	data = resolve_node_for_resolution(source, layout_resolution)
 	var kind: String = data.kind
 	var layout: Dictionary = data.layout
 	var mode: Dictionary = layout.mode
@@ -78,9 +82,7 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 		"button": control = _button(data)
 		"grid": control = _grid(mode, items)
 		"list":
-			control = _list(mode, items)
-			if _property_map(data.extensions).get("scrollbartype") == "standardlistbox_slider":
-				_skin_list_bar((control as ScrollContainer).get_v_scroll_bar())
+			control = _list(data, mode, items)
 			child_parent = control.get_node("Items")
 		"scrollbar": control = _scrollbar(data)
 		"edit_box": control = _edit_box(data)
@@ -102,10 +104,13 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 			return null
 	_apply_meta(control, data)
 	if mode.kind == "absolute":
+		var follows_parent := baseline_layout and not responsive_layout and parent.has_meta("ui_layout_source") \
+			and _baseline_reference(_string(mode.anchor).to_upper(), Vector2.ONE) != Vector2.ZERO
+		if not source.layout.responsive_rules.is_empty() or follows_parent:
+			control.set_meta("ui_layout_source", source)
 		_apply_geometry(control, data, parent)
-		if not layout.responsive_rules.is_empty():
-			control.set_meta("ui_responsive_rules", layout.responsive_rules)
-			control.set_meta("ui_base_offsets", Vector4(control.offset_left, control.offset_top, control.offset_right, control.offset_bottom))
+		if control.has_meta("ui_layout_source"):
+			_save_layout(control, data, parent)
 	else:
 		_apply_flow_size(control, mode, parent)
 	control.clip_contents = control is ScrollContainer or layout.clipping
@@ -155,18 +160,9 @@ func _icon(data: Dictionary) -> TextureRect:
 	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var sprite := _sprite_name(data)
-	var full := _full_texture(sprite)
-	var texture: Texture2D = _placed_texture(sprite, _frame_number(data)) if baseline_layout or flow_layout else full
-	if texture:
-		rect.texture = texture
-		rect.set_meta("eu4_sprite_sheet", full)
-		rect.set_meta("eu4_sprite_frames", _sprite_frames(sprite))
-		if baseline_layout:
-			rect.stretch_mode = TextureRect.STRETCH_SCALE
-			if full != null and texture != full:
-				rect.set_meta("eu4_gold_sheet", full)
-	rect.set_meta("eu4_sprite", sprite)
+	if baseline_layout:
+		rect.stretch_mode = TextureRect.STRETCH_SCALE
+	_set_icon_art(rect, data)
 	var scale_value := _number(data.style.scale)
 	if not baseline_layout and scale_value > 0.0:
 		rect.scale = Vector2.ONE * scale_value
@@ -176,6 +172,37 @@ func _icon(data: Dictionary) -> TextureRect:
 	return rect
 
 
+func _set_icon_art(rect: TextureRect, data: Dictionary) -> void:
+	var sprite := _sprite_name(data)
+	var info := _sprite_info(sprite)
+	var full := _sprite_texture(info)
+	var frames := _sprite_frames(info)
+	var texture := _frame_texture(full, frames, _frame_number(data))
+	var border: Variant = info.get("border_size")
+	var tile := rect.get_node_or_null("_Eu4TileArt") as Panel
+	if texture != null and border is Dictionary:
+		if tile == null:
+			tile = Panel.new()
+			tile.name = "_Eu4TileArt"
+			tile.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			rect.add_child(tile)
+			tile.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		tile.add_theme_stylebox_override("panel", _texture_style(texture, border))
+		rect.texture = null
+		rect.set_meta("eu4_art_size", info.get("size", texture.get_size()))
+	else:
+		if tile != null:
+			rect.remove_child(tile)
+			tile.queue_free()
+		rect.texture = texture
+		rect.set_meta("eu4_art_size", info.get("size") if info.get("size") is Vector2 else null)
+	rect.set_meta("eu4_sprite", sprite)
+	rect.set_meta("eu4_sprite_sheet", full)
+	rect.set_meta("eu4_sprite_frames", frames)
+	if baseline_layout:
+		rect.set_meta("eu4_gold_sheet", full if texture != full else null)
+
+
 func _text(data: Dictionary) -> RichTextLabel:
 	var label := RichTextLabel.new()
 	label.bbcode_enabled = true
@@ -183,6 +210,9 @@ func _text(data: Dictionary) -> RichTextLabel:
 	label.fit_content = flow_layout
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.autowrap_mode = TextServer.AUTOWRAP_OFF if flow_layout else TextServer.AUTOWRAP_WORD_SMART
+	var bar_type := _extension_text(data.extensions, "scrollbartype")
+	if not bar_type.is_empty():
+		label.set_meta("ui_stock_text_bar_type", bar_type.to_lower())
 	label.add_theme_font_size_override("normal_font_size", _font_size(_string(data.style.font)))
 	_attach_bitmap_font(label, _string(data.style.font))
 	label.add_theme_color_override("default_color", Color.WHITE)
@@ -192,6 +222,17 @@ func _text(data: Dictionary) -> RichTextLabel:
 		label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 	_apply_format(label, _string(data.style.text_align))
 	return label
+
+
+func enable_stock_text_scroll(label: RichTextLabel) -> void:
+	label.set_meta("ui_stock_text_scroll", true)
+	label.scroll_active = true
+	label.mouse_filter = Control.MOUSE_FILTER_STOP
+	label.mouse_force_pass_scroll_events = false
+	var bar := label.get_v_scroll_bar()
+	bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	bar.mouse_force_pass_scroll_events = false
+	_skin_stock_scrollbar(bar, label.get_meta("ui_stock_text_bar_type", "standardtext_slider"), true)
 
 
 func _button(data: Dictionary) -> Button:
@@ -205,31 +246,68 @@ func _button(data: Dictionary) -> Button:
 	var button_font := _string(data.style.font)
 	button.add_theme_font_size_override("font_size", _font_size(button_font))
 	_attach_bitmap_font(button, button_font)
+	_set_button_art(button, data)
+	var picture_scale := _number(data.style.scale)
+	if picture_scale > 0.0:
+		button.scale = Vector2.ONE * picture_scale
+	var properties := _property_map(data.extensions)
+	var eu4_name := _string(data.get("name"))
+	button.set_meta("eu4_shortcut", _string(data.interaction.shortcut))
+	button.set_meta("eu4_clicksound", _string(data.interaction.click_sound))
+	button.pressed.connect(func() -> void: action_requested.emit(eu4_name, properties))
+	return button
+
+
+func _set_button_art(button: Button, data: Dictionary) -> void:
 	var sprite := _sprite_name(data)
-	var texture: Texture2D = _placed_texture(sprite, _frame_number(data)) if baseline_layout or flow_layout else _full_texture(sprite)
+	var info := _sprite_info(sprite)
+	var full := _sprite_texture(info)
+	var frames := _sprite_frames(info, button)
+	var texture := _frame_texture(full, frames, _frame_number(data))
+	button.set_meta("eu4_art_size", info.get("size") if info.get("size") is Vector2 else null)
 	if texture:
-		var style := StyleBoxTexture.new()
-		style.texture = texture
+		var border: Variant = info.get("border_size")
+		var style := _texture_style(texture, border)
 		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 			button.add_theme_stylebox_override(state, style)
-		# flat 会跳过样式盒，按钮自己的底图就画不出来。归位的三块要看见这张图。
-		button.flat = not baseline_layout
-		if data.layout.mode.get("size") == null:
-			button.custom_minimum_size = texture.get_size()
+		button.flat = not baseline_layout and border == null
 	elif baseline_layout:
 		button.flat = false
 		var empty := StyleBoxEmpty.new()
 		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 			button.add_theme_stylebox_override(state, empty)
-	var properties := _property_map(data.extensions)
-	var eu4_name := _string(data.get("name"))
+	_set_button_texture_minimum(button, data.layout.mode.get("size"))
 	button.set_meta("eu4_sprite", sprite)
-	button.set_meta("eu4_sprite_sheet", _full_texture(sprite))
-	button.set_meta("eu4_sprite_frames", _sprite_frames(sprite, button))
-	button.set_meta("eu4_shortcut", _string(data.interaction.shortcut))
-	button.set_meta("eu4_clicksound", _string(data.interaction.click_sound))
-	button.pressed.connect(func() -> void: action_requested.emit(eu4_name, properties))
-	return button
+	button.set_meta("eu4_sprite_sheet", full)
+	button.set_meta("eu4_sprite_frames", frames)
+
+
+func _texture_style(texture: Texture2D, border: Variant) -> StyleBoxTexture:
+	var style := StyleBoxTexture.new()
+	style.texture = texture
+	if border is Dictionary:
+		var patch := Vector2(_axis(border, "x"), _axis(border, "y")).min(texture.get_size() * 0.5)
+		for side in [SIDE_LEFT, SIDE_RIGHT]:
+			style.set_texture_margin(side, patch.x)
+		for side in [SIDE_TOP, SIDE_BOTTOM]:
+			style.set_texture_margin(side, patch.y)
+		style.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
+		style.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
+		# .gfx 的边宽只切分贴图，不为按钮文字留白。
+		style.set_content_margin_all(0)
+	return style
+
+
+func _set_button_texture_minimum(button: Button, declared: Variant) -> void:
+	var style := button.get_theme_stylebox("normal") as StyleBoxTexture
+	var tiled := style != null and style.axis_stretch_horizontal == StyleBoxTexture.AXIS_STRETCH_MODE_TILE
+	var minimum := Vector2.ZERO if tiled else _frame_size(button)
+	if declared is Dictionary:
+		if declared.has("x"):
+			minimum.x = 0
+		if declared.has("y"):
+			minimum.y = 0
+	button.custom_minimum_size = minimum
 
 
 func _checkbox(data: Dictionary) -> CheckButton:
@@ -242,7 +320,7 @@ func _checkbox(data: Dictionary) -> CheckButton:
 		checkbox.icon = _placed_texture(sprite, 1)
 		checkbox.expand_icon = true
 		checkbox.set_meta("eu4_sprite_sheet", texture)
-		checkbox.set_meta("eu4_sprite_frames", _sprite_frames(sprite, checkbox))
+		checkbox.set_meta("eu4_sprite_frames", _sprite_frames(_sprite_info(sprite), checkbox))
 	checkbox.toggled.connect(func(pressed: bool) -> void:
 		if texture != null:
 			checkbox.icon = _placed_texture(sprite, 2 if pressed else 1)
@@ -267,6 +345,9 @@ func _overlapping(items: Dictionary) -> HBoxContainer:
 	var box := HBoxContainer.new()
 	var spacing := int(_number(items.get("spacing")))
 	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	match _string(items.get("alignment")):
+		"left": box.alignment = BoxContainer.ALIGNMENT_BEGIN
+		"right": box.alignment = BoxContainer.ALIGNMENT_END
 	box.add_theme_constant_override("separation", spacing)
 	box.set_meta("spacing", spacing)
 	box.set_meta("alignment", _string(items.get("alignment")))
@@ -289,30 +370,88 @@ func _edit_box(data: Dictionary) -> LineEdit:
 	return edit
 
 
-func _list(mode: Dictionary, items: Dictionary) -> ScrollContainer:
-	var scroll := ScrollContainer.new()
+func _list(data: Dictionary, mode: Dictionary, items: Dictionary) -> ScrollContainer:
+	var stock := _string(data.source_type).to_lower() == "listboxtype"
+	var extensions: Array = data.extensions
+	var horizontal := stock and _extension_text(extensions, "horizontal").to_lower() in ["1", "1.0", "true", "yes"]
+	var bar_type := _extension_text(extensions, "scrollbartype").to_lower()
+	var external_bar := stock and bar_type not in ["", "standardlistbox_invisible"]
+	var scroll: ScrollContainer = STOCK_LIST.new() if external_bar else ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	var host := VBoxContainer.new()
-	host.add_theme_constant_override("separation", int(mode.get("gap", _number(items.get("spacing")))))
+	if horizontal:
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+		scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	if stock:
+		var border := _extension_object(extensions, "bordersize")
+		var panel := StyleBoxEmpty.new()
+		for side in [SIDE_LEFT, SIDE_RIGHT]:
+			panel.set_content_margin(side, _axis(border, "x"))
+		for side in [SIDE_TOP, SIDE_BOTTOM]:
+			panel.set_content_margin(side, _axis(border, "y"))
+		scroll.add_theme_stylebox_override("panel", panel)
+		if not external_bar:
+			if horizontal:
+				scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+			else:
+				scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+		else:
+			var stock_scroll := scroll as STOCK_LIST
+			var offset := _extension_object(extensions, "offset")
+			stock_scroll.bar_offset = Vector2(_axis(offset, "x"), _axis(offset, "y"))
+			stock_scroll.bar_left = _extension_text(extensions, "scrollbar_side").to_lower() == "left"
+			stock_scroll.horizontal = horizontal
+			if not horizontal:
+				_skin_stock_scrollbar(scroll.get_v_scroll_bar(), bar_type)
+	var host: BoxContainer = HBoxContainer.new() if horizontal else VBoxContainer.new()
+	var spacing := _number(mode.get("gap", items.get("spacing")))
+	var integral := floori(spacing) if stock else int(spacing)
+	host.add_theme_constant_override("separation", integral)
+	if stock:
+		host.set_meta("ui_list_spacing", spacing)
+		if not is_equal_approx(spacing, float(integral)):
+			host.set_script(preload("res://ui/runtime/ui_fractional_list_items.gd"))
 	host.name = "Items"
-	host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if horizontal:
+		host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	else:
+		host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(host)
 	return scroll
 
-func _skin_list_bar(bar: VScrollBar) -> void:
-	var knob := _full_texture("GFX_scroll_drager")
-	var track := _full_texture("GFX_scroll_track")
-	var up := _full_texture("GFX_scroll_up")
-	var down := _full_texture("GFX_scroll_down")
-	if knob == null or track == null or up == null or down == null:
+func _skin_stock_scrollbar(bar: VScrollBar, bar_type: String, use_declared_step := false) -> void:
+	if assets == null or assets.backend == null or assets._directory.is_empty():
 		return
+	var loaded := assets.backend.load_ui_document(assets._directory, "interface/core.gui")
+	if not loaded.ok:
+		return
+	var definitions: Array = []
+	for node: Dictionary in loaded.document.roots:
+		_collect_named(node, bar_type, definitions)
+	if definitions.is_empty():
+		return
+	var definition: Dictionary = definitions[0]
+	var fields: Array = definition.extensions
+	var knob := _list_bar_texture(definition.children, _extension_text(fields, "slider"))
+	var track := _list_bar_texture(definition.children, _extension_text(fields, "track"))
+	var decrement := _extension_text(fields, "rightbutton" if bar_type != "standardlistbox_noslider" else "leftbutton")
+	var increment := _extension_text(fields, "leftbutton" if bar_type != "standardlistbox_noslider" else "rightbutton")
+	var up := _list_bar_texture(definition.children, decrement)
+	var down := _list_bar_texture(definition.children, increment)
+	if up == null or down == null:
+		return
+	if use_declared_step:
+		var step := _number(_extension_text(fields, "stepsize"))
+		if step > 0.0:
+			bar.custom_step = step
 	for suffix in ["", "_highlight", "_pressed"]:
 		bar.add_theme_icon_override("decrement" + suffix, up)
 		bar.add_theme_icon_override("increment" + suffix, down)
 	var empty := StyleBoxEmpty.new()
 	for state in ["scroll", "scroll_focus", "grabber", "grabber_highlight", "grabber_pressed"]:
 		bar.add_theme_stylebox_override(state, empty)
-	# 滚动范围和两端箭头由列表管理；中段使用固定大小的原版滑块贴图。
+	if knob == null or track == null or bar_type == "standardlistbox_noslider":
+		return
+	# 原生滚动条管理范围和两端箭头；中段使用固定大小的原版滑块贴图。
 	var slider := VSlider.new()
 	slider.name = "ListThumb"
 	slider.focus_mode = Control.FOCUS_NONE
@@ -345,6 +484,13 @@ func _skin_list_bar(bar: VScrollBar) -> void:
 	sync.call()
 
 
+func _list_bar_texture(nodes: Array, key: String) -> Texture2D:
+	for node: Dictionary in nodes:
+		if node.name == key:
+			return _placed_texture(_sprite_name(node), _frame_number(node))
+	return null
+
+
 func _apply_meta(control: Control, data: Dictionary) -> void:
 	var mode: Dictionary = data.layout.mode
 	if control is BaseButton:
@@ -354,6 +500,7 @@ func _apply_meta(control: Control, data: Dictionary) -> void:
 	control.set_meta("eu4_name", _string(data.name))
 	control.set_meta("eu4_kind", data.kind)
 	control.set_meta("eu4_type", _string(data.source_type))
+	control.set_meta("eu4_style_scale", _style_scale(data))
 	control.set_meta("ui_slots", data.slots)
 	if data.interaction.tooltip_ref != null:
 		control.set_meta("ui_tooltip_ref", {"tooltip_id": data.interaction.tooltip_ref, "scope_args": {}})
@@ -366,14 +513,18 @@ func _apply_meta(control: Control, data: Dictionary) -> void:
 			control.set_meta("ui_text_tooltip", [text, delayed])
 			control.tooltip_text = ""
 	if mode.kind == "absolute":
-		control.set_meta("eu4_show_position", mode.show_position if mode.show_position != null else mode.position)
-		control.set_meta("eu4_hide_position", mode.hide_position)
-		if data.kind in ["window", "container"]:
-			WINDOW_MOTION.read_definition(control, mode, data.extensions)
+		_apply_window_layout(control, data)
 		var orientation := _string(mode.anchor)
 		if not orientation.is_empty() and orientation.to_upper() not in ["UPPER_LEFT", "CENTER", "CENTER_UP", "CENTER_DOWN", "CENTER_LEFT", "CENTER_RIGHT", "LOWER_LEFT", "UPPER_RIGHT", "LOWER_RIGHT"]:
 			control.set_meta("eu4_orientation_unsupported", orientation)
 			diagnostics.append("%s 的方向 %s 尚未支持" % [_string(data.name), orientation])
+
+func _apply_window_layout(control: Control, data: Dictionary) -> void:
+	var mode: Dictionary = data.layout.mode
+	control.set_meta("eu4_show_position", mode.show_position if mode.show_position != null else mode.position)
+	control.set_meta("eu4_hide_position", mode.hide_position)
+	if data.kind in ["window", "container"]:
+		WINDOW_MOTION.read_definition(control, mode, data.extensions)
 
 func _apply_geometry(control: Control, data: Dictionary, parent: Node) -> void:
 	if baseline_layout:
@@ -396,10 +547,11 @@ func _apply_geometry(control: Control, data: Dictionary, parent: Node) -> void:
 		if screen.x > 1.0 and screen.y > 1.0:
 			width = screen.x
 			height = screen.y
+	var frame := _frame_size(control)
 	if width <= 0.0:
-		width = _texture_width(control)
+		width = frame.x
 	if height <= 0.0:
-		height = _texture_height(control)
+		height = frame.y
 	if width <= 0.0:
 		width = _axis(data.layout.mode.max_size, "x")
 	if height <= 0.0:
@@ -411,63 +563,17 @@ func _apply_geometry(control: Control, data: Dictionary, parent: Node) -> void:
 	var orientation := _string(data.layout.mode.anchor).to_upper()
 	if orientation.is_empty():
 		orientation = "UPPER_LEFT"
-	# 位置相对父控件的锚点。CENTER_DOWN 把底栏钉在屏幕底边中点。
-	match orientation:
-		"UPPER_RIGHT":
-			control.anchor_left = 1.0
-			control.anchor_right = 1.0
-			control.anchor_top = 0.0
-			control.anchor_bottom = 0.0
-			x -= width
-		"LOWER_LEFT":
-			control.anchor_left = 0.0
-			control.anchor_right = 0.0
-			control.anchor_top = 1.0
-			control.anchor_bottom = 1.0
-			y -= height
-		"LOWER_RIGHT":
-			control.anchor_left = 1.0
-			control.anchor_right = 1.0
-			control.anchor_top = 1.0
-			control.anchor_bottom = 1.0
-			x -= width
-			y -= height
-		"CENTER":
-			control.anchor_left = 0.5
-			control.anchor_right = 0.5
-			control.anchor_top = 0.5
-			control.anchor_bottom = 0.5
-			x -= width * 0.5
-			y -= height * 0.5
-		"CENTER_UP":
-			control.anchor_left = 0.5
-			control.anchor_right = 0.5
-			control.anchor_top = 0.0
-			control.anchor_bottom = 0.0
-		"CENTER_DOWN":
-			control.anchor_left = 0.5
-			control.anchor_right = 0.5
-			control.anchor_top = 1.0
-			control.anchor_bottom = 1.0
-		"CENTER_LEFT":
-			control.anchor_left = 0.0
-			control.anchor_right = 0.0
-			control.anchor_top = 0.5
-			control.anchor_bottom = 0.5
-			y -= height * 0.5
-		"CENTER_RIGHT":
-			control.anchor_left = 1.0
-			control.anchor_right = 1.0
-			control.anchor_top = 0.5
-			control.anchor_bottom = 0.5
-			x -= width
-			y -= height * 0.5
-		_:
-			control.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	control.offset_left = x
-	control.offset_top = y
-	control.offset_right = x + width
-	control.offset_bottom = y + height
+	var origo := _extension_text(data.extensions, "origo").to_upper()
+	var anchor := _baseline_reference(orientation, Vector2.ONE)
+	control.anchor_left = anchor.x
+	control.anchor_right = anchor.x
+	control.anchor_top = anchor.y
+	control.anchor_bottom = anchor.y
+	var start := Vector2(x, y)
+	var extent := Vector2(width, height)
+	if origo.is_empty() and orientation not in ["CENTER_UP", "CENTER_DOWN"]:
+		start -= anchor * extent
+	_place_geometry(control, data, start, extent, origo)
 
 
 # 1920×1080 上：显示偏移加父参考点，不按控件自己的宽高回退，也不跟窗口缩放。
@@ -486,16 +592,17 @@ func _apply_baseline_geometry(control: Control, data: Dictionary, parent: Node) 
 	var fullscreen: bool = data.layout.mode.fullscreen == true
 	var box := BASELINE_SIZE if fullscreen else Vector2(declared_w, declared_h)
 	var visual := box
-	if not fullscreen and not (declared is Dictionary):
-		visual = _frame_size(control)
-		if visual.x <= 0.0:
-			visual.x = _axis(data.layout.mode.max_size, "x")
-		if visual.y <= 0.0:
-			visual.y = _axis(data.layout.mode.max_size, "y")
+	if not fullscreen:
+		var frame := _frame_size(control)
+		if not declared is Dictionary or not declared.has("x"):
+			visual.x = frame.x if frame.x > 0.0 else _axis(data.layout.mode.max_size, "x")
+		if not declared is Dictionary or not declared.has("y"):
+			visual.y = frame.y if frame.y > 0.0 else _axis(data.layout.mode.max_size, "y")
 	var picture_scale := _number(data.style.scale)
 	if data.kind == "icon" and picture_scale > 0.0 and not is_equal_approx(picture_scale, 1.0):
 		visual *= picture_scale
 	var orientation := _string(data.layout.mode.anchor).to_upper()
+	var origo := _extension_text(data.extensions, "origo").to_upper()
 	if orientation.is_empty():
 		orientation = "UPPER_LEFT"
 	if responsive_layout:
@@ -504,22 +611,27 @@ func _apply_baseline_geometry(control: Control, data: Dictionary, parent: Node) 
 		control.anchor_top = anchor.y
 		control.anchor_right = anchor.x + (1.0 if fullscreen else 0.0)
 		control.anchor_bottom = anchor.y + (1.0 if fullscreen else 0.0)
-		control.offset_left = x
-		control.offset_top = y
-		control.offset_right = x + (0.0 if fullscreen else visual.x)
-		control.offset_bottom = y + (0.0 if fullscreen else visual.y)
+		_place_geometry(control, data, Vector2(x, y), Vector2.ZERO if fullscreen else visual, origo)
 		control.set_meta("eu4_box", box)
 		return
 	var reference := _baseline_reference(orientation, parent_box)
-	var left := reference.x + x
-	var top := reference.y + y
 	control.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	control.offset_left = left
-	control.offset_top = top
-	control.offset_right = left + visual.x
-	control.offset_bottom = top + visual.y
-	control.clip_contents = false
+	_place_geometry(control, data, reference + Vector2(x, y), visual, origo)
 	control.set_meta("eu4_box", box)
+
+
+func _place_geometry(control: Control, data: Dictionary, start: Vector2, extent: Vector2, origo: String) -> void:
+	start -= _baseline_reference(origo, extent * control.scale)
+	if data.kind == "text" and not data.layout.mode.get("ignore_text_border", false):
+		var border := _extension_object(data.extensions, "bordersize")
+		var inset := Vector2(_axis(border, "x"), _axis(border, "y"))
+		start += inset
+		if extent.x > 0.0:
+			extent.x = maxf(extent.x - 2.0 * inset.x, 1.0)
+	control.offset_left = start.x
+	control.offset_top = start.y
+	control.offset_right = start.x + extent.x
+	control.offset_bottom = start.y + extent.y
 
 
 func _baseline_reference(orientation: String, box: Vector2) -> Vector2:
@@ -560,24 +672,34 @@ func _full_texture(sprite: String) -> Texture2D:
 
 
 func _placed_texture(sprite: String, frame_number: int) -> Texture2D:
-	return assets.inline_icon(sprite, frame_number) if _sprite_frames(sprite) > 1 else _full_texture(sprite)
+	return assets.inline_icon(sprite, frame_number) if _sprite_frames(_sprite_info(sprite)) > 1 else _full_texture(sprite)
 
-func _sprite_frames(sprite: String, button: BaseButton = null) -> int:
+func _frame_texture(full: Texture2D, frames: int, frame: int) -> Texture2D:
+	if (baseline_layout or flow_layout) and full != null and frames > 1:
+		return assets.atlas_frame(full, frames, clampi(frame, 1, frames) - 1)
+	return full
+
+func _sprite_texture(info: Dictionary) -> Texture2D:
+	return assets.texture_from_path(str(info.get("absolute_path", ""))) if assets != null else null
+
+func _sprite_info(sprite: String) -> Dictionary:
 	if assets == null or assets.backend == null or not assets.backend.has_method("resolve_eu4_sprite"):
-		return 1
-	var info: Variant = assets.backend.resolve_eu4_sprite(sprite)
-	if not info is Dictionary:
-		return 1
+		return {}
+	return assets.backend.resolve_eu4_sprite(sprite)
+
+func _sprite_frames(info: Dictionary, button: BaseButton = null) -> int:
 	if button != null:
 		button.set_meta("eu4_effect", str(info.get("effect_file", "")).get_file().get_basename().to_lower())
 	# 没写 noOfFrames 时绑定给出的是空值，键仍在，不能当成缺省 1 以外的类型去转。
-	var raw: Variant = (info as Dictionary).get("frames")
+	var raw: Variant = info.get("frames")
 	if raw is int or raw is float:
 		return maxi(int(raw), 1)
 	return 1
 
 
 func _frame_size(control: Control) -> Vector2:
+	if control.has_meta("eu4_art_size"):
+		return control.get_meta("eu4_art_size")
 	if control is TextureRect and control.texture:
 		return control.texture.get_size()
 	if control is Button:
@@ -677,31 +799,16 @@ func _default_height(kind: String) -> float:
 			return 22.0
 
 
-func _texture_width(control: Control) -> float:
-	if control is TextureRect and control.texture:
-		return control.texture.get_width()
-	if control is Button:
-		var style := control.get_theme_stylebox("normal")
-		if style is StyleBoxTexture and style.texture:
-			return style.texture.get_width()
-	return 0.0
-
-
-func _texture_height(control: Control) -> float:
-	if control is TextureRect and control.texture:
-		return control.texture.get_height()
-	if control is Button:
-		var style := control.get_theme_stylebox("normal")
-		if style is StyleBoxTexture and style.texture:
-			return style.texture.get_height()
-	return 0.0
+static func _style_scale(data: Dictionary) -> float:
+	return 1.0 if data.style.scale == null else _number(data.style.scale)
 
 
 static func _number(value: Variant) -> float:
 	if value == null:
 		return 0.0
-	if value is String and not str(value).is_valid_float() and not str(value).is_valid_int():
-		return 0.0
+	if value is String:
+		var decimal: String = value.trim_suffix("f").trim_suffix("F")
+		return float(decimal) if decimal.is_valid_float() else 0.0
 	return float(value)
 
 
@@ -709,26 +816,127 @@ func _string(value: Variant) -> String:
 	return "" if value == null else str(value)
 
 
-static func apply_responsive_rules(control: Control, view_size: Vector2) -> void:
-	var offsets: Vector4 = control.get_meta("ui_base_offsets")
-	var start := Vector2(offsets.x, offsets.y)
-	var extent := Vector2(offsets.z, offsets.w) - start
-	for rule: Dictionary in control.get_meta("ui_responsive_rules"):
-		if (rule.min_width != null and view_size.x < rule.min_width) or (rule.max_width != null and view_size.x > rule.max_width):
+## 解析单个节点在实际分辨率下的声明；返回的副本不再包含该节点的规则，子节点保持原样。
+static func resolve_node_for_resolution(spec: Dictionary, resolution: Vector2) -> Dictionary:
+	var rules: Array = spec.layout.responsive_rules
+	if rules.is_empty() or resolution.x <= 0.0 or resolution.y <= 0.0:
+		return spec
+	var node := spec.duplicate()
+	node.layout = spec.layout.duplicate()
+	node.layout.responsive_rules = []
+	node.layout.mode = spec.layout.mode.duplicate()
+	node.style = spec.style.duplicate()
+	var mode: Dictionary = node.layout.mode
+	var style: Dictionary = node.style
+	var variants: Array = spec.extensions.filter(func(field: Dictionary) -> bool:
+		return str(field.key).to_lower() == "if_resolution" and field.value.type == "object")
+	for index in rules.size():
+		var rule: Dictionary = rules[index]
+		if (rule.min_width != null and resolution.x < rule.min_width) or (rule.max_width != null and resolution.x > rule.max_width):
 			continue
-		if (rule.min_height != null and view_size.y < rule.min_height) or (rule.max_height != null and view_size.y > rule.max_height):
+		if (rule.min_height != null and resolution.y < rule.min_height) or (rule.max_height != null and resolution.y > rule.max_height):
 			continue
 		if rule.offset_override != null:
-			start.x = _axis(rule.offset_override, "x") if rule.offset_override.has("x") else start.x
-			start.y = _axis(rule.offset_override, "y") if rule.offset_override.has("y") else start.y
+			var before: Variant = mode.position
+			_merge_axes(mode, "position", rule.offset_override)
+			# containerWindowType 的 position 同时为未另行声明的端点提供默认值。
+			if str(spec.source_type).to_lower() == "containerwindowtype":
+				for key in ["show_position", "hide_position"]:
+					if mode[key] == before:
+						_merge_axes(mode, key, rule.offset_override)
 		if rule.size_override != null:
-			extent.x = _axis(rule.size_override, "x") if rule.size_override.has("x") else extent.x
-			extent.y = _axis(rule.size_override, "y") if rule.size_override.has("y") else extent.y
-	start += WINDOW_MOTION.current_offset(control)
-	control.offset_left = start.x
-	control.offset_top = start.y
-	control.offset_right = start.x + extent.x
-	control.offset_bottom = start.y + extent.y
+			_merge_axes(mode, "size", rule.size_override)
+		if index >= variants.size():
+			continue
+		for field: Dictionary in variants[index].value.value:
+			var key := str(field.key).to_lower()
+			var value: Variant = field.value.get("value")
+			match key:
+				"show_position", "hide_position":
+					if field.value.type == "object":
+						_merge_axes(mode, key, _field_axes(value))
+				"maxwidth", "maxheight":
+					_merge_axes(mode, "max_size", {"x" if key == "maxwidth" else "y": value})
+				"spritetype", "quadtexturesprite":
+					style.sprite = value
+				"buttontext":
+					style.text = value
+				"font", "scale":
+					style[key] = value
+	return node
+
+static func _merge_axes(mode: Dictionary, key: String, patch: Dictionary) -> void:
+	var base: Variant = mode.get(key)
+	if not base is Dictionary and key in ["show_position", "hide_position"]:
+		base = mode.position
+	mode[key] = base.merged(patch, true) if base is Dictionary else patch
+
+static func _field_axes(fields: Array) -> Dictionary:
+	var axes := {}
+	for field: Dictionary in fields:
+		match str(field.key).to_lower():
+			"x", "width": axes.x = field.value.get("value")
+			"y", "height": axes.y = field.value.get("value")
+	return axes
+
+static func _extension_object(fields: Array, key: String) -> Dictionary:
+	for field: Dictionary in fields:
+		if str(field.key).to_lower() == key and field.value.type == "object":
+			return _field_axes(field.value.value)
+	return {}
+
+static func _extension_text(fields: Array, key: String) -> String:
+	for field: Dictionary in fields:
+		if str(field.key).to_lower() == key:
+			return str(field.value.get("value", ""))
+	return ""
+
+func apply_responsive_rules(control: Control) -> void:
+	var data := resolve_node_for_resolution(control.get_meta("ui_layout_source"), layout_resolution)
+	var previous: Dictionary = control.get_meta("ui_layout_data")
+	var parent := control.get_parent() as Control
+	var parent_box: Vector2 = parent.get_meta("eu4_box", Vector2.ZERO) if parent != null else Vector2.ZERO
+	if previous.layout.mode == data.layout.mode and previous.style == data.style \
+			and parent_box == control.get_meta("ui_layout_parent_box"):
+		return
+	# 页面宿主和动画可在声明坐标上叠加位移；更新规则只提交声明坐标的变化量。
+	var adjustment := _offsets(control) - (control.get_meta("ui_layout_offsets") as Vector4)
+	if previous.style.sprite != data.style.sprite:
+		if control is TextureRect:
+			_set_icon_art(control, data)
+		elif control is Button:
+			_set_button_art(control, data)
+	elif control is Button and previous.layout.mode.size != data.layout.mode.size:
+		_set_button_texture_minimum(control, data.layout.mode.size)
+	if previous.style.scale != data.style.scale:
+		var picture_scale := _style_scale(data)
+		control.set_meta("eu4_style_scale", picture_scale)
+		if control is Button or (control is TextureRect and not baseline_layout):
+			control.scale = Vector2.ONE * (picture_scale if picture_scale > 0.0 else 1.0)
+	if previous.style.font != data.style.font and (control is RichTextLabel or control is Button):
+		var font_name := _string(data.style.font)
+		var text_control := control is RichTextLabel
+		control.remove_meta("eu4_bitmap_font")
+		control.remove_theme_font_override("normal_font" if text_control else "font")
+		control.add_theme_font_size_override("normal_font_size" if text_control else "font_size", _font_size(font_name))
+		_attach_bitmap_font(control, font_name)
+	if control is Button and previous.style.text != data.style.text and control.text == _localise(_string(previous.style.text)):
+		control.text = _localise(_string(data.style.text))
+	_apply_window_layout(control, data)
+	_apply_geometry(control, data, parent)
+	_save_layout(control, data, parent)
+	control.offset_left += adjustment.x
+	control.offset_top += adjustment.y
+	control.offset_right += adjustment.z
+	control.offset_bottom += adjustment.w
+
+func _save_layout(control: Control, data: Dictionary, parent: Control) -> void:
+	control.set_meta("ui_layout_data", data)
+	control.set_meta("ui_layout_offsets", _offsets(control))
+	control.set_meta("ui_layout_parent_box", parent.get_meta("eu4_box", Vector2.ZERO) if parent != null else Vector2.ZERO)
+
+static func _offsets(control: Control) -> Vector4:
+	return Vector4(control.offset_left, control.offset_top, control.offset_right, control.offset_bottom)
 
 func _configure_range(control: Range, extensions: Array) -> void:
 	var values := _property_map(extensions)
@@ -739,8 +947,8 @@ func _configure_range(control: Range, extensions: Array) -> void:
 
 func _apply_flow_size(control: Control, mode: Dictionary, parent: Control) -> void:
 	var minimum: Vector2 = mode.get("min_size") if mode.get("min_size") != null else Vector2.ZERO
-	if control is TextureRect and control.texture != null:
-		minimum = minimum.max(control.texture.get_size())
+	if control is TextureRect:
+		minimum = minimum.max(_frame_size(control))
 	if control is ScrollContainer or control is Range:
 		minimum = minimum.max(Vector2(0, 24))
 	if parent is GridContainer:

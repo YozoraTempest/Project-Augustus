@@ -12,6 +12,13 @@ use crate::diplomacy::{
 use crate::events::{EventKind, EventSink, emit};
 use crate::{DirtyDomains as D, GameDate, World};
 
+#[derive(Debug, Clone)]
+pub(super) struct DiplomatTravel {
+    map_width: u32,
+    positions: BTreeMap<u32, [u32; 2]>,
+    speed_milli: std::num::NonZeroU32,
+}
+
 impl World {
     pub fn with_diplomacy(mut self, diplomacy: DiplomacyState) -> Self {
         self.diplomacy = diplomacy.into();
@@ -20,6 +27,47 @@ impl World {
 
     pub fn diplomacy(&self) -> &DiplomacyState {
         &self.diplomacy
+    }
+
+    /// 设置省份的地图像素坐标和外交官速度（每天千分之一像素），用于按两国首都计算返程。
+    /// `positions` 的横坐标在 `0..map_width` 内；返回配置完成的世界。
+    pub fn with_diplomat_travel(
+        mut self,
+        map_width: u32,
+        positions: BTreeMap<u32, [u32; 2]>,
+        speed_milli: std::num::NonZeroU32,
+    ) -> Self {
+        self.diplomat_travel = Some(
+            DiplomatTravel {
+                map_width,
+                positions,
+                speed_milli,
+            }
+            .into(),
+        );
+        self
+    }
+
+    pub(super) fn diplomat_return_date(
+        &self,
+        actor: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Option<GameDate> {
+        let days = self
+            .diplomat_travel
+            .as_ref()
+            .and_then(|travel| {
+                let [ax, ay] = travel.positions.get(&self.country(actor)?.capital?)?;
+                let [bx, by] = travel.positions.get(&self.country(target)?.capital?)?;
+                let dx = ax.abs_diff(*bx);
+                let dx = f64::from(dx.min(travel.map_width - dx));
+                let dy = f64::from(ay.abs_diff(*by));
+                let distance_milli = (dx.hypot(dy) * 1000.0).round() as u32;
+                Some((distance_milli / travel.speed_milli.get()).clamp(1, 100))
+            })
+            .unwrap_or(DIPLOMAT_RETURN_DAYS);
+        date.checked_add_days(days)
     }
 
     /// Returns whether debug diplomacy evaluations are forced positive.
@@ -183,7 +231,7 @@ impl World {
         target: &str,
         action: DiplomaticAction,
         date: GameDate,
-    ) -> Result<(usize, DiplomaticQuote), DiplomacyError> {
+    ) -> Result<((usize, DiplomatTask), DiplomaticQuote), DiplomacyError> {
         use DiplomacyError as E;
         use DiplomaticAction as A;
         let actor_country = self.country(actor).ok_or(E::UnknownCountry)?;
@@ -238,15 +286,21 @@ impl World {
             }
             _ => {}
         }
-        if action != A::SendImproveRelations
-            && date.checked_add_days(DIPLOMAT_RETURN_DAYS).is_none()
-        {
-            return Err(E::ReturnDateOutOfRange);
-        }
         let slot = if action == A::RecallDiplomat {
             recalling.ok_or(E::NotImproving)?
         } else {
             pool.available_slot(date).ok_or(E::NoDiplomat)?
+        };
+        let task = if action == A::SendImproveRelations {
+            DiplomatTask::ImprovingRelations {
+                target: target.to_owned(),
+            }
+        } else {
+            DiplomatTask::Returning {
+                arrives_on: self
+                    .diplomat_return_date(actor, target, date)
+                    .ok_or(E::ReturnDateOutOfRange)?,
+            }
         };
         use AcceptanceFactor as F;
         let mut reasons = Vec::new();
@@ -317,7 +371,7 @@ impl World {
         let score = reasons.iter().map(|reason| reason.score).sum();
         let accepted = score > 0;
         Ok((
-            slot,
+            (slot, task),
             DiplomaticQuote {
                 allowed: true,
                 accepted,
@@ -337,22 +391,12 @@ impl World {
         sink: Option<&mut EventSink>,
     ) -> Result<(), DiplomacyError> {
         use DiplomaticAction as A;
-        let (slot, quote) = self.evaluate_diplomatic_action(&actor, &target, action, date)?;
+        let ((slot, task), quote) =
+            self.evaluate_diplomatic_action(&actor, &target, action, date)?;
         let quote = self.apply_yesman_to_quote(quote);
         if !quote.accepted {
             return Err(DiplomacyError::Refused);
         }
-        let task = if action == A::SendImproveRelations {
-            DiplomatTask::ImprovingRelations {
-                target: target.clone(),
-            }
-        } else {
-            DiplomatTask::Returning {
-                arrives_on: date
-                    .checked_add_days(DIPLOMAT_RETURN_DAYS)
-                    .expect("valid return date"),
-            }
-        };
         self.diplomacy
             .diplomats
             .entry(actor.clone())

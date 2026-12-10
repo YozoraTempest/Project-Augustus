@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends UiRuntime
 
+var _pause_window: Control
+
 
 func _ready() -> void:
 	hide()
@@ -18,10 +20,14 @@ func _ready() -> void:
 	responsive = true
 	GameSession.ui_font_cache.use_directory(directory)
 	open_spec(document, GameSession.ui_font_cache)
-	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_pause_window = find_named("pause_window")
+	if _pause_window == null:
+		return
+	_pause_window.hide()
+	show()
 	GameSession.clock_changed.connect(_sync_clock_visibility)
 	_sync_clock_visibility()
 
 
 func _sync_clock_visibility() -> void:
-	visible = GameSession.get_clock_state().get("paused", false)
+	UiRuntime.set_window_shown(_pause_window, GameSession.get_clock_state().get("paused", false))

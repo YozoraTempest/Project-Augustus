@@ -2,67 +2,73 @@
 extends Control
 
 const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
+const WindowMotion := preload("res://ui/runtime/ui_window_motion.gd")
+const GameCalendar := preload("res://scenes/map/map_season.gd")
 const SOURCE := "interface/menubar.gui"
 const FILTERS := ["msg_icons_filter_me", "msg_icons_filter_interesting", "msg_icons_filter_other"]
 const FILTER_TOOLTIPS := ["FILTER_ME", "FILTER_INTERESTING", "FILTER_OTHER"]
-const KEEP_MESSAGES := 64
+const MESSAGE_LIFETIME_DAYS := 90
 const SUBSCRIBE_INTERVAL := 0.25
 
 var dock_from_bottom := 0.0
+var dock_from_right := 0.0
 var _runtime: UiRuntime
 var _view: UiView
 var _body: Control
+var _background: TextureRect
+var _container: Control
+var _menubar: Control
 var _list: ScrollContainer
 var _presets: PopupMenu
 var _flags: UiFlagCache
+var _flag_region := Rect2()
 var _tooltip: Tooltip
 var _directory := ""
 var _epoch := -1
 var _cursor := 0
+var _day := -1
 var _messages: Array[Dictionary] = []
 var _enabled := [true, true, false]
+var _flash_sheet: Texture2D
+var _flash_frames := 0
+var _flash_fps := 0.0
+var _flash_looping := false
+var _flash_elapsed: Dictionary[int, float] = {}
 
 
 func setup(directory: String, _map: ProvinceMapView) -> void:
 	if _runtime != null:
 		return
+	set_process(false)
 	mouse_filter = MOUSE_FILTER_IGNORE
 	var loaded := GameSession.assets.load_ui_document(directory, SOURCE)
-	if not loaded.ok:
+	if not loaded.ok or not loaded.document.templates.has_all(["menubar", "message_item"]):
 		return
-	var panel := _find_spec(loaded.document.roots, "message_window_container")
-	var entry := _find_spec(loaded.document.roots, "message_item")
-	if panel.is_empty() or entry.is_empty():
+	var menubar: Dictionary = loaded.document.templates.menubar.duplicate()
+	menubar.children = menubar.children.filter(func(child: Dictionary) -> bool: return child.name == "message_window_container")
+	if menubar.children.is_empty():
 		return
 	var document: Dictionary = loaded.document.duplicate()
 	document.coordinate_space = "baseline_1080"
-	document.roots = [panel]
-	document.templates = {"message_item": entry}
+	document.roots = [menubar]
 	_runtime = UiRuntime.new()
+	_runtime.responsive = true
 	add_child(_runtime)
 	GameSession.ui_font_cache.use_directory(directory)
 	_runtime.open_spec(document, GameSession.ui_font_cache)
 	_view = _runtime.view
 	_body = _view.get_control("message_window")
 	_list = _view.get_control("message_list") as ScrollContainer
-	var background := _view.get_control("menubar_bg") as TextureRect
+	_background = _view.get_control("menubar_bg") as TextureRect
 	var toggle_background := _view.get_control("ToggleMessageBackground") as TextureRect
-	var toggle_window := _view.get_control("toggle_message_interface_window")
-	var container := _view.get_control("message_window_container")
-	if background.texture == null or toggle_background.texture == null:
+	_container = _view.get_control("message_window_container")
+	_menubar = _view.get_control("menubar")
+	if _body == null or _list == null or _background == null or _background.texture == null \
+			or toggle_background == null or toggle_background.texture == null:
 		_runtime.hide()
 		return
-	var origin := _body.position + background.position
-	# 原版全屏 menubar 的右下锚点在屏幕角落；保留消息背景到该锚点的距离。
-	dock_from_bottom = -(container.position.y + origin.y)
-	container.position = Vector2.ZERO
-	_body.position -= origin
-	toggle_window.position -= origin
-	custom_minimum_size = background.size
-	background.mouse_filter = MOUSE_FILTER_STOP
-	_list.get_node("Items").add_theme_constant_override("separation", 0)
-	_list.position.x -= 3.0
-	_list.size.x += 3.0
+	_update_dock()
+	_background.mouse_filter = MOUSE_FILTER_STOP
 	_prepare_template()
 	_directory = directory
 	_flags = UiFlagCache.new(GameSession.assets)
@@ -85,14 +91,17 @@ func setup(directory: String, _map: ProvinceMapView) -> void:
 	_poll()
 
 
-func _find_spec(roots: Array, target: String) -> Dictionary:
-	for item: Dictionary in roots:
-		if item.name == target:
-			return item
-		var found := _find_spec(item.children, target)
-		if not found.is_empty():
-			return found
-	return {}
+func layout_hud(view_size: Vector2, factor: float) -> void:
+	if _background != null and _runtime.visible:
+		_runtime.fit_window(view_size, factor)
+		_update_dock()
+
+
+func _update_dock() -> void:
+	var body_origin := _body.position - WindowMotion.current_offset(_body)
+	var origin := _menubar.position + _container.get_begin() + body_origin + _background.position
+	dock_from_bottom = -origin.y
+	dock_from_right = -origin.x
 
 
 func _prepare_template() -> void:
@@ -100,53 +109,92 @@ func _prepare_template() -> void:
 	var background := _view.get_control_in(row, "background") as Button
 	background.mouse_filter = MOUSE_FILTER_IGNORE
 	row.mouse_filter = MOUSE_FILTER_PASS
-	row.custom_minimum_size = Vector2(0, background.size.y)
-	_view.get_control_in(row, "new_flash").hide()
+	row.custom_minimum_size.y = row.size.y
+	var flash := _view.get_control_in(row, "new_flash") as TextureRect
+	if flash != null:
+		flash.hide()
+		if flash.texture != null:
+			_flash_sheet = flash.get_meta("eu4_sprite_sheet", flash.texture)
+			_flash_frames = int(flash.get_meta("eu4_sprite_frames"))
+			var sprite := GameSession.assets.resolve_eu4_sprite(flash.get_meta("eu4_sprite"))
+			_flash_fps = float(sprite.get("animation_rate_fps", 0.0))
+			_flash_looping = bool(sprite.get("looping", false))
+	# 给原版向左伸出的消息图标留出滚动裁剪空间，条目内的相对间距不变。
+	var gutter := maxf(0.0, -_view.get_control_in(row, "icon").position.x)
+	_list.position.x -= gutter
+	_list.size.x += gutter
 	for child: Control in row.get_children():
-		child.position.x += 3.0
-	for slot in ["flag", "other_flag"]:
-		var old := _view.get_control_in(row, slot)
-		var flag := TextureRect.new()
-		flag.set_meta("eu4_name", slot)
-		flag.position = old.position + Vector2(0, 2)
-		flag.size = Vector2(18, 12)
-		flag.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		flag.stretch_mode = TextureRect.STRETCH_SCALE
-		flag.mouse_filter = MOUSE_FILTER_IGNORE
-		flag.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-		old.free()
-		row.add_child(flag)
-	var original := _view.get_control_in(row, "title") as RichTextLabel
-	var title := Label.new()
-	title.set_meta("eu4_name", "title")
-	title.position = Vector2(original.position.x, 0)
-	title.size = Vector2(original.size.x, background.size.y)
-	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	title.mouse_filter = MOUSE_FILTER_IGNORE
-	title.add_theme_font_override("font", original.get_theme_font("normal_font"))
-	title.add_theme_font_size_override("font_size", original.get_theme_font_size("normal_font_size"))
-	title.add_theme_color_override("font_color", Color.WHITE)
-	original.free()
-	row.add_child(title)
+		child.position.x += gutter
+	var title := _view.get_control_in(row, "title") as RichTextLabel
+	title.autowrap_mode = TextServer.AUTOWRAP_OFF
 
 
 func _poll() -> void:
 	var delta: Dictionary = GameSession.session.poll_country_messages(_epoch, _cursor)
-	if delta.is_empty():
-		return
-	var reset: bool = _epoch != delta.epoch
-	_epoch = delta.epoch
-	_cursor = delta.cursor
+	_update_messages(delta, str(GameSession.get_clock_state().get("date", "")))
+
+
+func _update_messages(delta: Dictionary, today: String) -> void:
+	var reset: bool = not delta.is_empty() and _epoch != delta.epoch
+	var changed := reset
 	if reset:
 		_messages.clear()
-	if not reset and delta.messages.is_empty():
-		return
-	for message: Dictionary in delta.messages:
-		_messages.push_front(message)
-	_messages.resize(mini(KEEP_MESSAGES, _messages.size()))
-	if UiRuntime.is_window_shown(_body):
+		_flash_elapsed.clear()
+	if not delta.is_empty():
+		_epoch = delta.epoch
+		_cursor = delta.cursor
+		for message: Dictionary in delta.messages:
+			var entry := message.duplicate()
+			entry.retire_day = _game_day(message.date) + MESSAGE_LIFETIME_DAYS
+			_messages.push_front(entry)
+			changed = true
+			if not reset and _flash_fps > 0.0:
+				_flash_elapsed[int(message.seq)] = 0.0
+	if not today.is_empty():
+		var day := _game_day(today)
+		if day != _day or changed:
+			_day = day
+			for index in range(_messages.size() - 1, -1, -1):
+				var message := _messages[index]
+				if day > int(message.retire_day):
+					_flash_elapsed.erase(int(message.seq))
+					_messages.remove_at(index)
+					changed = true
+	if changed and UiRuntime.is_window_shown(_body):
 		_refresh_rows()
+
+
+static func _game_day(date: String) -> int:
+	return int(date.get_slice(".", 0)) * 365 + GameCalendar.day_of_year(date)
+
+
+func _process(delta: float) -> void:
+	_paint_flashes(delta)
+
+
+func _paint_flashes(delta: float) -> void:
+	if _flash_elapsed.is_empty() or not UiRuntime.is_window_shown(_body) or not is_visible_in_tree():
+		set_process(false)
+		return
+	var playing := false
+	# 行被筛选器移出时保留该消息的播放进度，不随行节点重新绑定而重播。
+	for row: Control in _list.get_node("Items").get_children():
+		var seq: int = row.get_meta("message_seq")
+		var flash := _view.get_control_in(row, "new_flash") as TextureRect
+		if not _flash_elapsed.has(seq):
+			flash.hide()
+			continue
+		var elapsed := _flash_elapsed[seq] + delta
+		var frame := floori(elapsed * _flash_fps)
+		if frame >= _flash_frames and not _flash_looping:
+			flash.hide()
+			_flash_elapsed.erase(seq)
+			continue
+		_flash_elapsed[seq] = elapsed
+		flash.texture = GameSession.ui_font_cache.atlas_frame(_flash_sheet, _flash_frames, frame % _flash_frames)
+		flash.show()
+		playing = true
+	set_process(playing)
 
 
 func _refresh_rows() -> void:
@@ -154,6 +202,7 @@ func _refresh_rows() -> void:
 		return _enabled[message.bucket]
 	)
 	_view.bind_keyed_list("message_list", "message_item", visible_messages, "seq", _bind_message)
+	_paint_flashes(0.0)
 
 
 func _set_filter(on: bool, index: int) -> void:
@@ -199,6 +248,8 @@ func _toggle() -> void:
 	_sync_toggle()
 	if opened:
 		_refresh_rows()
+	else:
+		set_process(false)
 
 
 func _sync_toggle() -> void:
@@ -213,6 +264,10 @@ func _loc(key: String) -> String:
 
 
 func _bind_message(row: Control, message: Dictionary) -> void:
+	row.set_meta("message_seq", int(message.seq))
+	var flash := _view.get_control_in(row, "new_flash")
+	if flash != null:
+		flash.hide()
 	var event: Dictionary = message.event
 	var title := ""
 	var detail := ""
@@ -304,6 +359,17 @@ func _bind_message(row: Control, message: Dictionary) -> void:
 	var icon := _view.get_control_in(row, "icon") as TextureRect
 	icon.texture = GameSession.ui_font_cache.texture_for(sprite)
 	for pair in [["flag", message.actor], ["other_flag", message.target]]:
-		var flag := _view.get_control_in(row, pair[0]) as TextureRect
-		flag.texture = _flags.get_banner(_directory, pair[1]) if not pair[1].is_empty() else null
+		var flag := _view.get_control_in(row, pair[0]) as RichTextLabel
+		flag.clear()
+		if not pair[1].is_empty():
+			var texture := _flags.get_flag(_directory, pair[1], "GFX_flag_smallest")
+			if texture != null:
+				# 同一旗框的透明留边与国家无关；消息行的坐标对齐实际旗面。
+				if not _flag_region.has_area():
+					_flag_region = Rect2(texture.get_image().get_used_rect())
+				var art := AtlasTexture.new()
+				art.atlas = texture
+				art.region = _flag_region
+				art.filter_clip = true
+				flag.add_image(art)
 	_tooltip.bind_tip(row, "%s · %s\n%s" % [message.date, title, detail])

@@ -46,19 +46,42 @@ func _run() -> void:
 	if map.selected_province != expected_selection or (near and map.zoom_level < 8.0):
 		_fail("未设置目标镜头和选中省份")
 		return
+	var speed := current_scene.find_child("SpeedControlsBinder", true, false)
+	if speed == null or not speed.get("_original"):
+		_fail("未加载原版速度控件")
+		return
+	var speed_view: Object = speed.get("view")
+	_game_session.set_game_speed(2)
+	if not await _wait_speed(2):
+		return
+	(speed_view.get_control("button_speedup") as BaseButton).pressed.emit()
+	if not await _wait_speed(3):
+		return
+	await create_timer(0.0).timeout
+	var indicator: Control = speed_view.get_control("speed_indicator")
+	if int(indicator.get_meta("_ui_view_frame", [0, 0, -1])[2]) != 7:
+		_fail("暂停时的第 3 档未使用原版第 8 帧")
+		return
+	_press_key(KEY_KP_ADD)
+	_press_key(KEY_KP_ADD)
+	if not await _wait_speed(5):
+		return
+	_press_key(KEY_KP_SUBTRACT)
+	if not await _wait_speed(4):
+		return
 	_game_session.world_committed.connect(func(change: Dictionary) -> void: _commit = change)
-	_game_session.set_game_speed(8)
+	_game_session.set_game_speed(5)
 	for frame in 90:
 		await process_frame
 	clock = _game_session.get_clock_state()
-	if clock.date != START or not clock.paused or clock.speed != 8:
-		_fail("预热后时钟应仍暂停在开局，倍速应为 8：%s" % clock)
+	if clock.date != START or not clock.paused or clock.speed != 5:
+		_fail("预热后时钟应仍暂停在开局，速度应为 5 档：%s" % clock)
 		return
 	print("RUNTIME_SPEED setup ", JSON.stringify({
 		"scenario": "near_selected" if near else "default_unselected",
 		"date": START, "country": "BYZ", "camera": str(map.camera.position),
 		"zoom": map.zoom_level, "viewport": str(map.map_viewport.size),
-		"selected": map.selected_province, "pid": OS.get_process_id(),
+		"selected": map.selected_province, "speed_level": clock.speed, "pid": OS.get_process_id(),
 	}))
 
 	await process_frame
@@ -102,7 +125,7 @@ func _run() -> void:
 			wartime = wartime or not wars.is_empty()
 			print("RUNTIME_SPEED milestone ", JSON.stringify({
 				"date": date, "days": days, "elapsed_seconds": elapsed,
-				"lag_seconds": elapsed - days / 8.0, "wars": wars,
+				"wars": wars,
 			}))
 			next_checkpoint += 32
 		if days < DAYS:
@@ -128,6 +151,23 @@ func _wait_scene(path: String) -> bool:
 		if current_scene != null and current_scene.scene_file_path == path:
 			return true
 	return false
+
+
+func _wait_speed(level: int) -> bool:
+	var deadline := Time.get_ticks_msec() + 2000
+	while Time.get_ticks_msec() < deadline:
+		await process_frame
+		if _game_session.get_clock_state().get("speed", 0) == level:
+			return true
+	_fail("速度控件未切换至第 %d 档" % level)
+	return false
+
+
+func _press_key(code: int) -> void:
+	var key := InputEventKey.new()
+	key.keycode = code
+	key.pressed = true
+	Input.parse_input_event(key)
 
 
 func _day_number(value: String) -> int:

@@ -15,7 +15,7 @@ use crate::{
 pub(crate) mod fingerprint;
 pub use fingerprint::{StateFingerprint, content_fingerprint};
 
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 pub const RULES_VERSION: u32 = 3;
 pub const RANDOM_VERSION: u32 = 1;
 pub type SeatId = u32;
@@ -52,8 +52,12 @@ pub struct Proposal {
 #[serde(rename_all = "snake_case")]
 pub enum Control {
     Pause(bool),
+    /// 速度档位 1–5；联机仅由主机封帧决定何时推进。
     Speed(u32),
-    Assign { seat: SeatId, peer: Option<PeerId> },
+    Assign {
+        seat: SeatId,
+        peer: Option<PeerId>,
+    },
 }
 
 /// 帧内先按清单发令，再应用主机控制，最后按需推进一天。
@@ -214,7 +218,7 @@ impl FrameState {
         for control in &frame.controls {
             match *control {
                 Control::Pause(value) => paused = value,
-                Control::Speed(speed) if GameSpeed::from_multiplier(speed).is_none() => {
+                Control::Speed(speed) if GameSpeed::from_level(speed).is_none() => {
                     return Err(FrameError::Speed(speed));
                 }
                 Control::Assign { seat, .. } if !self.seats.contains_key(&seat) => {
@@ -270,7 +274,7 @@ impl FrameState {
             match *control {
                 Control::Pause(value) => simulation.set_paused(value),
                 Control::Speed(speed) => {
-                    simulation.set_speed(GameSpeed::from_multiplier(speed).unwrap())
+                    simulation.set_speed(GameSpeed::from_level(speed).unwrap())
                 }
                 Control::Assign { seat, peer } => self.seats.get_mut(&seat).unwrap().peer = peer,
             }
@@ -496,10 +500,9 @@ impl Host {
         self.state.water.get(&seat).copied()
     }
 
-    /// 本地主机墙钟已积满一天时返回 true；封帧消费者不调用它。
+    /// 本地主机可提交下一日时返回 true；封帧消费者不调用它。
     pub fn day_due(simulation: &Simulation) -> bool {
-        let clock = simulation.clock();
-        !clock.is_paused() && clock.progress() >= Duration::from_secs(1)
+        simulation.clock().time_until_day() == Some(Duration::ZERO)
     }
 
     /// 返回 `after` 之后的连续封帧；窗口外的客户端改收检查点。

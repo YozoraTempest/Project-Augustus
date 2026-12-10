@@ -3,7 +3,6 @@ extends Control
 
 const GUI_FILE := preload("res://ui/runtime/ui_runtime.gd")
 const ILLUSTRATIONS := ["load_11.dds", "load_12.dds", "load_13.dds", "load_15.dds"]
-const DESIGN_SIZE := Vector2(1390, 1278)
 
 @onready var artwork: TextureRect = $Artwork
 @onready var incoming: TextureRect = $Incoming
@@ -18,8 +17,6 @@ var _tip_time := 0
 var _gui: UiRuntime
 var _stage: RichTextLabel
 var _tip: RichTextLabel
-var _tip_width := 0.0
-var _tip_height := 0.0
 
 
 func run(directory: String) -> String:
@@ -59,7 +56,6 @@ func _build_overlay() -> void:
 		push_warning("无法读取 EU4 加载界面：interface/load_screen.gui")
 		return
 	_gui.show_window("load_screen")
-	_gui.set_named_visible("bg_load_screen2", false)
 	_stage = _gui.find_named("text", _gui.find_named("status")) as RichTextLabel
 	_tip = _gui.find_named("text", _gui.find_named("tip")) as RichTextLabel
 	_tips.assign(GameSession.assets.loading_tips(_directory))
@@ -69,39 +65,28 @@ func _build_overlay() -> void:
 			label.add_theme_color_override("default_color", Color.WHITE)
 			label.add_theme_color_override("font_shadow_color", Color(0.05, 0.04, 0.02, 0.9))
 	if _tip != null:
-		var ribbon := _gui.find_named("bg_load_screen") as TextureRect
-		_tip_width = _tip.size.x
-		# 在原文指定的位置排版；上下留相等的丝带边距。
-		_tip_height = ribbon.size.y - 2.0 * (_tip.position.y - ribbon.position.y) if ribbon else _tip.size.y
-		_tip.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		_show_tip()
 	_tip_time = Time.get_ticks_msec()
 	_art_time = _tip_time
 	resized.connect(_fit_overlay)
+	AppSettings.gui_scale_changed.connect(_fit_overlay)
 	_fit_overlay()
 
 
 func _fit_overlay() -> void:
-	var factor := minf(size.x / DESIGN_SIZE.x, size.y / DESIGN_SIZE.y)
-	if factor > 0.0:
-		_gui.fit_window(size, factor)
+	var factor := AppSettings.gui_scale
+	for name in ["bg_load_screen2", "bg_load_screen"]:
+		var art := _gui.find_named(name)
+		if art != null and art.size.x > 0.0:
+			factor = minf(factor, size.x / art.size.x)
+	_gui.fit_window(size, factor)
 
 
 func _show_tip() -> void:
 	if _tip == null or _tips.is_empty():
 		return
-	_tip.text = _tips[_tip_index]
+	UiRichText.set_source(_tip, _tips[_tip_index], _gui.font_cache)
 	_tip_index = (_tip_index + 1) % _tips.size()
-	var font := _tip.get_theme_font("normal_font")
-	var face := _tip.get_theme_font_size("normal_font_size")
-	if font == null or face <= 0:
-		return
-	var factor := 0.86
-	# 保留原文换行，以实际字宽将最长的提示也排进丝带。
-	while factor > 0.50 and font.get_multiline_string_size(_tip.text, HORIZONTAL_ALIGNMENT_CENTER, _tip_width / factor, face).y * factor > _tip_height:
-		factor -= 0.04
-	_tip.scale = Vector2.ONE * factor
-	_tip.size = Vector2(_tip_width, _tip_height) / factor
 
 
 func _set_stage(key: String) -> void:

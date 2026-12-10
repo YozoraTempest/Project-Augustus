@@ -11,8 +11,8 @@ use crate::session::AugustusSession;
 
 use augustus_eu4::interface::{
     GfxCatalog, GuiDocument, InterfaceColors, InterfaceSource, LocalisationCatalog, MessageType,
-    RichSegment, compile_eu4_rich_text, document_json, lower_gui_document, resolve_texture_path,
-    window_json,
+    RichSegment, SpriteSize, compile_eu4_rich_text, document_json, lower_gui_document,
+    resolve_texture_path, window_json,
 };
 use godot::{
     classes::{Image, ImageTexture},
@@ -454,6 +454,19 @@ pub(crate) fn resolve_sprite(sessions: &[UiSession], name: &str) -> VarDictionar
             continue;
         };
         info.set("name", sprite.name.as_str());
+        match sprite.declared_size() {
+            Some(SpriteSize::Extent([width, height])) => {
+                info.set("size", Vector2::new(width, height))
+            }
+            Some(SpriteSize::Radius(radius)) => info.set("size", radius),
+            None => {}
+        }
+        if let Some([x, y]) = sprite.declared_border_size() {
+            info.set(
+                "border_size",
+                &godot::builtin::vdict! { "x" => x, "y" => y },
+            );
+        }
         if let Some(effect) = sprite
             .properties
             .iter()
@@ -486,6 +499,21 @@ pub(crate) fn resolve_sprite(sessions: &[UiSession], name: &str) -> VarDictionar
         match sprite.frames {
             Some(frames) => info.set("frames", i64::from(frames)),
             None => info.set("frames", &Variant::nil()),
+        }
+        if sprite.kind.eq_ignore_ascii_case("frameAnimatedSpriteType") {
+            for field in &sprite.properties {
+                if field.key.eq_ignore_ascii_case("animation_rate_fps")
+                    && let Some(rate) = augustus_eu4::interface::UiScalar::from_value(&field.value)
+                    && let Ok(rate) = rate.to_text().parse::<f64>()
+                {
+                    info.set("animation_rate_fps", rate);
+                }
+                if field.key.eq_ignore_ascii_case("looping")
+                    && let augustus_eu4::interface::UiValue::Bool(looping) = &field.value
+                {
+                    info.set("looping", *looping);
+                }
+            }
         }
         set_texture_slot(
             &mut info,

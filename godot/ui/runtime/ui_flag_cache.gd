@@ -9,6 +9,18 @@ var _layers := {}
 func _init(asset_bridge: AugustusAssetBridge) -> void:
 	assets = asset_bridge
 
+## 盾旗是按国家合成的纹理；GUI 未指定的尺寸轴跟随实际旗框。
+static func fit_host(host: Control, flag: Texture2D) -> void:
+	if flag == null:
+		return
+	var box: Vector2 = host.get_meta("eu4_box", Vector2.ZERO)
+	var extent := host.size
+	if box.x <= 0:
+		extent.x = flag.get_width()
+	if box.y <= 0:
+		extent.y = flag.get_height()
+	host.size = extent
+
 func get_flag(root: String, tag: String, shield_sprite: String = "GFX_shield_thin") -> Texture2D:
 	var key := tag + ":" + shield_sprite
 	if _cache.has(key):

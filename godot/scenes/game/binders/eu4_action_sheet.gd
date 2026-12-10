@@ -6,6 +6,7 @@ signal closed
 const GUI := "interface/countrydiplomacyview.gui"
 const CLAIM_GUI := "interface/eu3dialog.gui"
 const CLAIM_ROW := "fabricateclaim_province_entry"
+const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const DESCRIPTION := {
 	"offer_alliance": "ALLIANCENEWDESC", "break_alliance": "BREAKALLIANCENEWDESC",
 	"send_improve_relations": "IMPROVERELATIONDESC_NEW", "recall_diplomat": "CANCEL_IMPROVERELATIONDESC_NEW",
@@ -31,7 +32,9 @@ var _scornful := false
 var _positive: TextureRect
 var _negative: TextureRect
 var _reason_box: Control
+var _threshold_origin := 0.0
 var _flags: UiFlagCache
+var host_header: Control
 
 
 func _ready() -> void:
@@ -79,23 +82,21 @@ func _mount() -> bool:
 		return false
 	var doc: Dictionary = loaded.document.duplicate()
 	var root: Dictionary = doc.templates[_frame].duplicate(true)
-	# 原版弹窗坐标属于独立窗口；在外交页内从同一个面板原点绘制。
-	root.layout.mode.position = {"x": 0, "y": 0}
-	root.layout.mode.show_position = root.layout.mode.position
-	root.layout.mode.hide_position = root.layout.mode.position
 	var keep := ["Background", "Title", "Header", "Description", "info_text", "provincelist", "LeftShield", "RightShield", "AgreeButton", "DeclineButton", "scornful", "scornful_button_text", "scornful_effect_text"]
 	keep.append_array(CHANCE_CONTROLS)
 	root.children = root.children.filter(func(row: Dictionary) -> bool: return row.name in keep)
+	var reasons: Dictionary
 	for row: Dictionary in root.children:
-		row.layout.responsive_rules = []
 		if row.name in ["LeftShield", "RightShield"]:
-			row.kind = "icon"
-			row.style.sprite = ""
+			Layout.flag_icon(row)
 		elif row.name == "scornful":
 			row.kind = "check_box"
 		elif row.name == "diplo_chance_reasons":
 			row.kind = "container"
-			row.layout.mode.size = {"x": 343, "y": 18}
+			reasons = GameSession.assets.resolve_eu4_sprite(row.style.sprite)
+			if row.layout.mode.size == null and reasons.has("size"):
+				var extent: Vector2 = reasons.size
+				row.layout.mode.size = {"x": extent.x, "y": extent.y}
 		elif row.name == "AgreeButton" and _action != "fabricate_claim":
 			row.style.text = "CONFIRM"
 		elif row.kind == "text":
@@ -106,8 +107,6 @@ func _mount() -> bool:
 		var row: Dictionary = loaded.document.templates[CLAIM_ROW].duplicate(true)
 		row.children = row.children.filter(func(item: Dictionary) -> bool: return item.name in ["sell_prov_button", "info_text"])
 		for item: Dictionary in row.children:
-			item.layout.mode.position.y -= 10
-			item.layout.responsive_rules = []
 			if item.name == "sell_prov_button":
 				item.kind = "check_box"
 		doc.templates[CLAIM_ROW] = row
@@ -115,36 +114,56 @@ func _mount() -> bool:
 	if runtime == null:
 		runtime = UiRuntime.new()
 		add_child(runtime)
+		get_viewport().size_changed.connect(_layout_sheet)
 	GameSession.ui_font_cache.use_directory(_directory)
 	runtime.open_spec(doc, GameSession.ui_font_cache)
 	view = runtime.view
 	var background := view.get_control("Background") as TextureRect
 	if background.texture == null:
 		return false
-	var sheet := view.get_control(_frame)
-	sheet.size = background.texture.get_size() + background.position
-	size = sheet.size
+	runtime.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	background.set_script(Layout.ArtHit)
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
 	for button: BaseButton in runtime.find_children("*", "BaseButton", true, false):
 		button.focus_mode = Control.FOCUS_NONE
 	if _action != "fabricate_claim":
 		_reason_box = view.get_control("diplo_chance_reasons")
-		_positive = _bar(_reason_box, "green")
-		_negative = _bar(_reason_box, "red")
+		_positive = _bar(_reason_box, str(reasons.get("absolute_path_1", "")))
+		_negative = _bar(_reason_box, str(reasons.get("absolute_path_2", "")))
+		_threshold_origin = view.get_control("diplo_chance_threshold").position.x
+	_layout_sheet()
 	return true
+
+
+func _layout_sheet() -> void:
+	if view == null:
+		return
+	var threshold := view.get_control("diplo_chance_threshold")
+	if threshold != null:
+		threshold.position.x = _threshold_origin
+	runtime.set_layout_resolution(get_viewport_rect().size)
+	var sheet := view.get_control(_frame)
+	var artwork := view.get_control("Background")
+	# 子页替换外交正文，桌面独立窗口的位置不再叠加到宿主上。
+	if host_header != null:
+		runtime.position = host_header.position - sheet.position - artwork.position
+	size = runtime.position + sheet.position + artwork.get_rect().end
+	if threshold != null:
+		_threshold_origin = threshold.position.x
+		if visible:
+			_show_acceptance(_quote())
 
 
 func _shield(slot: String, tag: String) -> void:
 	var icon := view.get_control(slot) as TextureRect
-	icon.texture = _flags.get_flag(_directory, tag, "standarddialogshield")
-	if icon.texture != null:
-		icon.size = icon.texture.get_size()
+	icon.texture = _flags.get_flag(_directory, tag, str(icon.get_meta("eu4_sprite", "standarddialogshield")))
+	Layout.fit_intrinsic_art(icon, icon.texture)
 	GameSession.ui_tooltip_manager.set_text_tooltip(icon, _loc(tag), "")
 
 
-func _bar(host: Control, color: String) -> TextureRect:
+func _bar(host: Control, path: String) -> TextureRect:
 	var icon := TextureRect.new()
-	icon.texture = GameSession.ui_font_cache.texture_from_path(_directory.path_join("gfx/interface/diplomacy_view_diplo_chance_progressbar_w343_h18_" + color + ".dds"))
+	icon.texture = GameSession.ui_font_cache.texture_from_path(path)
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	icon.stretch_mode = TextureRect.STRETCH_SCALE
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -159,7 +178,7 @@ func _draw_claims() -> void:
 		old.queue_free()
 	for claim: Dictionary in _claims:
 		var row := runtime.instance_template(CLAIM_ROW, host)
-		row.custom_minimum_size = Vector2(202, 30)
+		row.custom_minimum_size.y = row.size.y
 		var button := view.get_control_in(row, "sell_prov_button") as Button
 		button.toggle_mode = true
 		button.focus_mode = Control.FOCUS_NONE
@@ -256,7 +275,7 @@ func _show_acceptance(quote: Dictionary) -> void:
 	_negative.position.x = split
 	_negative.size = Vector2(width - split, _reason_box.size.y)
 	var threshold := view.get_control("diplo_chance_threshold")
-	threshold.position.x = _reason_box.position.x + width * 0.5 - threshold.size.x * 0.5
+	threshold.position.x = _threshold_origin + width * 0.5
 	var yes: bool = quote.get("accepted", false)
 	view.set_text("chance_string", _loc("YES" if yes else "NO"))
 	var reason := _reason_text(quote)

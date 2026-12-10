@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::country::MAX_WAR_EXHAUSTION_MILLI;
 use crate::diplomacy::{
-    AcceptanceFactor, AcceptanceReason, DIPLOMAT_RETURN_DAYS, MAX_AE_MILLI, OpinionModifier,
-    OpinionModifierKind, alliance_key,
+    AcceptanceFactor, AcceptanceReason, MAX_AE_MILLI, OpinionModifier, OpinionModifierKind,
+    alliance_key,
 };
 use crate::events::{EventKind, EventSink, emit};
 use crate::{
@@ -270,8 +270,8 @@ impl World {
             .diplomat_pool(attacker)
             .available_slot(date)
             .ok_or(DiplomacyError::NoDiplomat)?;
-        let arrives_on = date
-            .checked_add_days(DIPLOMAT_RETURN_DAYS)
+        let arrives_on = self
+            .diplomat_return_date(attacker, defender, date)
             .ok_or(DiplomacyError::ReturnDateOutOfRange)?;
         Ok((slot, arrives_on))
     }

@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends CanvasLayer
 
-const PANEL_SIZE := Vector2(722, 528)
-const STOCK_WINDOW := "menu_settings_ingame"
 const PAGE_NAMES := ["GAME", "VIDEO", "AUDIO", "CONTROLS", "ACCESSIBILITY"]
 const VOLUMES := {"mastervolume_slider": "master", "effectvolume_slider": "effects", "musicvolume_slider": "music"}
 const WINDOW_MODES := [Window.MODE_WINDOWED, Window.MODE_FULLSCREEN]
 const CURRENT_SCREEN := Vector2i(-1, -1)
 const VIDEO_ROWS := ["SM_GUI_SCALE", "SM_TREES", "SM_SHADOWS", "SM_REFLECTIONS", "SM_PARTICLES"]
 
+var frontend := false
 var _gui: UiRuntime
 var _stock: Control
 var _pages: Array[Control] = []
+var _backdrops: Array[TextureRect] = []
 var _tabs: Array[Button] = []
 var _sliders: Dictionary = {}
 var _resolutions: Array[Vector2i] = [Vector2i.ZERO]
@@ -27,7 +27,7 @@ var _previous_focus: Control
 var _initial_focus: Button
 var _previous_paused := false
 var _opened := false
-var _panel_size := PANEL_SIZE
+var _panel_size := Vector2.ZERO
 
 @onready var _modal: ColorRect = $Modal
 @onready var _panel: Control = $Modal/Panel
@@ -77,8 +77,12 @@ func _input(event: InputEvent) -> void:
 
 
 func _fit() -> void:
-	var available := _modal.size - Vector2(20, 20)
-	var factor := maxf(0.1, minf(1.25 * AppSettings.gui_scale, minf(available.x / _panel_size.x, available.y / _panel_size.y)))
+	var available := _modal.size
+	var factor := minf((1.25 if _gui == null else 1.0) * AppSettings.gui_scale,
+		minf(available.x / _panel_size.x, available.y / _panel_size.y))
+	if _gui != null:
+		_gui.fit_window(_modal.size, factor)
+		return
 	_panel.scale = Vector2.ONE * factor
 	_panel.position = ((_modal.size - _panel_size * factor) / 2.0).round()
 
@@ -91,25 +95,21 @@ func _build_stock() -> bool:
 	if directory.is_empty() or assets == null:
 		return false
 	var result := assets.load_ui_document(directory, "interface/settings.gui")
-	if not result.ok or not result.document.templates.has(STOCK_WINDOW):
+	var window_name := "menu_settings" if frontend else "menu_settings_ingame"
+	if not result.ok or not result.document.templates.has(window_name) or not result.document.templates.has("settings_item"):
 		return false
 
 	var document: Dictionary = result.document.duplicate()
-	var stock: Dictionary = document.templates[STOCK_WINDOW].duplicate(true)
-	# All five in-game backdrops start at (-247, -69) relative to this root.
-	var layout: Dictionary = stock.layout.mode
-	layout.position = {"x": 247, "y": 69}
-	layout.show_position = null
-	layout.anchor = "UPPER_LEFT"
 	document.coordinate_space = "baseline_1080"
-	document.roots = [stock]
+	document.roots = [document.templates[window_name]]
 	document.templates = {"settings_item": document.templates["settings_item"]}
 	var cache := GameSession.ui_font_cache
 	cache.use_directory(directory)
 	_gui = UiRuntime.new()
+	_gui.responsive = true
 	_panel.add_child(_gui)
 	_gui.open_spec(document, cache)
-	_stock = _gui.find_named(STOCK_WINDOW)
+	_stock = _gui.find_named(window_name)
 	for tail: String in PAGE_NAMES:
 		var page := _gui.find_named("menu_settings_" + tail)
 		var background := _gui.find_named("menu", page) as TextureRect
@@ -117,8 +117,10 @@ func _build_stock() -> bool:
 			_gui.free()
 			_gui = null
 			_pages.clear()
+			_backdrops.clear()
 			return false
 		_pages.append(page)
+		_backdrops.append(background)
 	for index in PAGE_NAMES.size():
 		var tab := _gui.find_named("settings_tab_%d" % (index + 1)) as Button
 		tab.pressed.connect(_select_tab.bind(index))
@@ -127,27 +129,33 @@ func _build_stock() -> bool:
 
 	_bind(_gui.find_named("BackButton") as Button, queue_free)
 	_bind(_gui.find_named("ApplyButton") as Button, _apply)
-	_error = _label(_panel, "", Rect2(115, 458, 492, 48))
+	_error = _label(_stock, "", Rect2(115, 458, 492, 48))
 	_error.modulate = Color(1, 0.7, 0.62)
 	_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 	for page in _pages:
 		_disable_page(page)
-	_gui.find_named("allow_coop_title", _pages[0]).size.y = 36
 	_value(_gui.find_named("autosave_value", _pages[0]), _loc("NEVER", "Never"))
 	for stem in ["visual_alerts", "large_fonts", "text_to_speech", "speech_to_text", "speech_to_text_shortcat_state"]:
 		_value(_gui.find_named(stem + "_value", _pages[4]), _loc("NO", "NO"))
+	for page: Dictionary in document.roots[0].children:
+		var host := _gui.find_named(str(page.name))
+		if host not in _pages:
+			continue
+		for definition: Dictionary in page.children:
+			match definition.kind:
+				"scrollbar":
+					var slider := _gui.find_named(str(definition.name), host) as HSlider
+					if slider != null:
+						_skin_slider(slider, definition)
+				"edit_box":
+					if definition.name == "speech_to_text_shortcut_edit":
+						var edit := _gui.find_named(str(definition.name), host) as LineEdit
+						_skin_shortcut_edit(edit, definition)
+				"list":
+					if host == _pages[1] and definition.name == "settings_listbox":
+						_build_video_rows(host, definition, document.templates.settings_item)
 	_setup_stock_video()
-	var grip: Texture2D = cache.texture_for("GFX_settings_scroll_drager_blue")
-	if grip != null:
-		var cropped := AtlasTexture.new()
-		cropped.atlas = grip
-		# The sprite includes 7 transparent pixels above the 16×16 knob.
-		cropped.region = Rect2(0, 7, 16, 16)
-		grip = cropped
-	for page in [_pages[1], _pages[2], _pages[3]]:
-		for slider in page.find_children("*", "HSlider", true, false):
-			_skin_slider(slider, page == _pages[2], grip)
 	for control: String in VOLUMES:
 		var slider := _gui.find_named(control, _pages[2]) as Slider
 		if slider != null:
@@ -157,6 +165,9 @@ func _build_stock() -> bool:
 
 
 func _select_tab(index: int) -> void:
+	var backdrop := _backdrops[index]
+	_panel_size = backdrop.size
+	_error.position = _pages[index].position + backdrop.position + Vector2(115, 458)
 	for i in _pages.size():
 		_pages[i].visible = i == index
 		var tab := _tabs[i]
@@ -166,6 +177,8 @@ func _select_tab(index: int) -> void:
 		for state in ["normal", "hover", "pressed"]:
 			tab.add_theme_stylebox_override(state, style)
 		_focus_outline(tab)
+	if _opened:
+		_fit()
 
 
 func _setup_stock_video() -> void:
@@ -180,47 +193,46 @@ func _setup_stock_video() -> void:
 			var button := _gui.find_named(direction + stem + "_button", page) as Button
 			_bind(button, _cycle.bind(stem == "display_mode", step))
 		_gui.find_named(stem + "_label", page).modulate = Color.WHITE
-	_build_video_rows(page)
 	var rate := DisplayServer.screen_get_refresh_rate(get_window().current_screen)
 	_value(_gui.find_named("refreshrate_value", page), "%.1f Hz" % rate if rate > 0 else "-")
 	_value(_gui.find_named("multisample_value", page), "-")
-	var gamma := _gui.find_named("gamma_slider", page) as Slider
-	gamma.position = Vector2(80, 209)
-	gamma.size.x = 163
-	gamma.set_value_no_signal(50.0)
-	for prefix in ["decrease_", "increase_"]:
-		var button := _gui.find_named(prefix + "multisample_button", page).duplicate(0) as Button
-		button.set_meta("eu4_name", prefix + "gamma_button")
-		button.position.y = 205
-		page.add_child(button)
 	var toggle := Button.new()
 	toggle.name = "VSync"
 	toggle.toggle_mode = true
-	toggle.position = Vector2(55, 251)
-	toggle.size = Vector2(26, 26)
 	page.add_child(toggle)
 	_style_checkbox(toggle, "GFX_checkbox_gold_32")
-	var label := _label(page, "Vertical sync", Rect2(87, 251, 122, 26))
+	var gamma := _gui.find_named("gamma_slider", page)
+	var sprite := _gui.font_cache.inline_icon("GFX_checkbox_gold_32", 1)
+	toggle.size = sprite.get_size() if sprite != null else toggle.get_combined_minimum_size()
+	var gap := toggle.size.y * 0.25
+	toggle.position = Vector2(gamma.position.x, gamma.position.y + (gamma.get_meta("eu4_box") as Vector2).y + toggle.size.y)
+	var label := _label(page, "Vertical sync", Rect2(toggle.position + Vector2(toggle.size.x + gap, 0),
+		Vector2(gamma.size.x - toggle.size.x - gap, toggle.size.y)))
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	label.add_theme_font_override("font", _gui.font_cache.font_for("vic_18"))
 	_vsync = toggle
 	_vsync.set_pressed_no_signal(AppSettings.vsync_enabled)
 
 
-func _build_video_rows(page: Control) -> void:
-	var slot := _gui.find_named("settings_listbox", page)
-	slot.hide()
+func _build_video_rows(page: Control, list_definition: Dictionary, row_definition: Dictionary) -> void:
+	var slot := _gui.find_named("settings_listbox", page) as ScrollContainer
+	slot.follow_focus = true
+	_skin_video_listbar(slot, list_definition)
+	var items := slot.get_node("Items")
+	var vertical := VERTICAL_ALIGNMENT_TOP
+	for definition: Dictionary in row_definition.children:
+		if definition.name == "settings_item_label":
+			match UiBuilder._extension_text(definition.extensions, "vertical_alignment").to_lower():
+				"centre", "center": vertical = VERTICAL_ALIGNMENT_CENTER
+				"bottom": vertical = VERTICAL_ALIGNMENT_BOTTOM
 	for index in VIDEO_ROWS.size():
 		var key: String = VIDEO_ROWS[index]
-		var row := _gui.instance_template("settings_item", page)
+		var row := _gui.instance_template("settings_item", items)
 		row.name = key
-		row.position = slot.position + Vector2(0.0, index * row.size.y)
+		row.custom_minimum_size = row.size
 		var caption := _gui.find_named("settings_item_label", row) as RichTextLabel
 		var value := _gui.find_named("settings_item_value", row) as RichTextLabel
-		caption.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		value.position.x = 160
-		value.size.x = 40
+		caption.vertical_alignment = vertical
 		_value(caption, _loc(key, ["GUI Scale (TEST)", "Trees", "Shadows", "Reflections", "Particles"][index]))
 		_disable_page(row)
 		if index == 0:
@@ -231,6 +243,50 @@ func _build_video_rows(page: Control) -> void:
 			_bind(_gui.find_named("increase_settings_item_button", row) as Button, _step_gui_scale.bind(0.1))
 		else:
 			_value(value, "-")
+
+
+func _skin_video_listbar(slot: ScrollContainer, definition: Dictionary) -> void:
+	var bar_name := UiBuilder._extension_text(definition.extensions, "scrollbartype").to_lower()
+	var thumb := slot.get_v_scroll_bar().get_node_or_null("ListThumb") as VSlider
+	if thumb == null:
+		return
+	var cache := _gui.font_cache
+	var loaded := cache.backend.load_ui_document(cache._directory, "interface/core.gui")
+	if not loaded.ok:
+		return
+	for bar: Dictionary in loaded.document.roots:
+		if str(bar.name).to_lower() != bar_name:
+			continue
+		var position: Variant = bar.layout.mode.position
+		var stock_list := slot as UiBuilder.STOCK_LIST
+		stock_list.bar_offset += Vector2(UiBuilder._axis(position, "x"), UiBuilder._axis(position, "y"))
+		var track_name := UiBuilder._extension_text(bar.extensions, "track")
+		for part: Dictionary in bar.children:
+			if part.name != track_name:
+				continue
+			var sprite := cache.backend.resolve_eu4_sprite(str(part.style.sprite))
+			var rail := thumb.get_theme_stylebox("slider") as StyleBoxTexture
+			var border: Variant = sprite.get("border_size")
+			var extent := rail.texture.get_size()
+			for side in [SIDE_LEFT, SIDE_RIGHT]:
+				rail.set_content_margin(side, extent.x / 2.0)
+				if border is Dictionary:
+					rail.set_texture_margin(side, UiBuilder._axis(border, "x"))
+			if border is Dictionary:
+				for side in [SIDE_TOP, SIDE_BOTTOM]:
+					rail.set_texture_margin(side, UiBuilder._axis(border, "y"))
+			break
+		break
+
+
+func _skin_shortcut_edit(edit: LineEdit, definition: Dictionary) -> void:
+	# 金框由旁边的原版图标绘制，输入控件只绘制文字。
+	var empty := StyleBoxEmpty.new()
+	for state in ["normal", "read_only", "focus"]:
+		edit.add_theme_stylebox_override(state, empty)
+	var extent: Variant = definition.layout.mode.size
+	edit.size = Vector2(UiBuilder._axis(extent, "x"), UiBuilder._axis(extent, "y"))
+	edit.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
 func _disable_page(page: Control) -> void:
@@ -274,36 +330,56 @@ func _focus_outline(button: Button) -> void:
 	button.add_theme_stylebox_override("focus", focus)
 
 
-func _skin_slider(slider: Slider, baked_track: bool, grip: Texture2D) -> void:
-	if baked_track and grip != null:
-		# audio_settings_bg.dds: all four tracks span x=338–529, starting 15 px below the authored slider top.
-		slider.position = Vector2(120.0 - grip.get_width() / 2.0, slider.position.y + 15.0 - grip.get_height() / 2.0)
-		slider.size = Vector2(191.0 + grip.get_width(), grip.get_height())
-		var empty := StyleBoxEmpty.new()
-		for state in ["slider", "grabber_area", "grabber_area_highlight"]:
-			slider.add_theme_stylebox_override(state, empty)
-	else:
-		var track := _gui.font_cache.texture_for("yearslider_background")
-		if track != null:
-			var style := StyleBoxTexture.new()
-			style.texture = track
-			for state in ["slider", "grabber_area", "grabber_area_highlight"]:
-				slider.add_theme_stylebox_override(state, style)
+func _skin_slider(slider: HSlider, definition: Dictionary) -> void:
+	var properties := {}
+	for field: Dictionary in definition.extensions:
+		properties[str(field.key).to_lower()] = str(field.value.get("value", ""))
+	var parts := {}
+	for part: Dictionary in definition.children:
+		parts[part.name] = part
+	for key in ["minvalue", "maxvalue", "stepsize", "startvalue"]:
+		if not properties.get(key, "").is_valid_float():
+			continue
+		var value: float = float(properties[key])
+		match key:
+			"minvalue": slider.min_value = value
+			"maxvalue": slider.max_value = value
+			"stepsize": slider.step = value
+			"startvalue": slider.set_value_no_signal(value)
+	var grip_spec: Dictionary = parts.get(properties.get("slider", ""), {})
+	var track_spec: Dictionary = parts.get(properties.get("track", ""), {})
+	var grip := _slider_part_texture(grip_spec)
+	var track := _slider_part_texture(track_spec)
+	var track_style := StyleBoxTexture.new()
+	track_style.texture = track
+	slider.add_theme_stylebox_override("slider", track_style)
+	for state in ["grabber_area", "grabber_area_highlight"]:
+		slider.add_theme_stylebox_override(state, StyleBoxEmpty.new())
 	if grip != null:
+		# 把手图的透明边距是绘制原点的一部分；两端用声明的边框留出行程。
+		var border := UiBuilder._extension_object(definition.extensions, "bordersize")
+		var inset := UiBuilder._axis(border, "x")
+		var art := grip.duplicate() as AtlasTexture
+		art.margin = Rect2(inset, 0, inset * 2.0, 0)
 		for state in ["grabber", "grabber_highlight", "grabber_disabled"]:
-			slider.add_theme_icon_override(state, grip)
+			slider.add_theme_icon_override(state, art)
+
+
+func _slider_part_texture(part: Dictionary) -> AtlasTexture:
+	var style: Dictionary = part.get("style", {})
+	return _gui.font_cache.inline_icon(str(style.get("sprite", "")), maxi(1, int(UiBuilder._number(style.get("frame")))))
 
 
 func _setup_volume(slider: Slider, channel: String) -> void:
-	slider.min_value = 0
-	slider.max_value = 100
-	slider.step = 1
+	if _gui == null:
+		slider.max_value = 100
+		slider.step = 1
 	slider.editable = true
 	slider.mouse_filter = Control.MOUSE_FILTER_STOP
 	slider.focus_mode = Control.FOCUS_ALL
 	slider.modulate = Color.WHITE
 	slider.tooltip_text = ""
-	slider.set_value_no_signal(AppSettings.audio_levels[channel])
+	slider.set_value_no_signal(lerpf(slider.min_value, slider.max_value, AppSettings.audio_levels[channel] / 100.0))
 	_sliders[channel] = slider
 	if _gui != null:
 		var label_name := str(slider.get_meta("eu4_name", "")).replace("_slider", "_label")
@@ -427,7 +503,8 @@ func _loc(key: String, fallback: String) -> String:
 func _apply() -> void:
 	var levels := {}
 	for channel: String in _sliders:
-		levels[channel] = int(_sliders[channel].value)
+		var slider: Slider = _sliders[channel]
+		levels[channel] = roundi(slider.ratio * 100.0)
 	var resolution := _resolutions[_resolution_index]
 	if resolution == CURRENT_SCREEN:
 		resolution = AppSettings.current_screen_size()
