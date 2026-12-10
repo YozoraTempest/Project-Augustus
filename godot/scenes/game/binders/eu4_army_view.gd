@@ -500,6 +500,7 @@ func _present_embark(card: Control, army: int) -> void:
 
 
 func _embark(army: int) -> void:
+	if _reorg.visible: return
 	var offer := GameSession.backend.get_embark_offer(army)
 	var fleet: int = offer.get("fleet", 0)
 	if fleet == 0:
@@ -789,6 +790,7 @@ func _dismiss_reorganization() -> void:
 	select_button.tooltip_text = _loc("GOTO")
 	_set_action("select_army_button", true)
 	_set_action("remove_unit_from_selection_button", true)
+	if _selected.size() == 1: _present_embark(_card, _army_id)
 
 
 func _present_draft() -> void:
@@ -800,6 +802,8 @@ func _present_draft() -> void:
 	for side in 2:
 		var draft: Dictionary = _reorg.summaries[side]
 		var card := _card if side == 0 else _right_card
+		var embark := _view.get_control_in(card, "attach_to_transport_button") as BaseButton
+		if embark != null: _set_button(embark, false, "搭乘运输船", "请先结束编组")
 		var morale := _morale if side == 0 else _right_morale
 		var empty: bool = draft.count == 0
 		var army := _reorg_target if side == 1 and not _reorg_target.is_empty() else _army

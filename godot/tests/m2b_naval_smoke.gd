@@ -349,9 +349,21 @@ func _sail_and_land(tree: SceneTree, game: Node, scene: Control, army: int, flee
 	if order.get("code") != "naval.illegal_landing": return "Illegal destination was not rejected: %s" % [order]
 	session.exec_console_line("war FRA ENG")
 	await tree.process_frame
+	if not original.is_empty():
+		panel.free()
+		panel = FLEET_VIEW.new()
+		scene.add_child(panel)
+		scene._fleet_view = panel
+		panel.setup(original)
+		if panel._ui == null: return "Original fleet panel did not mount"
 	view.refresh_fleets()
 	view.select_fleet(fleet)
-	panel._land_button.pressed.emit()
+	if original.is_empty():
+		panel._land_button.pressed.emit()
+	else:
+		for frame in 15: await tree.process_frame
+		_click(tree.root, panel._land_button.get_global_rect().get_center())
+		if panel.landing_army(fleet) != army: return "Original fleet button did not select the landed army"
 	view.request_move_at(Vector2i(session.get_province_position(5)))
 	for frame in 240:
 		if not session.get_army_info(army).is_empty(): break
