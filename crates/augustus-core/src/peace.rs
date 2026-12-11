@@ -101,11 +101,6 @@ pub fn clamp_battle_milli(sum: i64) -> i64 {
     sum.clamp(-MAX_BATTLE_WARSCORE_MILLI, MAX_BATTLE_WARSCORE_MILLI)
 }
 
-/// 占领与战斗相加后限制在 ±100 点。
-pub fn clamp_warscore_milli(sum: i64) -> i64 {
-    sum.clamp(-MAX_WARSCORE_MILLI, MAX_WARSCORE_MILLI)
-}
-
 /// 停战月数。`cost_points` 是和约花费的整点战争分数，不是尚未使用的分数。
 /// 0 点为 61 个月，100 点为 181 个月：基础 5 年，按百分比线性加到 10 年，再加 1 个月。
 pub fn truce_months(cost_points: i64) -> u32 {
@@ -268,6 +263,9 @@ pub struct PeaceSheet {
 pub struct PeaceNegotiationSheet {
     pub sheet: PeaceSheet,
     pub separate: bool,
+    pub cost_cap_milli: i64,
+    pub friendly: Vec<String>,
+    pub hostile: Vec<String>,
     pub loan_ducats: crate::Money,
     pub annul_alliances: Vec<(String, i64)>,
     pub return_cores: Vec<(u32, String, i64)>,
@@ -322,6 +320,8 @@ pub enum PeaceError {
     InsufficientTribute { offered: String, required: String },
     #[error("offered tribute exceeds the 100 point limit")]
     TributeOverLimit,
+    #[error("demanded tribute exceeds the war score limit")]
+    DemandOverLimit,
     #[error("truce date is outside the game calendar")]
     DateOutOfRange,
 }
@@ -336,6 +336,7 @@ impl PeaceError {
             Self::InsufficientScore { .. } => "peace.insufficient_score",
             Self::InsufficientTribute { .. } => "peace.insufficient_tribute",
             Self::TributeOverLimit => "peace.tribute_over_limit",
+            Self::DemandOverLimit => "peace.demand_over_limit",
             Self::DateOutOfRange => "peace.date_out_of_range",
         }
     }

@@ -106,19 +106,11 @@ pub(crate) fn morale_text(current: u32, max: u32) -> String {
     )
 }
 
-pub(crate) fn unit_label(kind: UnitKind) -> &'static str {
-    match kind {
-        UnitKind::Infantry => "步兵",
-        UnitKind::Cavalry => "骑兵",
-        UnitKind::Artillery => "炮兵",
-    }
-}
-
 pub(crate) fn parse_unit_kind(kind: &str) -> Option<UnitKind> {
     UnitKind::ALL.into_iter().find(|unit| unit.id() == kind)
 }
 
-pub(crate) fn composition(army: &Army) -> Array<VarDictionary> {
+pub(crate) fn composition(world: &OpeningWorld, army: &Army) -> Array<VarDictionary> {
     let mut entries = Array::new();
     for kind in UnitKind::ALL {
         let (count, strength) = army.composition(kind);
@@ -126,7 +118,7 @@ pub(crate) fn composition(army: &Army) -> Array<VarDictionary> {
             continue;
         }
         let mut entry = VarDictionary::new();
-        entry.set("kind", unit_label(kind));
+        entry.set("kind", localized_unit_kind(world, kind));
         entry.set("kind_id", kind.id());
         entry.set("regiment_count", count as i64);
         entry.set("strength", strength as i64);
@@ -139,7 +131,7 @@ pub(crate) fn army_name(world: &OpeningWorld, army: &Army) -> String {
     numbered_name(world, "ARMY_NAME", army.id(), "")
 }
 
-fn localized_unit_kind(world: &OpeningWorld, kind: UnitKind) -> &str {
+pub(crate) fn localized_unit_kind(world: &OpeningWorld, kind: UnitKind) -> &str {
     world
         .loaded_text(match kind {
             UnitKind::Infantry => "INFANTRY",
@@ -147,6 +139,10 @@ fn localized_unit_kind(world: &OpeningWorld, kind: UnitKind) -> &str {
             UnitKind::Artillery => "ARTILLERY",
         })
         .unwrap_or_default()
+}
+
+pub(crate) fn general_name(world: &OpeningWorld, id: u32) -> String {
+    format!("{} {id}", world.loaded_text("GENERAL").unwrap_or_default())
 }
 
 fn ordinal_key(number: u32) -> &'static str {
@@ -232,7 +228,7 @@ pub(crate) fn counter_info(
         |status| format!("{status}\n{morale_tooltip}"),
     );
     info.set("combat_status", combat_status.as_str());
-    info.set("composition", &composition(army));
+    info.set("composition", &composition(world, army));
     info
 }
 
@@ -310,7 +306,7 @@ pub(crate) fn army_info(
         info.set("unit_group", &Variant::nil());
     }
     if let Some(general) = army.general_id() {
-        info.set("general_name", format!("将领 {general}").as_str());
+        info.set("general_name", general_name(world, general).as_str());
     }
     let in_battle = army.battle_id().is_some();
     let retreating = army.is_retreating();
@@ -423,7 +419,11 @@ pub(crate) fn army_info(
                 distance,
                 army.march_speed(world.state().military_rules()),
             );
-            GString::from(format!("{}（{} 天）", world.province_name(id), days).as_str())
+            let duration = world
+                .loaded_text("DURATION_DAYS")
+                .unwrap_or_default()
+                .replace("$NUM$", &days.to_string());
+            GString::from(format!("{} ({duration})", world.province_name(id)).as_str())
         })
         .collect();
     info.set("move_targets", &PackedStringArray::from(targets.as_slice()));
@@ -442,7 +442,7 @@ fn unit_offer(
     let (cost, days) = state.recruitment_terms(id, kind);
     let mut offer = VarDictionary::new();
     offer.set("kind_id", kind.id());
-    offer.set("kind", unit_label(kind));
+    offer.set("kind", localized_unit_kind(world, kind));
     offer.set(
         "unit",
         player
@@ -464,7 +464,7 @@ fn unit_offer(
     let can_recruit = matches!(&quoted, Some(Ok(_)));
     let reason = match (player, quoted) {
         (Some(country), Some(Err(error))) => recruitment_error_reason(world, country, id, &error),
-        (None, _) => "开始游戏后可招募".to_owned(),
+        (None, _) => crate::error_text::project("recruitment.start_game", &[]),
         _ => String::new(),
     };
     offer.set("can_recruit", can_recruit);
@@ -589,7 +589,7 @@ pub(crate) fn recruitment_details(
     details.set("queued", date < project.started_on);
     details.set("country", project.country.as_str());
     details.set("stance", stance(world, player, &project.country).name());
-    details.set("kind", unit_label(project.kind));
+    details.set("kind", localized_unit_kind(world, project.kind));
     details.set("kind_id", project.kind.id());
     details.set(
         "unit",
@@ -604,16 +604,20 @@ pub(crate) fn recruitment_details(
             .ok()
     });
     details.set("can_cancel", refund.is_some());
+    let full_refund_progress = world
+        .state()
+        .military_rules()
+        .recruitment_full_refund_progress;
     details.set(
         "refund_rules",
-        format!(
-            "金币：进度不超过 {}% 时全退，超过后退还 50%。\n人力独立返还，允许超过储备上限。",
-            (world
-                .state()
-                .military_rules()
-                .recruitment_full_refund_progress
-                * Money::from(100))
-            .normalize()
+        crate::error_text::project(
+            "recruitment.refund_rules",
+            &[(
+                "$PROGRESS$",
+                &(full_refund_progress * Money::from(100))
+                    .normalize()
+                    .to_string(),
+            )],
         )
         .as_str(),
     );

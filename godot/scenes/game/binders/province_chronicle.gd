@@ -103,7 +103,7 @@ func _bind_row(control: Control, record: Dictionary) -> void:
 func _make_fallback() -> void:
 	_dialog = AcceptDialog.new()
 	_dialog.title = caption()
-	_dialog.ok_button_text = _text("DOMESTIC_BACK", "返回")
+	_dialog.ok_button_text = GameText.label("DOMESTIC_BACK")
 	_dialog.dialog_hide_on_ok = true
 	_runtime.add_child(_dialog)
 	_fallback_rows = RichTextLabel.new()
@@ -111,7 +111,7 @@ func _make_fallback() -> void:
 
 
 static func caption() -> String:
-	return _text("PROVINCE_HISTORY", "省份历史")
+	return GameText.label("PROVINCE_HISTORY")
 
 
 static func _date(row: Dictionary) -> String:

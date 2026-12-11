@@ -144,7 +144,7 @@ func _open_local(saving: bool, suggested_name: String) -> String:
 	var directory := ProjectSettings.globalize_path(SAVE_BROWSER.SAVE_DIRECTORY)
 	var error := DirAccess.make_dir_recursive_absolute(directory)
 	if error != OK:
-		return "无法打开存档目录：" + error_string(error)
+		return tr("AUG_SAVE_FOLDER_ERROR").format({"error": error_string(error)})
 	var picker := FileDialog.new()
 	_local_picker = picker
 	picker.name = "LocalSavePicker"
@@ -173,10 +173,10 @@ func _open_local(saving: bool, suggested_name: String) -> String:
 func _select_local_file(path: String, saving: bool) -> void:
 	var directory := DirAccess.open(path.get_base_dir())
 	if directory == null or directory.is_link(path.get_file()):
-		_show_notice("请选择普通存档文件。")
+		_show_notice(tr("AUG_SAVE_REGULAR_FILE"))
 		return
 	if not path.to_lower().ends_with(SAVE_BROWSER.EXTENSION):
-		_show_notice("存档文件名必须以 " + SAVE_BROWSER.EXTENSION + " 结尾。")
+		_show_notice(tr("AUG_SAVE_EXTENSION").format({"extension": SAVE_BROWSER.EXTENSION}))
 		return
 	if not saving:
 		var info := GameSession.session.inspect_save(path)
@@ -231,26 +231,28 @@ func _submit() -> void:
 		return
 	var filename := _filename.text.strip_edges()
 	if not filename.is_valid_filename() or filename in [".", ".."] or filename.ends_with("."):
-		_show_notice("请输入有效的存档名，不能包含路径或以点结尾。")
+		_show_notice(tr("AUG_SAVE_VALID_NAME"))
 		return
 	if not filename.to_lower().ends_with(SAVE_BROWSER.EXTENSION):
 		filename += SAVE_BROWSER.EXTENSION
 	var directory := DirAccess.open(_browser.current_directory())
 	if directory == null:
-		_show_notice("无法打开存档目录：" + error_string(DirAccess.get_open_error()))
+		_show_notice(tr("AUG_SAVE_FOLDER_ERROR").format({"error": error_string(DirAccess.get_open_error())}))
 		return
 	var path := directory.get_current_dir().path_join(filename)
-	if directory.is_link(filename):
-		_show_notice("请选择普通文件名，不能覆盖链接。")
-		return
-	if FileAccess.file_exists(path):
-		_candidate_path = path
-		var message := GameSession.assets.localise_eu4("CONFIRMSAVETEXT").replace("$NAME$", filename)
-		if STOCK_DIALOG.open(self, _confirm.title, message, _finish.bind(path)) == null:
-			_confirm.dialog_text = message
-			_confirm.popup_centered()
-		return
-	_finish(path)
+	match GameSession.session.save_destination_status(path):
+		"new":
+			_finish(path)
+		"existing":
+			_candidate_path = path
+			var message := GameSession.assets.localise_eu4("CONFIRMSAVETEXT").replace("$NAME$", filename)
+			if STOCK_DIALOG.open(self, _confirm.title, message, _finish.bind(path)) == null:
+				_confirm.dialog_text = message
+				_confirm.popup_centered()
+		"link":
+			_show_notice(tr("AUG_SAVE_LINK"))
+		_:
+			_show_notice(tr("AUG_SAVE_REGULAR_FILE"))
 
 
 func _finish(path: String) -> void:

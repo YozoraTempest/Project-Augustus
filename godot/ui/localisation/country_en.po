@@ -1,0 +1,52 @@
+msgid ""
+msgstr ""
+"Language: en\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "AUG_TECH_UNAVAILABLE"
+msgstr "Unavailable"
+
+msgid "AUG_TECH_MAXIMUM_LEVEL"
+msgstr "Maximum level"
+
+msgid "AUG_TECH_COST_DETAIL"
+msgstr "Time scaling: {time}\nAhead of time: {ahead} ({years} years)"
+
+msgid "AUG_POWER_POINTS_AVAILABLE"
+msgstr "Available: {points}"
+
+msgid "AUG_TECH_RESEARCHED"
+msgstr "Researched level {level} for {points} points"
+
+msgid "AUG_IDEA_UNLOCKED"
+msgstr "Unlocked"
+
+msgid "AUG_IDEA_LOCKED"
+msgstr "Locked"
+
+msgid "AUG_NATIONAL_IDEA_REQUIREMENT"
+msgstr "Requires {count} purchased ideas"
+
+msgid "AUG_NATIONAL_IDEA_PROGRESS"
+msgstr "{purchased} purchased ideas · {unlocked}/{total} national ideas"
+
+msgid "AUG_IDEA_COST_PER_IDEA"
+msgstr "{cost} {power} per idea"
+
+msgid "AUG_IDEA_COST"
+msgstr "Cost: {cost} {power}"
+
+msgid "AUG_IDEA_PRECEDING_REQUIRED"
+msgstr "Requires preceding idea"
+
+msgid "AUG_IDEA_NO_IMPLEMENTED_EFFECT"
+msgstr "No implemented effect"
+
+msgid "AUG_IDEA_PURCHASED"
+msgstr "{idea} purchased · {points} {power}"
+
+msgid "AUG_IDEA_AMBITION"
+msgstr "Ambition: {status}"
+
+msgid "AUG_SCORNFUL_INSULT_EFFECT"
+msgstr "{insult}: {opinion} {opinion_change}, {prestige} {prestige_change}"

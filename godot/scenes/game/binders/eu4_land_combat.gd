@@ -99,7 +99,7 @@ func present_active(army_id: int, selection_changed := false) -> void:
 	if not shown:
 		return
 	var title := _battle_name(data.province_name)
-	var phase := _loc("FIRE_PHASE", "火力") if data.fire_phase else _loc("SHOCK_PHASE", "冲击")
+	var phase := GameText.label("FIRE_PHASE" if data.fire_phase else "SHOCK_PHASE")
 	if _active == null:
 		var lines: PackedStringArray = [title, phase]
 		for side in SIDES:
@@ -144,9 +144,12 @@ func _try_show_report() -> void:
 	_shown_report = true
 	set_process(false)
 	var title := _battle_name(data.province_name)
-	var result := "战斗结束"
+	var result := GameText.label("LANDBATTLEOVER_TITLE")
 	if data.won != null:
-		result = _loc("YOU_WON", "胜利") if data.won else _loc("YOU_LOST", "失败")
+		var key := "YOU_WON" if data.won else "YOU_LOST"
+		result = GameSession.assets.localisation_source(key)
+		if result.is_empty():
+			result = tr(key)
 	if _report == null:
 		var lines: PackedStringArray = [title, result]
 		for side: Dictionary in data.sides:
@@ -251,7 +254,7 @@ func _bind_active_side(side: String, data: Dictionary) -> void:
 	if _morale.has(side):
 		var bar := _morale[side]
 		bar.value = float(data.morale) / maxf(1.0, float(data.max_morale))
-		bar.tooltip_text = "%s %.2f / %.2f" % [_loc("COMBAT_MORALE", "士气："), data.morale / 1000.0, data.max_morale / 1000.0]
+		bar.tooltip_text = "%s %.2f / %.2f" % [GameText.label("COMBAT_MORALE"), data.morale / 1000.0, data.max_morale / 1000.0]
 
 
 func _bind_report_flag(row: Control, country: Dictionary) -> void:
@@ -306,9 +309,7 @@ func _fallback(label: RichTextLabel, close: Callable) -> PanelContainer:
 	label.scroll_active = false
 	label.autowrap_mode = TextServer.AUTOWRAP_OFF
 	var button := Button.new()
-	button.text = GameSession.assets.localise_eu4("OK")
-	if button.text.is_empty():
-		button.text = "确定"
+	button.text = GameText.label("OK")
 	panel.add_child(body)
 	body.add_child(label)
 	body.add_child(button)
@@ -350,21 +351,16 @@ func _keys(button: Control) -> Array[int]:
 
 
 func _battle_name(province: String) -> String:
-	return "%s %s" % [_loc("BATTLE_OF", "陆战："), province]
+	return "%s %s" % [GameText.label("BATTLE_OF"), province]
 
 
 func _losses(count: int) -> String:
-	return _loc("COMPACT_BATTLE_RESULT_LOSSES", "损失：$NUMBER$").replace("$NUMBER$", str(count))
+	return GameText.label("COMPACT_BATTLE_RESULT_LOSSES").replace("$NUMBER$", str(count))
 
 
 func _side_name(side: String) -> String:
-	return _loc(side.to_upper(), "进攻方" if side == "attacker" else "防守方")
+	return GameText.label(side.to_upper())
 
 
 func _country_names(countries: Array) -> String:
-	return "、".join(countries.map(func(country: Dictionary) -> String: return country.name))
-
-
-func _loc(key: String, fallback: String) -> String:
-	var text := GameSession.assets.localisation_source(key)
-	return fallback if text.is_empty() else text
+	return ", ".join(countries.map(func(country: Dictionary) -> String: return country.name))

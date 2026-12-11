@@ -48,6 +48,7 @@ pub enum EventKind {
         war_id: u32,
         country: String,
         side: crate::WarSide,
+        role: crate::WarRole,
         leader: String,
         opposing_leader: String,
     },

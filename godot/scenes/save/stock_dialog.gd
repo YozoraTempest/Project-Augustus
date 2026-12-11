@@ -3,6 +3,15 @@ extends RefCounted
 
 ## 用原版通用弹窗显示标题和正文。缺少原版布局时返回 null，由调用方保留原生弹窗。
 static func open(host: Node, title: String, message: String, on_confirm: Callable = Callable(), on_close: Callable = Callable()) -> Window:
+	return _open(host, title, message, on_confirm, on_close, true)
+
+
+## 公告与右侧消息栏可以同时操作，不占用确认框的独占输入。
+static func open_announcement(host: Node, title: String, message: String) -> Window:
+	return _open(host, title, message, Callable(), Callable(), false)
+
+
+static func _open(host: Node, title: String, message: String, on_confirm: Callable, on_close: Callable, exclusive: bool) -> Window:
 	var assets := GameSession.assets
 	var directory := GameSession.game_directory if not GameSession.game_directory.is_empty() else AppSettings.eu4_directory
 	if directory.is_empty() or assets == null:
@@ -20,7 +29,7 @@ static func open(host: Node, title: String, message: String, on_confirm: Callabl
 	popup.hide()
 	popup.process_mode = Node.PROCESS_MODE_ALWAYS
 	popup.transient = true
-	popup.exclusive = true
+	popup.exclusive = exclusive
 	popup.borderless = true
 	popup.unresizable = true
 	popup.transparent_bg = true

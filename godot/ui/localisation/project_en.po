@@ -1,0 +1,208 @@
+msgid ""
+msgstr ""
+"Language: en\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "AUG_GAME_LIST"
+msgstr "Games"
+
+msgid "AUG_EU4_TITLE"
+msgstr "Europa Universalis IV"
+
+msgid "FE_OPTIONS"
+msgstr "Options"
+
+msgid "AUG_OPENING_DATE"
+msgstr "Start date: 1444.11.11"
+
+msgid "PLAY"
+msgstr "PLAY"
+
+msgid "AUG_DIRECTORY_UNSET"
+msgstr "No installation directory selected"
+
+msgid "AUG_EU4_DIRECTORY"
+msgstr "Europa Universalis IV directory"
+
+msgid "AUG_INSTALL_DIRECTORY"
+msgstr "Installation directory"
+
+msgid "AUG_DIRECTORY_PLACEHOLDER"
+msgstr "Select your EU4 installation directory"
+
+msgid "AUG_BROWSE_DIRECTORY"
+msgstr "Browse…"
+
+msgid "AUG_SCAN_COMPUTER"
+msgstr "Scan this computer"
+
+msgid "AUG_SCAN_RESULTS"
+msgstr "Scan results"
+
+msgid "CANCEL"
+msgstr "Cancel"
+
+msgid "AUG_SAVE_CLOSE"
+msgstr "Save and close"
+
+msgid "AUG_PICK_DIRECTORY"
+msgstr "Select an EU4 installation directory"
+
+msgid "AUG_SCAN_HELP"
+msgstr "Scanning lists usable installations without changing your saved path."
+
+msgid "AUG_DIRECTORY_SELECTED"
+msgstr "Directory selected. Save to use this path."
+
+msgid "AUG_SCANNING"
+msgstr "Scanning…"
+
+msgid "AUG_DIRECTORY_BEFORE_PLAY"
+msgstr "Select or scan for an installation directory before starting the game."
+
+msgid "AUG_DIRECTORY_MISSING"
+msgstr "Installation directory not found."
+
+msgid "AUG_SELECT_IN_LAUNCHER"
+msgstr "Select the installation directory in the launcher first."
+
+msgid "FE_SINGLE_PLAYER"
+msgstr "Single Player"
+
+msgid "FE_EXIT"
+msgstr "Exit"
+
+msgid "AUG_SAVE_REGULAR_FILE"
+msgstr "Select a regular save file."
+
+msgid "AUG_SAVE_VALID_NAME"
+msgstr "Enter a filename without a path or a trailing period."
+
+msgid "AUG_SAVE_LINK"
+msgstr "Choose a regular file. A link cannot be overwritten."
+
+msgid "AUG_SAVE_EXTENSION"
+msgstr "The filename must end in {extension}."
+
+msgid "AUG_SCAN_NONE"
+msgstr "No usable EU4 installation was found."
+
+msgid "AUG_SCAN_NONE_KEEP"
+msgstr "No usable EU4 installation was found. Your path is unchanged."
+
+msgid "AUG_SCAN_FOUND"
+msgstr "Installations found: {count}. Select one and save to use it."
+
+msgid "AUG_SCAN_FOUND_KEEP"
+msgstr "Installations found: {count}. Your path stays unchanged until you select one and save."
+
+msgid "AUG_SAVE_FOLDER_ERROR"
+msgstr "Could not open the save directory: {error}"
+
+msgid "AUG_SETTINGS_WRITE_ERROR"
+msgstr "Could not save settings: {error}"
+
+msgid "AUG_SETTINGS_WRITE_FAILURE"
+msgstr "Could not save settings."
+
+msgid "AUG_LOAD_ERROR"
+msgstr "Could not load the game: {error}"
+
+msgid "AUG_LOBBY_INTERFACE_LOAD_FAILED"
+msgstr "Could not load the game interface."
+msgid "AUG_SHIPYARD_OFFER"
+msgstr "{type} · {cost} · {sailors}: {crew}"
+
+msgid "REORGANIZE_UNITS"
+msgstr "Reorganize Units"
+
+msgid "MERGE_UNITS"
+msgstr "Merge the selected units"
+
+msgid "AUG_REGIMENT_SUMMARY"
+msgstr "{type}: {regiments} regiments · {men} men"
+
+msgid "AUG_NO_MERGE_CANDIDATES"
+msgstr "No armies available to merge."
+
+msgid "AUG_REGIMENT_COUNT_SPLIT"
+msgstr "Regiments to detach"
+
+msgid "AUG_SPLIT_ARMY"
+msgstr "Split army"
+
+msgid "LIGHT_SHIP"
+msgstr "Light Ship"
+
+msgid "HEAVY_SHIP"
+msgstr "Heavy Ship"
+
+msgid "GALLEY"
+msgstr "Galley"
+
+msgid "TRANSPORT"
+msgstr "Transport"
+
+msgid "PW_BACK"
+msgstr "Back"
+
+msgid "DURATION_DAYS"
+msgstr "$NUM$ days"
+
+msgid "FINISHED_ON"
+msgstr "Finished on $DATE$."
+
+msgid "sailors"
+msgstr "Sailors"
+
+msgid "QUEUE_SIZE"
+msgstr "There are $SIZE$ units in the queue."
+msgid "AUG_FLEET_MARKER_SUMMARY"
+msgstr "Fleet {id} · Ships: {ships}"
+
+msgid "AUG_FLEET_MARKER_IN_COMBAT"
+msgstr "In combat"
+msgid "AUG_CONVERSION_PAUSED"
+msgstr "Paused during occupation."
+
+msgid "AUG_RECALL_REFUND"
+msgstr "Recall the missionary to recover the unspent cost."
+
+msgid "AUG_CULTURE_REFUND"
+msgstr "Cancel to recover the diplomatic power for the remaining work."
+msgid "AUG_MISSIONARIES_AVAILABLE"
+msgstr "{missionaries}: {free} / {total} available · {unity}: {percent}"
+
+msgid "PROVINCE_HISTORY"
+msgstr "Province History"
+
+msgid "DOMESTIC_BACK"
+msgstr "Back"
+msgid "CLOSE"
+msgstr "Close"
+
+msgid "LEDGER_INFANTRY"
+msgstr "Infantry"
+
+msgid "LEDGER_CAVALRY"
+msgstr "Cavalry"
+
+msgid "LEDGER_ARTILLERY"
+msgstr "Artillery"
+msgid "AUG_SESSION_NOT_STARTED"
+msgstr "Start a game first."
+
+msgid "AUG_SESSION_ENDED"
+msgstr "The game has ended or was reloaded."
+
+msgid "AUG_SESSION_NOT_LOADED"
+msgstr "Load a scenario first."
+
+msgid "LOADING_HISTORY"
+msgstr "Loading History Files..."
+
+msgid "AUG_VSYNC"
+msgstr "Vertical sync"
+
+msgid "AUG_CURRENT_SCREEN"
+msgstr "Current screen"

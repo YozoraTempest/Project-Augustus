@@ -40,7 +40,7 @@ func _begin_game(directory: String) -> void:
 	var path := directory.strip_edges()
 	if path.is_empty():
 		_open_directory_settings()
-		_show_error("请先选择或扫描安装目录，再开始游戏。")
+		_show_error(tr("AUG_DIRECTORY_BEFORE_PLAY"))
 		return
 	AppSettings.apply_game_window()
 	_loading = true
@@ -74,7 +74,7 @@ func _open_directory_settings() -> void:
 
 func _refresh_directory() -> void:
 	var path := AppSettings.eu4_directory.strip_edges()
-	directory_label.text = "尚未设置安装目录" if path.is_empty() else path
+	directory_label.text = tr("AUG_DIRECTORY_UNSET") if path.is_empty() else path
 	directory_label.tooltip_text = directory_label.text
 	status_label.hide()
 

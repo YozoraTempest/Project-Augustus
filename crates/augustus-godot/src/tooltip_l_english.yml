@@ -1,0 +1,8 @@
+l_english:
+ AUGUSTUS_DIPLOMACY_ACCEPTANCE_SCORE:0 "Acceptance score: $SCORE$"
+ AUGUSTUS_DIPLOMACY_ALLIANCE_UNAVAILABLE:0 "You cannot offer an alliance right now."
+ AUGUSTUS_DIPLOMACY_ALLIED_OR_SUBJECT:0 "Alliance or subject ties"
+ AUGUSTUS_DIPLOMACY_NOT_AT_WAR_WITH:0 "Not at war with $COUNTRY$"
+ AUGUSTUS_DIPLOMACY_COALITION_THRESHOLD_REACHED:0 "Aggressive Expansion has reached the coalition threshold."
+ AUGUSTUS_DIPLOMACY_COALITION_THRESHOLD_NOT_REACHED:0 "Aggressive Expansion is below the coalition threshold."
+ AUGUSTUS_DIPLOMAT_RETURNING:0 "Returning home on §Y$DATE$§!"

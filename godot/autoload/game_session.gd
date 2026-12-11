@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Node
 
-const NOT_STARTED_MESSAGE := "请先开始游戏"
+const NOT_STARTED_KEY := "AUG_SESSION_NOT_STARTED"
 const POLITICAL_PALETTE_STRIDE := 3 * 4
 
 signal clock_changed
@@ -186,7 +186,7 @@ func _await_runtime(queued: Dictionary) -> Dictionary:
 func _cancel_runtime_receipts() -> void:
 	_runtime_replied.emit(-1, {
 		"ok": false, "code": "session.closed", "error_code": "session.closed",
-		"message": "对局已结束或重新载入", "outcome": {},
+		"message": tr("AUG_SESSION_ENDED"), "outcome": {},
 	})
 
 
@@ -216,7 +216,7 @@ func shift_game_speed(step: int) -> void:
 
 func dispatch_command(kind: String, args: Dictionary = {}) -> Dictionary:
 	if not is_started():
-		return {"ok": false, "code": "session.not_started", "message": NOT_STARTED_MESSAGE, "outcome": {}}
+		return {"ok": false, "code": "session.not_started", "message": tr(NOT_STARTED_KEY), "outcome": {}}
 	_sync_scene_pause()
 	var result := await _await_runtime(session.queue_player_command(kind, args))
 	if result.ok:
@@ -439,9 +439,9 @@ func _poll_scenario() -> void:
 
 func start_game(country: String) -> String:
 	if scenario_pending():
-		return "正在读取所选日期的历史"
+		return GameText.label("LOADING_HISTORY")
 	if backend == null:
-		return "请先载入开局"
+		return tr("AUG_SESSION_NOT_LOADED")
 	var bookmark := str(bookmarks[bookmark_index].name) if not custom_date and bookmark_index >= 0 and bookmark_index < bookmarks.size() else ""
 	var error: String = backend.start_game_with_selection(country, custom_date, bookmark)
 	if error.is_empty():
@@ -499,6 +499,7 @@ func reveal_game_after_draw(scene: PackedScene, opening_map: ProvinceMapView, ba
 	var tree := get_tree()
 	var was_paused := tree.paused
 	tree.paused = true
+	await opening_map.prepare_opening_visibility()
 	var game := scene.instantiate()
 	game.adopt_opening_map(opening_map)
 	banner.reparent(game, false)
@@ -534,7 +535,7 @@ func _complete_opening(directory: String, error: String) -> String:
 
 func save_game(path: String, compressed := false) -> String:
 	if not is_started():
-		return NOT_STARTED_MESSAGE
+		return tr(NOT_STARTED_KEY)
 	_sync_scene_pause()
 	var result := await _await_runtime(backend.queue_save_game(ProjectSettings.globalize_path(path), compressed))
 	return result.message

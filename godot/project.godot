@@ -7,8 +7,13 @@ run/main_scene="res://scenes/launcher/launcher.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 
 [autoload]
+GameText="*res://autoload/game_text.gd"
 AppSettings="*res://autoload/app_settings.gd"
 GameSession="*res://autoload/game_session.gd"
+
+[internationalization]
+locale/fallback="en"
+locale/translations=PackedStringArray("res://ui/localisation/project_en.po", "res://ui/localisation/units_en.po", "res://ui/localisation/country_en.po")
 
 [display]
 window/size/viewport_width=960

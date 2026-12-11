@@ -54,6 +54,7 @@ pub(super) struct IdeaSubject<'a> {
     pub tag: &'a str,
     pub culture: Option<&'a str>,
     pub religion: Option<&'a str>,
+    pub religion_group: Option<&'a str>,
     pub culture_group: Option<&'a str>,
     pub dynasty: Option<&'a str>,
     pub government: Option<&'a str>,
@@ -71,6 +72,7 @@ pub(super) enum Cond {
     Flag(String),
     Culture(String),
     Religion(String),
+    ReligionGroup(String),
     CultureGroup(String),
     Dynasty(String),
     Government(String),
@@ -215,6 +217,7 @@ pub(super) fn load(
                 .and_then(|c| cultures.get(c))
                 .map(String::as_str),
             religion: country.religion.as_deref(),
+            religion_group: None,
             government: history
                 .presentations
                 .get(country.tag())
@@ -421,6 +424,7 @@ fn parse_one(
         "culture_group" => Ok(Cond::CultureGroup(text(file, value)?)),
         "dynasty" => Ok(Cond::Dynasty(text(file, value)?)),
         "religion" => Ok(Cond::Religion(text(file, value)?)),
+        "religion_group" => Ok(Cond::ReligionGroup(text(file, value)?)),
         "government" => Ok(Cond::Government(text(file, value)?)),
         "technology_group" => Ok(Cond::TechGroup(text(file, value)?)),
         "has_reform" => Ok(Cond::Reform(text(file, value)?)),
@@ -461,6 +465,7 @@ pub(super) fn matches_trigger(cond: &Cond, country: &IdeaSubject<'_>) -> Option<
         Cond::Flag(flag) => country.flags.contains(flag),
         Cond::Culture(culture) => country.culture == Some(culture.as_str()),
         Cond::Religion(religion) => country.religion == Some(religion.as_str()),
+        Cond::ReligionGroup(group) => country.religion_group? == group.as_str(),
         Cond::Government(government) => country.government == Some(government.as_str()),
         Cond::TechGroup(group) => country.technology_group == Some(group.as_str()),
         Cond::Reform(reform) => country.reforms.iter().any(|owned| owned == reform),

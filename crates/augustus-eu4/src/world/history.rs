@@ -129,7 +129,11 @@ pub(super) fn apply_countries(
                             let previous = ruler.as_ref().map(|r: &HistoricalCourtPerson| {
                                 (r.person.name.clone(), r.person.birth_date)
                             });
-                            apply_court_person(&file, &value, day, &mut ruler)?;
+                            if let Some(regent) =
+                                apply_court_person(&file, &value, day, &mut ruler)?
+                            {
+                                presentation.ruler_regent = regent;
+                            }
                             if let Some(r) = &ruler
                                 && previous.as_ref().is_none_or(|(name, birth)| {
                                     name != &r.person.name || *birth != r.person.birth_date
@@ -141,8 +145,12 @@ pub(super) fn apply_countries(
                                 consort = None;
                             }
                         }
-                        "heir" => apply_court_person(&file, &value, day, &mut heir)?,
-                        "queen" => apply_court_person(&file, &value, day, &mut consort)?,
+                        "heir" => {
+                            apply_court_person(&file, &value, day, &mut heir)?;
+                        }
+                        "queen" => {
+                            apply_court_person(&file, &value, day, &mut consort)?;
+                        }
                         _ => unreachable!(),
                     }
                     if let (Some(r), Some(h)) = (&ruler, &heir)
@@ -847,15 +855,16 @@ fn active_at(slot: Option<HistoricalCourtPerson>, at: Date) -> Option<CourtPerso
         .map(|entry| entry.person)
 }
 
+/// 更新宫廷人员；替换人员或声明 `regent` 时返回摄政状态。
 fn apply_court_person(
     file: &ContentFile,
     value: &jomini::text::ValueReader<'_, '_, jomini::Windows1252Encoding>,
     day: Option<Date>,
     slot: &mut Option<HistoricalCourtPerson>,
-) -> Result<(), Error> {
+) -> Result<Option<bool>, Error> {
     if value.read_scalar().is_ok_and(|s| s.as_bytes() == b"no") {
         *slot = None;
-        return Ok(());
+        return Ok(Some(false));
     }
     let object = value
         .read_object()
@@ -866,6 +875,7 @@ fn apply_court_person(
     let mut birth_date = None;
     let mut death_date = None;
     let mut female = None;
+    let mut regent = None;
     let mut adm = None;
     let mut dip = None;
     let mut mil = None;
@@ -874,7 +884,7 @@ fn apply_court_person(
         let kind = field.to_ascii_lowercase();
         match kind.as_str() {
             "name" | "dynasty" | "adm" | "dip" | "mil" | "monarch_name" | "birth_date"
-            | "death_date" | "female" => {
+            | "death_date" | "female" | "regent" => {
                 script::equal(file, operator, &field)?;
             }
             _ => continue,
@@ -889,14 +899,19 @@ fn apply_court_person(
                     .and_then(|date| GameDate::new(date.year(), date.month(), date.day()));
             }
             "death_date" => death_date = Date::parse(text_value(file, &value, "death_date")?).ok(),
-            "female" => {
-                female = Some(
-                    value
-                        .read_scalar()
-                        .ok()
-                        .and_then(|s| s.to_bool().ok())
-                        .ok_or_else(|| Error::invalid(&file.path, "female: expected yes or no"))?,
-                );
+            "female" | "regent" => {
+                let flag = value
+                    .read_scalar()
+                    .ok()
+                    .and_then(|s| s.to_bool().ok())
+                    .ok_or_else(|| {
+                        Error::invalid(&file.path, format!("{field}: expected yes or no"))
+                    })?;
+                if kind == "female" {
+                    female = Some(flag);
+                } else {
+                    regent = Some(flag);
+                }
             }
             "adm" => adm = Some(whole(file, &value, "adm")?),
             "dip" => dip = Some(whole(file, &value, "dip")?),
@@ -919,7 +934,7 @@ fn apply_court_person(
             death_date,
             since: day,
         });
-        return Ok(());
+        return Ok(Some(regent.unwrap_or_default()));
     }
     // 摄政只改能力，不另造一个没有名字的人。
     if let Some(entry) = slot.as_mut() {
@@ -937,7 +952,7 @@ fn apply_court_person(
             person.dynasty = dynasty;
         }
     }
-    Ok(())
+    Ok(regent)
 }
 
 fn text_value(

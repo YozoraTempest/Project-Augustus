@@ -57,6 +57,7 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 		if button != null:
 			button.pressed.connect(_show_picker.bind(kind))
 	if _original:
+		view.set_text_in_any(_page, ["unit_types_label"], GameText.label("UP_UNIT_TYPE"))
 		var background := view.get_control_in(_page, "background") as TextureRect
 		background.mouse_filter = Control.MOUSE_FILTER_STOP
 		background.resized.connect(_resize.bind(background))
@@ -105,13 +106,13 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 
 
 func _mount_fallback() -> void:
-	var buttons: Array = [UiSpec.text("window_title", {"text": "Military"})]
+	var buttons: Array = [UiSpec.text("window_title", {"text": GameText.label("HEADER_MILITARY")})]
 	for kind: String in KINDS:
 		buttons.append(UiSpec.button(kind + "_type_button"))
-	buttons.append(UiSpec.button("close_button", {"text": "Close"}))
+	buttons.append(UiSpec.button("close_button", {"text": GameText.label("CLOSE")}))
 	var picker := UiSpec.column(PICKER, {"gap": 6}, [
 		UiSpec.text("description"), UiSpec.column(LIST, {"gap": 3}),
-		UiSpec.button("back_button", {"text": "Back"})])
+		UiSpec.button("back_button", {"text": GameText.label("DOMESTIC_BACK")})])
 	_ui.open_spec(UiSpec.document("military", [UiSpec.column(PAGE, {"gap": 6}, buttons), picker]))
 
 
@@ -154,7 +155,7 @@ func _present() -> void:
 			button.text = _text(selected) if not selected.is_empty() else "—"
 			button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 			button.disabled = entry.get("candidates", []).is_empty()
-			button.tooltip_text = "No unlocked model" if selected.is_empty() else _text(selected)
+			button.tooltip_text = tr("AUG_NO_UNLOCKED_UNIT_TYPE") if selected.is_empty() else _text(selected)
 			if not _receipt.is_empty():
 				button.tooltip_text += "\n" + _receipt
 		for field: String in ["cost", "fire", "shock"]:
@@ -187,17 +188,24 @@ func _show_candidates() -> void:
 			continue
 		button.disabled = selected or _pending
 		button.set_meta("unit_model", model.id)
-		button.tooltip_text = "%s · MIL %d\nFire %d/%d · Shock %d/%d · Morale %d/%d" % [
-			_text(model.id), model.level, model.fire_offensive, model.fire_defensive,
-			model.shock_offensive, model.shock_defensive, model.morale_offensive, model.morale_defensive]
-		button.tooltip_text += "\nCurrent model" if selected else "\nRefit lowers morale to zero. Regiments in battle refit after leaving it."
+		var name := _text(model.id)
+		button.tooltip_text = tr("AUG_UNIT_TYPE_STATS").format({
+			"unit": name, "tech": GameText.label("mil_tech_short"), "level": model.level,
+			"fire": GameText.label("FIRE"), "fire_offense": model.fire_offensive, "fire_defense": model.fire_defensive,
+			"shock": GameText.label("SHOCK"), "shock_offense": model.shock_offensive, "shock_defense": model.shock_defensive,
+			"morale": GameText.label("MORALE"), "morale_offense": model.morale_offensive, "morale_defense": model.morale_defensive,
+		})
+		button.tooltip_text += "\n" + (GameSession.assets.localisation_source("MIL_VIEW_TYPE").replace("$TYPE$", name) \
+			if selected else tr("AUG_UNIT_TYPE_REFIT_EFFECT"))
 		button.pressed.connect(_select.bind(_kind, model.id))
 
 
 func _candidate(model: Dictionary, list: Control) -> BaseButton:
 	if not _original:
 		var fallback := Button.new()
-		fallback.text = "%s (MIL %d)" % [_text(model.id), model.level]
+		fallback.text = tr("AUG_UNIT_TYPE_TECH_REQUIREMENT").format({
+			"unit": _text(model.id), "tech": GameText.label("mil_tech_short"), "level": model.level,
+		})
 		list.add_child(fallback)
 		return fallback
 	var row := view.mount_clipped_list_template(ROW, LIST, _picker)
@@ -223,7 +231,7 @@ func _select(kind: String, id: String) -> void:
 	_pending = false
 	_refresh()
 	if result.ok:
-		_receipt = "Selected " + _text(id)
+		_receipt = tr("AUG_UNIT_TYPE_SELECTED").format({"unit": _text(id)})
 		_show_page()
 	else:
 		_show_candidates()

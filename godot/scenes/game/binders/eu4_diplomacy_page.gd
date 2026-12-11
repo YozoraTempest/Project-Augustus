@@ -613,7 +613,7 @@ func _present_relations() -> void:
 		for country: String in tags:
 			names.append(_name(country))
 		_tooltip(icon, _format(RELATIONS[key][1], {
-			"LIST": ", ".join(names), "SUBJECTTYPE": _text("vassal"),
+			"LIST": ", ".join(names), "SUBJECTTYPE": _text("LEDGER_SUBJECT").to_lower(),
 			"SUBJECTTYPES": _text("HEADER_SUBJECTS"),
 		}))
 		_fill_shields(view.get_control_in(row, "box"), tags, ENEMY_SHIELD)

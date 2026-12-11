@@ -22,7 +22,7 @@ func setup(directory: String, shell_origin: Variant = null, document: Dictionary
 		var content := VBoxContainer.new()
 		panel.add_child(content)
 		var close := Button.new()
-		close.text = "Close trade"
+		close.text = GameText.label("CLOSE")
 		close.pressed.connect(close_requested.emit)
 		content.add_child(close)
 		var scroll := ScrollContainer.new()
@@ -69,6 +69,11 @@ func _open_original(directory: String, shell_origin: Variant, declared: Dictiona
 	_runtime.focus.position -= shell_origin if shell_origin is Vector2 else _runtime.focus.position + bg.position
 	size = (_runtime.focus.position + bg.position + bg.size).max(bg.size)
 	bg.mouse_filter = Control.MOUSE_FILTER_STOP
+	for slot in ["sort_name", "sort_income", "sort_current_value", "sort_send"]:
+		var sort_header := view.get_control(slot) as BaseButton
+		if sort_header != null:
+			sort_header.disabled = true
+			sort_header.focus_mode = Control.FOCUS_NONE
 	view.bind_button("close_button", close_requested.emit)
 	_merchant_window = view.get_control("send_merchant_window")
 	if _merchant_window != null:
@@ -105,12 +110,22 @@ func _refresh() -> void:
 			child.queue_free()
 		for row: Dictionary in rows:
 			var button := Button.new()
-			button.text = "%s  %s  %s" % [_name(row.id), row.value, row.mission]
+			button.text = "%s  %s  %s" % [_name(row.id), row.value, _mission_label(row.mission)]
 			_fallback_rows.add_child(button)
 			_bind_action(button, row)
 
 func _name(id: String) -> String:
 	return GameSession.assets.localise_eu4(id)
+
+func _mission_label(mission: String) -> String:
+	match mission:
+		"Home":
+			return GameText.label("TRADEMAP_MAINPORT_TITLE")
+		"Collect":
+			return GameText.label("TRADE_MISSION_OFFICE")
+	if mission.begins_with("→ "):
+		return GameText.label("TRADE_STEER").replace("$NAME$", _name(mission.trim_prefix("→ ")))
+	return mission
 
 func _bind_row(control: Control, row: Dictionary) -> void:
 	var view := _runtime.view
@@ -124,7 +139,7 @@ func _bind_row(control: Control, row: Dictionary) -> void:
 			child.hide()
 	var send := view.get_control_in(control, "send_merchant") as BaseButton
 	if send != null:
-		send.tooltip_text = row.mission
+		send.tooltip_text = _mission_label(row.mission)
 		_bind_action(send, row)
 
 func _bind_action(button: BaseButton, row: Dictionary) -> void:
@@ -142,9 +157,9 @@ func _show_actions(button: BaseButton, row: Dictionary) -> void:
 	for callback: Dictionary in _popup.id_pressed.get_connections():
 		_popup.id_pressed.disconnect(callback.callable)
 	for action: String in row.actions:
-		var title := "Recall" if action == "recall" else "Collect"
+		var title := GameText.label("RECALL" if action == "recall" else "TRADE_MISSION_OFFICE")
 		if action.begins_with("steer:"):
-			title = "Steer to " + _name(action.get_slice(":", 1))
+			title = "%s → %s" % [GameText.label("TRADE_MISSION_TRANSIT"), _name(action.get_slice(":", 1))]
 		_popup.add_item(title)
 	_popup.id_pressed.connect(func(index: int) -> void: _dispatch(row.id, row.actions[index]))
 	_popup.position = Vector2i(button.get_screen_position() + Vector2(0, button.size.y))

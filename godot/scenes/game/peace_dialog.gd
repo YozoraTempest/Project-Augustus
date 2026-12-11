@@ -42,9 +42,9 @@ var _terms := {}
 var _quote := {}
 var _sort_key := "name"
 var _sort_descending := false
-var _paused_here := false
-var _was_paused := false
 var _context: UiDataContext
+var _map_view: ProvinceMapView
+var _selected_transfer_costs := {}
 
 
 func setup(directory: String) -> void:
@@ -83,6 +83,7 @@ func setup(directory: String) -> void:
 	_runtime.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	for bg: TextureRect in [demand, offer]:
 		bg.mouse_filter = Control.MOUSE_FILTER_STOP
+		bg.mouse_force_pass_scroll_events = false
 	var desc := _view.get_control("desc") as RichTextLabel
 	desc.scroll_active = true
 	desc.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -127,7 +128,7 @@ func setup(directory: String) -> void:
 	_context.watch(PEACE_SLICE, _on_peace_patch)
 	resized.connect(_layout)
 	AppSettings.gui_scale_changed.connect(_layout)
-	visibility_changed.connect(_restore_pause)
+	visibility_changed.connect(_sync_map_visibility)
 	_layout()
 
 
@@ -140,10 +141,6 @@ func open_for_country(backend: AugustusSession, tag: String, war_id := 0) -> Str
 	_backend = backend
 	_war.clear()
 	_apply_view(data, false)
-	if not visible:
-		_was_paused = get_tree().paused
-		_paused_here = true
-		get_tree().paused = true
 	show()
 	return ""
 
@@ -160,21 +157,27 @@ func cancel() -> void:
 	close_requested.emit()
 
 
-func _input(event: InputEvent) -> void:
-	if is_visible_in_tree() and event.is_action_pressed("ui_cancel") and not event.is_echo():
-		get_viewport().set_input_as_handled()
-		cancel()
+func bind_map(map_view: ProvinceMapView) -> void:
+	_map_view = map_view
+	_map_view.peace_province_picked.connect(_on_map_province_picked)
 
 
-func _restore_pause() -> void:
-	if _paused_here and not is_visible_in_tree():
-		_paused_here = false
-		get_tree().paused = _was_paused
+func _sync_map_visibility() -> void:
+	if is_instance_valid(_map_view):
+		_map_view.set_peace_map_active(is_visible_in_tree())
 
 
-func _exit_tree() -> void:
-	if _paused_here:
-		get_tree().paused = _was_paused
+func _on_map_province_picked(id: int) -> void:
+	for option: Dictionary in _info.provinces:
+		if option.id == id:
+			var adding := not _is_selected("provinces", option)
+			if adding and not _can_add_term("provinces", option):
+				return
+			_set_term(adding, "provinces", option)
+			if _category != 0:
+				_choose_category(0)
+			_refresh_quote()
+			return
 
 
 func _layout() -> void:
@@ -336,12 +339,14 @@ func _choose_category(index: int) -> void:
 	_sort_key = "name"
 	_sort_descending = false
 	_refresh_catalog()
+	_sync_catalog_selection()
 
 
 func _sort(key: String) -> void:
 	_sort_descending = not _sort_descending if key == _sort_key else false
 	_sort_key = key
 	_refresh_catalog()
+	_sync_catalog_selection()
 
 
 func _refresh_catalog() -> void:
@@ -381,8 +386,6 @@ func _refresh_catalog() -> void:
 		button.toggle_mode = true
 		button.set_pressed_no_signal(_is_selected(kind, option))
 		button.set_meta("peace_term", option)
-		if kind == "return_cores":
-			button.set_meta("province_id", option.id)
 		var text := _option_text(kind, option)
 		var tip := text + "\n" + str(option.cost_text) if option.has("cost_text") else text
 		GameSession.ui_tooltip_manager.set_text_tooltip(button, tip, "")
@@ -393,7 +396,7 @@ func _refresh_catalog() -> void:
 			_row_text(row, name, "-")
 		_set_shield(_view.get_control_in(row, "country_flag"), _option_party(kind, option, "recipient"), "")
 		_set_shield(_view.get_control_in(row, "country_flag_2"), _option_party(kind, option, "payer"), "")
-		button.toggled.connect(_toggle_term.bind(kind, option, button))
+		button.toggled.connect(_toggle_term.bind(kind, option))
 
 
 func _row_text(row: Control, slot: String, text: String) -> void:
@@ -431,15 +434,8 @@ func _is_selected(kind: String, item: Dictionary) -> bool:
 		_: return item.id in _terms.provinces
 
 
-func _toggle_term(on: bool, kind: String, item: Dictionary, button: Button) -> void:
+func _toggle_term(on: bool, kind: String, item: Dictionary) -> void:
 	_set_term(on, kind, item)
-	_row_frame(button)
-	if kind == "return_cores":
-		# 同一省份不能同时还给两个国家。
-		for other: Button in _catalog_buttons():
-			if other != button and other.get_meta("province_id", -1) == item.id and on:
-				other.set_pressed_no_signal(false)
-				_row_frame(other)
 	_refresh_quote()
 
 
@@ -447,6 +443,9 @@ func _set_term(on: bool, kind: String, item: Dictionary) -> void:
 	match kind:
 		"return_cores":
 			if on:
+				var index: int = _terms.provinces.find(item.id)
+				if index >= 0:
+					_terms.provinces.remove_at(index)
 				_terms.return_cores[item.id] = item.tag
 			else:
 				_terms.return_cores.erase(item.id)
@@ -457,6 +456,7 @@ func _set_term(on: bool, kind: String, item: Dictionary) -> void:
 				_terms.annul_alliances.remove_at(_terms.annul_alliances.find(item.tag))
 		_:
 			if on:
+				_terms.return_cores.erase(item.id)
 				_terms.provinces.append(item.id)
 			else:
 				_terms.provinces.remove_at(_terms.provinces.find(item.id))
@@ -469,7 +469,6 @@ func _clear_terms() -> void:
 
 func _reset() -> void:
 	_clear_terms()
-	_sync_catalog_selection()
 	_refresh_quote()
 
 
@@ -526,8 +525,12 @@ func _suggest() -> void:
 	if not quote.get("accepted", false):
 		_clear_terms()
 		quote = {}
-	_sync_catalog_selection()
 	_refresh_quote(quote)
+
+
+func _can_add_term(kind: String, item: Dictionary) -> bool:
+	var replace_cost := 0 if kind == "annul_alliances" else int(_selected_transfer_costs.get(item.id, 0))
+	return int(_quote.get("cost_milli", 0)) + int(item.cost_milli) - replace_cost <= int(_info.cost_cap_milli)
 
 
 func _sync_catalog_selection() -> void:
@@ -535,7 +538,10 @@ func _sync_catalog_selection() -> void:
 	if kind.is_empty():
 		return
 	for button: Button in _catalog_buttons():
-		button.set_pressed_no_signal(_is_selected(kind, button.get_meta("peace_term")))
+		var item: Dictionary = button.get_meta("peace_term")
+		var selected := _is_selected(kind, item)
+		button.set_pressed_no_signal(selected)
+		button.disabled = not selected and not _can_add_term(kind, item)
 		_row_frame(button)
 
 
@@ -553,6 +559,13 @@ func _ask_quote() -> Dictionary:
 
 func _refresh_quote(quote: Dictionary = {}) -> void:
 	_quote = _ask_quote() if quote.is_empty() else quote
+	_selected_transfer_costs.clear()
+	for kind: String in ["provinces", "return_cores"]:
+		for item: Dictionary in _info[kind]:
+			if _is_selected(kind, item):
+				_selected_transfer_costs[item.id] = item.cost_milli
+	_sync_catalog_selection()
+	_refresh_map_colors()
 	var accepted: bool = _quote.get("accepted", false)
 	var summary: Array[String] = []
 	var cessions: Array[String] = []
@@ -581,7 +594,8 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 	# 原版提议价值四舍五入到整点，直接显示数字。
 	_view.set_text("offer_score", str(roundi(float(_quote.cost_milli) / 1000.0)) if _quote.has("cost_milli") else "—")
 	_view.set_disabled("deccash", _terms.ducats_loans == 0)
-	_view.set_disabled("inccash", _terms.ducats_loans == 5)
+	_view.set_disabled("inccash", _terms.ducats_loans == 5 \
+		or int(_quote.get("cost_milli", 0)) + 5000 > int(_info.cost_cap_milli))
 	var cash_help := _loc("PEACE_VIEW_GOLD_ADD_REMOVE")
 	cash_help = cash_help.replace("$GOLD|+$", str(_info.loan_ducats)).replace("$WS|+1$", _percent(5000))
 	for key: String in ["inccash", "deccash"]:
@@ -604,6 +618,19 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 	_view.set_visible("coalition_icon", not risk.is_empty())
 	_view.get_control("coalition_icon").mouse_filter = Control.MOUSE_FILTER_PASS
 	_view.set_tooltip("coalition_icon", ", ".join(risk))
+
+
+func _refresh_map_colors() -> void:
+	if not is_instance_valid(_map_view):
+		return
+	var candidates := {}
+	for item: Dictionary in _info.provinces:
+		var state := ProvinceMapView.PeaceTermState.AVAILABLE if _can_add_term("provinces", item) \
+			else ProvinceMapView.PeaceTermState.OVER_LIMIT
+		if _selected_transfer_costs.has(item.id):
+			state = ProvinceMapView.PeaceTermState.SELECTED
+		candidates[item.id] = state
+	_map_view.set_peace_map_colors(_info.friendly, _info.hostile, candidates)
 
 
 func _send() -> void:

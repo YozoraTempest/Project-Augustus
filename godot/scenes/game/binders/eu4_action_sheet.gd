@@ -84,10 +84,10 @@ func open_for(directory: String, action: String, target: String, title: String, 
 		var toggle := view.get_control("scornful") as Button
 		toggle.toggle_mode = true
 		toggle.toggled.connect(_toggle_scornful)
-		view.set_text("scornful_button_text", _loc("SCORNFUL"))
 		var assets := GameSession.assets
-		view.set_text("scornful_effect_text", "%s: %s %s, %s %s" % [_loc("SCORNFUL"),
-			_loc("OPINION"), assets.colorize_text("-100", "negative"), _loc("prestige"), assets.colorize_text("-5", "negative")])
+		view.set_text("scornful_effect_text", tr("AUG_SCORNFUL_INSULT_EFFECT").format({
+			"insult": _loc("SCORNFUL"), "opinion": _loc("OPINION"), "opinion_change": assets.colorize_text("-100", "negative"),
+			"prestige": _loc("prestige"), "prestige_change": assets.colorize_text("-5", "negative")}))
 	show()
 	_refresh_quote()
 
@@ -113,7 +113,7 @@ func _mount() -> bool:
 				row.layout.mode.size = {"x": extent.x, "y": extent.y}
 		elif row.name == "AgreeButton" and _action != "fabricate_claim" and _frame != COALITION_FRAME:
 			row.style.text = "CONFIRM"
-		elif row.kind == "text":
+		elif row.kind == "text" and row.name != "scornful_button_text":
 			row.style.text = ""
 	doc.roots = [root]
 	doc.templates = {}

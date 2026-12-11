@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::{Error, content::ContentFile};
 
+pub(super) type StraitEndpoints = BTreeMap<(u32, u32), [Option<[u32; 2]>; 2]>;
+
 pub(super) fn calculate(pixels: &[u32], width: u32) -> BTreeSet<(u32, u32)> {
     let width = width as usize;
     let mut pairs = HashSet::new();
@@ -26,6 +28,7 @@ pub(super) fn calculate(pixels: &[u32], width: u32) -> BTreeSet<(u32, u32)> {
 
 pub(super) fn apply_crossings(
     pairs: &mut BTreeSet<(u32, u32)>,
+    endpoints: &mut StraitEndpoints,
     file: &ContentFile,
 ) -> Result<BTreeMap<(u32, u32), u32>, Error> {
     let mut straits = BTreeMap::new();
@@ -50,7 +53,11 @@ pub(super) fn apply_crossings(
             }
             Some(b"sea") => {
                 if let Some(((a, b), through)) = id(0).zip(id(1)).zip(id(3)) {
-                    straits.insert((a.min(b), a.max(b)), through);
+                    let banks = (a.min(b), a.max(b));
+                    let point = |column| id(column).zip(id(column + 1)).map(|(x, y)| [x, y]);
+                    let ends = [point(4), point(6)];
+                    endpoints.insert(banks, if a <= b { ends } else { [ends[1], ends[0]] });
+                    straits.insert(banks, through);
                 }
             }
             _ => {}

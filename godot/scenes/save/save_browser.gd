@@ -44,7 +44,7 @@ func open(hide_incompatible: bool, root: String = SAVE_DIRECTORY) -> String:
 	_visibility_filter = hide_incompatible
 	var error := DirAccess.make_dir_recursive_absolute(_root)
 	if error != OK:
-		return "无法打开存档目录：" + error_string(error)
+		return tr("AUG_SAVE_FOLDER_ERROR").format({"error": error_string(error)})
 	_refresh()
 	return ""
 
@@ -68,7 +68,7 @@ func _refresh() -> void:
 	selected.emit("")
 	var directory := DirAccess.open(current_directory())
 	if directory == null:
-		failed.emit("无法打开存档目录：" + error_string(DirAccess.get_open_error()))
+		failed.emit(tr("AUG_SAVE_FOLDER_ERROR").format({"error": error_string(DirAccess.get_open_error())}))
 		return
 	if not _relative.is_empty():
 		_add_directory(host, "..", _relative.get_base_dir())

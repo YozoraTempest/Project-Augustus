@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::{path::Path, sync::LazyLock};
+
 use augustus_core::{
     ArmyOrganizationError, AutonomyAction, Command, CommandError, ConstructionError,
-    DiplomacyError, EconomyError, MAX_AUTONOMY_MILLI, MonarchPowerKind, Money, MovementError,
-    PeaceError, PoliticsError, RETREAT_LOCK_DAYS, RecruitmentError, SaveCodecError, TreatyError,
+    ConversionError, CultureError, DiplomacyError, EconomyError, LeaderError, MAX_AUTONOMY_MILLI,
+    MonarchPowerKind, Money, MovementError, NavalError, PeaceError, PoliticsError,
+    RETREAT_LOCK_DAYS, RecruitmentError, SaveCodecError, TechnologyError, TradeError, TreatyError,
     WarActionError, WarError,
 };
 use augustus_eu4::{
-    interface::{InterfaceColors, RichSegment, compile_eu4_rich_text},
+    interface::{
+        InterfaceColors, LocalisationCatalog, RichSegment, compile_eu4_rich_text,
+        parse_localisation_bytes,
+    },
     world::OpeningWorld,
 };
 
@@ -17,6 +23,10 @@ pub(crate) enum CommandSubject {
     Construction(u32, String),
     Country(String),
     Army(u32),
+    GeneralAssignment(u32),
+    FleetMove,
+    FleetMerge,
+    FleetSplit,
 }
 
 impl CommandSubject {
@@ -32,7 +42,17 @@ impl CommandSubject {
             | Command::CancelCoring { province, .. }
             | Command::StartRecruitment { province, .. }
             | Command::CancelRecruitment { province, .. }
+            | Command::StartConversion { province, .. }
+            | Command::CancelConversion { province, .. }
+            | Command::StartCultureConversion { province, .. }
             | Command::SetFortMothballed { province, .. } => Self::Province(*province, None),
+            Command::BuildShip { province, .. } => Self::Province(*province, None),
+            Command::MoveFleet { .. } => Self::FleetMove,
+            Command::MergeFleets { .. } => Self::FleetMerge,
+            Command::SplitFleet { .. } => Self::FleetSplit,
+            Command::AssignGeneral {
+                general: Some(id), ..
+            } => Self::GeneralAssignment(*id),
             Command::ChangeAutonomy {
                 province, action, ..
             } => Self::Province(*province, Some(*action)),
@@ -102,9 +122,13 @@ pub(crate) fn player_command(
         (CommandError::Construction(error), CommandSubject::Construction(id, building)) => Some(
             crate::construction::error_reason(world, player, *id, building, error),
         ),
+        (CommandError::Recruitment(error @ RecruitmentError::NoUnit { .. }), _) => {
+            Some(recruitment_in_world(world, error))
+        }
         (CommandError::Recruitment(error), CommandSubject::Province(id, _)) => Some(
             crate::military::recruitment_error_reason(world, player, *id, error),
         ),
+        (CommandError::Naval(error), _) => naval_source(world, player, subject, error),
         (CommandError::Organization(error), CommandSubject::Army(id))
             if matches!(
                 error,
@@ -122,6 +146,9 @@ pub(crate) fn player_command(
             MovementError::UnknownArmy => loc("ARMY_NONE", &[]),
             MovementError::NotMoving => loc("UNIT_MOVEMENT_STANDING", &[]),
             MovementError::NoAccess => loc("ARMY_NO_ACCESS", &[]),
+            MovementError::StraitBlockade => world
+                .loaded_text("BLOCKED")
+                .and_then(|status| loc("STRAITSTATUS_DESC", &[("$STRAITSTATUS$", status)])),
             MovementError::InBattle => loc("UNIT_IN_BATTLE", &[]),
             MovementError::Retreating => loc("UNIT_MOVEMENT_RETREATING", &[]),
             MovementError::RetreatLocked => loc(
@@ -155,22 +182,72 @@ pub(crate) fn player_command(
         (CommandError::Organization(ArmyOrganizationError::UnknownArmy), _) => {
             loc("ARMY_NONE", &[])
         }
+        (CommandError::Organization(ArmyOrganizationError::NothingToMerge), _) => {
+            loc("NO_REORGANISE_SINGLE_UNIT", &[])
+        }
+        (CommandError::Technology(TechnologyError::MaximumLevel), _) => {
+            loc("CV_TECH_RESEARCH_MAXED", &[])
+        }
+        (CommandError::Trade(TradeError::Capacity), _) => loc("COTNOMERCHANT", &[]),
+        (CommandError::Trade(TradeError::NoMerchant), _) => loc("NO_MERCHANT_HERE", &[]),
+        (CommandError::Conversion(ConversionError::Capacity), _) => loc("NOMISS", &[]),
+        (
+            CommandError::Conversion(ConversionError::AlreadyAssigned),
+            CommandSubject::Province(id, _),
+        ) => loc(
+            "MISSIONARY_WORKING",
+            &[("$PROVINCE$", &world.province_name(*id))],
+        ),
+        (CommandError::Conversion(ConversionError::Strength), CommandSubject::Province(id, _)) => {
+            loc(
+                "MISSIONARY_NO_END_DATE",
+                &[("$NAME$", &world.province_name(*id))],
+            )
+        }
+        (CommandError::Culture(CultureError::Active), CommandSubject::Province(id, _)) => loc(
+            "CULTURE_WORKING",
+            &[("$PROVINCE$", &world.province_name(*id))],
+        ),
+        (CommandError::Leader(LeaderError::Assigned), CommandSubject::GeneralAssignment(id)) => {
+            world
+                .state()
+                .armies()
+                .values()
+                .find(|army| army.general_id() == Some(*id))
+                .and_then(|army| {
+                    let name = crate::military::army_name(world, army);
+                    (!name.is_empty())
+                        .then(|| loc("LEADER_ASSIGNED_TO_UNIT", &[("$NAME|Y$", &name)]))
+                        .flatten()
+                })
+        }
+        (
+            CommandError::Conversion(ConversionError::Ownership | ConversionError::Occupied),
+            CommandSubject::Province(id, _),
+        ) => ownership_source(world, player, *id),
         _ => None,
     };
-    text.filter(|text| !text.trim().is_empty())
-        .map_or_else(|| command(error), |text| plain(world, &text))
+    text.map(|text| plain(world, &text))
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| command(world, error))
 }
 
 pub(crate) fn player_treaty(world: &OpeningWorld, target: &str, error: &TreatyError) -> String {
-    treaty_source(world, target, error).map_or_else(|| treaty(error), |text| plain(world, &text))
+    treaty_source(world, target, error)
+        .map_or_else(|| treaty(world, error), |text| plain(world, &text))
 }
 
-fn render(world: &OpeningWorld, key: &str, fields: &[(&str, &str)]) -> Option<String> {
-    let mut text = world.loaded_text(key)?.to_owned();
+pub(crate) fn render(world: &OpeningWorld, key: &str, fields: &[(&str, &str)]) -> Option<String> {
+    let text = interpolate(world.loaded_text(key)?, fields);
+    (!text.trim().is_empty() && !text.contains('$')).then_some(text)
+}
+
+fn interpolate(text: &str, fields: &[(&str, &str)]) -> String {
+    let mut text = text.to_owned();
     for (field, value) in fields {
         text = text.replace(field, value);
     }
-    Some(text)
+    text
 }
 
 pub(crate) fn plain(world: &OpeningWorld, text: &str) -> String {
@@ -357,6 +434,18 @@ fn diplomacy_source(
             "DIPIRO_ALLIED_WITH",
             &[("$NAME$", &world.display_name(target))],
         ),
+        (DiplomacyError::AlreadyInCoalition, CommandSubject::Country(target)) => loc(
+            "COALITION_WHY_ALREADY",
+            &[("$WHO$", &world.display_name(target))],
+        ),
+        (DiplomacyError::InsultCooldown { until }, _) => loc(
+            "ALREADYINSULT_NOT_POSS",
+            &[("$DATE|Y$", &until.to_string())],
+        ),
+        (DiplomacyError::AlreadyImproving, CommandSubject::Country(target)) => loc(
+            "IMPROVING_RELATIONS_WE",
+            &[("$LIST$", &world.display_name(target))],
+        ),
         (DiplomacyError::NotAllied, CommandSubject::Country(target)) => loc(
             "BLOCK_OFFENSIVE_WARS_CANNOT_NOT_ALLY",
             &[("$COUNTRY$", &world.display_name(target))],
@@ -408,7 +497,15 @@ fn peace_source(world: &OpeningWorld, target: &str, error: &PeaceError) -> Optio
             let minimum = loc("WARSCORE_COST_MIN_COST", &[("$VALUE$", required)])?;
             Some(format!("{reason}\n{offer} {offered}%\n{minimum}"))
         }
-        PeaceError::TributeOverLimit => loc("CANNOT_OFFER_TOO_HIGH_WARSCORE", &[]),
+        PeaceError::TributeOverLimit | PeaceError::DemandOverLimit => {
+            let key = if matches!(error, PeaceError::TributeOverLimit) {
+                "CANNOT_OFFER_TOO_HIGH_WARSCORE"
+            } else {
+                "CANNOT_DEMAND_TOO_HIGH_WARSCORE"
+            };
+            let cap = Money::new(world.state().peace_cost_cap_milli(), 3).normalize();
+            Some(loc(key, &[])?.replace("100%", &format!("{cap}%")))
+        }
         PeaceError::InvalidDucatsLoans { ducats_loans } => {
             let loans = loc("LEDGER_LOANS", &[])?;
             Some(format!("{loans}: {ducats_loans} (0–5)"))
@@ -437,286 +534,319 @@ fn treaty_source(world: &OpeningWorld, target: &str, error: &TreatyError) -> Opt
     }
 }
 
-pub(crate) fn command(error: &CommandError) -> String {
+const PROJECT_ENGLISH_PATH: &str = "command_errors_l_english.yml";
+static PROJECT_ENGLISH: LazyLock<LocalisationCatalog> = LazyLock::new(|| {
+    let mut catalog = LocalisationCatalog::english();
+    parse_localisation_bytes(
+        Path::new(PROJECT_ENGLISH_PATH),
+        include_bytes!("command_errors_l_english.yml"),
+        &mut catalog,
+    )
+    .expect("bundled English command errors must be UTF-8");
+    catalog
+});
+
+pub(crate) fn project(code: &str, fields: &[(&str, &str)]) -> String {
+    let key = format!(
+        "AUGUSTUS_ERROR_{}",
+        code.replace('.', "_").to_ascii_uppercase()
+    );
+    interpolate(
+        PROJECT_ENGLISH
+            .raw(&key)
+            .unwrap_or_else(|| panic!("missing English command message for {code}")),
+        fields,
+    )
+}
+
+fn command(world: &OpeningWorld, error: &CommandError) -> String {
+    use augustus_core::IdeaError;
+
+    let code = error.error_code();
     match error {
-        CommandError::Idea(error) => error.to_string(),
-        CommandError::Technology(error) => error.to_string(),
-        CommandError::UnitSelection(error) => error.to_string(),
         CommandError::Construction(error) => construction(error),
-        CommandError::Naval(error) => naval(error),
-        CommandError::Recruitment(error) => recruitment(error),
-        CommandError::Movement(error) => movement(error),
-        CommandError::Organization(error) => organization(error),
-        CommandError::War(error) => war(error),
-        CommandError::Peace(error) => error.to_string(),
-        CommandError::Politics(error) => politics(error),
-        CommandError::Culture(error) => error.to_string(),
-        CommandError::Trade(error) => error.to_string(),
-        CommandError::Conversion(error) => error.to_string(),
-        CommandError::Economy(error) => economy(error),
-        CommandError::Diplomacy(error) => diplomacy(error),
-        CommandError::Leader(error) => match error {
-            augustus_core::LeaderError::Politics(error) => politics(error),
-            augustus_core::LeaderError::Army => "这支军队不归本国指挥".to_owned(),
-            augustus_core::LeaderError::Unavailable => {
-                "军队须停止行军且不在战斗、撤退、流亡或敌境中".to_owned()
-            }
-            augustus_core::LeaderError::General => "这名将领不属于本国".to_owned(),
-            augustus_core::LeaderError::Assigned => "这名将领已在指挥另一支军队".to_owned(),
-            augustus_core::LeaderError::Limit => "不能再招募将领".to_owned(),
-        },
-    }
-}
-
-fn treaty(error: &TreatyError) -> String {
-    match error {
-        TreatyError::Peace(error) => error.to_string(),
-        TreatyError::NotWarLeader => "只有战争领袖可以单独媾和".to_owned(),
-        TreatyError::SubjectSeparatePeace => "附庸不能单独媾和".to_owned(),
-        TreatyError::CoalitionSeparatePeace => "包围网战争不能单独媾和".to_owned(),
-        TreatyError::InvalidAllianceAnnulment => "拆盟条款必须针对对方的独立同盟".to_owned(),
-        TreatyError::InvalidCoreReturn => "归还核心条款无效".to_owned(),
-        TreatyError::NoDiplomat => "没有空闲外交官".to_owned(),
-    }
-}
-
-pub(crate) fn diplomacy(error: &DiplomacyError) -> String {
-    match error {
-        DiplomacyError::Treaty(error) => treaty(error),
-        DiplomacyError::WarAction(error) => match error {
-            WarActionError::Declaration(error) => war(error),
-            WarActionError::FriendlyTarget => "不能向盟友或同一阵营国家宣战".to_owned(),
-            WarActionError::SubjectRestricted => "附庸不能独立宣战".to_owned(),
-            WarActionError::UnavailableCasusBelli => "该宣战理由不可用".to_owned(),
-            WarActionError::DeclarationCostChanged => "宣战代价已变化，请重新确认".to_owned(),
-            WarActionError::UnknownWar => "找不到这场战争".to_owned(),
-            WarActionError::NotWarLeader => "只有战争领袖可以召集盟友".to_owned(),
-            WarActionError::AlreadyParticipating => "该国家已经参战".to_owned(),
-            WarActionError::ParticipationConflict => "该国家不能加入这方战争".to_owned(),
-            WarActionError::CallRefused => "该国家拒绝参战".to_owned(),
-        },
-        DiplomacyError::UnknownCountry => "请选择有效的国家".to_owned(),
-        DiplomacyError::InvalidClaimTarget => "造宣称目标必须是相邻的外国省份".to_owned(),
-        DiplomacyError::DuplicateClaim => "该省份已经拥有宣称或正在造宣称".to_owned(),
-        DiplomacyError::SameCountry => "不能对同一个国家进行外交行动".to_owned(),
-        DiplomacyError::NoDiplomat => "没有空闲外交官".to_owned(),
-        DiplomacyError::ReturnDateOutOfRange => "外交官无法在游戏历法内返回".to_owned(),
-        DiplomacyError::SubjectRestricted => "附庸不能独立执行该外交行动".to_owned(),
-        DiplomacyError::AlreadyAllied => "两国已经结盟".to_owned(),
-        DiplomacyError::AllianceCooldown { until } => format!("同盟须等到 {until} 才能重新建立"),
-        DiplomacyError::CoalitionIneligible => "当前不满足加入包围网的条件".to_owned(),
-        DiplomacyError::AlreadyInCoalition => "已经加入该包围网".to_owned(),
-        DiplomacyError::NotInCoalition => "尚未加入该包围网".to_owned(),
-        DiplomacyError::NotAllied => "两国不是盟友".to_owned(),
-        DiplomacyError::AlreadyHasAccess => "已经拥有军事通行权".to_owned(),
-        DiplomacyError::NoAccess => "尚未拥有军事通行权".to_owned(),
-        DiplomacyError::AlreadyImproving => "外交官已经在改善与该国的关系".to_owned(),
-        DiplomacyError::NotImproving => "没有外交官在改善与该国的关系".to_owned(),
-        DiplomacyError::AlreadySubject => "该国已经有宗主国".to_owned(),
-        DiplomacyError::NotOverlord => "该国不是本国的附庸".to_owned(),
-        DiplomacyError::InsultCooldown { until } => format!("须等到 {until} 才能再次侮辱该国"),
-        DiplomacyError::InsufficientPrestige => "威望不足".to_owned(),
-        DiplomacyError::Refused => "外交行动被拒绝".to_owned(),
-    }
-}
-
-fn politics(error: &PoliticsError) -> String {
-    match error {
-        PoliticsError::UnknownCountry => "请选择有效的国家".to_owned(),
-        PoliticsError::InvalidProvince => "只能在地图上的陆地省份操作".to_owned(),
-        PoliticsError::NotOwnedAndControlled => "只能在本国拥有并控制的省份操作".to_owned(),
-        PoliticsError::AlreadyMaxStability => "稳定度已达上限".to_owned(),
-        PoliticsError::InsufficientMonarchPower {
+        CommandError::Recruitment(error) => recruitment_in_world(world, error),
+        CommandError::Naval(error) => naval_fallback(error),
+        CommandError::Peace(error) => peace(world, error),
+        CommandError::Diplomacy(DiplomacyError::Treaty(error)) => treaty(world, error),
+        CommandError::War(WarError::Truce { until })
+        | CommandError::Diplomacy(DiplomacyError::WarAction(WarActionError::Declaration(
+            WarError::Truce { until },
+        )))
+        | CommandError::Diplomacy(
+            DiplomacyError::AllianceCooldown { until } | DiplomacyError::InsultCooldown { until },
+        )
+        | CommandError::Politics(PoliticsError::AutonomyOnCooldown { until }) => {
+            project(code, &[("$UNTIL$", &until.to_string())])
+        }
+        CommandError::Movement(MovementError::RetreatLocked) => {
+            project(code, &[("$DAYS$", &RETREAT_LOCK_DAYS.to_string())])
+        }
+        CommandError::Politics(PoliticsError::InsufficientMonarchPower {
             kind,
             required,
             available,
-        } => {
-            let name = match kind {
-                MonarchPowerKind::Adm => "行政",
-                MonarchPowerKind::Dip => "外交",
-                MonarchPowerKind::Mil => "军事",
+        })
+        | CommandError::Leader(LeaderError::Politics(PoliticsError::InsufficientMonarchPower {
+            kind,
+            required,
+            available,
+        })) => {
+            let (key, fallback) = match kind {
+                MonarchPowerKind::Adm => ("ADM_POWER", "Administrative Power"),
+                MonarchPowerKind::Dip => ("DIP_POWER", "Diplomatic Power"),
+                MonarchPowerKind::Mil => ("MIL_POWER", "Military Power"),
             };
-            format!("{name}点数不足，需要 {required}，当前只有 {available}")
+            project(
+                code,
+                &[
+                    ("$POWER$", world.loaded_text(key).unwrap_or(fallback)),
+                    ("$REQUIRED$", &required.to_string()),
+                    ("$AVAILABLE$", &available.to_string()),
+                ],
+            )
         }
-        PoliticsError::AlreadyCore => "该省份已是本国核心".to_owned(),
-        PoliticsError::AlreadyCoring => "该省份正在造核".to_owned(),
-        PoliticsError::NotCoring => "该省份没有进行中的造核项目".to_owned(),
-        PoliticsError::CoringBlockedByWar => "与该省份的核心持有国交战期间无法造核".to_owned(),
-        PoliticsError::AutonomyAtLimit => "该省份的自治度无法继续向该方向调整".to_owned(),
-        PoliticsError::AutonomyOnCooldown { until } => format!("自治度须等到 {until} 才能再次调整"),
-        PoliticsError::DateOutOfRange => "内政操作日期超出游戏历法范围".to_owned(),
+        CommandError::Idea(IdeaError::InsufficientPower {
+            required,
+            available,
+        })
+        | CommandError::Technology(TechnologyError::InsufficientPower {
+            required,
+            available,
+        }) => project(
+            code,
+            &[
+                ("$REQUIRED$", &required.to_string()),
+                ("$AVAILABLE$", &available.to_string()),
+            ],
+        ),
+        CommandError::Idea(IdeaError::PriceChanged { quoted, actual })
+        | CommandError::Technology(TechnologyError::PriceChanged { quoted, actual }) => project(
+            code,
+            &[
+                ("$QUOTED$", &quoted.to_string()),
+                ("$ACTUAL$", &actual.to_string()),
+            ],
+        ),
+        CommandError::Economy(EconomyError::InsufficientFunds {
+            required,
+            available,
+        }) => funds(code, *required, *available),
+        CommandError::Economy(EconomyError::LoanLimitReached { max_loans }) => {
+            project(code, &[("$LIMIT$", &max_loans.to_string())])
+        }
+        CommandError::Economy(EconomyError::UnknownLoan { loan_id }) => {
+            project(code, &[("$ID$", &loan_id.to_string())])
+        }
+        _ => project(code, &[]),
     }
 }
 
-fn economy(error: &EconomyError) -> String {
+fn treaty(world: &OpeningWorld, error: &TreatyError) -> String {
     match error {
-        EconomyError::UnknownCountry => "请选择有效的国家".to_owned(),
-        EconomyError::InvalidProvince => "只能在地图上的陆地省份操作".to_owned(),
-        EconomyError::NotOwnedAndControlled => "只能在本国拥有并控制的省份操作".to_owned(),
-        EconomyError::NoMaintainableFort => "该省份没有可停用的要塞建筑".to_owned(),
-        EconomyError::InvalidMaintenanceRatio { .. } => "陆军维护比例须为 0% 至 100%".to_owned(),
-        EconomyError::LoanLimitReached { max_loans } => format!("贷款已达 {max_loans} 笔上限"),
-        EconomyError::UnknownLoan { loan_id } => format!("找不到第 {loan_id} 笔贷款"),
-        EconomyError::InsufficientFunds {
-            required,
-            available,
-        } => format!("国库不足，需要 {required}，当前只有 {available}"),
-        EconomyError::AlreadyBankrupt => "国家仍处于破产状态".to_owned(),
-        EconomyError::NoLoansToBankrupt => "没有未偿还的贷款，无法宣布破产".to_owned(),
-        EconomyError::DateOutOfRange => "财政操作日期超出游戏历法范围".to_owned(),
+        TreatyError::Peace(error) => peace(world, error),
+        _ => project(error.error_code(), &[]),
     }
+}
+
+fn peace(world: &OpeningWorld, error: &PeaceError) -> String {
+    let code = error.error_code();
+    match error {
+        PeaceError::InsufficientScore { score, cost } => {
+            project(code, &[("$SCORE$", score), ("$COST$", cost)])
+        }
+        PeaceError::InsufficientTribute { offered, required } => {
+            project(code, &[("$OFFERED$", offered), ("$REQUIRED$", required)])
+        }
+        PeaceError::TributeOverLimit | PeaceError::DemandOverLimit => {
+            let cap = Money::new(world.state().peace_cost_cap_milli(), 3).normalize();
+            project(code, &[("$LIMIT$", &cap.to_string())])
+        }
+        PeaceError::InvalidDucatsLoans { ducats_loans } => {
+            project(code, &[("$VALUE$", &ducats_loans.to_string())])
+        }
+        _ => project(code, &[]),
+    }
+}
+
+fn funds(code: &str, required: Money, available: Money) -> String {
+    project(
+        code,
+        &[
+            ("$REQUIRED$", &required.normalize().to_string()),
+            ("$AVAILABLE$", &available.normalize().to_string()),
+        ],
+    )
 }
 
 pub(crate) fn construction(error: &ConstructionError) -> String {
+    let code = error.error_code();
     match error {
-        ConstructionError::UnknownCountry => "请选择有效的国家".to_owned(),
-        ConstructionError::InvalidProvince => "只能在地图上的陆地省份操作".to_owned(),
-        ConstructionError::NotOwnedAndControlled => "只能在本国拥有并控制的省份操作".to_owned(),
-        ConstructionError::UnavailableBuilding => "该建筑当前不可建造".to_owned(),
-        ConstructionError::AlreadyBuilt => "该建筑或其升级已经建成".to_owned(),
-        ConstructionError::NoMatchingConstruction => "该省份已没有这项建造工程".to_owned(),
-        ConstructionError::RefundChanged => "退款已变化，请确认新的金额。".to_owned(),
-        ConstructionError::NotPlayerConstruction => "只能取消由本国下单的工程".to_owned(),
-        ConstructionError::AlreadyConstructing => "该省份已有进行中的建造项目".to_owned(),
-        ConstructionError::NoBuildingSlots => "该省份没有空余建筑槽位".to_owned(),
         ConstructionError::Technology { branch, level } => {
-            let name = ["行政", "外交", "军事"][*branch];
-            format!("需要{name}科技 {level} 级")
+            let name = [
+                "Administrative Technology",
+                "Diplomatic Technology",
+                "Military Technology",
+            ][*branch];
+            project(code, &[("$TECH$", name), ("$LEVEL$", &level.to_string())])
         }
-        ConstructionError::InsufficientFunds { cost, available } => {
-            format!("国库不足，需要 {cost}，当前只有 {available}")
-        }
-        ConstructionError::DateOutOfRange => "建造完成日期超出游戏历法范围".to_owned(),
-        ConstructionError::OrderIdsExhausted => "该省份已用完建造订单编号".to_owned(),
+        ConstructionError::InsufficientFunds { cost, available } => funds(code, *cost, *available),
+        _ => project(code, &[]),
     }
 }
 
-pub(crate) fn naval(error: &augustus_core::NavalError) -> String {
-    use augustus_core::NavalError::*;
+fn naval_source(
+    world: &OpeningWorld,
+    player: &str,
+    subject: &CommandSubject,
+    error: &NavalError,
+) -> Option<String> {
+    match (error, subject) {
+        (NavalError::Country, _) => render(world, "FE_NO_COUNTRY_SELECTED", &[]),
+        (NavalError::Fleet, _) => render(world, "NAVY_NONE", &[]),
+        (NavalError::Stationary, CommandSubject::FleetMove) => Some(project("naval.docking", &[])),
+        (NavalError::Stationary, CommandSubject::FleetMerge) => {
+            Some(project("naval.merge_location", &[]))
+        }
+        (NavalError::Stationary, CommandSubject::FleetSplit) => {
+            Some(project("naval.split_moving", &[]))
+        }
+        (
+            NavalError::Capacity {
+                required,
+                available,
+            },
+            CommandSubject::FleetSplit,
+        ) => Some(project(
+            "naval.split_capacity",
+            &[
+                ("$REQUIRED$", &required.to_string()),
+                ("$AVAILABLE$", &available.to_string()),
+            ],
+        )),
+        (NavalError::Control, CommandSubject::Province(id, _)) => {
+            ownership_source(world, player, *id)
+        }
+        (NavalError::Funds { cost, available }, _) => {
+            let reason = render(
+                world,
+                "MACRO_NO_MONEY",
+                &[("$NEEDED|0$", &cost.normalize().to_string())],
+            )?;
+            let balance = render(
+                world,
+                "LEDGER_TREASURY_TIP",
+                &[("$VAL$", &available.normalize().to_string())],
+            )?;
+            Some(format!("{reason}\n{balance}"))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn naval(
+    world: &OpeningWorld,
+    player: &str,
+    port: Option<u32>,
+    error: &NavalError,
+) -> String {
+    let subject = port.map_or(CommandSubject::None, |id| {
+        CommandSubject::Province(id, None)
+    });
+    naval_source(world, player, &subject, error)
+        .map_or_else(|| naval_fallback(error), |text| plain(world, &text))
+}
+
+fn naval_fallback(error: &NavalError) -> String {
+    let code = error.error_code();
     match error {
-        Country => "请选择有效的国家".to_owned(),
-        Port => "只能在港口建造舰船".to_owned(),
-        Control => "只能在本国拥有并控制的港口造舰".to_owned(),
-        Technology => "当前外交科技尚未解锁这一类舰船".to_owned(),
-        Funds { cost, available } => format!(
-            "需要 {} 金币，国库只有 {}",
-            cost.normalize(),
-            available.normalize()
+        NavalError::Funds { cost, available } => funds(code, *cost, *available),
+        NavalError::Sailors { cost, available } => project(
+            code,
+            &[
+                ("$REQUIRED$", &cost.to_string()),
+                ("$AVAILABLE$", &available.to_string()),
+            ],
         ),
-        Sailors { cost, available } => format!("需要 {cost} 水手，目前只有 {available}"),
-        Fleet => "找不到可指挥的舰队".to_owned(),
-        Route => "没有可用的海路通往该目的地".to_owned(),
-        Army => "找不到符合运输条件的本国陆军".to_owned(),
-        TransportMoving => "舰队须先停航".to_owned(),
-        EmbarkPort => "陆军与舰队必须停在同一本国拥有并控制的港口".to_owned(),
-        Capacity {
+        NavalError::Capacity {
             required,
             available,
-        } => format!("需要 {required} 个运输位，目前可用 {available} 个"),
-        Landing => "只能从当前海区登陆可进入的相邻海岸，或在当前友港下船".to_owned(),
-        Stationary => "须待舰队停下后，才能合并同一地点的舰队、拆分或改派正在靠港的舰队".to_owned(),
-        Engaged => "舰队正在交战或撤退".to_owned(),
-        Split => "请选择要从舰队中分出的部分舰船".to_owned(),
-        Queue => "该港口已有其他国家的造舰队列".to_owned(),
-        Limit => "造舰或航行命令超出游戏限制".to_owned(),
+        } => project(
+            code,
+            &[
+                ("$REQUIRED$", &required.to_string()),
+                ("$AVAILABLE$", &available.to_string()),
+            ],
+        ),
+        _ => project(code, &[]),
     }
+}
+
+fn recruitment_in_world(world: &OpeningWorld, error: &RecruitmentError) -> String {
+    if let RecruitmentError::NoUnit {
+        country,
+        group,
+        level,
+        kind,
+    } = error
+        && let Some(country) = world.loaded_text(country)
+        && let Some(group) = world.loaded_text(group)
+        && let Some(unit) = world.loaded_text(&kind.to_ascii_uppercase())
+    {
+        return project(
+            "recruitment.no_unit_context",
+            &[
+                ("$COUNTRY$", country),
+                ("$GROUP$", group),
+                ("$UNIT$", unit),
+                ("$LEVEL$", &level.to_string()),
+            ],
+        );
+    }
+    recruitment(error)
 }
 
 pub(crate) fn recruitment(error: &RecruitmentError) -> String {
+    let code = error.error_code();
     match error {
-        RecruitmentError::UnknownCountry => "请选择有效的国家".to_owned(),
-        RecruitmentError::InvalidProvince => "只能在地图上的陆地省份操作".to_owned(),
-        RecruitmentError::NotOwnedAndControlled => "只能在本国拥有并控制的省份操作".to_owned(),
-        RecruitmentError::ForeignQueue => "该省份已有其他国家的招募队列".to_owned(),
-        RecruitmentError::NotRecruiting => "该省份没有进行中的招募".to_owned(),
-        RecruitmentError::UnknownOrder => "找不到该招募订单".to_owned(),
-        RecruitmentError::NotPlayerRecruitment => "只能取消本国的招募订单".to_owned(),
-        RecruitmentError::RecruitmentNotActive => "该招募订单已经完成".to_owned(),
-        RecruitmentError::InsufficientFunds { cost, available } => {
-            format!("国库不足，需要 {cost}，当前只有 {available}")
+        RecruitmentError::InsufficientFunds { cost, available } => funds(code, *cost, *available),
+        RecruitmentError::InsufficientManpower { cost, available } => project(
+            code,
+            &[
+                ("$REQUIRED$", &cost.to_string()),
+                ("$AVAILABLE$", &available.to_string()),
+            ],
+        ),
+        RecruitmentError::NoUnit { level, kind, .. } => {
+            project(code, &[("$UNIT$", kind), ("$LEVEL$", &level.to_string())])
         }
-        RecruitmentError::InsufficientManpower { cost, available } => {
-            format!("人力不足，需要 {cost}，当前只有 {available}")
-        }
-        RecruitmentError::DateOutOfRange => "招募完成日期超出游戏历法范围".to_owned(),
-        RecruitmentError::ArmyLimit => "军队编号已达到上限".to_owned(),
-        RecruitmentError::NoUnit {
-            country,
-            group,
-            level,
-            kind,
-        } => format!("国家 {country} 的 {group} 科技组等级 {level} 没有可用的 {kind} 兵种"),
-    }
-}
-
-fn movement(error: &MovementError) -> String {
-    match error {
-        MovementError::UnknownCountry => "请选择有效的国家".to_owned(),
-        MovementError::UnknownArmy => "请选择有效的军队".to_owned(),
-        MovementError::NotPlayerArmy => "只能操作本国军队".to_owned(),
-        MovementError::NotMoving => "军队当前没有行军".to_owned(),
-        MovementError::SameProvince => "军队已经在目标省份".to_owned(),
-        MovementError::InvalidDestination => "目标不是有效的陆地省份".to_owned(),
-        MovementError::NoAccess => "军队无法进入目标省份".to_owned(),
-        MovementError::NoRoute => "没有通往目标省份的可通行陆路".to_owned(),
-        MovementError::FortZone => "敌方要塞控制区阻断了通往目标省份的路线".to_owned(),
-        MovementError::StraitBlockade => "敌方舰队封锁了海峡".to_owned(),
-        MovementError::DateOutOfRange => "行军到达日期超出游戏历法范围".to_owned(),
-        MovementError::InBattle => "军队正在交战，不能下达该命令".to_owned(),
-        MovementError::Retreating => "军队正在撤退，到达前不能接受命令".to_owned(),
-        MovementError::NotInBattle => "军队不在战斗中".to_owned(),
-        MovementError::RetreatLocked => "战斗未满十二天，不能主动撤退".to_owned(),
-        MovementError::NoRetreatRoute => "没有合法的撤退路线".to_owned(),
-        MovementError::ExileDestination => "流放军队必须返回本国省份".to_owned(),
-        MovementError::Exiled => "流放军队不能取消返回行军".to_owned(),
-    }
-}
-
-fn organization(error: &ArmyOrganizationError) -> String {
-    match error {
-        ArmyOrganizationError::UnknownCountry => "请选择有效的国家".to_owned(),
-        ArmyOrganizationError::UnknownArmy => "请选择有效的军队".to_owned(),
-        ArmyOrganizationError::NotPlayerArmy => "只能操作本国军队".to_owned(),
-        ArmyOrganizationError::ArmyMoving => "请先让军队驻扎".to_owned(),
-        ArmyOrganizationError::InBattle => "军队正在交战，不能进行编组".to_owned(),
-        ArmyOrganizationError::DifferentProvince => "参与编组的军队必须驻扎在同一省份".to_owned(),
-        ArmyOrganizationError::NothingToMerge => "请选择要合并的军队".to_owned(),
-        ArmyOrganizationError::DuplicateArmy => "同一支军队只能参与一次编组".to_owned(),
-        ArmyOrganizationError::InvalidRegimentCount => {
-            "拆分数量必须至少为 1 团，且原军队至少保留 1 团".to_owned()
-        }
-        ArmyOrganizationError::InvalidRegimentIndices => {
-            "所选团重复或已不在参与编组的军队中".to_owned()
-        }
-        ArmyOrganizationError::ArmyLimit => "军队编号已达到上限".to_owned(),
-    }
-}
-
-fn war(error: &WarError) -> String {
-    match error {
-        WarError::UnknownCountry => "请选择有效的国家".to_owned(),
-        WarError::SelfTarget => "不能向自己宣战".to_owned(),
-        WarError::AlreadyAtWar => "已与该国交战".to_owned(),
-        WarError::WarLimit => "战争编号已达到上限".to_owned(),
-        WarError::Truce { until } => format!("停战协议有效至 {until}，目前不能宣战"),
+        _ => project(code, &[]),
     }
 }
 
 pub(crate) fn save(error: &SaveCodecError) -> String {
-    match error {
+    let code = match error {
         SaveCodecError::UnsupportedSchemaVersion { found, expected } => {
-            format!("不支持的存档版本 {found}，需要版本 {expected}")
+            return project(
+                "save.unsupported_version",
+                &[
+                    ("$FOUND$", &found.to_string()),
+                    ("$EXPECTED$", &expected.to_string()),
+                ],
+            );
         }
-        SaveCodecError::Encode(_) => "无法编码存档".to_owned(),
-        SaveCodecError::Decode(_) => "无法解析存档 JSON".to_owned(),
-        SaveCodecError::Io { operation, .. } if *operation == "read" => "无法打开存档".to_owned(),
-        SaveCodecError::Io { operation, .. }
-            if matches!(*operation, "write" | "sync" | "replace") =>
-        {
-            "无法保存存档".to_owned()
-        }
-        SaveCodecError::Io { operation, .. } => format!("存档操作失败：{operation}"),
-    }
+        SaveCodecError::Encode(_) => "save.encode",
+        SaveCodecError::Decode(_) => "save.decode",
+        SaveCodecError::Io {
+            operation: "read", ..
+        } => "save.read",
+        SaveCodecError::Io {
+            operation: "write" | "sync" | "replace",
+            ..
+        } => "save.write",
+        SaveCodecError::Io { .. } => "save.io",
+    };
+    project(code, &[])
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -735,29 +865,48 @@ impl BridgeCommandError {
         }
     }
 
-    pub(crate) fn message(&self) -> String {
-        match self {
-            Self::NotStarted => "请先开始游戏".to_owned(),
-            Self::UnknownCommand => "不支持的游戏命令".to_owned(),
-            Self::InvalidArgument(name) => format!("命令参数无效：{name}"),
+    pub(crate) fn message(&self, world: Option<&OpeningWorld>) -> String {
+        let vanilla = match self {
+            Self::InvalidArgument("province_id" | "goal_province") => Some("SELECT_PROVINCE"),
+            Self::InvalidArgument("army_id" | "source_id" | "target_id" | "sources") => {
+                Some("ARMY_NONE")
+            }
+            _ => None,
+        };
+        if let Some((world, key)) = world.zip(vanilla)
+            && let Some(text) = render(world, key, &[])
+        {
+            return text;
         }
+        let key = match self {
+            Self::InvalidArgument("destination") => "command.invalid_destination",
+            Self::InvalidArgument("province_id" | "goal_province") => "command.invalid_province",
+            Self::InvalidArgument("target" | "defender" | "ally") => "command.invalid_target",
+            Self::InvalidArgument("army_id" | "source_id" | "target_id" | "sources") => {
+                "command.invalid_army"
+            }
+            Self::InvalidArgument("fleet_id" | "other") => "command.invalid_fleet",
+            Self::InvalidArgument("ships") => "command.invalid_ships",
+            Self::InvalidArgument("general_id") => "command.invalid_general",
+            Self::InvalidArgument("count") => "organization.invalid_regiment_count",
+            Self::InvalidArgument("recruitment_order") => "recruitment.unknown_order",
+            Self::InvalidArgument("regiment_kind") => "command.invalid_regiment_kind",
+            _ => self.code(),
+        };
+        project(key, &[])
     }
 
     pub(crate) fn peace_message(&self, world: Option<&OpeningWorld>) -> String {
         match self {
-            Self::NotStarted => "Start a game before negotiating peace.".to_owned(),
+            Self::NotStarted => project("peace.start_game", &[]),
             Self::InvalidArgument("target") => world
-                .and_then(|world| world.loaded_text("FE_NO_COUNTRY_SELECTED"))
-                .unwrap_or("No country selected")
-                .to_owned(),
-            Self::InvalidArgument("ducats_loans") => {
-                let loans = world
-                    .and_then(|world| world.loaded_text("LEDGER_LOANS"))
-                    .unwrap_or("Loans");
-                format!("{loans}: 0–5")
-            }
-            Self::InvalidArgument(name) => format!("Invalid peace argument: {name}"),
-            Self::UnknownCommand => "Unknown peace command.".to_owned(),
+                .and_then(|world| render(world, "FE_NO_COUNTRY_SELECTED", &[]))
+                .unwrap_or_else(|| self.message(world)),
+            Self::InvalidArgument("ducats_loans") => project("peace.invalid_loan_count", &[]),
+            Self::InvalidArgument("war_id") => project("peace.invalid_war", &[]),
+            Self::InvalidArgument("provinces") => project("peace.invalid_provinces", &[]),
+            Self::InvalidArgument(_) => self.message(world),
+            Self::UnknownCommand => project("peace.unknown_command", &[]),
         }
     }
 }

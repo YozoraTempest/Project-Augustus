@@ -84,7 +84,7 @@ func _load_overlay_source(directory: String) -> UiRuntime:
 	if not loaded.ok or not loaded.document.templates.has(OVERLAY_TEMPLATE):
 		return null
 	var template: Dictionary = loaded.document.templates[OVERLAY_TEMPLATE].duplicate()
-	template.children = template.children.filter(func(child: Dictionary) -> bool: return child.name == "cannot_afford")
+	template.children = template.children.filter(func(child: Dictionary) -> bool: return child.name == "cannot_select")
 	if template.children.is_empty():
 		return null
 	var document: Dictionary = loaded.document.duplicate()
@@ -105,14 +105,16 @@ func _bind_choices(view: UiView, overlay_source: UiRuntime) -> void:
 		var marker := _icon(button)
 		marker.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 		var cost := view.get_control_in(_grid, key + "_cost") as RichTextLabel
-		var cannot_afford: TextureRect
+		var blocked_mask: TextureRect
 		if overlay_source != null:
 			var overlay := view.mount_template(OVERLAY_TEMPLATE, name, button, overlay_source)
 			if overlay != null:
 				overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				cannot_afford = view.get_control_in(overlay, "cannot_afford") as TextureRect
-				cannot_afford.hide()
-		_choices[key] = {"button": button, "cost": cost, "marker": marker, "cannot_afford": cannot_afford}
+				blocked_mask = view.get_control_in(overlay, "cannot_select") as TextureRect
+				if blocked_mask != null:
+					blocked_mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
+					blocked_mask.hide()
+		_choices[key] = {"button": button, "cost": cost, "marker": marker, "blocked_mask": blocked_mask}
 	# 原版列表可画到名义宽度之外；滚动区域应覆盖网格中最后一列按钮。
 	_grid.resized.connect(_fit_picker_list)
 
@@ -252,10 +254,15 @@ func _show_choices() -> void:
 		button.mouse_default_cursor_shape = Control.CURSOR_ARROW if button.disabled else Control.CURSOR_POINTING_HAND
 		var status := str(option.get("status", "unavailable"))
 		var unaffordable := status == "unaffordable" and button.disabled and key not in _built and key != project_id
-		var cannot_afford: TextureRect = choice.cannot_afford
-		var has_afford_marker := cannot_afford != null and cannot_afford.texture != null
-		if cannot_afford != null:
-			cannot_afford.visible = unaffordable and has_afford_marker
+		var blocked_mask: TextureRect = choice.blocked_mask
+		var show_blocked_mask := unaffordable and blocked_mask != null and blocked_mask.texture != null
+		if blocked_mask != null:
+			blocked_mask.visible = show_blocked_mask
+		# 建筑仍不可点击；原版红色遮罩叠在彩色建筑图上，保留底图和等级。
+		button.set_meta("menu_local_visual", show_blocked_mask)
+		if show_blocked_mask:
+			button.material = null
+		button.queue_redraw()
 		var marker: TextureRect = choice.marker
 		marker.texture = _ui.font_cache.inline_icon("GFX_building_currentlybuilding") if key == project_id else (
 			_ui.font_cache.texture_for("GFX_built_building_icon") if key in _built else (
@@ -268,7 +275,7 @@ func _show_choices() -> void:
 		if "." in value: value = value.rstrip("0").trim_suffix(".")
 		var cost: RichTextLabel = choice.cost
 		if price != null: value += "¤"
-		if unaffordable and not has_afford_marker:
+		if unaffordable and not show_blocked_mask:
 			value = GameSession.assets.colorize_text(value, "negative")
 		UiRichText.set_source(cost, value, _ui.font_cache)
 		var tip := "§Y%s§!" % _building_name(key)

@@ -1,0 +1,155 @@
+msgid ""
+msgstr ""
+"Language: en\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "AUG_ARMY_COUNT"
+msgstr "{count} {unit}"
+
+msgid "AUG_ARMY_ID"
+msgstr "Army {id}"
+
+msgid "AUG_FLEET_ID"
+msgstr "Fleet {id}"
+
+msgid "AUG_REORGANIZATION_CANCELED"
+msgstr "Reorganization canceled."
+
+msgid "AUG_UNIT_ACTION_UNAVAILABLE"
+msgstr "{action} · Not available"
+
+msgid "AUG_UNIT_UNAVAILABLE"
+msgstr "Not available"
+
+msgid "AUG_LEADER_STATS"
+msgstr "{fire} {fire_pips} · {shock} {shock_pips} · {maneuver} {maneuver_pips} · {siege} {siege_pips}"
+
+msgid "AUG_EMBARK_FLEET_OFFER"
+msgstr "Embark on Fleet {fleet} · {loaded}/{capacity} regiments"
+
+msgid "AUG_EMBARK_UNAVAILABLE"
+msgstr "This army cannot embark."
+
+msgid "AUG_FINISH_REORGANIZATION_FIRST"
+msgstr "Finish reorganizing this army first."
+
+msgid "AUG_MERGE_FLEETS"
+msgstr "Merge Fleets"
+
+msgid "AUG_MERGE_FLEETS_TIP"
+msgstr "Merge fleets stationed in the same location."
+
+msgid "AUG_NEXT_FLEET"
+msgstr "Next Fleet"
+
+msgid "AUG_NEXT_FLEET_TIP"
+msgstr "Select the next fleet in this location."
+
+msgid "AUG_EMBARK_ARMY"
+msgstr "Embark Army"
+
+msgid "AUG_EMBARK_ARMY_OFFER"
+msgstr "Embark Army {army}"
+
+msgid "AUG_EMBARK_NO_ARMY_IN_PORT"
+msgstr "No army in this port can embark."
+
+msgid "AUG_DISEMBARK_ARMY"
+msgstr "Disembark Army"
+
+msgid "AUG_DISEMBARK_ARMY_TIP"
+msgstr "Choose where the embarked army will land."
+
+msgid "AUG_DISEMBARK_TARGET_TIP"
+msgstr "Right-click a landing site, or click this button again to cancel."
+
+msgid "AUG_DISEMBARK_ARMY_TARGET"
+msgstr "Choose a landing site for Army {army}"
+
+msgid "AUG_FLEET_LOAD"
+msgstr "Loaded: {loaded}/{capacity} regiments"
+
+msgid "AUG_FLEET_RETREATING"
+msgstr "Retreating"
+
+msgid "AUG_SHIP_CONDITION"
+msgstr "Hull {hull} · {morale} {current}"
+
+msgid "AUG_FLEET_CARGO"
+msgstr "{army} · Regiments: {regiments} · Soldiers: {soldiers}"
+
+msgid "AUG_CONFIRM_FLEET_REORGANIZATION"
+msgstr "Confirm Reorganization"
+
+msgid "AUG_TRANSFER_SHIP"
+msgstr "Transfer this ship to the other fleet."
+
+msgid "AUG_NEW_ARMY"
+msgstr "New Army"
+
+msgid "AUG_NEW_FLEET"
+msgstr "New Fleet"
+
+msgid "AUG_NO_UNLOCKED_UNIT_TYPE"
+msgstr "No unit type unlocked."
+
+msgid "AUG_UNIT_TYPE_STATS"
+msgstr "{unit} · {tech} {level}\n{fire} {fire_offense}/{fire_defense} · {shock} {shock_offense}/{shock_defense} · {morale} {morale_offense}/{morale_defense}"
+
+msgid "AUG_UNIT_TYPE_REFIT_EFFECT"
+msgstr "Changing the preferred unit type reduces the affected regiments' morale to zero. Regiments in battle switch when they leave combat."
+
+msgid "AUG_UNIT_TYPE_TECH_REQUIREMENT"
+msgstr "{unit} ({tech} {level})"
+
+msgid "AUG_UNIT_TYPE_SELECTED"
+msgstr "Selected {unit}"
+
+# Stock terms for the fallback views when an original catalog is not mounted.
+msgid "HEADER_MILITARY"
+msgstr "Military"
+
+msgid "mil_tech_short"
+msgstr "Mil Tech"
+
+msgid "NAVAL_BATTLE"
+msgstr "Naval battle"
+
+msgid "FIRE"
+msgstr "Fire"
+
+msgid "SHOCK"
+msgstr "Shock"
+
+msgid "MORALE"
+msgstr "Morale"
+
+msgid "OK"
+msgstr "Ok"
+
+msgid "ATTACKER"
+msgstr "Attacker"
+
+msgid "DEFENDER"
+msgstr "Defender"
+
+msgid "FIRE_PHASE"
+msgstr "Fire"
+
+msgid "SHOCK_PHASE"
+msgstr "Shock"
+
+msgid "BATTLE_OF"
+msgstr "Battle of"
+
+msgid "LANDBATTLEOVER_TITLE"
+msgstr "Battle Ended"
+
+msgid "YOU_WON"
+msgstr "§GYou Won§W"
+
+msgid "YOU_LOST"
+msgstr "§RYou Lost§W"
+
+msgid "COMPACT_BATTLE_RESULT_LOSSES"
+msgstr "Losses: $NUMBER$"

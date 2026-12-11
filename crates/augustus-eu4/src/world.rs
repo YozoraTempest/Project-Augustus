@@ -74,6 +74,7 @@ pub struct CountryPresentation {
     pub government_rank: Option<u8>,
     pub government_reforms: Vec<String>,
     pub diplomacy: Vec<DiplomaticTie>,
+    ruler_regent: bool,
 }
 
 #[derive(Debug)]
@@ -189,7 +190,7 @@ pub struct OpeningWorld {
     country_colors: BTreeMap<String, [u8; 3]>,
     country_history_conflicts: BTreeSet<String>,
     country_presentations: BTreeMap<String, CountryPresentation>,
-    country_rank_names: BTreeMap<String, String>,
+    government_names: BTreeMap<String, government_names::Names>,
     religion_icons: BTreeMap<String, u32>,
     subject_type_sprites: BTreeMap<String, String>,
     /// 顾问池。没有在职顾问，右栏不画。
@@ -374,11 +375,12 @@ impl OpeningWorld {
             &country_history,
             &geography.province_view.cultures,
         )?;
-        let country_rank_names = government_names::load(
+        let government_names = government_names::load(
             &content,
             &countries.states,
             &country_history,
             &geography.province_view.cultures,
+            &religions.rules.faiths,
         )?;
         let country_history_conflicts = country_history.conflicts;
         let mut country_presentations = country_history.presentations;
@@ -501,6 +503,9 @@ impl OpeningWorld {
                 speed,
             );
         }
+        if let Some(cap) = diplomacy::peace_cost_cap(&content)? {
+            state = state.with_peace_cost_cap(cap);
+        }
         // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();
@@ -515,7 +520,7 @@ impl OpeningWorld {
             country_colors: countries.colors,
             country_history_conflicts,
             country_presentations,
-            country_rank_names,
+            government_names,
             religion_icons: religions.icons,
             subject_type_sprites: diplomacy::subject_type_sprites(&content)?,
             advisors,
@@ -607,7 +612,24 @@ impl OpeningWorld {
     }
 
     pub fn country_rank_name(&self, tag: &str) -> Option<&str> {
-        self.loaded_text(self.country_rank_names.get(tag)?)
+        self.loaded_text(&self.government_names.get(tag)?.rank)
+    }
+
+    /// 返回国家 `tag` 的君主称谓；政府命名或本地化缺失时返回 `None`。
+    pub fn ruler_title(&self, tag: &str) -> Option<&str> {
+        let country = self.state.country(tag)?;
+        let female = country.monarch.as_ref().is_some_and(|person| person.female);
+        let key = if self.country_presentations.get(tag)?.ruler_regent {
+            if female { "regent_female" } else { "regent" }
+        } else {
+            let names = self.government_names.get(tag)?;
+            if female {
+                names.ruler_female.as_deref()
+            } else {
+                names.ruler_male.as_deref()
+            }?
+        };
+        self.loaded_text(key).filter(|title| !title.is_empty())
     }
 
     pub fn start_date(&self) -> GameDate {

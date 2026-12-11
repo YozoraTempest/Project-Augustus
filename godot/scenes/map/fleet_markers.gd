@@ -8,12 +8,13 @@ var fleets := {}
 var _markers := {}
 var _layouts: Dictionary
 var _flags: UiFlagCache
-var _strait_blockades: Array
+var _straits := preload("res://scenes/map/strait_marks.gd").new()
 
 func setup(view: ProvinceMapView) -> void:
 	map = view
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_flags = UiFlagCache.new(GameSession.assets)
+	_straits.setup(view)
 	_reload_layout()
 	get_viewport().size_changed.connect(_reload_layout)
 	refresh()
@@ -28,7 +29,7 @@ func _reload_layout() -> void:
 	if map != null: refresh()
 
 func refresh() -> void:
-	_strait_blockades = GameSession.backend.get_strait_blockades()
+	_straits.refresh()
 	fleets.clear()
 	var groups := {}
 	for fleet: Dictionary in GameSession.backend.get_fleets():
@@ -53,14 +54,14 @@ func refresh() -> void:
 		var tip := PackedStringArray()
 		for fleet: Dictionary in groups[key]:
 			ships += fleet.ships.size()
-			tip.append("舰队 %d · %d" % [fleet.id, fleet.ships.size()])
-			if fleet.engaged: tip.append("正在交战")
-			if fleet.retreating: tip.append("正在撤退")
+			tip.append(tr("AUG_FLEET_MARKER_SUMMARY").format({"id": fleet.id, "ships": fleet.ships.size()}))
+			if fleet.engaged: tip.append(tr("AUG_FLEET_MARKER_IN_COMBAT"))
+			if fleet.retreating: tip.append(GameSession.assets.localise_eu4("UNIT_MOVEMENT_RETREATING"))
 		badge.set_meta("fleets", groups[key])
 		var button := badge.get_meta("hit") as BaseButton
 		button.tooltip_text = "\n".join(tip)
-		var shield := badge.get_meta("shield_hit", null) as BaseButton
-		if shield != null:
+		if badge.has_meta("shield_hit"):
+			var shield := badge.get_meta("shield_hit") as BaseButton
 			shield.tooltip_text = button.tooltip_text
 		var ui := badge.get_meta("ui") as UiRuntime if badge.has_meta("ui") else null
 		if badge.get_meta("stock_battle", false):
@@ -158,7 +159,7 @@ func _select(holder: Control) -> void:
 	map.select_fleet(choices[0].id)
 
 func update_positions() -> void:
-	queue_redraw()
+	_straits.update_fog()
 	for holder: Control in _markers.values():
 		var group: Array = holder.get_meta("fleets")
 		var fleet: Dictionary = group[0]
@@ -175,14 +176,5 @@ func update_positions() -> void:
 		button.modulate = Color(1.3, 0.55, 0.45) if fallback_battle else (Color(1.2, 1.2, 0.8) if selected else Color.WHITE)
 
 
-# The red bar is a geographic overlay, not a GUI panel or a selectable counter.
-func _draw() -> void:
-	for crossing: Dictionary in _strait_blockades:
-		var middle := map.project_path_point(crossing.from, crossing.to, 0.5)
-		var left := map.project_path_point(crossing.from, crossing.to, 0.4)
-		var right := map.project_path_point(crossing.from, crossing.to, 0.6)
-		if not middle.is_finite() or not left.is_finite() or not right.is_finite(): continue
-		if not Rect2(Vector2.ZERO, map.size).has_point(middle): continue
-		var cross := (right - left).normalized().orthogonal() * 8.0
-		draw_line(middle - cross, middle + cross, Color(0.15, 0.04, 0.03), 6.0, true)
-		draw_line(middle - cross, middle + cross, Color(1.0, 0.28, 0.19), 3.0, true)
+func _exit_tree() -> void:
+	_straits.clear()

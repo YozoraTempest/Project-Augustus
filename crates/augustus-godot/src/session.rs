@@ -34,7 +34,7 @@ use godot::{
 use serde_json::{Map, Value, json};
 
 use crate::debug_ipc::DebugIpcServer;
-use crate::error_text::{BridgeCommandError, CommandSubject, player_command};
+use crate::error_text::{BridgeCommandError, CommandSubject, player_command, project};
 use crate::map_renderer::political_map::{PALETTE_STRIDE, PALETTE_WIDTH, PoliticalPalette};
 use crate::tooltip;
 use crate::ui_bridge::{
@@ -262,6 +262,11 @@ impl AugustusSession {
         }
         let mut messages = Vec::new();
         if let Some(world) = &self.world {
+            let monarch_title = self
+                .player_country
+                .as_deref()
+                .and_then(|tag| world.ruler_title(tag))
+                .unwrap_or_default();
             for event in self.country_events.query(since, None, None) {
                 let Some((actor, target)) = country_event_parties(&event.kind) else {
                     continue;
@@ -347,6 +352,7 @@ impl AugustusSession {
                     "actor_name": world.display_name(actor),
                     "target_name": if target.is_empty() { String::new() } else { world.display_name(target) },
                     "opposing_leader_name": opposing_leader_name,
+                    "monarch_title": monarch_title,
                     "province": province, "ceded": ceded, "ducats": ducats,
                     "returned_cores": returned_cores, "annulled_alliances": annulled_alliances,
                 }));
@@ -501,7 +507,7 @@ impl AugustusSession {
     #[func]
     fn begin_opening(&mut self, game_dir: GString) -> GString {
         if self.opening.is_some() {
-            return "已有开局正在载入".into();
+            return project_message("session.opening_busy");
         }
         let directory = game_dir.to_string();
         self.preparing_map.store(false, Ordering::Relaxed);
@@ -518,7 +524,10 @@ impl AugustusSession {
                 self.opening = Some(task);
                 GString::new()
             }
-            Err(error) => error.to_string().as_str().into(),
+            Err(error) => {
+                godot_warn!("Could not start opening loader: {error}");
+                GString::from(&opening_load_error(&game_dir.to_string()))
+            }
         }
     }
 
@@ -552,12 +561,12 @@ impl AugustusSession {
     #[func]
     fn finish_opening(&mut self) -> GString {
         if !self.opening_is_prepared() {
-            return "开局数据尚未准备好".into();
+            return project_message("session.opening_not_ready");
         }
         match self.opening.take().expect("开局线程存在").join() {
             Ok(Ok(prepared)) => self.install_world(prepared),
             Ok(Err(error)) => error.as_str().into(),
-            Err(_) => "开局载入线程意外退出".into(),
+            Err(_) => project_message("session.opening_interrupted"),
         }
     }
 
@@ -617,10 +626,10 @@ impl AugustusSession {
     #[func]
     fn begin_scenario(&mut self, date: GString) -> GString {
         let Some(world) = &self.world else {
-            return "请先载入地图".into();
+            return project_message("session.map_load");
         };
         if self.scenario.is_some() || self.simulation.is_some() {
-            return "当前不能切换剧本".into();
+            return project_message("session.scenario_unavailable");
         }
         let geography = world.shared_geography();
         let stack = augustus_eu4::content::ContentStack::single_base(std::path::PathBuf::from(
@@ -638,7 +647,7 @@ impl AugustusSession {
                 let world = match cached {
                     Some(w) => w,
                     None => OpeningWorld::from_geography(&stack, geography, &date)
-                        .map_err(|e| e.to_string())?,
+                        .map_err(|error| error.to_string())?,
                 };
                 let ids = country_render_ids(&world);
                 let palette = PoliticalPalette::new(&world, &ids);
@@ -652,7 +661,10 @@ impl AugustusSession {
                 self.scenario = Some(task);
                 GString::new()
             }
-            Err(e) => e.to_string().as_str().into(),
+            Err(error) => {
+                godot_warn!("Could not start scenario loader: {error}");
+                project_message("session.scenario_load")
+            }
         }
     }
 
@@ -664,7 +676,7 @@ impl AugustusSession {
     #[func]
     fn finish_scenario(&mut self, apply: bool) -> GString {
         if !self.scenario_ready() {
-            return "剧本尚未就绪".into();
+            return project_message("session.scenario_not_ready");
         }
         let result = self.scenario.take().unwrap().join();
         if !apply {
@@ -672,13 +684,16 @@ impl AugustusSession {
         }
         let data = match result {
             Ok(Ok(data)) => data,
-            Ok(Err(e)) => return e.as_str().into(),
-            Err(_) => return "剧本读取线程意外退出".into(),
+            Ok(Err(error)) => {
+                godot_warn!("Could not load scenario: {error}");
+                return project_message("session.scenario_load");
+            }
+            Err(_) => return project_message("session.scenario_load"),
         };
         let (Some(image), Some(texture)) =
             (data.palette.image(), &mut self.political_palette_texture)
         else {
-            return "无法更新剧本地图".into();
+            return project_message("session.map_display");
         };
         texture.update(&image);
         self.political_palette = data.palette;
@@ -738,16 +753,29 @@ impl AugustusSession {
         crate::save::SaveFile::inspect(Path::new(&path.to_string()))
     }
 
+    /// 检查已打开的存档目录中的绝对路径 `path`，不跟随链接。
+    /// 返回新文件、已有普通文件、链接或不可用路径的状态。
+    #[func]
+    fn save_destination_status(&self, path: GString) -> GString {
+        match std::fs::symlink_metadata(path.to_string()) {
+            Ok(metadata) if metadata.file_type().is_symlink() => "link",
+            Ok(metadata) if metadata.is_file() => "existing",
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "new",
+            _ => "invalid",
+        }
+        .into()
+    }
+
     fn write_save(&mut self, path: GString, compress: bool) -> GString {
         if self.runtime.is_some() {
             let job = self.save_job(path, compress);
             return self.call_runtime(true, job).map_or_else(
-                || "模拟线程已退出".into(),
+                || project_message("session.runtime_stopped"),
                 |result| result.err().unwrap_or_default().as_str().into(),
             );
         }
         let (Some(world), Some(simulation)) = (&self.world, &self.simulation) else {
-            return "请先开始游戏".into();
+            return project_message("save.start_game");
         };
         let save = crate::save::SaveFile::new(
             self.game_directory.clone(),
@@ -1029,7 +1057,7 @@ impl AugustusSession {
             return GString::new();
         }
         let (Some(world), Some(simulation)) = (&self.world, &self.simulation) else {
-            return "请先开始游戏".into();
+            return project_message("session.not_started");
         };
         let state = runtime::State::new(
             world.clone(),
@@ -1041,7 +1069,10 @@ impl AugustusSession {
         );
         let mut state = match state {
             Ok(state) => state,
-            Err(error) => return error.to_string().as_str().into(),
+            Err(error) => {
+                godot_warn!("Could not initialize the local simulation: {error}");
+                return project_message("session.runtime_start");
+            }
         };
         state.world.state_mut().take_change_log();
         match Runtime::start(state) {
@@ -1051,7 +1082,10 @@ impl AugustusSession {
                 self.runtime_suspended = suspended;
                 GString::new()
             }
-            Err(error) => error.to_string().as_str().into(),
+            Err(error) => {
+                godot_warn!("Could not start the simulation worker: {error}");
+                project_message("session.runtime_start")
+            }
         }
     }
 
@@ -1074,10 +1108,10 @@ impl AugustusSession {
     #[func]
     fn queue_game_speed(&self, level: i64) -> GString {
         let Some(speed) = u32::try_from(level).ok().and_then(GameSpeed::from_level) else {
-            return "游戏速度档位须为 1 至 5".into();
+            return project_message("session.invalid_speed");
         };
         let Some(runtime) = &self.runtime else {
-            return "请先开始游戏".into();
+            return project_message("session.not_started");
         };
         runtime.notify(move |state| state.set_speed(speed));
         GString::new()
@@ -1136,10 +1170,13 @@ impl AugustusSession {
         append: bool,
     ) -> VarDictionary {
         let Some(player) = self.player_country.clone() else {
-            return bridge_command_failure(BridgeCommandError::NotStarted);
+            return bridge_command_failure(self.world.as_ref(), BridgeCommandError::NotStarted);
         };
         let Ok(destination) = u32::try_from(destination) else {
-            return bridge_command_failure(BridgeCommandError::InvalidArgument("destination"));
+            return bridge_command_failure(
+                self.world.as_ref(),
+                BridgeCommandError::InvalidArgument("destination"),
+            );
         };
         let armies = armies.to_vec();
         self.queue_runtime(false, move |state| {
@@ -1177,9 +1214,12 @@ impl AugustusSession {
             let result = if accepted {
                 Ok((CommandOutcome::Applied, !moved_armies.is_empty()))
             } else {
-                Err(failure
-                    .take()
-                    .unwrap_or_else(|| ("movement.no_army", "没有军队接受命令".into())))
+                Err(failure.take().unwrap_or_else(|| {
+                    (
+                        "movement.no_army",
+                        BridgeCommandError::InvalidArgument("army_id").message(Some(&state.world)),
+                    )
+                }))
             };
             Receipt::ArmyMove(result, moved_armies, failure)
         })
@@ -1187,6 +1227,14 @@ impl AugustusSession {
 
     #[func]
     fn queue_save_game(&mut self, path: GString, compress: bool) -> VarDictionary {
+        if self.simulation.is_none() {
+            return command_response(
+                false,
+                "session.not_started",
+                &project("save.start_game", &[]),
+                VarDictionary::new(),
+            );
+        }
         let job = self.save_job(path, compress);
         self.queue_runtime(true, move |state| Receipt::Save(job(state)))
     }
@@ -1279,15 +1327,18 @@ impl AugustusSession {
     #[func]
     fn set_game_speed(&mut self, level: i64) -> GString {
         let Some(speed) = u32::try_from(level).ok().and_then(GameSpeed::from_level) else {
-            return "游戏速度档位须为 1 至 5".into();
+            return project_message("session.invalid_speed");
         };
         if self.runtime.is_some() {
             return self
                 .call_runtime(false, move |state| state.set_speed(speed))
-                .map_or_else(|| "模拟线程已退出".into(), |_| GString::new());
+                .map_or_else(
+                    || project_message("session.runtime_stopped"),
+                    |_| GString::new(),
+                );
         }
         let Some(simulation) = &mut self.simulation else {
-            return "请先开始游戏".into();
+            return project_message("session.not_started");
         };
         if simulation.clock().speed() != speed {
             simulation.set_speed(speed);
@@ -1743,7 +1794,6 @@ impl AugustusSession {
     /// Returns live offer availability and recipient reasons for the selected player/target pair.
     #[func]
     fn get_diplomatic_quote(&self, action: GString, target: GString) -> VarDictionary {
-        use augustus_core::AcceptanceFactor as F;
         let mut view = VarDictionary::new();
         let (Some(world), Some(player)) = (&self.world, self.player_country.as_deref()) else {
             return view;
@@ -1780,23 +1830,9 @@ impl AugustusSession {
         let mut reasons = Array::<VarDictionary>::new();
         if kind.needs_acceptance() {
             for reason in quote.reasons {
-                let text = |key: &str, fallback: &str| {
-                    world.loaded_text(key).unwrap_or(fallback).to_owned()
-                };
-                let label = match reason.factor {
-                    F::Base => text("base_values", "Base Value"),
-                    F::Opinion => text("OPINION", "Opinion"),
-                    F::SameReligion => text("same_religion", "Same Religion"),
-                    F::ExistingAlliances => text("alliance", "Alliance"),
-                    F::TargetAtWar | F::AtWar => text("IS_ATWAR", "At War"),
-                    F::RelativeArmyStrength => text("DIPLO_ARMY_SIZE", "$WHO$ Army Strength: ")
-                        .replace("$WHO$", &world.display_name(player)),
-                    F::AlliedOrSubject => format!(
-                        "{}{}{}",
-                        text("attitude_allied", "Ally"),
-                        text("OR", " or "),
-                        text("LEDGER_SUBJECT", "Subject")
-                    ),
+                let Some(label) = tooltip::diplomatic_reason_label(world, player, &target, &reason)
+                else {
+                    continue;
                 };
                 let mut row = VarDictionary::new();
                 row.set("label", label.trim());
@@ -1900,10 +1936,10 @@ impl AugustusSession {
         let (Some(world), Some(simulation), Some(country)) =
             (&mut self.world, &self.simulation, &self.player_country)
         else {
-            return "请先开始游戏".into();
+            return project_message("construction.start_game");
         };
         let Ok(id) = u32::try_from(id) else {
-            return "请选择有效的省份".into();
+            return bridge_argument_message(world, "province_id");
         };
         let command = Command::StartConstruction {
             country: country.clone(),
@@ -1980,13 +2016,13 @@ impl AugustusSession {
         let (Some(world), Some(simulation), Some(country)) =
             (&mut self.world, &self.simulation, &self.player_country)
         else {
-            return "请先开始游戏".into();
+            return project_message("recruitment.start_game");
         };
         let Ok(province) = u32::try_from(province) else {
-            return "请选择有效的省份".into();
+            return bridge_argument_message(world, "province_id");
         };
         let Some(kind) = crate::military::parse_unit_kind(kind.to_string().as_str()) else {
-            return "请选择有效的兵种".into();
+            return bridge_argument_message(world, "regiment_kind");
         };
         let command = Command::StartRecruitment {
             country: country.clone(),
@@ -2172,7 +2208,10 @@ impl AugustusSession {
         {
             let mut row = VarDictionary::new();
             row.set("id", i64::from(general));
-            row.set("name", format!("将领 {general}").as_str());
+            row.set(
+                "name",
+                crate::military::general_name(world, general).as_str(),
+            );
             row.set("fire", i64::from(leader.fire));
             row.set("shock", i64::from(leader.shock));
             row.set("maneuver", i64::from(leader.maneuver));
@@ -2214,11 +2253,13 @@ impl AugustusSession {
         let (Some(world), Some(simulation), Some(country)) =
             (&mut self.world, &self.simulation, &self.player_country)
         else {
-            return "请先开始游戏".into();
+            return project_message("session.not_started");
         };
-        let (Ok(province), Ok(order_id)) = (u32::try_from(province), u64::try_from(order_id))
-        else {
-            return "请选择有效的招募订单".into();
+        let Ok(province) = u32::try_from(province) else {
+            return bridge_argument_message(world, "province_id");
+        };
+        let Ok(order_id) = u64::try_from(order_id) else {
+            return bridge_argument_message(world, "recruitment_order");
         };
         let command = Command::CancelRecruitment {
             country: country.clone(),
@@ -2429,10 +2470,13 @@ impl AugustusSession {
         let (Some(world), Some(simulation), Some(country)) =
             (&mut self.world, &self.simulation, &self.player_country)
         else {
-            return "请先开始游戏".into();
+            return project_message("session.not_started");
         };
-        let (Ok(id), Ok(destination)) = (u32::try_from(id), u32::try_from(destination)) else {
-            return "请选择有效的军队和目标省份".into();
+        let Ok(id) = u32::try_from(id) else {
+            return bridge_argument_message(world, "army_id");
+        };
+        let Ok(destination) = u32::try_from(destination) else {
+            return bridge_argument_message(world, "destination");
         };
         let command = Command::MoveArmy {
             country: country.clone(),
@@ -2462,10 +2506,10 @@ impl AugustusSession {
         let (Some(world), Some(simulation), Some(country)) =
             (&mut self.world, &self.simulation, &self.player_country)
         else {
-            return "请先开始游戏".into();
+            return project_message("session.not_started");
         };
         let Ok(id) = u32::try_from(id) else {
-            return "请选择有效的军队".into();
+            return bridge_argument_message(world, "army_id");
         };
         let command = Command::RetreatArmy {
             country: country.clone(),
@@ -2492,10 +2536,10 @@ impl AugustusSession {
     #[func]
     fn stop_army(&mut self, id: i64) -> GString {
         let (Some(world), Some(country)) = (&mut self.world, &self.player_country) else {
-            return "请先开始游戏".into();
+            return project_message("session.not_started");
         };
         let Ok(id) = u32::try_from(id) else {
-            return "请选择有效的军队".into();
+            return bridge_argument_message(world, "army_id");
         };
         let command = Command::StopArmy {
             country: country.clone(),
@@ -2525,10 +2569,10 @@ impl AugustusSession {
             info
         };
         let (Some(world), Some(country)) = (&self.world, &self.player_country) else {
-            return error("请先开始游戏");
+            return error(&BridgeCommandError::NotStarted.message(self.world.as_ref()));
         };
         let Ok(id) = u32::try_from(id) else {
-            return error("请选择有效的军队");
+            return error(&BridgeCommandError::InvalidArgument("army_id").message(Some(world)));
         };
         crate::organization::disband_info(world, id, country)
     }
@@ -2536,10 +2580,10 @@ impl AugustusSession {
     #[func]
     fn disband_army(&mut self, id: i64) -> GString {
         let (Some(world), Some(country)) = (&mut self.world, &self.player_country) else {
-            return "请先开始游戏".into();
+            return project_message("session.not_started");
         };
         let Ok(id) = u32::try_from(id) else {
-            return "请选择有效的军队".into();
+            return bridge_argument_message(world, "army_id");
         };
         let command = Command::DisbandArmy {
             country: country.clone(),
@@ -2572,7 +2616,7 @@ impl AugustusSession {
     #[func]
     fn merge_armies(&mut self, target: i64, sources: PackedInt64Array) -> GString {
         let (Some(world), Some(country)) = (&mut self.world, &self.player_country) else {
-            return "请先开始游戏".into();
+            return project_message("session.not_started");
         };
         let sources: Result<Vec<_>, _> = sources
             .as_slice()
@@ -2581,7 +2625,7 @@ impl AugustusSession {
             .map(u32::try_from)
             .collect();
         let (Ok(target), Ok(sources)) = (u32::try_from(target), sources) else {
-            return "请选择有效的军队".into();
+            return bridge_argument_message(world, "army_id");
         };
         let command = Command::MergeArmies {
             country: country.clone(),
@@ -2609,10 +2653,12 @@ impl AugustusSession {
     fn split_army(&mut self, id: i64, count: i64) -> VarDictionary {
         let result = (|| {
             let (Some(world), Some(country)) = (&mut self.world, &self.player_country) else {
-                return Err("请先开始游戏".to_owned());
+                return Err(project("session.not_started", &[]));
             };
-            let id = u32::try_from(id).map_err(|_| "请选择有效的军队".to_owned())?;
-            let count = usize::try_from(count).map_err(|_| "请选择有效的团数".to_owned())?;
+            let id = u32::try_from(id)
+                .map_err(|_| BridgeCommandError::InvalidArgument("army_id").message(Some(world)))?;
+            let count = usize::try_from(count)
+                .map_err(|_| BridgeCommandError::InvalidArgument("count").message(Some(world)))?;
             let command = Command::SplitArmy {
                 country: country.clone(),
                 army_id: id,
@@ -2622,14 +2668,14 @@ impl AugustusSession {
                 let country = country.clone();
                 return match self.execute_runtime_command(command, country, false) {
                     Ok((CommandOutcome::ArmySplit { new_army_id }, _)) => Ok(new_army_id),
-                    Ok(_) => Err("军队拆分结果无效".to_owned()),
+                    Ok(_) => Err(project("organization.split_failed", &[])),
                     Err((_, message)) => Err(message),
                 };
             }
             let date = world.start_date();
             match world.state_mut().execute(command, date) {
                 Ok(CommandOutcome::ArmySplit { new_army_id }) => Ok(new_army_id),
-                Ok(_) => Err("军队拆分结果无效".to_owned()),
+                Ok(_) => Err(project("organization.split_failed", &[])),
                 Err(error) => Err(player_command(
                     world,
                     country,
@@ -2989,7 +3035,10 @@ impl AugustusSession {
         call_allies: PackedStringArray,
     ) -> VarDictionary {
         let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
-            return crate::declaration::error("请先开始游戏", "session.not_started");
+            return crate::declaration::error(
+                &project("session.not_started", &[]),
+                "session.not_started",
+            );
         };
         let date = self.simulation.as_ref().map_or_else(
             || world.start_date(),
@@ -3000,7 +3049,10 @@ impl AugustusSession {
             None
         } else {
             let Some(goal) = crate::declaration::parse_goal(&cb, province) else {
-                return crate::declaration::error("战争理由无效", "war.unavailable_casus_belli");
+                return crate::declaration::error(
+                    &project("war.unavailable_casus_belli", &[]),
+                    "war.unavailable_casus_belli",
+                );
             };
             Some(goal)
         };
@@ -3315,6 +3367,21 @@ impl AugustusSession {
             return Array::new();
         };
         crate::naval::strait_blockades(world, player)
+    }
+
+    #[func]
+    fn get_strait_geometry(&self) -> Array<VarDictionary> {
+        self.world
+            .as_ref()
+            .map_or_else(Array::new, crate::naval::strait_geometry)
+    }
+
+    #[func]
+    fn get_strait_styles(&self) -> VarDictionary {
+        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
+            return VarDictionary::new();
+        };
+        crate::naval::strait_styles(world, player)
     }
 
     #[func]
@@ -3723,7 +3790,7 @@ impl AugustusSession {
             command_response(
                 false,
                 "session.not_started",
-                "模拟线程未运行",
+                &project("session.runtime_stopped", &[]),
                 VarDictionary::new(),
             )
         }
@@ -3816,7 +3883,12 @@ impl AugustusSession {
         events: bool,
     ) -> runtime::CommandResult {
         self.call_runtime(false, move |state| state.execute(command, &country, events))
-            .unwrap_or_else(|| Err(("session.not_started", "模拟线程已退出".into())))
+            .unwrap_or_else(|| {
+                Err((
+                    "session.not_started",
+                    project("session.runtime_stopped", &[]),
+                ))
+            })
     }
 
     fn reset_debug_timeline(&mut self) {
@@ -4100,20 +4172,32 @@ impl AugustusSession {
             Some(&map_cache_dir()),
         )
         .map_err(|error| {
-            format!(
-                "无法载入存档使用的游戏目录 {}：{error}",
+            godot_warn!(
+                "Could not load content for the save from {}: {error}",
                 save.game_directory
+            );
+            project(
+                "save.missing_content",
+                &[("$DIRECTORY$", &save.game_directory)],
             )
         })?;
         if save.opening_date != world.start_date() {
-            return Err("存档使用的开局日期与当前内容不一致".to_owned());
+            return Err(project("save.opening_mismatch", &[]));
         }
         let mut restored = save
             .game
             .restore_with_observer(world.state())
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| {
+                godot_warn!("Could not restore save: {error}");
+                let code = match error {
+                    augustus_core::SaveError::IncompatibleContent
+                    | augustus_core::SaveError::UnknownPlayer => "save.incompatible_content",
+                    _ => "save.decode",
+                };
+                project(code, &[])
+            })?;
         if restored.simulation.clock().date() < world.start_date() {
-            return Err("存档日期早于开局日期".to_owned());
+            return Err(project("save.date_before_opening", &[]));
         }
         restored.world.track_player_visibility(
             (!restored.player_country.is_empty()).then_some(restored.player_country.as_str()),
@@ -4153,21 +4237,25 @@ impl AugustusSession {
         let summary = world.map().summary();
         let (Ok(width), Ok(height)) = (i32::try_from(summary.width), i32::try_from(summary.height))
         else {
-            return "地图尺寸超出 Godot 图像范围".into();
+            godot_warn!("Map dimensions exceed the supported image size");
+            return project_message("session.map_display");
         };
         let bytes = PackedByteArray::from(ids.as_slice());
         let Some(image) = Image::create_from_data(width, height, false, Format::RGBA8, &bytes)
         else {
-            return "无法创建省份编号图像".into();
+            godot_warn!("Could not create the province ID image");
+            return project_message("session.map_display");
         };
         let Some(texture) = ImageTexture::create_from_image(&image) else {
-            return "无法创建省份编号纹理".into();
+            godot_warn!("Could not create the province ID texture");
+            return project_message("session.map_display");
         };
         let Some(palette_texture) = palette
             .image()
             .and_then(|image| ImageTexture::create_from_image(&image))
         else {
-            return "无法创建省份政治调色板".into();
+            godot_warn!("Could not create the province political palette");
+            return project_message("session.map_display");
         };
         let terrain = match terrain.and_then(crate::terrain_textures::TerrainImages::upload) {
             Ok(terrain) => Some(terrain),
@@ -4460,7 +4548,7 @@ fn projection_view<'a>(
 ) -> View<'a> {
     let clock = simulation.map(Simulation::clock);
     View {
-        world: opening.map(OpeningWorld::state),
+        opening,
         player,
         date: clock.map_or_else(
             || {
@@ -4488,8 +4576,28 @@ fn command_response(ok: bool, code: &str, message: &str, outcome: VarDictionary)
     result
 }
 
-fn bridge_command_failure(error: BridgeCommandError) -> VarDictionary {
-    command_response(false, error.code(), &error.message(), VarDictionary::new())
+fn project_message(code: &str) -> GString {
+    GString::from(&project(code, &[]))
+}
+
+fn opening_load_error(directory: &str) -> String {
+    project("session.opening_load", &[("$DIRECTORY$", directory)])
+}
+
+fn bridge_argument_message(world: &OpeningWorld, arg: &'static str) -> GString {
+    GString::from(&BridgeCommandError::InvalidArgument(arg).message(Some(world)))
+}
+
+fn bridge_command_failure(
+    world: Option<&OpeningWorld>,
+    error: BridgeCommandError,
+) -> VarDictionary {
+    command_response(
+        false,
+        error.code(),
+        &error.message(world),
+        VarDictionary::new(),
+    )
 }
 
 fn player_bridge_failure(
@@ -4505,7 +4613,7 @@ fn player_bridge_failure(
             VarDictionary::new(),
         )
     } else {
-        bridge_command_failure(error)
+        bridge_command_failure(world, error)
     }
 }
 
@@ -4910,14 +5018,18 @@ fn parse_player_command(
         "start_recruitment" => Command::StartRecruitment {
             country,
             province: province()?,
-            kind: crate::military::parse_unit_kind(&text("kind")?)
-                .ok_or(InvalidArgument("kind"))?,
+            kind: text("kind")
+                .ok()
+                .and_then(|kind| crate::military::parse_unit_kind(&kind))
+                .ok_or(InvalidArgument("regiment_kind"))?,
         },
         "cancel_recruitment" => Command::CancelRecruitment {
             country,
             province: province()?,
-            order_id: u64::try_from(integer("order_id")?)
-                .map_err(|_| InvalidArgument("order_id"))?,
+            order_id: integer("order_id")
+                .ok()
+                .and_then(|id| u64::try_from(id).ok())
+                .ok_or(InvalidArgument("recruitment_order"))?,
         },
         "move_army" => Command::MoveArmy {
             country,
@@ -4949,7 +5061,7 @@ fn parse_player_command(
         },
         "merge_armies" => Command::MergeArmies {
             country,
-            target: id("target")?,
+            target: id("target").map_err(|_| InvalidArgument("army_id"))?,
             sources: list("sources")?
                 .into_iter()
                 .map(u32::try_from)
@@ -5181,7 +5293,10 @@ impl PreparedOpening {
             START_DATE,
             Some(cache_dir),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            eprintln!("Could not read the opening from {game_directory}: {error}");
+            opening_load_error(&game_directory)
+        })?;
         world_ready();
         Ok(Self::new(world, game_directory, layers))
     }

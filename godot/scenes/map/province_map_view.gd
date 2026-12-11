@@ -8,7 +8,10 @@ signal country_picked(tag: String)
 signal movement_requested(army_ids: PackedInt64Array, destination: int, token: RefCounted, append: bool)
 signal fleet_movement_requested(fleet: int, destination: int)
 signal diplomacy_requested(tag: String)
+signal peace_province_picked(province: int)
 signal player_visibility_changed
+
+enum PeaceTermState { NONE, AVAILABLE, OVER_LIMIT, SELECTED }
 
 const ZOOM_STEP := 1.25
 const MAX_ZOOM := 44.0
@@ -51,6 +54,12 @@ var _click_origin := Vector2.INF
 var _click_counter: BaseButton
 var _selection_box: Panel
 var _diplomacy_map_active := false
+var _peace_map_active := false
+var _peace_camera := Vector3.ZERO
+var _peace_drag_button := 0
+var _peace_dragging := false
+var _peace_owner_palette := PackedByteArray()
+var _peace_term_palette := PackedByteArray()
 var _country_outline_hover := ""
 var _camera_target := Vector3.INF
 var _neighbor: Node3D
@@ -491,7 +500,7 @@ func set_surface_terrain(enabled: bool) -> void:
 		GameSession.forest.set_political(not enabled)
 	if map_sprite == null or map_sprite.material == null:
 		return
-	var show_terrain := enabled and _terrain_available
+	var show_terrain := enabled and _terrain_available and not _peace_map_active
 	var material := _flat_material()
 	material.set_shader_parameter("use_terrain", show_terrain)
 	material.set_shader_parameter("use_water", show_terrain and _water_available)
@@ -607,6 +616,10 @@ func select_at(pixel: Vector2i, from_map_click := false) -> void:
 	var province_id := _backend.province_at(pixel)
 	if province_id < 0:
 		return
+	if _peace_map_active:
+		if _is_selectable_land(province_id):
+			peace_province_picked.emit(province_id)
+		return
 	if _diplomacy_map_active:
 		_pick_diplomacy_owner(province_id)
 		return
@@ -658,6 +671,56 @@ func set_diplomacy_map_active(active: bool) -> void:
 
 func set_diplomacy_hover(tag: String) -> void:
 	set_country_outline_hover(tag if _diplomacy_map_active else "")
+
+
+## 和谈使用独立配色和省份点击，不改动地图原来的选择。
+func set_peace_map_active(active: bool) -> void:
+	if active == _peace_map_active:
+		return
+	_stop_navigation()
+	_peace_map_active = active
+	var mouse_behavior := Control.MOUSE_BEHAVIOR_DISABLED if active else Control.MOUSE_BEHAVIOR_INHERITED
+	army_markers.mouse_behavior_recursive = mouse_behavior
+	if fleet_markers != null:
+		fleet_markers.mouse_behavior_recursive = mouse_behavior
+	_flat_material().set_shader_parameter("peace_map_active", active)
+	set_surface_terrain(surface_terrain)
+	if active:
+		_peace_camera = Vector3(camera.position.x, camera.position.y, zoom_level)
+	else:
+		camera.position = Vector2(_peace_camera.x, _peace_camera.y)
+		zoom_level = _peace_camera.z
+		_update_camera()
+
+
+## 只上传改动的查找表：国家角色按渲染编号索引，候选状态按省份编号索引。
+func set_peace_map_colors(friendly: PackedStringArray, hostile: PackedStringArray, candidates: Dictionary) -> void:
+	var owners := PackedByteArray()
+	owners.resize(256)
+	for side: int in [1, 2]:
+		for tag: String in (friendly if side == 1 else hostile):
+			var id := _backend.get_country_render_id(tag)
+			if id > 0:
+				if id >= owners.size():
+					owners.resize(((id >> 8) + 1) * 256)
+				owners[id] = side
+	if owners != _peace_owner_palette:
+		_peace_owner_palette = owners
+		_set_peace_palette("peace_owner_palette", owners)
+	var terms := PackedByteArray()
+	terms.resize(256)
+	for id: int in candidates:
+		if id >= terms.size():
+			terms.resize(((id >> 8) + 1) * 256)
+		terms[id] = candidates[id]
+	if terms != _peace_term_palette:
+		_peace_term_palette = terms
+		_set_peace_palette("peace_term_palette", terms)
+
+
+func _set_peace_palette(parameter: StringName, bytes: PackedByteArray) -> void:
+	var image := Image.create_from_data(256, bytes.size() >> 8, false, Image.FORMAT_R8, bytes)
+	_flat_material().set_shader_parameter(parameter, ImageTexture.create_from_image(image))
 
 
 ## 只显示指定国家的脉动红边；空标签关闭红边，不改地图点击模式或选择。
@@ -930,10 +993,25 @@ func _sync_model_war_fog() -> void:
 	_models.set_war_fog(_war_fade.texture,_war_fade.phase,_flat_material().get_shader_parameter("war_fog_weight"))
 
 
+## Keep the lobby map on screen until the renderer has the selected country's
+## exploration surface. Entering the game then binds that same cached surface.
+func prepare_opening_visibility() -> void:
+	var update := _request_exploration(_backend.get_player_visibility(), true)
+	while update.get("pending", false):
+		await get_tree().process_frame
+		var result := _renderer.poll_exploration_surface()
+		if not result.is_empty():
+			update = result
+
+
 func _sync_exploration_surface(states: PackedByteArray, rebind: bool) -> void:
+	_apply_exploration_update(_request_exploration(states, rebind))
+
+
+func _request_exploration(states: PackedByteArray, rebind: bool) -> Dictionary:
 	var relief: RefCounted = GameSession.relief if _relief != null else null
 	var grid: Vector2i = relief.cells + Vector2i.ONE if relief != null else Vector2i.ZERO
-	_apply_exploration_update(_renderer.request_exploration_surface(states,grid,relief.heights if relief != null else PackedFloat32Array(),rebind))
+	return _renderer.request_exploration_surface(states,grid,relief.heights if relief != null else PackedFloat32Array(),rebind)
 
 
 func _apply_exploration_update(update: Dictionary) -> bool:
@@ -1254,6 +1332,8 @@ func _cancel_camera_pan() -> void:
 func _cancel_selection_box() -> void:
 	_click_origin = Vector2.INF
 	_click_counter = null
+	_peace_drag_button = 0
+	_peace_dragging = false
 	if _selection_box != null:
 		_selection_box.hide()
 
@@ -1335,6 +1415,9 @@ func handle_selection_input(event: InputEvent, counter: BaseButton = null) -> bo
 func _gui_input(event: InputEvent) -> void:
 	if map_sprite.texture == null or _frontend_framed:
 		return
+	if _peace_map_active and _handle_peace_map_input(event):
+		accept_event()
+		return
 	if handle_selection_input(event):
 		accept_event()
 		return
@@ -1351,6 +1434,35 @@ func _gui_input(event: InputEvent) -> void:
 			if pixel.x >= 0:
 				request_move_at(pixel, event.shift_pressed)
 				accept_event()
+
+
+func _handle_peace_map_input(event: InputEvent) -> bool:
+	if event is InputEventMouseMotion and _peace_drag_button != 0:
+		var shift: Vector2 = event.relative if _peace_dragging else event.position - _click_origin
+		if _peace_dragging or shift.length_squared() >= DRAG_THRESHOLD_SQUARED:
+			_peace_dragging = true
+			camera.position -= shift / camera.zoom / Vector2(1.0, cos(_pitch))
+			_update_camera()
+		return true
+	if event is InputEventMouseButton:
+		if event.button_index == MOUSE_BUTTON_RIGHT:
+			return true
+		if event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE]:
+			if event.pressed:
+				_stop_navigation()
+				_peace_drag_button = event.button_index
+				_click_origin = event.position
+			elif _peace_drag_button == event.button_index:
+				var clicked: bool = not _peace_dragging and event.button_index == MOUSE_BUTTON_LEFT \
+					and _click_origin.distance_squared_to(event.position) < DRAG_THRESHOLD_SQUARED \
+					and get_viewport().gui_get_hovered_control() == self
+				_cancel_selection_box()
+				if clicked:
+					var pixel := texture_pixel_at(event.position)
+					if pixel.x >= 0:
+						select_at(pixel, true)
+			return true
+	return false
 
 
 func _finish_map_click(point: Vector2) -> void:

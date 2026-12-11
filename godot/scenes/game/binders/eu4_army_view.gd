@@ -19,12 +19,12 @@ const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const WINDOW_MOTION := preload("res://ui/runtime/ui_window_motion.gd")
 const KINDS := ["infantry", "cavalry", "artillery"]
 const ACTIONS := {
-	"goto_siege_button": "查看围城", "allow_attach": "允许友军跟随", "detach_unit_button": "脱离友军",
-	"reorganize_units_button": "调整编组", "consolidate_button": "整编兵团", "detach_marines_button": "分离海军陆战队",
-	"enable_force_march_button": "强行军", "attacknatives_button": "攻击原住民", "scorch_button": "焦土",
-	"burncolony_button": "烧毁殖民地", "enable_rebel_button": "镇压叛乱", "seizecolony_button": "夺取殖民地",
-	"refill_garrison_button": "补充守军", "supply_depot_button": "建造补给站", "army_drill_button": "操练",
-	"enable_carpet_siege": "分兵围城", "next_unit_button": "下一支军队", "prev_unit_button": "上一支军队",
+	"goto_siege_button": "OPEN_SIEGE_VIEW", "allow_attach": "TOOLTIP_TOGGLE_ALLOW_ATTACH_ARMY", "detach_unit_button": "UNIT_DETACH",
+	"reorganize_units_button": "NEW_UNIT", "consolidate_button": "CONSOLIDATE_BUTTON", "detach_marines_button": "UNIT_DETACH_MERC",
+	"enable_force_march_button": "FORCED_MARCH_TITLE", "attacknatives_button": "UNIT_ATTACK_NATIVS", "scorch_button": "SCORCH_EARTH_TITLE",
+	"burncolony_button": "BURN_COLONY", "enable_rebel_button": "ENABLE_REBEL_SUPPRESSION", "seizecolony_button": "UNIT_SEIZE_COLONY",
+	"refill_garrison_button": "REFILL_GARRISON", "supply_depot_button": "BUILD_SUPPLY_DEPOT", "army_drill_button": "ENABLE_ARMY_DRILL",
+	"enable_carpet_siege": "MANAGE_CARPET_SIEGE", "next_unit_button": "NEXT_UNIT", "prev_unit_button": "PREV_UNIT",
 }
 const CARD := [
 	"unitpanel_bg_pc", "land_units", "army_professionalism_level", "unit_drill_frame", "unit_morale_bar_bg", "unit_morale", "unit_morale_yellow",
@@ -262,7 +262,7 @@ func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> vo
 		else:
 			_dismiss_reorganization()
 			var draft_reason := _merge_reason if multiple else reason
-			show_error(draft_reason if not draft_reason.is_empty() else _loc("UNIT_PANEL") + " · " + _loc("CANCEL"))
+			show_error(draft_reason if not draft_reason.is_empty() else tr("AUG_REORGANIZATION_CANCELED"))
 
 
 func _hide_after_slide() -> void:
@@ -304,7 +304,7 @@ func _set_panel_mode(multiple: bool) -> void:
 	_selection_list.visible = multiple and not _reorg.visible
 	if multiple:
 		_retreat.hide()
-	_view.set_text("desc", "%d %s" % [_selected.size(), GameSession.assets.localise_eu4("ARMIES")])
+	_view.set_text("desc", _army_count(_selected.size()))
 
 
 func show_error(message: String) -> void:
@@ -324,11 +324,11 @@ func _bind_controls() -> void:
 	}
 	var unavailable := ACTIONS.duplicate()
 	if _leader_panel != null:
-		commands["leader_button"] = ["ASSIGN_LEADER", _toggle_leaders]
-	unavailable.merge({"leader_button": "指派将领", "detach_siege_button": "分离围城兵团",
-		"attach_to_transport_button": "搭乘运输船", "conform_to_template_button": "套用军队模板"})
+		commands["leader_button"] = ["SELECT_LEADER", _toggle_leaders]
+	unavailable.merge({"leader_button": "SELECT_LEADER", "detach_siege_button": "UNIT_DETACH_SIEGE",
+		"attach_to_transport_button": "CONNECT_TO_SHIP", "conform_to_template_button": "CONFORM_TO_TEMPLATE"})
 	for index in range(1, 4):
-		unavailable["lu_build_unit_%d_button" % index] = "增募兵团"
+		unavailable["lu_build_unit_%d_button" % index] = "TIP_CONSTR_UNIT"
 	for button: Button in _ui.find_children("*", "Button", true, false):
 		button.focus_mode = Control.FOCUS_NONE
 		var key: String = button.get_meta("eu4_name")
@@ -336,13 +336,13 @@ func _bind_controls() -> void:
 			button.tooltip_text = _loc(commands[key][0])
 			button.pressed.connect(commands[key][1])
 		elif unavailable.has(key):
-			button.tooltip_text = unavailable[key] + " · 未开放"
+			button.tooltip_text = tr("AUG_UNIT_ACTION_UNAVAILABLE").format({"action": GameText.label(unavailable[key])})
 			button.disabled = true
 			button.material = GameSession.ui_feedback.disabled_material()
 	var locate := _view.get_control("select_army_button") as Button
 	locate.text = GameSession.assets.localise_eu4("GOTO")
 	_view.set_text("unitleader", GameSession.assets.localise_eu4("NO_LEADER"))
-	_view.set_text("desc", "1 " + GameSession.assets.localise_eu4("ARMIES"))
+	_view.set_text("desc", _army_count(1))
 	for name in ["loot_capability", "siege_capability", "rebel_suppression"]:
 		_view.set_text(name, "—")
 
@@ -372,7 +372,8 @@ func _refresh_leaders() -> void:
 	var recruit := _view.get_control_in(_leader_panel, "recruit_general") as Button
 	if recruit != null:
 		recruit.disabled = not options.get("can_recruit", false)
-		recruit.tooltip_text = options.get("recruit_reason", "") if recruit.disabled else "招募将领 · %d 军事点数" % options.recruit_cost
+		recruit.tooltip_text = options.get("recruit_reason", "") if recruit.disabled else \
+			_loc("RECRUIT_GENERAL_IRO").replace("$COST$", str(options.recruit_cost)).strip_edges()
 	var unassign := _view.get_control_in(_leader_panel, "noleader_button") as Button
 	if unassign != null:
 		unassign.disabled = not options.get("may_unassign", false)
@@ -389,7 +390,12 @@ func _bind_leader_row(row: Control, entry: Dictionary) -> void:
 	var button := _view.get_control_in(row, "leader_entry_button") as Button
 	if button == null:
 		return
-	button.tooltip_text = "火力 %d · 冲击 %d · 机动 %d · 围城 %d" % [entry.fire, entry.shock, entry.maneuver, entry.siege]
+	button.tooltip_text = tr("AUG_LEADER_STATS").format({
+		"fire": GameText.label("FIRE"), "fire_pips": entry.fire,
+		"shock": GameText.label("SHOCK"), "shock_pips": entry.shock,
+		"maneuver": GameText.label("MANEUVER"), "maneuver_pips": entry.maneuver,
+		"siege": GameText.label("SIEGE"), "siege_pips": entry.siege,
+	})
 	button.disabled = not entry.may_assign
 	if not button.has_meta("general_id"):
 		button.pressed.connect(func(): _leader_command("assign_general", {"army_id": _army_id, "general_id": button.get_meta("general_id")}))
@@ -459,7 +465,7 @@ func _make_selection_card(id: int) -> Control:
 			"attach_to_transport_button":
 				button.pressed.connect(_embark.bind(id))
 			_:
-				_set_button(button, false, "未开放")
+				_set_button(button, false, tr("AUG_UNIT_UNAVAILABLE"))
 	for name in ["loot_capability", "siege_capability"]:
 		_view.set_text_in_any(entry, [name], "—")
 	entry.set_meta("morale", _add_morale(entry))
@@ -500,7 +506,11 @@ func _present_embark(card: Control, army: int) -> void:
 	var button := _view.get_control_in(card, "attach_to_transport_button") as BaseButton
 	if button == null: return
 	var fleet: int = offer.get("fleet", 0)
-	var title := "登上舰队 %d · %d/%d 团" % [fleet, offer.get("loaded", 0), offer.get("capacity", 0)] if fleet > 0 else "搭乘运输船"
+	var title := GameText.label("CONNECT_TO_SHIP")
+	if fleet > 0:
+		title = tr("AUG_EMBARK_FLEET_OFFER").format({
+			"fleet": fleet, "loaded": offer.get("loaded", 0), "capacity": offer.get("capacity", 0),
+		})
 	_set_button(button, fleet > 0, title, offer.get("reason", ""))
 
 
@@ -509,7 +519,7 @@ func _embark(army: int) -> void:
 	var offer := GameSession.backend.get_embark_offer(army)
 	var fleet: int = offer.get("fleet", 0)
 	if fleet == 0:
-		command_failed.emit(offer.get("reason", "无法装船"))
+		command_failed.emit(offer.get("reason", tr("AUG_EMBARK_UNAVAILABLE")))
 		return
 	var receipt := await GameSession.dispatch_command("embark_army", {"army_id": army, "fleet_id": fleet})
 	if receipt.ok: fleet_requested.emit(fleet)
@@ -801,7 +811,7 @@ func _dismiss_reorganization() -> void:
 
 
 func _present_draft() -> void:
-	_view.set_text("desc", "2 " + GameSession.assets.localise_eu4("ARMIES"))
+	_view.set_text("desc", _army_count(2))
 	_set_action("mergebutton", false)
 	_set_action("disbandbutton", false)
 	_set_action("newunitbutton02", false)
@@ -810,7 +820,7 @@ func _present_draft() -> void:
 		var draft: Dictionary = _reorg.summaries[side]
 		var card := _card if side == 0 else _right_card
 		var embark := _view.get_control_in(card, "attach_to_transport_button") as BaseButton
-		if embark != null: _set_button(embark, false, "搭乘运输船", "请先结束编组")
+		if embark != null: _set_button(embark, false, GameText.label("CONNECT_TO_SHIP"), tr("AUG_FINISH_REORGANIZATION_FIRST"))
 		var morale := _morale if side == 0 else _right_morale
 		var empty: bool = draft.count == 0
 		var army := _reorg_target if side == 1 and not _reorg_target.is_empty() else _army
@@ -840,6 +850,10 @@ func _present_draft() -> void:
 
 static func _loc(key: String) -> String:
 	return GameSession.assets.localisation_source(key)
+
+
+func _army_count(count: int) -> String:
+	return tr("AUG_ARMY_COUNT").format({"count": count, "unit": GameText.label("ARMY" if count == 1 else "ARMIES")})
 
 
 static func _movement_tooltip(movement: Dictionary) -> String:

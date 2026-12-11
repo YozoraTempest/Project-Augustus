@@ -3,6 +3,7 @@ extends Control
 
 signal opened_changed(opened: bool)
 signal bottom_log_opened_changed(opened: bool)
+signal delivery_settings_requested
 
 const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
 const WindowMotion := preload("res://ui/runtime/ui_window_motion.gd")
@@ -10,6 +11,7 @@ const GameCalendar := preload("res://scenes/map/map_season.gd")
 const CountryFilters := preload("res://scenes/game/binders/eu4_message_filters.gd")
 const Delivery := preload("res://scenes/game/binders/eu4_message_delivery.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
+const FlashBlend := preload("res://scenes/game/binders/eu4_message_flash.gdshader")
 const SOURCE := "interface/menubar.gui"
 const FILTERS := ["msg_icons_filter_me", "msg_icons_filter_interesting", "msg_icons_filter_other"]
 const FILTER_TOOLTIPS := ["FILTER_ME", "FILTER_INTERESTING", "FILTER_OTHER"]
@@ -48,7 +50,8 @@ var _flash_sheet: Texture2D
 var _flash_frames := 0
 var _flash_fps := 0.0
 var _flash_looping := false
-var _flash_elapsed: Dictionary[int, float] = {}
+var _flash_started: Dictionary[int, int] = {}
+var _flashes: Dictionary[int, TextureRect] = {}
 
 
 func setup(directory: String, _map: ProvinceMapView, popup_blocked := Callable()) -> void:
@@ -59,6 +62,11 @@ func setup(directory: String, _map: ProvinceMapView, popup_blocked := Callable()
 	_popup_blocked = popup_blocked
 	_delivery = Delivery.new()
 	add_child(_delivery)
+	_delivery.settings_requested.connect(delivery_settings_requested.emit)
+	_delivery.presented.connect(_mark_announcement_read)
+	_directory = directory
+	_flags = UiFlagCache.new(GameSession.assets)
+	_delivery.setup(directory, _flags)
 	var timer := Timer.new()
 	timer.wait_time = SUBSCRIBE_INTERVAL
 	timer.timeout.connect(_poll)
@@ -97,8 +105,6 @@ func setup(directory: String, _map: ProvinceMapView, popup_blocked := Callable()
 	_update_dock()
 	_background.mouse_filter = MOUSE_FILTER_STOP
 	_prepare_template()
-	_directory = directory
-	_flags = UiFlagCache.new(GameSession.assets)
 	_tooltip = Tooltip.new()
 	add_child(_tooltip)
 	_tooltip.setup(_runtime, directory, _flags)
@@ -115,6 +121,10 @@ func setup(directory: String, _map: ProvinceMapView, popup_blocked := Callable()
 
 func has_log() -> bool:
 	return _runtime != null and _runtime.visible and _container != null and _container.visible and _list != null
+
+
+func has_delivery_log() -> bool:
+	return has_log() or _bottom_log != null
 
 
 func layout_hud(view_size: Vector2, factor: float) -> void:
@@ -220,7 +230,8 @@ func _update_dock() -> void:
 func _prepare_template() -> void:
 	var row := _runtime.top_level_template("message_item")
 	var background := _view.get_control_in(row, "background") as Button
-	background.mouse_filter = MOUSE_FILTER_IGNORE
+	background.mouse_filter = MOUSE_FILTER_STOP
+	background.mouse_default_cursor_shape = CURSOR_POINTING_HAND
 	row.mouse_filter = MOUSE_FILTER_PASS
 	row.custom_minimum_size.y = row.size.y
 	var flash := _view.get_control_in(row, "new_flash") as TextureRect
@@ -254,26 +265,25 @@ func _update_messages(delta: Dictionary, today: String) -> void:
 	var changed := reset
 	if reset:
 		_messages.clear()
-		_flash_elapsed.clear()
+		_flash_started.clear()
 		_delivery.clear()
 	var pause := false
 	if not delta.is_empty():
 		_epoch = delta.epoch
 		_cursor = delta.cursor
 		for message: Dictionary in delta.messages:
-			var routes := Delivery.routes(message.event.type)
+			var routes := Delivery.routes(message)
 			if not reset and routes & (Delivery.POPUP | Delivery.PAUSE_POPUP):
-				var content := _message_content(message)
-				_delivery.enqueue(content.title, "%s\n%s" % [message.date, content.detail])
+				_delivery.enqueue(message, _message_content(message))
 				pause = pause or bool(routes & Delivery.PAUSE_POPUP)
-			if (not has_log() and _bottom_log == null) or not routes & Delivery.LOG:
+			if not has_delivery_log() or not routes & Delivery.LOG:
 				continue
 			var entry := message.duplicate()
 			entry.retire_day = _game_day(message.date) + MESSAGE_LIFETIME_DAYS
 			_messages.push_front(entry)
 			changed = true
-			if not reset and _flash_fps > 0.0:
-				_flash_elapsed[int(message.seq)] = 0.0
+			if not reset and _flash_fps > 0.0 and _flash_frames > 0:
+				_flash_started[int(message.seq)] = Time.get_ticks_msec()
 	if pause:
 		GameSession.session.set_game_paused(true)
 	if not today.is_empty():
@@ -283,7 +293,7 @@ func _update_messages(delta: Dictionary, today: String) -> void:
 			for index in range(_messages.size() - 1, -1, -1):
 				var message := _messages[index]
 				if day > int(message.retire_day):
-					_flash_elapsed.erase(int(message.seq))
+					_flash_started.erase(int(message.seq))
 					_messages.remove_at(index)
 					changed = true
 	if changed and has_log() and UiRuntime.is_window_shown(_body):
@@ -296,42 +306,57 @@ static func _game_day(date: String) -> int:
 	return int(date.get_slice(".", 0)) * 365 + GameCalendar.day_of_year(date)
 
 
-func _process(delta: float) -> void:
-	_paint_flashes(delta)
+func _process(_delta: float) -> void:
+	_paint_flashes()
 
 
-func _paint_flashes(delta: float) -> void:
-	if _flash_elapsed.is_empty() or not UiRuntime.is_window_shown(_body) or not is_visible_in_tree():
+func _paint_flashes() -> void:
+	if not UiRuntime.is_window_shown(_body) or not is_visible_in_tree():
 		set_process(false)
 		return
-	var playing := false
-	# 行被筛选器移出时保留该消息的播放进度，不随行节点重新绑定而重播。
-	for row: Control in _list.get_node("Items").get_children():
-		var seq: int = row.get_meta("message_seq")
-		var flash := _view.get_control_in(row, "new_flash") as TextureRect
-		if not _flash_elapsed.has(seq):
-			flash.hide()
+	var now := Time.get_ticks_msec()
+	for seq: int in _flashes.keys():
+		var flash := _flashes[seq]
+		var cursor := float(now - _flash_started.get(seq, 0)) * 0.001 * _flash_fps
+		var button := _view.get_control_in(flash.get_parent(), "background") as Button
+		if not _flash_started.has(seq) or (cursor >= _flash_frames and not _flash_looping):
+			_stop_flash(flash, button)
+			_flash_started.erase(seq)
+			_flashes.erase(seq)
 			continue
-		var elapsed := _flash_elapsed[seq] + delta
-		var frame := floori(elapsed * _flash_fps)
-		if frame >= _flash_frames and not _flash_looping:
-			flash.hide()
-			_flash_elapsed.erase(seq)
-			continue
-		_flash_elapsed[seq] = elapsed
-		flash.texture = GameSession.ui_font_cache.atlas_frame(_flash_sheet, _flash_frames, frame % _flash_frames)
+		if flash.material == null:
+			var blend := ShaderMaterial.new()
+			blend.shader = FlashBlend
+			blend.set_shader_parameter("columns", float(_flash_frames))
+			blend.set_shader_parameter("looping", _flash_looping)
+			flash.material = blend
+			flash.texture = _flash_sheet
+		(flash.material as ShaderMaterial).set_shader_parameter("cursor", fposmod(cursor, _flash_frames))
+		button.self_modulate.a = 0.0
 		flash.show()
-		playing = true
-	set_process(playing)
+	set_process(not _flashes.is_empty())
+
+
+static func _stop_flash(flash: TextureRect, button: Button) -> void:
+	flash.hide()
+	flash.material = null
+	button.self_modulate.a = 1.0
 
 
 func _refresh_rows() -> void:
 	var visible_messages := _messages.filter(func(message: Dictionary) -> bool:
 		var bucket := _country_filters.bucket(message) if _country_filters != null else int(message.bucket)
-		return _enabled[bucket]
+		return _enabled[bucket] and not message.get("read", false)
 	)
 	_view.bind_keyed_list("message_list", "message_item", visible_messages, "seq", _bind_message)
-	_paint_flashes(0.0)
+	_flashes.clear()
+	for entry: Control in _list.get_node("Items").get_children():
+		var flash := _view.get_control_in(entry, "new_flash") as TextureRect
+		if flash != null:
+			var seq := int(flash.get_parent().get_meta("message_seq"))
+			if _flash_started.has(seq):
+				_flashes[seq] = flash
+	_paint_flashes()
 
 
 func _set_filter(on: bool, index: int) -> void:
@@ -429,10 +454,12 @@ func _loc(key: String) -> String:
 
 func _bind_message(row: Control, message: Dictionary) -> void:
 	row.set_meta("message_seq", int(message.seq))
-	var flash := _view.get_control_in(row, "new_flash")
+	var button := _view.get_control_in(row, "background") as Button
+	var flash := _view.get_control_in(row, "new_flash") as TextureRect
 	if flash != null:
-		flash.hide()
+		_stop_flash(flash, button)
 	var content := _message_content(message)
+	_view.bind_button_in_any(row, ["background"], _open_announcement.bind(message, content))
 	_view.set_text_in_any(row, ["title"], content.title)
 	var icon := _view.get_control_in(row, "icon") as TextureRect
 	icon.texture = GameSession.ui_font_cache.texture_for(content.sprite)
@@ -450,7 +477,28 @@ func _bind_message(row: Control, message: Dictionary) -> void:
 				art.region = _flag_region
 				art.filter_clip = true
 				flag.add_image(art)
-	_tooltip.bind_tip(row, "%s · %s\n%s" % [message.date, content.title, content.detail])
+	_tooltip.bind_tip(button, "%s · %s\n%s" % [message.date, content.title, content.detail])
+
+
+func _open_announcement(message: Dictionary, content: Dictionary) -> void:
+	if not message.get("read", false) and (not _popup_blocked.is_valid() or not _popup_blocked.call()):
+		_delivery.open(message, content)
+
+
+func close_announcement() -> bool:
+	return _delivery != null and _delivery.close()
+
+
+func _mark_announcement_read(seq: int) -> void:
+	if _tooltip != null:
+		_tooltip.hide()
+	for message: Dictionary in _messages:
+		if message.seq == seq:
+			message.read = true
+			_flash_started.erase(seq)
+			if has_log() and is_open():
+				_refresh_rows()
+			return
 
 
 func _message_content(message: Dictionary) -> Dictionary:
@@ -458,6 +506,7 @@ func _message_content(message: Dictionary) -> Dictionary:
 	var title := ""
 	var detail := ""
 	var sprite := "GFX_msg_diplo"
+	var opposing: String = message.opposing_leader_name
 	var actor: String = message.actor_name
 	var target: String = message.target_name
 	if actor == target and message.actor != message.target:
@@ -470,7 +519,6 @@ func _message_content(message: Dictionary) -> Dictionary:
 			sprite = "GFX_msg_combat"
 		"war_joined":
 			title = _loc("ENEMYMILALLHONOUR_TITLE")
-			var opposing: String = message.opposing_leader_name
 			if opposing == message.actor_name or opposing == message.target_name:
 				opposing = "%s (%s)" % [opposing, event.opposing_leader]
 			detail = actor if target.is_empty() else _loc("ENEMYMILALLHONOUR_LOG").replace(
@@ -545,4 +593,5 @@ func _message_content(message: Dictionary) -> Dictionary:
 		title = Delivery.label_for(Delivery.TYPES[event.type])
 	if detail.is_empty():
 		detail = actor if target.is_empty() else "%s → %s" % [actor, target]
-	return {"title": title, "detail": detail, "sprite": sprite}
+	return {"title": title, "detail": detail, "sprite": sprite,
+		"actor_name": actor, "target_name": target, "opposing_leader_name": opposing}

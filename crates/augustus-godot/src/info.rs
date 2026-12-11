@@ -830,6 +830,15 @@ pub(crate) fn peace_negotiation_sheet(
     info.set("recipient", recipient);
     info.set("recipient_name", world.display_name(recipient).as_str());
     info.set("separate", view.separate);
+    info.set("cost_cap_milli", view.cost_cap_milli);
+    let tags = |countries: &[String]| -> PackedStringArray {
+        countries
+            .iter()
+            .map(|tag| GString::from(tag.as_str()))
+            .collect()
+    };
+    info.set("friendly", &tags(&view.friendly));
+    info.set("hostile", &tags(&view.hostile));
     money(&mut info, "loan_ducats", Some(view.loan_ducats));
     let mut alliances: Array<VarDictionary> = Array::new();
     for (tag, cost_milli) in &view.annul_alliances {
@@ -946,7 +955,7 @@ fn country_armies(world: &OpeningWorld, tag: &str, player: Option<&str>) -> Arra
         entry.set("province_name", world.province_name(army.province).as_str());
         entry.set("strength", army.strength() as i64);
         entry.set("regiment_count", army.regiments.len() as i64);
-        entry.set("composition", &crate::military::composition(army));
+        entry.set("composition", &crate::military::composition(world, army));
         entry.set("can_command", player == Some(tag));
         armies.push(&entry);
     }

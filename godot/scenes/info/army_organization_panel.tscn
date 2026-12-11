@@ -8,7 +8,7 @@ script = ExtResource("1_script")
 
 [node name="Title" type="Label" parent="."]
 layout_mode = 2
-text = "军队编组"
+text = "REORGANIZE_UNITS"
 
 [node name="MergeCandidates" type="VBoxContainer" parent="."]
 unique_name_in_owner = true
@@ -17,13 +17,13 @@ layout_mode = 2
 [node name="NoMergeCandidates" type="Label" parent="."]
 unique_name_in_owner = true
 layout_mode = 2
-text = "无可合并军队"
+text = "AUG_NO_MERGE_CANDIDATES"
 
 [node name="MergeArmies" type="Button" parent="."]
 unique_name_in_owner = true
 layout_mode = 2
 disabled = true
-text = "合并所选军队"
+text = "MERGE_UNITS"
 
 [node name="SplitRow" type="HBoxContainer" parent="."]
 layout_mode = 2
@@ -31,7 +31,7 @@ theme_override_constants/separation = 10
 
 [node name="CountLabel" type="Label" parent="SplitRow"]
 layout_mode = 2
-text = "拆出团数"
+text = "AUG_REGIMENT_COUNT_SPLIT"
 
 [node name="SplitCount" type="SpinBox" parent="SplitRow"]
 unique_name_in_owner = true
@@ -44,7 +44,7 @@ value = 1.0
 [node name="SplitArmy" type="Button" parent="."]
 unique_name_in_owner = true
 layout_mode = 2
-text = "拆分军队"
+text = "AUG_SPLIT_ARMY"
 
 [node name="OrganizationFeedback" type="Label" parent="."]
 unique_name_in_owner = true

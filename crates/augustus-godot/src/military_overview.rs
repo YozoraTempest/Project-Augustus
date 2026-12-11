@@ -54,7 +54,7 @@ pub(crate) fn outliner(world: &OpeningWorld, country: &str, date: GameDate) -> V
         recruitments.push(&godot::builtin::vdict! {
             "id" => i64::from(project.id()), "province" => i64::from(province),
             "province_name" => world.province_name(province).as_str(),
-            "kind" => military::unit_label(project.kind), "kind_id" => project.kind.id(),
+            "kind" => military::localized_unit_kind(world, project.kind), "kind_id" => project.kind.id(),
             "days_remaining" => i64::from(date.days_until(project.completes_on).max(0)),
         });
     }

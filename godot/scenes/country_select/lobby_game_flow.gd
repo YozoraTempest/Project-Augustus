@@ -72,7 +72,8 @@ func _overlay(source: String, window: String) -> UiRuntime:
 	add_child(overlay)
 	if not overlay.open(GameSession.game_directory, source, GameSession.assets):
 		overlay.queue_free()
-		_show_save_error("无法读取 " + source)
+		push_error("无法读取选国界面：" + source)
+		_show_save_error(tr("AUG_LOBBY_INTERFACE_LOAD_FAILED"))
 		return null
 	overlay.show_window(window)
 	overlay.z_index = 101
@@ -153,7 +154,9 @@ func _enter_game() -> void:
 	while scene_request == OK and ResourceLoader.load_threaded_get_status(GAME_SCENE) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
 		await get_tree().process_frame
 	var scene := ResourceLoader.load_threaded_get(GAME_SCENE) as PackedScene if scene_request == OK else null
-	var error := GameSession.start_game(_chosen_country) if scene != null else "无法读取 " + GAME_SCENE
+	if scene == null:
+		push_error("无法读取游戏场景：" + GAME_SCENE)
+	var error := GameSession.start_game(_chosen_country) if scene != null else _localise("LOAD_GAME_FAILED")
 	if not error.is_empty():
 		_load_banner.queue_free()
 		_load_banner = null

@@ -161,6 +161,29 @@ impl AugustusAssetBridge {
         }
     }
 
+    /// 用 `root` 下的原版程序组装海峡标记着色器，读不到原版入口时返回空串。
+    #[func]
+    fn load_eu4_strait_effect(&self, root: GString) -> GString {
+        const PATH: &str = "gfx/FX/strait.lua";
+        const TEMPLATE: &str = include_str!("../../../godot/scenes/map/strait_marks.gdshader");
+        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        match FxSource::load(&stack, PATH) {
+            Ok(source) => match source.strait_program() {
+                Some(program) => {
+                    GString::from(&TEMPLATE.replace("// EU4_STRAIT_PROGRAM", &program))
+                }
+                None => {
+                    godot_error!("{} 缺少海峡标记的着色入口", source.path.display());
+                    GString::new()
+                }
+            },
+            Err(error) => {
+                godot_warn!("海峡标记：{error}");
+                GString::new()
+            }
+        }
+    }
+
     /// 返回原版地图模型实际使用的效果、渲染状态和入射方向。
     #[func]
     fn load_eu4_model_effects(&self, root: GString) -> VarDictionary {
@@ -529,6 +552,38 @@ impl AugustusAssetBridge {
         localise(&self.ui_sessions, key.to_string().as_str())
             .as_str()
             .into()
+    }
+
+    /// 返回当前内容的消息设置目录，保留脚本顺序及各对象的默认投递方式。
+    #[func]
+    fn message_settings(&self) -> Array<VarDictionary> {
+        let Some(ui) = self.ui_sessions.last() else {
+            return Array::new();
+        };
+        ui.message_types
+            .iter()
+            .filter_map(|message| {
+                let category = message.category.as_deref()?;
+                let label = ui.localisation.raw(&format!("{}_SETUP", message.name))?;
+                let mut audiences = VarDictionary::new();
+                for channel in &message.channels {
+                    audiences.set(
+                        channel.audience.as_str(),
+                        i64::from(channel.log == Some(true))
+                            | i64::from(channel.popup == Some(true)) << 1
+                            | i64::from(channel.pause_popup == Some(true)) << 2
+                            | i64::from(channel.icon == Some(true)) << 3
+                            | i64::from(channel.on_map == Some(true)) << 4,
+                    );
+                }
+                Some(godot::builtin::vdict! {
+                    "id" => message.name.as_str(),
+                    "category" => category,
+                    "title" => label,
+                    "audiences" => &audiences,
+                })
+            })
+            .collect()
     }
 
     /// 返回该安装目录界面词库中实际存在的加载提示，保留原文和换行。
@@ -909,8 +964,6 @@ pub(crate) struct UiSession<T = VarDictionary> {
     sprites: GfxCatalog,
     localisation: LocalisationCatalog,
     colors: InterfaceColors,
-    /// 消息类型已解析。界面还没有消息日志，所以暂时只留在会话里。
-    #[allow(dead_code)]
     message_types: Vec<MessageType>,
 }
 

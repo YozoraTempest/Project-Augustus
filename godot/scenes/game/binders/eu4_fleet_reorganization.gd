@@ -110,11 +110,11 @@ func _make_fallback() -> void:
 		_lists.append(list)
 	_view = UiView.new(panel)
 	var confirm := Button.new()
-	confirm.text = "确认编组"
+	confirm.text = tr("AUG_CONFIRM_FLEET_REORGANIZATION")
 	body.add_child(confirm)
 	confirm.pressed.connect(_commit)
 	var cancel := Button.new()
-	cancel.text = "取消"
+	cancel.text = GameText.label("CANCEL")
 	body.add_child(cancel)
 	cancel.pressed.connect(dismiss)
 
@@ -199,7 +199,7 @@ func _render() -> void:
 				var x: int = KINDS.find(a.kind) if absi(order) == 1 else a.hull
 				var y: int = KINDS.find(b.kind) if absi(order) == 1 else b.hull
 				return a.id < b.id if x == y else (x < y if order > 0 else x > y))
-		var title: String = "舰队 %d" % _fleet.id if side == 0 else _new_unit()
+		var title := tr("AUG_FLEET_ID").format({"id": _fleet.id}) if side == 0 else tr("AUG_NEW_FLEET")
 		var suffix: String = SIDES[side]
 		var list_name := suffix + "_list"
 		if _ui == null:
@@ -229,13 +229,16 @@ func _bind_ship(row: Control, ship: Dictionary, fresh: bool) -> void:
 	view.set_text_in_any(row, ["subunit_name"], ship.name)
 	view.set_text_in_any(row, ["subunit_type"], GameSession.assets.localise_eu4(_class_key(ship.kind)))
 	view.set_text_in_any(row, ["subunit_strength"], "%.1f%%" % (ship.hull / 10.0))
-	row.tooltip_text = "船体 %.1f%% · 士气 %.1f%%" % [ship.hull / 10.0, ship.morale / 10.0]
+	row.tooltip_text = tr("AUG_SHIP_CONDITION").format({
+		"hull": "%.1f%%" % (ship.hull / 10.0),
+		"morale": GameText.label("MORALE"), "current": "%.1f%%" % (ship.morale / 10.0),
+	})
 	if fresh:
 		var icon := view.get_control_in(row, "unit_type") as TextureRect
 		icon.texture = _ui.font_cache.inline_icon(str(icon.get_meta("eu4_sprite")), FRAMES[KINDS.find(ship.kind)])
 		var transfer := view.get_control_in(row, "transferbutton") as Button
 		view.bind_button_in_any(row, ["transferbutton"], _transfer_one.bind(ship.id))
-		transfer.tooltip_text = GameSession.assets.localisation_source("TRANSFER_SUB_DRO")
+		transfer.tooltip_text = tr("AUG_TRANSFER_SHIP")
 
 
 func _set_enabled(key: String, enabled: bool) -> void:
@@ -259,11 +262,6 @@ func _commit(select_right := false) -> void:
 		return
 	hide()
 	committed.emit(int(result.outcome.get("new_fleet_id", 0)) if select_right else 0)
-
-
-func _new_unit() -> String:
-	var text := GameSession.assets.localisation_source("NEW_UNIT")
-	return "新舰队" if text.is_empty() else text
 
 
 func _class_key(kind: String) -> String:

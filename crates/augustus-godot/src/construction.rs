@@ -156,7 +156,17 @@ fn construction_view(
                     .replace("$PROVINCE$", &province_name),
             )
         } else if state.building_is_obsolete(id, &definition.id) {
-            ("obsolete", "该建筑已由更高阶建筑替代".to_owned())
+            (
+                "obsolete",
+                crate::error_text::render(
+                    world,
+                    "BUILDING_BLOCKED_WRONG_OBSOLETE",
+                    &[("$NAME$", &name)],
+                )
+                .unwrap_or_else(|| {
+                    crate::error_text::construction(&ConstructionError::AlreadyBuilt)
+                }),
+            )
         } else if let Some(country) = player {
             match state.quote_construction(country, id, &definition.id, date) {
                 Ok(_) => ("available", String::new()),
@@ -173,7 +183,10 @@ fn construction_view(
                 }
             }
         } else {
-            ("unavailable", "开始游戏后可建造".to_owned())
+            (
+                "unavailable",
+                crate::error_text::project("construction.start_game", &[]),
+            )
         };
         option.set("status", status);
         option.set("can_build", status == "available");

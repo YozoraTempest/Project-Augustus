@@ -203,7 +203,7 @@ func _transfer_one(index: int) -> void:
 
 func _render() -> void:
 	var view := _ui.view
-	var names := [str(_armies[0].name), str(_armies[1].get("name", GameSession.assets.localisation_source("NEW_UNIT")))]
+	var names := [str(_armies[0].name), str(_armies[1].get("name", tr("AUG_NEW_ARMY")))]
 	for side in 2:
 		var suffix: String = SIDES[side]
 		var counts := [0, 0, 0]

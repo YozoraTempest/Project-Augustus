@@ -55,7 +55,10 @@ pub(crate) fn info(world: &OpeningWorld, id: u32, player: Option<&str>) -> VarDi
         );
         details.set("regiment_count", candidate.regiments.len() as i64);
         details.set("strength", candidate.strength() as i64);
-        details.set("composition", &crate::military::composition(candidate));
+        details.set(
+            "composition",
+            &crate::military::composition(world, candidate),
+        );
         candidates.push(&details);
     }
     info.set("candidates", &candidates);
@@ -76,7 +79,7 @@ pub(crate) fn error_message(
 ) -> String {
     let key = match error {
         ArmyOrganizationError::UnknownCountry => "FE_NO_COUNTRY_SELECTED",
-        ArmyOrganizationError::UnknownArmy | ArmyOrganizationError::NotPlayerArmy => "ARMY_NONE",
+        ArmyOrganizationError::UnknownArmy => "ARMY_NONE",
         ArmyOrganizationError::InBattle => "UNIT_IN_BATTLE",
         ArmyOrganizationError::DifferentProvince => "NO_REORGANISE_UNITS_DIFFERENT_LOCATION",
         ArmyOrganizationError::NothingToMerge => "NO_REORGANISE_SINGLE_UNIT",
@@ -98,17 +101,18 @@ pub(crate) fn error_message(
                 "ARMY_NONE"
             }
         }
-        ArmyOrganizationError::InvalidRegimentCount => {
-            if let Some(label) = world.loaded_text("UV_REGIMENTS") {
-                return format!("{label} ≥ 2");
-            }
-            "UV_REGIMENTS"
+        ArmyOrganizationError::NotPlayerArmy
+        | ArmyOrganizationError::DuplicateArmy
+        | ArmyOrganizationError::InvalidRegimentCount
+        | ArmyOrganizationError::InvalidRegimentIndices
+        | ArmyOrganizationError::ArmyLimit => {
+            return crate::error_text::project(error.error_code(), &[]);
         }
-        _ => "OOS_TITLE",
     };
-    world
-        .loaded_text(key)
-        .map_or_else(|| error.to_string(), str::to_owned)
+    world.loaded_text(key).map_or_else(
+        || crate::error_text::project(error.error_code(), &[]),
+        str::to_owned,
+    )
 }
 
 pub(crate) fn split_result(result: Result<u32, String>) -> VarDictionary {

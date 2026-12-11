@@ -8,6 +8,9 @@ uniform sampler2D owner_ids : filter_nearest, repeat_disable;
 uniform bool historical_preview = false;
 uniform sampler2D historical_palette : filter_nearest, repeat_disable;
 uniform sampler2D political_colors : filter_nearest, repeat_disable;
+uniform bool peace_map_active = false;
+uniform sampler2D peace_owner_palette : filter_nearest, repeat_disable;
+uniform sampler2D peace_term_palette : filter_nearest, repeat_disable;
 uniform sampler2D occupation_mask : filter_linear_mipmap, repeat_enable;
 uniform bool occupation_mask_ready = false;
 #include "res://scenes/map/map_season.gdshaderinc"
@@ -80,8 +83,23 @@ uint owner_at(vec2 uv) {
     return unpack_id(historical_preview ? province_entry(uv,0u) : textureLod(owner_ids,map_uv(uv),0.));
 }
 
+uint peace_index(sampler2D palette, uint id) {
+    ivec2 at = ivec2(int(id & 255u), int(id >> 8u));
+    return at.y < textureSize(palette, 0).y ? uint(round(255. * texelFetch(palette, at, 0).r)) : 0u;
+}
+
 vec4 political_at(vec2 uv) {
-    return historical_preview ? province_entry(uv,1u) : textureLod(political_colors,map_uv(uv),0.);
+    vec4 ink = historical_preview ? province_entry(uv,1u) : textureLod(political_colors,map_uv(uv),0.);
+    if (!peace_map_active || ink.a < .82) return ink;
+    uint term = peace_index(peace_term_palette, province_at(uv));
+    if (term == 1u) return vec4(.78, .22, .20, ink.a);
+    if (term == 2u) return vec4(.33, .08, .08, ink.a);
+    if (term == 3u) return vec4(.23, .68, .22, ink.a);
+    uint side = peace_index(peace_owner_palette, owner_at(uv));
+    // 原版和谈为谈判同侧的省份写入深绿，再与地表明度混合。
+    if (side == 1u) return vec4(0., .5, 0., ink.a);
+    if (side == 2u) return vec4(.56, .25, .21, ink.a);
+    return vec4(.45, .45, .45, ink.a);
 }
 
 uint region_id(vec2 uv) {
@@ -418,7 +436,7 @@ vec3 political_rgb(vec2 uv, vec2 pigment_uv, vec3 detailed, vec4 lighting, vec2 
             color = mix(bed, sea, 0.65);
         }
     } else if (terrain_ready) {
-        bool painted = owner_at(pigment_uv) != 0u;
+        bool painted = peace_map_active || owner_at(pigment_uv) != 0u;
         vec3 paper = surface_details_ready ? detailed : terrain_surface(uv, painted ? .50 : .75, false);
         vec3 ink = country_sample.rgb;
         if (!painted) {
@@ -467,6 +485,7 @@ vec3 known_map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view, vec2 screen) {
     vec2 p = map_uv(uv);
     vec2 step_uv = (abs(dx) + abs(dy)) * 2.0;
     vec2 pigment_uv = uv;
+    vec3 peace_bank = vec3(uv,8.);
     vec4 borders = vec4(8.);
     vec2 band_uv = uv, other_bank = uv, shore_land = uv;
     vec4 band_stroke = vec4(0.);
@@ -487,7 +506,7 @@ vec3 known_map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view, vec2 screen) {
         bool surface_edges = show_frontiers || (coast>.001 && coast<.999);
         if (surface_edges || war_active) {
             float sea_blend = war_active ? smoothstep(.16,.94,coast) : 0.;
-            borders=boundary_distances(uv,surface_edges,war_active,sea_blend,pigment_uv,band_uv,other_bank,band_stroke,shore_land,shore,diplomacy_edge,war_ink);
+            borders=boundary_distances(uv,surface_edges,war_active,sea_blend,pigment_uv,peace_bank,band_uv,other_bank,band_stroke,shore_land,shore,diplomacy_edge,war_ink);
         }
         if (abs(shore)<2.2) {
             float beach = smoothstep(-1.45,.35,shore);
@@ -502,7 +521,14 @@ vec3 known_map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view, vec2 screen) {
             land = detailed_land(at, dx, dy, painted, lighting);
         }
         color = use_terrain ? light_terrain(land, lighting) : political_rgb(uv, pigment_uv, land, lighting, dx, dy);
-        if (!use_terrain && footprint>.58 && borders.y<min(2.2,footprint*.7)) {
+        if (peace_map_active) {
+            // 仅在矢量陆界穿过当前屏幕像素时读取另一岸，不滤波省份编号。
+            float half_pixel = clamp(.5*footprint,.001,2.2);
+            if (!use_terrain && peace_bank.z < half_pixel) {
+                float coverage = .5*(1.-peace_bank.z/half_pixel);
+                color = mix(color,political_rgb(uv,peace_bank.xy,land,lighting,dx,dy),coverage);
+            }
+        } else if (!use_terrain && footprint>.58 && borders.y<min(2.2,footprint*.7)) {
             float blend = (1.-smoothstep(0.,footprint*.7,borders.y))*.5*smoothstep(.58,1.65,footprint);
             color = mix(political_rgb(uv,band_uv,land,lighting,dx,dy),
                 political_rgb(uv,other_bank,land,lighting,dx,dy),blend);

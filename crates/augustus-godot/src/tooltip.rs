@@ -1,13 +1,43 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::{path::Path, sync::LazyLock};
+
 use augustus_core::{
-    AcceptanceFactor, DiplomatTask, DiplomaticAction, GameDate, ModifierBreakdown, ModifierKey,
-    ModifierSource, ModifierValue, Money, OpinionModifierKind, World,
+    AcceptanceFactor, AcceptanceReason, DiplomatTask, DiplomaticAction, GameDate,
+    ModifierBreakdown, ModifierKey, ModifierSource, ModifierValue, Money, OpinionModifierKind,
+    SubjectKind, World,
 };
-use augustus_eu4::world::OpeningWorld;
+use augustus_eu4::{
+    interface::{LocalisationCatalog, parse_localisation_bytes},
+    world::OpeningWorld,
+};
 use godot::prelude::*;
 
 type Localise<'a> = &'a dyn Fn(&str) -> Option<&'a str>;
+
+static PROJECT_ENGLISH: LazyLock<LocalisationCatalog> = LazyLock::new(|| {
+    let mut catalog = LocalisationCatalog::english();
+    parse_localisation_bytes(
+        Path::new("tooltip_l_english.yml"),
+        include_bytes!("tooltip_l_english.yml"),
+        &mut catalog,
+    )
+    .expect("bundled English tooltips must be UTF-8");
+    catalog
+});
+
+fn diplomacy_source<'a>(opening: &'a OpeningWorld, key: &str) -> Option<&'a str> {
+    opening
+        .loaded_text(key)
+        .or_else(|| PROJECT_ENGLISH.raw(key))
+}
+
+fn diplomatic_adjective<'a>(opening: &'a OpeningWorld, tag: &'a str) -> &'a str {
+    opening
+        .loaded_text(&format!("{tag}_ADJ"))
+        .or_else(|| opening.loaded_text(tag))
+        .unwrap_or(tag)
+}
 
 pub(crate) struct Tooltip {
     text: String,
@@ -40,6 +70,10 @@ impl<'a> Text<'a> {
         if let Some(text) = self.raw(key, variables) {
             self.lines.push(text.trim().into());
         }
+    }
+
+    fn score(&mut self, key: &str, amount: Money) {
+        self.value(key, &signed_score(amount));
     }
 
     fn value(&mut self, key: &str, value: &str) {
@@ -146,6 +180,10 @@ fn cash(value: Money) -> String {
     format!("{}¤", colored(value, &format!("{value:+.2}")))
 }
 
+fn signed_score(value: Money) -> String {
+    colored(value, &format!("{value:+.3}"))
+}
+
 pub(crate) fn get_tooltip(
     id: &str,
     opening: &OpeningWorld,
@@ -160,15 +198,7 @@ pub(crate) fn get_tooltip(
     if id.starts_with("finance.") {
         finance_tooltip(text, id, world, country?, date)
     } else if id.starts_with("diplomacy.") {
-        diplomacy_tooltip(
-            text,
-            id,
-            world,
-            country?,
-            observer.or(country)?,
-            date,
-            &|tag| opening.display_name(tag),
-        )
+        diplomacy_tooltip(opening, id, country?, observer.or(country)?, date)
     } else if id.starts_with("country.") {
         country_tooltip(text, id, world, country?)
     } else if id.starts_with("province.") {
@@ -179,60 +209,68 @@ pub(crate) fn get_tooltip(
 }
 
 fn diplomacy_tooltip(
-    mut text: Text<'_>,
+    opening: &OpeningWorld,
     id: &str,
-    world: &World,
     target: &str,
     observer: &str,
     date: GameDate,
-    name: &dyn Fn(&str) -> String,
 ) -> Option<Tooltip> {
+    let loc = |key: &str| diplomacy_source(opening, key);
+    let mut text = Text::new(&loc);
+    let world = opening.state();
     let target_country = world.country(target)?;
     let diplomacy = world.diplomacy();
-    let loc = text.loc;
-    let label = |key: &str, fallback: &str| loc(key).unwrap_or(fallback).to_owned();
-    let mut value = |source: &str, amount: Money| {
-        text.lines.push(format!(
-            "{source}: {}",
-            colored(amount, &format!("{amount:+.3}"))
-        ));
-    };
+    let name = |tag: &str| opening.display_name(tag);
     match id {
         "diplomacy.opinion" => {
             let observer_country = world.country(observer)?;
             let score = Money::new(i64::from(world.opinion_milli(observer, target)?), 3);
-            value(&format!("{} → {}", name(observer), name(target)), score);
+            text.add(
+                "OPINIONOF_IS",
+                &[
+                    ("$WHO_ADJ$", diplomatic_adjective(opening, observer)),
+                    ("$NAME$", &name(target)),
+                    ("$VAL|+$", &signed_score(score)),
+                ],
+            );
             if observer_country.religion.is_some() && target_country.religion.is_some() {
                 if observer_country.religion == target_country.religion {
-                    value(&label("same_religion", "同宗教"), Money::new(25, 0));
+                    text.score("same_religion", Money::new(25, 0));
                 } else {
-                    value(&label("different_religion", "不同宗教"), Money::new(-10, 0));
+                    text.score("different_religion", Money::new(-10, 0));
                 }
             }
             if diplomacy.allied(observer, target) {
-                value(&label("ALLIANCE", "同盟"), Money::new(50, 0));
+                text.score("alliance", Money::new(50, 0));
             }
-            if diplomacy.subject_pair(observer, target) {
-                value(&label("SUBJECT", "附庸关系"), Money::new(50, 0));
+            if let Some(subject) = diplomacy
+                .subject(observer)
+                .filter(|tie| tie.overlord == target)
+                .or_else(|| {
+                    diplomacy
+                        .subject(target)
+                        .filter(|tie| tie.overlord == observer)
+                })
+            {
+                let key = match subject.kind {
+                    SubjectKind::Vassal => "is_vassal",
+                    SubjectKind::March => "march_title",
+                    SubjectKind::PersonalUnion => "in_union",
+                };
+                text.score(key, Money::new(50, 0));
             }
             if world.at_war(observer, target) {
-                value(&label("IS_ATWAR", "交战中"), Money::new(-200, 0));
+                text.score("at_war", Money::new(-200, 0));
             }
             for modifier in diplomacy.opinion_modifiers(observer, target) {
-                let source = match modifier.kind {
-                    OpinionModifierKind::ImprovedRelations => {
-                        label("improved_relation", "改善关系")
-                    }
-                    OpinionModifierKind::DishonoredCall => label("dishonored_alliance", "拒绝参战"),
-                    OpinionModifierKind::Insulted => label("insulted", "受到侮辱"),
-                    OpinionModifierKind::ScornfullyInsulted => {
-                        label("scornfully_insulted", "受到轻蔑侮辱")
-                    }
-                    OpinionModifierKind::AggressiveExpansion => {
-                        label("aggressive_expansion", "侵略扩张")
-                    }
+                let key = match modifier.kind {
+                    OpinionModifierKind::ImprovedRelations => "improved_relation",
+                    OpinionModifierKind::DishonoredCall => "dishonoured_alliance",
+                    OpinionModifierKind::Insulted => "insulted",
+                    OpinionModifierKind::ScornfullyInsulted => "scornfully_insulted",
+                    OpinionModifierKind::AggressiveExpansion => "aggressive_expansion",
                 };
-                value(&source, Money::new(i64::from(modifier.value_milli), 3));
+                text.score(key, Money::new(i64::from(modifier.value_milli), 3));
             }
         }
         "diplomacy.acceptance" => {
@@ -243,42 +281,53 @@ fn diplomacy_tooltip(
                 DiplomaticAction::OfferAlliance,
                 date,
             );
-            let outcome = if quote.accepted { "接受" } else { "拒绝" };
-            value(&format!("外交接受度 · {outcome}"), Money::from(quote.score));
-            for reason in quote.reasons {
-                let source = match reason.factor {
-                    AcceptanceFactor::Base => label("base_values", "基础值"),
-                    AcceptanceFactor::Opinion => label("OPINION", "好感度"),
-                    AcceptanceFactor::SameReligion => label("same_religion", "同宗教"),
-                    AcceptanceFactor::ExistingAlliances => label("ALLIANCE", "现有同盟"),
-                    AcceptanceFactor::TargetAtWar | AcceptanceFactor::AtWar => {
-                        label("IS_ATWAR", "交战中")
-                    }
-                    AcceptanceFactor::RelativeArmyStrength => "相对陆军实力".to_owned(),
-                    AcceptanceFactor::AlliedOrSubject => "同盟或附庸关系".to_owned(),
-                };
-                value(&source, Money::from(reason.score));
+            text.add("ALLIANCETITLE", &[]);
+            if quote.allowed {
+                text.add(
+                    if quote.accepted {
+                        "DIPLOMACYACTION_ACCEPT"
+                    } else {
+                        "DIPLOMACYACTION_NOACCEPT"
+                    },
+                    &[],
+                );
+            } else {
+                text.add("AUGUSTUS_DIPLOMACY_ALLIANCE_UNAVAILABLE", &[]);
             }
-            if !quote.allowed {
-                text.lines.push("当前不能提出结盟。".to_owned());
+            text.add(
+                "AUGUSTUS_DIPLOMACY_ACCEPTANCE_SCORE",
+                &[("$SCORE$", &signed_score(Money::from(quote.score)))],
+            );
+            for reason in quote.reasons {
+                if let Some(label) = diplomatic_reason_label(opening, observer, target, &reason) {
+                    text.lines.push(format!(
+                        "{label} {}",
+                        signed_score(Money::from(reason.score))
+                    ));
+                }
             }
         }
         "diplomacy.ae" => {
             world.country(observer)?;
             let ae = diplomacy.aggressive_expansion_milli(observer, target);
-            let heading = label("aggressive_expansion", "侵略扩张");
-            value(
-                &format!("{heading} · {} → {}", name(observer), name(target)),
-                Money::new(-i64::from(ae), 3),
+            text.add(
+                "AGGRESSIVE_EXPANSION_OPINION",
+                &[
+                    ("$FROM$", diplomatic_adjective(opening, observer)),
+                    ("$TO$", diplomatic_adjective(opening, target)),
+                    ("$VAL|+$", &signed_score(Money::new(-i64::from(ae), 3))),
+                ],
             );
-            text.lines.push(if ae >= 50_000 {
-                "侵略扩张已达到包围网风险阈值。".to_owned()
-            } else {
-                "侵略扩张尚未达到包围网风险阈值。".to_owned()
-            });
+            text.add(
+                if ae >= 50_000 {
+                    "AUGUSTUS_DIPLOMACY_COALITION_THRESHOLD_REACHED"
+                } else {
+                    "AUGUSTUS_DIPLOMACY_COALITION_THRESHOLD_NOT_REACHED"
+                },
+                &[],
+            );
             if let Some(members) = diplomacy.coalition_members(target) {
-                text.lines
-                    .push(format!("当前包围网成员：{}", members.len()));
+                text.value("LEDGER_COALITION_MEMBERS", &members.len().to_string());
             }
         }
         "diplomacy.diplomats" => {
@@ -287,32 +336,122 @@ fn diplomacy_tooltip(
                 matches!(task, DiplomatTask::Idle)
                     || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
             }).count();
-            text.lines
-                .push(format!("可用外交官：{available} / {}", pool.tasks().len()));
+            text.add(
+                "DIPLOMAT_IRO",
+                &[
+                    ("$CURRENT$", &available.to_string()),
+                    ("$TOTAL$", &pool.tasks().len().to_string()),
+                ],
+            );
             for task in pool.tasks() {
-                let line = match task {
-                    DiplomatTask::Idle => "空闲".to_owned(),
+                match task {
+                    DiplomatTask::Idle => text.add("ENVOY_FREE", &[]),
                     DiplomatTask::Returning { arrives_on } if *arrives_on <= date => {
-                        "空闲".to_owned()
+                        text.add("ENVOY_FREE", &[]);
                     }
-                    DiplomatTask::Returning { arrives_on } => format!("返程，{arrives_on} 抵达"),
+                    DiplomatTask::Returning { arrives_on } => {
+                        let date = diplomatic_date(&text, *arrives_on);
+                        text.add("AUGUSTUS_DIPLOMAT_RETURNING", &[("$DATE$", &date)]);
+                    }
                     DiplomatTask::ImprovingRelations { target } => {
-                        format!("改善与 {} 的关系", name(target))
+                        text.add("IMPROVING_RELATIONS_WE", &[("$LIST$", &name(target))]);
                     }
                     DiplomatTask::FabricatingClaim {
                         target_country,
                         completes_on,
                         ..
                     } => {
-                        format!("对 {} 制造宣称，{completes_on} 完成", name(target_country))
+                        let date = diplomatic_date(&text, *completes_on);
+                        text.add(
+                            "FABRICATECLAIMS_TARGET",
+                            &[("$TARGET$", &name(target_country))],
+                        );
+                        text.add("DIP_FABRICATE_COMPLETION_DATE", &[("$DATE$", &date)]);
                     }
-                };
-                text.lines.push(line);
+                }
             }
         }
         _ => return None,
     }
     Some(text.done(Some(format!("country:{target}"))))
+}
+
+/// 用行动发起方、接收方和评分项渲染外交理由标签；缺少声明时返回 `None`。
+pub(crate) fn diplomatic_reason_label(
+    opening: &OpeningWorld,
+    actor: &str,
+    target: &str,
+    reason: &AcceptanceReason,
+) -> Option<String> {
+    let loc = |key: &str| diplomacy_source(opening, key);
+    let text = Text::new(&loc);
+    let actor_name = opening.display_name(actor);
+    let target_name = opening.display_name(target);
+    let label = match reason.factor {
+        AcceptanceFactor::Base => text.raw("DIPLO_BASE", &[]),
+        AcceptanceFactor::Opinion => text.raw(
+            "DIPLO_OPINION",
+            &[
+                ("$COUNTRY01$", diplomatic_adjective(opening, target)),
+                ("$COUNTRY02$", &actor_name),
+            ],
+        ),
+        AcceptanceFactor::SameReligion if reason.score != 0 => {
+            let religion = opening.state().country(target)?.religion.as_deref()?;
+            text.raw("DIPLO_SAME_RELIGION", &[("$NAME$", loc(religion)?)])
+        }
+        AcceptanceFactor::SameReligion => text.raw("RELIGION", &[]),
+        AcceptanceFactor::ExistingAlliances => {
+            text.raw("DIPLO_NUMBER_OF_ALLIES", &[("$WHO$", &target_name)])
+        }
+        AcceptanceFactor::TargetAtWar if reason.score != 0 => {
+            text.raw("DIPLO_AT_WAR", &[("$WHO$", &target_name)])
+        }
+        AcceptanceFactor::TargetAtWar => text.raw("DIPLO_NOT_AT_WAR", &[]),
+        AcceptanceFactor::AtWar if reason.score != 0 => text.raw(
+            "DIPLO_AT_WAR_AGAINST",
+            &[("$WHO$", &actor_name), ("$AGAINST$", &target_name)],
+        ),
+        AcceptanceFactor::AtWar => text.raw(
+            "AUGUSTUS_DIPLOMACY_NOT_AT_WAR_WITH",
+            &[("$COUNTRY$", &target_name)],
+        ),
+        AcceptanceFactor::RelativeArmyStrength => text.raw(
+            "DIPLO_ARMY_SIZE",
+            &[("$WHO$", diplomatic_adjective(opening, actor))],
+        ),
+        AcceptanceFactor::AlliedOrSubject => text.raw("AUGUSTUS_DIPLOMACY_ALLIED_OR_SUBJECT", &[]),
+    }?;
+    Some(format!("{}:", label.trim().trim_end_matches(':')))
+}
+
+fn diplomatic_date(text: &Text<'_>, date: GameDate) -> String {
+    let months = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    (text.loc)(months[usize::from(date.month() - 1)])
+        .and_then(|month| {
+            text.raw(
+                "LONG_EU3_DATE_STRING",
+                &[
+                    ("$DD$", &date.day().to_string()),
+                    ("$MONTH$", month),
+                    ("$YYYY$", &date.year().to_string()),
+                ],
+            )
+        })
+        .unwrap_or_else(|| date.to_string())
 }
 
 fn finance_tooltip(

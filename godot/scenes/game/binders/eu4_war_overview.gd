@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+signal opened
 signal peace_requested(tag: String, war_id: int)
 
 const MENUBAR := "interface/menubar.gui"
@@ -151,13 +152,7 @@ func open_war(id: int) -> void:
 		list.scroll_vertical = 0
 	_present(data)
 	show()
-
-
-func resume_overview() -> void:
-	if selected_id > 0:
-		_present(_backend.get_war_overview(selected_id))
-		if selected_id > 0:
-			show()
+	opened.emit()
 
 
 func close() -> void:
@@ -484,6 +479,7 @@ func _country_row(row: Control, item: Dictionary) -> void:
 	var flag := _flags.bind_button(shield, _directory, item.tag, shield.get_meta("eu4_sprite"))
 	if flag != null:
 		Layout.fit_intrinsic_art(shield, flag)
+	shield.disabled = true
 	shield.focus_mode = Control.FOCUS_NONE
 	shield.tooltip_text = "%s · %s\n%s: %d · %s: %d" % [item.name, _loc(ROLE_LABELS[item.role]),
 		_loc("INFANTRY"), item.infantry, _loc("CAVALRY"), item.cavalry]

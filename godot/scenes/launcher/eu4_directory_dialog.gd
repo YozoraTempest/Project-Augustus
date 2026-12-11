@@ -27,7 +27,7 @@ func _ready() -> void:
 	cancel_button.pressed.connect(queue_free)
 	save_button.pressed.connect(_save)
 	close_requested.connect(queue_free)
-	_set_status("扫描只列出可载入的目录，不会改动已经保存的路径。")
+	_set_status(tr("AUG_SCAN_HELP"))
 	save_button.grab_focus.call_deferred()
 
 
@@ -39,7 +39,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 func _on_browse_selected(path: String) -> void:
 	path_input.text = Install.normalize_path(path)
-	_set_status("已选择该目录，尚未保存。")
+	_set_status(tr("AUG_DIRECTORY_SELECTED"))
 
 
 func _scan() -> void:
@@ -47,7 +47,7 @@ func _scan() -> void:
 		return
 	_scanning = true
 	scan_button.disabled = true
-	_set_status("正在扫描…")
+	_set_status(tr("AUG_SCANNING"))
 	# 先画出状态，再访问各个固定位置。
 	await get_tree().process_frame
 	var found: PackedStringArray = Install.scan()
@@ -70,26 +70,23 @@ func _show_candidates(found: PackedStringArray) -> void:
 			candidates.select(index)
 	_ignore_selection = false
 	if found.is_empty():
-		var kept := "" if current.is_empty() else "当前路径保持不变。"
-		_set_status("没有找到可用的欧陆风云 IV 安装目录。" + kept)
+		_set_status(tr("AUG_SCAN_NONE" if current.is_empty() else "AUG_SCAN_NONE_KEEP"))
 		return
-	var hint := "点选其一后保存，才会写入设置。"
-	if not current.is_empty():
-		hint = "当前路径保持不变。点选其一后保存，才会替换。"
-	_set_status("找到 %d 个可载入的目录。%s" % [found.size(), hint])
+	var message := tr("AUG_SCAN_FOUND" if current.is_empty() else "AUG_SCAN_FOUND_KEEP")
+	_set_status(message.format({"count": found.size()}))
 
 
 func _on_candidate_selected(index: int) -> void:
 	if _ignore_selection:
 		return
 	path_input.text = str(candidates.get_item_metadata(index))
-	_set_status("已选中该目录，尚未保存。")
+	_set_status(tr("AUG_DIRECTORY_SELECTED"))
 
 
 func _save() -> void:
 	var error := AppSettings.set_eu4_directory(path_input.text)
 	if error != OK:
-		_set_status("无法保存设置：" + error_string(error), true)
+		_set_status(tr("AUG_SETTINGS_WRITE_ERROR").format({"error": error_string(error)}), true)
 		return
 	directory_changed.emit()
 	queue_free()

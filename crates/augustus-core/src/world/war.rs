@@ -436,10 +436,10 @@ impl World {
                 .war(id)
                 .unwrap()
                 .participants(side)
-                .keys()
-                .cloned()
+                .iter()
+                .map(|(country, participant)| (country.clone(), participant.role))
                 .collect();
-            for country in countries {
+            for (country, role) in countries {
                 self.change_log
                     .country(D::DIPLOMACY | D::MODIFIERS, &country);
                 if country != leader {
@@ -447,6 +447,7 @@ impl World {
                         war_id: id,
                         country,
                         side,
+                        role,
                         leader: leader.to_owned(),
                         opposing_leader: opposing_leader.to_owned(),
                     });
@@ -675,6 +676,7 @@ impl World {
         let mut group = self.participant_group(ally, WarRole::Ally, date);
         group.retain(|country, _| !war.involves(country));
         for (country, participant) in group {
+            let role = participant.role;
             self.war_state
                 .add_participant(war_id, side, country.clone(), participant);
             self.change_log
@@ -683,6 +685,7 @@ impl World {
                 war_id,
                 country,
                 side,
+                role,
                 leader: caller.to_owned(),
                 opposing_leader: self.war_state.active[&war_id]
                     .leader(side.opposite())
