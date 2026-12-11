@@ -192,6 +192,12 @@ impl World {
     pub fn country_monthly_budget(&self, tag: &str) -> Option<MonthlyBudget> {
         self.country(tag)?;
         let mut budget = self.country_annual_budget(tag).monthly();
+        budget.trade = self
+            .trade_projection()
+            .income
+            .get(tag)
+            .copied()
+            .unwrap_or_default();
         self.add_forecast_tribute(tag, &mut budget, |subject| {
             self.country_annual_budget(subject).monthly().tax
         });
@@ -213,7 +219,13 @@ impl World {
     }
 
     pub(super) fn budget_before_reinforcement(&self, tag: &str) -> (MonthlyBudget, Money) {
-        let annual = self.country_annual_budget(tag);
+        let mut annual = self.country_annual_budget(tag);
+        annual.monthly_trade = self
+            .trade_projection()
+            .income
+            .get(tag)
+            .copied()
+            .unwrap_or_default();
         let mut budget = self.countries[tag].finances.budget_for_settlement(annual);
         self.add_forecast_tribute(tag, &mut budget, |subject| {
             self.countries[subject]
@@ -221,7 +233,8 @@ impl World {
                 .budget_for_settlement(self.country_annual_budget(subject))
                 .tax
         });
-        (budget, annual.tax + annual.production)
+        let income = annual.tax + annual.production + annual.monthly_trade * Money::from(12);
+        (budget, income)
     }
 
     fn add_forecast_tribute(
@@ -447,7 +460,11 @@ impl World {
 
     /// 读取同一月初快照的省份、军队和贷款，为各国准备全年收支。
     pub(crate) fn prepare_monthly_budgets(&self) -> BTreeMap<String, AnnualBudget> {
-        self.annual_budgets(&self.land_force_limits())
+        let mut budgets = self.annual_budgets(&self.land_force_limits());
+        for (tag, trade) in self.trade_projection().income {
+            budgets.get_mut(&tag).unwrap().monthly_trade = trade;
+        }
+        budgets
     }
 
     /// 根据军力、关系与宗主修正确定缴纳贡金的对象和比例，按附庸标签返回。

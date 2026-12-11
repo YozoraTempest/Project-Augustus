@@ -10,7 +10,8 @@ const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const TechnologyView := preload("res://scenes/game/binders/eu4_technology_view.gd")
 const IdeasView := preload("res://scenes/game/binders/eu4_ideas_view.gd")
 const MilitaryView := preload("res://scenes/game/binders/eu4_military_view.gd")
-const PAGE_TABS := {"court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy", "technology": "tab_technology", "military": "tab_military", "ideas": "tab_ideas"}
+const TradeView := preload("res://scenes/game/binders/eu4_trade_view.gd")
+const PAGE_TABS := {"trade": "tab_trade", "court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy", "technology": "tab_technology", "military": "tab_military", "ideas": "tab_ideas"}
 const POWERS := ["adm", "dip", "mil"]
 const TAB_TITLES := {
 	"tab_court": "CATEGORY_COURT", "tab_gov": "HEADER_GOVERNMENT",
@@ -123,6 +124,8 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	_view.bind_button("close_button", close_requested.emit)
 	var economy := EconomyViewBinder.new()
 	_install_page("economy", economy, directory)
+	if _view.has_control("tab_trade"):
+		_install_page("trade", TradeView.new(), directory)
 	if _view.has_control("tab_technology"):
 		_install_page("technology", TechnologyView.new(), directory)
 	if _view.has_control("tab_ideas"):
@@ -180,6 +183,10 @@ func _install_page(page: String, content: Control, directory: String) -> void:
 
 
 ## 打开相应国家标签。外交页用 tag 指定国家，空值由外交页解释为玩家国家。
+func has_page(page: String) -> bool:
+	return _pages.has(page)
+
+
 func open_page(page: String, tag: String = "") -> void:
 	if not available or not _pages.has(page):
 		return
@@ -247,7 +254,7 @@ func set_shown(shown: bool) -> void:
 	if not available or shown == is_shown():
 		return
 	var motion := _motion_source
-	if _is_diplomacy_page() or active_page in ["economy", "technology", "military", "ideas"]:
+	if _is_diplomacy_page() or active_page in ["economy", "technology", "military", "ideas", "trade"]:
 		var page_motion: Control = _pages[active_page].call("motion_definition")
 		if page_motion != null:
 			motion = page_motion

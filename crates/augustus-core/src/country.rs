@@ -12,6 +12,8 @@ pub struct Country {
     // 标识不可在创建后修改，保持 World 索引与省份归属引用一致。
     tag: String,
     pub capital: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub merchants: std::collections::BTreeMap<String, crate::MerchantAssignment>,
     #[serde(default)]
     pub accepted_cultures: std::collections::BTreeSet<String>,
     pub primary_culture: Option<String>,
@@ -61,6 +63,7 @@ impl Country {
         Self {
             tag: tag.into(),
             capital: None,
+            merchants: Default::default(),
             accepted_cultures: Default::default(),
             primary_culture: None,
             religion: None,

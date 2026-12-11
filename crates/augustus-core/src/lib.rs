@@ -11,6 +11,10 @@ pub mod debug;
 mod diplomacy;
 mod dirty;
 mod economy;
+mod trade;
+pub use trade::{
+    MerchantAssignment, TradeError, TradeFlow, TradeGraph, TradeNode, TradeProjection,
+};
 pub mod events;
 mod loan;
 pub mod lockstep;

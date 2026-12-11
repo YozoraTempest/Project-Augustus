@@ -9,6 +9,7 @@ mod construction;
 mod diplomacy;
 mod economy;
 mod ideas;
+mod trade;
 pub use ideas::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
     NationalIdeaRules,
@@ -110,6 +111,8 @@ pub enum WorldError {
     InvalidAutonomy(u32),
     #[error("province {0} has invalid coring")]
     InvalidCoring(u32),
+    #[error("country {0} has invalid merchant orders")]
+    InvalidMerchant(String),
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +132,7 @@ pub struct World {
     culture_conversions: Shared<BTreeSet<u32>>,
     conversions: Shared<BTreeSet<u32>>,
     economy_rules: EconomyRules,
+    trade_graph: Shared<crate::TradeGraph>,
     idea_rules: Shared<IdeaRules>,
     technology_rules: Shared<crate::TechnologyRules>,
     military: MilitaryState,
@@ -379,6 +383,7 @@ impl World {
             culture_groups: Shared::default(),
             culture_conversions: culture_conversions.into(),
             economy_rules: EconomyRules::default(),
+            trade_graph: Default::default(),
             idea_rules: Shared::default(),
             technology_rules: Shared::default(),
             military: MilitaryState::default(),

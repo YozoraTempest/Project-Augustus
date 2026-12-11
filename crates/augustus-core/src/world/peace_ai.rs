@@ -46,6 +46,10 @@ pub enum PeaceAiAction {
         province: u32,
     },
     BoostStability,
+    SetMerchant {
+        node: String,
+        assignment: Option<crate::MerchantAssignment>,
+    },
     StartCultureConversion {
         province: u32,
     },
@@ -168,6 +172,11 @@ impl PeaceAiDecision {
                 quoted_cost: *quoted_cost,
             },
             PeaceAiAction::BoostStability => Command::BoostStability { country },
+            PeaceAiAction::SetMerchant { node, assignment } => Command::SetMerchant {
+                country,
+                node: node.clone(),
+                assignment: assignment.clone(),
+            },
             PeaceAiAction::StartCultureConversion { province } => Command::StartCultureConversion {
                 country,
                 province: *province,
@@ -303,6 +312,16 @@ impl World {
             let target = limit.saturating_mul(3).div_ceil(5);
             let count = regiments.get(&tag).copied().unwrap_or(0);
             let mut decision = PeaceAiDecision::new(tag.clone(), date);
+            if date.day() == 1
+                && date.month() == assessment_month
+                && let Some((node, assignment)) = self.best_merchant_order(&tag)
+            {
+                decision.order(
+                    self,
+                    PeaceAiAction::SetMerchant { node, assignment },
+                    sink.as_deref_mut(),
+                );
+            }
             self.manage_domestic_affairs(
                 &mut decision,
                 at_war,
@@ -390,6 +409,7 @@ impl World {
                             | PeaceAiAction::StartCoring { .. }
                             | PeaceAiAction::StartConversion { .. }
                             | PeaceAiAction::StartCultureConversion { .. }
+                            | PeaceAiAction::SetMerchant { .. }
                             | PeaceAiAction::AdvanceTechnology { .. }
                             | PeaceAiAction::SelectIdeaGroup { .. }
                             | PeaceAiAction::BuyIdea { .. }

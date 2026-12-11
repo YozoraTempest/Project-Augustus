@@ -108,3 +108,7 @@ jobs:
       - name: Godot religion headless test
         run: |
           "$GODOT_COMMAND" --headless --path godot --script res://tests/m2c_religion_headless.gd
+
+      - name: Godot trade headless test
+        run: |
+          "$GODOT_COMMAND" --headless --path godot --script res://tests/m2c_trade_headless.gd

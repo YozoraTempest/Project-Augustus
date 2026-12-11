@@ -23,6 +23,7 @@ mod province_view;
 mod religions;
 mod technologies;
 mod terrain;
+mod trade;
 pub use terrain::TerrainLayers;
 
 use std::{
@@ -473,6 +474,7 @@ impl OpeningWorld {
         .with_naval_rules(naval_rules)
         .with_river_edges(geography.river_edges.clone())
         .with_economy_rules(economy_rules)
+        .with_trade_graph(trade::load(&content)?)
         .with_technology_rules(technology_rules)
         .with_idea_rules(idea_rules)
         .with_religion_rules(religions.rules)

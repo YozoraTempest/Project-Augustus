@@ -236,6 +236,11 @@ pub enum Command {
         province: u32,
         mothballed: bool,
     },
+    SetMerchant {
+        country: String,
+        node: String,
+        assignment: Option<crate::MerchantAssignment>,
+    },
     SetArmyMaintenance {
         country: String,
         ratio_permille: u32,
@@ -327,6 +332,7 @@ impl Command {
             | Self::DisbandArmy { country, .. }
             | Self::FabricateClaim { country, .. }
             | Self::SetFortMothballed { country, .. }
+            | Self::SetMerchant { country, .. }
             | Self::SetArmyMaintenance { country, .. }
             | Self::TakeLoan { country }
             | Self::RepayLoan { country, .. }
@@ -402,6 +408,8 @@ pub enum CommandError {
     #[error(transparent)]
     Culture(#[from] crate::CultureError),
     #[error(transparent)]
+    Trade(#[from] crate::TradeError),
+    #[error(transparent)]
     Diplomacy(#[from] DiplomacyError),
     #[error(transparent)]
     Construction(#[from] ConstructionError),
@@ -451,6 +459,7 @@ impl CommandError {
             Self::Politics(error) => error.error_code(),
             Self::Conversion(error) => error.error_code(),
             Self::Culture(error) => error.error_code(),
+            Self::Trade(error) => error.error_code(),
             Self::Construction(error) => error.error_code(),
             Self::Recruitment(error) => error.error_code(),
             Self::Leader(error) => error.error_code(),
@@ -943,6 +952,14 @@ impl World {
                 mothballed,
             } => {
                 self.set_country_fort_mothballed(&country, province, mothballed)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SetMerchant {
+                country,
+                node,
+                assignment,
+            } => {
+                self.set_merchant(&country, node, assignment)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SetArmyMaintenance {

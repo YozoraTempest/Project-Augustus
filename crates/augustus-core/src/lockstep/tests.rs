@@ -1138,3 +1138,83 @@ fn culture_conversion_replays_from_v4_checkpoint() {
         serde_json::to_vec(&SavedGame::capture(&copy, &copy_sim, "AAA")).unwrap()
     );
 }
+
+#[test]
+fn trade_orders_replay_and_graph_is_part_of_content_admission() {
+    use crate::{Country, MerchantAssignment, Province, ProvinceKind, TradeGraph, TradeNode};
+    let at = GameDate::new(1444, 11, 11).unwrap();
+    let mut country = Country::new("AAA");
+    country.capital = Some(1);
+    let mut province = Province::new(ProvinceKind::Land);
+    province.owner = Some("AAA".into());
+    province.controller = province.owner.clone();
+    province.development.tax = Some(1);
+    province.development.production = Some(3);
+    province.development.manpower = Some(1);
+    let definition = |id, edges| TradeNode {
+        members: [id].into(),
+        outgoing: edges,
+    };
+    let graph = TradeGraph::new(BTreeMap::from([
+        ("home".into(), definition(1, Default::default())),
+        ("remote".into(), definition(2, ["home".into()].into())),
+    ]))
+    .unwrap();
+    let content = World::new(
+        [country],
+        BTreeMap::from([(1, province.clone()), (2, province)]),
+        [1, 2],
+        [],
+        crate::save::codec_tests::rules(),
+        [],
+    )
+    .unwrap()
+    .with_trade_graph(graph);
+    let mut world = content.clone();
+    let mut simulation = Simulation::new(at);
+    let seats = BTreeMap::from([(1, roster().remove(&1).unwrap())]);
+    let mut host = Host::new(&mut world, GENERATION, seats, false, 2).unwrap();
+    let checkpoint = host.checkpoint(&world, &simulation).unwrap();
+    let (mut copy, mut copy_sim, mut replica) = checkpoint.restore(&content, 2).unwrap();
+    host.submit(
+        7,
+        proposal(
+            1,
+            Command::SetMerchant {
+                country: "AAA".into(),
+                node: "remote".into(),
+                assignment: Some(MerchantAssignment::Collect),
+            },
+        ),
+    )
+    .unwrap();
+    let mut events = EventSink::for_commit();
+    let (frame, result) = host
+        .seal(&mut world, &mut simulation, vec![], false, &mut events)
+        .unwrap();
+    assert_eq!(
+        result.receipts[0].result,
+        Ok((CommandOutcome::Applied, false))
+    );
+    let checkpoint = host.checkpoint(&world, &simulation).unwrap();
+    assert!(
+        checkpoint
+            .restore(&content.clone().with_trade_graph(TradeGraph::default()), 2)
+            .is_err()
+    );
+    replica.insert(frame).unwrap();
+    assert_eq!(
+        replica
+            .apply_next(&mut copy, &mut copy_sim, &mut events)
+            .unwrap(),
+        Some(result)
+    );
+    assert_eq!(
+        world.trade_projection().income,
+        copy.trade_projection().income
+    );
+    assert_eq!(
+        serde_json::to_vec(&SavedGame::capture(&world, &simulation, "AAA")).unwrap(),
+        serde_json::to_vec(&SavedGame::capture(&copy, &copy_sim, "AAA")).unwrap()
+    );
+}

@@ -14,6 +14,8 @@ pub struct MonthlySettlement {
     pub tax: Money,
     #[serde(default)]
     pub production: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub trade: Money,
     #[serde(default)]
     pub fort_maintenance: Money,
     #[serde(default)]
@@ -36,7 +38,7 @@ pub struct MonthlySettlement {
 
 impl MonthlySettlement {
     pub fn balance(&self) -> Money {
-        self.tax + self.production + self.vassal_income
+        self.tax + self.production + self.trade + self.vassal_income
             - self.vassal_fee
             - self.army_maintenance
             - self.army_reinforcement
@@ -56,6 +58,7 @@ pub struct MonthlyBudget {
     pub naval_maintenance: Money,
     pub tax: Money,
     pub production: Money,
+    pub trade: Money,
     pub fort_maintenance: Money,
     pub loan_interest: Money,
     /// 基础军费与超额维护的月度合计，与结算使用的年费一致。
@@ -69,7 +72,7 @@ pub struct MonthlyBudget {
 
 impl MonthlyBudget {
     pub fn total_income(&self) -> Money {
-        self.tax + self.production + self.vassal_income
+        self.tax + self.production + self.trade + self.vassal_income
     }
 
     pub fn total_expense(&self) -> Money {
@@ -91,6 +94,7 @@ pub(crate) struct AnnualBudget {
     pub naval_maintenance: Money,
     pub tax: Money,
     pub production: Money,
+    pub monthly_trade: Money,
     pub base_maintenance: Money,
     pub excess_maintenance: Money,
     pub fort_maintenance: Money,
@@ -104,6 +108,7 @@ impl AnnualBudget {
             naval_maintenance: self.naval_maintenance / months,
             tax: self.tax / months,
             production: self.production / months,
+            trade: self.monthly_trade,
             fort_maintenance: self.fort_maintenance / months,
             loan_interest: self.loan_interest / months,
             army_maintenance: (self.base_maintenance + self.excess_maintenance) / months,
@@ -239,6 +244,7 @@ impl CountryFinances {
             naval_maintenance: monthly_amount(annual.naval_maintenance, self.naval_remainder),
             tax: monthly_amount(annual.tax, self.tax_remainder),
             production: monthly_amount(annual.production, self.production_remainder),
+            trade: annual.monthly_trade,
             fort_maintenance: monthly_amount(annual.fort_maintenance, self.fort_remainder),
             loan_interest: monthly_amount(annual.loan_interest, self.interest_remainder),
             army_maintenance: base_army_maintenance + excess_army_maintenance,
@@ -268,6 +274,7 @@ impl CountryFinances {
             settled_on,
             tax: budget.tax,
             production: budget.production,
+            trade: budget.trade,
             fort_maintenance: budget.fort_maintenance,
             loan_interest: budget.loan_interest,
             army_maintenance: budget.army_maintenance,

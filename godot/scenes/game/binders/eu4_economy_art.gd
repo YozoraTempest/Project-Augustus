@@ -3,7 +3,7 @@ extends RefCounted
 
 const INCOME := [
 	["INCOMETAX", "monthly_tax"], ["INCOMEPROD", "monthly_production"],
-	["INCOMETRADE"], ["INCOMEGOLD"], ["INCOMETARRIFFS"], ["INCOMEVASSAL", "vassal_income"],
+	["INCOMETRADE", "monthly_trade"], ["INCOMEGOLD"], ["INCOMETARRIFFS"], ["INCOMEVASSAL", "vassal_income"],
 	["INCOMEHARBORFEES"], ["WARSUBSIDIES_ECOVIEW"], ["SPOILS_OF_WAR_ECOVIEW"],
 	["INCOME_WAR_REPARATION"], ["CONDOTTIERI"], ["KNOWLEDGE_SHARING_ECOVIEW"],
 ]

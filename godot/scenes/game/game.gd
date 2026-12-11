@@ -116,6 +116,17 @@ func _ready() -> void:
 		toggle_diplomacy = _toggle_country_page.bind("diplomacy")
 	_topbar_binder.setup(directory, _toggle_economy if _court.available else Callable(),
 		_toggle_court if _court.available else Callable(), toggle_diplomacy)
+	if not _court.has_page("trade"):
+		var trade := preload("res://scenes/game/binders/eu4_trade_view.gd").new()
+		add_child(trade)
+		trade.hide()
+		trade.setup(directory)
+		trade.close_requested.connect(trade.hide)
+		var open_trade := Button.new()
+		open_trade.text = GameSession.assets.localise_eu4("HEADER_TRADE")
+		$RightHud.add_child(open_trade)
+		open_trade.pressed.connect(func() -> void: trade.visible = not trade.visible)
+		trade.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
 	province_view.setup(directory)
 	_shipyard = preload("res://scenes/game/binders/eu4_shipyard.gd").new()
 	add_child(_shipyard)

@@ -95,6 +95,22 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             level: id("level")?,
             quoted_cost: id("quoted_cost")?,
         },
+        "set_merchant" => Command::SetMerchant {
+            country,
+            node: text("node")?,
+            assignment: Some(match text("mode")?.as_str() {
+                "collect" => crate::MerchantAssignment::Collect,
+                "steer" => crate::MerchantAssignment::Steer {
+                    target: text("target")?,
+                },
+                _ => return Err(invalid("mode")),
+            }),
+        },
+        "recall_merchant" => Command::SetMerchant {
+            country,
+            node: text("node")?,
+            assignment: None,
+        },
         "boost_stability" => Command::BoostStability { country },
         "start_culture_conversion" => Command::StartCultureConversion {
             country,

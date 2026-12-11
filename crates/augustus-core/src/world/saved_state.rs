@@ -174,6 +174,21 @@ impl World {
             {
                 return Err(WorldError::InvalidFinances(country.tag().into()).into());
             }
+            if country.merchants.len() > self.economy_rules.base_merchants as usize
+                || country.merchants.iter().any(|(id, order)| {
+                    self.trade_graph
+                        .nodes()
+                        .get(id)
+                        .is_none_or(|node| match order {
+                            crate::MerchantAssignment::Collect => false,
+                            crate::MerchantAssignment::Steer { target } => {
+                                !node.outgoing.contains(target)
+                            }
+                        })
+                })
+            {
+                return Err(WorldError::InvalidMerchant(country.tag().into()).into());
+            }
             let slots = country
                 .adm_tech
                 .and_then(|level| self.technology_rules.levels[0].get(level as usize))
@@ -292,6 +307,7 @@ impl World {
         restored.politics_rules = self.politics_rules.clone();
         restored.religion_rules = self.religion_rules.clone();
         restored.culture_groups = self.culture_groups.clone();
+        restored.trade_graph = self.trade_graph.clone();
         restored.economy_rules = self.economy_rules.clone();
         restored.technology_rules = self.technology_rules.clone();
         restored.idea_rules = self.idea_rules.clone();

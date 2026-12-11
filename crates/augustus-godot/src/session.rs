@@ -1322,6 +1322,70 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_trade_overview(&self) -> VarArray {
+        let mut rows = VarArray::new();
+        let (Some(world), Some(tag)) = (&self.world, self.player_country.as_deref()) else {
+            return rows;
+        };
+        let world = world.state();
+        let Some(country) = world.country(tag) else {
+            return rows;
+        };
+        let projection = world.trade_projection();
+        for (id, node) in world.trade_graph().nodes() {
+            let mut row = VarDictionary::new();
+            let flow = &projection.nodes[id];
+            let mut actions = VarArray::new();
+            let collect = augustus_core::MerchantAssignment::Collect;
+            if world.quote_merchant(tag, id, Some(&collect)).is_ok() {
+                actions.push("collect");
+            }
+            for target in &node.outgoing {
+                let steer = augustus_core::MerchantAssignment::Steer {
+                    target: target.clone(),
+                };
+                if world.quote_merchant(tag, id, Some(&steer)).is_ok() {
+                    actions.push(&GString::from(&format!("steer:{target}")));
+                }
+            }
+            if world.quote_merchant(tag, id, None).is_ok() {
+                actions.push("recall");
+            }
+            let mission = if world.main_trade_node(tag) == Some(id) {
+                "Home".to_owned()
+            } else {
+                match country.merchants.get(id) {
+                    Some(augustus_core::MerchantAssignment::Collect) => "Collect".to_owned(),
+                    Some(augustus_core::MerchantAssignment::Steer { target }) => {
+                        format!("→ {target}")
+                    }
+                    None => String::new(),
+                }
+            };
+            row.set("id", &GString::from(id));
+            row.set("mission", &GString::from(&mission));
+            row.set(
+                "value",
+                &GString::from(&(flow.local + flow.incoming).to_string()),
+            );
+            row.set(
+                "collection",
+                &GString::from(
+                    &flow
+                        .collected
+                        .get(tag)
+                        .copied()
+                        .unwrap_or_default()
+                        .to_string(),
+                ),
+            );
+            row.set("actions", &actions);
+            rows.push(&row.to_variant());
+        }
+        rows
+    }
+
+    #[func]
     fn get_country_economy_info(&self, tag: GString) -> VarDictionary {
         self.world
             .as_ref()
@@ -4521,6 +4585,22 @@ fn parse_player_command(
             country,
             target: text("target")?,
             province: province()?,
+        },
+        "set_merchant" => Command::SetMerchant {
+            country: country.to_owned(),
+            node: text("node")?,
+            assignment: Some(match text("mode")?.as_str() {
+                "collect" => augustus_core::MerchantAssignment::Collect,
+                "steer" => augustus_core::MerchantAssignment::Steer {
+                    target: text("target")?,
+                },
+                _ => return Err(InvalidArgument("mode")),
+            }),
+        },
+        "recall_merchant" => Command::SetMerchant {
+            country: country.to_owned(),
+            node: text("node")?,
+            assignment: None,
         },
         "start_culture_conversion" => Command::StartCultureConversion {
             country,

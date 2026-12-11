@@ -53,6 +53,7 @@ impl World {
         target.field("politics_rules", &self.politics_rules)?;
         target.field("religion_rules", &self.religion_rules)?;
         target.field("culture_groups", &self.culture_groups)?;
+        target.field("trade_graph", &self.trade_graph)?;
         target.field("economy_rules", &self.economy_rules)?;
         let tech = &self.technology_rules;
         target.field(

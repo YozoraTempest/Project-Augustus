@@ -320,6 +320,7 @@ impl IdeaModifier {
         let key = match self.key.as_str() {
             "global_tax_modifier" => ModifierKey::GlobalTaxModifier,
             "production_efficiency" => ModifierKey::ProductionEfficiency,
+            "trade_efficiency" => ModifierKey::TradeEfficiency,
             "vassal_income" => ModifierKey::VassalIncome,
             "land_morale" => ModifierKey::LandMoraleModifier,
             "core_creation" => ModifierKey::CoreCreationCost,
@@ -886,8 +887,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["first", "second"]
         );
-        assert_eq!(group.ideas[0].effects.len(), 1);
+        assert_eq!(group.ideas[0].effects.len(), 2);
         assert_eq!(group.ideas[0].effects[0].key, ModifierKey::VassalIncome);
+        assert_eq!(group.ideas[0].effects[1].key, ModifierKey::TradeEfficiency);
+        assert_eq!(group.ideas[0].effects[1].permille, 150);
         assert_eq!(group.ideas[1].effects.len(), 1);
         assert_eq!(group.ideas[1].effects[0].permille, -250);
         assert_eq!(

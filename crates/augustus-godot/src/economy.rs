@@ -26,6 +26,7 @@ pub(crate) fn country_economy_info(world: &World, tag: &str, date: GameDate) -> 
         ("treasury", treasury),
         ("monthly_tax", budget.tax),
         ("monthly_production", budget.production),
+        ("monthly_trade", budget.trade),
         ("vassal_income", budget.vassal_income),
         ("vassal_fee", budget.vassal_fee),
         ("total_income", budget.total_income()),

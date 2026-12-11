@@ -69,12 +69,7 @@ pub(super) fn load_country_income(
                 &ideas
                     .tradition_income
                     .iter()
-                    .filter(|(key, _)| {
-                        matches!(
-                            key,
-                            ModifierKey::TradeEfficiency | ModifierKey::GlobalTariffs
-                        )
-                    })
+                    .filter(|(key, _)| matches!(key, ModifierKey::GlobalTariffs))
                     .map(|(&key, &value)| (key, value))
                     .collect(),
                 ModifierSource::NationalTraditions {
@@ -221,6 +216,19 @@ pub(super) fn load(content: &ContentRoot) -> Result<EconomyRules, Error> {
             if field.is_empty() {
                 let mut rates = income_rates(&file, &object)?;
                 if block == "base_values" {
+                    if let Some((_, op, value)) = object
+                        .fields()
+                        .find(|(key, _, _)| key.read_str() == "merchants")
+                    {
+                        script::equal(&file, op, "merchants")?;
+                        rules.base_merchants = value
+                            .read_str()
+                            .ok()
+                            .and_then(|v| v.parse().ok())
+                            .ok_or_else(|| {
+                            Error::invalid(&file.path, "merchants must be a nonnegative integer")
+                        })?;
+                    }
                     if let Some(tribute) = rates.remove(&ModifierKey::VassalIncome) {
                         rules.base_vassal_tribute_permille = tribute;
                     }

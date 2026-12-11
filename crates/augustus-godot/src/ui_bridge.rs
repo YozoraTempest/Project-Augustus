@@ -1416,6 +1416,20 @@ fn finances(
         ("treasury_negative", Value::Bool(treasury < Money::ZERO)),
         ("monthly_tax", money(budget.tax)),
         ("monthly_production", money(budget.production)),
+        ("monthly_trade", money(budget.trade)),
+        (
+            "merchants",
+            world.merchant_capacity(tag).filter(|&n| n > 0).map_or(
+                Value::Text(String::new()),
+                |n| {
+                    Value::Text(format!(
+                        "{}/{}",
+                        n.saturating_sub(world.country(tag).unwrap().merchants.len()),
+                        n
+                    ))
+                },
+            ),
+        ),
         ("fort_maintenance", money(budget.fort_maintenance)),
         (
             "army_maintenance",
