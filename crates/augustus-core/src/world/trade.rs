@@ -273,7 +273,8 @@ fn split<K: Ord>(amount: i128, weights: BTreeMap<K, i128>) -> Vec<(K, i128)> {
 mod tests {
     use super::*;
     use crate::{
-        Command, Country, Development, GameDate, Province, SavedGame, Simulation, TradeNode,
+        Command, Country, Development, Faith, GameDate, Province, ReligionRules,
+        SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, TradeNode,
     };
 
     fn fixture() -> World {
@@ -353,6 +354,117 @@ mod tests {
         assert_eq!(nodes["d"].collected["AAA"], Money::new(83, 3));
         assert_eq!(nodes["empty_end"].unclaimed, Money::new(33, 3));
         assert_eq!(projected.income["BBB"], Money::new(49, 3));
+    }
+
+    #[test]
+    fn v4_resumes_active_merchant_missionary_and_culture_conversion_together() {
+        let start = GameDate::new(1444, 11, 11).unwrap();
+        let mut content = fixture()
+            .with_religion_rules(ReligionRules {
+                faiths: ["state", "other"]
+                    .into_iter()
+                    .map(|faith| {
+                        (
+                            faith.into(),
+                            Faith {
+                                group: "group".into(),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect(),
+                base_strength_permille: 503,
+                ..Default::default()
+            })
+            .with_culture_groups(BTreeMap::from([
+                ("primary".into(), "one".into()),
+                ("local".into(), "two".into()),
+            ]));
+        let player = content.countries.get_mut("AAA").unwrap();
+        player.religion = Some("state".into());
+        player.primary_culture = Some("primary".into());
+        player.monarch_power.dip = 100;
+        player.finances.refund(Money::from(100));
+        content.provinces.get_mut(&1).unwrap().religion = Some("other".into());
+        let cultural = content.provinces.get_mut(&2).unwrap();
+        cultural.religion = Some("state".into());
+        cultural.culture = Some("local".into());
+        cultural.cores.insert("AAA".into());
+
+        let mut live = content.clone();
+        let mut clock = Simulation::new(start);
+        let unassigned_trade = live.country_monthly_budget("AAA").unwrap().trade;
+        let mission = MerchantAssignment::Steer { target: "b".into() };
+        for command in [
+            Command::SetMerchant {
+                country: "AAA".into(),
+                node: "a".into(),
+                assignment: Some(mission.clone()),
+            },
+            Command::StartConversion {
+                country: "AAA".into(),
+                province: 1,
+            },
+            Command::StartCultureConversion {
+                country: "AAA".into(),
+                province: 2,
+            },
+        ] {
+            live.execute(command, start).unwrap();
+        }
+        let active_trade = live.country_monthly_budget("AAA").unwrap().trade;
+        assert!(active_trade > unassigned_trade);
+        clock.advance_days(&mut live, 15, Some("AAA"));
+        let encode = |world: &World, simulation: &Simulation| {
+            SaveCodec::encode_json(&SaveEnvelope {
+                schema_version: SAVE_SCHEMA_VERSION,
+                module_id: "eu4".into(),
+                content_root: "combined-m2".into(),
+                opening_date: start,
+                debug_tainted: false,
+                game: SavedGame::capture(world, simulation, "AAA"),
+            })
+            .unwrap()
+        };
+        let checkpoint = SaveCodec::decode_json(&encode(&live, &clock)).unwrap();
+        assert_eq!(checkpoint.schema_version, 4);
+        let mut copy = checkpoint.game.restore(&content).unwrap();
+        assert_eq!(copy.world.country("AAA").unwrap().merchants["a"], mission);
+        assert!(copy.world.province(1).unwrap().conversion.is_some());
+        assert!(copy.world.province(2).unwrap().culture_conversion.is_some());
+
+        assert!(encode(&live, &clock) == encode(&copy.world, &copy.simulation));
+        for days in [1, 4, 900] {
+            clock.advance_days(&mut live, days, Some("AAA"));
+            copy.simulation
+                .advance_days(&mut copy.world, days, Some("AAA"));
+            assert!(encode(&live, &clock) == encode(&copy.world, &copy.simulation));
+            if days == 4 {
+                assert_eq!(
+                    live.country("AAA")
+                        .unwrap()
+                        .finances
+                        .last_settlement()
+                        .unwrap()
+                        .trade,
+                    active_trade
+                );
+            }
+        }
+        assert_eq!(live.province(1).unwrap().religion.as_deref(), Some("state"));
+        assert_eq!(
+            live.province(2).unwrap().culture.as_deref(),
+            Some("primary")
+        );
+        assert!(
+            live.country("AAA")
+                .unwrap()
+                .finances
+                .last_settlement()
+                .unwrap()
+                .trade
+                > Money::ZERO
+        );
     }
 
     #[test]
