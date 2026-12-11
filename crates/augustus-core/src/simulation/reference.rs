@@ -54,6 +54,7 @@ pub(super) fn run_day_reference(
     world.tick_sieges(date, sink.as_deref_mut());
     world.complete_corings(date, sink.as_deref_mut());
     world.advance_conversions(date);
+    world.advance_culture_conversions(date);
     if date.day() == 1
         && let AiControl::Enabled(humans) = ai
     {

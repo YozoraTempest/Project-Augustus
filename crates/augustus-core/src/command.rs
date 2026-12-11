@@ -36,6 +36,14 @@ pub enum Command {
     BoostStability {
         country: String,
     },
+    StartCultureConversion {
+        country: String,
+        province: u32,
+    },
+    CancelCultureConversion {
+        country: String,
+        province: u32,
+    },
     StartConversion {
         country: String,
         province: u32,
@@ -290,6 +298,8 @@ impl Command {
             | Self::BuyIdea { country, .. }
             | Self::AdvanceTechnology { country, .. }
             | Self::BoostStability { country }
+            | Self::StartCultureConversion { country, .. }
+            | Self::CancelCultureConversion { country, .. }
             | Self::StartConversion { country, .. }
             | Self::CancelConversion { country, .. }
             | Self::StartCoring { country, .. }
@@ -390,6 +400,8 @@ pub enum CommandError {
     #[error(transparent)]
     Conversion(#[from] crate::ConversionError),
     #[error(transparent)]
+    Culture(#[from] crate::CultureError),
+    #[error(transparent)]
     Diplomacy(#[from] DiplomacyError),
     #[error(transparent)]
     Construction(#[from] ConstructionError),
@@ -438,6 +450,7 @@ impl CommandError {
             Self::Diplomacy(error) => error.error_code(),
             Self::Politics(error) => error.error_code(),
             Self::Conversion(error) => error.error_code(),
+            Self::Culture(error) => error.error_code(),
             Self::Construction(error) => error.error_code(),
             Self::Recruitment(error) => error.error_code(),
             Self::Leader(error) => error.error_code(),
@@ -537,6 +550,14 @@ impl World {
                         to,
                     }
                 });
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StartCultureConversion { country, province } => {
+                self.start_culture_conversion(&country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelCultureConversion { country, province } => {
+                self.cancel_culture_conversion(&country, province, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::StartConversion { country, province } => {

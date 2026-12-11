@@ -37,6 +37,8 @@ pub struct Province {
     pub coring: Option<Coring>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversion: Option<crate::Conversion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub culture_conversion: Option<crate::CultureConversion>,
     /// 储存自治度。实际产出按首都规则和非核心下限计算。
     #[serde(default)]
     pub local_autonomy_milli: u32,
@@ -139,6 +141,7 @@ impl Province {
             cores: BTreeSet::new(),
             coring: None,
             conversion: None,
+            culture_conversion: None,
             local_autonomy_milli: 0,
             autonomy_changed_until: None,
             autonomy_action: None,

@@ -94,12 +94,12 @@ pub use war::{
     BattleScore, CasusBelli, DeclarationCost, Truce, War, WarActionError, WarError, WarParticipant,
     WarRole, WarSide, WarStatus,
 };
-pub use world::UnitSelectionError;
 pub use world::{
     ArmyChoice, PeaceAiAction, PeaceAiDecision, PeaceChoice, RecruitChoice, SupplyForecast,
     TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,
     WarAiDecision, WarDiplomacyChoice, World, WorldError,
 };
+pub use world::{CultureConversion, CultureError, CultureStatus, UnitSelectionError};
 pub use world::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
     NationalIdeaRules,

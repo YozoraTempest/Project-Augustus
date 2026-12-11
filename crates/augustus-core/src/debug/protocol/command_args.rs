@@ -96,6 +96,14 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             quoted_cost: id("quoted_cost")?,
         },
         "boost_stability" => Command::BoostStability { country },
+        "start_culture_conversion" => Command::StartCultureConversion {
+            country,
+            province: province()?,
+        },
+        "cancel_culture_conversion" => Command::CancelCultureConversion {
+            country,
+            province: province()?,
+        },
         "start_conversion" => Command::StartConversion {
             country,
             province: province()?,

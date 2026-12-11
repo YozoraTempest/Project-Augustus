@@ -131,6 +131,9 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 	var conversion := view.get_control_any(["religion_button", "conversion_button"]) as BaseButton
 	if conversion != null:
 		conversion.pressed.connect(_convert)
+	var culture := view.get_control_any(["change_culture_button", "culture_conversion_button"]) as BaseButton
+	if culture != null:
+		culture.pressed.connect(_convert_culture)
 	var progress := view.get_control("coring_progress") as Range
 	if progress != null:
 		progress.max_value = 1000
@@ -305,6 +308,7 @@ func _update_display(_value: Variant) -> void:
 	if uses_eu4_window() and not _showing_colony and _original.province_id() == _province_id:
 		_original.show_coring(completes, politics.get("coring_progress_permille"))
 	_show_conversion(politics if selected else {}, owned, completes == null)
+	_show_culture_conversion(politics if selected else {}, owned, completes == null)
 	var coring: bool = land and completes != null
 	var autonomy: Variant = core.get("local_autonomy_milli")
 	_context.apply_patch("display", {
@@ -368,6 +372,40 @@ func _show_conversion(politics: Dictionary, owned: bool, free_progress: bool) ->
 		_original.show_conversion_progress(float(politics.conversion_progress), status)
 
 
+func _show_culture_conversion(politics: Dictionary, owned: bool, free_progress: bool) -> void:
+	var button := view.get_control_any(["change_culture_button", "culture_conversion_button"]) as BaseButton
+	if button == null:
+		return
+	var active: bool = politics.get("culture_conversion_progress") != null
+	var cancel: bool = politics.get("can_cancel_culture_conversion", false)
+	button.disabled = not (cancel or politics.get("can_start_culture_conversion", false))
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	var lines: PackedStringArray = []
+	if politics.get("culture_status") != null:
+		lines.append("%s · 地方税收 %+.0f%%" % [politics.culture_status, float(politics.culture_tax_permille) / 10.0])
+	if politics.get("culture_conversion_target") != null:
+		lines.append("%s · %d DIP · 剩余 %d 天" % [_loc(str(politics.culture_conversion_target)), politics.culture_conversion_cost, politics.culture_conversion_days])
+		if active:
+			lines.append("进度 %.1f%%" % (float(politics.culture_conversion_progress) / 10.0))
+		if politics.get("culture_conversion_paused", false):
+			lines.append("占领中，已暂停")
+		if cancel:
+			lines.append("点击取消，退还剩余工作对应的外交点")
+	elif politics.get("culture_conversion_error") != null:
+		lines.append(str(politics.culture_conversion_error))
+	button.tooltip_text = "\n".join(lines)
+	if view.has_control("culture_conversion_button"):
+		button.visible = owned
+		button.text = "取消转文化" if active else "开始转文化"
+	if uses_eu4_window() and free_progress and active and politics.get("conversion_progress") == null and _original.province_id() == _province_id:
+		_original.show_conversion_progress(float(politics.culture_conversion_progress), button.tooltip_text)
+
+
+func _convert_culture() -> void:
+	var cancel: bool = _context.resolve("province.politics.can_cancel_culture_conversion", false)
+	await _dispatch("cancel_culture_conversion" if cancel else "start_culture_conversion", {"province_id": _province_id})
+
+
 func _convert() -> void:
 	var cancel: bool = _context.resolve("province.politics.can_cancel_conversion", false)
 	await _dispatch("cancel_conversion" if cancel else "start_conversion", {"province_id": _province_id})
@@ -402,7 +440,7 @@ func _open_fallback() -> void:
 		UiSpec.text("province_monthly_production"), UiSpec.text("local_autonomy"),
 		UiSpec.text("fort_monthly_maintenance"), UiSpec.text("coring_status"),
 		UiSpec.progress_bar("coring_progress", {"max": 1000}),
-		UiSpec.text("conversion_status"), UiSpec.button("conversion_button"),
+		UiSpec.text("conversion_status"), UiSpec.button("conversion_button"), UiSpec.button("culture_conversion_button"),
 		UiSpec.grid("province_actions", {"columns": 2, "h_gap": 6, "v_gap": 4}, [
 			UiSpec.button("start_coring", {"text": _loc("CV_BUILD_CORE")}), UiSpec.button("cancel_coring", {"text": _loc("CANCEL_CORE_PROGRESS")}),
 			UiSpec.button("raise_autonomy", {"text": _loc("can_increase_autonomy")}), UiSpec.button("lower_autonomy", {"text": _loc("can_decrease_autonomy")}),

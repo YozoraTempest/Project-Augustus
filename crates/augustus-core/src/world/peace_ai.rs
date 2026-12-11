@@ -46,6 +46,9 @@ pub enum PeaceAiAction {
         province: u32,
     },
     BoostStability,
+    StartCultureConversion {
+        province: u32,
+    },
     StartConversion {
         province: u32,
     },
@@ -165,6 +168,10 @@ impl PeaceAiDecision {
                 quoted_cost: *quoted_cost,
             },
             PeaceAiAction::BoostStability => Command::BoostStability { country },
+            PeaceAiAction::StartCultureConversion { province } => Command::StartCultureConversion {
+                country,
+                province: *province,
+            },
             PeaceAiAction::StartConversion { province } => Command::StartConversion {
                 country,
                 province: *province,
@@ -382,6 +389,7 @@ impl World {
                             | PeaceAiAction::RepayLoan { .. }
                             | PeaceAiAction::StartCoring { .. }
                             | PeaceAiAction::StartConversion { .. }
+                            | PeaceAiAction::StartCultureConversion { .. }
                             | PeaceAiAction::AdvanceTechnology { .. }
                             | PeaceAiAction::SelectIdeaGroup { .. }
                             | PeaceAiAction::BuyIdea { .. }
@@ -839,6 +847,13 @@ impl World {
                 sink.as_deref_mut(),
             );
             self.refresh_operating_costs(&tag, limit, budget);
+        }
+        if let Some(province) = self.best_culture_conversion(&tag, decision.date) {
+            decision.order(
+                self,
+                PeaceAiAction::StartCultureConversion { province },
+                sink.as_deref_mut(),
+            );
         }
         let country = &self.countries[&tag];
         if country.stability < 0

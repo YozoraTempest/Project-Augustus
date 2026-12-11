@@ -19,6 +19,7 @@ mod manpower;
 mod military;
 mod unit_selection;
 pub use unit_selection::UnitSelectionError;
+mod culture;
 mod movement;
 mod naval;
 mod occupation;
@@ -29,6 +30,7 @@ mod politics;
 mod recruitment_cancellation;
 mod reinforcement;
 mod religion;
+pub use culture::{CultureConversion, CultureError, CultureStatus};
 mod saved_state;
 mod siege;
 pub(crate) mod snapshot;
@@ -58,6 +60,8 @@ pub use technology::{
 pub enum WorldError {
     #[error("Invalid conversion task in province {0}")]
     InvalidConversion(u32),
+    #[error("Invalid culture conversion in province {0}")]
+    InvalidCultureConversion(u32),
     #[error("duplicate country tag: {0}")]
     DuplicateCountry(String),
     #[error("province {province} references unknown country {owner}")]
@@ -121,6 +125,8 @@ pub struct World {
     military_rules: Shared<MilitaryRules>,
     politics_rules: PoliticsRules,
     religion_rules: Shared<crate::ReligionRules>,
+    culture_groups: Shared<BTreeMap<String, String>>,
+    culture_conversions: Shared<BTreeSet<u32>>,
     conversions: Shared<BTreeSet<u32>>,
     economy_rules: EconomyRules,
     idea_rules: Shared<IdeaRules>,
@@ -350,6 +356,10 @@ impl World {
             land_routes.entry(from).or_default().insert(to, distance);
             land_routes.entry(to).or_default().insert(from, distance);
         }
+        let culture_conversions = provinces
+            .iter()
+            .filter_map(|(&id, p)| p.culture_conversion.is_some().then_some(id))
+            .collect::<BTreeSet<_>>();
         let conversions = provinces
             .iter()
             .filter_map(|(&id, p)| p.conversion.is_some().then_some(id))
@@ -366,6 +376,8 @@ impl World {
             politics_rules: PoliticsRules::default(),
             religion_rules: Shared::default(),
             conversions: conversions.into(),
+            culture_groups: Shared::default(),
+            culture_conversions: culture_conversions.into(),
             economy_rules: EconomyRules::default(),
             idea_rules: Shared::default(),
             technology_rules: Shared::default(),
@@ -471,6 +483,14 @@ impl World {
         }
         if key == ModifierKey::LocalTaxModifier {
             self.collect_building_tax_modifiers(province, &mut modifiers);
+            let culture = self.culture_tax(id);
+            if culture != 0 {
+                modifiers.push(crate::ModifierEntry {
+                    scope: crate::ModifierScope::Province,
+                    source: crate::ModifierSource::CulturalDifference,
+                    value: crate::ModifierValue::Flat(Money::new(culture, 3)),
+                });
+            }
             let rate = self.intolerance_tax(id);
             if rate != 0 {
                 modifiers.push(crate::ModifierEntry {

@@ -1101,6 +1101,11 @@ impl World {
     }
 
     fn transfer_province(&mut self, id: u32, recipient: &str) {
+        if let Some(project) = &self.provinces[&id].culture_conversion
+            && project.country != recipient
+        {
+            self.clear_culture_conversion(id, &project.country.clone());
+        }
         if let Some(project) = &self.provinces[&id].conversion
             && project.country != recipient
         {

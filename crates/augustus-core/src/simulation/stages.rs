@@ -350,7 +350,10 @@ pub(super) fn run_day(
             Occupation => world.tick_occupations(date),
             Sieges => world.tick_sieges(date, sink.as_deref_mut()),
             Coring => world.complete_corings(date, sink.as_deref_mut()),
-            Conversion => world.advance_conversions(date),
+            Conversion => {
+                world.advance_conversions(date);
+                world.advance_culture_conversions(date);
+            }
             PeaceAi => peace.extend(world.direct_peace_ai(
                 humans.unwrap(),
                 date,

@@ -1634,6 +1634,76 @@ fn province_fields(view: &View<'_>, world: &World, id: u32, kind: SliceKind) -> 
                     ),
                 ),
             ]);
+            let culture_order = province.culture_conversion.as_ref();
+            let culture_quote = view
+                .player
+                .filter(|tag| province.owner.as_deref() == Some(*tag) && culture_order.is_none())
+                .map(|tag| world.quote_culture_conversion(tag, id, date));
+            let culture_project = culture_order
+                .or_else(|| culture_quote.as_ref().and_then(|quote| quote.as_ref().ok()));
+            let culture_status = world.culture_status(id);
+            fields.extend([
+                (
+                    "culture_status",
+                    culture_status.map_or(Value::Nil, |status| {
+                        Value::Text(
+                            match status {
+                                augustus_core::CultureStatus::Primary => "主流文化",
+                                augustus_core::CultureStatus::Accepted => "接受文化",
+                                augustus_core::CultureStatus::SameGroup => "同组文化",
+                                augustus_core::CultureStatus::OtherGroup => "异组文化",
+                            }
+                            .into(),
+                        )
+                    }),
+                ),
+                (
+                    "culture_tax_permille",
+                    culture_status.map_or(Value::Nil, |status| number(status.tax_permille())),
+                ),
+                (
+                    "culture_conversion_error",
+                    culture_quote
+                        .as_ref()
+                        .and_then(|quote| quote.as_ref().err())
+                        .map_or(Value::Nil, |error| Value::Text(error.to_string())),
+                ),
+                (
+                    "culture_conversion_target",
+                    culture_project.map_or(Value::Nil, |order| Value::Text(order.target.clone())),
+                ),
+                (
+                    "culture_conversion_days",
+                    culture_project.map_or(Value::Nil, |order| {
+                        number(order.task.progress(date).remaining_days)
+                    }),
+                ),
+                (
+                    "culture_conversion_cost",
+                    culture_project.map_or(Value::Nil, |order| number(order.paid_dip)),
+                ),
+                (
+                    "culture_conversion_progress",
+                    culture_order.map_or(Value::Nil, |order| {
+                        number(order.task.progress(date).progress_permille)
+                    }),
+                ),
+                (
+                    "culture_conversion_paused",
+                    Value::Bool(culture_order.is_some() && province.owner != province.controller),
+                ),
+                (
+                    "can_start_culture_conversion",
+                    Value::Bool(culture_quote.is_some_and(|quote| quote.is_ok())),
+                ),
+                (
+                    "can_cancel_culture_conversion",
+                    Value::Bool(
+                        culture_order
+                            .is_some_and(|order| view.player == Some(order.country.as_str())),
+                    ),
+                ),
+            ]);
             let cooldown = province
                 .autonomy_changed_until
                 .filter(|&until| date < until);

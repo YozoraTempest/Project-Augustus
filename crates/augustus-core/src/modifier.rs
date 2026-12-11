@@ -53,6 +53,7 @@ pub enum ModifierSource {
     Overextension { permille: u32 },
     NonCorePenalty,
     ReligiousIntolerance,
+    CulturalDifference,
     AutonomyChange,
     ArmyMaintenance { permille: u32 },
     Bankruptcy,
