@@ -1090,6 +1090,7 @@ impl AugustusSession {
         self.queue_runtime(false, move |state| {
             let mut accepted = false;
             let mut moved_armies = Vec::new();
+            let mut failure = None;
             for army in armies.into_iter().filter_map(|id| u32::try_from(id).ok()) {
                 let command = if append {
                     Command::AppendArmyWaypoint {
@@ -1104,19 +1105,28 @@ impl AugustusSession {
                         destination,
                     }
                 };
-                if let Ok((_, moved)) = state.execute(command, &player, false) {
-                    accepted = true;
-                    if moved {
-                        moved_armies.push(i64::from(army));
+                match state.execute(command, &player, false) {
+                    Ok((_, moved)) => {
+                        accepted = true;
+                        if moved {
+                            moved_armies.push(i64::from(army));
+                        }
+                    }
+                    Err(error) => {
+                        if failure.is_none() || error.0 == "movement.fort_zone" {
+                            failure = Some(error);
+                        }
                     }
                 }
             }
             let result = if accepted {
                 Ok((CommandOutcome::Applied, !moved_armies.is_empty()))
             } else {
-                Err(("movement.no_army", "没有军队接受命令".into()))
+                Err(failure
+                    .take()
+                    .unwrap_or_else(|| ("movement.no_army", "没有军队接受命令".into())))
             };
-            Receipt::ArmyMove(result, moved_armies)
+            Receipt::ArmyMove(result, moved_armies, failure)
         })
     }
 
@@ -1171,13 +1181,17 @@ impl AugustusSession {
             for (id, reply) in std::mem::take(&mut self.runtime_receipts) {
                 let mut reply = match reply {
                     Receipt::Command(command) => runtime_command_response(command),
-                    Receipt::ArmyMove(command, moved_armies) => {
+                    Receipt::ArmyMove(command, moved_armies, failure) => {
                         let mut reply = runtime_command_response(command);
+                        let mut payload: VarDictionary = reply.at("outcome").to();
                         if !moved_armies.is_empty() {
-                            let mut payload: VarDictionary = reply.at("outcome").to();
                             payload.set("moved_armies", &PackedInt64Array::from(moved_armies));
-                            reply.set("outcome", &payload);
                         }
+                        if let Some((code, message)) = failure {
+                            payload.set("partial_failure_code", code);
+                            payload.set("partial_failure_message", message.as_str());
+                        }
+                        reply.set("outcome", &payload);
                         reply
                     }
                     Receipt::Save(save) => {
@@ -1305,6 +1319,70 @@ impl AugustusSession {
             .map_or_else(VarDictionary::new, |world| {
                 crate::info::country_finances(world, &tag.to_string(), self.world_date(world))
             })
+    }
+
+    #[func]
+    fn get_trade_overview(&self) -> VarArray {
+        let mut rows = VarArray::new();
+        let (Some(world), Some(tag)) = (&self.world, self.player_country.as_deref()) else {
+            return rows;
+        };
+        let world = world.state();
+        let Some(country) = world.country(tag) else {
+            return rows;
+        };
+        let projection = world.trade_projection();
+        for (id, node) in world.trade_graph().nodes() {
+            let mut row = VarDictionary::new();
+            let flow = &projection.nodes[id];
+            let mut actions = VarArray::new();
+            let collect = augustus_core::MerchantAssignment::Collect;
+            if world.quote_merchant(tag, id, Some(&collect)).is_ok() {
+                actions.push("collect");
+            }
+            for target in &node.outgoing {
+                let steer = augustus_core::MerchantAssignment::Steer {
+                    target: target.clone(),
+                };
+                if world.quote_merchant(tag, id, Some(&steer)).is_ok() {
+                    actions.push(&GString::from(&format!("steer:{target}")));
+                }
+            }
+            if world.quote_merchant(tag, id, None).is_ok() {
+                actions.push("recall");
+            }
+            let mission = if world.main_trade_node(tag) == Some(id) {
+                "Home".to_owned()
+            } else {
+                match country.merchants.get(id) {
+                    Some(augustus_core::MerchantAssignment::Collect) => "Collect".to_owned(),
+                    Some(augustus_core::MerchantAssignment::Steer { target }) => {
+                        format!("→ {target}")
+                    }
+                    None => String::new(),
+                }
+            };
+            row.set("id", &GString::from(id));
+            row.set("mission", &GString::from(&mission));
+            row.set(
+                "value",
+                &GString::from(&(flow.local + flow.incoming).to_string()),
+            );
+            row.set(
+                "collection",
+                &GString::from(
+                    &flow
+                        .collected
+                        .get(tag)
+                        .copied()
+                        .unwrap_or_default()
+                        .to_string(),
+                ),
+            );
+            row.set("actions", &actions);
+            rows.push(&row.to_variant());
+        }
+        rows
     }
 
     #[func]
@@ -1859,6 +1937,14 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_land_unit_selection(&self) -> VarDictionary {
+        match (&self.world, &self.player_country) {
+            (Some(world), Some(country)) => crate::military_overview::land_models(world, country),
+            _ => VarDictionary::new(),
+        }
+    }
+
+    #[func]
     fn get_player_military_info(&self) -> VarDictionary {
         let (Some(world), Some(simulation), Some(country)) =
             (&self.world, &self.simulation, &self.player_country)
@@ -1933,6 +2019,57 @@ impl AugustusSession {
             data.set("movement", &Variant::nil());
         }
         data
+    }
+
+    #[func]
+    fn get_general_options(&self, id: i64) -> VarDictionary {
+        let mut options = VarDictionary::new();
+        let (Some(world), Some(country), Ok(id)) =
+            (&self.world, &self.player_country, u32::try_from(id))
+        else {
+            return options;
+        };
+        let state = world.state();
+        let may_unassign = state.quote_general_assignment(country, id, None).is_ok();
+        match state.quote_general(country) {
+            Ok(cost) => {
+                options.set("can_recruit", true);
+                options.set("recruit_cost", i64::from(cost));
+            }
+            Err(error) => {
+                let error = augustus_core::CommandError::from(error);
+                options.set("can_recruit", false);
+                options.set("recruit_code", error.error_code());
+                options.set(
+                    "recruit_reason",
+                    player_command(world, country, &CommandSubject::None, &error).as_str(),
+                );
+            }
+        }
+        options.set("may_unassign", may_unassign);
+        let mut rows = Array::<VarDictionary>::new();
+        for (&general, leader) in state
+            .generals()
+            .iter()
+            .filter(|(_, leader)| leader.country == *country)
+        {
+            let mut row = VarDictionary::new();
+            row.set("id", i64::from(general));
+            row.set("name", format!("将领 {general}").as_str());
+            row.set("fire", i64::from(leader.fire));
+            row.set("shock", i64::from(leader.shock));
+            row.set("maneuver", i64::from(leader.maneuver));
+            row.set("siege", i64::from(leader.siege));
+            row.set(
+                "may_assign",
+                state
+                    .quote_general_assignment(country, id, Some(general))
+                    .is_ok(),
+            );
+            rows.push(&row);
+        }
+        options.set("generals", &rows);
+        options
     }
 
     #[func]
@@ -3010,6 +3147,50 @@ impl AugustusSession {
         self.world
             .as_ref()
             .map_or(0, |world| world.landed_country_count() as i64)
+    }
+
+    #[func]
+    fn get_shipyard(&self, province: i64) -> VarDictionary {
+        let (Some(world), Some(player), Ok(port)) =
+            (&self.world, &self.player_country, u32::try_from(province))
+        else {
+            return VarDictionary::new();
+        };
+        crate::naval::shipyard(world, player, port, self.world_date(world))
+    }
+
+    #[func]
+    fn get_fleets(&self) -> Array<VarDictionary> {
+        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
+            return Array::new();
+        };
+        crate::naval::fleets(world, player, self.world_date(world))
+    }
+
+    #[func]
+    fn get_embark_offer(&self, army: i64) -> VarDictionary {
+        let (Some(world), Some(player), Ok(id)) =
+            (&self.world, &self.player_country, u32::try_from(army))
+        else {
+            return VarDictionary::new();
+        };
+        crate::naval::embark_offer(world, player, id)
+    }
+
+    #[func]
+    fn get_strait_blockades(&self) -> Array<VarDictionary> {
+        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
+            return Array::new();
+        };
+        crate::naval::strait_blockades(world, player)
+    }
+
+    #[func]
+    fn get_sailors(&self) -> VarDictionary {
+        let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
+            return VarDictionary::new();
+        };
+        crate::naval::sailors(world, player)
     }
 
     /// 信息字典是当前世界的只读结果；未知编号或未载入时返回空字典。
@@ -4148,6 +4329,32 @@ fn command_outcome(outcome: CommandOutcome) -> VarDictionary {
     let mut payload = VarDictionary::new();
     match outcome {
         CommandOutcome::Applied => {}
+        CommandOutcome::IdeaGroupSelected { group } => {
+            payload.set("group", &GString::from(&group));
+        }
+        CommandOutcome::IdeaBought {
+            group,
+            idea,
+            branch,
+            paid,
+        } => {
+            payload.set("group", &GString::from(&group));
+            payload.set("idea", &GString::from(&idea));
+            payload.set("branch", branch.id());
+            payload.set("paid", i64::from(paid));
+        }
+        CommandOutcome::TechnologyAdvanced {
+            branch,
+            level,
+            paid,
+        } => {
+            payload.set("branch", branch.id());
+            payload.set("level", i64::from(level));
+            payload.set("paid", i64::from(paid));
+        }
+        CommandOutcome::FleetSplit { new_fleet_id } => {
+            payload.set("new_fleet_id", i64::from(new_fleet_id));
+        }
         CommandOutcome::ArmySplit { new_army_id } => {
             payload.set("new_army_id", i64::from(new_army_id));
         }
@@ -4346,10 +4553,69 @@ fn parse_player_command(
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "select_land_unit" => Command::SelectLandUnit {
+            country,
+            kind: match text("kind")?.as_str() {
+                "infantry" => augustus_core::UnitKind::Infantry,
+                "cavalry" => augustus_core::UnitKind::Cavalry,
+                "artillery" => augustus_core::UnitKind::Artillery,
+                _ => return Err(InvalidArgument("kind")),
+            },
+            unit: text("unit")?,
+        },
+        "select_idea_group" => Command::SelectIdeaGroup {
+            country,
+            group: text("group")?,
+        },
+        "buy_idea" => Command::BuyIdea {
+            country,
+            group: text("group")?,
+            idea: text("idea")?,
+            quoted_cost: id("quoted_cost")?,
+        },
+        "advance_technology" => Command::AdvanceTechnology {
+            country,
+            branch: augustus_core::MonarchPowerKind::from_id(&text("branch")?)
+                .ok_or(InvalidArgument("branch"))?,
+            level: id("level")?,
+            quoted_cost: id("quoted_cost")?,
+        },
         "boost_stability" => Command::BoostStability { country },
         "fabricate_claim" | "make_claim" => Command::FabricateClaim {
             country,
             target: text("target")?,
+            province: province()?,
+        },
+        "set_merchant" => Command::SetMerchant {
+            country: country.to_owned(),
+            node: text("node")?,
+            assignment: Some(match text("mode")?.as_str() {
+                "collect" => augustus_core::MerchantAssignment::Collect,
+                "steer" => augustus_core::MerchantAssignment::Steer {
+                    target: text("target")?,
+                },
+                _ => return Err(InvalidArgument("mode")),
+            }),
+        },
+        "recall_merchant" => Command::SetMerchant {
+            country: country.to_owned(),
+            node: text("node")?,
+            assignment: None,
+        },
+        "start_culture_conversion" => Command::StartCultureConversion {
+            country,
+            province: province()?,
+        },
+        "cancel_culture_conversion" => Command::CancelCultureConversion {
+            country,
+            province: province()?,
+        },
+        "start_conversion" => Command::StartConversion {
+            country,
+            province: province()?,
+        },
+        "cancel_conversion" => Command::CancelConversion {
+            country,
             province: province()?,
         },
         "start_coring" => Command::StartCoring {
@@ -4392,6 +4658,46 @@ fn parse_player_command(
             province: province()?,
             building: text("building")?,
         },
+        "build_ship" => Command::BuildShip {
+            country,
+            province: province()?,
+            kind: {
+                let kind = text("kind")?;
+                augustus_core::ShipKind::ALL
+                    .into_iter()
+                    .find(|item| item.id() == kind)
+                    .ok_or(InvalidArgument("kind"))?
+            },
+        },
+        "move_fleet" => Command::MoveFleet {
+            country,
+            fleet: id("fleet_id")?,
+            destination: id("destination")?,
+        },
+        "embark_army" => Command::EmbarkArmy {
+            country,
+            fleet: id("fleet_id")?,
+            army: id("army_id")?,
+        },
+        "land_army" => Command::LandArmy {
+            country,
+            fleet: id("fleet_id")?,
+            army: id("army_id")?,
+            destination: id("destination")?,
+        },
+        "merge_fleets" => Command::MergeFleets {
+            country,
+            fleet: id("fleet_id")?,
+            other: id("other")?,
+        },
+        "split_fleet" => Command::SplitFleet {
+            country,
+            fleet: id("fleet_id")?,
+            ships: list("ships")?
+                .into_iter()
+                .map(|value| u32::try_from(value).map_err(|_| InvalidArgument("ships")))
+                .collect::<Result<_, _>>()?,
+        },
         "cancel_construction" => Command::CancelConstruction {
             country,
             province: province()?,
@@ -4425,6 +4731,16 @@ fn parse_player_command(
             country,
             army_id: army()?,
             destination: id("destination")?,
+        },
+        "recruit_general" => Command::RecruitGeneral { country },
+        "assign_general" => Command::AssignGeneral {
+            country,
+            army_id: army()?,
+            general: if get("general_id").is_some() {
+                Some(id("general_id")?)
+            } else {
+                None
+            },
         },
         "stop_army" => Command::StopArmy {
             country,

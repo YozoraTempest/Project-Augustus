@@ -16,12 +16,14 @@ mod history;
 mod ideas;
 mod manpower;
 mod military;
+mod naval;
 mod navigation;
 mod prices;
 mod province_view;
 mod religions;
 mod technologies;
 mod terrain;
+mod trade;
 pub use terrain::TerrainLayers;
 
 use std::{
@@ -60,6 +62,7 @@ pub struct NationalIdeaEffect {
     pub name: String,
     pub value: String,
     pub benefit: i8,
+    pub supported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -75,6 +78,8 @@ pub struct CountryPresentation {
 pub struct ScenarioGeography {
     province_view: province_view::Catalog,
     colonial_goods: colonial_goods::Catalog,
+    river_edges: BTreeSet<(u32, u32)>,
+    inland_seas: BTreeSet<u32>,
     terrain_names: BTreeMap<u32, String>,
     map: ProvinceMap,
     timeline: history::PoliticalTimeline,
@@ -284,6 +289,8 @@ impl OpeningWorld {
             std::sync::Arc::new(ScenarioGeography {
                 province_view: province_view::Catalog::load(&content, stack, attributes)?,
                 colonial_goods: colonial_goods::Catalog::load(&content, &map)?,
+                river_edges: std::mem::take(&mut layers.river_edges),
+                inland_seas: std::mem::take(&mut layers.inland_seas),
                 terrain_names: std::mem::take(&mut layers.names),
                 map,
                 provinces,
@@ -357,7 +364,7 @@ impl OpeningWorld {
             ))
         })?;
         let mut provinces = geography.provinces.clone();
-        let national_ideas = ideas::load(
+        let (national_ideas, idea_rules) = ideas::load(
             &content,
             &countries.states,
             &country_history,
@@ -406,6 +413,13 @@ impl OpeningWorld {
         let opening_military = combat::OpeningMilitary::load(&content)?;
         let tech_tables = technologies::load(&content, at.year())?;
         for building in buildings.values() {
+            if building.constructible
+                && let Some(unlock) = tech_tables.building_unlock(&building.id)
+            {
+                construction_rules
+                    .technology_requirements
+                    .insert(building.id.clone(), unlock);
+            }
             let mut predecessor = building.replaces.as_deref();
             for _ in 0..buildings.len() {
                 let Some(previous) = predecessor.and_then(|id| buildings.get(id)) else {
@@ -423,7 +437,7 @@ impl OpeningWorld {
             }
         }
         let advisors = advisors?;
-        assign_opening_military(
+        let technology_military = assign_opening_military(
             &opening_military,
             &tech_tables,
             &country_history.groups,
@@ -435,12 +449,17 @@ impl OpeningWorld {
         economy::load_country_income(
             &mut economy_rules,
             &content,
-            &tech_tables,
             &countries.states,
             &country_presentations,
             &national_ideas,
             &religions.income,
         )?;
+        let technology_groups = tech_tables.group_order().to_vec();
+        let mut technology_rules = tech_tables.into_rules(&content)?;
+        technology_rules.military = technology_military;
+        technology_rules.unit_models = opening_military.unit_models();
+        let mut naval_rules = naval::load(&content, map, &provinces)?;
+        naval_rules.inland_seas.clone_from(&geography.inland_seas);
         let connections = navigation::connections(map, &provinces);
         let mut state = World::with_garrison_monuments(
             countries.states.into_values(),
@@ -452,7 +471,14 @@ impl OpeningWorld {
             monument_garrisons.garrisons,
         )
         .map_err(|error| Error::invalid(content.path(), error.to_string()))?
+        .with_naval_rules(naval_rules)
+        .with_river_edges(geography.river_edges.clone())
         .with_economy_rules(economy_rules)
+        .with_trade_graph(trade::load(&content)?)
+        .with_technology_rules(technology_rules)
+        .with_idea_rules(idea_rules)
+        .with_religion_rules(religions.rules)
+        .with_culture_groups(geography.province_view.cultures.clone())
         .with_construction_rules(construction_rules)
         .with_diplomacy(diplomacy)
         .with_province_regions(map.regions.province_regions())
@@ -488,7 +514,7 @@ impl OpeningWorld {
             religion_icons: religions.icons,
             advisors,
             national_ideas,
-            technology_groups: tech_tables.group_order().to_vec(),
+            technology_groups,
         })
     }
 
@@ -617,6 +643,7 @@ impl OpeningWorld {
                         name: self.modifier_name(&modifier.key),
                         value: modifier.value_text(),
                         benefit: modifier.benefit(),
+                        supported: modifier.supported().is_some(),
                     })
                     .collect()
             })
@@ -917,6 +944,9 @@ fn france_legacy<'a>(
     ))
 }
 
+type MilitaryTechProfile = std::sync::Arc<[Option<augustus_core::CountryMilitary>]>;
+type MilitaryTechProfiles = BTreeMap<String, MilitaryTechProfile>;
+
 fn assign_opening_military(
     military: &combat::OpeningMilitary,
     technologies: &technologies::TechTables,
@@ -924,7 +954,9 @@ fn assign_opening_military(
     historical: &BTreeMap<String, Vec<String>>,
     provinces: &BTreeMap<u32, Province>,
     countries: &mut BTreeMap<String, Country>,
-) -> Result<(), Error> {
+) -> Result<MilitaryTechProfiles, Error> {
+    let mut profiles = BTreeMap::new();
+    let mut cache: BTreeMap<_, MilitaryTechProfile> = BTreeMap::new();
     let landed: BTreeSet<String> = provinces
         .values()
         .filter(|province| province.kind == ProvinceKind::Land)
@@ -955,13 +987,44 @@ fn assign_opening_military(
             .unwrap_or_else(|| technology_group.clone());
         let units = historical.get(tag).map(Vec::as_slice).unwrap_or(&[]);
         let [adm, dip, mil] = technologies.levels(&technology_group)?;
-        let resolved = military.resolve(tag, &technology_group, &unit_group, units, mil)?;
+        let key = (
+            technology_group.clone(),
+            unit_group.clone(),
+            units.to_vec(),
+            mil,
+        );
+        let profile = match cache.entry(key) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let mut levels = vec![None; mil as usize];
+                let mut preferred = units.to_vec();
+                for level in mil..technologies.military_level_count() as u32 {
+                    let resolved =
+                        military.resolve(tag, &technology_group, &unit_group, &preferred, level)?;
+                    // Research updates country-wide values and fills empty unit slots.
+                    // Already selected models continue to be recruited until C02 adds selection.
+                    for kind in augustus_core::UnitKind::ALL {
+                        let name = resolved.unit_name(kind);
+                        if !name.is_empty() && preferred.last().is_none_or(|last| last != name) {
+                            preferred.retain(|unit| unit != name);
+                            preferred.push(name.to_owned());
+                        }
+                    }
+                    levels.push(Some(resolved));
+                }
+                entry.insert(levels.into()).clone()
+            }
+        };
+        let resolved = profile[mil as usize]
+            .clone()
+            .expect("opening military level");
+        profiles.insert(tag.clone(), profile);
         country.adm_tech = Some(adm);
         country.dip_tech = Some(dip);
         country.mil_tech = Some(resolved.level);
         country.military = Some(resolved);
     }
-    Ok(())
+    Ok(profiles)
 }
 
 #[cfg(test)]

@@ -180,7 +180,8 @@ impl World {
                 .buildings
                 .iter()
                 .map(|id| self.buildings[id].tax_modifier)
-                .sum(),
+                .sum::<Money>()
+                + Money::new(self.intolerance_tax(id) + self.culture_tax(id), 3),
             0,
         );
         // Local bonuses add to the national rate. Autonomy independently reduces output.
@@ -214,18 +215,21 @@ impl World {
             .buildings
             .get(building)
             .ok_or(ConstructionError::UnavailableBuilding)?;
-        if !definition.constructible {
-            let &(index, level) = self
-                .construction_rules
-                .upgrades
-                .get(building)
-                .ok_or(ConstructionError::UnavailableBuilding)?;
-            if [country.adm_tech, country.dip_tech, country.mil_tech][index].unwrap_or(0) < level {
-                return Err(ConstructionError::Technology {
-                    branch: index,
-                    level,
-                });
-            }
+        let upgrade = self.construction_rules.upgrades.get(building);
+        if !definition.constructible && upgrade.is_none() {
+            return Err(ConstructionError::UnavailableBuilding);
+        }
+        if let Some(&(index, level)) = self
+            .construction_rules
+            .technology_requirements
+            .get(building)
+            .or(upgrade)
+            && [country.adm_tech, country.dip_tech, country.mil_tech][index].unwrap_or(0) < level
+        {
+            return Err(ConstructionError::Technology {
+                branch: index,
+                level,
+            });
         }
         let completed = self
             .province_after_building(id, building)

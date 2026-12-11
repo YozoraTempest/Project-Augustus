@@ -163,6 +163,7 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        self.collect_technology_modifiers(tag, key, modifiers);
         if let Some(&permille) = self.economy_rules.base_income_modifiers.get(&key) {
             modifiers.push(ModifierEntry {
                 scope: ModifierScope::Global,
@@ -191,6 +192,12 @@ impl World {
     pub fn country_monthly_budget(&self, tag: &str) -> Option<MonthlyBudget> {
         self.country(tag)?;
         let mut budget = self.country_annual_budget(tag).monthly();
+        budget.trade = self
+            .trade_projection()
+            .income
+            .get(tag)
+            .copied()
+            .unwrap_or_default();
         self.add_forecast_tribute(tag, &mut budget, |subject| {
             self.country_annual_budget(subject).monthly().tax
         });
@@ -212,7 +219,13 @@ impl World {
     }
 
     pub(super) fn budget_before_reinforcement(&self, tag: &str) -> (MonthlyBudget, Money) {
-        let annual = self.country_annual_budget(tag);
+        let mut annual = self.country_annual_budget(tag);
+        annual.monthly_trade = self
+            .trade_projection()
+            .income
+            .get(tag)
+            .copied()
+            .unwrap_or_default();
         let mut budget = self.countries[tag].finances.budget_for_settlement(annual);
         self.add_forecast_tribute(tag, &mut budget, |subject| {
             self.countries[subject]
@@ -220,7 +233,8 @@ impl World {
                 .budget_for_settlement(self.country_annual_budget(subject))
                 .tax
         });
-        (budget, annual.tax + annual.production)
+        let income = annual.tax + annual.production + annual.monthly_trade * Money::from(12);
+        (budget, income)
     }
 
     fn add_forecast_tribute(
@@ -298,6 +312,7 @@ impl World {
     }
 
     fn add_army_and_interest(&self, tag: &str, upkeep: CountryArmyCost, budget: &mut AnnualBudget) {
+        budget.naval_maintenance = self.annual_naval_maintenance(tag);
         budget.base_maintenance = upkeep.base_annual;
         budget.excess_maintenance = upkeep.excess_annual;
         budget.loan_interest = self.country_annual_interest(tag);
@@ -374,7 +389,7 @@ impl World {
                     .push(id);
             }
         }
-        for army in self.armies().values() {
+        for army in self.all_armies() {
             if let Some(sources) = inputs.get_mut(army.country.as_str()) {
                 sources.armies.push(army);
             }
@@ -445,7 +460,11 @@ impl World {
 
     /// 读取同一月初快照的省份、军队和贷款，为各国准备全年收支。
     pub(crate) fn prepare_monthly_budgets(&self) -> BTreeMap<String, AnnualBudget> {
-        self.annual_budgets(&self.land_force_limits())
+        let mut budgets = self.annual_budgets(&self.land_force_limits());
+        for (tag, trade) in self.trade_projection().income {
+            budgets.get_mut(&tag).unwrap().monthly_trade = trade;
+        }
+        budgets
     }
 
     /// 根据军力、关系与宗主修正确定缴纳贡金的对象和比例，按附庸标签返回。
@@ -552,8 +571,7 @@ impl World {
         limit: u64,
     ) -> CountryArmyCost {
         let armies = self
-            .armies()
-            .values()
+            .all_armies()
             .filter(|army| army.country == tag && Some(army.id()) != exclude_army);
         self.army_cost_from(tag, limit, armies)
     }
@@ -686,6 +704,9 @@ mod tests {
             cavalry_days: 30,
             infantry_speed: Money::from(1),
             cavalry_speed: Money::from(1),
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::from(1),
             recruitment_full_refund_progress: Money::new(1, 1),
             land_maintenance_factor: Money::from(1),
             monthly_reinforce: Money::ZERO,
@@ -775,6 +796,7 @@ mod tests {
                 exiled: false,
                 retreat_previous: None,
                 retreat_return: None,
+                general: None,
             },
         );
     }
@@ -926,13 +948,14 @@ mod tests {
         let movement = world
             .land_route(
                 "AAA",
-                1,
                 4,
                 Money::ONE,
                 date,
                 RouteRequest {
                     kept: None,
                     exiled: false,
+                    retreating: false,
+                    position: 1.into(),
                     blocked: &blocked,
                 },
             )
@@ -942,14 +965,14 @@ mod tests {
 
         let blocked = [3].into_iter().collect();
         let routes = [
-            (1, Money::ONE),
-            (4, Money::from(2)),
-            (7, Money::ONE),
-            (8, Money::ZERO),
-            (99, Money::ONE),
-            (2, Money::ONE),
-            (4, Money::ONE),
-            (1, Money::ONE),
+            (1.into(), Money::ONE),
+            (4.into(), Money::from(2)),
+            (7.into(), Money::ONE),
+            (8.into(), Money::ZERO),
+            (99.into(), Money::ONE),
+            (2.into(), Money::ONE),
+            (4.into(), Money::ONE),
+            (1.into(), Money::ONE),
         ];
         let run = || world.land_travel_batch("AAA", &routes, &blocked);
         let serial = with_plan(1, Mode::Serial, run);
@@ -1009,7 +1032,7 @@ mod tests {
                     } else {
                         1_281 + n
                     };
-                    (start, Money::from(1 + n % 3))
+                    (start.into(), Money::from(1 + n % 3))
                 })
                 .collect();
             let blocked = Default::default();

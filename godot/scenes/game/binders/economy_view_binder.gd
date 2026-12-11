@@ -41,9 +41,9 @@ const LOAN_SHEET := {
 	"ACTIONS": {"repay": {"aliases": ["pay_button"], "trigger": "click", "command": "repay_loan",
 		"args": {"loan_id": "@loan.loan_id"}, "disabled": {"not": "loan.can_repay"}, "feedback_channel": "economy"}},
 }
-const INCOME := {"monthly_tax": "INCOMETAX", "monthly_production": "INCOMEPROD", "vassal_income": "INCOMEVASSAL"}
+const INCOME := {"monthly_tax": "INCOMETAX", "monthly_production": "INCOMEPROD", "monthly_trade": "INCOMETRADE", "vassal_income": "INCOMEVASSAL"}
 const EXPENSES := {"base_army_maintenance": "BASE_MAINTENANCE", "excess_army_maintenance": "ARMY_MAINTENANCE_OVERFORCE",
-	"army_reinforcement": "MODIFIER_REINFORCE_COST", "fort_maintenance": "EXPENSEFORTM", "loan_interest": "EXPENSEINTEREST", "vassal_fee": "EXPENSEDIPLOMATIC"}
+	"army_reinforcement": "MODIFIER_REINFORCE_COST", "naval_maintenance": "EXPENSEFM", "fort_maintenance": "EXPENSEFORTM", "loan_interest": "EXPENSEINTEREST", "vassal_fee": "EXPENSEDIPLOMATIC"}
 const LOAN_PANEL := "countryeconomyview_repayloan"
 
 var runtime: UiRuntime

@@ -439,15 +439,32 @@ fn treaty_source(world: &OpeningWorld, target: &str, error: &TreatyError) -> Opt
 
 pub(crate) fn command(error: &CommandError) -> String {
     match error {
+        CommandError::Idea(error) => error.to_string(),
+        CommandError::Technology(error) => error.to_string(),
+        CommandError::UnitSelection(error) => error.to_string(),
         CommandError::Construction(error) => construction(error),
+        CommandError::Naval(error) => naval(error),
         CommandError::Recruitment(error) => recruitment(error),
         CommandError::Movement(error) => movement(error),
         CommandError::Organization(error) => organization(error),
         CommandError::War(error) => war(error),
         CommandError::Peace(error) => error.to_string(),
         CommandError::Politics(error) => politics(error),
+        CommandError::Culture(error) => error.to_string(),
+        CommandError::Trade(error) => error.to_string(),
+        CommandError::Conversion(error) => error.to_string(),
         CommandError::Economy(error) => economy(error),
         CommandError::Diplomacy(error) => diplomacy(error),
+        CommandError::Leader(error) => match error {
+            augustus_core::LeaderError::Politics(error) => politics(error),
+            augustus_core::LeaderError::Army => "这支军队不归本国指挥".to_owned(),
+            augustus_core::LeaderError::Unavailable => {
+                "军队须停止行军且不在战斗、撤退、流亡或敌境中".to_owned()
+            }
+            augustus_core::LeaderError::General => "这名将领不属于本国".to_owned(),
+            augustus_core::LeaderError::Assigned => "这名将领已在指挥另一支军队".to_owned(),
+            augustus_core::LeaderError::Limit => "不能再招募将领".to_owned(),
+        },
     }
 }
 
@@ -574,6 +591,37 @@ pub(crate) fn construction(error: &ConstructionError) -> String {
     }
 }
 
+pub(crate) fn naval(error: &augustus_core::NavalError) -> String {
+    use augustus_core::NavalError::*;
+    match error {
+        Country => "请选择有效的国家".to_owned(),
+        Port => "只能在港口建造舰船".to_owned(),
+        Control => "只能在本国拥有并控制的港口造舰".to_owned(),
+        Technology => "当前外交科技尚未解锁这一类舰船".to_owned(),
+        Funds { cost, available } => format!(
+            "需要 {} 金币，国库只有 {}",
+            cost.normalize(),
+            available.normalize()
+        ),
+        Sailors { cost, available } => format!("需要 {cost} 水手，目前只有 {available}"),
+        Fleet => "找不到可指挥的舰队".to_owned(),
+        Route => "没有可用的海路通往该目的地".to_owned(),
+        Army => "找不到符合运输条件的本国陆军".to_owned(),
+        TransportMoving => "舰队须先停航".to_owned(),
+        EmbarkPort => "陆军与舰队必须停在同一本国拥有并控制的港口".to_owned(),
+        Capacity {
+            required,
+            available,
+        } => format!("需要 {required} 个运输位，目前可用 {available} 个"),
+        Landing => "只能从当前海区登陆可进入的相邻海岸，或在当前友港下船".to_owned(),
+        Stationary => "须待舰队停下后，才能合并同一地点的舰队、拆分或改派正在靠港的舰队".to_owned(),
+        Engaged => "舰队正在交战或撤退".to_owned(),
+        Split => "请选择要从舰队中分出的部分舰船".to_owned(),
+        Queue => "该港口已有其他国家的造舰队列".to_owned(),
+        Limit => "造舰或航行命令超出游戏限制".to_owned(),
+    }
+}
+
 pub(crate) fn recruitment(error: &RecruitmentError) -> String {
     match error {
         RecruitmentError::UnknownCountry => "请选择有效的国家".to_owned(),
@@ -611,6 +659,8 @@ fn movement(error: &MovementError) -> String {
         MovementError::InvalidDestination => "目标不是有效的陆地省份".to_owned(),
         MovementError::NoAccess => "军队无法进入目标省份".to_owned(),
         MovementError::NoRoute => "没有通往目标省份的可通行陆路".to_owned(),
+        MovementError::FortZone => "敌方要塞控制区阻断了通往目标省份的路线".to_owned(),
+        MovementError::StraitBlockade => "敌方舰队封锁了海峡".to_owned(),
         MovementError::DateOutOfRange => "行军到达日期超出游戏历法范围".to_owned(),
         MovementError::InBattle => "军队正在交战，不能下达该命令".to_owned(),
         MovementError::Retreating => "军队正在撤退，到达前不能接受命令".to_owned(),

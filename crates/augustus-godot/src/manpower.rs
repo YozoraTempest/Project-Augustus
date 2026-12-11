@@ -10,5 +10,8 @@ pub(crate) fn info(world: &OpeningWorld, tag: &str) -> VarDictionary {
         info.set("capacity", summary.capacity as i64);
         info.set("monthly_recovery", summary.monthly_recovery as i64);
     }
+    let (available, capacity) = world.state().sailors(tag);
+    info.set("sailors", i64::from(available));
+    info.set("sailor_capacity", i64::from(capacity));
     info
 }

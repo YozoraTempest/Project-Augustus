@@ -23,6 +23,8 @@ pub(crate) fn province_info(
     info.set("id", i64::from(id));
     info.set("name", world.province_name(id).as_str());
     info.set("kind", kind_name(province.kind));
+    info.set("port", world.state().port_sea(id).is_some());
+    info.set("ship_orders", world.state().ship_queue(id).len() as i64);
     info.set("colony", &colony_info(world, id));
     info.set(
         "land_orders",
@@ -335,6 +337,7 @@ fn siege_panel(
     let (participants, chance, phase) = state.siege_counter(id, &armies)?;
     let mut infantry = 0_u64;
     let mut cavalry = 0_u64;
+    let mut artillery = 0_u64;
     let mut morale = 0_u64;
     let mut morale_max = 0_u64;
     let mut selectable = PackedInt64Array::new();
@@ -349,18 +352,17 @@ fn siege_panel(
         for regiment in &army.regiments {
             let men = u64::from(regiment.strength);
             match regiment.kind {
-                UnitKind::Infantry => {
-                    infantry += men;
-                    let current = if regiment.morale == UNSET_MORALE {
-                        max
-                    } else {
-                        u64::from(regiment.morale)
-                    };
-                    morale += current * men;
-                    morale_max += max * men;
-                }
+                UnitKind::Infantry => infantry += men,
                 UnitKind::Cavalry => cavalry += men,
+                UnitKind::Artillery => artillery += men,
             }
+            let current = if regiment.morale == UNSET_MORALE {
+                max
+            } else {
+                u64::from(regiment.morale)
+            };
+            morale += current * men;
+            morale_max += max * men;
         }
     }
     let technology = state
@@ -395,14 +397,20 @@ fn siege_panel(
         "required_regiments",
         required.div_ceil(u64::from(REGIMENT_STRENGTH)) as i64,
     );
-    panel.set("enough_men", infantry + cavalry >= required);
+    let men = infantry + cavalry + artillery;
+    panel.set("enough_men", men >= required);
+    panel.set("artillery", artillery as i64);
+    panel.set(
+        "artillery_bonus",
+        state.artillery_bonus_at_siege(id, artillery),
+    );
     panel.set("infantry", infantry as i64);
     panel.set("cavalry", cavalry as i64);
     panel.set("armies", &selectable);
-    if infantry > 0 && morale_max > 0 {
+    if men > 0 && morale_max > 0 {
         panel.set("morale", morale as f64 / morale_max as f64);
-        panel.set("morale_current", morale as f64 / infantry as f64 / 1_000.0);
-        panel.set("morale_max", morale_max as f64 / infantry as f64 / 1_000.0);
+        panel.set("morale_current", morale as f64 / men as f64 / 1_000.0);
+        panel.set("morale_max", morale_max as f64 / men as f64 / 1_000.0);
     }
     text(&mut panel, "result_key", result);
     Some(panel)
@@ -525,7 +533,7 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
                 && !lines.is_empty()
             {
                 let mut rows: Array<VarDictionary> = Array::new();
-                for effect in lines {
+                for effect in lines.iter().filter(|effect| effect.supported) {
                     let mut row = VarDictionary::new();
                     row.set("name", effect.name.as_str());
                     row.set("value", effect.value.as_str());
@@ -535,6 +543,7 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
                 tip.set("effect_rows", &rows);
                 let plain: Vec<_> = lines
                     .iter()
+                    .filter(|effect| effect.supported)
                     .map(|e| format!("{}: {}", e.name, e.value))
                     .collect();
                 tip.set("effects", plain.join("\n").as_str());

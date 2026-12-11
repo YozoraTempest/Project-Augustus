@@ -45,7 +45,7 @@ pub(crate) fn overview(world: &OpeningWorld, player: &str, id: u32) -> VarDictio
     data.set("occupation_milli", score.occupation_milli);
     data.set("battle_milli", score.battle_milli);
 
-    let mut armies = BTreeMap::<&str, [i64; 2]>::new();
+    let mut armies = BTreeMap::<&str, [i64; 3]>::new();
     for army in state.armies().values() {
         if war.side_of(&army.country).is_some() {
             let strength = armies.entry(&army.country).or_default();
@@ -53,6 +53,7 @@ pub(crate) fn overview(world: &OpeningWorld, player: &str, id: u32) -> VarDictio
                 let index = match regiment.kind {
                     UnitKind::Infantry => 0,
                     UnitKind::Cavalry => 1,
+                    UnitKind::Artillery => 2,
                 };
                 strength[index] += i64::from(regiment.strength);
             }
@@ -91,14 +92,15 @@ pub(crate) fn overview(world: &OpeningWorld, player: &str, id: u32) -> VarDictio
                 .filter(|&tag| tag != leader),
         );
         let mut rows: Array<VarDictionary> = Array::new();
-        let mut total = [0; 2];
+        let mut total = [0; 3];
         for tag in tags {
             let name = world.display_name(tag);
             let participant = &participants[tag];
             let joined_on = participant.joined_on.to_string();
-            let [infantry, cavalry] = armies.get(tag).copied().unwrap_or_default();
+            let [infantry, cavalry, artillery] = armies.get(tag).copied().unwrap_or_default();
             total[0] += infantry;
             total[1] += cavalry;
+            total[2] += artillery;
             let mut row = vdict! {
                 "tag" => tag,
                 "name" => name.as_str(),
@@ -106,6 +108,7 @@ pub(crate) fn overview(world: &OpeningWorld, player: &str, id: u32) -> VarDictio
                 "joined_on" => joined_on.as_str(),
                 "infantry" => infantry,
                 "cavalry" => cavalry,
+                "artillery" => artillery,
                 "can_negotiate" => false,
             };
             if let Some(country) = state.country(tag) {
@@ -142,6 +145,7 @@ pub(crate) fn overview(world: &OpeningWorld, player: &str, id: u32) -> VarDictio
             &vdict! {
                 "infantry" => total[0],
                 "cavalry" => total[1],
+                "artillery" => total[2],
                 "known_battle_losses" => known_losses[usize::from(!ours)] as i64,
             },
         );

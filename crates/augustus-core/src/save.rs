@@ -61,6 +61,8 @@ pub struct SavedGame {
     provinces: BTreeMap<u32, Province>,
     military: MilitaryState,
     #[serde(default)]
+    naval: crate::naval::NavalState,
+    #[serde(default)]
     wars: WarState,
     #[serde(default)]
     diplomacy: DiplomacyState,
@@ -95,6 +97,8 @@ pub enum SaveError {
     InvalidConstruction(u32),
     #[error("save military, movement, recruitment, or army identifiers are invalid")]
     InvalidMilitary,
+    #[error("save naval state or routes are invalid")]
+    InvalidNaval,
     #[error("save war state is invalid")]
     InvalidWar,
     #[error("save exploration references unknown countries or inactive provinces")]
@@ -122,6 +126,7 @@ impl SavedGame {
             countries,
             provinces,
             military: world.military().clone(),
+            naval: (*world.naval).clone(),
             wars: world.clone_wars(),
             diplomacy: world.diplomacy().clone(),
             exploration: world.exploration_memory().clone(),
@@ -159,6 +164,7 @@ impl SavedGame {
         // 军队路线校验依赖已恢复的战争关系和通行权。
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_diplomacy(self.diplomacy, self.clock.date)?;
+        world.restore_navy(self.naval, self.clock.date)?;
         world.restore_military(self.military, self.clock.date)?;
         if !(allow_observer && self.player_country.is_empty())
             && world.country(&self.player_country).is_none()
@@ -448,6 +454,7 @@ impl SaveError {
             Self::InvalidClock => "save.invalid_clock",
             Self::InvalidConstruction(_) => "save.invalid_construction",
             Self::InvalidMilitary => "save.invalid_military",
+            Self::InvalidNaval => "save.invalid_naval",
             Self::InvalidWar => "save.invalid_war",
             Self::InvalidExploration => "save.invalid_exploration",
             Self::InvalidWorld(_) => "save.invalid_world",
@@ -482,6 +489,7 @@ pub(crate) mod codec_tests {
                 countries: Vec::new(),
                 provinces: Default::default(),
                 military: MilitaryState::default(),
+                naval: Default::default(),
                 wars: WarState::default(),
                 diplomacy: Default::default(),
                 exploration: Default::default(),
@@ -541,6 +549,9 @@ pub(crate) mod codec_tests {
             cavalry_days: 20,
             infantry_speed: Money::ONE,
             cavalry_speed: Money::ONE,
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::ONE,
             recruitment_full_refund_progress: Money::ONE,
             land_maintenance_factor: Money::new(1, 1),
             monthly_reinforce: Money::ZERO,
@@ -566,9 +577,14 @@ pub(crate) mod codec_tests {
     }
 
     fn content() -> crate::World {
+        content_with_military(None)
+    }
+
+    fn content_with_military(military: Option<crate::CountryMilitary>) -> crate::World {
         use crate::{Country, Development, Province, ProvinceKind, World};
         let mut country = Country::new("AAA");
         country.capital = Some(1);
+        country.military = military;
         country.stability = -2;
         country.monarch_power.adm = 300;
         country.monarch_power.dip = 25;
@@ -604,6 +620,80 @@ pub(crate) mod codec_tests {
 
     fn decode(value: &serde_json::Value) -> SaveEnvelope {
         SaveCodec::decode_json(&serde_json::to_vec(value).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn old_v4_restores_artillery_only_for_matching_unlocked_content() {
+        use crate::{CountryMilitary, Money, RecruitmentError, Simulation, UnitKind};
+        use serde_json::json;
+
+        let mut profile = CountryMilitary::from_shared(&rules().combat);
+        profile.technology_group = "western".into();
+        profile.unit_group = "western".into();
+        profile.level = 7;
+        profile.infantry_unit = "opening_infantry".into();
+        profile.select_unit(UnitKind::Artillery, "houfnice", profile.infantry.clone());
+        let world = content_with_military(Some(profile.clone()));
+        let date = envelope().opening_date;
+        let mut save = capture(&world, &Simulation::new(date));
+        save.game.countries[0].finances.refund(Money::from(100));
+        let mut old = serde_json::to_value(save).unwrap();
+        let military = old["game"]["countries"][0]["military"]
+            .as_object_mut()
+            .unwrap();
+        military.remove("artillery");
+        military.remove("artillery_unit");
+        military.insert("infantry_unit".into(), json!("saved_infantry"));
+
+        let restored = decode(&old).game.restore(&world).unwrap().world;
+        let military = restored.country_military("AAA").unwrap();
+        assert_eq!(military.level, 7);
+        assert_eq!(military.infantry_unit, "saved_infantry");
+        assert!(
+            restored
+                .quote_recruitment("AAA", 1, UnitKind::Artillery, date)
+                .is_ok()
+        );
+        assert_eq!(military.artillery_unit, "houfnice");
+        assert_eq!(military.artillery, profile.artillery);
+        assert!(restored.armies().is_empty());
+
+        for (field, value) in [
+            ("level", json!(6)),
+            ("technology_group", json!("eastern")),
+            ("unit_group", json!("eastern")),
+        ] {
+            let mut mismatched = old.clone();
+            mismatched["game"]["countries"][0]["military"][field] = value.clone();
+            let restored = decode(&mismatched).game.restore(&world).unwrap().world;
+            assert!(matches!(
+                restored.quote_recruitment("AAA", 1, UnitKind::Artillery, date),
+                Err(RecruitmentError::NoUnit { .. })
+            ));
+            let round_trip =
+                serde_json::to_value(capture(&restored, &Simulation::new(date))).unwrap();
+            assert_eq!(round_trip["game"]["countries"][0]["military"][field], value);
+        }
+
+        let mut selected = old.clone();
+        let military = &mut selected["game"]["countries"][0]["military"];
+        military["artillery_unit"] = json!("saved_artillery");
+        let mut saved_gun = profile.artillery.clone().unwrap();
+        saved_gun.offensive_fire += 1;
+        military["artillery"] = json!(saved_gun);
+        let restored = decode(&selected).game.restore(&world).unwrap().world;
+        let military = restored.country_military("AAA").unwrap();
+        assert_eq!(military.artillery_unit, "saved_artillery");
+        assert_eq!(military.artillery.as_ref(), Some(&saved_gun));
+
+        profile.artillery = None;
+        profile.artillery_unit.clear();
+        let locked = content_with_military(Some(profile));
+        let restored = decode(&old).game.restore(&locked).unwrap().world;
+        assert!(matches!(
+            restored.quote_recruitment("AAA", 1, UnitKind::Artillery, date),
+            Err(RecruitmentError::NoUnit { .. })
+        ));
     }
 
     #[test]

@@ -17,6 +17,22 @@ pub enum MonarchPowerKind {
     Mil,
 }
 
+impl MonarchPowerKind {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Adm => "adm",
+            Self::Dip => "dip",
+            Self::Mil => "mil",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        crate::TECHNOLOGY_BRANCHES
+            .into_iter()
+            .find(|kind| kind.id() == id)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonarchPowerPool {
     pub adm: u32,

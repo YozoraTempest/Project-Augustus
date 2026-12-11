@@ -1,8 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::lockstep::{FrameError, StateFingerprint};
+use crate::{
+    Idea, IdeaEffect, ModifierKey,
+    lockstep::{FrameError, StateFingerprint},
+};
 
 use super::World;
+
+// Modifier accumulation is independent of declaration order. Only the resolved
+// key and amount matter here, not the spelling used for UI localization.
+fn idea_effects(effects: &[IdeaEffect]) -> Vec<(ModifierKey, i64)> {
+    let mut effective: Vec<_> = effects
+        .iter()
+        .map(|effect| (effect.key, effect.permille))
+        .collect();
+    effective.sort_unstable();
+    effective
+}
+
+fn ordered_ideas(ideas: &[Idea]) -> impl serde::Serialize + '_ {
+    ideas
+        .iter()
+        .map(|idea| (&idea.id, idea_effects(&idea.effects)))
+        .collect::<Vec<_>>()
+}
 
 impl World {
     pub(crate) fn fingerprint_state(
@@ -12,6 +33,7 @@ impl World {
         target.entries("countries", self.country_entries())?;
         target.entries("provinces", self.province_entries())?;
         target.field("military", &self.military)?;
+        target.field("naval", &self.naval)?;
         target.field("wars", &self.war_state)?;
         target.field("diplomacy", &self.diplomacy)?;
         target.entries("exploration", self.exploration_memory())?;
@@ -26,15 +48,69 @@ impl World {
             "construction_rules",
             (&self.construction_rules, &self.buildings),
         )?;
+        target.field("naval_rules", &self.naval_rules)?;
         target.field("military_rules", &self.military_rules)?;
         target.field("politics_rules", &self.politics_rules)?;
+        target.field("religion_rules", &self.religion_rules)?;
+        target.field("culture_groups", &self.culture_groups)?;
+        target.field("trade_graph", &self.trade_graph)?;
         target.field("economy_rules", &self.economy_rules)?;
-        target.field("navigation", (&self.active_provinces, &self.land_routes))?;
+        let tech = &self.technology_rules;
+        target.field(
+            "technology",
+            (
+                tech.base_cost,
+                tech.ahead_per_year,
+                tech.time_cost,
+                &tech.levels,
+            ),
+        )?;
+        target.field("unit_models", &tech.unit_models)?;
+        let ideas = &self.idea_rules;
+        target.field("idea_cost", ideas.cost)?;
+        target.entries(
+            "idea_groups",
+            ideas.groups.iter().map(|(id, group)| {
+                (
+                    id,
+                    group.branch,
+                    ordered_ideas(&group.ideas),
+                    idea_effects(&group.bonus.effects),
+                )
+            }),
+        )?;
+        target.entries(
+            "national_ideas",
+            ideas.national.iter().map(|(tag, pack)| {
+                (
+                    tag,
+                    &pack.id,
+                    idea_effects(&pack.traditions),
+                    ordered_ideas(&pack.ideas),
+                    idea_effects(&pack.ambition.effects),
+                )
+            }),
+        )?;
+        target.entries(
+            "technology_military",
+            tech.military
+                .iter()
+                .map(|(tag, levels)| (tag, levels.as_ref())),
+        )?;
+        target.field(
+            "navigation",
+            (&self.active_provinces, &self.land_routes, &self.river_edges),
+        )?;
         target.entries(
             "province_terrain",
             self.active_provinces.iter().map(|id| {
                 let province = &self.provinces[id];
-                (id, province.terrain_supply, province.terrain_building_slots)
+                (
+                    id,
+                    province.terrain_supply,
+                    province.terrain_building_slots,
+                    province.terrain_defence,
+                )
             }),
         )?;
         target.field("regions", &self.province_regions)?;

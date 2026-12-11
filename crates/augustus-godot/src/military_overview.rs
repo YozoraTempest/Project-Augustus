@@ -129,3 +129,43 @@ pub(crate) fn info(world: &OpeningWorld, country: &str, date: GameDate) -> VarDi
     info.set("recruitments", &recruitments);
     info
 }
+
+/// The country panel reads committed military state and the same content used by SelectLandUnit.
+pub(crate) fn land_models(world: &OpeningWorld, tag: &str) -> VarDictionary {
+    let state = world.state();
+    let Some(military) = state.country_military(tag) else {
+        return VarDictionary::new();
+    };
+    let mut kinds = VarDictionary::new();
+    for kind in augustus_core::UnitKind::ALL {
+        let mut candidates = Array::<VarDictionary>::new();
+        for model in state.unit_models(tag, kind) {
+            let unit = &model.combat;
+            candidates.push(&godot::builtin::vdict! {
+                "id" => model.name.as_str(), "level" => i64::from(model.level),
+                "fire_offensive" => i64::from(unit.offensive_fire),
+                "fire_defensive" => i64::from(unit.defensive_fire),
+                "shock_offensive" => i64::from(unit.offensive_shock),
+                "shock_defensive" => i64::from(unit.defensive_shock),
+                "morale_offensive" => i64::from(unit.offensive_morale),
+                "morale_defensive" => i64::from(unit.defensive_morale),
+            });
+        }
+        let mut entry = godot::builtin::vdict! {
+            "selected" => military.unit_name(kind), "candidates" => &candidates,
+        };
+        if let Some(unit) = military.unit(kind) {
+            money(&mut entry, "cost", Some(state.military_rules().cost(kind)));
+            money(&mut entry, "fire", Some(unit.fire_damage));
+            money(&mut entry, "shock", Some(unit.shock_damage));
+        }
+        kinds.set(kind.id(), &entry);
+    }
+    godot::builtin::vdict! {
+        "kinds" => &kinds,
+        "level" => i64::from(military.level),
+        "morale" => military.max_morale.to_string(),
+        "tactics" => military.tactics.to_string(),
+        "width" => i64::from(military.width),
+    }
+}

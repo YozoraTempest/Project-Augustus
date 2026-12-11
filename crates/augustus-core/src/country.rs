@@ -12,6 +12,8 @@ pub struct Country {
     // 标识不可在创建后修改，保持 World 索引与省份归属引用一致。
     tag: String,
     pub capital: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub merchants: std::collections::BTreeMap<String, crate::MerchantAssignment>,
     #[serde(default)]
     pub accepted_cultures: std::collections::BTreeSet<String>,
     pub primary_culture: Option<String>,
@@ -35,6 +37,8 @@ pub struct Country {
     /// 开局君主的配偶。
     #[serde(default)]
     pub consort: Option<CourtPerson>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) idea_groups: Vec<crate::IdeaGroupProgress>,
     pub finances: CountryFinances,
     #[serde(default)]
     pub monarch_power: MonarchPowerPool,
@@ -59,6 +63,7 @@ impl Country {
         Self {
             tag: tag.into(),
             capital: None,
+            merchants: Default::default(),
             accepted_cultures: Default::default(),
             primary_culture: None,
             religion: None,
@@ -69,6 +74,7 @@ impl Country {
             monarch: None,
             heir: None,
             consort: None,
+            idea_groups: Vec::new(),
             finances: CountryFinances::default(),
             monarch_power: MonarchPowerPool::default(),
             stability: 0,
@@ -77,6 +83,10 @@ impl Country {
             manpower: None,
             military: None,
         }
+    }
+
+    pub fn idea_groups(&self) -> &[crate::IdeaGroupProgress] {
+        &self.idea_groups
     }
 
     pub fn tag(&self) -> &str {

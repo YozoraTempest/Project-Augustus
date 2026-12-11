@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+signal fleet_requested(id: int)
 signal close_requested
 signal focus_requested(army_id: int)
 signal unit_selected(id: int)
@@ -64,6 +65,9 @@ var _header_art: Control
 var _card_art: Control
 var _hud_scale := 1.0
 var _retreat: TextureButton
+var _leader_panel: Control
+var _leader_options: Dictionary
+var _leader_pending := false
 
 
 func _init() -> void:
@@ -112,8 +116,20 @@ func _mount(directory: String, main: Dictionary, card: Dictionary, sub: Dictiona
 	var document := main.duplicate()
 	document.coordinate_space = "baseline_1080"
 	document.roots = [panel, header]
+	if sub.templates.has_all(["leader_selection_panel", "leader_entry"]):
+		var leaders: Dictionary = sub.templates.leader_selection_panel.duplicate(true)
+		var leader_row: Dictionary = sub.templates.leader_entry.duplicate(true)
+		leaders.children = leaders.children.filter(func(child: Dictionary) -> bool:
+			return child.name in ["regiment_bg", "leaderlist", "recruit_general", "back_button", "noleader_button",
+				"fire_icon", "shock_icon", "maneuver_icon", "siege_icon"])
+		leader_row.children = leader_row.children.filter(func(child: Dictionary) -> bool:
+			return child.name in ["leader_entry_button", "leader_name", "leader_fire", "leader_shock", "leader_maneuever", "leader_siege"])
+		document.roots.append(leaders)
+		document.templates = {"leader_entry": leader_row}
+	else:
+		document.templates = {}
 	card_spec.children = [summary]
-	document.templates = {"subunit_entry": row, "army_preview": card_spec}
+	document.templates.merge({"subunit_entry": row, "army_preview": card_spec})
 	GameSession.ui_font_cache.use_directory(directory)
 	_ui = UiRuntime.new()
 	_ui.responsive = true
@@ -127,7 +143,7 @@ func _mount(directory: String, main: Dictionary, card: Dictionary, sub: Dictiona
 	_ui.move_child(_card_host, 1)
 	_card = ARMY_ROWS.mount_template(_ui, "army_preview", _card_host)
 	_card_step = _card.size.y
-	_details_art = _view.get_control("regiment_bg")
+	_details_art = _view.get_control_in(_view.get_control("single_unitpanel"), "regiment_bg")
 	_header_art = _view.get_control("multiselect_bg")
 	_card_art = _view.get_control_in(_card, "unitpanel_bg_pc")
 	for art in [_details_art, _header_art, _card_art]:
@@ -148,7 +164,21 @@ func _mount(directory: String, main: Dictionary, card: Dictionary, sub: Dictiona
 	_header = _view.get_control("multi_unitpanel")
 	for panel_root in [_details, _header, _card_host]:
 		panel_root.hide()
+	_leader_panel = _view.get_control("leader_selection_panel")
+	if _leader_panel != null:
+		_leader_panel.hide()
+		var background := _view.get_control_in(_leader_panel, "regiment_bg")
+		if background != null:
+			background.mouse_filter = Control.MOUSE_FILTER_STOP
+		_bind_leader_button("back_button", _leader_panel.hide)
+		_bind_leader_button("recruit_general", func(): _leader_command("recruit_general", {}))
+		_bind_leader_button("noleader_button", func(): _leader_command("assign_general", {"army_id": _army_id}))
+		var leader_list := _view.get_control_in(_leader_panel, "leaderlist") as ScrollContainer
+		if leader_list != null:
+			ARMY_ROWS.fit_clip(leader_list, _ui.top_level_template("leader_entry"))
 	_bind_controls()
+	var embark := _view.get_control_in(_card, "attach_to_transport_button") as BaseButton
+	if embark != null: embark.pressed.connect(func(): _embark(_army_id))
 	_morale = _add_morale(_card)
 	_retreat = TextureButton.new()
 	_retreat.texture_normal = _ui.font_cache.texture_for("GFX_unitpanel_retreat")
@@ -169,6 +199,8 @@ func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> vo
 	if _ui == null:
 		return
 	var army := GameSession.backend.get_army_info(id) if id > 0 else {}
+	if _leader_panel != null and (id != _army_id or not army.get("can_command", false)):
+		_leader_panel.hide()
 	if not army.get("can_command", false):
 		_dismiss_reorganization()
 		_army_id = 0
@@ -204,6 +236,11 @@ func present(id: int, selected_ids: PackedInt64Array = PackedInt64Array()) -> vo
 	if multiple:
 		_can_reorganize = _can_reorganize and _selected.size() == 2
 	_set_panel_mode(multiple)
+	if _leader_panel != null and _leader_panel.visible:
+		if multiple or _reorg.visible:
+			_leader_panel.hide()
+		else:
+			_refresh_leaders()
 	if multiple:
 		_present_selection(armies)
 	else:
@@ -284,6 +321,8 @@ func _bind_controls() -> void:
 		"disbandbutton": ["DISBAND_UNIT", func(): disband_requested.emit(_army_id)],
 	}
 	var unavailable := ACTIONS.duplicate()
+	if _leader_panel != null:
+		commands["leader_button"] = ["ASSIGN_LEADER", _toggle_leaders]
 	unavailable.merge({"leader_button": "指派将领", "detach_siege_button": "分离围城兵团",
 		"attach_to_transport_button": "搭乘运输船", "conform_to_template_button": "套用军队模板"})
 	for index in range(1, 4):
@@ -306,6 +345,67 @@ func _bind_controls() -> void:
 		_view.set_text(name, "—")
 
 
+func _bind_leader_button(name: String, action: Callable) -> void:
+	var button := _view.get_control_in(_leader_panel, name) as Button
+	if button != null:
+		button.pressed.connect(action)
+
+
+func _toggle_leaders() -> void:
+	if _army_id == 0 or _selected.size() != 1 or _reorg.visible:
+		return
+	if _leader_panel.visible:
+		_leader_panel.hide()
+	else:
+		_leader_options = {}
+		_refresh_leaders()
+		_leader_panel.show()
+
+
+func _refresh_leaders() -> void:
+	var options := GameSession.backend.get_general_options(_army_id)
+	if options == _leader_options:
+		return
+	_leader_options = options
+	var recruit := _view.get_control_in(_leader_panel, "recruit_general") as Button
+	if recruit != null:
+		recruit.disabled = not options.get("can_recruit", false)
+		recruit.tooltip_text = options.get("recruit_reason", "") if recruit.disabled else "招募将领 · %d 军事点数" % options.recruit_cost
+	var unassign := _view.get_control_in(_leader_panel, "noleader_button") as Button
+	if unassign != null:
+		unassign.disabled = not options.get("may_unassign", false)
+	var list := _view.get_control_in(_leader_panel, "leaderlist") as ScrollContainer
+	if list == null:
+		return
+	_view.bind_keyed_list("leaderlist", "leader_entry", options.get("generals", []), "id", _bind_leader_row)
+
+
+func _bind_leader_row(row: Control, entry: Dictionary) -> void:
+	var list := _view.get_control_in(_leader_panel, "leaderlist") as ScrollContainer
+	row.position.x = float(list.get_meta("army_row_inset", 0.0))
+	_view.set_text_in_any(row, ["leader_name"], entry.name)
+	var button := _view.get_control_in(row, "leader_entry_button") as Button
+	if button == null:
+		return
+	button.tooltip_text = "火力 %d · 冲击 %d · 机动 %d · 围城 %d" % [entry.fire, entry.shock, entry.maneuver, entry.siege]
+	button.disabled = not entry.may_assign
+	if not button.has_meta("general_id"):
+		button.pressed.connect(func(): _leader_command("assign_general", {"army_id": _army_id, "general_id": button.get_meta("general_id")}))
+	button.set_meta("general_id", entry.id)
+
+
+func _leader_command(kind: String, args: Dictionary) -> void:
+	if _leader_pending:
+		return
+	_leader_pending = true
+	var id := _army_id
+	var result := await GameSession.dispatch_command(kind, args)
+	_leader_pending = false
+	if id == _army_id and _leader_panel.visible:
+		_refresh_leaders()
+		show_error(result.message)
+
+
 func _present_selection(armies: Dictionary) -> void:
 	var host := _selection_list.get_node("Items")
 	for id: int in _selection_cards.keys():
@@ -323,6 +423,7 @@ func _present_selection(armies: Dictionary) -> void:
 		var entry: Control = _selection_cards[id]
 		host.move_child(entry.get_parent(), index)
 		_paint_card(entry, army, entry.get_meta("morale"))
+		_present_embark(entry, id)
 		var split := GameSession.backend.get_army_organization_info(id)
 		var reason := _stationary_reason(army)
 		_set_button(_view.get_control_in(entry, "newunitbutton02"), split.get("can_split", false),
@@ -354,6 +455,8 @@ func _make_selection_card(id: int) -> Control:
 				button.pressed.connect(_split_selection_army.bind(id))
 			"disbandbutton":
 				button.pressed.connect(func(): disband_requested.emit(id))
+			"attach_to_transport_button":
+				button.pressed.connect(_embark.bind(id))
 			_:
 				_set_button(button, false, "未开放")
 	for name in ["loot_capability", "siege_capability"]:
@@ -370,6 +473,7 @@ func _on_card_input(event: InputEvent, id: int, button: MouseButton) -> void:
 
 func _present_summary(army: Dictionary) -> void:
 	_paint_card(_card, army, _morale)
+	_present_embark(_card, _army_id)
 	for index in range(1, 4):
 		var total := 0
 		var count := 0
@@ -384,6 +488,27 @@ func _present_summary(army: Dictionary) -> void:
 	_retreat.visible = _retreat.texture_normal != null and army.get("in_battle", false)
 	GameSession.ui_tooltip_manager.set_text_tooltip(_retreat, str(army.get("retreat_tooltip", "")),
 		str(army.get("retreat_delayed_tooltip", "")))
+
+
+func _present_embark(card: Control, army: int) -> void:
+	var offer := GameSession.backend.get_embark_offer(army)
+	var button := _view.get_control_in(card, "attach_to_transport_button") as BaseButton
+	if button == null: return
+	var fleet: int = offer.get("fleet", 0)
+	var title := "登上舰队 %d · %d/%d 团" % [fleet, offer.get("loaded", 0), offer.get("capacity", 0)] if fleet > 0 else "搭乘运输船"
+	_set_button(button, fleet > 0, title, offer.get("reason", ""))
+
+
+func _embark(army: int) -> void:
+	if _reorg.visible: return
+	var offer := GameSession.backend.get_embark_offer(army)
+	var fleet: int = offer.get("fleet", 0)
+	if fleet == 0:
+		command_failed.emit(offer.get("reason", "无法装船"))
+		return
+	var receipt := await GameSession.dispatch_command("embark_army", {"army_id": army, "fleet_id": fleet})
+	if receipt.ok: fleet_requested.emit(fleet)
+	else: command_failed.emit(receipt.message)
 
 
 func _paint_card(card: Control, army: Dictionary, morale: Array[TextureProgressBar]) -> void:
@@ -408,7 +533,10 @@ func _paint_card(card: Control, army: Dictionary, morale: Array[TextureProgressB
 		var label := _view.get_control_in(card, item[0])
 		label.mouse_filter = Control.MOUSE_FILTER_PASS
 		label.tooltip_text = item[2]
-	_view.set_text_in_any(card, ["unitleader"], GameSession.assets.localise_eu4("NO_LEADER"))
+	_view.set_text_in_any(card, ["unitleader"], army.get("general_name", GameSession.assets.localise_eu4("NO_LEADER")))
+	var glow := _view.get_control_in(card, "no_leader_glow_button")
+	if glow != null:
+		glow.visible = not army.has("general_name")
 	var attrition := _view.get_control_in(card, "unitattrition") as RichTextLabel
 	attrition.add_theme_color_override("default_color", Color.PALE_GREEN if supply != null and supply.loss == 0 else Color.WHITE)
 	_view.get_control_in(card, "unit_exile_icon").visible = army.get("exiled", false)
@@ -550,6 +678,8 @@ func _select_left() -> void:
 func _toggle_reorganization() -> void:
 	if close_reorganization() or not _can_reorganize:
 		return
+	if _leader_panel != null:
+		_leader_panel.hide()
 	_reorg_target_id = _selected[1] if _selected.size() == 2 else 0
 	_reorg_target = GameSession.backend.get_army_info(_reorg_target_id) if _reorg_target_id > 0 else {}
 	show_error("")
@@ -605,10 +735,14 @@ static func _axis_fit(space: Vector2, extent: Vector2) -> float:
 
 
 func _fit_army(viewport: Vector2, factor: float) -> void:
-	for list in [_list, _selection_list]:
+	var lists := [_list, _selection_list]
+	var leader_list := _view.get_control_in(_leader_panel, "leaderlist") as ScrollContainer
+	if leader_list != null:
+		lists.append(leader_list)
+	for list in lists:
 		ARMY_ROWS.place_list(list, false)
 	_ui.fit_window(viewport, factor)
-	for list in [_list, _selection_list]:
+	for list in lists:
 		ARMY_ROWS.place_list(list, true)
 	# 摘要是独立模板：用多选列表起点落位，单选时与详情栏对齐。
 	var origin := _header.position - WINDOW_MOTION.current_offset(_header) + ARMY_ROWS.row_origin(_selection_list)
@@ -656,6 +790,7 @@ func _dismiss_reorganization() -> void:
 	select_button.tooltip_text = _loc("GOTO")
 	_set_action("select_army_button", true)
 	_set_action("remove_unit_from_selection_button", true)
+	if _selected.size() == 1: _present_embark(_card, _army_id)
 
 
 func _present_draft() -> void:
@@ -667,6 +802,8 @@ func _present_draft() -> void:
 	for side in 2:
 		var draft: Dictionary = _reorg.summaries[side]
 		var card := _card if side == 0 else _right_card
+		var embark := _view.get_control_in(card, "attach_to_transport_button") as BaseButton
+		if embark != null: _set_button(embark, false, "搭乘运输船", "请先结束编组")
 		var morale := _morale if side == 0 else _right_morale
 		var empty: bool = draft.count == 0
 		var army := _reorg_target if side == 1 and not _reorg_target.is_empty() else _army

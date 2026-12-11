@@ -101,3 +101,14 @@ jobs:
       - name: Godot headless smoke test
         run: |
           "$GODOT_COMMAND" --headless --path godot --script res://tests/headless_smoke.gd
+      - name: Godot naval headless test
+        run: |
+          "$GODOT_COMMAND" --headless --path godot --script res://tests/m2b_naval_headless.gd
+
+      - name: Godot religion headless test
+        run: |
+          "$GODOT_COMMAND" --headless --path godot --script res://tests/m2c_religion_headless.gd
+
+      - name: Godot trade headless test
+        run: |
+          "$GODOT_COMMAND" --headless --path godot --script res://tests/m2c_trade_headless.gd

@@ -33,7 +33,41 @@ thread_local! {
 pub(crate) struct RouteRequest<'a> {
     pub kept: Option<&'a ArmyMovement>,
     pub exiled: bool,
+    pub retreating: bool,
+    pub position: LandPosition,
     pub blocked: &'a BTreeSet<u32>,
+}
+
+/// Army position plus the approach and return point of the current fort incursion.
+#[derive(Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct LandPosition {
+    pub province: u32,
+    previous: Option<u32>,
+    return_to: Option<u32>,
+}
+
+impl From<u32> for LandPosition {
+    fn from(province: u32) -> Self {
+        Self {
+            province,
+            previous: None,
+            return_to: None,
+        }
+    }
+}
+
+impl From<&Army> for LandPosition {
+    fn from(army: &Army) -> Self {
+        Self {
+            province: army.province,
+            previous: army.retreat_previous.or_else(|| {
+                let route = army.movement.as_ref()?;
+                let previous_leg = route.leg_index().checked_sub(1)?;
+                Some(route.legs()[previous_leg].from)
+            }),
+            return_to: army.retreat_return,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -43,15 +77,15 @@ enum Transit {
     Exiled,
 }
 
-type LandPredecessors = HashMap<u32, (u64, u32)>;
+type LandPredecessors<S> = HashMap<S, (u64, S)>;
 
 /// 在正边价图中查找最近的目标；同总价按省份编号出队，同价路径保留编号较小的前驱。
 /// 返回目标及起点到目标所需的前驱表；找不到目标时返回 `None`。
-fn find_land_goal<I: IntoIterator<Item = (u32, u64)>>(
-    from: u32,
-    edges: impl Fn(u32) -> I,
-    goal: impl Fn(u32) -> bool,
-) -> Option<(u32, LandPredecessors)> {
+fn find_land_goal<S: Copy + Ord + std::hash::Hash, I: IntoIterator<Item = (S, u64)>>(
+    from: S,
+    edges: impl Fn(S) -> I,
+    goal: impl Fn(S) -> bool,
+) -> Option<(S, LandPredecessors<S>)> {
     let mut best = HashMap::from([(from, (0, from))]);
     let mut queue = BinaryHeap::from([Reverse((0, from))]);
     while let Some(Reverse((cost, id))) = queue.pop() {
@@ -63,7 +97,7 @@ fn find_land_goal<I: IntoIterator<Item = (u32, u64)>>(
         }
         for (next, distance) in edges(id) {
             let candidate = (cost + distance, id);
-            let current = best.entry(next).or_insert((u64::MAX, u32::MAX));
+            let current = best.entry(next).or_insert((u64::MAX, id));
             if candidate < *current {
                 if candidate.0 < current.0 {
                     queue.push(Reverse((candidate.0, next)));
@@ -76,6 +110,124 @@ fn find_land_goal<I: IntoIterator<Item = (u32, u64)>>(
 }
 
 impl World {
+    // The capital's inherent siege level is not a fort building and projects no zone.
+    fn hostile_fort(&self, country: &str, id: u32) -> bool {
+        let province = &self.provinces[&id];
+        !province.fort_mothballed
+            && self.building_fort_levels(id) > 0
+            && province
+                .controller
+                .as_deref()
+                .is_some_and(|controller| self.at_war(country, controller))
+    }
+
+    fn zone_forts<'a>(&'a self, country: &'a str, province: u32) -> impl Iterator<Item = u32> + 'a {
+        let controller = self.provinces[&province].controller.as_deref();
+        let hostile = controller.is_some_and(|controller| self.at_war(country, controller));
+        hostile
+            .then(|| self.land_neighbors(province))
+            .flatten()
+            .into_iter()
+            .flat_map(BTreeMap::keys)
+            .copied()
+            .filter(move |&id| {
+                self.strait_sea(province, id).is_none()
+                    && self.provinces[&id].controller.as_deref() == controller
+                    && self.hostile_fort(country, id)
+            })
+    }
+
+    fn in_hostile_zone(&self, country: &str, province: u32) -> bool {
+        self.hostile_fort(country, province) || self.zone_forts(country, province).next().is_some()
+    }
+
+    /// The same edge rule is used for a planned path and for a crossing on arrival day.
+    fn fort_step(
+        &self,
+        country: &str,
+        at: LandPosition,
+        to: u32,
+        bypass: bool,
+    ) -> Option<LandPosition> {
+        let from = at.province;
+        if bypass {
+            return Some(to.into());
+        }
+        let on_fort = self.hostile_fort(country, from);
+        let in_zone = on_fort || self.zone_forts(country, from).next().is_some();
+        let back = at.return_to.or(at.previous);
+        // Older v4 saves can have an army inside a zone but no entry history.
+        // Permit adjacent friendly-controlled ground, not an invented hostile return point.
+        let safe_legacy_exit = back.is_none()
+            && self.provinces[&to]
+                .controller
+                .as_deref()
+                .is_some_and(|controller| {
+                    !self.at_war(country, controller) && self.same_war_side(country, controller)
+                });
+        if in_zone
+            && !safe_legacy_exit
+            && !(if on_fort {
+                at.previous == Some(to)
+            } else {
+                back == Some(to) || self.zone_forts(country, from).any(|fort| fort == to)
+            })
+        {
+            return None;
+        }
+        Some(LandPosition {
+            province: to,
+            previous: Some(from),
+            return_to: self
+                .in_hostile_zone(country, to)
+                .then_some(if in_zone { back } else { Some(from) })
+                .flatten(),
+        })
+    }
+
+    fn land_step(
+        &self,
+        country: &str,
+        at: LandPosition,
+        to: u32,
+        bypass_fort: bool,
+    ) -> Result<LandPosition, MovementError> {
+        if self.strait_blockaded(country, at.province, to) {
+            return Err(MovementError::StraitBlockade);
+        }
+        self.fort_step(country, at, to, bypass_fort)
+            .ok_or(MovementError::FortZone)
+    }
+
+    fn route_step(
+        &self,
+        country: &str,
+        at: LandPosition,
+        to: u32,
+        bypass: bool,
+        ignore_blockade: bool,
+    ) -> Option<LandPosition> {
+        if !ignore_blockade && self.strait_blockaded(country, at.province, to) {
+            return None;
+        }
+        self.fort_step(country, at, to, bypass).map(|next| {
+            // Free provinces have identical onward options regardless of approach.
+            if next.return_to.is_none() && (bypass || !self.in_hostile_zone(country, to)) {
+                to.into()
+            } else {
+                next
+            }
+        })
+    }
+    pub fn with_river_edges(mut self, edges: BTreeSet<(u32, u32)>) -> Self {
+        self.river_edges = edges.into();
+        self
+    }
+
+    pub fn crosses_river(&self, from: u32, to: u32) -> bool {
+        self.river_edges.contains(&(from.min(to), from.max(to)))
+    }
+
     pub fn land_neighbors(&self, province: u32) -> Option<&BTreeMap<u32, u32>> {
         self.land_routes.get(&province)
     }
@@ -112,28 +264,44 @@ impl World {
             return Err(MovementError::SameProvince);
         }
         // 改道从当前路段的终点开始，原路段的出发与抵达日期保持不变。
-        let (from, started_on) = army
+        let position = self.command_route_start(army)?;
+        let started_on = army
             .movement
             .as_ref()
-            .map_or((army.province, date), |movement| {
-                let current = movement.current_leg();
-                (current.to, current.arrives_on)
-            });
+            .map_or(date, |movement| movement.current_leg().arrives_on);
         // 先计算完整报价，失败时不改变已经下达的命令。
         // 整支军队使用当前最慢兵种的速度；途中不会更换兵种。
         let speed = army.march_speed(&self.military_rules);
         self.land_route(
             country,
-            from,
             destination,
             speed,
             started_on,
             RouteRequest {
                 kept: army.movement.as_ref(),
                 exiled: army.exiled,
+                retreating: false,
+                position,
                 blocked,
             },
         )
+    }
+
+    pub(super) fn command_route_start(&self, army: &Army) -> Result<LandPosition, MovementError> {
+        let at = LandPosition::from(army);
+        if let Some(movement) = &army.movement {
+            let to = movement.current_leg().to;
+            if !self.may_transit(
+                &army.country,
+                to,
+                self.land_transit(&army.country, army.exiled),
+            ) {
+                return Err(MovementError::NoAccess);
+            }
+            self.land_step(&army.country, at, to, army.exiled || army.retreating)
+        } else {
+            Ok(at)
+        }
     }
 
     /// 计算可进入陆地上的路线。不检查交战或撤退，撤退命令由此绕过玩家指令限制。
@@ -141,7 +309,6 @@ impl World {
     pub(crate) fn land_route(
         &self,
         country: &str,
-        from: u32,
         destination: u32,
         speed: Money,
         mut started_on: GameDate,
@@ -162,26 +329,41 @@ impl World {
         } else if !self.may_transit(country, destination, transit) {
             return Err(MovementError::NoAccess);
         }
-        let (target, predecessors) = find_land_goal(
-            from,
-            |id| {
-                self.land_neighbors(id)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(next, _)| {
-                        !request.blocked.contains(*next)
-                            && self.may_transit(country, **next, transit)
-                    })
-                    .map(|(&next, &distance)| {
-                        (next, u64::from(MilitaryRules::travel_days(distance, speed)))
-                    })
-            },
-            |id| id == destination,
-        )
-        .ok_or(MovementError::NoRoute)?;
-        let mut path = vec![target];
-        while *path.last().unwrap() != from {
-            path.push(predecessors[path.last().unwrap()].1);
+        let search = |bypass, ignore_blockade| {
+            find_land_goal(
+                request.position,
+                |at| {
+                    self.land_neighbors(at.province)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(next, _)| {
+                            !request.blocked.contains(*next)
+                                && self.may_transit(country, **next, transit)
+                        })
+                        .filter_map(move |(&next, &distance)| {
+                            self.route_step(country, at, next, bypass, ignore_blockade)
+                                .map(|next| {
+                                    (next, u64::from(MilitaryRules::travel_days(distance, speed)))
+                                })
+                        })
+                },
+                |at| at.province == destination,
+            )
+        };
+        let bypass = request.exiled || request.retreating;
+        let Some((mut target, predecessors)) = search(bypass, false) else {
+            return Err(if search(bypass, true).is_some() {
+                MovementError::StraitBlockade
+            } else if !bypass && search(true, false).is_some() {
+                MovementError::FortZone
+            } else {
+                MovementError::NoRoute
+            });
+        };
+        let mut path = vec![target.province];
+        while target != request.position {
+            target = predecessors[&target].1;
+            path.push(target.province);
         }
         path.reverse();
         let mut legs = request.kept.map_or_else(Vec::new, |movement| {
@@ -246,15 +428,24 @@ impl World {
         if movement.destination() == destination {
             return Ok(());
         }
+        let mut position = LandPosition::from(army);
+        let transit = self.land_transit(country, army.exiled);
+        for leg in &movement.legs[movement.leg_index..] {
+            if !self.may_transit(country, leg.to, transit) {
+                return Err(MovementError::NoAccess);
+            }
+            position = self.land_step(country, position, leg.to, army.exiled)?;
+        }
         let extension = self.land_route(
             country,
-            movement.destination(),
             destination,
             army.march_speed(&self.military_rules),
             movement.arrives_on(),
             RouteRequest {
                 kept: None,
                 exiled: army.exiled,
+                retreating: false,
+                position,
                 blocked: &BTreeSet::new(),
             },
         )?;
@@ -351,23 +542,30 @@ impl World {
                 .and_then(|province| province.owner.as_deref())
                 == Some(country.as_str());
         // 流放返回可以穿过停战后不能进入的土地，抵达本国省份后清除流放。
+        let next_position = self
+            .land_step(&country, LandPosition::from(army), to, exiled || retreating)
+            .ok();
         if exiled {
-            if !self.is_active_land(to) {
+            if next_position.is_none() || !self.is_active_land(to) {
                 self.clear_movement(id, false);
                 return true;
             }
-        } else if !self.can_enter(&country, to)
+        } else if next_position.is_none()
+            || !self.can_enter(&country, to)
             || (!retreating && self.hostile_present(&country, province))
         {
             self.clear_movement(id, retreating);
             if !retreating {
-                self.engage_province(province, date, Some(id), sink);
+                self.engage_province(province, date, id, None, sink);
             }
             return true;
         }
         {
             let army = self.military.armies.get_mut(&id).expect("core_text");
             army.province = to;
+            let next_position = next_position.unwrap();
+            army.retreat_previous = next_position.previous;
+            army.retreat_return = next_position.return_to;
             if finished {
                 army.movement = None;
                 if retreating {
@@ -406,7 +604,7 @@ impl World {
             if self.hostile_present(&country, to) {
                 self.clear_movement(id, false);
             }
-            self.engage_province(to, date, Some(id), sink);
+            self.engage_province(to, date, id, Some(province), sink);
         }
         true
     }
@@ -509,13 +707,14 @@ impl World {
         };
         match self.land_route(
             &country,
-            from,
             home,
             speed,
             date,
             RouteRequest {
                 kept: None,
                 exiled: true,
+                retreating: false,
+                position: from.into(),
                 blocked: &BTreeSet::new(),
             },
         ) {
@@ -525,6 +724,8 @@ impl World {
                 army.exiled = true;
                 army.retreating = false;
                 army.retreat_shattered = Some(false);
+                army.retreat_previous = None;
+                army.retreat_return = None;
             }
             Err(_) => {
                 self.change_log.country(D::TREASURY, &country);
@@ -560,12 +761,12 @@ impl World {
         }
     }
 
-    /// 按 `(起点, 速度)` 的输入顺序返回可通行省份的最短行军天数，起点为 0。
+    /// 按 `(起点上下文, 速度)` 的输入顺序返回可通行省份的最短行军天数，起点为 0。
     /// 一批只使用同一国家当前的通行规则；`blocked` 中的省份不作为后续路段。
     pub(super) fn land_travel_batch(
         &self,
         country: &str,
-        routes: &[(u32, Money)],
+        routes: &[(LandPosition, Money)],
         blocked: &BTreeSet<u32>,
     ) -> Vec<BTreeMap<u32, u32>> {
         const PARALLEL_AT: usize = 4;
@@ -576,7 +777,8 @@ impl World {
         let heavy_batch = routes.len() >= 20;
         let components = RefCell::new(HashMap::new());
         let reachable = |id| !blocked.contains(&id) && self.may_transit(country, id, transit);
-        let estimate = |&(from, speed): &(u32, Money)| {
+        let estimate = |&(position, speed): &(LandPosition, Money)| {
+            let from = position.province;
             if speed <= Money::ZERO || !self.is_active_land(from) {
                 return 1;
             }
@@ -605,7 +807,7 @@ impl World {
                 .filter(|neighbors| neighbors.keys().copied().any(reachable))
                 .map_or(1, |_| 32)
         };
-        let travel = |&(from, speed): &(u32, Money)| {
+        let travel = |&(from, speed): &(LandPosition, Money)| {
             self.land_travel_days(country, from, speed, transit, blocked)
         };
         if heavy_batch {
@@ -627,25 +829,31 @@ impl World {
     fn land_travel_days(
         &self,
         country: &str,
-        from: u32,
+        from: LandPosition,
         speed: Money,
         transit: Transit,
         blocked: &BTreeSet<u32>,
     ) -> BTreeMap<u32, u32> {
-        if !self.is_active_land(from) || speed <= Money::ZERO {
+        if !self.is_active_land(from.province) || speed <= Money::ZERO {
             return BTreeMap::new();
         }
-        let mut days = BTreeMap::from([(from, 0)]);
-        for (province, (_, cost)) in dijkstra_all(&from, |id| {
-            self.land_neighbors(*id)
+        let mut days = BTreeMap::from([(from.province, 0)]);
+        for (position, (_, cost)) in dijkstra_all(&from, |at| {
+            let at = *at;
+            self.land_neighbors(at.province)
                 .into_iter()
                 .flatten()
                 .filter(|(next, _)| {
                     !blocked.contains(*next) && self.may_transit(country, **next, transit)
                 })
-                .map(|(&next, &distance)| (next, MilitaryRules::travel_days(distance, speed)))
+                .filter_map(move |(&next, &distance)| {
+                    self.route_step(country, at, next, false, false)
+                        .map(|next| (next, MilitaryRules::travel_days(distance, speed)))
+                })
         }) {
-            days.insert(province, cost);
+            days.entry(position.province)
+                .and_modify(|best| *best = (*best).min(cost))
+                .or_insert(cost);
         }
         days
     }

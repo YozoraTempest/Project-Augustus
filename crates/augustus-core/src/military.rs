@@ -17,16 +17,18 @@ pub const REGIMENT_STRENGTH: u32 = 1_000;
 pub enum UnitKind {
     Infantry,
     Cavalry,
+    Artillery,
 }
 
 impl UnitKind {
-    pub const ALL: [Self; 2] = [Self::Infantry, Self::Cavalry];
+    pub const ALL: [Self; 3] = [Self::Infantry, Self::Cavalry, Self::Artillery];
 
     /// 与存档和界面命令使用的标识一致。
     pub const fn id(self) -> &'static str {
         match self {
             Self::Infantry => "infantry",
             Self::Cavalry => "cavalry",
+            Self::Artillery => "artillery",
         }
     }
 }
@@ -54,6 +56,9 @@ pub struct Regiment {
     /// 团自己的点数。旧档没有时用所属国家的当前兵种。
     #[serde(default)]
     pub pips: Option<UnitPips>,
+    /// A selection made during this regiment's battle takes effect on departure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) refit_pending: bool,
 }
 
 impl Regiment {
@@ -67,6 +72,7 @@ impl Regiment {
             morale_pending: 0,
             unit: String::new(),
             pips: None,
+            refit_pending: false,
         }
     }
 
@@ -98,17 +104,23 @@ pub struct Army {
     /// 流放标志 207。停战后身处无法进入的土地时置位，沿任意陆地返回本国，抵达后清除。
     #[serde(default)]
     pub(crate) exiled: bool,
-    /// 要塞区域的 previous。没有要塞状态时保持空。
+    /// 最近跨过的普通行军路段的起点，用于回退或处理中途启用的要塞。
     #[serde(default)]
     pub(crate) retreat_previous: Option<u32>,
-    /// 要塞区域的 return。没有要塞状态时保持空。
+    /// 进入当前要塞控制区前的省份。自然返程、离开控制区或战斗撤退时清除。
     #[serde(default)]
     pub(crate) retreat_return: Option<u32>,
+    #[serde(default)]
+    pub(crate) general: Option<u32>,
 }
 
 impl Army {
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    pub fn general_id(&self) -> Option<u32> {
+        self.general
     }
 
     pub fn battle_id(&self) -> Option<u32> {
@@ -182,6 +194,9 @@ pub struct Recruitment {
     pub(crate) paid_cost: Option<Money>,
     #[serde(default)]
     pub(crate) paid_manpower: Option<u64>,
+    /// Model and pips are fixed when the order is accepted.
+    #[serde(default)]
+    pub unit: Option<(String, Option<UnitPips>)>,
 }
 
 impl Recruitment {
@@ -212,6 +227,9 @@ pub struct MilitaryRules {
     pub cavalry_days: u32,
     pub infantry_speed: Money,
     pub cavalry_speed: Money,
+    pub artillery_cost: Money,
+    pub artillery_days: u32,
+    pub artillery_speed: Money,
     /// 取消招募时仍可全退金币的进度上界，恰好等于上界也全退。
     pub recruitment_full_refund_progress: Money,
     pub land_maintenance_factor: Money,
@@ -245,6 +263,7 @@ impl MilitaryRules {
         match kind {
             UnitKind::Infantry => self.infantry_cost,
             UnitKind::Cavalry => self.cavalry_cost,
+            UnitKind::Artillery => self.artillery_cost,
         }
     }
 
@@ -252,6 +271,7 @@ impl MilitaryRules {
         match kind {
             UnitKind::Infantry => self.infantry_days,
             UnitKind::Cavalry => self.cavalry_days,
+            UnitKind::Artillery => self.artillery_days,
         }
     }
 
@@ -274,6 +294,7 @@ impl MilitaryRules {
         match kind {
             UnitKind::Infantry => self.infantry_speed,
             UnitKind::Cavalry => self.cavalry_speed,
+            UnitKind::Artillery => self.artillery_speed,
         }
     }
 
@@ -281,6 +302,7 @@ impl MilitaryRules {
         match kind {
             UnitKind::Infantry => self.manpower.infantry_cost,
             UnitKind::Cavalry => self.manpower.cavalry_cost,
+            UnitKind::Artillery => u64::from(REGIMENT_STRENGTH),
         }
     }
 
@@ -325,6 +347,8 @@ impl MilitaryRules {
 pub struct RecruitmentQuote {
     pub cost: Money,
     pub manpower: u64,
+    pub unit: String,
+    pub pips: Option<UnitPips>,
     pub started_on: GameDate,
     pub completes_on: GameDate,
 }
@@ -351,6 +375,12 @@ pub(crate) struct ArmyPlan {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MilitaryState {
+    #[serde(default)]
+    pub(crate) generals: Shared<BTreeMap<u32, Leader>>,
+    #[serde(default = "first_general_id")]
+    pub(crate) next_general_id: u32,
+    #[serde(default)]
+    pub(crate) general_random: RandomStream,
     pub(crate) armies: Shared<BTreeMap<u32, Army>>,
     // 每个省份按完成顺序保存订单。第 9 版之前每个省份只有一个对象，读取时视为仅含队首的队列。
     #[serde(deserialize_with = "deserialize_recruitments")]
@@ -375,9 +405,54 @@ pub struct MilitaryState {
     pub(crate) war_plans: Shared<BTreeMap<u32, ArmyPlan>>,
 }
 
+fn first_general_id() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leader {
+    pub country: String,
+    pub fire: u8,
+    pub shock: u8,
+    pub maneuver: u8,
+    pub siege: u8,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum LeaderError {
+    #[error(transparent)]
+    Politics(#[from] crate::PoliticsError),
+    #[error("army does not belong to this country")]
+    Army,
+    #[error("army must be stationary and outside hostile territory or combat")]
+    Unavailable,
+    #[error("general does not belong to this country")]
+    General,
+    #[error("general already commands another army")]
+    Assigned,
+    #[error("general identifiers exhausted")]
+    Limit,
+}
+
+impl LeaderError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::Politics(error) => error.error_code(),
+            Self::Army => "leader.foreign_army",
+            Self::Unavailable => "leader.army_unavailable",
+            Self::General => "leader.foreign_general",
+            Self::Assigned => "leader.already_assigned",
+            Self::Limit => "leader.limit",
+        }
+    }
+}
+
 impl Default for MilitaryState {
     fn default() -> Self {
         Self {
+            generals: Shared::default(),
+            next_general_id: first_general_id(),
+            general_random: RandomStream::default(),
             armies: Shared::default(),
             recruitments: Shared::default(),
             next_army_id: 1,

@@ -752,7 +752,7 @@ impl World {
 
     fn relative_army_score(&self, actor: &str, target: &str) -> i32 {
         let (mut own, mut other) = (0_i128, 0_i128);
-        for army in self.armies().values() {
+        for army in self.all_armies() {
             if army.country == actor {
                 own += i128::from(army.strength());
             } else if army.country == target {
@@ -769,7 +769,7 @@ impl World {
     pub fn liberty_desire(&self, subject: &str) -> Option<u8> {
         let overlord = self.diplomacy.subject(subject)?.overlord.as_str();
         let (mut subjects, mut ruler) = (0, 0);
-        for army in self.armies().values() {
+        for army in self.all_armies() {
             if army.country == overlord {
                 ruler += i128::from(army.strength());
             }
@@ -814,7 +814,7 @@ impl World {
 
     fn diplomatic_army_strength(&self) -> (BTreeMap<&str, i128>, BTreeMap<&str, i128>) {
         let mut countries = BTreeMap::new();
-        for army in self.armies().values() {
+        for army in self.all_armies() {
             *countries.entry(army.country.as_str()).or_default() += i128::from(army.strength());
         }
         let mut subjects_by_overlord = BTreeMap::new();

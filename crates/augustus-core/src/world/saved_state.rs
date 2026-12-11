@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
     Country, DiplomacyState, DiplomatTask, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY,
-    MIN_STABILITY, Money, OpinionModifierKind, Province, ProvinceKind, SaveError, WorldError,
+    MIN_STABILITY, Money, OpinionModifierKind, Province, ProvinceKind, SaveError, UnitKind,
+    WorldError,
 };
 
 use super::World;
@@ -133,7 +134,7 @@ impl World {
 
     pub(crate) fn restore_state(
         &self,
-        countries: Vec<Country>,
+        mut countries: Vec<Country>,
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
     ) -> Result<Self, SaveError> {
@@ -173,6 +174,38 @@ impl World {
             {
                 return Err(WorldError::InvalidFinances(country.tag().into()).into());
             }
+            if country.merchants.len() > self.economy_rules.base_merchants as usize
+                || country.merchants.iter().any(|(id, order)| {
+                    self.trade_graph
+                        .nodes()
+                        .get(id)
+                        .is_none_or(|node| match order {
+                            crate::MerchantAssignment::Collect => false,
+                            crate::MerchantAssignment::Steer { target } => {
+                                !node.outgoing.contains(target)
+                            }
+                        })
+                })
+            {
+                return Err(WorldError::InvalidMerchant(country.tag().into()).into());
+            }
+            let slots = country
+                .adm_tech
+                .and_then(|level| self.technology_rules.levels[0].get(level as usize))
+                .map_or(0, |rule| rule.idea_slots as usize);
+            let mut groups = BTreeSet::new();
+            if country.idea_groups().len() > slots
+                || country.idea_groups().iter().any(|slot| {
+                    !groups.insert(&slot.group)
+                        || self
+                            .idea_rules
+                            .groups
+                            .get(&slot.group)
+                            .is_none_or(|group| slot.purchased > group.ideas.len())
+                })
+            {
+                return Err(WorldError::InvalidIdeaProgress(country.tag().into()).into());
+            }
             let pool = &country.monarch_power;
             if [pool.adm, pool.dip, pool.mil]
                 .into_iter()
@@ -207,9 +240,55 @@ impl World {
             {
                 return Err(WorldError::InvalidCoring(*id).into());
             }
+            if let Some(project) = &province.conversion
+                && (!self.is_active_land(*id)
+                    || province.owner.as_deref() != Some(&project.country)
+                    || !pools.contains_key(project.country.as_str())
+                    || !self.religion_rules.faiths.contains_key(&project.target)
+                    || province.religion.as_deref() == Some(&project.target)
+                    || project.task.started_on > date
+                    || project.task.completes_on <= date
+                    || project.paid < Money::ZERO)
+            {
+                return Err(WorldError::InvalidConversion(*id).into());
+            }
+            if let Some(project) = &province.culture_conversion
+                && (!self.is_active_land(*id)
+                    || province.owner.as_deref() != Some(&project.country)
+                    || !self.culture_groups.contains_key(&project.target)
+                    || province.culture.as_deref() == Some(&project.target)
+                    || project.task.started_on > date
+                    || project.task.completes_on <= date
+                    || !(1..=300).contains(&project.paid_dip))
+            {
+                return Err(WorldError::InvalidCultureConversion(*id).into());
+            }
             // 地形是地图内容。旧档没有该字段，也不能让存档里的副本覆盖当前内容。
             province.terrain_supply = self.provinces[id].terrain_supply;
+            province.terrain_defence = self.provinces[id].terrain_defence;
             province.terrain_building_slots = self.provinces[id].terrain_building_slots;
+        }
+        for country in &mut countries {
+            let Some(opening) = self.country_military(country.tag()) else {
+                continue;
+            };
+            let Some(saved) = country.military.as_mut() else {
+                continue;
+            };
+            // 旧档没有炮兵选择。只补同国、同兵种组和同科技档位下已解锁的配置。
+            if saved.artillery.is_none()
+                && saved.artillery_unit.is_empty()
+                && saved.level == opening.level
+                && saved.technology_group == opening.technology_group
+                && saved.unit_group == opening.unit_group
+                && let Some(artillery) = &opening.artillery
+            {
+                saved.select_unit(
+                    UnitKind::Artillery,
+                    &opening.artillery_unit,
+                    artillery.clone(),
+                );
+            }
         }
         let mut restored = Self::with_garrison_monuments(
             countries,
@@ -220,11 +299,18 @@ impl World {
             self.land_connections(),
             (*self.monument_garrison_permille).clone(),
         )?;
+        restored.naval_rules = self.naval_rules.clone();
+        restored.river_edges = self.river_edges.clone();
         restored.province_regions = self.province_regions.clone();
         restored.diplomat_travel = self.diplomat_travel.clone();
         restored.visibility = self.visibility.opening_data();
         restored.politics_rules = self.politics_rules.clone();
+        restored.religion_rules = self.religion_rules.clone();
+        restored.culture_groups = self.culture_groups.clone();
+        restored.trade_graph = self.trade_graph.clone();
         restored.economy_rules = self.economy_rules.clone();
+        restored.technology_rules = self.technology_rules.clone();
+        restored.idea_rules = self.idea_rules.clone();
         restored.construction_rules = self.construction_rules.clone();
         for (&id, province) in restored.provinces.iter() {
             if let Some(project) = &province.construction {

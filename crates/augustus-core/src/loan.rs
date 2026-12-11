@@ -29,6 +29,7 @@ pub struct BankruptcyState {
 #[derive(Debug, Clone, Serialize)]
 pub struct EconomyRules {
     pub goods_produced_per_dev: Money,
+    pub base_merchants: u32,
     pub default_trade_good_price: Money,
     pub fort_maintenance_per_level: Money,
     pub mothballed_fort_ratio_permille: u32,
@@ -51,6 +52,7 @@ impl Default for EconomyRules {
     fn default() -> Self {
         Self {
             goods_produced_per_dev: Money::new(20, 2),
+            base_merchants: 2,
             default_trade_good_price: Money::from(2),
             fort_maintenance_per_level: Money::new(5, 1),
             mothballed_fort_ratio_permille: 500,

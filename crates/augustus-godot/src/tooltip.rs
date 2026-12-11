@@ -69,8 +69,13 @@ impl<'a> Text<'a> {
                 ModifierSource::BaseRule => ("base_values".into(), String::new()),
                 ModifierSource::Building { id }
                 | ModifierSource::NationalTraditions { id }
+                | ModifierSource::NationalAmbition { id }
+                | ModifierSource::IdeaGroupBonus { id }
                 | ModifierSource::GovernmentReform { id }
                 | ModifierSource::Religion { id } => (id, String::new()),
+                ModifierSource::Idea { idea, .. } | ModifierSource::NationalIdea { idea, .. } => {
+                    (idea, String::new())
+                }
                 ModifierSource::Stability { level } => ("stability".into(), format!(" {level:+}")),
                 ModifierSource::Technology { branch, level } => (
                     ["adm_tech", "dip_tech", "mil_tech"][branch].into(),
@@ -95,6 +100,8 @@ impl<'a> Text<'a> {
                     ("GREAT_PROJECT_OUTLINER".into(), format!(" {province}"))
                 }
                 ModifierSource::PeaceStatus => ("IS_ATPEACE".into(), String::new()),
+                ModifierSource::CulturalDifference => ("culture".into(), String::new()),
+                ModifierSource::ReligiousIntolerance => ("intolerance".into(), String::new()),
                 ModifierSource::WarStatus => ("IS_ATWAR".into(), String::new()),
             };
             let Some(source) = (self.loc)(&source) else {

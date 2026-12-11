@@ -22,6 +22,7 @@ pub(super) fn run_day_reference(
         world.settle_monthly_diplomacy(date, sink.as_deref_mut());
         let budgets = world.settle_monthly_finances(date);
         world.recover_monthly_manpower();
+        world.recover_sailors();
         world.settle_monthly_politics();
         for (tag, budget) in budgets {
             world.settle_country_debt(
@@ -34,6 +35,7 @@ pub(super) fn run_day_reference(
     }
     // 月初先结算上月收支，再完成当天建设，避免新项目影响上月账目。
     world.complete_constructions(date, sink.as_deref_mut());
+    world.advance_navy(date);
     // 先抵达再结算补给，当天完成的招募不计入这次损耗。
     world.complete_movements(date, sink.as_deref_mut());
     if date.day() == 1 {
@@ -51,6 +53,8 @@ pub(super) fn run_day_reference(
     world.tick_occupations(date);
     world.tick_sieges(date, sink.as_deref_mut());
     world.complete_corings(date, sink.as_deref_mut());
+    world.advance_conversions(date);
+    world.advance_culture_conversions(date);
     if date.day() == 1
         && let AiControl::Enabled(humans) = ai
     {
@@ -61,6 +65,9 @@ pub(super) fn run_day_reference(
         AiControl::Disabled => Vec::new(),
         AiControl::Enabled(humans) => world.direct_war_ai_observed(humans, date, sink),
     };
+    if let AiControl::Enabled(humans) = ai {
+        world.direct_naval_ai(humans, date);
+    }
     world.refresh_player_visibility();
     (war, peace)
 }

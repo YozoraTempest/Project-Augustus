@@ -74,7 +74,60 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "select_land_unit" => Command::SelectLandUnit {
+            country,
+            kind: args.required("kind")?,
+            unit: text("unit")?,
+        },
+        "select_idea_group" => Command::SelectIdeaGroup {
+            country,
+            group: text("group")?,
+        },
+        "buy_idea" => Command::BuyIdea {
+            country,
+            group: text("group")?,
+            idea: text("idea")?,
+            quoted_cost: id("quoted_cost")?,
+        },
+        "advance_technology" => Command::AdvanceTechnology {
+            country,
+            branch: args.required("branch")?,
+            level: id("level")?,
+            quoted_cost: id("quoted_cost")?,
+        },
+        "set_merchant" => Command::SetMerchant {
+            country,
+            node: text("node")?,
+            assignment: Some(match text("mode")?.as_str() {
+                "collect" => crate::MerchantAssignment::Collect,
+                "steer" => crate::MerchantAssignment::Steer {
+                    target: text("target")?,
+                },
+                _ => return Err(invalid("mode")),
+            }),
+        },
+        "recall_merchant" => Command::SetMerchant {
+            country,
+            node: text("node")?,
+            assignment: None,
+        },
         "boost_stability" => Command::BoostStability { country },
+        "start_culture_conversion" => Command::StartCultureConversion {
+            country,
+            province: province()?,
+        },
+        "cancel_culture_conversion" => Command::CancelCultureConversion {
+            country,
+            province: province()?,
+        },
+        "start_conversion" => Command::StartConversion {
+            country,
+            province: province()?,
+        },
+        "cancel_conversion" => Command::CancelConversion {
+            country,
+            province: province()?,
+        },
         "start_coring" => Command::StartCoring {
             country,
             province: province()?,
@@ -122,6 +175,37 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
                 money: text("refund")?.parse().map_err(|_| invalid("refund"))?,
             },
         },
+        "build_ship" => Command::BuildShip {
+            country,
+            province: province()?,
+            kind: args.required("kind")?,
+        },
+        "move_fleet" => Command::MoveFleet {
+            country,
+            fleet: id("fleet_id")?,
+            destination: id("destination")?,
+        },
+        "embark_army" => Command::EmbarkArmy {
+            country,
+            fleet: id("fleet_id")?,
+            army: id("army_id")?,
+        },
+        "land_army" => Command::LandArmy {
+            country,
+            fleet: id("fleet_id")?,
+            army: id("army_id")?,
+            destination: id("destination")?,
+        },
+        "merge_fleets" => Command::MergeFleets {
+            country,
+            fleet: id("fleet_id")?,
+            other: id("other")?,
+        },
+        "split_fleet" => Command::SplitFleet {
+            country,
+            fleet: id("fleet_id")?,
+            ships: list("ships")?,
+        },
         "start_recruitment" => Command::StartRecruitment {
             country,
             province: province()?,
@@ -141,6 +225,16 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             army_id: army()?,
             destination: id("destination")?,
+        },
+        "recruit_general" => Command::RecruitGeneral { country },
+        "assign_general" => Command::AssignGeneral {
+            country,
+            army_id: army()?,
+            general: if args.values.contains_key("general_id") {
+                Some(id("general_id")?)
+            } else {
+                None
+            },
         },
         "stop_army" => Command::StopArmy {
             country,

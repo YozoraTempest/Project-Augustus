@@ -3,7 +3,7 @@ extends RefCounted
 
 const INCOME := [
 	["INCOMETAX", "monthly_tax"], ["INCOMEPROD", "monthly_production"],
-	["INCOMETRADE"], ["INCOMEGOLD"], ["INCOMETARRIFFS"], ["INCOMEVASSAL", "vassal_income"],
+	["INCOMETRADE", "monthly_trade"], ["INCOMEGOLD"], ["INCOMETARRIFFS"], ["INCOMEVASSAL", "vassal_income"],
 	["INCOMEHARBORFEES"], ["WARSUBSIDIES_ECOVIEW"], ["SPOILS_OF_WAR_ECOVIEW"],
 	["INCOME_WAR_REPARATION"], ["CONDOTTIERI"], ["KNOWLEDGE_SHARING_ECOVIEW"],
 ]
@@ -11,7 +11,7 @@ const EXPENSES := [
 	["EXPENSECOURT"], ["EXPENSE_STATE_MAINTENANCE"], ["EXPENSEINTEREST", "loan_interest"],
 	["EXPENSEDIPLOMATIC", "vassal_fee"], ["EXPENSEFORTM", "fort_maintenance"], ["COLONIESMAINTENANCE", "", true],
 	["MISSIONARIESMAINTENANCE", "", true], ["EXPENSE_CORRUPTION", "", true],
-	["EXPENSEAM", "army_maintenance", true], ["EXPENSEFM", "", true],
+	["EXPENSEAM", "army_maintenance", true], ["EXPENSEFM", "naval_maintenance", true],
 ]
 const RATE_FIELDS := {
 	"INCOMETAX": "tax_modifier_percent", "INCOMEPROD": "production_modifier_percent",

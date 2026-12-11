@@ -1101,6 +1101,17 @@ impl World {
     }
 
     fn transfer_province(&mut self, id: u32, recipient: &str) {
+        if let Some(project) = &self.provinces[&id].culture_conversion
+            && project.country != recipient
+        {
+            self.clear_culture_conversion(id, &project.country.clone());
+        }
+        if let Some(project) = &self.provinces[&id].conversion
+            && project.country != recipient
+        {
+            // Loss of ownership forfeits the prepaid contract, unlike a voluntary recall.
+            self.clear_conversion(id, &project.country.clone());
+        }
         let province = &self.provinces[&id];
         if province.owner.as_deref() != Some(recipient)
             || province.controller.as_deref() != Some(recipient)
@@ -1449,6 +1460,9 @@ mod tests {
             cavalry_days: 90,
             infantry_speed: Money::from(1),
             cavalry_speed: Money::from(1),
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::from(1),
             recruitment_full_refund_progress: Money::ONE,
             land_maintenance_factor: Money::ZERO,
             monthly_reinforce: Money::ZERO,
@@ -1670,6 +1684,7 @@ mod tests {
                 exiled: false,
                 retreat_previous: None,
                 retreat_return: None,
+                general: None,
             },
         );
         world.military.next_army_id = world.military.next_army_id.max(id + 1);

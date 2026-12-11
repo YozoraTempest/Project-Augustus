@@ -12,8 +12,45 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    SelectLandUnit {
+        country: String,
+        kind: UnitKind,
+        unit: String,
+    },
+    SelectIdeaGroup {
+        country: String,
+        group: String,
+    },
+    BuyIdea {
+        country: String,
+        group: String,
+        idea: String,
+        quoted_cost: u32,
+    },
+    AdvanceTechnology {
+        country: String,
+        branch: crate::MonarchPowerKind,
+        level: u32,
+        quoted_cost: u32,
+    },
     BoostStability {
         country: String,
+    },
+    StartCultureConversion {
+        country: String,
+        province: u32,
+    },
+    CancelCultureConversion {
+        country: String,
+        province: u32,
+    },
+    StartConversion {
+        country: String,
+        province: u32,
+    },
+    CancelConversion {
+        country: String,
+        province: u32,
     },
     StartCoring {
         country: String,
@@ -32,6 +69,37 @@ pub enum Command {
         country: String,
         province: u32,
         building: String,
+    },
+    BuildShip {
+        country: String,
+        province: u32,
+        kind: crate::ShipKind,
+    },
+    MoveFleet {
+        country: String,
+        fleet: u32,
+        destination: u32,
+    },
+    EmbarkArmy {
+        country: String,
+        fleet: u32,
+        army: u32,
+    },
+    LandArmy {
+        country: String,
+        fleet: u32,
+        army: u32,
+        destination: u32,
+    },
+    MergeFleets {
+        country: String,
+        fleet: u32,
+        other: u32,
+    },
+    SplitFleet {
+        country: String,
+        fleet: u32,
+        ships: Vec<u32>,
     },
     CancelConstruction {
         country: String,
@@ -59,6 +127,14 @@ pub enum Command {
         country: String,
         army_id: u32,
         destination: u32,
+    },
+    RecruitGeneral {
+        country: String,
+    },
+    AssignGeneral {
+        country: String,
+        army_id: u32,
+        general: Option<u32>,
     },
     StopArmy {
         country: String,
@@ -160,6 +236,11 @@ pub enum Command {
         province: u32,
         mothballed: bool,
     },
+    SetMerchant {
+        country: String,
+        node: String,
+        assignment: Option<crate::MerchantAssignment>,
+    },
     SetArmyMaintenance {
         country: String,
         ratio_permille: u32,
@@ -217,16 +298,32 @@ impl Command {
     /// 返回实际发令国；命令目标和受益方不授予控制权。
     pub fn actor_country(&self) -> &str {
         match self {
-            Self::BoostStability { country }
+            Self::SelectLandUnit { country, .. }
+            | Self::SelectIdeaGroup { country, .. }
+            | Self::BuyIdea { country, .. }
+            | Self::AdvanceTechnology { country, .. }
+            | Self::BoostStability { country }
+            | Self::StartCultureConversion { country, .. }
+            | Self::CancelCultureConversion { country, .. }
+            | Self::StartConversion { country, .. }
+            | Self::CancelConversion { country, .. }
             | Self::StartCoring { country, .. }
             | Self::CancelCoring { country, .. }
             | Self::ChangeAutonomy { country, .. }
             | Self::StartConstruction { country, .. }
+            | Self::BuildShip { country, .. }
+            | Self::MoveFleet { country, .. }
+            | Self::EmbarkArmy { country, .. }
+            | Self::LandArmy { country, .. }
+            | Self::MergeFleets { country, .. }
+            | Self::SplitFleet { country, .. }
             | Self::CancelConstruction { country, .. }
             | Self::StartRecruitment { country, .. }
             | Self::CancelRecruitment { country, .. }
             | Self::MoveArmy { country, .. }
             | Self::AppendArmyWaypoint { country, .. }
+            | Self::RecruitGeneral { country, .. }
+            | Self::AssignGeneral { country, .. }
             | Self::StopArmy { country, .. }
             | Self::RetreatArmy { country, .. }
             | Self::MergeArmies { country, .. }
@@ -235,6 +332,7 @@ impl Command {
             | Self::DisbandArmy { country, .. }
             | Self::FabricateClaim { country, .. }
             | Self::SetFortMothballed { country, .. }
+            | Self::SetMerchant { country, .. }
             | Self::SetArmyMaintenance { country, .. }
             | Self::TakeLoan { country }
             | Self::RepayLoan { country, .. }
@@ -266,6 +364,23 @@ impl Command {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandOutcome {
     Applied,
+    IdeaGroupSelected {
+        group: String,
+    },
+    IdeaBought {
+        group: String,
+        idea: String,
+        branch: crate::MonarchPowerKind,
+        paid: u32,
+    },
+    TechnologyAdvanced {
+        branch: crate::MonarchPowerKind,
+        level: u32,
+        paid: u32,
+    },
+    FleetSplit {
+        new_fleet_id: u32,
+    },
     ArmySplit {
         new_army_id: u32,
     },
@@ -279,13 +394,29 @@ pub enum CommandOutcome {
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
     #[error(transparent)]
+    Technology(#[from] crate::TechnologyError),
+    #[error(transparent)]
+    Idea(#[from] crate::IdeaError),
+    #[error(transparent)]
+    UnitSelection(#[from] crate::UnitSelectionError),
+    #[error(transparent)]
+    Naval(#[from] crate::NavalError),
+    #[error(transparent)]
     Politics(#[from] PoliticsError),
+    #[error(transparent)]
+    Conversion(#[from] crate::ConversionError),
+    #[error(transparent)]
+    Culture(#[from] crate::CultureError),
+    #[error(transparent)]
+    Trade(#[from] crate::TradeError),
     #[error(transparent)]
     Diplomacy(#[from] DiplomacyError),
     #[error(transparent)]
     Construction(#[from] ConstructionError),
     #[error(transparent)]
     Recruitment(#[from] RecruitmentError),
+    #[error(transparent)]
+    Leader(#[from] crate::LeaderError),
     #[error(transparent)]
     Movement(#[from] MovementError),
     #[error(transparent)]
@@ -320,10 +451,18 @@ impl From<WarActionError> for CommandError {
 impl CommandError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::Idea(error) => error.error_code(),
+            Self::Technology(error) => error.error_code(),
+            Self::UnitSelection(error) => error.error_code(),
+            Self::Naval(error) => error.error_code(),
             Self::Diplomacy(error) => error.error_code(),
             Self::Politics(error) => error.error_code(),
+            Self::Conversion(error) => error.error_code(),
+            Self::Culture(error) => error.error_code(),
+            Self::Trade(error) => error.error_code(),
             Self::Construction(error) => error.error_code(),
             Self::Recruitment(error) => error.error_code(),
+            Self::Leader(error) => error.error_code(),
             Self::Movement(error) => error.error_code(),
             Self::Organization(error) => error.error_code(),
             Self::War(error) => error.error_code(),
@@ -361,6 +500,53 @@ impl World {
     ) -> Result<CommandOutcome, CommandError> {
         use crate::DirtyDomains as D;
         match command {
+            Command::SelectLandUnit {
+                country,
+                kind,
+                unit,
+            } => {
+                self.select_land_unit(&country, kind, &unit)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SelectIdeaGroup { country, group } => {
+                self.select_idea_group(&country, group.clone())?;
+                self.change_log.country(D::MODIFIERS, &country);
+                Ok(CommandOutcome::IdeaGroupSelected { group })
+            }
+            Command::BuyIdea {
+                country,
+                group,
+                idea,
+                quoted_cost,
+            } => {
+                let quote = self.buy_idea(&country, &group, &idea, quoted_cost)?;
+                self.change_log
+                    .country(D::MODIFIERS | D::MONARCH_PWR | D::MILITARY, &country);
+                Ok(CommandOutcome::IdeaBought {
+                    group,
+                    idea,
+                    branch: quote.branch,
+                    paid: quote.cost,
+                })
+            }
+            Command::AdvanceTechnology {
+                country,
+                branch,
+                level,
+                quoted_cost,
+            } => {
+                self.advance_technology(&country, branch, level, quoted_cost, date)?;
+                let mut domains = D::MONARCH_PWR | D::MODIFIERS;
+                if branch == crate::MonarchPowerKind::Mil {
+                    domains = domains | D::MILITARY;
+                }
+                self.change_log.country(domains, &country);
+                Ok(CommandOutcome::TechnologyAdvanced {
+                    branch,
+                    level,
+                    paid: quoted_cost,
+                })
+            }
             Command::BoostStability { country } => {
                 self.boost_stability(&country)?;
                 self.change_log
@@ -373,6 +559,22 @@ impl World {
                         to,
                     }
                 });
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StartCultureConversion { country, province } => {
+                self.start_culture_conversion(&country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelCultureConversion { country, province } => {
+                self.cancel_culture_conversion(&country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StartConversion { country, province } => {
+                self.start_conversion(&country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelConversion { country, province } => {
+                self.cancel_conversion(&country, province, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::StartCoring { country, province } => {
@@ -415,6 +617,55 @@ impl World {
                 self.change_log
                     .province(D::CONSTRUCTION | D::TREASURY, province, Some(&country));
                 Ok(CommandOutcome::Applied)
+            }
+            Command::BuildShip {
+                country,
+                province,
+                kind,
+            } => {
+                self.start_ship(&country, province, kind, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::MoveFleet {
+                country,
+                fleet,
+                destination,
+            } => {
+                self.move_fleet(&country, fleet, destination, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::EmbarkArmy {
+                country,
+                fleet,
+                army,
+            } => {
+                self.embark_army(&country, fleet, army)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::LandArmy {
+                country,
+                fleet,
+                army,
+                destination,
+            } => {
+                self.land_army(&country, fleet, army, destination, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::MergeFleets {
+                country,
+                fleet,
+                other,
+            } => {
+                self.merge_fleets(&country, fleet, other)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SplitFleet {
+                country,
+                fleet,
+                ships,
+            } => {
+                let new_fleet_id = self.split_fleet(&country, fleet, ships)?;
+                Ok(CommandOutcome::FleetSplit { new_fleet_id })
             }
             Command::CancelConstruction {
                 country,
@@ -479,6 +730,18 @@ impl World {
             } => {
                 self.append_army_waypoint(&country, army_id, destination, date)?;
                 self.change_log.army(D::MILITARY, army_id, &country);
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RecruitGeneral { country } => {
+                self.recruit_general(&country)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AssignGeneral {
+                country,
+                army_id,
+                general,
+            } => {
+                self.assign_general(&country, army_id, general)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::StopArmy { country, army_id } => {
@@ -689,6 +952,14 @@ impl World {
                 mothballed,
             } => {
                 self.set_country_fort_mothballed(&country, province, mothballed)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::SetMerchant {
+                country,
+                node,
+                assignment,
+            } => {
+                self.set_merchant(&country, node, assignment)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::SetArmyMaintenance {

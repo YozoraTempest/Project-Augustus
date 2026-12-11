@@ -214,25 +214,64 @@ impl CombatRules {
         match kind {
             UnitKind::Infantry => &self.infantry,
             UnitKind::Cavalry => &self.cavalry,
+            UnitKind::Artillery => &self.infantry, // legacy fallback; recruited artillery uses country values
         }
+    }
+}
+
+/// A land model enabled by the MIL table and filtered by unit group.
+#[derive(Debug, Clone, Serialize)]
+pub struct UnitModel {
+    pub name: String,
+    pub group: Option<String>,
+    pub kind: UnitKind,
+    pub level: u32,
+    pub combat: UnitCombat,
+}
+
+impl UnitModel {
+    pub fn is_unlocked_for(&self, group: &str, level: u32, kind: UnitKind) -> bool {
+        self.kind == kind
+            && self.level <= level
+            && self
+                .group
+                .as_deref()
+                .is_none_or(|candidate| candidate == group)
+    }
+
+    pub(crate) fn available(&self, military: &CountryMilitary, kind: UnitKind) -> bool {
+        self.is_unlocked_for(&military.unit_group, military.level, kind)
+    }
+
+    pub fn combat_at(&self, military: &CountryMilitary) -> UnitCombat {
+        let mut unit = self.combat.clone();
+        if let Some(current) = military.unit(self.kind) {
+            unit.fire_damage = current.fire_damage;
+            unit.shock_damage = current.shock_damage;
+        }
+        unit
     }
 }
 
 /// 一个国家当前的军事等级、招募兵种和已累计数值。
 ///
-/// 新招募使用这里的兵种。已经存在的团各自保存兵种身份，不跟着这份选择改变。
+/// 新招募使用这里的兵种。在役团各自保存兵种身份，只通过主动选择换装。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CountryMilitary {
     /// 兵种组。历史写了 `unit_type` 时用它，否则用科技组。
     pub unit_group: String,
     /// 科技组。开局等级只读该组的 `start_level`。
     pub technology_group: String,
-    /// 开局有效军事科技等级。
+    /// 当前有效军事科技等级。
     pub level: u32,
     /// 当前步兵。空字符串表示还没有选中的步兵。
     pub infantry_unit: String,
     /// 当前骑兵。这一级没有可用骑兵时为空。
     pub cavalry_unit: String,
+    #[serde(default)]
+    pub artillery_unit: String,
+    #[serde(default)]
+    pub artillery: Option<UnitCombat>,
     pub infantry: UnitCombat,
     /// 这一级没有可用骑兵时为空。招募骑兵会报告国家和等级，不另选默认兵种。
     pub cavalry: Option<UnitCombat>,
@@ -250,6 +289,8 @@ impl CountryMilitary {
             level: 0,
             infantry_unit: String::new(),
             cavalry_unit: String::new(),
+            artillery_unit: String::new(),
+            artillery: None,
             infantry: rules.infantry.clone(),
             cavalry: Some(rules.cavalry.clone()),
             max_morale: rules.max_morale,
@@ -262,6 +303,7 @@ impl CountryMilitary {
         match kind {
             UnitKind::Infantry => Some(&self.infantry),
             UnitKind::Cavalry => self.cavalry.as_ref(),
+            UnitKind::Artillery => self.artillery.as_ref(),
         }
     }
 
@@ -269,6 +311,7 @@ impl CountryMilitary {
         match kind {
             UnitKind::Infantry => &self.infantry_unit,
             UnitKind::Cavalry => &self.cavalry_unit,
+            UnitKind::Artillery => &self.artillery_unit,
         }
     }
 
@@ -286,9 +329,10 @@ impl CountryMilitary {
             && self.morale_milli().is_some()
             && self.infantry.non_negative()
             && self.cavalry.as_ref().is_none_or(UnitCombat::non_negative)
+            && self.artillery.as_ref().is_none_or(UnitCombat::non_negative)
     }
 
-    /// 升级只更换国家当前招募的兵种。已经存在的团继续使用自己保存的点数。
+    /// 更新国家配置。在役团和招募订单由 World 按各自规则更新。
     pub fn select_unit(&mut self, kind: UnitKind, name: impl Into<String>, unit: UnitCombat) {
         let name = name.into();
         match kind {
@@ -299,6 +343,10 @@ impl CountryMilitary {
             UnitKind::Cavalry => {
                 self.cavalry_unit = name;
                 self.cavalry = Some(unit);
+            }
+            UnitKind::Artillery => {
+                self.artillery_unit = name;
+                self.artillery = Some(unit);
             }
         }
     }
@@ -468,7 +516,7 @@ pub(crate) struct LinePlan {
     pub extra_infantry: usize,
 }
 
-/// `E` 是对方有效的非炮兵团数。本阶段没有炮兵，因此等于对方有效团数。
+/// `E` 是对方可占据前排列的有效团数，不重复计算受掩护的后排炮兵。
 pub(crate) fn line_plan(
     infantry: usize,
     cavalry: usize,
@@ -734,6 +782,12 @@ pub struct Battle {
     pub(crate) elapsed_days: u32,
     pub(crate) rolls: [u8; 2],
     sides: [BattleSide; 2],
+    #[serde(default)]
+    pub(crate) entry_from: Option<u32>,
+    #[serde(default)]
+    pub(crate) terrain_penalty: u32,
+    #[serde(default)]
+    pub(crate) river_penalty: bool,
 }
 
 fn empty_side() -> BattleSide {
@@ -758,6 +812,9 @@ impl Battle {
             elapsed_days: 0,
             rolls: [0, 0],
             sides: [empty_side(), empty_side()],
+            entry_from: None,
+            terrain_penalty: 0,
+            river_penalty: false,
         }
     }
 
@@ -775,6 +832,10 @@ impl Battle {
 
     pub fn elapsed_days(&self) -> u32 {
         self.elapsed_days
+    }
+
+    pub fn entry_from(&self) -> Option<u32> {
+        self.entry_from
     }
 
     pub fn side_armies(&self, side: usize) -> &[u32] {

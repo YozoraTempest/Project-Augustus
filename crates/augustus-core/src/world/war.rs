@@ -847,6 +847,9 @@ mod tests {
             cavalry_days: 90,
             infantry_speed: Money::from(1),
             cavalry_speed: Money::from(1),
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::from(1),
             recruitment_full_refund_progress: Money::new(1, 1),
             land_maintenance_factor: Money::ZERO,
             monthly_reinforce: Money::ZERO,
@@ -936,6 +939,7 @@ mod tests {
                 exiled: false,
                 retreat_previous: None,
                 retreat_return: None,
+                general: None,
             },
         );
         world.military.next_army_id = world.military.next_army_id.max(id + 1);

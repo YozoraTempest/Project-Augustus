@@ -28,6 +28,7 @@ enum System {
     Debt = 205,
     BudgetForecast = 206,
     TributeTerms = 207,
+    Sailors = 208,
     Construction = 301,
     Movement = 302,
     Attrition = 303,
@@ -35,14 +36,17 @@ enum System {
     ArmyReinforcement = 305,
     GarrisonReinforcement = 306,
     Recruitment = 307,
+    NavalOperations = 308,
     Battles = 401,
     Occupation = 402,
     Sieges = 403,
     Coring = 404,
+    Conversion = 405,
     PeaceAi = 501,
     MobilizeAfterPeaceAi = 502,
     WarAi = 503,
     Visibility = 504,
+    NavalAi = 505,
 }
 
 #[derive(Clone, Copy)]
@@ -114,11 +118,13 @@ const SYSTEMS: &[Node] = {
         (TributeTerms, &[MonthlyDiplomacy], Monthly),
         (MonthlyFinances, &[BudgetForecast, TributeTerms], Monthly),
         (Manpower, &[MonthlyFinances], Monthly),
-        (Politics, &[Manpower], Monthly),
+        (Sailors, &[Manpower], Monthly),
+        (Politics, &[Sailors], Monthly),
         (Debt, &[Politics], Monthly),
         // 本月账本完成后才落地建筑，抵达后的军队参加本月损耗和补员。
         (Construction, &[Debt], Daily),
-        (Movement, &[Construction], Daily),
+        (NavalOperations, &[Construction], Daily),
+        (Movement, &[NavalOperations], Daily),
         (Attrition, &[Movement], Monthly),
         (Morale, &[Attrition], Monthly),
         (ArmyReinforcement, &[Morale], Monthly),
@@ -128,10 +134,12 @@ const SYSTEMS: &[Node] = {
         (Occupation, &[Battles], Daily),
         (Sieges, &[Occupation], Daily),
         (Coring, &[Sieges], Daily),
-        (PeaceAi, &[Coring], MonthlyAi),
+        (Conversion, &[Coring], Daily),
+        (PeaceAi, &[Conversion], MonthlyAi),
         (MobilizeAfterPeaceAi, &[PeaceAi], MonthlyAi),
         (WarAi, &[MobilizeAfterPeaceAi], Ai),
-        (Visibility, &[WarAi], Daily),
+        (NavalAi, &[WarAi], Ai),
+        (Visibility, &[NavalAi], Daily),
     ]
 };
 
@@ -318,6 +326,7 @@ pub(super) fn run_day(
                 tribute_terms.take().expect("monthly tribute terms"),
             ),
             Manpower => world.recover_monthly_manpower(),
+            Sailors => world.recover_sailors(),
             Politics => world.settle_monthly_politics(),
             Debt => {
                 for (tag, budget) in budgets.take().expect("monthly budget forecast") {
@@ -336,10 +345,15 @@ pub(super) fn run_day(
             ArmyReinforcement => world.reinforce_armies(),
             GarrisonReinforcement => world.reinforce_garrisons(),
             Recruitment => world.complete_recruitments(date, sink.as_deref_mut()),
+            NavalOperations => world.advance_navy(date),
             Battles => world.resolve_battles(date, sink.as_deref_mut()),
             Occupation => world.tick_occupations(date),
             Sieges => world.tick_sieges(date, sink.as_deref_mut()),
             Coring => world.complete_corings(date, sink.as_deref_mut()),
+            Conversion => {
+                world.advance_conversions(date);
+                world.advance_culture_conversions(date);
+            }
             PeaceAi => peace.extend(world.direct_peace_ai(
                 humans.unwrap(),
                 date,
@@ -349,7 +363,10 @@ pub(super) fn run_day(
             MobilizeAfterPeaceAi => {
                 peace.extend(world.mobilize_war_economies(humans.unwrap(), date))
             }
-            WarAi => war = world.direct_war_ai_observed(humans.unwrap(), date, sink.as_deref_mut()),
+            WarAi => {
+                war = world.direct_war_ai_observed(humans.unwrap(), date, sink.as_deref_mut());
+            }
+            NavalAi => world.direct_naval_ai(humans.unwrap(), date),
             Visibility => world.refresh_player_visibility(),
         }
     }

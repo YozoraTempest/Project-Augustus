@@ -11,6 +11,10 @@ pub mod debug;
 mod diplomacy;
 mod dirty;
 mod economy;
+mod trade;
+pub use trade::{
+    MerchantAssignment, TradeError, TradeFlow, TradeGraph, TradeNode, TradeProjection,
+};
 pub mod events;
 mod loan;
 pub mod lockstep;
@@ -18,10 +22,17 @@ mod manpower;
 mod military;
 mod modifier;
 mod movement;
+mod naval;
+pub use naval::{
+    Fleet, NavalError, NavalRules, ShipCondition, ShipDefinition, ShipKind, ShipOrder, ShipQuote,
+    TransportLoad, Voyage,
+};
 mod organization;
 mod peace;
 mod politics;
 mod province;
+mod religion;
+pub use religion::{Conversion, ConversionError, Faith, ReligionRules};
 mod save;
 mod simulation;
 mod time;
@@ -36,7 +47,7 @@ pub use building::{
 pub(crate) use combat::ReportedSide;
 pub use combat::{
     Battle, BattleOutcome, BattleReport, CombatRules, CountryMilitary, RETREAT_LOCK_DAYS,
-    UNSET_MORALE, UnitCombat, UnitPips,
+    UNSET_MORALE, UnitCombat, UnitModel, UnitPips,
 };
 pub use country::{Country, CourtPerson};
 
@@ -52,8 +63,8 @@ pub use events::{EventKind, EventSink, EventType, SimulationEvent};
 pub use loan::{BankruptcyState, EconomyError, EconomyRules, Loan};
 pub use manpower::{ManpowerPool, ManpowerRules, ManpowerSummary};
 pub use military::{
-    Army, MilitaryRules, MilitaryState, REGIMENT_STRENGTH, Recruitment, RecruitmentError,
-    RecruitmentQuote, RecruitmentRefund, Regiment, UnitKind,
+    Army, Leader, LeaderError, MilitaryRules, MilitaryState, REGIMENT_STRENGTH, Recruitment,
+    RecruitmentError, RecruitmentQuote, RecruitmentRefund, Regiment, UnitKind,
 };
 pub use modifier::{
     ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
@@ -89,5 +100,11 @@ pub use war::{
 };
 pub use world::{
     ArmyChoice, PeaceAiAction, PeaceAiDecision, PeaceChoice, RecruitChoice, SupplyForecast,
+    TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,
     WarAiDecision, WarDiplomacyChoice, World, WorldError,
+};
+pub use world::{CultureConversion, CultureError, CultureStatus, UnitSelectionError};
+pub use world::{
+    Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
+    NationalIdeaRules,
 };

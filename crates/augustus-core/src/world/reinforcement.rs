@@ -387,6 +387,9 @@ mod tests {
             cavalry_days: 30,
             infantry_speed: Money::ONE,
             cavalry_speed: Money::ONE,
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::ONE,
             recruitment_full_refund_progress: Money::new(1, 1),
             land_maintenance_factor: Money::new(25, 2),
             monthly_reinforce: Money::new(1, 1),
@@ -473,6 +476,7 @@ mod tests {
                 exiled: false,
                 retreat_previous: None,
                 retreat_return: None,
+                general: None,
             },
         );
         id

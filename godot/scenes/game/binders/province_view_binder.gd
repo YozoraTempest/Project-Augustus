@@ -5,6 +5,7 @@ extends Control
 signal close_requested
 signal province_requested(id: int)
 signal owner_requested(tag: String)
+signal shipyard_requested(id: int)
 signal recruitment_requested(id: int)
 signal area_highlight_changed(members: PackedInt64Array)
 
@@ -78,7 +79,7 @@ var _panel_open := false
 var _clear_after_slide := false
 
 
-func setup(directory: String) -> void:
+func setup(directory: String, document: Dictionary = {}) -> void:
 	if view != null:
 		return
 	runtime = UiRuntime.new()
@@ -86,13 +87,14 @@ func setup(directory: String) -> void:
 	var bindings := BINDINGS
 	var actions := ACTIONS
 	_original = ProvinceWindow.new()
-	if _original.open(directory, runtime):
+	if _original.open(directory, runtime, document):
 		_original.connect_controls(close_requested.emit)
 		var colonial := ColonialWindow.new()
 		if colonial.open(directory, self, close_requested.emit):
 			_colonial = colonial
 		_original.province_requested.connect(province_requested.emit)
 		_original.owner_requested.connect(owner_requested.emit)
+		_original.shipyard_requested.connect(shipyard_requested.emit)
 		_original.recruitment_requested.connect(recruitment_requested.emit)
 		_original.construction_failed.connect(func(message: String) -> void: _show_error("", message))
 		_original.claim_requested.connect(_claim_province)
@@ -126,6 +128,12 @@ func setup(directory: String) -> void:
 			if runtime.view.has_control(name):
 				bindings[name] = BINDINGS[name]
 	view = runtime.view
+	var conversion := view.get_control_any(["religion_button", "conversion_button"]) as BaseButton
+	if conversion != null:
+		conversion.pressed.connect(_convert)
+	var culture := view.get_control_any(["change_culture_button", "culture_conversion_button"]) as BaseButton
+	if culture != null:
+		culture.pressed.connect(_convert_culture)
 	var progress := view.get_control("coring_progress") as Range
 	if progress != null:
 		progress.max_value = 1000
@@ -249,6 +257,8 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 		_context.rebind_entity("province.politics", scope)
 		if view.has_control("province_command_error"):
 			view.set_text("province_command_error", "")
+	if view.has_control("fallback_shipyard"):
+		view.set_visible("fallback_shipyard", province.get("port", false) and province.get("owner") == GameSession.get_player_country())
 	# The transition panel supplies presentation fields absent from the bridge slices.
 	_context.apply_patch("details", {
 		"kind": province.get("kind"), "owner": province.get("owner_name", province.get("owner")),
@@ -270,7 +280,9 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 			_showing_colony = show_colony
 			_active_window().visible = _panel_open
 		if show_colony: _colonial.present(province, colony)
-		elif id > 0: _original.present(province, military_level, reset)
+		elif id > 0:
+			_original.present(province, military_level, reset)
+			_update_display(null)
 		else: _original.clear_selection()
 
 
@@ -295,6 +307,8 @@ func _update_display(_value: Variant) -> void:
 	var completes: Variant = politics.get("coring_completes_on")
 	if uses_eu4_window() and not _showing_colony and _original.province_id() == _province_id:
 		_original.show_coring(completes, politics.get("coring_progress_permille"))
+	_show_conversion(politics if selected else {}, owned, completes == null)
+	_show_culture_conversion(politics if selected else {}, owned, completes == null)
 	var coring: bool = land and completes != null
 	var autonomy: Variant = core.get("local_autonomy_milli")
 	_context.apply_patch("display", {
@@ -328,6 +342,75 @@ func _update_display(_value: Variant) -> void:
 	})
 
 
+func _show_conversion(politics: Dictionary, owned: bool, free_progress: bool) -> void:
+	var active: bool = politics.get("conversion_progress") != null
+	var status := ""
+	if politics.get("tolerance") != null:
+		status = "宗教容忍度 %+d" % int(politics.tolerance)
+	if politics.get("conversion_target") != null:
+		var faith := _loc(str(politics.conversion_target))
+		var progress := ("传教 %.1f%% · " % (float(politics.conversion_progress) / 10.0)) if active else "开始传教 · "
+		if politics.get("conversion_paused", false):
+			progress += "占领中，已暂停 · "
+		var cost := " · 费用 %.3f" % float(politics.conversion_price)
+		status += "\n%s%s · 剩余 %d 天%s" % [progress, faith, politics.conversion_days, cost]
+		if politics.get("can_cancel_conversion", false):
+			status += "\n点击召回传教士，退还尚未使用的费用"
+	elif owned and politics.get("conversion_error") != null:
+		status += "\n" + str(politics.conversion_error)
+	var button := view.get_control_any(["religion_button", "conversion_button"]) as BaseButton
+	if button != null:
+		button.disabled = not (politics.get("can_start_conversion", false) or politics.get("can_cancel_conversion", false))
+		button.mouse_filter = Control.MOUSE_FILTER_STOP
+		button.tooltip_text = status
+		if view.has_control("conversion_button"):
+			button.visible = owned
+			button.text = "召回传教士" if active else "开始传教"
+	if view.has_control("conversion_status"):
+		view.set_text("conversion_status", status.strip_edges())
+	if uses_eu4_window() and free_progress and active and _original.province_id() == _province_id:
+		_original.show_conversion_progress(float(politics.conversion_progress), status)
+
+
+func _show_culture_conversion(politics: Dictionary, owned: bool, free_progress: bool) -> void:
+	var button := view.get_control_any(["change_culture_button", "culture_conversion_button"]) as BaseButton
+	if button == null:
+		return
+	var active: bool = politics.get("culture_conversion_progress") != null
+	var cancel: bool = politics.get("can_cancel_culture_conversion", false)
+	button.disabled = not (cancel or politics.get("can_start_culture_conversion", false))
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	var lines: PackedStringArray = []
+	if politics.get("culture_status") != null:
+		lines.append("%s · 地方税收 %+.0f%%" % [politics.culture_status, float(politics.culture_tax_permille) / 10.0])
+	if politics.get("culture_conversion_target") != null:
+		lines.append("%s · %d DIP · 剩余 %d 天" % [_loc(str(politics.culture_conversion_target)), politics.culture_conversion_cost, politics.culture_conversion_days])
+		if active:
+			lines.append("进度 %.1f%%" % (float(politics.culture_conversion_progress) / 10.0))
+		if politics.get("culture_conversion_paused", false):
+			lines.append("占领中，已暂停")
+		if cancel:
+			lines.append("点击取消，退还剩余工作对应的外交点")
+	elif politics.get("culture_conversion_error") != null:
+		lines.append(str(politics.culture_conversion_error))
+	button.tooltip_text = "\n".join(lines)
+	if view.has_control("culture_conversion_button"):
+		button.visible = owned
+		button.text = "取消转文化" if active else "开始转文化"
+	if uses_eu4_window() and free_progress and active and politics.get("conversion_progress") == null and _original.province_id() == _province_id:
+		_original.show_conversion_progress(float(politics.culture_conversion_progress), button.tooltip_text)
+
+
+func _convert_culture() -> void:
+	var cancel: bool = _context.resolve("province.politics.can_cancel_culture_conversion", false)
+	await _dispatch("cancel_culture_conversion" if cancel else "start_culture_conversion", {"province_id": _province_id})
+
+
+func _convert() -> void:
+	var cancel: bool = _context.resolve("province.politics.can_cancel_conversion", false)
+	await _dispatch("cancel_conversion" if cancel else "start_conversion", {"province_id": _province_id})
+
+
 func _dispatch(command: String, args: Dictionary) -> Dictionary:
 	if view.has_control("province_command_error"):
 		view.set_text("province_command_error", "")
@@ -357,13 +440,16 @@ func _open_fallback() -> void:
 		UiSpec.text("province_monthly_production"), UiSpec.text("local_autonomy"),
 		UiSpec.text("fort_monthly_maintenance"), UiSpec.text("coring_status"),
 		UiSpec.progress_bar("coring_progress", {"max": 1000}),
+		UiSpec.text("conversion_status"), UiSpec.button("conversion_button"), UiSpec.button("culture_conversion_button"),
 		UiSpec.grid("province_actions", {"columns": 2, "h_gap": 6, "v_gap": 4}, [
 			UiSpec.button("start_coring", {"text": _loc("CV_BUILD_CORE")}), UiSpec.button("cancel_coring", {"text": _loc("CANCEL_CORE_PROGRESS")}),
 			UiSpec.button("raise_autonomy", {"text": _loc("can_increase_autonomy")}), UiSpec.button("lower_autonomy", {"text": _loc("can_decrease_autonomy")}),
 			UiSpec.button("toggle_fort_mothball"),
-		]), UiSpec.text("province_command_error"),
+		]), UiSpec.button("fallback_shipyard", {"text": "建造舰船"}), UiSpec.text("province_command_error"),
 	])
 	runtime.open_spec(UiSpec.document("m1.province", [panel]))
+	runtime.view.bind_button("fallback_shipyard", func() -> void: shipyard_requested.emit(_province_id))
+	runtime.view.set_visible("fallback_shipyard", false)
 	var body := runtime.view.get_control("province_summary")
 	body.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	body.minimum_size_changed.connect(_fit_fallback.bind(body))

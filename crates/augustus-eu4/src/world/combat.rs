@@ -8,9 +8,9 @@
 //! 步兵和骑兵按兵种组筛选：`unit_type` 与该组相同，没写 `unit_type` 则各组都能用。
 //! 同一兵种有多个时，用历史兵种名单里最后一项已经启用的；名单没有就用该级最后一项 `enable`。
 
-use std::{collections::BTreeSet, path::Path};
+use std::path::Path;
 
-use augustus_core::{CombatRules, CountryMilitary, Money, UnitCombat, UnitKind};
+use augustus_core::{CombatRules, CountryMilitary, Money, UnitCombat, UnitKind, UnitModel};
 
 use crate::{Error, content::ContentRoot, script};
 
@@ -162,6 +162,8 @@ fn technology(content: &ContentRoot) -> Result<Technology, Error> {
 }
 
 struct TechLevel {
+    artillery_fire: Money,
+    artillery_shock: Money,
     enables: Vec<String>,
     infantry_fire: Money,
     infantry_shock: Money,
@@ -176,7 +178,7 @@ struct TechLevel {
 pub(super) struct OpeningMilitary {
     base_width: u32,
     levels: Vec<TechLevel>,
-    units: Vec<LoadedUnit>,
+    units: Vec<UnitModel>,
 }
 
 impl OpeningMilitary {
@@ -202,23 +204,40 @@ impl OpeningMilitary {
                 "missing technology",
             ));
         }
+        let mut first_level = std::collections::BTreeMap::new();
         let mut names = Vec::new();
-        let mut seen = BTreeSet::new();
-        for level in &levels {
-            for name in &level.enables {
-                if seen.insert(name.clone()) {
+        for (level, tech) in levels.iter().enumerate() {
+            for name in &tech.enables {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    first_level.entry(name.clone())
+                {
+                    entry.insert(level as u32);
                     names.push(name.clone());
                 }
             }
         }
+        let units = load_units(content, &names)?
+            .into_iter()
+            .map(|unit| UnitModel {
+                level: first_level[&unit.name],
+                name: unit.name,
+                group: unit.group,
+                kind: unit.kind,
+                combat: unit.combat,
+            })
+            .collect();
         Ok(Self {
             base_width: positive_whole(
                 required(width, &file.path, "BASE_COMBAT_WIDTH")?,
                 &file.path,
             )?,
             levels,
-            units: load_units(content, &names)?,
+            units,
         })
+    }
+
+    pub(super) fn unit_models(&self) -> Vec<UnitModel> {
+        self.units.clone()
     }
 
     /// 从科技 0 累加到该科技组的 `start_level`。没写的键加 0。步兵缺失则失败，骑兵可以没有。
@@ -237,6 +256,8 @@ impl OpeningMilitary {
                 format!("{tag} military technology {level} is past the last technology"),
             ));
         }
+        let mut artillery_fire = Money::ZERO;
+        let mut artillery_shock = Money::ZERO;
         let mut infantry_fire = Money::ZERO;
         let mut infantry_shock = Money::ZERO;
         let mut cavalry_fire = Money::ZERO;
@@ -250,6 +271,8 @@ impl OpeningMilitary {
             .iter()
             .take(usize::try_from(level).unwrap_or(0) + 1)
         {
+            artillery_fire += tech.artillery_fire;
+            artillery_shock += tech.artillery_shock;
             infantry_fire += tech.infantry_fire;
             infantry_shock += tech.infantry_shock;
             cavalry_fire += tech.cavalry_fire;
@@ -277,17 +300,30 @@ impl OpeningMilitary {
             UnitKind::Infantry,
             &enabled,
             unit_group,
+            level,
             historical_units,
-        )?
+        )
         .ok_or_else(|| missing_unit(tag, unit_group, level, "infantry"))?;
         let cavalry = choose_named(
             &self.units,
             UnitKind::Cavalry,
             &enabled,
             unit_group,
+            level,
             historical_units,
-        )?;
+        );
+        let artillery = choose_named(
+            &self.units,
+            UnitKind::Artillery,
+            &enabled,
+            unit_group,
+            level,
+            historical_units,
+        );
         let military = CountryMilitary {
+            artillery_unit: artillery.map(|unit| unit.name.clone()).unwrap_or_default(),
+            artillery: artillery
+                .map(|unit| with_damage(&unit.combat, artillery_fire, artillery_shock)),
             unit_group: unit_group.to_owned(),
             technology_group: technology_group.to_owned(),
             level,
@@ -331,6 +367,8 @@ fn read_levels(content: &ContentRoot) -> Result<Vec<TechLevel>, Error> {
             .read_object()
             .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
         let mut level = TechLevel {
+            artillery_fire: Money::ZERO,
+            artillery_shock: Money::ZERO,
             enables: Vec::new(),
             infantry_fire: Money::ZERO,
             infantry_shock: Money::ZERO,
@@ -353,10 +391,13 @@ fn read_levels(content: &ContentRoot) -> Result<Vec<TechLevel>, Error> {
                     );
                 }
                 "infantry_fire" | "infantry_shock" | "cavalry_fire" | "cavalry_shock"
-                | "military_tactics" | "land_morale" | "combat_width" => {
+                | "artillery_fire" | "artillery_shock" | "military_tactics" | "land_morale"
+                | "combat_width" => {
                     script::equal(&file, operator, &name)?;
                     let amount = decimal(&value, &file, &name)?;
                     match name.as_str() {
+                        "artillery_fire" => level.artillery_fire += amount,
+                        "artillery_shock" => level.artillery_shock += amount,
                         "infantry_fire" => level.infantry_fire += amount,
                         "infantry_shock" => level.infantry_shock += amount,
                         "cavalry_fire" => level.cavalry_fire += amount,
@@ -389,33 +430,23 @@ fn whole_width(value: Money) -> Result<u32, Error> {
 
 /// 启用名单里，历史兵种从后往前取第一项。没有就用启用顺序的最后一项。骑兵可以没有。
 fn choose_named<'a>(
-    units: &'a [LoadedUnit],
+    units: &'a [UnitModel],
     kind: UnitKind,
     enabled: &[String],
-    unit_group: &str,
+    group: &str,
+    level: u32,
     historical_units: &[impl AsRef<str>],
-) -> Result<Option<&'a LoadedUnit>, Error> {
-    let enabled_names: BTreeSet<&str> = enabled.iter().map(String::as_str).collect();
-    let selected = historical_units
+) -> Option<&'a UnitModel> {
+    let find = |name: &str| {
+        units
+            .iter()
+            .find(|unit| unit.name == name && unit.is_unlocked_for(group, level, kind))
+    };
+    historical_units
         .iter()
         .rev()
-        .find_map(|name| {
-            let name = name.as_ref();
-            if !enabled_names.contains(name) {
-                return None;
-            }
-            units
-                .iter()
-                .find(|unit| unit.name == name && unit.available_to(kind, unit_group))
-        })
-        .or_else(|| {
-            enabled.iter().rev().find_map(|name| {
-                units
-                    .iter()
-                    .find(|unit| unit.name == *name && unit.available_to(kind, unit_group))
-            })
-        });
-    Ok(selected)
+        .find_map(|name| find(name.as_ref()))
+        .or_else(|| enabled.iter().rev().find_map(|name| find(name)))
 }
 
 fn load_units(content: &ContentRoot, names: &[String]) -> Result<Vec<LoadedUnit>, Error> {
@@ -439,7 +470,7 @@ fn load_units(content: &ContentRoot, names: &[String]) -> Result<Vec<LoadedUnit>
                     match text.as_ref() {
                         "infantry" => kind = Some(UnitKind::Infantry),
                         "cavalry" => kind = Some(UnitKind::Cavalry),
-                        // 火炮和后排不在本阶段。启用了也不当作步兵或骑兵。
+                        "artillery" => kind = Some(UnitKind::Artillery),
                         _ => other_type = true,
                     }
                     continue;
@@ -757,6 +788,9 @@ mod tests {
                 }
                 technology = {
                     enable = later_infantry
+                    enable = fixture_artillery
+                    artillery_fire = 1
+                    artillery_shock = 0.05
                 }
             "#,
         )
@@ -940,6 +974,9 @@ mod tests {
                     military_tactics = 0.25
                     combat_width = 9
                     enable = later_infantry
+                    enable = fixture_artillery
+                    artillery_fire = 1
+                    artillery_shock = 0.05
                 }
             "#,
         )
@@ -965,6 +1002,12 @@ mod tests {
         )
         .unwrap();
 
+        fs::write(
+            root.join("common/units/fixture_artillery.txt"),
+            unit_text("artillery", "western", 3),
+        )
+        .unwrap();
+
         let opening = OpeningMilitary::load(&ContentRoot::new(&root)).unwrap();
         let western = opening
             .resolve(
@@ -976,6 +1019,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(western.level, 3);
+        assert!(western.artillery.is_none());
+        let unlocked = opening
+            .resolve("FRA", "western", "western", NO_HISTORY, 4)
+            .unwrap();
+        assert_eq!(unlocked.artillery_unit, "fixture_artillery");
+        let gun = unlocked.artillery.unwrap();
+        assert_eq!(gun.fire_damage, Money::ONE);
+        assert_eq!(gun.shock_damage, Money::new(5, 2));
         assert_eq!(western.width, 20);
         assert_eq!(western.infantry.fire_damage, Money::new(35, 2));
         assert_eq!(western.infantry.shock_damage, Money::new(2, 1));

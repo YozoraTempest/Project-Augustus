@@ -107,11 +107,113 @@ impl RefreshPolicy {
     }
 }
 
+fn idea_effect_rows(effects: &[augustus_core::IdeaEffect]) -> Value {
+    Value::Rows(
+        effects
+            .iter()
+            .map(|effect| {
+                Fields::from([
+                    ("key", Value::from(effect.script_key.as_str())),
+                    ("permille", number(effect.permille)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn idea_fields(idea: &augustus_core::Idea) -> Fields {
+    Fields::from([
+        ("id", Value::from(idea.id.as_str())),
+        ("icon", Value::from(idea.icon.as_str())),
+        ("effects", idea_effect_rows(&idea.effects)),
+    ])
+}
+
+fn ideas(world: &World, country: &augustus_core::Country) -> Fields {
+    let tag = country.tag();
+    let rules = world.idea_rules();
+    let project = |id: &str, group: &augustus_core::IdeaGroup, purchased: usize| {
+        let next = group
+            .ideas
+            .get(purchased)
+            .and_then(|idea| world.quote_idea(tag, id, &idea.id).ok());
+        Fields::from([
+            ("id", Value::from(id)),
+            ("branch", Value::from(group.branch.id())),
+            ("purchased", number(purchased as u32)),
+            ("cost", number(next.map_or(rules.cost, |quote| quote.cost))),
+            (
+                "available",
+                next.map_or(Value::Nil, |quote| number(quote.available)),
+            ),
+            (
+                "ideas",
+                Value::Rows(group.ideas.iter().map(idea_fields).collect()),
+            ),
+            ("bonus", idea_effect_rows(&group.bonus.effects)),
+        ])
+    };
+    let selected = country
+        .idea_groups()
+        .iter()
+        .filter_map(|slot| {
+            Some(project(
+                &slot.group,
+                rules.groups.get(&slot.group)?,
+                slot.purchased,
+            ))
+        })
+        .collect();
+    let candidates = rules
+        .groups
+        .iter()
+        .filter(|(id, _)| world.quote_idea_group(tag, id).is_ok())
+        .map(|(id, group)| project(id, group, 0))
+        .collect();
+    let mut result = Fields::from([
+        (
+            "slots",
+            number(world.idea_group_slots(tag).unwrap_or_default()),
+        ),
+        ("used", number(country.idea_groups().len() as u32)),
+        ("selected", Value::Rows(selected)),
+        ("candidates", Value::Rows(candidates)),
+    ]);
+    if let Some(national) = rules.national.get(tag)
+        && let Some((unlocked, ambition)) = world.national_idea_progress(tag)
+    {
+        result.extend([
+            ("national", Value::from(national.id.as_str())),
+            ("unlocked", number(unlocked as u32)),
+            (
+                "purchased",
+                number(
+                    country
+                        .idea_groups()
+                        .iter()
+                        .map(|slot| slot.purchased as u32)
+                        .sum::<u32>(),
+                ),
+            ),
+            ("ambition_active", Value::Bool(ambition)),
+            ("ambition", idea_effect_rows(&national.ambition.effects)),
+            ("traditions", idea_effect_rows(&national.traditions)),
+            (
+                "national_ideas",
+                Value::Rows(national.ideas.iter().map(idea_fields).collect()),
+            ),
+        ]);
+    }
+    result
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SliceKind {
     Clock,
     Finances,
     Economy,
+    Technology,
+    Ideas,
     Politics,
     Manpower,
     DiplomacyCountry,
@@ -129,6 +231,8 @@ impl SliceKind {
             "clock" => Self::Clock,
             "finances" => Self::Finances,
             "economy" => Self::Economy,
+            "technology" => Self::Technology,
+            "ideas" => Self::Ideas,
             "politics" => Self::Politics,
             "manpower" => Self::Manpower,
             "diplomacy.country" => Self::DiplomacyCountry,
@@ -149,6 +253,8 @@ impl SliceKind {
             }
             Self::Finances
             | Self::Economy
+            | Self::Ideas
+            | Self::Technology
             | Self::Politics
             | Self::Manpower
             | Self::DiplomacyCountry => {
@@ -165,6 +271,7 @@ impl SliceKind {
             Self::Clock => D::CLOCK,
             Self::Finances | Self::Economy => {
                 D::TREASURY
+                    | D::TRADE
                     | D::MODIFIERS
                     | D::DIPLOMACY
                     | D::MILITARY
@@ -172,8 +279,9 @@ impl SliceKind {
                     | D::MAP_CONTROL
                     | D::PROVINCE_ECO
             }
-            Self::Politics => D::MONARCH_PWR | D::MODIFIERS,
-            Self::Manpower => D::MANPOWER,
+            Self::Ideas | Self::Technology => D::MONARCH_PWR | D::MODIFIERS,
+            Self::Politics => D::MONARCH_PWR | D::MODIFIERS | D::PROVINCE_ECO,
+            Self::Manpower => D::MANPOWER | D::MAP_CONTROL | D::PROVINCE_ECO,
             Self::DiplomacyCountry => D::DIPLOMACY | D::MILITARY | D::PROVINCE_ECO | D::MAP_CONTROL,
             Self::DiplomacyWars | Self::DiplomacyPeace => {
                 D::DIPLOMACY | D::MILITARY | D::MAP_CONTROL | D::PROVINCE_ECO
@@ -182,7 +290,7 @@ impl SliceKind {
                 D::PROVINCE_ECO | D::CONSTRUCTION | D::MILITARY | D::MAP_CONTROL | D::MODIFIERS
             }
             Self::ProvincePolitics => {
-                D::PROVINCE_ECO | D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS
+                D::PROVINCE_ECO | D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS | D::TREASURY
             }
             Self::LedgerCountries => D::TREASURY | D::PROVINCE_ECO | D::MONARCH_PWR,
             Self::LedgerProvinces => D::PROVINCE_ECO | D::MAP_CONTROL,
@@ -282,11 +390,18 @@ impl Subscription {
         last_date: Option<GameDate>,
     ) -> bool {
         let domains = self.kind.domains();
+        if self.kind == SliceKind::Technology
+            && change.domains.intersects(D::CLOCK)
+            && last_date.is_none_or(|date| date.year() != view.date.year())
+        {
+            return true;
+        }
         if self.kind == SliceKind::ProvincePolitics
             && change.domains.intersects(D::CLOCK)
             && let SliceScope::Province(id) = self.scope
             && let Some(province) = view.world.and_then(|world| world.province(id))
             && (province.coring.is_some()
+                || province.conversion.is_some()
                 || province.autonomy_changed_until.is_some_and(|until| {
                     until <= view.date && last_date.is_none_or(|date| date < until)
                 }))
@@ -346,8 +461,11 @@ impl Subscription {
                         || change.countries.contains(tag)
                         || (matches!(self.kind, SliceKind::Finances | SliceKind::Economy)
                             && view.world.is_some_and(|world| {
+                                // Merchant orders can change receipts anywhere downstream.
                                 // Other armies can change supply where this country reinforces.
-                                change.domains.intersects(D::MILITARY | D::MAP_CONTROL)
+                                change
+                                    .domains
+                                    .intersects(D::TRADE | D::MILITARY | D::MAP_CONTROL)
                                     || change.countries.iter().any(|country| {
                                         world
                                             .diplomacy()
@@ -364,7 +482,9 @@ impl Subscription {
             SliceScope::Province(id) => {
                 let owner_domains = match self.kind {
                     SliceKind::ProvinceCore => D::MODIFIERS,
-                    SliceKind::ProvincePolitics => D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS,
+                    SliceKind::ProvincePolitics => {
+                        D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS | D::TREASURY
+                    }
                     _ => D::EMPTY,
                 };
                 change.provinces.contains(id)
@@ -746,6 +866,45 @@ fn project<'a>(
         SliceKind::DiplomacyPeace => {
             diplomacy_peace(world, view.player.unwrap_or(tag), tag, view.date, query)
         }
+        SliceKind::Ideas => ideas(world, country),
+        SliceKind::Technology => {
+            let rows = augustus_core::TECHNOLOGY_BRANCHES
+                .into_iter()
+                .map(|branch| {
+                    let mut row = Fields::from([
+                        ("branch", Value::from(branch.id())),
+                        (
+                            "current_level",
+                            country.technology_level(branch).map_or(Value::Nil, number),
+                        ),
+                    ]);
+                    match world.quote_technology(tag, branch, view.date) {
+                        Ok(quote) => row.extend([
+                            ("next_level", number(quote.next_level)),
+                            ("historical_year", number(quote.historical_year)),
+                            ("base_cost", number(quote.base_cost)),
+                            ("ahead_years", number(quote.ahead_years)),
+                            ("ahead_cost", number(quote.ahead_cost)),
+                            ("time_cost", number(quote.time_cost)),
+                            ("cost", number(quote.cost)),
+                            ("available", number(quote.available)),
+                            ("shortfall", number(quote.shortfall())),
+                        ]),
+                        Err(error) => {
+                            row.insert("error", Value::from(error.error_code()));
+                        }
+                    }
+                    if branch == augustus_core::MonarchPowerKind::Adm {
+                        row.insert(
+                            "idea_slots",
+                            world.idea_group_slots(tag).map_or(Value::Nil, number),
+                        );
+                    }
+                    row
+                })
+                .collect();
+            Fields::from([("rows", Value::Rows(rows))])
+        }
         SliceKind::Politics => {
             let rules = world.politics_rules();
             let skills = country
@@ -756,7 +915,22 @@ fn project<'a>(
                 });
             let power = &country.monarch_power;
             let boost = world.quote_stability(tag).ok();
+            let missionaries = world.missionaries(tag);
             Fields::from([
+                (
+                    "missionary_capacity",
+                    missionaries.map_or(Value::Nil, |(capacity, _)| number(capacity)),
+                ),
+                (
+                    "missionary_used",
+                    missionaries.map_or(Value::Nil, |(_, used)| number(used)),
+                ),
+                (
+                    "religious_unity_permille",
+                    world
+                        .religious_unity_permille(tag)
+                        .map_or(Value::Nil, number),
+                ),
                 ("adm", number(power.adm)),
                 ("dip", number(power.dip)),
                 ("mil", number(power.mil)),
@@ -1246,6 +1420,20 @@ fn finances(
         ("treasury_negative", Value::Bool(treasury < Money::ZERO)),
         ("monthly_tax", money(budget.tax)),
         ("monthly_production", money(budget.production)),
+        ("monthly_trade", money(budget.trade)),
+        (
+            "merchants",
+            world.merchant_capacity(tag).filter(|&n| n > 0).map_or(
+                Value::Text(String::new()),
+                |n| {
+                    Value::Text(format!(
+                        "{}/{}",
+                        n.saturating_sub(world.country(tag).unwrap().merchants.len()),
+                        n
+                    ))
+                },
+            ),
+        ),
         ("fort_maintenance", money(budget.fort_maintenance)),
         (
             "army_maintenance",
@@ -1405,6 +1593,135 @@ fn province_fields(view: &View<'_>, world: &World, id: u32, kind: SliceKind) -> 
             });
             let quote = owner.and_then(|owner| world.quote_coring(owner.tag(), id, date).ok());
             let project = province.coring.as_ref();
+            let conversion = province.conversion.as_ref();
+            let (conversion_quote, conversion_error) = if controls && conversion.is_none() {
+                match world.quote_conversion(view.player.unwrap(), id, date) {
+                    Ok(quote) => (Some(quote), Value::Nil),
+                    Err(error) => (None, Value::Text(error.to_string())),
+                }
+            } else {
+                (None, Value::Nil)
+            };
+            fields.extend([
+                (
+                    "tolerance",
+                    world.province_tolerance(id).map_or(Value::Nil, number),
+                ),
+                ("conversion_error", conversion_error),
+                (
+                    "conversion_price",
+                    conversion_quote
+                        .as_ref()
+                        .or(conversion)
+                        .map_or(Value::Nil, |order| money(order.paid)),
+                ),
+                (
+                    "conversion_target",
+                    conversion_quote
+                        .as_ref()
+                        .or(conversion)
+                        .map_or(Value::Nil, |order| Value::Text(order.target.clone())),
+                ),
+                (
+                    "conversion_days",
+                    conversion_quote
+                        .as_ref()
+                        .or(conversion)
+                        .map_or(Value::Nil, |order| {
+                            number(order.task.progress(date).remaining_days)
+                        }),
+                ),
+                (
+                    "conversion_progress",
+                    conversion.map_or(Value::Nil, |order| {
+                        number(order.task.progress(date).progress_permille)
+                    }),
+                ),
+                (
+                    "conversion_paused",
+                    Value::Bool(conversion.is_some() && province.owner != province.controller),
+                ),
+                (
+                    "can_start_conversion",
+                    Value::Bool(conversion_quote.is_some()),
+                ),
+                (
+                    "can_cancel_conversion",
+                    Value::Bool(
+                        conversion.is_some_and(|order| view.player == Some(order.country.as_str())),
+                    ),
+                ),
+            ]);
+            let culture_order = province.culture_conversion.as_ref();
+            let culture_quote = view
+                .player
+                .filter(|tag| province.owner.as_deref() == Some(*tag) && culture_order.is_none())
+                .map(|tag| world.quote_culture_conversion(tag, id, date));
+            let culture_project = culture_order
+                .or_else(|| culture_quote.as_ref().and_then(|quote| quote.as_ref().ok()));
+            let culture_status = world.culture_status(id);
+            fields.extend([
+                (
+                    "culture_status",
+                    culture_status.map_or(Value::Nil, |status| {
+                        Value::Text(
+                            match status {
+                                augustus_core::CultureStatus::Primary => "主流文化",
+                                augustus_core::CultureStatus::Accepted => "接受文化",
+                                augustus_core::CultureStatus::SameGroup => "同组文化",
+                                augustus_core::CultureStatus::OtherGroup => "异组文化",
+                            }
+                            .into(),
+                        )
+                    }),
+                ),
+                (
+                    "culture_tax_permille",
+                    culture_status.map_or(Value::Nil, |status| number(status.tax_permille())),
+                ),
+                (
+                    "culture_conversion_error",
+                    culture_quote
+                        .as_ref()
+                        .and_then(|quote| quote.as_ref().err())
+                        .map_or(Value::Nil, |error| Value::Text(error.to_string())),
+                ),
+                (
+                    "culture_conversion_target",
+                    culture_project.map_or(Value::Nil, |order| Value::Text(order.target.clone())),
+                ),
+                (
+                    "culture_conversion_days",
+                    culture_project.map_or(Value::Nil, |order| {
+                        number(order.task.progress(date).remaining_days)
+                    }),
+                ),
+                (
+                    "culture_conversion_cost",
+                    culture_project.map_or(Value::Nil, |order| number(order.paid_dip)),
+                ),
+                (
+                    "culture_conversion_progress",
+                    culture_order.map_or(Value::Nil, |order| {
+                        number(order.task.progress(date).progress_permille)
+                    }),
+                ),
+                (
+                    "culture_conversion_paused",
+                    Value::Bool(culture_order.is_some() && province.owner != province.controller),
+                ),
+                (
+                    "can_start_culture_conversion",
+                    Value::Bool(culture_quote.is_some_and(|quote| quote.is_ok())),
+                ),
+                (
+                    "can_cancel_culture_conversion",
+                    Value::Bool(
+                        culture_order
+                            .is_some_and(|order| view.player == Some(order.country.as_str())),
+                    ),
+                ),
+            ]);
             let cooldown = province
                 .autonomy_changed_until
                 .filter(|&until| date < until);
@@ -1765,6 +2082,9 @@ pub(crate) mod tests {
             cavalry_days: 20,
             infantry_speed: Money::ONE,
             cavalry_speed: Money::ONE,
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::ONE,
             recruitment_full_refund_progress: Money::ONE,
             land_maintenance_factor: Money::new(1, 1),
             monthly_reinforce: Money::ZERO,
@@ -2384,6 +2704,104 @@ pub(crate) mod tests {
                 &mut BTreeMap::new(),
             );
             assert_eq!(fields["can_declare_bankruptcy"], Value::Bool(expected));
+        }
+    }
+
+    #[test]
+    fn upstream_merchant_orders_refresh_open_downstream_player_budgets() {
+        use augustus_core::{CommandOutcome, MerchantAssignment, TradeGraph, TradeNode};
+
+        let node = |member, outgoing| TradeNode {
+            members: BTreeSet::from([member]),
+            outgoing,
+        };
+        let graph = TradeGraph::new(BTreeMap::from([
+            ("home".into(), node(1, BTreeSet::new())),
+            (
+                "upstream".into(),
+                node(2, BTreeSet::from(["home".into(), "sink".into()])),
+            ),
+            ("sink".into(), node(3, BTreeSet::new())),
+        ]))
+        .unwrap();
+        let mut world = world_for_diplomacy(3).with_trade_graph(graph);
+        let mut engine = UiSubscriptionEngine::default();
+        for (id, kind) in [
+            ("finances", SliceKind::Finances),
+            ("economy", SliceKind::Economy),
+        ] {
+            assert!(engine.subscribe_slice(
+                id.to_owned(),
+                SliceScope::Player,
+                kind,
+                RefreshPolicy::Immediate,
+                VirtualQuery::default()
+            ));
+        }
+        let initial = engine
+            .poll_ui_patches(&view(&world), Some(0), 0, 0)
+            .unwrap();
+        let baseline = initial.patches["finances"]["monthly_trade"].clone();
+        assert_eq!(initial.patches["economy"]["monthly_trade"], baseline);
+        let mut revision = initial.revision;
+
+        for (frame, command) in [
+            Command::TakeLoan {
+                country: "BBB".into(),
+            },
+            Command::SetMerchant {
+                country: "BBB".into(),
+                node: "upstream".into(),
+                assignment: Some(MerchantAssignment::Steer {
+                    target: "home".into(),
+                }),
+            },
+            Command::SetMerchant {
+                country: "BBB".into(),
+                node: "upstream".into(),
+                assignment: None,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let merchant = matches!(command, Command::SetMerchant { .. });
+            let receipt = world.execute(command, date()).unwrap();
+            if merchant {
+                assert_eq!(receipt, CommandOutcome::Applied);
+            }
+            let changes = world.take_change_log();
+            assert_eq!(changes.countries, BTreeSet::from(["BBB".to_owned()]));
+            engine.observe(&view(&world), changes);
+            let batch = engine
+                .poll_ui_patches(
+                    &view(&world),
+                    Some(revision),
+                    frame as u64 + 1,
+                    frame as u64 + 1,
+                )
+                .unwrap();
+            revision = batch.revision;
+            if !merchant {
+                assert_eq!(batch.projected_slices, 0);
+                continue;
+            }
+            assert_eq!(
+                batch.projected_slices, 2,
+                "both downstream budget subscriptions must refresh"
+            );
+            let forecast = world
+                .forecast_country_monthly_budget("AAA", date())
+                .unwrap();
+            let trade = money(forecast.trade);
+            assert_eq!(trade == baseline, frame == 2);
+            for id in ["finances", "economy"] {
+                assert_eq!(batch.patches[id]["monthly_trade"], trade);
+            }
+            assert_eq!(
+                batch.patches["economy"]["total_income"],
+                money(forecast.total_income())
+            );
         }
     }
 

@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::Money;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct TradeNode {
+    pub members: BTreeSet<u32>,
+    pub outgoing: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TradeGraph {
+    nodes: BTreeMap<String, TradeNode>,
+    membership: BTreeMap<u32, String>,
+    pub(crate) order: Vec<String>,
+}
+
+impl TradeGraph {
+    pub fn new(nodes: BTreeMap<String, TradeNode>) -> Result<Self, String> {
+        let mut membership = BTreeMap::new();
+        let mut indegree: BTreeMap<_, usize> = nodes.keys().map(|id| (id.clone(), 0)).collect();
+        for (id, node) in &nodes {
+            for &province in &node.members {
+                if let Some(previous) = membership.insert(province, id.clone()) {
+                    return Err(format!(
+                        "trade province {province} belongs to {previous} and {id}"
+                    ));
+                }
+            }
+            for edge in &node.outgoing {
+                *indegree
+                    .get_mut(edge)
+                    .ok_or_else(|| format!("trade edge {id} -> {edge}: missing node"))? += 1;
+            }
+        }
+        let mut ready: BTreeSet<_> = indegree
+            .iter()
+            .filter(|(_, n)| **n == 0)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut order = Vec::new();
+        while let Some(id) = ready.pop_first() {
+            for edge in &nodes[&id].outgoing {
+                let n = indegree.get_mut(edge).unwrap();
+                *n -= 1;
+                if *n == 0 {
+                    ready.insert(edge.clone());
+                }
+            }
+            order.push(id);
+        }
+        if order.len() != nodes.len() {
+            let unresolved = indegree
+                .into_iter()
+                .filter(|(_, n)| *n != 0)
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>();
+            return Err(format!(
+                "trade graph contains a cycle; unresolved nodes: {}",
+                unresolved.join(", ")
+            ));
+        }
+        Ok(Self {
+            nodes,
+            membership,
+            order,
+        })
+    }
+
+    pub fn nodes(&self) -> &BTreeMap<String, TradeNode> {
+        &self.nodes
+    }
+
+    pub fn province_node(&self, province: u32) -> Option<&str> {
+        self.membership.get(&province).map(String::as_str)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum MerchantAssignment {
+    Collect,
+    Steer { target: String },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TradeFlow {
+    pub local: Money,
+    pub incoming: Money,
+    pub outgoing: BTreeMap<String, Money>,
+    pub collected: BTreeMap<String, Money>,
+    pub unclaimed: Money,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TradeProjection {
+    pub nodes: BTreeMap<String, TradeFlow>,
+    pub income: BTreeMap<String, Money>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TradeError {
+    #[error("unknown merchant country")]
+    UnknownCountry,
+    #[error("unknown trade node")]
+    UnknownNode,
+    #[error("no trade presence in node")]
+    NoPresence,
+    #[error("merchant capacity reached")]
+    Capacity,
+    #[error("no merchant assigned to node")]
+    NoMerchant,
+    #[error("cannot assign a merchant at the automatic collection node")]
+    HomeNode,
+    #[error("destination is not an outgoing trade edge")]
+    InvalidEdge,
+}
+
+impl TradeError {
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::UnknownCountry => "trade.unknown_country",
+            Self::UnknownNode => "trade.unknown_node",
+            Self::NoPresence => "trade.no_presence",
+            Self::Capacity => "trade.capacity",
+            Self::NoMerchant => "trade.no_merchant",
+            Self::HomeNode => "trade.home_node",
+            Self::InvalidEdge => "trade.invalid_edge",
+        }
+    }
+}

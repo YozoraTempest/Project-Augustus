@@ -110,6 +110,7 @@ pub(crate) fn unit_label(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::Infantry => "步兵",
         UnitKind::Cavalry => "骑兵",
+        UnitKind::Artillery => "炮兵",
     }
 }
 
@@ -143,6 +144,7 @@ fn localized_unit_kind(world: &OpeningWorld, kind: UnitKind) -> &str {
         .loaded_text(match kind {
             UnitKind::Infantry => "INFANTRY",
             UnitKind::Cavalry => "CAVALRY",
+            UnitKind::Artillery => "ARTILLERY",
         })
         .unwrap_or_default()
 }
@@ -307,6 +309,9 @@ pub(crate) fn army_info(
         info.set("military_level", &Variant::nil());
         info.set("unit_group", &Variant::nil());
     }
+    if let Some(general) = army.general_id() {
+        info.set("general_name", format!("将领 {general}").as_str());
+    }
     let in_battle = army.battle_id().is_some();
     let retreating = army.is_retreating();
     info.set("in_battle", in_battle);
@@ -438,6 +443,12 @@ fn unit_offer(
     let mut offer = VarDictionary::new();
     offer.set("kind_id", kind.id());
     offer.set("kind", unit_label(kind));
+    offer.set(
+        "unit",
+        player
+            .and_then(|tag| state.country_military(tag))
+            .map_or("", |military| military.unit_name(kind)),
+    );
     money(&mut offer, "cost", Some(cost));
     offer.set("manpower_cost", manpower_cost as i64);
     offer.set("days", i64::from(days));
@@ -580,6 +591,10 @@ pub(crate) fn recruitment_details(
     details.set("stance", stance(world, player, &project.country).name());
     details.set("kind", unit_label(project.kind));
     details.set("kind_id", project.kind.id());
+    details.set(
+        "unit",
+        project.unit.as_ref().map_or("", |(unit, _)| unit.as_str()),
+    );
     details.set("started_on", project.started_on.to_string().as_str());
     details.set("completes_on", project.completes_on.to_string().as_str());
     let refund = player.and_then(|country| {

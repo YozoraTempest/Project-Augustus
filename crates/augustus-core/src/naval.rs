@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::{Army, Money, TimedTask};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShipKind {
+    Light,
+    Heavy,
+    Galley,
+    Transport,
+}
+
+impl ShipKind {
+    pub const ALL: [Self; 4] = [Self::Light, Self::Heavy, Self::Galley, Self::Transport];
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Heavy => "heavy",
+            Self::Galley => "galley",
+            Self::Transport => "transport",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShipDefinition {
+    pub id: String,
+    pub kind: ShipKind,
+    pub dip_tech: u32,
+    pub cost: Money,
+    pub days: u32,
+    pub sailors: u32,
+    pub speed: Money,
+    pub annual_maintenance: Money,
+    pub hull: u32,
+    pub cannons: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct NavalRules {
+    pub ships: BTreeMap<String, ShipDefinition>,
+    pub ports: BTreeMap<u32, u32>,
+    pub landing_coasts: BTreeMap<u32, BTreeSet<u32>>,
+    pub port_anchors: BTreeMap<u32, [u32; 2]>,
+    pub sea_edges: BTreeMap<u32, BTreeMap<u32, u32>>,
+    pub straits: BTreeMap<u32, BTreeMap<u32, u32>>,
+    pub inland_seas: BTreeSet<u32>,
+    pub galley_inland_bonus: Money,
+    pub sailors_per_development: u32,
+    pub recovery_months: u32,
+    pub min_monthly_sailors: u32,
+    pub sailor_upkeep: Money,
+    pub tech_maintenance: Money,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fleet {
+    pub country: String,
+    pub province: u32,
+    pub ships: BTreeMap<u32, String>,
+    pub movement: Option<Voyage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub condition: BTreeMap<u32, ShipCondition>,
+    #[serde(default)]
+    pub retreating: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShipCondition {
+    pub hull: u32,
+    pub morale: u32,
+}
+
+impl Default for ShipCondition {
+    fn default() -> Self {
+        Self {
+            hull: 1000,
+            morale: 1000,
+        }
+    }
+}
+
+impl Fleet {
+    pub fn ship_condition(&self, id: u32) -> ShipCondition {
+        self.condition.get(&id).copied().unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Voyage {
+    pub path: Vec<u32>,
+    pub leg: TimedTask,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShipQuote {
+    pub model: String,
+    pub cost: Money,
+    pub sailors: u32,
+    pub task: TimedTask,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShipOrder {
+    pub id: u32,
+    pub country: String,
+    pub model: String,
+    pub task: TimedTask,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct NavalState {
+    pub fleets: BTreeMap<u32, Fleet>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub expeditions: BTreeMap<String, Expedition>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cargo: BTreeMap<u32, BTreeMap<u32, Army>>,
+    pub orders: BTreeMap<u32, Vec<ShipOrder>>,
+    // Absent entries are full pools, including when opening old v4 saves.
+    pub sailors: BTreeMap<String, u32>,
+    pub last_id: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Expedition {
+    pub army: u32,
+    pub carrier: u32,
+    pub port: u32,
+    pub sea: u32,
+    pub target: u32,
+    pub enemy: String,
+    pub regiments: usize,
+    pub returning: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransportLoad {
+    pub capacity: usize,
+    pub loaded: usize,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum NavalError {
+    #[error("Unknown country")]
+    Country,
+    #[error("Select a port")]
+    Port,
+    #[error("The port must be owned and controlled by your country")]
+    Control,
+    #[error("No ship of this class is enabled by your diplomatic technology")]
+    Technology,
+    #[error("Requires {cost} ducats, only {available} available")]
+    Funds { cost: Money, available: Money },
+    #[error("Requires {cost} sailors, only {available} available")]
+    Sailors { cost: u32, available: u32 },
+    #[error("No usable fleet with that identifier")]
+    Fleet,
+    #[error("No sea route to this destination")]
+    Route,
+    #[error("Fleets must be stationary and in the same location to regroup")]
+    Stationary,
+    #[error("Fleet is engaged in battle or retreating")]
+    Engaged,
+    #[error("Select some, but not all, ships in the fleet")]
+    Split,
+    #[error("The port has another country's shipbuilding queue")]
+    Queue,
+    #[error("No eligible army with that identifier")]
+    Army,
+    #[error("Transport operations require a stationary fleet")]
+    TransportMoving,
+    #[error("The army and fleet must be stationary in the same owned and controlled port")]
+    EmbarkPort,
+    #[error("Requires {required} transport slots, only {available} available")]
+    Capacity { required: usize, available: usize },
+    #[error("Cannot land here from the fleet's present location")]
+    Landing,
+    #[error("Naval order exceeds the game limit")]
+    Limit,
+}
+
+impl NavalError {
+    pub const fn error_code(&self) -> &'static str {
+        match self {
+            Self::Country => "naval.unknown_country",
+            Self::Port => "naval.not_port",
+            Self::Control => "naval.not_controlled",
+            Self::Technology => "naval.technology",
+            Self::Funds { .. } => "naval.funds",
+            Self::Sailors { .. } => "naval.sailors",
+            Self::Fleet => "naval.unknown_fleet",
+            Self::Route => "naval.no_route",
+            Self::Stationary => "naval.regroup_location",
+            Self::Engaged => "naval.engaged",
+            Self::Split => "naval.split",
+            Self::Queue => "naval.foreign_queue",
+            Self::Army => "naval.transport_army",
+            Self::TransportMoving => "naval.transport_moving",
+            Self::EmbarkPort => "naval.embark_port",
+            Self::Capacity { .. } => "naval.transport_capacity",
+            Self::Landing => "naval.illegal_landing",
+            Self::Limit => "naval.limit",
+        }
+    }
+}

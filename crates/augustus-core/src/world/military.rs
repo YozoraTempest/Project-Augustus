@@ -92,6 +92,7 @@ impl World {
             morale_pending: 0,
             unit,
             pips,
+            refit_pending: false,
         }
     }
 
@@ -157,18 +158,15 @@ impl World {
         let country = self
             .country(country)
             .ok_or(RecruitmentError::UnknownCountry)?;
-        if let Some(military) = &country.military
-            && military.unit(kind).is_none()
+        let military = country.military.as_ref();
+        if military.is_some_and(|military| military.unit(kind).is_none())
+            || (kind == UnitKind::Artillery && military.is_none())
         {
             return Err(RecruitmentError::NoUnit {
                 country: country.tag().to_owned(),
-                group: military.unit_group.clone(),
-                level: military.level,
-                kind: match kind {
-                    UnitKind::Infantry => "infantry",
-                    UnitKind::Cavalry => "cavalry",
-                }
-                .to_owned(),
+                group: military.map(|m| m.unit_group.clone()).unwrap_or_default(),
+                level: military.map(|m| m.level).unwrap_or_default(),
+                kind: kind.id().to_owned(),
             });
         }
         let state = self
@@ -205,18 +203,19 @@ impl World {
             });
         }
         // 队列末单的完成日就是新订单的开始日；空队列从当天下单。
-        let started_on = self
+        let tail = self
             .recruitment_queue(province)
             .last()
-            .map(|order| order.completes_on)
-            .unwrap_or(date);
+            .map(|order| order.completes_on);
+        let task =
+            crate::TimedTask::append(date, tail, days).ok_or(RecruitmentError::DateOutOfRange)?;
         Ok(RecruitmentQuote {
             cost,
             manpower,
-            started_on,
-            completes_on: started_on
-                .checked_add_days(days)
-                .ok_or(RecruitmentError::DateOutOfRange)?,
+            unit: military.map_or_else(String::new, |m| m.unit_name(kind).to_owned()),
+            pips: military.and_then(|m| m.unit(kind)).map(UnitPips::from_unit),
+            started_on: task.started_on,
+            completes_on: task.completes_on,
         })
     }
 
@@ -250,6 +249,7 @@ impl World {
                 completes_on: quote.completes_on,
                 paid_cost: Some(quote.cost),
                 paid_manpower: Some(quote.manpower),
+                unit: Some((quote.unit, quote.pips)),
             });
         Ok(())
     }
@@ -297,12 +297,16 @@ impl World {
 
     fn add_recruited_regiment(&mut self, province: u32, recruitment: Recruitment) {
         let morale = self.country_morale_milli(&recruitment.country);
-        let regiment = self.fresh_regiment(
+        let mut regiment = self.fresh_regiment(
             &recruitment.country,
             recruitment.kind,
             REGIMENT_STRENGTH,
             morale,
         );
+        if let Some((unit, pips)) = recruitment.unit {
+            regiment.unit = unit;
+            regiment.pips = pips;
+        }
         // 同国同省份的后续部队加入驻军，保留原军队编号。撤退中的军队不接收新兵。
         if let Some(army) = self.military.armies.values_mut().find(|army| {
             army.country == recruitment.country
@@ -333,6 +337,7 @@ impl World {
                     exiled: false,
                     retreat_previous: None,
                     retreat_return: None,
+                    general: None,
                 },
             );
         }
@@ -350,12 +355,51 @@ impl World {
                     .is_some_and(|province| province.kind == ProvinceKind::Land)
         };
         let mut ids = BTreeSet::new();
-        for (&id, army) in &military.armies {
+        let mut assigned = BTreeSet::new();
+        if military.next_general_id == 0
+            || military.generals.iter().any(|(&id, leader)| {
+                id == 0
+                    || id >= military.next_general_id
+                    || self.country(&leader.country).is_none()
+                    || [leader.fire, leader.shock, leader.maneuver, leader.siege]
+                        .into_iter()
+                        .any(|pip| pip > 6)
+            })
+        {
+            return Err(SaveError::InvalidMilitary);
+        }
+        let land = military.armies.iter().map(|(id, army)| (id, army, false));
+        let at_sea = self
+            .naval
+            .cargo
+            .values()
+            .flat_map(|armies| armies.iter().map(|(id, army)| (id, army, true)));
+        for (&id, army, aboard) in land.chain(at_sea) {
+            if let Some(general) = army.general
+                && (!assigned.insert(general)
+                    || !military
+                        .generals
+                        .get(&general)
+                        .is_some_and(|leader| leader.country == army.country))
+            {
+                return Err(SaveError::InvalidMilitary);
+            }
             if id == 0
                 || id != army.id()
                 || !ids.insert(id)
                 || self.country(&army.country).is_none()
-                || !valid_province(army.province)
+                || if aboard {
+                    army.province != 0
+                        || army.movement.is_some()
+                        || army.battle_id().is_some()
+                        || army.is_retreating()
+                        || army.is_exiled()
+                        || army.retreat_return.is_some()
+                        || army.retreat_previous.is_some()
+                        || army.strength() == 0
+                } else {
+                    !valid_province(army.province)
+                }
                 || army.regiments.is_empty()
                 || army
                     .regiments
@@ -399,6 +443,11 @@ impl World {
                 {
                     return Err(SaveError::InvalidMilitary);
                 }
+                if project.unit.is_none() {
+                    let model =
+                        self.fresh_regiment(&project.country, project.kind, REGIMENT_STRENGTH, 0);
+                    project.unit = Some((model.unit, model.pips));
+                }
                 previous_completion = Some(project.completes_on);
             }
         }
@@ -434,6 +483,9 @@ mod tests {
             cavalry_days: 90,
             infantry_speed: Money::from(1),
             cavalry_speed: Money::from(2),
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::from(2),
             recruitment_full_refund_progress: Money::new(1, 1),
             land_maintenance_factor: Money::from(1),
             monthly_reinforce: Money::ZERO,
@@ -466,6 +518,9 @@ mod tests {
             cavalry_days: 90,
             infantry_speed: Money::from(1),
             cavalry_speed: Money::from(1),
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::from(1),
             recruitment_full_refund_progress: Money::new(1, 1),
             land_maintenance_factor: Money::ZERO,
             monthly_reinforce: Money::ZERO,
@@ -533,6 +588,73 @@ mod tests {
 
     fn available_manpower(world: &World) -> u64 {
         world.country_manpower("AAA").unwrap().available
+    }
+
+    #[test]
+    fn artillery_command_requires_unlocked_unit_and_completes_after_reload() {
+        let mut world = world();
+        let opening = date();
+        world.military_rules.monthly_reinforce = Money::new(1, 1);
+        world.military_rules.extra_land_reinforce_cost = Money::ONE;
+        fund(&mut world, 100);
+        let mut military = crate::CountryMilitary::from_shared(&world.military_rules.combat);
+        military.level = 6;
+        world.countries.get_mut("AAA").unwrap().military = Some(military.clone());
+        let order = crate::Command::StartRecruitment {
+            country: "AAA".into(),
+            province: 1,
+            kind: UnitKind::Artillery,
+        };
+        assert!(matches!(
+            world.quote_recruitment("AAA", 1, UnitKind::Artillery, opening),
+            Err(RecruitmentError::NoUnit { level: 6, .. })
+        ));
+        assert!(world.execute(order.clone(), opening).is_err());
+        assert!(world.recruitment_queue(1).is_empty());
+        military.level = 7;
+        military.select_unit(UnitKind::Artillery, "houfnice", military.infantry.clone());
+        world.countries.get_mut("AAA").unwrap().military = Some(military);
+        let before = available_manpower(&world);
+        let quote = world
+            .quote_recruitment("AAA", 1, UnitKind::Artillery, opening)
+            .unwrap();
+        assert_eq!(quote.cost, Money::from(30));
+        assert_eq!(quote.manpower, 1_000);
+        world.execute(order, opening).unwrap();
+        assert_eq!(available_manpower(&world), before - 1_000);
+        assert_eq!(
+            world.country("AAA").unwrap().finances.treasury(),
+            Money::from(70)
+        );
+        let sim = crate::Simulation::new(opening);
+        let saved = crate::SavedGame::capture(&world, &sim, "AAA");
+        let decoded: crate::SavedGame =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let mut restored = decoded.restore(&world).unwrap().world;
+        for branch in [&mut world, &mut restored] {
+            branch.complete_recruitments(quote.completes_on, None);
+            let army = branch.armies().values().next().unwrap();
+            assert_eq!(army.composition(UnitKind::Artillery), (1, 1_000));
+            assert_eq!(army.regiments[0].unit, "houfnice");
+            let id = army.id();
+            branch.military.armies.get_mut(&id).unwrap().regiments[0].strength = 950;
+            let manpower = available_manpower(branch);
+            let treasury = branch.country("AAA").unwrap().finances.treasury();
+            branch.reinforce_armies();
+            assert_eq!(
+                branch.armies()[&id].composition(UnitKind::Artillery),
+                (1, 1_000)
+            );
+            assert_eq!(available_manpower(branch), manpower - 50);
+            assert_eq!(
+                branch.country("AAA").unwrap().finances.treasury(),
+                treasury - Money::new(15, 1)
+            );
+        }
+        assert_eq!(
+            serde_json::to_vec(world.military()).unwrap(),
+            serde_json::to_vec(restored.military()).unwrap()
+        );
     }
 
     #[test]

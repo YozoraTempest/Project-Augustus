@@ -8,6 +8,7 @@ signal clock_changed
 signal world_changed
 signal world_committed(change: Dictionary)
 signal army_move_finished(token: RefCounted, moved_armies: PackedInt64Array)
+signal army_move_failed(message: String)
 signal _runtime_replied(request_id: int, result: Dictionary)
 signal scenario_finished(error: String)
 var requested_date := ""
@@ -166,7 +167,7 @@ func _poll_simulation() -> void:
 
 func _publish_world_reset() -> void:
 	world_committed.emit({
-		"reset": true, "domains": 1023, "date_changed": true, "month_ticked": false,
+		"reset": true, "domains": 2047, "date_changed": true, "month_ticked": false,
 		"provinces": PackedInt64Array(), "armies": PackedInt64Array(), "countries": PackedStringArray(),
 	})
 
@@ -262,6 +263,11 @@ func move_armies(army_ids: PackedInt64Array, destination: int, token: RefCounted
 		if result.outcome.get("moved", false):
 			ui_feedback.play_cue("army_move")
 		world_changed.emit()
+		var failure: String = result.outcome.get("partial_failure_message", "")
+		if not failure.is_empty():
+			army_move_failed.emit(failure)
+	else:
+		army_move_failed.emit(result.message)
 
 
 func stop_army(army_id: int) -> String:

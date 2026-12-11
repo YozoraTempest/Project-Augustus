@@ -177,6 +177,7 @@ fn army_value(world: &World, army: &Army, date: GameDate) -> Value {
         .or_else(|| world.military_rules().combat.morale_milli());
     let (infantry, infantry_strength) = army.composition(UnitKind::Infantry);
     let (cavalry, cavalry_strength) = army.composition(UnitKind::Cavalry);
+    let (artillery, artillery_strength) = army.composition(UnitKind::Artillery);
     json!({
         "id": army.id(),
         "country": army.country,
@@ -186,15 +187,13 @@ fn army_value(world: &World, army: &Army, date: GameDate) -> Value {
         "unit_group": military.map(|military| &military.unit_group),
         "morale": max_morale.map(|max| army.average_morale(max)),
         "regiments": army.regiments.iter().map(|regiment| json!({
-            "kind": match regiment.kind {
-                UnitKind::Infantry => "infantry",
-                UnitKind::Cavalry => "cavalry",
-            },
+            "kind": regiment.kind.id(),
             "unit": regiment.unit,
             "strength": regiment.strength,
         })).collect::<Vec<_>>(),
         "infantry": { "regiments": infantry, "strength": infantry_strength },
         "cavalry": { "regiments": cavalry, "strength": cavalry_strength },
+        "artillery": { "regiments": artillery, "strength": artillery_strength },
         "retreating": army.is_retreating(),
         "exiled": army.is_exiled(),
         "battle_id": army.battle_id(),

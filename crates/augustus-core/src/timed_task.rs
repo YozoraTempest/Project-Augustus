@@ -44,6 +44,20 @@ impl TimedTask {
         })
     }
 
+    /// Append a timed order after the current queue tail, or start it now.
+    pub(crate) fn append(now: GameDate, tail: Option<GameDate>, days: u32) -> Option<Self> {
+        let start = tail.unwrap_or(now);
+        Self::new(start, start.checked_add_days(days)?)
+    }
+
+    /// Pause one simulation day without losing work or changing total duration.
+    pub(crate) fn defer_one_day(&mut self) {
+        if let Some(end) = self.completes_on.checked_add_days(1) {
+            self.started_on = self.started_on.checked_add_days(1).unwrap();
+            self.completes_on = end;
+        }
+    }
+
     pub fn is_complete(&self, date: GameDate) -> bool {
         date >= self.completes_on
     }

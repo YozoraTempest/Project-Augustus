@@ -46,12 +46,40 @@ pub enum PeaceAiAction {
         province: u32,
     },
     BoostStability,
+    SetMerchant {
+        node: String,
+        assignment: Option<crate::MerchantAssignment>,
+    },
+    StartCultureConversion {
+        province: u32,
+    },
+    StartConversion {
+        province: u32,
+    },
+    SelectIdeaGroup {
+        group: String,
+    },
+    BuyIdea {
+        group: String,
+        idea: String,
+        quoted_cost: u32,
+    },
+    AdvanceTechnology {
+        branch: crate::MonarchPowerKind,
+        level: u32,
+        quoted_cost: u32,
+    },
     StartConstruction {
         province: u32,
         building: String,
     },
+    SelectLandUnit {
+        unit_kind: UnitKind,
+        unit: String,
+    },
     StartRecruitment {
         province: u32,
+        unit_kind: UnitKind,
     },
     DeclareWar {
         defender: String,
@@ -119,16 +147,61 @@ impl PeaceAiDecision {
                 country,
                 province: *province,
             },
+            PeaceAiAction::SelectIdeaGroup { group } => Command::SelectIdeaGroup {
+                country,
+                group: group.clone(),
+            },
+            PeaceAiAction::BuyIdea {
+                group,
+                idea,
+                quoted_cost,
+            } => Command::BuyIdea {
+                country,
+                group: group.clone(),
+                idea: idea.clone(),
+                quoted_cost: *quoted_cost,
+            },
+            PeaceAiAction::AdvanceTechnology {
+                branch,
+                level,
+                quoted_cost,
+            } => Command::AdvanceTechnology {
+                country,
+                branch: *branch,
+                level: *level,
+                quoted_cost: *quoted_cost,
+            },
             PeaceAiAction::BoostStability => Command::BoostStability { country },
+            PeaceAiAction::SetMerchant { node, assignment } => Command::SetMerchant {
+                country,
+                node: node.clone(),
+                assignment: assignment.clone(),
+            },
+            PeaceAiAction::StartCultureConversion { province } => Command::StartCultureConversion {
+                country,
+                province: *province,
+            },
+            PeaceAiAction::StartConversion { province } => Command::StartConversion {
+                country,
+                province: *province,
+            },
             PeaceAiAction::StartConstruction { province, building } => Command::StartConstruction {
                 country,
                 province: *province,
                 building: building.clone(),
             },
-            PeaceAiAction::StartRecruitment { province } => Command::StartRecruitment {
+            PeaceAiAction::SelectLandUnit { unit_kind, unit } => Command::SelectLandUnit {
+                country,
+                kind: *unit_kind,
+                unit: unit.clone(),
+            },
+            PeaceAiAction::StartRecruitment {
+                province,
+                unit_kind,
+            } => Command::StartRecruitment {
                 country,
                 province: *province,
-                kind: UnitKind::Infantry,
+                kind: *unit_kind,
             },
             PeaceAiAction::DeclareWar { defender } => Command::DeclareWar {
                 attacker: country,
@@ -211,6 +284,24 @@ impl World {
         let assessment_month = opening.month() % 12 + 1;
         let strategic_armies = (date.month() == assessment_month).then(|| self.strategic_armies());
         let regiments = self.committed_regiments();
+        let artillery: BTreeSet<_> = self
+            .armies()
+            .values()
+            .chain(self.naval.cargo.values().flat_map(|armies| armies.values()))
+            .filter(|army| {
+                army.regiments
+                    .iter()
+                    .any(|regiment| regiment.kind == UnitKind::Artillery)
+            })
+            .map(|army| army.country.clone())
+            .chain(
+                self.recruitments()
+                    .values()
+                    .flatten()
+                    .filter(|order| order.kind == UnitKind::Artillery)
+                    .map(|order| order.country.clone()),
+            )
+            .collect();
         let mut decisions = Vec::new();
         for (tag, mut budget) in budgets {
             if humans.contains(&tag.as_str()) || !self.owned_land.contains_key(&tag) {
@@ -221,6 +312,16 @@ impl World {
             let target = limit.saturating_mul(3).div_ceil(5);
             let count = regiments.get(&tag).copied().unwrap_or(0);
             let mut decision = PeaceAiDecision::new(tag.clone(), date);
+            if date.day() == 1
+                && date.month() == assessment_month
+                && let Some((node, assignment)) = self.best_merchant_order(&tag)
+            {
+                decision.order(
+                    self,
+                    PeaceAiAction::SetMerchant { node, assignment },
+                    sink.as_deref_mut(),
+                );
+            }
             self.manage_domestic_affairs(
                 &mut decision,
                 at_war,
@@ -229,12 +330,30 @@ impl World {
                 sink.as_deref_mut(),
             );
             if !at_war && self.countries[&tag].finances.bankrupt_until().is_none() {
+                for branch in crate::TECHNOLOGY_BRANCHES {
+                    if let Ok(quote) = self.quote_technology(&tag, branch, date)
+                        && quote.shortfall() == 0
+                        // Paying early is useful for near-term MIL strength, or when
+                        // a country's pool is almost full and future income would be lost.
+                        && (quote.ahead_years == 0
+                            || (branch == crate::MonarchPowerKind::Mil && quote.ahead_years <= 2)
+                            || quote.available + 12 >= self.countries[&tag].monarch_power.cap)
+                    {
+                        decision.order(
+                            self,
+                            PeaceAiAction::AdvanceTechnology {
+                                branch,
+                                level: quote.next_level,
+                                quoted_cost: quote.cost,
+                            },
+                            sink.as_deref_mut(),
+                        );
+                    }
+                }
+                self.invest_in_ideas(&mut decision, sink.as_deref_mut());
                 let budget = budget.monthly();
                 self.invest_in_production(&mut decision, &budget);
-                if count < target {
-                    self.recruit_standing_army(&mut decision, limit, &budget);
-                }
-                if let Some(armies) = &strategic_armies
+                let declared_war = if let Some(armies) = &strategic_armies
                     && let Some((defender, allies)) = self
                         .choose_war_target_with_allies(&tag, humans, date, opening, target, armies)
                 {
@@ -244,13 +363,33 @@ impl World {
                         PeaceAiAction::DeclareWarWithAllies { defender, allies }
                     };
                     decision.order(self, action, sink.as_deref_mut());
-                    if matches!(
+                    matches!(
                         decision.actions.last(),
                         Some(PeaceAiAction::DeclareWar { .. })
                             | Some(PeaceAiAction::DeclareWarWithAllies { .. })
-                    ) {
-                        self.set_fiscal_posture(&mut decision, false);
-                    }
+                    )
+                } else {
+                    false
+                };
+                // The annual power sample predates refits. If we actually declare,
+                // keep those regiments ready and reconsider the models in peacetime.
+                if !declared_war {
+                    self.choose_land_models(&mut decision);
+                }
+                // Add one siege gun to an existing army when the budget can sustain it.
+                let bought_gun = count > 0
+                    && count < limit
+                    && !artillery.contains(&tag)
+                    && self
+                        .country_military(&tag)
+                        .and_then(|military| military.unit(UnitKind::Artillery))
+                        .is_some()
+                    && self.recruit_standing_army(&mut decision, UnitKind::Artillery, &budget);
+                if !bought_gun && count < target {
+                    self.recruit_standing_army(&mut decision, UnitKind::Infantry, &budget);
+                }
+                if declared_war {
+                    self.set_fiscal_posture(&mut decision, false);
                 }
             }
             if !at_war
@@ -268,9 +407,16 @@ impl World {
                             | PeaceAiAction::FortMothballed { .. }
                             | PeaceAiAction::RepayLoan { .. }
                             | PeaceAiAction::StartCoring { .. }
+                            | PeaceAiAction::StartConversion { .. }
+                            | PeaceAiAction::StartCultureConversion { .. }
+                            | PeaceAiAction::SetMerchant { .. }
+                            | PeaceAiAction::AdvanceTechnology { .. }
+                            | PeaceAiAction::SelectIdeaGroup { .. }
+                            | PeaceAiAction::BuyIdea { .. }
                             | PeaceAiAction::BoostStability
                             | PeaceAiAction::StartConstruction { .. }
                             | PeaceAiAction::StartRecruitment { .. }
+                            | PeaceAiAction::SelectLandUnit { .. }
                     )
                 })
             {
@@ -576,6 +722,90 @@ impl World {
         trace
     }
 
+    fn invest_in_ideas(
+        &mut self,
+        decision: &mut PeaceAiDecision,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let tag = decision.country.clone();
+        let score = |idea: &crate::Idea| -> i64 {
+            idea.effects
+                .iter()
+                .map(|effect| {
+                    if effect.key == crate::ModifierKey::CoreCreationCost {
+                        -effect.permille
+                    } else {
+                        effect.permille
+                    }
+                })
+                .sum()
+        };
+        let reserve = |world: &World, branch, date| {
+            world
+                .quote_technology(&tag, branch, date)
+                .ok()
+                .filter(|quote| quote.ahead_years <= 1)
+                .map_or(0, |quote| quote.cost)
+        };
+        if self.idea_group_slots(&tag).unwrap_or(0) as usize
+            > self.countries[&tag].idea_groups().len()
+        {
+            let power = &self.countries[&tag].monarch_power;
+            let candidate = self
+                .idea_rules()
+                .groups
+                .iter()
+                .filter_map(|(id, group)| {
+                    self.quote_idea_group(&tag, id).ok()?;
+                    let utility = group.ideas.iter().map(score).sum::<i64>() + score(&group.bonus);
+                    let available = match group.branch {
+                        crate::MonarchPowerKind::Adm => power.adm,
+                        crate::MonarchPowerKind::Dip => power.dip,
+                        crate::MonarchPowerKind::Mil => power.mil,
+                    };
+                    (utility > 0
+                        && available
+                            >= self.idea_rules().cost.saturating_add(reserve(
+                                self,
+                                group.branch,
+                                decision.date,
+                            )))
+                    .then_some((utility, Reverse(id)))
+                })
+                .max();
+            if let Some((_, Reverse(group))) = candidate {
+                decision.order(
+                    self,
+                    PeaceAiAction::SelectIdeaGroup {
+                        group: group.clone(),
+                    },
+                    sink.as_deref_mut(),
+                );
+            }
+        }
+        let purchase = self.countries[&tag].idea_groups().iter().find_map(|slot| {
+            let idea = self
+                .idea_rules()
+                .groups
+                .get(&slot.group)?
+                .ideas
+                .get(slot.purchased)?;
+            let quote = self.quote_idea(&tag, &slot.group, &idea.id).ok()?;
+            (quote.available
+                >= quote
+                    .cost
+                    .saturating_add(reserve(self, quote.branch, decision.date)))
+            .then(|| PeaceAiAction::BuyIdea {
+                group: slot.group.clone(),
+                idea: idea.id.clone(),
+                quoted_cost: quote.cost,
+            })
+        });
+        if let Some(action) = purchase {
+            decision.order(self, action, sink);
+        }
+    }
+
     fn manage_domestic_affairs(
         &mut self,
         decision: &mut PeaceAiDecision,
@@ -625,6 +855,25 @@ impl World {
             {
                 decision.order(self, PeaceAiAction::StartCoring { province }, None);
             }
+        }
+        if let Some(province) = self.best_conversion(
+            &tag,
+            decision.date,
+            expenses(&budget.monthly()) * Money::from(3),
+        ) {
+            decision.order(
+                self,
+                PeaceAiAction::StartConversion { province },
+                sink.as_deref_mut(),
+            );
+            self.refresh_operating_costs(&tag, limit, budget);
+        }
+        if let Some(province) = self.best_culture_conversion(&tag, decision.date) {
+            decision.order(
+                self,
+                PeaceAiAction::StartCultureConversion { province },
+                sink.as_deref_mut(),
+            );
         }
         let country = &self.countries[&tag];
         if country.stability < 0
@@ -732,32 +981,74 @@ impl World {
         counts
     }
 
+    fn choose_land_models(&mut self, decision: &mut PeaceAiDecision) {
+        let score = |unit: &crate::UnitCombat| {
+            unit.offensive_fire
+                + unit.defensive_fire
+                + unit.offensive_shock
+                + unit.defensive_shock
+                + unit.offensive_morale
+                + unit.defensive_morale
+        };
+        for kind in UnitKind::ALL {
+            let Some(current) = self
+                .country_military(&decision.country)
+                .and_then(|m| m.unit(kind))
+            else {
+                continue;
+            };
+            let best = self
+                .unit_models(&decision.country, kind)
+                .filter(|model| score(&model.combat) > score(current))
+                .max_by_key(|model| (score(&model.combat), model.level))
+                .map(|model| model.name.clone());
+            if let Some(unit) = best {
+                decision.order(
+                    self,
+                    PeaceAiAction::SelectLandUnit {
+                        unit_kind: kind,
+                        unit,
+                    },
+                    None,
+                );
+            }
+        }
+    }
+
     fn recruit_standing_army(
         &mut self,
         decision: &mut PeaceAiDecision,
-        limit: u64,
+        kind: UnitKind,
         budget: &MonthlyBudget,
-    ) {
+    ) -> bool {
         let tag = &decision.country;
         let country = &self.countries[tag];
         let cash = country.finances.treasury();
         let reserve = expenses(budget) * Money::from(3);
-        let upkeep = self.military_rules.annual_maintenance(UnitKind::Infantry) / Money::from(12);
-        if limit == 0 || !country.finances.loans().is_empty() || budget.balance() <= upkeep {
-            return;
+        let upkeep = self.military_rules.annual_maintenance(kind) / Money::from(12);
+        if !country.finances.loans().is_empty() || budget.balance() <= upkeep {
+            return false;
         }
         let best = self.owned_land[tag]
             .iter()
             .filter_map(|&id| {
-                let quote = self
-                    .quote_recruitment(tag, id, UnitKind::Infantry, decision.date)
-                    .ok()?;
+                let quote = self.quote_recruitment(tag, id, kind, decision.date).ok()?;
                 (cash >= quote.cost + reserve).then_some((quote.completes_on, quote.cost, id))
             })
             .min();
         if let Some((_, _, province)) = best {
-            decision.order(self, PeaceAiAction::StartRecruitment { province }, None);
+            let previous = decision.actions.len();
+            decision.order(
+                self,
+                PeaceAiAction::StartRecruitment {
+                    province,
+                    unit_kind: kind,
+                },
+                None,
+            );
+            return decision.actions.len() > previous;
         }
+        false
     }
 
     fn strategic_armies(&self) -> BTreeMap<String, (u64, u64)> {
@@ -975,6 +1266,189 @@ mod tests {
                     defender: defender.into(),
                 })
         })
+    }
+
+    #[test]
+    fn player_and_peace_ai_buy_mil_recruit_guns_and_besiege_a_real_fort() {
+        use crate::{
+            CountryMilitary, MonarchPowerKind, TechnologyLevel, TechnologyRules, UnitModel,
+        };
+
+        let infantry = UnitKind::Infantry;
+        let artillery = UnitKind::Artillery;
+        let mut initial = CountryMilitary::from_shared(&rules().combat);
+        initial.level = 6;
+        initial.infantry_unit = "old".into();
+        let mut next = initial.clone();
+        next.level = 7;
+        next.tactics += Money::new(25, 2);
+        next.select_unit(artillery, "gun", initial.infantry.clone());
+        let mut improved = initial.infantry.clone();
+        improved.offensive_shock += 2;
+        let models = vec![
+            UnitModel {
+                name: "old".into(),
+                kind: infantry,
+                group: None,
+                level: 6,
+                combat: initial.infantry.clone(),
+            },
+            UnitModel {
+                name: "new".into(),
+                kind: infantry,
+                group: None,
+                level: 7,
+                combat: improved,
+            },
+            UnitModel {
+                name: "gun".into(),
+                kind: artillery,
+                group: None,
+                level: 7,
+                combat: next.artillery.clone().unwrap(),
+            },
+        ];
+        let mut content = scenario(500, |country, provinces| {
+            country.monarch_power.mil = 800;
+            country.mil_tech = Some(6);
+            country.military = Some(initial.clone());
+            provinces.get_mut(&1).unwrap().development.tax = Some(25);
+        });
+        content.military_rules.base_land_forcelimit = Money::from(10);
+        content.military_rules.artillery_days = 15;
+        let levels = vec![
+            TechnologyLevel {
+                year: 1444,
+                idea_slots: 0,
+                modifiers: BTreeMap::new(),
+                expects_institution: BTreeMap::new(),
+            };
+            8
+        ];
+        let content = content.with_technology_rules(TechnologyRules {
+            base_cost: 600,
+            levels: [vec![], vec![], levels],
+            unit_models: models,
+            military: BTreeMap::from([(
+                "AAA".into(),
+                [vec![None; 6], vec![Some(initial), Some(next)]]
+                    .concat()
+                    .into(),
+            )]),
+            ..Default::default()
+        });
+        let mut sim = Simulation::new(day(1, 1));
+        let mut ready = content.clone();
+        recruit_army(&mut ready, "AAA", 1, 7, day(1, 1), &mut sim);
+        let at = sim.clock().date();
+        assert!(matches!(
+            ready.quote_recruitment("AAA", 1, artillery, at),
+            Err(crate::RecruitmentError::NoUnit { .. })
+        ));
+        let selection = Command::SelectLandUnit {
+            country: "AAA".into(),
+            kind: infantry,
+            unit: "new".into(),
+        };
+        assert_eq!(
+            ready.execute(selection.clone(), at),
+            Err(crate::UnitSelectionError::NotUnlocked.into())
+        );
+        for ordinary_ai in [false, true] {
+            let mut world = ready.clone();
+            let mut simulation = sim.clone();
+            let control = ordinary_ai.then_some("BBB");
+            let province = if ordinary_ai {
+                let advance = simulation.advance_days(&mut world, 29, control);
+                let actions: Vec<_> = advance
+                    .peace_decisions
+                    .iter()
+                    .filter(|decision| decision.country == "AAA")
+                    .flat_map(|decision| &decision.actions)
+                    .collect();
+                assert!(actions.iter().any(|action| matches!(
+                    action,
+                    PeaceAiAction::AdvanceTechnology {
+                        branch: MonarchPowerKind::Mil,
+                        level: 7,
+                        ..
+                    }
+                )));
+                assert!(actions.iter().any(|action| matches!(action, PeaceAiAction::SelectLandUnit { unit, .. } if unit == "new")));
+                actions
+                    .iter()
+                    .find_map(|action| match action {
+                        PeaceAiAction::StartRecruitment {
+                            province,
+                            unit_kind: UnitKind::Artillery,
+                        } => Some(*province),
+                        _ => None,
+                    })
+                    .expect("ordinary AI ordered artillery")
+            } else {
+                command(
+                    &mut world,
+                    Command::AdvanceTechnology {
+                        country: "AAA".into(),
+                        branch: MonarchPowerKind::Mil,
+                        level: 7,
+                        quoted_cost: 600,
+                    },
+                    at,
+                );
+                command(&mut world, selection.clone(), at);
+                world.start_recruitment("AAA", 1, artillery, at).unwrap();
+                1
+            };
+            assert_eq!(province, 1);
+            assert!(world.country("AAA").unwrap().monarch_power.mil < 300);
+            assert_eq!(world.country_military("AAA").unwrap().infantry_unit, "new");
+            simulation.advance_days(&mut world, 15, control);
+            let army_id = world
+                .armies()
+                .values()
+                .find(|army| army.country == "AAA" && army.composition(artillery).0 != 0)
+                .unwrap()
+                .id();
+            let at = simulation.clock().date();
+            command(
+                &mut world,
+                Command::DeclareWar {
+                    attacker: "BBB".into(),
+                    defender: "AAA".into(),
+                },
+                at,
+            );
+            if !ordinary_ai {
+                command(
+                    &mut world,
+                    Command::MoveArmy {
+                        country: "AAA".into(),
+                        army_id,
+                        destination: 4,
+                    },
+                    at,
+                );
+            }
+            for _ in 0..100 {
+                simulation.advance_days(&mut world, 1, control);
+                if world
+                    .province_siege_for(4, "AAA")
+                    .is_some_and(|siege| siege.days > 0)
+                {
+                    break;
+                }
+            }
+            assert!(
+                world
+                    .province_siege_for(4, "AAA")
+                    .is_some_and(|siege| siege.days > 0),
+                "AI={ordinary_ai}"
+            );
+            let army = &world.armies()[&army_id];
+            assert_eq!(army.province, 4);
+            assert!(world.artillery_bonus_at_siege(4, army.composition(artillery).1) > 0);
+        }
     }
 
     #[test]
@@ -1357,6 +1831,84 @@ mod tests {
             world
                 .direct_war_ai_observed(&["CCC", "BBB"], assessment, None)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn annual_declaration_defers_refits_but_peaceful_assessment_keeps_them() {
+        use crate::{CountryMilitary, TechnologyRules, UnitModel};
+
+        let mut military = CountryMilitary::from_shared(&rules().combat);
+        military.infantry_unit = "old".into();
+        let mut improved = military.infantry.clone();
+        improved.offensive_shock += 2;
+        let mut world = scenario(300, |country, _| country.military = Some(military))
+            .with_technology_rules(TechnologyRules {
+                unit_models: vec![UnitModel {
+                    name: "new".into(),
+                    group: None,
+                    kind: UnitKind::Infantry,
+                    level: 0,
+                    combat: improved,
+                }],
+                ..Default::default()
+            });
+        world
+            .country_mut("BBB")
+            .unwrap()
+            .finances
+            .refund(Money::from(50));
+        let opening = GameDate::new(1443, 12, 1).unwrap();
+        let mut preparation = Simulation::new(opening);
+        recruit_army(&mut world, "AAA", 1, 3, opening, &mut preparation);
+        let at = preparation.clock().date();
+        recruit_army(&mut world, "BBB", 4, 1, at, &mut preparation);
+        let opening = day(1, 31);
+
+        // BBB is the only neighbor eligible for declaration unless player protection applies.
+        let mut peaceful = world.clone();
+        let actions = next_day(&mut peaceful, opening);
+        assert!(!peaceful.at_war("AAA", "BBB"));
+        assert!(actions.iter().any(
+            |action| matches!(action, PeaceAiAction::SelectLandUnit { unit, .. } if unit == "new")
+        ));
+        let refitted = &peaceful
+            .armies()
+            .values()
+            .find(|army| army.country == "AAA")
+            .unwrap()
+            .regiments;
+        assert!(
+            refitted
+                .iter()
+                .all(|regiment| regiment.unit == "new" && regiment.morale == 0)
+        );
+
+        let result = Simulation::new(opening).advance_days(&mut world, 1, Some("CCC"));
+        assert!(has_declaration(&result.peace_decisions, "BBB"));
+        assert!(world.at_war("AAA", "BBB"));
+        let attacker = result
+            .peace_decisions
+            .iter()
+            .find(|decision| decision.country == "AAA")
+            .unwrap();
+        assert!(
+            !attacker
+                .actions
+                .iter()
+                .any(|action| matches!(action, PeaceAiAction::SelectLandUnit { .. }))
+        );
+        assert_eq!(world.country_military("AAA").unwrap().infantry_unit, "old");
+        let regiments = &world
+            .armies()
+            .values()
+            .find(|army| army.country == "AAA")
+            .unwrap()
+            .regiments;
+        assert!(
+            regiments
+                .iter()
+                .all(|regiment| regiment.unit == "old" && regiment.morale > 0)
         );
     }
 

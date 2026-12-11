@@ -14,8 +14,12 @@ pub struct MonthlySettlement {
     pub tax: Money,
     #[serde(default)]
     pub production: Money,
+    #[serde(default, skip_serializing_if = "Money::is_zero")]
+    pub trade: Money,
     #[serde(default)]
     pub fort_maintenance: Money,
+    #[serde(default)]
+    pub naval_maintenance: Money,
     #[serde(default)]
     pub loan_interest: Money,
     // 旧存档只结算过税收，其历史军费为零，不追溯扣款。
@@ -34,10 +38,11 @@ pub struct MonthlySettlement {
 
 impl MonthlySettlement {
     pub fn balance(&self) -> Money {
-        self.tax + self.production + self.vassal_income
+        self.tax + self.production + self.trade + self.vassal_income
             - self.vassal_fee
             - self.army_maintenance
             - self.army_reinforcement
+            - self.naval_maintenance
             - self.fort_maintenance
             - self.loan_interest
     }
@@ -50,8 +55,10 @@ impl MonthlySettlement {
 /// 当前世界状态对应的月度预算，与已发生的结算记录分开。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonthlyBudget {
+    pub naval_maintenance: Money,
     pub tax: Money,
     pub production: Money,
+    pub trade: Money,
     pub fort_maintenance: Money,
     pub loan_interest: Money,
     /// 基础军费与超额维护的月度合计，与结算使用的年费一致。
@@ -65,13 +72,14 @@ pub struct MonthlyBudget {
 
 impl MonthlyBudget {
     pub fn total_income(&self) -> Money {
-        self.tax + self.production + self.vassal_income
+        self.tax + self.production + self.trade + self.vassal_income
     }
 
     pub fn total_expense(&self) -> Money {
         self.vassal_fee
             + self.army_maintenance
             + self.army_reinforcement
+            + self.naval_maintenance
             + self.fort_maintenance
             + self.loan_interest
     }
@@ -83,8 +91,10 @@ impl MonthlyBudget {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct AnnualBudget {
+    pub naval_maintenance: Money,
     pub tax: Money,
     pub production: Money,
+    pub monthly_trade: Money,
     pub base_maintenance: Money,
     pub excess_maintenance: Money,
     pub fort_maintenance: Money,
@@ -95,8 +105,10 @@ impl AnnualBudget {
     pub fn monthly(self) -> MonthlyBudget {
         let months = Money::from(12);
         MonthlyBudget {
+            naval_maintenance: self.naval_maintenance / months,
             tax: self.tax / months,
             production: self.production / months,
+            trade: self.monthly_trade,
             fort_maintenance: self.fort_maintenance / months,
             loan_interest: self.loan_interest / months,
             army_maintenance: (self.base_maintenance + self.excess_maintenance) / months,
@@ -119,6 +131,8 @@ const fn first_loan_id() -> u32 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CountryFinances {
     treasury: Money,
+    #[serde(default)]
+    naval_remainder: Money,
     last_settlement: Option<MonthlySettlement>,
     // 以年税额为单位保存除以 12 后的余量，后续月份补入，避免逐月舍入丢钱。
     tax_remainder: Money,
@@ -147,6 +161,7 @@ impl Default for CountryFinances {
     fn default() -> Self {
         Self {
             treasury: Money::ZERO,
+            naval_remainder: Money::ZERO,
             last_settlement: None,
             tax_remainder: Money::ZERO,
             maintenance_remainder: Money::ZERO,
@@ -226,8 +241,10 @@ impl CountryFinances {
         let excess_army_maintenance =
             monthly_amount(annual.excess_maintenance, self.excess_remainder);
         MonthlyBudget {
+            naval_maintenance: monthly_amount(annual.naval_maintenance, self.naval_remainder),
             tax: monthly_amount(annual.tax, self.tax_remainder),
             production: monthly_amount(annual.production, self.production_remainder),
+            trade: annual.monthly_trade,
             fort_maintenance: monthly_amount(annual.fort_maintenance, self.fort_remainder),
             loan_interest: monthly_amount(annual.loan_interest, self.interest_remainder),
             army_maintenance: base_army_maintenance + excess_army_maintenance,
@@ -250,17 +267,20 @@ impl CountryFinances {
             annual.base_maintenance - budget.base_army_maintenance * months;
         self.excess_remainder +=
             annual.excess_maintenance - budget.excess_army_maintenance * months;
+        self.naval_remainder += annual.naval_maintenance - budget.naval_maintenance * months;
         let previous_day = settled_on.add_days(-1);
         let settlement = MonthlySettlement {
             month: GameDate::new(previous_day.year(), previous_day.month(), 1).expect("core_text"),
             settled_on,
             tax: budget.tax,
             production: budget.production,
+            trade: budget.trade,
             fort_maintenance: budget.fort_maintenance,
             loan_interest: budget.loan_interest,
             army_maintenance: budget.army_maintenance,
             excess_maintenance: budget.excess_army_maintenance,
             army_reinforcement: Money::ZERO,
+            naval_maintenance: budget.naval_maintenance,
             vassal_income: Money::ZERO,
             vassal_fee: Money::ZERO,
         };

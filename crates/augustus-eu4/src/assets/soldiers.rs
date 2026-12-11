@@ -517,6 +517,7 @@ impl SoldierCatalog {
             counts[match kind {
                 UnitKind::Infantry => 0,
                 UnitKind::Cavalry => 1,
+                UnitKind::Artillery => 2,
             }] += 1;
         }
         let group = self

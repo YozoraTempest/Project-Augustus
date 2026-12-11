@@ -189,10 +189,11 @@ impl World {
         &mut self,
         province: u32,
         date: GameDate,
-        arriver: Option<u32>,
+        arriver: u32,
+        entry_from: Option<u32>,
         sink: Option<&mut EventSink>,
     ) {
-        self.engage(province, date, arriver, false, sink);
+        self.engage(province, date, arriver, entry_from, false, sink);
     }
 
     /// 满十二个战斗日后脱离。先找好退路再离场；没有退路就留在战斗里。
@@ -244,7 +245,7 @@ impl World {
                 continue;
             }
             let province = army.province;
-            self.engage(province, date, Some(id), false, sink.as_deref_mut());
+            self.engage(province, date, id, None, false, sink.as_deref_mut());
         }
         // 先记下今天要处理的战斗。结束时新开的续战不在这张表里，下一日才初始化和结算。
         let today: Vec<u32> = self
@@ -276,6 +277,15 @@ impl World {
                 || id != battle.id()
                 || !seen.insert(id)
                 || !self.active_provinces.contains(&battle.province())
+                || battle.entry_from().is_some_and(|from| {
+                    !self
+                        .land_neighbors(from)
+                        .is_some_and(|edges| edges.contains_key(&battle.province()))
+                })
+                || (battle.river_penalty
+                    && !battle
+                        .entry_from()
+                        .is_some_and(|from| self.crosses_river(from, battle.province())))
                 || battle.started_on() > date
                 || battle
                     .last_resolved
@@ -555,7 +565,8 @@ impl World {
         &mut self,
         province: u32,
         date: GameDate,
-        arriver: Option<u32>,
+        arriver: u32,
+        entry_from: Option<u32>,
         defer: bool,
         sink: Option<&mut EventSink>,
     ) {
@@ -563,10 +574,7 @@ impl World {
             self.admit(id);
             return;
         }
-        let Some(arriver) = arriver else {
-            return;
-        };
-        self.try_start(province, date, arriver, defer, sink);
+        self.try_start(province, date, (arriver, entry_from), defer, sink);
     }
 
     /// 接战只建战斗并锁住军队。十倍覆灭要等当天军队都更新完，在初始化里做。
@@ -574,11 +582,13 @@ impl World {
         &mut self,
         province: u32,
         date: GameDate,
-        arriver: u32,
+        arrival: (u32, Option<u32>),
         defer: bool,
         sink: Option<&mut EventSink>,
     ) -> Option<u32> {
+        let (arriver, entry_from) = arrival;
         let (defenders, attackers) = self.arrival_pair(province, arriver)?;
+        let location = &self.provinces[&province];
         if defenders.is_empty() || attackers.is_empty() || self.military.next_battle_id == u32::MAX
         {
             return None;
@@ -586,6 +596,10 @@ impl World {
         let id = self.military.next_battle_id;
         self.military.next_battle_id += 1;
         let mut battle = Battle::new(id, province, date);
+        battle.entry_from = entry_from;
+        battle.terrain_penalty = location.terrain_defence;
+        battle.river_penalty = attackers.contains(&arriver)
+            && entry_from.is_some_and(|from| self.crosses_river(from, province));
         battle.side_mut(0).armies = defenders;
         battle.side_mut(1).armies = attackers;
         self.military.battles.insert(id, battle);
@@ -887,20 +901,106 @@ impl World {
         if !deployed[0] || !deployed[1] {
             self.deploy_side(battle_id, 0);
             self.deploy_side(battle_id, 1);
+            for side in 0..2 {
+                self.expose_artillery(battle_id, side);
+            }
             return;
         }
         self.drop_invalid_from_lines(battle_id, 0);
         self.drop_invalid_from_lines(battle_id, 1);
+        // A broken screen must not make the enemy withdraw its whole front
+        // before the surviving guns are promoted.
+        for side in 0..2 {
+            if self.military.battles[&battle_id]
+                .side(side)
+                .front
+                .iter()
+                .all(Option::is_none)
+            {
+                self.expose_artillery(battle_id, side);
+            }
+        }
         let snapshots = [
             self.military.battles[&battle_id].side(0).front.clone(),
             self.military.battles[&battle_id].side(1).front.clone(),
         ];
         self.rearrange_side(battle_id, 0, &snapshots[1]);
         self.rearrange_side(battle_id, 1, &snapshots[0]);
+        for side in 0..2 {
+            self.expose_artillery(battle_id, side);
+        }
+    }
+
+    /// Ordinary troops screen guns first. Surplus guns fill open front slots.
+    fn expose_artillery(&mut self, battle_id: u32, side: usize) {
+        let line = self.military.battles[&battle_id].side(side);
+        let guns: Vec<_> = line
+            .reserve
+            .iter()
+            .filter(|unit| self.is_artillery(unit))
+            .cloned()
+            .collect();
+        let screened = line
+            .front
+            .iter()
+            .flatten()
+            .chain(&line.reserve)
+            .filter(|unit| !self.is_artillery(unit))
+            .count();
+        if guns.len() <= screened {
+            return;
+        }
+        let line = self
+            .military
+            .battles
+            .get_mut(&battle_id)
+            .unwrap()
+            .side_mut(side);
+        for (slot, gun) in center_out(line.front.len())
+            .into_iter()
+            .filter(|&slot| line.front[slot].is_none())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .zip(guns.into_iter().skip(screened))
+        {
+            line.reserve
+                .retain(|unit| (unit.army_id, unit.index) != (gun.army_id, gun.index));
+            line.front[slot] = Some(gun);
+        }
+    }
+
+    fn is_artillery(&self, unit: &CombatantRef) -> bool {
+        self.regiment_snapshot(unit)
+            .is_some_and(|regiment| regiment.kind == UnitKind::Artillery)
+    }
+
+    /// Rear assignment is derived from the saved front and ordered reserve.
+    fn rear_artillery(
+        &self,
+        front: &[Option<CombatantRef>],
+        reserve: &[CombatantRef],
+    ) -> Vec<Option<CombatantRef>> {
+        let mut guns = reserve.iter().filter(|unit| self.is_artillery(unit));
+        let mut rear = vec![None; front.len()];
+        for slot in center_out(front.len()) {
+            if front[slot]
+                .as_ref()
+                .is_some_and(|unit| !self.is_artillery(unit))
+            {
+                rear[slot] = guns.next().cloned();
+            }
+        }
+        rear
     }
 
     fn deploy_side(&mut self, battle_id: u32, side: usize) {
-        let enemy = self.valid_regiments(battle_id, 1 - side).len();
+        let opposing = self.valid_regiments(battle_id, 1 - side);
+        let guns = opposing
+            .iter()
+            .filter(|regiment| regiment.kind == UnitKind::Artillery)
+            .count();
+        // Screened guns occupy the same columns as their front line, not extra ones.
+        let enemy = (opposing.len() - guns).max(guns);
         let mut listed = self.valid_regiments(battle_id, side);
         listed.sort_by(|left, right| {
             right
@@ -946,7 +1046,7 @@ impl World {
         for regiment in cavalry.iter().take(plan.cavalry) {
             place_one(regiment, &mut front, &mut placed, &mut cursor);
         }
-        // 后排支撑列尚未实现，中性为没有后排。额外步兵只补在前排外侧。
+        // 额外步兵只补在前排外侧。
         for regiment in infantry.iter().skip(plan.core).take(plan.extra_infantry) {
             place_one(regiment, &mut front, &mut placed, &mut cursor);
         }
@@ -987,6 +1087,26 @@ impl World {
     }
 
     fn rearrange_side(&mut self, battle_id: u32, side: usize, enemy: &[Option<CombatantRef>]) {
+        let exposed: Vec<_> = self.military.battles[&battle_id]
+            .side(side)
+            .front
+            .iter()
+            .enumerate()
+            .filter_map(|(index, unit)| {
+                unit.as_ref()
+                    .filter(|unit| self.is_artillery(unit))
+                    .map(|_| index)
+            })
+            .collect();
+        let line = self
+            .military
+            .battles
+            .get_mut(&battle_id)
+            .unwrap()
+            .side_mut(side);
+        for slot in exposed {
+            line.reserve.push(line.front[slot].take().unwrap());
+        }
         self.pull_outermost(battle_id, side, enemy);
         self.add_unlisted_to_reserve(battle_id, side);
         self.refill_front(battle_id, side, enemy);
@@ -1110,7 +1230,8 @@ impl World {
                 continue;
             }
             let Some(choice) = reserve_units.iter().find(|regiment| {
-                !used.contains(&(regiment.unit.army_id, regiment.unit.index))
+                regiment.kind != UnitKind::Artillery
+                    && !used.contains(&(regiment.unit.army_id, regiment.unit.index))
                     && self.attack_target(slot, &regiment.unit, enemy).is_some()
             }) else {
                 continue;
@@ -1171,9 +1292,38 @@ impl World {
             self.military.battles[&battle_id].side(0).reserve.clone(),
             self.military.battles[&battle_id].side(1).reserve.clone(),
         ];
+        let rears = [0, 1].map(|side| self.rear_artillery(&fronts[side], &reserves[side]));
+        let battle = &self.military.battles[&battle_id];
+        let generals = [0, 1].map(|side| {
+            battle
+                .side_armies(side)
+                .iter()
+                .filter_map(|&army| self.army_general(army))
+                .max_by_key(|leader| (leader.fire + leader.shock, leader.maneuver, leader.siege))
+                .map(|leader| {
+                    (
+                        match phase {
+                            PhaseKind::Fire => leader.fire,
+                            PhaseKind::Shock => leader.shock,
+                        },
+                        leader.maneuver,
+                    )
+                })
+                .unwrap_or_default()
+        });
+        let terrain = i32::try_from(battle.terrain_penalty).unwrap_or(i32::MAX);
+        let river = i32::from(battle.river_penalty && generals[1].1 <= generals[0].1);
         for attacker_side in 0..2 {
             let defender_side = 1 - attacker_side;
-            let die = i32::from(rolls[attacker_side]);
+            let leadership = i32::from(generals[attacker_side].0)
+                .saturating_sub(i32::from(generals[defender_side].0))
+                .max(0);
+            let penalty = if attacker_side == 1 {
+                terrain.saturating_add(river)
+            } else {
+                0
+            };
+            let die = i32::from(rolls[attacker_side]) + leadership - penalty;
             for (slot, unit) in fronts[attacker_side].iter().enumerate() {
                 let Some(unit) = unit else {
                     continue;
@@ -1189,21 +1339,31 @@ impl World {
                     .get(slot)
                     .and_then(|entry| entry.as_ref())
                     .is_none();
-                self.queue_strike(PendingStrike {
-                    attacker: unit,
-                    defender: &target,
-                    phase,
-                    die,
-                    elapsed,
-                    defender_penalty: penalties[defender_side],
-                    same_column_empty,
-                });
+                for (attacker, rear) in std::iter::once((unit, false))
+                    .chain(rears[attacker_side][slot].iter().map(|gun| (gun, true)))
+                {
+                    self.queue_strike(PendingStrike {
+                        attacker,
+                        rear,
+                        support: rears[defender_side][target_slot].as_ref(),
+                        defender: &target,
+                        phase,
+                        die,
+                        elapsed,
+                        defender_penalty: penalties[defender_side],
+                        same_column_empty,
+                    });
+                }
             }
             for unit in fronts[attacker_side].iter().flatten() {
                 self.add_pending(unit, 0, daily_morale_loss(average, false));
             }
             for unit in &reserves[attacker_side] {
-                self.add_pending(unit, 0, daily_morale_loss(average, true));
+                let rear = rears[attacker_side]
+                    .iter()
+                    .flatten()
+                    .any(|gun| (gun.army_id, gun.index) == (unit.army_id, unit.index));
+                self.add_pending(unit, 0, daily_morale_loss(average, !rear));
             }
         }
     }
@@ -1211,6 +1371,8 @@ impl World {
     fn queue_strike(&mut self, strike: PendingStrike<'_>) {
         let PendingStrike {
             attacker,
+            rear,
+            support,
             defender,
             phase,
             die,
@@ -1229,8 +1391,16 @@ impl World {
         let defender_unit = self.combatant_unit(defender);
         let (phase_off, _) = attacker_unit.phase_pips(phase);
         let (_, phase_def) = defender_unit.phase_pips(phase);
-        // 将领、地形和渡河还没有数值，中性修正是 0。骰子单独相加，不放进这里。
+        let backing = support.map(|gun| self.combatant_unit(gun));
+        let phase_support = backing.as_ref().map_or(0, |gun| gun.phase_pips(phase).1);
+        let morale_support = backing.as_ref().map_or(0, |gun| gun.morale_pips().1);
         let margin = phase_off - phase_def;
+        let scalar = if rear { FRONT_SCALAR / 2 } else { FRONT_SCALAR };
+        let exposure = if defender_regiment.kind == UnitKind::Artillery {
+            2
+        } else {
+            1
+        };
         let (morale_off, _) = attacker_unit.morale_pips();
         let (_, morale_def) = defender_unit.morale_pips();
         let tech = thousandths(match phase {
@@ -1244,10 +1414,10 @@ impl World {
         );
         let men = strength_damage(StrengthStrike {
             die,
-            margin,
+            margin: margin - phase_support / 2,
             strength: i64::from(attacker_regiment.strength),
             discipline: NEUTRAL_DISCIPLINE,
-            front_scalar: FRONT_SCALAR,
+            front_scalar: scalar,
             defender_tactics: tactics,
             tech_multiplier: tech,
             ability: NEUTRAL_ABILITY,
@@ -1259,11 +1429,11 @@ impl World {
         });
         let morale = morale_damage(MoraleStrike {
             die,
-            margin: margin + morale_off - morale_def,
+            margin: margin + morale_off - morale_def - (phase_support + morale_support) / 2,
             max_morale: i64::from(attacker_max),
             strength: i64::from(attacker_regiment.strength),
             discipline: NEUTRAL_DISCIPLINE,
-            front_scalar: FRONT_SCALAR,
+            front_scalar: scalar,
             defender_tactics: tactics,
             ability: NEUTRAL_ABILITY,
             tech_multiplier: tech,
@@ -1271,7 +1441,7 @@ impl World {
             defender_received: 0,
             attacker_dealt: 0,
         });
-        self.add_pending(defender, men, morale);
+        self.add_pending(defender, men * exposure, morale * exposure);
     }
 
     fn add_pending(&mut self, unit: &CombatantRef, men: i64, morale: i64) {
@@ -1501,6 +1671,9 @@ impl World {
             winner_side: outcome.loser().map(|loser| 1 - loser),
             losses: [snapshot[0].lost, snapshot[1].lost],
         });
+        for army_id in (0..2).flat_map(|side| battle.side_armies(side)) {
+            self.apply_battle_refits(*army_id);
+        }
         self.reengage_after(&battle, date, sink);
     }
 
@@ -1566,7 +1739,7 @@ impl World {
             {
                 continue;
             }
-            self.engage(province, date, Some(army_id), true, sink.as_deref_mut());
+            self.engage(province, date, army_id, None, true, sink.as_deref_mut());
         }
     }
 
@@ -1676,7 +1849,7 @@ impl World {
     }
 
     /// 低士气先走远端。评分只看 1 到 10 步，而且每一步都要能进入。
-    /// 要塞区域阻挡尚未实现；退路仍受现有通行规则限制，不绕过要隘。
+    /// 战斗撤退不受要塞控制区约束，仍须满足通行权和地形。
     fn far_retreat_destination(&self, country: &str, from: u32) -> Option<u32> {
         let mut seen = BTreeSet::from([from]);
         let mut queue = VecDeque::from([(from, 0_u32)]);
@@ -1884,6 +2057,7 @@ impl World {
         {
             army.battle_id = None;
             self.change_log.army(D::MILITARY, army_id, &army.country);
+            self.apply_battle_refits(army_id);
         }
     }
 
@@ -2055,6 +2229,7 @@ impl World {
             for army_id in battle.side_armies(side) {
                 if let Some(army) = self.military.armies.get_mut(army_id) {
                     army.battle_id = None;
+                    self.apply_battle_refits(*army_id);
                 }
             }
         }
@@ -2359,6 +2534,7 @@ impl World {
             match regiment.kind {
                 UnitKind::Infantry => infantry += i64::from(regiment.strength),
                 UnitKind::Cavalry => cavalry += i64::from(regiment.strength),
+                UnitKind::Artillery => {}
             }
         }
         cavalry_support_penalty(
@@ -2403,13 +2579,14 @@ impl World {
     ) -> Result<ArmyMovement, MovementError> {
         self.land_route(
             country,
-            from,
             destination,
             speed,
             started_on,
             super::movement::RouteRequest {
                 kept: None,
                 exiled: false,
+                retreating: true,
+                position: from.into(),
                 blocked: &BTreeSet::new(),
             },
         )
@@ -2418,6 +2595,8 @@ impl World {
 
 struct PendingStrike<'a> {
     attacker: &'a CombatantRef,
+    rear: bool,
+    support: Option<&'a CombatantRef>,
     defender: &'a CombatantRef,
     phase: PhaseKind,
     die: i32,
@@ -2472,6 +2651,9 @@ mod tests {
             cavalry_days: 90,
             infantry_speed: Money::from(1),
             cavalry_speed: Money::from(1),
+            artillery_cost: Money::from(30),
+            artillery_days: 120,
+            artillery_speed: Money::from(1),
             recruitment_full_refund_progress: Money::new(1, 1),
             land_maintenance_factor: Money::ZERO,
             monthly_reinforce: Money::new(1, 1),
@@ -2547,9 +2729,388 @@ mod tests {
                 exiled: false,
                 retreat_previous: None,
                 retreat_return: None,
+                general: None,
             },
         );
         world.military.next_army_id = world.military.next_army_id.max(id + 1);
+    }
+
+    #[test]
+    fn refits_leave_active_combat_and_accepted_orders_unchanged() {
+        use crate::{
+            Command, CountryMilitary, SavedGame, TechnologyRules, UnitModel, UnitSelectionError,
+        };
+
+        let at = date();
+        let mut content = world(
+            vec![(1, province("AAA", 3)), (2, province("BBB", 3))],
+            vec![link(1, 2)],
+        );
+        let mut config = CountryMilitary::from_shared(&content.military_rules.combat);
+        config.infantry_unit = "old".into();
+        let mut upgraded = config.infantry.clone();
+        upgraded.offensive_shock += 2;
+        let mut locked = upgraded.clone();
+        locked.offensive_shock += 1;
+        let model = |name: &str, level, combat| UnitModel {
+            name: name.into(),
+            level,
+            combat,
+            group: None,
+            kind: UnitKind::Infantry,
+        };
+        content.country_mut("AAA").unwrap().military = Some(config.clone());
+        let content = content.with_technology_rules(TechnologyRules {
+            unit_models: vec![
+                model("old", 0, config.infantry.clone()),
+                model("new", 0, upgraded.clone()),
+                model("future", 1, locked),
+            ],
+            ..Default::default()
+        });
+        let mut world = content.clone();
+        world
+            .country_mut("AAA")
+            .unwrap()
+            .finances
+            .refund(Money::from(100));
+        station(&mut world, 1, "AAA", 1, 3);
+        station(&mut world, 2, "BBB", 1, 2);
+        let regiment = world.fresh_regiment("AAA", UnitKind::Infantry, 1_000, 2_000);
+        world
+            .military
+            .armies
+            .get_mut(&1)
+            .unwrap()
+            .regiments
+            .fill(regiment);
+        world
+            .start_recruitment("AAA", 1, UnitKind::Infantry, at)
+            .unwrap();
+        let order = world.recruitment(1).unwrap().clone();
+        let select = |unit: &str| Command::SelectLandUnit {
+            country: "AAA".into(),
+            kind: UnitKind::Infantry,
+            unit: unit.into(),
+        };
+        assert_eq!(
+            world.execute(select("future"), at),
+            Err(UnitSelectionError::NotUnlocked.into())
+        );
+        world.declare_war("AAA", "BBB", at).unwrap();
+        world.resolve_battles(at, None);
+        let battle_id = world.armies()[&1].battle_id().unwrap();
+        let before = world.armies()[&1].regiments[0].clone();
+        world.execute(select("new"), at).unwrap();
+        let after = &world.armies()[&1].regiments[0];
+        assert!(after.refit_pending);
+        assert_eq!(
+            (&after.unit, after.pips, after.morale),
+            (&before.unit, before.pips, before.morale)
+        );
+        assert_eq!(world.recruitment(1), Some(&order));
+        assert_eq!(
+            world.execute(select("new"), at),
+            Err(UnitSelectionError::AlreadySelected.into())
+        );
+
+        let snapshot = SavedGame::capture(&world, &Simulation::new(at), "AAA");
+        let decoded: SavedGame =
+            serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        let mut resumed = decoded.restore(&content).unwrap().world;
+        for state in [&mut world, &mut resumed] {
+            let loser = u8::from(state.battles()[&battle_id].side_armies(0).contains(&1));
+            state.finish(battle_id, BattleOutcome::Retreat { loser }, at, false, None);
+            let regiment = &state.armies()[&1].regiments[0];
+            assert_eq!(regiment.unit, "new");
+            assert_eq!(
+                regiment.pips.unwrap().offensive_shock,
+                upgraded.offensive_shock
+            );
+            assert_eq!(regiment.morale, 0);
+            assert!(!regiment.refit_pending);
+            state.complete_recruitments(order.completes_on, None);
+            let old = state.armies()[&1].regiments.last().unwrap();
+            assert_eq!(old.unit, "old");
+            assert_eq!(old.pips, before.pips);
+            assert!(old.morale > 0);
+        }
+        assert_eq!(
+            serde_json::to_vec(world.military()).unwrap(),
+            serde_json::to_vec(resumed.military()).unwrap()
+        );
+    }
+
+    #[test]
+    fn general_commands_and_arrival_edge_survive_v4_resume() {
+        use crate::{Command, LeaderError, SaveCodec, SaveEnvelope, SavedGame, Simulation};
+        let mut content = world(
+            vec![
+                (1, province("AAA", 3)),
+                (2, province("BBB", 3)),
+                (3, province("BBB", 3)),
+            ],
+            vec![link(1, 2), link(2, 3)],
+        )
+        .with_river_edges(std::collections::BTreeSet::from([(1, 2)]));
+        content.provinces.get_mut(&1).unwrap().terrain_defence = 2;
+        content.countries.get_mut("BBB").unwrap().monarch_power.mil = 50;
+        let mut scenario = content.clone();
+        station(&mut scenario, 1, "AAA", 1, 3);
+        station(&mut scenario, 2, "BBB", 3, 3);
+        station(&mut scenario, 3, "BBB", 3, 1);
+        scenario.fill_unset_morale();
+        scenario.declare_war("BBB", "AAA", date()).unwrap();
+        let recruit = Command::RecruitGeneral {
+            country: "BBB".into(),
+        };
+        let assign = |country: &str, army_id| Command::AssignGeneral {
+            country: country.into(),
+            army_id,
+            general: Some(1),
+        };
+        assert_eq!(scenario.quote_general("BBB"), Ok(50));
+        scenario.execute(recruit.clone(), date()).unwrap();
+        assert_eq!(scenario.country("BBB").unwrap().monarch_power.mil, 0);
+        assert!(matches!(
+            scenario.execute(recruit, date()),
+            Err(crate::CommandError::Leader(LeaderError::Politics(_)))
+        ));
+        assert_eq!(
+            scenario.execute(assign("AAA", 2), date()),
+            Err(LeaderError::Army.into())
+        );
+        scenario.execute(assign("BBB", 2), date()).unwrap();
+        assert_eq!(
+            scenario.execute(assign("BBB", 3), date()),
+            Err(LeaderError::Assigned.into())
+        );
+        scenario
+            .execute(
+                Command::MoveArmy {
+                    country: "BBB".into(),
+                    army_id: 2,
+                    destination: 1,
+                },
+                date(),
+            )
+            .unwrap();
+        assert_eq!(
+            scenario.execute(assign("BBB", 2), date()),
+            Err(LeaderError::Unavailable.into())
+        );
+
+        let encode = |world: &crate::World, game: &Simulation| {
+            SaveCodec::encode_json(&SaveEnvelope {
+                schema_version: 4,
+                module_id: String::new(),
+                content_root: String::new(),
+                opening_date: date(),
+                debug_tainted: false,
+                game: SavedGame::capture(world, game, "AAA"),
+            })
+            .unwrap()
+        };
+        let mut simulation = Simulation::new(date());
+        simulation.advance_days(&mut scenario, 1, None);
+        let mut restored = SaveCodec::decode_json(&encode(&scenario, &simulation))
+            .unwrap()
+            .game
+            .restore(&content)
+            .unwrap();
+        assert_eq!(restored.world.armies()[&2].general_id(), Some(1));
+        assert!(restored.world.armies()[&2].movement.is_some());
+        for _ in 0..60 {
+            simulation.advance_days(&mut scenario, 1, None);
+            restored
+                .simulation
+                .advance_days(&mut restored.world, 1, None);
+            if scenario.battle_in_province(1).is_some() {
+                break;
+            }
+        }
+        let battle = scenario.battle_in_province(1).unwrap();
+        assert_eq!(battle.entry_from(), Some(2));
+        assert_eq!(battle.terrain_penalty, 2);
+        assert!(battle.river_penalty);
+        assert!(battle.side_armies(1).contains(&2));
+        assert_eq!(
+            encode(&scenario, &simulation),
+            encode(&restored.world, &restored.simulation)
+        );
+        let current = encode(&scenario, &simulation);
+        let mut trial: serde_json::Value = serde_json::from_slice(&current).unwrap();
+        let mut legacy = trial.clone();
+        let military = legacy["game"]["military"].as_object_mut().unwrap();
+        for key in ["generals", "next_general_id", "general_random"] {
+            military.remove(key);
+        }
+        for army in military["armies"].as_object_mut().unwrap().values_mut() {
+            army.as_object_mut().unwrap().remove("general");
+        }
+        let legacy_battle = military["battles"]["1"].as_object_mut().unwrap();
+        for key in ["entry_from", "terrain_penalty", "river_penalty"] {
+            legacy_battle.remove(key);
+        }
+        let legacy = SaveCodec::decode_json(&serde_json::to_vec(&legacy).unwrap())
+            .unwrap()
+            .game
+            .restore(&content)
+            .unwrap();
+        assert_eq!(legacy.world.province(1).unwrap().terrain_defence, 2);
+        assert_eq!(
+            legacy.world.battle_in_province(1).unwrap().terrain_penalty,
+            0
+        );
+
+        let province = trial["game"]["provinces"]["1"].as_object_mut().unwrap();
+        assert!(!province.contains_key("terrain_defence"));
+        province.insert("terrain_defence".to_owned(), serde_json::json!(6));
+        let mut in_battle = SaveCodec::decode_json(&serde_json::to_vec(&trial).unwrap())
+            .unwrap()
+            .game
+            .restore(&content)
+            .unwrap();
+        assert_eq!(in_battle.world.province(1).unwrap().terrain_defence, 2);
+        assert_eq!(
+            in_battle
+                .world
+                .battle_in_province(1)
+                .unwrap()
+                .terrain_penalty,
+            2
+        );
+        assert_eq!(current, encode(&in_battle.world, &in_battle.simulation));
+        assert_eq!(
+            in_battle.world.battle_in_province(1).unwrap().entry_from(),
+            Some(2)
+        );
+        simulation.advance_days(&mut scenario, 3, None);
+        in_battle
+            .simulation
+            .advance_days(&mut in_battle.world, 3, None);
+        assert_eq!(
+            encode(&scenario, &simulation),
+            encode(&in_battle.world, &in_battle.simulation)
+        );
+    }
+
+    #[test]
+    fn general_assignment_follows_surviving_armies() {
+        use crate::{Command, CommandOutcome};
+        let mut world = world(vec![(1, province("AAA", 3))], vec![]);
+        world.countries.get_mut("AAA").unwrap().monarch_power.mil = 50;
+        station(&mut world, 1, "AAA", 1, 2);
+        station(&mut world, 2, "AAA", 1, 1);
+        let command = |world: &mut crate::World, action| world.execute(action, date()).unwrap();
+        let country = || "AAA".to_owned();
+        command(&mut world, Command::RecruitGeneral { country: country() });
+        let assign = |army_id| Command::AssignGeneral {
+            country: country(),
+            army_id,
+            general: Some(1),
+        };
+        command(&mut world, assign(1));
+        let split = command(
+            &mut world,
+            Command::SplitArmy {
+                country: country(),
+                army_id: 1,
+                count: 1,
+            },
+        );
+        let CommandOutcome::ArmySplit { new_army_id } = split else {
+            panic!("split did not return an army")
+        };
+        assert_eq!(world.armies()[&1].general_id(), Some(1));
+        assert_eq!(world.armies()[&new_army_id].general_id(), None);
+        command(
+            &mut world,
+            Command::MergeArmies {
+                country: country(),
+                target: 2,
+                sources: vec![1, new_army_id],
+            },
+        );
+        assert_eq!(world.armies()[&2].general_id(), Some(1));
+        command(
+            &mut world,
+            Command::DisbandArmy {
+                country: country(),
+                army_id: 2,
+            },
+        );
+        station(&mut world, 4, "AAA", 1, 1);
+        command(&mut world, assign(4));
+        assert_eq!(world.armies()[&4].general_id(), Some(1));
+    }
+
+    #[test]
+    fn same_rolls_distinguish_terrain_crossing_and_general_pips() {
+        use crate::{Command, Simulation};
+        let result = |terrain, crossing, maneuver, fire, shock| {
+            let mut world = world(
+                vec![(1, province("AAA", 3)), (2, province("BBB", 3))],
+                vec![link(1, 2)],
+            );
+            if crossing {
+                world = world.with_river_edges(std::collections::BTreeSet::from([(1, 2)]));
+            }
+            world.provinces.get_mut(&1).unwrap().terrain_defence = terrain;
+            world.countries.get_mut("BBB").unwrap().monarch_power.mil = 50;
+            station(&mut world, 1, "AAA", 1, 4);
+            station(&mut world, 2, "BBB", 2, 4);
+            world.declare_war("BBB", "AAA", date()).unwrap();
+            world
+                .execute(
+                    Command::RecruitGeneral {
+                        country: "BBB".into(),
+                    },
+                    date(),
+                )
+                .unwrap();
+            world
+                .execute(
+                    Command::AssignGeneral {
+                        country: "BBB".into(),
+                        army_id: 2,
+                        general: Some(1),
+                    },
+                    date(),
+                )
+                .unwrap();
+            let general = world.military.generals.get_mut(&1).unwrap();
+            general.maneuver = maneuver;
+            general.fire = fire;
+            general.shock = shock;
+            world
+                .execute(
+                    Command::MoveArmy {
+                        country: "BBB".into(),
+                        army_id: 2,
+                        destination: 1,
+                    },
+                    date(),
+                )
+                .unwrap();
+            let mut sim = Simulation::new(date());
+            while world.battle_in_province(1).is_none() {
+                sim.advance_days(&mut world, 1, None);
+            }
+            let fire_loss = world.battle_in_province(1).unwrap().strength_lost(0);
+            sim.advance_days(&mut world, 3, None);
+            let cumulative = world.battle_in_province(1).unwrap().strength_lost(0);
+            (fire_loss, cumulative - fire_loss)
+        };
+        let plain = result(0, false, 0, 0, 0);
+        let river = result(0, true, 0, 0, 0);
+        assert!(river.0 < plain.0);
+        assert_eq!(result(0, true, 1, 0, 0), plain);
+        assert!(result(2, true, 1, 0, 0).0 < plain.0);
+        assert!(result(0, false, 0, 3, 0).0 > plain.0);
+        let shock = result(0, false, 0, 0, 3);
+        assert_eq!(shock.0, plain.0);
+        assert!(shock.1 > plain.1);
     }
 
     #[test]
@@ -2617,6 +3178,49 @@ mod tests {
             quarter: 4,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn artillery_fires_from_cover_and_takes_losses_when_exposed() {
+        let mut base = world(vec![(1, province("AAA", 1))], vec![]);
+        station(&mut base, 1, "AAA", 1, 1);
+        station(&mut base, 2, "BBB", 1, 1);
+        base.declare_war("AAA", "BBB", date()).unwrap();
+        let mut covered = base.clone();
+        covered
+            .military
+            .armies
+            .get_mut(&2)
+            .unwrap()
+            .regiments
+            .push(Regiment::fresh(UnitKind::Artillery, 1_000));
+        let mut exposed = base.clone();
+        exposed.military.armies.get_mut(&2).unwrap().regiments[0].kind = UnitKind::Artillery;
+        for branch in [&mut base, &mut covered, &mut exposed] {
+            branch.resolve_battles(date(), None);
+        }
+        assert!(strength(&covered, 1) < strength(&base, 1));
+        assert_eq!(
+            covered.armies()[&2].composition(UnitKind::Artillery),
+            (1, 1_000)
+        );
+        assert_eq!(
+            1_000 - strength(&exposed, 2),
+            2 * (1_000 - strength(&base, 2))
+        );
+        covered.military.armies.get_mut(&2).unwrap().regiments[0].morale = 0;
+        let save = crate::SavedGame::capture(&covered, &crate::Simulation::new(date()), "AAA");
+        let decoded: crate::SavedGame =
+            serde_json::from_slice(&serde_json::to_vec(&save).unwrap()).unwrap();
+        let mut restored = decoded.restore(&base).unwrap().world;
+        for branch in [&mut covered, &mut restored] {
+            branch.resolve_battles(date().checked_add_days(1).unwrap(), None);
+            assert!(branch.armies()[&2].composition(UnitKind::Artillery).1 < 1_000);
+        }
+        assert_eq!(
+            serde_json::to_vec(covered.military()).unwrap(),
+            serde_json::to_vec(restored.military()).unwrap()
+        );
     }
 
     #[test]
@@ -2837,7 +3441,7 @@ mod tests {
         station(&mut world, 1, "BBB", 1, 1);
         station(&mut world, 2, "AAA", 1, 11);
         world.declare_war("AAA", "BBB", date()).unwrap();
-        world.engage(1, date(), Some(1), true, None);
+        world.engage(1, date(), 1, None, true, None);
         assert_eq!(strength(&world, 1), 1_000);
         assert_eq!(
             world.battle_in_province(1).unwrap().last_resolved,
@@ -2864,7 +3468,7 @@ mod tests {
         station(&mut world, 2, "BBB", 1, 1);
         station(&mut world, 3, "AAA", 1, 1);
         world.declare_war("AAA", "BBB", date()).unwrap();
-        world.engage(1, date(), Some(1), true, None);
+        world.engage(1, date(), 1, None, true, None);
         assert_eq!(
             world.retreat_from_battle("AAA", 1, date()),
             Err(MovementError::RetreatLocked)
@@ -2889,7 +3493,7 @@ mod tests {
         station(&mut blocked, 1, "AAA", 1, 1);
         station(&mut blocked, 2, "BBB", 1, 1);
         blocked.declare_war("AAA", "BBB", date()).unwrap();
-        blocked.engage(1, date(), Some(1), true, None);
+        blocked.engage(1, date(), 1, None, true, None);
         let battle_id = blocked.battle_in_province(1).unwrap().id();
         blocked
             .military
@@ -2919,13 +3523,14 @@ mod tests {
         let movement = world
             .land_route(
                 "AAA",
-                1,
                 2,
                 shattered,
                 date(),
                 crate::world::movement::RouteRequest {
                     kept: None,
                     exiled: false,
+                    retreating: true,
+                    position: 1.into(),
                     blocked: &std::collections::BTreeSet::new(),
                 },
             )

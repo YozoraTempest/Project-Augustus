@@ -60,7 +60,7 @@ impl ProvinceMap {
         }
         // 陆上的距离再短也不跨过他国省份。隐式近邻须有两岸之间连续的水像素。
         self.nearby.retain(|&(a, b, _)| {
-            water_links.contains(&(a, b)) || self.sea_crossings.contains(&(a, b))
+            water_links.contains(&(a, b)) || self.sea_crossings.contains_key(&(a, b))
         });
         // 相邻国家地块可合排，不能因为两个海岸像素近就把两座大岛或两个大区接成一片。
         let mut mass: Vec<u32> = (0..water.len() as u32).collect();
@@ -100,7 +100,7 @@ impl ProvinceMap {
             let (ra, rb) = (self.regions.region(a), self.regions.region(b));
             let (ma, mb) = (mass[a as usize], mass[b as usize]);
             let coast = |m| nearest.get(&m).map(|v| v.1).unwrap_or(m);
-            self.sea_crossings.contains(&(a, b))
+            self.sea_crossings.contains_key(&(a, b))
                 || ra == rb
                     && (ra == 0
                         || ma == mb

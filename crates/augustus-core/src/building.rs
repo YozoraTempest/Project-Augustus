@@ -13,6 +13,7 @@ pub struct ConstructionRules {
     pub arctic_provinces: BTreeSet<u32>,
     pub building_effects: BTreeMap<String, BTreeMap<String, Money>>,
     pub building_slots: BTreeMap<String, Money>,
+    pub technology_requirements: BTreeMap<String, (usize, u32)>,
     pub upgrades: BTreeMap<String, (usize, u32)>,
 }
 
@@ -26,6 +27,7 @@ impl Default for ConstructionRules {
             arctic_provinces: BTreeSet::new(),
             building_effects: BTreeMap::new(),
             building_slots: BTreeMap::new(),
+            technology_requirements: BTreeMap::new(),
             upgrades: BTreeMap::new(),
         }
     }

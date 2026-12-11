@@ -31,7 +31,11 @@ func setup(directory: String) -> void:
 	var loaded := GameSession.assets.load_ui_document(directory, SOURCE)
 	if not loaded.ok or not loaded.document.templates.has("siege"):
 		return
-	var document: Dictionary = loaded.document.duplicate()
+	_mount(directory, loaded.document)
+
+
+func _mount(directory: String, source: Dictionary) -> void:
+	var document := source.duplicate()
 	document.roots = [document.templates.siege]
 	document.coordinate_space = "baseline_1080"
 	responsive = true
@@ -57,15 +61,11 @@ func setup(directory: String) -> void:
 	]:
 		view.set_text(entry[0], UNKNOWN)
 		_tooltip(entry[1], "%s: %s" % [_loc(entry[2]), UNKNOWN])
-	# 当前陆军只有步兵和骑兵，炮兵人数与围城加成为零。
-	view.set_text("attacker_unit3_value", "0")
-	view.set_text("modifier_art_value", "0")
-	_tooltip("unit_type_3", _loc("SIEGE_ATTACKER_ARTILLERY_DESC").replace("$NUM|Y$", "§Y0§!"))
-	_tooltip("modifier_art_icon", _loc("SIEGEINFO_ARTILLERY").replace("$VAL$", "0"))
 	for slot in ["sorties_button", "assault_button", "naval_barrage_button", "artillery_barrage_button"]:
 		var action := view.get_control(slot) as Button
-		action.disabled = true
-		action.modulate = Color(0.55, 0.55, 0.55)
+		if action != null:
+			action.disabled = true
+			action.modulate = Color(0.55, 0.55, 0.55)
 	view.bind_button("closebutton", close_requested.emit)
 	view.bind_button("open_province_view", province_requested.emit)
 	view.bind_button("open_unit_view", _select_armies)
@@ -128,6 +128,12 @@ func present(province: Dictionary) -> void:
 	_tooltip("fort_icon", _loc("FORT_LEVEL"))
 	var infantry := _count(siege.infantry)
 	var cavalry := _count(siege.cavalry)
+	var artillery := _count(siege.get("artillery", 0))
+	var bonus: int = siege.get("artillery_bonus", 0)
+	view.set_text("attacker_unit3_value", artillery)
+	view.set_text("modifier_art_value", _score(bonus))
+	_tooltip("unit_type_3", _loc("SIEGE_ATTACKER_ARTILLERY_DESC").replace("$NUM|Y$", "§Y%s§!" % artillery))
+	_tooltip("modifier_art_icon", _loc("SIEGEINFO_ARTILLERY").replace("$VAL$", str(bonus)))
 	view.set_text("attacker_unit1_value", infantry)
 	view.set_text("attacker_unit2_value", cavalry)
 	_tooltip("unit_type_1", _loc("SIEGE_ATTACKER_INFANTRY_DESC").replace("$NUM|Y$", "§Y%s§!" % infantry))
@@ -263,6 +269,8 @@ func _merge_armies() -> void:
 
 func _tooltip(slot: String, text: String) -> void:
 	var target := view.get_control(slot)
+	if target == null:
+		return
 	if target is not BaseButton:
 		target.mouse_filter = Control.MOUSE_FILTER_STOP
 	GameSession.ui_tooltip_manager.set_text_tooltip(target, text.strip_edges(), "")

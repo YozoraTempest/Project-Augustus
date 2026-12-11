@@ -359,8 +359,9 @@ func bind_list(name: String, template_name: String, items: Array, row_binder: Ca
 		controller.bind_items([])
 		controller.bind_items(items, "", row_binder)
 
-func bind_keyed_list(control_name: String, template_name: String, items: Array, key_field: String, row_binder: Callable) -> void:
-	var controller := _list_controller(control_name, template_name, UiListController.Mode.POOLED, key_field)
+func bind_keyed_list(control_name: String, template_name: String, items: Array, key_field: String,
+		row_binder: Callable, within: Control = null) -> void:
+	var controller := _list_controller(control_name, template_name, UiListController.Mode.POOLED, key_field, within)
 	if controller != null:
 		controller.bind_items(items, key_field, row_binder)
 
@@ -388,8 +389,9 @@ func bind_overlapping(name: String, items: Array, item_binder: Callable) -> void
 func list_controller(name: String) -> UiListController:
 	return _list_controllers.get(_list_host(get_control(name)))
 
-func _list_controller(name: String, template_name: String, mode: UiListController.Mode, key_field := "") -> UiListController:
-	var control := _require(name)
+func _list_controller(name: String, template_name: String, mode: UiListController.Mode,
+		key_field := "", within: Control = null) -> UiListController:
+	var control := get_control_in(within, name) if within != null else _require(name)
 	if control == null:
 		return null
 	var host := _list_host(control)

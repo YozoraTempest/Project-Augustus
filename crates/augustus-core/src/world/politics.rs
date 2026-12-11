@@ -145,7 +145,11 @@ impl World {
         );
         let positive_stability = u64::from(country.stability.max(0) as u8);
         // Both surcharges are additive percentages of the base cost.
-        let numerator = 2_000 + positive_stability * 1_000 + overextension;
+        let disunity = 1_000 - u64::from(self.religious_unity_permille(tag).unwrap_or(1_000));
+        let numerator = 2_000
+            + positive_stability * 1_000
+            + overextension
+            + 2 * disunity * u64::from(self.religion_rules.disunity_stability_permille) / 1_000;
         let cost = u128::from(base) * u128::from(numerator) / 2_000;
         Ok(u32::try_from(cost).unwrap_or(u32::MAX))
     }
@@ -594,6 +598,9 @@ mod tests {
                 cavalry_days: 90,
                 infantry_speed: Money::ONE,
                 cavalry_speed: Money::ONE,
+                artillery_cost: Money::from(30),
+                artillery_days: 120,
+                artillery_speed: Money::ONE,
                 recruitment_full_refund_progress: Money::ONE,
                 land_maintenance_factor: Money::ZERO,
                 monthly_reinforce: Money::ZERO,

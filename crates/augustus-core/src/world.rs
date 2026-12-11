@@ -8,10 +8,21 @@ mod combat;
 mod construction;
 mod diplomacy;
 mod economy;
+mod ideas;
+mod trade;
+pub use ideas::{
+    Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
+    NationalIdeaRules,
+};
+mod leaders;
 mod loans;
 mod manpower;
 mod military;
+mod unit_selection;
+pub use unit_selection::UnitSelectionError;
+mod culture;
 mod movement;
+mod naval;
 mod occupation;
 mod organization;
 mod peace;
@@ -19,11 +30,14 @@ mod peace_ai;
 mod politics;
 mod recruitment_cancellation;
 mod reinforcement;
+mod religion;
+pub use culture::{CultureConversion, CultureError, CultureStatus};
 mod saved_state;
 mod siege;
 pub(crate) mod snapshot;
 mod starting_army;
 mod supply;
+mod technology;
 mod visibility;
 mod war;
 
@@ -39,9 +53,16 @@ use crate::{
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision, WarDiplomacyChoice};
 pub use peace_ai::{PeaceAiAction, PeaceAiDecision};
 pub use supply::SupplyForecast;
+pub use technology::{
+    TECHNOLOGY_BRANCHES, TechnologyError, TechnologyLevel, TechnologyQuote, TechnologyRules,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorldError {
+    #[error("Invalid conversion task in province {0}")]
+    InvalidConversion(u32),
+    #[error("Invalid culture conversion in province {0}")]
+    InvalidCultureConversion(u32),
     #[error("duplicate country tag: {0}")]
     DuplicateCountry(String),
     #[error("province {province} references unknown country {owner}")]
@@ -82,12 +103,16 @@ pub enum WorldError {
     InvalidWarExhaustion(String),
     #[error("country {0} has monarch power above its cap")]
     InvalidMonarchPower(String),
+    #[error("country {0} has invalid idea group progress")]
+    InvalidIdeaProgress(String),
     #[error("country {0} has invalid finances")]
     InvalidFinances(String),
     #[error("province {0} has invalid autonomy")]
     InvalidAutonomy(u32),
     #[error("province {0} has invalid coring")]
     InvalidCoring(u32),
+    #[error("country {0} has invalid merchant orders")]
+    InvalidMerchant(String),
 }
 
 #[derive(Debug, Clone)]
@@ -102,8 +127,17 @@ pub struct World {
     construction_rules: crate::ConstructionRules,
     military_rules: Shared<MilitaryRules>,
     politics_rules: PoliticsRules,
+    religion_rules: Shared<crate::ReligionRules>,
+    culture_groups: Shared<BTreeMap<String, String>>,
+    culture_conversions: Shared<BTreeSet<u32>>,
+    conversions: Shared<BTreeSet<u32>>,
     economy_rules: EconomyRules,
+    trade_graph: Shared<crate::TradeGraph>,
+    idea_rules: Shared<IdeaRules>,
+    technology_rules: Shared<crate::TechnologyRules>,
     military: MilitaryState,
+    pub(crate) naval: Shared<crate::naval::NavalState>,
+    naval_rules: Shared<crate::NavalRules>,
     war_state: WarState,
     pub(crate) diplomacy: Shared<crate::DiplomacyState>,
     diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
@@ -111,6 +145,7 @@ pub struct World {
     yesman: bool,
     // Debug-only runtime toggle for peace AI diagnostics. It is not serialized.
     ai_trace_enabled: bool,
+    river_edges: Shared<BTreeSet<(u32, u32)>>,
     land_routes: Shared<BTreeMap<u32, BTreeMap<u32, u32>>>,
     province_regions: Shared<BTreeMap<u32, u32>>,
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
@@ -159,6 +194,9 @@ impl World {
             || military_rules.cavalry_days == 0
             || military_rules.infantry_speed <= Money::ZERO
             || military_rules.cavalry_speed <= Money::ZERO
+            || military_rules.artillery_speed <= Money::ZERO
+            || military_rules.artillery_cost < Money::ZERO
+            || military_rules.artillery_days == 0
             || !(Money::ZERO..=Money::ONE)
                 .contains(&military_rules.recruitment_full_refund_progress)
             || military_rules.land_maintenance_factor < Money::ZERO
@@ -305,7 +343,8 @@ impl World {
         let mut land_routes: BTreeMap<u32, BTreeMap<u32, u32>> = BTreeMap::new();
         let slowest_speed = military_rules
             .infantry_speed
-            .min(military_rules.cavalry_speed);
+            .min(military_rules.cavalry_speed)
+            .min(military_rules.artillery_speed);
         for connection in connections {
             let LandConnection { from, to, distance } = connection;
             // 最慢兵种的天数能表示时，更快的兵种也不会超出范围。
@@ -321,6 +360,14 @@ impl World {
             land_routes.entry(from).or_default().insert(to, distance);
             land_routes.entry(to).or_default().insert(from, distance);
         }
+        let culture_conversions = provinces
+            .iter()
+            .filter_map(|(&id, p)| p.culture_conversion.is_some().then_some(id))
+            .collect::<BTreeSet<_>>();
+        let conversions = provinces
+            .iter()
+            .filter_map(|(&id, p)| p.conversion.is_some().then_some(id))
+            .collect::<BTreeSet<_>>();
         let mut world = Self {
             countries: registry.into(),
             provinces: provinces.into(),
@@ -331,13 +378,23 @@ impl World {
             construction_rules: crate::ConstructionRules::default(),
             military_rules: military_rules.into(),
             politics_rules: PoliticsRules::default(),
+            religion_rules: Shared::default(),
+            conversions: conversions.into(),
+            culture_groups: Shared::default(),
+            culture_conversions: culture_conversions.into(),
             economy_rules: EconomyRules::default(),
+            trade_graph: Default::default(),
+            idea_rules: Shared::default(),
+            technology_rules: Shared::default(),
             military: MilitaryState::default(),
+            naval: Default::default(),
+            naval_rules: Default::default(),
             war_state: WarState::default(),
             diplomacy: Shared::default(),
             diplomat_travel: None,
             yesman: false,
             ai_trace_enabled: false,
+            river_edges: Shared::default(),
             land_routes: land_routes.into(),
             province_regions: Shared::default(),
             monument_garrison_permille: monument_garrison_permille.into(),
@@ -431,6 +488,22 @@ impl World {
         }
         if key == ModifierKey::LocalTaxModifier {
             self.collect_building_tax_modifiers(province, &mut modifiers);
+            let culture = self.culture_tax(id);
+            if culture != 0 {
+                modifiers.push(crate::ModifierEntry {
+                    scope: crate::ModifierScope::Province,
+                    source: crate::ModifierSource::CulturalDifference,
+                    value: crate::ModifierValue::Flat(Money::new(culture, 3)),
+                });
+            }
+            let rate = self.intolerance_tax(id);
+            if rate != 0 {
+                modifiers.push(crate::ModifierEntry {
+                    scope: crate::ModifierScope::Province,
+                    source: crate::ModifierSource::ReligiousIntolerance,
+                    value: crate::ModifierValue::Flat(Money::new(rate, 3)),
+                });
+            }
         }
         if key == ModifierKey::LocalProductionEfficiency {
             self.collect_building_production_modifiers(province, &mut modifiers);
@@ -450,6 +523,7 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        self.collect_idea_modifiers(tag, key, modifiers);
         self.collect_politics_country_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(tag, key, modifiers);
         if matches!(
