@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const FX := preload("res://ui/runtime/fx_shader.gd")
+
 
 static func attach(meter: TextureRect, cache: UiFontCache) -> TextureProgressBar:
 	if meter == null:
@@ -30,8 +32,11 @@ static func resolve(cache: UiFontCache, sprite: String, fill: Texture2D, empty: 
 		return {"status": effect.status}
 	if effect.textured and (fill == null or empty == null):
 		return {"status": "missing_texture"}
-	var shader := Shader.new()
-	shader.code = effect.shader
+	var shader := FX.candidate(effect.shader, Shader.MODE_CANVAS_ITEM, "progress " + sprite,
+		{"eu4_progress": TYPE_FLOAT, "eu4_fill": FX.SAMPLER_2D, "eu4_empty": FX.SAMPLER_2D,
+		"eu4_first_color": TYPE_COLOR, "eu4_second_color": TYPE_COLOR})
+	if shader == null:
+		return {"status": "invalid", "vertical": effect.vertical}
 	var material := ShaderMaterial.new()
 	material.shader = shader
 	material.set_shader_parameter("eu4_fill", fill)
@@ -44,6 +49,8 @@ static func resolve(cache: UiFontCache, sprite: String, fill: Texture2D, empty: 
 static func bind(bar: TextureProgressBar, cache: UiFontCache, sprite: String) -> void:
 	var effect := resolve(cache, sprite, bar.texture_progress, bar.texture_under)
 	bar.set_meta("eu4_fx_status", effect.status)
+	if effect.get("vertical", false):
+		bar.fill_mode = TextureProgressBar.FILL_BOTTOM_TO_TOP
 	if effect.status != "supported":
 		return
 	var material: ShaderMaterial = effect.material

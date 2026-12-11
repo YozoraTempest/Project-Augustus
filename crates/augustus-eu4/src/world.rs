@@ -236,7 +236,7 @@ impl OpeningWorld {
         date: &str,
         cache_dir: Option<&Path>,
     ) -> Result<(Self, TerrainLayers), Error> {
-        let content = ContentRoot::from_stack(stack.clone());
+        let content = ContentRoot::from_stack(stack);
         let mut map = ProvinceMap::load_cached(stack, cache_dir)?;
         let mut provinces = map
             .defined_province_ids()
@@ -338,7 +338,7 @@ impl OpeningWorld {
         if at < Date::from_ymd(1444, 11, 11) || at >= Date::from_ymd(1821, 1, 2) {
             return Err(Error::invalid("opening date", date));
         }
-        let content = ContentRoot::from_stack(stack.clone());
+        let content = ContentRoot::from_stack(stack);
         let map = &geography.map;
         let mut countries = geography.country_defs.clone();
         let (

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{FxSource, Token, block, lex, sections, top};
+use super::Programs;
 
 const BUTTON_STATES: &[&str] = &[
     "Up",
@@ -20,12 +20,7 @@ varying vec4 eu4_tint;
 void vertex() { eu4_tint = COLOR; }
 ";
 
-impl FxSource {
-    /// 为按钮声明的状态生成画布 shader；缺失或不支持的状态不返回。
-    pub fn button_states(&self) -> BTreeMap<&'static str, String> {
-        self.button_programs().0
-    }
-
+impl Programs<'_> {
     /// 返回能渲染的按钮状态和已声明但无法转译的状态名。
     pub fn button_programs(&self) -> (BTreeMap<&'static str, String>, Vec<&'static str>) {
         // The existing static and render-target buttons do not use state materials.
@@ -80,33 +75,18 @@ impl FxSource {
 
     /// 返回按钮贴图的原版采样方式；没有声明时沿用画布设置。
     pub fn button_filter(&self) -> Option<&'static str> {
-        self.units.iter().rev().find_map(|unit| {
-            let tokens = lex(&unit.text);
-            for stage in sections(&tokens, "PixelShader") {
-                for samplers in sections(stage, "Samplers") {
-                    for entry in top(samplers) {
-                        let [Token::Atom("MapTexture"), Token::Atom("="), tail @ ..] = entry else {
-                            continue;
-                        };
-                        for field in top(block(tail)?.1) {
-                            if let [
-                                Token::Atom("MagFilter"),
-                                Token::Atom("="),
-                                Token::Quoted(value),
-                                ..,
-                            ] = field
-                            {
-                                return match *value {
-                                    "Point" => Some("point"),
-                                    "Linear" => Some("linear"),
-                                    _ => None,
-                                };
-                            }
-                        }
-                    }
-                }
+        (0..self.units.len()).rev().find_map(|index| {
+            match self
+                .samplers(index)
+                .into_iter()
+                .filter_map(Result::ok)
+                .find(|item| item.name == "MapTexture")?
+                .mag_filter?
+            {
+                "Point" => Some("point"),
+                "Linear" => Some("linear"),
+                _ => None,
             }
-            None
         })
     }
 }

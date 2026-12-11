@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Node
 
+const FX := preload("res://ui/runtime/fx_shader.gd")
+
 const DEFAULT_BUTTON_EFFECT := "gfx/FX/buttonstate.lua"
 const STATE_SHADER := preload("res://ui/runtime/ui_button_state.gdshader")
 const TEXT_FX := preload("res://ui/runtime/ui_text_fx.gd")
@@ -33,9 +35,14 @@ func _ready() -> void:
 func disabled_material() -> ShaderMaterial:
 	return _text_fx.material_for(_states[2]) if _text_fx != null else _states[2]
 
+var _view_id := 0
+
 func use_directory(directory: String, assets: AugustusAssetBridge) -> void:
-	if directory == _directory and assets == _assets:
+	var view_id := assets.content_identity(directory) if assets != null else 0
+	var same_directory := directory == _directory and assets == _assets
+	if same_directory and view_id == _view_id:
 		return
+	_view_id = view_id
 	_directory = directory
 	_assets = assets
 	_text_fx = TEXT_FX.new(assets, directory)
@@ -45,6 +52,11 @@ func use_directory(directory: String, assets: AugustusAssetBridge) -> void:
 		var plugins := assets.discover_eu4_button_effects(directory)
 		for slot: String in plugins:
 			_button_plugins[slot] = _create_materials(plugins[slot])
+	if same_directory:
+		for button: BaseButton in get_tree().root.find_children("*", "BaseButton", true, false):
+			if button.has_meta("eu4_effect"):
+				button.queue_redraw()
+		return
 	_music.stop()
 	_music.stream = null
 	for voice: AudioStreamPlayer in _cues.values():
@@ -192,7 +204,8 @@ func _draw_state(button: BaseButton) -> void:
 		mode = 2
 	var mat: ShaderMaterial = overrides.get(state, variants.get(state, _states[mode] if mode >= 0 else null))
 	if button.has_meta("eu4_text_material"):
-		mat = _text_fx.material_for(mat) if mat != null else button.get_meta("eu4_text_material")
+		var text_material: ShaderMaterial = _text_fx.material_for(mat) if mat != null else null
+		mat = text_material if text_material != null and text_material != mat else button.get_meta("eu4_text_material")
 	var filter: int = CanvasItem.TEXTURE_FILTER_PARENT_NODE
 	if overrides.has(state):
 		filter = override_program.filter
@@ -228,12 +241,14 @@ func _create_materials(loaded: Dictionary) -> Dictionary:
 	for state: String in loaded.get("states", {}):
 		var code: String = loaded.states[state]
 		if not by_code.has(code):
-			var shader := Shader.new()
-			shader.code = code
-			var material := ShaderMaterial.new()
-			material.shader = shader
+			var shader := FX.candidate(code, Shader.MODE_CANVAS_ITEM, "button " + state)
+			var material: ShaderMaterial
+			if shader != null:
+				material = ShaderMaterial.new()
+				material.shader = shader
 			by_code[code] = material
-		variants[state] = by_code[code]
+		if by_code[code] != null:
+			variants[state] = by_code[code]
 	var filter := CanvasItem.TEXTURE_FILTER_PARENT_NODE
 	match loaded.get("filter"):
 		"point": filter = CanvasItem.TEXTURE_FILTER_NEAREST

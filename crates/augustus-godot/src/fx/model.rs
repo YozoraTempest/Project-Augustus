@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{FxSource, Token, block, lex, named_entry, top};
+use super::{
+    Programs,
+    hlsl_lower::{functions, lower_tokens, replace_tokens, without_comments},
+};
 
 pub struct ModelEffect {
     pub code: String,
@@ -10,32 +13,26 @@ pub struct ModelEffect {
     pub shadow_alpha: bool,
 }
 
-impl FxSource {
+impl Programs<'_> {
     /// 按网格的效果名翻译原版片元程序，并返回它需要的蒙皮和渲染状态。
     /// Godot 提供采样结果和地图环境；原版决定这些输入怎样合成。
     pub fn model_effect(&self, name: &str) -> Option<ModelEffect> {
         let effect = self.effect(name)?;
         let source = clean(effect.pixel?);
-        let tokens = lex(&self.units.last()?.text);
-        let (_, declarations) = block(named_entry(&tokens, "Effect", name)?)?;
-        let field = |section, key| {
-            let (_, state) = block(named_entry(
-                &tokens,
-                section,
-                value(declarations, section)?,
-            )?)?;
-            value(state, key)
-        };
-        let blend = field("BlendState", "BlendEnable") == Some("yes");
-        let no_depth_write =
-            field("DepthStencilState", "DepthWriteMask") == Some("DEPTH_WRITE_ZERO");
+        let blend = self.render_state(name, "BlendState", "BlendEnable") == Some("yes");
+        let no_depth_write = self.render_state(name, "DepthStencilState", "DepthWriteMask")
+            == Some("DEPTH_WRITE_ZERO");
         let shadow = self
             .effect(&format!("{name}Shadow"))
             .and_then(|effect| effect.pixel);
         let vertex = effect.vertex?;
         let mut code = self.model_helpers(false)?;
         if let Some(function) = function(&source, "ApplySnowMesh", "float3") {
-            code.push_str(&lower(&function.replace(", in sampler2D FoWDiffuse", "")));
+            code.push_str(&lower(&replace_tokens(
+                &function,
+                ", in sampler2D FoWDiffuse",
+                "",
+            )));
         }
         if let Some(function) = function(&source, "GetAtlasColor", "float4") {
             code.push_str(&lower(&function
@@ -117,7 +114,11 @@ bool pdx_model_shadow(float alpha) {{ return ({}) >= 0.0; }}
         let vertex = clean(effect.vertex?);
         let mut code = self.model_helpers(true)?;
         let source = function(&pixel, "ApplySnowTree", "float3")?;
-        code.push_str(&lower(&source.replace(", in sampler2D FoWDiffuse", "")));
+        code.push_str(&lower(&replace_tokens(
+            &source,
+            ", in sampler2D FoWDiffuse",
+            "",
+        )));
         let source = function(&pixel, "main", "float4")?;
         let source = &source[source.find('{')?..];
         let mut body = source.to_owned();
@@ -237,9 +238,13 @@ float pdx_tree_coverage(float alpha, float width) {{ return clamp(({}) / width +
             ("ComposeSpecular", "float3"),
             ("ApplyDistanceFog", "float3"),
         ] {
-            let helper = function(&source, name, ty)?
-                .replace("in sampler2D NormalTex, float2 uv", "float3 normal_sample")
-                .replace("tex2D( NormalTex, uv ).rgb", "normal_sample")
+            let helper = function(&source, name, ty)?;
+            let helper = replace_tokens(
+                &helper,
+                "in sampler2D NormalTex,float2 uv",
+                "float3 normal_sample",
+            );
+            let helper = replace_tokens(&helper, "tex2D(NormalTex,uv).rgb", "normal_sample")
                 .replace("vFoWOpacity_Time.z", "0.0")
                 .replace(
                     "float vInIntensity )",
@@ -269,52 +274,13 @@ vec3 CalculateLighting(vec3 color, vec3 normal, vec3 incoming) {
     }
 }
 
-fn value<'a>(body: &[Token<'a>], field: &str) -> Option<&'a str> {
-    top(body).find_map(|part| match part {
-        [
-            Token::Atom(key),
-            Token::Atom("="),
-            Token::Atom(value) | Token::Quoted(value),
-            ..,
-        ] if *key == field => Some(*value),
-        _ => None,
-    })
-}
-
 fn clean(source: &str) -> String {
-    source
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join(
-            "
-",
-        )
+    without_comments(source).unwrap_or_default()
 }
 
 fn function(source: &str, name: &str, ty: &str) -> Option<String> {
-    let start = source.find(&format!("{ty} {name}("))?;
-    let tail = &source[start..];
-    let start_body = tail.find('{')?;
-    let mut depth = 1;
-    for (i, ch) in tail[start_body + 1..].char_indices() {
-        if ch == '{' {
-            depth += 1;
-        }
-        if ch == '}' {
-            depth -= 1;
-            if depth == 0 {
-                return Some(format!(
-                    "{}
-{}
-",
-                    tail[..start_body].trim(),
-                    &tail[start_body..start_body + i + 2]
-                ));
-            }
-        }
-    }
-    None
+    let items = functions(source, ty, name);
+    Some(format!("{}\n", items.first()?.declaration))
 }
 
 fn clip_expression(source: &str) -> Option<String> {
@@ -329,50 +295,24 @@ fn clip_expression(source: &str) -> Option<String> {
 }
 
 fn lower(source: &str) -> String {
-    let mut out = String::new();
-    let mut rest = source;
-    while !rest.is_empty() {
-        let ch = rest.as_bytes()[0];
-        if ch.is_ascii_alphanumeric() || ch == b'_' || ch == b'.' {
-            let end = rest
-                .bytes()
-                .position(|c| !(c.is_ascii_alphanumeric() || c == b'_' || c == b'.'))
-                .unwrap_or(rest.len());
-            let word = &rest[..end];
-            let value = match word {
-                "float2" => "vec2",
-                "float3" => "vec3",
-                "float4" => "vec4",
-                "float3x3" | "Create3x3" => "mat3",
-                "lerp" => "mix",
-                "tex2D" => "texture",
-                _ => word
-                    .strip_suffix('f')
-                    .filter(|bare| bare.parse::<f32>().is_ok())
-                    .unwrap_or(word),
-            };
-            out.push_str(value);
-            rest = &rest[end..];
-        } else {
-            let c = rest.chars().next().unwrap();
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
-        }
-    }
-    out.replace(
-        "CalculateLighting( vColor.rgb, vNormal )",
-        "CalculateLighting( vColor.rgb, vNormal, pdx_incoming )",
-    )
-    .replace(
-        "CalculateLighting( vColor, normalize( vNormal ) )",
-        "CalculateLighting( vColor, normalize( vNormal ), pdx_incoming )",
-    )
-    .replace(
-        "CalculateSpecular( vPos, vNormal, (vSpecColor.a * 2.0 ) )",
-        "CalculateSpecular( vPos, vNormal, (vSpecColor.a * 2.0 ), pdx_incoming )",
-    )
-    .replace(
-        "CalculateSpecular( vPos, vNormal, ( vSpecColor.a * 2.0 ) )",
-        "CalculateSpecular( vPos, vNormal, ( vSpecColor.a * 2.0 ), pdx_incoming )",
-    )
+    let out = lower_tokens(source, false, |token| match token {
+        "float3x3" | "Create3x3" => Some("mat3"),
+        _ => None,
+    });
+    [
+        (
+            "CalculateLighting(vColor.rgb, vNormal)",
+            "CalculateLighting(vColor.rgb, vNormal, pdx_incoming)",
+        ),
+        (
+            "CalculateLighting(vColor, normalize(vNormal))",
+            "CalculateLighting(vColor, normalize(vNormal), pdx_incoming)",
+        ),
+        (
+            "CalculateSpecular(vPos, vNormal, (vSpecColor.a * 2.0))",
+            "CalculateSpecular(vPos, vNormal, (vSpecColor.a * 2.0), pdx_incoming)",
+        ),
+    ]
+    .into_iter()
+    .fold(out, |code, (from, to)| replace_tokens(&code, from, to))
 }

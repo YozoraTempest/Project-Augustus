@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const FX := preload("res://ui/runtime/fx_shader.gd")
+
+const FALLBACK := preload("res://scenes/map/strait_marks.gdshader")
 const ATLAS := "map/terrain/strait.dds"
 const CAMERA_MOTION := preload("res://scenes/map/camera_motion.gd")
 # EU4 1.37.5 0x1413bd710: each four-unit strip repeats one tile per four units.
@@ -23,8 +26,6 @@ func setup(view: ProvinceMapView) -> void:
 		return
 	var root := GameSession.game_directory
 	var code: String = GameSession.assets.load_eu4_strait_effect(root)
-	if code.is_empty():
-		return
 	var image := Image.new()
 	var bytes := GameSession.assets.read_content_bytes(root, ATLAS)
 	if bytes.is_empty() or image.load_dds_from_buffer(bytes) != OK:
@@ -32,8 +33,11 @@ func setup(view: ProvinceMapView) -> void:
 		return
 	if not image.has_mipmaps():
 		image.generate_mipmaps()
-	var shader := Shader.new()
-	shader.code = code
+	var shader := FALLBACK
+	if not code.is_empty():
+		shader = FX.candidate(code, Shader.MODE_SPATIAL, "strait marks",
+			{"DiffuseTexture": FX.SAMPLER_2D, "strait_camera": TYPE_VECTOR3, "fog_texture_fraction": TYPE_VECTOR2,
+			"province_ids": FX.SAMPLER_2D, "clouds": FX.SAMPLER_2D}, FALLBACK)
 	_material = ShaderMaterial.new()
 	_material.shader = shader
 	_material.set_shader_parameter("DiffuseTexture", ImageTexture.create_from_image(image))

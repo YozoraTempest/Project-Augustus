@@ -14,6 +14,7 @@ var _tip_index := 0
 var _stage_key := ""
 var _art_time := 0
 var _tip_time := 0
+var _assets: AugustusAssetBridge
 var _gui: UiRuntime
 var _stage: RichTextLabel
 var _tip: RichTextLabel
@@ -30,6 +31,10 @@ func run(directory: String) -> String:
 		var error := session.begin_opening(_directory)
 		if not error.is_empty():
 			return tr("AUG_LOAD_ERROR").format({"error": error})
+		_assets = GameSession.assets.for_content(_directory)
+	else:
+		_directory = GameSession.game_directory
+		_assets = GameSession.assets
 	_art_index = randi_range(0, ILLUSTRATIONS.size() - 1)
 	artwork.texture = _painting()
 	await _draw_status()
@@ -52,13 +57,13 @@ func _build_overlay() -> void:
 	_gui = GUI_FILE.new()
 	_gui.responsive = true
 	add_child(_gui)
-	if not _gui.open(_directory, "interface/load_screen.gui", GameSession.assets):
+	if not _gui.open(_directory, "interface/load_screen.gui", _assets):
 		push_warning("无法读取 EU4 加载界面：interface/load_screen.gui")
 		return
 	_gui.show_window("load_screen")
 	_stage = _gui.find_named("text", _gui.find_named("status")) as RichTextLabel
 	_tip = _gui.find_named("text", _gui.find_named("tip")) as RichTextLabel
-	_tips.assign(GameSession.assets.loading_tips(_directory))
+	_tips.assign(_assets.loading_tips(_directory))
 	_tips.shuffle()
 	for label in [_stage, _tip]:
 		if label != null:
@@ -114,7 +119,7 @@ func _set_stage(key: String) -> void:
 
 
 func _painting() -> Texture2D:
-	return GameSession.assets.load_texture(_directory.path_join("gfx/loadingscreens").path_join(ILLUSTRATIONS[_art_index]))
+	return _assets.load_texture("gfx/loadingscreens".path_join(ILLUSTRATIONS[_art_index]))
 
 
 func _draw_status() -> void:

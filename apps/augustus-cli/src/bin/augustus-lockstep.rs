@@ -127,7 +127,7 @@ struct Game {
 
 impl Opening {
     fn load(self) -> Result<Game> {
-        let mut layers = ContentStack::single_base(self.game_dir).mounts;
+        let mut layers = ContentStack::single_base(self.game_dir).layers().to_vec();
         if let Some(path) = self.overlays {
             let from = path.parent().unwrap_or(Path::new(""));
             for overlay in read_json::<Vec<Overlay>>(&path)? {

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends SubViewport
 
+const FX := preload("res://ui/runtime/fx_shader.gd")
+
 const MODELS := preload("res://scenes/map/settlements.gd")
 const FIGURES := preload("res://scenes/map/army_figures.gd")
 const MIRROR_LAYER := 19
@@ -29,9 +31,12 @@ func bind(source: Camera3D, relief: MeshInstance3D, terrain: ShaderMaterial, gra
 	own_world_3d = true
 	transparent_bg = true
 	render_target_update_mode = UPDATE_DISABLED
-	var bed_shader := Shader.new()
-	bed_shader.code = "shader_type spatial;\nrender_mode unshaded;\n" + graphics.underwater_color_source + \
-		'#include "res://scenes/map/water_floor.gdshaderinc"\n'
+	var bed_shader := FX.candidate("shader_type spatial;\nrender_mode unshaded;\n" + graphics.underwater_color_source +
+		'#include "res://scenes/map/water_floor.gdshaderinc"\n', Shader.MODE_SPATIAL, "water floor",
+		{"height_coast": FX.SAMPLER_2D, "world_normal": FX.SAMPLER_2D, "water_color": FX.SAMPLER_2D,
+		"water_detail": FX.SAMPLER_2D, "terrain_map_size": TYPE_VECTOR2, "height_scale": TYPE_FLOAT, "water_sun": TYPE_VECTOR3})
+	if bed_shader == null:
+		return
 	var bed_material := ShaderMaterial.new()
 	bed_material.shader = bed_shader
 	for key in ["height_coast", "world_normal", "water_color", "water_detail", "terrain_map_size", "height_scale", "water_sun"]:
@@ -98,6 +103,8 @@ func _register_reflectable(node: Node) -> void:
 
 ## 镜像只修改相机，保留真实网格、当前可见性、骨骼和材质。
 func sync_camera(neighbor: Node3D) -> void:
+	if _bed_camera == null:
+		return
 	size = _map.size
 	_mirrored.size = size
 	_bed_neighbor.position.x = float(_material.get_shader_parameter("terrain_map_size").x) * .5 + neighbor.position.x
@@ -112,6 +119,8 @@ func sync_camera(neighbor: Node3D) -> void:
 
 
 func _sync_mirror() -> void:
+	if _mirror_camera == null:
+		return
 	# 原版先画床面；只有 draw_reflections 且原版投影距离小于 cutoff 才追加倒影。
 	var enabled := AppSettings.draw_reflections and _distance < _cutoff
 	render_target_update_mode = UPDATE_WHEN_VISIBLE if enabled else UPDATE_ONCE

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends TextureRect
 
+const FX := preload("res://ui/runtime/fx_shader.gd")
+
 const PALETTE := {
 	"SeasonHSVNorth": "hsv_north", "SeasonHSVCenter": "hsv_center", "SeasonHSVSouth": "hsv_south",
 	"SeasonColorBalanceNorth": "balance_north", "SeasonColorBalanceCenter": "balance_center",
@@ -24,7 +26,6 @@ func bind(scene: SubViewport, programs: Dictionary, enabled: bool, bloom_enabled
 	_scene = scene
 	_scene_source = _scene.get_texture()
 	_extension_programs = extensions
-	source_available = programs.has("Restore")
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
@@ -32,14 +33,23 @@ func bind(scene: SubViewport, programs: Dictionary, enabled: bool, bloom_enabled
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	for stage: String in programs:
 		if stage in ["downsample", "bloom", "Restore", "RestoreBloom"]:
-			_passes[stage] = material_for(programs[stage])
+			var required := {"MainScene": FX.SAMPLER_2D}
+			if stage == "bloom":
+				required = {"Specular": FX.SAMPLER_2D}
+			elif stage == "RestoreBloom":
+				required["RestoreBloom"] = FX.SAMPLER_2D
+			var effect := material_for(programs[stage], required, stage)
+			if effect != null:
+				_passes[stage] = effect
+	source_available = _passes.has("Restore")
 	set_effects(enabled, bloom_enabled)
 	_scene.size_changed.connect(_resize)
 
 
-static func material_for(code: String) -> ShaderMaterial:
-	var shader := Shader.new()
-	shader.code = code
+static func material_for(code: String, required := {}, label := "map post effect") -> ShaderMaterial:
+	var shader := FX.candidate(code, Shader.MODE_CANVAS_ITEM, label, required)
+	if shader == null:
+		return null
 	var effect := ShaderMaterial.new()
 	effect.shader = shader
 	return effect
@@ -107,10 +117,8 @@ func set_effects(enabled: bool, bloom_enabled: bool) -> void:
 
 func _create_extensions() -> void:
 	for program: Dictionary in _extension_programs:
-		var effect := material_for(program.code)
-		var uniform_list := effect.shader.get_shader_uniform_list()
-		if not uniform_list.any(func(uniform: Dictionary) -> bool: return uniform.name == program.sampler):
-			push_warning("地图后处理扩展 %s：无法绑定场景颜色采样器 %s" % [program.source, program.sampler])
+		var effect := material_for(program.code, {program.sampler: FX.SAMPLER_2D}, str(program.source))
+		if effect == null:
 			continue
 		var target := target_for(self, "MapPostPass%d" % _extensions.size(), effect)
 		_extensions.append({"source": program.source, "target": target, "material": effect,

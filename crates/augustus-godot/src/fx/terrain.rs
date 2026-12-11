@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{
-    FxSource,
-    river::{assigned, function_body, returned, without_comments},
+    Programs,
+    hlsl_lower::{assigned, function_body, returned, without_comments},
     translate_expression,
 };
 
-impl FxSource {
+impl Programs<'_> {
     /// 转译 terrain 入口使用的图集、季节着色、积雪和光照。
     /// 地图提供纹理坐标、季节相位和入射光；源表达式超出支持范围时返回空。
     pub fn terrain_lighting(&self) -> Option<String> {

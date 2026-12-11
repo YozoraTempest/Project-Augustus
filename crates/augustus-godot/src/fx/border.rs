@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{
-    FxSource,
-    river::{assigned, function_body, returned, without_comments},
+    Programs,
+    hlsl_lower::{assigned, function_body, returned, without_comments},
     translate_expression,
 };
 
-impl FxSource {
+impl Programs<'_> {
     /// 从 border 像素入口读取笔带贴图坐标、双色遮罩、发光和阴影强度。
     /// 地图提供两岸颜色、贴图值和高亮状态；未识别的输入表达式返回空。
     pub fn selection_border(&self) -> Option<String> {

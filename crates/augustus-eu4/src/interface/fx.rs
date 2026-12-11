@@ -2,19 +2,10 @@
 
 //! 读取 Clausewitz 效果声明，按需交给渲染后端翻译。
 
-mod border;
-mod button;
+mod arrows;
 mod discovery;
 mod legacy;
-mod map_ink;
 mod masked_flag;
-mod model;
-mod post_effect;
-mod progress;
-mod river;
-mod terrain;
-mod text;
-mod water;
 
 use std::{
     io::ErrorKind,
@@ -23,11 +14,9 @@ use std::{
 
 use crate::{Error, content::ContentStack};
 
-pub use button::translate_expression;
+pub use arrows::{ArrowSpec, load_map_arrows};
 pub use discovery::{FxBinding, FxPlugin, FxTarget, discover_effects};
 pub use legacy::LegacyFxError;
-pub use map_ink::load_map_arrows;
-pub use model::ModelEffect;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FxLoadError {
@@ -171,6 +160,92 @@ impl FxSource {
             code
         })
     }
+}
+
+/// Clausewitz sampler declarations, in dependency then source order.
+pub struct SamplerSpec<'a> {
+    pub name: &'a str,
+    pub mag_filter: Option<&'a str>,
+    pub min_filter: Option<&'a str>,
+    pub mip_filter: Option<&'a str>,
+    pub address_u: Option<&'a str>,
+    pub address_v: Option<&'a str>,
+}
+
+impl FxSource {
+    pub fn samplers(&self, unit: usize) -> Vec<Result<SamplerSpec<'_>, &str>> {
+        let Some(unit) = self.units.get(unit) else {
+            return Vec::new();
+        };
+        let tokens = lex(&unit.text);
+        let mut result = Vec::new();
+        for stage in sections(&tokens, "PixelShader") {
+            for declarations in sections(stage, "Samplers") {
+                for entry in top(declarations) {
+                    let [Token::Atom(name), Token::Atom("="), tail @ ..] = entry else {
+                        continue;
+                    };
+                    if let Some((_, members)) = block(tail) {
+                        let value = |field| {
+                            top(members).find_map(|part| match part {
+                                [Token::Atom(key), Token::Atom("="), Token::Quoted(value), ..]
+                                    if *key == field =>
+                                {
+                                    Some(*value)
+                                }
+                                _ => None,
+                            })
+                        };
+                        result.push(Ok(SamplerSpec {
+                            name,
+                            mag_filter: value("MagFilter"),
+                            min_filter: value("MinFilter"),
+                            mip_filter: value("MipFilter"),
+                            address_u: value("AddressU"),
+                            address_v: value("AddressV"),
+                        }));
+                    } else {
+                        result.push(Err(*name));
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    pub fn render_state(&self, effect: &str, section: &str, field: &str) -> Option<&str> {
+        let tokens = lex(&self.units.last()?.text);
+        let (_, declarations) = block(named_entry(&tokens, "Effect", effect)?)?;
+        let state = declaration_value(declarations, section)?;
+        let (_, members) = block(named_entry(&tokens, section, state)?)?;
+        declaration_value(members, field)
+    }
+
+    pub fn vertex_members(&self, name: &str) -> Option<String> {
+        self.units.iter().rev().find_map(|unit| {
+            let tokens = lex(&unit.text);
+            let (_, body) = block(named_entry(&tokens, "VertexStruct", name)?)?;
+            body.iter()
+                .map(|part| match part {
+                    Token::Atom(member) => Some(*member),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|parts| parts.join(" "))
+        })
+    }
+}
+
+fn declaration_value<'a>(body: &[Token<'a>], field: &str) -> Option<&'a str> {
+    top(body).find_map(|part| match part {
+        [
+            Token::Atom(key),
+            Token::Atom("="),
+            Token::Atom(value) | Token::Quoted(value),
+            ..,
+        ] if *key == field => Some(*value),
+        _ => None,
+    })
 }
 
 fn has_ext(path: &Path, ext: &str) -> bool {

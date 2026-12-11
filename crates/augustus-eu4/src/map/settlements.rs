@@ -2,7 +2,12 @@
 
 //! 原版模型和文化映射；干地位图和城市、港口坐标在地表载入时生成。
 
-use crate::{Error, content::ContentRoot, script, world::OpeningWorld};
+use crate::{
+    Error,
+    content::{ContentRoot, ContentStack},
+    script,
+    world::OpeningWorld,
+};
 use augustus_core::{ProvinceKind, World};
 use jomini::{Windows1252Encoding, text::ObjectReader};
 use std::{collections::BTreeMap, path::Path};
@@ -57,7 +62,16 @@ impl Settlements {
         water: &[u8],
         rivers: Option<&[u8]>,
     ) -> Result<Self, Error> {
-        let content = ContentRoot::new(root);
+        Self::read_from_stack(&ContentStack::single_base(root), world, water, rivers)
+    }
+
+    pub fn read_from_stack(
+        stack: &ContentStack,
+        world: &OpeningWorld,
+        water: &[u8],
+        rivers: Option<&[u8]>,
+    ) -> Result<Self, Error> {
+        let content = ContentRoot::from_stack(stack);
         let models = models(&content)?;
         let mut styles = BTreeMap::new();
         for path in content.text_files("common/cultures")? {

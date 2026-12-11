@@ -2,7 +2,10 @@
 
 //! 从单个游戏目录读取界面文件。纹理本身留在玩家目录，只返回安全的相对路径。
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
 use crate::{Error, content::ContentStack};
 
@@ -27,14 +30,16 @@ pub struct InterfaceLoad {
 }
 
 pub struct InterfaceSource {
-    content: ContentStack,
+    content: Arc<ContentStack>,
 }
 
 impl InterfaceSource {
     pub fn open(root: impl AsRef<Path>) -> Self {
-        Self {
-            content: ContentStack::single_base(root.as_ref().to_path_buf()),
-        }
+        Self::from_stack(Arc::new(ContentStack::single_base(root.as_ref())))
+    }
+
+    pub fn from_stack(content: Arc<ContentStack>) -> Self {
+        Self { content }
     }
 
     pub fn root(&self) -> &Path {
@@ -44,7 +49,7 @@ impl InterfaceSource {
             .map_or(Path::new(""), |layer| layer.root.as_path())
     }
 
-    pub fn content_stack(&self) -> ContentStack {
+    pub fn content_stack(&self) -> Arc<ContentStack> {
         self.content.clone()
     }
 
@@ -60,13 +65,7 @@ impl InterfaceSource {
 
     pub fn load_gfx_catalog(&self) -> Result<GfxCatalog, Error> {
         let mut catalog = GfxCatalog::new();
-        let files = match self.content.list_files("interface", "gfx", true) {
-            Ok(files) => files,
-            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(catalog);
-            }
-            Err(error) => return Err(error),
-        };
+        let files = self.content.list_files("interface", "gfx", true)?;
         for relative in files {
             let file = match self.content.read(&relative) {
                 Ok(file) => file,
@@ -85,20 +84,8 @@ impl InterfaceSource {
 
     /// 读取 `interface` 下全部 `.gui` 和 `.gfx`，再读英文界面文本。
     pub fn load_interface(&self) -> Result<InterfaceLoad, Error> {
-        let gui_files = match self.content.list_files("interface", "gui", true) {
-            Ok(files) => files,
-            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                Vec::new()
-            }
-            Err(error) => return Err(error),
-        };
-        let gfx_files = match self.content.list_files("interface", "gfx", true) {
-            Ok(files) => files,
-            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                Vec::new()
-            }
-            Err(error) => return Err(error),
-        };
+        let gui_files = self.content.list_files("interface", "gui", true)?;
+        let gfx_files = self.content.list_files("interface", "gfx", true)?;
         let mut failures = Vec::new();
         let mut documents = Vec::new();
         for relative in &gui_files {
@@ -163,7 +150,21 @@ impl InterfaceSource {
     }
 
     pub fn resolve_texture(&self, texture_file: &str) -> Result<PathBuf, Error> {
-        resolve_texture_path(self.root(), texture_file)
+        let path = resolve_texture_path(Path::new(""), texture_file)?;
+        let mut candidates = vec![path.clone()];
+        if path.extension().is_none_or(|ext| {
+            ["dds", "tga", "png", "bmp"]
+                .iter()
+                .any(|kind| ext.eq_ignore_ascii_case(kind))
+        }) {
+            for suffix in ["dds", "tga", "png", "bmp"] {
+                let candidate = path.with_extension(suffix);
+                if !candidates.contains(&candidate) {
+                    candidates.push(candidate);
+                }
+            }
+        }
+        Ok(self.content.resolve_first(&candidates)?.source_path)
     }
 }
 

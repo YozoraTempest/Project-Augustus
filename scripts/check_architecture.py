@@ -449,12 +449,6 @@ LOCAL_FILE_ACCESS = {
         'continue var path := current_directory().path_join(name) '
         'files.append({"name": name, "path": path, "mtime": FileAccess.get_modified_time(path)})',
     ),
-    ("godot/scenes/save/save_dialog.gd", "_submit"): (
-        # Project save overwrite prompt.
-        "var path := directory.get_current_dir().path_join(filename) "
-        'if directory.is_link(filename): _show_notice("请选择普通文件名，不能覆盖链接。") return '
-        "if FileAccess.file_exists(path): _candidate_path = path",
-    ),
 }
 
 # Frozen EU4 IO: migrate DLC selection, background mesh reads, and material
@@ -656,6 +650,152 @@ def check_retired_symbols(errors: list[str]) -> int:
     return checked
 
 
+EU4_SHADER_SYNTAX = re.compile(
+    r"\bshader_type\s+(?:spatial|canvas_item|particles|sky|fog|texture_blit)\s*;"
+    r"|\brender_mode\s+(?:[A-Za-z_]\w*\s*,\s*)*[A-Za-z_]\w*\s*;"
+    r"|\.gdshader(?:inc)?\b"
+    r"|\buniform\s+sampler2D\s+[A-Za-z_]\w*\s*[:;=\[]"
+    r"|\b(?:EU4_PAINT_GLYPH|STOCK_SHADOW_CAPTURE|MAP_RIM)\b"
+)
+RUST_SHADER_LITERAL = re.compile(
+    r'(?P<raw>(?<!\w)(?:br|cr|r)(?P<hashes>\#*)")'
+    r'|(?P<quoted>")|(?P<char>\'(?:[^\'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[\da-fA-F_]+\}|.))\')'
+    r'|(?P<line>//)|(?P<block>/\*)'
+)
+SHADER_TEXT_COMMENT = re.compile(r'"(?:\\.|[^"\\])*"|(?<!:)//[^\n]*|/\*.*?\*/', re.S)
+STRING_ESCAPE = re.compile(r'\\(?:x[0-9a-fA-F]{2}|u\{[\da-fA-F_]+\}|\n[ \t\r\n]*|.)', re.S)
+
+
+CONCAT_OPEN = re.compile(r"\bconcat\s*!\s*([([{])")
+CONCAT_TOKEN = re.compile(r"\s*(\bconcat\s*!\s*[([{]|\S)")
+CONCAT_CLOSE = {"(": ")", "[": "]", "{": "}"}
+
+
+def concat_literals(source: str, start: int, closing: str, strings: dict):
+    """Read comma-separated string literals or nested concat! calls."""
+    positions = []
+    need_value = True
+    while token := CONCAT_TOKEN.match(source, start):
+        start = token.end()
+        value = token[1]
+        if value == closing:
+            return start, positions
+        if not need_value:
+            if value != ",":
+                return None
+            need_value = True
+        elif value == "@" and token.start(1) in strings:
+            positions.append(token.start(1))
+            need_value = False
+        elif CONCAT_OPEN.fullmatch(value):
+            nested = concat_literals(source, start, CONCAT_CLOSE[value[-1]], strings)
+            if nested is None:
+                return None
+            start, args = nested
+            positions.extend(args)
+            need_value = False
+        else:
+            return None
+    return None
+
+
+def rust_shader_regions(text: str):
+    """Yield source code and individual string contents, preserving diagnostic offsets."""
+    start = end = 0
+    code = []
+    strings = {}
+    while match := RUST_SHADER_LITERAL.search(text, end):
+        code.append(text[end:match.start()])
+        end = match.end()
+        if match.lastgroup == "line":
+            newline = text.find("\n", end)
+            end = len(text) if newline < 0 else newline
+        elif match.lastgroup == "block":
+            depth = 1
+            while depth and (delimiter := re.search(r"/\*|\*/", text[end:])):
+                end += delimiter.end()
+                depth += 1 if delimiter[0] == "/*" else -1
+            if depth:
+                end = len(text)
+        elif match["raw"] or match["quoted"]:
+            start = end
+            if match["raw"]:
+                close = '"' + match["hashes"]
+                found = text.find(close, start)
+                stop = len(text) if found < 0 else found
+            else:
+                close = '"'
+                found = re.match(r'(?:\\.|[^"\\])*', text[start:], re.S)
+                stop = start + found.end()
+            content = text[start:stop]
+            end = min(stop + len(close), len(text))
+            if match["raw"]:
+                strings[match.start()] = (content, range(start, stop))
+            else:
+                decoded, offsets = [], []
+                cursor = 0
+                for escape in STRING_ESCAPE.finditer(content):
+                    decoded.append(content[cursor:escape.start()])
+                    offsets.extend(range(start + cursor, start + escape.start()))
+                    value = escape[0][1:]
+                    if value.startswith("x") and len(value) == 3:
+                        value = chr(int(value[1:], 16))
+                    elif value.startswith("u{"):
+                        number = int(value[2:-1].replace("_", ""), 16)
+                        value = chr(number) if number <= 0x10ffff else " "
+                    elif value.startswith("\n"):
+                        value = ""
+                    else:
+                        value = {"n": "\n", "r": "\r", "t": "\t", "0": "\0"}.get(value, value)
+                    decoded.append(value)
+                    offsets.extend([start + escape.start()] * len(value))
+                    cursor = escape.end()
+                decoded.append(content[cursor:])
+                offsets.extend(range(start + cursor, stop))
+                strings[match.start()] = ("".join(decoded), offsets)
+        masked = re.sub(r"[^\n]", " ", text[match.start():end])
+        if match.start() in strings:
+            masked = "@" + masked[1:]
+        code.append(masked)
+    code.append(text[end:])
+    source = "".join(code)
+    for invocation in CONCAT_OPEN.finditer(source):
+        concat = concat_literals(source, invocation.end(), CONCAT_CLOSE[invocation[1]], strings)
+        if concat is not None:
+            _, positions = concat
+            args = [strings.pop(pos) for pos in positions]
+            yield "".join(value for value, _ in args), [offset for _, offsets in args for offset in offsets]
+    yield from strings.values()
+    yield source, range(len(text))
+
+
+def check_eu4_shader_purity(errors: list[str]) -> int:
+    base = ROOT / "crates/augustus-eu4/src"
+    checked = 0
+    for path in sorted(base.rglob("*")):
+        if not path.is_file():
+            continue
+        suffix = path.suffix.lower()
+        if suffix in {".gdshader", ".gdshaderinc"}:
+            errors.append(f"{rel(path)}:1: Godot shader resource {suffix}")
+            checked += 1
+            continue
+        if suffix not in {".rs", ".shader", ".fxh", ".glsl", ".hlsl", ".inc", ".txt", ".lua"}:
+            continue
+        checked += 1
+        text = path.read_text(encoding="utf-8", errors="replace")
+        regions = rust_shader_regions(text) if suffix == ".rs" else ((text, range(len(text))),)
+        for value, offsets in regions:
+            value = SHADER_TEXT_COMMENT.sub(
+                lambda m: re.sub(r"[^\n]", " ", m[0]) if m[0].startswith(("//", "/*")) else m[0], value
+            )
+            for match in EU4_SHADER_SYNTAX.finditer(value):
+                line = text.count("\n", 0, offsets[match.start()]) + 1
+                keyword = match[0].split()[0].rstrip(";")
+                errors.append(f"{rel(path)}:{line}: Godot shader syntax {keyword}")
+    return checked
+
+
 def main() -> int:
     errors: list[str] = []
     counts = {
@@ -664,6 +804,7 @@ def main() -> int:
         "FileAccess rules": check_file_access(errors),
         "Binder rules 7/8": check_binder_rules(errors),
         "UI runtime (rule 9) and IR purity": check_ui_runtime_rules(errors),
+        "EU4 shader purity": check_eu4_shader_purity(errors),
         "core purity (rule 10)": check_core_purity(errors),
         "country_select limit": check_country_select_limit(errors),
         "retired symbols": check_retired_symbols(errors),

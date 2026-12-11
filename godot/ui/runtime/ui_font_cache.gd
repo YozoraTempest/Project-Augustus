@@ -11,6 +11,7 @@ var _atlas_frames: Dictionary = {}
 var _inline_icons: Dictionary = {}
 var _frame_styles: Dictionary = {}
 var _directory := ""
+var _view_id := 0
 var _tip_directory := ""
 var _tip_layout: Dictionary
 var _text_fx: TEXT_FX
@@ -21,8 +22,10 @@ func _init(asset_backend: AugustusAssetBridge = null) -> void:
 # The shared cache belongs to one bridge. Changing the active install drops lookups,
 # while resources already assigned to windows continue to live with those windows.
 func use_directory(directory: String) -> void:
-	if directory == _directory:
+	var view_id := backend.content_identity(directory) if backend != null else 0
+	if directory == _directory and view_id == _view_id:
 		return
+	_view_id = view_id
 	_directory = directory
 	_fonts.clear()
 	_textures.clear()
@@ -35,6 +38,7 @@ func use_directory(directory: String) -> void:
 
 ## 大厅、对局和原生弹窗共用 core.gui 的提示框与 frontend.gui 的光标偏移。
 func tooltip_layout(directory: String) -> Dictionary:
+	use_directory(directory)
 	if backend == null or directory.is_empty():
 		return {}
 	if directory == _tip_directory:
@@ -91,6 +95,7 @@ func frame_style(sheet: Texture2D, frames: int, index: int) -> StyleBoxTexture:
 	return _frame_styles[key]
 
 func inline_icon(sprite_name: String, frame: int = 1) -> AtlasTexture:
+	use_directory(_directory)
 	if backend == null:
 		return null
 	var key := [sprite_name, frame]
@@ -104,6 +109,7 @@ func inline_icon(sprite_name: String, frame: int = 1) -> AtlasTexture:
 	return _inline_icons[key]
 
 func texture_from_path(path: String) -> Texture2D:
+	use_directory(_directory)
 	if backend == null or path.is_empty():
 		return null
 	if _textures.has(path):
@@ -119,39 +125,55 @@ func texture_for(sprite_name: String) -> Texture2D:
 	return texture_from_path(str(info.get("absolute_path", "")))
 
 func font_for(font_name: String, paint_text := false) -> Font:
+	use_directory(_directory)
 	if font_name.is_empty() or backend == null:
 		return null
 	var key := [font_name, paint_text]
 	if _fonts.has(key):
 		return _fonts[key]
 	var sprite_info: Dictionary = backend.resolve_eu4_sprite(font_name)
-	var font_path := str(sprite_info.get("absolute_path", ""))
+	var font_path := str(sprite_info.get("texture_file", ""))
 	if font_path.is_empty():
 		font_path = font_name
 	var data: Dictionary = backend.load_bitmap_font_data(font_path)
 	if data.is_empty():
 		return null
 	var pages: Array = data.get("pages", [])
-	var page_path := str(sprite_info.get("absolute_path_1", ""))
-	if page_path.is_empty() and not pages.is_empty():
-		page_path = font_path.get_base_dir().path_join(str((pages[0] as Dictionary).get("file", "")))
-	if page_path.is_empty() and font_path.is_absolute_path():
-		page_path = font_path.get_basename() + ".tga"
-	var texture: Texture2D = texture_from_path(page_path) if not page_path.is_empty() else null
-	if texture == null:
-		return null
+	var images := {}
+	for page_index in pages.size():
+		var page: Dictionary = pages[page_index]
+		var texture: Texture2D
+		if page_index == 0:
+			texture = texture_from_path(str(sprite_info.get("texture_file_1", "")))
+		if texture == null:
+			texture = texture_from_path(font_path.get_base_dir().path_join(str(page.file)))
+		if texture == null:
+			return null
+		images[int(page.id)] = texture.get_image()
+	if images.is_empty():
+		var page_path := str(sprite_info.get("texture_file_1", ""))
+		if page_path.is_empty():
+			page_path = font_path.get_basename() + ".tga"
+		var texture := texture_from_path(page_path)
+		if texture == null:
+			return null
+		images[0] = texture.get_image()
 	var font := FontFile.new()
 	var face := maxi(absi(int(data.get("size", 17))), 1)
 	font.fixed_size = face
 	var cache_size := Vector2i(face, 0)
-	var image := texture.get_image()
-	if paint_text:
+	var text_material: ShaderMaterial
+	if paint_text and images.values().all(func(image: Image) -> bool: return image.get_width() >= 3):
 		if _text_fx == null:
 			_text_fx = TEXT_FX.new(backend, _directory)
-		if not _text_fx.source.is_empty():
+		text_material = _text_fx.material_for()
+		if text_material != null:
+			font.set_meta("eu4_text_material", text_material)
+	for page: int in images:
+		var image: Image = images[page]
+		if text_material != null:
 			image = TEXT_FX.mark_atlas(image, sprite_info.get("text_border", Color.TRANSPARENT))
-			font.set_meta("eu4_text_material", _text_fx.material_for())
-	font.set_texture_image(0, cache_size, 0, image)
+		font.set_texture_image(0, cache_size, page, image)
 	var baseline := maxi(int(data.get("base", data.get("line_height", face))), 0)
 	var line_height := maxi(int(data.get("line_height", face)), 1)
 	font.set_cache_ascent(0, face, float(baseline))
@@ -159,7 +181,7 @@ func font_for(font_name: String, paint_text := false) -> Font:
 	for glyph_value in data.get("glyphs", []):
 		var glyph: Dictionary = glyph_value
 		var id := int(glyph.get("id", 0))
-		font.set_glyph_texture_idx(0, cache_size, id, 0)
+		font.set_glyph_texture_idx(0, cache_size, id, int(glyph.get("page", 0)))
 		font.set_glyph_uv_rect(0, cache_size, id, Rect2(int(glyph.get("x", 0)), int(glyph.get("y", 0)), int(glyph.get("width", 0)), int(glyph.get("height", 0))))
 		font.set_glyph_size(0, cache_size, id, Vector2(int(glyph.get("width", 0)), int(glyph.get("height", 0))))
 		font.set_glyph_offset(0, cache_size, id, Vector2(int(glyph.get("xoffset", 0)), int(glyph.get("yoffset", 0)) - baseline))

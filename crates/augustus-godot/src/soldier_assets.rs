@@ -22,7 +22,7 @@ use godot::{
 #[derive(Default)]
 pub(crate) struct SoldierAssets {
     catalog: SoldierCatalog,
-    content: Option<ContentStack>,
+    content: Option<std::sync::Arc<ContentStack>>,
     paths: BTreeMap<String, Source>,
     archives: Vec<Gd<ZipReader>>,
 }
@@ -35,7 +35,7 @@ enum Source {
 pub(crate) type ModelIdentity = (SoldierKind, usize);
 
 impl SoldierAssets {
-    pub(crate) fn load(content: ContentStack) -> Result<Self, Error> {
+    pub(crate) fn load(content: std::sync::Arc<ContentStack>) -> Result<Self, Error> {
         let mut assets = Self::default();
         for (folder, ext) in [
             ("gfx/models", "mesh"),
@@ -59,33 +59,39 @@ impl SoldierAssets {
             let Some(path) = crate::asset_bridge::normalize_relative_path(&relative) else {
                 continue;
             };
-            for layer in content.layers().iter().rev() {
-                let file = layer.root.join(&path);
-                if !file.is_file() {
-                    continue;
-                }
-                let mut archive = ZipReader::new_gd();
-                if archive.open(&GString::from(file.to_string_lossy().as_ref()))
-                    != godot::global::Error::OK
+            let source = match content.resolve(&path) {
+                Ok(source) => source,
+                Err(Error::Read { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
                 {
                     continue;
                 }
-                let index = assets.archives.len();
-                for entry in archive.get_files().as_slice() {
-                    let relative = entry.to_string();
-                    if is_soldier_definition(&relative) {
-                        definitions.push((relative.clone(), archive.read_file(entry).to_vec()));
-                    }
-                    if relative.starts_with("gfx/") && !relative.ends_with('/') {
-                        assets.paths.insert(
-                            relative.to_ascii_lowercase(),
-                            Source::Archive(index, relative),
-                        );
-                    }
+                Err(error) => {
+                    godot_warn!("Could not resolve DLC archive {}: {error}", path.display());
+                    continue;
                 }
-                assets.archives.push(archive);
-                break;
+            };
+            let file = source.source_path;
+            let mut archive = ZipReader::new_gd();
+            if archive.open(&GString::from(file.to_string_lossy().as_ref()))
+                != godot::global::Error::OK
+            {
+                continue;
             }
+            let index = assets.archives.len();
+            for entry in archive.get_files().as_slice() {
+                let relative = entry.to_string();
+                if is_soldier_definition(&relative) {
+                    definitions.push((relative.clone(), archive.read_file(entry).to_vec()));
+                }
+                if relative.starts_with("gfx/") && !relative.ends_with('/') {
+                    assets.paths.insert(
+                        relative.to_ascii_lowercase(),
+                        Source::Archive(index, relative),
+                    );
+                }
+            }
+            assets.archives.push(archive);
         }
         assets.catalog = SoldierCatalog::load(&content, definitions)?;
         assets.content = Some(content);

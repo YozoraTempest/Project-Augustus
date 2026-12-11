@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const FX := preload("res://ui/runtime/fx_shader.gd")
+
 const MARK_A := Color8(37, 161, 223, 109)
 const MARK_B := Color8(211, 83, 17, 197)
 const EMPTY := "shader_type canvas_item;\nvoid fragment() {}"
@@ -31,19 +33,14 @@ func material_for(base: ShaderMaterial = null) -> ShaderMaterial:
 	if _materials.has(base):
 		return _materials[base]
 	var code := base.shader.code if base != null else EMPTY
-	var start := code.find("void fragment()")
-	var vertex := code.find("void vertex()")
+	var fragment := FX.entry(code, "fragment")
+	var vertex := FX.entry(code, "vertex")
+	if fragment.x < 0 or vertex.x == -2:
+		FX.rejected("UI text", "fragment or vertex slot")
+		_materials[base] = base
+		return base
 	var declarations := "varying vec4 eu4_text_fill;\n" + source
-	if vertex < 0:
-		code = code.insert(start, declarations + "void vertex() { eu4_text_fill = COLOR; }\n")
-	else:
-		code = code.insert(code.find("{", vertex) + 1, " eu4_text_fill = COLOR; ")
-		code = code.insert(vertex, declarations)
-	start = code.find("{", code.find("void fragment()")) + 1
-	code = code.insert(code.rfind("}"), "}\n")
-	# Godot paints text, inline icons and nine-slice art on the same canvas item.
-	# Only the private FontFile copy carries these markers outside every glyph.
-	code = code.insert(start, """
+	var fragment_wrapper := """
 	ivec2 eu4_page = textureSize(TEXTURE, 0);
 	if (eu4_page.x >= 3 && eu4_page.y >= 2
 			&& all(lessThan(abs(texelFetch(TEXTURE, ivec2(0, eu4_page.y / 2), 0) - vec4(37, 161, 223, 109) / 255.0), vec4(0.001)))
@@ -51,14 +48,27 @@ func material_for(base: ShaderMaterial = null) -> ShaderMaterial:
 		vec4 eu4_border = texelFetch(TEXTURE, ivec2(2, eu4_page.y / 2), 0);
 		EU4_PAINT_GLYPH(eu4_page, UV, eu4_text_fill, eu4_border);
 	} else {
-""")
-	var shader := Shader.new()
-	shader.code = code
+"""
+	var edits := [[fragment.z, "}\n"], [fragment.y, fragment_wrapper]]
+	if vertex.x < 0:
+		edits.append([fragment.x, declarations + "void vertex() { eu4_text_fill = COLOR; }\n"])
+	else:
+		edits.append([vertex.y, " eu4_text_fill = COLOR; "])
+		edits.append([mini(vertex.x, fragment.x), declarations])
+	edits.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+	for edit: Array in edits:
+		code = code.insert(edit[0], edit[1])
+	var old_uniforms := FX.uniforms(base.shader) if base != null else {}
+	var shader := FX.candidate(code, Shader.MODE_CANVAS_ITEM, "UI glyph", old_uniforms,
+		base.shader if base != null else null)
+	if shader == null or (base != null and shader == base.shader):
+		_materials[base] = base
+		return base
 	var material := ShaderMaterial.new()
 	material.shader = shader
 	if base != null:
-		for parameter: Dictionary in base.shader.get_shader_uniform_list():
-			var key: StringName = parameter.name
-			material.set_shader_parameter(key, base.get_shader_parameter(key))
+		for key: String in old_uniforms:
+			if key != FX.SENTINEL:
+				material.set_shader_parameter(key, base.get_shader_parameter(key))
 	_materials[base] = material
 	return material

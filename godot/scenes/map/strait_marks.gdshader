@@ -35,6 +35,18 @@ vec4 eu4_strait_visibility(vec2 at) {
 }
 
 // EU4_STRAIT_PROGRAM
+#ifndef SOURCE_STRAIT
+StraitVertex eu4_strait_vertex(StraitInput v, mat4 view_projection, vec3 _forward) {
+	return StraitVertex(view_projection * v.vPosition, v.vColor, v.vUV, v.vPosition.xyz);
+}
+vec4 eu4_strait_pixel(StraitVertex v) {
+	vec2 uv = vec2(fract(v.vPos.x / terrain_map_size.x), v.vPos.z / terrain_map_size.y);
+	vec4 visibility = eu4_strait_visibility(uv * fog_texture_fraction);
+	vec4 ink = texture(DiffuseTexture, v.vUV) * v.vColor;
+	ink.a *= (1. - visibility.x) * visibility.w;
+	return ink;
+}
+#endif
 
 void vertex() {
 	strait_world_position = VERTEX;

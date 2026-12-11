@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Node
 
+const FX := preload("res://ui/runtime/fx_shader.gd")
+
 const POST := preload("res://scenes/map/map_post_effects.gd")
 const RELIEF := preload("res://scenes/map/flat_relief.gdshader")
 const DEPTH_COPY := preload("res://scenes/map/map_shadow_depth.gdshader")
@@ -40,20 +42,28 @@ func bind(scene: SubViewport, camera: Camera3D, sun: DirectionalLight3D,
 	_sun = sun
 	_material = terrain[0].material_override
 	_cutoff = programs.shadow_cutoff
-	var source_shader := _material.shader.code
-	var index := source_shader.find("#include ")
-	var receiver := Shader.new()
-	receiver.code = source_shader.insert(index, "#define STOCK_SHADOW_RECEIVER\n" +
+	var receiver := FX.candidate(FX.inject_include(_material.shader.code.replace(FX.SENTINEL_DECLARATION, "\n"),
+		"#define STOCK_SHADOW_RECEIVER\n" +
 		"uniform sampler2D stock_shadow_mask : filter_linear, repeat_disable;\n" +
 		"uniform float stock_shadow_opacity;\nuniform bool stock_shadows_ready;\n" +
-		"#define saturate(x) clamp(x, 0.0, 1.0)\n" +
-		programs.shadow_receiver)
-	# Clone before replacing the shader; both variants need the terrain's texture bindings.
+		"#define saturate(x) clamp(x, 0.0, 1.0)\n" + programs.shadow_receiver),
+		Shader.MODE_SPATIAL, "shadow receiver",
+		{"stock_shadow_mask": FX.SAMPLER_2D, "stock_shadow_opacity": TYPE_FLOAT, "stock_shadows_ready": TYPE_BOOL})
+	var mask_type := FX.directive(RELIEF.code, "shader_type")
+	var mask_source := ""
+	if mask_type.x >= 0:
+		mask_source = FX.inject_include(RELIEF.code.insert(mask_type.y, "\n#define STOCK_SHADOW_CAPTURE\n"),
+			programs.shadow_receiver)
+	var mask := FX.candidate(mask_source, Shader.MODE_SPATIAL, "shadow capture",
+		{"height_coast": FX.SAMPLER_2D, "terrain_map_size": TYPE_VECTOR2, "height_scale": TYPE_FLOAT,
+		"stock_shadow_depth": FX.SAMPLER_2D})
+	var blur_uniforms := {"BlurSample": FX.SAMPLER_2D}
+	_h = POST.material_for(programs.ShadowBlurHorizontal, blur_uniforms, "horizontal shadow blur")
+	_v = POST.material_for(programs.ShadowBlurVertical, blur_uniforms, "vertical shadow blur")
+	if receiver == null or mask == null or _h == null or _v == null:
+		return
+	# Both programs must be usable before installing either.
 	_capture_material = _material.duplicate()
-	var mask := Shader.new()
-	var mask_code := RELIEF.code
-	mask_code = mask_code.insert(mask_code.find("#ifdef STOCK_SHADOW_CAPTURE"), "#define STOCK_SHADOW_CAPTURE\n")
-	mask.code = mask_code.insert(mask_code.find("#include "), programs.shadow_receiver)
 	_copy_elevation(mask)
 	_material.shader = receiver
 	_scene_camera.cull_mask &= ~(MASK_LAYER | DEPTH_LAYER)
@@ -64,8 +74,6 @@ func bind(scene: SubViewport, camera: Camera3D, sun: DirectionalLight3D,
 			tile.layers = MASK_LAYER
 			tile.material_override = _capture_material
 			tile.show()
-	_h = POST.material_for(programs.ShadowBlurHorizontal)
-	_v = POST.material_for(programs.ShadowBlurVertical)
 	_vertical = POST.target_for(self, "ShadowBlurVertical", _v)
 	_horizontal = POST.target_for(_vertical, "ShadowBlurHorizontal", _h)
 	_source = SubViewport.new()
@@ -134,11 +142,15 @@ func _copy_elevation(mask: Shader) -> void:
 
 
 func set_exploration(height: Texture2D) -> void:
+	if _capture_material == null:
+		return
 	_capture_material.set_shader_parameter("exploration_height", height)
 	_capture_material.set_shader_parameter("exploration_height_ready", height != null)
 
 
 func update_view(show_shadows: bool, camera_height: float) -> void:
+	if _capture_material == null:
+		return
 	var active := show_shadows and camera_height < _cutoff
 	_material.set_shader_parameter("stock_shadows_ready", active)
 	for target: SubViewport in [_depth, _source, _horizontal, _vertical]:

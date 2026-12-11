@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{FxSource, Token, block, lex, sections, top};
+use super::Programs;
 
-impl FxSource {
+impl Programs<'_> {
     /// 为 Godot 的已有 BMFont 绘制生成普通 Text 入口及字体贴图采样函数。
     pub fn ui_text_program(&self) -> Option<String> {
         let effect = self.effect("Text")?;
@@ -110,31 +110,19 @@ vec4 eu4_text_pixel(Eu4TextInput {input}, vec4 eu4_atlas_color) {{
     // All active glyph sampler fields are declared in text.shader. Point/Clamp
     // are the false alternatives to Linear/Wrap in the generated sampler.
     fn text_sampler(&self, key: &str, enabled: &str) -> Option<bool> {
-        let tokens = lex(&self.units.last()?.text);
-        for stage in sections(&tokens, "PixelShader") {
-            for samplers in sections(stage, "Samplers") {
-                for entry in top(samplers) {
-                    let [Token::Atom("SimpleTexture"), Token::Atom("="), tail @ ..] = entry else {
-                        continue;
-                    };
-                    for field in top(block(tail)?.1) {
-                        if let [
-                            Token::Atom(name),
-                            Token::Atom("="),
-                            Token::Quoted(value),
-                            ..,
-                        ] = field
-                            && *name == key
-                        {
-                            return match *value {
-                                "Linear" | "Point" | "Wrap" | "Clamp" => Some(*value == enabled),
-                                _ => None,
-                            };
-                        }
-                    }
-                }
-            }
-        }
-        None
+        let sampler = self
+            .samplers(self.units.len().checked_sub(1)?)
+            .into_iter()
+            .filter_map(Result::ok)
+            .find(|sampler| sampler.name == "SimpleTexture")?;
+        let value = match key {
+            "MagFilter" => sampler.mag_filter,
+            "MinFilter" => sampler.min_filter,
+            "MipFilter" => sampler.mip_filter,
+            "AddressU" => sampler.address_u,
+            "AddressV" => sampler.address_v,
+            _ => None,
+        }?;
+        matches!(value, "Linear" | "Point" | "Wrap" | "Clamp").then_some(value == enabled)
     }
 }
