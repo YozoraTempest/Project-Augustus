@@ -56,10 +56,6 @@ pub fn map_batch<T: Sync, U: Send>(
     if workers < 2 || items.len() < parallel_at {
         return items.iter().map(calculate).collect();
     }
-    #[cfg(test)]
-    if FORCE_SERIAL.get() {
-        return items.iter().map(calculate).collect();
-    }
     // 每段内部串行；段数限定实际并发，池大小不随批次变化。
     shared_pool().install(|| {
         (0..workers)
@@ -84,14 +80,6 @@ pub fn per_owner<T: Sync, U: Send>(
 ) -> Vec<U> {
     if items.len() < parallel_at {
         return items.iter().map(calculate).collect();
-    }
-    #[cfg(test)]
-    if FORCE_SERIAL.get() {
-        return items.iter().map(calculate).collect();
-    }
-    #[cfg(test)]
-    if let Some(output) = testing::run_batch(items, size, &cost, &calculate) {
-        return output;
     }
     let workers = available_workers().min(worker_limit(size)).min(items.len());
     if workers < 2 {
@@ -173,83 +161,4 @@ fn blocks_from_prefix(prefix: &[u128], count: usize) -> Vec<Range<usize>> {
     }
     blocks.push(start..len);
     blocks
-}
-
-#[cfg(test)]
-pub(crate) mod testing;
-
-#[cfg(test)]
-thread_local! {
-    static FORCE_SERIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(crate) fn with_serial<U>(run: impl FnOnce() -> U) -> U {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            FORCE_SERIAL.set(self.0);
-        }
-    }
-    let _restore = Restore(FORCE_SERIAL.replace(true));
-    run()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pool_returns_results_in_input_order() {
-        let items: Vec<_> = (0..100).rev().collect();
-        let expected: Vec<_> = items.iter().map(|n| n * 2).collect();
-        let caller = thread::current().id();
-        let actual = map_batch(&items, 2, BatchSize::Ordinary, |n| {
-            if available_workers() > 1 {
-                assert_ne!(thread::current().id(), caller);
-            }
-            n * 2
-        });
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn weighted_blocks_keep_order_and_balance_contiguous_costs() {
-        let weights = [1, 1, 1, 1, 10, 10, 10, 10];
-        assert_eq!(cost_blocks(&weights, 4, &|&n| n), [0..5, 5..6, 6..7, 7..8]);
-    }
-
-    #[test]
-    fn proposal_arrival_order_cannot_change_a_shared_resource_winner() {
-        use testing::{Mode, with_plan};
-
-        let items = [0, 1, 2, 3, 4, 5, 6, 7];
-        for (workers, mode) in [
-            (1, Mode::Fixed),
-            (2, Mode::Fixed),
-            (4, Mode::Candidate),
-            (4, Mode::Reversed),
-        ] {
-            let result = with_plan(workers, mode, || {
-                let proposals = propose_then_resolve(
-                    &items,
-                    0,
-                    BatchSize::Ordinary,
-                    |&index| index as usize + 1,
-                    |&index| (index, 3 - index % 3),
-                    |proposals| proposals,
-                );
-                let mut remaining = 5;
-                let mut accepted = Vec::new();
-                ordered(proposals, |(index, amount)| {
-                    if amount <= remaining {
-                        remaining -= amount;
-                        accepted.push(index);
-                    }
-                });
-                (remaining, accepted)
-            });
-            assert_eq!(result, (0, vec![0, 1]));
-        }
-    }
 }

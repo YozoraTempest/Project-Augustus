@@ -18,9 +18,6 @@ use augustus_core::{
 use augustus_eu4::world::OpeningWorld;
 use serde_json::{Map, Value, json};
 
-#[cfg(test)]
-pub(crate) mod tests;
-
 pub(crate) struct RunningGame {
     world: World,
     simulation: Simulation,

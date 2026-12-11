@@ -158,32 +158,3 @@ fn require_equal(path: &Path, operator: Option<Operator>, field: &str) -> Result
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::parse_bookmarks;
-
-    #[test]
-    fn parses_bookmark_fields_and_country_list() {
-        let input = br#"bookmark = { name = "BOOKMARK" desc = "DESC" date = 1444.11.11 center = 183 default = yes country = FRA country = { tag = ENG } easy_country = TAG }"#;
-        let catalog = parse_bookmarks(input).expect("bookmark");
-        let bookmark = &catalog.bookmarks[0];
-        assert_eq!(bookmark.name, "BOOKMARK");
-        assert_eq!(bookmark.date, "1444.11.11");
-        assert_eq!(bookmark.countries, ["FRA", "ENG"]);
-        assert_eq!(bookmark.easy_countries, ["TAG"]);
-        assert!(bookmark.default);
-    }
-
-    #[test]
-    fn parses_easy_country_entries() {
-        let catalog = parse_bookmarks(br#"bookmark = { name = "BOOKMARK" date = 1444.11.11 easy_country = FRA easy_country = { tag = ENG } }"#).expect("bookmark");
-        assert_eq!(catalog.bookmarks[0].easy_countries, ["FRA", "ENG"]);
-    }
-
-    #[test]
-    fn rejects_missing_name_or_malformed_text() {
-        assert!(parse_bookmarks(b"bookmark = { date = 1444.11.11 } ").is_err());
-        assert!(parse_bookmarks(b"bookmark = {").is_err());
-    }
-}

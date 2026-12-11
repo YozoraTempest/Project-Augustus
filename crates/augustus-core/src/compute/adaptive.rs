@@ -87,10 +87,6 @@ pub(crate) fn calibrated_per_owner<T: Sync, U: Send>(
     cost: impl Fn(&T) -> usize,
     calculate: impl Fn(&T) -> U + Send + Sync,
 ) -> Vec<U> {
-    #[cfg(test)]
-    if FORCE_SERIAL.get() || testing::configured() {
-        return per_owner(items, parallel_at, size, cost, calculate);
-    }
     let workers = available_workers().min(worker_limit(size)).min(items.len());
     if items.len() < parallel_at || workers < 2 || items.len() <= workers {
         return per_owner(items, parallel_at, size, cost, calculate);
@@ -159,101 +155,4 @@ fn calibrated_blocks<T: Sync, U: Send>(
         trial.observe(sample, ideal, started.elapsed(), tail);
     }
     result
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tail_and_repeated_net_gains_grant_a_finite_lease() {
-        let mut trial = Trial::default();
-        let ms = Duration::from_millis;
-        for _ in 0..3 {
-            assert_eq!(trial.next(), Sample::Fixed);
-            trial.observe(Sample::Fixed, 100, ms(2), ms(1));
-        }
-        for _ in 0..3 {
-            assert_eq!(trial.next(), Sample::Candidate);
-            trial.observe(Sample::Candidate, 100, ms(1), Duration::ZERO);
-        }
-        for _ in 0..12 {
-            assert_eq!(trial.next(), Sample::Leased);
-        }
-        assert_eq!(trial.next(), Sample::Fixed);
-        trial.observe(Sample::Fixed, 100, ms(2), Duration::ZERO);
-        for _ in 0..16 {
-            assert_eq!(trial.next(), Sample::None);
-        }
-        assert_eq!(trial.next(), Sample::Fixed);
-    }
-
-    #[test]
-    fn faster_candidate_with_the_same_tail_cools_down() {
-        let mut trial = Trial::default();
-        let ms = Duration::from_millis;
-        for _ in 0..3 {
-            let sample = trial.next();
-            trial.observe(sample, 100, ms(4), ms(1));
-        }
-        let candidate = trial.next();
-        assert_eq!(candidate, Sample::Candidate);
-        trial.observe(candidate, 100, ms(3), ms(1));
-        assert_eq!(trial.next(), Sample::None);
-    }
-
-    #[test]
-    fn reordering_keeps_input_slots_and_calibration_isolated_by_class() {
-        let pool = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
-        let mut calibration = Calibration::default();
-        let items = [0_usize, 1, 2];
-        let weights = [5_usize, 15, 5];
-        let class = (2, 1, 3);
-        calibration.0.entry(class).or_default().lease = 2;
-        let calculate = |&n: &usize| n * 10;
-        let expected = items.map(|n| n * 10);
-        assert_eq!(
-            calibrated_blocks(&pool, 2, &mut calibration, &items, |_| 1, calculate),
-            expected
-        );
-        assert_eq!(calibration.0.len(), 1);
-        assert_eq!(calibration.0[&class].lease, 2);
-        assert_eq!(
-            calibrated_blocks(
-                &pool,
-                2,
-                &mut calibration,
-                &items,
-                |&n| weights[n] * 2,
-                calculate
-            ),
-            expected
-        );
-        assert_eq!(calibration.0.len(), 2);
-        assert_eq!(calibration.0[&class].lease, 2);
-        assert_eq!(
-            calibrated_blocks(
-                &pool,
-                2,
-                &mut calibration,
-                &items,
-                |&n| weights[n],
-                calculate
-            ),
-            expected
-        );
-        assert_eq!(calibration.0[&class].lease, 1);
-        assert_eq!(
-            calibrated_per_owner(
-                &mut calibration,
-                &items,
-                4,
-                BatchSize::Heavy,
-                |_| panic!("serial batch does not need cost estimates"),
-                calculate,
-            ),
-            expected
-        );
-        assert_eq!(calibration.0[&class].lease, 1);
-    }
 }

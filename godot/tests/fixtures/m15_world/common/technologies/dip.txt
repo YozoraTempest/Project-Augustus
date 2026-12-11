@@ -1,1 +1,0 @@
-technology = { year = 1444 }

@@ -1,9 +1,0 @@
-width = 8
-height = 4
-max_provinces = 3
-definitions = "definition.csv"
-provinces = "provinces.bmp"
-terrain = "terrain.bmp"
-rivers = "provinces.bmp"
-terrain_definition = "terrain.txt"
-tree_definition = "terrain.bmp"

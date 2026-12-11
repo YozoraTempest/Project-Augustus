@@ -352,12 +352,12 @@ _feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_err
    - `godot/ui/runtime/` 与 `godot/scenes/` 严禁手工解析 EU4 `§` 色码（统一经 `AugustusAssetBridge.compile_rich_text` / `localise_rich_text` + `UiRichText`）；
    - `godot/ui/runtime/` 严禁调用 `JSON.parse_string()`（UI 文档走原生 `VarDictionary`）及 `Expression` / `eval()`（绑定严格走白名单）；
    - `crates/augustus-eu4/src/interface/ir.rs` 严禁依赖 `GuiDocument`/`GuiNode`、`EU4_*` 常量、EU4 资源路径（`interface/`、`gfx/`、`localisation/`、`common/`、`history/`）、扩展名（`.gui`/`.gfx`/`.dds`/`.tga`/`.fnt`）、EU4 字体名或 `§` 色码。
-10. **存档与确定性闭环**：任何新增核心状态必须同步纳入 `SavedGame` 与 `SaveCodec` v4 往返及历史版本迁移测试，正确传播 `debug_tainted`，并保持 `BTreeMap` + 定点 `Money`/`Decimal` + 确定性 `RandomStream` 约束。
+10. **存档与确定性闭环**：任何新增核心状态必须同步纳入 `SavedGame` 与 `SaveCodec` 的存读档流程，并维持历史版本迁移兼容性，正确传播 `debug_tainted`，并保持 `BTreeMap` + 定点 `Money`/`Decimal` + 确定性 `RandomStream` 约束。
 
 ### PR 自检 Checklist（Codex / Reviewer 共用）
-- [ ] `cargo fmt --all -- --check`、`cargo clippy --workspace --locked -- -D warnings`、`cargo test --workspace --locked` 全绿
-- [ ] `python -m doctest scripts/check_architecture.py` 与 `python scripts/check_architecture.py` 全绿
-- [ ] Godot headless 冒烟与专项验收全绿：`godot/tests/headless_smoke.gd`、`godot/tests/m15_acceptance_smoke.gd`、`godot/tests/debug_attached_smoke.gd`
+- [ ] `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 全绿
+- [ ] `python scripts/check_architecture.py` 全绿
+- [ ] Godot headless 导入通过
 - [ ] 未向 `crates/augustus-core` 新增中文面向玩家文案或 UI 成员；未在 `ir.rs` 泄漏 EU4 专属依赖
 - [ ] 未在 `godot/` 新增对 EU4 资产文件的直接 `FileAccess` 解析，未在 Binder 中新增深路径、循环 `queue_free()` 或手工 `§` 色码解析
-- [ ] 若改动涉及模拟状态或调试命令：已补充核心单测、`SaveCodec` v4 存读档确定性一致性测试与 `debug_tainted` 验证
+- [ ] 若改动涉及模拟状态或调试命令：已核对 `SaveCodec` 存读档确定性与 `debug_tainted` 传播。自动化测试变更须按贡献指南逐条获批

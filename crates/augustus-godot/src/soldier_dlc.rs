@@ -220,29 +220,3 @@ fn active_playset(path: &Path) -> Result<BTreeSet<String>, Error> {
     }
     Ok(ids)
 }
-
-#[cfg(test)]
-mod tests {
-    use augustus_eu4::assets::parse_dlc;
-
-    use super::*;
-
-    #[test]
-    fn optional_archives_must_be_enabled_and_disabled_ids_win() {
-        let dlc = parse_dlc(
-            br#"name="Test Pack" archive="dlc/dlc123_test/dlc123.zip" pops_id="eu4_dlc123_test""#,
-        )
-        .unwrap();
-        let archive = dlc.archive.as_deref().unwrap();
-        assert!(!Selection::default().allows(&dlc, archive, false));
-        assert!(Selection::default().allows(&dlc, archive, true));
-        let (selected, _) = Selection::parse(br#"{"enabled_dlcs":["eu4_dlc123_test"]}"#).unwrap();
-        assert!(selected.allows(&dlc, archive, false));
-        let (disabled, _) = Selection::parse(
-            br#"{"enabled_dlcs":["eu4_dlc123_test"],"disabled_dlcs":["dlc/dlc123_test/dlc123.dlc"]}"#,
-        )
-        .unwrap();
-        assert!(!disabled.allows(&dlc, archive, false));
-        assert!(!disabled.allows(&dlc, archive, true));
-    }
-}

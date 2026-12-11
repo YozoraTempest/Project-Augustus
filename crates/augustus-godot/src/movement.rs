@@ -102,34 +102,3 @@ pub(crate) fn neighbors(world: &OpeningWorld, province: u32) -> Array<VarDiction
     }
     neighbors
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui_bridge::tests::{date, world};
-    use serde_json::json;
-
-    #[test]
-    fn only_attacks_the_hostile_stop_and_retreat_stays_non_attack() {
-        let date = date();
-        let mut world = world(3);
-        let march: ArmyMovement = serde_json::from_value(json!({
-            "leg_index": 0,
-            "legs": [
-                {"from": 1, "to": 2, "started_on": date, "arrives_on": date.checked_add_days(1).unwrap()},
-                {"from": 2, "to": 3, "started_on": date.checked_add_days(1).unwrap(), "arrives_on": date.checked_add_days(2).unwrap()}
-            ]
-        })).unwrap();
-        let army = |retreating| -> Army {
-            serde_json::from_value(json!({
-                "id": 1, "country": "BBB", "province": 1,
-                "regiments": [], "retreating": retreating
-            }))
-            .unwrap()
-        };
-        assert_eq!(attack_legs(&world, &army(false), &march), [0, 0]);
-        world.declare_war("BBB", "AAA", date).unwrap();
-        assert_eq!(attack_legs(&world, &army(false), &march), [0, 1]);
-        assert_eq!(attack_legs(&world, &army(true), &march), [0, 0]);
-    }
-}

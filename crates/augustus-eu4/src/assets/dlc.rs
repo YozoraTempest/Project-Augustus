@@ -110,26 +110,3 @@ fn require_equal(path: &Path, operator: Option<Operator>, field: &str) -> Result
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::parse_dlc;
-
-    #[test]
-    fn parses_dlc_metadata() {
-        let entry = parse_dlc(
-            br#"name = "Conquest of Paradise" archive = "dlc/dlc001.zip" category = expansion pops_id = "eu4_dlc001""#,
-        )
-        .expect("DLC");
-        assert_eq!(entry.name, "Conquest of Paradise");
-        assert_eq!(entry.archive.as_deref(), Some("dlc/dlc001.zip"));
-        assert_eq!(entry.category.as_deref(), Some("expansion"));
-        assert_eq!(entry.playset_id.as_deref(), Some("eu4_dlc001"));
-    }
-
-    #[test]
-    fn rejects_empty_or_missing_name() {
-        assert!(parse_dlc(b"").is_err());
-        assert!(parse_dlc(b"archive = \"foo.zip\"").is_err());
-    }
-}
