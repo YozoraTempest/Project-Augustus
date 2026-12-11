@@ -13,8 +13,6 @@ var _ui: UiRuntime
 var _view: UiView
 var _chosen_country := ""
 var _loading := false
-const LobbyTooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
-var _tips: LobbyTooltip
 var _mode_dialog: UiRuntime
 var _load_banner: UiRuntime
 
@@ -125,7 +123,7 @@ func _lock_lobby(locked: bool) -> void:
 	_ui.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED if locked else Control.FOCUS_BEHAVIOR_INHERITED
 	map_view.process_mode = _ui.process_mode
 	if locked:
-		_tips.hide()
+		GameSession.ui_tooltip_manager.end_hover_within(self)
 
 func _close_mode_dialog() -> void:
 	_mode_dialog.hide()

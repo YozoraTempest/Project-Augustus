@@ -19,6 +19,7 @@ var _ui: UiRuntime
 var _page: Control
 var _picker: Control
 var _original := false
+var _candidate_rows: Dictionary = {}
 var _kind := ""
 var _data: Dictionary = {}
 var _pending := false
@@ -64,10 +65,15 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 		_resize(background)
 	else:
 		size = _page.get_combined_minimum_size()
-	GameSession.world_committed.connect(func(change: Dictionary) -> void:
-		if change.reset or GameSession.get_player_country() in change.countries:
-			_refresh())
 	_show_page()
+	GameSession.ui_refresh.register(self, [self], _matches_commit, _refresh_committed)
+
+
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+
+
+func _refresh_committed(_change: Dictionary) -> void:
 	_refresh()
 
 
@@ -170,22 +176,27 @@ func _show_candidates() -> void:
 		return
 	view.set_text_in_any(_picker, ["description"], _text("SELECT_" + _kind.to_upper() + "_TYPE"))
 	var list := view.get_control_in(_picker, LIST)
-	var host := list.get_node("Items") if _original else list
-	for item: Node in host.get_children():
-		host.remove_child(item)
-		item.queue_free()
+	var host: Node = list.get_node("Items") if _original else list
+	var next := {}
 	var state: Dictionary = _data.get("kinds", {}).get(_kind, {})
 	var candidates: Array = state.get("candidates", [])
 	var latest := 0
 	for model: Dictionary in candidates:
 		latest = maxi(latest, model.level)
 	for model: Dictionary in candidates:
-		var selected: bool = model.id == state.selected
+		var selected: bool = model.id == state.get("selected")
 		if not _outdated and not selected and model.level < latest:
 			continue
-		var button := _candidate(model, list)
-		if button == null:
+		var key := [_kind, model.id]
+		var entry: Dictionary = _candidate_rows.get(key, {})
+		if entry.is_empty():
+			entry = _candidate(model, list)
+		if entry.is_empty():
 			continue
+		var button: BaseButton = entry.button
+		var slot: Node = entry.slot
+		host.move_child(slot, next.size())
+		next[key] = entry
 		button.disabled = selected or _pending
 		button.set_meta("unit_model", model.id)
 		var name := _text(model.id)
@@ -197,20 +208,26 @@ func _show_candidates() -> void:
 		})
 		button.tooltip_text += "\n" + (GameSession.assets.localisation_source("MIL_VIEW_TYPE").replace("$TYPE$", name) \
 			if selected else tr("AUG_UNIT_TYPE_REFIT_EFFECT"))
-		button.pressed.connect(_select.bind(_kind, model.id))
+	var retired: Array[Node] = []
+	for key: Array in _candidate_rows.keys():
+		if not next.has(key):
+			retired.append(_candidate_rows[key].slot)
+	UiListController.retire_rows(retired)
+	_candidate_rows = next
 
 
-func _candidate(model: Dictionary, list: Control) -> BaseButton:
+func _candidate(model: Dictionary, list: Control) -> Dictionary:
 	if not _original:
 		var fallback := Button.new()
 		fallback.text = tr("AUG_UNIT_TYPE_TECH_REQUIREMENT").format({
 			"unit": _text(model.id), "tech": GameText.label("mil_tech_short"), "level": model.level,
 		})
 		list.add_child(fallback)
-		return fallback
+		fallback.pressed.connect(_select.bind(_kind, model.id))
+		return {"button": fallback, "slot": fallback}
 	var row := view.mount_clipped_list_template(ROW, LIST, _picker)
 	if row == null:
-		return null
+		return {}
 	view.set_text_in_any(row, ["name"], _text(model.id))
 	view.set_text_in_any(row, ["level_required"], str(model.level))
 	for field: String in PIPS:
@@ -219,7 +236,9 @@ func _candidate(model: Dictionary, list: Control) -> BaseButton:
 			var sheet: Texture2D = icon.get_meta("eu4_sprite_sheet")
 			var frames := int(icon.get_meta("eu4_sprite_frames"))
 			icon.texture = _ui.font_cache.atlas_frame(sheet, frames, clampi(model[field], 0, frames - 1))
-	return view.get_control_in(row, "unit_selection_button") as BaseButton
+	var button := view.get_control_in(row, "unit_selection_button") as BaseButton
+	button.pressed.connect(_select.bind(_kind, model.id))
+	return {"button": button, "slot": row.get_parent()}
 
 
 func _select(kind: String, id: String) -> void:

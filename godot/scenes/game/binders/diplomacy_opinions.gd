@@ -22,6 +22,7 @@ var _source: Array = []
 var _rows: Array = []
 var _observer := ""
 var _visibility_revision := -1
+var _read_version: Dictionary = {}
 var _dirty := true
 var _filter := ""
 var _sort := "name"
@@ -86,8 +87,9 @@ func set_shown(shown: bool) -> void:
 
 
 func present(observer: String) -> void:
+	var version: Dictionary = GameSession.backend.get_ui_read_version()
 	var revision := GameSession.backend.get_player_visibility_revision()
-	if not _dirty and observer == _observer and revision == _visibility_revision:
+	if not _dirty and observer == _observer and revision == _visibility_revision and version == _read_version:
 		return
 	var switched := observer != _observer
 	if switched:
@@ -95,6 +97,7 @@ func present(observer: String) -> void:
 		_filter = ""
 	_observer = observer
 	_visibility_revision = revision
+	_read_version = version
 	_dirty = false
 	_source = GameSession.backend.get_diplomatic_opinions(observer)
 	_relist(switched)

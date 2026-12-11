@@ -1,31 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends CanvasLayer
 
-const CHANNEL := "debug_console"
-const BINDINGS := {
-	"console_panel": {"visible": "console.open"},
-	"DebugBadge": {"visible": "console.tainted", "color_token": {"value": Color("ffad60")}},
-	"pause": {"button_text": {"path": "console.paused", "if_true": "Resume", "if_false": "Pause"}},
-}
-const ACTIONS := {
-	"command": {"aliases": ["console_edit"], "on_commit": {"command": "submit", "arg_key": "line", "feedback_channel": CHANNEL}},
-	"step_day": {"on_click": {"command": "submit", "args": {"line": "advance 1"}, "feedback_channel": CHANNEL}},
-	"step_month": {"on_click": {"command": "submit", "args": {"line": "advance 30"}, "feedback_channel": CHANNEL}},
-	"step_year": {"on_click": {"command": "submit", "args": {"line": "advance 365"}, "feedback_channel": CHANNEL}},
-	"pause": {"on_click": {"command": "pause"}},
-	"dump_ui": {"on_click": {"command": "dump_ui"}},
-}
-
 var session_host: Node
 var runtime: UiRuntime
-var _context: UiDataContext
+var _open := false
+var _panel: Control
+var _refresh_id := 0
 var _line_edit: LineEdit
 var _log: RichTextLabel
 var _stock: UiRuntime
 var _history: Array[String] = []
 var _cursor := 0
 var _draft := ""
-var _feedback_id: int
 
 func _ready() -> void:
 	layer = 90
@@ -35,6 +21,7 @@ func _ready() -> void:
 	_mount_stock()
 	runtime.open_spec(_document(_stock != null))
 	var panel := runtime.view.get_control("console_panel")
+	_panel = panel
 	panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	panel.position = Vector2(20, 72)
 	panel.size = Vector2(540, 300)
@@ -64,20 +51,22 @@ func _ready() -> void:
 	_log.scroll_following = true
 	_log.mouse_filter = Control.MOUSE_FILTER_STOP
 	_log.meta_clicked.connect(_expand_output)
-	_context = session_host.ui_root_context.create_child(CHANNEL)
-	_context.apply_patch("console", {"open": false})
-	runtime.bind_sheet({"BINDINGS": BINDINGS, "ACTIONS": ACTIONS}, _context, _dispatch, session_host.ui_feedback_bus)
-	_feedback_id = session_host.ui_feedback_bus.register_consumer(CHANNEL, _show_error)
-	session_host.clock_changed.connect(_update_pause)
-	_update_pause()
+	_panel.hide()
+	runtime.view.set_color_token("DebugBadge", Color("ffad60"))
+	_line_edit.text_submitted.connect(_execute)
+	runtime.view.bind_button("step_day", _execute.bind("advance 1"))
+	runtime.view.bind_button("step_month", _execute.bind("advance 30"))
+	runtime.view.bind_button("step_year", _execute.bind("advance 365"))
+	runtime.view.bind_button("pause", session_host.toggle_pause)
+	runtime.view.bind_button("dump_ui", _dump_ui)
+	runtime.view.note_read_source("get_clock_state / world_committed", ["pause"])
+	runtime.view.note_read_source("is_debug_tainted", ["DebugBadge"])
+	_refresh_id = GameSession.ui_refresh.register(self, [_panel], _matches_commit, _update_pause)
 	update_badge()
 	var hover := preload("res://scenes/debug/debug_hover.gd").new()
 	hover.name = "DebugHover"
 	hover.session_host = session_host
 	add_child(hover)
-
-func _exit_tree() -> void:
-	session_host.ui_feedback_bus.unregister_consumer(CHANNEL, _feedback_id)
 
 func _mount_stock() -> void:
 	var directory := GameSession.game_directory
@@ -161,18 +150,23 @@ static func _document(stock := false) -> Dictionary:
 	])
 
 func update_badge() -> void:
-	_context.apply_patch("console", {"tainted": session_host.session.is_debug_tainted()})
+	runtime.view.set_visible("DebugBadge", session_host.session.is_debug_tainted())
 
-func _update_pause() -> void:
-	_context.apply_patch("console", {"paused": session_host.get_clock_state().get("paused", true)})
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("clock_changed", false)
+
+func _update_pause(change: Dictionary) -> void:
+	var paused: bool = change.get("paused", true) if change.has("paused") else session_host.get_clock_state().get("paused", true)
+	runtime.view.set_button_text("pause", "Resume" if paused else "Pause")
 
 func _input(event: InputEvent) -> void:
 	if not session_host.session.is_debug_enabled() or not event is InputEventKey or not event.pressed or event.echo:
 		return
 	if event.keycode == KEY_F10 or event.physical_keycode == KEY_QUOTELEFT:
-		var opening: bool = not _context.resolve("console.open")
-		_context.apply_patch("console", {"open": opening})
-		if opening:
+		_open = not _open
+		_panel.visible = _open
+		if _open:
+			GameSession.ui_refresh.request(_refresh_id)
 			_line_edit.grab_focus()
 		get_viewport().set_input_as_handled()
 
@@ -207,18 +201,19 @@ func _set_input(value: String) -> void:
 	_line_edit.text = value
 	_line_edit.caret_column = value.length()
 
-func _dispatch(action: String, args: Dictionary) -> Dictionary:
+func _dump_ui() -> void:
+	if session_host.session.is_debug_enabled():
+		_append_result(UiInspector.ui_list_panels(get_tree().current_scene))
+
+func _execute(input: String) -> void:
 	if not session_host.session.is_debug_enabled():
-		return {"ok": false, "code": "debug.disabled"}
-	match action:
-		"pause": session_host.toggle_pause()
-		"dump_ui":
-			_append_result(UiInspector.ui_list_panels(get_tree().current_scene))
-		"submit":
-			var line: String = args.line.strip_edges()
-			if not line.is_empty():
-				return await _submit(line)
-	return {"ok": true}
+		return
+	var line := input.strip_edges()
+	if line.is_empty():
+		return
+	var result := await _submit(line)
+	if not result.ok:
+		_show_error(str(result.code), str(result.message))
 
 func _submit(line: String) -> Dictionary:
 	_history.append(line)

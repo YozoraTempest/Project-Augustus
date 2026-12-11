@@ -11,6 +11,7 @@ signal army_move_finished(token: RefCounted, moved_armies: PackedInt64Array)
 signal army_move_failed(message: String)
 signal _runtime_replied(request_id: int, result: Dictionary)
 signal scenario_finished(error: String)
+var ui_refresh := UiRefreshController.new()
 var requested_date := ""
 var _loading_date := ""
 signal preview_changed
@@ -49,10 +50,7 @@ var settlement_library: RefCounted
 var renderer: AugustusMapRenderer
 var assets: AugustusAssetBridge
 var ui_font_cache: UiFontCache
-var ui_root_context: UiDataContext
-var ui_feedback_bus: UiFeedbackBus
 var ui_tooltip_manager: UiTooltipManager
-var _ui_revision := -1
 var backend: AugustusSession
 var game_directory := "":
 	set(value):
@@ -79,15 +77,14 @@ var _debug_ipc_active := false
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(ui_refresh)
 	session = AugustusSession.new()
 	renderer = AugustusMapRenderer.new()
 	assets = AugustusAssetBridge.new()
 	renderer.bind_session(session)
 	assets.bind_session(session)
 	ui_font_cache = UiFontCache.new(assets)
-	ui_root_context = UiDataContext.new(session)
-	ui_feedback_bus = UiFeedbackBus.new()
-	ui_tooltip_manager = UiTooltipManager.new(session, ui_root_context, ui_font_cache)
+	ui_tooltip_manager = UiTooltipManager.new(session, ui_font_cache)
 	add_child(ui_tooltip_manager)
 	backend = session
 	add_child(ui_feedback)
@@ -123,17 +120,12 @@ func _process(_delta: float) -> void:
 	if _debug_ipc_active:
 		for request in session.poll_ipc_requests():
 			preload("res://scenes/debug/debug_ipc_router.gd").run(self, request)
-	var batch := session.poll_ui_patches(_ui_revision, Time.get_ticks_msec())
-	if not batch.is_empty():
-		_ui_revision = batch.revision
-		ui_root_context.route_patches(batch.patches, batch.revision)
 	_serve_debug_screenshot()
 
 
 func _exit_tree() -> void:
 	if _debug_ipc_active:
 		stop_debug_ipc()
-	ui_root_context.dispose()
 
 
 func _notification(what: int) -> void:
@@ -166,10 +158,7 @@ func _poll_simulation() -> void:
 
 
 func _publish_world_reset() -> void:
-	world_committed.emit({
-		"reset": true, "domains": AugustusSession.DIRTY_ALL, "date_changed": true, "month_ticked": false,
-		"provinces": PackedInt64Array(), "armies": PackedInt64Array(), "countries": PackedStringArray(),
-	})
+	_poll_simulation()
 
 
 func _await_runtime(queued: Dictionary) -> Dictionary:
@@ -451,7 +440,6 @@ func start_game(country: String) -> String:
 			backend.return_to_opening()
 			return error
 		_set_opening_shields()
-		clock_changed.emit()
 		_publish_world_reset()
 	return error
 
@@ -566,7 +554,6 @@ func load_saved_game(path: String) -> String:
 			mount_debug_console()
 		if _debug_console != null:
 			_debug_console.update_badge()
-		clock_changed.emit()
 		world_changed.emit()
 		_publish_world_reset()
 	return error
@@ -801,7 +788,7 @@ func _dispatch_debug_mutation(method: String, params_json: String) -> Dictionary
 	return response
 
 
-func publish_debug_change(method: String, result: Dictionary) -> void:
+func publish_debug_change(_method: String, result: Dictionary) -> void:
 	if not result.ok:
 		return
 	if result.data.get("control_changed", false):
@@ -810,6 +797,4 @@ func publish_debug_change(method: String, result: Dictionary) -> void:
 		refresh_country_labels()
 	if _debug_console != null:
 		_debug_console.update_badge()
-	if method in ["debug_exec", "advance"]:
-		clock_changed.emit()
 	world_changed.emit()

@@ -263,9 +263,7 @@ func _toggle_category(category: String) -> void:
 		_close_category()
 		return
 	_category = category
-	var host := _category_list.get_node("Items")
-	for child in host.get_children():
-		child.free()
+	var host := UiListController.replace_contents(_category_list.get_node("Items"))
 	_category_buttons.clear()
 	var heading := GameSession.assets.localise_eu4("CATEGORY_" + category.to_upper())
 	_view.set_text_in_any(_category_window, ["category_title"], heading)

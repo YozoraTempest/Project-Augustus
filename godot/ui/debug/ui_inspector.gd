@@ -18,8 +18,12 @@ static func ui_inspect(root: Node, panel_id: String, control_name: String = "") 
 	var result := {"ok": true, "panel_id": panel.panel_id, "diagnostics": view.diagnostics.snapshot(),
 		"tooltip": describe_tooltip(root)}
 	var runtime := view.runtime if view.runtime != null else panel.node as UiRuntime
-	if runtime != null and runtime._context != null:
-		result.data_context_snapshot = runtime._context.debug_snapshot()
+	var refresh := GameSession.ui_refresh.describe_view(panel.node, view.root)
+	if runtime != null:
+		for entry: Dictionary in runtime.describe_refresh():
+			if not refresh.any(func(item: Dictionary) -> bool: return item.id == entry.id):
+				refresh.append(entry)
+	result.refresh = refresh
 	if not control_name.is_empty():
 		var control := view.get_control(control_name)
 		if control == null:
@@ -45,7 +49,7 @@ static func find_panel(root: Node, panel_id: String) -> Dictionary:
 			match_by_name = panel
 	return match_by_name
 
-static func describe(control: Control, fallback: String, runtime: UiRuntime = null) -> Dictionary:
+static func describe(control: Control, fallback: String, _runtime: UiRuntime = null) -> Dictionary:
 	var rect := control.get_global_rect()
 	var value: Variant = null
 	if control is BaseButton and control.toggle_mode:
@@ -59,14 +63,7 @@ static func describe(control: Control, fallback: String, runtime: UiRuntime = nu
 		text = control.get_parsed_text()
 	elif "text" in control:
 		text = str(control.get("text"))
-	var bindings := {}
-	if runtime != null and runtime._bindings != null:
-		var paths := runtime._bindings.debug_binding_paths(str(control.get_meta("eu4_name", fallback)))
-		for target: String in paths:
-			var dependencies: Array[Dictionary] = []
-			for path: String in paths[target]:
-				dependencies.append(runtime._context.debug_binding(path))
-			bindings[target] = dependencies
+	var bindings: Dictionary = control.get_meta("ui_read_sources", {})
 	return {"name": str(control.get_meta("eu4_name", fallback)),
 		"bindings": bindings,
 		"kind": str(control.get_meta("eu4_kind", control.get_class())),

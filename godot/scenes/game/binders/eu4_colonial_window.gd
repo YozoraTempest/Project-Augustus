@@ -150,8 +150,7 @@ func _present_modifiers(modifiers: Array) -> void:
 	if _modifier_data == modifiers:
 		return
 	_modifier_data = modifiers
-	var box := view.get_control("modifiers") as HBoxContainer
-	for child in box.get_children(): child.free()
+	var box := UiListController.replace_contents(view.get_control("modifiers"))
 	for item: Dictionary in modifiers:
 		var sprite: String = item.get("sprite", "")
 		if sprite.is_empty(): continue
@@ -165,8 +164,8 @@ func _present_modifiers(modifiers: Array) -> void:
 func _present_native_rating(name: String, rating: Variant) -> void:
 	var count := int(rating) if rating != null else 0
 	var box := view.get_control(name + "_box") as HBoxContainer
-	if box.get_child_count() == count: return
-	for child in box.get_children(): child.free()
+	if UiListController.generated_rows(box).size() == count: return
+	UiListController.replace_contents(box)
 	if count <= 0: return
 	for index in count:
 		var entry := ui.instance_template(name + "_window", box)
@@ -179,11 +178,12 @@ func _present_native_rating(name: String, rating: Variant) -> void:
 
 
 static func _reflow_native_rating(box: HBoxContainer) -> void:
-	var count := box.get_child_count()
+	var rows := UiListController.generated_rows(box)
+	var count := rows.size()
 	var separation: int = box.get_meta("spacing")
 	if count > 1:
 		var widths := 0.0
-		for item: Control in box.get_children():
+		for item: Control in rows:
 			widths += item.get_combined_minimum_size().x
 		separation = mini(separation, floori((float(box.get_meta("eu4_box").x) - widths) / (count - 1)))
 	if box.get_theme_constant("separation") != separation:

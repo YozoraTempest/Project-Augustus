@@ -7,41 +7,6 @@ signal close_requested
 const ORIGINAL := "interface/countryeconomyview.gui"
 const ART := preload("res://scenes/game/binders/eu4_economy_art.gd")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
-const TOOLTIPS := {
-	"balance": {"id": "finance.balance", "scope": "player"},
-	"loan": {"id": "finance.loan", "scope": "player"},
-	"bankruptcy": {"id": "finance.bankruptcy", "scope": "player"},
-}
-const BINDINGS := {
-	"treasury": {"text": "economy.treasury", "tooltip_ref": {"id": "finance.treasury", "scope": "player"}},
-	"total_income": {"aliases": ["incomes_total"], "text": "economy.total_income", "tooltip_ref": {"id": "finance.income", "scope": "player"}},
-	"total_expense": {"aliases": ["expenses_total"], "text": "economy.total_expense", "tooltip_ref": {"id": "finance.expenses", "scope": "player"}},
-	"monthly_balance": {"aliases": ["balance"], "text": "economy.monthly_balance", "tooltip_ref": TOOLTIPS.balance},
-	"balance_icon": {"sprite_frame": {"frame_if": "economy.balance_negative", "true": 2, "false": 1}},
-	"loan_size": {"aliases": ["take_loan_sum"], "text": "economy.loan_size"},
-	"maintenance_slider": {"aliases": ["slider"], "range_value": "economy.army_maintenance_permille"},
-	"take_loan": {"tooltip_ref": TOOLTIPS.loan},
-	"declare_bankruptcy": {"aliases": ["go_bankrupt"], "tooltip_ref": TOOLTIPS.bankruptcy},
-	"income_rows": {"aliases": ["incomes_listbox"], "list_items": {"path": "budget.income", "template": "budget_entry", "key": "id"}},
-	"expense_rows": {"aliases": ["expenses_listbox"], "list_items": {"path": "budget.expenses", "template": "budget_entry", "key": "id"}},
-	"loans_list": {"aliases": ["loans_listbox"], "list_items": {"path": "economy.loans", "template": "loan_entry", "key": "loan_id"}},
-	"repay_loan": {"disabled": {"not": "economy.loans_count"}, "tooltip_ref": {"id": "finance.repay_loan", "scope": "player"}},
-}
-const ACTIONS := {
-	"maintenance_slider": {"aliases": ["slider"], "trigger": "commit", "command": "set_army_maintenance",
-		"arg_key": "ratio_permille", "arg_type": "int", "feedback_channel": "economy"},
-	"take_loan": {"trigger": "click", "command": "take_loan", "disabled": {"not": "economy.can_take_loan"},
-		"feedback_channel": "economy"},
-	"declare_bankruptcy": {"aliases": ["go_bankrupt"], "trigger": "click", "command": "confirm_bankruptcy",
-		"disabled": {"not": "economy.can_declare_bankruptcy"}, "feedback_channel": "economy"},
-	"repay_loan": {"trigger": "click", "command": "show_loans", "args": {"shown": true}},
-	"back_button": {"trigger": "click", "command": "show_loans", "args": {"shown": false}},
-	"close_button": {"trigger": "click", "command": "close"},
-}
-const LOAN_SHEET := {
-	"ACTIONS": {"repay": {"aliases": ["pay_button"], "trigger": "click", "command": "repay_loan",
-		"args": {"loan_id": "@loan.loan_id"}, "disabled": {"not": "loan.can_repay"}, "feedback_channel": "economy"}},
-}
 const INCOME := {"monthly_tax": "INCOMETAX", "monthly_production": "INCOMEPROD", "monthly_trade": "INCOMETRADE", "vassal_income": "INCOMEVASSAL"}
 const EXPENSES := {"base_army_maintenance": "BASE_MAINTENANCE", "excess_army_maintenance": "ARMY_MAINTENANCE_OVERFORCE",
 	"army_reinforcement": "MODIFIER_REINFORCE_COST", "naval_maintenance": "EXPENSEFM", "fort_maintenance": "EXPENSEFORTM", "loan_interest": "EXPENSEINTEREST", "vassal_fee": "EXPENSEDIPLOMATIC"}
@@ -49,8 +14,7 @@ const LOAN_PANEL := "countryeconomyview_repayloan"
 
 var runtime: UiRuntime
 var view: UiView
-var _context: UiDataContext
-var _feedback_id: int
+var _refresh_id := 0
 var _original := false
 var _bankruptcy_dialog: Window
 var _bankruptcy_pending := false
@@ -66,37 +30,82 @@ func setup(directory: String, shell_origin: Variant = null) -> void:
 	if not _original:
 		_open_fallback()
 	view = runtime.view
-	_context = GameSession.ui_root_context.create_child("economy")
-	runtime.attach_context(_context)
-	_context.subscribe("economy", "player")
-	_context.watch("economy", _sync_budget)
-	_sync_budget({})
-	var bindings := BINDINGS.duplicate(true)
-	var actions := ACTIONS.duplicate()
+	var balance := "balance" if _original else "monthly_balance"
+	var income := "incomes_total" if _original else "total_income"
+	var expense := "expenses_total" if _original else "total_expense"
+	var bankruptcy := "go_bankrupt" if _original else "declare_bankruptcy"
+	view.set_tooltip_ref(balance, "finance.balance")
+	view.set_tooltip_ref(income, "finance.income")
+	view.set_tooltip_ref(expense, "finance.expenses")
+	if not _original:
+		view.set_tooltip_ref("treasury", "finance.treasury")
+	view.set_tooltip_ref("take_loan", "finance.loan")
+	view.set_tooltip_ref(bankruptcy, "finance.bankruptcy")
+	view.bind_button("take_loan", _submit.bind("take_loan", {}))
+	view.bind_button(bankruptcy, _confirm_bankruptcy)
+	view.bind_button("close_button", _close)
 	if _original:
-		bindings.erase("treasury")
-		bindings.total_income.erase("text")
-		bindings.total_expense.erase("text")
-		bindings.erase("loan_size")
-		bindings.monthly_balance.erase("text")
-		# 固定行由财政切片更新，滑杆留在对应的陆军维护行里。
-		bindings.erase("income_rows")
-		bindings.erase("expense_rows")
+		view.set_tooltip_ref("repay_loan", "finance.repay_loan")
+		view.bind_button("repay_loan", view.set_visible.bind(LOAN_PANEL, true))
+		view.bind_button("back_button", view.set_visible.bind(LOAN_PANEL, false))
 		visibility_changed.connect(_close_loans_when_hidden)
+	view.note_read_source("get_country_economy_info", ["incomes_total", "total_income", "balance", "monthly_balance", "take_loan", "loans_listbox", "loans_list"])
+	_refresh_id = GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
+
+
+func _close() -> void:
+	if close_requested.has_connections():
+		close_requested.emit()
 	else:
-		for name in ["balance_icon", "repay_loan"]:
-			bindings.erase(name)
-		for name in ["repay_loan", "back_button"]:
-			actions.erase(name)
-		bindings.income_rows.list_items.bind_row = _bind_budget_row
-		bindings.expense_rows.list_items.bind_row = _bind_budget_row
-	bindings.loans_list.list_items.bind_row = _bind_loan_row
-	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": actions}, _context, _dispatch)
-	_feedback_id = GameSession.ui_feedback_bus.register_consumer("economy", _show_error)
+		hide()
 
 
-func _exit_tree() -> void:
-	GameSession.ui_feedback_bus.unregister_consumer("economy", _feedback_id)
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+
+
+func _refresh(_change: Dictionary) -> void:
+	var economy: Dictionary = GameSession.session.get_country_economy_info(GameSession.get_player_country())
+	economy.balance_negative = economy.get("in_deficit", false)
+	if _original:
+		ART.present_totals(view, economy)
+		view.bind_keyed_list("incomes_listbox", "budget_entry", ART.budget_rows(ART.INCOME, economy), "id", _bind_budget_row)
+		view.bind_keyed_list("expenses_listbox", "budget_entry", ART.budget_rows(ART.EXPENSES, economy), "id", _bind_budget_row)
+		view.set_sprite_frame("balance_icon", 2 if economy.balance_negative else 1)
+		view.set_disabled("repay_loan", int(economy.get("loans_count", 0)) == 0)
+	else:
+		for field: String in ["treasury", "total_income", "total_expense", "monthly_balance", "loan_size"]:
+			view.set_text(field, str(economy.get(field, "—")))
+		view.bind_keyed_list("income_rows", "budget_entry", _budget_rows(INCOME, economy), "id", _bind_budget_row)
+		view.bind_keyed_list("expense_rows", "budget_entry", _budget_rows(EXPENSES, economy), "id", _bind_budget_row)
+	view.set_disabled("take_loan", not economy.get("can_take_loan", false))
+	view.set_disabled("go_bankrupt" if _original else "declare_bankruptcy", not economy.get("can_declare_bankruptcy", false))
+	view.bind_keyed_list("loans_listbox" if _original else "loans_list", "loan_entry", economy.get("loans", []), "id", _bind_loan_row)
+	var slider := view.get_control("slider" if _original else "maintenance_slider") as Slider
+	if slider != null:
+		_present_slider(slider, int(economy.get("army_maintenance_permille", 0)))
+
+
+func _present_slider(slider: Slider, value: int) -> void:
+	slider.set_meta("ui_read_sources", {"query": "get_country_economy_info", "field": "army_maintenance_permille"})
+	var drag: Dictionary = slider.get_meta("economy_drag", {})
+	if drag.is_empty():
+		drag.active = false
+		slider.set_meta("economy_drag", drag)
+		slider.drag_started.connect(func() -> void: drag.active = true)
+		slider.drag_ended.connect(func(changed: bool) -> void:
+			drag.active = false
+			if changed:
+				_maintenance_changed(slider.value))
+		slider.value_changed.connect(func(amount: float) -> void:
+			if not drag.active:
+				_maintenance_changed(amount))
+	if not drag.active:
+		slider.set_value_no_signal(value)
+
+
+func _maintenance_changed(value: float) -> void:
+	await _submit("set_army_maintenance", {"ratio_permille": roundi(value)})
 
 
 func toggle() -> void:
@@ -169,16 +178,6 @@ func _has_slots(candidate: UiView, scope: Control, names: Array[String]) -> bool
 	return complete
 
 
-func _sync_budget(data: Variant) -> void:
-	var economy: Dictionary = data if data is Dictionary else {}
-	if not _original:
-		_context.apply_patch("budget", {"income": _budget_rows(INCOME, economy), "expenses": _budget_rows(EXPENSES, economy)})
-		return
-	ART.present_totals(view, economy)
-	view.bind_keyed_list("incomes_listbox", "budget_entry", ART.budget_rows(ART.INCOME, economy), "id", _bind_budget_row)
-	view.bind_keyed_list("expenses_listbox", "budget_entry", ART.budget_rows(ART.EXPENSES, economy), "id", _bind_budget_row)
-
-
 static func _budget_rows(labels: Dictionary, data: Dictionary) -> Array:
 	var rows: Array = []
 	for key: String in labels:
@@ -199,37 +198,32 @@ func _bind_budget_row(row: Control, item: Dictionary, is_new: bool) -> void:
 
 
 func _bind_loan_row(row: Control, loan: Dictionary, is_new: bool) -> void:
+	row.set_meta("loan_id", loan.id)
 	if is_new:
-		var context := UiDataContext.new(GameSession.session, "loan_row")
-		var engine := UiBindingEngine.new()
-		var row_view := UiView.new(row, view.diagnostics)
-		row.set_meta("loan_context", context)
-		row.tree_exiting.connect(func():
-			engine.unbind()
-			context.dispose()
-			row.remove_meta("loan_context"), CONNECT_ONE_SHOT)
 		if _original:
 			ART.prepare_loan_row(row)
-		engine.bind_sheet(row_view, LOAN_SHEET, context, _dispatch)
+		view.bind_button_in_any(row, ["pay_button", "repay"], _repay.bind(row))
 		if row is not Container:
 			row.custom_minimum_size.y = row.size.y
-	(row.get_meta("loan_context") as UiDataContext).apply_patch("loan", loan)
+	view.set_disabled_in_any(row, ["pay_button", "repay"], not loan.can_repay)
 	ART.present_loan(view, row, loan)
 
 
-func _dispatch(kind: String, args: Dictionary) -> Dictionary:
+func _repay(row: Control) -> void:
+	await _submit("repay_loan", {"loan_id": row.get_meta("loan_id")})
+
+
+func _submit(kind: String, args: Dictionary) -> void:
 	if view.has_control("command_error"):
 		view.set_text("command_error", "")
-	match kind:
-		"close":
-			if close_requested.has_connections():
-				close_requested.emit()
-			else:
-				hide()
-		"show_loans": view.set_visible(LOAN_PANEL, args.shown)
-		"confirm_bankruptcy": _confirm_bankruptcy()
-		_: return await GameSession.dispatch_command(kind, args)
-	return {"ok": true}
+	var epoch: int = GameSession.session.get_ui_read_version().epoch
+	var result := await GameSession.dispatch_command(kind, args)
+	if epoch != int(GameSession.session.get_ui_read_version().epoch):
+		return
+	if result.get("ok", false):
+		GameSession.ui_refresh.request(_refresh_id)
+	else:
+		_show_error(str(result.get("error_code", "")), str(result.get("message", "")))
 
 
 func _close_loans_when_hidden() -> void:
@@ -279,9 +273,8 @@ func _declare_bankruptcy() -> void:
 	if _bankruptcy_pending:
 		return
 	_bankruptcy_pending = true
-	var result := await _dispatch("declare_bankruptcy", {})
+	await _submit("declare_bankruptcy", {})
 	_bankruptcy_pending = false
-	GameSession.ui_feedback_bus.report_command_result("economy", result)
 
 
 func _open_fallback() -> void:

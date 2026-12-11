@@ -416,13 +416,14 @@ func _leader_command(kind: String, args: Dictionary) -> void:
 
 func _present_selection(armies: Dictionary) -> void:
 	var host := _selection_list.get_node("Items")
+	var retired: Array[Node] = []
 	for id: int in _selection_cards.keys():
 		if not armies.has(id):
 			var old: Control = _selection_cards[id]
 			var slot := old.get_parent()
-			host.remove_child(slot)
-			slot.queue_free()
+			retired.append(slot)
 			_selection_cards.erase(id)
+	UiListController.retire_rows(retired)
 	for index in _selected.size():
 		var id := _selected[index]
 		var army: Dictionary = armies[id]

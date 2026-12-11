@@ -9,7 +9,6 @@ const DETAIL_DELAY_MS := 1000
 const DIVIDER_HEIGHT := 13.0
 
 var _backend: Object
-var _context: UiDataContext
 var _cache: UiFontCache
 var _art_directory := ""
 var _face: Font
@@ -21,7 +20,10 @@ var _pointer_position := Vector2.INF
 var _source: Control
 var _id := ""
 var _args: Dictionary
-var _live: UiDataContext
+var _live_id := 0
+var _banner: Texture2D
+var _banner_view: TextureRect
+var _visibility_hook := Callable()
 var _card: Panel
 var _label: RichTextLabel
 var _details: RichTextLabel
@@ -32,12 +34,11 @@ var _delayed_text := ""
 var _revealed := false
 var _hover_started := 0
 
-func _init(backend: Object = null, context: UiDataContext = null, cache: UiFontCache = null) -> void:
+func _init(backend: Object = null, cache: UiFontCache = null) -> void:
 	layer = 100
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	set_process(false)
 	_backend = backend
-	_context = context
 	_cache = cache
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color("29231a")
@@ -183,19 +184,17 @@ func begin_hover(source: Control, tooltip_id: String, scope_args: Dictionary) ->
 	_id = tooltip_id
 	_args = scope_args.duplicate()
 	_apply_text(content, _document_details(document))
-	var scope: Variant = document.get("subscribe_scope")
-	var slice := _tooltip_slice(tooltip_id)
-	if _context != null and scope != null and not slice.is_empty():
-		_live = _context.create_child("tooltip:" + tooltip_id)
-		if not _live.subscribe(slice, scope).is_empty():
-			_live.watch(slice, _refresh)
+	if document.get("read_scope") != null and _live_domains(tooltip_id) != 0:
+		_live_id = GameSession.ui_refresh.register(self, [source], _matches_live, _refresh)
 
-func set_text_tooltip(source: Control, text: String, delayed_text: String) -> void:
-	source.set_meta("ui_text_tooltip", [text, delayed_text])
+func set_text_tooltip(source: Control, text: String, delayed_text: String = "", banner: Texture2D = null) -> void:
+	if source == null:
+		return
+	source.set_meta("ui_text_tooltip", [text, delayed_text, banner])
 	source.tooltip_text = ""
 	_watch_text_tooltip(source)
 	if _source == source and _id.is_empty():
-		_apply_text(text, delayed_text)
+		_apply_text(text, delayed_text, banner)
 	elif source.is_inside_tree() and source.get_viewport().gui_get_hovered_control() == source:
 		_begin_text_hover(source)
 
@@ -217,10 +216,12 @@ func _begin_text_hover(source: Control) -> void:
 		return
 	_close()
 	_start_hover(source)
-	_apply_text(content[0], content[1])
+	_apply_text(content[0], content[1], content[2] if content.size() > 2 else null)
 
 func _start_hover(source: Control) -> void:
 	_source = source
+	_visibility_hook = _source_visibility_changed.bind(source)
+	source.visibility_changed.connect(_visibility_hook)
 	_hover_started = Time.get_ticks_msec()
 	set_process(true)
 	if is_instance_valid(_native_tooltip):
@@ -230,10 +231,21 @@ func end_hover(source: Control) -> void:
 	if _source == source:
 		_close()
 
+func end_hover_within(root: Node) -> void:
+	if root != null and is_instance_valid(_source) and (root == _source or root.is_ancestor_of(_source)):
+		_close()
+
+func _source_visibility_changed(source: Control) -> void:
+	if not source.is_visible_in_tree():
+		end_hover(source)
+
 func _close() -> void:
-	if _live != null:
-		_live.dispose()
-		_live = null
+	if _live_id != 0:
+		GameSession.ui_refresh.remove(_live_id)
+		_live_id = 0
+	if is_instance_valid(_source) and _source.visibility_changed.is_connected(_visibility_hook):
+		_source.visibility_changed.disconnect(_visibility_hook)
+	_banner = null
 	_source = null
 	_id = ""
 	_text = ""
@@ -243,7 +255,9 @@ func _close() -> void:
 	if is_instance_valid(_card):
 		_card.hide()
 
-func _refresh(_fields: Variant) -> void:
+func _refresh(change: Dictionary) -> void:
+	if change.is_empty():
+		return
 	var document: Dictionary = _backend.get_tooltip(_id, _args)
 	_apply_text(document.get("text", ""), _document_details(document))
 
@@ -251,15 +265,16 @@ func _document_details(document: Dictionary) -> String:
 	var imported: Array = _source.get_meta("ui_text_tooltip", ["", ""])
 	return document.get("delayed_text", imported[1])
 
-func _apply_text(text: String, delayed_text: String) -> void:
+func _apply_text(text: String, delayed_text: String, banner: Texture2D = null) -> void:
 	if text.is_empty():
 		_close()
 		return
 	delayed_text = delayed_text.strip_edges()
-	if text == _text and delayed_text == _delayed_text:
+	if text == _text and delayed_text == _delayed_text and banner == _banner:
 		return
 	_text = text
 	_delayed_text = delayed_text
+	_banner = banner
 	_revealed = _can_reveal()
 	_show()
 
@@ -273,15 +288,19 @@ func _process(_delta: float) -> void:
 		_revealed = true
 		_show()
 
-static func _tooltip_slice(id: String) -> String:
+func _matches_live(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & _live_domains(_id)) != 0
+
+static func _live_domains(id: String) -> int:
+	if id.begins_with("finance."):
+		return AugustusSession.DIRTY_ALL & ~AugustusSession.DIRTY_CLOCK
 	match id:
-		"finance.loan", "finance.repay_loan", "finance.bankruptcy", "finance.income", "finance.expenses": return "economy"
-		"finance.treasury", "finance.balance": return "finances"
-		"country.manpower": return "manpower"
-		"country.stability", "country.boost_stability", "country.power.adm", "country.power.dip", "country.power.mil": return "politics"
-		"province.production", "province.autonomy": return "province.core"
-		"province.coring": return "province.politics"
-	return ""
+		"country.manpower": return AugustusSession.DIRTY_MANPOWER | AugustusSession.DIRTY_MODIFIERS
+		"country.stability", "country.boost_stability", "country.power.adm", "country.power.dip", "country.power.mil":
+			return AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_PROVINCE_ECO
+		"province.production", "province.autonomy", "province.coring":
+			return AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_MONARCH_PWR
+	return 0
 
 func _show() -> void:
 	_load_art()
@@ -292,7 +311,18 @@ func _show() -> void:
 		add_child(_card)
 		_label = _make_label()
 		_card.add_child(_label)
-	_label.position = _padding
+		_banner_view = TextureRect.new()
+		_banner_view.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_banner_view.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		_card.add_child(_banner_view)
+	var banner_height := 0.0
+	_banner_view.texture = _banner
+	_banner_view.visible = _banner != null
+	if _banner != null:
+		_banner_view.position = _padding
+		_banner_view.size = Vector2(64, 64)
+		banner_height = _banner_view.size.y
+	_label.position = _padding + Vector2(0, banner_height)
 	_card.add_theme_stylebox_override("panel", _normal_style)
 	var bounds := get_viewport().get_visible_rect()
 	if _revealed:
@@ -302,6 +332,9 @@ func _show() -> void:
 			_details.hide()
 			_divider.hide()
 		_extent = _measure(_label, _text, bounds)
+	if banner_height > 0:
+		_extent.x = maxf(_extent.x, _banner_view.size.x + _padding.x * 2)
+		_extent.y += banner_height
 	_place_card()
 	_card.show()
 
@@ -317,7 +350,7 @@ func _show_details(bounds: Rect2) -> void:
 				_divider.draw_line(Vector2(x, y), Vector2(minf(x + 3, _divider.size.x), y), Color("b4aa99"), 1.0))
 	var width := _fit_width(maxf(_natural_width(_label, _text), _natural_width(_details, _delayed_text)), bounds)
 	var intro := _wrap(_label, width)
-	_divider.position = _padding + Vector2(0, intro.y)
+	_divider.position = _label.position + Vector2(0, intro.y)
 	_divider.size = Vector2(minf(width, 90.0), DIVIDER_HEIGHT)
 	_divider.queue_redraw()
 	_divider.show()
@@ -340,7 +373,8 @@ func _place_card() -> void:
 func inspect() -> Dictionary:
 	if not is_instance_valid(_source):
 		return {}
-	return {"tooltip_id": _id, "rect": _card.get_global_rect(), "delayed_visible": _revealed}
+	return {"tooltip_id": _id, "rect": _card.get_global_rect(), "delayed_visible": _revealed,
+		"text": _text, "details": _delayed_text}
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouse:

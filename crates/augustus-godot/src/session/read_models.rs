@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use augustus_core::{
+    CommandError, Country, CultureStatus, DiplomatTask, DiplomaticAction, GameDate, Idea,
+    IdeaEffect, IdeaGroup, MonarchPowerKind, Money, MonthlyBudget, TECHNOLOGY_BRANCHES, World,
+};
+use augustus_eu4::world::OpeningWorld;
+use godot::prelude::*;
+
+use crate::error_text::{CommandSubject, plain, player_command, render};
+
+pub(super) fn diplomatic_actor(opening: &OpeningWorld, tag: &str) -> VarDictionary {
+    let mut actor = VarDictionary::new();
+    if let Some(country) = opening.state().country(tag) {
+        crate::info::text(&mut actor, "religion_key", country.religion.as_deref());
+        crate::info::number(&mut actor, "dip_tech", country.dip_tech.map(u64::from));
+    }
+    if let Some(presentation) = opening.country_presentation(tag) {
+        crate::info::text(
+            &mut actor,
+            "government_key",
+            presentation.government.as_deref(),
+        );
+        let reforms = presentation
+            .government_reforms
+            .iter()
+            .map(|reform| GString::from(reform.as_str()))
+            .collect::<Array<GString>>();
+        actor.set("government_reforms", &reforms);
+    }
+    actor
+}
+
+pub(super) fn player_target(
+    opening: &OpeningWorld,
+    player: &str,
+    target: &str,
+    date: GameDate,
+    claims: bool,
+) -> VarDictionary {
+    let world = opening.state();
+    let diplomacy = world.diplomacy();
+    let pool = diplomacy.diplomat_pool(player);
+    let available = pool
+        .tasks()
+        .iter()
+        .filter(|task| {
+            matches!(task, DiplomatTask::Idle)
+                || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
+        })
+        .count();
+    let allied = diplomacy.allied(player, target);
+    let coalition = diplomacy
+        .coalition_members(target)
+        .is_some_and(|members| members.contains(player));
+    let mut relation = vdict! {
+        "allied" => allied,
+        "is_allied" => allied,
+        "has_military_access" => diplomacy.has_military_access(player, target),
+        "is_improving_relations" => pool.tasks().iter().any(|task| matches!(task, DiplomatTask::ImprovingRelations { target: other } if other == target)),
+        "at_war" => world.at_war(player, target),
+        "war_allies" => world.war_allies(player, target),
+        "aggressive_expansion" => i64::from(diplomacy.aggressive_expansion_milli(player, target)) / 1000,
+        "coalition_member" => coalition,
+        "diplomats_available" => available as i64,
+    };
+    if claims {
+        let targets = world
+            .owned_land_provinces(player)
+            .filter_map(|id| world.land_neighbors(id))
+            .flat_map(|neighbors| neighbors.keys().copied())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|id| {
+                let province = world.province(id)?;
+                if province.owner.as_deref() != Some(target)
+                    || world.quote_claim(player, target, id, date).is_err()
+                {
+                    return None;
+                }
+                Some(vdict! {
+                    "id" => i64::from(id),
+                    "name" => opening.province_name(id).as_str(),
+                    "development" => province.development.total().unwrap_or_default() as i64,
+                })
+            })
+            .collect::<Array<VarDictionary>>();
+        relation.set("can_fabricate_claim", !targets.is_empty() && available > 0);
+        relation.set("claim_targets", &targets);
+    }
+    relation
+}
+
+pub(super) fn province_projects(
+    info: &mut VarDictionary,
+    opening: &OpeningWorld,
+    id: u32,
+    player: Option<&str>,
+    date: GameDate,
+) {
+    let world = opening.state();
+    let Some(province) = world.province(id) else {
+        return;
+    };
+    let owner = world.province_owner(id);
+    info.set(
+        "is_core",
+        owner.is_some_and(|owner| province.cores.contains(owner.tag())),
+    );
+    if let Some(military) = owner.and_then(|owner| owner.military.as_ref()) {
+        info.set("owner_military_level", i64::from(military.level));
+    }
+    if let Some(construction) = &province.construction {
+        info.set("construction", construction.building.as_str());
+    }
+    if let Some(tolerance) = world.province_tolerance(id) {
+        info.set("tolerance", i64::from(tolerance));
+    }
+    let subject = CommandSubject::Province(id, None);
+    let conversion = province.conversion.as_ref();
+    let mut conversion_quote = None;
+    if let Some(tag) = player.filter(|tag| {
+        conversion.is_none()
+            && province.owner.as_deref() == Some(*tag)
+            && province.controller.as_deref() == Some(*tag)
+    }) {
+        match world.quote_conversion(tag, id, date) {
+            Ok(quote) => conversion_quote = Some(quote),
+            Err(error) => {
+                let message =
+                    player_command(opening, tag, &subject, &CommandError::Conversion(error));
+                info.set("conversion_error", message.as_str());
+            }
+        }
+    }
+    info.set("can_start_conversion", conversion_quote.is_some());
+    if let Some(project) = conversion.or(conversion_quote.as_ref()) {
+        crate::info::money(info, "conversion_price", Some(project.paid));
+        info.set("conversion_target", project.target.as_str());
+        info.set(
+            "conversion_days",
+            i64::from(project.task.progress(date).remaining_days),
+        );
+    }
+    if let Some(order) = conversion {
+        info.set(
+            "conversion_progress",
+            i64::from(order.task.progress(date).progress_permille),
+        );
+        info.set("conversion_paused", province.owner != province.controller);
+        info.set(
+            "can_cancel_conversion",
+            player == Some(order.country.as_str()),
+        );
+    }
+    if let Some(status) = world.culture_status(id) {
+        info.set("culture_tax_permille", status.tax_permille());
+        let description = (|| {
+            let owner = owner?;
+            let culture = opening.loaded_text(province.culture.as_deref()?)?;
+            let key = match status {
+                CultureStatus::Primary => "IS_PRIMARY_CULTURE_IN",
+                CultureStatus::Accepted => "IS_ACCEPTED_CULTURE_IN",
+                CultureStatus::OtherGroup => "IS_NOT_ACCEPTED_CULTURE_IN",
+                CultureStatus::SameGroup => {
+                    let primary = opening.loaded_text(owner.primary_culture.as_deref()?)?;
+                    return render(
+                        opening,
+                        "CULTURE_VIEW_IS_BROTHER_CULTURE",
+                        &[("$NAME|Y$", culture), ("$PRIMARY|Y$", primary)],
+                    );
+                }
+            };
+            render(
+                opening,
+                key,
+                &[
+                    ("$CULTURE|Y$", culture),
+                    ("$COUNTRY|Y$", opening.loaded_text(owner.tag())?),
+                ],
+            )
+        })();
+        if let Some(description) = description {
+            info.set("culture_status", plain(opening, &description).as_str());
+        }
+    }
+    let culture_order = province.culture_conversion.as_ref();
+    let mut culture_quote = None;
+    if let Some(tag) =
+        player.filter(|tag| culture_order.is_none() && province.owner.as_deref() == Some(*tag))
+    {
+        match world.quote_culture_conversion(tag, id, date) {
+            Ok(quote) => culture_quote = Some(quote),
+            Err(error) => {
+                let message = player_command(opening, tag, &subject, &CommandError::Culture(error));
+                info.set("culture_conversion_error", message.as_str());
+            }
+        }
+    }
+    info.set("can_start_culture_conversion", culture_quote.is_some());
+    if let Some(project) = culture_order.or(culture_quote.as_ref()) {
+        info.set("culture_conversion_target", project.target.as_str());
+        info.set(
+            "culture_conversion_days",
+            i64::from(project.task.progress(date).remaining_days),
+        );
+        info.set("culture_conversion_cost", i64::from(project.paid_dip));
+    }
+    if let Some(order) = culture_order {
+        info.set(
+            "culture_conversion_progress",
+            i64::from(order.task.progress(date).progress_permille),
+        );
+        info.set(
+            "culture_conversion_paused",
+            province.owner != province.controller,
+        );
+        info.set(
+            "can_cancel_culture_conversion",
+            player == Some(order.country.as_str()),
+        );
+    }
+}
+
+pub(super) fn topbar(
+    opening: &OpeningWorld,
+    tag: &str,
+    date: GameDate,
+    budget: &MonthlyBudget,
+) -> VarDictionary {
+    let world = opening.state();
+    let Some(country) = world.country(tag) else {
+        return VarDictionary::new();
+    };
+    let mut summary = crate::economy::country_politics_info(world, tag, date);
+    summary.extend_dictionary(&crate::manpower::info(opening, tag), true);
+    summary.set("tag", tag);
+    summary.set("date", date.to_string().as_str());
+    crate::info::money(&mut summary, "treasury", Some(country.finances.treasury()));
+    crate::info::money(&mut summary, "monthly_tax", Some(budget.tax));
+    crate::info::money(
+        &mut summary,
+        "army_maintenance",
+        Some(budget.army_maintenance + budget.army_reinforcement),
+    );
+    crate::info::signed_money(&mut summary, "monthly_balance", budget.balance());
+    summary.set("balance_negative", budget.balance() < Money::ZERO);
+    summary.set("loans_count", country.finances.loans().len() as i64);
+    if let Some(total) = world.merchant_capacity(tag).filter(|&total| total > 0) {
+        summary.set(
+            "merchants",
+            format!(
+                "{}/{}",
+                total.saturating_sub(country.merchants.len()),
+                total
+            )
+            .as_str(),
+        );
+    }
+    let pool = world.diplomacy().diplomat_pool(tag);
+    let available = pool
+        .tasks()
+        .iter()
+        .filter(|task| {
+            matches!(task, DiplomatTask::Idle)
+                || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
+        })
+        .count();
+    summary.set("diplomats_available", available as i64);
+    summary.set("diplomats_total", pool.tasks().len() as i64);
+    summary
+}
+pub(super) fn technology(world: &World, country: &Country, date: GameDate) -> Array<VarDictionary> {
+    TECHNOLOGY_BRANCHES
+        .into_iter()
+        .map(|branch| {
+            let tag = country.tag();
+            let mut row = vdict! { "branch" => branch.id() };
+            if let Some(level) = country.technology_level(branch) {
+                row.set("current_level", i64::from(level));
+            }
+            match world.quote_technology(tag, branch, date) {
+                Ok(quote) => {
+                    row.set("next_level", i64::from(quote.next_level));
+                    row.set("historical_year", i64::from(quote.historical_year));
+                    row.set("base_cost", i64::from(quote.base_cost));
+                    row.set("ahead_years", i64::from(quote.ahead_years));
+                    row.set("ahead_cost", i64::from(quote.ahead_cost));
+                    row.set("time_cost", i64::from(quote.time_cost));
+                    row.set("cost", i64::from(quote.cost));
+                    row.set("available", i64::from(quote.available));
+                    row.set("shortfall", i64::from(quote.shortfall()));
+                }
+                Err(error) => row.set("error", error.error_code()),
+            }
+            if branch == MonarchPowerKind::Adm
+                && let Some(slots) = world.idea_group_slots(tag)
+            {
+                row.set("idea_slots", i64::from(slots));
+            }
+            row
+        })
+        .collect()
+}
+
+fn idea_effects(effects: &[IdeaEffect]) -> Array<VarDictionary> {
+    effects
+        .iter()
+        .map(|effect| vdict! { "key" => effect.script_key.as_str(), "permille" => effect.permille })
+        .collect()
+}
+
+fn idea(idea: &Idea) -> VarDictionary {
+    vdict! {
+        "id" => idea.id.as_str(),
+        "icon" => idea.icon.as_str(),
+        "effects" => &idea_effects(&idea.effects),
+    }
+}
+
+pub(super) fn ideas(world: &World, country: &Country) -> VarDictionary {
+    let tag = country.tag();
+    let rules = world.idea_rules();
+    let group_row = |id: &str, group: &IdeaGroup, purchased: usize| {
+        let quote = group
+            .ideas
+            .get(purchased)
+            .and_then(|next| world.quote_idea(tag, id, &next.id).ok());
+        let mut row = vdict! {
+            "id" => id,
+            "branch" => group.branch.id(),
+            "purchased" => purchased as i64,
+            "cost" => quote.as_ref().map_or(rules.cost, |quote| quote.cost),
+            "ideas" => &group.ideas.iter().map(idea).collect::<Array<VarDictionary>>(),
+            "bonus" => &idea_effects(&group.bonus.effects),
+        };
+        row.set(
+            "available",
+            &quote.map_or_else(Variant::nil, |quote| quote.available.to_variant()),
+        );
+        row
+    };
+    let selected = country
+        .idea_groups()
+        .iter()
+        .filter_map(|slot| {
+            Some(group_row(
+                &slot.group,
+                rules.groups.get(&slot.group)?,
+                slot.purchased,
+            ))
+        })
+        .collect::<Array<VarDictionary>>();
+    let candidates = rules
+        .groups
+        .iter()
+        .filter(|(id, _)| world.quote_idea_group(tag, id).is_ok())
+        .map(|(id, group)| group_row(id, group, 0))
+        .collect::<Array<VarDictionary>>();
+    let mut panel = vdict! {
+        "slots" => world.idea_group_slots(tag).unwrap_or_default(),
+        "used" => country.idea_groups().len() as i64,
+        "selected" => &selected,
+        "candidates" => &candidates,
+    };
+    if let Some(national) = rules.national.get(tag)
+        && let Some((unlocked, ambition)) = world.national_idea_progress(tag)
+    {
+        panel.set("national", national.id.as_str());
+        panel.set("unlocked", unlocked as i64);
+        panel.set(
+            "purchased",
+            country
+                .idea_groups()
+                .iter()
+                .map(|slot| slot.purchased as i64)
+                .sum::<i64>(),
+        );
+        panel.set("ambition_active", ambition);
+        panel.set("ambition", &idea_effects(&national.ambition.effects));
+        panel.set("traditions", &idea_effects(&national.traditions));
+        panel.set(
+            "national_ideas",
+            &national
+                .ideas
+                .iter()
+                .map(idea)
+                .collect::<Array<VarDictionary>>(),
+        );
+    }
+    panel
+}
+
+pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 10] = [
+    (
+        "can_offer_alliance",
+        "offer_alliance_code",
+        DiplomaticAction::OfferAlliance,
+    ),
+    (
+        "can_break_alliance",
+        "break_alliance_code",
+        DiplomaticAction::BreakAlliance,
+    ),
+    (
+        "can_send_improve_relations",
+        "send_improve_relations_code",
+        DiplomaticAction::SendImproveRelations,
+    ),
+    (
+        "can_recall_diplomat",
+        "recall_diplomat_code",
+        DiplomaticAction::RecallDiplomat,
+    ),
+    (
+        "can_request_military_access",
+        "request_military_access_code",
+        DiplomaticAction::RequestMilitaryAccess,
+    ),
+    (
+        "can_cancel_military_access",
+        "cancel_military_access_code",
+        DiplomaticAction::CancelMilitaryAccess,
+    ),
+    (
+        "can_demand_vassalization",
+        "demand_vassalization_code",
+        DiplomaticAction::DemandVassalization,
+    ),
+    (
+        "can_release_subject",
+        "release_subject_code",
+        DiplomaticAction::ReleaseSubject,
+    ),
+    (
+        "can_send_insult",
+        "send_insult_code",
+        DiplomaticAction::SendInsult,
+    ),
+    (
+        "can_send_scornful_insult",
+        "send_scornful_insult_code",
+        DiplomaticAction::SendScornfulInsult,
+    ),
+];

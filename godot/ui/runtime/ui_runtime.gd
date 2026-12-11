@@ -31,14 +31,11 @@ var _layout_resolution := Vector2.ZERO
 var layout_resolution: Vector2:
 	get: return _layout_resolution
 var _dynamic_overlays: Dictionary = {}
-var _context: UiDataContext
-var _bindings: UiBindingEngine
+var _refresh_ids: Array[int] = []
 
 func _init() -> void:
 	diagnostics = DIAGNOSTICS_SCRIPT.new()
-	visibility_changed.connect(_sync_context_visibility)
-	tree_entered.connect(_sync_context_visibility)
-	tree_exited.connect(_release_context)
+	tree_exited.connect(_release_refresh)
 
 func _ready() -> void:
 	get_viewport().size_changed.connect(_on_viewport_resized)
@@ -46,42 +43,33 @@ func _ready() -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
-		_release_context()
 		if view != null:
 			view.release_templates()
 		for id: int in _placements.keys():
 			_clear_placement(id, true)
 
-func attach_context(ctx: UiDataContext) -> void:
-	if _context != ctx:
-		_release_context()
-		_context = ctx
-	_sync_context_visibility()
+func watch_refresh(owner: Node, visibility_anchor: Control, matches: Callable,
+		refresh: Callable, throttle_ms := 0, require_owner_visible := true) -> int:
+	var anchors: Array[Control] = [visibility_anchor]
+	if require_owner_visible and owner is Control and owner != visibility_anchor:
+		anchors.append(owner)
+	var id := GameSession.ui_refresh.register(owner, anchors, matches, refresh, throttle_ms)
+	_refresh_ids.append(id)
+	return id
 
-func bind_sheet(sheet: Dictionary, ctx: UiDataContext, dispatch: Callable = Callable(),
-		feedback: UiFeedbackBus = null) -> UiBindingEngine:
-	attach_context(ctx)
-	_release_bindings()
-	if view == null:
-		view = VIEW_SCRIPT.new(self, diagnostics, self)
-	_bindings = UiBindingEngine.new()
-	_bindings.bind_sheet(view, sheet, ctx, dispatch, feedback)
-	return _bindings
+func describe_refresh() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for id: int in _refresh_ids:
+		var entry := GameSession.ui_refresh.describe(id)
+		if not entry.is_empty():
+			result.append(entry)
+	return result
 
-func _sync_context_visibility() -> void:
-	if _context != null:
-		_context.set_active(is_visible_in_tree())
-
-func _release_bindings() -> void:
-	if _bindings != null:
-		_bindings.unbind()
-		_bindings = null
-
-func _release_context() -> void:
-	_release_bindings()
-	if _context != null:
-		_context.dispose()
-		_context = null
+func _release_refresh() -> void:
+	if is_instance_valid(GameSession.ui_refresh):
+		for id: int in _refresh_ids:
+			GameSession.ui_refresh.remove(id)
+	_refresh_ids.clear()
 
 func open(directory: String, relative: String, backend: AugustusAssetBridge, shared_cache: UiFontCache = null,
 		branch_name := "") -> bool:
@@ -117,7 +105,7 @@ func open_spec(spec_doc: Dictionary, shared_cache: UiFontCache = null, branch_na
 	return true
 
 func _mount_document(document: Dictionary, cache: UiFontCache, source_roots: Array = []) -> void:
-	_release_bindings()
+	_release_refresh()
 	if view != null:
 		view.release_templates()
 	for id: int in _placements.keys():
@@ -446,6 +434,9 @@ func _sync_display_placement(id: int) -> void:
 	if placement.is_empty() or not is_instance_valid(placement.wrapper):
 		return
 	var wrapper: Node2D = placement.wrapper
+	if not placement.logical.is_visible_in_tree():
+		wrapper.hide()
+		return
 	var transform_in_host: Variant = DISPLAY_HOST.relative_transform(placement.logical, placement.host)
 	wrapper.visible = transform_in_host != null
 	if transform_in_host != null and wrapper.transform != transform_in_host:

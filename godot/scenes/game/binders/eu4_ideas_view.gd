@@ -22,7 +22,7 @@ const POWER_SPRITES := {"adm": "GFX_icon_powers_administrative",
 
 var view: UiView
 var _runtime: UiRuntime
-var _context: UiDataContext
+var _epoch := -1
 var _flags: UiFlagCache
 var _source: Dictionary
 var _directory: String
@@ -47,11 +47,21 @@ func setup(directory: String, shell_origin: Vector2, source: Dictionary = {}) ->
 			_source = loaded.document
 	_runtime = UiRuntime.new()
 	add_child(_runtime)
-	_context = GameSession.ui_root_context.create_child("ideas")
-	_runtime.attach_context(_context)
-	_context.watch("ideas", _present)
-	_context.subscribe("ideas", "player")
-	_present(_context.resolve("ideas"))
+	GameSession.ui_refresh.register(self, [self], _matches_commit, _refresh)
+
+
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+
+
+func _refresh(change: Dictionary) -> void:
+	var epoch := int(change.epoch) if change.has("epoch") else int(GameSession.session.get_ui_read_version().epoch)
+	if epoch != _epoch:
+		_choosing = false
+		_pending = false
+		_receipt.clear()
+		_epoch = epoch
+	_present(GameSession.session.get_ideas_panel())
 
 
 func motion_definition() -> Control:
@@ -403,7 +413,10 @@ func _dispatch(command: String, args: Dictionary) -> void:
 	if _pending:
 		return
 	_pending = true
+	var epoch := _epoch
 	var result := await GameSession.dispatch_command(command, args)
+	if epoch != int(GameSession.session.get_ui_read_version().epoch):
+		return
 	_pending = false
 	_receipt = result
 	if result.ok:

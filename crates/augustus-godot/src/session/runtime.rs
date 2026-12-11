@@ -53,6 +53,7 @@ pub(super) struct State {
     host: Host,
     events: EventSink,
     debug_cursor: u64,
+    pub(super) manual_step: bool,
 }
 
 impl State {
@@ -78,6 +79,7 @@ impl State {
             host,
             events: EventSink::for_commit(),
             debug_cursor,
+            manual_step: false,
         })
     }
 
@@ -266,6 +268,9 @@ impl State {
             dirty,
             control_changed,
             player_changed,
+            date_changed: false,
+            clock_changed: false,
+            manual_step: std::mem::take(&mut self.manual_step),
             events,
         }
     }
@@ -282,6 +287,9 @@ pub(super) struct Update {
     pub dirty: WorldChangeLog,
     pub control_changed: bool,
     pub player_changed: bool,
+    pub date_changed: bool,
+    pub clock_changed: bool,
+    pub manual_step: bool,
     events: Vec<(GameDate, EventKind)>,
 }
 
@@ -317,6 +325,9 @@ impl Published {
             }
             next.control_changed |= previous.control_changed;
             next.player_changed |= previous.player_changed;
+            next.date_changed |= previous.date_changed;
+            next.clock_changed |= previous.clock_changed;
+            next.manual_step |= previous.manual_step;
             let mut dirty = previous.dirty;
             merge_dirty(&mut dirty, next.dirty);
             next.dirty = dirty;
@@ -474,6 +485,11 @@ fn run(mut state: State, receiver: Receiver<Work>, output: &Mutex<Published>, st
         }
         accounted_through = accounted_through.max(at);
         let player = state.player.clone();
+        let read_clock = |state: &State| {
+            let clock = state.simulation.clock();
+            (clock.date(), clock.is_paused(), clock.speed())
+        };
+        let before = read_clock(&state);
         let complete = if let Some(work) = request {
             let clock_mode = |state: &State| {
                 let clock = state.simulation.clock();
@@ -491,7 +507,10 @@ fn run(mut state: State, receiver: Receiver<Work>, output: &Mutex<Published>, st
             }
             None
         };
-        let update = state.commit(player, accounted_through);
+        let after = read_clock(&state);
+        let mut update = state.commit(player, accounted_through);
+        update.date_changed = before.0 != after.0;
+        update.clock_changed = before != after;
         let retired = {
             let mut output = output.lock().unwrap();
             let retired = output.commit(update);

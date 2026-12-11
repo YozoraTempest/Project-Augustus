@@ -97,6 +97,13 @@ func alias_control(name: String, names: Array[String]) -> void:
 func alias_template(name: String, template: Control) -> void:
 	_templates[name] = template
 
+## Diagnostic metadata only. Presenters still own all reads and writes.
+func note_read_source(query: String, slots: Array[String]) -> void:
+	for slot: String in slots:
+		var control := get_control(slot)
+		if control != null:
+			control.set_meta("ui_read_sources", {"query": query})
+
 func get_control(name: String) -> Control:
 	name = _aliases.get(name, name)
 	if name.is_empty() or not is_instance_valid(root):
@@ -551,8 +558,8 @@ func mount_template(template_name: String, slot_name: String, within: Control = 
 
 ## 挂载按列表宽度裁剪的原版行；行的声明高度仍参与正常排布。
 func mount_clipped_list_template(template_name: String, slot_name: String, within: Control = null,
-		source: UiRuntime = null) -> Control:
-	var row := mount_template(template_name, slot_name, within, source)
+		source: UiRuntime = null, physical_host: Control = null) -> Control:
+	var row := mount_template(template_name, slot_name, within, source, physical_host)
 	if row != null:
 		UiRuntime.placement_owner(row).clip_template_list_cross_axis(row)
 	return row

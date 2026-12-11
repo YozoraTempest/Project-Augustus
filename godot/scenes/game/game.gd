@@ -55,13 +55,15 @@ var _menu_was_paused := false
 var _message_settings_from_menu := false
 var _world_commits: Array[Dictionary] = []
 var _selected_province_data := {}
+var _selected_province_version: Array = []
 var _show_province_during_siege := false
 var _recruiting_province := 0
 var _shipyard_province := 0
+var _province_refresh_id := 0
 var _shipyard: Control
 var _fleet_view: Control
 var _land_combat: LandCombat
-var _peace_pending: Dictionary[int, bool] = {}
+var _peace_pending: Dictionary = {}
 
 
 ## 用已绘制的选国地图替换场景占位节点；存档载入仍使用场景自带地图。
@@ -190,6 +192,8 @@ func _ready() -> void:
 	province_view.province_requested.connect(map_view.select_province)
 	province_view.owner_requested.connect(_open_diplomacy)
 	province_view.area_highlight_changed.connect(map_view.set_area_highlight)
+	_province_refresh_id = province_view.watch_selection(self, _matches_province_commit, _refresh_selected_province)
+	_sync_province_refresh()
 	var controls := %MapControls
 	if staged:
 		await get_tree().process_frame
@@ -335,6 +339,7 @@ func _set_shipyard(province_id: int) -> void:
 		province_view.close_building_picker()
 		_set_recruitment(0)
 	_shipyard.present(province_id)
+	_sync_province_refresh()
 
 
 func _set_recruitment(province_id: int) -> void:
@@ -343,6 +348,7 @@ func _set_recruitment(province_id: int) -> void:
 	if province_id > 0:
 		province_view.close_building_picker()
 	_recruit.present(province_id)
+	_sync_province_refresh()
 
 
 func _input(event: InputEvent) -> void:
@@ -631,7 +637,6 @@ func _flush_world_refresh() -> void:
 		_war_overview.refresh(reset)
 	var had_army := map_view.selected_army > 0
 	var id := map_view.selected_province
-	var previous_sight := map_view.province_visibility(id)
 	map_view.refresh_armies(armies_changed)
 	if reset or date_changed or armies_changed:
 		map_view.refresh_fleets()
@@ -644,13 +649,39 @@ func _flush_world_refresh() -> void:
 	if sight == 0:
 		map_view.clear_selection()
 		return
-	var date_stamp := GameSession.date_stamp(str(GameSession.get_clock_state().date)) if date_changed else 0
-	var player := GameSession.get_player_country()
-	var siege_changed := _selected_province_data.has("siege_panel") and (date_changed or armies_changed)
-	if siege_changed or sight != previous_sight or HudChanges.autonomy_expires(_selected_province_data, date_stamp) or commits.any(
-			func(change: Dictionary) -> bool: return HudChanges.affects_province(change, _selected_province_data, player)):
-		_refresh_province(id, reset)
-	province_view.refresh_related(commits, date_stamp, player, reset)
+
+
+func _matches_province_commit(change: Dictionary) -> bool:
+	return map_view.selected_province > 0 and (change.get("date_changed", false) \
+		or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0)
+
+
+func _siege_open() -> bool:
+	return _siege.available and UiRuntime.is_window_shown(_siege.focus)
+
+
+func _sync_province_refresh() -> void:
+	var id := map_view.selected_province
+	GameSession.ui_refresh.set_active(_province_refresh_id, id > 0 and (
+		province_view.is_panel_open() or _siege_open() or id == _shipyard_province or id == _recruiting_province))
+
+
+func _refresh_selected_province(change: Dictionary) -> void:
+	# A controller callback can run before the deferred map update.
+	_flush_world_refresh()
+	var id := map_view.selected_province
+	if id <= 0 or _shipyard == null:
+		return
+	if map_view.province_visibility(id) == 0:
+		map_view.clear_selection()
+		return
+	var reset: bool = change.get("reset", false)
+	_refresh_province(id, reset, province_view.is_panel_open() or _siege_open())
+	if change.is_empty():
+		return
+	var commits: Array[Dictionary] = [change]
+	var date_stamp := GameSession.date_stamp(str(change.get("date", ""))) if change.get("date_changed", false) else 0
+	province_view.refresh_related(commits, date_stamp, GameSession.get_player_country(), reset)
 
 
 func _refresh_selection() -> void:
@@ -682,16 +713,21 @@ func _show_sieged_province() -> void:
 	_refresh_province(map_view.selected_province)
 
 
-func _refresh_province(id: int, reset := false) -> void:
-	_selected_province_data = backend.get_province_info(id) if id > 0 else {}
+func _refresh_province(id: int, reset := false, show_panel := true) -> void:
+	var version: Dictionary = backend.get_ui_read_version()
+	var key := [version.epoch, version.revision, id]
+	if key != _selected_province_version:
+		_selected_province_version = key
+		_selected_province_data = backend.get_province_info(id) if id > 0 else {}
 	var province := _selected_province_data
 	if not province.has("siege_panel"):
 		_show_province_during_siege = false
-	elif _siege.available and not _show_province_during_siege:
+	elif show_panel and _siege.available and not _show_province_during_siege:
 		_set_recruitment(0)
 		province_view.set_panel_open(false)
 		province_view.hide()
 		_siege.present(province)
+		_sync_province_refresh()
 		return
 	_siege.dismiss()
 	if id == 0:
@@ -701,9 +737,11 @@ func _refresh_province(id: int, reset := false) -> void:
 		_set_shipyard(0)
 	if _recruiting_province > 0 and (owner != GameSession.get_player_country() or province.get("controller") != owner):
 		_set_recruitment(0)
-	province_view.show_info(province, backend.get_province_owner_military_level(id) if owner != null else null, reset)
-	if id > 0:
+	if show_panel or id == 0:
+		province_view.show_info(province, province.get("owner_military_level"), reset)
+	if show_panel and id > 0:
 		province_view.set_panel_open(true)
+	_sync_province_refresh()
 
 
 func _retreat_army(army_id: int) -> void:
@@ -756,11 +794,12 @@ func _open_war_dialog(tag: String) -> void:
 func _open_peace_dialog(tag: String, war_id := 0) -> void:
 	if peace_dialog.visible:
 		return
+	var epoch: int = backend.get_ui_read_version().epoch
 	# 外交入口不带战争编号；只在已有在途提案时解析，防止重开同一场。
 	if war_id == 0 and not _peace_pending.is_empty():
 		var negotiations: Dictionary = backend.get_peace_view(tag, 0, false)
 		war_id = int(negotiations.get("war_id", 0))
-	if _peace_pending.has(war_id):
+	if _peace_pending.has([epoch, war_id]):
 		return
 	var error: String = peace_dialog.open_for_country(backend, tag, war_id)
 	if not error.is_empty():
@@ -775,10 +814,12 @@ func _open_peace_dialog(tag: String, war_id := 0) -> void:
 
 func _make_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int, war_id: int,
 		offer: bool, annul_alliances: PackedStringArray, return_cores: Dictionary) -> void:
-	_peace_pending[war_id] = true
+	var epoch: int = backend.get_ui_read_version().epoch
+	var key := [epoch, war_id]
+	_peace_pending[key] = true
 	var error := await GameSession.make_peace(tag, provinces, ducats_loans, war_id, offer, annul_alliances, return_cores)
-	_peace_pending.erase(war_id)
-	if not error.is_empty():
+	_peace_pending.erase(key)
+	if epoch == int(backend.get_ui_read_version().epoch) and not error.is_empty():
 		_show_notice("PEACETITLE", error)
 
 

@@ -157,8 +157,9 @@ static func prepare_loan_row(row: Control) -> void:
 static func present_loan(view: UiView, row: Control, loan: Dictionary) -> void:
 	view.set_text_in_any(row, ["loan_lender"], _template("CV_ECONOMY_LOAN_LENDER", "$LENDER|Y$", "§Y%s§!" % _text("BANK")))
 	var amount := _template("CV_ECONOMY_LOAN_AMOUNT_INTEREST", "$AMOUNT$", str(loan.principal))
-	view.set_text_in_any(row, ["loan_amount_interest", "principal"], amount.replace("$INTEREST$", str(loan.interest_percent)))
-	view.set_text_in_any(row, ["loan_expire", "due_date"], _template("CV_ECONOMY_LOAN_EXPIRE", "$DATE$", loan.due_on))
+	var interest := str(loan.interest_rate_text).trim_suffix("%")
+	view.set_text_in_any(row, ["loan_amount_interest", "principal"], amount.replace("$INTEREST$", interest))
+	view.set_text_in_any(row, ["loan_expire", "due_date"], _template("CV_ECONOMY_LOAN_EXPIRE", "$DATE$", loan.due_date))
 	var pay := view.get_control_in_any(row, ["pay_button", "repay"])
 	if pay != null:
 		var tooltip := GameSession.assets.localisation_source("CV_ECONOMY_LOAN_REPAY_DESC") if loan.can_repay else \
