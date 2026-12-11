@@ -240,7 +240,6 @@ impl World {
             if let Some(project) = &province.culture_conversion
                 && (!self.is_active_land(*id)
                     || province.owner.as_deref() != Some(&project.country)
-                    || !province.cores.contains(&project.country)
                     || !self.culture_groups.contains_key(&project.target)
                     || province.culture.as_deref() == Some(&project.target)
                     || project.task.started_on > date

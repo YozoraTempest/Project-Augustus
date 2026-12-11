@@ -401,6 +401,78 @@ mod tests {
     }
 
     #[test]
+    fn v4_conversion_continues_after_debug_core_removal() {
+        use crate::debug::{DebugContext, execute_debug, parse_console_line};
+        use crate::{SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope};
+
+        let (mut world, date) = fixture();
+        let content = world.clone();
+        let mut sim = Simulation::new(date);
+        let mut player = Some("AAA".to_owned());
+        let mut debug_tainted = false;
+        world
+            .execute(
+                Command::StartCultureConversion {
+                    country: "AAA".into(),
+                    province: 4,
+                },
+                date,
+            )
+            .unwrap();
+        let order = world
+            .province(4)
+            .unwrap()
+            .culture_conversion
+            .clone()
+            .unwrap();
+        sim.advance_days(&mut world, 30, player.as_deref());
+        let mut context =
+            DebugContext::when_enabled(true, &mut world, &mut sim, &mut player, &mut debug_tainted)
+                .unwrap();
+        execute_debug(&mut context, parse_console_line("rm_core 4 AAA").unwrap()).unwrap();
+        assert!(debug_tainted);
+        assert!(!world.province(4).unwrap().cores.contains("AAA"));
+        assert_eq!(
+            world.province(4).unwrap().culture_conversion,
+            Some(order.clone())
+        );
+
+        let envelope = SaveEnvelope {
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "synthetic".into(),
+            content_root: String::new(),
+            opening_date: date,
+            debug_tainted,
+            game: SavedGame::capture(&world, &sim, "AAA"),
+        };
+        let bytes = SaveCodec::encode_json(&envelope).unwrap();
+        let mut restored = SaveCodec::decode_json(&bytes)
+            .unwrap()
+            .game
+            .restore(&content)
+            .unwrap();
+        let remaining = order.task.progress(sim.clock().date()).remaining_days;
+        sim.advance_days(&mut world, remaining, player.as_deref());
+        restored
+            .simulation
+            .advance_days(&mut restored.world, remaining, player.as_deref());
+
+        let province = world.province(4).unwrap();
+        assert!(!province.cores.contains("AAA"));
+        assert_eq!(province.culture.as_deref(), Some("primary"));
+        assert!(province.culture_conversion.is_none());
+        assert_eq!(
+            serde_json::to_vec(&SavedGame::capture(&world, &sim, "AAA")).unwrap(),
+            serde_json::to_vec(&SavedGame::capture(
+                &restored.world,
+                &restored.simulation,
+                "AAA"
+            ))
+            .unwrap(),
+        );
+    }
+
+    #[test]
     fn ordinary_ai_starts_and_restores_conversion() {
         let (mut world, date) = fixture();
         let content = world.clone();
