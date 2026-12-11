@@ -111,6 +111,21 @@ def binder_violations(text: str) -> list[tuple[int, int]]:
 
 
 GD_FUNCTION_RE = re.compile(r"\bfunc(?:\s+\w+)?\s*\(")
+GD_IMMEDIATE_CALL_RE = re.compile(r"(?:\)\s*)+\.\s*callv?\s*\(")
+GD_GROUPED_LAMBDA_RE = re.compile(r"(?<![\w)\]])\(\s*func\s*\(")
+
+
+def immediately_called_lambda(statement: str, start: int, end: int) -> bool:
+    call = GD_IMMEDIATE_CALL_RE.match(statement, end)
+    if call is None:
+        return False
+    prefix = statement[:start].rstrip()
+    for _ in range(call[0].split(".", 1)[0].count(")")):
+        if not prefix.endswith("("):
+            return False
+        prefix = prefix[:-1].rstrip()
+    # An argument to connect(...), for example, is not a grouped callable.
+    return not prefix or not re.search(r"[\w)\]]$", prefix) or re.search(r"\breturn$", prefix) is not None
 
 
 def mask_lambda_bodies(statement: str) -> tuple[str, bool]:
@@ -141,8 +156,12 @@ def mask_lambda_bodies(statement: str) -> tuple[str, bool]:
             elif char in ")]}":
                 depth -= 1
         block |= not statement[start:].strip()
-        statement = statement[:start] + mask(statement[start:end]) + statement[end:]
-        offset = end
+        if immediately_called_lambda(statement, function.start(), end):
+            # Nested callbacks can still be deferred inside an immediate body.
+            offset = start
+        else:
+            statement = statement[:start] + mask(statement[start:end]) + statement[end:]
+            offset = end
     return statement, block
 
 
@@ -157,12 +176,16 @@ def gd_statements(code: str) -> Iterable[tuple[int, int, str]]:
         if not statement:
             continue
         indent = len(line[:len(line) - len(statement)].expandtabs(8))
+        for_header = re.match(r"for\s", statement) is not None
         while index < len(lines):
             depth = sum(statement.count(char) for char in "([{") - sum(statement.count(char) for char in ")]}")
             continued = statement.rstrip().endswith(chr(92))
-            if not continued and (depth <= 0 or mask_lambda_bodies(statement)[1]):
+            # The indented body does not end an outer for header or a
+            # grouped expression that may be invoked when it closes.
+            statement_owns_body = for_header or GD_GROUPED_LAMBDA_RE.search(statement) is not None
+            if not continued and (depth <= 0 or (not statement_owns_body and mask_lambda_bodies(statement)[1])):
                 break
-            statement = statement.rstrip().removesuffix(chr(92)) + "\n" + lines[index].strip()
+            statement = statement.rstrip(" \t").removesuffix(chr(92)) + "\n" + lines[index].strip()
             index += 1
         yield first + 1, indent, statement
 
