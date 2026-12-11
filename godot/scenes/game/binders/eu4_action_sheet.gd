@@ -194,10 +194,7 @@ func _bar(host: Control, path: String) -> TextureRect:
 
 
 func _draw_claims() -> void:
-	var host := view.get_control("provincelist").get_node("Items")
-	for old: Node in host.get_children():
-		host.remove_child(old)
-		old.queue_free()
+	var host := UiListController.replace_contents(view.get_control("provincelist").get_node("Items"))
 	for claim: Dictionary in _claims:
 		var row := runtime.instance_template(CLAIM_ROW, host)
 		row.custom_minimum_size.y = row.size.y

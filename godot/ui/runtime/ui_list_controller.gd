@@ -26,6 +26,32 @@ var _first_visible := 0
 var _overlap_spacing := 0
 var _list_spacing := 0
 
+## A replacement batch owns only generated rows. The authored host and its
+## siblings remain in place.
+static func replace_contents(host: BoxContainer) -> BoxContainer:
+	var previous := host.get_node_or_null("GeneratedRows")
+	if previous != null:
+		previous.free()
+	var rows: BoxContainer = VBoxContainer.new() if host.vertical else HBoxContainer.new()
+	rows.name = "GeneratedRows"
+	rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rows.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	rows.add_theme_constant_override("separation", host.get_theme_constant("separation"))
+	host.add_child(rows)
+	return rows
+
+## For keyed surfaces with custom placement wrappers and non-recyclable
+## callbacks, release the removed rows together. The caller retains live keys.
+static func retire_rows(rows: Array[Node]) -> void:
+	if rows.is_empty():
+		return
+	var retired := Node.new()
+	for row: Node in rows:
+		row.get_parent().remove_child(row)
+		retired.add_child(row)
+	retired.free()
+
 func _init(host: Container, list_mode: Mode = Mode.POOLED, row_template: Control = null,
 		cache: UiFontCache = null, diagnostics: UiDiagnostics = null, slot_name := "", runtime: UiRuntime = null) -> void:
 	_host = host

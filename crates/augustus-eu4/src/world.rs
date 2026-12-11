@@ -25,6 +25,7 @@ mod religions;
 mod technologies;
 mod terrain;
 mod trade;
+pub mod ui_budget;
 pub use province_chronicle::ProvinceChronicleEntry;
 pub use terrain::TerrainLayers;
 

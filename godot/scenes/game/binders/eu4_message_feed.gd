@@ -5,7 +5,6 @@ signal opened_changed(opened: bool)
 signal bottom_log_opened_changed(opened: bool)
 signal delivery_settings_requested
 
-const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
 const WindowMotion := preload("res://ui/runtime/ui_window_motion.gd")
 const GameCalendar := preload("res://scenes/map/map_season.gd")
 const CountryFilters := preload("res://scenes/game/binders/eu4_message_filters.gd")
@@ -39,7 +38,6 @@ var _delivery: Delivery
 var _popup_blocked: Callable
 var _flags: UiFlagCache
 var _flag_region := Rect2()
-var _tooltip: Tooltip
 var _directory := ""
 var _epoch := -1
 var _cursor := 0
@@ -105,9 +103,6 @@ func setup(directory: String, _map: ProvinceMapView, popup_blocked := Callable()
 	_update_dock()
 	_background.mouse_filter = MOUSE_FILTER_STOP
 	_prepare_template()
-	_tooltip = Tooltip.new()
-	add_child(_tooltip)
-	_tooltip.setup(_runtime, directory, _flags)
 	for index in FILTERS.size():
 		var filter := _view.get_control(FILTERS[index]) as Button
 		filter.tooltip_text = GameSession.assets.localise_eu4(FILTER_TOOLTIPS[index])
@@ -477,7 +472,7 @@ func _bind_message(row: Control, message: Dictionary) -> void:
 				art.region = _flag_region
 				art.filter_clip = true
 				flag.add_image(art)
-	_tooltip.bind_tip(button, "%s · %s\n%s" % [message.date, content.title, content.detail])
+	GameSession.ui_tooltip_manager.set_text_tooltip(button, "%s · %s\n%s" % [message.date, content.title, content.detail])
 
 
 func _open_announcement(message: Dictionary, content: Dictionary) -> void:
@@ -490,8 +485,7 @@ func close_announcement() -> bool:
 
 
 func _mark_announcement_read(seq: int) -> void:
-	if _tooltip != null:
-		_tooltip.hide()
+	GameSession.ui_tooltip_manager.end_hover_within(self)
 	for message: Dictionary in _messages:
 		if message.seq == seq:
 			message.read = true

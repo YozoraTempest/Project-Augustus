@@ -7,6 +7,8 @@ signal close_requested
 
 var _runtime: UiRuntime
 var _fallback_rows: VBoxContainer
+var _fallback_list: UiListController
+var _refresh_id := 0
 var _feedback: AcceptDialog
 var _popup: PopupMenu
 var _merchant_window: Control
@@ -30,9 +32,15 @@ func setup(directory: String, shell_origin: Variant = null, document: Dictionary
 		content.add_child(scroll)
 		_fallback_rows = VBoxContainer.new()
 		scroll.add_child(_fallback_rows)
+		var template := Button.new()
+		template.hide()
+		add_child(template)
+		_fallback_list = UiListController.new(_fallback_rows, UiListController.Mode.POOLED, template)
 		size = panel.get_combined_minimum_size()
-	visibility_changed.connect(_refresh)
-	GameSession.world_committed.connect(func(_change: Dictionary) -> void: _refresh())
+	_refresh_id = GameSession.ui_refresh.register(self, [self], _matches_commit, _refresh)
+
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
 
 func _open_original(directory: String, shell_origin: Variant, declared: Dictionary) -> bool:
 	if directory.is_empty() or GameSession.assets == null:
@@ -93,26 +101,23 @@ func _open_original(directory: String, shell_origin: Variant, declared: Dictiona
 func motion_definition() -> Control:
 	return _runtime.focus if _runtime != null else null
 
-func _refresh() -> void:
+func _refresh(_change: Dictionary) -> void:
 	if not is_visible_in_tree() or not GameSession.is_started():
 		return
-	var rows: Array = GameSession.session.get_trade_overview()
 	if _runtime != null:
 		var view := _runtime.view
-		var budget: Dictionary = GameSession.session.get_country_economy_info(GameSession.get_player_country())
+		var budget: Dictionary = GameSession.session.get_trade_panel()
 		for entry in [["trade_income_from_trade_value", "monthly_trade"], ["trade_efficiency_value", "trade_modifier_percent"]]:
 			if view.has_control(entry[0]):
 				view.set_text(entry[0], str(budget.get(entry[1], "")))
-		view.bind_keyed_list("tradenode_list", "trade_row", rows, "id", _bind_row)
+		view.bind_keyed_list("tradenode_list", "trade_row", budget.rows, "id", _bind_row)
 	elif _fallback_rows != null:
-		for child: Node in _fallback_rows.get_children():
-			_fallback_rows.remove_child(child)
-			child.queue_free()
-		for row: Dictionary in rows:
-			var button := Button.new()
-			button.text = "%s  %s  %s" % [_name(row.id), row.value, _mission_label(row.mission)]
-			_fallback_rows.add_child(button)
-			_bind_action(button, row)
+		var rows: Array = GameSession.session.get_trade_overview()
+		_fallback_list.bind_items(rows, "id", _bind_fallback_row)
+
+func _bind_fallback_row(button: Button, row: Dictionary, _new: bool) -> void:
+	button.text = "%s  %s  %s" % [_name(row.id), row.value, _mission_label(row.mission)]
+	_bind_action(button, row)
 
 func _name(id: String) -> String:
 	return GameSession.assets.localise_eu4(id)
@@ -248,4 +253,4 @@ func _dispatch(node: String, action: String) -> void:
 	else:
 		if _merchant_window != null:
 			_merchant_window.hide()
-		_refresh()
+		GameSession.ui_refresh.request(_refresh_id)

@@ -150,8 +150,7 @@ func _present_modifiers(modifiers: Array) -> void:
 	if _modifier_data == modifiers:
 		return
 	_modifier_data = modifiers
-	var box := view.get_control("modifiers") as HBoxContainer
-	for child in box.get_children(): child.free()
+	var box := UiListController.replace_contents(view.get_control("modifiers"))
 	for item: Dictionary in modifiers:
 		var sprite: String = item.get("sprite", "")
 		if sprite.is_empty(): continue
@@ -165,29 +164,29 @@ func _present_modifiers(modifiers: Array) -> void:
 func _present_native_rating(name: String, rating: Variant) -> void:
 	var count := int(rating) if rating != null else 0
 	var box := view.get_control(name + "_box") as HBoxContainer
-	if box.get_child_count() == count: return
-	for child in box.get_children(): child.free()
+	var rows := box.get_node_or_null("GeneratedRows") as BoxContainer
+	if rows != null and rows.get_child_count() == count: return
+	rows = UiListController.replace_contents(box)
 	if count <= 0: return
 	for index in count:
-		var entry := ui.instance_template(name + "_window", box)
+		var entry := ui.instance_template(name + "_window", rows)
 		if entry != null:
 			entry.custom_minimum_size = entry.size
-	_reflow_native_rating(box)
-	var reflow := _reflow_native_rating.bind(box)
-	if not box.resized.is_connected(reflow):
-		box.resized.connect(reflow)
+	_reflow_native_rating(rows, box)
+	var reflow := _reflow_native_rating.bind(rows, box)
+	rows.resized.connect(reflow)
 
 
-static func _reflow_native_rating(box: HBoxContainer) -> void:
-	var count := box.get_child_count()
+static func _reflow_native_rating(rows: BoxContainer, box: HBoxContainer) -> void:
+	var count := rows.get_child_count()
 	var separation: int = box.get_meta("spacing")
 	if count > 1:
 		var widths := 0.0
-		for item: Control in box.get_children():
+		for item: Control in rows.get_children():
 			widths += item.get_combined_minimum_size().x
 		separation = mini(separation, floori((float(box.get_meta("eu4_box").x) - widths) / (count - 1)))
-	if box.get_theme_constant("separation") != separation:
-		box.add_theme_constant_override("separation", separation)
+	if rows.get_theme_constant("separation") != separation:
+		rows.add_theme_constant_override("separation", separation)
 
 
 static func _add_icon(box: HBoxContainer, texture: Texture2D) -> TextureRect:

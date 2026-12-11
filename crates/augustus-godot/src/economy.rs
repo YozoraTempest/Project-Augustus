@@ -3,22 +3,33 @@
 //! 面向 Binder 的只读投影，金额、进度和操作状态均在 Rust 侧整理。
 
 use augustus_core::{
-    GameDate, MAX_AUTONOMY_MILLI, ModifierKey, Money, NON_CORE_AUTONOMY_MILLI, ProvinceKind, World,
+    GameDate, MAX_AUTONOMY_MILLI, ModifierKey, Money, MonthlyBudget, NON_CORE_AUTONOMY_MILLI,
+    ProvinceKind, World,
 };
 use godot::prelude::*;
 
 use crate::info::{money, number, signed_money, text};
 
 pub(crate) fn country_economy_info(world: &World, tag: &str, date: GameDate) -> VarDictionary {
+    world
+        .forecast_country_monthly_budget(tag, date)
+        .map_or_else(VarDictionary::new, |budget| {
+            country_economy_with_budget(world, tag, date, &budget)
+        })
+}
+
+pub(crate) fn country_economy_with_budget(
+    world: &World,
+    tag: &str,
+    date: GameDate,
+    budget: &MonthlyBudget,
+) -> VarDictionary {
     let mut info = VarDictionary::new();
     let Some(country) = world.country(tag) else {
         return info;
     };
     let finances = &country.finances;
     let treasury = finances.treasury();
-    let budget = world
-        .forecast_country_monthly_budget(tag, date)
-        .expect("known country");
     let max_loans = world.country_loan_limit(tag).expect("known country");
     let bankrupt = finances.bankrupt_until().is_some_and(|until| date < until);
     let rules = world.economy_rules();
@@ -74,6 +85,7 @@ pub(crate) fn country_economy_info(world: &World, tag: &str, date: GameDate) -> 
                 .is_some(),
     );
     let mut loans = Array::<VarDictionary>::new();
+    info.set("loans_count", finances.loans().len() as i64);
     for loan in finances.loans() {
         let mut row = VarDictionary::new();
         number(&mut row, "id", Some(loan.id.into()));
@@ -175,6 +187,13 @@ pub(crate) fn country_politics_info(world: &World, tag: &str, date: GameDate) ->
         "can_boost_stability",
         boost_cost.is_some_and(|cost| power.adm >= cost),
     );
+    if let Some((capacity, used)) = world.missionaries(tag) {
+        info.set("missionary_capacity", i64::from(capacity));
+        info.set("missionary_used", used as i64);
+    }
+    if let Some(unity) = world.religious_unity_permille(tag) {
+        info.set("religious_unity_permille", i64::from(unity));
+    }
     let overextension = world
         .country_overextension_permille(tag)
         .expect("known country");

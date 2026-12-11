@@ -18,68 +18,16 @@ var _colonial: ColonialWindow
 var _fallback_chronicle: Chronicle
 var _showing_colony := false
 
-const TOOLTIPS := {
-	"production": {"id": "province.production", "scope_path": "display.scope"},
-	"autonomy": {"id": "province.autonomy", "scope_path": "display.scope"},
-	"coring": {"id": "province.coring", "scope_path": "display.scope"},
-}
-const BINDINGS := {
-	"province_heading": {"text": "display.province_heading"},
-	"province_title": {"text": "province.core.name"},
-	"province_id": {"text": "display.province_id"},
-	"owner": {"text": "display.owner"},
-	"controller": {"text": "display.controller"},
-	"terrain": {"aliases": ["terrain_type"], "text": "display.terrain"},
-	"culture": {"text": "display.culture"},
-	"religion": {"text": "display.religion"},
-	"trade_good": {"text": "display.trade_good"},
-	"development": {"text": "display.development"},
-	"base_tax": {"text": "display.base_tax"},
-	"base_production": {"text": "display.base_production"},
-	"base_manpower": {"text": "display.base_manpower"},
-	"province_monthly_tax": {"text": "display.province_monthly_tax"},
-	"construction": {"text": "province.core.construction"},
-	"fortification": {"text": "display.fortification"},
-	"occupation": {"text": "details.occupation"},
-	"siege": {"text": "details.siege"},
-	"province_monthly_production": {"visible": "display.land", "tooltip_ref": TOOLTIPS.production,
-		"text": "display.province_monthly_production"},
-	"local_autonomy": {"aliases": ["local_autonomy_value"], "visible": "display.land",
-		"text": "display.autonomy", "tooltip_ref": TOOLTIPS.autonomy},
-	"fort_monthly_maintenance": {"visible": "display.land",
-		"text": "display.fort_monthly_maintenance"},
-	"coring_status": {"visible": "display.land", "text": "display.coring_status", "tooltip_ref": TOOLTIPS.coring},
-	"coring_progress": {"visible": "display.coring", "range_value": "province.politics.coring_progress_permille"},
-	"start_coring": {"aliases": ["add_core_button"], "visible": "display.show_start", "tooltip_ref": TOOLTIPS.coring},
-	"cancel_coring": {"visible": "display.show_cancel", "tooltip_ref": TOOLTIPS.coring},
-	"raise_autonomy": {"aliases": ["inc_autonomy_button"], "visible": "display.owned", "tooltip_ref": TOOLTIPS.autonomy},
-	"lower_autonomy": {"aliases": ["dec_autonomy_button"], "visible": "display.owned", "tooltip_ref": TOOLTIPS.autonomy},
-	"toggle_fort_mothball": {"aliases": ["fort_maintenance_checkbox"], "visible": "display.show_fort",
-		"button_text": "display.fort_action"},
-}
-const ACTIONS := {
-	"start_coring": {"aliases": ["add_core_button"], "trigger": "click", "command": "start_coring",
-		"args": {"province_id": "@province.core.id"}, "disabled": {"not": "province.politics.can_core"}, "feedback_channel": "province"},
-	"cancel_coring": {"trigger": "click", "command": "cancel_coring", "args": {"province_id": "@province.core.id"},
-		"disabled": {"not": "display.controlled"}, "feedback_channel": "province"},
-	"raise_autonomy": {"aliases": ["inc_autonomy_button"], "trigger": "click", "command": "change_autonomy",
-		"args": {"province_id": "@province.core.id", "action": "raise"},
-		"disabled": {"not": "province.politics.can_raise_autonomy"}, "feedback_channel": "province"},
-	"lower_autonomy": {"aliases": ["dec_autonomy_button"], "trigger": "click", "command": "change_autonomy",
-		"args": {"province_id": "@province.core.id", "action": "lower"},
-		"disabled": {"not": "province.politics.can_lower_autonomy"}, "feedback_channel": "province"},
-	"toggle_fort_mothball": {"aliases": ["fort_maintenance_checkbox"], "trigger": "click", "command": "set_fort_mothballed",
-		"args": {"province_id": "@province.core.id", "mothballed": "@display.mothball_target"},
-		"disabled": {"not": "display.can_toggle_fort"}, "feedback_channel": "province"},
-}
-
 var runtime: UiRuntime
 var view: UiView
 var _province_id := 0
-var _context: UiDataContext
-var _feedback_id: int
+var _province: Dictionary = {}
 var _panel_open := false
 var _clear_after_slide := false
+
+
+func watch_selection(host: Control, matches: Callable, refresh: Callable) -> void:
+	GameSession.ui_refresh.register(self, [host], matches, refresh)
 
 
 func setup(directory: String, document: Dictionary = {}) -> void:
@@ -87,8 +35,6 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 		return
 	runtime = UiRuntime.new()
 	add_child(runtime)
-	var bindings := BINDINGS
-	var actions := ACTIONS
 	_original = ProvinceWindow.new()
 	if _original.open(directory, runtime, document):
 		_original.connect_controls(close_requested.emit)
@@ -105,18 +51,6 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 		visibility_changed.connect(func() -> void:
 			if not is_visible_in_tree(): _original.close_state())
 		_original.chronicle.visibility_changed.connect(_fit_original)
-		bindings = {}
-		actions = {}
-		for name in ["start_coring", "raise_autonomy", "lower_autonomy", "toggle_fort_mothball", "cancel_coring"]:
-			actions[name] = ACTIONS[name].duplicate(true)
-			bindings[name] = BINDINGS[name].duplicate(true)
-			if name == "toggle_fort_mothball":
-				bindings[name].erase("button_text")
-			elif name == "cancel_coring":
-				bindings[name]["aliases"] = ["mutually_cancel"]
-				actions[name]["aliases"] = ["mutually_cancel"]
-		bindings["local_autonomy_value"] = {"text": "display.autonomy_number", "tooltip_ref": TOOLTIPS.autonomy}
-		bindings["production_value"] = {"tooltip_ref": TOOLTIPS.production}
 		resized.connect(_fit_original)
 		get_viewport().size_changed.connect(_fit_original)
 		AppSettings.gui_scale_changed.connect(_fit_original)
@@ -127,10 +61,6 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 				runtime.view.set_visible(name, false)
 	else:
 		_open_fallback()
-		bindings = {}
-		for name: String in BINDINGS:
-			if runtime.view.has_control(name):
-				bindings[name] = BINDINGS[name]
 	view = runtime.view
 	var conversion := view.get_control_any(["religion_button", "conversion_button"]) as BaseButton
 	if conversion != null:
@@ -145,20 +75,12 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 		progress.focus_mode = Control.FOCUS_NONE
 		if progress is Slider:
 			progress.editable = false
-	_context = GameSession.ui_root_context.create_child("province_view")
-	runtime.attach_context(_context)
-	for slice in ["province.core", "province.politics"]:
-		_context.subscribe(slice, "province:%d" % _province_id)
-		_context.watch(slice, _update_display)
-	_context.subscribe("clock", "root")
-	_context.watch("clock.player_tag", _update_display)
-	_update_display(null)
-	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": actions}, _context, _dispatch)
-	_feedback_id = GameSession.ui_feedback_bus.register_consumer("province", _show_error)
-
-
-func _exit_tree() -> void:
-	GameSession.ui_feedback_bus.unregister_consumer("province", _feedback_id)
+	view.bind_button_any(["start_coring", "add_core_button"], _province_action.bind("start_coring", {}))
+	var cancel_slots: Array[String] = ["mutually_cancel" if uses_eu4_window() else "cancel_coring"]
+	view.bind_button_any(cancel_slots, _province_action.bind("cancel_coring", {}))
+	view.bind_button_any(["raise_autonomy", "inc_autonomy_button"], _province_action.bind("change_autonomy", {"action": "raise"}))
+	view.bind_button_any(["lower_autonomy", "dec_autonomy_button"], _province_action.bind("change_autonomy", {"action": "lower"}))
+	view.bind_button_any(["toggle_fort_mothball", "fort_maintenance_checkbox"], _toggle_fort)
 
 
 func _open_original(directory: String) -> bool:
@@ -253,17 +175,15 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 	var id: int = province.get("id", 0)
 	# 离场时保留正在滑出的页；地图选择已经由调用者即时清掉。
 	_clear_after_slide = id == 0 and not _panel_open and visible and uses_eu4_window()
-	if _clear_after_slide: return
-	if _context == null:
-		_province_id = id
+	if _clear_after_slide:
+		_province_id = 0
 		return
-	if _province_id != id:
-		_province_id = id
-		var scope := "province:%d" % id
-		_context.rebind_entity("province.core", scope)
-		_context.rebind_entity("province.politics", scope)
-		if view.has_control("province_command_error"):
-			view.set_text("province_command_error", "")
+	if view == null:
+		return
+	if _province_id != id and view.has_control("province_command_error"):
+		view.set_text("province_command_error", "")
+	_province_id = id
+	_province = province
 	if view.has_control("fallback_shipyard"):
 		view.set_visible("fallback_shipyard", province.get("port", false) and province.get("owner") == GameSession.get_player_country())
 	if _fallback_chronicle != null:
@@ -273,17 +193,6 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 			_fallback_chronicle.present(id)
 		else:
 			_fallback_chronicle.close()
-	# The transition panel supplies presentation fields absent from the bridge slices.
-	_context.apply_patch("details", {
-		"kind": province.get("kind"), "owner": province.get("owner_name", province.get("owner")),
-		"controller": province.get("controller_name", province.get("controller")), "culture": province.get("culture"),
-		"religion": province.get("religion"), "trade_good": province.get("trade_good"), "base_tax": province.get("base_tax"),
-		"base_production": province.get("base_production"), "base_manpower": province.get("base_manpower"),
-		"fort_monthly_maintenance": province.get("fort_monthly_maintenance"),
-		"can_toggle_fort_mothball": province.get("can_toggle_fort_mothball", false),
-		"occupation": _days_text(province, "occupation", "OCCUPATION_OF"), "siege": _days_text(province, "siege", "SIEGES"),
-	})
-	_update_display(null)
 	if uses_eu4_window():
 		var colony: Dictionary = province.get("colony", {})
 		var show_colony: bool = _colonial != null and province.get("kind") == "land" and not colony.is_empty()
@@ -296,9 +205,9 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 		if show_colony: _colonial.present(province, colony)
 		elif id > 0:
 			_original.present(province, military_level, reset)
-			_update_display(null)
 		else: _original.clear_selection()
 
+	_update_display(province)
 
 func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String, reset: bool) -> void:
 	if _panel_open and _province_id > 0 and uses_eu4_window() and not _showing_colony:
@@ -310,50 +219,92 @@ func _claim_province(id: int, tag: String) -> void:
 	if not result.ok: _show_error(str(result.code), str(result.message))
 
 
-func _update_display(_value: Variant) -> void:
-	var core: Dictionary = _context.resolve("province.core", {})
-	var politics: Dictionary = _context.resolve("province.politics", {})
-	var player: Variant = _context.resolve("clock.player_tag")
-	var selected: bool = core.get("id") == _province_id and _province_id != 0
-	var land: bool = selected and core.get("development") != null
-	var owned: bool = land and player != null and core.get("owner_tag") == player
-	var controlled: bool = owned and core.get("controller_tag") == player
-	var completes: Variant = politics.get("coring_completes_on")
-	if uses_eu4_window() and not _showing_colony and _original.province_id() == _province_id:
-		_original.show_coring(completes, politics.get("coring_progress_permille"))
-	_show_conversion(politics if selected else {}, owned, completes == null)
-	_show_culture_conversion(politics if selected else {}, owned, completes == null)
-	var coring: bool = land and completes != null
-	var autonomy: Variant = core.get("local_autonomy_milli")
-	_context.apply_patch("display", {
-		"scope": "province:%d" % _province_id if selected else "",
-		"province_heading": _loc("LEDGER_PROVINCE"),
-		"province_id": "#%d" % _province_id,
-		"owner": _caption("LEDGER_OWNER", _context.resolve("details.owner")),
-		"controller": _loc("CONTROLLED_BY") + str(_context.resolve("details.controller")),
-		"terrain": _caption("terrain", _context.resolve("details.kind")),
-		"culture": _caption("CULTURE", _context.resolve("details.culture")),
-		"religion": _caption("RELIGION", _context.resolve("details.religion")),
-		"trade_good": _caption("LEDGER_TRADE_GOOD", _context.resolve("details.trade_good")),
-		"development": _caption("DEVELOPMENT_TEXT", core.get("development")),
-		"base_tax": _caption("BASE_TAX", _context.resolve("details.base_tax")),
-		"base_production": _caption("BASE_PRODUCTION", _context.resolve("details.base_production")),
-		"base_manpower": _caption("BASE_MANPOWER", _context.resolve("details.base_manpower")),
-		"province_monthly_tax": _caption("LEDGER_TAX", core.get("monthly_tax")),
-		"fortification": _caption("FORT_LEVEL", core.get("fort_level")),
-		"province_monthly_production": _caption("LEDGER_PRODUCTION", core.get("monthly_production")),
-		"fort_monthly_maintenance": _caption("FORT_MAINTENANCE_MODIFIER", _context.resolve("details.fort_monthly_maintenance")),
-		"fort_action": _loc("FORT_MAINTENANCE_MODIFIER") + " " + ("+" if core.get("fort_mothballed", false) else "−"),
-		"land": land, "owned": owned, "controlled": controlled,
-		"show_start": owned and not core.get("is_core", false) and not coring,
-		"show_cancel": owned and coring, "coring": coring,
-		"show_fort": owned and core.get("fort_level", 0) > 0,
-		"can_toggle_fort": controlled and bool(_context.resolve("details.can_toggle_fort_mothball", false)),
-		"mothball_target": not core.get("fort_mothballed", false),
-		"autonomy_number": "—" if autonomy == null else "§Y%.1f%%§!" % (float(autonomy) / 1000.0),
-		"autonomy": _caption("local_autonomy", "—" if autonomy == null else "%s%%" % (float(autonomy) / 1000.0)),
-		"coring_status": _loc("FINISHED_ON").replace("$DATE$", str(completes)) if coring else (_loc("NOMC_ALREADYCORE") if core.get("is_core", false) else _loc("non_core")),
-	})
+func _update_display(p: Dictionary) -> void:
+	var selected := _province_id > 0
+	var land: bool = selected and p.get("kind") == "land"
+	var owned: bool = land and p.get("owner") == GameSession.get_player_country()
+	var controlled: bool = owned and p.get("controller") == p.get("owner")
+	var completes: Variant = p.get("coring_completes_on")
+	var coring := land and completes != null
+	var autonomy: Variant = p.get("local_autonomy_milli")
+	var autonomy_text := "—" if autonomy == null else "%.1f%%" % (float(autonomy) / 1000.0)
+	var scope := {"province_id": _province_id}
+	_show_conversion(p, owned, not coring)
+	_show_culture_conversion(p, owned, not coring)
+	var start_slots: Array[String] = ["start_coring", "add_core_button"]
+	var cancel_slots: Array[String] = ["mutually_cancel" if uses_eu4_window() else "cancel_coring"]
+	var raise_slots: Array[String] = ["raise_autonomy", "inc_autonomy_button"]
+	var lower_slots: Array[String] = ["lower_autonomy", "dec_autonomy_button"]
+	var fort_slots: Array[String] = ["toggle_fort_mothball", "fort_maintenance_checkbox"]
+	_button_state(start_slots, owned and not p.get("is_core", false) and not coring, p.get("can_core", false), "province.coring", scope)
+	_button_state(cancel_slots, owned and coring, controlled, "province.coring", scope)
+	_button_state(raise_slots, owned, p.get("can_raise_autonomy", false), "province.autonomy", scope)
+	_button_state(lower_slots, owned, p.get("can_lower_autonomy", false), "province.autonomy", scope)
+	_button_state(fort_slots, owned and int(p.get("fort_level", 0)) > 0, controlled and p.get("can_toggle_fort_mothball", false))
+	if uses_eu4_window():
+		view.set_text("local_autonomy_value", "—" if autonomy == null else "§Y%s§!" % autonomy_text)
+		view.set_tooltip_ref("local_autonomy_value", "province.autonomy", scope)
+		view.set_tooltip_ref("production_value", "province.production", scope)
+		return
+	view.set_button_text_any(fort_slots, _loc("FORT_MAINTENANCE_MODIFIER") + " " + ("+" if p.get("fort_mothballed", false) else "−"))
+	var labels := {
+		"province_heading": _loc("LEDGER_PROVINCE"), "province_title": str(p.get("name", "")),
+		"province_id": "#%d" % _province_id, "owner": _caption("LEDGER_OWNER", p.get("owner_name")),
+		"controller": _loc("CONTROLLED_BY") + str(p.get("controller_name")),
+		"terrain": _caption("terrain", p.get("kind")), "culture": _caption("CULTURE", p.get("culture")),
+		"religion": _caption("RELIGION", p.get("religion")), "trade_good": _caption("LEDGER_TRADE_GOOD", p.get("trade_good")),
+		"development": _caption("DEVELOPMENT_TEXT", p.get("development")), "base_tax": _caption("BASE_TAX", p.get("base_tax")),
+		"base_production": _caption("BASE_PRODUCTION", p.get("base_production")), "base_manpower": _caption("BASE_MANPOWER", p.get("base_manpower")),
+		"province_monthly_tax": _caption("LEDGER_TAX", p.get("monthly_tax")), "fortification": _caption("FORT_LEVEL", p.get("fort_level")),
+		"construction": str(p.get("construction", "")), "occupation": _days_text(p, "occupation", "OCCUPATION_OF"),
+		"siege": _days_text(p, "siege", "SIEGES"), "province_monthly_production": _caption("LEDGER_PRODUCTION", p.get("monthly_production")),
+		"fort_monthly_maintenance": _caption("FORT_MAINTENANCE_MODIFIER", p.get("fort_monthly_maintenance")),
+		"local_autonomy": _caption("local_autonomy", autonomy_text),
+		"coring_status": _loc("FINISHED_ON").replace("$DATE$", str(completes)) if coring else (_loc("NOMC_ALREADYCORE") if p.get("is_core", false) else _loc("non_core")),
+	}
+	for name: String in labels:
+		var slots: Array[String] = [name]
+		if name == "terrain": slots.append("terrain_type")
+		if name == "local_autonomy": slots.append("local_autonomy_value")
+		if view.get_control_any(slots) != null:
+			view.set_text_any(slots, labels[name])
+	for name: String in ["province_monthly_production", "local_autonomy", "fort_monthly_maintenance", "coring_status"]:
+		if view.has_control(name):
+			view.set_visible(name, land)
+	for name: String in {"province_monthly_production": "province.production", "local_autonomy": "province.autonomy", "coring_status": "province.coring"}:
+		if view.has_control(name):
+			var tooltip_ids := {"province_monthly_production": "province.production", "local_autonomy": "province.autonomy", "coring_status": "province.coring"}
+			view.set_tooltip_ref(name, tooltip_ids[name], scope)
+	if view.has_control("coring_progress"):
+		view.set_visible("coring_progress", coring)
+		if coring:
+			view.set_range_value("coring_progress", float(p.coring_progress_permille))
+
+
+func _button_state(slots: Array[String], shown: bool, enabled: bool, tooltip_id := "", scope := {}) -> void:
+	if view.get_control_any(slots) == null:
+		return
+	view.set_visible_any(slots, shown)
+	view.set_disabled_any(slots, not enabled)
+	if not tooltip_id.is_empty():
+		view.alias_control(slots[0], slots)
+		view.set_tooltip_ref(slots[0], tooltip_id, scope)
+
+
+func _toggle_fort() -> void:
+	await _province_action("set_fort_mothballed", {"mothballed": not _province.get("fort_mothballed", false)})
+
+
+func _province_action(command: String, args: Dictionary) -> void:
+	if _province_id <= 0 or not _panel_open:
+		return
+	var id := _province_id
+	var epoch: int = GameSession.session.get_ui_read_version().epoch
+	args = args.duplicate()
+	args.province_id = id
+	var result := await _dispatch(command, args)
+	if id == _province_id and epoch == int(GameSession.session.get_ui_read_version().epoch) and not result.get("ok", false):
+		_show_error(str(result.get("code", "")), str(result.get("message", "")))
 
 
 func _show_conversion(politics: Dictionary, owned: bool, free_progress: bool) -> void:
@@ -420,13 +371,13 @@ func _show_culture_conversion(politics: Dictionary, owned: bool, free_progress: 
 
 
 func _convert_culture() -> void:
-	var cancel: bool = _context.resolve("province.politics.can_cancel_culture_conversion", false)
-	await _dispatch("cancel_culture_conversion" if cancel else "start_culture_conversion", {"province_id": _province_id})
+	var cancel: bool = _province.get("can_cancel_culture_conversion", false)
+	await _province_action("cancel_culture_conversion" if cancel else "start_culture_conversion", {})
 
 
 func _convert() -> void:
-	var cancel: bool = _context.resolve("province.politics.can_cancel_conversion", false)
-	await _dispatch("cancel_conversion" if cancel else "start_conversion", {"province_id": _province_id})
+	var cancel: bool = _province.get("can_cancel_conversion", false)
+	await _province_action("cancel_conversion" if cancel else "start_conversion", {})
 
 
 func _dispatch(command: String, args: Dictionary) -> Dictionary:

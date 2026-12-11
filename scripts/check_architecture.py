@@ -19,6 +19,15 @@ FORBIDDEN_PATHS = (
     "godot/scenes/new_game",
     "crates/augustus-eu4/src/interface/mock.rs",
     "crates/augustus-eu4/src/world/localisation.rs",
+    "crates/augustus-godot/src/ui_bridge.rs",
+    "godot/scenes/country_select/lobby_tooltip.gd",
+    "godot/scenes/country_select/lobby_tooltip.gd.uid",
+    "godot/ui/runtime/ui_data_context.gd",
+    "godot/ui/runtime/ui_data_context.gd.uid",
+    "godot/ui/runtime/ui_binding_engine.gd",
+    "godot/ui/runtime/ui_binding_engine.gd.uid",
+    "godot/ui/runtime/ui_feedback_bus.gd",
+    "godot/ui/runtime/ui_feedback_bus.gd.uid",
     "crates/augustus-godot/src/map_session.rs",
 )
 
@@ -38,7 +47,16 @@ CODE_SUFFIXES = {
 }
 
 CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
-FORBIDDEN_SYMBOL_RE = re.compile(r"AugustusMap|gui_placeholders")
+RETIRED_SYMBOLS = (
+    "AugustusMap", "gui_placeholders", "UiDataContext", "UiBindingEngine", "UiFeedbackBus",
+    "UiSubscriptionEngine", "LobbyTooltip", "bind_sheet", "attach_context", "ui_root_context",
+    "ui_feedback_bus", "poll_ui_patches", "query_virtual_slice", "ui_bridge_stats",
+    "runtime_projection", "subscribe_slice", "set_subscription_active", "rebind_subscription",
+    "unsubscribe_slice", "ui_bridge", "ui_data_context", "ui_binding_engine", "lobby_tooltip",
+)
+RETIRED_UIDS = ('uid://i5b83o2wx0ju', 'uid://bgfbmna2mvtbo', 'uid://b23k2hcvo0c8b', 'uid://c4xjdoqaovkl1')
+FORBIDDEN_SYMBOL_RE = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, RETIRED_SYMBOLS + RETIRED_UIDS)) + r")(?!\w)")
+
 
 
 GD_STRING = r'''"""[\s\S]*?"""|\x27\x27\x27[\s\S]*?\x27\x27\x27|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*' '''.strip()
@@ -71,19 +89,90 @@ def binder_violations(text: str) -> list[tuple[int, int]]:
         return mask(match[0])
 
     code = GD_TOKEN_RE.sub(check_path, text)
-    loop_indents = []
-    for number, line in enumerate(code.splitlines(), 1):
+    loop_indents: list[int] = []
+    lambda_indents: list[int] = []
+    for number, indent, statement in gd_statements(code):
+        while loop_indents and indent <= loop_indents[-1]:
+            loop_indents.pop()
+        while lambda_indents and indent <= lambda_indents[-1]:
+            lambda_indents.pop()
+        in_loop = bool(loop_indents) and (not lambda_indents or loop_indents[-1] > lambda_indents[-1])
+        header = re.match(r"for\s+\w+(?:\s*:\s*[\w.]+(?:\[[^\]]+\])?)?\s+in\b", statement)
+        if header:
+            loop_indents.append(indent)
+            in_loop = True
+        if re.search(r"\bfunc(?:\s+\w+)?\s*\(", statement):
+            lambda_indents.append(indent)
+            continue
+        if in_loop and re.search(r"\.\s*(?:free|queue_free)\s*\(", statement):
+            violations.append((number, 8))
+    return sorted(violations)
+
+
+def gd_statements(code: str) -> Iterable[tuple[int, int, str]]:
+    lines = code.splitlines()
+    index = 0
+    while index < len(lines):
+        first = index
+        line = lines[index]
+        index += 1
         statement = line.lstrip()
         if not statement:
             continue
         indent = len(line) - len(statement)
-        while loop_indents and indent <= loop_indents[-1]:
-            loop_indents.pop()
-        if re.match(r"for\s+\w+\s+in\b", statement):
-            loop_indents.append(indent)
-        if loop_indents and re.search(r"\.\s*queue_free\s*\(", statement):
-            violations.append((number, 8))
-    return sorted(violations)
+        # Only loop headers need continuation to locate an inline body.
+        if statement.startswith("for "):
+            while index < len(lines):
+                depth = sum(statement.count(char) for char in "([{") - sum(statement.count(char) for char in ")]}")
+                if depth <= 0 and not statement.rstrip().endswith(chr(92)):
+                    break
+                statement = statement.rstrip().removesuffix(chr(92)) + " " + lines[index].strip()
+                index += 1
+        yield first + 1, indent, statement
+
+
+WORLD_LISTENERS = {
+    "godot/ui/runtime/ui_refresh_controller.gd": {"commit"},
+    "godot/scenes/game/game.gd": {"_queue_world_refresh"},
+    "godot/scenes/game/declare_war_dialog.gd": {"func"},
+    "godot/scenes/game/binders/eu4_court_view.gd": {"func"},
+    "godot/scenes/game/binders/eu4_minimap.gd": {"_sync_blip_changes"},
+    "godot/scenes/game/binders/eu4_recruitment_view.gd": {"func"},
+    "godot/scenes/game/binders/eu4_shipyard.gd": {"func"},
+    "godot/scenes/game/binders/eu4_subjects_view.gd": {"_committed"},
+    "godot/scenes/map/army_markers.gd": {"func"},
+    "godot/scenes/map/province_map_view.gd": {"func"},
+    "godot/scenes/map/settlements.gd": {"func"},
+}
+
+
+def check_commit_rules(errors: list[str]) -> int:
+    files = iter_files("godot", {".gd"})
+    for path in files:
+        relative = rel(path)
+        text = read_text(path)
+        code = GD_TOKEN_RE.sub(lambda match: mask(match[0]), text)
+        if relative.startswith("godot/scenes/game/"):
+            shift_code = code.replace(chr(92), " ")
+            for match in re.finditer(r"(?<![\w.])(?:0[xX]0*1|0[bB]0*1|0*1)(?![\w.])(?:\s*\))*\s*<<", shift_code):
+                number = code.count("\n", 0, match.start()) + 1
+                errors.append(f"{relative}:{number}: rule 11: use AugustusSession.DIRTY_*")
+        allowed = set(WORLD_LISTENERS.get(relative, ()))
+        for match in re.finditer(r"\.\s*world_committed\b", code):
+            callback = re.match(r"\s*\.\s*connect\s*\(\s*(\w+)", code[match.end():])
+            if callback and callback[1] in allowed:
+                allowed.remove(callback[1])
+            else:
+                number = code.count("\n", 0, match.start()) + 1
+                errors.append(f"{relative}:{number}: rule 12: use UiRefreshController for world commits")
+        for token in GD_TOKEN_RE.finditer(text):
+            if token[0] not in (chr(34) + "world_committed" + chr(34), chr(39) + "world_committed" + chr(39)):
+                continue
+            prefix = code[:token.start()].rstrip()
+            if re.search(r"(?:\.\s*connect\s*\(\s*|\bSignal\s*\([^,]+,\s*)$", prefix):
+                number = code.count("\n", 0, token.start()) + 1
+                errors.append(f"{relative}:{number}: rule 12: use UiRefreshController for world commits")
+    return len(files)
 
 
 def ui_runtime_violations(text: str, relative: str) -> list[tuple[int, str]]:
@@ -493,11 +582,18 @@ def check_country_select_limit(errors: list[str]) -> int:
 def check_retired_symbols(errors: list[str]) -> int:
     checked = 0
     for base in ("crates", "apps", "godot"):
-        for path in iter_files(base, CODE_SUFFIXES):
+        for path in iter_files(base, CODE_SUFFIXES | {".tscn", ".tres"}):
             checked += 1
-            for number, line in enumerate(code_lines_without_comments(read_text(path)), 1):
-                if FORBIDDEN_SYMBOL_RE.search(line):
-                    errors.append(f"{rel(path)}:{number}: retired symbol found")
+            text = read_text(path)
+            if path.suffix in {".gd", ".py", ".tscn", ".tres"}:
+                text = GD_TOKEN_RE.sub(lambda token: mask(token[0]) if token[0].startswith("#") else token[0], text)
+                if path.suffix in {".tscn", ".tres"}:
+                    text = re.sub(r"(?m)^\s*;[^\n]*", lambda token: mask(token[0]), text)
+            else:
+                text = RUST_LITERAL_RE.sub(lambda token: mask(token[0]) if token[0].startswith(("//", "/*")) else token[0], text)
+            for match in FORBIDDEN_SYMBOL_RE.finditer(text):
+                number = text.count("\n", 0, match.start()) + 1
+                errors.append(f"{rel(path)}:{number}: retired symbol {match[0]!r}")
     return checked
 
 
@@ -512,6 +608,7 @@ def main() -> int:
         "core purity (rule 10)": check_core_purity(errors),
         "country_select limit": check_country_select_limit(errors),
         "retired symbols": check_retired_symbols(errors),
+        "commit rules 11/12": check_commit_rules(errors),
     }
     if errors:
         print("Architecture check failed")

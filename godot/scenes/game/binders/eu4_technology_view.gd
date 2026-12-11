@@ -14,7 +14,7 @@ const ROW_SLOTS := ["tech", "current_techlevel_bg", "current_tech_level", "tech_
 var view: UiView
 var _runtime: UiRuntime
 var _original := false
-var _context: UiDataContext
+var _epoch := -1
 var _quotes: Dictionary = {}
 var _pending: Dictionary = {}
 var _receipts: Dictionary = {}
@@ -41,11 +41,20 @@ func setup(directory: String, shell_origin: Vector2, source: Dictionary = {}) ->
 		if research != null:
 			research.pressed.connect(_purchase.bind(branch))
 		view.set_text_in_any(row, ["tech"], GameSession.assets.localise_eu4(branch + "_tech"))
-	_context = GameSession.ui_root_context.create_child("technology")
-	_runtime.attach_context(_context)
-	_context.watch("technology.rows", _present)
-	_context.subscribe("technology", "player")
-	_present([])
+	GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
+
+
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+
+
+func _refresh(change: Dictionary) -> void:
+	var epoch := int(change.epoch) if change.has("epoch") else int(GameSession.session.get_ui_read_version().epoch)
+	if _epoch != epoch:
+		_pending.clear()
+		_receipts.clear()
+		_epoch = epoch
+	_present(GameSession.session.get_technology_panel())
 
 
 func motion_definition() -> Control:
@@ -161,13 +170,16 @@ func _purchase(branch: String) -> void:
 	if not quote.has("next_level") or quote.shortfall > 0 or _pending.has(branch):
 		return
 	_pending[branch] = true
+	var epoch := _epoch
 	view.set_disabled_in_any(view.get_control(branch), ["tech_research"], true)
 	var result := await GameSession.dispatch_command("advance_technology", {
 		"branch": branch, "level": quote.next_level, "quoted_cost": quote.cost})
+	if epoch != int(GameSession.session.get_ui_read_version().epoch):
+		return
 	_pending.erase(branch)
 	if result.ok:
 		_receipts[branch] = tr("AUG_TECH_RESEARCHED").format({"level": result.outcome.level, "points": result.outcome.paid})
 	else:
 		_receipts[branch] = result.message
 		StockDialog.open_notice(self, GameSession.assets.localise_eu4("HEADER_TECHNOLOGY"), result.message)
-	_present(_quotes.values())
+	_refresh({})

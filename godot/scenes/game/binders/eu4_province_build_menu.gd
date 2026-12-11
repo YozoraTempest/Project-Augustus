@@ -2,7 +2,6 @@
 extends RefCounted
 
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
-const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
 const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const SLOT_TEMPLATE := "building_progress_entry"
 const OVERLAY_TEMPLATE := "building_icon_overlay"
@@ -17,7 +16,6 @@ signal refresh_requested
 signal construction_failed(message: String)
 
 var _ui: UiRuntime
-var _tooltip: Tooltip
 var _picker: Control
 var _pickers: Array[Control] = []
 var _grid: Control
@@ -41,10 +39,9 @@ var _generation := 0
 var _dispatch: Callable
 var _glow_alpha := 0.55
 
-func _init(ui: UiRuntime, tooltip: Tooltip, directory: String) -> void:
+func _init(ui: UiRuntime, directory: String) -> void:
 	_dispatch = GameSession.dispatch_command
 	_ui = ui
-	_tooltip = tooltip
 	var view := ui.view
 	for name in ["select_building", "select_building_large"]:
 		var picker := view.get_control(name)
@@ -349,7 +346,7 @@ func _confirm_cancel(notice := "") -> void:
 
 func _confirm(title: String, message: String, command: String, args: Dictionary) -> void:
 	if _pending or is_instance_valid(_confirmation): return
-	_tooltip.hide()
+	GameSession.ui_tooltip_manager.end_hover_within(_ui.view.get_control("buildings_window"))
 	var apply := _submit.bind(command, args)
 	_confirmation = StockDialog.open(_ui, title, message, apply, func() -> void: _confirmation = null)
 	if _confirmation == null:
@@ -458,7 +455,7 @@ func _build_texture(sprite: String, path: String) -> Texture2D:
 	return texture
 
 func _tip(control: Control, text: String) -> void:
-	if control.get_meta("lobby_tip_text", "") != text: _tooltip.bind_tip(control, text)
+	GameSession.ui_tooltip_manager.set_text_tooltip(control, text)
 
 func _building_name(id: String) -> String:
 	return str(_options[id].name) if _options.has(id) else _loc("building_" + id)

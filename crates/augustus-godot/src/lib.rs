@@ -28,7 +28,6 @@ mod soldier_assets;
 mod soldier_dlc;
 mod terrain_textures;
 mod tooltip;
-mod ui_bridge;
 mod war_overview;
 
 use godot::prelude::*;

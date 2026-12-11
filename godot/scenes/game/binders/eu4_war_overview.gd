@@ -229,9 +229,11 @@ func _reconcile_shields(wars: Array) -> void:
 			_percent(war.score_milli), _loc("WAR_ENTHUSIASM").strip_edges(), UNKNOWN]
 		_set_score(_hud.view.get_control_in(shield, "progress"), war.score_milli, false, "Y")
 		next[id] = shield
+	var retired: Array[Node] = []
 	for id: int in _shields:
 		if not next.has(id):
-			_shields[id].free()
+			retired.append(_shields[id])
+	UiListController.retire_rows(retired)
 	_shields = next
 	_layout_shields()
 

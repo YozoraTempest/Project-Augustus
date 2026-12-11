@@ -3,13 +3,11 @@ extends Control
 
 signal close_requested
 
-const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
 const SOURCE := "interface/provinceview.gui"
 const UNITS := ["infantry", "cavalry", "artillery"]
 const OFFER_MARKERS := ["build_unit", "build_unit_offset"]
 
 var _ui: UiRuntime
-var _tooltip: Tooltip
 var _province_id := 0
 var _offers: Dictionary[String, Control] = {}
 var _orders: Dictionary[int, Control] = {}
@@ -70,9 +68,6 @@ func _mount(directory: String, source: Dictionary, province_host: Control = null
 	_fit_window()
 	resized.connect(_fit_window)
 	get_viewport().size_changed.connect(_fit_window)
-	_tooltip = Tooltip.new()
-	add_child(_tooltip)
-	_tooltip.setup(_ui, directory)
 	_ui.show_window("build_army_view")
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var background := _ui.find_named("background")
@@ -148,7 +143,7 @@ func _refresh() -> void:
 		var button := _ui.find_named("build_unit_banner", row) as Button
 		button.disabled = not offer.get("can_recruit", false)
 		if offer.is_empty():
-			_tooltip.bind_tip(button, _loc("MACRO_NOT_CONTROLLED").replace("$PROV$", str(info.get("province_name", ""))))
+			GameSession.ui_tooltip_manager.set_text_tooltip(button, _loc("MACRO_NOT_CONTROLLED").replace("$PROV$", str(info.get("province_name", ""))))
 			_set_row_text(row, "unit_cost", "—")
 			_set_row_text(row, "unit_buildtime", "")
 			continue
@@ -163,7 +158,7 @@ func _refresh() -> void:
 			tip += "\n" + str(offer.reason)
 		elif offer.completes_on != null:
 			tip += "\n" + _loc("DIP_FABRICATE_COMPLETION_DATE").replace("$DATE$", str(offer.completes_on))
-		_tooltip.bind_tip(button, tip)
+		GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)
 	var manpower: Variant = info.get("manpower")
 	_ui.view.set_text("force_limit", "%s: %d" % [_loc("PW_MANPOWER"), manpower.available] if manpower != null else "")
 	_fill_queue(info.get("orders", []))
@@ -210,13 +205,12 @@ func _fill_queue(items: Array) -> void:
 				_loc("CANCEL_MIL_CON_REFUND_MAN").replace("$MAN|+0$", "§G%d§!" % order.refund_manpower)]
 		else:
 			tip += "\n" + _loc("MACRO_CANT_CANCEL_BECAUSE_OTHERS")
-		_tooltip.bind_tip(button, tip)
+		GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)
+	var retired: Array[Node] = []
 	for id: int in stale:
-		var row := _orders[id]
-		var slot := row.get_parent()
-		_queue.remove_child(slot)
-		slot.queue_free()
+		retired.append(_orders[id].get_parent())
 		_orders.erase(id)
+	UiListController.retire_rows(retired)
 
 
 func _recruit(kind: String) -> void:

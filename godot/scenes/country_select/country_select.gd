@@ -70,9 +70,6 @@ func _build_chrome() -> void:
 	_single = UiView.new(_view.get_control("singleplayer"), null, _ui)
 	_relation_templates = CountrySelectPresentation.open_relations(_single.root, str(_backend.get_game_directory()), _ui.font_cache)
 	_empty = UiView.new(_view.get_control("no_player"), null, _ui)
-	_tips = LobbyTooltip.new()
-	add_child(_tips)
-	_tips.setup(_ui, str(_backend.get_game_directory()), _flags)
 	_ui.action_requested.connect(_on_gui_action)
 	for hidden in ["ironman_icon", "ironman_label", "save_games", "random_new_world_loading_window", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
 		_view.set_visible(hidden, false)
@@ -146,7 +143,7 @@ func _bind_start_tab(button: Button, index: int) -> void:
 	button.toggle_mode = true
 	button.button_group = _tab_group
 	button.button_pressed = index == 0
-	_tips.bind_tip(button, _localise(["START_OPTION_HISTORIC", "START_OPTION_SAVEGAME"][index]))
+	GameSession.ui_tooltip_manager.set_text_tooltip(button, _localise(["START_OPTION_HISTORIC", "START_OPTION_SAVEGAME"][index]))
 	button.pressed.connect(_show_saves.bind(index == 1))
 
 func _fill_bookmarks() -> void:
@@ -184,7 +181,7 @@ func _bind_bookmark_row(row: Control, entry: Dictionary) -> void:
 		row_view.set_text("date", str(entry.date))
 	elif button is Button:
 		button.text = "%s\n%s" % [title, entry.date]
-	_tips.bind_tip(button, _localise(str(entry.desc)))
+	GameSession.ui_tooltip_manager.set_text_tooltip(button, _localise(str(entry.desc)))
 	button.pressed.connect(_select_bookmark.bind(_bookmarks.find(entry)))
 
 func _select_bookmark(index: int) -> void:
@@ -221,7 +218,7 @@ func _show_bookmark() -> void:
 		_shield_row.free()
 	_shield_countries = countries
 	var host := _ui.focus if _ui.positions.has("shield_position") else _view.get_control("bottom")
-	_shield_row = CountrySelectPresentation.shields(host, countries, _flags, map_view, str(_backend.get_game_directory()), _tips.bind_tip, _ui)
+	_shield_row = CountrySelectPresentation.shields(host, countries, _flags, map_view, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip, _ui)
 
 func _center_bookmark() -> void:
 	var index := GameSession.bookmark_index
@@ -369,9 +366,9 @@ func _refresh_selection() -> void:
 	_set_first_text(["selected_country_stats", "country_stats"], CountrySelectPresentation.stats(info, _localise))
 	_set_first_text(["selected_country_ideas", "national_ideas"], CountrySelectPresentation.ideas(info, _localise))
 	_set_flag(tag)
-	CountrySelectPresentation.diplomacy(_single, info.get("diplomacy", []), _flags, str(_backend.get_game_directory()), _tips.bind_tip, _relation_templates)
-	CountrySelectPresentation.figures(_single, info, _tips.bind_tip)
-	CountrySelectPresentation.national_ideas(_single, info, str(_backend.get_game_directory()), _tips.bind_tip)
+	CountrySelectPresentation.diplomacy(_single, info.get("diplomacy", []), _flags, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip, _relation_templates)
+	CountrySelectPresentation.figures(_single, info, GameSession.ui_tooltip_manager.set_text_tooltip)
+	CountrySelectPresentation.national_ideas(_single, info, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip)
 
 func _set_flag(tag: String) -> void:
 	if _view == null or _backend == null:
@@ -390,9 +387,9 @@ func _clear_country() -> void:
 	_set_first_text(["selected_country_stats", "country_stats"], "")
 	_set_first_text(["selected_country_ideas", "national_ideas"], "")
 	_set_flag("")
-	CountrySelectPresentation.diplomacy(_single, [], _flags, str(_backend.get_game_directory()), _tips.bind_tip, _relation_templates)
-	CountrySelectPresentation.figures(_single, {}, _tips.bind_tip)
-	CountrySelectPresentation.national_ideas(_single, {}, str(_backend.get_game_directory()), _tips.bind_tip)
+	CountrySelectPresentation.diplomacy(_single, [], _flags, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip, _relation_templates)
+	CountrySelectPresentation.figures(_single, {}, GameSession.ui_tooltip_manager.set_text_tooltip)
+	CountrySelectPresentation.national_ideas(_single, {}, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip)
 
 func _set_first_text(names: Array, text: String) -> void:
 	for name in names:

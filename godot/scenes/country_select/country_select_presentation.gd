@@ -51,7 +51,7 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 		var message := shortcut.replace("$TAG$", str(flags.assets.localisation_source(tag)))
 		if countries[tag] and not easy.is_empty():
 			message = easy if message.is_empty() else message + "\n" + easy
-		bind_tip.call(mark, message)
+		bind_tip.call(mark, message, "", flags.get_banner(directory, tag))
 		var item := ui.instance_template("shield", row) as Button
 		if item != null:
 			UiFlagCache.fit_host(item, texture)

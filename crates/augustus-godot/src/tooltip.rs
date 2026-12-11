@@ -4,8 +4,8 @@ use std::{path::Path, sync::LazyLock};
 
 use augustus_core::{
     AcceptanceFactor, AcceptanceReason, DiplomatTask, DiplomaticAction, GameDate,
-    ModifierBreakdown, ModifierKey, ModifierSource, ModifierValue, Money, OpinionModifierKind,
-    SubjectKind, World,
+    ModifierBreakdown, ModifierKey, ModifierSource, ModifierValue, Money, MonthlyBudget,
+    OpinionModifierKind, SubjectKind, World,
 };
 use augustus_eu4::{
     interface::{LocalisationCatalog, parse_localisation_bytes},
@@ -191,12 +191,13 @@ pub(crate) fn get_tooltip(
     province: Option<u32>,
     observer: Option<&str>,
     date: GameDate,
+    budget: Option<&MonthlyBudget>,
 ) -> Option<Tooltip> {
     let loc = |key: &str| opening.loaded_text(key);
     let text = Text::new(&loc);
     let world = opening.state();
     if id.starts_with("finance.") {
-        finance_tooltip(text, id, world, country?, date)
+        finance_tooltip(text, id, world, country?, date, budget)
     } else if id.starts_with("diplomacy.") {
         diplomacy_tooltip(opening, id, country?, observer.or(country)?, date)
     } else if id.starts_with("country.") {
@@ -460,6 +461,7 @@ fn finance_tooltip(
     world: &World,
     tag: &str,
     date: GameDate,
+    budget: Option<&MonthlyBudget>,
 ) -> Option<Tooltip> {
     let finances = &world.country(tag)?.finances;
     let scope = Some(format!("country:{tag}"));
@@ -515,7 +517,7 @@ fn finance_tooltip(
     let bankrupt_until = finances.bankrupt_until().filter(|&until| date < until);
     match id {
         "finance.balance" => {
-            let budget = world.forecast_country_monthly_budget(tag, date)?;
+            let budget = budget?;
             text.add("CV_BALANCE", &[("$VAL$", &cash(budget.balance()))]);
             for (key, value) in [
                 ("INCOMETAX", budget.tax),
@@ -539,7 +541,7 @@ fn finance_tooltip(
             );
         }
         "finance.income" | "finance.expenses" => {
-            let budget = world.forecast_country_monthly_budget(tag, date)?;
+            let budget = budget?;
             let (key, value) = if id == "finance.income" {
                 ("CV_INCOMES_TOTAL_DESC", budget.total_income())
             } else {
@@ -821,7 +823,7 @@ pub(crate) fn document(tooltip: Option<Tooltip>) -> VarDictionary {
     };
     let mut document = vdict! {
         "text" => tooltip.text.as_str(),
-        "subscribe_scope" => &tooltip.scope.map_or_else(Variant::nil, |scope| GString::from(scope.as_str()).to_variant()),
+        "read_scope" => &tooltip.scope.map_or_else(Variant::nil, |scope| GString::from(scope.as_str()).to_variant()),
     };
     if !tooltip.delayed_text.is_empty() {
         document.set("delayed_text", tooltip.delayed_text.as_str());

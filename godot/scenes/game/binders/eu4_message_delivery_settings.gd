@@ -290,12 +290,10 @@ func _setup_fallback() -> void:
 
 
 func _relist_fallback() -> void:
-	for child: Node in _fallback_rows.get_children():
-		_fallback_rows.remove_child(child)
-		child.queue_free()
+	var rows := UiListController.replace_contents(_fallback_rows)
 	for data: Dictionary in _rows:
 		var group := HBoxContainer.new()
-		_fallback_rows.add_child(group)
+		rows.add_child(group)
 		var title := Label.new()
 		title.text = data.title
 		title.custom_minimum_size.x = 330

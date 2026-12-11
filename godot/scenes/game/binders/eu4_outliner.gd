@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
-const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
 const StockList := preload("res://ui/runtime/ui_stock_list.gd")
 const SOURCE := "interface/outliner.gui"
 const HEADER := "outliner_header_entry"
@@ -75,7 +74,6 @@ var dock_from_right := 0.0
 var dock_from_top := 0.0
 var _map: ProvinceMapView
 var _ui: UiRuntime
-var _tooltip: Tooltip
 var _panel: Control
 var _options: Control
 var _scroll: ScrollContainer
@@ -86,8 +84,7 @@ var _toggle: Button
 var _groups := {}
 var _indent := 0.0
 var _available_height := INF
-var _refresh_pending := false
-var _last_update: Array = []
+var _refresh_id := 0
 
 
 func setup(directory: String, map: ProvinceMapView) -> void:
@@ -96,10 +93,7 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	if not loaded.ok or not _mount(loaded.document, directory):
 		hide()
 		return
-	GameSession.world_committed.connect(func(change: Dictionary) -> void:
-		if change.reset: _last_update.clear()
-		if change.date_changed or change.domains != 0: _queue_refresh())
-	_queue_refresh()
+	_refresh_id = GameSession.ui_refresh.register(self, [self, _panel], _matches_commit, _refresh)
 
 
 func layout_hud(view_size: Vector2, factor: float, bottom_clearance: float) -> void:
@@ -117,8 +111,9 @@ func toggle_panel() -> void:
 	if not opened:
 		close_options()
 	UiRuntime.set_window_shown(_panel, opened)
+	GameSession.ui_refresh.set_active(_refresh_id, opened)
 	if opened:
-		_queue_refresh()
+		GameSession.ui_refresh.request(_refresh_id)
 
 
 func close_options() -> bool:
@@ -148,9 +143,6 @@ func _mount(source: Dictionary, directory: String) -> bool:
 	_ui.responsive = true
 	add_child(_ui)
 	_ui.open_spec(document, GameSession.ui_font_cache)
-	_tooltip = Tooltip.new()
-	add_child(_tooltip)
-	_tooltip.setup(_ui, directory)
 
 	_scroll = _ui.find_named("outliner_list") as ScrollContainer
 	_top = _ui.find_named("outliner_top") as TextureRect
@@ -348,22 +340,16 @@ func _layout_panel() -> void:
 	_bottom.position = Vector2(0.0, list_top + list_height - overlap)
 
 
-func _queue_refresh() -> void:
-	if not _refresh_pending and is_visible_in_tree() and UiRuntime.is_window_shown(_panel):
-		_refresh_pending = true
-		_refresh.call_deferred()
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or change.get("month_ticked", false) \
+		or change.get("manual_step", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
 
 
-func _refresh() -> void:
-	_refresh_pending = false
+func _refresh(_change: Dictionary) -> void:
 	if not is_visible_in_tree() or not UiRuntime.is_window_shown(_panel):
 		return
 	var backend := GameSession.backend
 	var player := GameSession.get_player_country()
-	var key := [player, GameSession.get_clock_state().get("date", ""), backend.get_world_revision()]
-	if _last_update == key:
-		return
-	_last_update = key
 	var armies: Array[Dictionary] = []
 	var sieges: Array[Dictionary] = []
 	var combats: Array[Dictionary] = []
@@ -415,17 +401,18 @@ func _set_rows(category: String, entries: Array[Dictionary]) -> void:
 		title.left_inset = maxf(0.0, info_box.position.x + info.line.get_line_width() - title_box.position.x)
 		title.text = entry.name
 		var button := _ui.find_named("outliner_standard", row) as Button
-		_tooltip.bind_tip(button, "%s\n%s" % [entry.name, entry.tip] if entry.has("tip") else entry.name)
+		GameSession.ui_tooltip_manager.set_text_tooltip(button, "%s\n%s" % [entry.name, entry.tip] if entry.has("tip") else entry.name)
 		var icon := _ui.find_named("action" if category == "ARMIES" else "unit_type", row) as TextureRect
 		if icon != null:
 			icon.visible = entry.frame != 0
 			if category == "ARMY_RECRUITMENTS":
 				icon.texture = _ui.font_cache.inline_icon("GFX_unit_types_strip", entry.frame)
+	var retired: Array[Node] = []
 	for id: int in rows.keys():
 		if not kept.has(id):
-			group.host.remove_child(rows[id])
-			rows[id].queue_free()
+			retired.append(rows[id])
 			rows.erase(id)
+	UiListController.retire_rows(retired)
 	_update_group_visibility(category)
 
 

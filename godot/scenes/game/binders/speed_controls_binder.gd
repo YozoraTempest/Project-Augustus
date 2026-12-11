@@ -2,39 +2,12 @@
 class_name SpeedControlsBinder
 extends Control
 
-const BINDINGS := {
-	"date": {"aliases": ["CurrentDate"], "text": "clock.date"},
-	"speed_state": {"aliases": ["TimeState"], "text": "display.state"},
-	"pause": {"aliases": ["PauseTime"], "disabled": {"not": "clock.is_started"},
-		"button_text": "display.pause_action"},
-	"speed_down": {"aliases": ["speed_decrease", "DecreaseSpeed"], "disabled": {"not": "clock.is_started"}},
-	"speed_up": {"aliases": ["speed_increase", "IncreaseSpeed"], "disabled": {"not": "clock.is_started"}},
-}
-const ACTIONS := {
-	"pause": {"aliases": ["PauseTime"], "trigger": "click", "command": "toggle_pause"},
-	"speed_down": {"aliases": ["speed_decrease", "DecreaseSpeed"], "trigger": "click", "command": "shift_speed", "args": {"step": -1}},
-	"speed_up": {"aliases": ["speed_increase", "IncreaseSpeed"], "trigger": "click", "command": "shift_speed", "args": {"step": 1}},
-}
 const MAX_SPEED := 5
 const ORIGINAL := "interface/speed_controls.gui"
-const ORIGINAL_BINDINGS := {
-	"DateText": {"text": "clock.date"},
-	"button_pause": {"disabled": {"not": "clock.is_started"}},
-	"speed_indicator": {"disabled": {"not": "clock.is_started"}, "sprite_frame": "display.indicator"},
-	"button_speeddown": {"disabled": "display.slowest"},
-	"button_speedup": {"disabled": "display.fastest"},
-}
-const ORIGINAL_ACTIONS := {
-	"button_pause": ACTIONS.pause,
-	"speed_indicator": ACTIONS.pause,
-	"button_speeddown": ACTIONS.speed_down,
-	"button_speedup": ACTIONS.speed_up,
-}
+const ORIGINAL_BUTTONS := ["button_pause", "speed_indicator", "button_speeddown", "button_speedup"]
 
 var runtime: UiRuntime
 var view: UiView
-var _context: UiDataContext
-var _bindings := UiBindingEngine.new()
 var _original := false
 
 
@@ -47,12 +20,12 @@ func setup_original(directory: String) -> void:
 		return
 	_original = true
 	view = runtime.view
-	var kept := ["icon_date_bg", "DateText"] + ORIGINAL_ACTIONS.keys()
+	var kept := ["icon_date_bg", "DateText"] + ORIGINAL_BUTTONS
 	for child: Control in view.root.get_children():
 		child.visible = child.get_meta("eu4_name", "") in kept
 	view.set_tooltip("button_speeddown", GameSession.assets.localisation_source("DECREASE_SPEED"))
 	view.set_tooltip("button_speedup", GameSession.assets.localisation_source("INCREASE_SPEED"))
-	_bind_clock(ORIGINAL_BINDINGS, ORIGINAL_ACTIONS)
+	_bind_clock()
 
 
 func hud_width(view_size: Vector2) -> float:
@@ -91,7 +64,7 @@ func _open_original(directory: String) -> bool:
 	runtime.open_spec(document, GameSession.ui_font_cache)
 	runtime.show_window("speed_controls")
 	var background := runtime.view.get_control("icon_date_bg") as TextureRect
-	var textured_buttons := ORIGINAL_ACTIONS.keys().all(func(slot: String) -> bool:
+	var textured_buttons := ORIGINAL_BUTTONS.all(func(slot: String) -> bool:
 		var button := runtime.view.get_control(slot) as Button
 		return button != null and button.get_meta("eu4_sprite_sheet", null) != null
 	)
@@ -106,15 +79,6 @@ func setup(_host: UiRuntime, original: UiView) -> void:
 	if view != null:
 		return
 	view = original
-	var bindings := BINDINGS.duplicate()
-	var actions := ACTIONS.duplicate()
-	for level in range(1, MAX_SPEED + 1):
-		var slot := "speed_%d" % level
-		var aliases := ["Speed%d" % level]
-		bindings[slot] = {"aliases": aliases, "disabled": {"not": "clock.is_started"},
-			"button_text": {"path": "clock.speed", "predicate": "eq", "operand": level,
-				"true": "%d ✓" % level, "false": str(level)}}
-		actions[slot] = {"aliases": aliases, "trigger": "click", "command": "set_speed", "args": {"speed": level}}
 	if view == null or not _has_clock(view):
 		var diagnostics: UiDiagnostics = view.diagnostics if view != null else null
 		runtime = UiRuntime.new()
@@ -127,66 +91,59 @@ func setup(_host: UiRuntime, original: UiView) -> void:
 			controls.append(UiSpec.button("speed_%d" % level, {"min_size": Vector2(48, 28)}))
 		runtime.open_spec(UiSpec.document("m1.speed_controls", [UiSpec.row("clock", {"gap": 6}, controls)]))
 		view = runtime.view
-		for name in ["speed_up", "speed_down"]:
-			bindings.erase(name)
-			actions.erase(name)
-	_bind_clock(bindings, actions)
+	_bind_clock()
 
 
-func _bind_clock(bindings: Dictionary, actions: Dictionary) -> void:
-	_context = GameSession.ui_root_context.create_child("speed_controls")
-	visibility_changed.connect(_sync_visibility)
-	_sync_visibility()
-	_context.subscribe("clock", "root")
-	for path in ["clock.is_started", "clock.paused", "clock.speed"]:
-		_context.watch(path, _update_state)
-	_update_state(null)
-	_bindings.bind_sheet(view, {"BINDINGS": bindings, "ACTIONS": actions}, _context, _dispatch)
+func _bind_clock() -> void:
+	if _original:
+		view.bind_button("button_pause", GameSession.toggle_pause)
+		view.bind_button("speed_indicator", GameSession.toggle_pause)
+		view.bind_button("button_speeddown", GameSession.shift_game_speed.bind(-1))
+		view.bind_button("button_speedup", GameSession.shift_game_speed.bind(1))
+	else:
+		view.bind_button_any(["pause", "PauseTime"], GameSession.toggle_pause)
+		view.bind_button_any(["speed_down", "speed_decrease", "DecreaseSpeed"], GameSession.shift_game_speed.bind(-1))
+		view.bind_button_any(["speed_up", "speed_increase", "IncreaseSpeed"], GameSession.shift_game_speed.bind(1))
+		for level in range(1, MAX_SPEED + 1):
+			view.bind_button_any(["speed_%d" % level, "Speed%d" % level], GameSession.set_game_speed.bind(level))
+	GameSession.ui_refresh.register(self, [self, view.root], _matches_clock, _present_clock)
 
 
 func _has_clock(candidate: UiView) -> bool:
-	var complete := true
-	for name in ["date", "pause"]:
-		var names := Array(BINDINGS[name].aliases + [name], TYPE_STRING, "", null)
-		if candidate.get_control_any(names) == null:
-			candidate.diagnostics.missing_control(name)
-			complete = false
-	return complete
+	return candidate.get_control_any(["date", "CurrentDate"]) != null and candidate.get_control_any(["pause", "PauseTime"]) != null
 
 
-func _sync_visibility() -> void:
-	if _context != null:
-		_context.set_active(is_visible_in_tree())
+func _matches_clock(change: Dictionary) -> bool:
+	return change.get("clock_changed", false) or change.get("date_changed", false)
 
 
-func _exit_tree() -> void:
-	_bindings.unbind()
-	if _context != null:
-		_context.dispose()
-		_context = null
-
-
-func _update_state(_value: Variant) -> void:
-	var started: bool = _context.resolve("clock.is_started", false)
-	var paused: bool = _context.resolve("clock.paused", true)
+func _present_clock(change: Dictionary) -> void:
+	var clock: Dictionary = GameSession.session.get_clock_summary() if not change.has("is_started") else change
+	var started: bool = clock.is_started
+	var paused: bool = clock.paused
+	var level := clampi(int(clock.speed), 1, MAX_SPEED)
 	var pause_action := GameSession.assets.localise_eu4("CONTINUE" if paused else "TIMELINE_SPEED_0")
 	if _original:
+		view.set_text("DateText", clock.date)
 		view.set_tooltip("speed_indicator", pause_action)
 		view.set_tooltip("button_pause", pause_action)
-		var level := clampi(int(_context.resolve("clock.speed", 1)), 1, MAX_SPEED)
-		_context.apply_patch("display", {"indicator": level + (MAX_SPEED if paused else 0),
-			"slowest": not started or level == 1, "fastest": not started or level == MAX_SPEED})
+		view.set_disabled("button_pause", not started)
+		view.set_disabled("speed_indicator", not started)
+		view.set_sprite_frame("speed_indicator", level + (MAX_SPEED if paused else 0))
+		view.set_disabled("button_speeddown", not started or level == 1)
+		view.set_disabled("button_speedup", not started or level == MAX_SPEED)
 	else:
 		var state := GameSession.assets.localise_eu4("CORE_PAUSED" if paused else "SOCIAL_DSTATUS_PLAYING") if started else ""
-		_context.apply_patch("display", {"state": state, "pause_action": pause_action})
-
-
-func _dispatch(command: String, args: Dictionary) -> Dictionary:
-	match command:
-		"toggle_pause": GameSession.toggle_pause()
-		"set_speed": GameSession.set_game_speed(args.speed)
-		"shift_speed": GameSession.shift_game_speed(args.step)
-	return {"ok": true}
+		view.set_text_any(["date", "CurrentDate"], clock.date)
+		view.set_text_any(["speed_state", "TimeState"], state)
+		view.set_button_text_any(["pause", "PauseTime"], pause_action)
+		view.set_disabled_any(["pause", "PauseTime"], not started)
+		view.set_disabled_any(["speed_down", "speed_decrease", "DecreaseSpeed"], not started)
+		view.set_disabled_any(["speed_up", "speed_increase", "IncreaseSpeed"], not started)
+		for speed in range(1, MAX_SPEED + 1):
+			var names: Array[String] = ["speed_%d" % speed, "Speed%d" % speed]
+			view.set_button_text_any(names, "%d ✓" % speed if speed == level else str(speed))
+			view.set_disabled_any(names, not started)
 
 
 func _input(event: InputEvent) -> void:

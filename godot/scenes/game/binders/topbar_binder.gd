@@ -12,33 +12,13 @@ const TOOLTIPS := {
 	"mil": {"id": "country.power.mil", "scope": "player"},
 	"stability": {"id": "country.stability", "scope": "player"},
 }
-const BINDINGS := {
-	"treasury": {"aliases": ["text_gold"], "text": {"path": "finances.treasury", "fmt": "compact_thousands"},
-		"tooltip_ref": TOOLTIPS.treasury},
-	"monthly_balance": {"aliases": ["text_monthly_balance"], "text": "finances.monthly_balance",
-		"tooltip_ref": {"id": "finance.balance", "scope": "player"},
-		"color": {"if_true": "finances.balance_negative", "true": "debt", "false": "positive"}},
-	"monthly_tax": {"text": "finances.monthly_tax"},
-	"army_maintenance": {"text": "finances.army_maintenance"},
-	"treasury_icon": {"aliases": ["icon_gold"], "tooltip_ref": TOOLTIPS.treasury,
-		"sprite_frame": {"frame_if": "finances.balance_negative", "true": 2, "false": 1}},
-	"monthly_balance_icon": {"sprite_frame": {"frame_if": "finances.balance_negative", "true": 2, "false": 1}},
-	"manpower": {"aliases": ["text_manpower"], "text": {"path": "manpower.available", "fmt": "compact_thousands"},
-		"tooltip_ref": TOOLTIPS.manpower},
-	"merchants": {"aliases": ["text_merchants"], "text": "finances.merchants"},
-	"missionaries": {"aliases": ["text_missionaries"]},
-	"sailors": {"aliases": ["text_sailors"], "text": {"path": "manpower.sailors", "fmt": "compact_thousands"}},
-	"admin_power": {"aliases": ["text_ADM"], "text": "politics.adm", "tooltip_ref": TOOLTIPS.adm},
-	"diplomatic_power": {"aliases": ["text_DIP"], "text": "politics.dip", "tooltip_ref": TOOLTIPS.dip},
-	"military_power": {"aliases": ["text_MIL"], "text": "politics.mil", "tooltip_ref": TOOLTIPS.mil},
-	"stability": {"aliases": ["text_stability"], "text": "politics.stability", "tooltip_ref": TOOLTIPS.stability},
-	"boost_stability": {"tooltip_ref": {"id": "country.boost_stability", "scope": "player"}},
-	"open_economy": {"disabled": {"path": "finances.treasury", "predicate": "eq", "operand": null}},
-}
-const ACTIONS := {
-	"boost_stability": {"trigger": "click", "command": "boost_stability",
-		"disabled": {"not": "politics.can_boost_stability"}, "feedback_channel": "topbar"},
-	"open_economy": {"trigger": "click", "command": "open_economy", "feedback_channel": "topbar"},
+const ALIASES := {
+	"treasury": ["text_gold"], "monthly_balance": ["text_monthly_balance"],
+	"treasury_icon": ["icon_gold"], "manpower": ["text_manpower"],
+	"merchants": ["text_merchants"], "missionaries": ["text_missionaries"],
+	"sailors": ["text_sailors"], "admin_power": ["text_ADM"],
+	"diplomatic_power": ["text_DIP"], "military_power": ["text_MIL"],
+	"stability": ["text_stability"],
 }
 const CAPTIONS := {"merchants": "MERCHANTS", "missionaries": "MISSIONARIES", "treasury": "HINT_DUCATS_TITLE", "monthly_balance": "BALANCE", "manpower": "manpower", "sailors": "sailors",
 	"admin_power": "ADM_POWER", "diplomatic_power": "DIP_POWER", "military_power": "MIL_POWER", "stability": "stability"}
@@ -47,8 +27,6 @@ const ICON_TOOLTIPS := {"icon_manpower": "manpower", "icon_ADM": "adm", "icon_DI
 	"icon_MIL": "mil", "icon_stability": "stability"}
 const AGES := {1400: "age_of_discovery", 1530: "age_of_reformation",
 	1620: "age_of_absolutism", 1710: "age_of_revolutions"}
-const DIPLOMACY_SLICE := "diplomacy.country"
-const DIPLOMATS_TIP := {"id": "diplomacy.diplomats", "scope": "player"}
 const ALERTS := [
 	{"id": "low_stability", "path": "politics.stability", "threshold": 0, "below": true,
 		"frame": 59, "banner": "GFX_alerticon_banner", "tip": "alert_low_stability_instant"},
@@ -61,7 +39,7 @@ const ALERTS := [
 var runtime: UiRuntime
 var view: UiView
 var _toggle_economy: Callable
-var _feedback_id: int
+var _country_key: Array = []
 var _directory: String
 var _flags: UiFlagCache
 var _age_year := -1
@@ -89,23 +67,11 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 	var speed_controls := get_node_or_null("SpeedControlsBinder") as SpeedControlsBinder
 	if speed_controls != null:
 		speed_controls.setup(runtime, runtime.view if mounted else null)
-	var bindings := BINDINGS.duplicate(true)
-	var actions := ACTIONS.duplicate()
 	if _stock:
 		view = runtime.view
 		_setup_original_art(toggle_court)
-		actions.erase("open_economy")
-		bindings.erase("open_economy")
-		for slot: String in bindings.keys():
-			if view.get_control_any(_names(slot)) == null:
-				bindings.erase(slot)
-		if view.has_control("text_stability"):
-			bindings.stability.erase("text")
-		for icon: String in ICON_TOOLTIPS:
-			if view.has_control(icon):
-				bindings[icon] = {"tooltip_ref": TOOLTIPS[ICON_TOOLTIPS[icon]]}
-		if view.has_control("text_diplomats"):
-			bindings.text_diplomats = {"tooltip_ref": DIPLOMATS_TIP}
+		_setup_alerts()
+		view.set_tooltip_ref("text_diplomats", "diplomacy.diplomats")
 		if toggle_diplomacy.is_valid():
 			view.alias_control("open_diplomacy", ["open_diplomacy", "icon_diplomat"])
 			var diplomacy := view.get_control("open_diplomacy") as BaseButton
@@ -116,38 +82,82 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 				diplomacy.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 				diplomacy.accessibility_name = GameSession.assets.localise_eu4("HEADER_DIPLOMACY")
 				view.bind_button("open_diplomacy", toggle_diplomacy)
-				bindings.open_diplomacy = {"tooltip_ref": DIPLOMATS_TIP}
+				view.set_tooltip_ref("open_diplomacy", "diplomacy.diplomats")
 	else:
-		_setup_fallback(mounted, bindings)
+		_setup_fallback(mounted)
 		view = runtime.view
-		for action: String in BUTTON_CAPTIONS:
-			bindings[action].button_text = {"value": GameSession.assets.localise_eu4(BUTTON_CAPTIONS[action])}
-		if not _toggle_economy.is_valid():
-			bindings.open_economy.disabled = {"value": true}
-	var context := GameSession.ui_root_context.create_child("topbar")
-	for slice in ["finances", "manpower", "politics"]:
-		context.subscribe(slice, "player")
-	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": actions}, context, _dispatch)
-	context.watch("finances.merchants", _update_merchants)
-	_update_merchants(context.resolve("finances.merchants", ""))
-	context.watch("politics", _update_missionaries)
-	_update_missionaries(context.resolve("politics", {}))
-	context.watch("manpower", _update_sailor_tip)
-	_update_sailor_tip(context.resolve("manpower", {}))
+		for slot: String in BUTTON_CAPTIONS:
+			view.set_button_text(slot, GameSession.assets.localise_eu4(BUTTON_CAPTIONS[slot]))
+		view.bind_button("open_economy", _open_economy)
+	view.bind_button("boost_stability", _boost_stability)
+	_set_tip("treasury", "finance.treasury")
+	_set_tip("treasury_icon", "finance.treasury")
+	_set_tip("monthly_balance", "finance.balance")
+	_set_tip("manpower", "country.manpower")
+	_set_tip("admin_power", "country.power.adm")
+	_set_tip("diplomatic_power", "country.power.dip")
+	_set_tip("military_power", "country.power.mil")
+	_set_tip("stability", "country.stability")
+	_set_tip("boost_stability", "country.boost_stability")
+	for icon: String in ICON_TOOLTIPS:
+		if view.has_control(icon):
+			view.set_tooltip_ref(icon, TOOLTIPS[ICON_TOOLTIPS[icon]].id)
+	GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
+
+
+func _set_tip(slot: String, id: String) -> void:
+	if view.get_control_any(_names(slot)) != null:
+		view.alias_control(slot, _names(slot))
+		view.set_tooltip_ref(slot, id)
+
+
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+
+
+func _refresh(change: Dictionary) -> void:
+	var data: Dictionary = GameSession.session.get_topbar_summary()
+	var fields := {"monthly_balance": "monthly_balance", "monthly_tax": "monthly_tax",
+		"army_maintenance": "army_maintenance", "admin_power": "adm", "diplomatic_power": "dip",
+		"military_power": "mil", "merchants": "merchants"}
+	for name: String in fields:
+		if view.get_control_any(_names(name)) != null:
+			view.set_text_any(_names(name), str(data.get(fields[name], "")))
+	for name: String in ["treasury", "manpower", "sailors"]:
+		if view.get_control_any(_names(name)) != null:
+			view.set_text_any(_names(name), _compact(data.get("available" if name == "manpower" else name)))
+	var negative: bool = data.get("balance_negative", false)
+	if view.get_control_any(_names("monthly_balance")) != null:
+		view.set_color_token("monthly_balance", "debt" if negative else "positive")
+	for name: String in ["treasury_icon", "monthly_balance_icon"]:
+		if view.get_control_any(_names(name)) != null:
+			view.set_sprite_frame_any(_names(name), 2 if negative else 1)
+	view.set_disabled("boost_stability", not data.get("can_boost_stability", false))
+	if not _stock:
+		view.set_disabled("open_economy", not _toggle_economy.is_valid() or data.is_empty())
+		view.set_text_any(_names("stability"), str(data.get("stability", "")))
+	_update_merchants(data.get("merchants"))
+	_update_missionaries(data)
+	_update_sailor_tip(data)
 	if _stock:
-		context.subscribe("clock", "root")
-		if view.has_control("text_diplomats"):
-			context.subscribe(DIPLOMACY_SLICE, "player", "immediate", {"summary_only": true})
-			context.watch(DIPLOMACY_SLICE, _update_diplomats)
-		context.watch("clock.player_tag", _update_country)
-		context.watch("clock.date", _update_age)
-		_update_country(GameSession.get_player_country())
-		_update_age(GameSession.get_clock_state().get("date", ""))
+		var epoch := int(change.epoch) if change.has("epoch") else int(GameSession.session.get_ui_read_version().epoch)
+		var key := [epoch, data.get("tag", "")]
+		if key != _country_key:
+			_country_key = key
+			_update_country(key[1])
+		_update_age(data.get("date"))
+		_update_diplomats(data)
 		if view.has_control("text_stability"):
-			context.watch("politics.stability", _update_stability)
-			_update_stability(context.resolve("politics.stability"))
-		_setup_alerts(context)
-	_feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_error)
+			_update_stability(data.get("stability"))
+		_update_alerts(data)
+
+
+static func _compact(value: Variant) -> String:
+	if value == null:
+		return ""
+	var amount := float(value)
+	var whole := roundi(amount)
+	return "%dk" % roundi(amount / 1000.0) if absi(whole) >= 1000 else str(whole)
 
 
 func _update_merchants(value: Variant) -> void:
@@ -204,7 +214,7 @@ func hud_width(view_size: Vector2) -> float:
 	return maxf(get_combined_minimum_size().x, summary.get_combined_minimum_size().x if summary != null else 0.0)
 
 
-func _setup_fallback(mounted: bool, bindings: Dictionary) -> void:
+func _setup_fallback(mounted: bool) -> void:
 	var rows: Array = []
 	for name: String in CAPTIONS:
 		if not mounted or runtime.view.get_control_any(_names(name)) == null:
@@ -212,14 +222,12 @@ func _setup_fallback(mounted: bool, bindings: Dictionary) -> void:
 				runtime.diagnostics.missing_control(name)
 			rows.append(UiSpec.row("", {"gap": 4}, [UiSpec.text("", {"text": GameSession.assets.localise_eu4(CAPTIONS[name])}), UiSpec.text(name)]))
 	var buttons: Array = []
-	for name: String in ACTIONS:
+	for name: String in BUTTON_CAPTIONS:
 		if not mounted or not runtime.view.get_control(name) is BaseButton:
 			if mounted:
 				runtime.diagnostics.missing_control(name)
 			buttons.append(UiSpec.button(name))
 	if not mounted:
-		for name in ["monthly_tax", "army_maintenance", "treasury_icon", "monthly_balance_icon"]:
-			bindings.erase(name)
 		_open_slots(runtime, rows, buttons)
 	elif not rows.is_empty() or not buttons.is_empty():
 		var supplement := UiRuntime.new()
@@ -371,7 +379,7 @@ func _update_diplomats(value: Variant) -> void:
 		value.diplomats_available, value.diplomats_total])
 
 
-func _setup_alerts(context: UiDataContext) -> void:
+func _setup_alerts() -> void:
 	var alerts_parent := runtime.find_named("alerts_parent", runtime)
 	if alerts_parent == null:
 		return
@@ -392,41 +400,42 @@ func _setup_alerts(context: UiDataContext) -> void:
 	_alert_origin = alerts.positions.get("alerticon_startposition", Vector2.ZERO) + template.position
 	_alert_step = alerts.positions.get("alerticon_offset", Vector2.ZERO)
 	for item: Dictionary in ALERTS:
-		var flag := alerts.instance_template("alerticon_window", alerts_parent)
-		var banner := alerts.find_named("alerticon_banner", flag) as Button
-		var icon := alerts.find_named("alerticon", flag) as TextureRect
-		if banner == null or icon == null:
-			flag.free()
-			continue
-		var banner_texture := alerts.font_cache.inline_icon(item.banner)
-		var icon_texture := alerts.font_cache.inline_icon(item.get("sprite", icon.get_meta("eu4_sprite")), item.get("frame", 1))
-		if banner_texture == null or icon_texture == null:
-			flag.free()
-			continue
-		flag.name = item.id
-		_button_picture(banner, banner_texture)
-		banner.tooltip_text = GameSession.assets.localisation_source(item.tip)
-		banner.accessibility_name = GameSession.assets.localise_eu4(item.tip)
-		banner.disabled = item.id != "loans" or not _toggle_economy.is_valid()
-		if not banner.disabled:
-			banner.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-			banner.pressed.connect(func() -> void: _dispatch("open_economy", {}))
-		if icon.texture == null or icon.size == icon.texture.get_size():
-			icon.size = icon_texture.get_size()
-		icon.texture = icon_texture
-		_alert_items[item.id] = flag
-		context.watch(item.path, _update_alerts.bind(context))
+		_mount_alert(alerts, alerts_parent, item)
 	alerts.hide()
-	_update_alerts(null, context)
 
 
-func _update_alerts(_value: Variant, context: UiDataContext) -> void:
+func _mount_alert(alerts: UiRuntime, alerts_parent: Control, item: Dictionary) -> void:
+	var flag := alerts.instance_template("alerticon_window", alerts_parent)
+	var banner := alerts.find_named("alerticon_banner", flag) as Button
+	var icon := alerts.find_named("alerticon", flag) as TextureRect
+	if banner == null or icon == null:
+		flag.free()
+		return
+	var banner_texture := alerts.font_cache.inline_icon(item.banner)
+	var icon_texture := alerts.font_cache.inline_icon(item.get("sprite", icon.get_meta("eu4_sprite")), item.get("frame", 1))
+	if banner_texture == null or icon_texture == null:
+		flag.free()
+		return
+	flag.name = item.id
+	_button_picture(banner, banner_texture)
+	banner.tooltip_text = GameSession.assets.localisation_source(item.tip)
+	banner.accessibility_name = GameSession.assets.localise_eu4(item.tip)
+	banner.disabled = item.id != "loans" or not _toggle_economy.is_valid()
+	if not banner.disabled:
+		banner.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		banner.pressed.connect(_open_economy)
+	if icon.texture == null or icon.size == icon.texture.get_size():
+		icon.size = icon_texture.get_size()
+	icon.texture = icon_texture
+	_alert_items[item.id] = flag
+
+func _update_alerts(data: Dictionary) -> void:
 	var position_in_row := _alert_origin
 	for item: Dictionary in ALERTS:
 		var flag := _alert_items.get(item.id) as Control
 		if flag == null:
 			continue
-		var amount: Variant = context.resolve(item.path)
+		var amount: Variant = data.get(item.path.get_slice(".", 1))
 		flag.visible = amount != null and (amount < item.threshold if item.get("below", false) else amount > item.threshold)
 		if flag.visible:
 			flag.position = position_in_row
@@ -441,10 +450,6 @@ func _button_picture(button: Button, texture: Texture2D) -> void:
 		button.size = texture.get_size()
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 		button.add_theme_stylebox_override(state, style)
-
-
-func _exit_tree() -> void:
-	GameSession.ui_feedback_bus.unregister_consumer("topbar", _feedback_id)
 
 
 func _open_original(directory: String) -> bool:
@@ -471,17 +476,23 @@ func _open_slots(target: UiRuntime, rows: Array, buttons: Array) -> void:
 
 
 func _names(name: String) -> Array[String]:
-	return Array(BINDINGS[name].get("aliases", []) + [name], TYPE_STRING, "", null)
+	return Array(ALIASES.get(name, []) + [name], TYPE_STRING, "", null)
 
 
-func _dispatch(command: String, args: Dictionary) -> Dictionary:
+func _open_economy() -> void:
+	if _toggle_economy.is_valid():
+		_toggle_economy.call()
+
+
+func _boost_stability() -> void:
 	if view.has_control("topbar_error"):
 		view.set_text("topbar_error", "")
-	if command == "open_economy":
-		if _toggle_economy.is_valid():
-			_toggle_economy.call()
-		return {"ok": true}
-	return await GameSession.dispatch_command(command, args)
+	var epoch: int = GameSession.session.get_ui_read_version().epoch
+	var result := await GameSession.dispatch_command("boost_stability", {})
+	if epoch != int(GameSession.session.get_ui_read_version().epoch):
+		return
+	if not result.get("ok", false):
+		_show_error(str(result.get("error_code", "")), str(result.get("message", "")))
 
 
 func _show_error(_code: String, message: String) -> void:

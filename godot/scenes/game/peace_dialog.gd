@@ -9,7 +9,6 @@ const SHEET := "peace_view"
 const GUI := "interface/peaceview.gui"
 const ENTRY := "peace_entry"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
-const PEACE_SLICE := "diplomacy.peace"
 const CB_SPRITES := {"no_cb": "GFX_nocasusbelli", "conquest": "GFX_cb_conquest",
 	"reconquest": "GFX_cb_core", "coalition": "GFX_cb_super_badboy"}
 const CATEGORIES := [
@@ -42,7 +41,7 @@ var _terms := {}
 var _quote := {}
 var _sort_key := "name"
 var _sort_descending := false
-var _context: UiDataContext
+var _epoch := -1
 var _map_view: ProvinceMapView
 var _selected_transfer_costs := {}
 
@@ -123,9 +122,7 @@ func setup(directory: String) -> void:
 	for key: String in ["prestige_value", "dip_value", "overex_value", "adm_value"]:
 		_view.set_text(key, "—")
 	available = true
-	_context = GameSession.ui_root_context.create_child("peace")
-	_runtime.attach_context(_context)
-	_context.watch(PEACE_SLICE, _on_peace_patch)
+	GameSession.ui_refresh.register(self, [self, _view.root], _matches_commit, _refresh_status)
 	resized.connect(_layout)
 	AppSettings.gui_scale_changed.connect(_layout)
 	visibility_changed.connect(_sync_map_visibility)
@@ -139,6 +136,7 @@ func open_for_country(backend: AugustusSession, tag: String, war_id := 0) -> Str
 	if not data.get("ok", false):
 		return str(data.reason)
 	_backend = backend
+	_epoch = int(backend.get_ui_read_version().epoch)
 	_war.clear()
 	_apply_view(data, false)
 	show()
@@ -214,8 +212,6 @@ func _apply_view(info: Dictionary, offer: bool) -> void:
 	_sort_key = "name"
 	_sort_descending = false
 	_clear_terms()
-	_context.subscribe(PEACE_SLICE, "country:" + _tag, "immediate", {
-		"war_id": _war_id, "offer": _offer, "summary_only": true})
 	_view.set_visible("peace_view_demand_bg", not _offer)
 	_view.set_visible("peace_view_offer_bg", _offer)
 	_view.set_visible("suggest_peace_button", not _offer)
@@ -236,17 +232,27 @@ func _present_war() -> void:
 	_render_shields()
 
 
-func _on_peace_patch(data: Dictionary) -> void:
-	if not is_visible_in_tree() or _tag.is_empty() or data.get("target") != _tag or data.get("offer") != _offer:
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+
+
+func _same_session() -> bool:
+	return _backend != null and not _tag.is_empty() and _epoch == int(_backend.get_ui_read_version().epoch)
+
+
+func _refresh_status(_change: Dictionary) -> void:
+	if _tag.is_empty():
 		return
-	if data.get("war_id") != _war_id and data.get("war_id") != null:
+	if not _same_session():
+		_view.set_disabled("send", true)
+		_quote.clear()
+		_view.set_text("desc", _loc("PEACETITLE"))
 		return
-	if data.get("state_revision") == _info.get("state_revision"):
-		return
+	var status: Dictionary = _backend.get_peace_status(_tag, _war_id, _offer)
 	var latest: Dictionary = _backend.get_peace_view(_tag, _war_id, _offer)
-	if not latest.get("ok", false):
-		_info.state_revision = data.get("state_revision")
-		_view.set_text("desc", str(latest.reason))
+	if not latest.get("ok", false) or status.war_id != _war_id:
+		_quote.clear()
+		_view.set_text("desc", str(latest.get("reason", status.error_code)))
 		_view.set_disabled("send", true)
 		return
 	var category: String = CATEGORIES[_category][3]
@@ -261,7 +267,7 @@ func _on_peace_patch(data: Dictionary) -> void:
 
 
 func _set_direction(offer: bool) -> void:
-	if _offer == offer:
+	if _offer == offer or not _same_session():
 		return
 	var data: Dictionary = _backend.get_peace_view(_tag, _war_id, offer)
 	if data.get("ok", false):
@@ -271,7 +277,7 @@ func _set_direction(offer: bool) -> void:
 
 
 func _select_target(tag: String) -> void:
-	if not visible or tag == _tag:
+	if not visible or tag == _tag or not _same_session():
 		return
 	var data: Dictionary = _backend.get_peace_view(tag, _war_id, _offer)
 	if data.get("ok", false):
@@ -558,6 +564,10 @@ func _ask_quote() -> Dictionary:
 
 
 func _refresh_quote(quote: Dictionary = {}) -> void:
+	if not _same_session():
+		_quote.clear()
+		_view.set_disabled("send", true)
+		return
 	_quote = _ask_quote() if quote.is_empty() else quote
 	_selected_transfer_costs.clear()
 	for kind: String in ["provinces", "return_cores"]:

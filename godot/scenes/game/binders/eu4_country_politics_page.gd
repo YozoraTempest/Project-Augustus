@@ -30,7 +30,8 @@ var view: UiView
 var _page: String
 var _runtime: UiRuntime
 var _original := false
-var _context: UiDataContext
+var _politics: Dictionary = {}
+var _epoch := -1
 var _pending := false
 var _background: TextureRect
 var _background_spec: Dictionary
@@ -73,16 +74,7 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 			_meters.append(_make_meter(slot))
 		view.set_tooltip_ref("stability_boost", "country.boost_stability", player)
 		view.bind_button("stability_boost", _boost_stability)
-	_context = GameSession.ui_root_context.create_child("country_" + _page)
-	_runtime.attach_context(_context)
-	if _page != "government":
-		_context.watch("politics", _present_politics)
-		_context.subscribe("politics", "player")
-		_present_politics(_context.resolve("politics", {}))
-	if _page != "stability":
-		visibility_changed.connect(_refresh_country)
-		GameSession.world_committed.connect(_country_committed)
-		_refresh_country()
+	GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
 
 
 func motion_definition() -> Control:
@@ -147,8 +139,19 @@ func _fit_art() -> void:
 	size = (_runtime.focus.position + _background.get_rect().end).max(_background.size)
 
 
-func _country_committed(change: Dictionary) -> void:
-	if change.reset or GameSession.get_player_country() in change.countries:
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+
+
+func _refresh(change: Dictionary) -> void:
+	var epoch := int(change.epoch) if change.has("epoch") else int(GameSession.session.get_ui_read_version().epoch)
+	if epoch != _epoch:
+		_epoch = epoch
+		_pending = false
+	if _page != "government":
+		_politics = GameSession.session.get_country_politics_info(GameSession.get_player_country())
+		_present_politics(_politics)
+	if _page != "stability":
 		_refresh_country()
 
 
@@ -219,13 +222,15 @@ func _make_meter(slot: String) -> TextureProgressBar:
 
 
 func _boost_stability() -> void:
-	if _pending or not _context.resolve("politics.can_boost_stability", false):
+	if _pending or not _politics.get("can_boost_stability", false):
 		return
 	_pending = true
 	view.set_disabled("stability_boost", true)
 	var result := await GameSession.dispatch_command("boost_stability")
+	if _epoch != int(GameSession.session.get_ui_read_version().epoch):
+		return
 	_pending = false
-	_present_politics(_context.resolve("politics", {}))
+	_refresh({})
 	if not result.ok and is_visible_in_tree() and StockDialog.open(self, _loc("stability"), result.message) == null:
 		var dialog := AcceptDialog.new()
 		dialog.dialog_text = result.message

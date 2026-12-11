@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
     sync::mpsc::SyncSender,
@@ -25,10 +26,10 @@ use augustus_core::{
 };
 use augustus_eu4::{
     content::ContentStack,
-    world::{OpeningWorld, START_DATE, ScenarioGeography, TerrainLayers},
+    world::{OpeningWorld, START_DATE, ScenarioGeography, TerrainLayers, ui_budget::UiBudgetCache},
 };
 use godot::{
-    classes::{Engine, Image, ImageTexture, Json, image::Format},
+    classes::{Image, ImageTexture, Json, image::Format},
     prelude::*,
 };
 use serde_json::{Map, Value, json};
@@ -37,20 +38,20 @@ use crate::debug_ipc::DebugIpcServer;
 use crate::error_text::{BridgeCommandError, CommandSubject, player_command, project};
 use crate::map_renderer::political_map::{PALETTE_STRIDE, PALETTE_WIDTH, PoliticalPalette};
 use crate::tooltip;
-use crate::ui_bridge::{
-    COUNTRY_DIPLOMATIC_ACTIONS, RefreshPolicy, SliceKind, SliceScope, UiSubscriptionEngine, View,
-    VirtualQuery, godot_encoding,
-};
+use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
 mod land_combat;
+mod read_models;
 mod runtime;
+mod ui_version;
 use runtime::{Receipt, Runtime};
 
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub(crate) struct AugustusSession {
     world: Option<OpeningWorld>,
-    ui_bridge: UiSubscriptionEngine,
+    ui_read_version: ui_version::ReadVersion,
+    ui_budget: RefCell<UiBudgetCache>,
     opening_state: Option<augustus_core::World>,
     map_colors_changed: bool,
     texture: Option<Gd<ImageTexture>>,
@@ -84,7 +85,6 @@ pub(crate) struct AugustusSession {
     player_country: Option<String>,
     simulation: Option<Simulation>,
     runtime: Option<Runtime>,
-    runtime_projection: Option<WorldChangeLog>,
     runtime_changes: Option<WorldChangeLog>,
     runtime_receipts: Vec<(i64, Receipt)>,
     runtime_request: i64,
@@ -92,9 +92,9 @@ pub(crate) struct AugustusSession {
     runtime_suspended: bool,
     runtime_date_changed: bool,
     runtime_clock_changed: bool,
+    runtime_manual_step: bool,
     runtime_control_changed: bool,
     runtime_territory_changed: bool,
-    runtime_player_changed: bool,
     manual_opening_date: bool,
     opening_bookmark: String,
     debug_enabled: bool,
@@ -154,6 +154,10 @@ impl AugustusSession {
     const DIRTY_MODIFIERS: i64 = DirtyDomains::MODIFIERS.bits() as i64;
     #[constant]
     const DIRTY_MAP_CONTROL: i64 = DirtyDomains::MAP_CONTROL.bits() as i64;
+    #[constant]
+    const DIRTY_CLOCK: i64 = DirtyDomains::CLOCK.bits() as i64;
+    #[constant]
+    const DIRTY_TRADE: i64 = DirtyDomains::TRADE.bits() as i64;
     #[constant]
     const DIRTY_ALL: i64 = DirtyDomains::ALL.bits() as i64;
 
@@ -697,15 +701,13 @@ impl AugustusSession {
         };
         texture.update(&image);
         self.political_palette = data.palette;
-        let revision = self.world_revision();
         if let Some(old) = self.world.replace(data.world) {
             self.recent_openings.push_back(old);
             if self.recent_openings.len() > 3 {
                 self.recent_openings.pop_front();
             }
         }
-        self.ui_bridge
-            .reset_world(revision, core_revision(self.world.as_ref()));
+        self.ui_read_version.reset();
         self.country_render_ids = data.ids;
         self.opening_state = None;
         self.map_colors_changed = false;
@@ -717,15 +719,13 @@ impl AugustusSession {
     #[func]
     fn return_to_opening(&mut self) {
         self.stop_runtime();
-        let revision = self.world_revision();
         if let (Some(world), Some(initial)) = (&mut self.world, self.opening_state.take()) {
             *world.state_mut() = initial;
         }
         self.player_country = None;
         self.simulation = None;
         self.reset_debug_timeline();
-        self.ui_bridge
-            .reset_world(revision, core_revision(self.world.as_ref()));
+        self.ui_read_version.reset();
         self.army_marker_fp.clear();
         if self.map_colors_changed {
             self.reset_political_palette();
@@ -818,7 +818,6 @@ impl AugustusSession {
         if self.simulation.is_some() {
             return "游戏已经开始，玩家国家不能更改".into();
         }
-        let revision = self.world_revision();
         let Some(world) = &mut self.world else {
             return "请先载入开局".into();
         };
@@ -836,8 +835,7 @@ impl AugustusSession {
         self.manual_opening_date = manual_opening_date;
         self.opening_bookmark = opening_bookmark.to_string();
         self.reset_debug_timeline();
-        self.ui_bridge
-            .reset_world(revision, core_revision(self.world.as_ref()));
+        self.ui_read_version.reset();
         GString::new()
     }
 
@@ -852,121 +850,6 @@ impl AugustusSession {
     }
 
     #[func]
-    fn subscribe_slice(
-        &mut self,
-        sub_id: GString,
-        scope: GString,
-        slice: GString,
-        policy: GString,
-        query: VarDictionary,
-    ) -> bool {
-        let (Some(scope), Some(slice), Some(policy)) = (
-            SliceScope::parse(&scope.to_string()),
-            SliceKind::parse(&slice.to_string()),
-            RefreshPolicy::parse(&policy.to_string()),
-        ) else {
-            return false;
-        };
-        self.ui_bridge.subscribe_slice(
-            sub_id.to_string(),
-            scope,
-            slice,
-            policy,
-            godot_encoding::decode_query(&query),
-        )
-    }
-
-    #[func]
-    fn set_subscription_active(&mut self, sub_id: GString, active: bool) {
-        self.ui_bridge
-            .set_subscription_active(&sub_id.to_string(), active);
-    }
-
-    #[func]
-    fn rebind_subscription(
-        &mut self,
-        sub_id: GString,
-        new_scope: GString,
-        query: VarDictionary,
-    ) -> bool {
-        SliceScope::parse(&new_scope.to_string()).is_some_and(|scope| {
-            self.ui_bridge.rebind_subscription(
-                &sub_id.to_string(),
-                scope,
-                godot_encoding::decode_query(&query),
-            )
-        })
-    }
-
-    #[func]
-    fn unsubscribe_slice(&mut self, sub_id: GString) {
-        self.ui_bridge.unsubscribe_slice(&sub_id.to_string());
-    }
-
-    #[func]
-    fn poll_ui_patches(&mut self, since_rev: i64, now_msec: i64) -> VarDictionary {
-        let change = self.take_projection_changes();
-        let opening = self.world.as_ref();
-        let province_name =
-            |id: u32| opening.map_or_else(|| id.to_string(), |world| world.province_name(id));
-        let view = projection_view(
-            opening,
-            self.simulation.as_ref(),
-            self.player_country.as_deref(),
-            &province_name,
-        );
-        if let Some(change) = change {
-            self.ui_bridge.observe(&view, change);
-        }
-        godot_encoding::batch(self.ui_bridge.poll_ui_patches(
-            &view,
-            u64::try_from(since_rev).ok(),
-            now_msec.max(0) as u64,
-            Engine::singleton().get_process_frames(),
-        ))
-    }
-
-    #[func]
-    fn query_virtual_slice(
-        &mut self,
-        slice: GString,
-        sort_by: GString,
-        ascending: bool,
-        filter_text: GString,
-        start: i64,
-        count: i64,
-    ) -> VarDictionary {
-        let Some(slice) = SliceKind::parse(&slice.to_string()) else {
-            return VarDictionary::new();
-        };
-        let change = self.take_projection_changes();
-        let opening = self.world.as_ref();
-        let province_name =
-            |id: u32| opening.map_or_else(|| id.to_string(), |world| world.province_name(id));
-        let view = projection_view(
-            opening,
-            self.simulation.as_ref(),
-            self.player_country.as_deref(),
-            &province_name,
-        );
-        if let Some(change) = change {
-            self.ui_bridge.observe(&view, change);
-        }
-        let query = VirtualQuery {
-            sort_by: sort_by.to_string(),
-            ascending,
-            filter_text: filter_text.to_string(),
-            start: godot_encoding::window_arg(start),
-            count: godot_encoding::window_arg(count),
-            ..VirtualQuery::default()
-        };
-        godot_encoding::page(
-            self.ui_bridge.query_virtual_slice(&view, slice, &query),
-            self.world_revision(),
-        )
-    }
-
-    #[func]
     fn get_tooltip(&self, tooltip_id: GString, scope_args: VarDictionary) -> VarDictionary {
         let string_arg = |key: &str| {
             scope_args
@@ -974,17 +857,18 @@ impl AugustusSession {
                 .and_then(|value| value.try_to::<GString>().ok())
                 .map(|value| value.to_string())
         };
-        let scope = string_arg("scope").and_then(|value| SliceScope::parse(&value));
+        let scope = string_arg("scope");
+        let scope = scope.as_deref().and_then(|scope| scope.split_once(':'));
         let tag = string_arg("country")
             .or_else(|| string_arg("country_tag"))
             .or_else(|| string_arg("tag"));
         let observer = string_arg("observer").or_else(|| string_arg("observer_tag"));
-        let country = match &scope {
-            Some(SliceScope::Country(tag)) => Some(tag.as_str()),
+        let country = match scope {
+            Some(("country", tag)) if !tag.is_empty() => Some(tag),
             _ => tag.as_deref().or(self.player_country.as_deref()),
         };
         let province = match scope {
-            Some(SliceScope::Province(id)) => Some(id),
+            Some(("province", id)) => id.parse::<u32>().ok().filter(|&id| id > 0),
             _ => scope_args
                 .get("province_id")
                 .or_else(|| scope_args.get("province"))
@@ -1012,6 +896,14 @@ impl AugustusSession {
             });
         }
         tooltip::document(opening.and_then(|world| {
+            let budget = if matches!(
+                tooltip_id.as_str(),
+                "finance.balance" | "finance.income" | "finance.expenses"
+            ) {
+                self.budget(world, country?, date)
+            } else {
+                None
+            };
             tooltip::get_tooltip(
                 &tooltip_id,
                 world,
@@ -1019,6 +911,7 @@ impl AugustusSession {
                 province,
                 observer.as_deref().or(self.player_country.as_deref()),
                 date,
+                budget.as_deref(),
             )
         }))
     }
@@ -1029,11 +922,15 @@ impl AugustusSession {
     }
 
     #[func]
-    fn ui_bridge_stats(&self) -> VarDictionary {
-        godot_encoding::stats(
-            self.ui_bridge
-                .ui_bridge_stats(core_revision(self.world.as_ref())),
-        )
+    fn get_ui_read_version(&self) -> VarDictionary {
+        let version = self.ui_read_version.observe(
+            core_revision(self.world.as_ref()),
+            self.world.as_ref().map(|world| self.world_date(world)),
+        );
+        let mut result = VarDictionary::new();
+        result.set("epoch", version.epoch as i64);
+        result.set("revision", version.revision as i64);
+        result
     }
 
     /// 日期、暂停与档位都来自同一个核心时钟，界面只读取结果。
@@ -1048,6 +945,63 @@ impl AugustusSession {
         state.set("paused", clock.is_paused());
         state.set("speed", i64::from(clock.speed().level()));
         state
+    }
+
+    #[func]
+    fn get_clock_summary(&self) -> VarDictionary {
+        let mut state = self.get_clock_state();
+        let started = self.simulation.is_some();
+        if !started {
+            state.set("date", "");
+            state.set("paused", true);
+            state.set("speed", i64::from(GameSpeed::Two.level()));
+        }
+        state.set("is_started", started);
+        state.set("player_tag", self.player_country.as_deref().unwrap_or(""));
+        state
+    }
+
+    #[func]
+    fn get_peace_status(&self, target: GString, war_id: i64, offer: bool) -> VarDictionary {
+        let mut response = self.get_ui_read_version();
+        let target = target.to_string();
+        response.set("target", target.as_str());
+        response.set("offer", offer);
+        response.set("can_send", false);
+        response.set("war_id", &Variant::nil());
+        let not_at_war = augustus_core::TreatyError::from(augustus_core::PeaceError::NotAtWar);
+        response.set("error_code", not_at_war.error_code());
+        let (Some(opening), Some(player)) = (&self.world, self.player_country.as_deref()) else {
+            return response;
+        };
+        let world = opening.state();
+        let war = if war_id == 0 {
+            world.war_between(player, &target)
+        } else {
+            u32::try_from(war_id)
+                .ok()
+                .and_then(|id| world.war(id))
+                .filter(|war| {
+                    war.side_of(player)
+                        .is_some_and(|side| war.side_of(&target) == Some(side.opposite()))
+                })
+        };
+        if let Some(war) = war {
+            response.set("war_id", i64::from(war.id()));
+            match world.check_peace_dispatch_in_war(
+                war.id(),
+                player,
+                &target,
+                self.world_date(opening),
+            ) {
+                Ok(_) => {
+                    response.set("can_send", true);
+                    response.set("error_code", &Variant::nil());
+                }
+                Err(error) => response.set("error_code", error.error_code()),
+            }
+        }
+        response
     }
 
     /// 启动正式对局的实时模拟，返回空串或启动错误。直接调用同步接口的工具无需启用它。
@@ -1257,8 +1211,11 @@ impl AugustusSession {
         if let Some(batch) = self.runtime.as_ref().and_then(Runtime::poll) {
             self.apply_runtime(batch);
         }
+        self.collect_synchronous_changes();
         let mut result = VarDictionary::new();
-        if std::mem::take(&mut self.runtime_clock_changed) {
+        let reset = self.ui_read_version.take_reset();
+        let clock_changed = std::mem::take(&mut self.runtime_clock_changed) || reset;
+        if clock_changed {
             result.set("clock_changed", true);
         }
         if std::mem::take(&mut self.runtime_control_changed) {
@@ -1267,17 +1224,22 @@ impl AugustusSession {
         if std::mem::take(&mut self.runtime_territory_changed) {
             result.set("territory_changed", true);
         }
-        let date_changed = std::mem::take(&mut self.runtime_date_changed);
-        let reset = std::mem::take(&mut self.runtime_player_changed);
-        if let Some(changes) = self
+        let date_changed = std::mem::take(&mut self.runtime_date_changed) || reset;
+        let manual_step = std::mem::take(&mut self.runtime_manual_step);
+        if let Some(mut changes) = self
             .runtime_changes
             .take()
-            .or_else(|| reset.then(WorldChangeLog::default))
+            .or_else(|| clock_changed.then(WorldChangeLog::default))
         {
-            result.set(
-                "change",
-                &world_change_dictionary(changes, date_changed, reset),
-            );
+            if clock_changed {
+                changes.domains.insert(DirtyDomains::CLOCK);
+            }
+            let mut change = world_change_dictionary(changes, date_changed, reset);
+            change.extend_dictionary(&self.get_ui_read_version(), true);
+            change.extend_dictionary(&self.get_clock_summary(), true);
+            change.set("clock_changed", clock_changed);
+            change.set("manual_step", manual_step);
+            result.set("change", &change);
         }
         if !self.runtime_receipts.is_empty() {
             let mut replies = Array::<VarDictionary>::new();
@@ -1320,7 +1282,7 @@ impl AugustusSession {
             && simulation.clock().is_paused() != paused
         {
             simulation.set_paused(paused);
-            self.ui_bridge.clock_changed();
+            self.runtime_clock_changed = true;
         }
     }
 
@@ -1342,7 +1304,7 @@ impl AugustusSession {
         };
         if simulation.clock().speed() != speed {
             simulation.set_speed(speed);
-            self.ui_bridge.clock_changed();
+            self.runtime_clock_changed = true;
         }
         GString::new()
     }
@@ -1399,6 +1361,8 @@ impl AugustusSession {
             (advanced, control_changed)
         };
         if advanced {
+            self.runtime_date_changed = true;
+            self.runtime_clock_changed = true;
             self.relay_debug_country_events();
         }
         if control_changed {
@@ -1493,15 +1457,45 @@ impl AugustusSession {
 
     #[func]
     fn get_country_economy_info(&self, tag: GString) -> VarDictionary {
-        self.world
-            .as_ref()
-            .map_or_else(VarDictionary::new, |world| {
-                crate::economy::country_economy_info(
-                    world.state(),
-                    &tag.to_string(),
-                    self.world_date(world),
-                )
+        let Some(world) = &self.world else {
+            return VarDictionary::new();
+        };
+        let tag = tag.to_string();
+        let date = self.world_date(world);
+        let budget = self.budget(world, &tag, date);
+        budget.map_or_else(VarDictionary::new, |budget| {
+            crate::economy::country_economy_with_budget(world.state(), &tag, date, &budget)
+        })
+    }
+
+    #[func]
+    fn get_topbar_summary(&self) -> VarDictionary {
+        let (Some(world), Some(tag)) = (&self.world, self.player_country.as_deref()) else {
+            return VarDictionary::new();
+        };
+        let date = self.world_date(world);
+        self.budget(world, tag, date)
+            .map_or_else(VarDictionary::new, |budget| {
+                read_models::topbar(world, tag, date, &budget)
             })
+    }
+
+    #[func]
+    fn get_trade_panel(&self) -> VarDictionary {
+        let mut panel = vdict! { "rows" => &self.get_trade_overview() };
+        let (Some(world), Some(tag)) = (&self.world, self.player_country.as_deref()) else {
+            return panel;
+        };
+        if let Some(budget) = self.budget(world, tag, self.world_date(world)) {
+            crate::info::money(&mut panel, "monthly_trade", Some(budget.trade));
+        }
+        if let Some((key, value)) = crate::economy::income_percentages(world.state(), tag)
+            .into_iter()
+            .find(|(key, _)| *key == "trade_modifier_percent")
+        {
+            panel.set(key, value.as_str());
+        }
+        panel
     }
 
     #[func]
@@ -1514,6 +1508,34 @@ impl AugustusSession {
                     &tag.to_string(),
                     self.world_date(world),
                 )
+            })
+    }
+
+    #[func]
+    fn get_technology_panel(&self) -> Array<VarDictionary> {
+        let Some(opening) = &self.world else {
+            return Array::new();
+        };
+        let world = opening.state();
+        self.player_country
+            .as_deref()
+            .and_then(|tag| world.country(tag))
+            .map_or_else(Array::new, |country| {
+                read_models::technology(world, country, self.world_date(opening))
+            })
+    }
+
+    #[func]
+    fn get_ideas_panel(&self) -> VarDictionary {
+        let Some(opening) = &self.world else {
+            return VarDictionary::new();
+        };
+        let world = opening.state();
+        self.player_country
+            .as_deref()
+            .and_then(|tag| world.country(tag))
+            .map_or_else(VarDictionary::new, |country| {
+                read_models::ideas(world, country)
             })
     }
 
@@ -1654,8 +1676,8 @@ impl AugustusSession {
                         row.set("liberty", i64::from(desire));
                     }
                     if tie.kind == augustus_core::SubjectKind::Vassal {
-                        let fee = state
-                            .forecast_country_monthly_budget(other, date)
+                        let fee = self
+                            .budget(world, other, date)
                             .map(|budget| budget.vassal_fee);
                         crate::info::money(&mut row, "income", fee);
                     }
@@ -1668,7 +1690,7 @@ impl AugustusSession {
             if let Some(desire) = state.liberty_desire(&tag) {
                 view.set("own_liberty", i64::from(desire));
             }
-            if let Some(budget) = state.forecast_country_monthly_budget(&tag, date) {
+            if let Some(budget) = self.budget(world, &tag, date) {
                 crate::info::money(&mut view, "vassal_income", Some(budget.vassal_income));
             }
             if let Some(rate) = state.vassal_tribute_rate(&tag) {
@@ -1792,6 +1814,103 @@ impl AugustusSession {
     }
 
     /// Returns live offer availability and recipient reasons for the selected player/target pair.
+    #[func]
+    fn get_diplomacy_panel(
+        &self,
+        target: GString,
+        parts: PackedStringArray,
+        expanded: PackedStringArray,
+    ) -> VarDictionary {
+        let mut panel = VarDictionary::new();
+        let (Some(opening), Some(player)) = (&self.world, self.player_country.as_deref()) else {
+            return panel;
+        };
+        let other = target.to_string();
+        let date = self.world_date(opening);
+        let world = opening.state();
+        for part in parts.as_slice() {
+            if panel.contains_key(part) {
+                continue;
+            }
+            match part.to_string().as_str() {
+                "country" => panel.set(part, &self.get_country_info(target.clone())),
+                "relations" => panel.set(
+                    part,
+                    &self.get_country_diplomacy(target.clone(), false, false),
+                ),
+                "court" => panel.set(part, &self.get_country_court(target.clone())),
+                "player_target" if other != player => {
+                    let relation = read_models::player_target(
+                        opening,
+                        player,
+                        &other,
+                        date,
+                        expanded.as_slice().iter().any(|group| *group == "covert"),
+                    );
+                    panel.set(part, &relation);
+                    panel.set("actor", &read_models::diplomatic_actor(opening, player));
+                }
+                "quotes" if other != player => {
+                    let diplomacy = world.diplomacy();
+                    let mut quotes = VarDictionary::new();
+                    for group in expanded.as_slice().iter().collect::<BTreeSet<_>>() {
+                        let actions: Vec<&str> = match group.to_string().as_str() {
+                            "alliance" => {
+                                let allied = diplomacy.allied(player, &other);
+                                let member = diplomacy
+                                    .coalition_members(&other)
+                                    .is_some_and(|members| members.contains(player));
+                                if member {
+                                    quotes.set("leave_coalition", &vdict! { "allowed" => true });
+                                } else {
+                                    let join = world.quote_join_coalition(player, &other, date);
+                                    let mut quote = vdict! { "allowed" => join.is_ok() };
+                                    if let Err(error) = join {
+                                        quote.set("error_code", error.error_code());
+                                    }
+                                    quotes.set("join_coalition", &quote);
+                                }
+                                vec![if allied {
+                                    "break_alliance"
+                                } else {
+                                    "offer_alliance"
+                                }]
+                            }
+                            "relation" => {
+                                let improving = diplomacy.diplomat_pool(player).tasks().iter().any(|task| {
+                                    matches!(task, DiplomatTask::ImprovingRelations { target } if target == &other)
+                                });
+                                vec![
+                                    if improving {
+                                        "recall_diplomat"
+                                    } else {
+                                        "send_improve_relations"
+                                    },
+                                    "send_insult",
+                                ]
+                            }
+                            "access" => vec![if diplomacy.has_military_access(player, &other) {
+                                "cancel_military_access"
+                            } else {
+                                "request_military_access"
+                            }],
+                            _ => continue,
+                        };
+                        for action in actions {
+                            quotes.set(
+                                action,
+                                &self.get_diplomatic_quote(action.into(), target.clone()),
+                            );
+                        }
+                    }
+                    panel.set(part, &quotes);
+                }
+                _ => {}
+            }
+        }
+        panel
+    }
+
     #[func]
     fn get_diplomatic_quote(&self, action: GString, target: GString) -> VarDictionary {
         let mut view = VarDictionary::new();
@@ -2795,20 +2914,17 @@ impl AugustusSession {
             || world.start_date(),
             |simulation| simulation.clock().date(),
         );
-        match world
+        let mut result = match world
             .state()
             .peace_negotiation_sheet(war_id, player, &tag, offer, date)
         {
-            Ok(view) => {
-                let mut result =
-                    crate::info::peace_negotiation_sheet(&view, world, player, &tag, war_id);
-                result.set("state_revision", core_revision(Some(world)) as i64);
-                result
-            }
+            Ok(view) => crate::info::peace_negotiation_sheet(&view, world, player, &tag, war_id),
             Err(error) => {
                 crate::info::peace_error(&crate::error_text::player_treaty(world, &tag, &error))
             }
-        }
+        };
+        result.extend_dictionary(&self.get_ui_read_version(), true);
+        result
     }
 
     #[func]
@@ -3398,12 +3514,11 @@ impl AugustusSession {
         let (Some(world), Ok(id)) = (self.world.as_ref(), u32::try_from(id)) else {
             return VarDictionary::new();
         };
-        crate::info::province_info(
-            world,
-            id,
-            self.player_country.as_deref(),
-            self.world_date(world),
-        )
+        let date = self.world_date(world);
+        let player = self.player_country.as_deref();
+        let mut info = crate::info::province_info(world, id, player, date);
+        read_models::province_projects(&mut info, world, id, player, date);
+        info
     }
 
     /// 查询省份在剧本起始日及以前的日期记录；未载入世界或没有记录时返回空列表。
@@ -3750,17 +3865,33 @@ impl AugustusSession {
 }
 
 impl AugustusSession {
+    fn budget(
+        &self,
+        world: &OpeningWorld,
+        tag: &str,
+        date: GameDate,
+    ) -> Option<Arc<augustus_core::MonthlyBudget>> {
+        let version = self
+            .ui_read_version
+            .observe(core_revision(Some(world)), Some(date));
+        self.ui_budget.borrow_mut().get_or_compute(
+            (version.epoch, version.revision),
+            world.state(),
+            tag,
+            date,
+        )
+    }
+
     fn stop_runtime(&mut self) {
         self.runtime.take();
-        self.runtime_projection = None;
         self.runtime_changes = None;
         self.runtime_receipts.clear();
         self.runtime_clock_at = None;
         self.runtime_date_changed = false;
         self.runtime_clock_changed = false;
+        self.runtime_manual_step = false;
         self.runtime_control_changed = false;
         self.runtime_territory_changed = false;
-        self.runtime_player_changed = false;
     }
 
     fn call_runtime<T: Send + 'static>(
@@ -3813,13 +3944,14 @@ impl AugustusSession {
         let Some(mut update) = batch.update else {
             return;
         };
-        let revision = self.world_revision();
+        self.runtime_date_changed |= update.date_changed;
+        self.runtime_clock_changed |= update.clock_changed;
+        self.runtime_manual_step |= update.manual_step;
         if let Some(previous) = &self.simulation {
             let (previous, next) = (previous.clock(), update.simulation.clock());
             self.runtime_date_changed |= previous.date() != next.date();
             if previous.is_paused() != next.is_paused() || previous.speed() != next.speed() {
                 self.runtime_clock_changed = true;
-                self.ui_bridge.clock_changed();
             }
         }
         self.runtime_clock_changed |= self.runtime_date_changed;
@@ -3849,26 +3981,16 @@ impl AugustusSession {
             None
         };
         if update.player_changed {
-            self.runtime_player_changed = true;
             self.country_event_epoch += 1;
             self.army_marker_fp.clear();
-            self.ui_bridge
-                .reset_world(revision, core_revision(self.world.as_ref()));
+            self.ui_read_version.reset();
         }
         if !update.dirty.domains.is_empty() {
-            let revision = update.dirty.revision;
             runtime::merge_dirty(
                 self.runtime_changes
                     .get_or_insert_with(WorldChangeLog::default),
-                update.dirty.clone(),
+                update.dirty,
             );
-            if self.ui_bridge.has_unobserved_changes(revision) {
-                runtime::merge_dirty(
-                    self.runtime_projection
-                        .get_or_insert_with(WorldChangeLog::default),
-                    update.dirty,
-                );
-            }
         }
         if update.control_changed {
             self.runtime_control_changed = true;
@@ -3946,12 +4068,12 @@ impl AugustusSession {
                 })
                 .unwrap_or_else(|| Err(Failure::not_started()));
         }
-        let revision = self.world_revision();
         let history = Arc::make_mut(self.debug_history.as_mut().ok_or_else(debug_disabled)?);
         let (Some(world), Some(simulation)) = (&mut self.world, &mut self.simulation) else {
             return Err(Failure::not_started());
         };
         let previous_player = self.player_country.clone();
+        let previous_date = simulation.clock().date();
         let ctx = DebugContext::when_enabled(
             self.debug_enabled,
             world.state_mut(),
@@ -3961,12 +4083,16 @@ impl AugustusSession {
         )
         .map_err(debug_failure)?;
         let mut reply = history.debug_exec(ctx, line, kind, args)?;
+        if previous_date != simulation.clock().date() {
+            self.runtime_date_changed = true;
+            self.runtime_clock_changed = true;
+            self.runtime_manual_step = true;
+        }
         let control_changed = world.state_mut().take_control_changed();
         if self.player_country != previous_player {
             self.country_event_epoch += 1;
             self.army_marker_fp.clear();
-            self.ui_bridge
-                .reset_world(revision, core_revision(self.world.as_ref()));
+            self.ui_read_version.reset();
         }
         if control_changed {
             self.refresh_map_colors();
@@ -3997,6 +4123,7 @@ impl AugustusSession {
                 format!("Advance accepts 0 to {MAX_ADVANCE_DAYS} days"),
             )
         })?;
+        let previous_date = simulation.clock().date();
         let mut reply = history.advance(
             world.state_mut(),
             simulation,
@@ -4004,6 +4131,11 @@ impl AugustusSession {
             days,
             &event_types(stop_on)?,
         )?;
+        if previous_date != simulation.clock().date() {
+            self.runtime_date_changed = true;
+            self.runtime_clock_changed = true;
+            self.runtime_manual_step = true;
+        }
         let control_changed = world.state_mut().take_control_changed();
         if control_changed {
             self.refresh_map_colors();
@@ -4151,17 +4283,30 @@ impl AugustusSession {
     }
 
     fn world_revision(&self) -> u64 {
-        self.ui_bridge.revision(core_revision(self.world.as_ref()))
+        self.ui_read_version
+            .observe(
+                core_revision(self.world.as_ref()),
+                self.world.as_ref().map(|world| self.world_date(world)),
+            )
+            .revision
     }
 
-    fn take_projection_changes(&mut self) -> Option<augustus_core::WorldChangeLog> {
+    fn collect_synchronous_changes(&mut self) {
         if self.runtime.is_some() {
-            return self.runtime_projection.take();
+            return;
         }
-        let world = self.world.as_mut()?.state_mut();
-        self.ui_bridge
-            .has_unobserved_changes(world.change_log().revision)
-            .then(|| world.take_change_log())
+        let Some(world) = &mut self.world else {
+            return;
+        };
+        if world.state().change_log().domains.is_empty() {
+            return;
+        }
+        let change = world.state_mut().take_change_log();
+        runtime::merge_dirty(
+            self.runtime_changes
+                .get_or_insert_with(WorldChangeLog::default),
+            change,
+        );
     }
 
     fn restore_saved_game(&mut self, path: &Path) -> Result<(), String> {
@@ -4270,14 +4415,12 @@ impl AugustusSession {
         self.recent_openings.clear();
         self.preview_pixels.clear();
         self.preview_owners.clear();
-        let revision = self.world_revision();
         self.ink_owners = label_owners(&world, &country_render_ids, &[]);
         self.preview_date.clear();
         self.opening_ink = Some(opening_ink);
         self.bookmark_ink = bookmark_ink;
         self.world = Some(world);
-        self.ui_bridge
-            .reset_world(revision, core_revision(self.world.as_ref()));
+        self.ui_read_version.reset();
         self.opening_state = None;
         self.map_colors_changed = false;
         self.texture = Some(texture);
@@ -4389,6 +4532,7 @@ fn debug_runtime_mutation(
     method: &str,
     params: &Map<String, Value>,
 ) -> DebugResult<Reply> {
+    let previous_date = state.simulation.clock().date();
     let args = Args::new(params, "ipc.invalid_argument");
     let history = Arc::make_mut(state.history.as_mut().ok_or_else(debug_disabled)?);
     let mut reply = match method {
@@ -4432,6 +4576,7 @@ fn debug_runtime_mutation(
         ),
         _ => Err(Failure::new("ipc.unknown_method", "Unknown game operation")),
     }?;
+    state.manual_step |= previous_date != state.simulation.clock().date();
     let control_changed = state
         .world
         .state()
@@ -4538,33 +4683,6 @@ fn json_variant(value: &Value) -> Variant {
 
 fn core_revision(world: Option<&OpeningWorld>) -> u64 {
     world.map_or(0, |world| world.state().change_log().revision)
-}
-
-fn projection_view<'a>(
-    opening: Option<&'a OpeningWorld>,
-    simulation: Option<&'a Simulation>,
-    player: Option<&'a str>,
-    province_name: &'a dyn Fn(u32) -> String,
-) -> View<'a> {
-    let clock = simulation.map(Simulation::clock);
-    View {
-        opening,
-        player,
-        date: clock.map_or_else(
-            || {
-                opening.map_or_else(
-                    || GameDate::new(1444, 11, 11).unwrap(),
-                    OpeningWorld::start_date,
-                )
-            },
-            |clock| clock.date(),
-        ),
-        paused: clock.is_none_or(|clock| clock.is_paused()),
-        speed: clock.map_or(GameSpeed::Two.level(), |clock| clock.speed().level()),
-        started: simulation.is_some(),
-        manual_advance_revision: simulation.and_then(Simulation::manual_advance_revision),
-        province_name,
-    }
 }
 
 fn command_response(ok: bool, code: &str, message: &str, outcome: VarDictionary) -> VarDictionary {

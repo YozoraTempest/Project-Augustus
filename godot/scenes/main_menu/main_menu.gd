@@ -210,9 +210,6 @@ func _fill_social(directory: String) -> void:
 	var box := _gui.find_named("frontend_links") as Control
 	if box == null or GameSession.assets == null:
 		return
-	var tips := preload("res://scenes/country_select/lobby_tooltip.gd").new()
-	host.add_child(tips)
-	tips.setup(_gui, directory)
 	var row := Node2D.new()
 	box.add_child(row)
 	var entries: Array[Control] = []
@@ -231,7 +228,7 @@ func _fill_social(directory: String) -> void:
 			var effect := str(sprite.get("effect_file", ""))
 			button.set_meta("eu4_effect_file", effect)
 			button.set_meta("eu4_effect", effect.get_file().get_basename().to_lower())
-			tips.bind_tip(button, GameSession.assets.localisation_source(icon_name + "_button_tooltip"))
+			GameSession.ui_tooltip_manager.set_text_tooltip(button, GameSession.assets.localisation_source(icon_name + "_button_tooltip"))
 	var actual := box as BoxContainer
 	var gap := actual.get_theme_constant("separation")
 	var first_on_top := _gui.find_named("frontend_links").get_meta("ui_layout_data", {}).get("extensions", []) as Array

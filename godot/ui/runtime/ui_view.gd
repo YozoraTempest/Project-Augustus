@@ -551,8 +551,8 @@ func mount_template(template_name: String, slot_name: String, within: Control = 
 
 ## 挂载按列表宽度裁剪的原版行；行的声明高度仍参与正常排布。
 func mount_clipped_list_template(template_name: String, slot_name: String, within: Control = null,
-		source: UiRuntime = null) -> Control:
-	var row := mount_template(template_name, slot_name, within, source)
+		source: UiRuntime = null, physical_host: Control = null) -> Control:
+	var row := mount_template(template_name, slot_name, within, source, physical_host)
 	if row != null:
 		UiRuntime.placement_owner(row).clip_template_list_cross_axis(row)
 	return row

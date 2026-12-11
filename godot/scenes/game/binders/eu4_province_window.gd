@@ -4,7 +4,6 @@ extends RefCounted
 const SOURCE := "interface/provinceview.gui"
 const COMPACT_BACKGROUNDS := ["provinceview_bg", "provinceview_foreign_bg"]
 const LARGE_BACKGROUNDS := ["provinceview_bg_large", "provinceview_foreign_bg_large"]
-const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
 const Buildings := preload("res://scenes/game/binders/eu4_province_build_menu.gd")
 const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const Chronicle := preload("res://scenes/game/binders/province_chronicle.gd")
@@ -50,7 +49,6 @@ var flags: UiFlagCache
 var _last_decor: Array
 var _buildings: Buildings
 var chronicle := Chronicle.new()
-var _tooltip: Tooltip
 var _war_hover: Control
 var _core_progress: TextureProgressBar
 var _coring_active := false
@@ -135,9 +133,6 @@ func open(root: String, runtime: UiRuntime, supplied: Dictionary = {}) -> bool:
 	# 州背景和省份标题使用同一区域，只有标签和关闭按钮应留在州页上方。
 	var header := view.get_control("top_section_window")
 	header.get_parent().move_child(header, -1)
-	_tooltip = Tooltip.new()
-	ui.get_parent().add_child(_tooltip)
-	_tooltip.setup(ui, directory, flags)
 	_core_progress = Buildings.attach_progress(view.get_control("mutually_progress"), ui.font_cache)
 	if _core_progress != null:
 		_core_progress.max_value = 1000
@@ -243,7 +238,7 @@ func connect_controls(close: Callable) -> void:
 			_shortcuts[key].append(button)
 	for key in ["add_core_button","mutually_cancel","inc_autonomy_button","dec_autonomy_button","fort_maintenance_checkbox"]:
 		view.set_disabled(key, false)
-	_buildings = Buildings.new(ui, _tooltip, directory)
+	_buildings = Buildings.new(ui, directory)
 	_buildings.open_requested.connect(_open_building_picker)
 	_buildings.close_requested.connect(close_building_picker)
 	_buildings.refresh_requested.connect(_refresh_construction)
@@ -265,7 +260,7 @@ func connect_controls(close: Callable) -> void:
 	_connect("build_landunit_button", func() -> void: recruitment_requested.emit(int(_current.id)))
 	_connect("building_close_button", _show_buildings.bind(false))
 	_connect("buildings_button", _show_buildings.bind(true))
-	_tooltip.bind_tip(view.get_control("buildings_button"), str(GameSession.assets.localisation_source("LEDGER_BUILDINGS")))
+	GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control("buildings_button"), str(GameSession.assets.localisation_source("LEDGER_BUILDINGS")))
 	_connect("resource_icon", func() -> void:
 		chronicle.close()
 		close_building_picker()
@@ -299,7 +294,7 @@ func begin_slide_out() -> void:
 	chronicle.close()
 	_buildings.dismiss_confirmation()
 	_war_hover = null
-	_tooltip.hide()
+	GameSession.ui_tooltip_manager.end_hover_within(view.root)
 	if _state_open: area_highlight_changed.emit(PackedInt64Array())
 
 func _show_buildings(opened: bool) -> void:
@@ -309,7 +304,7 @@ func _show_buildings(opened: bool) -> void:
 func _open_building_picker() -> void:
 	if _current.get("kind") != "land" or _state_open: return
 	chronicle.close()
-	_tooltip.hide()
+	GameSession.ui_tooltip_manager.end_hover_within(view.root)
 	view.set_visible("tradegoods_province_window", false)
 	_buildings.show_picker()
 	_refresh_construction()
@@ -317,13 +312,13 @@ func _open_building_picker() -> void:
 
 func _open_history() -> void:
 	close_building_picker()
-	_tooltip.hide()
+	GameSession.ui_tooltip_manager.end_hover_within(view.root)
 	view.set_visible("tradegoods_province_window", false)
 	chronicle.open(province_id())
 
 func close_building_picker() -> bool:
 	if not _buildings.hide_picker(): return false
-	_tooltip.hide()
+	GameSession.ui_tooltip_manager.end_hover_within(view.root)
 	_show_buildings(true)
 	return true
 
@@ -359,7 +354,7 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 		close_building_picker()
 		_buildings_open = true
 		_area_data.clear()
-		_tooltip.hide()
+		GameSession.ui_tooltip_manager.end_hover_within(view.root)
 		view.set_visible("tradegoods_province_window", false)
 	if changed or reset:
 		chronicle.present(province_id())
@@ -426,8 +421,7 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 		var fort_tip := "FORT_MAIN_DRO" if p.get("can_toggle_fort_mothball", false) else "FORT_MAIN_NONC"
 		var fort_button := view.get_control("fort_maintenance_checkbox")
 		var fort_source := str(GameSession.assets.localisation_source(fort_tip))
-		if fort_button.get_meta("lobby_tip_text", "") != fort_source:
-			_tooltip.bind_tip(fort_button, fort_source)
+		GameSession.ui_tooltip_manager.set_text_tooltip(fort_button, fort_source)
 	for key in ["fort_number","garrison_value","maintenance_icon","defensiveness_icon"]:
 		view.set_visible(key, fort)
 	view.set_visible("no_building_fort", not fort)
@@ -479,10 +473,9 @@ func show_coring(completes: Variant, progress: Variant) -> void:
 		return
 	_core_progress.value = float(progress)
 	var tip := str(GameSession.assets.localisation_source("TIME_UNTIL_CORE")).replace("$COUNTRY$", str(_current.owner_name)).replace("$DATE$", str(completes))
-	if _core_progress.get_meta("lobby_tip_text", "") != tip:
-		_tooltip.bind_tip(_core_progress, tip)
-		var icon := view.get_control("mutually_progress_icon")
-		if icon != null: _tooltip.bind_tip(icon, tip)
+	GameSession.ui_tooltip_manager.set_text_tooltip(_core_progress, tip)
+	var icon := view.get_control("mutually_progress_icon")
+	GameSession.ui_tooltip_manager.set_text_tooltip(icon, tip)
 
 
 func show_conversion_progress(progress: float, tip: String) -> void:
@@ -533,8 +526,7 @@ func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String
 
 func _sites(sites: Array) -> void:
 	var list := view.get_control("great_projects_list") as ScrollContainer
-	var items := list.get_node("Items") as VBoxContainer
-	for child in items.get_children(): child.free()
+	var items := UiListController.replace_contents(list.get_node("Items"))
 	if sites.is_empty(): return
 	for site: Dictionary in sites:
 		var row := ui.instance_template("great_project_entry", items)
@@ -597,7 +589,7 @@ func _war_cost(p: Dictionary) -> void:
 		control.mouse_filter = Control.MOUSE_FILTER_PASS
 		if not control.has_meta("province_cost_tip") or control.get_meta("province_cost_tip") != tip:
 			control.set_meta("province_cost_tip", tip)
-			_tooltip.bind_tip(control, tip)
+			GameSession.ui_tooltip_manager.set_text_tooltip(control, tip)
 			if _war_hover == control and control.is_visible_in_tree(): _war_total(control)
 
 func _war_total(control: Control) -> void:
@@ -608,7 +600,7 @@ func _war_total(control: Control) -> void:
 	var total := GameSession.backend.get_country_province_cost_milli(tag)
 	var line := str(GameSession.assets.localisation_source("WARSCORE_COST_TOTAL")).replace("$ADJ$", adj if not adj.is_empty() else str(_current.owner_name)).replace("$VALUE$", str(floori(total / 1000.0)))
 	var complete := tip + "\n\n" + line
-	if control.get_meta("lobby_tip_text", "") != complete: _tooltip.bind_tip(control, complete)
+	GameSession.ui_tooltip_manager.set_text_tooltip(control, complete)
 
 func _show_state(opened: bool) -> void:
 	if _state_open == opened or _current.is_empty(): return
@@ -647,7 +639,7 @@ func _apply_tabs() -> void:
 func _fill_area(reset := false) -> void:
 	var data: Array = []
 	for id in _area_members:
-		var p: Dictionary = GameSession.backend.get_province_info(id)
+		var p: Dictionary = _current if id == province_id() else GameSession.backend.get_province_info(id)
 		if p.get("kind") == "land":
 			var row := {"player_core": int(GameSession.get_player_country() in p.get("cores", []))}
 			for key in ["id", "name", "owner", "development", "culture", "religion", "religion_icon", "unrest", "fort_level",
@@ -665,8 +657,7 @@ func _sort_area(column: String) -> void:
 
 func _draw_area() -> void:
 	var list := view.get_control("provinces_listbox") as ScrollContainer
-	var items := list.get_node("Items") as VBoxContainer
-	for old in items.get_children(): old.free()
+	var items := UiListController.replace_contents(list.get_node("Items"))
 	var income := 0.0
 	var player := GameSession.get_player_country()
 	var own := _area_data.any(func(p: Dictionary) -> bool: return p.get("owner") == player and not player.is_empty())
@@ -689,8 +680,7 @@ func _draw_area() -> void:
 		elif not tag.is_empty(): label.add_text(tag)
 		label.add_text(parts[1])
 	var panels := view.get_control("stateviews_listbox") as ScrollContainer
-	var actions := panels.get_node("Items") as VBoxContainer
-	for child in actions.get_children(): child.free()
+	var actions := UiListController.replace_contents(panels.get_node("Items"))
 	for spec in [["state_pashas", "pasha_state_view", "add_pasha_button"], ["state_janissaries", "janissaries_state_view", "create_janissaries_button"]]:
 		if own and _area_data.any(func(p: Dictionary) -> bool: return p.get("owner") == tag and p.get(spec[0], false)):
 			var action := ui.instance_template(spec[1], actions)
@@ -750,4 +740,4 @@ func clear_selection() -> void:
 	_current = {}
 	_area_data.clear()
 	_war_hover = null
-	_tooltip.hide()
+	GameSession.ui_tooltip_manager.end_hover_within(view.root)

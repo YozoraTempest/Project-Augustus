@@ -20,7 +20,6 @@ const ACTION := "diploactionentry"
 const Opinions := preload("res://scenes/game/binders/diplomacy_opinions.gd")
 const ActionVisibility := preload("res://scenes/game/binders/eu4_action_visibility.gd")
 const ActionSheet := preload("res://scenes/game/binders/eu4_action_sheet.gd")
-const COUNTRY_SLICE := "diplomacy.country"
 const POWERS := ["adm", "dip", "mil"]
 const MONTHS := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 const STATS := {
@@ -120,7 +119,9 @@ var _hover_target := ""
 var _capital := 0
 var _country: Dictionary
 var _diplomacy: Dictionary
-var _context: UiDataContext
+var _refresh_id := 0
+var _actor: Dictionary = {}
+var _quotes: Dictionary = {}
 var _relation: Dictionary
 var _right: Container
 var _notice: RichTextLabel
@@ -230,11 +231,6 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 		button.focus_mode = Control.FOCUS_NONE
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	available = true
-	_context = GameSession.ui_root_context.create_child("diplomacy")
-	runtime.attach_context(_context)
-	_context.watch(COUNTRY_SLICE, _on_relation_patch)
-	GameSession.world_committed.connect(_on_world_committed)
-	visibility_changed.connect(_queue_refresh.bind(REFRESH_ALL))
 	visibility_changed.connect(_on_page_visibility)
 	var panel := view.get_control(FRAME)
 	var header := view.get_control("domesticpanel_bg_top") as TextureRect
@@ -259,6 +255,7 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 	_layout_page()
 	_action_sheet.resized.connect(_update_page_size)
 	get_viewport().size_changed.connect(_layout_page)
+	_refresh_id = runtime.watch_refresh(self, _page_body, _matches_commit, _on_world_committed)
 
 
 func motion_definition() -> Control:
@@ -323,8 +320,6 @@ func present(country_tag: String) -> void:
 		if _action_sheet.visible:
 			return
 		tag = next
-		_bind_country()
-		_read_relation(_context.resolve(COUNTRY_SLICE, {}))
 		_notice.hide()
 		_pending_refresh |= REFRESH_ALL
 	_subtab = 1 if tag == GameSession.get_player_country() else 0
@@ -333,72 +328,21 @@ func present(country_tag: String) -> void:
 	_refresh(parts)
 
 
-func _bind_country() -> void:
-	if not tag.is_empty():
-		_context.subscribe(COUNTRY_SLICE, "player", "immediate", {"target": tag})
-
-
-func _on_relation_patch(data: Dictionary) -> void:
-	_read_relation(data)
-	if _subtab == 0:
-		_queue_refresh(DRAW_RIGHT)
-
-
-func _read_relation(data: Dictionary) -> void:
-	_relation = {}
-	for relation: Dictionary in data.get("relations", []):
-		if relation.tag == tag:
-			_relation = relation
-			break
-
-
 func show_action_error(message: String) -> void:
 	if available:
 		UiRichText.set_source(_notice, message, GameSession.ui_font_cache)
 		_notice.visible = not message.is_empty()
 
 
+func _matches_commit(change: Dictionary) -> bool:
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+
+
 func _on_world_committed(change: Dictionary) -> void:
-	var domains: int = change.domains
-	if change.reset or change.month_ticked or domains & (DIPLOMACY | MAP_CONTROL):
+	var domains := int(change.get("domains", 0))
+	if change.get("reset", false) or change.get("month_ticked", false) or domains & (DIPLOMACY | MAP_CONTROL):
 		_opinions.invalidate()
-	if not is_visible_in_tree() or tag.is_empty():
-		return
-	if change.reset:
-		_queue_refresh(REFRESH_ALL)
-		return
-	var parts := 0
-	var affected: PackedStringArray = change.countries
-	var target_dirty := affected.is_empty() or tag in affected
-	var pair_dirty := target_dirty or GameSession.get_player_country() in affected
-	if change.month_ticked or (pair_dirty and domains & (DIPLOMACY | MAP_CONTROL)):
-		parts |= READ_COUNTRY | READ_RELATIONS
-	if target_dirty and domains & (MONARCH_PWR | MANPOWER | PROVINCE_ECO | MILITARY | MODIFIERS):
-		parts |= READ_COUNTRY
-	if target_dirty and domains & (PROVINCE_ECO | MODIFIERS):
-		parts |= READ_RELATIONS
-	if (target_dirty and domains & (MONARCH_PWR | MODIFIERS)) or (change.date_changed and _has_heir_age):
-		parts |= READ_COURT
-	if change.date_changed and _truce_expired():
-		parts |= READ_COUNTRY | READ_RELATIONS
-	if _subtab == 1 and (change.month_ticked or domains & (DIPLOMACY | MAP_CONTROL | MILITARY)):
-		parts |= DRAW_RIGHT
-	if _subtab == 0 and (change.date_changed or (pair_dirty and domains & (DIPLOMACY | MAP_CONTROL | MILITARY | MONARCH_PWR | MANPOWER | MODIFIERS))):
-		parts |= DRAW_RIGHT
-	if _subtab == 2 and domains & (MILITARY | MAP_CONTROL) and not _country.get("wars", []).is_empty():
-		parts |= READ_COUNTRY
-	_queue_refresh(parts)
-
-
-func _truce_expired() -> bool:
-	var date := ""
-	for truce: Dictionary in _country.get("truces", []):
-		if truce.active:
-			if date.is_empty():
-				date = str(GameSession.get_clock_state().get("date", ""))
-			if date.naturalnocasecmp_to(str(truce.until)) >= 0:
-				return true
-	return false
+	_refresh(REFRESH_ALL)
 
 
 func _queue_refresh(parts: int) -> void:
@@ -419,15 +363,28 @@ func _flush_refresh() -> void:
 func _refresh(parts: int) -> void:
 	if parts == 0 or not available or not GameSession.is_started() or tag.is_empty():
 		return
-	var backend := GameSession.backend
-	if parts & READ_COUNTRY:
-		_country = backend.get_country_info(tag)
+	if not _page_body.is_visible_in_tree():
+		_pending_refresh |= parts
+		return
+	var requested := PackedStringArray()
+	if parts & READ_COUNTRY: requested.append("country")
+	if parts & READ_RELATIONS: requested.append("relations")
+	if parts & READ_COURT: requested.append("court")
+	if _subtab == 0 and tag != GameSession.get_player_country():
+		requested.append("player_target")
+		requested.append("quotes")
+	var data: Dictionary = GameSession.session.get_diplomacy_panel(tag, requested, PackedStringArray(_expanded.keys()))
+	_relation = data.get("player_target", {})
+	_actor = data.get("actor", {})
+	_quotes = data.get("quotes", {})
+	if data.has("country"):
+		_country = data.country
 		_present_country()
-	if parts & READ_RELATIONS:
-		_diplomacy = backend.call("get_country_diplomacy", tag, false)
+	if data.has("relations"):
+		_diplomacy = data.relations
 		_present_diplomacy()
-	if parts & READ_COURT:
-		_present_court(backend.get_country_court(tag))
+	if data.has("court"):
+		_present_court(data.court)
 	if parts & (READ_COUNTRY | READ_RELATIONS | DRAW_RIGHT):
 		_render_right()
 
@@ -596,8 +553,7 @@ func _present_relations() -> void:
 	_last_relations = relations
 	_fill_shields(view.get_control("enemies_box"), relations[1], ENEMY_SHIELD)
 	_fill_shields(view.get_control("rivals_box"), relations[2], RIVAL_SHIELD)
-	var host := view.get_control("diplomatic_listbox").get_node("Items")
-	_clear(host)
+	var host := UiListController.replace_contents(view.get_control("diplomatic_listbox").get_node("Items"))
 	var index := 3
 	for key: String in RELATIONS:
 		var tags: Array = Array(relations[index])
@@ -620,10 +576,13 @@ func _present_relations() -> void:
 
 
 func _fill_shields(host: Control, countries: Variant, template: String) -> void:
-	_clear(host)
+	var old := host.get_node_or_null("GeneratedShields")
+	if old != null:
+		old.free()
 	if countries.is_empty():
 		return
 	var canvas := Control.new()
+	canvas.name = "GeneratedShields"
 	canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	host.add_child(canvas)
 	var definition := runtime.top_level_template(template)
@@ -662,7 +621,7 @@ func _toggle_group(group: String) -> void:
 	if not _expanded.erase(group):
 		_expanded[group] = true
 	_notice.hide()
-	_render_right()
+	_refresh(DRAW_RIGHT)
 
 
 func _render_right() -> void:
@@ -678,7 +637,7 @@ func _render_right() -> void:
 	var can_offer := bool(_country.get("can_offer_peace", false))
 	var declaration := bool(_country.get("can_declare_war", false))
 	var reason := _declaration_hint()
-	var visibility := ActionVisibility.context(tag, _country, _diplomacy, _relation) if foreign and _subtab == 0 else {}
+	var visibility := ActionVisibility.snapshot(GameSession.get_player_country(), tag, _actor, _country, _diplomacy, _relation) if foreign and _subtab == 0 else {}
 	var shown := {}
 	if foreign and _subtab == 0:
 		for group: String in GROUPS:
@@ -700,7 +659,7 @@ func _render_right() -> void:
 	var can_claim := bool(_relation.get("can_fabricate_claim", false))
 	if _expanded.has("covert") and not can_claim:
 		claim_hint = "FABRICATECLAIMDESC_NOPROV"
-		if int(_context.resolve(COUNTRY_SLICE + ".diplomats_available", 0)) <= 0:
+		if int(_relation.get("diplomats_available", 0)) <= 0:
 			claim_hint = "NODIPLOMATS"
 		elif _relation.get("at_war", false):
 			claim_hint = "FABRICATECLAIMDESC_AT_WAR"
@@ -710,7 +669,8 @@ func _render_right() -> void:
 	if state == _last_rows:
 		return
 	_last_rows = state
-	_clear(_right)
+	var actions_host := view.get_control("diploaction_list").get_node("Items") as BoxContainer
+	_right = UiListController.replace_contents(actions_host)
 	if _subtab != 0:
 		for line: String in details:
 			var label := _label(line, 17)
@@ -802,7 +762,7 @@ func _choice(key: String, before: Array, after: Array) -> Array:
 
 
 func _action_state(action: String, title: String) -> Array:
-	var quote: Dictionary = GameSession.backend.call("get_diplomatic_quote", action, tag)
+	var quote: Dictionary = _quotes.get(action, {}).duplicate()
 	var allowed := bool(quote.get("allowed", _relation.get("can_" + action, false)))
 	var code: Variant = quote.get("error_code", _relation.get(action + "_code", ""))
 	var acceptance := 0
@@ -870,7 +830,7 @@ func _peace_hint() -> String:
 
 
 func _action_row(template: String, title: String, sprite: String, press: Callable, enabled: bool, hint: String, acceptance: int = 0, quote: Dictionary = {}) -> Control:
-	var row := view.mount_clipped_list_template(template, "diploaction_list")
+	var row := view.mount_clipped_list_template(template, "diploaction_list", null, null, _right)
 	var button := view.get_control_in(row, "button_diploaction") as Button
 	var icon := view.get_control_in(row, "category_icon" if template == CATEGORY else "action_icon") as TextureRect
 	var caption := _text(title)
@@ -920,7 +880,7 @@ func _open_action(action: String, title: String, claims: Array) -> void:
 	_action_sheet.call("open_for", _directory, action, tag, title, claims)
 	if _action_sheet.visible:
 		_set_body_visible(false)
-		_context.set_active(false)
+		GameSession.ui_refresh.set_active(_refresh_id, false)
 		_update_page_size()
 
 
@@ -933,7 +893,7 @@ func close_action_sheet() -> bool:
 
 func _on_action_sheet_closed() -> void:
 	_set_body_visible(true)
-	_context.set_active(is_visible_in_tree())
+	GameSession.ui_refresh.set_active(_refresh_id, true)
 	size = _page_size
 	_last_rows.clear()
 	_queue_refresh(REFRESH_ALL)
@@ -941,7 +901,9 @@ func _on_action_sheet_closed() -> void:
 
 func set_declaration_visible(shown: bool) -> void:
 	_set_body_visible(not shown)
-	_context.set_active(not shown and is_visible_in_tree())
+	GameSession.ui_refresh.set_active(_refresh_id, not shown)
+	if not shown:
+		GameSession.ui_refresh.request(_refresh_id)
 
 
 func _set_body_visible(shown: bool) -> void:
@@ -1001,12 +963,6 @@ func _label(text: String, font_size: int) -> RichTextLabel:
 static func _tooltip(control: Control, tip: String) -> void:
 	control.tooltip_text = tip
 	control.mouse_filter = Control.MOUSE_FILTER_PASS if not tip.is_empty() else Control.MOUSE_FILTER_IGNORE
-
-
-static func _clear(host: Node) -> void:
-	for node: Node in host.get_children():
-		host.remove_child(node)
-		node.queue_free()
 
 
 static func _action_template(source: Dictionary, icon_name: String) -> Dictionary:
