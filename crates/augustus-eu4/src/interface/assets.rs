@@ -46,7 +46,7 @@ impl InterfaceSource {
         self.content
             .layers()
             .first()
-            .map_or(Path::new(""), |layer| layer.root.as_path())
+            .map_or(Path::new(""), |layer| layer.source.path())
     }
 
     pub fn content_stack(&self) -> Arc<ContentStack> {

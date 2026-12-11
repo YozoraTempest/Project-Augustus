@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 [dependencies]
 augustus-core = { path = "../augustus-core" }
 augustus-eu4 = { path = "../augustus-eu4" }
-flate2 = "1"
+flate2.workspace = true
 godot.workspace = true
 serde.workspace = true
 serde_json.workspace = true

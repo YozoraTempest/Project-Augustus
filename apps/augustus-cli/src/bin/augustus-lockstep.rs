@@ -15,7 +15,7 @@ use augustus_core::{
     lockstep::{Control, Host, Seat, SeatRoster},
 };
 use augustus_eu4::{
-    content::{ContentLayer, ContentStack, LayerKind},
+    content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
     world::{OpeningWorld, START_DATE},
 };
 use clap::{Args, Parser, Subcommand};
@@ -131,13 +131,23 @@ impl Opening {
         if let Some(path) = self.overlays {
             let from = path.parent().unwrap_or(Path::new(""));
             for overlay in read_json::<Vec<Overlay>>(&path)? {
+                let root = from.join(overlay.root);
+                let source = if root
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                    && !root.is_dir()
+                {
+                    MountSource::Zip(std::sync::Arc::new(ZipLayer::open(root)?))
+                } else {
+                    MountSource::Directory(root)
+                };
                 layers.push(ContentLayer {
                     id: overlay.id,
                     kind: match overlay.kind {
                         OverlayKind::Dlc => LayerKind::Dlc,
                         OverlayKind::Mod => LayerKind::Mod,
                     },
-                    root: from.join(overlay.root),
+                    source,
                     replace_paths: overlay.replace_paths,
                 });
             }

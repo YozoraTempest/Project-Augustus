@@ -4,6 +4,7 @@ pub mod dirty;
 pub mod save;
 pub mod time;
 pub mod ui;
+pub mod vfs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModuleDescriptor {
