@@ -86,7 +86,7 @@ impl World {
         } else {
             merchants.remove(&node);
         }
-        self.change_log.country(DirtyDomains::TREASURY, tag);
+        self.change_log.country(DirtyDomains::TRADE, tag);
         Ok(())
     }
 

@@ -18,7 +18,8 @@ impl DirtyDomains {
     pub const DIPLOMACY: Self = Self(1 << 7);
     pub const MODIFIERS: Self = Self(1 << 8);
     pub const MAP_CONTROL: Self = Self(1 << 9);
-    pub const ALL: Self = Self((1 << 10) - 1);
+    pub const TRADE: Self = Self(1 << 10);
+    pub const ALL: Self = Self((1 << 11) - 1);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

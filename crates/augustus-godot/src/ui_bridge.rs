@@ -271,6 +271,7 @@ impl SliceKind {
             Self::Clock => D::CLOCK,
             Self::Finances | Self::Economy => {
                 D::TREASURY
+                    | D::TRADE
                     | D::MODIFIERS
                     | D::DIPLOMACY
                     | D::MILITARY
@@ -460,8 +461,11 @@ impl Subscription {
                         || change.countries.contains(tag)
                         || (matches!(self.kind, SliceKind::Finances | SliceKind::Economy)
                             && view.world.is_some_and(|world| {
+                                // Merchant orders can change receipts anywhere downstream.
                                 // Other armies can change supply where this country reinforces.
-                                change.domains.intersects(D::MILITARY | D::MAP_CONTROL)
+                                change
+                                    .domains
+                                    .intersects(D::TRADE | D::MILITARY | D::MAP_CONTROL)
                                     || change.countries.iter().any(|country| {
                                         world
                                             .diplomacy()
@@ -2700,6 +2704,104 @@ pub(crate) mod tests {
                 &mut BTreeMap::new(),
             );
             assert_eq!(fields["can_declare_bankruptcy"], Value::Bool(expected));
+        }
+    }
+
+    #[test]
+    fn upstream_merchant_orders_refresh_open_downstream_player_budgets() {
+        use augustus_core::{CommandOutcome, MerchantAssignment, TradeGraph, TradeNode};
+
+        let node = |member, outgoing| TradeNode {
+            members: BTreeSet::from([member]),
+            outgoing,
+        };
+        let graph = TradeGraph::new(BTreeMap::from([
+            ("home".into(), node(1, BTreeSet::new())),
+            (
+                "upstream".into(),
+                node(2, BTreeSet::from(["home".into(), "sink".into()])),
+            ),
+            ("sink".into(), node(3, BTreeSet::new())),
+        ]))
+        .unwrap();
+        let mut world = world_for_diplomacy(3).with_trade_graph(graph);
+        let mut engine = UiSubscriptionEngine::default();
+        for (id, kind) in [
+            ("finances", SliceKind::Finances),
+            ("economy", SliceKind::Economy),
+        ] {
+            assert!(engine.subscribe_slice(
+                id.to_owned(),
+                SliceScope::Player,
+                kind,
+                RefreshPolicy::Immediate,
+                VirtualQuery::default()
+            ));
+        }
+        let initial = engine
+            .poll_ui_patches(&view(&world), Some(0), 0, 0)
+            .unwrap();
+        let baseline = initial.patches["finances"]["monthly_trade"].clone();
+        assert_eq!(initial.patches["economy"]["monthly_trade"], baseline);
+        let mut revision = initial.revision;
+
+        for (frame, command) in [
+            Command::TakeLoan {
+                country: "BBB".into(),
+            },
+            Command::SetMerchant {
+                country: "BBB".into(),
+                node: "upstream".into(),
+                assignment: Some(MerchantAssignment::Steer {
+                    target: "home".into(),
+                }),
+            },
+            Command::SetMerchant {
+                country: "BBB".into(),
+                node: "upstream".into(),
+                assignment: None,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let merchant = matches!(command, Command::SetMerchant { .. });
+            let receipt = world.execute(command, date()).unwrap();
+            if merchant {
+                assert_eq!(receipt, CommandOutcome::Applied);
+            }
+            let changes = world.take_change_log();
+            assert_eq!(changes.countries, BTreeSet::from(["BBB".to_owned()]));
+            engine.observe(&view(&world), changes);
+            let batch = engine
+                .poll_ui_patches(
+                    &view(&world),
+                    Some(revision),
+                    frame as u64 + 1,
+                    frame as u64 + 1,
+                )
+                .unwrap();
+            revision = batch.revision;
+            if !merchant {
+                assert_eq!(batch.projected_slices, 0);
+                continue;
+            }
+            assert_eq!(
+                batch.projected_slices, 2,
+                "both downstream budget subscriptions must refresh"
+            );
+            let forecast = world
+                .forecast_country_monthly_budget("AAA", date())
+                .unwrap();
+            let trade = money(forecast.trade);
+            assert_eq!(trade == baseline, frame == 2);
+            for id in ["finances", "economy"] {
+                assert_eq!(batch.patches[id]["monthly_trade"], trade);
+            }
+            assert_eq!(
+                batch.patches["economy"]["total_income"],
+                money(forecast.total_income())
+            );
         }
     }
 
