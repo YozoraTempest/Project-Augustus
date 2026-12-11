@@ -238,9 +238,13 @@ float pdx_tree_coverage(float alpha, float width) {{ return clamp(({}) / width +
             ("ComposeSpecular", "float3"),
             ("ApplyDistanceFog", "float3"),
         ] {
-            let helper = function(&source, name, ty)?
-                .replace("in sampler2D NormalTex, float2 uv", "float3 normal_sample")
-                .replace("tex2D( NormalTex, uv ).rgb", "normal_sample")
+            let helper = function(&source, name, ty)?;
+            let helper = replace_tokens(
+                &helper,
+                "in sampler2D NormalTex,float2 uv",
+                "float3 normal_sample",
+            );
+            let helper = replace_tokens(&helper, "tex2D(NormalTex,uv).rgb", "normal_sample")
                 .replace("vFoWOpacity_Time.z", "0.0")
                 .replace(
                     "float vInIntensity )",
@@ -295,20 +299,20 @@ fn lower(source: &str) -> String {
         "float3x3" | "Create3x3" => Some("mat3"),
         _ => None,
     });
-    out.replace(
-        "CalculateLighting( vColor.rgb, vNormal )",
-        "CalculateLighting( vColor.rgb, vNormal, pdx_incoming )",
-    )
-    .replace(
-        "CalculateLighting( vColor, normalize( vNormal ) )",
-        "CalculateLighting( vColor, normalize( vNormal ), pdx_incoming )",
-    )
-    .replace(
-        "CalculateSpecular( vPos, vNormal, (vSpecColor.a * 2.0 ) )",
-        "CalculateSpecular( vPos, vNormal, (vSpecColor.a * 2.0 ), pdx_incoming )",
-    )
-    .replace(
-        "CalculateSpecular( vPos, vNormal, ( vSpecColor.a * 2.0 ) )",
-        "CalculateSpecular( vPos, vNormal, ( vSpecColor.a * 2.0 ), pdx_incoming )",
-    )
+    [
+        (
+            "CalculateLighting(vColor.rgb, vNormal)",
+            "CalculateLighting(vColor.rgb, vNormal, pdx_incoming)",
+        ),
+        (
+            "CalculateLighting(vColor, normalize(vNormal))",
+            "CalculateLighting(vColor, normalize(vNormal), pdx_incoming)",
+        ),
+        (
+            "CalculateSpecular(vPos, vNormal, (vSpecColor.a * 2.0))",
+            "CalculateSpecular(vPos, vNormal, (vSpecColor.a * 2.0), pdx_incoming)",
+        ),
+    ]
+    .into_iter()
+    .fold(out, |code, (from, to)| replace_tokens(&code, from, to))
 }

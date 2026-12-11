@@ -163,6 +163,24 @@ pub(super) fn lower_tokens(
     output
 }
 
+pub(super) fn arity(args: &str) -> usize {
+    let tokens = spans(args);
+    if tokens.is_empty() {
+        return 0;
+    }
+    let mut count = 1;
+    let mut depth = 0;
+    for span in tokens {
+        match &args[span] {
+            "(" | "[" => depth += 1,
+            ")" | "]" => depth -= 1,
+            "," if depth == 0 => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
 pub(super) struct Function<'a> {
     pub declaration: &'a str,
     pub args: &'a str,

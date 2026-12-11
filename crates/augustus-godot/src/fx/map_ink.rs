@@ -2,7 +2,7 @@
 
 use super::{
     Programs,
-    hlsl_lower::{functions, lower_tokens, replace_tokens, without_comments},
+    hlsl_lower::{arity, functions, lower_tokens, replace_tokens, without_comments},
     translate_expression,
 };
 use augustus_eu4::{
@@ -53,14 +53,13 @@ impl Programs<'_> {
             ("vec3", "LIGHT_DIFFUSE"),
             ("float", "LIGHT_INTENSITY"),
         ])?;
-        let shared = self
-            .shared_code()
-            .find(|code| code.contains("CalculateLighting("))?;
-        let mut lighting = functions(shared, "float3", "CalculateLighting")
-            .into_iter()
-            .map(|entry| (entry.args, entry.body));
-        for _ in 0..2 {
-            let (args, body) = lighting.next()?;
+        for parameters in [6, 2] {
+            let (args, body) = self.shared_code().find_map(|shared| {
+                functions(shared, "float3", "CalculateLighting")
+                    .into_iter()
+                    .find(|entry| arity(entry.args) == parameters)
+                    .map(|entry| (entry.args, entry.body))
+            })?;
             writeln!(
                 shader,
                 "vec3 CalculateLighting({}) {{ {} }}",
@@ -165,34 +164,36 @@ impl Programs<'_> {
     }
 
     fn map_fog_helpers(&self, shader: &mut String, visibility: &str) -> Option<()> {
-        let shared = self
-            .shared_code()
-            .find(|code| code.contains("float GetFoW("))?;
-        for (ty, name) in [
-            ("float3", "ApplyDistanceFog"),
-            ("float4", "GetFoWColor"),
-            ("float", "GetFoW"),
-            ("float3", "ApplyDistanceFog"),
+        let bind_samplers = |code: &str| {
+            replace_tokens(
+                &replace_tokens(code, "FoWTexture", "coverage_page"),
+                "FoWDiffuse",
+                "cloud_page",
+            )
+        };
+        for (ty, name, parameters) in [
+            ("float3", "ApplyDistanceFog", 2),
+            ("float4", "GetFoWColor", 2),
+            ("float", "GetFoW", 3),
+            ("float3", "ApplyDistanceFog", 4),
         ] {
-            let overload =
-                usize::from(name == "ApplyDistanceFog" && shader.contains("vec3 ApplyDistanceFog"));
-            let entries = functions(shared, ty, name);
-            let entry = entries.get(overload)?;
-            let (args, body) = (entry.args, entry.body);
+            let (args, body) = self.shared_code().find_map(|shared| {
+                functions(shared, ty, name)
+                    .into_iter()
+                    .find(|entry| arity(entry.args) == parameters)
+                    .map(|entry| (entry.args, entry.body))
+            })?;
+            let body = replace_tokens(
+                &lower(body),
+                "texture(FoWTexture,",
+                &format!("{visibility}("),
+            );
             writeln!(
                 shader,
                 "{} {name}({}) {{ {} }}",
                 lower(ty),
-                lower(args)
-                    .replace("FoWTexture", "coverage_page")
-                    .replace("FoWDiffuse", "cloud_page"),
-                replace_tokens(
-                    &lower(body),
-                    "texture(FoWTexture,",
-                    &format!("{visibility}(")
-                )
-                .replace("FoWTexture", "coverage_page")
-                .replace("FoWDiffuse", "cloud_page")
+                bind_samplers(&lower(args)),
+                bind_samplers(&body)
             )
             .ok()?;
         }
