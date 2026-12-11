@@ -167,7 +167,7 @@ func _poll_simulation() -> void:
 
 func _publish_world_reset() -> void:
 	world_committed.emit({
-		"reset": true, "domains": 2047, "date_changed": true, "month_ticked": false,
+		"reset": true, "domains": AugustusSession.DIRTY_ALL, "date_changed": true, "month_ticked": false,
 		"provinces": PackedInt64Array(), "armies": PackedInt64Array(), "countries": PackedStringArray(),
 	})
 

@@ -3,7 +3,56 @@
 //! 地图和界面绘制使用的原版图形定义。
 
 use crate::content::ContentStack;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fs, path::Path};
+
+pub struct MapRenderingOptions {
+    pub draw_postfx: bool,
+    pub draw_bloom: bool,
+    pub draw_shadows: bool,
+}
+
+impl Default for MapRenderingOptions {
+    fn default() -> Self {
+        Self {
+            draw_postfx: true,
+            draw_bloom: true,
+            draw_shadows: true,
+        }
+    }
+}
+
+impl MapRenderingOptions {
+    pub fn read(documents: &Path) -> Self {
+        let mut options = Self::default();
+        let Ok(bytes) =
+            fs::read(documents.join("Paradox Interactive/Europa Universalis IV/settings.txt"))
+        else {
+            return options;
+        };
+        let source = String::from_utf8_lossy(&bytes);
+        let Some(block) = source
+            .split_once("mapRenderingOptions")
+            .and_then(|(_, tail)| tail.split_once('{'))
+            .and_then(|(_, tail)| tail.split_once('}'))
+            .map(|(block, _)| block)
+        else {
+            return options;
+        };
+        for line in block.split('\n') {
+            let entry = line.split_once('#').map_or(line, |(entry, _)| entry);
+            if let Some((name, value)) = entry.split_once('=') {
+                let enabled = value.trim() == "yes";
+                match name.trim() {
+                    "draw_postfx" => options.draw_postfx = enabled,
+                    "draw_bloom" => options.draw_bloom = enabled,
+                    "draw_shadows" => options.draw_shadows = enabled,
+                    _ => {}
+                }
+            }
+        }
+        options
+    }
+}
 
 pub struct GraphicsDefines {
     /// 入射光线在项目地图坐标中的方向：X 向东、Y 向上、Z 向南。

@@ -52,8 +52,7 @@ func tooltip_layout(directory: String) -> Dictionary:
 				match str(field.key).to_lower():
 					"texturefile":
 						var path := directory.path_join(str(field.value.value).replace("\\", "/")).simplify_path()
-						if not FileAccess.file_exists(path):
-							path = path.get_basename() + ".dds"
+						path = backend.resolve_tooltip_texture_path(path)
 						_tip_layout.texture = texture_from_path(path)
 					"bordersize":
 						var border := Vector2.ZERO

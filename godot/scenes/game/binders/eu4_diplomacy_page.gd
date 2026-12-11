@@ -97,13 +97,13 @@ const READ_COURT := 4
 const DRAW_RIGHT := 8
 const REFRESH_ALL := READ_COUNTRY | READ_RELATIONS | READ_COURT | DRAW_RIGHT
 # 与 augustus-core::DirtyDomains 同序；这里只监听本页展示的数据。
-const MONARCH_PWR := 1 << 2
-const MANPOWER := 1 << 3
-const PROVINCE_ECO := 1 << 4
-const MILITARY := 1 << 6
-const DIPLOMACY := 1 << 7
-const MODIFIERS := 1 << 8
-const MAP_CONTROL := 1 << 9
+const MONARCH_PWR := AugustusSession.DIRTY_MONARCH_PWR
+const MANPOWER := AugustusSession.DIRTY_MANPOWER
+const PROVINCE_ECO := AugustusSession.DIRTY_PROVINCE_ECO
+const MILITARY := AugustusSession.DIRTY_MILITARY
+const DIPLOMACY := AugustusSession.DIRTY_DIPLOMACY
+const MODIFIERS := AugustusSession.DIRTY_MODIFIERS
+const MAP_CONTROL := AugustusSession.DIRTY_MAP_CONTROL
 
 var available := false
 var tag := ""

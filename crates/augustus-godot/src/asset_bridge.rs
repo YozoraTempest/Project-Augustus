@@ -4,6 +4,8 @@
 
 use std::{
     collections::HashMap,
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -15,8 +17,9 @@ use augustus_eu4::interface::{
     fx::{FxLoadError, FxSource},
     lower_gui_document, resolve_texture_path, window_json,
 };
+use augustus_eu4::map::graphics::MapRenderingOptions;
 use godot::{
-    classes::{Image, ImageTexture},
+    classes::{Image, ImageTexture, Os, Texture2D, image::Format, os::SystemDir},
     prelude::*,
 };
 
@@ -30,6 +33,70 @@ pub struct AugustusAssetBridge {
 
 #[godot_api]
 impl AugustusAssetBridge {
+    #[func]
+    fn load_eu4_map_rendering_options(&self) -> VarDictionary {
+        let documents = Os::singleton().get_system_dir(SystemDir::DOCUMENTS);
+        let options = if documents.is_empty() {
+            MapRenderingOptions::default()
+        } else {
+            MapRenderingOptions::read(Path::new(&documents.to_string()))
+        };
+        let mut values = VarDictionary::new();
+        values.set("draw_postfx", options.draw_postfx);
+        values.set("draw_bloom", options.draw_bloom);
+        values.set("draw_shadows", options.draw_shadows);
+        values
+    }
+
+    #[func]
+    fn province_build_texture(&self, path: GString, texture: Gd<Texture2D>) -> Gd<Texture2D> {
+        let path = path.to_string();
+        let filename = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+        if !filename
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tga"))
+        {
+            return texture;
+        }
+        let mut header = [0; 18];
+        if File::open(path)
+            .and_then(|mut file| file.read_exact(&mut header))
+            .is_err()
+            || header[16] != 16
+            || header[17] & 0x0f != 1
+        {
+            return texture;
+        }
+        // Old building TGAs use RGB555 even when Godot reads the attribute bit as alpha.
+        if let Some(mut pixels) = texture.get_image()
+            && !pixels.get_used_rect().has_area()
+        {
+            pixels.convert(Format::RGB8);
+            if let Some(replacement) = ImageTexture::create_from_image(&pixels) {
+                return replacement.upcast();
+            }
+        }
+        texture
+    }
+
+    #[func]
+    fn resolve_tooltip_texture_path(&self, path: GString) -> GString {
+        let original = path.to_string();
+        if Path::new(&original).is_file() {
+            return path;
+        }
+        let basename = original
+            .rsplit_once('.')
+            .map_or(original.as_str(), |(base, suffix)| {
+                if suffix.contains(['/', '\\']) {
+                    &original
+                } else {
+                    base
+                }
+            });
+        format!("{basename}.dds").as_str().into()
+    }
+
     #[func]
     fn bind_session(&mut self, session: Gd<AugustusSession>) {
         self.session = Some(session);

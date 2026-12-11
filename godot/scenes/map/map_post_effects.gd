@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends TextureRect
 
-const POST_OPTIONS := "Paradox Interactive/Europa Universalis IV/settings.txt"
 const PALETTE := {
 	"SeasonHSVNorth": "hsv_north", "SeasonHSVCenter": "hsv_center", "SeasonHSVSouth": "hsv_south",
 	"SeasonColorBalanceNorth": "balance_north", "SeasonColorBalanceCenter": "balance_center",
@@ -153,21 +152,7 @@ func set_latitude(north_edge: float, south_edge: float) -> void:
 
 
 static func stock_options() -> Dictionary:
-	var location := OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS).path_join(POST_OPTIONS)
-	var source := FileAccess.get_file_as_string(location)
-	var result := {"draw_postfx": true, "draw_bloom": true, "draw_shadows": true}
-	var settings := source.find("mapRenderingOptions")
-	if settings < 0:
-		return result
-	var start := source.find("{", settings)
-	var finish := source.find("}", start + 1)
-	if start < 0 or finish < 0:
-		return result
-	for line in source.substr(start + 1, finish - start - 1).split("\n"):
-		var pair := line.get_slice("#", 0).split("=", true, 1)
-		if pair.size() == 2 and result.has(pair[0].strip_edges()):
-			result[pair[0].strip_edges()] = pair[1].strip_edges() == "yes"
-	return result
+	return GameSession.assets.load_eu4_map_rendering_options()
 
 
 static func _update_target(target: SubViewport, enabled: bool) -> void:

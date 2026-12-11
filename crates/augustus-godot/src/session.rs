@@ -136,6 +136,27 @@ fn join_job<T>(slot: &mut Option<JoinHandle<T>>) {
 
 #[godot_api]
 impl AugustusSession {
+    #[constant]
+    const DIRTY_TREASURY: i64 = DirtyDomains::TREASURY.bits() as i64;
+    #[constant]
+    const DIRTY_MONARCH_PWR: i64 = DirtyDomains::MONARCH_PWR.bits() as i64;
+    #[constant]
+    const DIRTY_MANPOWER: i64 = DirtyDomains::MANPOWER.bits() as i64;
+    #[constant]
+    const DIRTY_PROVINCE_ECO: i64 = DirtyDomains::PROVINCE_ECO.bits() as i64;
+    #[constant]
+    const DIRTY_CONSTRUCTION: i64 = DirtyDomains::CONSTRUCTION.bits() as i64;
+    #[constant]
+    const DIRTY_MILITARY: i64 = DirtyDomains::MILITARY.bits() as i64;
+    #[constant]
+    const DIRTY_DIPLOMACY: i64 = DirtyDomains::DIPLOMACY.bits() as i64;
+    #[constant]
+    const DIRTY_MODIFIERS: i64 = DirtyDomains::MODIFIERS.bits() as i64;
+    #[constant]
+    const DIRTY_MAP_CONTROL: i64 = DirtyDomains::MAP_CONTROL.bits() as i64;
+    #[constant]
+    const DIRTY_ALL: i64 = DirtyDomains::ALL.bits() as i64;
+
     #[func]
     fn has_started_game(&self) -> bool {
         self.simulation.is_some()
