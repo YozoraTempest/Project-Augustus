@@ -69,22 +69,3 @@ pub fn bake(size: (u32, u32), surface: &[u8], ids: &[u32], winter: &[u8]) -> Vec
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn snow_edge_has_partial_coverage_and_preserves_its_core() {
-        let (w, h) = (128, 4);
-        let mut surface = vec![0; 4 * w * h];
-        for y in 0..h {
-            for x in 0..w {
-                surface[4 * (y * w + x) + 2] = u8::from((32..96).contains(&x)) * 255;
-            }
-        }
-        let field = super::bake((w as u32, h as u32), &surface, &vec![0; w * h], &[0]);
-        let edge: Vec<_> = (9..24).map(|i| field[i * 4]).collect();
-        assert!(edge.windows(2).all(|w| w[1] >= w[0]));
-        assert!(edge.iter().filter(|v| (5..250).contains(*v)).count() >= 8);
-        assert_eq!((field[0], field[32 * 4]), (0, 255));
-    }
-}

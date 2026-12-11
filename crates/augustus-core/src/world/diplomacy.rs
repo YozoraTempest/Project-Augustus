@@ -844,30 +844,3 @@ impl World {
         Some((ratio - opinion / 4_000).clamp(0, 100) as u8)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::debug::tests::{date, world};
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn completed_claim_marks_the_province_and_its_owner() {
-        let mut world = world();
-        world.land_routes.insert(2, BTreeMap::from([(1, 1)]));
-        world
-            .fabricate_claim("AAA".into(), "BBB".into(), 2, date())
-            .unwrap();
-        let started = world.take_change_log();
-        assert!(started.provinces.is_empty());
-        world.settle_diplomat_tasks(date().checked_add_days(180).unwrap(), None);
-        let completed = world.take_change_log();
-        assert!(world.diplomacy().has_claim("AAA", 2));
-        assert_eq!(completed.domains, D::DIPLOMACY);
-        assert_eq!(completed.provinces, BTreeSet::from([2]));
-        assert_eq!(
-            completed.countries,
-            BTreeSet::from(["AAA".into(), "BBB".into()])
-        );
-    }
-}

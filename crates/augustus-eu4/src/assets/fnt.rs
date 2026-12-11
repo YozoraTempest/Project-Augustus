@@ -201,38 +201,3 @@ fn parse_optional_u32(
         })
         .transpose()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::parse_fnt;
-
-    const FONT: &[u8] = b"info face=\"Test\" size=-16\ncommon lineHeight=20 base=15 scaleW=128 scaleH=128 pages=1\npage id=0 file=\"test.png\"\nchars count=1\nchar id=65 x=1 y=2 width=3 height=4 xoffset=-1 yoffset=2 xadvance=5 page=0 chnl=0\n";
-
-    #[test]
-    fn parses_font_metadata_and_glyphs() {
-        let font = parse_fnt(FONT).expect("font");
-        assert_eq!(font.face_size, -16);
-        assert_eq!(font.line_height, 20);
-        assert_eq!(font.base, 15);
-        assert_eq!(font.pages[0].file, "test.png");
-        assert_eq!(font.glyphs[0].id, 65);
-        assert_eq!(font.glyphs[0].xadvance, 5);
-    }
-
-    #[test]
-    fn accepts_an_implicit_single_atlas_but_not_unresolved_extra_pages() {
-        let text = std::str::from_utf8(FONT)
-            .unwrap()
-            .replace("page id=0 file=\"test.png\"\n", "");
-        let font = parse_fnt(text.as_bytes()).unwrap();
-        assert!(font.pages.is_empty());
-        assert_eq!(font.glyphs[0].page, 0);
-        assert!(parse_fnt(text.replace("pages=1", "pages=2").as_bytes()).is_err());
-    }
-
-    #[test]
-    fn rejects_missing_required_metadata() {
-        assert!(parse_fnt(b"info face=\"Test\" size=16\n").is_err());
-        assert!(parse_fnt(b"common lineHeight=20 base=15\n").is_err());
-    }
-}

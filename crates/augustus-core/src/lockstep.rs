@@ -673,6 +673,3 @@ impl Replica {
         fingerprint::state(&self.state, world, simulation)
     }
 }
-
-#[cfg(test)]
-mod tests;

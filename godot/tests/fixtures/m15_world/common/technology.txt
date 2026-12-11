@@ -1,1 +1,0 @@
-groups = { western = { start_level = 0 } }

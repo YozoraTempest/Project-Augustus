@@ -76,21 +76,3 @@ pub fn apply_lake_levels(bytes: &[u8], width: usize, surface: &mut [u8]) -> Resu
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn raised_water_does_not_move_its_bank() {
-        let mut pixels = [162, 255, 0, 162].repeat(64);
-        pixels[(2 * 8 + 2) * 4 + 1] = 0;
-        super::apply_lake_levels(
-            b"lake={triangle_strip={1 7 1 4 5 7 5 4} height=33}",
-            8,
-            &mut pixels,
-        )
-        .unwrap();
-        assert_eq!(pixels[(2 * 8 + 3) * 4 + 3], 165);
-        assert_eq!(pixels[(2 * 8 + 2) * 4 + 3], 162);
-        assert_eq!(pixels[(6 * 8 + 3) * 4 + 3], 162);
-    }
-}

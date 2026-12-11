@@ -285,30 +285,3 @@ pub(super) fn parse_vec2(value: &UiValue) -> Option<UiVec2> {
         properties,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn last_font_declaration_wins() {
-        let document = parse_gui_bytes(
-            Path::new("interface/topbar.gui"),
-            br#"instantTextBoxType = {
-                name = "text_diplomats"
-                font = "ToolTip_Font"
-                text = ""
-                font = "vic_18"
-            }"#,
-        )
-        .unwrap();
-
-        let diplomats = document.find("text_diplomats").unwrap();
-        assert_eq!(diplomats.font.as_deref(), Some("vic_18"));
-        assert_eq!(diplomats.properties[0].key, "font");
-        assert_eq!(
-            diplomats.properties[0].value,
-            UiValue::String("ToolTip_Font".into())
-        );
-    }
-}

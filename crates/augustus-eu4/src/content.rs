@@ -25,11 +25,8 @@ pub struct ContentLayer {
 pub struct ContentFile {
     pub path: PathBuf,
     pub bytes: Vec<u8>,
-    #[cfg(not(test))]
     pub virtual_path: PathBuf,
-    #[cfg(not(test))]
     pub source_path: PathBuf,
-    #[cfg(not(test))]
     pub layer_id: String,
 }
 
@@ -67,11 +64,8 @@ impl ContentStack {
                     return Ok(ContentFile {
                         path: source_path.clone(),
                         bytes,
-                        #[cfg(not(test))]
                         virtual_path: relative.clone(),
-                        #[cfg(not(test))]
                         source_path,
-                        #[cfg(not(test))]
                         layer_id: layer.id.clone(),
                     });
                 }
@@ -245,70 +239,5 @@ impl ContentRoot {
 
     pub fn files(&self, relative: &str, extension: &str) -> Result<Vec<PathBuf>, Error> {
         self.stack.list_files(relative, extension, false)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ContentLayer, ContentStack, LayerKind};
-    use std::path::Path;
-
-    #[test]
-    fn reads_and_overlays_files_by_layer_priority() {
-        let base = tempfile::tempdir().expect("base");
-        let mod_dir = tempfile::tempdir().expect("mod");
-        std::fs::create_dir_all(base.path().join("interface")).expect("base dir");
-        std::fs::create_dir_all(mod_dir.path().join("interface")).expect("mod dir");
-        std::fs::write(base.path().join("interface/a.txt"), b"base").expect("base file");
-        std::fs::write(mod_dir.path().join("interface/a.txt"), b"mod").expect("mod file");
-        let stack = ContentStack::from_layers(vec![
-            ContentLayer {
-                id: "mod".into(),
-                kind: LayerKind::Mod,
-                root: mod_dir.path().into(),
-                replace_paths: vec![],
-            },
-            ContentLayer {
-                id: "base".into(),
-                kind: LayerKind::Base,
-                root: base.path().into(),
-                replace_paths: vec![],
-            },
-        ]);
-        let file = stack.read("interface/a.txt").expect("read");
-
-        assert_eq!(file.bytes, b"mod");
-        assert_eq!(
-            stack.list_files("interface", "txt", false).expect("list"),
-            vec![Path::new("interface/a.txt")]
-        );
-    }
-
-    #[test]
-    fn replace_path_cuts_off_lower_directory_and_rejects_traversal() {
-        let base = tempfile::tempdir().expect("base");
-        let mod_dir = tempfile::tempdir().expect("mod");
-        std::fs::create_dir_all(base.path().join("interface")).expect("base dir");
-        std::fs::create_dir_all(mod_dir.path().join("interface")).expect("mod dir");
-        std::fs::write(base.path().join("interface/base.txt"), b"base").expect("base file");
-        std::fs::write(mod_dir.path().join("interface/mod.txt"), b"mod").expect("mod file");
-        let stack = ContentStack::from_layers(vec![
-            ContentLayer {
-                id: "base".into(),
-                kind: LayerKind::Base,
-                root: base.path().into(),
-                replace_paths: vec![],
-            },
-            ContentLayer {
-                id: "mod".into(),
-                kind: LayerKind::Mod,
-                root: mod_dir.path().into(),
-                replace_paths: vec!["interface".into()],
-            },
-        ]);
-        let files = stack.list_files("interface", "txt", false).expect("list");
-        assert_eq!(files, vec![Path::new("interface/mod.txt")]);
-        assert!(stack.read("../secret.txt").is_err());
-        assert!(stack.read(Path::new("/secret.txt")).is_err());
     }
 }

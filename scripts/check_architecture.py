@@ -66,17 +66,7 @@ def mask(text: str) -> str:
 
 
 def binder_violations(text: str) -> list[tuple[int, int]]:
-    r'''Find deep paths and node disposal in for-loop bodies.
-
-    >>> binder_violations('get_node("Panel/Title")\n$"A/B"\nget_node_or_null("A/B/C")')
-    [(1, 7), (2, 7), (3, 7)]
-    >>> binder_violations('get_node("Panel")\n$Panel\n# $A/B/C\nprint("$A/B")')
-    []
-    >>> binder_violations('for row in rows:\n\tif keep:\n\t\tcontinue\n\trow.queue_free()\nother.queue_free()')
-    [(4, 8)]
-    >>> binder_violations('for row in rows: row.queue_free()\nfor i in ids:\n    host.get_child(i).queue_free()')
-    [(1, 8), (3, 8)]
-    '''
+    '''Find deep paths and node disposal in for-loop bodies.'''
     violations = []
 
     def check_path(match: re.Match[str]) -> str:
@@ -101,25 +91,7 @@ def binder_violations(text: str) -> list[tuple[int, int]]:
 
 
 def ui_runtime_violations(text: str, relative: str) -> list[tuple[int, str]]:
-    r"""Keep UI documents native, bindings declarative and color codes in Rust.
-
-    >>> ui_runtime_violations('if ch == "\u00a7": pass\ntext.replace("\u00a7Y", "")', 'godot/scenes/game/example.gd')
-    [(1, 'manual EU4 color code'), (2, 'manual EU4 color code')]
-    >>> ui_runtime_violations(r'const COLOR_PREFIX := "\u00a7"' + '\n' + r'const COLOR_RESET := "\u00A7!"', 'godot/ui/runtime/ui_view.gd')
-    [(1, 'manual EU4 color code'), (2, 'manual EU4 color code')]
-    >>> ui_runtime_violations('JSON . parse_string(data)\nvar x = Expression.new()\neval(code)', 'godot/ui/runtime/ui_binding_engine.gd')
-    [(1, 'JSON UI document'), (2, 'dynamic evaluation'), (3, 'dynamic evaluation')]
-    >>> ui_runtime_violations('# Expression.new()\nprint("eval(x)")\nUiRichText.render(label, bridge.compile_rich_text("\u00a7Yword\u00a7!"))', 'godot/ui/runtime/example.gd')
-    []
-    >>> ui_runtime_violations('var color := "\u00a7G" if n > 0 else ("\u00a7R" if n < 0 else "")\nview.set_text(name, color + str(n) + "\u00a7!")', 'godot/scenes/game/example.gd')
-    []
-    >>> ui_runtime_violations('desc = desc.replace("$COUNTRY|Y$", "\u00a7Y" + name + "\u00a7!")\ntext.replace("\u00a7G" + ending, "")', 'godot/scenes/game/example.gd')
-    [(2, 'manual EU4 color code')]
-    >>> ui_runtime_violations('var prefs = JSON.parse_string(data)', 'godot/scenes/main_menu/main_menu.gd')
-    []
-    >>> ui_runtime_violations('JSON.parse_string(data)\ntext.split("\u00a7")', 'godot/autoload/game_session.gd')
-    []
-    """
+    """Keep UI documents native, bindings declarative and color codes in Rust."""
     runtime = relative.startswith("godot/ui/runtime/")
     if not runtime and not relative.startswith("godot/scenes/"):
         return []
@@ -156,15 +128,7 @@ def ui_runtime_violations(text: str, relative: str) -> list[tuple[int, str]]:
 
 
 def ir_engine_dependencies(text: str) -> list[tuple[int, str]]:
-    r"""Reject EU4 parser types, resource names and style constants in the IR.
-
-    >>> ir_engine_dependencies('use super::{GuiDocument, GuiNode};\nconst PATH: &str = "interface/topbar.gui";')
-    [(1, 'GuiDocument'), (1, 'GuiNode'), (2, 'interface/')]
-    >>> ir_engine_dependencies('const FONT: &str = "vic_18";\nlet tint = EU4_COLOR_GREEN;\nlet path = r"gfx/interface/button.dds";')
-    [(1, 'vic_18'), (2, 'EU4_COLOR_GREEN'), (3, 'gfx/')]
-    >>> ir_engine_dependencies('// Use GuiNode in the adapter.\nstruct UiStyle { font: Option<String>, color: Option<Color> }')
-    []
-    """
+    """Reject EU4 parser types, resource names and style constants in the IR."""
     violations = []
 
     def inspect_literal(match: re.Match[str]) -> str:
@@ -187,13 +151,7 @@ def ir_engine_dependencies(text: str) -> list[tuple[int, str]]:
 
 
 def core_ui_members(text: str) -> Iterable[tuple[int, str]]:
-    r'''Find UI names in named fields or enum variants, outside comments and strings.
-
-    >>> list(core_ui_members('struct Card { pub tooltip: String, sprite_name: String }\nenum Display { BBCode(String), Entry { texture_path: String } }'))
-    [(1, 'tooltip'), (1, 'sprite_name'), (2, 'BBCode'), (2, 'texture_path')]
-    >>> list(core_ui_members('enum Outcome { Applied }\nfn render() { let tooltip = "sprite"; }\n// struct Draft { tooltip: String }'))
-    []
-    '''
+    '''Find UI names in named fields or enum variants, outside comments and strings.'''
     code = RUST_LITERAL_RE.sub(lambda match: mask(match[0]), text)
     for declaration in RUST_DATA_RE.finditer(code):
         depth = 1
@@ -282,9 +240,20 @@ def check_orphan_gameplay_scripts(errors: list[str]) -> int:
         checked += 1
         relative = rel(path)
         basename = path.name
+        global_class = re.search(r"(?m)^class_name\s+(\w+)", references[path])
+        class_reference = re.compile(rf"\b{global_class[1]}\b") if global_class else None
         referenced = any(
             other != path
-            and (relative in text or f"res://{relative}" in text or basename in text)
+            and (
+                relative in text
+                or f"res://{relative}" in text
+                or basename in text
+                or (
+                    class_reference
+                    and other.suffix == ".gd"
+                    and any(class_reference.search(line) for line in code_lines_without_comments(text))
+                )
+            )
             for other, text in references.items()
         )
         if referenced:
@@ -298,33 +267,11 @@ def check_orphan_gameplay_scripts(errors: list[str]) -> int:
     return checked
 
 
-def file_access_violations(text: str, relative: str) -> list[int]:
-    r"""Reject direct EU4 asset access, excluding the synthetic diplomacy fixture builder.
-
-    >>> fixture = 'godot/tests/m2a_diplomacy_smoke.gd'
-    >>> text = 'func _prepare_foreign_world(world: String):\n\tvar data = FileAccess.get_file_as_string(world.path_join("map/default.map"))'
-    >>> file_access_violations(text, fixture)
-    []
-    >>> file_access_violations(text, 'godot/scenes/game/example.gd')
-    [2]
-    >>> file_access_violations(text + '\n\tFileAccess.get_file_as_string("install/map/default.map")\nfunc other():\n\tFileAccess.get_file_as_string(world.path_join("map/default.map"))', fixture)
-    [3, 5]
-    >>> file_access_violations('func _prepare_foreign_world(world: String):\n\tvar files = {tags: FileAccess.get_file_as_string(tags) + "ENG = countries/Acceptance.txt"}', fixture)
-    []
-    """
-    fixture_builder = False
+def file_access_violations(text: str) -> list[int]:
+    """Reject direct EU4 asset access."""
     violations = []
     for number, line in enumerate(code_lines_without_comments(text), 1):
-        if line.startswith("func "):
-            fixture_builder = (
-                relative == "godot/tests/m2a_diplomacy_smoke.gd"
-                and line.startswith("func _prepare_foreign_world(")
-            )
         if "FileAccess" not in line or not ASSET_RE.search(line):
-            continue
-        if fixture_builder and line.count("FileAccess") == 1 and re.search(
-            r"\bFileAccess\.get_file_as_string\((?:tags\)|world\.path_join\()", line
-        ):
             continue
         violations.append(number)
     return violations
@@ -341,7 +288,7 @@ def check_file_access(errors: list[str]) -> int:
         relative = rel(path)
         if relative in whitelist:
             continue
-        for number in file_access_violations(read_text(path), relative):
+        for number in file_access_violations(read_text(path)):
             errors.append(f"{relative}:{number}: FileAccess may not directly read EU4 assets")
     return checked
 

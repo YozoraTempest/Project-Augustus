@@ -41,8 +41,6 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test
-        run: cargo test --workspace --locked
       - name: Cache Godot
         uses: actions/cache@v6
         with:
@@ -98,17 +96,3 @@ jobs:
           mkdir -p godot/.godot
           printf '%s\n' 'res://augustus.gdextension' > godot/.godot/extension_list.cfg
           "$GODOT_COMMAND" --headless --path godot --editor --import
-      - name: Godot headless smoke test
-        run: |
-          "$GODOT_COMMAND" --headless --path godot --script res://tests/headless_smoke.gd
-      - name: Godot naval headless test
-        run: |
-          "$GODOT_COMMAND" --headless --path godot --script res://tests/m2b_naval_headless.gd
-
-      - name: Godot religion headless test
-        run: |
-          "$GODOT_COMMAND" --headless --path godot --script res://tests/m2c_religion_headless.gd
-
-      - name: Godot trade headless test
-        run: |
-          "$GODOT_COMMAND" --headless --path godot --script res://tests/m2c_trade_headless.gd

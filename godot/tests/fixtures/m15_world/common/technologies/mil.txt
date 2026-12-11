@@ -1,6 +1,0 @@
-technology = {
-    year = 1444
-    land_morale = 2
-    enable = acceptance_infantry
-    enable = acceptance_cavalry
-}

@@ -1,3 +1,0 @@
-categories = { plains = { supply_limit = 5 } }
-terrain = { plains = { type = plains color = { 0 } } }
-tree = { }
