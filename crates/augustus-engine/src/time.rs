@@ -53,6 +53,9 @@ impl GameDate {
     }
 
     fn from_ordinal(ordinal: i32) -> Option<Self> {
+        if ordinal < DAYS_PER_YEAR {
+            return None;
+        }
         let year = i16::try_from(ordinal / DAYS_PER_YEAR).ok()?;
         let mut day = ordinal % DAYS_PER_YEAR;
         for (index, length) in MONTH_LENGTHS.into_iter().enumerate() {
@@ -89,39 +92,23 @@ impl GameDate {
     }
 
     fn parse(text: &str) -> Option<Self> {
-        if !(5..=12).contains(&text.len()) {
+        let (year, month_day) = text.split_once('.')?;
+        let (month, day) = month_day.split_once('.')?;
+        if month.len() > 2
+            || day.len() > 2
+            || [year, month, day]
+                .iter()
+                .any(|part| !part.bytes().all(|byte| byte.is_ascii_digit()))
+        {
             return None;
         }
-        if let Some((year, month_day)) = text.split_once('.') {
-            let (month, day) = month_day.split_once('.')?;
-            let component = |part: &str| {
-                if part.len() > 2 || !part.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return None;
-                }
-                part.parse::<u8>().ok()
-            };
-            // The previous reader accepted a leading plus only on its short
-            // and four-byte-year input paths.
-            if year.starts_with('+') && text.len() != 8 && year.len() != 4 {
-                return None;
-            }
-            return Self::new(year.parse().ok()?, component(month)?, component(day)?);
-        }
-        // Older saves can carry a date encoded as an hour count with a 5000-year offset.
-        if text.starts_with('+') && text.len() != 8 {
-            return None;
-        }
-        let hours = text.parse::<i32>().ok()?;
-        if hours <= 0 || hours % 24 != 0 {
-            return None;
-        }
-        Self::from_ordinal(hours / 24 - 5000 * DAYS_PER_YEAR)
+        Self::new(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)
     }
 }
 
 impl fmt::Debug for GameDate {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "GameDate(Date {self})")
+        write!(formatter, "GameDate({self})")
     }
 }
 
@@ -356,6 +343,7 @@ mod tests {
         assert_eq!(GameDate::LAST.checked_add_days(0), Some(GameDate::LAST));
         assert_eq!(GameDate::LAST.checked_add_days(1), None);
         assert_eq!(GameDate::LAST.checked_add_months(1), None);
+        assert_eq!(GameDate::new(1, 1, 1).unwrap().previous_day(), None);
         assert_eq!(feb.checked_add_days(u32::MAX), None);
         assert_eq!(feb.checked_add_months(u32::MAX), None);
     }
@@ -367,11 +355,11 @@ mod tests {
             assert_eq!(date, GameDate::new(2000, 2, 9).unwrap());
             assert_eq!(serde_json::to_string(&date).unwrap(), r#""2000.2.9""#);
         }
-        assert_eq!(
-            serde_json::from_str::<GameDate>(r#""43808760""#).unwrap(),
-            GameDate::new(1, 1, 1).unwrap()
-        );
         for wire in [
+            r#""+1444.1.1""#,
+            r#""43808760""#,
+            "43808760",
+            r#""1444.001.1""#,
             r#""2000.2.29""#,
             r#""0.1.1""#,
             r#""32768.1.1""#,
