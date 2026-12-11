@@ -58,7 +58,7 @@ static func _variant(shader: Shader, prefix: String, code: String, no_depth_writ
 		if "#define SOURCE_PDX_TREE" in prefix and modes.has("unshaded"):
 			modes[modes.find("unshaded")] = "ambient_light_disabled"
 		var soldier := FX.tokens(source).any(func(token: Dictionary) -> bool: return token.text == "SOLDIER_CUTOUT")
-		if "#define PDX_ALPHA_BLEND" in prefix and not soldier and modes.has("unshaded") and modes.has("cull_disabled"):
+		if "#define PDX_ALPHA_BLEND" in prefix and not soldier and modes == PackedStringArray(["unshaded", "cull_disabled"]):
 			modes.append_array(["depth_prepass_alpha", "depth_draw_always"])
 		if no_depth_write and modes.has("depth_prepass_alpha") and modes.has("depth_draw_always"):
 			modes.remove_at(modes.find("depth_prepass_alpha"))
