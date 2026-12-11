@@ -106,6 +106,7 @@ func _bind_clock() -> void:
 		view.bind_button_any(["speed_up", "speed_increase", "IncreaseSpeed"], GameSession.shift_game_speed.bind(1))
 		for level in range(1, MAX_SPEED + 1):
 			view.bind_button_any(["speed_%d" % level, "Speed%d" % level], GameSession.set_game_speed.bind(level))
+	view.note_read_source("get_clock_summary / world_committed", ["DateText", "date", "speed_state", "speed_indicator", "button_pause", "pause"])
 	GameSession.ui_refresh.register(self, [self, view.root], _matches_clock, _present_clock)
 
 

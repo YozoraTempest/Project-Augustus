@@ -59,6 +59,8 @@ func _ready() -> void:
 	runtime.view.bind_button("step_year", _execute.bind("advance 365"))
 	runtime.view.bind_button("pause", session_host.toggle_pause)
 	runtime.view.bind_button("dump_ui", _dump_ui)
+	runtime.view.note_read_source("get_clock_state / world_committed", ["pause"])
+	runtime.view.note_read_source("is_debug_tainted", ["DebugBadge"])
 	_refresh_id = GameSession.ui_refresh.register(self, [_panel], _matches_commit, _update_pause)
 	update_badge()
 	var hover := preload("res://scenes/debug/debug_hover.gd").new()

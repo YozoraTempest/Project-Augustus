@@ -65,8 +65,21 @@ func describe(id: int) -> Dictionary:
 	if not _entries.has(id):
 		return {}
 	var entry: Dictionary = _entries[id]
-	return {"active": _active(entry), "pending": _pending.has(id),
+	return {"id": id, "active": _active(entry), "pending": _pending.has(id),
 		"epoch": entry.last_change.get("epoch"), "revision": entry.last_change.get("revision")}
+
+
+func describe_view(owner: Node, root: Control) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for id: int in _entries:
+		var entry: Dictionary = _entries[id]
+		for anchor: Control in entry.anchors:
+			if is_instance_valid(anchor) and (
+					anchor == root or root.is_ancestor_of(anchor)
+					or (anchor == owner and entry.owner.get_ref() == owner)):
+				result.append(describe(id))
+				break
+	return result
 
 
 func commit(change: Dictionary) -> void:

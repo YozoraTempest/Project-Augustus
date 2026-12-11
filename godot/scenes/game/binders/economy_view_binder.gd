@@ -49,6 +49,7 @@ func setup(directory: String, shell_origin: Variant = null) -> void:
 		view.bind_button("repay_loan", view.set_visible.bind(LOAN_PANEL, true))
 		view.bind_button("back_button", view.set_visible.bind(LOAN_PANEL, false))
 		visibility_changed.connect(_close_loans_when_hidden)
+	view.note_read_source("get_country_economy_info", ["incomes_total", "total_income", "balance", "monthly_balance", "take_loan", "loans_listbox", "loans_list"])
 	_refresh_id = GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
 
 
@@ -86,6 +87,7 @@ func _refresh(_change: Dictionary) -> void:
 
 
 func _present_slider(slider: Slider, value: int) -> void:
+	slider.set_meta("ui_read_sources", {"query": "get_country_economy_info", "field": "army_maintenance_permille"})
 	var drag: Dictionary = slider.get_meta("economy_drag", {})
 	if drag.is_empty():
 		drag.active = false

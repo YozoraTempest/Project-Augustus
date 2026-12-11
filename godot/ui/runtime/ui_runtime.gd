@@ -49,9 +49,9 @@ func _notification(what: int) -> void:
 			_clear_placement(id, true)
 
 func watch_refresh(owner: Node, visibility_anchor: Control, matches: Callable,
-		refresh: Callable, throttle_ms := 0) -> int:
+		refresh: Callable, throttle_ms := 0, require_owner_visible := true) -> int:
 	var anchors: Array[Control] = [visibility_anchor]
-	if owner is Control and owner != visibility_anchor:
+	if require_owner_visible and owner is Control and owner != visibility_anchor:
 		anchors.append(owner)
 	var id := GameSession.ui_refresh.register(owner, anchors, matches, refresh, throttle_ms)
 	_refresh_ids.append(id)

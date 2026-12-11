@@ -97,6 +97,13 @@ func alias_control(name: String, names: Array[String]) -> void:
 func alias_template(name: String, template: Control) -> void:
 	_templates[name] = template
 
+## Diagnostic metadata only. Presenters still own all reads and writes.
+func note_read_source(query: String, slots: Array[String]) -> void:
+	for slot: String in slots:
+		var control := get_control(slot)
+		if control != null:
+			control.set_meta("ui_read_sources", {"query": query})
+
 func get_control(name: String) -> Control:
 	name = _aliases.get(name, name)
 	if name.is_empty() or not is_instance_valid(root):

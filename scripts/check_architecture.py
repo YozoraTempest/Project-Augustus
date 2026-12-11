@@ -101,12 +101,49 @@ def binder_violations(text: str) -> list[tuple[int, int]]:
         if header:
             loop_indents.append(indent)
             in_loop = True
-        if re.search(r"\bfunc(?:\s+\w+)?\s*\(", statement):
+        immediate, block_lambda = mask_lambda_bodies(statement)
+        if block_lambda:
             lambda_indents.append(indent)
-            continue
-        if in_loop and re.search(r"\.\s*(?:free|queue_free)\s*\(", statement):
-            violations.append((number, 8))
+        if in_loop:
+            for release in re.finditer(r"\.\s*(?:free|queue_free)\s*\(", immediate):
+                violations.append((number + immediate.count("\n", 0, release.start()), 8))
     return sorted(violations)
+
+
+GD_FUNCTION_RE = re.compile(r"\bfunc(?:\s+\w+)?\s*\(")
+
+
+def mask_lambda_bodies(statement: str) -> tuple[str, bool]:
+    """Mask only deferred function bodies, retaining surrounding call arguments."""
+    block = False
+    offset = 0
+    while function := GD_FUNCTION_RE.search(statement, offset):
+        depth = 1
+        for index in range(function.end(), len(statement)):
+            char = statement[index]
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+            elif char == ":" and depth == 0:
+                start = index + 1
+                break
+        else:
+            break
+        end = len(statement)
+        for index in range(start, len(statement)):
+            char = statement[index]
+            if depth == 0 and char in ",)]}":
+                end = index
+                break
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+        block |= not statement[start:].strip()
+        statement = statement[:start] + mask(statement[start:end]) + statement[end:]
+        offset = end
+    return statement, block
 
 
 def gd_statements(code: str) -> Iterable[tuple[int, int, str]]:
@@ -119,15 +156,14 @@ def gd_statements(code: str) -> Iterable[tuple[int, int, str]]:
         statement = line.lstrip()
         if not statement:
             continue
-        indent = len(line) - len(statement)
-        # Only loop headers need continuation to locate an inline body.
-        if statement.startswith("for "):
-            while index < len(lines):
-                depth = sum(statement.count(char) for char in "([{") - sum(statement.count(char) for char in ")]}")
-                if depth <= 0 and not statement.rstrip().endswith(chr(92)):
-                    break
-                statement = statement.rstrip().removesuffix(chr(92)) + " " + lines[index].strip()
-                index += 1
+        indent = len(line[:len(line) - len(statement)].expandtabs(8))
+        while index < len(lines):
+            depth = sum(statement.count(char) for char in "([{") - sum(statement.count(char) for char in ")]}")
+            continued = statement.rstrip().endswith(chr(92))
+            if not continued and (depth <= 0 or mask_lambda_bodies(statement)[1]):
+                break
+            statement = statement.rstrip().removesuffix(chr(92)) + "\n" + lines[index].strip()
+            index += 1
         yield first + 1, indent, statement
 
 

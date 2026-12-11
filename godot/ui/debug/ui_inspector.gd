@@ -18,8 +18,12 @@ static func ui_inspect(root: Node, panel_id: String, control_name: String = "") 
 	var result := {"ok": true, "panel_id": panel.panel_id, "diagnostics": view.diagnostics.snapshot(),
 		"tooltip": describe_tooltip(root)}
 	var runtime := view.runtime if view.runtime != null else panel.node as UiRuntime
+	var refresh := GameSession.ui_refresh.describe_view(panel.node, view.root)
 	if runtime != null:
-		result.refresh = runtime.describe_refresh()
+		for entry: Dictionary in runtime.describe_refresh():
+			if not refresh.any(func(item: Dictionary) -> bool: return item.id == entry.id):
+				refresh.append(entry)
+	result.refresh = refresh
 	if not control_name.is_empty():
 		var control := view.get_control(control_name)
 		if control == null:

@@ -59,6 +59,7 @@ var _selected_province_version: Array = []
 var _show_province_during_siege := false
 var _recruiting_province := 0
 var _shipyard_province := 0
+var _province_refresh_id := 0
 var _shipyard: Control
 var _fleet_view: Control
 var _land_combat: LandCombat
@@ -191,7 +192,8 @@ func _ready() -> void:
 	province_view.province_requested.connect(map_view.select_province)
 	province_view.owner_requested.connect(_open_diplomacy)
 	province_view.area_highlight_changed.connect(map_view.set_area_highlight)
-	province_view.watch_selection(self, _matches_province_commit, _refresh_selected_province)
+	_province_refresh_id = province_view.watch_selection(self, _matches_province_commit, _refresh_selected_province)
+	_sync_province_refresh()
 	var controls := %MapControls
 	if staged:
 		await get_tree().process_frame
@@ -337,6 +339,7 @@ func _set_shipyard(province_id: int) -> void:
 		province_view.close_building_picker()
 		_set_recruitment(0)
 	_shipyard.present(province_id)
+	_sync_province_refresh()
 
 
 func _set_recruitment(province_id: int) -> void:
@@ -345,6 +348,7 @@ func _set_recruitment(province_id: int) -> void:
 	if province_id > 0:
 		province_view.close_building_picker()
 	_recruit.present(province_id)
+	_sync_province_refresh()
 
 
 func _input(event: InputEvent) -> void:
@@ -652,7 +656,19 @@ func _matches_province_commit(change: Dictionary) -> bool:
 		or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0)
 
 
+func _siege_open() -> bool:
+	return _siege.available and UiRuntime.is_window_shown(_siege.focus)
+
+
+func _sync_province_refresh() -> void:
+	var id := map_view.selected_province
+	GameSession.ui_refresh.set_active(_province_refresh_id, id > 0 and (
+		province_view.is_panel_open() or _siege_open() or id == _shipyard_province or id == _recruiting_province))
+
+
 func _refresh_selected_province(change: Dictionary) -> void:
+	# A controller callback can run before the deferred map update.
+	_flush_world_refresh()
 	var id := map_view.selected_province
 	if id <= 0 or _shipyard == null:
 		return
@@ -660,7 +676,9 @@ func _refresh_selected_province(change: Dictionary) -> void:
 		map_view.clear_selection()
 		return
 	var reset: bool = change.get("reset", false)
-	_refresh_province(id, reset)
+	_refresh_province(id, reset, province_view.is_panel_open() or _siege_open())
+	if change.is_empty():
+		return
 	var commits: Array[Dictionary] = [change]
 	var date_stamp := GameSession.date_stamp(str(change.get("date", ""))) if change.get("date_changed", false) else 0
 	province_view.refresh_related(commits, date_stamp, GameSession.get_player_country(), reset)
@@ -695,7 +713,7 @@ func _show_sieged_province() -> void:
 	_refresh_province(map_view.selected_province)
 
 
-func _refresh_province(id: int, reset := false) -> void:
+func _refresh_province(id: int, reset := false, show_panel := true) -> void:
 	var version: Dictionary = backend.get_ui_read_version()
 	var key := [version.epoch, version.revision, id]
 	if key != _selected_province_version:
@@ -704,11 +722,12 @@ func _refresh_province(id: int, reset := false) -> void:
 	var province := _selected_province_data
 	if not province.has("siege_panel"):
 		_show_province_during_siege = false
-	elif _siege.available and not _show_province_during_siege:
+	elif show_panel and _siege.available and not _show_province_during_siege:
 		_set_recruitment(0)
 		province_view.set_panel_open(false)
 		province_view.hide()
 		_siege.present(province)
+		_sync_province_refresh()
 		return
 	_siege.dismiss()
 	if id == 0:
@@ -718,9 +737,11 @@ func _refresh_province(id: int, reset := false) -> void:
 		_set_shipyard(0)
 	if _recruiting_province > 0 and (owner != GameSession.get_player_country() or province.get("controller") != owner):
 		_set_recruitment(0)
-	province_view.show_info(province, province.get("owner_military_level"), reset)
-	if id > 0:
+	if show_panel or id == 0:
+		province_view.show_info(province, province.get("owner_military_level"), reset)
+	if show_panel and id > 0:
 		province_view.set_panel_open(true)
+	_sync_province_refresh()
 
 
 func _retreat_army(army_id: int) -> void:

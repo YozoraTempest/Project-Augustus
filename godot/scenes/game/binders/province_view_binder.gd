@@ -26,8 +26,12 @@ var _panel_open := false
 var _clear_after_slide := false
 
 
-func watch_selection(host: Control, matches: Callable, refresh: Callable) -> void:
-	GameSession.ui_refresh.register(self, [host], matches, refresh)
+func watch_selection(host: Control, matches: Callable, refresh: Callable) -> int:
+	return runtime.watch_refresh(self, host, matches, refresh, 0, false)
+
+
+func is_panel_open() -> bool:
+	return _panel_open and is_visible_in_tree()
 
 
 func setup(directory: String, document: Dictionary = {}) -> void:
@@ -62,6 +66,7 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 	else:
 		_open_fallback()
 	view = runtime.view
+	view.note_read_source("get_province_info", ["province_title", "local_autonomy_value", "production_value", "start_coring", "add_core_button"])
 	var conversion := view.get_control_any(["religion_button", "conversion_button"]) as BaseButton
 	if conversion != null:
 		conversion.pressed.connect(_convert)

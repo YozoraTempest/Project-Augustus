@@ -26,19 +26,24 @@ var _first_visible := 0
 var _overlap_spacing := 0
 var _list_spacing := 0
 
-## A replacement batch owns only generated rows. The authored host and its
-## siblings remain in place.
+## Keep generated rows directly under the authored layout container, without
+## replacing its original children or introducing a second layout pass.
 static func replace_contents(host: BoxContainer) -> BoxContainer:
-	var previous := host.get_node_or_null("GeneratedRows")
-	if previous != null:
-		previous.free()
-	var rows: BoxContainer = VBoxContainer.new() if host.vertical else HBoxContainer.new()
-	rows.name = "GeneratedRows"
-	rows.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	rows.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	rows.add_theme_constant_override("separation", host.get_theme_constant("separation"))
-	host.add_child(rows)
+	if not host.has_meta("ui_authored_list_children"):
+		var authored := {}
+		for child: Node in host.get_children():
+			authored[child.get_instance_id()] = true
+		host.set_meta("ui_authored_list_children", authored)
+	retire_rows(generated_rows(host))
+	return host
+
+static func generated_rows(host: BoxContainer) -> Array[Node]:
+	var rows: Array[Node] = []
+	if host.has_meta("ui_authored_list_children"):
+		var authored: Dictionary = host.get_meta("ui_authored_list_children")
+		for child: Node in host.get_children():
+			if not authored.has(child.get_instance_id()):
+				rows.append(child)
 	return rows
 
 ## For keyed surfaces with custom placement wrappers and non-recyclable

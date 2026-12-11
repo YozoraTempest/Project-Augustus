@@ -102,6 +102,7 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 	for icon: String in ICON_TOOLTIPS:
 		if view.has_control(icon):
 			view.set_tooltip_ref(icon, TOOLTIPS[ICON_TOOLTIPS[icon]].id)
+	view.note_read_source("get_topbar_summary", ["treasury", "text_gold", "manpower", "text_manpower", "text_stability", "text_diplomats"])
 	GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
 
 

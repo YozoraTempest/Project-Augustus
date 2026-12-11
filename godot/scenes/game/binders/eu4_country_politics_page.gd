@@ -226,8 +226,9 @@ func _boost_stability() -> void:
 		return
 	_pending = true
 	view.set_disabled("stability_boost", true)
+	var request_epoch := _epoch
 	var result := await GameSession.dispatch_command("boost_stability")
-	if _epoch != int(GameSession.session.get_ui_read_version().epoch):
+	if request_epoch != int(GameSession.session.get_ui_read_version().epoch):
 		return
 	_pending = false
 	_refresh({})

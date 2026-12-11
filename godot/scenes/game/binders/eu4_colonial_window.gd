@@ -164,29 +164,30 @@ func _present_modifiers(modifiers: Array) -> void:
 func _present_native_rating(name: String, rating: Variant) -> void:
 	var count := int(rating) if rating != null else 0
 	var box := view.get_control(name + "_box") as HBoxContainer
-	var rows := box.get_node_or_null("GeneratedRows") as BoxContainer
-	if rows != null and rows.get_child_count() == count: return
-	rows = UiListController.replace_contents(box)
+	if UiListController.generated_rows(box).size() == count: return
+	UiListController.replace_contents(box)
 	if count <= 0: return
 	for index in count:
-		var entry := ui.instance_template(name + "_window", rows)
+		var entry := ui.instance_template(name + "_window", box)
 		if entry != null:
 			entry.custom_minimum_size = entry.size
-	_reflow_native_rating(rows, box)
-	var reflow := _reflow_native_rating.bind(rows, box)
-	rows.resized.connect(reflow)
+	_reflow_native_rating(box)
+	var reflow := _reflow_native_rating.bind(box)
+	if not box.resized.is_connected(reflow):
+		box.resized.connect(reflow)
 
 
-static func _reflow_native_rating(rows: BoxContainer, box: HBoxContainer) -> void:
-	var count := rows.get_child_count()
+static func _reflow_native_rating(box: HBoxContainer) -> void:
+	var rows := UiListController.generated_rows(box)
+	var count := rows.size()
 	var separation: int = box.get_meta("spacing")
 	if count > 1:
 		var widths := 0.0
-		for item: Control in rows.get_children():
+		for item: Control in rows:
 			widths += item.get_combined_minimum_size().x
 		separation = mini(separation, floori((float(box.get_meta("eu4_box").x) - widths) / (count - 1)))
-	if rows.get_theme_constant("separation") != separation:
-		rows.add_theme_constant_override("separation", separation)
+	if box.get_theme_constant("separation") != separation:
+		box.add_theme_constant_override("separation", separation)
 
 
 static func _add_icon(box: HBoxContainer, texture: Texture2D) -> TextureRect:
