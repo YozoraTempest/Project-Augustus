@@ -445,16 +445,8 @@ static func attach_progress(meter: TextureRect, cache: UiFontCache) -> TexturePr
 func _build_texture(sprite: String, path: String) -> Texture2D:
 	if _textures.has(sprite): return _textures[sprite]
 	var texture := _ui.font_cache.texture_from_path(path)
-	if texture != null and path.get_extension().to_lower() == "tga":
-		var file := FileAccess.open(path, FileAccess.READ)
-		if file != null:
-			file.seek(16)
-			if file.get_8() == 16 and (file.get_8() & 0x0f) == 1:
-				# 旧建筑 TGA 的属性位全为 0；Godot 将该位读成透明度，原版用的是 RGB555。
-				var pixels := texture.get_image()
-				if not pixels.get_used_rect().has_area():
-					pixels.convert(Image.FORMAT_RGB8)
-					texture = ImageTexture.create_from_image(pixels)
+	if texture != null:
+		texture = GameSession.assets.province_build_texture(path, texture)
 	_textures[sprite] = texture
 	return texture
 

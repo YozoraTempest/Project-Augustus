@@ -19,7 +19,11 @@ const SORT := {
 	"sort_liberty_desire_button": ["liberty", "SUBJECT_SORT_BREAK"],
 	"sort_armysize_button": ["regiments", "SUBJECT_SORT_ARMY"],
 }
-const DIRTY := (1 << 4) | (1 << 6) | (1 << 7) | (1 << 8) | (1 << 9)
+const DIRTY := (
+	AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MILITARY |
+	AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MODIFIERS |
+	AugustusSession.DIRTY_MAP_CONTROL
+)
 
 var view: UiView
 var _runtime: UiRuntime

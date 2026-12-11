@@ -38,10 +38,6 @@ CODE_SUFFIXES = {
 }
 
 CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
-ASSET_RE = re.compile(
-    r'''(?:\.dds\b|\.fnt\b|\.dlc\b|\.yml\b|default\.map\b|bookmarks\b|\.txt\b)''',
-    re.IGNORECASE,
-)
 FORBIDDEN_SYMBOL_RE = re.compile(r"AugustusMap|gui_placeholders")
 
 
@@ -267,30 +263,173 @@ def check_orphan_gameplay_scripts(errors: list[str]) -> int:
     return checked
 
 
-def file_access_violations(text: str) -> list[int]:
-    """Reject direct EU4 asset access."""
-    violations = []
-    for number, line in enumerate(code_lines_without_comments(text), 1):
-        if "FileAccess" not in line or not ASSET_RE.search(line):
+
+# These uses are local platform integration, Steam metadata, or project files.
+LOCAL_FILE_ACCESS = {
+    ("godot/autoload/game_session.gd", "game_directory"): (
+        # Windows native window icon, not an in-game asset.
+        'var icon := value.path_join("assets/icon.ico") '
+        'if FileAccess.file_exists(icon): DisplayServer.set_native_icon.call_deferred(icon)',
+    ),
+    ("godot/autoload/game_session.gd", "_serve_debug_screenshot"): (
+        # Request file for the project's screenshot IPC.
+        'var request_path := debug_directory.path_join("request.json") '
+        'if not FileAccess.file_exists(request_path): return '
+        'var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(request_path))',
+    ),
+    ("godot/autoload/game_session.gd", "_write_debug_file"): (
+        # Screenshot IPC heartbeat and result writes.
+        "var path := debug_directory.path_join(file_name) "
+        "var file := FileAccess.open(path, FileAccess.WRITE)",
+    ),
+    ("godot/scenes/launcher/eu4_install.gd", "_candidates_from_steam_root"): (
+        # Steam's library and app manifests, not EU4 content.
+        'var vdf_path := root.path_join("steamapps/libraryfolders.vdf") '
+        'if FileAccess.file_exists(vdf_path): for library in _library_paths(_read_text(vdf_path)):',
+        'var manifest := library.path_join("steamapps/appmanifest_%s.acf" % EU4_APP_ID) '
+        'if FileAccess.file_exists(manifest): '
+        'var installdir := _vdf_value(_read_text(manifest), "installdir").strip_edges()',
+    ),
+    ("godot/scenes/launcher/eu4_install.gd", "_read_text"): (
+        # Shared only by the two Steam metadata reads above.
+        "static func _read_text(path: String) -> String: "
+        "var file := FileAccess.open(path, FileAccess.READ)",
+    ),
+    ("godot/scenes/save/save_browser.gd", "_refresh"): (
+        # Project save timestamps, after filtering by the project extension.
+        'if name.get_extension().to_lower() != EXTENSION.trim_prefix(".") or directory.is_link(name): '
+        'continue var path := current_directory().path_join(name) '
+        'files.append({"name": name, "path": path, "mtime": FileAccess.get_modified_time(path)})',
+    ),
+    ("godot/scenes/save/save_dialog.gd", "_submit"): (
+        # Project save overwrite prompt.
+        "var path := directory.get_current_dir().path_join(filename) "
+        'if directory.is_link(filename): _show_notice("请选择普通文件名，不能覆盖链接。") return '
+        "if FileAccess.file_exists(path): _candidate_path = path",
+    ),
+}
+
+# Frozen EU4 IO: migrate DLC selection, background mesh reads, and material
+# lookup together so neither archive provenance nor the worker timing changes.
+FROZEN_MODEL_ACCESS = {
+    ("godot/scenes/map/settlement_assets.gd", "_decode"): (
+        "if not archive.is_empty(): var reader := ZIPReader.new() "
+        "if reader.open(archive) == OK: bytes = reader.read_file(path,false) "
+        "elif not file.is_empty(): bytes = FileAccess.get_file_as_bytes(file)",
+    ),
+    ("godot/scenes/map/settlement_assets.gd", "_request"): (
+        'var relative := path.simplify_path() if relative.begins_with("gfx/") '
+        'and FileAccess.file_exists(root.path_join(relative)): file = root.path_join(relative)',
+    ),
+    ("godot/scenes/map/settlement_assets.gd", "model"): (
+        'var pack: ZIPReader = def.get("pack")',
+        "var mat: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),part[0],pack,pdx_building,_surface_shader)",
+    ),
+    ("godot/scenes/map/map_landmarks.gd", "index"): (
+        'for pack_id: String in ["dlc007_national_monuments","dlc009_national_monuments_ii"]: '
+        'var path := "dlc/%s/%s.zip" % [pack_id,pack_id.get_slice("_",0)] '
+        'var pack := ZIPReader.new() '
+        'if not FileAccess.file_exists(root.path_join(path)) or pack.open(root.path_join(path)) != OK:',
+        'var defs := pack.read_file("interface/assets/%s_ambient_objects.gfx" % suffix).get_string_from_ascii()',
+        'mesh_defs[m.get_string(1)] = {"file":m.get_string(2),"scale":m.get_string(3).to_float(),'
+        '"pack":pack,"archive":root.path_join(path)}',
+        'var names := pack.read_file("gfx/entities/ambient_object_%s.asset" % suffix).get_string_from_ascii()',
+    ),
+    ("godot/scenes/map/model_materials.gd", "_texture"): (
+        "func _texture(folder: String, name: String, pack: ZIPReader) -> Texture2D:",
+        "var key := [path,pack]",
+        "if pack != null and pack.file_exists(path,false): bytes = pack.read_file(path,false)",
+    ),
+    ("godot/scenes/map/model_materials.gd", "for_surface"): (
+        'func for_surface(folder: String, record: Dictionary, pack: ZIPReader, pdx_building: bool, '
+        'shader: Shader = preload("res://scenes/map/settlement.gdshader")) -> ShaderMaterial:',
+        'var key := [folder,record.diff,normal_name,spec_name,record.has("ta"),pack,shader,pdx_building,'
+        'record.get("shader","")]',
+        'mat.set_shader_parameter("building_diffuse_map",_texture(folder,record.diff,pack))',
+        'mat.set_shader_parameter("building_diffuse_map" if pdx_building else "diffuse_map",'
+        '_texture(folder,record.diff,pack))',
+        "var n := _texture(folder,normal_name,pack)",
+        "var spec := _texture(folder,spec_name,pack)",
+    ),
+}
+
+FILE_ACCESS_APIS = {"FileAccess", "ZIPReader"}
+# These handles may only be used or passed along at the registered sites.
+FROZEN_ZIP_HANDLES = {
+    "godot/scenes/map/map_landmarks.gd": {"pack"},
+    "godot/scenes/map/model_materials.gd": {"pack"},
+    "godot/scenes/map/settlement_assets.gd": {"pack", "reader"},
+}
+ZIP_OPERATIONS = {"open", "close", "get_files", "file_exists", "read_file"}
+GD_FILE_ACCESS_STRING = GD_STRING.replace(r"\\.", r"\\(?:\r\n|[\s\S])")
+GD_FILE_ACCESS_TOKEN = re.compile(
+    r"(?P<skip>#[^\n]*|\\\r?\n|\s+)"
+    # Prefer escape-aware triple-quoted strings to avoid recognizing API names
+    # after an escaped triple-quote delimiter in a multiline string.
+    r'|"""(?:\\[\s\S]|(?!""")[^\\])*"""'
+    r"|'''(?:\\[\s\S]|(?!''')[^\\])*'''"
+    rf"|{GD_FILE_ACCESS_STRING}|\w+|[^\s]"
+)
+
+
+def file_access_tokens(text: str) -> Iterable[re.Match[str]]:
+    return (match for match in GD_FILE_ACCESS_TOKEN.finditer(text) if not match["skip"])
+
+
+def file_access_violations(relative: str, text: str) -> Iterable[tuple[int, str]]:
+    """Restrict direct access by API reference, regardless of where paths come from."""
+    tokens = list(file_access_tokens(text))
+    values = [match[0] for match in tokens]
+    zip_handles = FROZEN_ZIP_HANDLES.get(relative, ())
+    permits = {
+        scope: [tuple(match[0] for match in file_access_tokens(fragment)) for fragment in fragments]
+        for registry in (LOCAL_FILE_ACCESS, FROZEN_MODEL_ACCESS)
+        for (path, scope), fragments in registry.items()
+        if path == relative
+    }
+    scope = ""
+    allowed_until = 0
+    line = 1
+    previous_start = 0
+    for index, match in enumerate(tokens):
+        start = match.start()
+        line += text.count("\n", previous_start, start)
+        previous_start = start
+        value = values[index]
+        if start == 0 or text[start - 1] == "\n":
+            if value == "static" and values[index + 1:index + 2] == ["func"]:
+                scope = values[index + 2]
+            elif value in {"func", "var"}:
+                scope = values[index + 1]
+            elif value in {"@", "class", "class_name", "const", "enum", "extends", "signal"}:
+                scope = ""
+
+        if index >= allowed_until:
+            for fragment in permits.get(scope, ()):
+                end = index + len(fragment)
+                if tuple(values[index:end]) == fragment:
+                    permits[scope].remove(fragment)
+                    allowed_until = end
+                    break
+        if index < allowed_until:
             continue
-        violations.append(number)
-    return violations
+        if value in FILE_ACCESS_APIS or (
+            relative == "godot/scenes/launcher/eu4_install.gd" and value == "_read_text"
+        ):
+            yield line, value
+        elif value in zip_handles:
+            yield line, f"ZIP handle {value}"
+        elif zip_handles and value in ZIP_OPERATIONS and index > 0 and values[index - 1] == ".":
+            yield line, f"ZIP operation .{value}"
 
 
 def check_file_access(errors: list[str]) -> int:
-    checked = 0
-    whitelist = {
-        "godot/autoload/game_session.gd",
-        "godot/scenes/launcher/eu4_install.gd",
-    }
-    for path in iter_files("godot", {".gd"}):
-        checked += 1
+    files = iter_files("godot", {".gd"})
+    for path in files:
         relative = rel(path)
-        if relative in whitelist:
-            continue
-        for number in file_access_violations(read_text(path)):
-            errors.append(f"{relative}:{number}: FileAccess may not directly read EU4 assets")
-    return checked
+        for number, api in file_access_violations(relative, read_text(path)):
+            errors.append(f"{relative}:{number}: unregistered {api} access; use the Rust bridge for EU4 assets")
+    return len(files)
 
 
 def check_binder_rules(errors: list[str]) -> int:

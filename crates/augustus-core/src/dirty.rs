@@ -38,7 +38,7 @@ impl DirtyDomains {
     }
 
     /// 返回用于跨语言传输的变化域位掩码。
-    pub fn bits(self) -> u32 {
+    pub const fn bits(self) -> u32 {
         self.0
     }
 }

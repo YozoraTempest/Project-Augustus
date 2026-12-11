@@ -2,13 +2,13 @@
 extends RefCounted
 
 # 与 Rust DirtyDomains 的提交通知位对应。
-const TREASURY := 1 << 1
-const PROVINCE_ECO := 1 << 4
-const CONSTRUCTION := 1 << 5
-const MILITARY := 1 << 6
-const DIPLOMACY := 1 << 7
-const MODIFIERS := 1 << 8
-const MAP_CONTROL := 1 << 9
+const TREASURY := AugustusSession.DIRTY_TREASURY
+const PROVINCE_ECO := AugustusSession.DIRTY_PROVINCE_ECO
+const CONSTRUCTION := AugustusSession.DIRTY_CONSTRUCTION
+const MILITARY := AugustusSession.DIRTY_MILITARY
+const DIPLOMACY := AugustusSession.DIRTY_DIPLOMACY
+const MODIFIERS := AugustusSession.DIRTY_MODIFIERS
+const MAP_CONTROL := AugustusSession.DIRTY_MAP_CONTROL
 const ARMIES := MILITARY | DIPLOMACY | MODIFIERS | MAP_CONTROL
 
 static func has_domain(change: Dictionary, domains: int) -> bool:
