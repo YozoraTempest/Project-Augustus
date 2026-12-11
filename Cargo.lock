@@ -92,10 +92,19 @@ dependencies = [
 name = "augustus-core"
 version = "0.1.0"
 dependencies = [
- "jomini",
+ "augustus-engine",
  "pathfinding",
  "rayon",
  "rust_decimal",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "augustus-engine"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
  "tempfile",
@@ -107,6 +116,7 @@ name = "augustus-eu4"
 version = "0.1.0"
 dependencies = [
  "augustus-core",
+ "augustus-engine",
  "csv",
  "image",
  "jomini",

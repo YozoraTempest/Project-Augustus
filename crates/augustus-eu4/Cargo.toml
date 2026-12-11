@@ -9,6 +9,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+augustus-engine = { path = "../augustus-engine" }
 augustus-core = { path = "../augustus-core" }
 csv.workspace = true
 image.workspace = true

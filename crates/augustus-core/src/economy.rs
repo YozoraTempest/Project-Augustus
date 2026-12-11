@@ -268,7 +268,7 @@ impl CountryFinances {
         self.excess_remainder +=
             annual.excess_maintenance - budget.excess_army_maintenance * months;
         self.naval_remainder += annual.naval_maintenance - budget.naval_maintenance * months;
-        let previous_day = settled_on.add_days(-1);
+        let previous_day = settled_on.previous_day().expect("core_text");
         let settlement = MonthlySettlement {
             month: GameDate::new(previous_day.year(), previous_day.month(), 1).expect("core_text"),
             settled_on,

@@ -3,6 +3,7 @@
 [workspace]
 members = [
     "crates/augustus-core",
+    "crates/augustus-engine",
     "crates/augustus-eu4",
     "crates/augustus-godot",
     "apps/augustus-cli",

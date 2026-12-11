@@ -2,7 +2,7 @@
 
 //! Lowers parsed interface documents without changing the legacy parser or JSON export.
 
-use super::{ir::*, model::*, value};
+use super::{model::*, value};
 
 pub fn lower_gui_document(doc: &GuiDocument, relative: &str, source_layer: &str) -> UiDocument {
     let id = relative

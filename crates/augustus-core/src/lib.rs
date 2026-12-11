@@ -35,7 +35,6 @@ mod religion;
 pub use religion::{Conversion, ConversionError, Faith, ReligionRules};
 mod save;
 mod simulation;
-mod time;
 mod timed_task;
 mod war;
 mod world;
@@ -51,6 +50,7 @@ pub use combat::{
 };
 pub use country::{Country, CourtPerson};
 
+pub use augustus_engine::time::{GameClock, GameDate, GameSpeed};
 pub use command::{Command, CommandError, CommandOutcome};
 pub use diplomacy::{
     AcceptanceFactor, AcceptanceReason, BASE_DIPLOMATS, BASE_RELATION_SLOTS, DIPLOMAT_RETURN_DAYS,
@@ -91,7 +91,6 @@ pub use save::{
     SaveCodecError, SaveEnvelope, SaveError, SavedGame,
 };
 pub use simulation::{DayAdvance, Simulation};
-pub use time::{GameClock, GameDate, GameSpeed};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
 pub(crate) use war::WarState;
 pub use war::{
