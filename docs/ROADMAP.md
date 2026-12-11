@@ -1,8 +1,7 @@
 # Project Augustus 分阶段路线图（Roadmap M0–M3）
 
-> **文档状态**：正式基线（v1.2 · 区分 M2 已合入能力、草稿交付及未覆盖范围）
-> **配合规范**：架构约束见 [ARCHITECTURE.md](./ARCHITECTURE.md)；M0 原子拆解见 [M0_PLAN.md](./M0_PLAN.md)。
-> **总体节拍**：**先止血恢复对局可玩性与架构边界（M0） → 打通内政与经济闭环（M1） → 补齐外交/海陆军事/发展差异化深度（M2） → 抽离独立 `augustus-engine` 并开放完整 Mod 与脚本生态（M3）**。
+> **文档状态**：正式基线（同步至 `main@f091753` · M0–M2 与单轨 UI/FX 底座已合入，进入 M3）
+> **配合规范**：架构约束与门禁见 [ARCHITECTURE.md](./ARCHITECTURE.md)；已实现玩法口径见 [GAMEPLAY_RULES.md](./GAMEPLAY_RULES.md)。
 
 ---
 
@@ -10,202 +9,63 @@
 
 ```mermaid
 flowchart LR
-    M0["M0 止血重构与可玩基线\n清理128空壳 · 恢复对局\n拆分桥接 · 通用UI运行时 · SaveCodec v1"]
-    M1["M1 内政与经济闭环\nCommand+Modifier骨架 · 君主点数/稳定/核心化\n生产/要塞维护/贷款 · 和平期AI"]
-    M2["M2 核心大战略深度扩展\nA.多边外交与联盟\nB.海陆完整军事\nC.科技/理念/宗教文化/贸易"]
-    M3["M3 引擎沉淀与Mod生态\n独立augustus-engine · 多层ContentStack\nLua defines · Trigger/Effect · scripted_gui · 多书签"]
+    M0["M0 止血与基线 (已合入)\n清 128 空壳 · 三桥接类\nSaveCodec · CI 护栏"]
+    M1["M1 内政与经济 (已合入)\nModifier 骨架 · 三点/稳定/造核\n生产/要塞/贷款 · 和平 AI"]
+    M2["M2 大战略纵深与单轨底座 (已合入)\nA.多边外交 · B.立体陆海军事\nC.科技/理念/宗教/文化/贸易 · 单轨 UI/FX"]
+    M3["M3 引擎抽离与 Mod 生态 (进行中)\n独立 augustus-engine · .mod/ZIP 内容栈\nLua defines · scripted_gui · 多书签 · 脏区渲染"]
 
     M0 --> M1 --> M2 --> M3
 ```
 
 ---
 
-## M0：架构止血、可玩性恢复与边界收敛
+## 1. 已合入阶段总览（M0–M2，截至 `main@f091753`）
 
-### 1. 目标
-彻底清理 128 个 0 业务接入的 EU4 `.gui` 空壳文件，第一时间恢复对局全套可玩闭环，收口跨语言越界与内存泄漏，建立“通用声明式 UI 运行时 + 薄 Binder + `ContentStack` + 清洁 `SaveCodec` v1 + 防回归 CI 护栏”的健康工程基线。
+### M0：架构止血与工程基线（已合入）
+- 彻底清理 128 个静态 `.gui` 空壳与孤儿场景，恢复 1444.11.11 完整可玩闭环，并将 `country_select.gd` 瘦身至 450 行以内。
+- 将桥接层拆分为 `AugustusSession` / `AugustusMapRenderer` / `AugustusAssetBridge`；建立 `ContentStack`、统一 `Command`/`CommandError`、`SaveCodec` 清洁 schema 及双平台 CI 架构守卫。
 
-### 2. 核心交付件
-1. **清理债务与立即恢复对局可玩性**：
-   - 删除 `godot/ui/eu4/{interface,mounted,government_mechanics}/` 下 128 个静态空壳脚本与 38 个预览 `.tscn`（共 9,509 行死代码），删除孤儿 `eu4_ui_preview.*` 与 `scenes/new_game/*`（保留 `godot/ui/eu4/shell/` 供 Rust 测试夹具使用）。
-   - 在 `godot/scenes/game/game.{gd,tscn}` 立刻恢复完整对局可玩操作（日期/暂停/倍速、财政/人力、省份详情/建造/招募、军队编组/行军/撤退/解散、宣战/和谈、存读档/设置/主菜单）。
-2. **核心纯净性与清洁存档**：
-   - `augustus-core` 引入统一 `Command` 与结构化 `CommandError`（剥离硬编码中文错误文案与 `Country` 中的 EU4 图标/展示字段）。
-   - 将 `SaveEnvelope` / `SaveCodec` 收归 `crates/augustus-core/src/save.rs`，一次性重置清洁 `SAVE_SCHEMA_VERSION = 1`，删除 v1–v10 迁移代码与 `uses_unified_military`，并接入 `augustus-cli` / `mcp`。
-3. **`ContentStack` 骨架与内容解析收口**：
-   - 在 `crates/augustus-eu4/src/content.rs` 建立统一 `ContentStack`（M0 单目录 Base 层实现 + 预留 DLC/Mod 覆盖层与 `replace_path` 单元测试）。
-   - 合并两套本地化解析器、合并 Rust/GDScript 两套 DDS 解码器、将 `.fnt`/书签/DLC/目录校验收归 `augustus-eu4`。
-4. **拆分 `旧地图桥接对象` 与缓存修复**：
-   - 拆分为 `AugustusSession`、`AugustusMapRenderer`、`AugustusAssetBridge`。
-   - 修复 UiSession::documents 无去重内存泄漏、main_menu.gd 重复创建旧地图桥接对象与 country_select.gd 临时纹理缓存失效。
-5. **通用声明式 UI 运行时 + 薄 Binder + 首批垂直切片**：
-   - 补齐 `OverlappingElementsBox` / `CheckBox` / `Scrollbar` / `EditBox` 基线排版 / 点击穿透等通用控件语义，将 `country_select.gd` 从 1,509 行瘦身至 < 400 行。
-   - 淘汰 `mock.rs` 假 `"0"`，建立 `UiView` 缺失控件容错协议并预留 `scripted_gui` 挂载钩子。
-   - 以薄 Binder 替换对局首批切片（顶栏/时钟/省份主视图），其余对局面板保持可玩过渡态。
-6. **防回归护栏**：新增桥接层集成测试、Godot headless 端到端冒烟脚本与架构守卫检查并接入 `.github/workflows/ci.yml`。
+### M1：内政与经济闭环（已合入）
+- 落地分层 `Modifier` 聚合与来源追溯、ADM/DIP/MIL 君主点数、稳定度（`−3..=+3`）、过扩与造核、省份自治度、商品生产收入、要塞封存维护、陆军维护滑条、贷款/利息/破产及和平期 AI。
+- 彻底淘汰 `mock.rs` 假 `"0"`，以薄 Binder 接通顶栏、时钟、省份与经济面板。
 
-### 3. 量化验收标准
-- **死代码清零**：`godot/ui/eu4/{interface,mounted,government_mechanics}` 目录彻底移除；全仓 0 个孤儿玩法脚本；`country_select.gd` 代码行数 **< 400 行**。
-- **跨语言零越界**：架构守卫脚本确认 `godot/` 下 **0 处** `FileAccess` 读取 EU4 `.txt`/`.dlc`/`.dds`/`.fnt`/`.yml`；`crates/augustus-core` 下 **0 处** UI 图标字段或面向玩家硬编码中文错误文案。
-- **完整可玩闭环**：从启动器进入 1444 对局，无报错完成“暂停/1×–8× 倍速 → 造建筑 → 招兵/取消 → 合拆编/解散 → 行军/撤退 → 宣战 → 作战/占领/围城 → 割地和谈 → 存档并读档续玩”。
-- **内存与缓存**：选国大厅连续点击切换 20 个不同国家，`AugustusAssetBridge` 文档缓存条目数保持稳定（无重复追加）。
-- **自动化全绿**：`cargo fmt/clippy/test` 全绿；`augustus-godot` 与 `augustus-cli` 存档往返测试通过；CI 中 Godot headless 导入 + 冒烟测试 + 架构守卫全绿。
+### M2：核心大战略纵深与单轨 UI/FX 底座（已全部合入）
 
-### 4. 明确不做（Non-Goals）
-- 不新增任何新大战略游戏机制（不做君主点数/贸易/海军/事件/理念生效）。
-- 不挂载任何无核心数据支撑的新 EU4 `.gui` 装饰窗口。
-- 不支持多书签开局（锁定 1444.11.11），不加载第三方 Mod 文件系统层，不实现 Trigger/Effect 脚本或 Lua `defines` 求值器。
-- 不做地图纹理脏矩形局部刷新（仅预留接口签名）。
-
-### 5. 本阶段沉淀回引擎底座的共性能力
-- 确立 `ContentStack` 虚拟文件系统契约、统一 `Command`/`CommandError` 执行框架、清洁 `SaveCodec` v1 容器、通用声明式 `UiRuntime`/`UiView` 容错绑定运行时与 `scripted_gui` 挂载口。
-
----
-
-## M1：内政与经济闭环（最小可玩大战略循环）
-
-局内 UI 按 [响应式 UI RFC §7.2 的五条 M1 防返工铁律](./RFC_REACTIVE_UI.md#72-m1-阶段-ui--binder-编写防返工铁律可直接派发给-m1-codex-worker)交付薄 Binder，为 M1.5 迁移保留稳定的绑定与命令接口。
-
-### 1. 目标
-在 M0 稳固基线上，将“纯陆战沙盒”升级为**有资源取舍、有和平期建设与战时财政博弈、可稳定连玩数十年的最小完整大战略游戏闭环**。
-
-### 2. 核心交付件
-1. **`Command` 扩展与通用分层 `Modifier` 骨架（`augustus-core`）**：
-   - 建立最小分层 `Modifier` 聚合管线（`Global -> Country -> Province`，支持加值/千分比乘数与来源追溯），供建筑、稳定度、自治度、战耗与后续科技/理念统一接入。
-2. **君主点数与内政资源**：
-   - 实现 ADM / DIP / MIL 君主点数池（基础产出 + 君主三围、上限、月结算与消耗）。
-   - 实现稳定度（`-3..=+3`，含 ADM 提升稳定命令与税收/人力/叛乱风险修正骨架）、过扩与**核心化（Coring）**流程（割地后需消耗 ADM 与时间造核，不再零代价吞并）、省份自治度（影响税收与人力产出）。
-3. **经济闭环补齐**：
-   - `augustus-eu4` 解析商品基础价格（`common/prices/*.txt`）与生产/要塞/贷款核心常量。
-   - `augustus-core` 实现**生产收入**、**要塞维护费**（含开/关要塞维护命令）、**陆军维护费滑条**（影响月军费与最大士气）、**贷款与利息/还款/破产**机制，以及和谈赔款基础项。
-4. **和平期基础 AI（`augustus-core::world::ai`）**：
-   - 复用玩家同源 `Command` 接口，让非玩家国家在和平期能：调整军费、偿还贷款、核心化新领土、按收益建造建筑、维持合理常备军并在实力占优时主动宣战，使 1444 世界持续运转。
-5. **垂直切片 UI（薄 Binder，淘汰 `mock.rs`）**：
-   - 顶栏 `topbar` 接通真实 ADM / DIP / MIL、稳定度、国库月收支净额与真实红/绿帧图标；彻底删除 `crates/augustus-eu4/src/interface/mock.rs` 假 `"0"` 表。
-   - 省份面板接通“核心化按钮/进度、自治度、生产收入、要塞开关”。
-   - 交付经济垂直切片窗口（收入/支出明细、陆军维护滑条、借贷/还款）。
-
-### 3. 量化验收标准
-- **核心模拟闭环**：新增核心单元测试 ≥ 60 个，覆盖君主点数结算、稳定度修正、核心化耗时/取消、自治度衰减、生产收入、要塞维护、维护费滑条、贷款/利息/破产、和平期 AI 决策与 `SaveCodec` 存读档一致。
-- **20 年无头压力与确定性测试**：通过 `augustus-cli` 无头跑通 1444–1464（20 年）全自动推演，无 panic/NaN/负溢出；中途存档再读档续算至 1464，`SaveCodec::encode_json` 的最终输出与连续运行 **逐字节一致**。
-- **假数据清零**：`crates/augustus-eu4/src/interface/mock.rs` 彻底移除；顶栏展示的 ADM/DIP/MIL/稳定度/国库/人力全部为真实模拟数据（未实现项如商人/水手/威望按 `UiView` 规则显式隐藏或标记 `—`）。
-- **端到端可玩性**：玩家可连续游玩 20 年，完整体验“和平期降军费造建筑 → 攒点升稳 → 宣战借贷打赢割地 → 造核还贷”。
-
-**历史自动化验收结果**
-
-- `augustus-core` 共 **234** 项单测，相较 `6c0e8d6` 的 135 项净增 **99** 项。
-- 六国合成世界和 EU4 1.37.5 原版全图均通过 7,305 天压测。游戏历法每年固定 365 天，第 3,652 天（1454.11.13）存读档后，两个场景均在第 7,300 天（1464.11.11）及第 7,305 天（1464.11.16）得到逐字节一致的存档。原版全图载入 974 个国家和 4,941 个省份，累计发生 610 场战争、完成 136 次造核和 121 项建筑、破产 328 次。
-- 工作区构建、测试、格式、Clippy、架构检查和 Godot 4.7.2 无头导入及测试均已通过。20 年实机人工游玩留待维护者验收。
-
-上述结果来自当时的自动化套件，相关用例已移除。生产 CLI 仍支持 `headless-sim --game-dir <DIR> --years 20 --player FRA --save-at-year 10`，按游戏历法周年结束和存读档。
-
-### 4. 明确不做（Non-Goals）
-- 不做贸易节点流向与商人分配、不做通货膨胀之外的复杂货币政策。
-- 不做同盟/附庸/多边参战/AE（排入 M2-A）。
-- 不做海军/炮兵/将领/ZOC（排入 M2-B）。
-- 不做科技研发、国家理念生效、宗教/文化转变（排入 M2-C）。
-- 不做 HRE/天朝/教廷/阶层/任务树/事件脚本/多书签/Mod 挂载。
-
-### 5. 本阶段沉淀回引擎底座的共性能力
-- **分层 `Modifier` 聚合器与来源解释管线**（大战略引擎最核心的通用计算原语）。
-- **通用资源池与定时进度任务抽象**（君主点数、造核/建造/招募共享统一进度与取消退款范式）。
-- **经济/预算账本与 AI 决策同源 `Command` 框架**。
-
----
-
-## M1.5：响应式 UI 基础设施
-
-M1 内政经济闭环验收后、M2 外交与账本启动前，按 [响应式 UI RFC §7.1](./RFC_REACTIVE_UI.md#71-分阶段渐进演进路线图严禁推倒-m0严禁拖慢-m1) 落地通用 `UiNode` IR、响应式绑定和增量列表，并迁移 M1 的 UI 切片。
-
----
-
-## M2：核心大战略深度扩展（五件套闭环交付）
-
-### 1. 目标
-围绕 EU4 核心战略纵深，按 **A → B → C** 三个子里程碑逐个攻克。**硬性准入原则**：每个子模块必须以 **“核心规则 + 单元测试 + 桥接快照/命令契约 + 垂直切片薄 Binder UI + AI 适配”五件套** 完整闭环交付，拒绝只写数据解析或只挂 UI 壳子的半成品合入 `main`。
-
-### 2. 当前进度与交付范围
-
-| 子阶段 | 已交付与所在分支 | 未覆盖范围 |
+| 子阶段 / 专项 | 已合入主干的核心能力 | 已知边界（详细数值见 [GAMEPLAY_RULES.md](./GAMEPLAY_RULES.md)） |
 | --- | --- | --- |
-| M2-A 外交 | **已进入主干。** EU4 开局外交历史，Core 关系/外交官/同盟/通行权/属国/CB/多方战争/单独媾和/AE 与包围网；和平外交与战时 AI；外交页、宣战与盟友预览、战争总览、指定战争和谈的 Godot 切片。M2-A 的 v3 外交存档迁移仍在，当前写入 v4。 | 原版全图验收只判定确定性；不要把已挂载控件等同于所有原版外交动作和条款均可玩。 |
-| M2-B 海陆军事 | **草稿 PR #63，已验收，未合入。** 在主干陆战基础上交付将领招募与委任、地形和渡河惩罚、炮兵后排与围城、要塞 ZOC、舰船建造及海战、海峡封锁、陆军船运与 AI 远征，并接入相应 Godot 操作。 | 不覆盖原版全部海陆国策、特殊规则或图形表现。 |
-| M2-C 科技与经济扩展 | **草稿 PR #63，已验收，未合入。** 交付三系科技消费与解锁、陆军换装、理念组及国家理念进度、传教与转文化、贸易节点及商人引导／收税，接入相应 AI、Godot 操作和 v4 存读。顶栏已接入商人、传教士和水手数据。 | 科技不计思潮传播或邻国与理念折扣。理念只启用有实际消费方的修正，不含政策。传教费用为线性近似，文化只接地方税收与转文化。贸易不含轻舰保护、贸易公司、独立改港、旅程时间或上游权重。顶栏威望未在本次交付。 |
+| **M2-A 多边外交与战争** | 方向性好感、外交官与冷却、盟约、通行权、属国、CB、多方战争与领导权、独立媾和、AE 与包围网；外交页、宣战/盟友预览、战争总览与指定战争和谈 UI；和平外交 AI 与战时 AI | 不将已挂载控件等同于覆盖原版全部外交条款与特殊事件 |
+| **M2-B 立体陆战与海陆联动** | 将领招募与委任、地形与渡河惩罚、炮兵后排作战与围城加成、6 条规则要塞 ZOC、4 类舰船造舰与水手池、海战与海峡封锁、运兵与登陆、海陆联动远征 AI；相关 Godot 面板与地图兵牌/海峡线 | 不覆盖原版全部海陆国策、随机脱离、海军学说、战利船、沿海经济封锁或自动运输 |
+| **M2-C 科技、理念、宗教文化与贸易** | 三系科技升级与解锁、陆军型号选择与战斗中延迟换装、理念组与国家理念（5 字段白名单）、宗教统一度与传教、文化税收三档与转文化、贸易节点拓扑/收税/引导与商人 AI；`SaveCodec` 演进至 v4（含 `v1..v4` 迁移） | 科技不计思潮/邻国/理念折扣；理念不含政策/弃组/动态触发；传教费用为线性近似；文化未接文化联盟/晋升；贸易不含轻舰/贸易公司/迁港/旅程时间；顶栏威望与部分省面板字段暂未交付 |
+| **模拟框架与无头验证** | 30 节点编译期日结计划、常驻 Rayon 池（含大批寻路自适应分包）、核心锁步（`PROTOCOL_VERSION=5`）、`augustus-cli`（`headless-sim` / `augustus-lockstep` TCP 双端 / `mcp` 13 工具） | 锁步 CLI 用于确定性验证，不含 Godot 联机大厅 |
+| **UI 单轨与 FX/L10n 收口（#70/#71）** | 收口至 `poll_simulation()`/`world_committed` + `UiRefreshController` + 有界读模型 + `UiTooltipManager`（淘汰早期双轨订阅与旧桥接层）；会话共享 `ContentView`/`Arc<ContentStack>` 落实 `replace_paths`；13 个 `.gdshader` 发射器集中于 `augustus-godot/src/fx/` 并由 `fx_shader.gd` 统一编译；玩家文案唯一英文/原版回退口径 | 模型/DLC ZIP 读取（3 份地图脚本）暂保留于 `FROZEN_MODEL_ACCESS`，待 M3-A 迁回 Rust；未接原版 `.gui` 约 96 份见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md) |
 
-M2-B/C 的存档恢复、AI 定向局面、Godot 操作与原版 30 年结果见 [M2 联合验收](./M2C-07-acceptance.md)。[PR #63](https://github.com/YozoraTempest/Project-Augustus/pull/63) 仍为草稿。原版实跑范围限于验收记载的 Windows、EU4 1.37.5 和定向局面。
-
-[#58](https://github.com/YozoraTempest/Project-Augustus/pull/58) 合入了模拟与 UI 两条工作，包含核心封帧与真实 TCP 双端调试入口，但没有玩家联机大厅。[#60](https://github.com/YozoraTempest/Project-Augustus/pull/60) 已合入，不是待合入分支。后续拆分外交、陆战或科技经济时以包含 #60 的主干为起点，复用现有 Rust 提交、投影和 EU4 声明布局，避免重复写会话、界面或存档迁移。层间接口见[架构规范](ARCHITECTURE.md)。
-
-#### M2-A 历史 30 年验收结果
-
-- **确定性已在所报告的原版运行中成立**。从 1444.11.11 推演到 1474.11.11（10,950 天），1459.11.11 存读档，连续推演与续算的对照存档逐字节一致。
-- **自然活动只记录，不设最低次数**。当时的用例记录了原版开局自然发生的战争、同盟、多方参战、单独媾和及包围网活动。包围网活动为 0 不表示存档分歧，也不能证明包围网规则缺失。当时未设置 `AUGUSTUS_EU4_DIR` 会跳过原版用例。
-- **定向覆盖与确定性分开判定**。历史验收对照原版长跑的状态与存档，自然发生的外交事件次数只作观察。定向用例涵盖 30 年合成场景、单独媾和与包围网、Core 外交与迁移，以及 Godot 外交窗口和可点击布局。这些自动化用例已移除，现行 CI 不执行这些验收。
-
-### 3. 分模块目标（含未完成项）
-
-#### M2-A：多边外交与联盟战争
-- **规则与数据**：国家关系/好感度、外交官与外交冷却、同盟、军事通行权、附庸/属国基础版、宣战理由（CB）、多方参战与战争领导权、单独媾和、基础侵略扩张（AE）与包围网警告。
-- **AI 与 UI**：和平期外交 AI（结盟/拆盟/宣战评估含双方盟友实力对比）；外交视图薄 Binder（基于 `countrydiplomacyview.gui`）与多方和谈界面。
-
-#### M2-B：立体陆战与海陆联动
-- **规则与数据**：将领招募与属性（火力/冲击/机动/围城）、地形与渡河战斗惩罚、炮兵兵种与后排火力/围城加成、要塞控制区（ZOC）、海军舰队（轻/重/桨/运输船）、海战基础结算、海峡封锁与陆军渡海运输。
-- **AI 与 UI**：海陆协同与 ZOC 寻路；军队面板接入将领委任与炮兵/海军编组，地图渲染舰队标记与海峡状态。
-
-#### M2-C：科技、理念、宗教文化与贸易
-- **规则与数据**：ADM/DIP/MIL 科技研发与解锁（建筑/兵种/理念槽）、国家理念与理念组真正接入 M1 的 `Modifier` 管线（在已生效的部分开局传统收入修正之外补齐解锁与生效）、省份宗教/文化容忍与传教/转文化、简化版贸易节点流向与商人引导/收税。
-- **AI 与 UI**：AI 科技/理念选择与商人分配，科技/理念/贸易垂直切片薄 Binder。顶栏商人、传教士和水手已接入，威望仍未交付。
-
-### 4. 量化验收标准
-- 每个子模块（M2-A / M2-B / M2-C）均满足：
-  - 核心新增规则单测覆盖正向路径及全部边界错误码；
-  - `SaveCodec` 升级后完成跨版本迁移单测（自 M1 起正式维护可演进 Schema）与 30 年无头推演确定性校验通过，以相同输入的存档或状态一致性为准；
-  - 对应垂直切片薄 Binder 在 Godot headless 冒烟测试中通过，且在缺失任意 1 个可选控件的 Mod 夹具下不崩溃；
-  - 以定向局面验证 AI 能实际使用该模块核心机制（如 M2-A 实际拉盟友参战、M2-B 实际带将领与炮兵围城、M2-C 实际升级科技解锁新兵种）。
-
-### 5. 明确不做（Non-Goals）
-- 不做 DLC 级特化政体全覆盖（如 HRE 改革全套、天朝朝贡全套、教廷改革全套、革命时代）。
-- 不做面向玩家的完整多人产品与 Steam Workshop 自动下载管理。已合入的锁步核心与 CLI TCP 双端用于模拟和同步验证，不代表 Godot 联机可玩。
-- 不做完整 Clausewitz Event/Mission 脚本虚拟机（留待 M3）。
-
-### 6. 本阶段沉淀回引擎底座的共性能力
-- **多边外交关系图与联盟/多方战争状态机**。
-- **陆海混合寻路与控制区（ZOC）图论约束引擎**。
-- **数据驱动的科技树 / 理念槽 / 有向网络流（贸易图）通用计算原语**。
+> **测试与验证注记**：PR #65 已清理早期独立回归测试集；`augustus-cli headless-sim` 仍用于离线 20/30 年逐字节确定性核验，GUI 布局改动以「修改测试声明检查控件与点击区域跟随」结合同场景回归矩阵验收。
 
 ---
 
-## M3：引擎沉淀、完整 Mod 生态与性能演进
+## 2. M3：引擎抽离、完整 Mod 生态与性能演进（当前主攻）
 
-按 [响应式 UI RFC](./RFC_REACTIVE_UI.md) 将通用 `UiNode` IR 迁入 `augustus-engine`，并为 Mod 和 `scripted_gui` 增加外置 JSON 绑定。
+### 2.1 目标与核心交付件
 
-### 1. 目标
-在 EU4 主干玩法跑通并验证全部通用原语后，正式抽离独立的奥古斯都通用大战略引擎底座，开放 EU4 第三方 Mod 生态、脚本化扩展能力与多书签支持，并完成渲染热路径优化。
-
-### 2. 核心交付件
-1. **正式抽离 `crates/augustus-engine`**：
-   - 将 M0–M2 沉淀验证的通用原语（`ContentStack`、确定性 `Simulation`/`GameClock`/`RandomStream`、`Command`/`Event` 总线、分层 `Modifier` 引擎、`SaveCodec`、通用声明式 UI IR、`GameContentModule` 插件 trait、通用地图管线）迁入独立 `crates/augustus-engine`。
-   - `crates/augustus-eu4` 成为标准可插拔游戏模块，并建立最小原生示例模块（验证引擎真正脱离 EU4 亦可运行独立小地图对局）。
+1. **M3-A · 正式抽离 `crates/augustus-engine` 与纯 Rust ZIP 内容栈**：
+   - 将已验证的通用原语（`ContentStack`、确定性 `Simulation`/`GameClock`/`RandomStream`、`Command`/`EventSink`、`Modifier`、`SaveCodec`、通用声明式 UI IR、`GameContentModule` 插件 trait、通用地图管线）迁入独立 `crates/augustus-engine`，使 `augustus-eu4` 成为标准可插拔模块，并补最小非 EU4 示例模块验证引擎独立性。
+   - 在 `ContentStack` 中引入纯 Rust 线程安全 ZIP 归档层与 `ResolvedAsset`，将 `FROZEN_MODEL_ACCESS` 冻结的 3 份模型/DLC ZIP 脚本连同 `SoldierAssets` 一次性迁回 Rust 并移除冻结白名单。
 2. **完整多层 `ContentStack` 与 EU4 Mod 加载**：
-   - 解析 EU4 `.mod` / `descriptor.mod` 元数据、Mod 依赖顺序、文件级覆盖与 `replace_path` 目录截断。
-   - 在启动器提供 Mod 勾选与加载顺序配置，支持主流 UI 改版 Mod 与全改地图 Mod 启动验证。
+   - 解析 `.mod` / `descriptor.mod` 元数据、Mod 依赖顺序、文件覆盖与 `replace_path` 截断；在启动器提供 Mod 勾选与排序，跑通 UI 改版、数据改动与全改地图 Mod。
 3. **受限脚本层与 `scripted_gui` 挂载**：
-   - 引入沙盒化 Lua `defines` 求值器（替代当前 `defines.lua` 简单键值提取，兼容 Mod 修改 defines 表达式）。
-   - 实现最小 Clausewitz Trigger / Effect 编译器与解释器，优先支撑**决议（Decisions）、基础事件（Events）与 `scripted_gui`**（直接接入 M0 预留的 `UiRuntime.register_dynamic_overlay` 钩子）。
+   - 替换当前简单键值提取，实现沙盒化 Lua `defines` 求值器；落地最小 Clausewitz Trigger / Effect 编译器与解释器，支撑**决议（Decisions）、基础事件（Events）与 `scripted_gui`**（接入 `UiRuntime.register_dynamic_overlay` 与外置绑定加载）。
 4. **多书签历史回放**：
-   - 解除 `START_DATE = "1444.11.11"` 硬编码限制，支持按所选书签或自定义日期动态回放省份/国家/外交/战争历史。
-5. **地图渲染热路径优化**：
-   - 实现 `AugustusMapRenderer::refresh_dirty_provinces(ids)` 局部脏矩形更新，替换当前每次占领/割地全图 5632×2048（44 MB）重绘上传。
+   - 解除 `1444.11.11` 固定开局限制，按所选书签或自定义日期动态回放省份、国家、外交与战争历史。
+5. **地图渲染热路径局部更新**：
+   - 落地 `AugustusMapRenderer::refresh_dirty_provinces(ids)` 局部脏矩形更新，替换当前割地/占领触发的全图 5632×2048（44 MB）整张重传。
 
-### 3. 量化验收标准
-- **引擎独立性**：`crates/augustus-engine` 对 `augustus-eu4` 零依赖，自带独立最小非 EU4 示例规则模块并跑通无头推演与存档往返测试。
-- **Mod 兼容基线**：至少通过 3 类典型 EU4 Mod 测试夹具——① 纯 UI `.gui`/`.gfx` 布局改版 Mod（验证薄 Binder 容错）、② 数据与 `defines.lua` 改动 Mod、③ 含 `replace_path` 与基础 `scripted_gui` 的综合 Mod。
-- **多书签验证**：至少 3 个原版书签（含 1444 与中后期书签）可正常开局、渲染并推进 1 年无错误。
-- **渲染性能**：单省份占领变更触发的政治/归属纹理更新耗时降至 **< 2 ms**（相比全图 44 MB 重绘降低一个数量级以上）。
+### 2.2 M3 量化验收标准
 
-### 4. 明确不做（Non-Goals）
-- 不承诺 100% 兼容 Paradox 全部冷门隐藏脚本效果（按真实主流 Mod 使用频次迭代白名单）。
-- 不内置 Mod 编辑器或创意工坊客户端。
+- **引擎独立性**：`crates/augustus-engine` 对 `augustus-eu4` 零依赖，独立最小非 EU4 示例模块跑通无头推演与存档往返。
+- **Mod 兼容基线**：通过 3 类典型 EU4 Mod 测试夹具——① 纯 UI `.gui`/`.gfx` 改版 Mod、② 数据与 `defines.lua` 改动 Mod、③ 含 `replace_path` 与基础 `scripted_gui` 的综合 Mod。
+- **多书签与性能**：至少 3 个原版书签（含 1444 与中后期书签）正常开局并推进 1 年无错；单省份占领变更触发的政治/归属纹理局部更新耗时 **< 2 ms**。
 
-### 5. 本阶段沉淀回引擎底座的共性能力
-- 完整独立发行的 **`augustus-engine`**（含 VFS/Mod 栈、确定性模拟内核、通用声明式 UI IR + 运行时、脚本化扩展钩子与高性能大地图渲染器），使奥古斯都正式具备承载 EU4 之外第二款大战略游戏模块的能力。
+### 2.3 明确不做（Non-Goals）
+
+- 不承诺 100% 兼容 Paradox 全部冷门隐藏脚本效果（按主流 Mod 实际使用频次迭代白名单）。
+- 不内置 Mod 编辑器或 Steam Workshop 客户端。
