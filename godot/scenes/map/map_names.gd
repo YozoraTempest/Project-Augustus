@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const FX := preload("res://ui/runtime/fx_shader.gd")
+
 const TILE := 192.0
 const FACE := 100
 const INK := preload("res://scenes/map/map_ink.gdshader")
@@ -170,12 +172,13 @@ func bind_surface() -> void:
 	# 归属可在省份视野字节不变时更新。等 Rust 完成查找表上传再读取新归属。
 	_political_palette.changed.connect(_refresh_country_knowledge, CONNECT_DEFERRED)
 	var ink_shader := INK
-	var source: String = GameSession.assets.load_eu4_map_ink_effect(GameSession.game_directory).map_name
-	_source_shader = not source.is_empty()
-	if _source_shader:
-		ink_shader = Shader.new()
-		ink_shader.code = INK.code.insert(INK.code.find("#ifdef SOURCE_MAP_NAME"), "#define SOURCE_MAP_NAME\n") \
-			.replace("// EU4_MAP_NAME_PROGRAM", source)
+	var source: String = GameSession.assets.load_eu4_map_ink_effect(GameSession.game_directory).get("map_name", "")
+	if not source.is_empty():
+		var code := FX.inject_slot(INK.code, "SOURCE_MAP_NAME", "// EU4_MAP_NAME_PROGRAM", source)
+		ink_shader = FX.candidate(code, Shader.MODE_SPATIAL, "map glyph",
+			{"font_page": TYPE_OBJECT, "province_ids": TYPE_OBJECT, "clouds": TYPE_OBJECT,
+			"label_camera": TYPE_VECTOR3, "fog_texture_fraction": TYPE_VECTOR2}, INK)
+	_source_shader = ink_shader != INK
 	var map_size := view.map_sprite.texture.get_size()
 	var clouds: Texture2D = GameSession.renderer.get_surface_details().get("clouds")
 	for parent: Node in [view.map_viewport,view._neighbor]:

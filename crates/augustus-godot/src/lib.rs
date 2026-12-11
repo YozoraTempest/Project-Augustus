@@ -11,6 +11,7 @@ mod declaration;
 mod economy;
 mod error_text;
 mod exploration_fog;
+mod fx;
 mod info;
 mod ink_fit;
 mod manpower;

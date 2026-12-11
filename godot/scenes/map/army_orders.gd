@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Node3D
 
+const FX := preload("res://ui/runtime/fx_shader.gd")
+
 const METAL := preload("res://scenes/map/army_metal.gdshader")
 const RING := preload("res://scenes/map/army_ring.gdshader")
 var view: ProvinceMapView
@@ -55,10 +57,12 @@ func bind(map: ProvinceMapView) -> void:
 			continue
 		var program: String = declaration.program
 		if not shaders.has(program):
-			var shader := Shader.new()
-			shader.code = METAL.code.replace("#ifdef SOURCE_ARROW", "#define SOURCE_ARROW\n#ifdef SOURCE_ARROW") \
-				.replace("// EU4_ARROW_PROGRAM", program)
-			shaders[program] = shader
+			var code := FX.inject_slot(METAL.code, "SOURCE_ARROW", "// EU4_ARROW_PROGRAM", program)
+			shaders[program] = FX.candidate(code, Shader.MODE_SPATIAL, "arrow " + key,
+				{"DiffuseTexture": TYPE_OBJECT, "NormalMap": TYPE_OBJECT, "SpecularMap": TYPE_OBJECT,
+				"vLightDir": TYPE_VECTOR3, "vProgress_MoveArmy": TYPE_VECTOR4, "fOffsetX": TYPE_FLOAT})
+		if shaders[program] == null:
+			continue
 		var material := ShaderMaterial.new()
 		material.shader = shaders[program]
 		material.render_priority = 5

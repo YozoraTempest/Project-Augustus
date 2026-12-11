@@ -83,7 +83,7 @@ impl ProvinceMap {
         stack: &ContentStack,
         cache_dir: Option<&Path>,
     ) -> Result<Self, Error> {
-        let content = ContentRoot::from_stack(stack.clone());
+        let content = ContentRoot::from_stack(stack);
         let config = config::MapConfig::parse(&content.read("map/default.map")?)?;
         let definitions = definitions::Definitions::parse(
             &content.read(&config.definitions)?,

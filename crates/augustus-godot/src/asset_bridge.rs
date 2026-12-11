@@ -9,13 +9,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::session::AugustusSession;
+use crate::{
+    fx::{Programs, map_arrows},
+    session::{AugustusSession, ContentView},
+};
 
 use augustus_eu4::interface::{
     GfxCatalog, GuiDocument, InterfaceColors, InterfaceSource, LocalisationCatalog, MessageType,
     RichSegment, SpriteSize, compile_eu4_rich_text, document_json,
     fx::{FxLoadError, FxSource},
-    lower_gui_document, resolve_texture_path, window_json,
+    lower_gui_document, window_json,
 };
 use augustus_eu4::map::graphics::MapRenderingOptions;
 use godot::{
@@ -27,7 +30,10 @@ use godot::{
 #[class(init, base = RefCounted)]
 pub struct AugustusAssetBridge {
     ui_sessions: Vec<UiSession>,
-    textures: HashMap<PathBuf, Gd<ImageTexture>>,
+    textures: HashMap<(i64, PathBuf), Gd<ImageTexture>>,
+    preview: std::cell::RefCell<Option<ContentView>>,
+    scoped_root: Option<String>,
+    fx: std::cell::RefCell<HashMap<i64, ViewFx>>,
     session: Option<Gd<AugustusSession>>,
 }
 
@@ -81,114 +87,129 @@ impl AugustusAssetBridge {
 
     #[func]
     fn resolve_tooltip_texture_path(&self, path: GString) -> GString {
-        let original = path.to_string();
-        if Path::new(&original).is_file() {
-            return path;
-        }
-        let basename = original
-            .rsplit_once('.')
-            .map_or(original.as_str(), |(base, suffix)| {
-                if suffix.contains(['/', '\\']) {
-                    &original
-                } else {
-                    base
-                }
-            });
-        format!("{basename}.dds").as_str().into()
+        self.asset_path(PathBuf::from(path.to_string()))
+            .map_or_else(GString::new, |(_, path)| {
+                GString::from(path.to_string_lossy().as_ref())
+            })
     }
 
     #[func]
     fn bind_session(&mut self, session: Gd<AugustusSession>) {
+        let view = session.bind().content_view("").map(|view| view.id);
+        if let Some(id) = view {
+            self.ui_sessions.retain(|ui| ui.view.id == id);
+            self.textures
+                .retain(|(view, _), _| *view == id || *view == 0);
+            self.fx.get_mut().retain(|view, _| *view == id);
+            *self.preview.get_mut() = None;
+        }
         self.session = Some(session);
+    }
+
+    #[func]
+    fn for_content(&self, root: GString) -> Gd<Self> {
+        let mut scoped = Self::new_gd();
+        {
+            let mut bridge = scoped.bind_mut();
+            bridge.session = self.session.clone();
+            bridge.scoped_root = Some(root.to_string());
+        }
+        scoped
+    }
+
+    #[func]
+    fn content_identity(&self, root: GString) -> i64 {
+        self.view(&root.to_string()).map_or(0, |view| view.id)
     }
 
     /// 返回安装目录中普通界面文字的原版 Text 入口。
     #[func]
     fn load_eu4_text_effect(&self, root: GString) -> GString {
-        let stack = InterfaceSource::open(root.to_string()).content_stack();
-        match FxSource::load(&stack, "text.lua") {
-            Ok(source) => source
-                .ui_text_program()
-                .unwrap_or_else(|| {
-                    godot_warn!("无法转译原版文字入口 text:Text");
-                    String::new()
-                })
-                .as_str()
-                .into(),
-            Err(FxLoadError::Missing(_)) => GString::new(),
-            Err(error) => {
-                godot_warn!("{error}");
-                GString::new()
-            }
-        }
+        let Some(view) = self.view(&root.to_string()) else {
+            return GString::new();
+        };
+        let mut cache = self.fx.borrow_mut();
+        let text = cache
+            .entry(view.id)
+            .or_default()
+            .text
+            .get_or_insert_with(|| {
+                load_fx("text.lua", &view.stack, |program| program.ui_text_program())
+            });
+        GString::from(text.as_str())
     }
 
-    /// 返回地图箭头模板与地名字形入口的已转译代码，及箭头光照使用的原版方向。
+    /// 返回箭头、地名字形和箭头入射方向。
     #[func]
     fn load_eu4_map_ink_effect(&self, root: GString) -> VarDictionary {
-        use augustus_eu4::{interface::fx::load_map_arrows, map::graphics::GraphicsDefines};
-        const MAP_NAME: &str = "gfx/FX/mapname.lua";
-        let stack = InterfaceSource::open(root.to_string()).content_stack();
-        let mut arrows = VarDictionary::new();
-        match load_map_arrows(&stack) {
-            Ok(declared) => {
-                for arrow in declared {
-                    arrows.set(arrow.name.as_str(), &godot::builtin::vdict! {
-                        "diffuse" => arrow.diffuse.as_str(), "normal" => arrow.normal.as_str(),
-                        "specular" => arrow.specular.as_str(), "program" => arrow.program.as_str(),
-                    });
-                }
-            }
-            Err(error) => godot_error!("地图箭头效果：{error}"),
-        }
-        let map_name = match FxSource::load(&stack, MAP_NAME) {
-            Ok(source) => source.map_name_program().unwrap_or_else(|| {
-                godot_error!("{MAP_NAME} 的 mapname 缺少顶点、片元或迷雾函数");
-                String::new()
-            }),
-            Err(FxLoadError::Missing(path)) if path == Path::new("gfx/FX/mapname.shader") => {
-                String::new()
-            }
-            Err(error) => {
-                godot_error!("地图地名效果：{error}");
-                String::new()
-            }
+        let Some(view) = self.view(&root.to_string()) else {
+            return VarDictionary::new();
         };
-        let [x, z, y] = GraphicsDefines::read(&stack).water_light_direction;
+        let mut cache = self.fx.borrow_mut();
+        let ink = cache
+            .entry(view.id)
+            .or_default()
+            .ink
+            .get_or_insert_with(|| {
+                let arrows = map_arrows(&view.stack).unwrap_or_else(|error| {
+                    godot_warn!("地图箭头效果：{error}");
+                    Vec::new()
+                });
+                let names = load_fx("gfx/FX/mapname.lua", &view.stack, |program| {
+                    program.map_name_program()
+                });
+                let light = augustus_eu4::map::graphics::GraphicsDefines::read(&view.stack)
+                    .water_light_direction;
+                MapInk {
+                    arrows,
+                    names,
+                    light,
+                }
+            });
+        let mut arrows = VarDictionary::new();
+        for arrow in &ink.arrows {
+            arrows.set(
+                arrow.name.as_str(),
+                &godot::builtin::vdict! {
+                    "diffuse" => arrow.diffuse.as_str(), "normal" => arrow.normal.as_str(),
+                    "specular" => arrow.specular.as_str(), "program" => arrow.program.as_str(),
+                },
+            );
+        }
+        let [x, z, y] = ink.light;
         godot::builtin::vdict! {
-            "arrows" => &arrows, "map_name" => map_name.as_str(),
+            "arrows" => &arrows, "map_name" => ink.names.as_str(),
             "light_direction" => Vector3::new(x, y, -z).normalized(),
         }
     }
 
-    /// 用 `root` 下的原版程序组装海峡标记着色器，读不到原版入口时返回空串。
+    /// 完整的海峡着色器与地图墨迹单独惰性生成。
     #[func]
     fn load_eu4_strait_effect(&self, root: GString) -> GString {
-        const PATH: &str = "gfx/FX/strait.lua";
-        const TEMPLATE: &str = include_str!("../../../godot/scenes/map/strait_marks.gdshader");
-        let stack = InterfaceSource::open(root.to_string()).content_stack();
-        match FxSource::load(&stack, PATH) {
-            Ok(source) => match source.strait_program() {
-                Some(program) => {
-                    GString::from(&TEMPLATE.replace("// EU4_STRAIT_PROGRAM", &program))
-                }
-                None => {
-                    godot_error!("{} 缺少海峡标记的着色入口", source.path.display());
-                    GString::new()
-                }
-            },
-            Err(error) => {
-                godot_warn!("海峡标记：{error}");
-                GString::new()
-            }
-        }
+        let Some(view) = self.view(&root.to_string()) else {
+            return GString::new();
+        };
+        let mut cache = self.fx.borrow_mut();
+        let code = cache
+            .entry(view.id)
+            .or_default()
+            .strait
+            .get_or_insert_with(|| {
+                load_fx("gfx/FX/strait.lua", &view.stack, |program| {
+                    program.strait_shader()
+                })
+            });
+        GString::from(code.as_str())
     }
 
     /// 返回原版地图模型实际使用的效果、渲染状态和入射方向。
     #[func]
     fn load_eu4_model_effects(&self, root: GString) -> VarDictionary {
         use augustus_eu4::map::graphics::GraphicsDefines;
-        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let Some(view) = self.view(&root.to_string()) else {
+            return VarDictionary::new();
+        };
+        let stack = view.stack;
         let mut effects = VarDictionary::new();
         match FxSource::load(&stack, "pdxmesh.shader") {
             Ok(source) => {
@@ -209,7 +230,7 @@ impl AugustusAssetBridge {
                     "PdxMeshStandard_NoFoW_NoTI",
                     "PdxMeshStandard_NoFoW_NoTISkinned",
                 ] {
-                    if let Some(program) = source.model_effect(tag) {
+                    if let Some(program) = Programs(&source).model_effect(tag) {
                         effects.set(tag, &godot::builtin::vdict! {
                             "code" => program.code.as_str(), "skinned" => program.skinned,
                             "blend" => program.blend, "no_depth_write" => program.no_depth_write,
@@ -223,7 +244,7 @@ impl AugustusAssetBridge {
         }
         match FxSource::load(&stack, "tree.shader") {
             Ok(source) => {
-                if let Some(program) = source.tree_effect() {
+                if let Some(program) = Programs(&source).tree_effect() {
                     effects.set("tree", program.as_str());
                 } else {
                     godot_warn!("无法转译原版树冠效果");
@@ -241,7 +262,10 @@ impl AugustusAssetBridge {
     #[func]
     fn load_eu4_map_items(&self, root: GString, with_frames: bool) -> VarDictionary {
         use augustus_eu4::map::items;
-        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let Some(view) = self.view(&root.to_string()) else {
+            return VarDictionary::new();
+        };
+        let stack = view.stack;
         let mut models = VarDictionary::new();
         for (name, model) in items::models(&stack) {
             models.set(
@@ -270,13 +294,19 @@ impl AugustusAssetBridge {
     #[func]
     fn load_eu4_ui_document(&mut self, root: GString, relative: GString) -> VarDictionary {
         let root = root.to_string();
-        load_document(&mut self.ui_sessions, &root, &relative.to_string())
+        let Some(view) = self.view(&root) else {
+            return failure("Content view is unavailable".into());
+        };
+        load_document(&mut self.ui_sessions, &view, &relative.to_string())
     }
 
     /// Load the named pass bodies, including their installed FX dependencies.
     #[func]
     fn load_eu4_map_post_effects(&self, root: GString) -> VarDictionary {
-        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let Some(view) = self.view(&root.to_string()) else {
+            return VarDictionary::new();
+        };
+        let stack = view.stack;
         let mut output = VarDictionary::new();
         for (file, passes) in [
             ("downsample.lua", &[("downsample", &["MainScene"][..])][..]),
@@ -299,7 +329,7 @@ impl AugustusAssetBridge {
             match FxSource::load(&stack, file) {
                 Ok(source) => {
                     for (entry, samplers) in passes {
-                        if let Some(code) = source.map_post_shader(entry, samplers) {
+                        if let Some(code) = Programs(&source).map_post_shader(entry, samplers) {
                             output.set(*entry, code.as_str());
                         } else {
                             godot_warn!("无法转译原版后处理入口 {file}:{entry}");
@@ -311,7 +341,7 @@ impl AugustusAssetBridge {
             }
         }
         if let Ok(source) = FxSource::load(&stack, "pdxmap.shader")
-            && let Some(receiver) = source.map_shadow_receiver()
+            && let Some(receiver) = Programs(&source).map_shadow_receiver()
         {
             output.set("shadow_receiver", receiver.as_str());
         }
@@ -342,7 +372,10 @@ impl AugustusAssetBridge {
     fn load_eu4_custom_map_post_effects(&self, root: GString) -> Array<VarDictionary> {
         use augustus_eu4::interface::fx::{FxTarget, discover_effects};
 
-        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let Some(view) = self.view(&root.to_string()) else {
+            return Array::new();
+        };
+        let stack = view.stack;
         let mut output = Array::<VarDictionary>::new();
         let plugins = match discover_effects(&stack, FxTarget::MapPost) {
             Ok(plugins) => plugins,
@@ -384,7 +417,7 @@ impl AugustusAssetBridge {
                     }
                 },
             };
-            match plugin.source.custom_map_post_shader(effect) {
+            match Programs(&plugin.source).custom_map_post_shader(effect) {
                 Ok((code, sampler)) => output.push(&godot::builtin::vdict! {
                     "source" => source_path.as_ref(), "code" => code.as_str(),
                     "sampler" => sampler, "input" => input,
@@ -400,12 +433,20 @@ impl AugustusAssetBridge {
     fn load_ui_document(&mut self, root: GString, relative: GString) -> VarDictionary {
         let root = root.to_string();
         let relative = relative.to_string();
-        match load_ir(
-            &mut self.ui_sessions,
-            Path::new(&root),
-            &relative,
-            |doc, relative| ir_variant::document(&lower_gui_document(doc, relative, "base")),
-        ) {
+        let loaded = self
+            .view(&root)
+            .ok_or_else(|| "Content view is unavailable".to_owned())
+            .and_then(|view| {
+                load_ir(
+                    &mut self.ui_sessions,
+                    &view,
+                    &relative,
+                    |doc, relative, layer| {
+                        ir_variant::document(&lower_gui_document(doc, relative, layer))
+                    },
+                )
+            });
+        match loaded {
             Ok((document, gfx_errors)) => godot::builtin::vdict! {
                 "ok" => true, "error" => "", "document" => &document, "gfx_errors" => gfx_errors as i64,
             },
@@ -417,7 +458,7 @@ impl AugustusAssetBridge {
 
     #[func]
     fn compile_rich_text(&self, text: GString) -> Array<VarDictionary> {
-        ir_variant::segments(&compile_rich(&text.to_string(), self.ui_sessions.last()))
+        ir_variant::segments(&compile_rich(&text.to_string(), self.ui()))
     }
 
     /// Wraps source text in the named role's EU4 color for later rich-text compilation.
@@ -434,7 +475,7 @@ impl AugustusAssetBridge {
 
     #[func]
     fn localise_rich_text(&self, key: GString) -> Array<VarDictionary> {
-        let Some(ui) = self.ui_sessions.last() else {
+        let Some(ui) = self.ui() else {
             return Array::new();
         };
         let key = key.to_string();
@@ -446,12 +487,20 @@ impl AugustusAssetBridge {
 
     #[func]
     fn get_eu4_ui_window(&self, index: i64, name: GString) -> GString {
-        window_document(&self.ui_sessions, index, name.to_string().as_str())
+        let Some(ui) = self.ui() else {
+            return GString::new();
+        };
+        document_at(&self.ui_sessions, index)
+            .filter(|(view, _)| *view == ui.view.id)
+            .and_then(|(_, document)| window_json(document, &name.to_string()))
+            .unwrap_or_default()
+            .as_str()
+            .into()
     }
 
     #[func]
     fn resolve_eu4_sprite(&self, name: GString) -> VarDictionary {
-        resolve_sprite(&self.ui_sessions, name.to_string().as_str())
+        resolve_sprite(self.ui().as_slice(), name.to_string().as_str())
     }
 
     /// 返回按钮各状态的 Godot 片元程序，或源不可用的原因。
@@ -459,7 +508,10 @@ impl AugustusAssetBridge {
     fn load_eu4_button_effect(&self, root: GString, effect_file: GString) -> VarDictionary {
         use augustus_eu4::interface::fx::FxTarget;
 
-        let source = InterfaceSource::open(root.to_string()).content_stack();
+        let Some(view) = self.view(&root.to_string()) else {
+            return VarDictionary::new();
+        };
+        let source = view.stack;
         let effect = match FxSource::load(&source, &effect_file.to_string()).and_then(|effect| {
             if let Some((FxTarget::MapPost, _)) = effect.binding()? {
                 return Err(FxLoadError::Binding {
@@ -494,7 +546,10 @@ impl AugustusAssetBridge {
     fn discover_eu4_button_effects(&self, root: GString) -> VarDictionary {
         use augustus_eu4::interface::fx::{FxTarget, discover_effects};
 
-        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let Some(view) = self.view(&root.to_string()) else {
+            return VarDictionary::new();
+        };
+        let stack = view.stack;
         let mut output = VarDictionary::new();
         let files = match discover_effects(&stack, FxTarget::UiButton) {
             Ok(files) => files,
@@ -540,8 +595,7 @@ impl AugustusAssetBridge {
     #[func]
     fn localisation_source(&self, key: GString) -> GString {
         let key = key.to_string();
-        self.ui_sessions
-            .last()
+        self.ui()
             .and_then(|ui| ui.localisation.raw(&key))
             .unwrap_or_default()
             .into()
@@ -549,7 +603,7 @@ impl AugustusAssetBridge {
 
     #[func]
     fn localise_eu4(&self, key: GString) -> GString {
-        localise(&self.ui_sessions, key.to_string().as_str())
+        localise(self.ui().as_slice(), key.to_string().as_str())
             .as_str()
             .into()
     }
@@ -557,7 +611,7 @@ impl AugustusAssetBridge {
     /// 返回当前内容的消息设置目录，保留脚本顺序及各对象的默认投递方式。
     #[func]
     fn message_settings(&self) -> Array<VarDictionary> {
-        let Some(ui) = self.ui_sessions.last() else {
+        let Some(ui) = self.ui() else {
             return Array::new();
         };
         ui.message_types
@@ -590,8 +644,9 @@ impl AugustusAssetBridge {
     #[func]
     fn loading_tips(&self, root: GString) -> PackedStringArray {
         let mut tips = PackedStringArray::new();
-        let path = PathBuf::from(root.to_string());
-        if let Some(ui) = self.ui_sessions.iter().find(|ui| ui.root == path) {
+        if let Some(view) = self.view(&root.to_string())
+            && let Some(ui) = self.ui_sessions.iter().find(|ui| ui.view.id == view.id)
+        {
             for (key, text) in &ui.localisation.values {
                 if key.starts_with("LOADING_TIP_") && !text.is_empty() {
                     tips.push(text.as_str());
@@ -604,7 +659,7 @@ impl AugustusAssetBridge {
     #[func]
     fn resolve_color(&self, name: GString) -> VarDictionary {
         let mut result = VarDictionary::new();
-        if let Some(rgb) = resolve_color(&self.ui_sessions, name.to_string().as_str()) {
+        if let Some(rgb) = resolve_color(self.ui().as_slice(), name.to_string().as_str()) {
             result.set("r", i64::from(rgb.r));
             result.set("g", i64::from(rgb.g));
             result.set("b", i64::from(rgb.b));
@@ -615,7 +670,7 @@ impl AugustusAssetBridge {
     /// 从精灵的 .gfx 声明选择进度效果；返回绘制颜色、方向及源加载状态。
     #[func]
     fn load_eu4_progress_effect(&self, sprite_name: GString) -> VarDictionary {
-        let Some(session) = self.ui_sessions.last() else {
+        let Some(session) = self.ui() else {
             return godot::builtin::vdict! { "status" => "missing" };
         };
         let Some(sprite) = session.sprites.resolve(&sprite_name.to_string()) else {
@@ -641,8 +696,8 @@ impl AugustusAssetBridge {
             field("horizontal"),
             Some(augustus_eu4::interface::UiValue::Bool(false))
         );
-        let stack = InterfaceSource::open(&session.root).content_stack();
-        let source = match FxSource::load(&stack, &reference.to_text()) {
+        let stack = &session.view.stack;
+        let source = match FxSource::load(stack, &reference.to_text()) {
             Ok(source) => source,
             Err(error) => {
                 let status = match error {
@@ -653,7 +708,7 @@ impl AugustusAssetBridge {
                 return godot::builtin::vdict! { "status" => status, "error" => error.to_string().as_str() };
             }
         };
-        let Some(shader) = source.progress_shader(textured, vertical) else {
+        let Some(shader) = Programs(&source).progress_shader(textured, vertical) else {
             return godot::builtin::vdict! { "status" => "unsupported" };
         };
         let colors = progress_color(field("color")).zip(progress_color(field("colortwo")));
@@ -674,7 +729,10 @@ impl AugustusAssetBridge {
     /// 根据 FX 路径返回各旗帜状态的蒙版倍率与颜色运算，或源加载失败的原因。
     #[func]
     fn load_eu4_flag_mask_effect(&self, root: GString, effect_file: GString) -> VarDictionary {
-        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let Some(view) = self.view(&root.to_string()) else {
+            return VarDictionary::new();
+        };
+        let stack = view.stack;
         let source = match FxSource::load(&stack, &effect_file.to_string()) {
             Ok(source) => source,
             Err(error) => {
@@ -715,14 +773,10 @@ impl AugustusAssetBridge {
 
     #[func]
     fn get_bookmarks(&self) -> Array<VarDictionary> {
-        let Some(session) = &self.session else {
+        let Some(view) = self.view("") else {
             return Array::new();
         };
-        let session_ref = session.bind();
-        let Some(root) = session_ref.content_root() else {
-            return Array::new();
-        };
-        let stack = augustus_eu4::content::ContentStack::single_base(root);
+        let stack = view.stack;
         let Ok(catalog) = augustus_eu4::assets::load_bookmarks(&stack) else {
             return Array::new();
         };
@@ -754,14 +808,10 @@ impl AugustusAssetBridge {
 
     #[func]
     fn get_dlcs(&self) -> Array<VarDictionary> {
-        let Some(session) = &self.session else {
+        let Some(view) = self.view("") else {
             return Array::new();
         };
-        let session_ref = session.bind();
-        let Some(root) = session_ref.content_root() else {
-            return Array::new();
-        };
-        let stack = augustus_eu4::content::ContentStack::single_base(root);
+        let stack = view.stack;
         let Ok(catalog) = augustus_eu4::assets::load_dlcs(&stack) else {
             return Array::new();
         };
@@ -784,7 +834,9 @@ impl AugustusAssetBridge {
     #[func]
     fn load_texture(&mut self, path: GString) -> Option<Gd<ImageTexture>> {
         let path = PathBuf::from(path.to_string());
-        if let Some(texture) = self.textures.get(&path) {
+        let (view, path) = self.asset_path(path)?;
+        let key = (view, path.clone());
+        if let Some(texture) = self.textures.get(&key) {
             return Some(texture.clone());
         }
         let bytes = std::fs::read(&path).ok()?;
@@ -807,55 +859,53 @@ impl AugustusAssetBridge {
             Image::load_from_file(&path.to_string_lossy().to_string())?
         };
         let texture = ImageTexture::create_from_image(&image)?;
-        self.textures.insert(path, texture.clone());
+        self.textures.insert(key, texture.clone());
         Some(texture)
     }
 
     #[func]
     fn read_content_text(&self, root: GString, relative: GString) -> GString {
-        let text = read_content_text(root.to_string().as_str(), relative.to_string().as_str())
+        let bytes = self
+            .content_bytes(&root.to_string(), &relative.to_string())
             .unwrap_or_default();
-        GString::from(&text)
+        let text = String::from_utf8_lossy(&bytes);
+        GString::from(text.as_ref())
     }
 
     /// 返回安装目录的盾牌光晕变化幅度，供顶栏和外交页共用。
     #[func]
     fn load_eu4_shield_glow_range(&self, root: GString) -> f32 {
-        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let Some(view) = self.view(&root.to_string()) else {
+            return Default::default();
+        };
+        let stack = view.stack;
         augustus_eu4::map::graphics::GraphicsDefines::read(&stack).shield_glow_range
     }
 
     #[func]
     fn read_content_bytes(&self, root: GString, relative: GString) -> PackedByteArray {
-        read_content_bytes(root.to_string().as_str(), relative.to_string().as_str())
+        self.content_bytes(&root.to_string(), &relative.to_string())
             .map_or_else(PackedByteArray::new, PackedByteArray::from)
     }
 
     #[func]
     fn resolve_sprite(&self, name: GString) -> VarDictionary {
-        resolve_sprite(&self.ui_sessions, name.to_string().as_str())
+        resolve_sprite(self.ui().as_slice(), name.to_string().as_str())
     }
 
     #[func]
     fn localise(&self, key: GString) -> GString {
-        localise(&self.ui_sessions, key.to_string().as_str())
+        localise(self.ui().as_slice(), key.to_string().as_str())
             .as_str()
             .into()
     }
 
     #[func]
     fn load_bitmap_font_data(&self, font_name_or_path: GString) -> VarDictionary {
-        let mut path = PathBuf::from(font_name_or_path.to_string().replace('\\', "/"));
-        if path.is_relative() {
-            let Some(session) = &self.session else {
-                return VarDictionary::new();
-            };
-            let session = session.bind();
-            let Some(root) = session.content_root() else {
-                return VarDictionary::new();
-            };
-            path = Path::new(root).join(path);
-        }
+        let path = PathBuf::from(font_name_or_path.to_string().replace('\\', "/"));
+        let Some((_, path)) = self.asset_path(path) else {
+            return VarDictionary::new();
+        };
         let Ok(bytes) = std::fs::read(&path) else {
             return VarDictionary::new();
         };
@@ -903,8 +953,100 @@ impl AugustusAssetBridge {
     }
 }
 
+#[derive(Default)]
+struct ViewFx {
+    text: Option<String>,
+    ink: Option<MapInk>,
+    strait: Option<String>,
+}
+
+struct MapInk {
+    arrows: Vec<crate::fx::MapArrow>,
+    names: String,
+    light: [f32; 3],
+}
+
+fn load_fx(
+    reference: &str,
+    stack: &augustus_eu4::content::ContentStack,
+    translate: impl FnOnce(Programs<'_>) -> Option<String>,
+) -> String {
+    match FxSource::load(stack, reference) {
+        Ok(source) => translate(Programs(&source)).unwrap_or_else(|| {
+            godot_warn!("{reference}: source program is unsupported");
+            String::new()
+        }),
+        Err(FxLoadError::Missing(path)) if path.extension().is_some_and(|ext| ext != "fxh") => {
+            String::new()
+        }
+        Err(error) => {
+            godot_warn!("{error}");
+            String::new()
+        }
+    }
+}
+
+impl AugustusAssetBridge {
+    fn view(&self, root: &str) -> Option<ContentView> {
+        let root = if let Some(scoped) = &self.scoped_root {
+            if !root.is_empty() && root != scoped {
+                return None;
+            }
+            scoped
+        } else {
+            root
+        };
+        if let Some(session) = &self.session {
+            let session = session.bind();
+            if let Some(view) = session.content_view(root) {
+                return Some(view);
+            }
+            if session.content_view("").is_some() {
+                return None;
+            }
+        }
+        let mut preview = self.preview.borrow_mut();
+        if !root.is_empty() && preview.as_ref().is_none_or(|view| view.directory != root) {
+            *preview = Some(ContentView::base(root.to_owned()));
+        }
+        preview.clone()
+    }
+
+    fn ui(&self) -> Option<&UiSession> {
+        let view = self.view("")?;
+        self.ui_sessions.iter().find(|ui| ui.view.id == view.id)
+    }
+
+    fn asset_path(&self, path: PathBuf) -> Option<(i64, PathBuf)> {
+        if let Some(view) = self.view("") {
+            if path.is_relative() {
+                return resolve_texture(&view, &path.to_string_lossy())
+                    .ok()
+                    .map(|path| (view.id, path));
+            }
+            for layer in view.stack.layers().iter().rev() {
+                if let Ok(relative) = path.strip_prefix(&layer.root) {
+                    return resolve_texture(&view, &relative.to_string_lossy())
+                        .ok()
+                        .map(|path| (view.id, path));
+                }
+            }
+        }
+        path.is_absolute().then_some((0, path))
+    }
+
+    fn content_bytes(&self, root: &str, relative: &str) -> Option<Vec<u8>> {
+        let path = normalize_relative_path(relative)?;
+        self.view(root)?
+            .stack
+            .read(path)
+            .ok()
+            .map(|file| file.bytes)
+    }
+}
+
 fn button_effect_output(effect: &FxSource) -> VarDictionary {
-    let (programs, rejected) = effect.button_programs();
+    let (programs, rejected) = Programs(effect).button_programs();
     let mut states = VarDictionary::new();
     for (name, code) in programs {
         states.set(name, code.as_str());
@@ -945,7 +1087,7 @@ fn button_effect_output(effect: &FxSource) -> VarDictionary {
         "error" => error.as_str(),
         "dependencies" => &dependencies,
         "states" => &states,
-        "filter" => effect.button_filter().unwrap_or_default(),
+        "filter" => Programs(effect).button_filter().unwrap_or_default(),
     }
 }
 
@@ -957,127 +1099,97 @@ fn compile_rich<T>(text: &str, session: Option<&UiSession<T>>) -> Vec<RichSegmen
 }
 
 pub(crate) struct UiSession<T = VarDictionary> {
-    root: PathBuf,
-    documents: HashMap<PathBuf, GuiDocument>,
+    view: ContentView,
+    documents: HashMap<PathBuf, (GuiDocument, String)>,
     ir_documents: HashMap<PathBuf, T>,
-    document_order: Vec<PathBuf>,
+    indices: HashMap<PathBuf, i64>,
     sprites: GfxCatalog,
     localisation: LocalisationCatalog,
     colors: InterfaceColors,
     message_types: Vec<MessageType>,
 }
 
+fn read_gui(view: &ContentView, relative: &Path) -> Result<(GuiDocument, String), String> {
+    let source = view
+        .stack
+        .resolve(relative)
+        .map_err(|error| error.to_string())?;
+    let absolute = source
+        .source_path
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if !absolute.starts_with(
+        source
+            .layer_root
+            .canonicalize()
+            .map_err(|error| error.to_string())?,
+    ) {
+        return Err("界面路径必须位于内容目录内".to_owned());
+    }
+    let bytes = std::fs::read(&absolute).map_err(|error| error.to_string())?;
+    let document = augustus_eu4::interface::parse_gui_bytes(&absolute, &bytes)
+        .map_err(|error| error.to_string())?;
+    Ok((document, source.layer_id))
+}
+
 fn load_ir<T: Clone>(
     sessions: &mut Vec<UiSession<T>>,
-    root: &Path,
+    view: &ContentView,
     relative: &str,
-    encode: impl FnOnce(&GuiDocument, &str) -> T,
+    encode: impl FnOnce(&GuiDocument, &str, &str) -> T,
 ) -> Result<(T, usize), String> {
     let relative = normalize_relative_path(relative)
         .ok_or_else(|| "界面路径必须是安全的相对路径".to_owned())?;
-    let active = sessions.last().filter(|session| session.root == root);
-    if let Some(session) = active
-        && let Some(document) = session.ir_documents.get(&relative)
-    {
+    let session = session_mut(sessions, view)?;
+    if let Some(document) = session.ir_documents.get(&relative) {
         return Ok((document.clone(), session.sprites.errors.len()));
     }
-    let absolute = root
-        .join(&relative)
-        .canonicalize()
-        .map_err(|error| error.to_string())?;
-    let root_dir = root.canonicalize().map_err(|error| error.to_string())?;
-    if !absolute.starts_with(&root_dir) {
-        return Err("界面路径必须位于内容目录内".to_owned());
-    }
-    let source = InterfaceSource::open(root);
-    let loaded;
-    let doc = match active.and_then(|session| session.documents.get(&absolute)) {
-        Some(doc) => doc,
-        None => {
-            loaded = source
-                .load_gui(&relative)
-                .map_err(|error| error.to_string())?;
-            &loaded
-        }
-    };
-    let document = encode(doc, &relative.to_string_lossy());
-    let session = session_mut(sessions, &source)?;
+    let (doc, layer) = gui_entry(session, &relative)?;
+    let document = encode(doc, &relative.to_string_lossy(), layer);
     session.ir_documents.insert(relative, document.clone());
     Ok((document, session.sprites.errors.len()))
 }
 
-pub(crate) fn load_document(
+fn gui_entry<'a, T>(
+    session: &'a mut UiSession<T>,
+    path: &Path,
+) -> Result<&'a (GuiDocument, String), String> {
+    match session.documents.entry(path.to_path_buf()) {
+        std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            Ok(entry.insert(read_gui(&session.view, path)?))
+        }
+    }
+}
+
+fn load_document(
     sessions: &mut Vec<UiSession>,
-    root: &str,
+    view: &ContentView,
     relative: &str,
 ) -> VarDictionary {
-    let source = InterfaceSource::open(root);
-    let root_path = Path::new(root);
-    let Some(relative_path) = normalize_relative_path(relative) else {
+    let Some(path) = normalize_relative_path(relative) else {
         return failure("界面路径必须是安全的相对路径".to_owned());
     };
-    let path = normalize_document_path(root_path, &relative_path);
-    if let Some(session_index) = sessions
-        .iter()
-        .position(|session| session.root == root_path)
-        && sessions[session_index].documents.contains_key(&path)
-    {
-        let index = document_index(sessions, session_index, &path);
-        let mut result = VarDictionary::new();
-        result.set("ok", true);
-        result.set("error", "");
-        result.set("index", index);
-        result.set(
-            "json",
-            document_json(
-                sessions[session_index]
-                    .documents
-                    .get(&path)
-                    .expect("文档缓存条目"),
-            )
-            .as_str(),
-        );
-        result.set(
-            "gfx_errors",
-            sessions[session_index].sprites.errors.len() as i64,
-        );
-        return result;
-    }
-    let document = match source.load_gui(&relative_path) {
-        Ok(document) => document,
-        Err(error) => return failure(error.to_string()),
-    };
-    let index = match session_mut(sessions, &source) {
-        Ok(session) => {
-            session.documents.insert(path.clone(), document);
-            session.document_order.push(path.clone());
-            document_count(sessions) - 1
-        }
+    let session = match session_mut(sessions, view) {
+        Ok(session) => session,
         Err(error) => return failure(error),
     };
-    let Some(session) = sessions.iter().find(|session| session.root == root_path) else {
-        return failure("界面会话没有写入".to_owned());
+    let json = match gui_entry(session, &path) {
+        Ok((document, _)) => document_json(document),
+        Err(error) => return failure(error),
     };
-    let Some(stored) = session.documents.get(&path) else {
-        return failure("界面文档没有写入会话".to_owned());
-    };
-    let mut result = VarDictionary::new();
-    result.set("ok", true);
-    result.set("error", "");
-    result.set("index", index);
-    result.set("json", document_json(stored).as_str());
-    result.set("gfx_errors", session.sprites.errors.len() as i64);
-    result
+    // Indices are allocated independently of the order views were opened.
+    let index = *session.indices.entry(path.clone()).or_insert_with(|| {
+        static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    });
+    godot::builtin::vdict! {
+        "ok" => true, "error" => "", "index" => index, "json" => json.as_str(),
+        "gfx_errors" => session.sprites.errors.len() as i64,
+    }
 }
 
-pub(crate) fn window_document(sessions: &[UiSession], index: i64, name: &str) -> GString {
-    let json = document_at(sessions, index)
-        .and_then(|document| window_json(document, name))
-        .unwrap_or_default();
-    json.as_str().into()
-}
-
-pub(crate) fn resolve_sprite(sessions: &[UiSession], name: &str) -> VarDictionary {
+pub(crate) fn resolve_sprite(sessions: &[&UiSession], name: &str) -> VarDictionary {
     let mut info = VarDictionary::new();
     if name.is_empty() {
         return info;
@@ -1132,11 +1244,8 @@ pub(crate) fn resolve_sprite(sessions: &[UiSession], name: &str) -> VarDictionar
         match sprite.texture_file.as_deref() {
             Some(texture) => {
                 info.set("texture_file", texture);
-                match resolve_texture_path(&session.root, texture) {
-                    Ok(path) => info.set(
-                        "absolute_path",
-                        existing_texture(path).display().to_string().as_str(),
-                    ),
+                match resolve_texture(&session.view, texture) {
+                    Ok(path) => info.set("absolute_path", path.display().to_string().as_str()),
                     Err(error) => info.set("error", error.to_string().as_str()),
                 }
             }
@@ -1163,19 +1272,19 @@ pub(crate) fn resolve_sprite(sessions: &[UiSession], name: &str) -> VarDictionar
         }
         set_texture_slot(
             &mut info,
-            &session.root,
+            &session.view,
             "1",
             sprite.texture_file_1.as_deref(),
         );
         set_texture_slot(
             &mut info,
-            &session.root,
+            &session.view,
             "2",
             sprite.texture_file_2.as_deref(),
         );
         set_texture_slot(
             &mut info,
-            &session.root,
+            &session.view,
             "3",
             sprite.texture_file_3.as_deref(),
         );
@@ -1185,7 +1294,7 @@ pub(crate) fn resolve_sprite(sessions: &[UiSession], name: &str) -> VarDictionar
 }
 
 pub(crate) fn resolve_color(
-    sessions: &[UiSession],
+    sessions: &[&UiSession],
     name: &str,
 ) -> Option<augustus_eu4::interface::Rgb> {
     sessions
@@ -1194,7 +1303,7 @@ pub(crate) fn resolve_color(
         .find_map(|session| session.colors.resolve(name))
 }
 
-pub(crate) fn localise<T>(sessions: &[UiSession<T>], key: &str) -> String {
+pub(crate) fn localise<T>(sessions: &[&UiSession<T>], key: &str) -> String {
     if key.is_empty() {
         return String::new();
     }
@@ -1233,12 +1342,15 @@ fn progress_color(value: Option<&augustus_eu4::interface::UiValue>) -> Option<Co
 
 fn session_mut<'a, T>(
     sessions: &'a mut Vec<UiSession<T>>,
-    source: &InterfaceSource,
+    view: &ContentView,
 ) -> Result<&'a mut UiSession<T>, String> {
-    let root = source.root().to_path_buf();
-    if let Some(index) = sessions.iter().position(|session| session.root == root) {
+    if let Some(index) = sessions
+        .iter()
+        .position(|session| session.view.id == view.id)
+    {
         return Ok(&mut sessions[index]);
     }
+    let source = InterfaceSource::from_stack(view.stack.clone());
     let sprites = source
         .load_gfx_catalog()
         .map_err(|error| error.to_string())?;
@@ -1254,13 +1366,11 @@ fn session_mut<'a, T>(
     if let Some(error) = message_errors.into_iter().next() {
         return Err(error);
     }
-    // Replace the active root only after the new catalogs load successfully.
-    sessions.clear();
     sessions.push(UiSession {
-        root,
+        view: view.clone(),
         documents: HashMap::new(),
         ir_documents: HashMap::new(),
-        document_order: Vec::new(),
+        indices: HashMap::new(),
         sprites,
         localisation,
         colors,
@@ -1272,7 +1382,7 @@ fn session_mut<'a, T>(
 /// 声明的扩展名经常和磁盘上的文件不一致，例如 `.tga` 实际是 `.dds`。
 fn set_texture_slot(
     info: &mut VarDictionary,
-    root: &std::path::Path,
+    view: &ContentView,
     slot: &str,
     texture: Option<&str>,
 ) {
@@ -1280,32 +1390,17 @@ fn set_texture_slot(
         return;
     };
     info.set(format!("texture_file_{slot}").as_str(), texture);
-    match resolve_texture_path(root, texture) {
+    match resolve_texture(view, texture) {
         Ok(path) => info.set(
             format!("absolute_path_{slot}").as_str(),
-            existing_texture(path).display().to_string().as_str(),
+            path.display().to_string().as_str(),
         ),
         Err(error) => info.set("error", error.to_string().as_str()),
     }
 }
 
-fn existing_texture(path: PathBuf) -> PathBuf {
-    if path.is_file() {
-        return path;
-    }
-    let Some(parent) = path.parent() else {
-        return path;
-    };
-    let Some(stem) = path.file_stem() else {
-        return path;
-    };
-    for extension in ["dds", "tga", "png", "bmp"] {
-        let candidate = parent.join(stem).with_extension(extension);
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    path
+fn resolve_texture(view: &ContentView, texture: &str) -> Result<PathBuf, augustus_eu4::Error> {
+    InterfaceSource::from_stack(view.stack.clone()).resolve_texture(texture)
 }
 
 fn failure(message: String) -> VarDictionary {
@@ -1318,39 +1413,11 @@ fn failure(message: String) -> VarDictionary {
     result
 }
 
-fn document_index(sessions: &[UiSession], session_index: usize, path: &Path) -> i64 {
-    let before = sessions
-        .iter()
-        .take(session_index)
-        .map(|session| session.document_order.len())
-        .sum::<usize>();
-    let offset = sessions[session_index]
-        .document_order
-        .iter()
-        .position(|candidate| candidate == path)
-        .expect("文档缓存索引");
-    (before + offset) as i64
-}
-
-fn document_count(sessions: &[UiSession]) -> i64 {
-    sessions
-        .iter()
-        .map(|session| session.documents.len() as i64)
-        .sum()
-}
-
-fn document_at(sessions: &[UiSession], index: i64) -> Option<&GuiDocument> {
-    if index < 0 {
-        return None;
-    }
-    let mut cursor = 0i64;
+fn document_at(sessions: &[UiSession], index: i64) -> Option<(i64, &GuiDocument)> {
     for session in sessions {
-        let length = session.document_order.len() as i64;
-        if index < cursor + length {
-            let path = session.document_order.get((index - cursor) as usize)?;
-            return session.documents.get(path);
+        if let Some((path, _)) = session.indices.iter().find(|(_, id)| **id == index) {
+            return Some((session.view.id, &session.documents[path].0));
         }
-        cursor += length;
     }
     None
 }
@@ -1383,22 +1450,6 @@ pub(crate) fn normalize_relative_path(relative: &str) -> Option<PathBuf> {
         }
     }
     (!result.as_os_str().is_empty()).then_some(result)
-}
-
-fn read_content_bytes(root: &str, relative: &str) -> Option<Vec<u8>> {
-    let relative = normalize_relative_path(relative)?;
-    let stack = augustus_eu4::content::ContentStack::single_base(root);
-    stack.read(relative).ok().map(|file| file.bytes)
-}
-
-fn read_content_text(root: &str, relative: &str) -> Option<String> {
-    let bytes = read_content_bytes(root, relative)?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-fn normalize_document_path(root: &Path, relative: &Path) -> PathBuf {
-    let candidate = root.join(relative);
-    std::fs::canonicalize(&candidate).unwrap_or(candidate)
 }
 
 /// Native wire format for the renderer. Frozen collections keep the cached tree shared.

@@ -2,6 +2,7 @@
 
 //! 在工作线程从 EU4 安装目录读取地表图层，在 Godot 主线程上传。
 
+use crate::fx::Programs;
 use augustus_eu4::{
     map::{graphics::GraphicsDefines, settlements::Settlements},
     world::OpeningWorld,
@@ -11,7 +12,7 @@ use std::path::Path;
 use augustus_eu4::{
     assets::decode_dds_bytes,
     content::ContentStack,
-    interface::fx::{FxLoadError, FxSource, translate_expression},
+    interface::fx::{FxLoadError, FxSource},
     map::{IndexedBitmap, bitmap_rgb, palette_indices},
     world::TerrainLayers,
 };
@@ -107,83 +108,13 @@ pub fn graphics_parameters(graphics: &GraphicsDefines) -> VarDictionary {
 pub fn selection_border_source(content: &ContentStack) -> Result<Option<String>, String> {
     const BORDER_FX: &str = "gfx/FX/border.shader";
     match FxSource::load(content, BORDER_FX) {
-        Ok(source) => source
+        Ok(source) => Programs(&source)
             .selection_border()
             .map(Some)
             .ok_or_else(|| "border 的选中笔带超出已接入的表达式".into()),
         Err(FxLoadError::Missing(path)) if path == Path::new(BORDER_FX) => Ok(None),
         Err(error) => Err(error.to_string()),
     }
-}
-
-/// 从原版 terrain 效果的包含链取得战争迷雾透光函数，绑定项目已有的云图和视野输入。
-pub fn war_fog_source(content: &ContentStack) -> Result<Option<String>, String> {
-    const MAP_FX: &str = "gfx/FX/pdxmap.shader";
-    let source = match FxSource::load(content, MAP_FX) {
-        Ok(source) => source,
-        Err(FxLoadError::Missing(path)) if path == Path::new(MAP_FX) => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    if !source
-        .effect("terrain")
-        .and_then(|effect| effect.pixel)
-        .is_some_and(|pixel| pixel.contains("ApplyDistanceFog"))
-    {
-        return Err("pdxmap 的 terrain 效果没有调用原版迷雾函数".into());
-    }
-    source
-        .shared_code()
-        .find_map(translate_war_fog)
-        .map(|mut fog| {
-            if let Some(occupation) = source.occupation_color() {
-                fog.push_str(&occupation);
-            }
-            Some(fog)
-        })
-        .ok_or_else(|| "standardfuncsgfx.fxh 的 GetFoW 超出已接入的标量表达式".into())
-}
-
-// shortcut: 地图视野及采样坐标仍由项目提供；原版 GetFoW 的标量透光运算由共享 FX 转译。
-fn translate_war_fog(code: &str) -> Option<String> {
-    let (_, function) = code.split_once("float GetFoW(")?;
-    let (body, _) = function.split_once('{')?.1.split_once('}')?;
-    let statements = body
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut phase = None;
-    let mut shade = None;
-    let mut output = None;
-    for statement in statements.split(';').map(str::trim) {
-        if let Some(expression) = statement.strip_prefix("return ") {
-            output = translate_expression(
-                expression,
-                &[
-                    ("vShade", "shade"),
-                    ("vIsFow", "visible_amount"),
-                    ("vFoWOpacity_Time.x", "opacity"),
-                ],
-            );
-        } else if let Some((left, expression)) = statement.split_once('=') {
-            match left.trim() {
-                "vFoWDiffuse" => {
-                    phase = translate_expression(
-                        expression,
-                        &[("vFoWDiffuse", "cloud"), ("vFoWOpacity_Time.y", "clock")],
-                    )
-                }
-                "float vShade" => {
-                    shade = translate_expression(expression, &[("vFoWDiffuse", "cloud_phase")])
-                }
-                _ => {}
-            }
-        }
-    }
-    Some(format!(
-        "float eu4_fog_transmission(float cloud, float clock, float visible_amount, float opacity) {{\n\tfloat cloud_phase = {};\n\tfloat shade = {};\n\treturn {};\n}}\n",
-        phase?, shade?, output?
-    ))
 }
 
 /// 从原版水面与水下地形入口取得颜色函数，缺失的入口保留内置材质。
@@ -202,29 +133,31 @@ pub fn water_reflection(content: &ContentStack) -> Vec<(&'static str, String)> {
         ("PdxLake", "lake_reflection_source"),
     ]
     .into_iter()
-    .filter_map(|(effect, key)| match source.water_reflection(effect) {
-        Some(code) => Some((key, code)),
-        None => {
-            godot_warn!("水面 {effect} 入口缺少可翻译的反射表达式，使用内置反射");
-            None
-        }
-    })
+    .filter_map(
+        |(effect, key)| match Programs(&source).water_reflection(effect) {
+            Some(code) => Some((key, code)),
+            None => {
+                godot_warn!("水面 {effect} 入口缺少可翻译的反射表达式，使用内置反射");
+                None
+            }
+        },
+    )
     .collect();
     for (effect, key) in [
         ("water", "sea_surface_source"),
         ("PdxLake", "lake_surface_source"),
     ] {
-        if let Some(code) = source.water_surface(effect) {
+        if let Some(code) = Programs(&source).water_surface(effect) {
             programs.push((key, code));
         }
     }
     if let Ok(terrain) = FxSource::load(content, "gfx/FX/pdxmap.shader")
-        && let Some(code) = terrain.underwater_color()
+        && let Some(code) = Programs(&terrain).underwater_color()
     {
         programs.push(("underwater_color_source", code));
     }
     if let Ok(border) = FxSource::load(content, "gfx/FX/border.lua")
-        && let Some(code) = border.water_foam()
+        && let Some(code) = Programs(&border).water_foam()
     {
         programs.push(("water_foam_source", code));
     }
@@ -234,7 +167,7 @@ pub fn water_reflection(content: &ContentStack) -> Vec<(&'static str, String)> {
 fn terrain_lighting_source(content: &ContentStack) -> Result<Option<String>, String> {
     const MAP_FX: &str = "gfx/FX/pdxmap.shader";
     match FxSource::load(content, MAP_FX) {
-        Ok(source) => source
+        Ok(source) => Programs(&source)
             .terrain_lighting()
             .map(Some)
             .ok_or_else(|| "pdxmap 的地表图集或光照超出已接入的表达式".into()),
@@ -258,7 +191,7 @@ impl RiverSource {
             Err(FxLoadError::Missing(path)) if path == Path::new(RIVER_FX) => return Ok(None),
             Err(error) => return Err(error.to_string()),
         };
-        let color = source
+        let color = Programs(&source)
             .river_color()
             .ok_or("river 效果缺少可翻译的河流颜色或光照表达式")?;
         let file = content
@@ -301,7 +234,6 @@ pub fn lake_lookup(world: &OpeningWorld) -> Option<Gd<ImageTexture>> {
 impl TerrainImages {
     /// 解码与指定地图尺寸一致的地表；新增图层缺失时保留基础地形。
     pub fn read(
-        root: &Path,
         content: &ContentStack,
         world: &OpeningWorld,
         political: &[u8],
@@ -315,16 +247,16 @@ impl TerrainImages {
         let (land, water, rivers, height) = std::thread::scope(|scope| {
             let land = scope.spawn(|| {
                 Ok::<_, String>((
-                    dds(root, "colormap_summer.dds")?,
-                    read(&root.join("map/terrain").join(ATLAS_DIFFUSE))?,
+                    dds(content, "colormap_summer.dds")?,
+                    read(content, Path::new("map/terrain").join(ATLAS_DIFFUSE))?,
                 ))
             });
             let water = scope.spawn(|| {
                 Ok::<_, String>((
-                    dds(root, "colormap_water.dds")?,
-                    dds(root, "underwater_terrain.dds")?,
-                    read(&root.join("map/terrain").join(COUNTRY_BORDER)).ok(),
-                    dds(root, "border1.dds").ok(),
+                    dds(content, "colormap_water.dds")?,
+                    dds(content, "underwater_terrain.dds")?,
+                    read(content, Path::new("map/terrain").join(COUNTRY_BORDER)).ok(),
+                    dds(content, "border1.dds").ok(),
                 ))
             });
             let rivers = scope.spawn(|| {
@@ -338,7 +270,7 @@ impl TerrainImages {
                     ..image
                 })
             });
-            let height = read_height(root, dimensions, &indices, political);
+            let height = read_height(content, dimensions, &indices, political);
             (
                 land.join().map_err(|_| "陆地纹理解码线程意外退出"),
                 water.join().map_err(|_| "水面纹理解码线程意外退出"),
@@ -350,7 +282,7 @@ impl TerrainImages {
         let (water_color, water_detail, country_border, province_border) = water??;
         let details = height.and_then(|height| {
             let mut surface = SurfaceImages::read(
-                root,
+                content,
                 height,
                 political,
                 world,
@@ -409,12 +341,12 @@ impl TerrainImages {
 }
 
 fn read_height(
-    root: &Path,
+    content: &ContentStack,
     dimensions: (u32, u32),
     terrain: &Pixels,
     political: &[u8],
 ) -> Result<Pixels, String> {
-    let height = read_indices(&root.join("map/heightmap.bmp"))?;
+    let height = read_indices(content, Path::new("map/heightmap.bmp"))?;
     if (height.width, height.height) != dimensions || (terrain.width, terrain.height) != dimensions
     {
         return Err("高度图、材质图与省份地图尺寸不同".to_owned());
@@ -437,22 +369,16 @@ fn read_height(
             ]
         })
         .collect();
-    let lakes = root.join("map/lakes");
-    if lakes.is_dir() {
-        let mut files = std::fs::read_dir(&lakes)
-            .map_err(|e| e.to_string())?
-            .map(|entry| entry.map(|e| e.path()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        files.sort();
-        for path in files {
-            if path.extension().is_some_and(|ext| ext == "txt") {
-                augustus_eu4::map::apply_lake_levels(
-                    &read(&path)?,
-                    dimensions.0 as usize,
-                    &mut layers,
-                )?;
-            }
+    for path in content
+        .list_files("map/lakes", "txt", false)
+        .map_err(|error| error.to_string())?
+    {
+        if path.extension().is_some_and(|ext| ext == "txt") {
+            augustus_eu4::map::apply_lake_levels(
+                &read(content, path)?,
+                dimensions.0 as usize,
+                &mut layers,
+            )?;
         }
     }
     Ok(Pixels {
@@ -482,26 +408,26 @@ struct ExtraImages {
 }
 
 impl ExtraImages {
-    fn read(root: &Path) -> Result<Self, String> {
+    fn read(content: &ContentStack) -> Result<Self, String> {
         Ok(Self {
-            atlas_normal: read(&root.join("map/terrain").join(ATLAS_NORMAL))?,
-            occupation_mask: read(&root.join("map/terrain/occupation.dds")).ok(),
-            water_noise: read(&root.join("map/terrain/fractal_noise.tga")).ok(),
-            ice_diffuse: dds(root, "ice.dds").ok(),
-            ice_normal: dds(root, "ice_normal.dds").ok(),
-            foam: dds(root, "foam.dds").ok(),
-            border_tint: read(&root.join("map/terrain").join(COUNTRY_BORDER_DATA)).ok(),
-            clouds: dds(root, "Fogofwar.dds").ok(),
-            fog_paper: dds(root, "map_overlay_tile.dds").ok(),
-            river_bed: dds(root, "Riverbottom_Diffuse.dds").ok(),
-            river_surface: dds(root, "RiverSurface_diffuse.dds").ok(),
-            river_normal: dds(root, "RiverSurface_normal.dds").ok(),
+            atlas_normal: read(content, Path::new("map/terrain").join(ATLAS_NORMAL))?,
+            occupation_mask: read(content, "map/terrain/occupation.dds").ok(),
+            water_noise: read(content, "map/terrain/fractal_noise.tga").ok(),
+            ice_diffuse: dds(content, "ice.dds").ok(),
+            ice_normal: dds(content, "ice_normal.dds").ok(),
+            foam: dds(content, "foam.dds").ok(),
+            border_tint: read(content, Path::new("map/terrain").join(COUNTRY_BORDER_DATA)).ok(),
+            clouds: dds(content, "Fogofwar.dds").ok(),
+            fog_paper: dds(content, "map_overlay_tile.dds").ok(),
+            river_bed: dds(content, "Riverbottom_Diffuse.dds").ok(),
+            river_surface: dds(content, "RiverSurface_diffuse.dds").ok(),
+            river_normal: dds(content, "RiverSurface_normal.dds").ok(),
         })
     }
 }
 
 struct SurfaceInput<'a> {
-    root: &'a Path,
+    content: &'a ContentStack,
     height: &'a Pixels,
     ids: &'a [u32],
     political: &'a [u8],
@@ -525,7 +451,7 @@ impl SurfaceInput<'_> {
             let lighting = scope.spawn(|| self.bake_lighting());
             let seasons = scope.spawn(|| self.read_seasons());
             let world_normal = self.read_normal();
-            let extra = ExtraImages::read(self.root);
+            let extra = ExtraImages::read(self.content);
             Ok(BakedSurface {
                 borders: borders.join().expect("border field worker")?,
                 world_normal: world_normal?,
@@ -547,7 +473,7 @@ impl SurfaceInput<'_> {
     }
 
     fn read_normal(&self) -> Result<Pixels, String> {
-        let (width, height, bytes) = bitmap_rgb(&read(&self.root.join("map/world_normal.bmp"))?)?;
+        let (width, height, bytes) = bitmap_rgb(&read(self.content, "map/world_normal.bmp")?)?;
         Ok(Pixels {
             width,
             height,
@@ -557,10 +483,14 @@ impl SurfaceInput<'_> {
     }
 
     fn bake_lighting(&self) -> Result<Pixels, String> {
-        let root = self.root;
-        let climate = match std::fs::read(root.join("map/climate.txt")) {
-            Ok(b) => augustus_eu4::map::seasons::winter(&b, self.graphics.winter)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        let content = self.content;
+        let climate = match content.read("map/climate.txt") {
+            Ok(b) => augustus_eu4::map::seasons::winter(&b.bytes, self.graphics.winter)?,
+            Err(augustus_eu4::Error::Read { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Default::default()
+            }
             Err(e) => return Err(e.to_string()),
         };
         let mut winter = vec![0u8; self.max_mapped_id as usize + 1];
@@ -585,21 +515,25 @@ impl SurfaceInput<'_> {
     }
 
     fn read_seasons(&self) -> Result<SeasonImages, String> {
-        let root = self.root;
-        Ok(match std::fs::read(root.join("map/seasons.txt")) {
-            Ok(bytes) => augustus_eu4::map::seasons::palette(&bytes)?
+        let content = self.content;
+        Ok(match content.read("map/seasons.txt") {
+            Ok(bytes) => augustus_eu4::map::seasons::palette(&bytes.bytes)?
                 .into_iter()
                 .map(|s| {
                     let image = match s.name.as_str() {
                         "autumn" | "winter" | "spring" => {
-                            dds(root, &format!("colormap_{}.dds", s.name)).ok()
+                            dds(content, &format!("colormap_{}.dds", s.name)).ok()
                         }
                         _ => None,
                     };
                     (s, image)
                 })
                 .collect(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(augustus_eu4::Error::Read { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Vec::new()
+            }
             Err(e) => return Err(e.to_string()),
         })
     }
@@ -607,7 +541,7 @@ impl SurfaceInput<'_> {
 
 impl SurfaceImages {
     fn read(
-        root: &Path,
+        content: &ContentStack,
         height: Pixels,
         political: &[u8],
         world: &OpeningWorld,
@@ -624,7 +558,7 @@ impl SurfaceImages {
             seasons,
             extra,
         } = SurfaceInput {
-            root,
+            content,
             height: &height,
             ids: map.province_ids(),
             political,
@@ -633,8 +567,8 @@ impl SurfaceImages {
             graphics,
         }
         .read()?;
-        let settlements = Settlements::read(
-            root,
+        let settlements = Settlements::read_from_stack(
+            content,
             world,
             &height.bytes,
             rivers.as_ref().map(|r| r.bytes.as_slice()),
@@ -834,13 +768,16 @@ impl Pixels {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|error| format!("{}：{error}", path.display()))
+fn read(content: &ContentStack, path: impl AsRef<Path>) -> Result<Vec<u8>, String> {
+    content
+        .read(path)
+        .map(|file| file.bytes)
+        .map_err(|error| error.to_string())
 }
 
-fn read_indices(path: &Path) -> Result<Pixels, String> {
-    let (width, height, bytes) =
-        palette_indices(&read(path)?).map_err(|error| format!("{}：{error}", path.display()))?;
+fn read_indices(content: &ContentStack, path: &Path) -> Result<Pixels, String> {
+    let (width, height, bytes) = palette_indices(&read(content, path)?)
+        .map_err(|error| format!("{}：{error}", path.display()))?;
     Ok(Pixels {
         width,
         height,
@@ -849,9 +786,11 @@ fn read_indices(path: &Path) -> Result<Pixels, String> {
     })
 }
 
-fn dds(root: &Path, file: &str) -> Result<Pixels, String> {
-    let path = root.join("map/terrain").join(file);
-    let image = decode_dds_bytes(&path, &read(&path)?).map_err(|error| error.to_string())?;
+fn dds(content: &ContentStack, file: &str) -> Result<Pixels, String> {
+    let file = content
+        .read(Path::new("map/terrain").join(file))
+        .map_err(|error| error.to_string())?;
+    let image = decode_dds_bytes(&file.path, &file.bytes).map_err(|error| error.to_string())?;
     Ok(Pixels {
         width: image.width,
         height: image.height,

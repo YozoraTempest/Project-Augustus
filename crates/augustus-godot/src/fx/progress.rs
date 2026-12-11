@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{FxSource, translate_expression};
+use super::{Programs, translate_expression};
 
-impl FxSource {
+impl Programs<'_> {
     /// 将原版进度条选中的颜色或纹理入口转换为 Godot 画布程序。
     /// 参数为是否使用两张进度纹理、是否纵向填充；缺少入口或不支持的写法返回空。
     pub fn progress_shader(&self, textured: bool, vertical: bool) -> Option<String> {

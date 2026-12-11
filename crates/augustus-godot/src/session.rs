@@ -79,6 +79,8 @@ pub(crate) struct AugustusSession {
     preview_pixels: Vec<u8>,
     lettering: Option<JoinHandle<augustus_eu4::map::InkLayout>>,
     opening: Option<JoinHandle<Result<PreparedOpening, String>>>,
+    content_view: Option<ContentView>,
+    candidate_view: Option<ContentView>,
     // 渲染编号只在本次载入内使用；核心国家身份仍然是标签。
     country_render_ids: BTreeMap<String, u32>,
     // 玩家身份只在正式开局时确定，与地图上的浏览选择分开保存。
@@ -500,7 +502,11 @@ impl AugustusSession {
 
     #[func]
     fn load_map(&mut self, game_dir: GString) -> GString {
-        let prepared = match PreparedOpening::read(game_dir.to_string(), &map_cache_dir(), || {}) {
+        if self.opening.is_some() || self.scenario.is_some() {
+            return project_message("session.opening_busy");
+        }
+        let view = self.view_for_opening(game_dir.to_string());
+        let prepared = match PreparedOpening::read(view, &map_cache_dir(), || {}) {
             Ok(prepared) => prepared,
             Err(error) => return error.to_string().as_str().into(),
         };
@@ -510,22 +516,24 @@ impl AugustusSession {
     /// 在工作线程读取指定 EU4 目录并准备地图像素，返回空串或启动错误。
     #[func]
     fn begin_opening(&mut self, game_dir: GString) -> GString {
-        if self.opening.is_some() {
+        if self.opening.is_some() || self.scenario.is_some() {
             return project_message("session.opening_busy");
         }
-        let directory = game_dir.to_string();
+        let view = self.view_for_opening(game_dir.to_string());
+        let candidate = view.clone();
         self.preparing_map.store(false, Ordering::Relaxed);
         let cache_dir = map_cache_dir();
         let preparing_map = Arc::clone(&self.preparing_map);
         match thread::Builder::new()
             .name("eu4-opening".into())
             .spawn(move || {
-                PreparedOpening::read(directory, &cache_dir, || {
+                PreparedOpening::read(view, &cache_dir, || {
                     preparing_map.store(true, Ordering::Relaxed)
                 })
             }) {
             Ok(task) => {
                 self.opening = Some(task);
+                self.candidate_view = Some(candidate);
                 GString::new()
             }
             Err(error) => {
@@ -567,6 +575,7 @@ impl AugustusSession {
         if !self.opening_is_prepared() {
             return project_message("session.opening_not_ready");
         }
+        self.candidate_view = None;
         match self.opening.take().expect("开局线程存在").join() {
             Ok(Ok(prepared)) => self.install_world(prepared),
             Ok(Err(error)) => error.as_str().into(),
@@ -632,13 +641,14 @@ impl AugustusSession {
         let Some(world) = &self.world else {
             return project_message("session.map_load");
         };
-        if self.scenario.is_some() || self.simulation.is_some() {
+        if self.opening.is_some() || self.scenario.is_some() || self.simulation.is_some() {
             return project_message("session.scenario_unavailable");
         }
         let geography = world.shared_geography();
-        let stack = augustus_eu4::content::ContentStack::single_base(std::path::PathBuf::from(
-            &self.game_directory,
-        ));
+        let Some(view) = &self.content_view else {
+            return project_message("session.map_load");
+        };
+        let stack = Arc::clone(&view.stack);
         let date = date.to_string();
         let cached = self
             .recent_openings
@@ -816,17 +826,17 @@ impl AugustusSession {
         opening_bookmark: GString,
     ) -> GString {
         if self.simulation.is_some() {
-            return "游戏已经开始，玩家国家不能更改".into();
+            return project_message("session.selection_already_started");
         }
         let Some(world) = &mut self.world else {
-            return "请先载入开局".into();
+            return project_message("session.selection_opening_required");
         };
         let tag = tag.to_string();
         let Some(summary) = world.country_summary(&tag) else {
-            return "请选择有效的国家".into();
+            return project_message("session.selection_country_invalid");
         };
         if summary.provinces == 0 {
-            return "只能选择开局时拥有领土的国家".into();
+            return project_message("session.selection_country_landless");
         }
         self.opening_state = Some(world.state().clone());
         world.state_mut().track_player_visibility(Some(&tag));
@@ -4244,10 +4254,6 @@ impl AugustusSession {
         )
     }
 
-    pub(crate) fn content_root(&self) -> Option<&str> {
-        (!self.game_directory.is_empty()).then_some(self.game_directory.as_str())
-    }
-
     pub(crate) fn political_palette_texture(&self) -> Option<Gd<ImageTexture>> {
         self.political_palette_texture.clone()
     }
@@ -4310,9 +4316,13 @@ impl AugustusSession {
     }
 
     fn restore_saved_game(&mut self, path: &Path) -> Result<(), String> {
+        if self.opening.is_some() || self.scenario.is_some() {
+            return Err(project("session.opening_busy", &[]));
+        }
         let save = crate::save::SaveFile::read(path)?;
+        let view = self.view_for_opening(save.game_directory.clone());
         let (mut world, layers) = OpeningWorld::load_with_terrain(
-            &ContentStack::single_base(&save.game_directory),
+            &view.stack,
             &save.opening_date.to_string(),
             Some(&map_cache_dir()),
         )
@@ -4349,7 +4359,7 @@ impl AugustusSession {
         );
         let opening_state = std::mem::replace(world.state_mut(), restored.world);
         // 使用恢复后的省份归属生成政治地图和选中国家纹理。
-        let error = self.install_world(PreparedOpening::new(world, save.game_directory, layers));
+        let error = self.install_world(PreparedOpening::new(world, view, layers));
         if !error.is_empty() {
             return Err(error.to_string());
         }
@@ -4364,12 +4374,32 @@ impl AugustusSession {
         Ok(())
     }
 
+    fn view_for_opening(&self, directory: String) -> ContentView {
+        self.content_view
+            .as_ref()
+            .filter(|view| view.directory == directory)
+            .cloned()
+            .unwrap_or_else(|| ContentView::base(directory))
+    }
+
+    pub(crate) fn content_view(&self, directory: &str) -> Option<ContentView> {
+        self.content_view
+            .as_ref()
+            .filter(|view| directory.is_empty() || view.directory == directory)
+            .or_else(|| {
+                self.candidate_view
+                    .as_ref()
+                    .filter(|view| view.directory == directory)
+            })
+            .cloned()
+    }
+
     fn install_world(&mut self, prepared: PreparedOpening) -> GString {
         let PreparedOpening {
             opening_ink,
             bookmark_ink,
             world,
-            game_directory,
+            view,
             ids,
             palette,
             country_render_ids,
@@ -4465,16 +4495,16 @@ impl AugustusSession {
             Ok(None) => {}
         }
         self.country_render_ids = country_render_ids;
-        self.soldier_assets =
-            crate::soldier_assets::SoldierAssets::load(ContentStack::single_base(&game_directory))
-                .unwrap_or_else(|error| {
-                    godot_print!("兵模未载入：{error}");
-                    Default::default()
-                });
-        self.game_directory = game_directory.clone();
+        self.soldier_assets = crate::soldier_assets::SoldierAssets::load(Arc::clone(&view.stack))
+            .unwrap_or_else(|error| {
+                godot_print!("兵模未载入：{error}");
+                Default::default()
+            });
+        self.game_directory = view.directory.clone();
         if let Ok(mut shared) = self.shared.write() {
-            shared.game_directory = game_directory;
+            shared.game_directory.clone_from(&view.directory);
         }
+        self.content_view = Some(view);
         self.player_country = None;
         self.simulation = None;
         self.manual_opening_date = false;
@@ -5376,11 +5406,29 @@ struct Scenario {
     palette: PoliticalPalette,
 }
 
+#[derive(Clone)]
+pub(crate) struct ContentView {
+    pub(crate) directory: String,
+    pub(crate) stack: Arc<ContentStack>,
+    pub(crate) id: i64,
+}
+
+impl ContentView {
+    pub(crate) fn base(directory: String) -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+        Self {
+            stack: Arc::new(ContentStack::single_base(&directory)),
+            directory,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+}
+
 struct PreparedOpening {
     opening_ink: augustus_eu4::map::InkLayout,
     bookmark_ink: BTreeMap<String, augustus_eu4::map::InkLayout>,
     world: OpeningWorld,
-    game_directory: String,
+    view: ContentView,
     ids: Vec<u8>,
     palette: PoliticalPalette,
     country_render_ids: BTreeMap<String, u32>,
@@ -5402,38 +5450,36 @@ fn map_cache_dir() -> PathBuf {
 
 impl PreparedOpening {
     fn read(
-        game_directory: String,
+        view: ContentView,
         cache_dir: &Path,
         world_ready: impl FnOnce(),
     ) -> Result<Self, String> {
-        let (world, layers) = OpeningWorld::load_with_terrain(
-            &ContentStack::single_base(&game_directory),
-            START_DATE,
-            Some(cache_dir),
-        )
-        .map_err(|error| {
-            eprintln!("Could not read the opening from {game_directory}: {error}");
-            opening_load_error(&game_directory)
-        })?;
+        let game_directory = &view.directory;
+        let (world, layers) =
+            OpeningWorld::load_with_terrain(&view.stack, START_DATE, Some(cache_dir)).map_err(
+                |error| {
+                    eprintln!("Could not read the opening from {game_directory}: {error}");
+                    opening_load_error(game_directory)
+                },
+            )?;
         world_ready();
-        Ok(Self::new(world, game_directory, layers))
+        Ok(Self::new(world, view, layers))
     }
 
-    fn new(world: OpeningWorld, game_directory: String, layers: TerrainLayers) -> Self {
+    fn new(world: OpeningWorld, view: ContentView, layers: TerrainLayers) -> Self {
         let country_render_ids = country_render_ids(&world);
-        let content = ContentStack::single_base(&game_directory);
-        let graphics = augustus_eu4::map::graphics::GraphicsDefines::read(&content);
-        let war_fog_source = crate::terrain_textures::war_fog_source(&content);
-        let water_reflection = crate::terrain_textures::water_reflection(&content);
-        let selection_border_source = crate::terrain_textures::selection_border_source(&content);
+        let content = view.stack.as_ref();
+        let graphics = augustus_eu4::map::graphics::GraphicsDefines::read(content);
+        let war_fog_source = crate::fx::war_fog_source(content);
+        let water_reflection = crate::terrain_textures::water_reflection(content);
+        let selection_border_source = crate::terrain_textures::selection_border_source(content);
         let (opening_ink, bookmark_ink, (palette, ids), terrain) = thread::scope(|scope| {
             let names = scope.spawn(|| {
                 let geo = world.shared_geography();
                 let owners = label_owners(&world, &country_render_ids, &[]);
                 let opening = geo.label_layout(Some(&owners), &current_capitals(&world, &owners));
                 let mut by_date = BTreeMap::new();
-                let stack = ContentStack::single_base(&game_directory);
-                if let Ok(book) = augustus_eu4::assets::load_bookmarks(&stack) {
+                if let Ok(book) = augustus_eu4::assets::load_bookmarks(content) {
                     for date in book
                         .bookmarks
                         .into_iter()
@@ -5459,12 +5505,7 @@ impl PreparedOpening {
                 .into_flattened();
             let political = palette.raster_colors(map_ids);
             let terrain = crate::terrain_textures::TerrainImages::read(
-                Path::new(&game_directory),
-                &content,
-                &world,
-                &political,
-                layers,
-                &graphics,
+                content, &world, &political, layers, &graphics,
             );
             let (opening, bookmarks) = names.join().expect("opening labels worker");
             (opening, bookmarks, (palette, ids), terrain)
@@ -5473,7 +5514,7 @@ impl PreparedOpening {
             opening_ink,
             bookmark_ink,
             world,
-            game_directory,
+            view,
             ids,
             palette,
             country_render_ids,

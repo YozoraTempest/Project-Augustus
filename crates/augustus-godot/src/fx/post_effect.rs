@@ -2,11 +2,14 @@
 
 use std::fmt::Write as _;
 
-use super::{FxSource, Token, block, lex, named_entry, sections, top};
+use super::{
+    Programs,
+    hlsl_lower::{lower_tokens, replace_tokens},
+};
 
 type PostMembers = Vec<(&'static str, String)>;
 
-impl FxSource {
+impl Programs<'_> {
     /// 将指定 Effect 转为全屏地图 pass，返回 Godot 代码与场景颜色采样器名。
     /// 顶点输入支持 POSITION、TEXCOORD0；无法绑定的声明返回具体原因。
     pub fn custom_map_post_shader(
@@ -74,22 +77,7 @@ impl FxSource {
         name: &str,
         vertex_input: bool,
     ) -> Result<(String, PostMembers), &'static str> {
-        let members = self
-            .units
-            .iter()
-            .rev()
-            .find_map(|unit| {
-                let tokens = lex(&unit.text);
-                let (_, body) = block(named_entry(&tokens, "VertexStruct", name)?)?;
-                body.iter()
-                    .map(|part| match part {
-                        Token::Atom(member) => Some(*member),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .map(|parts| parts.join(" "))
-            })
-            .ok_or("缺少 VertexStruct 声明")?;
+        let members = self.vertex_members(name).ok_or("缺少 VertexStruct 声明")?;
         let mut declaration = format!("struct {name} {{\n");
         let mut values = Vec::new();
         for member in members
@@ -141,46 +129,22 @@ impl FxSource {
     }
 
     fn post_scene_sampler(&self) -> Result<(&str, &'static str, &'static str), &'static str> {
-        let mut declaration = None;
-        for unit in &self.units {
-            let tokens = lex(&unit.text);
-            for stage in sections(&tokens, "PixelShader") {
-                for samplers in sections(stage, "Samplers") {
-                    for entry in top(samplers) {
-                        let [Token::Atom(name), Token::Atom("="), tail @ ..] = entry else {
-                            continue;
-                        };
-                        if declaration.is_some() || !post_identifier(name) {
-                            return Err("地图 pass 需要一个有效的场景颜色采样器");
-                        }
-                        let (_, body) = block(tail).ok_or("场景颜色采样器需要声明块")?;
-                        let setting = |key| {
-                            top(body).find_map(|part| match part {
-                                [
-                                    Token::Atom(member),
-                                    Token::Atom("="),
-                                    Token::Quoted(value),
-                                    ..,
-                                ] if *member == key => Some(*value),
-                                _ => None,
-                            })
-                        };
-                        let filter = match setting("MagFilter") {
-                            Some("Point") => "filter_nearest",
-                            Some("Linear") | None => "filter_linear",
-                            _ => return Err("场景颜色采样器只支持 Point 或 Linear"),
-                        };
-                        let repeat = match (setting("AddressU"), setting("AddressV")) {
-                            (Some("Wrap"), Some("Wrap")) => "repeat_enable",
-                            (None | Some("Clamp"), None | Some("Clamp")) => "repeat_disable",
-                            _ => return Err("场景颜色采样器的两轴需同为 Clamp 或 Wrap"),
-                        };
-                        declaration = Some((*name, filter, repeat));
-                    }
-                }
-            }
+        let mut samplers = (0..self.units.len()).flat_map(|index| self.samplers(index));
+        let sampler = samplers.next().ok_or("缺少场景颜色采样器")?;
+        if samplers.next().is_some() || !post_identifier(sampler.name) {
+            return Err("地图 pass 需要一个有效的场景颜色采样器");
         }
-        declaration.ok_or("缺少场景颜色采样器")
+        let filter = match sampler.mag_filter {
+            Some("Point") => "filter_nearest",
+            Some("Linear") | None => "filter_linear",
+            _ => return Err("场景颜色采样器只支持 Point 或 Linear"),
+        };
+        let repeat = match (sampler.address_u, sampler.address_v) {
+            (Some("Wrap"), Some("Wrap")) => "repeat_enable",
+            (None | Some("Clamp"), None | Some("Clamp")) => "repeat_disable",
+            _ => return Err("场景颜色采样器的两轴需同为 Clamp 或 Wrap"),
+        };
+        Ok((sampler.name, filter, repeat))
     }
 
     /// Lower the selected full-screen vertex and pixel bodies to a Godot canvas shader.
@@ -312,39 +276,15 @@ impl FxSource {
     }
 
     fn post_sampler_filter(&self, name: &str) -> Option<&'static str> {
-        self.units.iter().rev().find_map(|unit| {
-            let tokens = lex(&unit.text);
-            for stage in sections(&tokens, "PixelShader") {
-                for declarations in sections(stage, "Samplers") {
-                    for entry in top(declarations) {
-                        let [Token::Atom(key), Token::Atom("="), tail @ ..] = entry else {
-                            continue;
-                        };
-                        if *key != name {
-                            continue;
-                        }
-                        for member in top(block(tail)?.1) {
-                            match member {
-                                [
-                                    Token::Atom("MagFilter"),
-                                    Token::Atom("="),
-                                    Token::Quoted("Point"),
-                                    ..,
-                                ] => return Some("filter_nearest"),
-                                [
-                                    Token::Atom("MagFilter"),
-                                    Token::Atom("="),
-                                    Token::Quoted("Linear"),
-                                    ..,
-                                ] => return Some("filter_linear"),
-                                _ => (),
-                            }
-                        }
-                    }
-                }
-            }
-            None
-        })
+        (0..self.units.len())
+            .rev()
+            .flat_map(|index| self.samplers(index))
+            .filter(|sampler| sampler.name == name)
+            .find_map(|sampler| match sampler.mag_filter {
+                Some("Point") => Some("filter_nearest"),
+                Some("Linear") => Some("filter_linear"),
+                _ => None,
+            })
     }
 }
 
@@ -381,38 +321,14 @@ fn post_entry(source: &str) -> Option<(String, &str, &str)> {
 }
 
 fn lower(src: &str) -> String {
-    let src = src.replace(": PDX_COLOR", "");
-    let mut out = String::new();
-    for part in
-        src.split_inclusive(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
-    {
-        let count = part
-            .trim_end_matches(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
-            .len();
-        let (token, suffix) = part.split_at(count);
-        let replacement = match token {
-            "float2" => "vec2",
-            "float3" => "vec3",
-            "float4" => "vec4",
+    let source = replace_tokens(src, ": PDX_COLOR", "");
+    let code = lower_tokens(&source, true, |token| {
+        Some(match token {
             "main" => "pdx_main",
             "static" => "",
-            "tex2D" => "texture",
             "tex2Dproj" => "textureProj",
-            "lerp" => "mix",
-            _ => {
-                if let Some(number) = token.strip_suffix('f').filter(|n| n.parse::<f32>().is_ok()) {
-                    out.push_str(number);
-                    if !number.contains('.') && !number.contains(['e', 'E']) {
-                        out.push_str(".0");
-                    }
-                    out.push_str(suffix);
-                    continue;
-                }
-                token
-            }
-        };
-        out.push_str(replacement);
-        out.push_str(suffix);
-    }
-    format!("\n{out}\n")
+            _ => return None,
+        })
+    });
+    format!("\n{code}\n")
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{FxSource, translate_expression};
+use super::{Programs, hlsl_lower::without_comments, translate_expression};
 
-impl FxSource {
+impl Programs<'_> {
     /// 翻译边界效果的泡沫颜色和透明度，岸线几何及覆盖率由地图提供。
     pub fn water_foam(&self) -> Option<String> {
         let pixel = without_line_comments(self.effect("WaterFoam")?.pixel?);
@@ -23,10 +23,10 @@ impl FxSource {
             "PdxLake" => "lake",
             _ => return None,
         };
-        let pixel = without_line_comments(self.effect(effect)?.pixel?)
-            .replace("/*normalWaves +*/", "")
-            .replace("GetSnow(vFoWColor)", "winter")
-            .replace("Input.screen_pos.z / Input.screen_pos.w", "projected_depth");
+        let pixel =
+            without_comments(&self.effect(effect)?.pixel?.replace("/*normalWaves +*/", ""))?
+                .replace("GetSnow(vFoWColor)", "winter")
+                .replace("Input.screen_pos.z / Input.screen_pos.w", "projected_depth");
         let (_, wave) = pixel.split_once("float3 CalcWaterNormal(")?;
         let (wave, _) = wave.split_once('}')?;
         let tile = self

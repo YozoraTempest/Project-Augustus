@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{FxSource, translate_expression};
+use super::{
+    Programs,
+    hlsl_lower::{assigned, function_body, returned, without_comments},
+    translate_expression,
+};
 
-impl FxSource {
+impl Programs<'_> {
     /// 将 river 入口的河床叠色、水面混色、漫反射和高光转换为地图着色函数。
     /// 调用方传入贴图采样、法线、光线和岸距；源文件缺少支持的运算时返回空。
     pub fn river_color(&self) -> Option<String> {
@@ -215,44 +219,6 @@ impl FxSource {
     }
 }
 
-pub(super) fn without_comments(source: &str) -> Option<String> {
-    let mut code = source
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or_default())
-        .collect::<Vec<_>>()
-        .join("\n");
-    while let Some(start) = code.find("/*") {
-        let end = start + code[start..].find("*/")? + 2;
-        code.replace_range(start..end, " ");
-    }
-    Some(code)
-}
-
-pub(super) fn function_body<'a>(code: &'a str, signature: &str) -> Option<&'a str> {
-    Some(
-        code.split_once(signature)?
-            .1
-            .split_once('{')?
-            .1
-            .split_once('}')?
-            .0,
-    )
-}
-
-pub(super) fn assigned<'a>(body: &'a str, target: &str) -> Option<&'a str> {
-    body.split(';').find_map(|statement| {
-        let (left, right) = statement.split_once('=')?;
-        left.split_whitespace()
-            .eq(target.split_whitespace())
-            .then_some(right)
-    })
-}
-
 fn expression(body: &str, target: &str, bindings: &[(&str, &str)]) -> Option<String> {
     translate_expression(assigned(body, target)?, bindings)
-}
-
-pub(super) fn returned(body: &str) -> Option<&str> {
-    body.split(';')
-        .find_map(|statement| statement.trim().strip_prefix("return "))
 }

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{collections::BTreeMap, fmt::Write, io::ErrorKind, path::Path};
-
-use crate::{
-    content::ContentStack,
-    interface::{UiField, UiValue, value},
+use super::{
+    Programs,
+    hlsl_lower::{functions, lower_tokens, replace_tokens, without_comments},
+    translate_expression,
 };
+use augustus_eu4::{
+    content::ContentStack,
+    interface::fx::{FxSource, load_map_arrows},
+};
+use std::{collections::BTreeMap, fmt::Write};
 
-use super::{FxSource, translate_expression};
-
-pub struct MapArrow {
+pub(crate) struct MapArrow {
     pub name: String,
     pub diffuse: String,
     pub normal: String,
@@ -17,65 +19,33 @@ pub struct MapArrow {
     pub program: String,
 }
 
-/// 从 arrows.gfx 解析箭头的效果与三张贴图，再按效果入口转译。没有声明时返回空表。
-pub fn load_map_arrows(content: &ContentStack) -> Result<Vec<MapArrow>, String> {
-    let path = Path::new("interface/arrows.gfx");
-    let file = match content.read(path) {
-        Ok(file) => file,
-        Err(crate::Error::Read { source, .. }) if source.kind() == ErrorKind::NotFound => {
-            return Ok(Vec::new());
-        }
-        Err(error) => return Err(error.to_string()),
-    };
-    let tape = jomini::TextTape::from_slice(&file.bytes).map_err(|error| error.to_string())?;
-    let fields = value::read_root_fields(&tape, &mut value::Context::new(path))
-        .map_err(|error| error.to_string())?;
-    let lookup = |fields: Vec<UiField>, key: &str| {
-        fields.into_iter().find_map(|field| match field.value {
-            UiValue::Object(object) if field.key.eq_ignore_ascii_case(key) => Some(object),
-            _ => None,
-        })
-    };
-    let entries = lookup(fields, "objectTypes").ok_or("arrows.gfx 缺少 objectTypes")?;
+pub(crate) fn map_arrows(content: &ContentStack) -> Result<Vec<MapArrow>, String> {
     let mut effects = BTreeMap::new();
-    entries
+    load_map_arrows(content)?
         .into_iter()
-        .filter(|field| field.key.eq_ignore_ascii_case("arrowType"))
-        .map(|entry| {
-            let UiValue::Object(fields) = entry.value else {
-                return Err("arrowType 需要一个对象".into());
-            };
-            let property = |key: &str| {
-                fields
-                    .iter()
-                    .find(|field| field.key.eq_ignore_ascii_case(key))
-                    .and_then(|field| value::scalar_text(&field.value))
-                    .ok_or_else(|| format!("arrows.gfx 的 arrowType 缺少 {key}"))
-            };
-            let name = property("name")?;
-            let reference = property("effect")?;
+        .map(|arrow| {
+            let reference = arrow.effect_reference;
             let program = match effects.entry(reference.clone()) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    let source =
-                        FxSource::load(content, &reference).map_err(|error| error.to_string())?;
-                    entry.insert(source.map_arrow_program().ok_or_else(|| {
+                    let source = FxSource::load(content, &reference).map_err(|e| e.to_string())?;
+                    entry.insert(Programs(&source).map_arrow_program().ok_or_else(|| {
                         format!("{reference} 的 ArrowEffect 缺少顶点、片元或光照函数")
                     })?)
                 }
             };
             Ok(MapArrow {
-                name,
-                diffuse: property("texture")?,
-                normal: property("normal")?,
-                specular: property("specular")?,
+                name: arrow.name,
+                diffuse: arrow.diffuse,
+                normal: arrow.normal,
+                specular: arrow.specular,
                 program: program.clone(),
             })
         })
         .collect()
 }
 
-impl FxSource {
+impl Programs<'_> {
     fn map_arrow_program(&self) -> Option<String> {
         let effect = self.effect("ArrowEffect")?;
         let mut shader = self.map_constants(&[
@@ -86,7 +56,9 @@ impl FxSource {
         let shared = self
             .shared_code()
             .find(|code| code.contains("CalculateLighting("))?;
-        let mut lighting = functions(shared, "float3", "CalculateLighting");
+        let mut lighting = functions(shared, "float3", "CalculateLighting")
+            .into_iter()
+            .map(|entry| (entry.args, entry.body));
         for _ in 0..2 {
             let (args, body) = lighting.next()?;
             writeln!(
@@ -149,7 +121,20 @@ impl FxSource {
     }
 
     /// 转译原版海峡标记的投影、纹理采样和迷雾入口，供地图地表渲染使用。
-    pub fn strait_program(&self) -> Option<String> {
+    pub fn strait_shader(&self) -> Option<String> {
+        const TEMPLATE: &str = include_str!("../../../../godot/scenes/map/strait_marks.gdshader");
+        const SLOT: &str = "// EU4_STRAIT_PROGRAM";
+        let (before, after) = TEMPLATE.split_once(SLOT)?;
+        if after.contains(SLOT) {
+            return None;
+        }
+        Some(format!(
+            "{before}#define SOURCE_STRAIT\n{}{after}",
+            self.strait_program()?
+        ))
+    }
+
+    fn strait_program(&self) -> Option<String> {
         let effect = self.effect("strait")?;
         let mut code = self.map_constants(&[
             ("float", "FOG_BEGIN"),
@@ -158,11 +143,20 @@ impl FxSource {
             ("vec3", "FOG_COLOR"),
         ])?;
         self.map_fog_helpers(&mut code, "eu4_strait_visibility")?;
-        let (args, body) = self
-            .shared_code()
-            .find_map(|shared| functions(shared, "float", "GetTI").next())?;
+        let (args, body) = self.shared_code().find_map(|shared| {
+            functions(shared, "float", "GetTI")
+                .into_iter()
+                .map(|entry| (entry.args, entry.body))
+                .next()
+        })?;
         writeln!(code, "float GetTI({}) {{ {} }}", lower(args), lower(body)).ok()?;
-        let body = |source| Some(lower(entry(source)?).replace("ArrowVertex", "StraitVertex"));
+        let body = |source| {
+            Some(replace_tokens(
+                &lower(entry(source)?),
+                "ArrowVertex",
+                "StraitVertex",
+            ))
+        };
         let vertex = body(effect.vertex?)?;
         let pixel = body(effect.pixel?)?;
         writeln!(code, "StraitVertex eu4_strait_vertex(StraitInput v, mat4 ViewProjectionMatrix, vec3 vCamLookAtDir) {{ {vertex} }}").ok()?;
@@ -182,7 +176,9 @@ impl FxSource {
         ] {
             let overload =
                 usize::from(name == "ApplyDistanceFog" && shader.contains("vec3 ApplyDistanceFog"));
-            let (args, body) = functions(shared, ty, name).nth(overload)?;
+            let entries = functions(shared, ty, name);
+            let entry = entries.get(overload)?;
+            let (args, body) = (entry.args, entry.body);
             writeln!(
                 shader,
                 "{} {name}({}) {{ {} }}",
@@ -190,10 +186,13 @@ impl FxSource {
                 lower(args)
                     .replace("FoWTexture", "coverage_page")
                     .replace("FoWDiffuse", "cloud_page"),
-                lower(body)
-                    .replace("texture( FoWTexture,", &format!("{visibility}("))
-                    .replace("FoWTexture", "coverage_page")
-                    .replace("FoWDiffuse", "cloud_page")
+                replace_tokens(
+                    &lower(body),
+                    "texture(FoWTexture,",
+                    &format!("{visibility}(")
+                )
+                .replace("FoWTexture", "coverage_page")
+                .replace("FoWDiffuse", "cloud_page")
             )
             .ok()?;
         }
@@ -217,79 +216,29 @@ impl FxSource {
     }
 }
 
-fn functions<'a>(code: &'a str, ty: &str, name: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
-    let signature = format!("{ty} {name}");
-    code.match_indices('(').filter_map(move |(index, _)| {
-        if !code[..index].trim_end().ends_with(&signature) {
-            return None;
-        }
-        let (args, tail) = code[index + 1..].split_once(')')?;
-        Some((args, function_body(tail)?))
-    })
-}
-
 fn entry(code: &str) -> Option<&str> {
-    function_body(code.split_once("main(")?.1)
-}
-
-fn function_body(code: &str) -> Option<&str> {
-    let body = code.split_once('{')?.1;
-    let mut depth = 1;
-    for (index, c) in body.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(&body[..index]);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+    functions(code, "", "main").first().map(|entry| entry.body)
 }
 
 fn lower(code: &str) -> String {
-    let code = code
-        .lines()
-        .map(|s| s.split("//").next().unwrap_or(s))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut output = String::new();
-    for (index, word) in code
-        .split_inclusive(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .enumerate()
-    {
-        let has_separator = word.ends_with(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-        let (token, separator) = word.split_at(word.len() - usize::from(has_separator));
-        let mapped = match token {
-            "float2" => "vec2",
-            "float3" => "vec3",
-            "float4" => "vec4",
+    let code = without_comments(code).unwrap_or_default();
+    lower_tokens(&code, false, |token| {
+        Some(match token {
             "VS_OUTPUT" => "ArrowVertex",
             "Out" => "result",
-            "lerp" => "mix",
             "frac" => "fract",
             "saturate" => "eu4_saturate",
             "clip" => "eu4_clip",
-            "tex2D" => "texture",
-            _ => token,
-        };
-        let mapped = if index > 0 && !token.is_empty() && token.as_bytes()[0].is_ascii_digit() {
-            mapped.strip_suffix('f').unwrap_or(mapped)
-        } else {
-            mapped
-        };
-        output.push_str(mapped);
-        output.push_str(separator);
-    }
-    output
+            _ => return None,
+        })
+    })
 }
 
 fn map_name_lower(code: &str, vertex: &str) -> String {
-    lower(code).replace("ArrowVertex", vertex).replace(
-        "texture( DiffuseTexture,",
+    let code = replace_tokens(&lower(code), "ArrowVertex", vertex);
+    replace_tokens(
+        &code,
+        "texture(DiffuseTexture,",
         "eu4_name_glyph(eu4_name_lod_bias,",
     )
 }
