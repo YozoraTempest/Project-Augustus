@@ -2,14 +2,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::Path,
     time::Duration,
 };
 
+pub use augustus_engine::save::SaveCodecError;
+use augustus_engine::save::{self, decode_envelope_with_migration, encode_json_pretty, read_bytes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tempfile::NamedTempFile;
 
 use crate::{
     Country, DiplomacyState, GameClock, GameDate, GameSpeed, MilitaryState, MonarchPowerPool,
@@ -20,38 +20,9 @@ use crate::{
 pub const SAVE_SCHEMA_VERSION: u32 = 4;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SaveEnvelope {
-    pub schema_version: u32,
-    pub module_id: String,
-    pub content_root: String,
-    pub opening_date: GameDate,
-    #[serde(default, skip_serializing_if = "is_clean")]
-    pub debug_tainted: bool,
-    pub game: SavedGame,
-}
-
-fn is_clean(debug_tainted: &bool) -> bool {
-    !debug_tainted
-}
+pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
 
 pub struct SaveCodec;
-
-#[derive(Debug, thiserror::Error)]
-pub enum SaveCodecError {
-    #[error("unsupported save schema version {found}, expected {expected}")]
-    UnsupportedSchemaVersion { found: u32, expected: u32 },
-    #[error("failed to encode save envelope: {0}")]
-    Encode(#[from] serde_json::Error),
-    #[error("failed to decode save envelope: {0}")]
-    Decode(serde_json::Error),
-    #[error("failed to {operation} save file: {source}")]
-    Io {
-        operation: &'static str,
-        #[source]
-        source: std::io::Error,
-    },
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
@@ -187,51 +158,26 @@ impl SavedGame {
     }
 }
 
-impl SaveCodecError {
-    pub fn error_code(&self) -> &'static str {
-        match self {
-            Self::UnsupportedSchemaVersion { .. } => "save.unsupported_schema_version",
-            Self::Encode(_) => "save.encode_failed",
-            Self::Decode(_) => "save.decode_failed",
-            Self::Io { operation, .. } => match *operation {
-                "read" => "save.read_failed",
-                "write" => "save.write_failed",
-                "sync" => "save.sync_failed",
-                "replace" => "save.replace_failed",
-                _ => "save.io_failed",
-            },
-        }
-    }
-}
-
 impl SaveCodec {
     pub fn encode_json(envelope: &SaveEnvelope) -> Result<Vec<u8>, SaveCodecError> {
         ensure_schema_version(envelope.schema_version)?;
-        serde_json::to_vec_pretty(envelope).map_err(SaveCodecError::Encode)
+        encode_json_pretty(envelope)
     }
 
     pub fn decode_json(bytes: &[u8]) -> Result<SaveEnvelope, SaveCodecError> {
-        #[derive(Deserialize)]
-        struct Header {
-            schema_version: u32,
-        }
-        let header: Header = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
-        match header.schema_version {
-            SAVE_SCHEMA_VERSION => serde_json::from_slice(bytes).map_err(SaveCodecError::Decode),
-            1..=3 => {
-                let value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
-                let value = match header.schema_version {
+        decode_envelope_with_migration(
+            bytes,
+            SAVE_SCHEMA_VERSION,
+            MIN_SUPPORTED_SAVE_SCHEMA_VERSION,
+            |version, value| {
+                let value = match version {
                     1 => migrate_v2_to_v3(migrate_v1_to_v2(value)),
                     2 => migrate_v2_to_v3(value),
                     _ => value,
                 };
-                serde_json::from_value(migrate_v3_to_v4(value)).map_err(SaveCodecError::Decode)
-            }
-            found => Err(SaveCodecError::UnsupportedSchemaVersion {
-                found,
-                expected: SAVE_SCHEMA_VERSION,
-            }),
-        }
+                migrate_v3_to_v4(value)
+            },
+        )
     }
 
     pub fn write_atomic(path: &Path, envelope: &SaveEnvelope) -> Result<(), SaveCodecError> {
@@ -241,45 +187,11 @@ impl SaveCodec {
 
     /// Replace the save at `path` with encoded bytes after writing and syncing them.
     pub fn write_encoded_atomic(path: &Path, bytes: &[u8]) -> Result<(), SaveCodecError> {
-        let directory = path.parent().ok_or_else(|| SaveCodecError::Io {
-            operation: "write",
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "save path has no parent",
-            ),
-        })?;
-        let mut pending =
-            NamedTempFile::new_in(directory).map_err(|source| SaveCodecError::Io {
-                operation: "write",
-                source,
-            })?;
-        use std::io::Write;
-        pending
-            .write_all(bytes)
-            .map_err(|source| SaveCodecError::Io {
-                operation: "write",
-                source,
-            })?;
-        pending
-            .as_file()
-            .sync_all()
-            .map_err(|source| SaveCodecError::Io {
-                operation: "sync",
-                source,
-            })?;
-        pending.persist(path).map_err(|error| SaveCodecError::Io {
-            operation: "replace",
-            source: error.error,
-        })?;
-        Ok(())
+        save::write_encoded_atomic(path, bytes)
     }
 
     pub fn read_file(path: &Path) -> Result<SaveEnvelope, SaveCodecError> {
-        let bytes = fs::read(path).map_err(|source| SaveCodecError::Io {
-            operation: "read",
-            source,
-        })?;
-        Self::decode_json(&bytes)
+        Self::decode_json(&read_bytes(path)?)
     }
 }
 

@@ -18,6 +18,7 @@ FORBIDDEN_PATHS = (
     "godot/ui/eu4/eu4_ui_preview.tscn",
     "godot/scenes/new_game",
     "crates/augustus-eu4/src/interface/mock.rs",
+    "crates/augustus-eu4/src/interface/ir.rs",
     "crates/augustus-eu4/src/world/localisation.rs",
     "crates/augustus-godot/src/ui_bridge.rs",
     "godot/scenes/country_select/lobby_tooltip.gd",
@@ -271,27 +272,19 @@ def ui_runtime_violations(text: str, relative: str) -> list[tuple[int, str]]:
     return sorted(violations)
 
 
-def ir_engine_dependencies(text: str) -> list[tuple[int, str]]:
-    """Reject EU4 parser types, resource names and style constants in the IR."""
-    violations = []
-
-    def inspect_literal(match: re.Match[str]) -> str:
-        token = match[0]
-        if token.startswith('"'):
-            dependency = re.search(
-                r"(?i)(?:interface|gfx|localisation|common|history)[/\\]|"
-                r"[^\"/\\]+\.(?:gui|gfx|dds|tga|fnt)\b|"
-                r"\b(?:vic|garamond|eu4)[_ -]?\d+\b|\u00a7[a-z!]",
-                token,
-            )
-            if dependency:
-                violations.append((text.count("\n", 0, match.start()) + 1, dependency[0]))
-        return mask(token)
-
-    code = RUST_LITERAL_RE.sub(inspect_literal, text)
-    for match in re.finditer(r"\b(?:GuiDocument|GuiNode|EU4(?:_[A-Z0-9]+)+)\b", code):
-        violations.append((code.count("\n", 0, match.start()) + 1, match[0]))
-    return sorted(violations, key=lambda violation: violation[0])
+ENGINE_DEPENDENCY_RE = re.compile(
+    r"\b(?:augustus-core|augustus-eu4|augustus-godot|godot|jomini)\b"
+)
+ENGINE_RESOURCE_RE = re.compile(
+    r"(?i)\b(?:interface|gfx|localisation|common|history|map|dlc)[/\\]"
+    r"|\.(?:gui|gfx|dds|tga|fnt)\b|\b(?:vic|garamond|eu4)[_ -]?\d+\b"
+)
+ENGINE_COLOR_RE = re.compile(r"§|\\u\{0*[aA]7\}")
+ENGINE_SYMBOL_RE = re.compile(
+    r"\b(?:GuiDocument|GuiNode|EU4_\w*)\b"
+    r"|\b(?:godot|augustus_eu4|augustus_core|augustus_godot|jomini)\s*::"
+    r"|\b(?:use|extern\s+crate)\s+(?:godot|augustus_eu4|augustus_core|augustus_godot|jomini)\b"
+)
 
 
 def core_ui_members(text: str) -> Iterable[tuple[int, str]]:
@@ -592,10 +585,37 @@ def check_ui_runtime_rules(errors: list[str]) -> int:
         relative = rel(path)
         for number, message in ui_runtime_violations(read_text(path), relative):
             errors.append(f"{relative}:{number}: rule 9: {message}")
-    path = ROOT / "crates/augustus-eu4/src/interface/ir.rs"
-    for number, dependency in ir_engine_dependencies(read_text(path)):
-        errors.append(f"{rel(path)}:{number}: IR purity: engine-specific dependency {dependency!r}")
-    return len(files) + 1
+    return len(files)
+
+
+def check_engine_purity(errors: list[str]) -> int:
+    engine = ROOT / "crates/augustus-engine"
+    manifest = engine / "Cargo.toml"
+    for number, line in enumerate(read_text(manifest).splitlines(), 1):
+        for match in ENGINE_DEPENDENCY_RE.finditer(line):
+            errors.append(f"{rel(manifest)}:{number}: engine dependency {match[0]!r}")
+
+    checked = 1
+    for path in iter_files("crates/augustus-engine/src", {".rs"}):
+        checked += 1
+        text = read_text(path)
+        relative = rel(path)
+        source = RUST_LITERAL_RE.sub(
+            lambda token: mask(token[0]) if token[0].startswith(("//", "/*")) else token[0],
+            text,
+        )
+        for pattern in (ENGINE_SYMBOL_RE, ENGINE_RESOURCE_RE, EU4_SHADER_SYNTAX, ENGINE_COLOR_RE):
+            for match in pattern.finditer(source):
+                number = source.count("\n", 0, match.start()) + 1
+                errors.append(f"{relative}:{number}: engine-specific content {match[0]!r}")
+
+        if path.relative_to(engine / "src").parts[0] != "ui":
+            for number, name in core_ui_members(text):
+                errors.append(f"{relative}:{number}: UI member {name!r} in augustus-engine")
+            for number, line in enumerate(code_lines_without_comments(text), 1):
+                if CJK_RE.search(line):
+                    errors.append(f"{relative}:{number}: CJK text in augustus-engine code")
+    return checked
 
 
 def check_core_purity(errors: list[str]) -> int:
@@ -803,7 +823,8 @@ def main() -> int:
         "orphan scripts": check_orphan_gameplay_scripts(errors),
         "FileAccess rules": check_file_access(errors),
         "Binder rules 7/8": check_binder_rules(errors),
-        "UI runtime (rule 9) and IR purity": check_ui_runtime_rules(errors),
+        "UI runtime (rule 9)": check_ui_runtime_rules(errors),
+        "engine purity": check_engine_purity(errors),
         "EU4 shader purity": check_eu4_shader_purity(errors),
         "core purity (rule 10)": check_core_purity(errors),
         "country_select limit": check_country_select_limit(errors),

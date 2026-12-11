@@ -3,43 +3,45 @@
 use std::collections::BTreeSet;
 use std::ops::BitOr;
 
+use augustus_engine::dirty::DirtyBits;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DirtyDomains(u32);
+pub struct DirtyDomains(DirtyBits);
 
 impl DirtyDomains {
-    pub const EMPTY: Self = Self(0);
-    pub const CLOCK: Self = Self(1 << 0);
-    pub const TREASURY: Self = Self(1 << 1);
-    pub const MONARCH_PWR: Self = Self(1 << 2);
-    pub const MANPOWER: Self = Self(1 << 3);
-    pub const PROVINCE_ECO: Self = Self(1 << 4);
-    pub const CONSTRUCTION: Self = Self(1 << 5);
-    pub const MILITARY: Self = Self(1 << 6);
-    pub const DIPLOMACY: Self = Self(1 << 7);
-    pub const MODIFIERS: Self = Self(1 << 8);
-    pub const MAP_CONTROL: Self = Self(1 << 9);
-    pub const TRADE: Self = Self(1 << 10);
-    pub const ALL: Self = Self((1 << 11) - 1);
+    pub const EMPTY: Self = Self(DirtyBits::EMPTY);
+    pub const CLOCK: Self = Self(DirtyBits::from_bits(1 << 0));
+    pub const TREASURY: Self = Self(DirtyBits::from_bits(1 << 1));
+    pub const MONARCH_PWR: Self = Self(DirtyBits::from_bits(1 << 2));
+    pub const MANPOWER: Self = Self(DirtyBits::from_bits(1 << 3));
+    pub const PROVINCE_ECO: Self = Self(DirtyBits::from_bits(1 << 4));
+    pub const CONSTRUCTION: Self = Self(DirtyBits::from_bits(1 << 5));
+    pub const MILITARY: Self = Self(DirtyBits::from_bits(1 << 6));
+    pub const DIPLOMACY: Self = Self(DirtyBits::from_bits(1 << 7));
+    pub const MODIFIERS: Self = Self(DirtyBits::from_bits(1 << 8));
+    pub const MAP_CONTROL: Self = Self(DirtyBits::from_bits(1 << 9));
+    pub const TRADE: Self = Self(DirtyBits::from_bits(1 << 10));
+    pub const ALL: Self = Self(DirtyBits::from_bits((1 << 11) - 1));
 
     pub fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
+        self.0.contains(other.0)
     }
 
     pub fn intersects(self, other: Self) -> bool {
-        self.0 & other.0 != 0
+        self.0.intersects(other.0)
     }
 
     pub fn insert(&mut self, other: Self) {
-        self.0 |= other.0;
+        self.0.insert(other.0);
     }
 
     pub fn is_empty(self) -> bool {
-        self == Self::EMPTY
+        self.0.is_empty()
     }
 
     /// 返回用于跨语言传输的变化域位掩码。
     pub const fn bits(self) -> u32 {
-        self.0
+        self.0.bits()
     }
 }
 

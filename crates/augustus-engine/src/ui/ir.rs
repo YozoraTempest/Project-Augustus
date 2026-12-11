@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use super::model::{UiField, UiOrientation, UiScalar, UiValue, UiVec2};
+use super::value::{UiField, UiOrientation, UiScalar, UiValue, UiVec2};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiDocument {

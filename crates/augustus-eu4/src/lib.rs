@@ -30,12 +30,7 @@ pub enum Error {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModuleDescriptor {
-    pub id: &'static str,
-    pub schema_namespace: &'static str,
-    pub default_start_date: augustus_core::GameDate,
-}
+pub use augustus_engine::ModuleDescriptor;
 
 pub fn module_descriptor() -> ModuleDescriptor {
     ModuleDescriptor {
