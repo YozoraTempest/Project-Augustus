@@ -292,6 +292,7 @@ LOCAL_FILE_ACCESS = {
     ),
     ("godot/scenes/launcher/eu4_install.gd", "_read_text"): (
         # Shared only by the two Steam metadata reads above.
+        "static func _read_text(path: String) -> String: "
         "var file := FileAccess.open(path, FileAccess.READ)",
     ),
     ("godot/scenes/save/save_browser.gd", "_refresh"): (
@@ -328,9 +329,12 @@ FROZEN_MODEL_ACCESS = {
         'var path := "dlc/%s/%s.zip" % [pack_id,pack_id.get_slice("_",0)] '
         'var pack := ZIPReader.new() '
         'if not FileAccess.file_exists(root.path_join(path)) or pack.open(root.path_join(path)) != OK:',
+        'var defs := pack.read_file("interface/assets/%s_ambient_objects.gfx" % suffix).get_string_from_ascii()',
+        'var names := pack.read_file("gfx/entities/ambient_object_%s.asset" % suffix).get_string_from_ascii()',
     ),
     ("godot/scenes/map/model_materials.gd", "_texture"): (
         "func _texture(folder: String, name: String, pack: ZIPReader) -> Texture2D:",
+        "if pack != null and pack.file_exists(path,false): bytes = pack.read_file(path,false)",
     ),
     ("godot/scenes/map/model_materials.gd", "for_surface"): (
         'func for_surface(folder: String, record: Dictionary, pack: ZIPReader, pdx_building: bool, '
@@ -339,13 +343,20 @@ FROZEN_MODEL_ACCESS = {
 }
 
 FILE_ACCESS_APIS = {"FileAccess", "ZIPReader"}
+# These names are the existing ZIP receivers in the frozen model scripts.
+FROZEN_ZIP_RECEIVERS = {
+    "godot/scenes/map/map_landmarks.gd": {"pack"},
+    "godot/scenes/map/model_materials.gd": {"pack"},
+    "godot/scenes/map/settlement_assets.gd": {"pack", "reader"},
+}
+GD_FILE_ACCESS_STRING = GD_STRING.replace(r"\\.", r"\\(?:\r\n|[\s\S])")
 GD_FILE_ACCESS_TOKEN = re.compile(
     r"(?P<skip>#[^\n]*|\\\r?\n|\s+)"
     # Prefer escape-aware triple-quoted strings to avoid recognizing API names
     # after an escaped triple-quote delimiter in a multiline string.
     r'|"""(?:\\[\s\S]|(?!""")[^\\])*"""'
     r"|'''(?:\\[\s\S]|(?!''')[^\\])*'''"
-    rf"|{GD_STRING}|\w+|[^\s]"
+    rf"|{GD_FILE_ACCESS_STRING}|\w+|[^\s]"
 )
 
 
@@ -357,6 +368,7 @@ def file_access_violations(relative: str, text: str) -> Iterable[tuple[int, str]
     """Restrict direct access by API reference, regardless of where paths come from."""
     tokens = list(file_access_tokens(text))
     values = [match[0] for match in tokens]
+    zip_receivers = FROZEN_ZIP_RECEIVERS.get(relative, ())
     permits = {
         scope: [tuple(match[0] for match in file_access_tokens(fragment)) for fragment in fragments]
         for registry in (LOCAL_FILE_ACCESS, FROZEN_MODEL_ACCESS)
@@ -387,8 +399,18 @@ def file_access_violations(relative: str, text: str) -> Iterable[tuple[int, str]
                     permits[scope].remove(fragment)
                     allowed_until = end
                     break
-        if value in FILE_ACCESS_APIS and index >= allowed_until:
+        if index < allowed_until:
+            continue
+        if value in FILE_ACCESS_APIS or (
+            relative == "godot/scenes/launcher/eu4_install.gd" and value == "_read_text"
+        ):
             yield line, value
+        elif value in zip_receivers:
+            member = values[index + 1:index + 3]
+            if len(member) == 2 and member[0] == ".":
+                yield line, f"{value}.{member[1]}"
+            elif member[:1] == ["["]:
+                yield line, value
 
 
 def check_file_access(errors: list[str]) -> int:

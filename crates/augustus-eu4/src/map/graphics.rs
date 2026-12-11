@@ -41,8 +41,8 @@ impl MapRenderingOptions {
         for line in block.split('\n') {
             let entry = line.split_once('#').map_or(line, |(entry, _)| entry);
             if let Some((name, value)) = entry.split_once('=') {
-                let enabled = value.trim() == "yes";
-                match name.trim() {
+                let enabled = value.trim_matches(|c: char| c <= ' ') == "yes";
+                match name.trim_matches(|c: char| c <= ' ') {
                     "draw_postfx" => options.draw_postfx = enabled,
                     "draw_bloom" => options.draw_bloom = enabled,
                     "draw_shadows" => options.draw_shadows = enabled,
