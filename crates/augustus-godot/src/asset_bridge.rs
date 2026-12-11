@@ -32,7 +32,7 @@ pub struct AugustusAssetBridge {
     ui_sessions: Vec<UiSession>,
     textures: HashMap<(i64, PathBuf), Gd<ImageTexture>>,
     preview: std::cell::RefCell<Option<ContentView>>,
-    scoped_root: Option<String>,
+    opening_scope: Option<(String, i64)>,
     fx: std::cell::RefCell<HashMap<i64, ViewFx>>,
     session: Option<Gd<AugustusSession>>,
 }
@@ -112,7 +112,13 @@ impl AugustusAssetBridge {
         {
             let mut bridge = scoped.bind_mut();
             bridge.session = self.session.clone();
-            bridge.scoped_root = Some(root.to_string());
+            let root = root.to_string();
+            let id = self
+                .session
+                .as_ref()
+                .and_then(|session| session.bind().opening_content_view(&root))
+                .map_or(0, |view| view.id);
+            bridge.opening_scope = Some((root, id));
         }
         scoped
     }
@@ -205,55 +211,30 @@ impl AugustusAssetBridge {
     /// 返回原版地图模型实际使用的效果、渲染状态和入射方向。
     #[func]
     fn load_eu4_model_effects(&self, root: GString) -> VarDictionary {
-        use augustus_eu4::map::graphics::GraphicsDefines;
         let Some(view) = self.view(&root.to_string()) else {
             return VarDictionary::new();
         };
-        let stack = view.stack;
+        let mut cache = self.fx.borrow_mut();
+        let model = cache
+            .entry(view.id)
+            .or_default()
+            .models
+            .get_or_insert_with(|| model_programs(&view.stack));
         let mut effects = VarDictionary::new();
-        match FxSource::load(&stack, "pdxmesh.shader") {
-            Ok(source) => {
-                for tag in [
-                    "PdxMeshStandard",
-                    "PdxMeshStandardSkinned",
-                    "PdxMeshAdvanced",
-                    "PdxMeshAdvancedSkinned",
-                    "PdxMeshSnow",
-                    "PdxMeshSnowSkinned",
-                    "PdxMeshTextureAtlas",
-                    "PdxMeshTextureAtlasSkinned",
-                    "PdxMeshColor",
-                    "PdxMeshColorSkinned",
-                    "PdxMeshAlphaBlend",
-                    "PdxMeshAlphaBlendSkinned",
-                    "PdxMeshAlphaBlendNoZWriteSkinned",
-                    "PdxMeshStandard_NoFoW_NoTI",
-                    "PdxMeshStandard_NoFoW_NoTISkinned",
-                ] {
-                    if let Some(program) = Programs(&source).model_effect(tag) {
-                        effects.set(tag, &godot::builtin::vdict! {
-                            "code" => program.code.as_str(), "skinned" => program.skinned,
-                            "blend" => program.blend, "no_depth_write" => program.no_depth_write,
-                            "shadow_alpha" => program.shadow_alpha,
-                        });
-                    }
-                }
-            }
-            Err(FxLoadError::Missing(_)) => (),
-            Err(error) => godot_warn!("{error}"),
+        for (tag, program) in &model.meshes {
+            effects.set(
+                *tag,
+                &godot::builtin::vdict! {
+                    "code" => program.code.as_str(), "skinned" => program.skinned,
+                    "blend" => program.blend, "no_depth_write" => program.no_depth_write,
+                    "shadow_alpha" => program.shadow_alpha,
+                },
+            );
         }
-        match FxSource::load(&stack, "tree.shader") {
-            Ok(source) => {
-                if let Some(program) = Programs(&source).tree_effect() {
-                    effects.set("tree", program.as_str());
-                } else {
-                    godot_warn!("无法转译原版树冠效果");
-                }
-            }
-            Err(FxLoadError::Missing(_)) => (),
-            Err(error) => godot_warn!("{error}"),
+        if !model.tree.is_empty() {
+            effects.set("tree", model.tree.as_str());
         }
-        let [x, z, y] = GraphicsDefines::read(&stack).water_light_direction;
+        let [x, z, y] = model.light;
         effects.set("light_direction", Vector3::new(x, y, z).normalized());
         effects
     }
@@ -511,34 +492,48 @@ impl AugustusAssetBridge {
         let Some(view) = self.view(&root.to_string()) else {
             return VarDictionary::new();
         };
-        let source = view.stack;
-        let effect = match FxSource::load(&source, &effect_file.to_string()).and_then(|effect| {
-            if let Some((FxTarget::MapPost, _)) = effect.binding()? {
-                return Err(FxLoadError::Binding {
-                    path: effect.path,
-                    reason: "map_post 声明只能由地图后处理宿主使用".into(),
-                });
-            }
-            Ok(effect)
-        }) {
-            Ok(effect) => effect,
-            Err(error) => {
-                let status = match error {
-                    FxLoadError::Missing(ref path)
-                        if path
-                            .extension()
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("fxh")) =>
-                    {
-                        "invalid"
+        let mut cache = self.fx.borrow_mut();
+        let reference = effect_file.to_string();
+        let output = cache
+            .entry(view.id)
+            .or_default()
+            .buttons
+            .entry(reference.clone())
+            .or_insert_with(|| {
+                match FxSource::load(&view.stack, &reference).and_then(|effect| {
+                    if let Some((FxTarget::MapPost, _)) = effect.binding()? {
+                        return Err(FxLoadError::Binding {
+                            path: effect.path,
+                            reason: "map_post 声明只能由地图后处理宿主使用".into(),
+                        });
                     }
-                    FxLoadError::Missing(_) => "missing",
-                    FxLoadError::LegacyLua(_) => "legacy_lua",
-                    _ => "invalid",
-                };
-                return godot::builtin::vdict! { "status" => status, "error" => error.to_string().as_str() };
-            }
-        };
-        button_effect_output(&effect)
+                    Ok(effect)
+                }) {
+                    Ok(effect) => ButtonProgram::new(&effect),
+                    Err(error) => {
+                        let status = match error {
+                            FxLoadError::Missing(ref path)
+                                if path
+                                    .extension()
+                                    .is_some_and(|ext| ext.eq_ignore_ascii_case("fxh")) =>
+                            {
+                                "invalid"
+                            }
+                            FxLoadError::Missing(_) => "missing",
+                            FxLoadError::LegacyLua(_) => "legacy_lua",
+                            _ => "invalid",
+                        };
+                        ButtonProgram {
+                            status,
+                            error: error.to_string(),
+                            dependencies: Vec::new(),
+                            states: Default::default(),
+                            filter: "",
+                        }
+                    }
+                }
+            });
+        output.output()
     }
 
     /// 返回当前目录自绑定的按钮效果，键为上游界面实际引用的 GFX 图块名。
@@ -571,7 +566,7 @@ impl AugustusAssetBridge {
         plugins.sort_by_key(|plugin| std::cmp::Reverse(plugin.binding.order));
         for plugin in plugins {
             let slot = plugin.binding.slot.as_deref().expect("ui_button Slot");
-            let program = button_effect_output(&plugin.source);
+            let program = ButtonProgram::new(&plugin.source).output();
             let error = program.at("error").to::<GString>();
             if !error.is_empty() {
                 godot_warn!("{error}");
@@ -696,20 +691,30 @@ impl AugustusAssetBridge {
             field("horizontal"),
             Some(augustus_eu4::interface::UiValue::Bool(false))
         );
-        let stack = &session.view.stack;
-        let source = match FxSource::load(stack, &reference.to_text()) {
-            Ok(source) => source,
-            Err(error) => {
-                let status = match error {
-                    FxLoadError::Missing(_) => "missing",
-                    FxLoadError::LegacyLua(_) => "legacy_lua",
-                    _ => "invalid",
-                };
-                return godot::builtin::vdict! { "status" => status, "error" => error.to_string().as_str() };
+        let reference = reference.to_text();
+        let mut cache = self.fx.borrow_mut();
+        let program = cache
+            .entry(session.view.id)
+            .or_default()
+            .progress
+            .entry((reference.clone(), textured, vertical))
+            .or_insert_with(|| match FxSource::load(&session.view.stack, &reference) {
+                Ok(source) => Ok(Programs(&source).progress_shader(textured, vertical)),
+                Err(error) => {
+                    let status = match error {
+                        FxLoadError::Missing(_) => "missing",
+                        FxLoadError::LegacyLua(_) => "legacy_lua",
+                        _ => "invalid",
+                    };
+                    Err((status, error.to_string()))
+                }
+            });
+        let shader = match program {
+            Ok(Some(shader)) => shader,
+            Ok(None) => return godot::builtin::vdict! { "status" => "unsupported" },
+            Err((status, error)) => {
+                return godot::builtin::vdict! { "status" => *status, "error" => error.as_str() };
             }
-        };
-        let Some(shader) = Programs(&source).progress_shader(textured, vertical) else {
-            return godot::builtin::vdict! { "status" => "unsupported" };
         };
         let colors = progress_color(field("color")).zip(progress_color(field("colortwo")));
         if !textured && colors.is_none() {
@@ -958,12 +963,70 @@ struct ViewFx {
     text: Option<String>,
     ink: Option<MapInk>,
     strait: Option<String>,
+    models: Option<ModelPrograms>,
+    progress: HashMap<(String, bool, bool), ProgressProgram>,
+    buttons: HashMap<String, ButtonProgram>,
 }
 
 struct MapInk {
     arrows: Vec<crate::fx::MapArrow>,
     names: String,
     light: [f32; 3],
+}
+
+struct ModelPrograms {
+    meshes: Vec<(&'static str, crate::fx::ModelEffect)>,
+    tree: String,
+    light: [f32; 3],
+}
+
+fn model_programs(stack: &augustus_eu4::content::ContentStack) -> ModelPrograms {
+    const TAGS: &[&str] = &[
+        "PdxMeshStandard",
+        "PdxMeshStandardSkinned",
+        "PdxMeshAdvanced",
+        "PdxMeshAdvancedSkinned",
+        "PdxMeshSnow",
+        "PdxMeshSnowSkinned",
+        "PdxMeshTextureAtlas",
+        "PdxMeshTextureAtlasSkinned",
+        "PdxMeshColor",
+        "PdxMeshColorSkinned",
+        "PdxMeshAlphaBlend",
+        "PdxMeshAlphaBlendSkinned",
+        "PdxMeshAlphaBlendNoZWriteSkinned",
+        "PdxMeshStandard_NoFoW_NoTI",
+        "PdxMeshStandard_NoFoW_NoTISkinned",
+    ];
+
+    let meshes = match FxSource::load(stack, "pdxmesh.shader") {
+        Ok(source) => TAGS
+            .iter()
+            .filter_map(|&tag| Some((tag, Programs(&source).model_effect(tag)?)))
+            .collect(),
+        Err(FxLoadError::Missing(_)) => Vec::new(),
+        Err(error) => {
+            godot_warn!("{error}");
+            Vec::new()
+        }
+    };
+    let tree = load_fx("tree.shader", stack, |program| program.tree_effect());
+    let light = augustus_eu4::map::graphics::GraphicsDefines::read(stack).water_light_direction;
+    ModelPrograms {
+        meshes,
+        tree,
+        light,
+    }
+}
+
+type ProgressProgram = Result<Option<String>, (&'static str, String)>;
+
+struct ButtonProgram {
+    status: &'static str,
+    error: String,
+    dependencies: Vec<String>,
+    states: std::collections::BTreeMap<&'static str, String>,
+    filter: &'static str,
 }
 
 fn load_fx(
@@ -988,14 +1051,17 @@ fn load_fx(
 
 impl AugustusAssetBridge {
     fn view(&self, root: &str) -> Option<ContentView> {
-        let root = if let Some(scoped) = &self.scoped_root {
+        if let Some((scoped, id)) = &self.opening_scope {
             if !root.is_empty() && root != scoped {
                 return None;
             }
-            scoped
-        } else {
-            root
-        };
+            return self
+                .session
+                .as_ref()?
+                .bind()
+                .opening_content_view(scoped)
+                .filter(|view| view.id == *id);
+        }
         if let Some(session) = &self.session {
             let session = session.bind();
             if let Some(view) = session.content_view(root) {
@@ -1045,49 +1111,62 @@ impl AugustusAssetBridge {
     }
 }
 
-fn button_effect_output(effect: &FxSource) -> VarDictionary {
-    let (programs, rejected) = Programs(effect).button_programs();
-    let mut states = VarDictionary::new();
-    for (name, code) in programs {
-        states.set(name, code.as_str());
-    }
-    let (status, error) = if states.is_empty() && rejected.is_empty() {
-        (
-            "unsupported",
-            format!(
-                "{}：没有声明按钮状态 Up、Over、Down、Disable 或 Greyed 系列",
-                effect.path.display()
-            ),
-        )
-    } else if !rejected.is_empty() {
-        let status = if states.is_empty() {
-            "unsupported"
+impl ButtonProgram {
+    fn new(effect: &FxSource) -> Self {
+        let (states, rejected) = Programs(effect).button_programs();
+        let (status, error) = if states.is_empty() && rejected.is_empty() {
+            (
+                "unsupported",
+                format!(
+                    "{}：没有声明按钮状态 Up、Over、Down、Disable 或 Greyed 系列",
+                    effect.path.display()
+                ),
+            )
+        } else if !rejected.is_empty() {
+            let status = if states.is_empty() {
+                "unsupported"
+            } else {
+                "supported"
+            };
+            (
+                status,
+                format!(
+                    "{}：无法转译按钮状态 {}；需要已绑定的顶点入口，以及只使用 MapTexture、UV、Color 和受支持算术的片元程序",
+                    effect.path.display(),
+                    rejected.join("、")
+                ),
+            )
         } else {
-            "supported"
+            ("supported", String::new())
         };
-        (
-            status,
-            format!(
-                "{}：无法转译按钮状态 {}；需要已绑定的顶点入口，以及只使用 MapTexture、UV、Color 和受支持算术的片元程序",
-                effect.path.display(),
-                rejected.join("、")
-            ),
-        )
-    } else {
-        ("supported", String::new())
-    };
-    let dependencies = PackedStringArray::from_iter(
-        effect
+        let dependencies = effect
             .units
             .iter()
-            .map(|unit| GString::from(unit.path.to_string_lossy().replace('\\', "/").as_str())),
-    );
-    godot::builtin::vdict! {
-        "status" => status,
-        "error" => error.as_str(),
-        "dependencies" => &dependencies,
-        "states" => &states,
-        "filter" => Programs(effect).button_filter().unwrap_or_default(),
+            .map(|unit| unit.path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        Self {
+            status,
+            error,
+            dependencies,
+            states,
+            filter: Programs(effect).button_filter().unwrap_or_default(),
+        }
+    }
+
+    fn output(&self) -> VarDictionary {
+        if self.states.is_empty() && self.dependencies.is_empty() {
+            return godot::builtin::vdict! { "status" => self.status, "error" => self.error.as_str() };
+        }
+        let mut states = VarDictionary::new();
+        for (name, code) in &self.states {
+            states.set(*name, code.as_str());
+        }
+        let dependencies =
+            PackedStringArray::from_iter(self.dependencies.iter().map(GString::from));
+        godot::builtin::vdict! {
+            "status" => self.status, "error" => self.error.as_str(), "dependencies" => &dependencies,
+            "states" => &states, "filter" => self.filter,
+        }
     }
 }
 

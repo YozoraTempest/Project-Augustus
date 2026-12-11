@@ -176,7 +176,7 @@ func bind_surface() -> void:
 	if not source.is_empty():
 		var code := FX.inject_slot(INK.code, "SOURCE_MAP_NAME", "// EU4_MAP_NAME_PROGRAM", source)
 		ink_shader = FX.candidate(code, Shader.MODE_SPATIAL, "map glyph",
-			{"font_page": TYPE_OBJECT, "province_ids": TYPE_OBJECT, "clouds": TYPE_OBJECT,
+			{"font_page": FX.SAMPLER_2D, "province_ids": FX.SAMPLER_2D, "clouds": FX.SAMPLER_2D,
 			"label_camera": TYPE_VECTOR3, "fog_texture_fraction": TYPE_VECTOR2}, INK)
 	_source_shader = ink_shader != INK
 	var map_size := view.map_sprite.texture.get_size()

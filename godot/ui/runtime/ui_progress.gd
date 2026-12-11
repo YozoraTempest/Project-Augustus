@@ -33,7 +33,7 @@ static func resolve(cache: UiFontCache, sprite: String, fill: Texture2D, empty: 
 	if effect.textured and (fill == null or empty == null):
 		return {"status": "missing_texture"}
 	var shader := FX.candidate(effect.shader, Shader.MODE_CANVAS_ITEM, "progress " + sprite,
-		{"eu4_progress": TYPE_FLOAT, "eu4_fill": TYPE_OBJECT, "eu4_empty": TYPE_OBJECT,
+		{"eu4_progress": TYPE_FLOAT, "eu4_fill": FX.SAMPLER_2D, "eu4_empty": FX.SAMPLER_2D,
 		"eu4_first_color": TYPE_COLOR, "eu4_second_color": TYPE_COLOR})
 	if shader == null:
 		return {"status": "invalid", "vertical": effect.vertical}

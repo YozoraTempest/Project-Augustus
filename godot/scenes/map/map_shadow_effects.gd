@@ -48,16 +48,16 @@ func bind(scene: SubViewport, camera: Camera3D, sun: DirectionalLight3D,
 		"uniform float stock_shadow_opacity;\nuniform bool stock_shadows_ready;\n" +
 		"#define saturate(x) clamp(x, 0.0, 1.0)\n" + programs.shadow_receiver),
 		Shader.MODE_SPATIAL, "shadow receiver",
-		{"stock_shadow_mask": TYPE_OBJECT, "stock_shadow_opacity": TYPE_FLOAT, "stock_shadows_ready": TYPE_BOOL})
+		{"stock_shadow_mask": FX.SAMPLER_2D, "stock_shadow_opacity": TYPE_FLOAT, "stock_shadows_ready": TYPE_BOOL})
 	var mask_type := FX.directive(RELIEF.code, "shader_type")
 	var mask_source := ""
 	if mask_type.x >= 0:
 		mask_source = FX.inject_include(RELIEF.code.insert(mask_type.y, "\n#define STOCK_SHADOW_CAPTURE\n"),
 			programs.shadow_receiver)
 	var mask := FX.candidate(mask_source, Shader.MODE_SPATIAL, "shadow capture",
-		{"height_coast": TYPE_OBJECT, "terrain_map_size": TYPE_VECTOR2, "height_scale": TYPE_FLOAT,
-		"stock_shadow_depth": TYPE_OBJECT})
-	var blur_uniforms := {"BlurSample": TYPE_OBJECT}
+		{"height_coast": FX.SAMPLER_2D, "terrain_map_size": TYPE_VECTOR2, "height_scale": TYPE_FLOAT,
+		"stock_shadow_depth": FX.SAMPLER_2D})
+	var blur_uniforms := {"BlurSample": FX.SAMPLER_2D}
 	_h = POST.material_for(programs.ShadowBlurHorizontal, blur_uniforms, "horizontal shadow blur")
 	_v = POST.material_for(programs.ShadowBlurVertical, blur_uniforms, "vertical shadow blur")
 	if receiver == null or mask == null or _h == null or _v == null:

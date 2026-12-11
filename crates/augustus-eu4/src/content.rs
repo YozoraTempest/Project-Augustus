@@ -2,7 +2,10 @@
 
 //! EU4 content virtual filesystem and layered override rules.
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Component, Path, PathBuf},
+};
 
 use crate::{Error, assets::install::InstallValidation};
 
@@ -155,7 +158,8 @@ impl ContentStack {
     ) -> Result<Vec<PathBuf>, Error> {
         let relative = validate_virtual_path(relative.as_ref())?;
         let extension = extension.trim_start_matches('.');
-        let mut files = std::collections::BTreeSet::new();
+        let mut files = BTreeSet::new();
+        let mut seen = BTreeMap::new();
         let mut blocked = Vec::new();
         for layer in self.mounts.iter().rev() {
             if blocked
@@ -170,6 +174,7 @@ impl ContentStack {
                 extension,
                 recursive,
                 &blocked,
+                &mut seen,
                 &mut files,
             )?;
             blocked.extend(&layer.replace_paths);
@@ -226,7 +231,8 @@ fn collect_files(
     extension: &str,
     recursive: bool,
     blocked: &[&PathBuf],
-    files: &mut std::collections::BTreeSet<PathBuf>,
+    seen: &mut BTreeMap<PathBuf, bool>,
+    files: &mut BTreeSet<PathBuf>,
 ) -> Result<(), Error> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -244,16 +250,30 @@ fn collect_files(
             source,
         })?;
         let next = relative.join(entry.file_name());
-        if blocked.iter().any(|prefix| next.starts_with(prefix)) {
+        if seen.get(&next) == Some(&false) || blocked.iter().any(|prefix| next.starts_with(prefix))
+        {
             continue;
         }
         let file_type = entry.file_type().map_err(|source| Error::Read {
             path: entry.path(),
             source,
         })?;
+        // An upper directory shadows a file of the same name, but can merge
+        // descendants from lower directories. An upper file shadows both.
+        let first = !seen.contains_key(&next);
+        seen.entry(next.clone()).or_insert(file_type.is_dir());
         if file_type.is_dir() && recursive {
-            collect_files(&entry.path(), &next, extension, recursive, blocked, files)?;
-        } else if file_type.is_file()
+            collect_files(
+                &entry.path(),
+                &next,
+                extension,
+                recursive,
+                blocked,
+                seen,
+                files,
+            )?;
+        } else if first
+            && file_type.is_file()
             && entry
                 .path()
                 .extension()

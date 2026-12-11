@@ -36,8 +36,8 @@ func setup(view: ProvinceMapView) -> void:
 	var shader := FALLBACK
 	if not code.is_empty():
 		shader = FX.candidate(code, Shader.MODE_SPATIAL, "strait marks",
-			{"DiffuseTexture": TYPE_OBJECT, "strait_camera": TYPE_VECTOR3, "fog_texture_fraction": TYPE_VECTOR2,
-			"province_ids": TYPE_OBJECT, "clouds": TYPE_OBJECT}, FALLBACK)
+			{"DiffuseTexture": FX.SAMPLER_2D, "strait_camera": TYPE_VECTOR3, "fog_texture_fraction": TYPE_VECTOR2,
+			"province_ids": FX.SAMPLER_2D, "clouds": FX.SAMPLER_2D}, FALLBACK)
 	_material = ShaderMaterial.new()
 	_material.shader = shader
 	_material.set_shader_parameter("DiffuseTexture", ImageTexture.create_from_image(image))

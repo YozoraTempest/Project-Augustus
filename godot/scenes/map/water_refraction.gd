@@ -33,8 +33,8 @@ func bind(source: Camera3D, relief: MeshInstance3D, terrain: ShaderMaterial, gra
 	render_target_update_mode = UPDATE_DISABLED
 	var bed_shader := FX.candidate("shader_type spatial;\nrender_mode unshaded;\n" + graphics.underwater_color_source +
 		'#include "res://scenes/map/water_floor.gdshaderinc"\n', Shader.MODE_SPATIAL, "water floor",
-		{"height_coast": TYPE_OBJECT, "world_normal": TYPE_OBJECT, "water_color": TYPE_OBJECT,
-		"water_detail": TYPE_OBJECT, "terrain_map_size": TYPE_VECTOR2, "height_scale": TYPE_FLOAT, "water_sun": TYPE_VECTOR3})
+		{"height_coast": FX.SAMPLER_2D, "world_normal": FX.SAMPLER_2D, "water_color": FX.SAMPLER_2D,
+		"water_detail": FX.SAMPLER_2D, "terrain_map_size": TYPE_VECTOR2, "height_scale": TYPE_FLOAT, "water_sun": TYPE_VECTOR3})
 	if bed_shader == null:
 		return
 	var bed_material := ShaderMaterial.new()

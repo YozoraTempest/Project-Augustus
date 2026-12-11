@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const SAMPLER_2D := "Texture2D"
 const SENTINEL := "augustus_candidate_uniform"
 const SENTINEL_DECLARATION := "\nuniform float " + SENTINEL + ";\n"
 
@@ -8,7 +9,7 @@ const SENTINEL_DECLARATION := "\nuniform float " + SENTINEL + ";\n"
 static func uniforms(shader: Shader) -> Dictionary:
 	var types := {}
 	for entry: Dictionary in shader.get_shader_uniform_list():
-		types[entry.name] = entry.type
+		types[entry.name] = entry.hint_string if entry.type == TYPE_OBJECT else entry.type
 	return types
 
 

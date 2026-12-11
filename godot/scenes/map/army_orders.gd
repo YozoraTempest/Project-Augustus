@@ -59,7 +59,7 @@ func bind(map: ProvinceMapView) -> void:
 		if not shaders.has(program):
 			var code := FX.inject_slot(METAL.code, "SOURCE_ARROW", "// EU4_ARROW_PROGRAM", program)
 			shaders[program] = FX.candidate(code, Shader.MODE_SPATIAL, "arrow " + key,
-				{"DiffuseTexture": TYPE_OBJECT, "NormalMap": TYPE_OBJECT, "SpecularMap": TYPE_OBJECT,
+				{"DiffuseTexture": FX.SAMPLER_2D, "NormalMap": FX.SAMPLER_2D, "SpecularMap": FX.SAMPLER_2D,
 				"vLightDir": TYPE_VECTOR3, "vProgress_MoveArmy": TYPE_VECTOR4, "fOffsetX": TYPE_FLOAT})
 		if shaders[program] == null:
 			continue

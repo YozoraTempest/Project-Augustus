@@ -519,28 +519,7 @@ impl AugustusSession {
         if self.opening.is_some() || self.scenario.is_some() {
             return project_message("session.opening_busy");
         }
-        let view = self.view_for_opening(game_dir.to_string());
-        let candidate = view.clone();
-        self.preparing_map.store(false, Ordering::Relaxed);
-        let cache_dir = map_cache_dir();
-        let preparing_map = Arc::clone(&self.preparing_map);
-        match thread::Builder::new()
-            .name("eu4-opening".into())
-            .spawn(move || {
-                PreparedOpening::read(view, &cache_dir, || {
-                    preparing_map.store(true, Ordering::Relaxed)
-                })
-            }) {
-            Ok(task) => {
-                self.opening = Some(task);
-                self.candidate_view = Some(candidate);
-                GString::new()
-            }
-            Err(error) => {
-                godot_warn!("Could not start opening loader: {error}");
-                GString::from(&opening_load_error(&game_dir.to_string()))
-            }
-        }
+        self.prepare_opening(self.view_for_opening(game_dir.to_string()))
     }
 
     /// 移交本次开局或读档的地表高度与树种 Image；地表构建完即可释放 CPU 图像。
@@ -4374,6 +4353,30 @@ impl AugustusSession {
         Ok(())
     }
 
+    fn prepare_opening(&mut self, view: ContentView) -> GString {
+        let candidate = view.clone();
+        self.preparing_map.store(false, Ordering::Relaxed);
+        let cache_dir = map_cache_dir();
+        let preparing_map = Arc::clone(&self.preparing_map);
+        match thread::Builder::new()
+            .name("eu4-opening".into())
+            .spawn(move || {
+                PreparedOpening::read(view, &cache_dir, || {
+                    preparing_map.store(true, Ordering::Relaxed)
+                })
+            }) {
+            Ok(task) => {
+                self.opening = Some(task);
+                self.candidate_view = Some(candidate);
+                GString::new()
+            }
+            Err(error) => {
+                godot_warn!("Could not start opening loader: {error}");
+                GString::from(&opening_load_error(&candidate.directory))
+            }
+        }
+    }
+
     fn view_for_opening(&self, directory: String) -> ContentView {
         self.content_view
             .as_ref()
@@ -4388,6 +4391,18 @@ impl AugustusSession {
             .filter(|view| directory.is_empty() || view.directory == directory)
             .or_else(|| {
                 self.candidate_view
+                    .as_ref()
+                    .filter(|view| view.directory == directory)
+            })
+            .cloned()
+    }
+
+    pub(crate) fn opening_content_view(&self, directory: &str) -> Option<ContentView> {
+        self.candidate_view
+            .as_ref()
+            .filter(|view| view.directory == directory)
+            .or_else(|| {
+                self.content_view
                     .as_ref()
                     .filter(|view| view.directory == directory)
             })
@@ -5415,9 +5430,14 @@ pub(crate) struct ContentView {
 
 impl ContentView {
     pub(crate) fn base(directory: String) -> Self {
+        let stack = Arc::new(ContentStack::single_base(&directory));
+        Self::new(directory, stack)
+    }
+
+    fn new(directory: String, stack: Arc<ContentStack>) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
         Self {
-            stack: Arc::new(ContentStack::single_base(&directory)),
+            stack,
             directory,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         }

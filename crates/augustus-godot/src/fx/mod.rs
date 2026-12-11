@@ -17,6 +17,7 @@ use augustus_eu4::interface::fx::FxSource;
 
 pub(crate) use button::translate_expression;
 pub(crate) use map_ink::{MapArrow, map_arrows};
+pub(crate) use model::ModelEffect;
 pub(crate) use war_fog::war_fog_source;
 
 pub(crate) struct Programs<'a>(pub &'a FxSource);

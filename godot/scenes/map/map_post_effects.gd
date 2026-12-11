@@ -33,11 +33,11 @@ func bind(scene: SubViewport, programs: Dictionary, enabled: bool, bloom_enabled
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	for stage: String in programs:
 		if stage in ["downsample", "bloom", "Restore", "RestoreBloom"]:
-			var required := {"MainScene": TYPE_OBJECT}
+			var required := {"MainScene": FX.SAMPLER_2D}
 			if stage == "bloom":
-				required = {"Specular": TYPE_OBJECT}
+				required = {"Specular": FX.SAMPLER_2D}
 			elif stage == "RestoreBloom":
-				required["RestoreBloom"] = TYPE_OBJECT
+				required["RestoreBloom"] = FX.SAMPLER_2D
 			var effect := material_for(programs[stage], required, stage)
 			if effect != null:
 				_passes[stage] = effect
@@ -117,7 +117,7 @@ func set_effects(enabled: bool, bloom_enabled: bool) -> void:
 
 func _create_extensions() -> void:
 	for program: Dictionary in _extension_programs:
-		var effect := material_for(program.code, {program.sampler: TYPE_OBJECT}, str(program.source))
+		var effect := material_for(program.code, {program.sampler: FX.SAMPLER_2D}, str(program.source))
 		if effect == null:
 			continue
 		var target := target_for(self, "MapPostPass%d" % _extensions.size(), effect)
