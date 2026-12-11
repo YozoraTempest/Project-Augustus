@@ -66,7 +66,10 @@ impl SoldierAssets {
                 {
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    godot_warn!("Could not resolve DLC archive {}: {error}", path.display());
+                    continue;
+                }
             };
             let file = source.source_path;
             let mut archive = ZipReader::new_gd();

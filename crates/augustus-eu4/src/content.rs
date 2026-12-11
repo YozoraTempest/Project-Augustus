@@ -4,6 +4,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
     path::{Component, Path, PathBuf},
 };
 
@@ -136,7 +137,7 @@ impl ContentStack {
                 !layer
                     .replace_paths
                     .iter()
-                    .any(|prefix| relative.starts_with(prefix))
+                    .any(|prefix| content_suffix(relative.as_ref(), prefix).is_some())
             });
             if candidates.is_empty() {
                 break;
@@ -164,7 +165,7 @@ impl ContentStack {
         for layer in self.mounts.iter().rev() {
             if blocked
                 .iter()
-                .any(|prefix: &&PathBuf| relative.starts_with(prefix))
+                .any(|prefix: &&PathBuf| content_suffix(relative.as_ref(), prefix).is_some())
             {
                 break;
             }
@@ -189,6 +190,35 @@ impl ContentStack {
     pub fn validate_module_root(root: &Path) -> Result<InstallValidation, Error> {
         Ok(crate::assets::install::validate_eu4_install(root))
     }
+}
+
+fn component_key(component: &OsStr) -> OsString {
+    if cfg!(windows) {
+        if let Some(text) = component.to_str() {
+            return text.to_lowercase().into();
+        }
+        let mut component = component.to_os_string();
+        component.make_ascii_lowercase();
+        return component;
+    }
+    component.to_os_string()
+}
+
+/// Strip a path prefix using content path identity, preserving the suffix spelling.
+pub fn content_suffix<'a>(path: &'a Path, prefix: &Path) -> Option<&'a Path> {
+    if !cfg!(windows) {
+        return path.strip_prefix(prefix).ok();
+    }
+    let mut parts = path.components();
+    for expected in prefix.components() {
+        let actual = parts.next()?;
+        if actual != expected
+            && component_key(actual.as_os_str()) != component_key(expected.as_os_str())
+        {
+            return None;
+        }
+    }
+    Some(parts.as_path())
 }
 
 fn validate_virtual_path(path: &Path) -> Result<PathBuf, Error> {
@@ -250,7 +280,14 @@ fn collect_files(
             source,
         })?;
         let next = relative.join(entry.file_name());
-        if seen.get(&next) == Some(&false) || blocked.iter().any(|prefix| next.starts_with(prefix))
+        let key: PathBuf = next
+            .components()
+            .map(|part| component_key(part.as_os_str()))
+            .collect();
+        if seen.get(&key) == Some(&false)
+            || blocked
+                .iter()
+                .any(|prefix| content_suffix(&next, prefix).is_some())
         {
             continue;
         }
@@ -260,8 +297,8 @@ fn collect_files(
         })?;
         // An upper directory shadows a file of the same name, but can merge
         // descendants from lower directories. An upper file shadows both.
-        let first = !seen.contains_key(&next);
-        seen.entry(next.clone()).or_insert(file_type.is_dir());
+        let first = !seen.contains_key(&key);
+        seen.entry(key).or_insert(file_type.is_dir());
         if file_type.is_dir() && recursive {
             collect_files(
                 &entry.path(),

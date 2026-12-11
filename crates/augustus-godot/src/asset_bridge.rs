@@ -1111,40 +1111,22 @@ impl AugustusAssetBridge {
     }
 }
 
-fn physical_suffix(path: &Path, root: &Path) -> Option<PathBuf> {
-    let mut path = path.components();
-    for expected in root.components() {
-        let actual = path.next()?;
-        if actual != expected
-            && !(cfg!(windows)
-                && actual.as_os_str().to_string_lossy().to_lowercase()
-                    == expected.as_os_str().to_string_lossy().to_lowercase())
-        {
-            return None;
-        }
-    }
-    Some(path.collect())
-}
-
 fn mounted_relative(path: &Path, root: &Path) -> Option<PathBuf> {
+    use augustus_eu4::content::content_suffix;
     let absolute_root = std::path::absolute(root).ok()?;
     let absolute_path = std::path::absolute(path).ok()?;
-    if let Some(relative) = physical_suffix(&absolute_path, &absolute_root) {
-        return Some(relative);
+    if let Some(relative) = content_suffix(&absolute_path, &absolute_root) {
+        return Some(relative.to_path_buf());
     }
 
     // Resolve aliases of the mount directory, retaining the original virtual
     // suffix even if the leaf is missing or is itself a symlink.
     let canonical_root = absolute_root.canonicalize().ok()?;
     for ancestor in absolute_path.ancestors().skip(1) {
-        if ancestor.canonicalize().is_ok_and(|directory| {
-            physical_suffix(&directory, &canonical_root)
-                .is_some_and(|suffix| suffix.as_os_str().is_empty())
-        }) {
-            return absolute_path
-                .strip_prefix(ancestor)
-                .ok()
-                .map(Path::to_path_buf);
+        if let Ok(directory) = ancestor.canonicalize()
+            && let Some(relative) = content_suffix(&directory, &canonical_root)
+        {
+            return Some(relative.join(absolute_path.strip_prefix(ancestor).ok()?));
         }
     }
     None

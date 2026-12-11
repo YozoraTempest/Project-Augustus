@@ -666,6 +666,39 @@ SHADER_TEXT_COMMENT = re.compile(r'"(?:\\.|[^"\\])*"|(?<!:)//[^\n]*|/\*.*?\*/', 
 STRING_ESCAPE = re.compile(r'\\(?:x[0-9a-fA-F]{2}|u\{[\da-fA-F_]+\}|\n[ \t\r\n]*|.)', re.S)
 
 
+CONCAT_OPEN = re.compile(r"\bconcat\s*!\s*([([{])")
+CONCAT_TOKEN = re.compile(r"\s*(\bconcat\s*!\s*[([{]|\S)")
+CONCAT_CLOSE = {"(": ")", "[": "]", "{": "}"}
+
+
+def concat_literals(source: str, start: int, closing: str, strings: dict):
+    """Read comma-separated string literals or nested concat! calls."""
+    positions = []
+    need_value = True
+    while token := CONCAT_TOKEN.match(source, start):
+        start = token.end()
+        value = token[1]
+        if value == closing:
+            return start, positions
+        if not need_value:
+            if value != ",":
+                return None
+            need_value = True
+        elif value == "@" and token.start(1) in strings:
+            positions.append(token.start(1))
+            need_value = False
+        elif CONCAT_OPEN.fullmatch(value):
+            nested = concat_literals(source, start, CONCAT_CLOSE[value[-1]], strings)
+            if nested is None:
+                return None
+            start, args = nested
+            positions.extend(args)
+            need_value = False
+        else:
+            return None
+    return None
+
+
 def rust_shader_regions(text: str):
     """Yield source code and individual string contents, preserving diagnostic offsets."""
     start = end = 0
@@ -726,9 +759,10 @@ def rust_shader_regions(text: str):
         code.append(masked)
     code.append(text[end:])
     source = "".join(code)
-    for invocation in re.finditer(r"\bconcat\s*!\s*\(\s*(@(?:\s*,\s*@)*\s*,?)\s*\)", source):
-        positions = [invocation.start(1) + token.start() for token in re.finditer("@", invocation[1])]
-        if all(pos in strings for pos in positions):
+    for invocation in CONCAT_OPEN.finditer(source):
+        concat = concat_literals(source, invocation.end(), CONCAT_CLOSE[invocation[1]], strings)
+        if concat is not None:
+            _, positions = concat
             args = [strings.pop(pos) for pos in positions]
             yield "".join(value for value, _ in args), [offset for _, offsets in args for offset in offsets]
     yield from strings.values()
