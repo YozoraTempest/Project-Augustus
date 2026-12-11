@@ -7,7 +7,7 @@ const WINDOW_MODES := [Window.MODE_WINDOWED, Window.MODE_FULLSCREEN]
 const CURRENT_SCREEN := Vector2i(-1, -1)
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const VIDEO_ROWS := [
-	["SM_GUI_SCALE", "GUI Scale (TEST)"], ["VSYNC", "Vertical sync"], ["SM_TREES", "Trees"],
+	["SM_GUI_SCALE", "GUI Scale (TEST)"], ["VSYNC", "AUG_VSYNC"], ["SM_TREES", "Trees"],
 	["SM_SHADOWS", "Shadows"], ["SM_REFLECTIONS", "Reflections"], ["SM_PARTICLES", "Particles"],
 ]
 
@@ -404,7 +404,7 @@ func _build_local() -> void:
 	card.add_theme_stylebox_override("panel", style)
 	_label(card, _loc("SM_SETTINGS", "Settings"), Rect2(20, 14, 480, 30))
 	for row in [[_loc("SM_DISPLAY_MODE", "Display Mode"), 62], [_loc("SM_RESOLUTION", "Resolution"), 109],
-			["Vertical sync", 156], [_loc("SM_GUI_SCALE", "GUI Scale (TEST)"), 199],
+			[_loc("VSYNC", "AUG_VSYNC"), 156], [_loc("SM_GUI_SCALE", "GUI Scale (TEST)"), 199],
 			[_loc("SM_MASTER_VOLUME", "Master Volume"), 243], [_loc("SM_EFFECT_VOLUME", "Effect Volume"), 284],
 			[_loc("SM_MUSIC_VOLUME", "Music Volume"), 325]]:
 		_label(card, row[0], Rect2(30, row[1], 168, 30)).horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -481,7 +481,7 @@ func _refresh_video() -> void:
 	var resolution := _resolutions[_resolution_index]
 	match resolution:
 		Vector2i.ZERO: _value(_resolution_value, "%s (%d x %d)" % [_loc("DEFAULT", "Default"), AppSettings.GAME_SIZE.x, AppSettings.GAME_SIZE.y])
-		CURRENT_SCREEN: _value(_resolution_value, "Current screen")
+		CURRENT_SCREEN: _value(_resolution_value, tr("AUG_CURRENT_SCREEN"))
 		_: _value(_resolution_value, "%d x %d" % [resolution.x, resolution.y])
 
 
@@ -508,7 +508,7 @@ func _loc(key: String, fallback: String) -> String:
 		var value := str(GameSession.assets.localise_eu4(key))
 		if not value.is_empty() and value != key:
 			return value
-	return fallback
+	return tr(fallback)
 
 
 func _apply() -> void:
@@ -523,9 +523,10 @@ func _apply() -> void:
 		_draft_gui_scale, _draft_reflections if _reflections_value != null else null)
 	if error == OK:
 		queue_free()
-	elif _gui != null:
+		return
+	var message := _loc("SM_WP", "AUG_SETTINGS_WRITE_FAILURE") + "\n" + error_string(error)
+	if _gui != null:
 		var title := _loc("SM_SETTINGS", "Settings")
-		var message := _loc("SM_WP", "Could not save settings.") + "\n" + error_string(error)
 		if STOCK_DIALOG.open(self, title, message) == null:
 			var dialog := AcceptDialog.new()
 			dialog.process_mode = Node.PROCESS_MODE_ALWAYS
@@ -536,4 +537,4 @@ func _apply() -> void:
 			dialog.canceled.connect(dialog.queue_free)
 			dialog.popup_centered()
 	else:
-		_error.text = "Could not save settings: " + error_string(error)
+		_error.text = message

@@ -354,6 +354,12 @@ pub(crate) struct WarState {
     /// 旧档没有停战字段时视为没有停战。
     #[serde(default)]
     pub(crate) truces: Shared<Vec<Truce>>,
+    #[serde(default = "default_peace_cap")]
+    pub(crate) peace_cap_milli: i64,
+}
+
+fn default_peace_cap() -> i64 {
+    crate::peace::MAX_WARSCORE_MILLI
 }
 
 fn first_war_id() -> u32 {
@@ -367,6 +373,7 @@ impl Default for WarState {
             by_country: Shared::default(),
             next_id: first_war_id(),
             truces: Shared::default(),
+            peace_cap_milli: default_peace_cap(),
         }
     }
 }

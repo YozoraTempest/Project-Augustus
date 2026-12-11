@@ -161,8 +161,9 @@ static func present_loan(view: UiView, row: Control, loan: Dictionary) -> void:
 	view.set_text_in_any(row, ["loan_expire", "due_date"], _template("CV_ECONOMY_LOAN_EXPIRE", "$DATE$", loan.due_on))
 	var pay := view.get_control_in_any(row, ["pay_button", "repay"])
 	if pay != null:
-		pay.tooltip_text = GameSession.assets.localisation_source("CV_ECONOMY_LOAN_REPAY_DESC") if loan.can_repay else \
+		var tooltip := GameSession.assets.localisation_source("CV_ECONOMY_LOAN_REPAY_DESC") if loan.can_repay else \
 			_template("CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", "$VAL|2Y$", "§Y%.2f§!" % float(loan.principal))
+		GameSession.ui_tooltip_manager.set_text_tooltip(pay, tooltip, "")
 
 
 static func _mount_slider(view: UiView, row: Control, item: Dictionary) -> void:

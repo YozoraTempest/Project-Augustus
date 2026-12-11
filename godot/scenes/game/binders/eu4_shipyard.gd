@@ -5,7 +5,7 @@ signal close_requested
 
 const KINDS := ["light", "heavy", "galley", "transport"]
 const FRAMES := [5, 4, 6, 7]
-const CAPTIONS := ["轻型舰", "重型舰", "桨帆舰", "运输舰"]
+const TYPE_KEYS := ["LIGHT_SHIP", "HEAVY_SHIP", "GALLEY", "TRANSPORT"]
 const OFFER_MARKERS := ["build_unit", "build_unit_offset"]
 
 var _ui: UiRuntime
@@ -26,7 +26,7 @@ func setup(directory: String, host: Control) -> void:
 		add_child(panel)
 		panel.add_child(_fallback)
 		var back := Button.new()
-		back.text = "返回"
+		back.text = GameText.label("PW_BACK")
 		back.pressed.connect(close_requested.emit)
 		_fallback.add_child(back)
 		for kind: String in KINDS:
@@ -99,13 +99,14 @@ func _refresh() -> void:
 	for index in mini(offers.size(), _rows.size()):
 		var offer: Dictionary = offers[index]
 		var row := _rows[index]
-		var name: String = offer.get("name", CAPTIONS[index])
+		var category := GameText.label(TYPE_KEYS[index])
+		var name: String = offer.get("name", category)
 		var price: String = str(offer.get("cost", "—")) + "¤"
 		var crew: String = str(offer.get("sailors", "—"))
-		var time := "%s 日" % offer.get("days", "—")
-		var text := "%s · %s · %s 水手" % [CAPTIONS[index], price, crew]
+		var time := GameText.label("DURATION_DAYS").replace("$NUM$", str(offer.get("days", "—")))
+		var text := tr("AUG_SHIPYARD_OFFER").format({"type": category, "cost": price, "crew": crew, "sailors": GameText.label("sailors")})
 		var reason: String = offer.get("reason", "")
-		var tip := text + "\n" + (reason if not reason.is_empty() else "完工 " + str(offer.get("ready", "")))
+		var tip := text + "\n" + (reason if not reason.is_empty() else GameText.label("FINISHED_ON").replace("$DATE$", str(offer.get("ready", ""))))
 		var button: BaseButton = row if _ui == null else _ui.find_named("build_unit_banner", row)
 		if button != null:
 			button.disabled = not reason.is_empty()
@@ -119,12 +120,12 @@ func _refresh() -> void:
 			_ui.view.set_text_in_any(row, ["speed_value"], str(offer.get("speed", "")))
 		else:
 			button.text = text
-	var summary := "水手 %d / %d" % [info.get("available", 0), info.get("capacity", 0)]
+	var summary := "%s %d / %d" % [GameText.label("sailors"), info.get("available", 0), info.get("capacity", 0)]
 	if not _failure.is_empty(): summary = _failure
 	var orders: Array = info.get("queue", [])
 	if _ui != null:
 		_ui.view.set_text("force_limit", summary)
-		_ui.view.set_text("label_buildq", "造舰队列 (%d)" % orders.size())
+		_ui.view.set_text("label_buildq", GameText.label("QUEUE_SIZE").replace("$SIZE$", str(orders.size())))
 	else:
 		_status.text = summary
 	if _ui != null:

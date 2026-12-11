@@ -20,7 +20,7 @@ use augustus_eu4::world::OpeningWorld;
 
 use super::{DebugResult, Reply, SessionEvents, retain_frontend_event};
 use crate::{
-    error_text::{CommandSubject, player_command},
+    error_text::{CommandSubject, player_command, project, render},
     save::SaveFile,
 };
 
@@ -139,7 +139,11 @@ impl State {
         events: bool,
     ) -> CommandResult {
         if ViewSeat(Some(1)).country(self.host.seats()) != Some(player) {
-            return Err(("session.not_started", "当前没有该玩家国家".into()));
+            return Err((
+                "session.not_started",
+                render(&self.world, "FE_NO_COUNTRY_SELECTED", &[])
+                    .unwrap_or_else(|| project("unknown_country", &[])),
+            ));
         }
         let subject = CommandSubject::from_command(&self.world, &command);
         let sequence = self.host.sequence(1).unwrap() + 1;
@@ -153,7 +157,13 @@ impl State {
                     command,
                 },
             )
-            .map_err(|error| ("session.command_rejected", error.to_string()))?;
+            .map_err(|error| {
+                eprintln!("Rejected local simulation order: {error}");
+                (
+                    "session.command_rejected",
+                    project("session.command_rejected", &[]),
+                )
+            })?;
         let (_, mut outcome) = self
             .host
             .seal_local(

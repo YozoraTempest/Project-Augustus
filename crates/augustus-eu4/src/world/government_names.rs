@@ -3,18 +3,26 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::{io::ErrorKind, path::PathBuf};
 
-use augustus_core::Country;
+use augustus_core::{Country, Faith};
 
 use super::{history::CountryHistory, ideas};
 use crate::{Error, content::ContentRoot, script};
 
-/// Assign the first matching historical government title for the opening rank.
+#[derive(Clone, Debug)]
+pub(super) struct Names {
+    pub rank: String,
+    pub ruler_male: Option<String>,
+    pub ruler_female: Option<String>,
+}
+
+/// 按开局政府、改革和等级匹配命名声明，返回各国政体和男女君主的本地化键。
 pub(super) fn load(
     content: &ContentRoot,
     countries: &BTreeMap<String, Country>,
     history: &CountryHistory,
     cultures: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>, Error> {
+    faiths: &BTreeMap<String, Faith>,
+) -> Result<BTreeMap<String, Names>, Error> {
     let mut fixed = BTreeMap::new();
     for path in optional_files(content, "common/government_reforms")? {
         let file = content.read(path)?;
@@ -42,23 +50,27 @@ pub(super) fn load(
             let Ok(fields) = value.read_object() else {
                 continue;
             };
-            let mut names = BTreeMap::new();
+            let (mut ranks, mut male, mut female) =
+                (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
             for (name, _, value) in fields.fields() {
-                if name.read_str() != "rank" {
-                    continue;
-                }
+                let keys = match name.read_str().as_ref() {
+                    "rank" => &mut ranks,
+                    "ruler_male" => &mut male,
+                    "ruler_female" => &mut female,
+                    _ => continue,
+                };
                 if let Ok(ranks) = value.read_object() {
                     for (rank, _, title) in ranks.fields() {
                         if let Ok(rank) = rank.read_str().parse::<u8>()
                             && let Ok(title) = title.read_string()
                         {
-                            names.insert(rank, title);
+                            keys.insert(rank, title);
                         }
                     }
                 }
             }
-            if !names.is_empty() {
-                rules.push((names, ideas::trigger_of(&file, &fields)?));
+            if !ranks.is_empty() {
+                rules.push(((ranks, male, female), ideas::trigger_of(&file, &fields)?));
             }
         }
     }
@@ -85,6 +97,11 @@ pub(super) fn load(
             tag,
             culture: nation.primary_culture.as_deref(),
             religion: nation.religion.as_deref(),
+            religion_group: nation
+                .religion
+                .as_ref()
+                .and_then(|faith| faiths.get(faith))
+                .map(|faith| faith.group.as_str()),
             culture_group: nation
                 .primary_culture
                 .as_ref()
@@ -99,12 +116,20 @@ pub(super) fn load(
                 .and_then(|group| group.technology_group.as_deref()),
             flags: history.flags.get(tag).unwrap_or(&empty_flags),
         };
-        if let Some(title) = rules.iter().find_map(|(names, condition)| {
-            (ideas::matches_trigger(condition, &subject) == Some(true))
-                .then(|| names.get(&rank))
-                .flatten()
+        if let Some(names) = rules.iter().find_map(|((ranks, male, female), condition)| {
+            if ideas::matches_trigger(condition, &subject) != Some(true) {
+                return None;
+            }
+            let rank_name = ranks.get(&rank)?;
+            // 原版未定义当前等级的称谓时，使用同一条声明的一级男性称谓。
+            let fallback = male.get(&1);
+            Some(Names {
+                rank: rank_name.clone(),
+                ruler_male: male.get(&rank).or(fallback).cloned(),
+                ruler_female: female.get(&rank).or(fallback).cloned(),
+            })
         }) {
-            titles.insert(tag.clone(), title.clone());
+            titles.insert(tag.clone(), names);
         }
     }
     Ok(titles)

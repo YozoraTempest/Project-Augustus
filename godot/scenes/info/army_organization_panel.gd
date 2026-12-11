@@ -17,6 +17,8 @@ var _checked: Dictionary = {}
 
 
 func _ready() -> void:
+	($Title as Label).text = GameText.label("REORGANIZE_UNITS")
+	merge_button.text = GameText.label("MERGE_UNITS")
 	merge_button.pressed.connect(_merge_selected)
 	split_button.pressed.connect(_split_selected)
 	hide()
@@ -49,8 +51,8 @@ func show_info(info: Dictionary) -> void:
 		var checkbox := CheckBox.new()
 		var units := PackedStringArray()
 		for unit: Dictionary in candidate.composition:
-			units.append("%s %d 团 · %d 人" % [unit.kind, unit.regiment_count, unit.strength])
-		checkbox.text = "第 %d 军队 · %s" % [id, " · ".join(units)]
+			units.append(tr("AUG_REGIMENT_SUMMARY").format({"type": GameText.label("LEDGER_" + str(unit.kind_id).to_upper()), "regiments": unit.regiment_count, "men": unit.strength}))
+		checkbox.text = "%s · %s" % [candidate.name, " · ".join(units)]
 		checkbox.tooltip_text = candidate.name
 		checkbox.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		checkbox.set_pressed_no_signal(_checked.has(id))
@@ -90,5 +92,5 @@ func _split_selected() -> void:
 
 
 func show_error(message: String) -> void:
-	feedback.text = "编组失败：" + message
+	feedback.text = message
 	feedback.show()

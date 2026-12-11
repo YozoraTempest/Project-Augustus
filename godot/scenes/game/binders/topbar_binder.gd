@@ -165,7 +165,9 @@ func _update_missionaries(value: Variant) -> void:
 	var capacity: Variant = value.get("missionary_capacity")
 	var deployed := int(value.get("missionary_used", 0)) if capacity != null else 0
 	var unity: Variant = value.get("religious_unity_permille")
-	var tip := "" if capacity == null else "传教士 %d / %d 可用 · 宗教统一度 %.1f%%" % [int(capacity) - deployed, int(capacity), float(unity) / 10.0]
+	var tip := "" if capacity == null else tr("AUG_MISSIONARIES_AVAILABLE").format({
+		"missionaries": GameText.label("NUMBER_OF_MISSIONARIES"), "free": int(capacity) - deployed,
+		"total": int(capacity), "unity": GameText.label("religious_unity"), "percent": "%.1f%%" % (float(unity) / 10.0)})
 	for name in ["text_missionaries", "missionaries", "icon_missionary"]:
 		var control := view.get_control(name)
 		if control == null: continue
@@ -178,7 +180,7 @@ func _update_missionaries(value: Variant) -> void:
 
 func _update_sailor_tip(value: Variant) -> void:
 	if not value is Dictionary: return
-	var tip := "水手 %d / %d" % [value.get("sailors", 0), value.get("sailor_capacity", 0)]
+	var tip := "%s: %d / %d" % [GameText.label("sailors"), value.get("sailors", 0), value.get("sailor_capacity", 0)]
 	for name in ["text_sailors", "icon_sailors", "sailors"]:
 		var item := view.get_control(name)
 		if item != null:

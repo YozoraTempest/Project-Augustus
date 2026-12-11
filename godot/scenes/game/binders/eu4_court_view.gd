@@ -7,6 +7,7 @@ signal diplomacy_visibility_changed(shown: bool)
 const COURT := "interface/countrycourtview.gui"
 const COUNTRY := "interface/countryview.gui"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
+const EconomyView := preload("res://scenes/game/binders/economy_view_binder.gd")
 const TechnologyView := preload("res://scenes/game/binders/eu4_technology_view.gd")
 const IdeasView := preload("res://scenes/game/binders/eu4_ideas_view.gd")
 const MilitaryView := preload("res://scenes/game/binders/eu4_military_view.gd")
@@ -129,7 +130,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	_view.bind_button("close_button", close_requested.emit)
 	if staged:
 		await get_tree().process_frame
-	var economy := EconomyViewBinder.new()
+	var economy := EconomyView.new()
 	_install_page("economy", economy, directory)
 	if _view.has_control("tab_trade"):
 		_install_page("trade", TradeView.new(), directory)

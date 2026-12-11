@@ -360,16 +360,19 @@ func _show_conversion(politics: Dictionary, owned: bool, free_progress: bool) ->
 	var active: bool = politics.get("conversion_progress") != null
 	var status := ""
 	if politics.get("tolerance") != null:
-		status = "宗教容忍度 %+d" % int(politics.tolerance)
+		status = "%s: %+d" % [GameText.label("TOLERANCE"), int(politics.tolerance)]
 	if politics.get("conversion_target") != null:
 		var faith := _loc(str(politics.conversion_target))
-		var progress := ("传教 %.1f%% · " % (float(politics.conversion_progress) / 10.0)) if active else "开始传教 · "
+		var progress := GameText.label("CONFIRMMISSIONTITLE")
+		if active:
+			progress = GameText.label("MISSIONARY_PROGRESS").replace("$VAL|Y1%$", "%.1f%%" % (float(politics.conversion_progress) / 10.0))
 		if politics.get("conversion_paused", false):
-			progress += "占领中，已暂停 · "
-		var cost := " · 费用 %.3f" % float(politics.conversion_price)
-		status += "\n%s%s · 剩余 %d 天%s" % [progress, faith, politics.conversion_days, cost]
+			progress += " · " + tr("AUG_CONVERSION_PAUSED")
+		var duration := GameText.label("DURATION_DAYS").replace("$NUM$", str(politics.conversion_days))
+		var cost := "%s: %.3f" % [GameText.label("HEADER_COST"), float(politics.conversion_price)]
+		status += "\n%s · %s · %s · %s" % [progress, faith, duration, cost]
 		if politics.get("can_cancel_conversion", false):
-			status += "\n点击召回传教士，退还尚未使用的费用"
+			status += "\n" + tr("AUG_RECALL_REFUND")
 	elif owned and politics.get("conversion_error") != null:
 		status += "\n" + str(politics.conversion_error)
 	var button := view.get_control_any(["religion_button", "conversion_button"]) as BaseButton
@@ -379,7 +382,7 @@ func _show_conversion(politics: Dictionary, owned: bool, free_progress: bool) ->
 		button.tooltip_text = status
 		if view.has_control("conversion_button"):
 			button.visible = owned
-			button.text = "召回传教士" if active else "开始传教"
+			button.text = GameText.label("CANCEL_MISSIONARY" if active else "CONFIRMMISSIONTITLE")
 	if view.has_control("conversion_status"):
 		view.set_text("conversion_status", status.strip_edges())
 	if uses_eu4_window() and free_progress and active and _original.province_id() == _province_id:
@@ -396,21 +399,22 @@ func _show_culture_conversion(politics: Dictionary, owned: bool, free_progress: 
 	button.mouse_filter = Control.MOUSE_FILTER_STOP
 	var lines: PackedStringArray = []
 	if politics.get("culture_status") != null:
-		lines.append("%s · 地方税收 %+.0f%%" % [politics.culture_status, float(politics.culture_tax_permille) / 10.0])
+		lines.append("%s · %s: %+.0f%%" % [politics.culture_status, GameText.label("LOCAL_TAX_MODIFIER"), float(politics.culture_tax_permille) / 10.0])
 	if politics.get("culture_conversion_target") != null:
-		lines.append("%s · %d DIP · 剩余 %d 天" % [_loc(str(politics.culture_conversion_target)), politics.culture_conversion_cost, politics.culture_conversion_days])
+		var duration := GameText.label("DURATION_DAYS").replace("$NUM$", str(politics.culture_conversion_days))
+		lines.append("%s · %d %s · %s" % [_loc(str(politics.culture_conversion_target)), politics.culture_conversion_cost, GameText.label("DIP_POWER"), duration])
 		if active:
-			lines.append("进度 %.1f%%" % (float(politics.culture_conversion_progress) / 10.0))
+			lines.append("%.1f%%" % (float(politics.culture_conversion_progress) / 10.0))
 		if politics.get("culture_conversion_paused", false):
-			lines.append("占领中，已暂停")
+			lines.append(tr("AUG_CONVERSION_PAUSED"))
 		if cancel:
-			lines.append("点击取消，退还剩余工作对应的外交点")
+			lines.append(tr("AUG_CULTURE_REFUND"))
 	elif politics.get("culture_conversion_error") != null:
 		lines.append(str(politics.culture_conversion_error))
 	button.tooltip_text = "\n".join(lines)
 	if view.has_control("culture_conversion_button"):
 		button.visible = owned
-		button.text = "取消转文化" if active else "开始转文化"
+		button.text = GameText.label("CANCEL_CULTURE_CONVERT" if active else "CHANGE_CULTURE")
 	if uses_eu4_window() and free_progress and active and politics.get("conversion_progress") == null and _original.province_id() == _province_id:
 		_original.show_conversion_progress(float(politics.culture_conversion_progress), button.tooltip_text)
 
@@ -461,7 +465,7 @@ func _open_fallback() -> void:
 			UiSpec.button("start_coring", {"text": _loc("CV_BUILD_CORE")}), UiSpec.button("cancel_coring", {"text": _loc("CANCEL_CORE_PROGRESS")}),
 			UiSpec.button("raise_autonomy", {"text": _loc("can_increase_autonomy")}), UiSpec.button("lower_autonomy", {"text": _loc("can_decrease_autonomy")}),
 			UiSpec.button("toggle_fort_mothball"),
-		]), UiSpec.button("fallback_shipyard", {"text": "建造舰船"}),
+		]), UiSpec.button("fallback_shipyard", {"text": GameText.label("PW_BUILDSHIPS")}),
 		UiSpec.button("fallback_history", {"text": Chronicle.caption()}), UiSpec.text("province_command_error"),
 	])
 	runtime.open_spec(UiSpec.document("m1.province", [panel]))

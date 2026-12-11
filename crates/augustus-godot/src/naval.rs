@@ -35,7 +35,10 @@ pub(crate) fn shipyard(
         match state.quote_ship(player, port, kind, date) {
             Ok(quote) => row.set("ready", quote.task.completes_on.to_string().as_str()),
             Err(error) => {
-                row.set("reason", crate::error_text::naval(&error).as_str());
+                row.set(
+                    "reason",
+                    crate::error_text::naval(world, player, Some(port), &error).as_str(),
+                );
                 row.set("code", error.error_code());
             }
         }
@@ -168,7 +171,10 @@ pub(crate) fn embark_offer(world: &OpeningWorld, player: &str, army: u32) -> Var
             }
         }
     }
-    offer.set("reason", crate::error_text::naval(&reason).as_str());
+    offer.set(
+        "reason",
+        crate::error_text::naval(world, player, None, &reason).as_str(),
+    );
     offer
 }
 
@@ -199,4 +205,51 @@ pub(crate) fn strait_blockades(world: &OpeningWorld, player: &str) -> Array<VarD
         }
     }
     rows
+}
+
+pub(crate) fn strait_geometry(world: &OpeningWorld) -> Array<VarDictionary> {
+    let mut rows = Array::new();
+    for (a, b, _) in world.state().straits() {
+        if let Some([from, to]) = world.map().strait_endpoints(a, b) {
+            let point = |[x, y]: [u32; 2]| Vector2::new(x as f32 + 0.5, y as f32 + 0.5);
+            let mut row = VarDictionary::new();
+            row.set("banks", Vector2i::new(a as i32, b as i32));
+            row.set("from", point(from));
+            row.set("to", point(to));
+            rows.push(&row);
+        }
+    }
+    rows
+}
+
+pub(crate) fn strait_styles(world: &OpeningWorld, player: &str) -> VarDictionary {
+    let state = world.state();
+    let diplomacy = state.diplomacy();
+    let sight = state.player_visibility();
+    let mut styles = VarDictionary::new();
+    for (a, b, sea) in state.straits() {
+        let visible = [a, b, sea]
+            .into_iter()
+            .any(|id| sight.get(id as usize) == Some(&2));
+        let blocked = visible && state.strait_blockaded(player, a, b);
+        let protected = [a, b].into_iter().all(|id| {
+            state
+                .province(id)
+                .and_then(|p| p.controller.as_deref())
+                .is_some_and(|tag| {
+                    tag == player
+                        || (!state.at_war(player, tag)
+                            && (diplomacy.allied(player, tag)
+                                || diplomacy.subject_pair(player, tag)))
+                        || state
+                            .wars_of(player)
+                            .any(|war| war.side_of(tag) == war.side_of(player))
+                })
+        });
+        styles.set(
+            Vector2i::new(a as i32, b as i32),
+            i64::from(blocked) | (i64::from(protected) << 1),
+        );
+    }
+    styles
 }

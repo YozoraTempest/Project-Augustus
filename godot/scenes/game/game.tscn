@@ -139,15 +139,11 @@ script = ExtResource("20_pause")
 
 [node name="SaveError" type="AcceptDialog" parent="."]
 process_mode = 3
-title = "保存失败"
 
 [node name="DisbandArmyDialog" type="ConfirmationDialog" parent="."]
 process_mode = 3
-title = "解散军队"
 exclusive = true
-ok_button_text = "解散军队"
 dialog_hide_on_ok = false
-cancel_button_text = "取消"
 script = ExtResource("8_disband")
 
 [node name="DeclareWarDialog" type="Control" parent="."]
@@ -165,7 +161,6 @@ mouse_filter = 2
 script = ExtResource("22_war_overview")
 
 [node name="PeaceDialog" type="Control" parent="."]
-process_mode = 3
 visible = false
 layout_mode = 1
 anchor_right = 1.0

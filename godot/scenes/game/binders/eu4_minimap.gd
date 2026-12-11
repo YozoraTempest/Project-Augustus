@@ -226,7 +226,8 @@ func _disable(slot: String, title := "") -> void:
 func _mark_unavailable(button: Button, title := "") -> void:
 	button.disabled = true
 	button.material = GameSession.ui_feedback.disabled_material()
-	button.tooltip_text = (button.tooltip_text if title.is_empty() else title) + "（尚未接入）"
+	var caption := button.tooltip_text if title.is_empty() else title
+	button.tooltip_text = "\n".join(PackedStringArray([caption, GameText.label("SOCIAL_STATUS_UNAVAILABLE")])).strip_edges()
 
 
 func _add_category_templates(templates: Dictionary) -> void:

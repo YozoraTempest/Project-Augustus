@@ -52,6 +52,7 @@ var _message_settings: MessageSettings
 var _settings_dialog: CanvasLayer
 var _notice_dialog: Window
 var _menu_was_paused := false
+var _message_settings_from_menu := false
 var _world_commits: Array[Dictionary] = []
 var _selected_province_data := {}
 var _show_province_during_siege := false
@@ -60,7 +61,6 @@ var _shipyard_province := 0
 var _shipyard: Control
 var _fleet_view: Control
 var _land_combat: LandCombat
-var _peace_from_overview := false
 var _peace_pending: Dictionary[int, bool] = {}
 
 
@@ -106,7 +106,7 @@ func _ready() -> void:
 	_army.retreat_requested.connect(_retreat_army)
 	disband_dialog.army_disband_requested.connect(_disband_army)
 	peace_dialog.confirmed_peace.connect(_make_peace)
-	peace_dialog.close_requested.connect(_return_from_peace)
+	_war_overview.opened.connect(_on_war_overview_opened)
 	_war_overview.peace_requested.connect(_open_peace_dialog)
 	save_dialog.file_selected.connect(_save_or_load_game)
 	save_dialog.open_changed.connect(_sync_menu_map_filter)
@@ -121,6 +121,7 @@ func _ready() -> void:
 		await get_tree().process_frame
 	var directory := str(backend.get_game_directory())
 	peace_dialog.setup(directory)
+	peace_dialog.bind_map(map_view)
 	_war_overview.setup(directory, backend, $RightHud/WarShields)
 	_army.setup(directory)
 	_diplomacy = preload("res://scenes/game/binders/eu4_diplomacy_page.gd").new()
@@ -200,6 +201,7 @@ func _ready() -> void:
 		outliner_switch.pressed.connect(_outliner.toggle_panel)
 	_messages.setup(directory, map_view, _blocks_message_popup)
 	_messages.bottom_log_opened_changed.connect(_war_overview.set_message_log_open)
+	_messages.delivery_settings_requested.connect(_open_message_settings)
 	_minimap.setup(directory, map_view)
 	_minimap.bottom_log_toggled.connect(_messages.toggle_bottom_log)
 	_messages.bottom_log_opened_changed.connect(_minimap.set_bottom_log_open)
@@ -279,7 +281,8 @@ func _toggle_economy() -> void:
 func _toggle_country_page(page: String) -> void:
 	if _court.is_shown() and _court.active_page == page:
 		_court.set_shown(false)
-	elif _court.available:
+	elif _court.has_page(page):
+		_close_war_pages()
 		map_view.clear_selection()
 		_court.open_page(page)
 
@@ -287,9 +290,25 @@ func _toggle_country_page(page: String) -> void:
 func _open_diplomacy(tag: String) -> void:
 	if not _court.available or not _diplomacy.available or tag.is_empty():
 		return
+	_close_war_pages()
 	if not _court.is_shown() or _court.active_page != "diplomacy":
 		map_view.clear_selection()
 	_court.open_page("diplomacy", tag)
+
+
+func _on_war_overview_opened() -> void:
+	peace_dialog.dismiss()
+	_close_country_and_selection()
+
+
+func _close_war_pages() -> void:
+	_war_overview.close()
+	peace_dialog.dismiss()
+
+
+func _close_country_and_selection() -> void:
+	_court.set_shown(false)
+	map_view.clear_selection()
 
 
 func _select_transport(fleet: int) -> void:
@@ -327,6 +346,9 @@ func _set_recruitment(province_id: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel") and not event.is_echo() and not _blocks_message_popup() and _messages.close_announcement():
+		get_viewport().set_input_as_handled()
+		return
 	if _land_combat != null and not _blocks_message_popup() and _land_combat.close_from_key(event):
 		get_viewport().set_input_as_handled()
 		return
@@ -335,11 +357,11 @@ func _input(event: InputEvent) -> void:
 		return
 	if not event.is_action_pressed("ui_cancel") or event.is_echo():
 		return
-	if _menu_modal_active() or menu_layer.visible:
+	if _menu_modal_active() or menu_layer.visible or disband_dialog.visible:
 		return
 	if peace_dialog.visible:
-		return
-	if _war_overview.visible:
+		peace_dialog.cancel()
+	elif _war_overview.visible:
 		_war_overview.close()
 	elif _outliner.is_visible_in_tree() and _outliner.close_options():
 		pass
@@ -377,7 +399,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				return
 	if not event.is_action_pressed("ui_cancel") or event.is_echo():
 		return
-	if _menu_modal_active() or menu_layer.visible:
+	if _menu_modal_active() or menu_layer.visible or disband_dialog.visible:
 		return
 	get_viewport().set_input_as_handled()
 	if province_view.visible and map_view.selected_province > 0:
@@ -418,7 +440,7 @@ func _mount_in_game_menu(directory: String) -> void:
 		_menu_art.minimum_size_changed.connect(_layout_in_game_menu)
 	_message_settings = MessageSettings.new()
 	menu_layer.add_child(_message_settings)
-	_message_settings.setup(_menu_runtime, _messages.has_log())
+	_message_settings.setup(_menu_runtime, _messages.has_delivery_log())
 	_message_settings.closed.connect(_return_from_message_settings)
 	_message_settings.save_failed.connect(func(error: Error) -> void:
 		_show_notice("MENU_BAR_MESSAGE_SETTINGS", error_string(error)))
@@ -505,8 +527,10 @@ func _hide_in_game_menu() -> void:
 
 
 func _open_message_settings() -> void:
+	_message_settings_from_menu = menu_layer.visible
+	if not _message_settings_from_menu:
+		_show_in_game_menu()
 	_menu_panel.hide()
-	_menu_art.hide()
 	_message_settings.open()
 	_layout_in_game_menu()
 
@@ -514,6 +538,9 @@ func _open_message_settings() -> void:
 func _return_from_message_settings() -> void:
 	_menu_art.show()
 	_menu_panel.show()
+	if not _message_settings_from_menu:
+		_hide_in_game_menu()
+		return
 	_layout_in_game_menu()
 	var button := _menu_runtime.view.get_control("menu_message_button") as Button
 	if button != null:
@@ -575,6 +602,7 @@ func _show_notice(title_key: String, message: String) -> void:
 		_sync_menu_map_filter()
 		return
 	save_error_dialog.title = title
+	save_error_dialog.ok_button_text = GameSession.assets.localise_eu4("OK")
 	save_error_dialog.dialog_text = message
 	save_error_dialog.popup_centered()
 
@@ -629,6 +657,7 @@ func _refresh_selection() -> void:
 	var id := map_view.selected_province
 	_show_province_during_siege = false
 	if id > 0 or map_view.selected_army > 0 or map_view.selected_fleet > 0:
+		_close_war_pages()
 		_court.set_shown(false)
 	_refresh_army_and_combat(true)
 	_fleet_view.present(map_view.selected_fleet, map_view.fleet_markers.fleets)
@@ -727,7 +756,6 @@ func _open_war_dialog(tag: String) -> void:
 func _open_peace_dialog(tag: String, war_id := 0) -> void:
 	if peace_dialog.visible:
 		return
-	var from_overview := war_id > 0 and _war_overview.visible
 	# 外交入口不带战争编号；只在已有在途提案时解析，防止重开同一场。
 	if war_id == 0 and not _peace_pending.is_empty():
 		var negotiations: Dictionary = backend.get_peace_view(tag, 0, false)
@@ -736,40 +764,21 @@ func _open_peace_dialog(tag: String, war_id := 0) -> void:
 		return
 	var error: String = peace_dialog.open_for_country(backend, tag, war_id)
 	if not error.is_empty():
-		_show_peace_error(error, tag, from_overview)
+		if _court.is_shown() and _court.active_page == "diplomacy" and _diplomacy.tag == tag:
+			_diplomacy.show_action_error(error)
+		else:
+			_show_notice("PEACETITLE", error)
 		return
-	_peace_from_overview = from_overview
-	if from_overview:
-		_war_overview.hide()
-
-
-func _return_from_peace() -> void:
-	if _peace_from_overview:
-		_peace_from_overview = false
-		_war_overview.resume_overview()
+	_war_overview.close()
+	_close_country_and_selection()
 
 
 func _make_peace(tag: String, provinces: PackedInt64Array, ducats_loans: int, war_id: int,
 		offer: bool, annul_alliances: PackedStringArray, return_cores: Dictionary) -> void:
-	var from_overview := _peace_from_overview
-	_peace_from_overview = false
 	_peace_pending[war_id] = true
 	var error := await GameSession.make_peace(tag, provinces, ducats_loans, war_id, offer, annul_alliances, return_cores)
 	_peace_pending.erase(war_id)
-	if from_overview and _war_overview.selected_id == war_id and not _war_overview.visible and not peace_dialog.visible:
-		if error.is_empty():
-			_war_overview.close()
-		else:
-			_war_overview.resume_overview()
 	if not error.is_empty():
-		_show_peace_error(error, tag, from_overview)
-
-
-func _show_peace_error(error: String, tag: String, from_overview: bool) -> void:
-	if not from_overview and not peace_dialog.visible and not _war_overview.visible \
-			and _court.is_shown() and _court.active_page == "diplomacy" and is_instance_valid(_diplomacy) and _diplomacy.tag == tag:
-		_diplomacy.show_action_error(error)
-	else:
 		_show_notice("PEACETITLE", error)
 
 

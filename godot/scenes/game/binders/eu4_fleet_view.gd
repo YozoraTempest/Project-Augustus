@@ -54,12 +54,12 @@ func _open_fallback() -> void:
 	panel.add_child(_fallback)
 	_title = Label.new()
 	_fallback.add_child(_title)
-	_split_button = _fallback_button("手动编组", _open_reorg)
-	_merge_button = _fallback_button("合并舰队", _merge)
-	_cycle_button = _fallback_button("下一支舰队", _cycle)
-	_embark_button = _fallback_button("装船", _embark)
-	_land_button = _fallback_button("登陆", _land)
-	_fallback_button("关闭", close_requested.emit)
+	_split_button = _fallback_button(GameText.label("REORGANIZE_UNITS"), _open_reorg)
+	_merge_button = _fallback_button(tr("AUG_MERGE_FLEETS"), _merge)
+	_cycle_button = _fallback_button(tr("AUG_NEXT_FLEET"), _cycle)
+	_embark_button = _fallback_button(tr("AUG_EMBARK_ARMY"), _embark)
+	_land_button = _fallback_button(tr("AUG_DISEMBARK_ARMY"), _land)
+	_fallback_button(GameText.label("CLOSE"), close_requested.emit)
 	_list = VBoxContainer.new()
 	_fallback.add_child(_list)
 
@@ -139,7 +139,8 @@ func _open_original(directory: String) -> bool:
 	_embark_button = _ui.view.get_control("attach_unit_button") as BaseButton
 	_ui.view.bind_button("attach_unit_button", _embark)
 	_ui.view.bind_button("detach_unit_button", _land)
-	for item: Array in [[_split_button, "手动编组"], [_merge_button, "合并同地停泊舰队"], [_cycle_button, "切换同地舰队"]]:
+	for item: Array in [[_split_button, GameText.label("REORGANIZE_UNITS")],
+			[_merge_button, tr("AUG_MERGE_FLEETS_TIP")], [_cycle_button, tr("AUG_NEXT_FLEET_TIP")]]:
 		if item[0] != null: item[0].tooltip_text = item[1]
 	get_viewport().size_changed.connect(_fit)
 	AppSettings.gui_scale_changed.connect(_fit)
@@ -198,18 +199,19 @@ func present(id: int, fleets: Dictionary) -> void:
 		_landing = 0
 	if _land_button != null:
 		_land_button.disabled = not can_regroup or _fleet.cargo.is_empty()
-		_land_button.tooltip_text = "右键选择登陆点，再点击此处可取消" if _landing else "登陆 · 选择舰载陆军的上岸地点"
+		_land_button.tooltip_text = tr("AUG_DISEMBARK_TARGET_TIP") if _landing else tr("AUG_DISEMBARK_ARMY_TIP")
 		if _ui != null: _land_button.visible = not _fleet.cargo.is_empty()
 	if _embark_button != null:
 		_embark_button.disabled = _fleet.embark_army == 0
-		_embark_button.tooltip_text = "装载陆军 %d" % _fleet.embark_army if _fleet.embark_army > 0 else "没有可在此港口装船的陆军"
+		_embark_button.tooltip_text = tr("AUG_EMBARK_ARMY_OFFER").format({"army": _fleet.embark_army}) \
+			if _fleet.embark_army > 0 else tr("AUG_EMBARK_NO_ARMY_IN_PORT")
 		if _ui != null: _embark_button.visible = _fleet.cargo.is_empty() and _fleet.embark_army > 0
-	var name := "舰队 %d" % id
-	var load := "载运 %d/%d 团" % [_fleet.loaded, _fleet.capacity]
+	var name := tr("AUG_FLEET_ID").format({"id": id})
+	var load := tr("AUG_FLEET_LOAD").format({"loaded": _fleet.loaded, "capacity": _fleet.capacity})
 	var position_text: String = "%s → %s" % [_fleet.location, _fleet.destination] if not stationary else _fleet.location
-	if _fleet.engaged: position_text += " · 海战"
-	if _fleet.retreating: position_text += " · 撤退"
-	if _landing > 0: position_text += " · 为陆军 %d 选择登陆点" % _landing
+	if _fleet.engaged: position_text += " · " + GameText.label("NAVAL_BATTLE")
+	if _fleet.retreating: position_text += " · " + tr("AUG_FLEET_RETREATING")
+	if _landing > 0: position_text += " · " + tr("AUG_DISEMBARK_ARMY_TARGET").format({"army": _landing})
 	if _ui != null:
 		UiRuntime.set_window_shown(_panel, true)
 		UiRuntime.set_window_shown(_header, true)
@@ -275,7 +277,10 @@ func _merge_target(fleets: Dictionary) -> int:
 
 
 func _ship_condition(ship: Dictionary) -> String:
-	return "船体 %.1f%% · 士气 %.1f%%" % [float(ship.hull) / 10.0, float(ship.morale) / 10.0]
+	return tr("AUG_SHIP_CONDITION").format({
+		"hull": "%.1f%%" % (ship.hull / 10.0),
+		"morale": GameText.label("MORALE"), "current": "%.1f%%" % (ship.morale / 10.0),
+	})
 
 func _cycle() -> void:
 	if not _others.is_empty():
@@ -320,7 +325,10 @@ func _choose_cargo(index: int) -> void:
 
 
 func _cargo_label(army: Dictionary) -> String:
-	return "%s · %d 团 · %d 人" % [army.get("name", "陆军 %d" % army.id), army.regiments, army.strength]
+	return tr("AUG_FLEET_CARGO").format({
+		"army": army.get("name", tr("AUG_ARMY_ID").format({"id": army.id})),
+		"regiments": army.regiments, "soldiers": army.strength,
+	})
 
 
 func _present_latest() -> void:

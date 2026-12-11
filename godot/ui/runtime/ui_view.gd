@@ -371,8 +371,8 @@ func bind_grid(control_name: String, template_name: String, items: Array, key_fi
 		controller.bind_items(items, key_field, row_binder)
 
 func bind_virtual_list(control_name: String, template_name: String, total_count: int, row_height: float,
-		range_fetcher: Callable, row_binder: Callable, overscan: int = 3) -> void:
-	var controller := _list_controller(control_name, template_name, UiListController.Mode.VIRTUAL)
+		range_fetcher: Callable, row_binder: Callable, overscan: int = 3, within: Control = null) -> void:
+	var controller := _list_controller(control_name, template_name, UiListController.Mode.VIRTUAL, "", within)
 	if controller != null:
 		controller.bind_virtual(total_count, row_height, range_fetcher, row_binder, overscan)
 

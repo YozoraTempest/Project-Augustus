@@ -175,13 +175,9 @@ static func _stock_relation(view: UiView, ui: UiRuntime, group: Array, flags: Ui
 		var item := items[index]
 		var entry: Dictionary = group[index]
 		var button := ui.find_named("shield", item) as Button
-		var flag := flags.get_flag(directory, str(entry.tag), button.get_meta("eu4_sprite"))
-		if flag != null:
-			var style := StyleBoxTexture.new()
-			style.texture = flag
-			for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-				button.add_theme_stylebox_override(state, style)
-			UiFlagCache.fit_host(button, flag)
+		var flag := flags.bind_button(button, directory, str(entry.tag), button.get_meta("eu4_sprite"))
+		UiFlagCache.fit_host(button, flag)
+		button.disabled = true
 		button.focus_mode = Control.FOCUS_NONE
 		bind_tip.call(button, str(entry.get("tooltip", "%s: %s" % [entry.relation, entry.name])))
 		button.mouse_entered.connect(_raise.bind(item, 1))

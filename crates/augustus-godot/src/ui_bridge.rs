@@ -3,9 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{
-    DiplomaticAction, DirtyDomains as D, GameDate, Money, MonthlyBudget, WarRole, World,
-    WorldChangeLog,
+    CommandError, CultureStatus, DiplomaticAction, DirtyDomains as D, GameDate, Money,
+    MonthlyBudget, WarRole, World, WorldChangeLog,
 };
+use augustus_eu4::world::OpeningWorld;
+
+use crate::error_text::{CommandSubject, plain, player_command, render};
 
 pub(crate) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 10] = [
     (
@@ -329,7 +332,7 @@ impl SliceScope {
 }
 
 pub(crate) struct View<'a> {
-    pub world: Option<&'a World>,
+    pub opening: Option<&'a OpeningWorld>,
     pub player: Option<&'a str>,
     pub date: GameDate,
     pub paused: bool,
@@ -337,6 +340,12 @@ pub(crate) struct View<'a> {
     pub started: bool,
     pub manual_advance_revision: Option<u64>,
     pub province_name: &'a dyn Fn(u32) -> String,
+}
+
+impl<'a> View<'a> {
+    fn world(&self) -> Option<&'a World> {
+        self.opening.map(OpeningWorld::state)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -399,7 +408,7 @@ impl Subscription {
         if self.kind == SliceKind::ProvincePolitics
             && change.domains.intersects(D::CLOCK)
             && let SliceScope::Province(id) = self.scope
-            && let Some(province) = view.world.and_then(|world| world.province(id))
+            && let Some(province) = view.world().and_then(|world| world.province(id))
             && (province.coring.is_some()
                 || province.conversion.is_some()
                 || province.autonomy_changed_until.is_some_and(|until| {
@@ -411,7 +420,7 @@ impl Subscription {
         if self.kind == SliceKind::DiplomacyCountry
             && !self.query.summary_only
             && change.domains.intersects(D::CLOCK)
-            && let Some(world) = view.world
+            && let Some(world) = view.world()
             && let Some(tag) = self.scope.country(view.player)
         {
             let expired = |other: &str| {
@@ -460,7 +469,7 @@ impl Subscription {
                     change.countries.is_empty()
                         || change.countries.contains(tag)
                         || (matches!(self.kind, SliceKind::Finances | SliceKind::Economy)
-                            && view.world.is_some_and(|world| {
+                            && view.world().is_some_and(|world| {
                                 // Merchant orders can change receipts anywhere downstream.
                                 // Other armies can change supply where this country reinforces.
                                 change
@@ -490,7 +499,7 @@ impl Subscription {
                 change.provinces.contains(id)
                     || (change.domains.intersects(owner_domains)
                         && view
-                            .world
+                            .world()
                             .and_then(|world| world.province(*id))
                             .and_then(|province| province.owner.as_deref())
                             .is_some_and(|tag| change.countries.contains(tag)))
@@ -832,12 +841,13 @@ fn project<'a>(
             ("is_started", Value::Bool(view.started)),
         ]);
     }
-    let Some(world) = view.world else {
+    let Some(opening) = view.opening else {
         return Fields::new();
     };
     if let SliceScope::Province(id) = scope {
-        return province_fields(view, world, *id, kind);
+        return province_fields(view, opening, *id, kind);
     }
+    let world = opening.state();
     let Some(tag) = scope.country(view.player) else {
         return Fields::new();
     };
@@ -1533,7 +1543,8 @@ fn finances(
     fields
 }
 
-fn province_fields(view: &View<'_>, world: &World, id: u32, kind: SliceKind) -> Fields {
+fn province_fields(view: &View<'_>, opening: &OpeningWorld, id: u32, kind: SliceKind) -> Fields {
+    let world = opening.state();
     let Some(province) = world.province(id) else {
         return Fields::new();
     };
@@ -1591,7 +1602,15 @@ fn province_fields(view: &View<'_>, world: &World, id: u32, kind: SliceKind) -> 
             let (conversion_quote, conversion_error) = if controls && conversion.is_none() {
                 match world.quote_conversion(view.player.unwrap(), id, date) {
                     Ok(quote) => (Some(quote), Value::Nil),
-                    Err(error) => (None, Value::Text(error.to_string())),
+                    Err(error) => (
+                        None,
+                        Value::Text(player_command(
+                            opening,
+                            view.player.unwrap(),
+                            &CommandSubject::Province(id, None),
+                            &CommandError::Conversion(error),
+                        )),
+                    ),
                 }
             } else {
                 (None, Value::Nil)
@@ -1657,17 +1676,33 @@ fn province_fields(view: &View<'_>, world: &World, id: u32, kind: SliceKind) -> 
             fields.extend([
                 (
                     "culture_status",
-                    culture_status.map_or(Value::Nil, |status| {
-                        Value::Text(
-                            match status {
-                                augustus_core::CultureStatus::Primary => "主流文化",
-                                augustus_core::CultureStatus::Accepted => "接受文化",
-                                augustus_core::CultureStatus::SameGroup => "同组文化",
-                                augustus_core::CultureStatus::OtherGroup => "异组文化",
+                    (|| {
+                        let culture = opening.loaded_text(province.culture.as_deref()?)?;
+                        let owner = owner?;
+                        let key = match culture_status? {
+                            CultureStatus::Primary => "IS_PRIMARY_CULTURE_IN",
+                            CultureStatus::Accepted => "IS_ACCEPTED_CULTURE_IN",
+                            CultureStatus::SameGroup => {
+                                let primary =
+                                    opening.loaded_text(owner.primary_culture.as_deref()?)?;
+                                return render(
+                                    opening,
+                                    "CULTURE_VIEW_IS_BROTHER_CULTURE",
+                                    &[("$NAME|Y$", culture), ("$PRIMARY|Y$", primary)],
+                                );
                             }
-                            .into(),
+                            CultureStatus::OtherGroup => "IS_NOT_ACCEPTED_CULTURE_IN",
+                        };
+                        render(
+                            opening,
+                            key,
+                            &[
+                                ("$CULTURE|Y$", culture),
+                                ("$COUNTRY|Y$", opening.loaded_text(owner.tag())?),
+                            ],
                         )
-                    }),
+                    })()
+                    .map_or(Value::Nil, |status| Value::Text(plain(opening, &status))),
                 ),
                 (
                     "culture_tax_permille",
@@ -1678,7 +1713,14 @@ fn province_fields(view: &View<'_>, world: &World, id: u32, kind: SliceKind) -> 
                     culture_quote
                         .as_ref()
                         .and_then(|quote| quote.as_ref().err())
-                        .map_or(Value::Nil, |error| Value::Text(error.to_string())),
+                        .map_or(Value::Nil, |error| {
+                            Value::Text(player_command(
+                                opening,
+                                view.player.unwrap(),
+                                &CommandSubject::Province(id, None),
+                                &CommandError::Culture(*error),
+                            ))
+                        }),
                 ),
                 (
                     "culture_conversion_target",
@@ -1828,7 +1870,7 @@ fn virtual_page(
     cache: &mut Option<LedgerIndex>,
 ) -> VirtualPage {
     let filter = query.filter_text.to_lowercase();
-    let Some(world) = view.world else {
+    let Some(world) = view.world() else {
         return VirtualPage {
             total_count: 0,
             start: 0,

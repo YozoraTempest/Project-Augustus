@@ -9,11 +9,13 @@ use augustus_core::{
 use godot::{classes::file_access::CompressionMode, prelude::*};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 
+use crate::error_text::{project, save as save_error};
+
 const MAX_EXPANDED_SAVE: usize = 256 * 1024 * 1024;
 
 fn read_json(path: &Path) -> Result<Vec<u8>, String> {
     let bytes = fs::read(path).map_err(|source| {
-        crate::error_text::save(&SaveCodecError::Io {
+        save_error(&SaveCodecError::Io {
             operation: "read",
             source,
         })
@@ -23,7 +25,7 @@ fn read_json(path: &Path) -> Result<Vec<u8>, String> {
     }
     let decoded = PackedByteArray::from(bytes.as_slice())
         .decompress_dynamic(Some(MAX_EXPANDED_SAVE), CompressionMode::GZIP)
-        .map_err(|()| "无法解压存档".to_owned())?;
+        .map_err(|()| project("save.decompress", &[]))?;
     Ok(decoded.to_vec())
 }
 
@@ -91,13 +93,12 @@ impl SaveFile {
 
     pub fn read(path: &Path) -> Result<Self, String> {
         let bytes = read_json(path)?;
-        let envelope =
-            SaveCodec::decode_json(&bytes).map_err(|error| crate::error_text::save(&error))?;
+        let envelope = SaveCodec::decode_json(&bytes).map_err(|error| save_error(&error))?;
         if envelope.module_id != "eu4" {
-            return Err("存档来自其他游戏模块".to_owned());
+            return Err(project("save.wrong_module", &[]));
         }
         let selection: OpeningSelection = serde_json::from_slice(&bytes)
-            .map_err(|error| crate::error_text::save(&SaveCodecError::Decode(error)))?;
+            .map_err(|error| save_error(&SaveCodecError::Decode(error)))?;
         Ok(Self {
             game_directory: envelope.content_root,
             opening_date: envelope.opening_date,
@@ -132,21 +133,20 @@ impl SaveFile {
                 opening_bookmark: self.opening_bookmark.clone(),
             },
         })
-        .map_err(|error| crate::error_text::save(&SaveCodecError::Encode(error)))?;
+        .map_err(|error| save_error(&SaveCodecError::Encode(error)))?;
         if !compress {
             return SaveCodec::write_encoded_atomic(path, &bytes)
-                .map_err(|error| crate::error_text::save(&error));
+                .map_err(|error| save_error(&error));
         }
         if bytes.len() > MAX_EXPANDED_SAVE {
-            return Err("存档超出压缩大小限制".to_owned());
+            return Err(project("save.compression_limit", &[]));
         }
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         encoder
             .write_all(&bytes)
-            .map_err(|error| error.to_string())?;
-        let encoded = encoder.finish().map_err(|error| error.to_string())?;
-        SaveCodec::write_encoded_atomic(path, &encoded)
-            .map_err(|error| crate::error_text::save(&error))
+            .map_err(|_| project("save.encode", &[]))?;
+        let encoded = encoder.finish().map_err(|_| project("save.encode", &[]))?;
+        SaveCodec::write_encoded_atomic(path, &encoded).map_err(|error| save_error(&error))
     }
 
     /// Read the list row from `path` without constructing the saved world or changing the session.
@@ -154,7 +154,7 @@ impl SaveFile {
         let mut result = VarDictionary::new();
         let listing = read_json(path).and_then(|bytes| {
             serde_json::from_slice::<SaveListing>(&bytes)
-                .map_err(|error| crate::error_text::save(&SaveCodecError::Decode(error)))
+                .map_err(|error| save_error(&SaveCodecError::Decode(error)))
         });
         match listing {
             Ok(entry) => {
@@ -165,20 +165,26 @@ impl SaveFile {
                     .contains(&entry.schema_version)
                 {
                     result.set("error_key", "SAVEITEM_UNSAFE_EXPLANTION");
-                    "存档版本不受支持"
+                    save_error(&SaveCodecError::UnsupportedSchemaVersion {
+                        found: entry.schema_version,
+                        expected: SAVE_SCHEMA_VERSION,
+                    })
                 } else if entry.module_id != "eu4" {
-                    "存档来自其他游戏模块"
+                    project("save.wrong_module", &[])
                 } else if !Path::new(&entry.content_root)
                     .join("map/default.map")
                     .is_file()
                 {
-                    "找不到存档所需的游戏目录"
+                    project(
+                        "save.missing_content",
+                        &[("$DIRECTORY$", &entry.content_root)],
+                    )
                 } else if entry.game.clock.date < entry.opening_date {
-                    "存档日期早于开局日期"
+                    project("save.date_before_opening", &[])
                 } else {
-                    ""
+                    String::new()
                 };
-                result.set("error", error);
+                result.set("error", error.as_str());
             }
             Err(error) => {
                 result.set("error", error.as_str());

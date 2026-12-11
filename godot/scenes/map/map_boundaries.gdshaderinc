@@ -11,13 +11,14 @@ bool in_selected_area(uint id) {
 }
 
 // 在片元处计算投影到线段（含端点）的精确距离；转角和三岔处共用同一端点。
-vec4 boundary_distances(vec2 uv, bool surface_edges, bool war_active, float sea_blend, out vec2 pigment_uv, out vec2 band_uv, out vec2 other_bank, out vec4 band_stroke, out vec2 shore_land, out float shore, out float diplomacy_edge, out float war_ink) {
+vec4 boundary_distances(vec2 uv, bool surface_edges, bool war_active, float sea_blend, out vec2 pigment_uv, out vec3 peace_bank, out vec2 band_uv, out vec2 other_bank, out vec4 band_stroke, out vec2 shore_land, out float shore, out float diplomacy_edge, out float war_ink) {
     vec2 p = map_uv(uv)*terrain_map_size;
     ivec4 header = boundary_tile(p);
     int first = header.r+header.g*256+header.b*65536;
-    uint selected = country_mode ? selected_country : selected_province;
+    uint selected = peace_map_active ? 0u : (country_mode ? selected_country : selected_province);
     vec4 d = vec4(8.);
     pigment_uv = uv;
+    peace_bank = vec3(uv,8.);
     band_uv = uv;
     other_bank = uv;
     band_stroke = vec4(0.);
@@ -30,6 +31,9 @@ vec4 boundary_distances(vec2 uv, bool surface_edges, bool war_active, float sea_
     bool need_ids = player_fog || (!country_mode && selected!=0u);
     bool hide_band = false;
     bool band_sets_fill = false;
+    bool peace_fill = peace_map_active && !use_terrain;
+    float fill_distance = 8.;
+    float fill_ray = -8.;
     for (int i=0;i<header.a;i++) {
         bool broad_sea;
         int index = boundary_segment_index(first+i,war_active && sea_blend>0.,broad_sea);
@@ -55,7 +59,7 @@ vec4 boundary_distances(vec2 uv, bool surface_edges, bool war_active, float sea_
             province_sight(pid_b) == 0u))) continue;
         uint owner_a=owner_at(sides.xy), owner_b=owner_at(sides.zw);
         // 只选中成员与非成员之间的边；三岔处也允许光带跨过第三个省份的端点。
-        if (diplomacy_hover_country != 0u) {
+        if (!peace_map_active && diplomacy_hover_country != 0u) {
             bool owned_a = !wet_a && !waste_a && owner_a == diplomacy_hover_country;
             bool owned_b = !wet_b && !waste_b && owner_b == diplomacy_hover_country;
             if (owned_a != owned_b) diplomacy_edge = min(diplomacy_edge,dist);
@@ -76,6 +80,22 @@ vec4 boundary_distances(vec2 uv, bool surface_edges, bool war_active, float sea_
             if (!junction) tangent=vec2(cos(angle),sin(angle));
         }
         bool side_a=tangent.x*delta.y-tangent.y*delta.x>=0.;
+        if (peace_fill && !(wet_a && wet_b) && dist <= fill_distance+1e-5) {
+            // 三岔端点等距时选最贴近片元方向的边，由矢量轮廓决定省份，不回读位图阶梯。
+            float ray = junction ? -abs(dot(delta,axis))*inversesqrt(axis2) : 0.;
+            if (dist < fill_distance-1e-5 || ray > fill_ray) {
+                fill_distance = dist;
+                fill_ray = ray;
+                if (wet_a != wet_b) {
+                    // 岸线只提供陆侧颜料，海陆覆盖由原有的海面混合决定。
+                    pigment_uv = wet_a ? sides.zw : sides.xy;
+                    peace_bank.z = 8.;
+                } else {
+                    pigment_uv = side_a ? sides.xy : sides.zw;
+                    peace_bank = vec3(side_a ? sides.zw : sides.xy,dist);
+                }
+            }
+        }
         if (junction) {
             uint here=province_at(uv);
             if (here==(need_ids?pid_a:province_at(sides.xy))) side_a=true;
@@ -104,10 +124,10 @@ vec4 boundary_distances(vec2 uv, bool surface_edges, bool war_active, float sea_
         if (province_line && area && owner_a!=0u && owner_a==owner_b) d.w=min(d.w,dist);
         if (province_line && dist<d.x) {
             d.x=dist;
-            pigment_uv = national ? side : uv;
+            if (!peace_fill) pigment_uv = national ? side : uv;
         }
     }
-    if (band_sets_fill && d.y<=d.x) pigment_uv=band_uv;
+    if (!peace_fill && band_sets_fill && d.y<=d.x) pigment_uv=band_uv;
     if (hide_band) d.y=8.;
     if (war_active) war_ink=war_finish(fog,uv,sea_blend*smoothstep(.4,2.2,fog_shore));
     return d;

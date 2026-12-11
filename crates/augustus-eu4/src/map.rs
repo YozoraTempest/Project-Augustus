@@ -62,6 +62,7 @@ pub struct ProvinceMap {
     ink_cache: std::sync::Mutex<BTreeMap<InkCacheKey, InkPath>>,
     nearby: Vec<(u32, u32, i32)>,
     sea_crossings: BTreeMap<(u32, u32), u32>,
+    strait_endpoints: adjacency::StraitEndpoints,
     pub(crate) regions: regions::LabelRegions,
     anchors: BTreeMap<u32, [u32; 2]>,
     land_contacts: BTreeSet<(u32, u32)>,
@@ -107,8 +108,9 @@ impl ProvinceMap {
             _ => calculate(),
         };
         let mut neighbors = land_contacts.clone();
+        let mut strait_endpoints = adjacency::StraitEndpoints::new();
         let sea_crossings = if let Some(path) = &config.adjacencies {
-            adjacency::apply_crossings(&mut neighbors, &content.read(path)?)?
+            adjacency::apply_crossings(&mut neighbors, &mut strait_endpoints, &content.read(path)?)?
         } else {
             BTreeMap::new()
         };
@@ -123,6 +125,7 @@ impl ProvinceMap {
             },
             anchors,
             sea_crossings,
+            strait_endpoints,
             regions: Default::default(),
             ink_straits: Default::default(),
             ink_cache: Default::default(),
@@ -188,6 +191,60 @@ impl ProvinceMap {
 
     pub fn sea_crossings(&self) -> &BTreeMap<(u32, u32), u32> {
         &self.sea_crossings
+    }
+
+    /// 返回两岸的绘制端点，坐标原点为地图左上角。未声明的一端取两岸轮廓间最近的像素。
+    pub fn strait_endpoints(&self, a: u32, b: u32) -> Option<[[u32; 2]; 2]> {
+        let mut ends = *self.strait_endpoints.get(&(a.min(b), a.max(b)))?;
+        if a > b {
+            ends.swap(0, 1);
+        }
+        let MapSummary { width, height, .. } = self.summary;
+        let explicit = |point: Option<[u32; 2]>| {
+            point
+                .filter(|&[x, y]| x < width && y < height)
+                .map(|[x, y]| [x, height - 1 - y])
+        };
+        let [first, last] = ends.map(explicit);
+        if let (Some(first), Some(last)) = (first, last) {
+            return Some([first, last]);
+        }
+        let edge = |id: u32| {
+            let [x0, y0, x1, y1] = self.ink_bounds.get(id as usize).copied()?;
+            let pixel = |x: u32, y: u32| self.pixels[(y * width + x) as usize];
+            let mut points = Vec::new();
+            for y in y0 as u32..=y1.max(0) as u32 {
+                for x in x0 as u32..=x1.max(0) as u32 {
+                    if pixel(x, y) == id
+                        && (pixel((x + width - 1) % width, y) != id
+                            || pixel((x + 1) % width, y) != id
+                            || y == 0
+                            || pixel(x, y - 1) != id
+                            || y + 1 == height
+                            || pixel(x, y + 1) != id)
+                    {
+                        points.push([x, y]);
+                    }
+                }
+            }
+            Some(points)
+        };
+        let banks = [edge(a)?, edge(b)?];
+        let mut best = None;
+        let mut shortest = u64::MAX;
+        for &[ax, ay] in &banks[0] {
+            for &[bx, by] in &banks[1] {
+                let dx = ax.abs_diff(bx);
+                let distance =
+                    u64::from(dx.min(width - dx)).pow(2) + u64::from(ay.abs_diff(by)).pow(2);
+                if distance < shortest {
+                    shortest = distance;
+                    best = Some([[ax, ay], [bx, by]]);
+                }
+            }
+        }
+        let [ax, bx] = best?;
+        Some([first.unwrap_or(ax), last.unwrap_or(bx)])
     }
 
     /// 按像素坐标查询省份：左上角为 (0, 0)，向右、向下递增。

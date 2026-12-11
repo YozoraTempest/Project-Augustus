@@ -23,6 +23,7 @@ const POWER_SPRITES := {"adm": "GFX_icon_powers_administrative",
 var view: UiView
 var _runtime: UiRuntime
 var _context: UiDataContext
+var _flags: UiFlagCache
 var _source: Dictionary
 var _directory: String
 var _origin: Vector2
@@ -39,6 +40,7 @@ func setup(directory: String, shell_origin: Vector2, source: Dictionary = {}) ->
 	_directory = directory
 	_origin = shell_origin
 	_source = source
+	_flags = UiFlagCache.new(GameSession.assets)
 	if _source.is_empty() and not directory.is_empty():
 		var loaded := GameSession.assets.load_ui_document(directory, SOURCE)
 		if loaded.ok:
@@ -122,6 +124,13 @@ func _open_original(groups: Array, choices: Array, national: Array) -> bool:
 		_size_rows(view.get_control_in(view.get_control("group_" + group.id), "ideas"))
 	for group: Dictionary in choices:
 		_size_rows(view.get_control_in(view.get_control("pick_" + group.id), "ideas"))
+	var national_shield := view.get_control("unique_ideas_category") as Button
+	if national_shield != null:
+		var flag := _flags.bind_button(national_shield, _directory, GameSession.get_player_country(),
+			national_shield.get_meta("eu4_sprite"))
+		UiFlagCache.fit_host(national_shield, flag)
+		national_shield.disabled = true
+		national_shield.focus_mode = Control.FOCUS_NONE
 	view.bind_button("close_button", close_requested.emit)
 	view.bind_button("back_button", _show_picker.bind(false))
 	for i in maxi(0, int(_data.get("slots", 0)) - int(_data.get("used", 0))):
@@ -196,9 +205,11 @@ func _bind_original(groups: Array, choices: Array, national: Array) -> void:
 		var item := view.get_control("nation_" + idea.id)
 		_icon(view.get_control_in(item, "idea_icon"), idea.icon)
 		_hint(view.get_control_in(item, "idea_icon"), _idea_hint(idea,
-			"Unlocked" if index < active else "Requires %d purchased ideas" % ((index + 1) * 3)), index < active)
+			tr("AUG_IDEA_UNLOCKED") if index < active else tr("AUG_NATIONAL_IDEA_REQUIREMENT").format({
+				"count": (index + 1) * 3})), index < active)
 	_progress(view.get_control("idea_unique_progress"), active, national.size(),
-		"%d purchased ideas · %d/%d national ideas" % [_data.get("purchased", 0), active, national.size()])
+		tr("AUG_NATIONAL_IDEA_PROGRESS").format({"purchased": _data.get("purchased", 0),
+			"unlocked": active, "total": national.size()}))
 	for group: Dictionary in groups:
 		_bind_group(group, false)
 	for group: Dictionary in choices:
@@ -213,18 +224,21 @@ func _bind_group(group: Dictionary, choice: bool) -> void:
 	var purchased: int = group.purchased
 	var total: int = group.ideas.size()
 	view.set_text_in_any(row, ["ideas_idea_title"], _text(group.id))
-	var bonus_text := "Group completion (%d/%d)\n%s" % [purchased, total, "\n".join(_effect_lines(group.bonus))]
+	var bonus_key := "CV_IDEAS_BONUS_IDEA" if purchased == total else "CV_IDEAS_BONUS_IDEA_NOTUNLOCKED"
+	var bonus_text := "%d/%d\n%s\n%s" % [purchased, total, GameText.label(bonus_key), "\n".join(_effect_lines(group.bonus))]
 	var bonus := view.get_control_in(row, "ideas_bonus_icon")
 	_hint(bonus, bonus_text, purchased == total)
 	_progress(view.get_control_in(row, "idea_progress"), purchased, total, bonus_text)
 	var abandon := view.get_control_in(row, "abandon_idea_button")
 	if abandon != null:
 		abandon.hide()
+	var power := GameText.label(group.branch.to_upper() + "_POWER")
 	if choice:
 		var control := view.get_control_in(row, "ideagroup_background") as BaseButton
 		if control != null:
 			control.disabled = _pending
-			var lines := PackedStringArray(["%s · %d %s per idea" % [_text(group.id), group.cost, group.branch.to_upper()]])
+			var lines := PackedStringArray([_text(group.id), tr("AUG_IDEA_COST_PER_IDEA").format({
+				"cost": group.cost, "power": power})])
 			for entry: Dictionary in group.ideas:
 				if not entry.effects.is_empty():
 					lines.append(_text(entry.id) + ": " + ", ".join(_effect_lines(entry.effects)))
@@ -237,14 +251,14 @@ func _bind_group(group: Dictionary, choice: bool) -> void:
 		_icon(art, idea.icon)
 		var next: bool = not choice and index == purchased and group.available != null
 		var affordable := next and int(group.available) >= int(group.cost)
-		var status := "%d %s points" % [group.cost, group.branch.to_upper()]
+		var status := tr("AUG_IDEA_COST").format({"cost": group.cost, "power": power})
 		if not choice:
 			if index < purchased:
-				status = "Purchased"
+				status = GameText.label("IDEA_ALLREADY_SELECTED")
 			elif next:
-				status += " · %d available" % int(group.available)
+				status += "\n" + tr("AUG_POWER_POINTS_AVAILABLE").format({"points": group.available})
 			else:
-				status = "Requires preceding idea"
+				status = tr("AUG_IDEA_PRECEDING_REQUIRED")
 		var hint := _idea_hint(idea, status)
 		if not choice:
 			_hint(art, hint, index <= purchased)
@@ -368,7 +382,7 @@ func _effect_lines(effects: Array) -> PackedStringArray:
 func _idea_hint(idea: Dictionary, status: String) -> String:
 	var effects := _effect_lines(idea.effects)
 	if effects.is_empty():
-		effects.append("No implemented effect")
+		effects.append(tr("AUG_IDEA_NO_IMPLEMENTED_EFFECT"))
 	return _text(idea.id) + "\n" + status + "\n" + "\n".join(effects)
 
 
@@ -405,15 +419,16 @@ func _receipt_text() -> String:
 		return str(_receipt.get("message", ""))
 	var outcome: Dictionary = _receipt.outcome
 	if outcome.has("idea"):
-		return "%s purchased · %d %s" % [_text(outcome.idea), outcome.paid, outcome.branch.to_upper()]
-	return "%s selected" % _text(outcome.group)
+		return tr("AUG_IDEA_PURCHASED").format({"idea": _text(outcome.idea), "points": outcome.paid,
+			"power": GameText.label(outcome.branch.to_upper() + "_POWER")})
+	return GameText.label("IDEAGROUP_LOG").replace("$TYPE$", _text(outcome.group))
 
 
 func _open_fallback() -> void:
 	_runtime.open_spec(UiSpec.document("ideas", [UiSpec.column("ideas_fallback", {"gap": 6}, [
 		UiSpec.text("fallback_title"), UiSpec.text("fallback_receipt"), UiSpec.text("fallback_nation"),
 		UiSpec.list("fallback_actions", {"min_size": Vector2(320, 400), "item_template": UiSpec.button("idea_action")}),
-		UiSpec.button("fallback_close", {"text": "Close"}),
+		UiSpec.button("fallback_close", {"text": GameText.label("CLOSE")}),
 	])]))
 	view = _runtime.view
 	view.bind_button("fallback_close", close_requested.emit)
@@ -426,16 +441,17 @@ func _bind_fallback(groups: Array, choices: Array, national: Array) -> void:
 	view.set_text("fallback_nation", "%s · %d/%d" % [_text(_data.get("national", "")), unlocked, national.size()])
 	var effects := _effect_lines(_data.get("traditions", []))
 	for index in national.size():
-		effects.append(_idea_hint(national[index], "Unlocked" if index < unlocked else "Locked"))
-	effects.append("Ambition: " + ("Unlocked" if _data.get("ambition_active", false) else "Locked"))
+		effects.append(_idea_hint(national[index], tr("AUG_IDEA_UNLOCKED") if index < unlocked else tr("AUG_IDEA_LOCKED")))
+	effects.append(tr("AUG_IDEA_AMBITION").format({
+		"status": tr("AUG_IDEA_UNLOCKED") if _data.get("ambition_active", false) else tr("AUG_IDEA_LOCKED")}))
 	effects.append_array(_effect_lines(_data.get("ambition", [])))
 	_hint(view.get_control("fallback_nation"), "\n".join(effects), true)
 	var rows: Array[Dictionary] = []
 	if _choosing:
 		for group: Dictionary in choices:
-			rows.append({"id": group.id, "text": "%s · %s" % [_text(group.id), group.branch.to_upper()],
+			rows.append({"id": group.id, "text": "%s · %s" % [_text(group.id), GameText.label(group.branch.to_upper())],
 				"action": _select.bind(group.id), "enabled": not _pending})
-		rows.append({"id": "back", "text": "Back", "action": _show_picker.bind(false), "enabled": true})
+		rows.append({"id": "back", "text": GameText.label("BACK"), "action": _show_picker.bind(false), "enabled": true})
 	else:
 		for group: Dictionary in groups:
 			var index: int = group.purchased
@@ -443,14 +459,15 @@ func _bind_fallback(groups: Array, choices: Array, national: Array) -> void:
 			var label := "%s · %d/%d" % [_text(group.id), index, total]
 			if index < total and group.available != null:
 				var idea: Dictionary = group.ideas[index]
-				rows.append({"id": group.id, "text": "%s · %s (%d %s)" % [label, _text(idea.id), group.cost, group.branch.to_upper()],
+				rows.append({"id": group.id, "text": "%s · %s (%d %s)" % [label, _text(idea.id), group.cost,
+					GameText.label(group.branch.to_upper() + "_POWER")],
 					"action": _buy.bind(group.id, idea.id), "enabled": not _pending and group.available >= group.cost,
-					"hint": _idea_hint(idea, "%d available" % group.available)})
+					"hint": _idea_hint(idea, tr("AUG_POWER_POINTS_AVAILABLE").format({"points": group.available}))})
 			else:
 				rows.append({"id": group.id, "text": label, "enabled": false,
 					"hint": "\n".join(_effect_lines(group.bonus))})
 		if not choices.is_empty():
-			rows.append({"id": "select", "text": "Select idea group", "action": _show_picker.bind(true), "enabled": true})
+			rows.append({"id": "select", "text": GameText.label("CV_IDEAS_GROUP_UNLOCK"), "action": _show_picker.bind(true), "enabled": true})
 	view.bind_keyed_list("fallback_actions", "idea_action", rows, "id", _bind_fallback_row)
 	size = view.get_control("ideas_fallback").get_combined_minimum_size()
 

@@ -56,7 +56,7 @@ func _start_game() -> void:
 	if directory.is_empty():
 		directory = AppSettings.eu4_directory.strip_edges()
 	if directory.is_empty():
-		_show_error("请先在启动器选择安装目录。")
+		_show_error(tr("AUG_SELECT_IN_LAUNCHER"))
 		return
 	_loading = true
 	_set_menu_buttons_disabled(true)
@@ -144,7 +144,7 @@ func _build_local() -> void:
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var buttons := VBoxContainer.new()
 	center.add_child(buttons)
-	for item in [["单人游戏", _start_game], ["设置", _open_settings], ["退出", _quit_game]]:
+	for item in [[GameText.label("FE_SINGLE_PLAYER"), _start_game], [GameText.label("FE_OPTIONS"), _open_settings], [GameText.label("FE_EXIT"), _quit_game]]:
 		var button := Button.new()
 		button.text = item[0]
 		button.set_meta("eu4_name", ACTIVE_BUTTONS[buttons.get_child_count()])

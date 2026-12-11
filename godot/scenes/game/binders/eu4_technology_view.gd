@@ -91,13 +91,13 @@ func _open_original(document: Dictionary, shell_origin: Vector2) -> bool:
 
 
 func _open_fallback() -> void:
-	var rows: Array = [UiSpec.text("window_title", {"text": "Technology"})]
+	var rows: Array = [UiSpec.text("window_title", {"text": GameText.label("HEADER_TECHNOLOGY")})]
 	for branch: String in BRANCHES:
 		rows.append(UiSpec.row(branch, {"gap": 8}, [
 			UiSpec.text("tech"), UiSpec.text("current_tech_level"),
 			UiSpec.button("tech_research", {"text": "Research"}), UiSpec.text("tech_research_name"),
 			UiSpec.text("time_value"), UiSpec.text("tech_allowed_idea_groups_value")]))
-	rows.append(UiSpec.button("close_button", {"text": "Close"}))
+	rows.append(UiSpec.button("close_button", {"text": GameText.label("CLOSE")}))
 	_runtime.open_spec(UiSpec.document("technology", [UiSpec.column("technology_fallback", {"gap": 6}, rows)]))
 	size = _runtime.view.root.get_combined_minimum_size()
 
@@ -114,17 +114,30 @@ func _present(data: Variant) -> void:
 		view.set_text_in_any(row, ["current_tech_level"], "-" if current == null else str(current))
 		var slots: Variant = quote.get("idea_slots")
 		view.set_text_in_any(row, ["tech_allowed_idea_groups_value"], "" if slots == null else str(slots))
-		var next_text := "Maximum level" if quote.get("error") == "maximum_technology_level" else "Unavailable"
+		var next_text := tr("AUG_TECH_UNAVAILABLE")
 		var tooltip := next_text
+		if quote.get("error") == "maximum_technology_level":
+			next_text = tr("AUG_TECH_MAXIMUM_LEVEL")
+			tooltip = GameSession.assets.localisation_source("CV_TECH_RESEARCH_MAXED")
 		var time_text := ""
 		var research := view.get_control_in(row, "tech_research") as BaseButton
 		if quote.has("next_level"):
-			next_text = "Level %d  (%d)" % [quote.next_level, quote.cost]
-			tooltip = "Level %d (%d)\n%d points = %d base + %d time scaling + %d ahead of time (%d years)\nAvailable: %d" % [
-				quote.next_level, quote.historical_year, quote.cost, quote.base_cost, quote.time_cost,
-				quote.ahead_cost, quote.ahead_years, quote.available]
+			var level := "%s %d" % [GameText.label("TECH_NEXT_LEVEL").strip_edges(), quote.next_level]
+			next_text = _format("TECH_LEVEL_NEEDED", {"TECH": level, "VAL": quote.cost})
+			var name: String = GameSession.assets.localisation_source("%s_tech_cs_%d_name" % [branch, quote.next_level])
+			var technology := _format("TECH_LEVEL_NEEDED", {"TECH": name if not name.is_empty() else level, "VAL": quote.historical_year})
+			var power := GameText.label(branch.to_upper())
+			tooltip = _format("CV_RESEARCH_TECH", {"NAME": technology}) + "\n"
+			tooltip += _format("TECH_EXPL_BASE_COST", {"VAL": quote.base_cost})
+			tooltip += tr("AUG_TECH_COST_DETAIL").format({"time": quote.time_cost,
+				"ahead": quote.ahead_cost, "years": quote.ahead_years}) + "\n"
 			if quote.shortfall > 0:
-				tooltip += "\nNeed %d more points" % quote.shortfall
+				tooltip += _format("CV_RESEARCH_TECH_NOPOWER", {"TYPE": power,
+					"POWER_COST": quote.cost, "POWER_AVAILABLE": quote.available})
+			else:
+				tooltip += _format("CV_RESEARCH_TECH_DESC", {"NAME": name if not name.is_empty() else level,
+					"POWER_COST": quote.cost, "TYPE": power})
+				tooltip += "\n" + tr("AUG_POWER_POINTS_AVAILABLE").format({"points": quote.available})
 			if quote.ahead_years > 0:
 				time_text = "+%.0f%%" % (100.0 * quote.ahead_cost / quote.base_cost)
 		if _receipts.has(branch):
@@ -133,7 +146,14 @@ func _present(data: Variant) -> void:
 		view.set_text_in_any(row, ["time_value"], time_text)
 		if research != null:
 			research.disabled = not quote.has("next_level") or quote.get("shortfall", 0) > 0 or _pending.has(branch)
-			research.tooltip_text = tooltip
+			GameSession.ui_tooltip_manager.set_text_tooltip(research, tooltip, "")
+
+
+func _format(key: String, values: Dictionary) -> String:
+	var text: String = GameSession.assets.localisation_source(key)
+	for parameter: String in values:
+		text = text.replace("$" + parameter + "$", str(values[parameter]))
+	return text
 
 
 func _purchase(branch: String) -> void:
@@ -146,7 +166,7 @@ func _purchase(branch: String) -> void:
 		"branch": branch, "level": quote.next_level, "quoted_cost": quote.cost})
 	_pending.erase(branch)
 	if result.ok:
-		_receipts[branch] = "Researched level %d for %d points" % [result.outcome.level, result.outcome.paid]
+		_receipts[branch] = tr("AUG_TECH_RESEARCHED").format({"level": result.outcome.level, "points": result.outcome.paid})
 	else:
 		_receipts[branch] = result.message
 		StockDialog.open_notice(self, GameSession.assets.localise_eu4("HEADER_TECHNOLOGY"), result.message)

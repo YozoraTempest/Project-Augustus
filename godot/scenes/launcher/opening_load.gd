@@ -22,14 +22,14 @@ var _tip: RichTextLabel
 func run(directory: String) -> String:
 	_directory = directory.strip_edges()
 	if not DirAccess.dir_exists_absolute(_directory):
-		return "找不到安装目录"
+		return tr("AUG_DIRECTORY_MISSING")
 	var session := GameSession.session
 	var cold := not (GameSession.has_game() and not GameSession.is_started()
 		and _directory.replace("\\", "/").trim_suffix("/").to_lower() == GameSession.game_directory.replace("\\", "/").trim_suffix("/").to_lower())
 	if cold:
 		var error := session.begin_opening(_directory)
 		if not error.is_empty():
-			return "载入失败：" + error
+			return tr("AUG_LOAD_ERROR").format({"error": error})
 	_art_index = randi_range(0, ILLUSTRATIONS.size() - 1)
 	artwork.texture = _painting()
 	await _draw_status()
@@ -42,7 +42,7 @@ func run(directory: String) -> String:
 		await _draw_status()
 		var error := GameSession.finish_opening(_directory)
 		if not error.is_empty():
-			return "载入失败：" + error
+			return tr("AUG_LOAD_ERROR").format({"error": error})
 	_set_stage("LOADING_GUI_DEF")
 	await _draw_status()
 	return ""

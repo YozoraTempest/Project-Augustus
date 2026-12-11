@@ -424,6 +424,22 @@ func _edit_box(data: Dictionary) -> LineEdit:
 	edit.add_theme_font_size_override("font_size", _font_size(edit_font))
 	_attach_bitmap_font(edit, edit_font)
 	edit.add_theme_color_override("font_color", Color.WHITE)
+	var file := _extension_text(data.extensions, "texturefile").replace("\\", "/")
+	if assets != null and not file.is_empty() and not assets._directory.is_empty():
+		var texture := assets.texture_from_path(assets._directory.path_join(file).simplify_path())
+		if texture != null:
+			var border := _extension_object(data.extensions, "bordersize")
+			var padding := Vector2(_axis(border, "x"), _axis(border, "y"))
+			# 原版编辑框的文字区尺寸为 size - 2 × borderSize；Godot 在这一区域绘制并接收输入。
+			edit.set_meta("ui_edit_box_inset", padding * 2.0)
+			var style := _texture_style(texture, border)
+			for side in [SIDE_LEFT, SIDE_RIGHT]:
+				style.set_content_margin(side, padding.x)
+			# LineEdit 自己把字形垂直居中；再加上下边距会让其最小高度撑开原版框。
+			style.set_content_margin(SIDE_TOP, 0.0)
+			style.set_content_margin(SIDE_BOTTOM, 0.0)
+			for state in ["normal", "focus", "read_only"]:
+				edit.add_theme_stylebox_override(state, style)
 	return edit
 
 
@@ -702,6 +718,8 @@ func _apply_baseline_geometry(control: Control, data: Dictionary, parent: Contro
 
 
 func _place_geometry(control: Control, data: Dictionary, start: Vector2, extent: Vector2, origo: String) -> void:
+	if control.has_meta("ui_edit_box_inset"):
+		extent = (extent - (control.get_meta("ui_edit_box_inset") as Vector2)).max(Vector2.ZERO)
 	start -= _baseline_reference(origo, extent * control.scale)
 	if data.kind == "text" and not data.layout.mode.get("ignore_text_border", false):
 		var border := _extension_object(data.extensions, "bordersize")

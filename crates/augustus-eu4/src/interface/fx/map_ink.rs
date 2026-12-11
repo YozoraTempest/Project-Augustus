@@ -137,6 +137,40 @@ impl FxSource {
             })
             .unwrap_or_else(|| "0.0".into());
         writeln!(shader, "const float eu4_name_lod_bias = float({bias});").ok()?;
+        self.map_fog_helpers(&mut shader, "eu4_name_visibility")?;
+        writeln!(shader, "MapNameVertex eu4_map_name_vertex(MapNameInput v, mat4 ViewProjectionMatrix, vec3 vCamLookAtDir) {{ {} }}", map_name_lower(entry(effect.vertex?)?, "MapNameVertex")).ok()?;
+        writeln!(
+            shader,
+            "vec4 eu4_map_name_pixel(MapNameVertex v) {{ {} }}",
+            map_name_lower(entry(effect.pixel?)?, "MapNameVertex")
+        )
+        .ok()?;
+        Some(shader)
+    }
+
+    /// 转译原版海峡标记的投影、纹理采样和迷雾入口，供地图地表渲染使用。
+    pub fn strait_program(&self) -> Option<String> {
+        let effect = self.effect("strait")?;
+        let mut code = self.map_constants(&[
+            ("float", "FOG_BEGIN"),
+            ("float", "FOG_END"),
+            ("float", "FOG_MAX"),
+            ("vec3", "FOG_COLOR"),
+        ])?;
+        self.map_fog_helpers(&mut code, "eu4_strait_visibility")?;
+        let (args, body) = self
+            .shared_code()
+            .find_map(|shared| functions(shared, "float", "GetTI").next())?;
+        writeln!(code, "float GetTI({}) {{ {} }}", lower(args), lower(body)).ok()?;
+        let body = |source| Some(lower(entry(source)?).replace("ArrowVertex", "StraitVertex"));
+        let vertex = body(effect.vertex?)?;
+        let pixel = body(effect.pixel?)?;
+        writeln!(code, "StraitVertex eu4_strait_vertex(StraitInput v, mat4 ViewProjectionMatrix, vec3 vCamLookAtDir) {{ {vertex} }}").ok()?;
+        writeln!(code, "vec4 eu4_strait_pixel(StraitVertex v) {{ {pixel} }}").ok()?;
+        Some(code)
+    }
+
+    fn map_fog_helpers(&self, shader: &mut String, visibility: &str) -> Option<()> {
         let shared = self
             .shared_code()
             .find(|code| code.contains("float GetFoW("))?;
@@ -157,20 +191,13 @@ impl FxSource {
                     .replace("FoWTexture", "coverage_page")
                     .replace("FoWDiffuse", "cloud_page"),
                 lower(body)
-                    .replace("texture( FoWTexture,", "eu4_name_visibility(")
+                    .replace("texture( FoWTexture,", &format!("{visibility}("))
                     .replace("FoWTexture", "coverage_page")
                     .replace("FoWDiffuse", "cloud_page")
             )
             .ok()?;
         }
-        writeln!(shader, "MapNameVertex eu4_map_name_vertex(MapNameInput v, mat4 ViewProjectionMatrix, vec3 vCamLookAtDir) {{ {} }}", map_name_lower(entry(effect.vertex?)?, "MapNameVertex")).ok()?;
-        writeln!(
-            shader,
-            "vec4 eu4_map_name_pixel(MapNameVertex v) {{ {} }}",
-            map_name_lower(entry(effect.pixel?)?, "MapNameVertex")
-        )
-        .ok()?;
-        Some(shader)
+        Some(())
     }
 
     fn map_constants(&self, constants: &[(&str, &str)]) -> Option<String> {

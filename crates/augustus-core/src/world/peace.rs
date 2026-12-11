@@ -8,10 +8,10 @@ use crate::diplomacy::{COALITION_JOIN_AE_MILLI, DiplomatTask, MAX_AE_MILLI, alli
 
 use crate::events::{EventKind, EventSink, emit};
 use crate::peace::{
-    MAX_WARSCORE_MILLI, PeaceError, PeaceNegotiationSheet, PeaceQuote, PeaceSheet, PeaceTerms,
-    ProvinceCost, TreatyError, ViewerBattle, WarScoreView, accepts_terms, clamp_battle_milli,
-    clamp_warscore_milli, format_warscore_milli, land_battle_milli, occupation_share_milli,
-    province_cost_milli, truce_expiry,
+    PeaceError, PeaceNegotiationSheet, PeaceQuote, PeaceSheet, PeaceTerms, ProvinceCost,
+    TreatyError, ViewerBattle, WarScoreView, accepts_terms, clamp_battle_milli,
+    format_warscore_milli, land_battle_milli, occupation_share_milli, province_cost_milli,
+    truce_expiry,
 };
 use crate::{
     BattleScore, CasusBelli, GameDate, Money, ProvinceKind, ReportedSide, Truce, War, WarRole,
@@ -72,6 +72,18 @@ impl PeaceScope {
 }
 
 impl World {
+    /// 设置内容定义的最高战争分与和约成本，参数单位为战争分千分点。
+    pub fn with_peace_cost_cap(mut self, cap_milli: i64) -> Self {
+        assert!(cap_milli >= 0);
+        self.war_state.peace_cap_milli = cap_milli;
+        self
+    }
+
+    /// 返回当前规则允许的最高和约成本，单位为战争分千分点。
+    pub fn peace_cost_cap_milli(&self) -> i64 {
+        self.war_state.peace_cap_milli
+    }
+
     pub(crate) fn record_war_ship_loss<'a>(
         &mut self,
         country: &str,
@@ -432,8 +444,12 @@ impl World {
         } else {
             score.total_milli
         };
-        if offer && cost_milli > MAX_WARSCORE_MILLI {
-            return Err(PeaceError::TributeOverLimit);
+        if cost_milli > self.war_state.peace_cap_milli {
+            return Err(if offer {
+                PeaceError::TributeOverLimit
+            } else {
+                PeaceError::DemandOverLimit
+            });
         }
         let accepted = if offer {
             accepts_terms(cost_milli, acceptance_score_milli, white_peace)
@@ -538,6 +554,17 @@ impl World {
     ) -> Result<PeaceNegotiationSheet, TreatyError> {
         let scope = self.peace_scope_in_war(war_id, offerer, target)?;
         let sheet = self.sheet_in_scope(scope, offerer, target, offer, date)?;
+        let war = &self.war_state.active[&war_id];
+        let separate_party = scope.separate_party(war, offerer, target);
+        let parties = |side| {
+            if let Some((exiting_side, exiting)) = &separate_party
+                && side == *exiting_side
+            {
+                return exiting.iter().cloned().collect();
+            }
+            war.participants(side).keys().cloned().collect()
+        };
+        let side = war.side_of(offerer).unwrap();
         let (recipient, payer) = tribute_parties(offerer, target, offer);
         let annul_alliances = self
             .diplomacy
@@ -559,6 +586,9 @@ impl World {
         Ok(PeaceNegotiationSheet {
             sheet,
             separate: scope.separate.is_some(),
+            cost_cap_milli: self.war_state.peace_cap_milli,
+            friendly: parties(side),
+            hostile: parties(side.opposite()),
             loan_ducats: self
                 .country_loan_size(payer)
                 .ok_or(PeaceError::UnknownCountry)?,
@@ -904,7 +934,10 @@ impl World {
         let battle_unclamped_milli = battles.iter().map(|battle| battle.milli).sum();
         let battle_milli = clamp_battle_milli(battle_unclamped_milli);
         WarScoreView {
-            total_milli: clamp_warscore_milli(battle_milli + occupation_milli),
+            total_milli: (battle_milli + occupation_milli).clamp(
+                -self.war_state.peace_cap_milli,
+                self.war_state.peace_cap_milli,
+            ),
             battle_milli,
             battle_unclamped_milli,
             occupation_milli,

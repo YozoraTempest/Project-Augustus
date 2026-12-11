@@ -76,6 +76,8 @@ func _build_chrome() -> void:
 	_ui.action_requested.connect(_on_gui_action)
 	for hidden in ["ironman_icon", "ironman_label", "save_games", "random_new_world_loading_window", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
 		_view.set_visible(hidden, false)
+	# 教程列表和历史剧本共用左侧栏；历史/存档页签不显示教程分支。
+	_view.set_visible("lessons", false)
 	var year := _view.get_control("year") as LineEdit
 	if year != null:
 		var style := StyleBoxEmpty.new()
@@ -112,6 +114,7 @@ func _block_panels(node: Node) -> void:
 		(node as Control).mouse_filter = Control.MOUSE_FILTER_STOP
 	if key == "player_shield":
 		(node as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
+		(node as Control).focus_mode = Control.FOCUS_NONE
 	elif node is Button and not key.is_empty() and key not in DATE_STEPS and key not in ["button", "bookmark", "play_button", "back_button", "mapmode_terrain", "mapmode_political", "option_button"]:
 		node.disabled = true
 		node.focus_mode = Control.FOCUS_NONE
