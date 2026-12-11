@@ -1091,7 +1091,9 @@ impl AugustusAssetBridge {
                     .map(|path| (view.id, path));
             }
             for layer in view.stack.layers().iter().rev() {
-                if let Some(relative) = mounted_relative(&path, &layer.root) {
+                if let augustus_eu4::content::MountSource::Directory(root) = &layer.source
+                    && let Some(relative) = mounted_relative(&path, root)
+                {
                     return resolve_texture(&view, &relative.to_string_lossy())
                         .ok()
                         .map(|path| (view.id, path));
