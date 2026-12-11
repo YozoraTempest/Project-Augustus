@@ -178,20 +178,30 @@ func _show_stock_actions(row: Dictionary) -> bool:
 		recall.disabled = not ("recall" in row.actions)
 		if not recall.pressed.is_connected(_recall_selected):
 			recall.pressed.connect(_recall_selected)
-	for list in [office, transit]:
-		var items: Node = list.get_node("Items")
-		for child in items.get_children():
-			items.remove_child(child)
-			child.queue_free()
+	var collections: Array = []
+	var routes: Array = []
 	for action: String in row.actions:
-		if action == "recall":
-			continue
-		var item := Button.new()
-		item.text = GameSession.assets.localise_eu4("TRADE_MISSION_OFFICE") if action == "collect" else _name(action.get_slice(":", 1))
-		item.pressed.connect(_dispatch.bind(row.id, action))
-		(office if action == "collect" else transit).get_node("Items").add_child(item)
+		if action == "collect":
+			collections.append({"id": action, "title": GameSession.assets.localise_eu4("TRADE_MISSION_OFFICE")})
+		elif action.begins_with("steer:"):
+			routes.append({"id": action, "title": _name(action.get_slice(":", 1))})
+	view.bind_keyed_list("office_list", "", collections, "id", _bind_mission, panel)
+	view.bind_keyed_list("transit_list", "", routes, "id", _bind_mission, panel)
 	_merchant_window.show()
 	return true
+
+
+func _bind_mission(item: BaseButton, action: Dictionary) -> void:
+	item.text = action.title
+	if item.has_meta("trade_mission_action"):
+		item.pressed.disconnect(item.get_meta("trade_mission_action"))
+	var callback := _dispatch_selected.bind(action.id)
+	item.set_meta("trade_mission_action", callback)
+	item.pressed.connect(callback)
+
+
+func _dispatch_selected(action: String) -> void:
+	_dispatch(_selected_node, action)
 
 
 func _recall_selected() -> void:
