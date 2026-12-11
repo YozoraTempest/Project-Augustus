@@ -749,6 +749,9 @@ pub(crate) struct CombatantRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BattleSide {
     pub(crate) armies: Vec<u32>,
+    /// 参战国家按加入顺序保留；部队撤离之后仍进入战报。
+    #[serde(default)]
+    pub(crate) participants: Vec<String>,
     pub(crate) strength_lost: u64,
     /// Attributed losses of armies still on this side. Older saves only have the total.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -787,6 +790,7 @@ pub struct Battle {
 fn empty_side() -> BattleSide {
     BattleSide {
         armies: Vec::new(),
+        participants: Vec::new(),
         strength_lost: 0,
         losses_by_army: BTreeMap::new(),
         joined_strength: 0,
@@ -826,6 +830,11 @@ impl Battle {
 
     pub fn elapsed_days(&self) -> u32 {
         self.elapsed_days
+    }
+
+    /// 如果当前阶段是火力阶段，返回 true。尚未结算第一日时使用开场阶段。
+    pub fn is_fire_phase(&self) -> bool {
+        PhaseKind::from_battle_day(self.elapsed_days) == PhaseKind::Fire
     }
 
     pub fn entry_from(&self) -> Option<u32> {

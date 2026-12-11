@@ -3,7 +3,11 @@
 uniform sampler2D diffuse_map : hint_default_white, filter_linear_mipmap_anisotropic;
 uniform sampler2D normal_map : filter_linear_mipmap_anisotropic;
 uniform sampler2D spec_map : hint_default_black, filter_linear_mipmap_anisotropic;
+#ifdef SOURCE_PDX_MESH
+uniform sampler2D flag_map : hint_default_white, filter_linear_mipmap_anisotropic, repeat_disable;
+#else
 uniform sampler2D flag_map : source_color, hint_default_white, filter_linear_mipmap_anisotropic, repeat_disable;
+#endif
 uniform bool has_normal = false;
 uniform bool has_spec = false;
 uniform bool uniform_colors = false;
@@ -12,8 +16,34 @@ instance uniform vec4 primary_color : source_color = vec4(1.);
 instance uniform vec4 secondary_color : source_color = vec4(1.);
 instance uniform vec4 tertiary_color : source_color = vec4(1.);
 varying vec3 direct_light;
+#ifdef PDX_ALPHA_SHADOW
+varying flat float pdx_shadow_pass;
+void vertex() { pdx_shadow_pass = IN_SHADOW_PASS ? 1.0 : 0.0; }
+#endif
 
 void fragment() {
+#ifdef SOURCE_PDX_MESH
+	vec4 paint = texture(diffuse_map, UV);
+	vec4 spec = has_spec ? texture(spec_map, UV) : vec4(0.0);
+	vec3 raw = has_normal ? texture(normal_map, UV).rgb : vec3(0.5, 0.5, 1.0);
+	mat3 frame = mat3(INV_VIEW_MATRIX) * mat3(normalize(TANGENT), normalize(BINORMAL), normalize(NORMAL));
+	vec4 pixel = pdx_mesh_pixel(paint, spec, raw, frame, mat3(INV_VIEW_MATRIX) * VERTEX, vec4(0.0), 1.0, -1.0, pdx_light_direction,
+		vec4(map_light_to_srgb(primary_color.rgb), 1.0),
+		vec4(map_light_to_srgb(secondary_color.rgb), 1.0),
+		vec4(map_light_to_srgb(tertiary_color.rgb), 1.0), flag_map, UV2);
+#ifdef PDX_ALPHA_BLEND
+	ALPHA = pixel.a;
+#ifdef PDX_ALPHA_SHADOW
+	if (pdx_shadow_pass > 0.5) {
+		if (!pdx_model_shadow(paint.a)) discard;
+		ALPHA = 1.0;
+	}
+#endif
+#endif
+	ALBEDO = vec3(1.0);
+	EMISSION = srgb_to_map_light(AMBIENT * LIGHT_INTENSITY * LIGHT_DIFFUSE * paint.rgb);
+	direct_light = srgb_to_map_light(pixel.rgb) - EMISSION;
+#else
 	vec4 diffuse = texture(diffuse_map, UV);
 #ifdef SOLDIER_CUTOUT
 	// 旗槽的 alpha 仍然混合旗面颜色；只有原版裁边材质才把 alpha 当覆盖率。
@@ -49,6 +79,7 @@ void fragment() {
 	direct_light = srgb_to_map_light(min(vec3(1.),diffuse_light+glint))-ambient;
 	ALBEDO = vec3(1.);
 	EMISSION = ambient;
+#endif
 }
 
 void light() {

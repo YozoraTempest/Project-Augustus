@@ -10,6 +10,7 @@ signal shield_hover_changed(tag: String)
 const GUI := "interface/countrydiplomacyview.gui"
 const FRAME := "countrydiplomacyview"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
+const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const BACKGROUND := "domesticpanel_bg_bottom"
 const RELATION_ROW := "countrydiplomacyview_diplistitem"
 const ENEMY_SHIELD := "countrydiplomacyview_shielditem"
@@ -113,6 +114,7 @@ var _flags: UiFlagCache
 var _shield: Button
 var _shield_glow: TextureRect
 var _shield_pulse: Tween
+var _shield_glow_range: float
 var _shield_hovered := false
 var _hover_target := ""
 var _capital := 0
@@ -205,6 +207,7 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 	_shield_glow = view.get_control("countryshield_glow") as TextureRect
 	_shield_glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_shield_glow.hide()
+	_shield_glow_range = GameSession.assets.load_eu4_shield_glow_range(_directory)
 	view.bind_button("countryshield", _go_to_capital)
 	var home := view.get_control("button_view_player_country") as Button
 	home.tooltip_text = _text("VIEW_PLAYER_COUNTRY")
@@ -489,7 +492,7 @@ func _present_heir(heir: Dictionary) -> void:
 
 
 func _present_shield(country_name: String, rank_name: String) -> void:
-	var flag := _flags.get_flag(_directory, tag, _shield.get_meta("eu4_sprite"))
+	var flag := _flags.bind_button(_shield, _directory, tag, _shield.get_meta("eu4_sprite"))
 	var capital: Variant = _country.get("capital")
 	_capital = 0
 	if capital is int and capital > 0 and GameSession.backend.get_province_position(capital).x >= 0.0:
@@ -499,11 +502,7 @@ func _present_shield(country_name: String, rank_name: String) -> void:
 	_shield.mouse_default_cursor_shape = Control.CURSOR_ARROW if _shield.disabled else Control.CURSOR_POINTING_HAND
 	_shield.tooltip_text = country_name if rank_name.is_empty() else _format("RANK_OF_COUNTRY", {"RANK": rank_name, "COUNTRY": country_name})
 	if flag != null:
-		var style := StyleBoxTexture.new()
-		style.texture = flag
 		Layout.fit_intrinsic_art(_shield, flag)
-		for state: String in ["normal", "hover", "pressed", "disabled", "focus"]:
-			_shield.add_theme_stylebox_override(state, style)
 	_update_shield_glow(flag != null and GameSession.is_recommended_opening_country(tag))
 	_emit_shield_hover()
 
@@ -516,10 +515,7 @@ func _update_shield_glow(enabled: bool) -> void:
 		_shield_pulse.kill()
 		_shield_pulse = null
 	if enabled:
-		_shield_glow.self_modulate.a = 0.2
-		_shield_pulse = _shield_glow.create_tween().set_loops().set_trans(Tween.TRANS_SINE)
-		_shield_pulse.tween_property(_shield_glow, "self_modulate:a", 1.0, 1.15)
-		_shield_pulse.tween_property(_shield_glow, "self_modulate:a", 0.2, 1.35)
+		_shield_pulse = STOCK_GLOW.shield(_shield_glow, _shield_glow_range, PI * 0.5)
 
 
 func _on_page_visibility() -> void:
@@ -636,12 +632,8 @@ func _fill_shields(host: Control, countries: Variant, template: String) -> void:
 		var other := str(countries[index])
 		var item := runtime.instance_template(template, canvas)
 		var mark := view.get_control_in(item, "shield") as Button
-		var flag := _flags.get_flag(_directory, other, mark.get_meta("eu4_sprite"))
+		var flag := _flags.bind_button(mark, _directory, other, mark.get_meta("eu4_sprite"))
 		if flag != null:
-			var style := StyleBoxTexture.new()
-			style.texture = flag
-			for state: String in ["normal", "hover", "pressed", "disabled", "focus"]:
-				mark.add_theme_stylebox_override(state, style)
 			Layout.fit_intrinsic_art(mark, flag)
 		right = maxf(right, mark.position.x + mark.size.x * mark.scale.x)
 		mark.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -795,11 +787,12 @@ func _action_details(quote: Dictionary) -> String:
 	if not quote.get("needs_acceptance", false) or not quote.get("allowed", false):
 		return ""
 	var lines := PackedStringArray()
-	lines.append(_format("DIPLO_POSITIVE", {"VAL|G": "§G%d§!" % int(quote.get("positive", 0))}))
-	lines.append(_format("DIPLO_NEGATIVE", {"VAL|R": "§R%d§!" % int(quote.get("negative", 0))}))
+	var assets := GameSession.assets
+	lines.append(_format("DIPLO_POSITIVE", {"VAL|G": assets.colorize_text(str(int(quote.get("positive", 0))), "positive")}))
+	lines.append(_format("DIPLO_NEGATIVE", {"VAL|R": assets.colorize_text(str(int(quote.get("negative", 0))), "negative")}))
 	for reason: Dictionary in quote.get("reasons", []):
 		var amount := int(reason.score)
-		lines.append("%s %s%+d§!" % [reason.label, "§G" if amount >= 0 else "§R", amount])
+		lines.append("%s %s" % [reason.label, assets.colorize_text("%+d" % amount, "positive" if amount >= 0 else "negative")])
 	return "\n".join(lines)
 
 
@@ -877,8 +870,7 @@ func _peace_hint() -> String:
 
 
 func _action_row(template: String, title: String, sprite: String, press: Callable, enabled: bool, hint: String, acceptance: int = 0, quote: Dictionary = {}) -> Control:
-	var row := runtime.instance_template(template, _right)
-	row.custom_minimum_size.y = row.size.y
+	var row := view.mount_clipped_list_template(template, "diploaction_list")
 	var button := view.get_control_in(row, "button_diploaction") as Button
 	var icon := view.get_control_in(row, "category_icon" if template == CATEGORY else "action_icon") as TextureRect
 	var caption := _text(title)
@@ -904,18 +896,14 @@ func _action_row(template: String, title: String, sprite: String, press: Callabl
 			ai_accept.texture = GameSession.ui_font_cache.inline_icon("GFX_diplomacy_arrowupdown", acceptance)
 		var description := _action_description(title)
 		if not enabled:
-			description += "\n\n§R" + (hint if not hint.is_empty() else _text("DISABLED")) + "§!"
+			description += "\n\n" + GameSession.assets.colorize_text(hint if not hint.is_empty() else _text("DISABLED"), "negative")
 		elif quote.get("needs_acceptance", false):
 			description += "\n\n" + _text("DIPLOMACYACTION_ACCEPT" if quote.get("accepted", false) else "DIPLOMACYACTION_NOACCEPT")
 		GameSession.ui_tooltip_manager.set_text_tooltip(button, description, _action_details(quote))
-	if not enabled or acceptance == 1:
-		button.material = GameSession.ui_feedback.disabled_material()
-		button.set_meta("menu_local_visual", true)
+	button.set_meta("eu4_greyed", acceptance == 1)
 	if enabled:
 		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		button.pressed.connect(press)
-		button.mouse_entered.connect(func(): button.self_modulate = Color(1.16, 1.16, 1.16))
-		button.mouse_exited.connect(func(): button.self_modulate = Color.WHITE)
 	return row
 
 
@@ -1001,9 +989,10 @@ func _label(text: String, font_size: int) -> RichTextLabel:
 	var label := RichTextLabel.new()
 	label.scroll_active = false
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var font := GameSession.ui_font_cache.font_for("vic_18")
+	var font := GameSession.ui_font_cache.font_for("vic_18", true)
 	if font != null:
 		label.add_theme_font_override("normal_font", font)
+		UiType.paint_stock_effect(label, font)
 	label.add_theme_font_size_override("normal_font_size", font_size)
 	UiRichText.set_source(label, text, GameSession.ui_font_cache)
 	return label
@@ -1022,6 +1011,8 @@ static func _clear(host: Node) -> void:
 
 static func _action_template(source: Dictionary, icon_name: String) -> Dictionary:
 	var spec := source.duplicate()
+	# 两种行动原型都停在 (0, 20)；行原点由 diploaction_list 分配。
+	UiRuntime.park_at_slot(spec)
 	spec.children = spec.children.filter(func(item: Dictionary) -> bool:
 		return item.name in ["button_diploaction", "expand", icon_name, "diplomat", "ai_accept"])
 	return spec

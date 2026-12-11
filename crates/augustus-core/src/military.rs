@@ -136,7 +136,7 @@ impl Army {
     }
 
     /// 204 才把速度加成加上。旧档只有 203 时视为两个标志一起存在。
-    pub(crate) fn is_shattered(&self) -> bool {
+    pub fn is_shattered(&self) -> bool {
         self.retreat_shattered.unwrap_or(self.retreating)
     }
 

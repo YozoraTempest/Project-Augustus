@@ -26,8 +26,14 @@ fn soften(field: &mut [f32], scratch: &mut [f32], w: usize, h: usize, radius: is
     blur_rows(scratch, h, w, radius, false, field);
 }
 
-/// 输入 RGBA 高度/海岸层、省编号和逐省冬季强度；输出半分辨率 RGBA（雪量、冬季、阴影、海拔）。
-pub fn bake(size: (u32, u32), surface: &[u8], ids: &[u32], winter: &[u8]) -> Vec<u8> {
+/// 用转换后的入射方向采样上游坡面；返回半分辨率 RGBA（雪量、冬季、阴影、海拔）。
+pub fn bake(
+    size: (u32, u32),
+    surface: &[u8],
+    ids: &[u32],
+    winter: &[u8],
+    direction: [f32; 3],
+) -> Vec<u8> {
     let (sw, sh) = (size.0 as usize, size.1 as usize);
     let (w, h) = (sw.div_ceil(2), sh.div_ceil(2));
     let mut field = vec![0.; w * h];
@@ -56,14 +62,34 @@ pub fn bake(size: (u32, u32), surface: &[u8], ids: &[u32], winter: &[u8]) -> Vec
     let narrow = field.clone();
     soften(&mut field, &mut scratch, w, h, 3);
     soften(&mut field, &mut scratch, w, h, 3);
+    let [east, vertical, south] = direction;
+    let horizontal = east.hypot(south);
+    let step = |length: f32| {
+        let reach = length * std::f32::consts::SQRT_2 / horizontal;
+        (
+            -(reach * east).round() as isize,
+            -(reach * south).round() as isize,
+        )
+    };
+    let (short, long, cutoff) = if horizontal > 0. {
+        let grade = -vertical / horizontal;
+        let stock_grade = 8. / 5.0f32.hypot(5.);
+        (step(1.), step(4.), 0.62 * grade / stock_grade)
+    } else {
+        ((0, 0), (0, 0), 0.)
+    };
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
             out[4 * i] = ((0.23 * narrow[i] + 0.77 * field[i]) * 255.).round() as u8;
-            let height =
-                |n: usize| out[4 * ((y + n).min(h - 1) * w + (x + n) % w) + 3] as f32 * 0.2;
-            let slope = ((height(1) - height(0)) / 2.83).max((height(4) - height(0)) / 11.31);
-            let f = ((slope - 0.62) / 0.88).clamp(0., 1.);
+            let height = |(dx, dy): (isize, isize)| {
+                let col = (x as isize + dx).rem_euclid(w as isize) as usize;
+                let row = (y as isize + dy).clamp(0, h as isize - 1) as usize;
+                out[4 * (row * w + col) + 3] as f32 * 0.2
+            };
+            let base = height((0, 0));
+            let slope = ((height(short) - base) / 2.83).max((height(long) - base) / 11.31);
+            let f = ((slope - cutoff) / 0.88).clamp(0., 1.);
             out[4 * i + 2] = (f * f * (3. - 2. * f) * 255.).round() as u8;
         }
     }

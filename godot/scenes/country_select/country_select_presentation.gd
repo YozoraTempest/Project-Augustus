@@ -2,6 +2,8 @@
 class_name CountrySelectPresentation
 extends RefCounted
 
+const RELATION_ROW := "countrydiplomacyview_diplistitem"
+const RELATION_SHIELD := "countrydiplomacyview_shielditem"
 const FIGURES := {
 	"provinces_value": "province_count", "economy_value": "development", "fort_value": "fort_level",
 	"admtech_value": "adm_tech", "diptech_value": "dip_tech", "miltech_value": "mil_tech",
@@ -25,8 +27,10 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 	var next := Vector2.ZERO
 	var extent := Vector2.ZERO
 	for tag: String in countries:
-		var texture := flags.get_flag(directory, tag, sprite)
+		var mark := TextureButton.new()
+		var texture := flags.bind_button(mark, directory, tag, sprite)
 		if texture == null:
+			mark.free()
 			continue
 		var light := ui.instance_template("shield_thin_glow", row) as TextureRect if countries[tag] else null
 		if light != null:
@@ -35,10 +39,8 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 			var pulse := light.create_tween().set_loops().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 			pulse.tween_property(light, "self_modulate:a", 0.22, 1.1)
 			pulse.tween_property(light, "self_modulate:a", 1.0, 1.1)
-		var mark := TextureButton.new()
 		mark.set_meta("eu4_effect", template.get_meta("eu4_effect", "maskedflag") if template else "maskedflag")
 		mark.set_meta("eu4_clicksound", template.get_meta("eu4_clicksound", "country_select") if template else "country_select")
-		mark.texture_normal = texture
 		mark.ignore_texture_size = true
 		mark.stretch_mode = TextureButton.STRETCH_SCALE
 		mark.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -96,7 +98,30 @@ static func set_flag(view: UiView, tag: String, directory: String, flags: UiFlag
 	shield.texture = null if tag.is_empty() else flags.get_flag(directory, tag, host.get_meta("eu4_sprite", "GFX_shield_thin"))
 	UiFlagCache.fit_host(host, shield.texture)
 
-static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory: String, bind_tip: Callable) -> void:
+static func open_relations(parent: Control, directory: String, cache: UiFontCache) -> UiRuntime:
+	if parent == null:
+		return null
+	var loaded := cache.backend.load_ui_document(directory, "interface/countrydiplomacyview.gui")
+	if not loaded.ok or not loaded.document.templates.has_all([RELATION_ROW, RELATION_SHIELD]):
+		return null
+	var document: Dictionary = loaded.document.duplicate()
+	document.roots = []
+	document.templates = {RELATION_ROW: document.templates[RELATION_ROW], RELATION_SHIELD: document.templates[RELATION_SHIELD]}
+	document.coordinate_space = "baseline_1080"
+	var ui := UiRuntime.new()
+	ui.responsive = true
+	parent.add_child(ui)
+	ui.open_spec(document, cache)
+	var row := ui.top_level_template(RELATION_ROW)
+	var shield := ui.top_level_template(RELATION_SHIELD)
+	if not ui.find_named("box", row) is Container or not ui.find_named("icon", row) is TextureRect \
+			or not ui.find_named("shield", shield) is Button:
+		ui.free()
+		return null
+	return ui
+
+static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory: String, bind_tip: Callable,
+		stock: UiRuntime = null) -> void:
 	var host := _list_host(view, "diplomatic_listbox")
 	if host == null:
 		return
@@ -108,6 +133,9 @@ static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory:
 			groups[key] = []
 		groups[key].append(entry)
 	for group: Array in groups.values():
+		if stock != null:
+			_stock_relation(view, stock, group, flags, directory, bind_tip)
+			continue
 		var first: Dictionary = group[0]
 		var row := Control.new()
 		row.custom_minimum_size.y = 38
@@ -127,6 +155,37 @@ static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory:
 			flag.mouse_entered.connect(_raise.bind(flag, 1))
 			flag.mouse_exited.connect(_raise.bind(flag, 0))
 			row.add_child(flag)
+
+static func _stock_relation(view: UiView, ui: UiRuntime, group: Array, flags: UiFlagCache,
+		directory: String, bind_tip: Callable) -> void:
+	var first: Dictionary = group[0]
+	var row := view.mount_clipped_list_template(RELATION_ROW, "diplomatic_listbox", null, ui)
+	if row == null:
+		return
+	var icon := ui.find_named("icon", row) as TextureRect
+	icon.texture = _sprite(str(first.icon), flags.assets, directory)
+	UiFlagCache.fit_host(icon, icon.texture)
+	icon.mouse_filter = Control.MOUSE_FILTER_STOP
+	var members := PackedStringArray()
+	for entry: Dictionary in group:
+		members.append(str(entry.name))
+	bind_tip.call(icon, str(first.relation) + "\n" + ", ".join(members))
+	var items := view.mount_overlapping_templates(RELATION_SHIELD, "box", group.size(), row, ui)
+	for index in items.size():
+		var item := items[index]
+		var entry: Dictionary = group[index]
+		var button := ui.find_named("shield", item) as Button
+		var flag := flags.get_flag(directory, str(entry.tag), button.get_meta("eu4_sprite"))
+		if flag != null:
+			var style := StyleBoxTexture.new()
+			style.texture = flag
+			for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+				button.add_theme_stylebox_override(state, style)
+			UiFlagCache.fit_host(button, flag)
+		button.focus_mode = Control.FOCUS_NONE
+		bind_tip.call(button, str(entry.get("tooltip", "%s: %s" % [entry.relation, entry.name])))
+		button.mouse_entered.connect(_raise.bind(item, 1))
+		button.mouse_exited.connect(_raise.bind(item, 0))
 
 static func figures(view: UiView, info: Dictionary, bind_tip: Callable) -> void:
 	for name: String in FIGURES:

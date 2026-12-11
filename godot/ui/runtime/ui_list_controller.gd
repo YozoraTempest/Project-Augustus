@@ -11,6 +11,7 @@ var _scroll: ScrollContainer
 var _cache: UiFontCache
 var _diagnostics: UiDiagnostics
 var _slot_name: String
+var _runtime: WeakRef
 var _rows: Dictionary = {}
 var _pool := UiNodePool.new()
 var _top: Control
@@ -26,13 +27,14 @@ var _overlap_spacing := 0
 var _list_spacing := 0
 
 func _init(host: Container, list_mode: Mode = Mode.POOLED, row_template: Control = null,
-		cache: UiFontCache = null, diagnostics: UiDiagnostics = null, slot_name := "") -> void:
+		cache: UiFontCache = null, diagnostics: UiDiagnostics = null, slot_name := "", runtime: UiRuntime = null) -> void:
 	_host = host
 	mode = list_mode
 	template = row_template
 	_cache = cache
 	_diagnostics = diagnostics
 	_slot_name = slot_name
+	_runtime = weakref(runtime) if runtime != null else null
 	if mode == Mode.OVERLAPPING:
 		_overlap_spacing = int(host.get_meta("spacing", host.get_theme_constant("separation")))
 		_host.resized.connect(_layout_overlap)
@@ -86,6 +88,8 @@ func dispose() -> void:
 		_host.resized.disconnect(_layout_overlap)
 	for entry: Dictionary in _rows.values():
 		if is_instance_valid(entry.row):
+			if is_instance_valid(_host):
+				UiRuntime.detach_list_row(entry.row, _host)
 			entry.row.free()
 	for spacer in [_top, _bottom]:
 		if is_instance_valid(spacer):
@@ -102,7 +106,7 @@ func _reconcile(entries: Dictionary, binder: Callable, start_index := -1) -> voi
 		if not entries.has(key):
 			var row: Control = _rows[key].row
 			row.hide()
-			_host.remove_child(row)
+			UiRuntime.detach_list_row(row, _host)
 			_pool.recycle(row)
 			_rows.erase(key)
 	var arity := binder.get_argument_count() if binder.is_valid() else 0
@@ -113,8 +117,9 @@ func _reconcile(entries: Dictionary, binder: Callable, start_index := -1) -> voi
 		var is_new := not _rows.has(key)
 		var previous: Dictionary = _rows.get(key, {})
 		var row: Control = _checkout() if is_new else previous.row
-		if row.get_index() != position:
-			_host.move_child(row, position)
+		var arranged: Node = row if row.get_parent() == _host else row.get_parent()
+		if arranged.get_index() != position:
+			_host.move_child(arranged, position)
 		var row_index := start_index + position - 1 if mode == Mode.VIRTUAL else -1
 		position += 1
 		if is_new or version == null or previous.version != version or previous.index != row_index:
@@ -128,8 +133,7 @@ func _checkout() -> Control:
 	var row := _pool.take()
 	if row == null:
 		if template != null:
-			row = template.duplicate(0) as Control
-			UiRichText.restore_subtree(row, _cache)
+			row = UiRuntime.clone_template(template, _cache)
 		elif mode == Mode.OVERLAPPING:
 			var icon := TextureRect.new()
 			icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -152,7 +156,11 @@ func _checkout() -> Control:
 		if not row.mouse_entered.is_connected(_raise_row.bind(row)):
 			row.mouse_entered.connect(_raise_row.bind(row))
 			row.mouse_exited.connect(_lower_row.bind(row))
-	_host.add_child(row)
+	var runtime := _runtime.get_ref() as UiRuntime if _runtime != null else null
+	if runtime != null:
+		runtime.attach_list_row(row, _host, mode == Mode.POOLED)
+	else:
+		_host.add_child(row)
 	row.show()
 	return row
 
@@ -163,10 +171,33 @@ func _layout_overlap() -> void:
 	var natural_width := 0.0
 	for entry: Dictionary in _rows.values():
 		natural_width += entry.row.get_combined_minimum_size().x
-	var gaps := _rows.size() - 1
-	var spacing := _overlap_spacing
-	if gaps > 0 and _host.size.x > 0.0:
-		spacing = mini(spacing, floori((_host.size.x - natural_width) / gaps))
+	_fit_overlap_spacing(host, host.size.x, _overlap_spacing, natural_width, _rows.size() - 1)
+
+## 计算重叠模板实际能使用的宽度，再由原生容器处理行定位和对齐。
+static func fit_template_overlap(box: BoxContainer, scroll: ScrollContainer) -> void:
+	var declared: Vector2 = box.get_meta("eu4_box", box.size)
+	var width := declared.x
+	if scroll != null:
+		var from_scroll: Variant = UiRuntime.DISPLAY_HOST.relative_transform(scroll, box)
+		if from_scroll != null:
+			var right := scroll.size.x - scroll.get_theme_stylebox("panel").get_margin(SIDE_RIGHT)
+			var clip_end: Vector2 = from_scroll * Vector2(right, 0.0)
+			width = clampf(clip_end.x, 0.0, width)
+	var natural_width := 0.0
+	var gaps := -1
+	for row in box.get_children():
+		if row is Control and row.visible and not row.top_level:
+			natural_width += row.get_combined_minimum_size().x
+			gaps += 1
+	_fit_overlap_spacing(box, width, int(box.get_meta("spacing", 0)), natural_width, gaps)
+	if not is_equal_approx(box.size.x, width):
+		box.size.x = width
+
+static func _fit_overlap_spacing(host: BoxContainer, width: float, declared: int,
+		natural_width: float, gaps: int) -> void:
+	var spacing := declared
+	if gaps > 0 and width > 0.0:
+		spacing = mini(spacing, floori((width - natural_width) / gaps))
 	if host.get_theme_constant("separation") != spacing:
 		host.add_theme_constant_override("separation", spacing)
 

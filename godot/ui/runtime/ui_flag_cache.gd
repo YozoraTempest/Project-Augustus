@@ -21,34 +21,87 @@ static func fit_host(host: Control, flag: Texture2D) -> void:
 		extent.y = flag.get_height()
 	host.size = extent
 
-func get_flag(root: String, tag: String, shield_sprite: String = "GFX_shield_thin") -> Texture2D:
-	var key := tag + ":" + shield_sprite
+## 绑定按钮原生的普通、悬停、按下、禁用状态，返回用于确定控件尺寸的普通盾旗。
+func bind_button(button: BaseButton, root: String, tag: String, sprite: String) -> Texture2D:
+	var flag := get_flag(root, tag, sprite)
+	if flag == null:
+		return null
+	var effect: Dictionary = _shield_layers(root, sprite)[2]
+	var source_states: bool = effect.status == "supported_alpha"
+	button.set_meta("eu4_flag_states", source_states)
+	if source_states:
+		button.material = null
+	if button is TextureButton:
+		button.texture_normal = flag
+		button.texture_hover = get_flag(root, tag, sprite, "Over") if source_states else null
+		button.texture_pressed = get_flag(root, tag, sprite, "Down") if source_states else null
+		button.texture_disabled = get_flag(root, tag, sprite, "Disable") if source_states else null
+	elif button is Button:
+		var normal := StyleBoxTexture.new()
+		normal.texture = flag
+		button.add_theme_stylebox_override("normal", normal)
+		button.add_theme_stylebox_override("focus", StyleBoxEmpty.new() if source_states else normal)
+		for pair in [["hover", "Over"], ["pressed", "Down"], ["disabled", "Disable"]]:
+			var style := normal
+			if source_states:
+				style = StyleBoxTexture.new()
+				style.texture = get_flag(root, tag, sprite, pair[1])
+			button.add_theme_stylebox_override(pair[0], style)
+		button.add_theme_stylebox_override("hover_pressed", button.get_theme_stylebox("pressed"))
+	return flag
+
+func get_flag(root: String, tag: String, shield_sprite: String = "GFX_shield_thin", state: String = "Up") -> Texture2D:
+	var key := [root, tag, shield_sprite, state]
 	if _cache.has(key):
 		return _cache[key]
+	var layers := _shield_layers(root, shield_sprite)
+	var mask: Image = layers[0]
+	var overlay: Image = layers[1]
+	var effect: Dictionary = layers[2]
+	var rules: Dictionary = effect.get("states", {}).get(state, {}) if effect.status == "supported_alpha" else {}
+	if rules.is_empty() and state != "Up":
+		return get_flag(root, tag, shield_sprite)
 	var banner := get_banner(root, tag)
 	if banner == null:
 		return null
 	var flag := banner.get_image()
-	var layers := _shield_layers(shield_sprite)
-	var mask: Image = layers[0]
-	var overlay: Image = layers[1]
 	if mask != null:
 		flag.resize(mask.get_width(), mask.get_height(), Image.INTERPOLATE_NEAREST)
 		flag.convert(Image.FORMAT_RGBA8)
 		var size := overlay.get_size() if overlay != null else mask.get_size()
 		var canvas := Image.create(size.x, size.y, false, Image.FORMAT_RGBA8)
 		var origin := (size - mask.get_size()) / 2
-		canvas.blit_rect_mask(flag, mask, Rect2i(Vector2i.ZERO, mask.get_size()), origin)
+		if not rules.is_empty():
+			var opacity: float = rules.alpha_scale
+			var delta: Vector3 = rules.rgb_delta
+			var grey: Variant = rules.grey_weights
+			for y in mask.get_height():
+				for x in mask.get_width():
+					var pixel := flag.get_pixel(x, y)
+					var rgb := Vector3(pixel.r, pixel.g, pixel.b)
+					if grey != null:
+						var tone := rgb.dot(grey)
+						rgb = Vector3(tone, tone, tone)
+					else:
+						rgb += delta
+					pixel = Color(clampf(rgb.x, 0.0, 1.0), clampf(rgb.y, 0.0, 1.0), clampf(rgb.z, 0.0, 1.0))
+					pixel.a = clampf(mask.get_pixel(x, y).a * opacity, 0.0, 1.0)
+					flag.set_pixel(x, y, pixel)
+			canvas.blit_rect(flag, Rect2i(Vector2i.ZERO, mask.get_size()), origin)
+		else:
+			canvas.blit_rect_mask(flag, mask, Rect2i(Vector2i.ZERO, mask.get_size()), origin)
 		if overlay != null:
 			canvas.blend_rect(overlay, Rect2i(Vector2i.ZERO, overlay.get_size()), Vector2i.ZERO)
 		flag = canvas
 	var composed := ImageTexture.create_from_image(flag)
+	composed.set_meta("eu4_fx_status", effect.status)
 	_cache[key] = composed
 	return composed
 
 func get_banner(root: String, tag: String) -> Texture2D:
-	if _cache.has(tag):
-		return _cache[tag]
+	var key := [root, tag]
+	if _cache.has(key):
+		return _cache[key]
 	var stem := root.path_join("gfx/flags").path_join(tag)
 	var texture := assets.load_texture(stem + ".tga")
 	if texture == null:
@@ -59,19 +112,28 @@ func get_banner(root: String, tag: String) -> Texture2D:
 	# The attribute bit of EU4's 16-bit RLE flag is not its transparency mask.
 	flag.convert(Image.FORMAT_RGB8)
 	var banner := ImageTexture.create_from_image(flag)
-	_cache[tag] = banner
+	_cache[key] = banner
 	return banner
 
-func _shield_layers(sprite: String) -> Array:
-	if _layers.has(sprite):
-		return _layers[sprite]
+func _shield_layers(root: String, sprite: String) -> Array:
+	var key := [root, sprite]
+	if _layers.has(key):
+		return _layers[key]
 	var mask: Image
 	var overlay: Image
 	var info := assets.resolve_eu4_sprite(sprite)
+	var reference := str(info.get("effect_file", ""))
+	var effect := assets.load_eu4_flag_mask_effect(root, reference) if not reference.is_empty() else {"status": "missing"}
+	var source_bound: bool = effect.status == "supported_alpha"
 	for field in ["absolute_path", "absolute_path_1", "absolute_path_2", "absolute_path_3"]:
 		var path := str(info.get(field, ""))
 		var name := path.get_file().to_lower()
-		if not ("mask" in name or "overlay" in name or "frame" in name):
+		var source_mask: bool = source_bound and field == "absolute_path_2"
+		if source_bound and not field in ["absolute_path_1", "absolute_path_2"]:
+			continue
+		if not (source_bound or "mask" in name or "overlay" in name or "frame" in name):
+			continue
+		if path.is_empty():
 			continue
 		var texture := assets.load_texture(path)
 		if texture == null:
@@ -80,9 +142,11 @@ func _shield_layers(sprite: String) -> Array:
 		if image.is_compressed():
 			image.decompress()
 		image.convert(Image.FORMAT_RGBA8)
-		if "mask" in name:
+		if source_mask or (not source_bound and "mask" in name):
 			mask = image
 		else:
 			overlay = image
-	_layers[sprite] = [mask, overlay]
-	return _layers[sprite]
+	if effect.status == "supported_alpha" and mask == null:
+		effect.status = "missing_texture"
+	_layers[key] = [mask, overlay, effect]
+	return _layers[key]

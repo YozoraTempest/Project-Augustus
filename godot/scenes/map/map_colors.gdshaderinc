@@ -11,6 +11,7 @@ uniform sampler2D political_colors : filter_nearest, repeat_disable;
 uniform sampler2D occupation_mask : filter_linear_mipmap, repeat_enable;
 uniform bool occupation_mask_ready = false;
 #include "res://scenes/map/map_season.gdshaderinc"
+#include "res://scenes/map/terrain_lighting.gdshaderinc"
 uniform sampler2D terrain_atlas : filter_linear_mipmap, repeat_disable;
 uniform sampler2D terrain_ids : filter_nearest, repeat_disable;
 uniform sampler2D water_color : filter_linear, repeat_disable;
@@ -22,11 +23,22 @@ uniform sampler2D light_field : filter_linear_mipmap, repeat_disable;
 uniform sampler2D world_normal : filter_linear_mipmap, repeat_disable;
 uniform sampler2D atlas_normal : filter_linear_mipmap, repeat_disable;
 uniform sampler2D water_noise : filter_linear_mipmap, repeat_enable;
+uniform sampler2D water_refraction : filter_linear, repeat_disable;
+uniform sampler2D ice_diffuse : filter_linear_mipmap, repeat_enable;
+uniform sampler2D ice_normal : filter_linear_mipmap, repeat_enable;
+uniform bool refraction_ready = false;
+uniform bool ice_ready = false;
+uniform float refraction_eye_distance = 100.0;
+uniform float refraction_near = 2.0;
 uniform sampler2D foam : filter_linear_mipmap, repeat_enable;
 uniform sampler2D border_tint : filter_linear_mipmap, repeat_enable;
 uniform sampler2D river_bed : filter_linear_mipmap, repeat_enable;
 uniform sampler2D river_surface : filter_linear_mipmap, repeat_enable;
 uniform sampler2D river_normal : filter_linear_mipmap, repeat_enable;
+#ifdef SOURCE_RIVER_COLOR
+uniform sampler2D river_bed_normal : filter_linear_mipmap, repeat_enable;
+uniform vec3 river_light_direction;
+#endif
 uniform sampler2D fog_paper : filter_linear_mipmap, repeat_enable;
 uniform sampler2D exploration_rim : filter_linear, repeat_enable;
 uniform bool border_tint_ready = false;
@@ -41,12 +53,23 @@ uniform bool use_terrain = false;
 uniform bool use_water = false;
 uniform bool terrain_ready = false;
 uniform bool water_ready = false;
+uniform vec3 water_sun;
+#if defined(SOURCE_SEA_REFLECTION) || defined(SOURCE_LAKE_REFLECTION) || defined(SOURCE_SEA_SURFACE) || defined(SOURCE_LAKE_SURFACE)
+uniform sampler2D lake_provinces : filter_nearest, repeat_disable;
+#endif
 uniform bool use_borders = false;
 uniform bool show_frontiers = true;
 uniform uint selected_province = 0u;
 uniform uint selected_country = 0u;
 uniform bool country_mode = true;
 const vec3 LAND_SUN = normalize(vec3(-0.49, 0.33, 0.81));
+
+float map_layer_shadow(float weight, vec2 screen) {
+#ifdef STOCK_SHADOW_RECEIVER
+    if (stock_shadows_ready) return GetShadowScaled(weight, vec4(screen, 0., 1.), stock_shadow_mask);
+#endif
+    return 1.;
+}
 
 vec4 province_entry(vec2 uv,uint slot) {
     uint i = province_at(uv)*3u+slot;
@@ -85,17 +108,13 @@ float atlas_page(vec2 uv) {
 }
 
 // 每个图集块按当前 mip 向内留半个纹素，倾斜近看也不会取到邻块。
-void add_land_material(float id, float weight, vec2 repeat_uv, float lod, bool painted, inout vec4 sum, inout vec3 normal) {
+vec2 terrain_atlas_uv(float id, vec2 repeat_uv, float lod) {
     vec2 cell = vec2(mod(id, 4.0), floor(id * 0.25));
     float inset = .5 * exp2(lod) / 512.;
-    vec2 at = (cell + mix(vec2(inset), vec2(1.-inset), repeat_uv)) * .25;
-    vec4 texel = textureLod(terrain_atlas, at, lod);
-    float w = weight * (1.0 + 10.0 * texel.a);
-    sum += vec4(texel.rgb, 1.0) * w;
-    if (!painted) normal += (textureLod(atlas_normal, at, lod).rgb - 0.5) * w;
+    return (cell + mix(vec2(inset), vec2(1.-inset), repeat_uv)) * .25;
 }
 
-vec3 detailed_land(vec2 uv, vec2 map_dx, vec2 map_dy, float contrast, bool painted, out float lighting) {
+vec3 detailed_land(vec2 uv, vec2 map_dx, vec2 map_dy, bool painted, out vec4 lighting) {
     vec2 texel = 1.0 / terrain_map_size;
     vec2 pixel = uv * terrain_map_size;
     vec2 cell = pixel - 0.5;
@@ -103,23 +122,31 @@ vec3 detailed_land(vec2 uv, vec2 map_dx, vec2 map_dy, float contrast, bool paint
     vec2 f = fract(cell);
     vec4 ids = vec4(atlas_page(at), atlas_page(at + vec2(texel.x, 0.0)),
         atlas_page(at + vec2(0.0, texel.y)), atlas_page(at + texel));
-    vec2 repeat_uv = fract(pixel / 16.0);
+    float tile_frequency = terrain_tile_frequency(terrain_map_size.y);
+    vec2 repeat_uv = fract(pixel * tile_frequency);
     float footprint = max(length(map_dx * terrain_map_size), length(map_dy * terrain_map_size));
-    float lod = clamp(floor(log2(max(footprint * 32., .001)) - .5), 0., 6.);
-    vec4 material = vec4(0.0);
+    float lod = clamp(floor(log2(max(footprint * tile_frequency * 512., .001)) - .5), 0., 6.);
+    vec2 a = terrain_atlas_uv(ids.x, repeat_uv, lod);
+    vec4 first = textureLod(terrain_atlas, a, lod);
+    vec3 base = first.rgb;
     vec3 detail = vec3(0.0);
-    if (all(equal(ids, ids.xxxx))) {
-        add_land_material(ids.x, 1.0, repeat_uv, lod, painted, material, detail);
-    } else {
-        add_land_material(ids.x, (1.0 - f.x) * (1.0 - f.y), repeat_uv, lod, painted, material, detail);
-        add_land_material(ids.y, f.x * (1.0 - f.y), repeat_uv, lod, painted, material, detail);
-        add_land_material(ids.z, (1.0 - f.x) * f.y, repeat_uv, lod, painted, material, detail);
-        add_land_material(ids.w, f.x * f.y, repeat_uv, lod, painted, material, detail);
+    if (!painted) detail = textureLod(atlas_normal, a, lod).rgb;
+    if (!all(equal(ids, ids.xxxx))) {
+        vec2 b = terrain_atlas_uv(ids.y, repeat_uv, lod);
+        vec2 c = terrain_atlas_uv(ids.z, repeat_uv, lod);
+        vec2 d = terrain_atlas_uv(ids.w, repeat_uv, lod);
+        vec4 second = textureLod(terrain_atlas, b, lod);
+        vec4 third = textureLod(terrain_atlas, c, lod);
+        vec4 fourth = textureLod(terrain_atlas, d, lod);
+        vec4 w = terrain_atlas_weights(vec4(first.a, second.a, third.a, fourth.a), f);
+        base = first.rgb*w.x + second.rgb*w.y + third.rgb*w.z + fourth.rgb*w.w;
+        if (!painted) {
+            detail = detail*w.x + textureLod(atlas_normal, b, lod).rgb*w.y
+                + textureLod(atlas_normal, c, lod).rgb*w.z + textureLod(atlas_normal, d, lod).rgb*w.w;
+        }
     }
-    vec3 base = material.rgb / material.a;
-    vec3 tint = season_color(uv);
-    vec3 overlay = mix(2.0 * tint * base, 1.0 - 2.0 * (1.0 - tint) * (1.0 - base), step(vec3(0.5), tint));
-    vec3 land = mix(base, overlay, contrast);
+    detail -= 0.5;
+    vec3 land = terrain_tint(base, uv, painted);
     vec4 relief = texture(world_normal,uv);
     vec3 broad_normal = normalize(relief.rgb - .5);
     vec3 normal = broad_normal;
@@ -130,66 +157,173 @@ vec3 detailed_land(vec2 uv, vec2 map_dx, vec2 map_dy, float contrast, bool paint
         vec3 east = normalize(vec3(broad_normal.z,0.,-broad_normal.x));
         normal = normalize(east*detail.x + cross(broad_normal,east)*detail.y + broad_normal*detail.z);
         float winter = local_winter(relief_light,uv.y);
-        if (relief_light.r+winter > .002) {
+        float local_frost = winter;
+#ifdef SOURCE_TERRAIN_LIGHTING
+        // 常年雪脊来自地形图；随季节变化的雪层使用原版 ApplySnow。
+        if (clouds_ready) local_frost = 0.0;
+#endif
+        if (relief_light.r+local_frost > .002) {
             float grain = clouds_ready ? texture(clouds,(pixel+.5)/100.).r : .5;
             float crystal = clouds_ready ? texture(clouds,(pixel+.5)/10.).r : .5;
             // 雪区只决定潜在积雪量。薄处仍是岩石的颜色和法线，厚处才逐渐转为雪冠。
             float shelf = smoothstep(.53,.96,normal.z);
             float spine = textureLod(height_coast,uv,1.35).b;
             float crown;
-            float cover = snow_cover(relief_light,winter,spine,shelf,grain,crown);
+            float cover = snow_cover(relief_light,local_frost,spine,shelf,grain,crown);
             float rock = dot(base,vec3(.2126,.7152,.0722));
             vec3 ice = mix(vec3(.76,.75,.74),vec3(.87,.87,.86),crown)*(.85+.10*crystal+.12*rock);
             land = mix(land,ice,cover*.97);
             normal = normalize(normal+vec3(0.,0.,cover*.20));
         }
+#ifdef SOURCE_TERRAIN_LIGHTING
+        if (clouds_ready && relief_light.g > 0.0) {
+            float phase = local_winter(vec4(0., 1., 0., 0.), uv.y);
+            vec3 position = vec3(pixel.x, texture(height_coast, uv).r * 51.0, terrain_map_size.y - pixel.y);
+            vec3 stock_normal = normal.xzy;
+            land = eu4_terrain_snow(land, position, stock_normal, vec4(0., relief_light.g, 0., 0.), phase, clouds);
+            normal = stock_normal.xzy;
+        }
+#endif
     }
-    float diffuse = .5+.5*dot(normal,normalize(vec3(1.,-.5,1.)));
-    lighting = 1.5*diffuse*diffuse*(1.-.48*shadow);
+    lighting = vec4(normal, 1. - .48 * shadow);
     return land;
 }
 
-vec3 detailed_water(vec2 uv, vec3 view, vec2 dx, vec2 dy) {
+vec3 detailed_water(vec2 uv, vec3 view, vec2 dx, vec2 dy, vec2 screen, float coast) {
     vec2 pixel = uv * terrain_map_size;
     float tick = TIME*.02;
     vec3 n = vec3(0.,0.,1.);
-    if (waves_ready) {
-        vec3 a = textureGrad(water_noise,uv*300.+tick*vec2(.9,2.1),dx*300.,dy*300.).rgb;
-        vec3 b = textureGrad(water_noise,uv*390.-tick*vec2(1.8,.45),dx*390.,dy*390.).rgb;
+    #if defined(SOURCE_SEA_REFLECTION) || defined(SOURCE_LAKE_REFLECTION) || defined(SOURCE_SEA_SURFACE) || defined(SOURCE_LAKE_SURFACE)
+    uint id = province_at(uv);
+    bool lake = texelFetch(lake_provinces, ivec2(int(id%256u), int(id/256u)), 0).r > 0.5;
+    #endif
+    #if !defined(SOURCE_SEA_SURFACE) || !defined(SOURCE_LAKE_SURFACE)
+    bool fallback_waves = waves_ready;
+    #ifdef SOURCE_SEA_SURFACE
+    fallback_waves = fallback_waves && lake;
+    #endif
+    #ifdef SOURCE_LAKE_SURFACE
+    fallback_waves = fallback_waves && !lake;
+    #endif
+    if (fallback_waves) {
+        vec3 a = textureGrad(water_noise, uv*300.+tick*vec2(.9,2.1), dx*300., dy*300.).rgb;
+        vec3 b = textureGrad(water_noise, uv*390.-tick*vec2(1.8,.45), dx*390., dy*390.).rgb;
         n = normalize(a+b-vec3(1.,1.,-.5));
     }
+    #endif
     vec2 floor_level = texture(height_coast,uv).ra;
     float h = 18.74-max(0.,floor_level.y-floor_level.x)*51.;
     float shelf = smoothstep(17.0, 18.5, h);
     float depth = clamp(h / 18.74, 0.0, 1.0);
     vec3 tint = texture(water_color, uv).rgb;
-    vec3 bed = texture(water_detail, pixel / 32.0 - n.xy * 0.13).rgb;
+    float ice = 0.0;
+    #if defined(SOURCE_SEA_SURFACE) || defined(SOURCE_LAKE_SURFACE)
+    vec3 original_n = vec3(n.x, n.z, -n.y);
+    vec2 north_pixel = vec2(pixel.x, terrain_map_size.y - pixel.y);
+    vec2 ice_uv = (pixel + .5) * .10;
+    float winter = ice_ready ? local_winter(texture(light_field, uv), uv.y) : 0.0;
+    vec2 offset = vec2(0.0);
+    // 原版纹理使用透视投影的 z/w；正交主相机用等视角的距离换算到同一深度语义。
+    float projected_depth = 1.0 - refraction_near / max(refraction_eye_distance * view.z, refraction_near);
+    #ifdef SOURCE_SEA_SURFACE
+    if (!lake) {
+        if (waves_ready) original_n = eu4_sea_waves(water_noise, uv, TIME);
+        if (ice_ready && winter > 0.2) tint = eu4_sea_ice(clouds, ice_normal, ice_diffuse, north_pixel, ice_uv,
+            terrain_map_size.y, winter, original_n, tint, ice);
+        offset = eu4_sea_refraction(original_n, projected_depth);
+    }
+    #endif
+    #ifdef SOURCE_LAKE_SURFACE
+    if (lake) {
+        if (waves_ready) original_n = eu4_lake_waves(water_noise, uv, TIME);
+        if (ice_ready && winter > 0.2) tint = eu4_lake_ice(clouds, ice_normal, ice_diffuse, north_pixel, ice_uv,
+            terrain_map_size.y, winter, original_n, tint, ice);
+        offset = eu4_lake_refraction(original_n, projected_depth);
+    }
+    #endif
+    n = vec3(original_n.x, -original_n.z, original_n.y);
+    #else
+    vec2 offset = vec2(0.0);
+    #endif
     vec3 sun = LAND_SUN;
-    float light = 0.5 + 0.5 * sun.z * depth * depth * depth;
-    vec3 sea = mix(mix(tint, bed, shelf) * (1.5 * light * light), tint, 0.30);
+    vec3 below;
+    if (refraction_ready) {
+        vec4 refracted = texture(water_refraction, screen - offset);
+        if (refracted.a < 1.0) {
+            vec4 straight = texture(water_refraction, screen);
+            refracted.rgb += mix(tint, straight.rgb, straight.a) * (1.0 - refracted.a);
+        }
+        below = refracted.rgb;
+    } else {
+        vec3 bed = texture(water_detail, pixel / 32.0 - n.xy * .13).rgb;
+        float light = 0.5 + 0.5 * sun.z * depth * depth * depth;
+        below = mix(tint, bed, shelf) * (1.5 * light * light);
+        #ifdef SOURCE_UNDERWATER_COLOR
+        vec3 bed_normal = normalize(texture(world_normal, uv).rbg - .5);
+        vec3 light_ray = -vec3(water_sun.x, water_sun.z, -water_sun.y);
+        below = eu4_underwater_color(bed, tint, bed_normal, light_ray, floor_level.x * 51.);
+        #endif
+    }
+    vec3 sea = mix(below, tint, 0.30);
     sea = mix(sea, vec3(dot(sea,vec3(0.30,0.58,0.12))), 0.25 * smoothstep(0.44,0.94,depth));
-    vec3 ray = reflect(-view,n);
+    // 与原版 vEyeDir 一样，入射视线从相机指向水面，供反射与菲涅耳共同使用。
+    vec3 eye_ray = -view;
+    vec3 ray = reflect(eye_ray,n);
     vec3 sky = sky_ready ? texture(sea_sky,ray.xzy).rgb : vec3(.48,.57,.66);
-    if (clouds_ready) {
-        // 将反射线投至地图上方的云层。相机平移时，同一片水映到另一处云。
-        vec2 drift = TIME*vec2(.0005,.00013);
-        vec2 hit = uv*vec2(6.,2.) + ray.xy/max(ray.z,.22)*.42 + drift;
-        float cloud = smoothstep(.28,.68,textureLod(clouds,hit,3.2).r);
-        sky = mix(sky,vec3(.85,.88,.91),cloud*.42);
-    }
-    float fresnel = .25+.75*pow(1.-.5*max(dot(view,n),0.),10.);
-    vec3 color = mix(sea,sky,fresnel);
-    if (foam_ready) {
-        float foam_sample = texture(foam,pixel/64.+tick*vec2(.03,-.017)).r;
-        color += vec3(.52,.62,.60)*foam_sample*smoothstep(18.12,18.74,h)*.10;
-    }
+    float fresnel = (.25+.75*pow(1.-.5*max(dot(view,n),0.),10.))*(1.-ice);
     float nh = max(dot(n,normalize(sun+view)),0.);
     float sparkle = min(1.,3.*pow(nh,terrain_map_size.x*.9));
-    vec3 linear = srgb_to_map_light(color) + vec3(1.,.95,.85)*sparkle;
-    return map_light_to_srgb(map_highlight(linear));
+    vec3 color = clamp(mix(sea,sky,fresnel) + sparkle, 0., 1.);
+    #if defined(SOURCE_SEA_REFLECTION) || defined(SOURCE_LAKE_REFLECTION)
+    vec3 halfway = normalize(water_sun + view);
+    #ifdef SOURCE_SEA_REFLECTION
+    if (!lake) {
+        color = eu4_sea_reflection(below,tint,sky,eye_ray,n,halfway,terrain_map_size.x,ice);
+    }
+    #endif
+    #ifdef SOURCE_LAKE_REFLECTION
+    if (lake) {
+        color = eu4_lake_reflection(below,tint,sky,eye_ray,n,halfway,terrain_map_size.x,ice);
+    }
+    #endif
+    #endif
+    if (foam_ready) {
+        vec2 at = pixel / 64. + tick * vec2(.03, -.017);
+        float shore_coverage = 1.0 - smoothstep(.72, .998, coast);
+        float coverage = texture(foam, at).r * smoothstep(18.12, 18.74, h) * shore_coverage * .10 * (1. - ice);
+        #ifdef SOURCE_WATER_FOAM
+        vec4 crest = eu4_water_foam(foam, at);
+        color = mix(color, crest.rgb, crest.a * coverage);
+        #else
+        color += vec3(.52, .62, .60) * coverage;
+        #endif
+    }
+    return clamp(color, 0., 1.);
 }
 
-vec3 map_land_details(vec3 color, vec2 uv, vec2 step_uv, float land) {
+#ifdef SOURCE_RIVER_COLOR
+vec3 river_world_normal(vec3 local_normal, vec3 height_normal, vec2 tangent) {
+    // 原版切线基使用 X 向东、Y 向上、Z 向北；返回值与地图光线同轴。
+    vec2 lateral = local_normal.x * tangent + local_normal.y * vec2(tangent.y, -tangent.x);
+    vec3 z_axis = vec3(lateral.x, local_normal.z, -lateral.y);
+    vec3 x_axis = normalize(cross(z_axis, vec3(0., 0., 1.)));
+    vec3 y_axis = normalize(cross(x_axis, z_axis));
+    vec3 normal = x_axis * height_normal.x + z_axis * height_normal.y + y_axis * height_normal.z;
+    return vec3(normal.x, -normal.z, normal.y);
+}
+
+vec2 river_tangent(vec2 uv, vec2 phase) {
+    // 用周期的正弦和余弦求方向，绕过 atan 的接缝。
+    vec2 texel = 1.0 / terrain_map_size;
+    vec2 dx = vec2(texel.x, 0.), dy = vec2(0., texel.y);
+    vec2 px = textureLod(rivers, uv + dx, 0.).rg - textureLod(rivers, uv - dx, 0.).rg;
+    vec2 py = textureLod(rivers, uv + dy, 0.).rg - textureLod(rivers, uv - dy, 0.).rg;
+    vec2 slope = vec2(dot(px, vec2(-phase.y, phase.x)), dot(py, vec2(-phase.y, phase.x)));
+    return dot(slope, slope) > 0.00001 ? normalize(slope) : vec2(1., 0.);
+}
+#endif
+
+vec3 map_land_details(vec3 color, vec2 uv, vec2 step_uv, float land, vec3 view, vec2 screen) {
     float zoom = 1.8 / max(length(step_uv * terrain_map_size), 0.001);
     if (rivers_ready && land > .05) {
         vec4 field = textureLod(rivers, uv, 0.);
@@ -200,14 +334,42 @@ vec3 map_land_details(vec3 color, vec2 uv, vec2 step_uv, float land) {
             float along = atan(field.g*2.-1.,field.r*2.-1.) / TAU;
             vec2 at = vec2(along,v);
             float time = TIME*.025;
+            float bank = smoothstep(-.11,.08,across)*(1.-smoothstep(.92,1.11,across));
+            #ifdef SOURCE_RIVER_COLOR
+            vec2 tangent = river_tangent(uv, field.rg * 2. - 1.);
+            // 里程相位每 20 个地图像素一圈；跨河纹理占整个河宽。
+            vec2 texels = vec2(textureSize(river_bed, 0)) * vec2(.05, .5 / radius);
+            float lod = max(log2(max(texels.x, texels.y) * .9 / zoom), 0.);
+            vec4 skin = textureLod(river_surface, vec2(along-time,v), lod);
+            vec3 height_normal = normalize(texture(world_normal, uv).rbg - .5);
+            vec3 wave1 = normalize(textureLod(river_normal, at - vec2(time, time*.2), lod).rgb - .5);
+            vec3 wave2 = normalize(textureLod(river_normal, at - vec2(time*.9, -time*.1), lod).rgb - .5);
+            vec3 surface_normal = river_world_normal(normalize(wave1 + wave2), height_normal, tangent);
+            vec3 bed_vector = normalize(textureLod(river_bed_normal, at, lod).rgb - .5);
+            vec3 bed_normal = river_world_normal(bed_vector, height_normal, tangent);
+            vec2 ray = refract(-view, surface_normal, .66).xy;
+            vec2 shift = vec2(ray.x * tangent.x - ray.y * tangent.y, -ray.x * tangent.y - ray.y * tangent.x) * .05;
+            vec3 bed = textureLod(river_bed, vec2(along + shift.x, clamp(v + shift.y, .007, .993)), lod).rgb;
+            vec3 tint = season_color(uv);
+            vec3 overlay = vec3(overlay_channel(bed.r, tint.r), overlay_channel(bed.g, tint.g), overlay_channel(bed.b, tint.b));
+            vec3 halfway = normalize(view - river_light_direction);
+            vec4 snow_field = texture(light_field, uv);
+            vec3 position = vec3(uv.x * terrain_map_size.x - .5, snow_field.a * 51., (1. - uv.y) * terrain_map_size.y - .5);
+            float snow = max(snow_field.r, local_winter(snow_field, uv.y));
+            float shadow = map_layer_shadow(EU4_RIVER_SHADOW_WEIGHT, screen);
+            vec4 river = eu4_river_color(bed, skin, overlay, bed_normal, surface_normal, river_light_direction, halfway, v, bank, position, snow, clouds, shadow);
+            vec3 water = season_finish(river.rgb, uv.y);
+            float opacity = river.a;
+            #else
+            vec4 skin = textureLod(river_surface,vec2(along-time,v),0.);
             vec3 wave = textureLod(river_normal,at-vec2(time,time*.2),0.).rgb +
                         textureLod(river_normal,at-vec2(time*.9,-time*.1),0.).rgb - 1.;
             vec4 bed = textureLod(river_bed,vec2(along-wave.x*.04,clamp(v-wave.y*.05,.007,.993)),0.);
-            vec4 skin = textureLod(river_surface,vec2(along-time,v),0.);
-            float bank = smoothstep(-.11,.08,across)*(1.-smoothstep(.92,1.11,across));
             float glint = pow(max(dot(normalize(vec3(wave.xy,1.)),normalize(LAND_SUN+vec3(0.,0.,1.))),0.),70.);
             vec3 water = mix(bed.rgb,skin.rgb,skin.a*.8) + vec3(.20,.21,.21)*glint;
-            float coverage = textureLod(river_bed,at,0.).a * bank * land * smoothstep(.45,1.5,zoom);
+            float opacity = 1.;
+            #endif
+            float coverage = textureLod(river_bed,at,0.).a * bank * land * smoothstep(.45,1.5,zoom) * opacity;
             color = mix(color,water,coverage);
         }
     }
@@ -245,7 +407,7 @@ vec3 terrain_rgb(vec2 uv) {
 
 // 国家色随地表亮度变化，边缘与矢量边界共用同一侧的国家颜料。
 // 颜色 alpha 低于 0.82 时不进这道混合，改用海面的水色图和海底贴图。
-vec3 political_rgb(vec2 uv, vec2 pigment_uv, vec3 detailed, float lighting, vec2 dx, vec2 dy) {
+vec3 political_rgb(vec2 uv, vec2 pigment_uv, vec3 detailed, vec4 lighting, vec2 dx, vec2 dy) {
     uv = map_uv(uv);
     vec4 country_sample = political_at(pigment_uv);
     vec3 color = country_sample.rgb;
@@ -258,24 +420,33 @@ vec3 political_rgb(vec2 uv, vec2 pigment_uv, vec3 detailed, float lighting, vec2
     } else if (terrain_ready) {
         bool painted = owner_at(pigment_uv) != 0u;
         vec3 paper = surface_details_ready ? detailed : terrain_surface(uv, painted ? .50 : .75, false);
-        float grey = dot(paper, vec3(0.212671, 0.715160, 0.072169));
         vec3 ink = country_sample.rgb;
         if (!painted) {
             color = paper;
         } else {
             // EU4 的政治着色先混合地表明度与国色，再照亮地形；亮面不会二次放大国色。
-            color = .40 * grey + .45 * ink;
+            color = terrain_ink(paper, ink);
         }
     }
-    color *= lighting;
+    color = light_terrain(color, lighting);
     if (occupation_mask_ready && historical_preview && country_sample.a == 1.0) {
         vec4 occupation = province_entry(pigment_uv,2u);
         if (occupation.a > 0.0) {
             // EU4 在地形光照之后按 occupation.dds 的 alpha 叠色，地图北向与纹理 V 相反。
+#ifdef SOURCE_OCCUPATION
+            vec2 orientation = terrain_map_size * vec2(1.,-1.);
+            vec2 position = (uv - vec2(0.,1.)) * orientation - .5;
+            vec2 at = eu4_occupation_uv(position);
+            vec4 mask = textureGrad(occupation_mask, at,
+                eu4_occupation_uv(position + dx * orientation) - at,
+                eu4_occupation_uv(position + dy * orientation) - at);
+            color = eu4_occupation_color(color, occupation, mask);
+#else
             vec2 scale = terrain_map_size * vec2(1.,-1.) / 8.;
             vec2 at = (uv - vec2(0.,1.)) * scale - vec2(.5/8.);
             float stripe = textureGrad(occupation_mask, at, dx*scale, dy*scale).a;
             color = mix(color,occupation.rgb,occupation.a*stripe);
+#endif
         }
     }
     return color;
@@ -292,7 +463,7 @@ vec3 paper_color(vec2 uv, vec2 dx, vec2 dy) {
     return season_finish(paper, uv.y);
 }
 
-vec3 known_map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view) {
+vec3 known_map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view, vec2 screen) {
     vec2 p = map_uv(uv);
     vec2 step_uv = (abs(dx) + abs(dy)) * 2.0;
     vec2 pigment_uv = uv;
@@ -305,6 +476,10 @@ vec3 known_map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view) {
     float war_ink = 0.;
     float footprint = max(length(dx*terrain_map_size),length(dy*terrain_map_size));
     float coast = 0.;
+    float terrain_shadow = 1.;
+#ifdef STOCK_SHADOW_RECEIVER
+    terrain_shadow = map_layer_shadow(SHADOW_WEIGHT_MAP, screen);
+#endif
     vec3 color;
     if (surface_details_ready) {
         vec2 at = map_uv(uv);
@@ -322,23 +497,24 @@ vec3 known_map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view) {
         }
         bool painted = !use_terrain && owner_at(pigment_uv)!=0u;
         vec3 land = vec3(0.0);
-        float lighting = 1.;
+        vec4 lighting = vec4(0.);
         if (coast < 0.995) {
-            land = detailed_land(at, dx, dy, painted ? .50 : .75, painted, lighting);
+            land = detailed_land(at, dx, dy, painted, lighting);
         }
-        color = use_terrain ? land*lighting : political_rgb(uv, pigment_uv, land, lighting, dx, dy);
+        color = use_terrain ? light_terrain(land, lighting) : political_rgb(uv, pigment_uv, land, lighting, dx, dy);
         if (!use_terrain && footprint>.58 && borders.y<min(2.2,footprint*.7)) {
             float blend = (1.-smoothstep(0.,footprint*.7,borders.y))*.5*smoothstep(.58,1.65,footprint);
             color = mix(political_rgb(uv,band_uv,land,lighting,dx,dy),
                 political_rgb(uv,other_bank,land,lighting,dx,dy),blend);
         }
         color = season_finish(clamp(color,0.,1.),at.y);
-        color = map_land_details(color, at, step_uv, 1.0 - coast);
+        color = map_land_details(color * terrain_shadow, at, step_uv, 1.0 - coast, view, screen);
         if (coast > 0.005 && water_ready) {
-            color = mix(color, detailed_water(at, view, dx, dy), coast);
+            color = mix(color, detailed_water(at, view, dx, dy, screen, coast) * terrain_shadow, coast);
         }
     } else {
-        color = use_terrain ? terrain_rgb(uv) : political_rgb(uv, pigment_uv, vec3(0.0), 1., dx, dy);
+        color = use_terrain ? terrain_rgb(uv) : political_rgb(uv, pigment_uv, vec3(0.0), vec4(0.0), dx, dy);
+        color *= terrain_shadow;
         if (war_active) war_ink=war_fallback_coverage(p);
     }
     if (clouds_ready) {
@@ -349,18 +525,18 @@ vec3 known_map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view) {
         float shade = textureLod(clouds, q+vec2(.035,.026), 4.7).r;
         float distant = smoothstep(.58,2.,footprint);
         color *= 1. - .10 * distant * smoothstep(.35,.68,shade);
-        color = mix(color,vec3(.51,.53,.58), .17*distant*smoothstep(.39,.69,haze));
+        color = mix(color,vec3(.51,.53,.58) * terrain_shadow, .17*distant*smoothstep(.39,.69,haze));
     }
     if (show_frontiers && surface_details_ready && min(diplomacy_edge,min(borders.x,min(borders.y,borders.z))) < 2.2) {
-        color = paint_boundaries(color, band_uv, other_bank, band_stroke, dx, dy, footprint, coast, borders,diplomacy_edge,p.y);
+        color = paint_boundaries(color, band_uv, other_bank, band_stroke, dx, dy, footprint, coast, borders,diplomacy_edge,p.y,screen);
     }
     if (war_active) color *= war_transmission(p, dx, dy, war_ink);
     return color;
 }
 
-vec3 map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view, out float terrain_share) {
+vec3 map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view, vec2 screen, out float terrain_share) {
     terrain_share = 1.0;
-    if (!player_fog) return known_map_color(uv, dx, dy, view);
+    if (!player_fog) return known_map_color(uv, dx, dy, view, screen);
 
     vec2 p = map_uv(uv);
     vec2 half_texel = .5 / vec2(textureSize(exploration_rim, 0));
@@ -370,9 +546,9 @@ vec3 map_color(vec2 uv, vec2 dx, vec2 dy, vec3 view, out float terrain_share) {
     // 原版按遮罩直混；距离图在已探索一侧提供固定的羽化，不读取未知地表。
     float reveal = clamp((distance - .64) / (8.0 - .64), 0.0, 1.0);
     terrain_share = reveal > 0.0 && province_sight(province_at(uv)) != 0u ? reveal : 0.0;
-    if (terrain_share >= 1.0) return known_map_color(uv, dx, dy, view);
+    if (terrain_share >= 1.0) return known_map_color(uv, dx, dy, view, screen);
     vec3 paper = paper_color(p, dx, dy);
-    return terrain_share > 0.0 ? mix(paper,known_map_color(uv,dx,dy,view),terrain_share) : paper;
+    return terrain_share > 0.0 ? mix(paper,known_map_color(uv,dx,dy,view,screen),terrain_share) : paper;
 }
 
 

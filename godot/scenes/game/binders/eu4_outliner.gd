@@ -7,6 +7,8 @@ const SOURCE := "interface/outliner.gui"
 const HEADER := "outliner_header_entry"
 const OPTIONS := "outliner_configuration"
 const OPTION_ROW := "outliner_configuration_entry"
+# EU4 1.37.5 在列表达到高度上限时，把底边压入列表 6 像素。
+const CAPPED_FOOTER_OVERLAP := 6.0
 # 本地安装的侧栏分类键；配置用本地化标题排序，和游戏列表一致。
 const OPTION_KEYS := [
 	"PROVINCES", "SIEGES", "ENEMY_SIEGES", "COMBATS", "ARMY_RECRUITMENTS",
@@ -129,12 +131,14 @@ func close_options() -> bool:
 func _mount(source: Dictionary, directory: String) -> bool:
 	if not source.templates.has("outliner") or not source.templates.has(HEADER):
 		return false
-	var roots: Array = [source.templates.outliner]
+	var panel_spec: Dictionary = source.templates.outliner.duplicate()
+	var roots: Array = [panel_spec]
 	if source.templates.has(OPTIONS):
 		roots.append(source.templates[OPTIONS])
 	for spec: Dictionary in source.roots:
 		if spec.name == "outliner_bottom":
-			roots.append(spec)
+			# 原版将独立的底边模板挂到 outliner，再随列表定位。
+			panel_spec.children = panel_spec.children + [spec]
 			break
 	var document := source.duplicate()
 	document.roots = roots
@@ -160,12 +164,10 @@ func _mount(source: Dictionary, directory: String) -> bool:
 	_panel = _ui.find_named("outliner")
 	dock_from_right = -_panel.offset_left
 	dock_from_top = _panel.offset_top
-	_bottom.reparent(_panel, false)
 	_scroll.clip_contents = true
 	_scroll.follow_focus = true
 	_items = _scroll.get_node("Items") as VBoxContainer
 	_prepare_list_art()
-	_bottom.position.x = _top.position.x
 	for category: String in CATEGORIES:
 		_create_group(category)
 	_toggle.flat = false
@@ -336,13 +338,14 @@ func _layout_panel() -> void:
 		return
 	var list_top := _scroll.position.y
 	var footer_height := _bottom.size.y
-	var list_height := minf(_items.get_combined_minimum_size().y,
-		maxf(0.0, _available_height - list_top - footer_height))
-	# 内容高度随条目数量变化，列表的横向布局仍取自原版。
+	var content_height := _items.get_combined_minimum_size().y
+	var height_limit := maxf(0.0, _available_height - list_top - footer_height)
+	var list_height := minf(content_height, height_limit)
+	var overlap := minf(CAPPED_FOOTER_OVERLAP, list_height) if content_height >= height_limit else 0.0
 	_scroll.visible = _available_height > list_top + footer_height
 	_bottom.visible = _available_height >= list_top + footer_height
 	_scroll.size.y = list_height
-	_bottom.position.y = list_top + list_height
+	_bottom.position = Vector2(0.0, list_top + list_height - overlap)
 
 
 func _queue_refresh() -> void:

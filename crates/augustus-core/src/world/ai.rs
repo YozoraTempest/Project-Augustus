@@ -17,6 +17,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::combat::{UnitPips, enemy_strength_blocks_retreat};
+use crate::compute::{BatchSize, per_owner};
 use crate::military::ArmyPlan;
 use crate::{
     Command, CommandError, CommandOutcome, GameDate, Money, PeaceTerms, REGIMENT_STRENGTH,
@@ -707,11 +708,16 @@ impl World {
     }
 
     fn army_powers(&self) -> BTreeMap<u32, u64> {
-        self.military
-            .armies
-            .iter()
-            .map(|(&id, army)| (id, self.army_power(army)))
-            .collect()
+        let armies: Vec<_> = self.military.armies.iter().collect();
+        per_owner(
+            &armies,
+            64,
+            BatchSize::Ordinary,
+            |(_, army)| army.regiments.len(),
+            |&(&id, army)| (id, self.army_power(army)),
+        )
+        .into_iter()
+        .collect()
     }
 
     pub(super) fn army_power(&self, army: &crate::Army) -> u64 {

@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::GameDate;
 use crate::world::snapshot::Shared;
+use crate::{GameDate, ShipKind};
 
 /// 战争进行状态。首版只有进行中，结束后的记录不保存在这里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +104,13 @@ pub enum WarSide {
 }
 
 impl WarSide {
+    const fn index(self) -> usize {
+        match self {
+            Self::Attacker => 0,
+            Self::Defender => 1,
+        }
+    }
+
     pub fn opposite(self) -> Self {
         match self {
             Self::Attacker => Self::Defender,
@@ -129,6 +136,24 @@ pub struct WarParticipant {
     pub overlord: Option<String>,
 }
 
+/// 战争一侧的损失。陆军按 `UnitKind::ALL`、舰船按 `ShipKind::ALL` 的顺序统计。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WarLosses {
+    pub battle: [u64; 3],
+    pub attrition: [u64; 3],
+    pub ships: [u64; 4],
+}
+
+/// 全面和约关闭战争时保留的双方名册及损失，顺序为进攻方、防守方。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WarConclusion {
+    pub casus_belli: CasusBelli,
+    pub sides: [Vec<String>; 2],
+    pub losses: [WarLosses; 2],
+    /// 进攻方视角的和约价值，单位为千分战争分；白和平为 0。
+    pub treaty_milli: i64,
+}
+
 /// An active war with one leader per side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct War {
@@ -148,6 +173,8 @@ pub struct War {
     /// 旧档没有战斗账本时视为这场战争尚未产生战斗分数。
     #[serde(default)]
     battles: Vec<BattleScore>,
+    #[serde(default)]
+    losses: [WarLosses; 2],
 }
 
 impl War {
@@ -258,6 +285,31 @@ impl War {
     pub(crate) fn record_battle(&mut self, score: BattleScore) {
         self.battles.push(score);
     }
+
+    pub(crate) fn conclude(&self, beneficiary: &str, cost_milli: i64) -> WarConclusion {
+        let sides = [WarSide::Attacker, WarSide::Defender].map(|side| {
+            let leader = self.leader(side);
+            std::iter::once(leader)
+                .chain(
+                    self.participants(side)
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|tag| *tag != leader),
+                )
+                .map(str::to_owned)
+                .collect()
+        });
+        WarConclusion {
+            casus_belli: self.casus_belli,
+            sides,
+            losses: self.losses,
+            treaty_milli: if self.side_of(beneficiary) == Some(WarSide::Attacker) {
+                cost_milli
+            } else {
+                -cost_milli
+            },
+        }
+    }
 }
 
 /// 双方共享的停战。`until` 当天已经可以再次宣战，停战在该日之前有效。
@@ -320,6 +372,37 @@ impl Default for WarState {
 }
 
 impl WarState {
+    pub(crate) fn record_losses(
+        &mut self,
+        country: &str,
+        enemies: Option<&[&str]>,
+        tally: impl FnOnce(&mut WarLosses),
+    ) {
+        let Some(ids) = self.by_country.get(country) else {
+            return;
+        };
+        let id = ids.iter().find(|id| {
+            let war = &self.active[*id];
+            let side = war.side_of(country).unwrap();
+            enemies.map_or(ids.len() == 1, |enemies| {
+                enemies
+                    .iter()
+                    .any(|enemy| war.side_of(enemy) == Some(side.opposite()))
+            })
+        });
+        if let Some(id) = id {
+            let war = self.active.get_mut(id).unwrap();
+            let side = war.side_of(country).unwrap();
+            tally(&mut war.losses[side.index()]);
+        }
+    }
+
+    pub(crate) fn record_ship_loss(&mut self, country: &str, enemies: &[&str], kind: ShipKind) {
+        self.record_losses(country, Some(enemies), |losses| {
+            losses.ships[kind as usize] += 1;
+        });
+    }
+
     pub(crate) fn insert(&mut self, war: War) {
         self.next_id += 1;
         let id = war.id();
@@ -411,6 +494,7 @@ impl War {
             casus_belli,
             coalition_defense: false,
             battles: Vec::new(),
+            losses: [WarLosses::default(); 2],
         };
         war.restore_leaders();
         war

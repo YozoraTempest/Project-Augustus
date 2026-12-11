@@ -5,7 +5,6 @@ const TILE := 192.0
 const FACE := 100
 const INK := preload("res://scenes/map/map_ink.gdshader")
 const CAMERA_MOTION := preload("res://scenes/map/camera_motion.gd")
-const DETAIL_HEIGHT := 400.0
 const MAX_FADE_STEP := 0.5
 var view: ProvinceMapView
 var shown := 0
@@ -14,12 +13,14 @@ var _levels: Array[Node3D] = []
 var _materials: Array[ShaderMaterial] = []
 var _active := [{}, {}, {}, {}]
 var _coverage := [Rect2(),Rect2(),Rect2(),Rect2()]
+var _tiles := [{},{}]
 var _bins := [{},{}]
 var _parked := [{},{},{},{}]
 var _waiting := [{},{},{},{}]
 var _opening_country := false
 var _political_palette: Texture2D
 var _player_fog := false
+var _source_shader := false
 var _province_mix := -1.
 var _target_province_mix := 0.
 
@@ -153,6 +154,7 @@ func bind_surface() -> void:
 	_stands.clear()
 	_active = [{}, {}, {}, {}]
 	_coverage = [Rect2(),Rect2(),Rect2(),Rect2()]
+	_tiles = [{},{}]
 	_bins = [{},{}]
 	_waiting = [{},{},{},{}]
 	_parked = [{},{},{},{}]
@@ -167,6 +169,15 @@ func bind_surface() -> void:
 	_political_palette = GameSession.renderer.get_political_palette()
 	# 归属可在省份视野字节不变时更新。等 Rust 完成查找表上传再读取新归属。
 	_political_palette.changed.connect(_refresh_country_knowledge, CONNECT_DEFERRED)
+	var ink_shader := INK
+	var source: String = GameSession.assets.load_eu4_map_ink_effect(GameSession.game_directory).map_name
+	_source_shader = not source.is_empty()
+	if _source_shader:
+		ink_shader = Shader.new()
+		ink_shader.code = INK.code.insert(INK.code.find("#ifdef SOURCE_MAP_NAME"), "#define SOURCE_MAP_NAME\n") \
+			.replace("// EU4_MAP_NAME_PROGRAM", source)
+	var map_size := view.map_sprite.texture.get_size()
+	var clouds: Texture2D = GameSession.renderer.get_surface_details().get("clouds")
 	for parent: Node in [view.map_viewport,view._neighbor]:
 		var stand := Node3D.new()
 		parent.add_child(stand)
@@ -177,16 +188,23 @@ func bind_surface() -> void:
 			_levels.append(group)
 	for level in 2:
 		var mat := ShaderMaterial.new()
-		mat.shader = INK
+		mat.shader = ink_shader
 		mat.render_priority = 3
 		mat.set_shader_parameter("countries",level == 0)
 		mat.set_shader_parameter("font_page",GameSession.map_font_atlas)
 		if GameSession.cartographic_font is FontFile:
 			mat.set_shader_parameter("units_per_texel",float(FACE)/GameSession.cartographic_font.fixed_size)
-		mat.set_shader_parameter("dimensions",view.map_sprite.texture.get_size())
+		mat.set_shader_parameter("dimensions",map_size)
+		if _source_shader:
+			mat.set_shader_parameter("province_ids", GameSession.renderer.get_map_texture())
+			mat.set_shader_parameter("terrain_map_size", map_size)
+			mat.set_shader_parameter("wrap_horizontal", true)
+			mat.set_shader_parameter("clouds", clouds)
+			mat.set_shader_parameter("fog_texture_fraction", map_size / Vector2(nearest_po2(int(map_size.x)), nearest_po2(int(map_size.y))))
+		if level == 1:
+			mat.set_shader_parameter("province_name_distance", view.graphics_defines.get("province_name_distance", 500.0))
 		_materials.append(mat)
 	rebuild(0)
-	rebuild(1)
 
 
 func set_player_view(lookup: Texture2D) -> void:
@@ -194,6 +212,11 @@ func set_player_view(lookup: Texture2D) -> void:
 	for mat in _materials:
 		mat.set_shader_parameter("player_fog", _player_fog)
 		mat.set_shader_parameter("player_visibility", lookup)
+		if _source_shader:
+			mat.set_shader_parameter("war_fog_levels", view._war_fade.texture)
+			mat.set_shader_parameter("war_fog_phase", view._war_fade.phase)
+	if _source_shader and _player_fog and view._war_fade.phase < 1.:
+		set_process(true)
 	_refresh_country_knowledge()
 	_coverage.fill(Rect2())
 	camera_changed()
@@ -233,6 +256,17 @@ static func index_tiles(rows: Array) -> Dictionary:
 func rebuild(level: int) -> void:
 	if _levels.is_empty():
 		return
+	_rebuild_level(level)
+	var other := 1 - level
+	# 换地图时两层瓦片一起替换，省名要等后台排版完成后才会单独发布。
+	if not is_same(_tiles[other], GameSession.ink_tiles[other]):
+		_rebuild_level(other)
+	_opening_country = level == 0
+	camera_changed()
+	_opening_country = false
+
+
+func _rebuild_level(level: int) -> void:
 	var bins := {}
 	var tiles: Dictionary = GameSession.ink_tiles[level]
 	if level == 1:
@@ -244,6 +278,7 @@ func rebuild(level: int) -> void:
 				var cell := Vector2i(x,y)
 				if not bins.has(cell): bins[cell] = []
 				bins[cell].append(owner)
+	_tiles[level] = tiles
 	_bins[level] = bins
 	for index in [level,level+2]:
 		for node in _active[index].values(): node.free()
@@ -252,9 +287,6 @@ func rebuild(level: int) -> void:
 		_parked[index] = {}
 		_waiting[index] = {}
 		_coverage[index] = Rect2()
-	_opening_country = level == 0
-	camera_changed()
-	_opening_country = false
 
 
 ## 按省编号上传每行所属的地块范围；同一瓦片里的不同名称各自判定距离。
@@ -295,7 +327,7 @@ func _mount(index: int, key: Vector2i, tile: Dictionary) -> void:
 
 
 func _show_tiles(index: int, level: int, rect: Rect2) -> void:
-	var tiles: Dictionary = GameSession.ink_tiles[level]
+	var tiles: Dictionary = _tiles[level]
 	var wanted := {}
 	var bins: Dictionary = _bins[level]
 	for y in range(floori(rect.position.y/TILE),floori(rect.end.y/TILE)+1):
@@ -345,6 +377,9 @@ func _process(delta: float) -> void:
 	if _levels.is_empty():
 		set_process(false)
 		return
+	if _source_shader and _player_fog:
+		for mat in _materials:
+			mat.set_shader_parameter("war_fog_phase", view._war_fade.phase)
 	if view._draw_armies and _province_mix != _target_province_mix:
 		_province_mix = step_detail_fade(_province_mix,_target_province_mix,delta)
 		camera_changed()
@@ -352,7 +387,7 @@ func _process(delta: float) -> void:
 	for index in [0,2,1,3]:
 		var level: int = index%2
 		for key in _waiting[index].keys():
-			var tile: Dictionary = GameSession.ink_tiles[level][key]
+			var tile: Dictionary = _tiles[level][key]
 			if not tile.has("batches"):
 				if not tile.has("letters"):
 					tile.letters = {}
@@ -367,7 +402,8 @@ func _process(delta: float) -> void:
 			_mount(index,key,tile)
 			_waiting[index].erase(key)
 			if Time.get_ticks_usec() >= deadline: return
-	set_process(view._draw_armies and _province_mix != _target_province_mix)
+	set_process((view._draw_armies and _province_mix != _target_province_mix) \
+		or (_source_shader and _player_fog and view._war_fade.phase < 1.))
 
 
 ## 按帧时间推进两层的共同过渡；镜头反向经过阈值时从当前透明度折返。
@@ -383,7 +419,8 @@ func camera_changed() -> void:
 	var near: float
 	var far: float
 	if view._draw_armies:
-		_target_province_mix = float(CAMERA_MOTION.height_for_span(span) <= DETAIL_HEIGHT)
+		var cutoff: float = view.graphics_defines.get("detailed_cutoff", 400.0)
+		_target_province_mix = float(CAMERA_MOTION.height_for_span(span) <= cutoff)
 		if _province_mix < 0.:
 			_province_mix = _target_province_mix
 		elif _province_mix != _target_province_mix:
@@ -402,6 +439,9 @@ func camera_changed() -> void:
 	rect.size.y += 49.*tan(view._pitch)
 	for level in 2:
 		var opacity := near if level == 1 else far
+		if _source_shader:
+			_materials[level].set_shader_parameter("label_camera", Vector3(view.camera.position.x, CAMERA_MOTION.height_for_span(span), view.camera.position.y + 30.))
+			_materials[level].set_shader_parameter("war_fog_weight", smoothstep(4., 8.5, view.zoom_level) if _player_fog else 0.)
 		_materials[level].set_shader_parameter("incline",tan(view._pitch))
 		_materials[level].set_shader_parameter("opacity", opacity)
 		for i in [level,level+2]:

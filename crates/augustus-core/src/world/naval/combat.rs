@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
-use crate::ShipCondition;
+use crate::{
+    ShipCondition, WarSide,
+    naval::{NavalBattle, NavalBattleReport},
+};
+
+type BattleGroups = BTreeMap<(u32, u32), [BTreeSet<u32>; 2]>;
 
 impl World {
     pub fn strait_sea(&self, from: u32, to: u32) -> Option<u32> {
@@ -103,14 +108,143 @@ impl World {
             .collect()
     }
 
+    /// 返回当前舰队在同一片海域交火的双方舰队，按进攻方、防守方排列。
+    pub fn active_naval_battle(&self, fleet: u32) -> Option<(u32, u32, [BTreeSet<u32>; 2])> {
+        let unit = self.fleets().get(&fleet)?;
+        if !self.fleet_engaged(fleet) {
+            return None;
+        }
+        let sea = unit.province;
+        let groups = self.naval_battle_groups(&self.naval_engagements());
+        groups.into_iter().find_map(|((province, war), sides)| {
+            (province == sea && sides.iter().any(|ships| ships.contains(&fleet)))
+                .then_some((sea, war, sides))
+        })
+    }
+
+    /// 按结束顺序读取序号大于 `cursor` 的海战记录。
+    pub fn naval_battle_reports(&self, cursor: u64) -> impl Iterator<Item = &NavalBattleReport> {
+        self.naval
+            .battle_reports
+            .iter()
+            .filter(move |report| report.seq > cursor)
+    }
+
+    pub fn latest_naval_battle_report(&self) -> u64 {
+        self.naval
+            .battle_reports
+            .back()
+            .map_or(0, |report| report.seq)
+    }
+
+    fn naval_battle_groups(&self, engagements: &BTreeMap<u32, Vec<(u32, u32)>>) -> BattleGroups {
+        let mut groups = BattleGroups::new();
+        for (&sea, pairs) in engagements {
+            for &(a, b) in pairs {
+                let left = &self.fleets()[&a].country;
+                let right = &self.fleets()[&b].country;
+                for war in self.wars_of(left).filter(|war| war.binds(left, right)) {
+                    let side = usize::from(war.side_of(left) == Some(WarSide::Defender));
+                    let fleets = groups.entry((sea, war.id())).or_default();
+                    fleets[side].insert(a);
+                    fleets[1 - side].insert(b);
+                }
+            }
+        }
+        groups
+    }
+
+    fn open_naval_battle_records(&mut self, groups: &BattleGroups, date: GameDate) {
+        for (&(sea, war), sides) in groups {
+            let naval = &mut *self.naval;
+            let index = naval
+                .battles
+                .iter()
+                .position(|battle| battle.sea == sea && battle.war == war)
+                .unwrap_or_else(|| {
+                    let index = naval.battles.len();
+                    naval.battles.push(NavalBattle {
+                        sea,
+                        war,
+                        started: date,
+                        sides: Default::default(),
+                    });
+                    index
+                });
+            let battle = &mut naval.battles[index];
+            for (side, fleets) in sides.iter().enumerate() {
+                let summary = &mut battle.sides[side];
+                for id in fleets {
+                    let fleet = &naval.fleets[id];
+                    summary.countries.insert(fleet.country.clone());
+                    summary.ships.extend(
+                        fleet
+                            .ships
+                            .iter()
+                            .map(|(&ship, model)| (ship, self.naval_rules.ships[model].kind)),
+                    );
+                }
+            }
+        }
+    }
+
+    fn finish_naval_battle_records(
+        &mut self,
+        groups: &BattleGroups,
+        date: GameDate,
+        sunk: &BTreeSet<u32>,
+    ) {
+        if self.naval.battles.is_empty() {
+            return;
+        }
+        let after = self.naval_battle_groups(&self.naval_engagements());
+        for mut battle in std::mem::take(&mut self.naval.battles) {
+            let key = (battle.sea, battle.war);
+            let before = groups.get(&key);
+            if before.is_some() {
+                for side in &mut battle.sides {
+                    side.sunk
+                        .extend(sunk.iter().filter(|ship| side.ships.contains_key(*ship)));
+                }
+            }
+            if after.contains_key(&key) {
+                self.naval.battles.push(battle);
+                continue;
+            }
+            let winner = before.and_then(|sides| {
+                let held = sides.each_ref().map(|fleets| {
+                    fleets.iter().any(|id| {
+                        self.fleets()
+                            .get(id)
+                            .is_some_and(|fleet| !fleet.retreating && fleet.province == battle.sea)
+                    })
+                });
+                (held[0] != held[1]).then_some(usize::from(held[1]))
+            });
+            let report = NavalBattleReport {
+                seq: self.latest_naval_battle_report() + 1,
+                sea: battle.sea,
+                ended: date,
+                winner,
+                sides: battle.sides.each_ref().map(|side| side.report()),
+            };
+            self.naval.battle_reports.push_back(report);
+            if self.naval.battle_reports.len() > 256 {
+                self.naval.battle_reports.pop_front();
+            }
+        }
+    }
+
     pub(super) fn resolve_naval_combat(&mut self, date: GameDate) {
         let engagements = self.naval_engagements();
+        let groups = self.naval_battle_groups(&engagements);
+        self.open_naval_battle_records(&groups, date);
         let mut opponents = BTreeMap::<u32, BTreeSet<u32>>::new();
         for &(a, b) in engagements.values().flatten() {
             opponents.entry(a).or_default().insert(b);
             opponents.entry(b).or_default().insert(a);
         }
-        let mut damage = BTreeMap::<(u32, u32), (u32, u32)>::new();
+        let mut damage = BTreeMap::<(u32, u32), (u32, u32, BTreeSet<u32>)>::new();
         for (&id, enemies) in &opponents {
             let fleet = &self.fleets()[&id];
             let targets: BTreeMap<_, _> = enemies
@@ -145,6 +279,9 @@ impl World {
                 let total = damage.entry((enemy, target)).or_default();
                 total.0 = total.0.saturating_add(hull);
                 total.1 = total.1.saturating_add(morale);
+                if hull > 0 {
+                    total.2.insert(id);
+                }
             }
         }
         for (id, enemies) in &opponents {
@@ -154,14 +291,23 @@ impl World {
                 self.change_log.country(D::MILITARY, &fleet.country);
             }
         }
-        for ((id, ship), (hull, morale)) in damage {
+        let mut sunk = BTreeSet::new();
+        for ((id, ship), (hull, morale, attackers)) in damage {
             let fleet = self.naval.fleets.get_mut(&id).unwrap();
             let health = fleet.condition.entry(ship).or_default();
             health.hull = health.hull.saturating_sub(hull);
             health.morale = health.morale.saturating_sub(morale);
             if health.hull == 0 {
                 fleet.condition.remove(&ship);
-                fleet.ships.remove(&ship);
+                let model = fleet.ships.remove(&ship).unwrap();
+                let kind = self.naval_rules.ships[&model].kind;
+                sunk.insert(ship);
+                let country = fleet.country.clone();
+                let enemies: BTreeSet<_> = attackers
+                    .iter()
+                    .map(|id| self.naval.fleets[id].country.clone())
+                    .collect();
+                self.record_war_ship_loss(&country, enemies.iter().map(String::as_str), kind);
             }
         }
         for &id in opponents.keys() {
@@ -178,6 +324,7 @@ impl World {
                 fleet.retreating = true;
             }
         }
+        self.finish_naval_battle_records(&groups, date, &sunk);
         let ids: Vec<_> = self.fleets().keys().copied().collect();
         for id in ids {
             if opponents.contains_key(&id) && !self.fleets()[&id].retreating {

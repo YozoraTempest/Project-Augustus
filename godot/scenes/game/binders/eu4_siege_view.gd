@@ -236,13 +236,9 @@ func _shield(slot: String, tag: String, title: String) -> void:
 	var button := view.get_control(slot) as Button
 	if button.get_meta("country", "") != tag:
 		button.set_meta("country", tag)
-		var texture := _flags.get_flag(_directory, tag, str(button.get_meta("eu4_sprite")))
+		var texture := _flags.bind_button(button, _directory, tag, str(button.get_meta("eu4_sprite")))
 		if texture != null:
-			var style := StyleBoxTexture.new()
-			style.texture = texture
 			ProvinceArt.apply_dynamic_sprite_size(button, texture)
-			for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-				button.add_theme_stylebox_override(state, style)
 		button.visible = texture != null
 	_tooltip(slot, title)
 

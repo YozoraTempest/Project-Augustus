@@ -46,6 +46,7 @@ fn lower_node(source: &GuiNode) -> UiNode {
         GuiNodeKind::ContainerWindow => UiWidgetKind::Container,
         GuiNodeKind::Button => UiWidgetKind::Button,
         GuiNodeKind::Icon => UiWidgetKind::Icon,
+        GuiNodeKind::Shield => UiWidgetKind::Shield,
         GuiNodeKind::InstantTextBox | GuiNodeKind::TextBox => UiWidgetKind::Text,
         GuiNodeKind::GridBox => UiWidgetKind::Grid,
         GuiNodeKind::ListBox => UiWidgetKind::List,
@@ -53,6 +54,9 @@ fn lower_node(source: &GuiNode) -> UiNode {
         GuiNodeKind::EditBox => UiWidgetKind::EditBox,
         GuiNodeKind::CheckBox => UiWidgetKind::CheckBox,
         GuiNodeKind::Scrollbar => UiWidgetKind::Scrollbar,
+        GuiNodeKind::Unknown(_) if source.type_key.eq_ignore_ascii_case("positionType") => {
+            UiWidgetKind::SlotAnchor
+        }
         GuiNodeKind::Unknown(_) => UiWidgetKind::Unknown(source.type_key.clone()),
     };
     let is_button = matches!(kind, UiWidgetKind::Button | UiWidgetKind::CheckBox);
@@ -120,7 +124,8 @@ fn lower_node(source: &GuiNode) -> UiNode {
         scale: scalar_text(source.scale.as_ref(), &source.properties, "scale")
             .and_then(|text| number(&text)),
         rotation_deg: scalar_text(None, &source.properties, "rotation")
-            .and_then(|text| number(&text)),
+            .and_then(|text| number(&text))
+            .map(f32::to_degrees),
         font: button_field(is_button, &source.button_font, &source.font),
         text: button_field(is_button, &source.button_text, &source.text),
         text_align: alignment,
@@ -131,20 +136,19 @@ fn lower_node(source: &GuiNode) -> UiNode {
             .and_then(value::scalar_text)
             .filter(|value| !value.trim().is_empty())
     };
-    let delayed_tooltip_key = tooltip_field("delayedTooltipText");
-    let tooltip_key = if delayed_tooltip_key.is_some() {
-        tooltip_field("instantTooltipText")
-            .or_else(|| {
-                source
-                    .tooltip
-                    .as_ref()
-                    .filter(|value| !value.trim().is_empty())
-                    .cloned()
-            })
-            .or_else(|| tooltip_field("pdx_tooltip"))
-    } else {
-        source.tooltip.clone()
-    };
+    let delayed_tooltip_key =
+        tooltip_field("delayedTooltipText").or_else(|| tooltip_field("pdx_tooltip_delayed"));
+    let tooltip_key = tooltip_field("instantTooltipText")
+        .or_else(|| tooltip_field("tooltipText"))
+        .or_else(|| {
+            source
+                .tooltip
+                .as_ref()
+                .filter(|value| !value.trim().is_empty())
+                .cloned()
+        })
+        .or_else(|| tooltip_field("pdx_tooltip"))
+        .or_else(|| source.tooltip.clone());
     node.interaction = UiInteractionSpec {
         pass_through: source.always_transparent,
         moveable: source.moveable.unwrap_or(false),
@@ -191,7 +195,7 @@ fn property<'a>(fields: &'a [UiField], key: &str) -> Option<&'a UiValue> {
     fields
         .iter()
         .rev()
-        .find(|field| field.key.eq_ignore_ascii_case(key))
+        .find(|field| field.operator == UiOperator::Equal && field.key.eq_ignore_ascii_case(key))
         .map(|field| &field.value)
 }
 

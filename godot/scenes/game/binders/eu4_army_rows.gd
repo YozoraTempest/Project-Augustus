@@ -1,16 +1,23 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const ROW_GUTTER := "army_row_clip_origin"
+
 ## 按模板的可见内容扩展裁剪区；列表声明仍决定行原点和间距。
 static func fit_clip(list: ScrollContainer, row: Control, staged := false) -> void:
 	var transform := row.get_transform()
 	if staged:
-		transform.origin = Vector2.ZERO
+		var parked: Dictionary = row.get_meta("eu4_show_position", {})
+		transform.origin -= Vector2(float(parked.get("x", 0)), float(parked.get("y", 0)))
 	var rect := content_bounds(row, transform)
 	var left := minf(0.0, rect.position.x)
 	var right := maxf(list.size.x, rect.end.x)
 	list.set_meta("army_row_inset", -left)
 	list.set_meta("army_list_outset", Vector2(left, right - list.size.x - left))
+	var markers: Dictionary = list.get_meta("ui_position_markers", {})
+	markers[ROW_GUTTER] = {"layout": {"mode": {"position": {"x": -left, "y": 0}},
+		"responsive_rules": []}}
+	list.set_meta("ui_position_markers", markers)
 	place_list(list, true)
 
 
@@ -41,19 +48,16 @@ static func place_list(list: ScrollContainer, expanded: bool) -> void:
 	list.size.x += outset.y * direction
 
 
-## 接管未挂载模板的待机坐标；模板里的子控件和显隐位移保持原声明。
+## 只有停在屏幕外等待装配的原型才以槽位替代停放原点。
+static func park_at_slot(spec: Dictionary) -> void:
+	UiRuntime.park_at_slot(spec)
+
+
 static func mount_template(runtime: UiRuntime, key: String, slot: Control) -> Control:
-	var row := runtime.instance_template(key, slot)
-	var start := Vector2(row.offset_left, row.offset_top)
-	row.position -= start
-	return row
-
-
-static func instance(runtime: UiRuntime, key: String, list: ScrollContainer, staged := false) -> Control:
-	var slot := Control.new()
-	slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	list.get_node("Items").add_child(slot)
-	var row := mount_template(runtime, key, slot) if staged else runtime.instance_template(key, slot)
-	slot.custom_minimum_size.y = row.size.y
-	row.position.x += float(list.get_meta("army_row_inset", 0.0))
+	var row := UiRuntime.clone_template(runtime.top_level_template(key), runtime.font_cache)
+	var markers := PackedStringArray([ROW_GUTTER]) if slot is ScrollContainer else PackedStringArray()
+	if not runtime.place_template(row, slot, null, markers):
+		row.free()
+		return null
+	row.show()
 	return row

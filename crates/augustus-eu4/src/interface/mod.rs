@@ -5,6 +5,7 @@
 mod assets;
 mod colors;
 pub mod eu4_adapter;
+pub mod fx;
 mod gfx;
 mod gui;
 pub mod ir;

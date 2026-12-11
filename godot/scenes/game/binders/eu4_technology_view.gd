@@ -5,6 +5,7 @@ signal close_requested
 
 const SOURCE := "interface/countrytechnologyview.gui"
 const ROOT := "countrytechnologyview"
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const BRANCHES := ["adm", "dip", "mil"]
 const ROW_SLOTS := ["tech", "current_techlevel_bg", "current_tech_level", "tech_research",
 	"tech_icon", "diplo_tech_icon", "tech_research_name", "time_icon", "time_value",
@@ -148,10 +149,5 @@ func _purchase(branch: String) -> void:
 		_receipts[branch] = "Researched level %d for %d points" % [result.outcome.level, result.outcome.paid]
 	else:
 		_receipts[branch] = result.message
-		var dialog := AcceptDialog.new()
-		dialog.dialog_text = result.message
-		add_child(dialog)
-		dialog.confirmed.connect(dialog.queue_free)
-		dialog.canceled.connect(dialog.queue_free)
-		dialog.popup_centered()
+		StockDialog.open_notice(self, GameSession.assets.localise_eu4("HEADER_TECHNOLOGY"), result.message)
 	_present(_quotes.values())

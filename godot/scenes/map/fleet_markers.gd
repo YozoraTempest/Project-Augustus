@@ -6,7 +6,7 @@ const COUNTER := preload("res://scenes/map/army_counter.gd")
 var map: ProvinceMapView
 var fleets := {}
 var _markers := {}
-var _layout: Dictionary
+var _layouts: Dictionary
 var _flags: UiFlagCache
 var _strait_blockades: Array
 
@@ -20,8 +20,10 @@ func setup(view: ProvinceMapView) -> void:
 
 func _reload_layout() -> void:
 	var loaded := GameSession.assets.load_ui_document(GameSession.game_directory, "interface/mapicons.gui")
-	_layout = loaded.document.templates.get("navy_mapicon", {}) if loaded.ok else {}
-	for button: Control in _markers.values(): button.queue_free()
+	_layouts = loaded.document.templates if loaded.ok else {}
+	for badge: Control in _markers.values():
+		badge.hide()
+		badge.queue_free()
 	_markers.clear()
 	if map != null: refresh()
 
@@ -39,9 +41,14 @@ func refresh() -> void:
 			_markers[key].queue_free()
 			_markers.erase(key)
 	for key in groups:
-		if not _markers.has(key):
-			_markers[key] = _make(key)
-		var badge: Control = _markers[key]
+		var engaged: bool = groups[key].any(func(fleet: Dictionary) -> bool: return fleet.engaged)
+		var badge: Control = _markers.get(key)
+		if badge == null or badge.get_meta("engaged") != engaged:
+			if badge != null:
+				badge.hide()
+				badge.queue_free()
+			badge = _make(key, engaged)
+			_markers[key] = badge
 		var ships := 0
 		var tip := PackedStringArray()
 		for fleet: Dictionary in groups[key]:
@@ -52,30 +59,44 @@ func refresh() -> void:
 		badge.set_meta("fleets", groups[key])
 		var button := badge.get_meta("hit") as BaseButton
 		button.tooltip_text = "\n".join(tip)
+		var shield := badge.get_meta("shield_hit", null) as BaseButton
+		if shield != null:
+			shield.tooltip_text = button.tooltip_text
 		var ui := badge.get_meta("ui") as UiRuntime if badge.has_meta("ui") else null
-		if ui != null:
+		if badge.get_meta("stock_battle", false):
+			continue
+		elif ui != null:
 			ui.view.set_text("unit_strength", str(ships))
 		else:
 			button.text = "⚓ %d" % ships
 	update_positions()
 
-func _make(key: Vector2i) -> Control:
+func _make(key: Vector2i, engaged: bool) -> Control:
 	var holder := Control.new()
 	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	holder.set_meta("engaged", engaged)
 	add_child(holder)
 	var button: BaseButton
-	if not _layout.is_empty():
-		var root := _layout.duplicate(true)
+	var shield_hit: BaseButton
+	var template := "navy_combat_mapicon" if engaged else "navy_mapicon"
+	var definition: Dictionary = _layouts.get(template, {})
+	if not definition.is_empty():
+		var root := definition.duplicate(true)
+		# The backend identifies combat without assigning attacking or defending sides.
+		var parts := ["unit_panel_bg", "swords"] if engaged else ["unit_panel_bg", "unit_strength", "holder_shield", "connected_to_ship"]
 		root.children = root.children.filter(func(child: Dictionary) -> bool:
-			return child.name in ["unit_panel_bg", "unit_strength", "holder_shield", "connected_to_ship"])
+			return child.name in parts)
 		var ui := UiRuntime.new()
 		holder.add_child(ui)
-		ui.open_spec({"id": "eu4.navy_mapicon", "coordinate_space": "baseline_1080", "source_layer": "base",
+		ui.open_spec({"id": "interface/mapicons.gui", "coordinate_space": "baseline_1080", "source_layer": "base",
 			"templates": {}, "roots": [root]}, GameSession.ui_font_cache)
 		button = ui.view.get_control("unit_panel_bg") as BaseButton
-		if button != null and button.size.x > 0:
+		var swords := ui.view.get_control("swords") as TextureRect if engaged else null
+		if button != null and button.get_theme_stylebox("normal") is StyleBoxTexture \
+				and (not engaged or swords != null and swords.texture != null):
 			holder.set_meta("ui", ui)
-			var base := ui.view.get_control("navy_mapicon")
+			holder.set_meta("stock_battle", engaged)
+			var base := ui.view.get_control(template)
 			# Use the stock counter anchor relative to the projected map point.
 			var resolved := UiBuilder.resolve_node_for_resolution(root, get_viewport_rect().size)
 			var mode: Dictionary = resolved.layout.mode
@@ -87,14 +108,21 @@ func _make(key: Vector2i) -> Control:
 			var shield := ui.view.get_control("holder_shield") as BaseButton
 			if shield != null:
 				shield.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				var texture := _flags.get_flag(GameSession.game_directory, GameSession.get_player_country(), "GFX_Navy_shield_small")
-				if texture != null:
-					var flag := TextureRect.new()
-					flag.texture = texture
-					flag.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-					flag.mouse_filter = Control.MOUSE_FILTER_IGNORE
-					shield.add_child(flag)
-					flag.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+				var sprite := str(shield.get_meta("eu4_sprite"))
+				if GameSession.assets.resolve_eu4_sprite(sprite).has("texture_file_2"):
+					var texture := _flags.get_flag(GameSession.game_directory, GameSession.get_player_country(), sprite)
+					if texture != null:
+						shield.set_meta("eu4_flag_states", true)
+						UiFlagCache.fit_host(shield, texture)
+						var flag := TextureRect.new()
+						flag.texture = texture
+						flag.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+						flag.mouse_filter = Control.MOUSE_FILTER_IGNORE
+						shield.add_child(flag)
+						flag.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+						shield_hit = shield
+				elif shield.get_theme_stylebox("normal") is StyleBoxTexture:
+					shield_hit = shield
 		else:
 			holder.remove_child(ui)
 			ui.queue_free()
@@ -104,15 +132,22 @@ func _make(key: Vector2i) -> Control:
 		holder.add_child(button)
 		button.position.y = -24
 	button.set_meta("fleet_marker", true)
-	button.focus_mode = Control.FOCUS_NONE
 	holder.set_meta("hit", button)
-	button.pressed.connect(_select.bind(holder))
-	button.gui_input.connect(func(event: InputEvent) -> void:
+	_bind_hit(button, holder, key.x)
+	if shield_hit != null:
+		shield_hit.mouse_filter = Control.MOUSE_FILTER_STOP
+		holder.set_meta("shield_hit", shield_hit)
+		_bind_hit(shield_hit, holder, key.x)
+	return holder
+
+func _bind_hit(hit: BaseButton, holder: Control, province: int) -> void:
+	hit.focus_mode = Control.FOCUS_NONE
+	hit.pressed.connect(_select.bind(holder))
+	hit.gui_input.connect(func(event: InputEvent) -> void:
 		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
 			if map.selected_fleet != 0:
-				map.move_selected_to(key.x)
-				button.accept_event())
-	return holder
+				map.move_selected_to(province)
+				hit.accept_event())
 
 func _select(holder: Control) -> void:
 	var choices: Array = holder.get_meta("fleets")
@@ -135,9 +170,9 @@ func update_positions() -> void:
 		if holder.visible:
 			holder.position = local
 		var button := holder.get_meta("hit") as BaseButton
-		var engaged := group.any(func(item: Dictionary) -> bool: return item.engaged)
 		var selected := group.any(func(item: Dictionary) -> bool: return item.id == map.selected_fleet)
-		button.modulate = Color(1.3, 0.55, 0.45) if engaged else (Color(1.2, 1.2, 0.8) if selected else Color.WHITE)
+		var fallback_battle: bool = holder.get_meta("engaged") and not holder.get_meta("stock_battle", false)
+		button.modulate = Color(1.3, 0.55, 0.45) if fallback_battle else (Color(1.2, 1.2, 0.8) if selected else Color.WHITE)
 
 
 # The red bar is a geographic overlay, not a GUI panel or a selectable counter.

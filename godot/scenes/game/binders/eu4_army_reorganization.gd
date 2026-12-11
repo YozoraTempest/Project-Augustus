@@ -10,7 +10,6 @@ const SIDES := ["left", "right"]
 const TEMPLATES := ["reorg_entry", "reorg_entry_right"]
 
 var summaries: Array[Dictionary] = [{}, {}]
-var draft_positions: Dictionary
 var _armies: Array[Dictionary] = [{}, {}]
 var _regiments: Array = []
 var _right := PackedByteArray()
@@ -63,6 +62,7 @@ func _mount(main: Dictionary, sub: Dictionary) -> bool:
 	document.templates = {}
 	for side in 2:
 		var row: Dictionary = sub.templates[TEMPLATES[side]].duplicate(true)
+		ARMY_ROWS.park_at_slot(row)
 		row.children = row.children.filter(func(child: Dictionary) -> bool:
 			return child.name in ["band_reorg_regiment", "unit_type", "subunit_drill_frame",
 				"subunit_name", "subunit_type", "subunit_strength", "transferbutton"])
@@ -71,7 +71,6 @@ func _mount(main: Dictionary, sub: Dictionary) -> bool:
 	_ui.responsive = true
 	add_child(_ui)
 	_ui.open_spec(document, GameSession.ui_font_cache)
-	draft_positions = _ui.positions
 	_panel = _ui.view.get_control("reorg_window")
 	_background = _ui.view.get_control("reorg_bg")
 	_background.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -97,6 +96,14 @@ func _mount(main: Dictionary, sub: Dictionary) -> bool:
 	_error.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_panel.add_child(_error)
 	return true
+
+
+func draft_start() -> Vector2:
+	return _ui.position_marker("unitlist_start")
+
+
+func mount_right_card(card: Control, draft_slot: Control) -> bool:
+	return draft_start().is_finite() and _ui.place_template(card, draft_slot, null, PackedStringArray(["unitlist_offset"]))
 
 
 func fit_window(viewport: Vector2, factor: float) -> Rect2:
@@ -217,7 +224,7 @@ func _render() -> void:
 				strengths[kind] += regiment.strength
 			strength += regiment.strength
 			if row == null:
-				row = ARMY_ROWS.instance(_ui, TEMPLATES[side], _lists[side], true)
+				row = ARMY_ROWS.mount_template(_ui, TEMPLATES[side], _lists[side])
 				_rows[side][index] = row
 				_setup_row(row, index)
 				_bind_regiment(row, regiment)

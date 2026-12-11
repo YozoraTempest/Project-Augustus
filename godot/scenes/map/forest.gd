@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+const MODEL_FX := preload("res://scenes/map/model_fx.gd")
 const CANOPY := preload("res://scenes/map/forest.gdshader")
 const CHUNK := 128
 var batches: Array[MultiMesh] = []
@@ -17,6 +18,7 @@ var _chunks := {}
 var _ranges: Array = []
 var _political := false
 var canopies: Dictionary = {}
+var _programs: Dictionary
 var season_strip: Texture2D
 var tint: Texture2D
 var dimensions: Vector2
@@ -25,6 +27,7 @@ var dimensions: Vector2
 ## 读取 mapitems.gfx 的树种映射；每个非空 trees.bmp 像素放置一簇原版树。
 func build(root: String, trees: Image, size: Vector2, relief: RefCounted) -> void:
 	dimensions = size
+	_programs = MODEL_FX.programs(root,GameSession.assets,true)
 	tint = GameSession.assets.load_texture(root.path_join("map/terrain/Tree_tint.bmp"))
 	season_strip = GameSession.assets.load_texture(root.path_join("map/terrain/Tree_season.bmp"))
 	var models := RegEx.new()
@@ -118,7 +121,7 @@ func attach(parent: Node3D) -> void:
 		var stand := MultiMeshInstance3D.new()
 		stand.multimesh = batches[i]
 		stand.visible = _hidden[i] == 0
-		stand.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		stand.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED if _programs.has("tree") else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		parent.add_child(stand)
 		stands.append(stand)
 	_stands.append(stands)
@@ -236,7 +239,9 @@ func _material(folder: String, diffuse: String, normal_map: String) -> ShaderMat
 		push_warning("树冠贴图读取失败：" + path)
 		return null
 	var mat := ShaderMaterial.new()
-	mat.shader = CANOPY
+	mat.shader = MODEL_FX.with_tree(CANOPY,_programs.get("tree",""))
+	if _programs.has("tree"):
+		mat.set_shader_parameter("pdx_light_direction",_programs.light_direction)
 	mat.set_shader_parameter("leaves", leaves)
 	if not normal_map.is_empty():
 		var normal := GameSession.assets.load_texture(folder.path_join(normal_map))
@@ -262,7 +267,7 @@ static func _parts(bytes: PackedByteArray, full_detail_only := false) -> Diction
 	var records: Array[Dictionary] = []
 	var current: Dictionary
 	var included := true
-	for row in preload("res://scenes/map/pdx_sections.gd").read(bytes,["p","n","u0","u1","ta","tri","diff","spec","shader"]):
+	for row in preload("res://scenes/map/pdx_sections.gd").read(bytes,["p","n","u0","u1","ta","tri","diff","spec","shader","w"]):
 		if row.level <= 3:
 			current = {}
 		if row.level == 2:
@@ -270,6 +275,7 @@ static func _parts(bytes: PackedByteArray, full_detail_only := false) -> Diction
 			included = not full_detail_only or not ("lod" in shape and not "lod0" in shape)
 		if included and row.level == 3 and row.name == "mesh":
 			current = row.fields
+			current.skinned = current.erase("w")
 			records.append(current)
 		elif row.level == 4 and row.name == "material" and not current.is_empty():
 			current.merge(row.fields)
@@ -328,38 +334,38 @@ static func _mesh_arrays(record: Dictionary, mirror_z: bool) -> Array:
 ## 使用 ambient_object.txt 的摆位批量绘制南北框架，跨经线副本共享网格。
 static func build_frames(root: String, dimensions: Vector2) -> Array[MultiMesh]:
 	var frames: Array[MultiMesh] = []
-	var pattern := RegEx.new()
-	var type_pattern := RegEx.new()
-	type_pattern.compile(r'(?m)^\s*type\s*=\s*"([^"]+)"')
-	pattern.compile(r'hidden_on_start\s*=\s*no\s*position\s*=\s*\{\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)')
-	var objects := GameSession.assets.read_content_text(root, "map/ambient_object.txt")
-	var types := type_pattern.search_all(objects)
+	var items := GameSession.assets.load_eu4_map_items(root,true)
 	var groups := {}
-	for i in types.size():
-		var model := types[i].get_string(1).trim_suffix("_entity")
-		if not (model.begins_with("frame_top_") or model.begins_with("frame_bottom_")):
-			continue
-		var end := types[i+1].get_start() if i+1 < types.size() else objects.length()
-		groups[model] = []
-		for hit in pattern.search_all(objects, types[i].get_end(),end):
-			var x := fposmod(hit.get_string(1).to_float(),dimensions.x)
-			var point := Vector3(x,hit.get_string(2).to_float()-18.74,dimensions.y-hit.get_string(3).to_float())
-			if point not in groups[model]:
-				groups[model].append(point)
-	var relative_folder := "gfx/models/Mapitems"
+	for placement: Dictionary in items.frames:
+		var entity: String = placement.entity
+		var model: Dictionary = items.models.get(entity,{})
+		var p: Vector3 = placement.position
+		var point := Vector3(fposmod(p.x,dimensions.x),p.y-18.74,dimensions.y-p.z)
+		var angles: Vector3 = placement.rotation * Vector3(-1.,-1.,1.) * (PI/180.)
+		var scale: float = placement.scale * model.get("scale",1.)
+		var pose := Transform3D(Basis.from_euler(angles).scaled(Vector3.ONE * scale),point)
+		if not groups.has(entity):
+			groups[entity] = []
+		if pose not in groups[entity]:
+			groups[entity].append(pose)
 	var surfaces := preload("res://scenes/map/model_materials.gd").new(root)
-	for model: String in groups:
-		var parts := _parts(GameSession.assets.read_content_bytes(root, relative_folder.path_join(model + ".mesh")))
+	for entity: String in groups:
+		var fallback := "gfx/models/Mapitems".path_join(entity.trim_suffix("_entity") + ".mesh")
+		var model: Dictionary = items.models.get(entity,{})
+		var path: String = model.get("mesh",fallback)
+		var parts := _parts(GameSession.assets.read_content_bytes(root,path))
+		if parts.is_empty() and path != fallback:
+			path = fallback
+			parts = _parts(GameSession.assets.read_content_bytes(root,path))
 		for diffuse: String in parts:
 			for record: Dictionary in parts[diffuse]:
-				var material: ShaderMaterial = surfaces.for_surface(relative_folder,record,null,false,preload("res://scenes/map/frame.gdshader"))
-				material.set_shader_parameter("rim_wood",diffuse.to_lower().begins_with("frame_wood"))
+				var material: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),record,null,false,preload("res://scenes/map/frame.gdshader"))
 				var batch := MultiMesh.new()
 				batch.transform_format = MultiMesh.TRANSFORM_3D
 				batch.mesh = _mesh(record,material,true)
-				batch.set_meta("north_rim",model.begins_with("frame_top_"))
-				batch.instance_count = groups[model].size()
+				batch.set_meta("north_rim",entity.begins_with("frame_top_"))
+				batch.instance_count = groups[entity].size()
 				for i in batch.instance_count:
-					batch.set_instance_transform(i,Transform3D(Basis.IDENTITY,groups[model][i]))
+					batch.set_instance_transform(i,groups[entity][i])
 				frames.append(batch)
 	return frames

@@ -407,7 +407,7 @@ func _list_controller(name: String, template_name: String, mode: UiListControlle
 	var template := _list_template(host, template_name) if not template_name.is_empty() else null
 	for child in host.get_children():
 		child.free()
-	current = UiListController.new(host, mode, template, _resources, diagnostics, name)
+	current = UiListController.new(host, mode, template, _resources, diagnostics, name, runtime)
 	_list_controllers[host] = current
 	host.set_meta("ui_list_schema", schema)
 	return current
@@ -528,6 +528,86 @@ func _find(node: Node, name: String) -> Control:
 
 func instance_template(template_name: String, parent: Node) -> Control:
 	return runtime.instance_template(template_name, parent) if runtime != null else null
+
+## 在当前窗口实例内查找唯一槽位，使用来源文档的模板创建一个实例。
+## markers 可指定原点，或按「原点、步长、列数」指定网格中的 cell。
+func mount_template(template_name: String, slot_name: String, within: Control = null,
+		source: UiRuntime = null, physical_host: Control = null,
+		markers := PackedStringArray(), cell := 0) -> Control:
+	var logical := _unique_slot(slot_name, within)
+	if logical == null:
+		return null
+	var owner := source if source != null else runtime
+	var template := owner.top_level_template(template_name) if is_instance_valid(owner) else null
+	if template == null:
+		diagnostics.skipped_binding("template:" + template_name)
+		return null
+	var instance := UiRuntime.clone_template(template, owner.font_cache)
+	if not owner.place_template(instance, logical, physical_host, markers, cell):
+		instance.free()
+		return null
+	instance.show()
+	return instance
+
+## 挂载按列表宽度裁剪的原版行；行的声明高度仍参与正常排布。
+func mount_clipped_list_template(template_name: String, slot_name: String, within: Control = null,
+		source: UiRuntime = null) -> Control:
+	var row := mount_template(template_name, slot_name, within, source)
+	if row != null:
+		UiRuntime.placement_owner(row).clip_template_list_cross_axis(row)
+	return row
+
+## 以原版重叠盒的宽度、对齐与间距排列模板；在滚动列表内时限制到列表裁剪边。
+func mount_overlapping_templates(template_name: String, slot_name: String, count: int,
+		within: Control, source: UiRuntime = null) -> Array[Control]:
+	var rows: Array[Control] = []
+	var box := _unique_slot(slot_name, within) as BoxContainer
+	if box == null:
+		return rows
+	for index in count:
+		var row := mount_template(template_name, slot_name, within, source)
+		if row == null: break
+		rows.append(row)
+	var parent := box.get_parent()
+	while parent != null and not parent is ScrollContainer:
+		parent = parent.get_parent()
+	var scroll := parent as ScrollContainer
+	box.sort_children.connect(UiListController.fit_template_overlap.bind(box, scroll))
+	if scroll != null:
+		scroll.resized.connect(box.queue_sort)
+	UiListController.fit_template_overlap(box, scroll)
+	return rows
+
+## 现有实例沿用原先负责布局的运行时；传入 source 时由它接管。
+func move_template(instance: Control, slot_name: String, within: Control = null,
+		physical_host: Control = null, source: UiRuntime = null) -> bool:
+	var logical := _unique_slot(slot_name, within)
+	var owner := source if source != null else UiRuntime.placement_owner(instance)
+	if owner == null:
+		owner = runtime
+	return logical != null and is_instance_valid(owner) and owner.place_template(instance, logical, physical_host)
+
+func _unique_slot(name: String, within: Control) -> Control:
+	var scope := within if within != null else root
+	var matches: Array[Control] = []
+	if is_instance_valid(scope):
+		_collect_slots(scope, name, matches)
+	if matches.is_empty():
+		diagnostics.missing_control(name)
+	elif matches.size() != 1:
+		diagnostics.skipped_binding("ambiguous slot:" + name)
+	else:
+		return matches[0]
+	return null
+
+func _collect_slots(node: Control, name: String, matches: Array[Control]) -> void:
+	if node.is_queued_for_deletion():
+		return
+	if node.get_meta("eu4_name", "") == name or name in node.get_meta("ui_slots", []):
+		matches.append(node)
+	for child in node.get_children():
+		if child is Control and not child.has_meta("ui_template_instance") and not child.has_meta("_ui_list_row"):
+			_collect_slots(child, name, matches)
 
 func set_button_text_any(names: Array[String], text: String) -> void:
 	set_button_text(_resolve_alias(names), text)

@@ -72,6 +72,16 @@ impl PeaceScope {
 }
 
 impl World {
+    pub(crate) fn record_war_ship_loss<'a>(
+        &mut self,
+        country: &str,
+        enemies: impl IntoIterator<Item = &'a str>,
+        kind: crate::ShipKind,
+    ) {
+        let enemies: Vec<_> = enemies.into_iter().collect();
+        self.war_state.record_ship_loss(country, &enemies, kind);
+    }
+
     /// 按拥有者的陆地索引合计割地基准成本（千分点）；不计战因及未占领附加价。
     pub fn country_province_cost_milli(&self, tag: &str) -> Option<i64> {
         let capital = self.country(tag)?.capital;
@@ -674,6 +684,8 @@ impl World {
             .or_default()
             .assign(slot, DiplomatTask::Returning { arrives_on });
         let war_id = scope.war_id;
+        let conclusion = (sink.is_some() && scope.separate.is_none())
+            .then(|| self.war_state.active[&war_id].conclude(recipient, quote.cost_milli));
         let transferred = terms
             .provinces
             .iter()
@@ -740,6 +752,7 @@ impl World {
                     ceded,
                     ducats,
                     offered,
+                    conclusion: conclusion.expect("a full peace treaty records the war report"),
                     returned_cores,
                     annulled_alliances,
                 },

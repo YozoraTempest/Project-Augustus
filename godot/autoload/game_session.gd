@@ -494,29 +494,21 @@ func _set_opening_shields() -> void:
 		_opening_shields = bookmark_shields(dated, false)
 
 
-## scene 为已加载的游戏场景。交接期间保留最后一个选国画面，游戏首帧画好后恢复输入。
-func reveal_game_after_draw(scene: PackedScene, opening_camera: Vector3) -> void:
+## 加载横幅盖住 HUD 的分帧组装；完整界面画出后恢复输入和镜头移动。
+func reveal_game_after_draw(scene: PackedScene, opening_map: ProvinceMapView, banner: UiRuntime) -> void:
 	var tree := get_tree()
-	var cover := CanvasLayer.new()
-	cover.layer = 100
-	add_child(cover)
-	var still := TextureRect.new()
-	var headless := DisplayServer.get_name() == "headless"
-	if not headless:
-		still.texture = ImageTexture.create_from_image(get_viewport().get_texture().get_image())
-	still.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	cover.add_child(still)
-	still.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var was_paused := tree.paused
 	tree.paused = true
 	var game := scene.instantiate()
-	game.opening_camera = opening_camera
+	game.adopt_opening_map(opening_map)
+	banner.reparent(game, false)
 	tree.change_scene_to_node(game)
 	await tree.scene_changed
-	await tree.process_frame
-	if not headless:
+	if not game.opening_hud_built:
+		await game.opening_hud_ready
+	banner.queue_free()
+	if DisplayServer.get_name() != "headless":
 		await RenderingServer.frame_post_draw
-	cover.queue_free()
 	tree.paused = was_paused
 
 

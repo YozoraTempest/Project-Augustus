@@ -3,6 +3,7 @@ class_name TopbarBinder
 extends Control
 
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
+const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const TOOLTIPS := {
 	"treasury": {"id": "finance.treasury", "scope": "player"},
 	"manpower": {"id": "country.manpower", "scope": "player"},
@@ -267,17 +268,19 @@ func _setup_original_art(toggle_court: Callable) -> void:
 	var reforms := view.get_control("government_reforms_button") as Button
 	var red_crown := runtime.font_cache.inline_icon("GFX_government_reforms_button_disabled")
 	if reforms != null and red_crown != null:
-		# 原版禁用态已经画好红底皇冠，白圆只是可交互状态的遮罩。
-		reforms.set_meta("menu_local_visual", true)
-		_button_picture(reforms, red_crown)
+		# 保留原版红皇冠底图；白圆覆盖层仍由 button_overlay 的禁用态绘制。
+		var base := TextureRect.new()
+		base.texture = red_crown
+		base.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		base.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		base.show_behind_parent = true
+		reforms.add_child(base)
+		base.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_place_action("boost_stability", "icon_stability", "text_stability", GameSession.assets.localise_eu4("BOOST"))
 	var glow := view.get_control("player_shield_glow")
 	if glow != null:
 		glow.hide()
-		glow.self_modulate.a = 0.2
-		var pulse := create_tween().set_loops().set_trans(Tween.TRANS_SINE)
-		pulse.tween_property(glow, "self_modulate:a", 1.0, 1.15)
-		pulse.tween_property(glow, "self_modulate:a", 0.2, 1.35)
+		STOCK_GLOW.shield(glow, GameSession.assets.load_eu4_shield_glow_range(_directory))
 
 
 func _place_action(action: String, icon: String, value: String, description: String) -> void:
@@ -326,9 +329,11 @@ func _update_country(value: Variant) -> void:
 	var details := GameSession.assets.resolve_eu4_sprite(sprite)
 	var texture: Texture2D
 	if not tag.is_empty() and details.has_all(["absolute_path_1", "absolute_path_2"]):
-		texture = _flags.get_flag(_directory, tag, sprite)
+		texture = _flags.bind_button(shield, _directory, tag, sprite)
 	if texture != null:
-		_button_picture(shield, texture)
+		shield.flat = false
+		if shield.size == Vector2.ZERO:
+			shield.size = texture.get_size()
 	shield.visible = texture != null
 	runtime.set_named_visible("player_shield_glow", shield.visible and GameSession.is_recommended_opening_country(tag))
 

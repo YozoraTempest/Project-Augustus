@@ -5,11 +5,14 @@ const PAGE_NAMES := ["GAME", "VIDEO", "AUDIO", "CONTROLS", "ACCESSIBILITY"]
 const VOLUMES := {"mastervolume_slider": "master", "effectvolume_slider": "effects", "musicvolume_slider": "music"}
 const WINDOW_MODES := [Window.MODE_WINDOWED, Window.MODE_FULLSCREEN]
 const CURRENT_SCREEN := Vector2i(-1, -1)
-const VIDEO_ROWS := ["SM_GUI_SCALE", "SM_TREES", "SM_SHADOWS", "SM_REFLECTIONS", "SM_PARTICLES"]
+const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
+const VIDEO_ROWS := [
+	["SM_GUI_SCALE", "GUI Scale (TEST)"], ["VSYNC", "Vertical sync"], ["SM_TREES", "Trees"],
+	["SM_SHADOWS", "Shadows"], ["SM_REFLECTIONS", "Reflections"], ["SM_PARTICLES", "Particles"],
+]
 
 var frontend := false
 var _gui: UiRuntime
-var _stock: Control
 var _pages: Array[Control] = []
 var _backdrops: Array[TextureRect] = []
 var _tabs: Array[Button] = []
@@ -18,6 +21,8 @@ var _resolutions: Array[Vector2i] = [Vector2i.ZERO]
 var _resolution_index := 0
 var _mode_index := 0
 var _draft_gui_scale := 1.0
+var _draft_reflections := true
+var _reflections_value: Control
 var _vsync: BaseButton
 var _mode_value: Control
 var _resolution_value: Control
@@ -44,6 +49,7 @@ func _ready() -> void:
 		_resolution_index = _resolutions.find(AppSettings.game_resolution)
 	_mode_index = maxi(0, WINDOW_MODES.find(AppSettings.window_mode))
 	_draft_gui_scale = AppSettings.gui_scale
+	_draft_reflections = AppSettings.draw_reflections
 	if not _build_stock():
 		_build_local()
 	_refresh_video()
@@ -109,7 +115,6 @@ func _build_stock() -> bool:
 	_gui.responsive = true
 	_panel.add_child(_gui)
 	_gui.open_spec(document, cache)
-	_stock = _gui.find_named(window_name)
 	for tail: String in PAGE_NAMES:
 		var page := _gui.find_named("menu_settings_" + tail)
 		var background := _gui.find_named("menu", page) as TextureRect
@@ -129,10 +134,6 @@ func _build_stock() -> bool:
 
 	_bind(_gui.find_named("BackButton") as Button, queue_free)
 	_bind(_gui.find_named("ApplyButton") as Button, _apply)
-	_error = _label(_stock, "", Rect2(115, 458, 492, 48))
-	_error.modulate = Color(1, 0.7, 0.62)
-	_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-
 	for page in _pages:
 		_disable_page(page)
 	_value(_gui.find_named("autosave_value", _pages[0]), _loc("NEVER", "Never"))
@@ -167,7 +168,6 @@ func _build_stock() -> bool:
 func _select_tab(index: int) -> void:
 	var backdrop := _backdrops[index]
 	_panel_size = backdrop.size
-	_error.position = _pages[index].position + backdrop.position + Vector2(115, 458)
 	for i in _pages.size():
 		_pages[i].visible = i == index
 		var tab := _tabs[i]
@@ -196,22 +196,6 @@ func _setup_stock_video() -> void:
 	var rate := DisplayServer.screen_get_refresh_rate(get_window().current_screen)
 	_value(_gui.find_named("refreshrate_value", page), "%.1f Hz" % rate if rate > 0 else "-")
 	_value(_gui.find_named("multisample_value", page), "-")
-	var toggle := Button.new()
-	toggle.name = "VSync"
-	toggle.toggle_mode = true
-	page.add_child(toggle)
-	_style_checkbox(toggle, "GFX_checkbox_gold_32")
-	var gamma := _gui.find_named("gamma_slider", page)
-	var sprite := _gui.font_cache.inline_icon("GFX_checkbox_gold_32", 1)
-	toggle.size = sprite.get_size() if sprite != null else toggle.get_combined_minimum_size()
-	var gap := toggle.size.y * 0.25
-	toggle.position = Vector2(gamma.position.x, gamma.position.y + (gamma.get_meta("eu4_box") as Vector2).y + toggle.size.y)
-	var label := _label(page, "Vertical sync", Rect2(toggle.position + Vector2(toggle.size.x + gap, 0),
-		Vector2(gamma.size.x - toggle.size.x - gap, toggle.size.y)))
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	label.add_theme_font_override("font", _gui.font_cache.font_for("vic_18"))
-	_vsync = toggle
-	_vsync.set_pressed_no_signal(AppSettings.vsync_enabled)
 
 
 func _build_video_rows(page: Control, list_definition: Dictionary, row_definition: Dictionary) -> void:
@@ -225,22 +209,44 @@ func _build_video_rows(page: Control, list_definition: Dictionary, row_definitio
 			match UiBuilder._extension_text(definition.extensions, "vertical_alignment").to_lower():
 				"centre", "center": vertical = VERTICAL_ALIGNMENT_CENTER
 				"bottom": vertical = VERTICAL_ALIGNMENT_BOTTOM
-	for index in VIDEO_ROWS.size():
-		var key: String = VIDEO_ROWS[index]
+	for entry: Array in VIDEO_ROWS:
+		var key: String = entry[0]
 		var row := _gui.instance_template("settings_item", items)
 		row.name = key
 		row.custom_minimum_size = row.size
 		var caption := _gui.find_named("settings_item_label", row) as RichTextLabel
 		var value := _gui.find_named("settings_item_value", row) as RichTextLabel
 		caption.vertical_alignment = vertical
-		_value(caption, _loc(key, ["GUI Scale (TEST)", "Trees", "Shadows", "Reflections", "Particles"][index]))
+		_value(caption, _loc(key, entry[1]))
 		_disable_page(row)
-		if index == 0:
+		if key == "SM_GUI_SCALE":
 			_gui_scale_value = value
 			caption.modulate = Color.WHITE
 			value.modulate = Color.WHITE
 			_bind(_gui.find_named("decrease_settings_item_button", row) as Button, _step_gui_scale.bind(-0.1))
 			_bind(_gui.find_named("increase_settings_item_button", row) as Button, _step_gui_scale.bind(0.1))
+		elif key == "SM_REFLECTIONS":
+			_reflections_value = value
+			caption.modulate = Color.WHITE
+			value.modulate = Color.WHITE
+			_bind(_gui.find_named("decrease_settings_item_button", row) as Button, _set_reflections.bind(false))
+			_bind(_gui.find_named("increase_settings_item_button", row) as Button, _set_reflections.bind(true))
+			_set_reflections(_draft_reflections)
+		elif key == "VSYNC":
+			caption.modulate = Color.WHITE
+			value.modulate = Color.WHITE
+			for name in ["decrease_settings_item_button", "increase_settings_item_button"]:
+				_gui.find_named(name, row).hide()
+			var toggle := Button.new()
+			toggle.name = "VSync"
+			toggle.toggle_mode = true
+			value.add_child(toggle)
+			_style_checkbox(toggle, "GFX_checkbox_gold_32")
+			var sprite := _gui.font_cache.inline_icon("GFX_checkbox_gold_32", 1)
+			toggle.size = sprite.get_size() if sprite != null else toggle.get_combined_minimum_size()
+			toggle.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_KEEP_SIZE)
+			_vsync = toggle
+			_vsync.set_pressed_no_signal(AppSettings.vsync_enabled)
 		else:
 			_value(value, "-")
 
@@ -484,6 +490,11 @@ func _step_gui_scale(step: float) -> void:
 	_value(_gui_scale_value, "%.1f" % _draft_gui_scale)
 
 
+func _set_reflections(enabled: bool) -> void:
+	_draft_reflections = enabled
+	_value(_reflections_value, _loc("YES", "Yes") if enabled else _loc("NO", "No"))
+
+
 func _value(control: Control, caption: String) -> void:
 	if control is RichTextLabel:
 		control.clear()
@@ -508,11 +519,21 @@ func _apply() -> void:
 	var resolution := _resolutions[_resolution_index]
 	if resolution == CURRENT_SCREEN:
 		resolution = AppSettings.current_screen_size()
-	var error := AppSettings.save_and_apply(WINDOW_MODES[_mode_index], _vsync.button_pressed, resolution, levels, _draft_gui_scale)
-	_error.text = ""
+	var error := AppSettings.save_and_apply(WINDOW_MODES[_mode_index], _vsync.button_pressed, resolution, levels,
+		_draft_gui_scale, _draft_reflections if _reflections_value != null else null)
 	if error == OK:
 		queue_free()
 	elif _gui != null:
-		_error.text = _loc("SM_WP", "Could not save settings.") + "\n" + error_string(error)
+		var title := _loc("SM_SETTINGS", "Settings")
+		var message := _loc("SM_WP", "Could not save settings.") + "\n" + error_string(error)
+		if STOCK_DIALOG.open(self, title, message) == null:
+			var dialog := AcceptDialog.new()
+			dialog.process_mode = Node.PROCESS_MODE_ALWAYS
+			dialog.title = title
+			dialog.dialog_text = message
+			add_child(dialog)
+			dialog.confirmed.connect(dialog.queue_free)
+			dialog.canceled.connect(dialog.queue_free)
+			dialog.popup_centered()
 	else:
 		_error.text = "Could not save settings: " + error_string(error)

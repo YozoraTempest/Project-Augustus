@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+signal opening_hud_ready
+
 const MAIN_MENU := "res://scenes/main_menu/main_menu.tscn"
 const LAUNCHER := "res://scenes/launcher/launcher.tscn"
 const COUNTRY_SELECT := "res://scenes/country_select/country_select.tscn"
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
+const LandCombat := preload("res://scenes/game/binders/eu4_land_combat.gd")
+const MessageSettings := preload("res://scenes/game/binders/eu4_message_delivery_settings.gd")
 const IN_GAME_MENU := "interface/menubar.gui"
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
 const MENU_LABELS := {
@@ -30,7 +34,8 @@ const MENU_LABELS := {
 @onready var _war_overview: Control = $WarOverview
 
 var backend: AugustusSession
-var opening_camera := Vector3.INF
+var _opening_map_adopted := false
+var opening_hud_built := false
 @onready var _topbar_binder: TopbarBinder = %TopbarBinder
 @onready var _speed_controls: SpeedControlsBinder = %SpeedControlsBinder
 @onready var _outliner = $RightHud/Outliner
@@ -41,7 +46,9 @@ var _diplomacy: Control
 @onready var _court = $CourtView
 var _menu_runtime: UiRuntime
 var _menu_art: Control
+var _menu_panel: Control
 var _menu_close: Button
+var _message_settings: MessageSettings
 var _settings_dialog: CanvasLayer
 var _notice_dialog: Window
 var _menu_was_paused := false
@@ -52,8 +59,21 @@ var _recruiting_province := 0
 var _shipyard_province := 0
 var _shipyard: Control
 var _fleet_view: Control
+var _land_combat: LandCombat
 var _peace_from_overview := false
 var _peace_pending: Dictionary[int, bool] = {}
+
+
+## 用已绘制的选国地图替换场景占位节点；存档载入仍使用场景自带地图。
+func adopt_opening_map(opening_map: ProvinceMapView) -> void:
+	var placeholder := %MapView
+	var index := placeholder.get_index()
+	placeholder.free()
+	opening_map.reparent(self, false)
+	move_child(opening_map, index)
+	opening_map.owner = self
+	opening_map.unique_name_in_owner = true
+	_opening_map_adopted = true
 
 
 func _ready() -> void:
@@ -64,6 +84,11 @@ func _ready() -> void:
 		return
 	AppSettings.apply_game_window()
 	backend = GameSession.backend
+	var staged := _opening_map_adopted
+	var hud: Array[Control] = [_topbar_binder, _speed_controls, $RightHud, _pause_banner]
+	if staged:
+		for part in hud:
+			part.modulate.a = 0.0
 	map_view.movement_requested.connect(GameSession.move_armies)
 	map_view.fleet_movement_requested.connect(_move_fleet)
 	GameSession.army_move_failed.connect(func(message: String) -> void: _show_notice("ARMY", message))
@@ -83,22 +108,23 @@ func _ready() -> void:
 	peace_dialog.confirmed_peace.connect(_make_peace)
 	peace_dialog.close_requested.connect(_return_from_peace)
 	_war_overview.peace_requested.connect(_open_peace_dialog)
-	GameSession.world_committed.connect(_queue_world_refresh)
 	save_dialog.file_selected.connect(_save_or_load_game)
 	save_dialog.open_changed.connect(_sync_menu_map_filter)
 	save_error_dialog.visibility_changed.connect(_sync_menu_map_filter)
-	# 复用开局页已生成的纹理，进入游戏无需再次读取游戏文件。
-	map_view.show_map(backend, GameSession.renderer)
-	map_view.set_mode(MapMode.Type.PROVINCE)
+	if _opening_map_adopted:
+		map_view.enter_game_from_lobby()
+	else:
+		map_view.show_map(backend, GameSession.renderer)
+		map_view.set_mode(MapMode.Type.PROVINCE)
 	map_view.enable_fleet_markers()
-	if opening_camera.is_finite():
-		map_view.begin_opening_camera(opening_camera)
+	if staged:
+		await get_tree().process_frame
 	var directory := str(backend.get_game_directory())
 	peace_dialog.setup(directory)
 	_war_overview.setup(directory, backend, $RightHud/WarShields)
 	_army.setup(directory)
 	_diplomacy = preload("res://scenes/game/binders/eu4_diplomacy_page.gd").new()
-	_court.setup(directory, _diplomacy, war_dialog)
+	await _court.setup(directory, _diplomacy, war_dialog, staged)
 	if _court.available:
 		_diplomacy.war_requested.connect(_open_war_dialog)
 		_diplomacy.peace_requested.connect(_open_peace_dialog)
@@ -109,6 +135,8 @@ func _ready() -> void:
 	else:
 		_diplomacy.free()
 	_court.close_requested.connect(_court.set_shown.bind(false))
+	if staged:
+		await get_tree().process_frame
 	_speed_controls.reparent(self, false)
 	_speed_controls.setup_original(directory)
 	var toggle_diplomacy := Callable()
@@ -127,6 +155,8 @@ func _ready() -> void:
 		$RightHud.add_child(open_trade)
 		open_trade.pressed.connect(func() -> void: trade.visible = not trade.visible)
 		trade.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
+	if staged:
+		await get_tree().process_frame
 	province_view.setup(directory)
 	_shipyard = preload("res://scenes/game/binders/eu4_shipyard.gd").new()
 	add_child(_shipyard)
@@ -136,6 +166,8 @@ func _ready() -> void:
 		_shipyard.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
 	_shipyard.close_requested.connect(_set_shipyard.bind(0))
 	province_view.shipyard_requested.connect(_set_shipyard)
+	if staged:
+		await get_tree().process_frame
 	_fleet_view = preload("res://scenes/game/binders/eu4_fleet_view.gd").new()
 	add_child(_fleet_view)
 	_fleet_view.setup(directory)
@@ -158,20 +190,30 @@ func _ready() -> void:
 	province_view.owner_requested.connect(_open_diplomacy)
 	province_view.area_highlight_changed.connect(map_view.set_area_highlight)
 	var controls := %MapControls
-	map_view.get_node("ModeToolbar").hide()
-	map_view.selection_changed.connect(_refresh_selection)
+	if staged:
+		await get_tree().process_frame
 	_outliner.setup(directory, map_view)
 	var outliner_switch := _speed_controls.view.get_control("button_outliner") as Button
 	if outliner_switch != null and _outliner.visible:
 		outliner_switch.show()
 		outliner_switch.tooltip_text = GameSession.assets.localise_eu4("BUTTON_OUTLINER_IRO")
 		outliner_switch.pressed.connect(_outliner.toggle_panel)
-	_messages.setup(directory, map_view)
+	_messages.setup(directory, map_view, _blocks_message_popup)
+	_messages.bottom_log_opened_changed.connect(_war_overview.set_message_log_open)
 	_minimap.setup(directory, map_view)
+	_minimap.bottom_log_toggled.connect(_messages.toggle_bottom_log)
+	_messages.bottom_log_opened_changed.connect(_minimap.set_bottom_log_open)
 	_minimap.menu_requested.connect(_show_in_game_menu)
 	if not _minimap.visible:
 		ProvinceMapView.add_surface_modes(controls, directory, map_view)
+	if staged:
+		await get_tree().process_frame
 	_mount_in_game_menu(directory)
+	_land_combat = LandCombat.new()
+	add_child(_land_combat)
+	move_child(_land_combat, peace_dialog.get_index())
+	_land_combat.setup(directory, backend, _blocks_message_popup)
+	_land_combat.active_closed.connect(_refresh_army_and_combat)
 	resized.connect(_layout_hud)
 	AppSettings.gui_scale_changed.connect(_layout_hud)
 	AppSettings.gui_scale_changed.connect(_layout_in_game_menu)
@@ -180,6 +222,13 @@ func _ready() -> void:
 	if fallback_bar != null:
 		fallback_bar.minimum_size_changed.connect(_layout_hud)
 	_layout_hud()
+	map_view.selection_changed.connect(_refresh_selection)
+	GameSession.world_committed.connect(_queue_world_refresh)
+	if staged:
+		for part in hud:
+			part.modulate.a = 1.0
+	opening_hud_built = true
+	opening_hud_ready.emit()
 
 
 func _layout_hud() -> void:
@@ -278,6 +327,12 @@ func _set_recruitment(province_id: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _land_combat != null and not _blocks_message_popup() and _land_combat.close_from_key(event):
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_pressed() and not event.is_echo() and _messages.close_filters_from_event(event):
+		get_viewport().set_input_as_handled()
+		return
 	if not event.is_action_pressed("ui_cancel") or event.is_echo():
 		return
 	if _menu_modal_active() or menu_layer.visible:
@@ -347,6 +402,7 @@ func _mount_in_game_menu(directory: String) -> void:
 				_menu_art = child
 				break
 		_menu_runtime.show_window("menu_panel")
+		_menu_panel = _menu_runtime.focus
 		if _menu_art != null:
 			_menu_art.show()
 	if not _menu_art is TextureRect or _menu_art.texture == null:
@@ -358,7 +414,14 @@ func _mount_in_game_menu(directory: String) -> void:
 			UiSpec.panel("menu_card", {"gap": 4, "padding": [16, 16, 16, 16], "theme_token": "panel.card"}, controls),
 		]))
 		_menu_art = _menu_runtime.view.get_control("menu_card")
+		_menu_panel = _menu_art
 		_menu_art.minimum_size_changed.connect(_layout_in_game_menu)
+	_message_settings = MessageSettings.new()
+	menu_layer.add_child(_message_settings)
+	_message_settings.setup(_menu_runtime, _messages.has_log())
+	_message_settings.closed.connect(_return_from_message_settings)
+	_message_settings.save_failed.connect(func(error: Error) -> void:
+		_show_notice("MENU_BAR_MESSAGE_SETTINGS", error_string(error)))
 	var actions := {
 		"menu_load_button": _open_load_dialog, "menu_save_button": _open_save_dialog,
 		"menu_options_button": _open_settings, "menu_resign_button": _return_to_menu,
@@ -367,6 +430,9 @@ func _mount_in_game_menu(directory: String) -> void:
 	for slot: String in MENU_LABELS:
 		var button := _menu_runtime.view.get_control(slot) as Button
 		if button == null:
+			continue
+		if slot == "menu_message_button":
+			button.pressed.connect(_open_message_settings)
 			continue
 		if not actions.has(slot):
 			button.disabled = true
@@ -399,9 +465,14 @@ func _menu_modal_active() -> bool:
 	return _settings_dialog != null or is_instance_valid(_notice_dialog) or save_dialog.is_open() or save_error_dialog.visible
 
 
+func _blocks_message_popup() -> bool:
+	return menu_layer.visible or _menu_modal_active() or disband_dialog.visible or peace_dialog.visible
+
+
 func _layout_in_game_menu() -> void:
 	_menu_runtime.set_layout_resolution(menu_layer.size)
 	var art_size := _menu_art.size.max(_menu_art.get_combined_minimum_size())
+	art_size = art_size.max(_message_settings.art_size())
 	var available := menu_layer.size.max(Vector2.ONE)
 	var factor := minf(AppSettings.gui_scale, minf(available.x / art_size.x, available.y / art_size.y))
 	if _menu_art is TextureRect:
@@ -419,6 +490,7 @@ func _layout_in_game_menu() -> void:
 
 
 func _show_in_game_menu() -> void:
+	_messages.close_filters()
 	_menu_was_paused = get_tree().paused
 	get_tree().paused = true
 	menu_layer.show()
@@ -430,6 +502,22 @@ func _hide_in_game_menu() -> void:
 	if menu_layer.visible:
 		menu_layer.hide()
 		get_tree().paused = _menu_was_paused
+
+
+func _open_message_settings() -> void:
+	_menu_panel.hide()
+	_menu_art.hide()
+	_message_settings.open()
+	_layout_in_game_menu()
+
+
+func _return_from_message_settings() -> void:
+	_menu_art.show()
+	_menu_panel.show()
+	_layout_in_game_menu()
+	var button := _menu_runtime.view.get_control("menu_message_button") as Button
+	if button != null:
+		button.grab_focus()
 
 
 func _return_to_menu() -> void:
@@ -510,6 +598,7 @@ func _flush_world_refresh() -> void:
 	var reset := commits.any(func(change: Dictionary) -> bool: return change.get("reset", false))
 	var date_changed := commits.any(func(change: Dictionary) -> bool: return change.date_changed)
 	var armies_changed := commits.any(func(change: Dictionary) -> bool: return HudChanges.has_domain(change, HudChanges.ARMIES))
+	_land_combat.poll()
 	if reset or date_changed or armies_changed:
 		_war_overview.refresh(reset)
 	var had_army := map_view.selected_army > 0
@@ -520,7 +609,7 @@ func _flush_world_refresh() -> void:
 		map_view.refresh_fleets()
 		_fleet_view.present(map_view.selected_fleet, map_view.fleet_markers.fleets)
 	if had_army and (date_changed or armies_changed):
-		_army.present(map_view.selected_army, map_view.selected_armies)
+		_refresh_army_and_combat()
 	if id == 0:
 		return
 	var sight := map_view.province_visibility(id)
@@ -541,13 +630,22 @@ func _refresh_selection() -> void:
 	_show_province_during_siege = false
 	if id > 0 or map_view.selected_army > 0 or map_view.selected_fleet > 0:
 		_court.set_shown(false)
-	_army.present(map_view.selected_army, map_view.selected_armies)
+	_refresh_army_and_combat(true)
 	_fleet_view.present(map_view.selected_fleet, map_view.fleet_markers.fleets)
 	if _shipyard_province > 0 and _shipyard_province != id:
 		_set_shipyard(0)
 	if _recruiting_province > 0 and _recruiting_province != id:
 		_set_recruitment(0)
 	_refresh_province(id)
+
+
+func _refresh_army_and_combat(selection_changed := false) -> void:
+	if _land_combat != null:
+		_land_combat.present_active(map_view.selected_army if map_view.selected_armies.size() == 1 else 0, selection_changed)
+		if _land_combat.is_active_open():
+			_army.hide()
+			return
+	_army.present(map_view.selected_army, map_view.selected_armies)
 
 
 func _show_sieged_province() -> void:

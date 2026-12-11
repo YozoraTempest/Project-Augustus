@@ -47,6 +47,35 @@ pub(super) fn diplomat_speed(content: &ContentRoot) -> Result<Option<NonZeroU32>
         .transpose()
 }
 
+/// 读取属国定义中的图标名；没有定义文件的测试内容包保留空表。
+pub(super) fn subject_type_sprites(
+    content: &ContentRoot,
+) -> Result<BTreeMap<String, String>, Error> {
+    let mut sprites = BTreeMap::new();
+    let files = match content.text_files("common/subject_types") {
+        Ok(files) => files,
+        Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(sprites);
+        }
+        Err(error) => return Err(error),
+    };
+    for path in files {
+        let file = content.read(path)?;
+        let tape = script::parse(&file)?;
+        for (kind, _, definition) in tape.windows1252_reader().fields() {
+            let Ok(definition) = definition.read_object() else {
+                continue;
+            };
+            for (key, _, value) in definition.fields() {
+                if key.read_str() == "sprite" {
+                    sprites.insert(kind.read_str().into_owned(), text(&file, &value)?);
+                }
+            }
+        }
+    }
+    Ok(sprites)
+}
+
 pub(super) fn apply(
     content: &ContentRoot,
     at: Date,

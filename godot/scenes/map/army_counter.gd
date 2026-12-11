@@ -28,6 +28,7 @@ var _members: Array[Dictionary] = []
 var _selection: Array = []
 var _battle: Array[Dictionary] = []
 var _siege: Dictionary = {}
+var _draw_pieces: Array[Dictionary] = []
 
 
 ## 兵牌与地图命中测试共用同一份原版布局；投影后的世界坐标是根窗口的参考点。
@@ -120,8 +121,8 @@ static func _layer(node: Dictionary, builder: UiBuilder, origin: Vector2, window
 		var inset := _axes(builder._extension_object(node.extensions, "bordersize"))
 		point += inset
 		extent = (extent - inset * 2.).max(Vector2.ZERO)
-	# mapicons.gui 的 rotation 是弧度。
-	var angle := -float(style.rotation_deg) if style.rotation_deg != null else 0.
+	# UI 声明已转换为角度；绘制变换使用弧度。
+	var angle := -deg_to_rad(float(style.rotation_deg)) if style.rotation_deg != null else 0.
 	var xf := Transform2D(angle, point)
 	if not is_zero_approx(angle):
 		if node.name in ["unit_panel_moral_bar", "unit_panel_moral_bar_yellow"]:
@@ -132,7 +133,8 @@ static func _layer(node: Dictionary, builder: UiBuilder, origin: Vector2, window
 			xf.origin += Vector2(-extent.x * 0.5, -extent.y).rotated(angle)
 	var align := {"center": HORIZONTAL_ALIGNMENT_CENTER, "right": HORIZONTAL_ALIGNMENT_RIGHT,
 		"fill": HORIZONTAL_ALIGNMENT_FILL}
-	return {"xf": xf, "size": extent, "texture": texture, "empty": empty,
+	var progress := preload("res://ui/runtime/ui_progress.gd").resolve(cache, sprite, texture, empty) if is_meter else {}
+	return {"xf": xf, "size": extent, "texture": texture, "empty": empty, "progress": progress,
 		"sprite": sprite, "font": font, "align": align.get(style.text_align, HORIZONTAL_ALIGNMENT_LEFT),
 		"frames": frames, "frame": maxi(0, int(style.frame) - 1) if style.frame != null else 0}
 
@@ -296,6 +298,8 @@ func _battle_face(side: Array) -> Dictionary:
 
 
 func _draw() -> void:
+	for piece in _draw_pieces:
+		RenderingServer.canvas_item_clear(piece.item)
 	var combat := not _battle.is_empty()
 	var siege := not _siege.is_empty()
 	var bounds := card_bounds(art, stack_count, siege, combat)
@@ -304,56 +308,100 @@ func _draw() -> void:
 		_draw_fallback(combat, siege)
 		return
 	var active := BATTLE_LAYERS if combat else _active_keys(art, stack_count, siege)
+	var item := get_canvas_item()
+	var next_piece := 0
+	var using_meter := false
 	for key: String in layers:
 		if key not in active: continue
 		var layer: Dictionary = layers[key]
 		var xf: Transform2D = layer.xf
 		xf.origin -= bounds.position
-		draw_set_transform_matrix(xf)
-		if combat:
-			_draw_combat_layer(key, layer)
+		var progress: Dictionary = layer.progress
+		var ratio := 0.0
+		if not progress.is_empty():
+			ratio = _meter_ratio(key, combat)
+			if ratio < 0.0: continue
+			var template: ShaderMaterial = progress.get("material")
+			if template != null:
+				var piece := _draw_piece(next_piece, template)
+				next_piece += 1
+				piece.material.set_shader_parameter("eu4_progress", clampf(ratio, 0.0, 1.0))
+				RenderingServer.canvas_item_add_set_transform(piece.item, xf)
+				RenderingServer.canvas_item_add_rect(piece.item, Rect2(Vector2.ZERO, layer.size), Color.WHITE)
+				using_meter = true
+				continue
+		if using_meter:
+			item = _draw_piece(next_piece, null).item
+			next_piece += 1
+			using_meter = false
+		RenderingServer.canvas_item_add_set_transform(item, xf)
+		if not progress.is_empty():
+			_draw_meter(item, layer, ratio)
+		elif combat:
+			_draw_combat_layer(item, key, layer)
 		else:
-			_draw_unit_layer(key, layer)
-	draw_set_transform_matrix(Transform2D.IDENTITY)
+			_draw_unit_layer(item, key, layer)
 
 
-func _draw_unit_layer(key: String, layer: Dictionary) -> void:
+# 独立画布片段保留 .gui 图层顺序，同时让每条进度拥有自己的比例。
+func _draw_piece(index: int, template: ShaderMaterial) -> Dictionary:
+	if index == _draw_pieces.size():
+		var item := RenderingServer.canvas_item_create()
+		RenderingServer.canvas_item_set_parent(item, get_canvas_item())
+		RenderingServer.canvas_item_set_draw_index(item, index)
+		_draw_pieces.append({"item": item, "template": null, "material": null})
+	var piece := _draw_pieces[index]
+	if piece.template != template:
+		piece.template = template
+		piece.material = template.duplicate() if template != null else null
+		RenderingServer.canvas_item_set_material(piece.item, piece.material.get_rid() if piece.material != null else RID())
+	return piece
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		for piece in _draw_pieces:
+			RenderingServer.free_rid(piece.item)
+
+
+func _meter_ratio(key: String, combat: bool) -> float:
+	if combat:
+		return _battle[int(key.begins_with("defender"))].get("ratio", -1.0)
+	if key == "siege_progress_bar":
+		return float(_siege.siege_phase)
+	return morale if key.ends_with("_yellow") == morale_yellow else -1.0
+
+
+func _draw_unit_layer(item: RID, key: String, layer: Dictionary) -> void:
 	match key:
 		"unit_panel_relation":
-			_draw_frame(layer, relation)
+			_draw_frame(item, layer, relation)
 		"unit_strength":
-			_draw_label(layer, caption)
+			_draw_label(item, layer, caption)
 		"holder_shield":
-			_draw_picture(shield, layer.size)
-		"unit_panel_moral_bar", "unit_panel_moral_bar_yellow":
-			if key.ends_with("_yellow") == morale_yellow:
-				_draw_meter(layer, morale)
-		"siege_progress_bar":
-			_draw_meter(layer, float(_siege.siege_phase))
+			_draw_picture(item, shield, layer.size)
 		"siege_progress":
-			_draw_label(layer, "%d%%" % int(_siege.siege_chance))
+			_draw_label(item, layer, "%d%%" % int(_siege.siege_chance))
 		_:
 			var frame: int = layer.frame
 			if key.begins_with("unitgroup_icon_"):
 				if key == art.stacks[-1]: frame = 5
 				elif key == art.stacks[0] and stack_selected: frame = 4
-			_draw_frame(layer, frame)
+			_draw_frame(item, layer, frame)
 
 
-func _draw_combat_layer(key: String, layer: Dictionary) -> void:
+func _draw_combat_layer(item: RID, key: String, layer: Dictionary) -> void:
 	if key in ["unit_panel_bg", "swords"]:
-		_draw_frame(layer, layer.frame)
+		_draw_frame(item, layer, layer.frame)
 		return
 	var face := _battle[int(key.begins_with("defender") or key.begins_with("unit_defender"))]
 	if face.is_empty(): return
 	if key.ends_with("_shield"):
-		_draw_picture(_flag(layer, face.leader), layer.size)
+		_draw_picture(item, _flag(layer, face.leader), layer.size)
 	elif key.ends_with("_strength"):
-		_draw_label(layer, face.number)
-	elif key.ends_with("_bar"):
-		_draw_meter(layer, face.ratio)
+		_draw_label(item, layer, face.number)
 	else:
-		_draw_frame(layer, face.relation)
+		_draw_frame(item, layer, face.relation)
 
 
 func _flag(layer: Dictionary, country: String) -> Texture2D:
@@ -361,20 +409,21 @@ func _flag(layer: Dictionary, country: String) -> Texture2D:
 	return art.flags.get_flag(GameSession.game_directory, country, layer.sprite)
 
 
-func _draw_picture(texture: Texture2D, extent: Vector2) -> void:
+func _draw_picture(item: RID, texture: Texture2D, extent: Vector2) -> void:
 	if texture != null:
-		draw_texture_rect(texture, Rect2(Vector2.ZERO, extent), false)
+		RenderingServer.canvas_item_add_texture_rect(item, Rect2(Vector2.ZERO, extent), texture.get_rid())
 
 
-func _draw_frame(layer: Dictionary, index: int) -> void:
+func _draw_frame(item: RID, layer: Dictionary, index: int) -> void:
 	var sheet: Texture2D = layer.texture
 	if sheet == null: return
 	var dim := sheet.get_size() / Vector2(layer.frames, 1)
 	var frame := clampi(index, 0, layer.frames - 1)
-	draw_texture_rect_region(sheet, Rect2(Vector2.ZERO, layer.size), Rect2(Vector2(dim.x * frame, 0), dim))
+	RenderingServer.canvas_item_add_texture_rect_region(item, Rect2(Vector2.ZERO, layer.size),
+		sheet.get_rid(), Rect2(Vector2(dim.x * frame, 0), dim))
 
 
-func _draw_meter(layer: Dictionary, ratio: float) -> void:
+func _draw_meter(item: RID, layer: Dictionary, ratio: float) -> void:
 	var split := clampf(ratio, 0., 1.)
 	for range_ in [[layer.texture, 0., split], [layer.empty, split, 1.]]:
 		var texture: Texture2D = range_[0]
@@ -382,16 +431,16 @@ func _draw_meter(layer: Dictionary, ratio: float) -> void:
 		var length: float = range_[2] - start
 		if texture == null or length <= 0.: continue
 		var source := texture.get_size()
-		draw_texture_rect_region(texture,
+		RenderingServer.canvas_item_add_texture_rect_region(item,
 			Rect2(Vector2(layer.size.x * start, 0), layer.size * Vector2(length, 1)),
-			Rect2(Vector2(source.x * start, 0), source * Vector2(length, 1)))
+			texture.get_rid(), Rect2(Vector2(source.x * start, 0), source * Vector2(length, 1)))
 
 
-func _draw_label(layer: Dictionary, value: String) -> void:
+func _draw_label(item: RID, layer: Dictionary, value: String) -> void:
 	var font: Font = layer.font if layer.font != null else get_theme_default_font()
 	var pt := int(font.get_meta("eu4_face", 12))
 	if font.get_height(pt) <= layer.size.y:
-		draw_string(font, Vector2(0, font.get_ascent(pt)), value, layer.align, layer.size.x, pt)
+		font.draw_string(item, Vector2(0, font.get_ascent(pt)), value, layer.align, layer.size.x, pt)
 
 
 func _draw_fallback(combat: bool, siege: bool) -> void:

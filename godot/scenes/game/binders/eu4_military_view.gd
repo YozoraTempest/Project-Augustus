@@ -9,7 +9,7 @@ const PICKER := "domesticpanel_unit_select"
 const LIST := "domesticpanel_unit_select_list"
 const ROW := "domesticpanel_unit_selection_entry"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
-const Rows := preload("res://scenes/game/binders/eu4_army_rows.gd")
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const KINDS := ["infantry", "cavalry", "artillery"]
 const PIPS := ["fire_offensive", "fire_defensive", "shock_offensive", "shock_defensive",
 	"morale_offensive", "morale_defensive"]
@@ -200,7 +200,9 @@ func _candidate(model: Dictionary, list: Control) -> BaseButton:
 		fallback.text = "%s (MIL %d)" % [_text(model.id), model.level]
 		list.add_child(fallback)
 		return fallback
-	var row := Rows.instance(_ui, ROW, list)
+	var row := view.mount_clipped_list_template(ROW, LIST, _picker)
+	if row == null:
+		return null
 	view.set_text_in_any(row, ["name"], _text(model.id))
 	view.set_text_in_any(row, ["level_required"], str(model.level))
 	for field: String in PIPS:
@@ -225,12 +227,7 @@ func _select(kind: String, id: String) -> void:
 		_show_page()
 	else:
 		_show_candidates()
-		var dialog := AcceptDialog.new()
-		dialog.dialog_text = result.message
-		add_child(dialog)
-		dialog.confirmed.connect(dialog.queue_free)
-		dialog.canceled.connect(dialog.queue_free)
-		dialog.popup_centered()
+		StockDialog.open_notice(self, _text("HEADER_MILITARY"), result.message)
 
 
 func _text(key: String) -> String:

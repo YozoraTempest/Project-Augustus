@@ -149,13 +149,18 @@ float settlement_war_coverage(vec2 uv, float sea_blend) {
 }
 #endif
 
+#ifndef SOURCE_WAR_FOG
+float eu4_fog_transmission(float cloud, float clock, float visible_amount, float opacity) {
+    float shade = .5 + .1*sin(TAU*(cloud + fract(clock*.1)));
+    return mix(1.,min(1.,visible_amount+shade),opacity);
+}
+#endif
+
 float war_transmission(vec2 uv, vec2 dx, vec2 dy, float war_ink) {
     if (war_ink <= 0. || war_fog_weight <= 0.) return 1.;
     vec2 repeats = terrain_map_size / 256.;
     if (wrap_horizontal) repeats.x = max(1.,round(repeats.x));
     vec2 at = uv*repeats + vec2(.5/256. + TIME*.02);
     float cloud = clouds_ready ? textureGrad(clouds,at,dx*repeats,dy*repeats).r : .5;
-    // standardfuncsgfx.fxh：云相位只参与透光，遮罩仍来自渐变后的视野。
-    float shade = .5 + .1*sin(TAU*(cloud + fract(TIME*.1)));
-    return mix(1.,min(1.,1.-war_ink+shade),war_fog_weight);
+    return eu4_fog_transmission(cloud,TIME,1.-war_ink,war_fog_weight);
 }

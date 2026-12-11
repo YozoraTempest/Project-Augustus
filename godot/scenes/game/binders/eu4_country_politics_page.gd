@@ -1,0 +1,268 @@
+# SPDX-License-Identifier: GPL-3.0-only
+extends Control
+
+signal close_requested
+
+const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
+const SOURCE := {
+	"government": "interface/countrygovernmentview.gui",
+	"stability": "interface/countrystabilityview.gui",
+	"religion": "interface/countryreligionview.gui",
+}
+const FIELDS := {
+	"government": ["government_name", "monarch_cultures"],
+	"stability": ["stability_value", "overex_progress_value"],
+	"religion": ["current_religion_name", "secondary_religion_name", "religiousunity_value"],
+}
+const ART := {
+	"government": ["bg_top", "background", "primary_culture"],
+	"stability": ["countryview_bg", "stability", "stability_icon", "stability_boost",
+		"stability_negative_progress", "stability_positive_progress", "stability_progress_frame", "overex", "overex_icon"],
+	"religion": ["religionpanel_bg_top", "religionpanel_bg_bottom", "current_religion_icon",
+		"secondary_religion_banner", "secondary_religion_icon", "religious_unity_icon_with_frame"],
+}
+const BACKGROUND := {"government": "background", "stability": "countryview_bg", "religion": "religionpanel_bg_bottom"}
+const TITLE := {"government": "CATEGORY_GOVERNMENT", "stability": "HEADER_STABILITY_EXPANSION", "religion": "HEADER_RELIGION"}
+const BANDS := {"government": "gov_view_scaling_", "stability": "countrystabilityview_scaling_"}
+
+var view: UiView
+var _page: String
+var _runtime: UiRuntime
+var _original := false
+var _context: UiDataContext
+var _pending := false
+var _background: TextureRect
+var _background_spec: Dictionary
+var _markers: Dictionary
+var _meters: Array[TextureProgressBar] = []
+
+
+func _init(page: String) -> void:
+	_page = page
+
+
+func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_runtime = UiRuntime.new()
+	add_child(_runtime)
+	var root_name := "country%sview" % _page
+	if source.is_empty() and not directory.is_empty():
+		var loaded := GameSession.assets.load_ui_document(directory, SOURCE[_page])
+		if loaded.ok:
+			source = loaded.document
+	_original = _mount_original(directory, source, root_name, origin)
+	if not _original:
+		_mount_fallback()
+	view = _runtime.view
+	view.bind_button("close_button", close_requested.emit)
+	view.set_tooltip("close_button", _loc("CLOSE"))
+	if _original:
+		_background.resized.connect(_fit_art)
+		_runtime.focus.item_rect_changed.connect(_fit_art)
+		get_viewport().size_changed.connect(_fit_art)
+		_fit_art()
+	else:
+		size = view.root.get_combined_minimum_size()
+	if _page == "stability":
+		var player := {"scope": "player"}
+		for slot in ["stability_icon", "stability_value"]:
+			if view.has_control(slot):
+				view.set_tooltip_ref(slot, "country.stability", player)
+		for slot in ["stability_negative_progress", "stability_positive_progress"]:
+			_meters.append(_make_meter(slot))
+		view.set_tooltip_ref("stability_boost", "country.boost_stability", player)
+		view.bind_button("stability_boost", _boost_stability)
+	_context = GameSession.ui_root_context.create_child("country_" + _page)
+	_runtime.attach_context(_context)
+	if _page != "government":
+		_context.watch("politics", _present_politics)
+		_context.subscribe("politics", "player")
+		_present_politics(_context.resolve("politics", {}))
+	if _page != "stability":
+		visibility_changed.connect(_refresh_country)
+		GameSession.world_committed.connect(_country_committed)
+		_refresh_country()
+
+
+func motion_definition() -> Control:
+	return _runtime.focus if _original else null
+
+
+func _mount_original(directory: String, source: Dictionary, root_name: String, origin: Vector2) -> bool:
+	var window: Dictionary = source.get("templates", {}).get(root_name, {}).duplicate(true)
+	if window.is_empty():
+		return false
+	_background_spec = Layout.child(window, BACKGROUND[_page])
+	if _background_spec.is_empty():
+		return false
+	var keep: Array = FIELDS[_page] + ART[_page] + ["window_title", "close_button"]
+	window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep)
+	_markers = UiBuilder.direct_markers(source.roots)
+	var mounted := source.duplicate()
+	mounted.roots = _markers.values() + [window]
+	mounted.templates = {}
+	mounted.coordinate_space = "baseline_1080"
+	Layout.shift(window, -origin)
+	GameSession.ui_font_cache.use_directory(directory)
+	_runtime.open_spec(mounted, GameSession.ui_font_cache)
+	_runtime.show_window(root_name)
+	var candidate := _runtime.view
+	_background = candidate.get_control(BACKGROUND[_page]) as TextureRect
+	if _background == null or _background.texture == null or not candidate.has_control("close_button"):
+		return false
+	if _page == "stability" and not candidate.has_control("stability_boost"):
+		return false
+	_background.mouse_filter = Control.MOUSE_FILTER_STOP
+	return true
+
+
+func _mount_fallback() -> void:
+	var rows: Array = [UiSpec.text("window_title", {"text": _loc(TITLE[_page])})]
+	for slot: String in FIELDS[_page]:
+		rows.append(UiSpec.text(slot))
+	if _page == "stability":
+		rows.append(UiSpec.button("stability_boost", {"text": _loc("BOOST")}))
+	rows.append(UiSpec.button("close_button", {"text": _loc("CLOSE")}))
+	_runtime.open_spec(UiSpec.document("country_" + _page, [UiSpec.column("fallback", {"gap": 6}, rows)]))
+
+
+func _fit_art() -> void:
+	# 原版用文档位置标记选择普通、大、超大底图；显式分辨率规则由运行时处理。
+	if BANDS.has(_page) and _background_spec.layout.responsive_rules.is_empty():
+		var resolution := get_viewport_rect().size
+		var base: String = _background_spec.style.sprite
+		var art: Texture2D
+		for band: String in ["huge", "large"]:
+			var marker: Dictionary = _markers.get(BANDS[_page] + band + "_min_inc", {})
+			if not marker.is_empty() and resolution.y >= UiBuilder.marker_position(marker, resolution).x:
+				art = _runtime.font_cache.texture_for(base + "_" + band)
+				if art != null:
+					break
+		if art == null:
+			art = _runtime.font_cache.texture_for(base)
+		if art != null and art != _background.texture:
+			_background.texture = art
+			Layout.fit_intrinsic_art(_background, art)
+	size = (_runtime.focus.position + _background.get_rect().end).max(_background.size)
+
+
+func _country_committed(change: Dictionary) -> void:
+	if change.reset or GameSession.get_player_country() in change.countries:
+		_refresh_country()
+
+
+func _refresh_country() -> void:
+	if not is_visible_in_tree():
+		return
+	var country := GameSession.backend.get_country_preview(GameSession.get_player_country())
+	if _page == "government":
+		var rank := _text(country.get("country_rank_name"))
+		var reform := _text(country.get("government_name"))
+		_show_text("government_name", reform if not reform.is_empty() else rank)
+		_tooltip("government_name", rank)
+		_show_text("monarch_cultures", _text(country.get("primary_culture")))
+	else:
+		var religion := _text(country.get("religion"))
+		_show_text("current_religion_name", religion)
+		var secondary := _text(country.get("secondary_religion"))
+		var secondary_name := _loc(secondary) if not secondary.is_empty() else ""
+		_show_text("secondary_religion_name", secondary_name)
+		_show_icon("current_religion_icon", int(country.get("religion_icon", 0)))
+		_show_icon("secondary_religion_icon", int(country.get("secondary_religion_icon", 0)))
+		_tooltip("current_religion_icon", religion)
+		_tooltip("secondary_religion_icon", secondary_name)
+		if view.has_control("secondary_religion_banner"):
+			view.set_visible("secondary_religion_banner", not secondary.is_empty())
+
+
+func _present_politics(data: Variant) -> void:
+	var politics: Dictionary = data if data is Dictionary else {}
+	if _page == "religion":
+		var unity := _percent(politics.get("religious_unity_permille"), "MODIFIER_RELIGIOUS_UNITY")
+		_show_text("religiousunity_value", unity)
+		_tooltip("religious_unity_icon_with_frame", _loc("MODIFIER_RELIGIOUS_UNITY") + " " + unity)
+		return
+	var stability: Variant = politics.get("stability")
+	var number := 0 if stability == null else int(stability)
+	var value := "" if stability == null else ("%+d" % number if number != 0 else "0")
+	_show_text("stability_value", value if _original or value.is_empty() else _loc("stability") + " " + value)
+	_show_text("overex_progress_value", _percent(politics.get("overextension_permille"), "GOVSC_OVEREXTENSION"))
+	if politics.get("overextension_permille") != null:
+		_tooltip("overex_icon", "%s %.1f%%" % [_loc("GOVSC_OVEREXTENSION"), float(politics.overextension_permille) / 10.0])
+	if _meters[0] != null:
+		_meters[0].value = maxi(-number, 0)
+	if _meters[1] != null:
+		_meters[1].value = maxi(number, 0)
+	view.set_disabled("stability_boost", _pending or not politics.get("can_boost_stability", false))
+
+
+func _make_meter(slot: String) -> TextureProgressBar:
+	var control := view.get_control(slot) as TextureRect
+	if control == null:
+		return null
+	var sprite := GameSession.assets.resolve_eu4_sprite(control.get_meta("eu4_sprite", ""))
+	if not sprite.has_all(["absolute_path_1", "absolute_path_2"]):
+		return null
+	var negative := slot == "stability_negative_progress"
+	var meter := TextureProgressBar.new()
+	meter.texture_under = _runtime.font_cache.texture_from_path(sprite.absolute_path_1 if negative else sprite.absolute_path_2)
+	meter.texture_progress = _runtime.font_cache.texture_from_path(sprite.absolute_path_2 if negative else sprite.absolute_path_1)
+	meter.fill_mode = TextureProgressBar.FILL_RIGHT_TO_LEFT if negative else TextureProgressBar.FILL_LEFT_TO_RIGHT
+	# The simulation stores signed steps from −3 to +3 (augustus_core::politics).
+	meter.max_value = 3.0
+	meter.nine_patch_stretch = true
+	meter.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	control.add_child(meter)
+	meter.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	return meter
+
+
+func _boost_stability() -> void:
+	if _pending or not _context.resolve("politics.can_boost_stability", false):
+		return
+	_pending = true
+	view.set_disabled("stability_boost", true)
+	var result := await GameSession.dispatch_command("boost_stability")
+	_pending = false
+	_present_politics(_context.resolve("politics", {}))
+	if not result.ok and is_visible_in_tree() and StockDialog.open(self, _loc("stability"), result.message) == null:
+		var dialog := AcceptDialog.new()
+		dialog.dialog_text = result.message
+		add_child(dialog)
+		dialog.confirmed.connect(dialog.queue_free)
+		dialog.canceled.connect(dialog.queue_free)
+		dialog.popup_centered()
+
+
+func _show_icon(slot: String, frame: int) -> void:
+	if view.has_control(slot):
+		view.set_visible(slot, frame > 0)
+		if frame > 0:
+			view.set_sprite_frame(slot, frame)
+
+
+func _show_text(slot: String, text: String) -> void:
+	if view.has_control(slot):
+		view.set_text(slot, text)
+
+
+func _tooltip(slot: String, title: String) -> void:
+	var control := view.get_control(slot)
+	if control != null:
+		GameSession.ui_tooltip_manager.set_text_tooltip(control, title, "")
+
+
+func _percent(value: Variant, caption: String) -> String:
+	if value == null:
+		return ""
+	var number := "%.1f%%" % (float(value) / 10.0)
+	return number if _original else _loc(caption) + " " + number
+
+
+static func _text(value: Variant) -> String:
+	return "" if value == null else str(value)
+
+
+static func _loc(key: String) -> String:
+	return GameSession.assets.localise_eu4(key)

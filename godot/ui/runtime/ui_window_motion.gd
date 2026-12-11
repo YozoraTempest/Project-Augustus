@@ -3,6 +3,7 @@ extends RefCounted
 
 const DEFINITION := &"ui_window_motion"
 const ACTIVE := &"_ui_active_window_motion"
+const REST := &"_ui_closed_window_motion"
 const EASING := {
 	"linear": [Tween.TRANS_LINEAR, Tween.EASE_IN],
 	"accelerated": [Tween.TRANS_QUAD, Tween.EASE_IN],
@@ -39,13 +40,14 @@ static func is_shown(target: Control) -> bool:
 	if not is_instance_valid(target):
 		return false
 	var active: Dictionary = target.get_meta(ACTIVE, {})
-	return active.get("shown", target.visible)
+	return active.get("shown", target.visible and not target.has_meta(REST))
 
 static func current_offset(target: Control) -> Vector2:
-	var active: Dictionary = target.get_meta(ACTIVE, {})
+	var active: Dictionary = target.get_meta(ACTIVE, target.get_meta(REST, {}))
 	return active.get("offset", Vector2.ZERO)
 
-static func set_shown(target: Control, shown: bool, definition: Control, on_done: Callable) -> void:
+static func set_shown(target: Control, shown: bool, definition: Control, on_done: Callable,
+		keep_visible := false) -> void:
 	if not is_instance_valid(target):
 		return
 	var active: Dictionary = target.get_meta(ACTIVE, {})
@@ -53,7 +55,7 @@ static func set_shown(target: Control, shown: bool, definition: Control, on_done
 		if on_done.is_valid():
 			active.done = on_done
 		return
-	if active.is_empty() and target.visible == shown:
+	if active.is_empty() and is_shown(target) == shown:
 		_call_done(on_done)
 		return
 	var source := definition if definition != null else target
@@ -61,36 +63,67 @@ static func set_shown(target: Control, shown: bool, definition: Control, on_done
 	var easing: Array = spec.get("enter" if shown else "leave", [])
 	var parent := target.get_parent() as CanvasItem
 	if easing.is_empty() or not target.is_inside_tree() or (parent != null and not parent.is_visible_in_tree()):
-		set_immediate(target, shown)
+		set_immediate(target, shown, source, keep_visible)
 		_call_done(on_done)
 		return
 
 	if active.is_empty():
-		active = {"offset": Vector2.ZERO, "origin": target.position, "placed": target.position,
-			"mouse": target.mouse_behavior_recursive}
+		active = target.get_meta(REST, {})
+		target.remove_meta(REST)
+		if active.is_empty():
+			active = {"fraction": 0.0 if target.visible else 1.0, "offset": Vector2.ZERO,
+				"origin": target.position, "placed": target.position, "mouse": target.mouse_behavior_recursive}
 	else:
 		(active.tween as Tween).kill()
-	var hidden: Vector2 = spec.offset
-	var destination := Vector2.ZERO if shown else hidden
+	var destination := 0.0 if shown else 1.0
 	var tween := target.create_tween()
-	active.merge({"shown": shown, "done": on_done, "tween": tween}, true)
+	active.merge({"shown": shown, "done": on_done, "tween": tween, "source": source,
+		"keep_visible": keep_visible}, true)
 	target.set_meta(ACTIVE, active)
 	if shown and not target.visible:
-		_apply_offset(hidden, target)
-	target.mouse_behavior_recursive = active.mouse if shown else Control.MOUSE_BEHAVIOR_DISABLED
-	var start: Vector2 = active.offset
-	var duration: float = spec.seconds * start.distance_to(destination) / hidden.length()
-	tween.tween_method(_apply_offset.bind(target), start, destination, duration).set_trans(easing[0]).set_ease(easing[1])
+		_apply_fraction(1.0, target)
+	target.mouse_behavior_recursive = active.mouse if shown or keep_visible else Control.MOUSE_BEHAVIOR_DISABLED
+	var start: float = active.fraction
+	var duration: float = spec.seconds * absf(start - destination)
+	tween.tween_method(_apply_fraction.bind(target), start, destination, duration).set_trans(easing[0]).set_ease(easing[1])
 	tween.finished.connect(_finish.bind(target), CONNECT_ONE_SHOT)
 	if shown:
 		target.show()
 
-static func set_immediate(target: Control, shown: bool) -> void:
+static func set_immediate(target: Control, shown: bool, definition: Control = null, keep_visible := false) -> void:
 	var active: Dictionary = target.get_meta(ACTIVE, {})
 	if not active.is_empty():
 		(active.tween as Tween).kill()
 		_clear_motion(target, active)
-	target.visible = shown
+	var rest: Dictionary = target.get_meta(REST, {})
+	if not rest.is_empty():
+		target.remove_meta(REST)
+		_place(target, rest, Vector2.ZERO)
+	if not shown and keep_visible:
+		var source := definition if definition != null else target
+		_set_rest(target, source)
+	target.visible = shown or keep_visible
+
+static func _set_rest(target: Control, source: Control) -> void:
+	var rest := {"fraction": 1.0, "source": source,
+		"origin": target.position, "placed": target.position, "mouse": target.mouse_behavior_recursive}
+	_place(target, rest, _endpoint(source))
+	target.set_meta(REST, rest)
+
+## 更新静态布局基准；仍在播放的动画保持当前进度。
+static func rebase(target: Control) -> void:
+	var motion: Dictionary = target.get_meta(ACTIVE, target.get_meta(REST, {}))
+	if motion.is_empty():
+		return
+	motion.origin = target.position
+	motion.placed = target.position
+	_place(target, motion, _endpoint(motion.source) * motion.fraction)
+
+static func _endpoint(source: Control) -> Vector2:
+	if not is_instance_valid(source):
+		return Vector2.ZERO
+	var definition: Dictionary = source.get_meta(DEFINITION, {})
+	return definition.get("offset", Vector2.ZERO)
 
 static func _point(value: Variant) -> Variant:
 	if not value is Dictionary:
@@ -99,9 +132,10 @@ static func _point(value: Variant) -> Variant:
 	var y := str(value.get("y", ""))
 	return Vector2(float(x), float(y)) if x.is_valid_float() and y.is_valid_float() else null
 
-static func _apply_offset(offset: Vector2, target: Control) -> void:
+static func _apply_fraction(fraction: float, target: Control) -> void:
 	var active: Dictionary = target.get_meta(ACTIVE)
-	_place(target, active, offset)
+	active.fraction = fraction
+	_place(target, active, _endpoint(active.source) * fraction)
 
 static func _place(target: Control, active: Dictionary, offset: Vector2) -> void:
 	# 吸收锚点调整，把每帧位移叠加到原点，避免累积坐标舍入误差。
@@ -119,7 +153,9 @@ static func _clear_motion(target: Control, active: Dictionary) -> void:
 static func _finish(target: Control) -> void:
 	var active: Dictionary = target.get_meta(ACTIVE)
 	_clear_motion(target, active)
-	target.visible = active.shown
+	if active.keep_visible and not active.shown:
+		_set_rest(target, active.source)
+	target.visible = active.shown or active.keep_visible
 	_call_done(active.done)
 
 static func _call_done(on_done: Callable) -> void:

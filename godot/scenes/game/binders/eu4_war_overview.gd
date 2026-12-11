@@ -11,6 +11,8 @@ const SHIELD_WINDOW := "WarOverviewButtonWindow"
 const SHIELD_LIST := "WarOverviewButtonList"
 const COUNTRY := "waroverview_countryItem"
 const BATTLE := "waroverview_battleItem"
+const SCORE_ORIGIN := Vector2(24, 375)
+const SCORE_TRAVEL := 450.0
 const UNKNOWN := "—"
 const LOSSES := "COMPACT_BATTLE_RESULT_LOSSES"
 const FORCE_FIELDS := ["infantry", "cavalry", "artillery", "heavy_ships", "light_ships",
@@ -40,7 +42,6 @@ var _hud: UiRuntime
 var _shield_window: Control
 var _shield_list: Control
 var _shield_items: Dictionary
-var _log_offset := Vector2.ZERO
 var _overview: UiRuntime
 var _view: UiView
 var _panel: Control
@@ -52,9 +53,9 @@ var _viewport_size := Vector2.ZERO
 var _dock_right := 0.0
 var _hud_scale := 1.0
 var _panel_spec: Dictionary
-var _score_rail: Rect2
 var _score_plate: Rect2
 var _score_value_width := 0.0
+var _score_value_inset := Vector2.ZERO
 
 
 func setup(directory: String, backend: AugustusSession, dock: Control) -> void:
@@ -67,6 +68,8 @@ func setup(directory: String, backend: AugustusSession, dock: Control) -> void:
 	if _hud != null:
 		_shield_window = _hud.view.get_control(SHIELD_WINDOW)
 		_shield_list = _hud.view.get_control(SHIELD_LIST)
+		if _shield_window != null:
+			UiRuntime.WINDOW_MOTION.set_immediate(_shield_window, false, null, true)
 	_overview = _mount(OVERVIEW, "waroverview", self)
 	if _hud == null or _overview == null:
 		return
@@ -76,6 +79,7 @@ func setup(directory: String, backend: AugustusSession, dock: Control) -> void:
 	_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	bg.focus_mode = Control.FOCUS_NONE
+	UiBuilder.WINDOW_DRAG.attach(_panel, _view.get_control("nameofwar"))
 	_view.get_control("left_side").hide()
 	_view.get_control("war_goal_progress").hide()
 	_view.set_tooltip("war_cb_icon", _loc("CASUS_BELLI"))
@@ -90,8 +94,17 @@ func setup(directory: String, backend: AugustusSession, dock: Control) -> void:
 	var ticking := _view.get_control("ticking_war_score_icon")
 	ticking.mouse_filter = Control.MOUSE_FILTER_PASS
 	tick.mouse_filter = Control.MOUSE_FILTER_PASS
-	_setup_score(bg)
+	_setup_score()
 	refresh(true)
+
+
+func set_message_log_open(opened: bool, immediate := false) -> void:
+	if _shield_window == null:
+		return
+	if immediate:
+		UiRuntime.WINDOW_MOTION.set_immediate(_shield_window, opened, null, true)
+	else:
+		UiRuntime.set_window_shown(_shield_window, opened, null, Callable(), true)
 
 
 func layout_hud(viewport_size: Vector2, gui_scale: float, right_edge: float) -> void:
@@ -229,19 +242,17 @@ func _reconcile_shields(wars: Array) -> void:
 
 
 func _layout_shields() -> void:
-	if _dock == null or _shields.is_empty():
+	if _dock == null:
+		return
+	if _shield_list != null:
+		_hud.fit_window(_viewport_size, _hud_scale)
+	if _shields.is_empty():
 		return
 	var definition := _hud.top_level_template(ITEM)
 	var step := definition.size.x
 	var count := _shields.size()
 	var start := 0.0
 	if _shield_list != null:
-		_hud.fit_window(_viewport_size, _hud_scale)
-		# 消息日志关闭时，盾牌窗口停在原版声明的关闭端点，但仍保持可见。
-		var hidden: Variant = _shield_window.get_meta("eu4_hide_position", null)
-		var offset := Layout.point(hidden) - Layout.point(_shield_window.get_meta("eu4_show_position")) if hidden != null else Vector2.ZERO
-		_shield_window.position += offset - _log_offset
-		_log_offset = offset
 		if count > 1:
 			step = minf(step + float(_shield_items.spacing), (_shield_list.size.x - step) / (count - 1))
 		var empty := _shield_list.size.x - definition.size.x - step * (count - 1)
@@ -377,65 +388,54 @@ func _present(data: Dictionary) -> void:
 	_bind_lists()
 
 
-func _setup_score(background: Button) -> void:
+func _setup_score() -> void:
 	var pointer := _view.get_control("waroverview_icon") as TextureRect
 	var value := _view.get_control("waroverview_value") as RichTextLabel
 	_single_line(value)
 	_score_value_width = value.size.x
-	var first := pointer.get_rect().get_center()
-	_score_rail = Rect2(first, Vector2((background.get_rect().get_center().x - first.x) * 2.0, 0.0))
+	_score_value_inset = value.position - Layout.shown(Layout.child(_panel_spec, "waroverview_value"))
 	_score_plate = Rect2(Vector2.ZERO, pointer.size)
-	var style := background.get_theme_stylebox("normal") as StyleBoxTexture
-	if style != null and style.texture != null:
-		var image := style.texture.get_image()
-		var ratio := background.size / Vector2(image.get_size())
-		var probe := Vector2i((first - background.position) / ratio)
-		probe.x = image.get_width() / 2
-		# 轨道画在底图上：在声明的指示器附近找到金色轨道的格线。
-		var rows := _score_span(image, probe, Vector2i.DOWN, true)
-		if rows.y > rows.x:
-			probe.y = rows.x
-			var columns := _score_span(image, probe, Vector2i.RIGHT, true)
-			if columns.y > columns.x:
-				var start := Vector2(columns.x + 0.5, rows.x)
-				var extent := Vector2(columns.y - columns.x - 1.0, rows.y - rows.x)
-				_score_rail = Rect2(background.position + start * ratio, extent * ratio)
 	if pointer.texture != null:
 		var image := pointer.texture.get_image()
 		var middle := image.get_size() / 2
-		var rows := _score_span(image, middle, Vector2i.DOWN, false)
-		var columns := _score_span(image, middle, Vector2i.RIGHT, false)
+		var rows := _score_span(image, middle, Vector2i.DOWN)
+		var columns := _score_span(image, middle, Vector2i.RIGHT)
 		if rows.y > rows.x and columns.y > columns.x:
 			var ratio := pointer.size / Vector2(image.get_size())
 			_score_plate = Rect2(Vector2(columns.x, rows.x) * ratio,
 				Vector2(columns.y - columns.x, rows.y - rows.x) * ratio)
 
 
-static func _score_span(image: Image, point: Vector2i, step: Vector2i, gold: bool) -> Vector2i:
-	if not _score_pixel(image, point, gold):
+static func _score_span(image: Image, point: Vector2i, step: Vector2i) -> Vector2i:
+	if not _score_pixel(image, point):
 		return Vector2i.ZERO
 	var first := point
 	var last := point + step
-	while _score_pixel(image, first - step, gold):
+	while _score_pixel(image, first - step):
 		first -= step
-	while _score_pixel(image, last, gold):
+	while _score_pixel(image, last):
 		last += step
 	return Vector2i(first.x, last.x) if step.x else Vector2i(first.y, last.y)
 
 
-static func _score_pixel(image: Image, point: Vector2i, gold: bool) -> bool:
+static func _score_pixel(image: Image, point: Vector2i) -> bool:
 	if not Rect2i(Vector2i.ZERO, image.get_size()).has_point(point):
 		return false
 	var color := image.get_pixelv(point)
-	return color.a > 0.0 and (minf(color.r, color.g) > color.b if gold else minf(color.g, color.b) > color.r)
+	return color.a > 0.0 and minf(color.g, color.b) > color.r
 
 
 func _layout_score(score: int) -> void:
 	var pointer := _view.get_control("waroverview_icon")
 	var value := _view.get_control("waroverview_value") as RichTextLabel
 	var fraction := (clampf(float(score) / 100000.0, -1.0, 1.0) + 1.0) * 0.5
-	var axis := Vector2(lerpf(_score_rail.position.x, _score_rail.end.x, fraction), _score_rail.get_center().y)
-	pointer.position = axis - _score_plate.get_center()
+	var travel := Vector2(floorf(fraction * SCORE_TRAVEL), 0)
+	# EU4 的战分轨道基准由引擎给出；指针和数字分别加自己的 GUI 标记。
+	var positions := _overview.positions
+	if positions.has("waroverview_icon_offset"):
+		pointer.position = SCORE_ORIGIN + travel + positions.waroverview_icon_offset
+	if not positions.has("waroverview_value_offset"):
+		return
 	var text := _percent(score)
 	var advance := _text_width(value, text)
 	value.size.x = maxf(_score_value_width, advance)
@@ -448,11 +448,15 @@ func _layout_score(score: int) -> void:
 	var ink := Rect2(start, 0, advance, font.get_height(face))
 	if font is FontFile and font.has_meta("eu4_face"):
 		ink = _score_glyphs(font, face, text, start)
-	# 字体行盒有基线留白；对齐墨迹本身，并给最长的百分数留出框内边距。
 	var available := (_score_plate.size - Vector2(2, 2)).max(Vector2.ONE)
 	var fit := minf(1.0, minf(available.x / ink.size.x, available.y / ink.size.y))
+	var extra_width := value.size.x - _score_value_width
+	var alignment := 0.5 if value.horizontal_alignment == HORIZONTAL_ALIGNMENT_CENTER else (
+		1.0 if value.horizontal_alignment == HORIZONTAL_ALIGNMENT_RIGHT else 0.0)
+	value.position = SCORE_ORIGIN + travel + positions.waroverview_value_offset + _score_value_inset
+	value.position.x -= extra_width * alignment
+	value.pivot_offset = Vector2(ink.get_center().x, 0)
 	value.scale = Vector2.ONE * fit
-	value.position = axis - ink.get_center() * fit
 
 
 static func _score_glyphs(font: FontFile, face: int, text: String, start: float) -> Rect2:
@@ -477,12 +481,8 @@ func _bind_lists() -> void:
 
 func _country_row(row: Control, item: Dictionary) -> void:
 	var shield := _view.get_control_in(row, "shield") as Button
-	var flag := _flags.get_flag(_directory, item.tag, shield.get_meta("eu4_sprite"))
+	var flag := _flags.bind_button(shield, _directory, item.tag, shield.get_meta("eu4_sprite"))
 	if flag != null:
-		var style := StyleBoxTexture.new()
-		style.texture = flag
-		for state: String in ["normal", "hover", "pressed", "disabled", "focus"]:
-			shield.add_theme_stylebox_override(state, style)
 		Layout.fit_intrinsic_art(shield, flag)
 	shield.focus_mode = Control.FOCUS_NONE
 	shield.tooltip_text = "%s · %s\n%s: %d · %s: %d" % [item.name, _loc(ROLE_LABELS[item.role]),

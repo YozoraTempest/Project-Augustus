@@ -63,6 +63,7 @@ pub enum UiWidgetKind {
     Container,
     Text,
     Icon,
+    Shield,
     Button,
     CheckBox,
     EditBox,

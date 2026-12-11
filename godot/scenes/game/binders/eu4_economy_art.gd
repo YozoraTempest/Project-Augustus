@@ -19,27 +19,14 @@ const RATE_FIELDS := {
 	"INCOMETARRIFFS": "tariff_modifier_percent",
 }
 const SLIDER_TEMPLATE := "countryeconomyview_listitem_slider"
+const SCROLLBAR := preload("res://ui/runtime/ui_horizontal_scrollbar.gd")
 const UNSUPPORTED := {
 	"repay_all_loans": "CV_ECONOMY_LOAN_REPAY_ALL_TITLE", "debase_currency": "CV_DEBASE_CURRENCY",
 	"raise_wartaxes": "CV_RAISE_WARTAX_DIALOG_TITLE", "combat_inflation": "CV_COMBAT_INFLATION",
 }
 
 
-static func slider_with_parts(source: Dictionary) -> Dictionary:
-	var strip := source.duplicate()
-	strip.children = source.children.duplicate()
-	for index in strip.children.size():
-		var spec: Dictionary = strip.children[index]
-		if spec.name != "slider": continue
-		var frame := spec.duplicate()
-		frame.kind = "container"
-		frame.name = "slider_frame"
-		strip.children[index] = frame
-		break
-	return strip
-
-
-static func finish_window(view: UiView, slider_template: Dictionary) -> void:
+static func finish_window(view: UiView) -> void:
 	view.get_control("background").mouse_filter = Control.MOUSE_FILTER_STOP
 	var close := view.get_control("close_button")
 	close.get_parent().move_child(close, -1)
@@ -70,14 +57,6 @@ static func finish_window(view: UiView, slider_template: Dictionary) -> void:
 		# ScrollContainer 每次绘制都会恢复自己的裁剪矩形，金额栏要在绘制时扩展。
 		list.draw.connect(_fit_budget_clip.bind(list))
 		list.get_node("Items").resized.connect(list.queue_redraw)
-	var template := view.runtime.top_level_template(SLIDER_TEMPLATE)
-	for spec: Dictionary in slider_template.children:
-		if spec.name == "slider":
-			template.set_meta("economy_slider", spec)
-			var frame := view.get_control_in(template, "slider_frame")
-			for part: Button in frame.find_children("*", "Button", false, false):
-				part.set_meta("economy_art_bounds", _texture_bounds(part))
-			break
 
 
 static func budget_rows(entries: Array, data: Dictionary) -> Array:
@@ -111,18 +90,19 @@ static func bind_budget_row(view: UiView, row: Control, item: Dictionary, is_new
 		row.mouse_filter = Control.MOUSE_FILTER_PASS
 	if not is_new:
 		return
-	var line_height := 0.0
 	for label: RichTextLabel in row.find_children("*", "RichTextLabel", true, false):
 		label.autowrap_mode = TextServer.AUTOWRAP_OFF
-		line_height = maxf(line_height, label.size.y)
 		# 位图字体行盒高于 maxHeight 时，居中超出的上下留白。
 		var font := label.get_theme_font("normal_font")
 		var face := label.get_theme_font_size("normal_font_size")
 		label.position.y += minf(0.0, (label.size.y - font.get_height(face)) * 0.5)
-	# 预算表按文字行高加列表间距排版；行模板外壳不占第二份行间距。
-	row.custom_minimum_size.y = line_height
+	var box: Vector2 = row.get_meta("eu4_box")
+	var items := row.get_parent() as BoxContainer
+	var spacing: float = items.get_meta("ui_list_spacing", items.get_theme_constant("separation"))
+	# 财政行模板的高度是相邻行的间距，列表容器已单独计入声明的留缝。
+	row.custom_minimum_size.y = maxf(0.0, box.y - spacing)
 	if item.slider:
-		_mount_slider(view, row, item.supported, item.id == "EXPENSE_CORRUPTION")
+		_mount_slider(view, row, item)
 
 
 static func _fit_budget_clip(list: ScrollContainer) -> void:
@@ -185,139 +165,26 @@ static func present_loan(view: UiView, row: Control, loan: Dictionary) -> void:
 			_template("CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", "$VAL|2Y$", "§Y%.2f§!" % float(loan.principal))
 
 
-static func _mount_slider(view: UiView, row: Control, editable: bool, starts_at_zero: bool) -> void:
+static func _mount_slider(view: UiView, row: Control, item: Dictionary) -> void:
 	var strip := view.instance_template(SLIDER_TEMPLATE, row)
 	strip.position.y += row.custom_minimum_size.y
 	row.custom_minimum_size.y += strip.size.y
-	var frame := view.get_control_in(strip, "slider_frame")
-	var slider := HSlider.new()
-	frame.add_child(slider)
-	var spec: Dictionary = strip.get_meta("economy_slider")
-	var fields := _slider_fields(spec)
-	# 原脚本使用比率，财政命令使用千分比。
-	slider.min_value = 1000.0 * float(fields.get("minvalue", 0.0))
-	slider.max_value = 1000.0 * float(fields.get("maxvalue", 1.0))
-	slider.step = 1000.0 * float(fields.get("stepsize", 0.01))
-	slider.focus_mode = Control.FOCUS_NONE
-	slider.scrollable = false
-	slider.editable = editable
-	slider.set_meta("eu4_name", "slider" if editable else "")
-	view.invalidate_index()
-	if not editable:
-		var initial := 1000.0 * float(fields.get("startvalue", 1.0))
-		slider.set_value_no_signal(slider.min_value if starts_at_zero else initial)
-		frame.modulate.a = 0.75
-		slider.tooltip_text = row.tooltip_text
-	var track := view.get_control_in(frame, str(fields.get("track", ""))) as Button
-	var thumb := view.get_control_in(frame, str(fields.get("slider", ""))) as Button
-	var left := view.get_control_in(frame, str(fields.get("leftbutton", ""))) as Button
-	var right := view.get_control_in(frame, str(fields.get("rightbutton", ""))) as Button
-	slider.move_to_front()
-	for art in [track, thumb]:
-		if art != null:
-			art.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			art.focus_mode = Control.FOCUS_NONE
-	if thumb != null:
-		thumb.move_to_front()
-	var transparent := StyleBoxEmpty.new()
-	for state in ["slider", "grabber_area", "grabber_area_highlight"]:
-		slider.add_theme_stylebox_override(state, transparent)
-	for direction in [-1, 1]:
-		var arrow := left if direction < 0 else right
-		if arrow == null:
-			continue
-		arrow.move_to_front()
-		arrow.focus_mode = Control.FOCUS_NONE
-		arrow.disabled = not editable
-		if editable:
-			arrow.set_meta("eu4_effect", "buttonstate")
-			arrow.pressed.connect(func() -> void: slider.value += direction * slider.step)
-		else:
-			arrow.tooltip_text = row.tooltip_text
-	var geometry := {"thumb": thumb.position if thumb != null else Vector2.ZERO,
-		"left": left.position if left != null else Vector2.ZERO,
-		"right": right.position if right != null else Vector2.ZERO}
+	var frame := view.get_control_in(strip, "slider")
+	frame.set_meta("eu4_name", "slider_frame")
 	var list := row.get_parent().get_parent() as ScrollContainer
 	var background := view.get_control("background") as TextureRect
-	var layout := _layout_slider.bind(frame, slider, track, thumb, left, right, geometry, list, background)
-	frame.item_rect_changed.connect(layout)
-	row.item_rect_changed.connect(layout)
-	for part in [track, thumb, left, right]:
-		if part != null:
-			part.resized.connect(layout)
-	if thumb != null:
-		var move := _move_thumb.bind(slider, thumb)
-		slider.draw.connect(move)
-		slider.value_changed.connect(func(_value: float) -> void: move.call())
-	layout.call()
-
-
-static func _layout_slider(frame: Control, slider: HSlider, track: Button, thumb: Button,
-		left: Button, right: Button, geometry: Dictionary, list: ScrollContainer, background: TextureRect) -> void:
-	var rail := Rect2(Vector2.ZERO, frame.size)
-	var center_y := rail.get_center().y
-	if track != null:
-		var declared: Vector2 = track.get_meta("eu4_box")
-		# 轨道贴图也用于年份滑条；未声明宽度时只铺满当前滑条。
-		if declared.x <= 0.0:
-			track.custom_minimum_size = Vector2.ZERO
-			track.size.x = maxf(1.0, frame.size.x - track.position.x)
-		rail = Rect2(track.position, track.size * track.scale)
-		var art := _painted_rect(track)
-		center_y = rail.position.y + art.get_center().y if art.has_area() else rail.get_center().y
-		if not art.has_area() and declared == Vector2.ZERO and track.position == Vector2.ZERO:
-			center_y = _background_rail_center(frame, list, background, rail)
-	for arrow: Button in [left, right]:
-		if arrow == null: continue
-		var offset: Vector2 = geometry.left if arrow == left else geometry.right
-		var extent := arrow.size * arrow.scale
-		# 横条的右键靠末端排布；纵向模板的结束坐标不作为横条偏移。
-		var y_offset := offset.y if offset.y < frame.size.y else 0.0
-		arrow.position = Vector2(offset.x if arrow == left else frame.size.x - extent.x + offset.x,
-			center_y - _painted_rect(arrow).get_center().y + y_offset)
-	var start := maxf(rail.position.x, left.position.x + left.size.x * left.scale.x) if left != null else rail.position.x
-	var end := minf(rail.end.x, right.position.x) if right != null else rail.end.x
-	var painted := _painted_rect(thumb) if thumb != null else Rect2(Vector2.ZERO, Vector2.ONE)
-	var offset: Vector2 = geometry.thumb
-	var thumb_center := center_y + offset.y
-	var top := minf(center_y - rail.size.y * 0.5, thumb_center - painted.size.y * 0.5)
-	var bottom := maxf(center_y + rail.size.y * 0.5, thumb_center + painted.size.y * 0.5)
-	slider.position = Vector2(start + offset.x, top)
-	slider.size = Vector2(maxf(1.0, end - start), bottom - top)
-	var hit_width := maxi(1, ceili(painted.size.x))
-	if slider.get_theme_icon("grabber").get_width() != hit_width or not slider.has_theme_icon_override("grabber"):
-		# 输入仍走 Godot 原生 HSlider，透明滑块只提供与可见滑块一致的拖动范围。
-		var transparent := ImageTexture.create_from_image(Image.create_empty(hit_width, 1, false, Image.FORMAT_RGBA8))
-		for state in ["grabber", "grabber_highlight", "grabber_disabled"]:
-			slider.add_theme_icon_override(state, transparent)
-	if thumb != null:
-		thumb.position.y = thumb_center - painted.get_center().y
-		_move_thumb(slider, thumb)
-
-
-static func _move_thumb(slider: HSlider, thumb: Button) -> void:
-	var hit_width := slider.get_theme_icon("grabber").get_width()
-	thumb.position.x = slider.position.x + maxf(0.0, slider.size.x - hit_width) * slider.ratio \
-		+ hit_width * 0.5 - _painted_rect(thumb).get_center().x
-
-
-static func _texture_bounds(part: Button) -> Rect2:
-	var style := part.get_theme_stylebox("normal") as StyleBoxTexture
-	if style == null or style.texture == null:
-		return Rect2(Vector2.ZERO, Vector2.ONE)
-	var image := style.texture.get_image()
-	var used := Rect2(image.get_used_rect())
-	var extent := Vector2(image.get_size())
-	return Rect2(used.position / extent, used.size / extent)
-
-
-static func _painted_rect(part: Button) -> Rect2:
-	var bounds: Rect2 = part.get_meta("economy_art_bounds")
-	var extent := part.size * part.scale
-	return Rect2(bounds.position * extent, bounds.size * extent)
-
-
-static func _background_rail_center(frame: Control, list: ScrollContainer, background: TextureRect, rail: Rect2) -> float:
+	# 原脚本使用比率，财政命令使用千分比。
+	var slider := SCROLLBAR.mount(frame, item.supported, 1000.0, _background_rail_center.bind(list, background))
+	row.item_rect_changed.connect(frame.item_rect_changed.emit)
+	if item.id == "EXPENSEAM":
+		slider.set_meta("eu4_name", "slider")
+		view.invalidate_index()
+	if not item.supported:
+		if item.id == "EXPENSE_CORRUPTION":
+			slider.set_value_no_signal(slider.min_value)
+		frame.modulate.a = 0.75
+		slider.tooltip_text = row.tooltip_text
+static func _background_rail_center(frame: Control, rail: Rect2, list: ScrollContainer, background: TextureRect) -> float:
 	# 原版 TrackButton 全透明，槽线画在经济底图上。用槽线的实绘中心对齐滑块与箭头。
 	if not background.has_meta("economy_rail_image"):
 		background.set_meta("economy_rail_image", background.texture.get_image())
@@ -351,15 +218,6 @@ static func _background_rail_center(frame: Control, list: ScrollContainer, backg
 					center = band_center
 			first = -1
 	return (frame_to_pixels.affine_inverse() * Vector2(bounds.get_center().x, center)).y
-
-
-static func _slider_fields(spec: Dictionary) -> Dictionary:
-	var fields := {}
-	for field: Dictionary in spec.extensions:
-		var key := str(field.key).to_lower()
-		if key in ["minvalue", "maxvalue", "stepsize", "startvalue", "slider", "track", "leftbutton", "rightbutton"]:
-			fields[key] = field.value.value
-	return fields
 
 
 static func _paint_money(view: UiView, label: RichTextLabel, value: Variant, nonzero_color: String, signed := false) -> void:

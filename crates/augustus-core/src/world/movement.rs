@@ -158,7 +158,8 @@ impl World {
         let back = at.return_to.or(at.previous);
         // Older v4 saves can have an army inside a zone but no entry history.
         // Permit adjacent friendly-controlled ground, not an invented hostile return point.
-        let safe_legacy_exit = back.is_none()
+        let safe_legacy_exit = in_zone
+            && back.is_none()
             && self.provinces[&to]
                 .controller
                 .as_deref()
@@ -837,16 +838,21 @@ impl World {
         if !self.is_active_land(from.province) || speed <= Money::ZERO {
             return BTreeMap::new();
         }
+        // 同一省份可能从多条边进入；通行权限只随本批已冻结的世界和国家变化。
+        let passable = RefCell::new(HashMap::new());
         let mut days = BTreeMap::from([(from.province, 0)]);
         for (position, (_, cost)) in dijkstra_all(&from, |at| {
             let at = *at;
+            let passable = &passable;
             self.land_neighbors(at.province)
                 .into_iter()
                 .flatten()
-                .filter(|(next, _)| {
-                    !blocked.contains(*next) && self.may_transit(country, **next, transit)
-                })
                 .filter_map(move |(&next, &distance)| {
+                    if !*passable.borrow_mut().entry(next).or_insert_with(|| {
+                        !blocked.contains(&next) && self.may_transit(country, next, transit)
+                    }) {
+                        return None;
+                    }
                     self.route_step(country, at, next, false, false)
                         .map(|next| (next, MilitaryRules::travel_days(distance, speed)))
                 })

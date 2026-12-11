@@ -6,6 +6,7 @@ signal close_requested
 
 const ORIGINAL := "interface/countryeconomyview.gui"
 const ART := preload("res://scenes/game/binders/eu4_economy_art.gd")
+const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const TOOLTIPS := {
 	"balance": {"id": "finance.balance", "scope": "player"},
 	"loan": {"id": "finance.loan", "scope": "player"},
@@ -51,6 +52,8 @@ var view: UiView
 var _context: UiDataContext
 var _feedback_id: int
 var _original := false
+var _bankruptcy_dialog: Window
+var _bankruptcy_pending := false
 
 
 func setup(directory: String, shell_origin: Variant = null) -> void:
@@ -117,7 +120,7 @@ func _open_original(directory: String, shell_origin: Variant) -> bool:
 	if slider_spec.is_empty():
 		return false
 	document.templates = document.templates.duplicate()
-	document.templates[ART.SLIDER_TEMPLATE] = ART.slider_with_parts(slider_spec)
+	document.templates[ART.SLIDER_TEMPLATE] = ART.SCROLLBAR.with_parts(slider_spec)
 	GameSession.ui_font_cache.use_directory(directory)
 	runtime.open_spec(document, GameSession.ui_font_cache)
 	runtime.source_file = ORIGINAL
@@ -137,7 +140,7 @@ func _open_original(directory: String, shell_origin: Variant) -> bool:
 		complete = false
 	if not _has_slots(candidate, loan, ["loan_amount_interest", "loan_expire", "pay_button"]):
 		complete = false
-	if not candidate.get_control_in(slider, "slider_frame") is Control:
+	if candidate.get_control_in(slider, "slider") == null:
 		candidate.diagnostics.missing_control("slider")
 		complete = false
 	if not complete:
@@ -149,7 +152,7 @@ func _open_original(directory: String, shell_origin: Variant) -> bool:
 	var own_origin := runtime.focus.position + background.position
 	runtime.focus.position -= shell_origin if shell_origin is Vector2 else own_origin
 	size = (runtime.focus.position + background.position + background.size).max(background.size)
-	ART.finish_window(candidate, slider_spec)
+	ART.finish_window(candidate)
 	ART.prepare_loan_list(candidate, loan)
 	candidate.alias_template("budget_entry", budget)
 	candidate.alias_template("loan_entry", loan)
@@ -238,6 +241,8 @@ func _show_error(_code: String, message: String) -> void:
 	if view.has_control("command_error"):
 		view.set_text("command_error", message)
 		return
+	if STOCK_DIALOG.open(self, _loc("HEADER_ECONOMY"), message) != null:
+		return
 	var dialog := AcceptDialog.new()
 	dialog.dialog_text = message
 	add_child(dialog)
@@ -247,17 +252,36 @@ func _show_error(_code: String, message: String) -> void:
 
 
 func _confirm_bankruptcy() -> void:
+	if is_instance_valid(_bankruptcy_dialog) or _bankruptcy_pending:
+		return
+	var title := _loc("CV_GO_BANKRUPT_TITLE")
+	var message := _loc("VOLUNTEER_BANKRUPT")
+	_bankruptcy_dialog = STOCK_DIALOG.open(self, title, message, _declare_bankruptcy,
+		func() -> void: _bankruptcy_dialog = null)
+	if _bankruptcy_dialog != null:
+		return
 	var dialog := ConfirmationDialog.new()
-	dialog.title = _loc("CV_GO_BANKRUPT_TITLE")
-	dialog.dialog_text = _loc("VOLUNTEER_BANKRUPT")
+	_bankruptcy_dialog = dialog
+	dialog.title = title
+	dialog.dialog_text = message
 	dialog.ok_button_text = _loc("OK")
 	dialog.cancel_button_text = _loc("CANCEL")
 	add_child(dialog)
-	dialog.confirmed.connect(func():
-		GameSession.ui_feedback_bus.report_command_result("economy", await _dispatch("declare_bankruptcy", {})))
-	dialog.confirmed.connect(dialog.queue_free)
-	dialog.canceled.connect(dialog.queue_free)
+	dialog.visibility_changed.connect(func() -> void:
+		if not dialog.visible:
+			_bankruptcy_dialog = null
+			dialog.queue_free())
+	dialog.confirmed.connect(_declare_bankruptcy)
 	dialog.popup_centered()
+
+
+func _declare_bankruptcy() -> void:
+	if _bankruptcy_pending:
+		return
+	_bankruptcy_pending = true
+	var result := await _dispatch("declare_bankruptcy", {})
+	_bankruptcy_pending = false
+	GameSession.ui_feedback_bus.report_command_result("economy", result)
 
 
 func _open_fallback() -> void:

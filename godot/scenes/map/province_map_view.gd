@@ -15,7 +15,11 @@ const MAX_ZOOM := 44.0
 const OPENING_FOCUS_HEIGHT := 310.0
 const CAMERA_MOTION := preload("res://scenes/map/camera_motion.gd")
 const DRAG_THRESHOLD_SQUARED := 25.0
+const PROVINCE_MAP := preload("res://scenes/map/province_map.gdshader")
 const FLAT_RELIEF := preload("res://scenes/map/flat_relief.gdshader")
+const MAP_FX := preload("res://scenes/map/map_fx_material.gd")
+const MAP_POST := preload("res://scenes/map/map_post_effects.gd")
+const MAP_SHADOW := preload("res://scenes/map/map_shadow_effects.gd")
 const SETTLEMENTS := preload("res://scenes/map/settlements.gd")
 const RELIEF_NEAR := 4.0
 const RELIEF_CLEARANCE := 100.0
@@ -26,7 +30,6 @@ const CLOSE_SHADOW_RADIUS := 96.0
 @onready var map_viewport: SubViewport = $ViewportContainer/MapViewport
 @onready var map_sprite: Sprite2D = $ViewportContainer/MapViewport/Map
 @onready var camera: Camera2D = $ViewportContainer/MapViewport/Camera
-@onready var mode_option: OptionButton = %MapMode
 @onready var flat_view: SubViewportContainer = $ViewportContainer
 @onready var army_markers: ArmyMarkers = $ArmyMarkers
 
@@ -63,12 +66,17 @@ var _names: Control
 var _pitch := 0.0
 var _relief: MeshInstance3D
 var _relief_camera: Camera3D
+var _water_refraction: SubViewport
 var _models: Node3D
 var _sun: DirectionalLight3D
+var graphics_defines: Dictionary = {}
 var surface_terrain := false
 var _season_day := -1
 var _season_config := {}
 var _season_values := {}
+var _map_post: TextureRect
+var _map_shadow: Node
+var _draw_map_shadows := true
 var _rims: Array[MultiMeshInstance3D] = []
 var visibility_states := PackedByteArray()
 var visibility_lookup: ImageTexture
@@ -111,13 +119,9 @@ func _ready() -> void:
 	_selection_box.add_theme_stylebox_override("panel", border)
 	_selection_box.hide()
 	add_child(_selection_box)
-	move_child(_selection_box, $ModeToolbar.get_index())
 	# 容器调整尺寸后再更新相机，确保使用子视口的新尺寸。
 	resized.connect(func(): _apply_frontend_camera.call_deferred())
 	get_window().focus_exited.connect(_stop_navigation)
-	mode_option.add_item("国家模式", MapMode.Type.COUNTRY)
-	mode_option.add_item("省份模式", MapMode.Type.PROVINCE)
-	mode_option.item_selected.connect(func(index: int): set_mode(mode_option.get_item_id(index)))
 
 
 func display_rect() -> Rect2:
@@ -169,10 +173,9 @@ func _ground_at(local_position: Vector2) -> Vector2:
 
 
 func present_for_country_pick() -> void:
-	# 选国家只显示国家地图，不画军队，也不提供模式切换。
+	# 选国家时点击地图选择国家，不画军队。
 	_draw_armies = false
 	mode = MapMode.Type.COUNTRY
-	$ModeToolbar.hide()
 	army_markers.hide()
 	army_markers.show_armies([])
 
@@ -214,6 +217,12 @@ static func apply_terrain(material: ShaderMaterial, backend: AugustusSession, re
 	if water:
 		material.set_shader_parameter("water_color", sea)
 		material.set_shader_parameter("water_detail", bed)
+		var graphics: Dictionary = renderer.get_surface_details().get("graphics", {})
+		if graphics.has("water_light_direction"):
+			var direction: Vector3 = graphics.water_light_direction
+			material.set_shader_parameter("water_sun", -direction.normalized())
+		if graphics.has("lake_provinces"):
+			material.set_shader_parameter("lake_provinces", graphics.lake_provinces)
 	var country_edge: Texture2D = renderer.get_country_border_texture()
 	var province_edge: Texture2D = renderer.get_province_border_texture()
 	var borders := country_edge != null and province_edge != null
@@ -222,16 +231,20 @@ static func apply_terrain(material: ShaderMaterial, backend: AugustusSession, re
 		material.set_shader_parameter("country_border", country_edge)
 		material.set_shader_parameter("province_border", province_edge)
 	var details := renderer.get_surface_details()
+	var map_graphics: Dictionary = details.get("graphics", {})
+	if map_graphics.has("selection_border_color"):
+		material.set_shader_parameter("selection_border_color", map_graphics.selection_border_color)
 	material.set_shader_parameter("surface_details_ready", details.has("height_coast"))
 	material.set_shader_parameter("occupation_mask_ready", details.has("occupation_mask"))
 	material.set_shader_parameter("waves_ready", details.has("water_noise"))
 	material.set_shader_parameter("foam_ready", details.has("foam"))
+	material.set_shader_parameter("ice_ready", details.has_all(["ice_diffuse", "ice_normal", "clouds"]))
 	material.set_shader_parameter("rivers_ready", details.has_all(["rivers", "river_bed", "river_surface", "river_normal"]))
 	material.set_shader_parameter("clouds_ready", details.has("clouds"))
 	material.set_shader_parameter("border_tint_ready", details.has("border_tint"))
 	material.set_shader_parameter("terrain_color_next",color)
 	for layer: String in details:
-		if layer != "forest" and layer != "seasons":
+		if layer not in ["forest", "seasons", "graphics", "river_color_source", "terrain_lighting_source"]:
 			material.set_shader_parameter(layer, details[layer])
 
 
@@ -241,6 +254,9 @@ func _on_scenario_finished(_error: String) -> void:
 
 
 func _create_relief(renderer: AugustusMapRenderer) -> void:
+	if _water_refraction != null:
+		_water_refraction.free()
+		_water_refraction = null
 	_rims.clear()
 	if _models != null:
 		_models.free()
@@ -275,10 +291,16 @@ func _create_relief(renderer: AugustusMapRenderer) -> void:
 	mesh.subdivide_width = GameSession.relief.cells.x - 1
 	mesh.subdivide_depth = GameSession.relief.cells.y - 1
 	var material := ShaderMaterial.new()
-	material.shader = FLAT_RELIEF
+	var details := renderer.get_surface_details()
+	material.shader = MAP_FX.with_water(MAP_FX.with_war_fog(FLAT_RELIEF, graphics_defines), graphics_defines)
+	material.shader = MAP_FX.with_terrain(material.shader, details)
+	material.shader = MAP_FX.with_river(material.shader, details)
+	material.shader = MAP_FX.with_selection_border(material.shader, graphics_defines)
 	material.set_shader_parameter("province_ids", renderer.get_map_texture())
 	apply_terrain(material, _backend, renderer)
 	_relief = MeshInstance3D.new()
+	var tile_builder := preload("res://scenes/map/map_relief_tiles.gd")
+	var tiles := tile_builder.from_plane(mesh)
 	_relief.mesh = mesh
 	_relief.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	material.set_shader_parameter("height_scale", GameSession.relief.HEIGHT)
@@ -286,14 +308,15 @@ func _create_relief(renderer: AugustusMapRenderer) -> void:
 	_relief.position = Vector3(dimensions.x * 0.5, 0.0, dimensions.y * 0.5)
 	_relief.extra_cull_margin = 55.0
 	map_viewport.add_child(_relief)
+	tile_builder.attach(_relief, tiles)
 	_relief_camera = Camera3D.new()
 	_relief_camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	_relief_camera.rotation_degrees.x = -90.0
 	map_viewport.add_child(_relief_camera)
 	_relief_camera.make_current()
 	_sun = DirectionalLight3D.new()
-	# defines.lua 的 LIGHT_SHADOW_DIRECTION；地图 Z 轴与原版相反。
-	_sun.basis = Basis.looking_at(Vector3(-5.,-8.,-5.).normalized(),Vector3.UP)
+	var direction: Vector3 = graphics_defines.get("shadow_direction", Vector3(-5., -8., -5.)).normalized()
+	_sun.basis = Basis.looking_at(direction, Vector3.BACK if absf(direction.y) > 0.999 else Vector3.UP)
 	RenderingServer.directional_shadow_atlas_set_size(MAP_SHADOW_ATLAS,true)
 	_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	_sun.directional_shadow_fade_start = .95
@@ -310,6 +333,7 @@ func _create_relief(renderer: AugustusMapRenderer) -> void:
 	adjacent.position = _relief.position
 	adjacent.extra_cull_margin = _relief.extra_cull_margin
 	_neighbor.add_child(adjacent)
+	tile_builder.attach(adjacent, tiles)
 	if not GameSession.map_frame.is_empty():
 		for parent: Node3D in [_relief,_neighbor]:
 			for batch: MultiMesh in GameSession.map_frame:
@@ -320,11 +344,17 @@ func _create_relief(renderer: AugustusMapRenderer) -> void:
 				parent.add_child(rim)
 				if parent == _relief:
 					rim.position = -_relief.position
+	if _water_available and graphics_defines.has("underwater_color_source"):
+		_water_refraction = preload("res://scenes/map/water_refraction.gd").new()
+		map_viewport.add_child(_water_refraction)
+		_water_refraction.bind(_relief_camera, _relief, material, graphics_defines)
 	if GameSession.forest != null:
 		_woods = Node3D.new()
+		_woods.set_meta(&"water_reflectable", true)
 		map_viewport.add_child(_woods)
 		GameSession.forest.attach(_woods)
 		_other_woods = Node3D.new()
+		_other_woods.set_meta(&"water_reflectable", true)
 		_neighbor.add_child(_other_woods)
 		GameSession.forest.attach(_other_woods)
 
@@ -356,6 +386,8 @@ func _update_season() -> void:
 	_season_day = day
 	var values := palette.parameters(_season_config,day,_renderer.get_terrain_color_texture())
 	_season_values = values
+	if _map_post != null:
+		_map_post.set_palette(values)
 	if _models != null:
 		_models.set_season(values)
 	if values.has("hsv_north"):
@@ -363,7 +395,6 @@ func _update_season() -> void:
 			var north: bool = rim.multimesh.get_meta("north_rim")
 			rim.set_instance_shader_parameter("rim_hsv",values.hsv_north if north else values.hsv_south)
 			rim.set_instance_shader_parameter("rim_balance",values.balance_north if north else values.balance_south)
-			rim.set_instance_shader_parameter("rim_snow",values.winter_strength if north else values.austral_winter_strength)
 	for key: String in values:
 		if key != "tree_phase":
 			_flat_material().set_shader_parameter(key,values[key])
@@ -379,13 +410,19 @@ func _flat_material() -> ShaderMaterial:
 func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
 	_backend = backend
 	_renderer = renderer
+	var details := renderer.get_surface_details()
+	graphics_defines = details.get("graphics", {})
 	map_sprite.texture = renderer.get_map_texture()
+	map_sprite.material.shader = MAP_FX.with_water(MAP_FX.with_war_fog(PROVINCE_MAP, graphics_defines), graphics_defines)
+	map_sprite.material.shader = MAP_FX.with_terrain(map_sprite.material.shader, details)
+	map_sprite.material.shader = MAP_FX.with_river(map_sprite.material.shader, details)
+	map_sprite.material.shader = MAP_FX.with_selection_border(map_sprite.material.shader, graphics_defines)
 	map_sprite.material.set_shader_parameter("province_ids", renderer.get_map_texture())
 	apply_terrain(map_sprite.material, backend, renderer)
 	_terrain_available = map_sprite.material.get_shader_parameter("use_terrain")
 	_water_available = map_sprite.material.get_shader_parameter("use_water")
 	_create_relief(renderer)
-	var details := renderer.get_surface_details()
+	_bind_map_post()
 	fog_paper = details.get("fog_paper")
 	set_country_outline_hover("")
 	_season_config = details.get("seasons",{})
@@ -398,19 +435,53 @@ func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
 	army_markers.new_map()
 	refresh_armies()
 	clear_selection()
-	reset_view()
+	_frame_map_start()
+	_names.show_opening_countries()
+
+
+func _bind_map_post() -> void:
+	if _map_post != null:
+		_map_post.free()
+		_map_post = null
+	if _map_shadow != null:
+		_map_shadow.free()
+		_map_shadow = null
+	var extensions: Array[Dictionary] = GameSession.assets.load_eu4_custom_map_post_effects(GameSession.game_directory)
+	if _relief == null and extensions.is_empty():
+		return
+	var programs: Dictionary = {} if _relief == null else GameSession.assets.load_eu4_map_post_effects(GameSession.game_directory)
+	var options := MAP_POST.stock_options()
+	_map_post = MAP_POST.new()
+	flat_view.add_child(_map_post)
+	_map_post.bind(map_viewport, programs, options.draw_postfx, options.draw_bloom, extensions)
+	_map_post.set_palette({})
+	_flat_material().set_shader_parameter("use_scene_restore", _map_post.source_available)
+	for rim in _rims:
+		rim.set_instance_shader_parameter("rim_scene_restore", _map_post.source_available)
+	if GameSession.forest != null:
+		for canopy: ShaderMaterial in GameSession.forest.canopies.values():
+			canopy.set_shader_parameter("use_scene_restore", _map_post.source_available)
+	_draw_map_shadows = options.draw_shadows
+	if programs.has_all(["ShadowBlurHorizontal", "ShadowBlurVertical", "shadow_receiver", "shadow_cutoff"]):
+		_map_shadow = MAP_SHADOW.new()
+		map_viewport.add_child(_map_shadow)
+		var shadow_receivers: Array[MeshInstance3D] = [_relief, _neighbor.get_child(0) as MeshInstance3D]
+		_map_shadow.bind(map_viewport, _relief_camera, _sun, shadow_receivers, programs)
+
+
+func _frame_map_start() -> void:
+	_stop_navigation()
 	var center := Vector2(2958, 529) * map_sprite.texture.get_size() / Vector2(5632, 2048)
-	var player := backend.get_player_country()
+	var player := _backend.get_player_country()
 	if not player.is_empty():
-		var capital: Variant = backend.get_country_info(player).get("capital")
+		var capital: Variant = _backend.get_country_info(player).get("capital")
 		if capital != null:
-			var point := backend.get_province_position(int(capital))
+			var point := _backend.get_province_position(int(capital))
 			if point.x >= 0.0:
 				center = point
 	zoom_level = maxf(1.5, map_sprite.texture.get_size().y / 850.0)
 	camera.position = center
 	_update_camera()
-	_names.show_opening_countries()
 
 
 func set_surface_terrain(enabled: bool) -> void:
@@ -502,7 +573,6 @@ func _change_mode(next_mode: MapMode.Type) -> bool:
 	if mode == next_mode:
 		return false
 	mode = next_mode
-	mode_option.select(mode_option.get_item_index(mode))
 	_stop_navigation()
 	return true
 
@@ -684,17 +754,27 @@ func _advance_camera_focus(span: float, height: float, response: float) -> void:
 	_update_camera()
 
 
-## 新局沿用选国页最后的镜头，从该画面追随本国首都至原版开局高度。
-func begin_opening_camera(previous: Vector3) -> void:
+## 复用选国场景的地图和镜头，只挂载对局专用的视野、选择与部队。
+func enter_game_from_lobby() -> void:
+	process_mode = PROCESS_MODE_INHERIT
+	_draw_armies = true
+	if _map_post != null:
+		# 子视口进树时会重新推导父视口；恢复已有后处理链的绘制次序。
+		var options := MAP_POST.stock_options()
+		_map_post.set_effects(options.draw_postfx, options.draw_bloom)
+	set_surface_terrain(false)
+	set_country_outline_hover("")
+	set_mode(MapMode.Type.PROVINCE)
+	army_markers.new_map()
+	refresh_armies()
+	_update_camera()
+	_names.show_opening_countries()
 	var capital: Variant = _backend.get_country_info(_backend.get_player_country()).get("capital")
 	if capital == null:
 		return
 	var point := _backend.get_province_position(int(capital))
 	if point.x < 0.0:
 		return
-	camera.position = Vector2(previous.x, previous.y)
-	zoom_level = previous.z
-	_update_camera()
 	_focus_camera(point, OPENING_FOCUS_HEIGHT)
 
 
@@ -884,6 +964,8 @@ func _apply_exploration_update(update: Dictionary) -> bool:
 			_exploration_height = ImageTexture.create_from_image(image)
 		_flat_material().set_shader_parameter("exploration_height",_exploration_height)
 		_flat_material().set_shader_parameter("exploration_height_ready",_exploration_height != null)
+		if _map_shadow != null:
+			_map_shadow.set_exploration(_exploration_height)
 	_exploration_rim = rim
 	map_sprite.material.set_shader_parameter("exploration_rim",rim)
 	if _relief != null:
@@ -990,6 +1072,16 @@ func frame_frontend_camera(center: Vector2, vertical_span: float) -> void:
 	_apply_frontend_camera()
 
 
+## 沿用菜单已画出的地图，恢复选国页的政治色、边界、国名和鼠标输入。
+func leave_frontend_camera() -> void:
+	_frontend_framed = false
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	_flat_material().set_shader_parameter("show_frontiers", true)
+	set_surface_terrain(false)
+	_frame_map_start()
+	_names.show_opening_countries()
+
+
 func _apply_frontend_camera() -> void:
 	if not _frontend_framed:
 		_update_camera()
@@ -1083,6 +1175,9 @@ func _update_camera() -> void:
 	var rim := 213.0 if not GameSession.map_frame.is_empty() else 0.0
 	camera.position.x = fposmod(camera.position.x, image_size.x)
 	camera.position.y = _limited_camera_y(camera.position.y, depth)
+	if _map_post != null:
+		_map_post.set_latitude(1.0 - 2.0 * (camera.position.y - depth) / image_size.y,
+			1.0 - 2.0 * (camera.position.y + depth) / image_size.y)
 	camera.limit_left = -ceili(image_size.x)
 	camera.limit_right = ceili(image_size.x * 2.0)
 	camera.limit_top = -ceili(rim)
@@ -1124,6 +1219,11 @@ func _update_camera() -> void:
 			var bounds := Rect2(camera.position-half_ground,half_ground*2.0)
 			bounds.size.y += 56.0*tan(_pitch)
 			_models.update_view(bounds.grow(12),image_size,offset,model_zoom,playing)
+		if not _draw_map_shadows:
+			_sun.shadow_enabled = false
+		if _map_shadow != null:
+			_map_shadow.update_view(_draw_map_shadows and _sun.shadow_enabled,
+				CAMERA_MOTION.height_for_span(half_view.y * 2.0))
 	if _woods != null:
 		_woods.visible = camera.zoom.x >= 0.49
 		_other_woods.visible = _woods.visible
@@ -1132,6 +1232,8 @@ func _update_camera() -> void:
 			var bounds := Rect2(camera.position-half_ground,half_ground*2.)
 			bounds.size.y += 56.*tan(_pitch)
 			GameSession.forest.set_zoom(zoom_level/MAX_ZOOM,bounds.grow(16.),offset)
+	if _water_refraction != null:
+		_water_refraction.sync_camera(_neighbor)
 
 
 func _limited_camera_y(y: float, depth: float) -> float:

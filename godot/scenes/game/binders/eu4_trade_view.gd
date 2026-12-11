@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
+
 signal close_requested
 
 var _runtime: UiRuntime
@@ -9,12 +11,11 @@ var _feedback: AcceptDialog
 var _popup: PopupMenu
 var _merchant_window: Control
 var _selected_node := ""
+var _selected_row: Dictionary = {}
 
 func setup(directory: String, shell_origin: Variant = null, document: Dictionary = {}) -> void:
 	_popup = PopupMenu.new()
 	add_child(_popup)
-	_feedback = AcceptDialog.new()
-	add_child(_feedback)
 	if not _open_original(directory, shell_origin, document):
 		var panel := PanelContainer.new()
 		add_child(panel)
@@ -34,7 +35,7 @@ func setup(directory: String, shell_origin: Variant = null, document: Dictionary
 	GameSession.world_committed.connect(func(_change: Dictionary) -> void: _refresh())
 
 func _open_original(directory: String, shell_origin: Variant, declared: Dictionary) -> bool:
-	if directory.is_empty():
+	if directory.is_empty() or GameSession.assets == null:
 		return false
 	var document := declared.duplicate()
 	if document.is_empty():
@@ -46,12 +47,14 @@ func _open_original(directory: String, shell_origin: Variant, declared: Dictiona
 	for name in ["countrytradeview", "trade_node_item"]:
 		if not templates.has(name):
 			return false
-	document.roots = [templates.countrytradeview]
 	document.coordinate_space = "baseline_1080"
 	_runtime = UiRuntime.new()
 	add_child(_runtime)
 	GameSession.ui_font_cache.use_directory(directory)
-	_runtime.open_spec(document, GameSession.ui_font_cache)
+	if not _runtime.open_spec(document, GameSession.ui_font_cache, "countrytradeview"):
+		_runtime.queue_free()
+		_runtime = null
+		return false
 	_runtime.show_window("countrytradeview")
 	var view := _runtime.view
 	var row_template := _runtime.top_level_template("trade_node_item")
@@ -70,6 +73,7 @@ func _open_original(directory: String, shell_origin: Variant, declared: Dictiona
 	_merchant_window = view.get_control("send_merchant_window")
 	if _merchant_window != null:
 		_merchant_window.hide()
+		_runtime.layout_resolution_changed.connect(_update_merchant_resolution)
 	for name in ["trade_range", "trade_steering", "mercantilism", "privateer", "inland_merchant", "global_tradegoods", "global_trade_power"]:
 		for suffix in ["_label", "_icon", "_value"]:
 			if view.has_control(name + suffix):
@@ -150,8 +154,8 @@ func _show_stock_actions(row: Dictionary) -> bool:
 	var view := _runtime.view
 	var band := "normal"
 	for candidate in ["huge", "large"]:
-		var rule: Vector2 = _runtime.positions.get("countrytradeview_scaling_" + candidate + "_min_inc", Vector2.INF)
-		if get_viewport_rect().size.y >= rule.x:
+		var rule := _runtime.position_marker("countrytradeview_scaling_" + candidate + "_min_inc", _merchant_window)
+		if _runtime.layout_resolution.y >= rule.x:
 			band = candidate
 			break
 	var panel := view.get_control_in(_merchant_window, band)
@@ -164,6 +168,7 @@ func _show_stock_actions(row: Dictionary) -> bool:
 	if office == null or transit == null or cancel == null or (recall == null and "recall" in row.actions):
 		return false
 	_selected_node = row.id
+	_selected_row = row
 	for variant in ["normal", "large", "huge"]:
 		var control := view.get_control_in(_merchant_window, variant)
 		if control != null:
@@ -191,6 +196,11 @@ func _show_stock_actions(row: Dictionary) -> bool:
 	return true
 
 
+func _update_merchant_resolution(_resolution: Vector2) -> void:
+	if _merchant_window.visible and not _show_stock_actions(_selected_row):
+		_merchant_window.hide()
+
+
 func _bind_mission(item: BaseButton, action: Dictionary) -> void:
 	item.text = action.title
 	if item.has_meta("trade_mission_action"):
@@ -214,8 +224,12 @@ func _dispatch(node: String, action: String) -> void:
 		args.target = action.get_slice(":", 1)
 	var result := await GameSession.dispatch_command("recall_merchant" if action == "recall" else "set_merchant", args)
 	if not result.ok:
-		_feedback.dialog_text = result.message
-		_feedback.popup_centered()
+		if StockDialog.open(self, "", result.message) == null:
+			if _feedback == null:
+				_feedback = AcceptDialog.new()
+				add_child(_feedback)
+			_feedback.dialog_text = result.message
+			_feedback.popup_centered()
 	else:
 		if _merchant_window != null:
 			_merchant_window.hide()

@@ -20,6 +20,7 @@ var _bookmarks: Array = []
 var _date := ""
 var _single: UiView
 var _empty: UiView
+var _relation_templates: UiRuntime
 var _shield_countries := {}
 var _shield_row: Control
 var _preview_cache := {}
@@ -36,16 +37,12 @@ func _ready() -> void:
 	_backend = GameSession.backend
 	_flags = UI_FLAG_CACHE.new(GameSession.assets)
 	_date = GameSession.requested_date if GameSession.scenario_pending() else _backend.get_start_date()
+	_prepare_map()
 	GameSession.scenario_finished.connect(_on_scenario_finished)
 	map_view.selection_changed.connect(_refresh_selection)
 	map_view.country_picked.connect(func(_tag: String) -> void: GameSession.ui_feedback.play_cue("country_select"))
 	_build_chrome()
 	_clear_country()
-	await get_tree().process_frame
-	if not is_inside_tree() or _backend == null:
-		return
-	map_view.present_for_country_pick()
-	map_view.show_map(_backend, GameSession.renderer)
 	_center_bookmark()
 	var pending := GameSession.startup_country
 	GameSession.startup_country = ""
@@ -71,6 +68,7 @@ func _build_chrome() -> void:
 	if designer_panel != null:
 		designer_panel.hide()
 	_single = UiView.new(_view.get_control("singleplayer"), null, _ui)
+	_relation_templates = CountrySelectPresentation.open_relations(_single.root, str(_backend.get_game_directory()), _ui.font_cache)
 	_empty = UiView.new(_view.get_control("no_player"), null, _ui)
 	_tips = LobbyTooltip.new()
 	add_child(_tips)
@@ -270,13 +268,11 @@ func _date_parts(value: String) -> Vector3i:
 	var parts := value.split(".")
 	return Vector3i(int(parts[1]), int(parts[0]), int(parts[2])) if parts.size() == 3 else Vector3i.ZERO
 
-func _stamp(value: String) -> int:
-	return GameSession.date_stamp(value)
-
 func _period_for(value: String) -> int:
 	var index := 0
+	var stamp := GameSession.date_stamp(value)
 	for i in _bookmarks.size():
-		if _stamp(str(_bookmarks[i].date)) > _stamp(value):
+		if GameSession.date_stamp(str(_bookmarks[i].date)) > stamp:
 			break
 		index = i
 	return index
@@ -305,9 +301,10 @@ func _custom_date(parts: Vector3i) -> void:
 
 func _bounded_date(parts: Vector3i) -> String:
 	var date := "%d.%d.%d" % [parts.x, parts.y, mini(parts.z, MONTH_LENGTHS[parts.y - 1])]
-	if _stamp(date) < 14441111:
+	var stamp := GameSession.date_stamp(date)
+	if stamp < 14441111:
 		date = "1444.11.11"
-	elif _stamp(date) > 18210101:
+	elif stamp > 18210101:
 		date = "1821.1.1"
 	return date
 
@@ -369,7 +366,7 @@ func _refresh_selection() -> void:
 	_set_first_text(["selected_country_stats", "country_stats"], CountrySelectPresentation.stats(info, _localise))
 	_set_first_text(["selected_country_ideas", "national_ideas"], CountrySelectPresentation.ideas(info, _localise))
 	_set_flag(tag)
-	CountrySelectPresentation.diplomacy(_single, info.get("diplomacy", []), _flags, str(_backend.get_game_directory()), _tips.bind_tip)
+	CountrySelectPresentation.diplomacy(_single, info.get("diplomacy", []), _flags, str(_backend.get_game_directory()), _tips.bind_tip, _relation_templates)
 	CountrySelectPresentation.figures(_single, info, _tips.bind_tip)
 	CountrySelectPresentation.national_ideas(_single, info, str(_backend.get_game_directory()), _tips.bind_tip)
 
@@ -390,7 +387,7 @@ func _clear_country() -> void:
 	_set_first_text(["selected_country_stats", "country_stats"], "")
 	_set_first_text(["selected_country_ideas", "national_ideas"], "")
 	_set_flag("")
-	CountrySelectPresentation.diplomacy(_single, [], _flags, str(_backend.get_game_directory()), _tips.bind_tip)
+	CountrySelectPresentation.diplomacy(_single, [], _flags, str(_backend.get_game_directory()), _tips.bind_tip, _relation_templates)
 	CountrySelectPresentation.figures(_single, {}, _tips.bind_tip)
 	CountrySelectPresentation.national_ideas(_single, {}, str(_backend.get_game_directory()), _tips.bind_tip)
 

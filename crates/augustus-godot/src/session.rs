@@ -21,7 +21,7 @@ use augustus_core::debug::{
 };
 use augustus_core::{
     AutonomyAction, Command, CommandOutcome, ConstructionRefund, DiplomatTask, DirtyDomains,
-    EventKind, EventSink, GameDate, GameSpeed, SavedGame, Simulation, WorldChangeLog,
+    EventKind, EventSink, EventType, GameDate, GameSpeed, SavedGame, Simulation, WorldChangeLog,
 };
 use augustus_eu4::{
     content::ContentStack,
@@ -42,6 +42,7 @@ use crate::ui_bridge::{
     VirtualQuery, godot_encoding,
 };
 
+mod land_combat;
 mod runtime;
 use runtime::{Receipt, Runtime};
 
@@ -63,6 +64,7 @@ pub(crate) struct AugustusSession {
     country_border: Option<Gd<ImageTexture>>,
     province_border: Option<Gd<ImageTexture>>,
     surface_details: Option<crate::terrain_textures::SurfaceTextures>,
+    map_graphics: VarDictionary,
     preparing_map: Arc<AtomicBool>,
     scenario: Option<JoinHandle<Result<Scenario, String>>>,
     recent_openings: std::collections::VecDeque<OpeningWorld>,
@@ -252,13 +254,10 @@ impl AugustusSession {
                             if withdrawn.iter().any(|tag| tag == player))
                     {
                         bucket = 0;
-                    } else if [actor, target].into_iter().any(|tag| {
-                        !tag.is_empty()
-                            && (state.diplomacy().allied(player, tag)
-                                || state.diplomacy().subject_pair(player, tag)
-                                || state.at_war(player, tag)
-                                || state.war_allies(player, tag))
-                    }) {
+                    } else if [actor, target]
+                        .into_iter()
+                        .any(|tag| is_interesting_country(state, player, tag))
+                    {
                         bucket = 1;
                     }
                 }
@@ -335,6 +334,41 @@ impl AugustusSession {
         json_dict(&json!({
             "epoch": self.country_event_epoch, "cursor": cursor, "messages": messages,
         }))
+    }
+
+    /// 玩家陆战的结束报告。不重放进入场景或换国之前的事件。
+    #[func]
+    fn poll_land_battle_reports(&self, epoch: i64, since_seq: i64) -> VarDictionary {
+        let cursor = self.country_events.latest_seq();
+        let since = since_seq.max(0) as u64;
+        let reset = epoch != self.country_event_epoch;
+        if !reset && since == cursor {
+            return VarDictionary::new();
+        }
+        let mut reports = Vec::new();
+        if let (false, Some(world), Some(player)) =
+            (reset, &self.world, self.player_country.as_deref())
+        {
+            reports.extend(
+                self.country_events
+                    .query(since, Some(player), Some(EventType::BattleEnded))
+                    .filter_map(|event| land_combat::report(world, event, player)),
+            );
+        }
+        json_dict(&json!({"epoch": self.country_event_epoch, "cursor": cursor, "reports": reports}))
+    }
+
+    #[func]
+    fn get_active_land_battle(&self, army_id: i64) -> VarDictionary {
+        let (Some(world), Some(player), Ok(army_id)) = (
+            &self.world,
+            self.player_country.as_deref(),
+            u32::try_from(army_id),
+        ) else {
+            return VarDictionary::new();
+        };
+        land_combat::active(world, player, army_id)
+            .map_or_else(VarDictionary::new, |data| json_dict(&data))
     }
 
     #[func]
@@ -1476,6 +1510,7 @@ impl AugustusSession {
         &self,
         tag: GString,
         #[opt(default = true)] include_actions: bool,
+        #[opt(default = false)] include_subject_details: bool,
     ) -> VarDictionary {
         let mut view = VarDictionary::new();
         let Some(world) = &self.world else {
@@ -1489,8 +1524,12 @@ impl AugustusSession {
         view.set("land_force_limit", land_force_limit as i64);
         let date = self.world_date(world);
         let relations = state.diplomacy();
+        let own_relation = relations.subject(&tag);
+        let mut subject_details = VarDictionary::new();
         let mut lists: [Vec<GString>; 9] = Default::default();
         for other in state.country_tags().filter(|other| **other != tag) {
+            let subject = relations.subject(other).filter(|tie| tie.overlord == tag);
+            let overlord = own_relation.filter(|tie| tie.overlord == *other);
             let ties = [
                 relations.allied(&tag, other),
                 relations.historical_rival(other, &tag),
@@ -1498,12 +1537,8 @@ impl AugustusSession {
                 state
                     .truce_between(&tag, other)
                     .is_some_and(|truce| truce.active_on(date)),
-                relations
-                    .subject(other)
-                    .is_some_and(|subject| subject.overlord == tag),
-                relations
-                    .subject(&tag)
-                    .is_some_and(|subject| subject.overlord == *other),
+                subject.is_some(),
+                overlord.is_some(),
                 relations.has_military_access(other, &tag),
                 relations.has_military_access(&tag, other),
                 relations.historical_rival(&tag, other),
@@ -1512,6 +1547,63 @@ impl AugustusSession {
                 if present {
                     list.push(other.as_str().into());
                 }
+            }
+            if include_subject_details && let Some(tie) = subject.or(overlord) {
+                let mut row = VarDictionary::new();
+                let kind = match tie.kind {
+                    augustus_core::SubjectKind::Vassal => "vassal",
+                    augustus_core::SubjectKind::March => "march",
+                    augustus_core::SubjectKind::PersonalUnion => "personal_union",
+                };
+                row.set("tag", other.as_str());
+                row.set("name", world.display_name(other).as_str());
+                row.set("kind", kind);
+                if let Some(sprite) = world.subject_type_sprite(kind) {
+                    row.set("kind_sprite", sprite);
+                }
+                if let Some(opinion) = state.opinion_milli(other, &tag) {
+                    row.set("opinion", i64::from(opinion / 1000));
+                }
+                let regiment_count: usize = state
+                    .armies()
+                    .values()
+                    .chain(
+                        state
+                            .fleets()
+                            .keys()
+                            .flat_map(|&id| state.embarked_armies(id)),
+                    )
+                    .filter(|army| army.country == *other)
+                    .map(|army| army.regiments.len())
+                    .sum();
+                row.set("regiments", regiment_count as i64);
+                if subject.is_some() {
+                    if let Some(desire) = state.liberty_desire(other) {
+                        row.set("liberty", i64::from(desire));
+                    }
+                    if tie.kind == augustus_core::SubjectKind::Vassal {
+                        let fee = state
+                            .forecast_country_monthly_budget(other, date)
+                            .map(|budget| budget.vassal_fee);
+                        crate::info::money(&mut row, "income", fee);
+                    }
+                }
+                subject_details.set(other.as_str(), &row);
+            }
+        }
+        if include_subject_details {
+            view.set("subject_details", &subject_details);
+            if let Some(desire) = state.liberty_desire(&tag) {
+                view.set("own_liberty", i64::from(desire));
+            }
+            if let Some(budget) = state.forecast_country_monthly_budget(&tag, date) {
+                crate::info::money(&mut view, "vassal_income", Some(budget.vassal_income));
+            }
+            if let Some(rate) = state.vassal_tribute_rate(&tag) {
+                view.set(
+                    "vassal_rate",
+                    format!("{:.1}%", rate * augustus_core::Money::from(100)).as_str(),
+                );
             }
         }
         for (key, list) in [
@@ -1572,6 +1664,11 @@ impl AugustusSession {
             }
         }
         if include_actions && let Some(player) = player {
+            let coalition = relations.coalition_members(&tag);
+            view.set(
+                "has_coalition",
+                coalition.is_some_and(|members| !members.is_empty()),
+            );
             let join = state.quote_join_coalition(player, &tag, date);
             view.set("can_join_coalition", join.is_ok());
             if let Err(error) = join {
@@ -1579,9 +1676,7 @@ impl AugustusSession {
             }
             view.set(
                 "can_leave_coalition",
-                relations
-                    .coalition_members(&tag)
-                    .is_some_and(|members| members.contains(player)),
+                coalition.is_some_and(|members| members.contains(player)),
             );
             let claim_targets: Array<VarDictionary> = state
                 .owned_land_provinces(player)
@@ -2003,6 +2098,7 @@ impl AugustusSession {
         data.set("id", id);
         data.set("position", crate::movement::anchor(world, army.province));
         data.set("retreating", army.is_retreating());
+        data.set("shattered_retreat", army.is_shattered());
         if let Some(m) = &army.movement {
             let date = self
                 .simulation
@@ -2926,9 +3022,14 @@ impl AugustusSession {
     }
 
     /// 为指定国家列出玩家已发现的其他有领土国家，包含双向好感（整点）及筛选条件。
-    /// 未载入世界或目标不存在时返回空表；领土只遍历一次。
+    /// `include_message_filters` 为真时附带默认关注状态和国家领土所在的大洲。
+    /// 未载入世界或目标不存在时返回空表。
     #[func]
-    fn get_diplomatic_opinions(&self, observer: GString) -> Array<VarDictionary> {
+    fn get_diplomatic_opinions(
+        &self,
+        observer: GString,
+        #[opt(default = false)] include_message_filters: bool,
+    ) -> Array<VarDictionary> {
         let mut rows = Array::new();
         let Some(world) = &self.world else {
             return rows;
@@ -2980,6 +3081,16 @@ impl AugustusSession {
                 "subject",
                 ties.subject(tag).is_some_and(|s| s.overlord == observer),
             );
+            if include_message_filters {
+                let continents: BTreeSet<_> = state
+                    .owned_land_provinces(tag)
+                    .filter_map(|id| world.province_continent(id))
+                    .collect();
+                let continents: PackedStringArray =
+                    continents.into_iter().map(GString::from).collect();
+                row.set("continents", &continents);
+                row.set("interesting", is_interesting_country(state, &observer, tag));
+            }
             rows.push(&row);
         }
         rows
@@ -3205,6 +3316,26 @@ impl AugustusSession {
             self.player_country.as_deref(),
             self.world_date(world),
         )
+    }
+
+    /// 查询省份在剧本起始日及以前的日期记录；未载入世界或没有记录时返回空列表。
+    #[func]
+    fn get_province_chronicle(&self, id: i64) -> Array<VarDictionary> {
+        let (Some(world), Ok(id)) = (&self.world, u32::try_from(id)) else {
+            return Array::new();
+        };
+        world
+            .province_chronicle(id)
+            .into_iter()
+            .map(|entry| {
+                godot::builtin::vdict! {
+                    "year" => i64::from(entry.date.year()),
+                    "month" => i64::from(entry.date.month()),
+                    "day" => i64::from(entry.date.day()),
+                    "description" => entry.description.as_str(),
+                }
+            })
+            .collect()
     }
 
     #[func]
@@ -3687,7 +3818,7 @@ impl AugustusSession {
             .events
             .query(self.debug_country_event_cursor, None, None)
         {
-            if country_event_parties(&event.kind).is_some() {
+            if retain_frontend_event(&event.kind, self.player_country.as_deref()) {
                 self.country_events.push(event.date, event.kind.clone());
             }
         }
@@ -3918,9 +4049,12 @@ impl AugustusSession {
     }
 
     pub(crate) fn surface_details(&self) -> VarDictionary {
-        self.surface_details
+        let mut layers = self
+            .surface_details
             .as_ref()
-            .map_or_else(VarDictionary::new, |details| details.shader_parameters())
+            .map_or_else(VarDictionary::new, |details| details.shader_parameters());
+        layers.set("graphics", &self.map_graphics);
+        layers
     }
 
     fn world_revision(&self) -> u64 {
@@ -3990,6 +4124,10 @@ impl AugustusSession {
             palette,
             country_render_ids,
             terrain,
+            graphics,
+            war_fog_source,
+            water_reflection,
+            selection_border_source,
         } = prepared;
         let summary = world.map().summary();
         let (Ok(width), Ok(height)) = (i32::try_from(summary.width), i32::try_from(summary.height))
@@ -4048,6 +4186,32 @@ impl AugustusSession {
             .as_ref()
             .and_then(|item| item.province_border.clone());
         self.surface_details = terrain.and_then(|item| item.details);
+        self.map_graphics = crate::terrain_textures::graphics_parameters(&graphics);
+        if !water_reflection.is_empty() {
+            for (key, source) in water_reflection {
+                self.map_graphics.set(key, source.as_str());
+            }
+            let [x, y, z] = graphics.water_light_direction;
+            self.map_graphics
+                .set("water_light_direction", Vector3::new(x, y, z));
+            if let Some(world) = &self.world
+                && let Some(lakes) = crate::terrain_textures::lake_lookup(world)
+            {
+                self.map_graphics.set("lake_provinces", &lakes);
+            }
+        }
+        match war_fog_source {
+            Ok(Some(source)) => self.map_graphics.set("war_fog_source", source.as_str()),
+            Err(error) => godot_warn!("地图迷雾使用内置材质：{error}"),
+            Ok(None) => {}
+        }
+        match selection_border_source {
+            Ok(Some(source)) => self
+                .map_graphics
+                .set("selection_border_source", source.as_str()),
+            Err(error) => godot_warn!("选中边界使用内置材质：{error}"),
+            Ok(None) => {}
+        }
         self.country_render_ids = country_render_ids;
         self.soldier_assets =
             crate::soldier_assets::SoldierAssets::load(ContentStack::single_base(&game_directory))
@@ -4183,6 +4347,18 @@ fn json_args(value: &str) -> DebugResult<Map<String, Value>> {
         return Ok(Map::new());
     }
     serde_json::from_str(value).map_err(|error| Failure::new("ipc.invalid_argument", error))
+}
+
+fn is_interesting_country(state: &augustus_core::World, observer: &str, tag: &str) -> bool {
+    !tag.is_empty()
+        && (state.diplomacy().allied(observer, tag)
+            || state.diplomacy().subject_pair(observer, tag)
+            || state.at_war(observer, tag)
+            || state.war_allies(observer, tag))
+}
+
+fn retain_frontend_event(event: &EventKind, player: Option<&str>) -> bool {
+    country_event_parties(event).is_some() || land_combat::involves_player(event, player)
 }
 
 fn country_event_parties(event: &EventKind) -> Option<(&str, &str)> {
@@ -4958,6 +5134,10 @@ struct PreparedOpening {
     palette: PoliticalPalette,
     country_render_ids: BTreeMap<String, u32>,
     terrain: Result<crate::terrain_textures::TerrainImages, String>,
+    graphics: augustus_eu4::map::graphics::GraphicsDefines,
+    war_fog_source: Result<Option<String>, String>,
+    water_reflection: Vec<(&'static str, String)>,
+    selection_border_source: Result<Option<String>, String>,
 }
 
 fn map_cache_dir() -> PathBuf {
@@ -4987,6 +5167,11 @@ impl PreparedOpening {
 
     fn new(world: OpeningWorld, game_directory: String, layers: TerrainLayers) -> Self {
         let country_render_ids = country_render_ids(&world);
+        let content = ContentStack::single_base(&game_directory);
+        let graphics = augustus_eu4::map::graphics::GraphicsDefines::read(&content);
+        let war_fog_source = crate::terrain_textures::war_fog_source(&content);
+        let water_reflection = crate::terrain_textures::water_reflection(&content);
+        let selection_border_source = crate::terrain_textures::selection_border_source(&content);
         let (opening_ink, bookmark_ink, (palette, ids), terrain) = thread::scope(|scope| {
             let names = scope.spawn(|| {
                 let geo = world.shared_geography();
@@ -5021,9 +5206,11 @@ impl PreparedOpening {
             let political = palette.raster_colors(map_ids);
             let terrain = crate::terrain_textures::TerrainImages::read(
                 Path::new(&game_directory),
+                &content,
                 &world,
                 &political,
                 layers,
+                &graphics,
             );
             let (opening, bookmarks) = names.join().expect("opening labels worker");
             (opening, bookmarks, (palette, ids), terrain)
@@ -5037,6 +5224,10 @@ impl PreparedOpening {
             palette,
             country_render_ids,
             terrain,
+            graphics,
+            war_fog_source,
+            water_reflection,
+            selection_border_source,
         }
     }
 }

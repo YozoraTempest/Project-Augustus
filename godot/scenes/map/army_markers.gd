@@ -36,6 +36,7 @@ var _selected_ids := PackedInt64Array()
 var _selected_stacks: Dictionary[int, Array] = {}
 var _last_clicked_army := 0
 var _last_clicked_stack := []
+var _counter_release_x := 0.0
 var _selected_data: Dictionary
 var _art: Dictionary
 var _card_resolution := Vector2.ZERO
@@ -225,7 +226,7 @@ func _press_stack(top: int) -> void:
 	var stack := _stack_key[top]
 	var representative := top
 	if _battle_sides.has(top):
-		var side := int(_buttons[top].get_local_mouse_position().x >= Counter.battle_divider(_art))
+		var side := int(_counter_release_x >= Counter.battle_divider(_art))
 		ids = _battle_sides[top][side]
 		if ids.is_empty(): return
 		stack = stack + [side]
@@ -255,12 +256,7 @@ func new_map() -> void:
 	_leans.clear()
 	show_armies([])
 	_last_clicked_army = 0
-	var defines := GameSession.assets.read_content_text(GameSession.game_directory,"common/defines.lua")
-	var match_ := RegEx.create_from_string(r'(?m)^\s*ARROW_MOVEMENT_SPEED\s*=\s*([^,\s]+)').search(defines)
-	_arrow_movement_speed = ARROW_MOVEMENT_SPEED
-	if match_ != null and match_.get_string(1).is_valid_float():
-		var speed := match_.get_string(1).to_float()
-		if speed > 0.: _arrow_movement_speed = speed
+	_arrow_movement_speed = view.graphics_defines.get("arrow_speed", ARROW_MOVEMENT_SPEED)
 	if view._draw_armies:
 		_load_counter_art(get_viewport_rect().size)
 		if not view.map_viewport.disable_3d: _prepare_orders()
@@ -487,6 +483,9 @@ func _counter_input(event: InputEvent, counter: Counter, id: int) -> void:
 		province_targeted.emit(int(_armies[id].province), event.shift_pressed)
 		counter.accept_event()
 	elif event is InputEventMouseMotion or (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT):
+		if event is InputEventMouseButton and not event.pressed:
+			# 地图确认点选时同步发出 pressed；战斗左右侧采用同一次释放事件。
+			_counter_release_x = event.position.x
 		var in_map := view.get_global_transform_with_canvas().affine_inverse()*counter.get_global_transform_with_canvas()
 		if view.handle_selection_input(event.xformed_by(in_map),null if view._diplomacy_map_active else counter):
 			counter.accept_event()
@@ -602,7 +601,7 @@ func _update_orders(day: float) -> void:
 	_prepare_orders()
 	var pose := _group_pose(_selected,_selected_data,0)
 	_orders.show_order(Vector2(pose.x,pose.y),_ribbon,_selected_data.retreating,
-		_selected_data.get("attack_legs",PackedByteArray()),_tail,_front,_passed,_divider)
+		_selected_data.get("shattered_retreat",false),_selected_data.get("attack_legs",PackedByteArray()),_tail,_front,_passed,_divider)
 	_orders.show()
 
 

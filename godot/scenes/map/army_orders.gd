@@ -4,18 +4,19 @@ extends Node3D
 const METAL := preload("res://scenes/map/army_metal.gdshader")
 const RING := preload("res://scenes/map/army_ring.gdshader")
 var view: ProvinceMapView
-var ring: MeshInstance3D
+var ring: Node3D
 var arrow: MeshInstance3D
 const Ribbon := preload("res://scenes/map/march_ribbon.gd")
 var _drawn: Ribbon
 var _attack_legs := PackedByteArray()
 var _retreat := false
 var base_mat: ShaderMaterial
+var _declared_arrows: Dictionary = {}
 var metal_maps: Dictionary[String,Texture2D] = {}
 
 
-func _map_texture(folder: String, name_: String) -> Texture2D:
-	var path := GameSession.game_directory.path_join(folder).path_join(name_)
+func _map_texture(relative_path: String) -> Texture2D:
+	var path := GameSession.game_directory.path_join(relative_path)
 	if not metal_maps.has(path):
 		var src := GameSession.assets.load_texture(path)
 		if src == null: return null
@@ -29,29 +30,66 @@ func _material(shader: Shader, folder: String, names: Array) -> ShaderMaterial:
 	var mat := ShaderMaterial.new()
 	mat.shader = shader
 	for i in 3:
-		mat.set_shader_parameter(["metal_color","metal_normal","metal_spec"][i],_map_texture(folder,names[i]))
+		mat.set_shader_parameter(["metal_color","metal_normal","metal_spec"][i],_map_texture(folder.path_join(names[i])))
 	mat.render_priority = 5
 	return mat
 
 
 func bind(map: ProvinceMapView) -> void:
 	view = map
-	ring = MeshInstance3D.new()
-	var plane := PlaneMesh.new()
-	plane.size = Vector2.ONE*8.8985
-	ring.mesh = plane
-	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var ring_mat := _material(RING,"gfx/models/Mapitems",["Selection_diffuse.dds","Selection_normals.dds","Selection_Spec.dds"])
-	ring_mat.set_shader_parameter("is_ring",true)
-	ring_mat.render_priority = 6
-	ring.material_override = ring_mat
+	ring = _selection_ring(GameSession.game_directory)
 	add_child(ring)
 	arrow = MeshInstance3D.new()
 	arrow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	base_mat = _material(METAL,"gfx/mapitems",["movearrow_move.dds","movearrow_normals.dds","movearrow_spec.dds"])
-	base_mat.set_shader_parameter("attack_color",_map_texture("gfx/mapitems","movearrow_attack.dds"))
+	base_mat.set_shader_parameter("attack_color",_map_texture("gfx/mapitems/movearrow_attack.dds"))
+	var stock: Dictionary = GameSession.assets.load_eu4_map_ink_effect(GameSession.game_directory)
+	var shaders := {}
+	for key: String in stock.arrows:
+		var declaration: Dictionary = stock.arrows[key]
+		var diffuse := _map_texture(declaration.diffuse)
+		var normal := _map_texture(declaration.normal)
+		var specular := _map_texture(declaration.specular)
+		if diffuse == null or normal == null or specular == null:
+			push_error("原版箭头缺少贴图：" + key)
+			continue
+		var program: String = declaration.program
+		if not shaders.has(program):
+			var shader := Shader.new()
+			shader.code = METAL.code.replace("#ifdef SOURCE_ARROW", "#define SOURCE_ARROW\n#ifdef SOURCE_ARROW") \
+				.replace("// EU4_ARROW_PROGRAM", program)
+			shaders[program] = shader
+		var material := ShaderMaterial.new()
+		material.shader = shaders[program]
+		material.render_priority = 5
+		material.set_shader_parameter("DiffuseTexture", diffuse)
+		material.set_shader_parameter("NormalMap", normal)
+		material.set_shader_parameter("SpecularMap", specular)
+		material.set_shader_parameter("vLightDir", stock.light_direction)
+		_declared_arrows[key] = material
 	arrow.material_override = base_mat
 	add_child(arrow)
+
+
+func _selection_ring(root: String) -> Node3D:
+	var items := GameSession.assets.load_eu4_map_items(root,false)
+	var spec: Dictionary = items.models.get("selection",{})
+	var surfaces := preload("res://scenes/map/model_materials.gd").new(root)
+	var models := preload("res://scenes/map/soldier_assets.gd").new(
+		func(path: String): return GameSession.assets.read_content_bytes(root,path))
+	var stock := models.create_selection(spec,surfaces.for_selection)
+	if stock != null:
+		return stock
+	var fallback := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = Vector2.ONE*8.8985
+	fallback.mesh = plane
+	fallback.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var ring_mat := _material(RING,"gfx/models/Mapitems",["Selection_diffuse.dds","Selection_normals.dds","Selection_Spec.dds"])
+	ring_mat.set_shader_parameter("is_ring",true)
+	ring_mat.render_priority = 6
+	fallback.material_override = ring_mat
+	return fallback
 
 
 func _ground(p: Vector2) -> Vector3:
@@ -60,7 +98,7 @@ func _ground(p: Vector2) -> Vector3:
 
 
 ## 选中环使用兵模驻地位置，路线前沿与行军进度都用地图弧长表示。
-func show_order(anchor: Vector2, path: Ribbon, retreat: bool, attack_legs: PackedByteArray, tail: float, front: float, passed: float, divider: float) -> void:
+func show_order(anchor: Vector2, path: Ribbon, retreat: bool, shattered: bool, attack_legs: PackedByteArray, tail: float, front: float, passed: float, divider: float) -> void:
 	var width := float(view.map_sprite.texture.get_width())
 	position.x = roundf((view.camera.position.x-anchor.x)/width)*width
 	ring.position = _ground(anchor)
@@ -72,11 +110,29 @@ func show_order(anchor: Vector2, path: Ribbon, retreat: bool, attack_legs: Packe
 	if path==null: return
 	# 选中环和路线取同一经线副本。
 	var root := path.point_at(tail)
-	arrow.position.x = roundf((anchor.x-root.x)/width)*width
+	var offset := roundf((anchor.x-root.x)/width)*width
+	var attack := not attack_legs.is_empty() and attack_legs[-1] != 0
+	var key := "retreatShatteredArrow" if shattered else "retreatArrow" if retreat else "attackArrow" if attack else "moveArrow"
+	var stock: ShaderMaterial = _declared_arrows.get(key)
+	if stock != null:
+		arrow.material_override = stock
+		arrow.position.x = 0.
+		var bounds := arrow.mesh.get_aabb()
+		bounds.position.x += offset
+		arrow.custom_aabb = bounds.grow(2.)
+		stock.set_shader_parameter("fOffsetX", offset)
+		stock.set_shader_parameter("vProgress_MoveArmy", Vector4(front, passed, tail, divider))
+		# 攻击的已走路段失去颜色；普通路线跨过下一省分隔线后，该省段转灰。
+		var gray_end := passed if attack else front if divider <= passed else 0.
+		stock.set_shader_parameter("vDesaturationLengths", Vector4(tail, gray_end, 0., 0.))
+		return
+	arrow.material_override = base_mat
+	arrow.custom_aabb = AABB()
+	arrow.position.x = offset
 	if retreat!=_retreat:
 		_retreat = retreat
 		var tex := "movearrow_retreat.dds" if retreat else "movearrow_move.dds"
-		base_mat.set_shader_parameter("metal_color",_map_texture("gfx/mapitems",tex))
+		base_mat.set_shader_parameter("metal_color",_map_texture("gfx/mapitems".path_join(tex)))
 		base_mat.set_shader_parameter("retreat",retreat)
 	base_mat.set_shader_parameter("tail",tail)
 	base_mat.set_shader_parameter("front",front)

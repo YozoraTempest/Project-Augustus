@@ -70,15 +70,15 @@ pub fn palette(bytes: &[u8]) -> Result<Vec<Season>, String> {
     Ok(out)
 }
 
-/// 按原版 mild / normal / severe 三档读取有冬季的省；其余省份积雪强度为零。
-pub fn winter(bytes: &[u8]) -> Result<BTreeMap<u32, u8>, String> {
+/// 读取 climate.txt 的省份名单；强度依次对应 mild / normal / severe 三档。
+pub fn winter(bytes: &[u8], strength: [u8; 3]) -> Result<BTreeMap<u32, u8>, String> {
     let tape = TextTape::from_slice(bytes).map_err(|e| e.to_string())?;
     let mut out = BTreeMap::new();
     for (k, _, v) in tape.windows1252_reader().fields() {
         let intensity = match k.read_str().as_ref() {
-            "mild_winter" => 90,
-            "normal_winter" => 145,
-            "severe_winter" => 255,
+            "mild_winter" => strength[0],
+            "normal_winter" => strength[1],
+            "severe_winter" => strength[2],
             _ => continue,
         };
         for n in v.read_array().map_err(|e| e.to_string())?.values() {

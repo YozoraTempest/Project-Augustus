@@ -7,8 +7,10 @@ const GUI := "interface/countrydiplomacyview.gui"
 const CONFIRM_GUI := "interface/eu3dialog.gui"
 const CONFIRM_SHEET := "DefaultConfirm"
 const SHEET := "DeclareWarDialog"
+const DOCK_REFERENCE := "CallAllyDialog"
 const DIPLOMACY := "countrydiplomacyview"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const GOAL := SHEET + "_wargoalentry"
 const FRIEND := SHEET + "_allyentry"
 const ENEMY := SHEET + "_enemyentry"
@@ -16,15 +18,28 @@ const GOAL_KEYS := {"no_cb": "nocasusbelli", "conquest": "cb_conquest",
 	"reconquest": "cb_core", "coalition": "cb_super_badboy", "insult": "cb_insult"}
 const OMIT := ["colonial_war_button", "colonial_war_text", "chance_string", "incomplete_enemy_forces_info_icon"]
 
+class ConfirmationRuntime extends UiRuntime:
+	var shortcuts: Dictionary
+
+	func _input(event: InputEvent) -> void:
+		if not event is InputEventKey:
+			return
+		var button: BaseButton = shortcuts.get(event.keycode)
+		# 在 GUI 层处理默认接受键之前拦截，让取消按钮保有焦点。
+		if button != null or event.is_action("ui_accept"):
+			get_viewport().set_input_as_handled()
+		if button != null and event.pressed and not event.echo:
+			button.pressed.emit()
+
 var available := false
 var _runtime: UiRuntime
 var _view: UiView
 var _flags: UiFlagCache
 var _directory := ""
 var _document: Dictionary
-var _host_origin := Vector2.ZERO
 var _host_header: TextureRect
 var _host_backing: TextureRect
+var _slot: Control
 var _seam: Layout.ArtHit
 var _confirm_spec: Dictionary
 var _list_insets: Dictionary[String, float] = {}
@@ -37,24 +52,23 @@ var _data := {}
 var _pending := false
 var _epoch := 0
 var _confirmation: Window
-var _confirm_runtime: UiRuntime
+var _confirm_runtime: ConfirmationRuntime
 
 
-func setup(directory: String, host_origin: Vector2, host_header: TextureRect, host_backing: TextureRect) -> void:
+func setup(directory: String, _host_origin := Vector2.ZERO, host_header: TextureRect = null, host_backing: TextureRect = null) -> void:
 	var loaded := GameSession.assets.load_ui_document(directory, GUI)
 	if not loaded.ok or not loaded.document.templates.has_all([SHEET, DIPLOMACY, GOAL, FRIEND, ENEMY]):
 		return
 	_directory = directory
 	_flags = UiFlagCache.new(GameSession.assets)
 	_document = loaded.document
-	_host_origin = host_origin
 	_host_header = host_header
 	_host_backing = host_backing
-	if not _setup_confirmation(directory):
-		return
 	_runtime = UiRuntime.new()
 	add_child(_runtime)
 	_mount_sheet()
+	if available and not _setup_confirmation(directory):
+		_setup_fallback_confirmation()
 	get_viewport().size_changed.connect(_layout_sheet)
 	GameSession.world_committed.connect(func(change: Dictionary) -> void:
 		if visible and not _pending and (change.reset or change.domains != 0 or change.date_changed):
@@ -66,11 +80,8 @@ func _setup_confirmation(directory: String) -> bool:
 	if not loaded.ok or not loaded.document.templates.has(CONFIRM_SHEET):
 		return false
 	var document: Dictionary = loaded.document.duplicate()
-	var frame: Dictionary = document.templates[CONFIRM_SHEET].duplicate(true)
+	var frame: Dictionary = document.templates[CONFIRM_SHEET]
 	_confirm_spec = frame
-	var background := _child(frame, "Background")
-	background.kind = "icon"
-	background.layout.mode.size = frame.layout.mode.size
 	document.roots = [frame]
 	document.templates = {}
 	document.coordinate_space = "baseline_1080"
@@ -84,18 +95,39 @@ func _setup_confirmation(directory: String) -> bool:
 	_confirmation.transparent = true
 	_confirmation.transparent_bg = true
 	add_child(_confirmation)
-	_confirm_runtime = UiRuntime.new()
+	_confirm_runtime = ConfirmationRuntime.new()
 	_confirmation.add_child(_confirm_runtime)
 	_confirm_runtime.open_spec(document, GameSession.ui_font_cache)
 	var view := _confirm_runtime.view
 	_confirm_runtime.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	var description := view.get_control("Description") as RichTextLabel
+	var agree := view.get_control("AgreeButton") as Button
+	var decline := view.get_control("DeclineButton") as Button
+	if description == null or agree == null or decline == null or not view.has_control("Title"):
+		_confirmation.free()
+		_confirmation = null
+		_confirm_runtime = null
+		return false
 	description.scroll_active = true
 	view.bind_button("DeclineButton", _cancel_confirmation)
 	view.bind_button("AgreeButton", _accept_confirmation)
+	_confirm_runtime.shortcuts = StockDialog.button_shortcuts(frame, agree, decline)
 	_confirmation.close_requested.connect(_cancel_confirmation)
-	_confirmation.window_input.connect(_confirmation_key)
 	return true
+
+
+func _setup_fallback_confirmation() -> void:
+	var dialog := ConfirmationDialog.new()
+	dialog.transient = true
+	dialog.exclusive = true
+	dialog.dialog_hide_on_ok = false
+	dialog.title = GameSession.assets.localise_eu4("CONFIRM_DECLARE_WAR_TITLE")
+	dialog.ok_button_text = GameSession.assets.localise_eu4("OK")
+	dialog.cancel_button_text = GameSession.assets.localise_eu4("CANCEL")
+	dialog.confirmed.connect(_accept_confirmation)
+	dialog.canceled.connect(_cancel_confirmation)
+	add_child(dialog)
+	_confirmation = dialog
 
 
 func _mount_sheet() -> void:
@@ -104,8 +136,6 @@ func _mount_sheet() -> void:
 	frame.children = frame.children.filter(func(spec: Dictionary) -> bool: return spec.name not in OMIT)
 	for item: Dictionary in frame.children:
 		match item.name:
-			"LeftShield", "RightShield":
-				Layout.flag_icon(item)
 			"AgreeButton":
 				item.style.text = "CONFIRM"
 		if item.name.ends_with("_value"):
@@ -155,13 +185,17 @@ func _layout_sheet() -> void:
 	_runtime.set_layout_resolution(resolution)
 	var root := _view.get_control(SHEET)
 	var background := _view.get_control("Background") as TextureRect
-	var diplomacy := UiBuilder.resolve_node_for_resolution(_document.templates[DIPLOMACY], resolution)
-	var top := UiBuilder.resolve_node_for_resolution(_child(diplomacy, "domesticpanel_bg_top"), resolution)
-	# 两张底图的金边在不同纹理列。横向共用窗口原点，纵向对齐页眉图顶端。
-	_runtime.position = Layout.shown(diplomacy) - _host_origin - root.position
-	_runtime.position.y += Layout.shown(top).y - background.position.y
-	_layout_seam(root, background)
-	size = _runtime.position + root.position + background.get_rect().end
+	if _host_header != null:
+		if _slot == null:
+			_slot = Control.new()
+			_slot.mouse_filter = MOUSE_FILTER_IGNORE
+			var reference: Dictionary = _document.templates.get(DOCK_REFERENCE, {})
+			var backing := Layout.shown(_child(_document.templates[SHEET], "Background"))
+			Layout.dock_sheet(_slot, _host_header, reference, backing, false)
+			tree_exiting.connect(_slot.queue_free, CONNECT_ONE_SHOT)
+			_runtime.place_template(root, _slot, _runtime)
+		_layout_seam(root, background)
+	size = get_global_transform().affine_inverse() * (background.get_global_transform() * background.size)
 	for side: String in ["allies", "enemies"]:
 		var list := _view.get_control(side) as ScrollContainer
 		var row: Dictionary = _document.templates[FRIEND if side == "allies" else ENEMY]
@@ -174,8 +208,11 @@ func _layout_sheet() -> void:
 
 
 func _layout_seam(panel: Control, art: Layout.ArtHit) -> void:
+	if _host_backing == null or _host_backing.texture == null:
+		_seam.hide()
+		return
 	var to_panel := panel.get_global_transform().affine_inverse()
-	var source := Rect2(to_panel * _host_backing.global_position, _host_backing.size)
+	var source := (to_panel * _host_backing.get_global_transform()) * Rect2(Vector2.ZERO, _host_backing.size)
 	var header_end := to_panel * (_host_header.get_global_transform() * _host_header.size)
 	var start := maxf(header_end.y, source.position.y)
 	var image := art.art_image()
@@ -375,42 +412,47 @@ func _confirm() -> void:
 	_view.set_disabled("AgreeButton", true)
 	if _data.stability_delta != 0 \
 			or _data.war_exhaustion_milli != 0 or _data.ae_milli != 0 or _data.breaks_truce:
-		var view := _confirm_runtime.view
-		view.set_text("Title", _loc("CONFIRM_DECLARE_WAR_TITLE"))
-		view.set_text("Description", _loc("CONFIRM_DECLARE_WAR_DESC_PREPEND")
+		_show_confirmation(_loc("CONFIRM_DECLARE_WAR_DESC_PREPEND")
 			+ _stability_text(_data) + "\n\n" + _exhaustion_text(_data) + "\n" + _expansion_text(_data))
-		view.get_control("Description").mouse_filter = Control.MOUSE_FILTER_STOP
-		var screen := get_viewport_rect().size
-		_confirm_runtime.set_layout_resolution(screen)
-		var panel := view.get_control(CONFIRM_SHEET)
-		var art := view.get_control("Background")
-		var band := view.get_control("message_band")
-		var bounds := Rect2(Vector2.ZERO, panel.size).merge(art.get_rect()).merge(band.get_rect())
-		var factor := minf(AppSettings.gui_scale, minf(screen.x / bounds.size.x, screen.y / bounds.size.y))
-		_confirm_runtime.scale = Vector2.ONE * factor
-		_confirm_runtime.position = -(panel.position + bounds.position) * factor
-		var spec := UiBuilder.resolve_node_for_resolution(_confirm_spec, screen)
-		var start := Layout.anchor_reference(spec, screen) + (panel.position + bounds.position) * factor
-		_confirmation.min_size = Vector2i((bounds.size * factor).ceil())
-		_confirmation.popup(Rect2i(Vector2i(start), _confirmation.min_size))
-		view.get_control("DeclineButton").grab_focus()
 		return
 	_submit()
 
 
-func _confirmation_key(event: InputEvent) -> void:
-	if not event is InputEventKey or not event.pressed or event.echo:
+func _show_confirmation(description: String) -> void:
+	if _confirm_runtime == null:
+		var dialog := _confirmation as ConfirmationDialog
+		var plain := ""
+		for segment: Dictionary in GameSession.assets.compile_rich_text(description):
+			match segment.kind:
+				"plain": plain += segment.text
+				"concept": plain += segment.label
+		dialog.dialog_text = plain
+		dialog.popup_centered()
+		dialog.get_cancel_button().grab_focus()
 		return
-	if event.keycode in [KEY_ESCAPE, KEY_Z]:
-		_confirmation.set_input_as_handled()
-		_cancel_confirmation()
-	elif event.keycode in [KEY_ENTER, KEY_KP_ENTER, KEY_C]:
-		_confirmation.set_input_as_handled()
-		(_confirm_runtime.view.get_control("AgreeButton") as BaseButton).pressed.emit()
+	var view := _confirm_runtime.view
+	view.set_text("Title", _loc("CONFIRM_DECLARE_WAR_TITLE"))
+	view.set_text("Description", description)
+	view.get_control("Description").mouse_filter = Control.MOUSE_FILTER_STOP
+	var screen := get_viewport_rect().size
+	_confirm_runtime.set_layout_resolution(screen)
+	var panel := view.get_control(CONFIRM_SHEET)
+	var bounds := Rect2(Vector2.ZERO, panel.size)
+	for child: Node in panel.get_children():
+		if child is Control and child.visible:
+			bounds = bounds.merge(child.get_rect())
+	var factor := minf(AppSettings.gui_scale, minf(screen.x / bounds.size.x, screen.y / bounds.size.y))
+	_confirm_runtime.scale = Vector2.ONE * factor
+	_confirm_runtime.position = -(panel.position + bounds.position) * factor
+	var spec := UiBuilder.resolve_node_for_resolution(_confirm_spec, screen)
+	var start := Layout.anchor_reference(spec, screen) + (panel.position + bounds.position) * factor
+	_confirmation.min_size = Vector2i((bounds.size * factor).ceil())
+	_confirmation.popup(Rect2i(Vector2i(start), _confirmation.min_size))
+	view.get_control("DeclineButton").grab_focus()
 
 
 func _cancel_confirmation() -> void:
-	if not _confirmation.visible:
+	if not _pending:
 		return
 	_confirmation.hide()
 	_pending = false
@@ -472,7 +514,7 @@ func _clear_list(key: String) -> Container:
 
 func _set_shield(slot: String, tag: String, country_name: String) -> void:
 	var icon := _view.get_control(slot) as TextureRect
-	icon.texture = _flags.get_flag(_directory, tag, str(icon.get_meta("eu4_sprite", "standarddialogshield")))
+	icon.texture = _flags.get_flag(_directory, tag, str(icon.get_meta("eu4_sprite", "")))
 	Layout.fit_intrinsic_art(icon, icon.texture)
 	_tooltip(slot, country_name)
 

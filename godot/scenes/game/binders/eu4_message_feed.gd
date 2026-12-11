@@ -1,12 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+signal opened_changed(opened: bool)
+signal bottom_log_opened_changed(opened: bool)
+
 const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
 const WindowMotion := preload("res://ui/runtime/ui_window_motion.gd")
 const GameCalendar := preload("res://scenes/map/map_season.gd")
+const CountryFilters := preload("res://scenes/game/binders/eu4_message_filters.gd")
+const Delivery := preload("res://scenes/game/binders/eu4_message_delivery.gd")
+const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const SOURCE := "interface/menubar.gui"
 const FILTERS := ["msg_icons_filter_me", "msg_icons_filter_interesting", "msg_icons_filter_other"]
 const FILTER_TOOLTIPS := ["FILTER_ME", "FILTER_INTERESTING", "FILTER_OTHER"]
+const BOTTOM_FILTERS := ["logfilter_me", "logfilter_interesting", "logfilter_other"]
+const BOTTOM_CATEGORIES := {"messagecat_combat": "COMBAT", "messagecat_diplomacy": "DIPLOMACY",
+	"messagecat_government": "GOVERNMENT", "messagecat_trade": "TRADE", "messagecat_events": "EVENTS"}
 const MESSAGE_LIFETIME_DAYS := 90
 const SUBSCRIBE_INTERVAL := 0.25
 
@@ -19,7 +28,13 @@ var _background: TextureRect
 var _container: Control
 var _menubar: Control
 var _list: ScrollContainer
+var _bottom_log: Control
+var _bottom_filters := [true, true, true]
+var _bottom_categories: Dictionary
 var _presets: PopupMenu
+var _country_filters: CountryFilters
+var _delivery: Delivery
+var _popup_blocked: Callable
 var _flags: UiFlagCache
 var _flag_region := Rect2()
 var _tooltip: Tooltip
@@ -36,16 +51,25 @@ var _flash_looping := false
 var _flash_elapsed: Dictionary[int, float] = {}
 
 
-func setup(directory: String, _map: ProvinceMapView) -> void:
-	if _runtime != null:
+func setup(directory: String, _map: ProvinceMapView, popup_blocked := Callable()) -> void:
+	if _delivery != null:
 		return
 	set_process(false)
 	mouse_filter = MOUSE_FILTER_IGNORE
+	_popup_blocked = popup_blocked
+	_delivery = Delivery.new()
+	add_child(_delivery)
+	var timer := Timer.new()
+	timer.wait_time = SUBSCRIBE_INTERVAL
+	timer.timeout.connect(_poll)
+	add_child(timer)
+	timer.start()
 	var loaded := GameSession.assets.load_ui_document(directory, SOURCE)
 	if not loaded.ok or not loaded.document.templates.has_all(["menubar", "message_item"]):
 		return
 	var menubar: Dictionary = loaded.document.templates.menubar.duplicate()
-	menubar.children = menubar.children.filter(func(child: Dictionary) -> bool: return child.name == "message_window_container")
+	menubar.children = menubar.children.filter(func(child: Dictionary) -> bool:
+		return child.name in ["message_window_container", "messagelog_window"])
 	if menubar.children.is_empty():
 		return
 	var document: Dictionary = loaded.document.duplicate()
@@ -63,9 +87,12 @@ func setup(directory: String, _map: ProvinceMapView) -> void:
 	var toggle_background := _view.get_control("ToggleMessageBackground") as TextureRect
 	_container = _view.get_control("message_window_container")
 	_menubar = _view.get_control("menubar")
+	_setup_bottom_log(loaded.document.templates.has("logtext"))
 	if _body == null or _list == null or _background == null or _background.texture == null \
 			or toggle_background == null or toggle_background.texture == null:
-		_runtime.hide()
+		if _container != null:
+			_container.hide()
+		_poll()
 		return
 	_update_dock()
 	_background.mouse_filter = MOUSE_FILTER_STOP
@@ -80,21 +107,107 @@ func setup(directory: String, _map: ProvinceMapView) -> void:
 		filter.tooltip_text = GameSession.assets.localise_eu4(FILTER_TOOLTIPS[index])
 		filter.toggled.connect(_set_filter.bind(index))
 	_view.bind_button("ToggleMessageInterface", _toggle)
-	_setup_presets()
+	_setup_settings()
 	_sync_filters()
 	_sync_toggle()
-	var timer := Timer.new()
-	timer.wait_time = SUBSCRIBE_INTERVAL
-	timer.timeout.connect(_poll)
-	add_child(timer)
-	timer.start()
 	_poll()
 
 
+func has_log() -> bool:
+	return _runtime != null and _runtime.visible and _container != null and _container.visible and _list != null
+
+
 func layout_hud(view_size: Vector2, factor: float) -> void:
-	if _background != null and _runtime.visible:
+	if _runtime != null and _runtime.visible:
 		_runtime.fit_window(view_size, factor)
-		_update_dock()
+		if has_log():
+			_update_dock()
+	if _country_filters != null:
+		_country_filters.fit_window(view_size, factor)
+
+
+func _setup_bottom_log(has_row: bool) -> void:
+	var window := _view.get_control("messagelog_window")
+	if window == null:
+		return
+	var backdrop := _view.get_control_in(window, "log_bg") as TextureRect
+	var list := _view.get_control_in(window, "messagelog") as ScrollContainer
+	WindowMotion.set_immediate(window, false)
+	if not has_row or list == null or backdrop == null or backdrop.texture == null:
+		return
+	_bottom_log = window
+	backdrop.mouse_filter = MOUSE_FILTER_STOP
+	var row := _runtime.top_level_template("logtext")
+	row.custom_minimum_size.y = row.size.y
+	var line := _view.get_control_in(row, "messagelogbutton") as Button
+	var spec := Layout.child(_runtime._template_specs.logtext, "messagelogbutton")
+	match str(spec.style.text_align):
+		"left": line.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		"right": line.alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	line.mouse_filter = MOUSE_FILTER_PASS
+	line.focus_mode = FOCUS_NONE
+	for index in BOTTOM_FILTERS.size():
+		var name: String = BOTTOM_FILTERS[index]
+		var filter := _view.get_control_in(window, name) as BaseButton
+		if filter == null:
+			continue
+		filter.tooltip_text = _loc(FILTER_TOOLTIPS[index])
+		_bind_bottom_filter(filter, func(on: bool) -> void: _bottom_filters[index] = on)
+	for name: String in BOTTOM_CATEGORIES:
+		var filter := _view.get_control_in(window, name) as BaseButton
+		if filter == null:
+			continue
+		_bottom_categories[name] = true
+		filter.tooltip_text = _loc(BOTTOM_CATEGORIES[name])
+		_bind_bottom_filter(filter, func(on: bool) -> void: _bottom_categories[name] = on)
+
+
+func _bind_bottom_filter(button: BaseButton, apply: Callable) -> void:
+	var name: String = button.get_meta("eu4_name")
+	button.set_pressed_no_signal(true)
+	if int(button.get_meta("eu4_sprite_frames", 1)) > 1:
+		_view.set_sprite_frame(name, 2)
+	button.toggled.connect(func(on: bool) -> void:
+		apply.call(on)
+		if int(button.get_meta("eu4_sprite_frames", 1)) > 1:
+			_view.set_sprite_frame(name, 2 if on else 1)
+		_refresh_bottom_log())
+
+
+func toggle_bottom_log() -> void:
+	if _bottom_log == null:
+		return
+	var opened := not UiRuntime.is_window_shown(_bottom_log)
+	if opened:
+		_refresh_bottom_log()
+	UiRuntime.set_window_shown(_bottom_log, opened)
+	bottom_log_opened_changed.emit(opened)
+
+
+func _refresh_bottom_log() -> void:
+	var entries: Array[Dictionary] = []
+	for message: Dictionary in _messages:
+		var bucket := _country_filters.bucket(message) if _country_filters != null else int(message.bucket)
+		if not _bottom_filters[bucket]:
+			continue
+		var content := _message_content(message)
+		var category := "messagecat_combat" if content.sprite == "GFX_msg_combat" else "messagecat_diplomacy"
+		if _bottom_categories.get(category, true):
+			entries.append({"seq": message.seq, "date": message.date, "detail": content.detail})
+	_view.bind_keyed_list("messagelog", "logtext", entries, "seq", _bind_log_entry, _bottom_log)
+
+
+func _bind_log_entry(row: Control, entry: Dictionary) -> void:
+	var line := _view.get_control_in(row, "messagelogbutton") as Button
+	var raw := "%s  %s" % [entry.date, entry.detail]
+	var plain := ""
+	for segment: Dictionary in GameSession.assets.compile_rich_text(raw):
+		if segment.kind == "plain":
+			plain += segment.text
+		elif segment.kind == "concept":
+			plain += segment.label
+	line.text = plain
+	line.tooltip_text = plain
 
 
 func _update_dock() -> void:
@@ -132,6 +245,8 @@ func _prepare_template() -> void:
 func _poll() -> void:
 	var delta: Dictionary = GameSession.session.poll_country_messages(_epoch, _cursor)
 	_update_messages(delta, str(GameSession.get_clock_state().get("date", "")))
+	if not _popup_blocked.is_valid() or not _popup_blocked.call():
+		_delivery.present_next()
 
 
 func _update_messages(delta: Dictionary, today: String) -> void:
@@ -140,16 +255,27 @@ func _update_messages(delta: Dictionary, today: String) -> void:
 	if reset:
 		_messages.clear()
 		_flash_elapsed.clear()
+		_delivery.clear()
+	var pause := false
 	if not delta.is_empty():
 		_epoch = delta.epoch
 		_cursor = delta.cursor
 		for message: Dictionary in delta.messages:
+			var routes := Delivery.routes(message.event.type)
+			if not reset and routes & (Delivery.POPUP | Delivery.PAUSE_POPUP):
+				var content := _message_content(message)
+				_delivery.enqueue(content.title, "%s\n%s" % [message.date, content.detail])
+				pause = pause or bool(routes & Delivery.PAUSE_POPUP)
+			if (not has_log() and _bottom_log == null) or not routes & Delivery.LOG:
+				continue
 			var entry := message.duplicate()
 			entry.retire_day = _game_day(message.date) + MESSAGE_LIFETIME_DAYS
 			_messages.push_front(entry)
 			changed = true
 			if not reset and _flash_fps > 0.0:
 				_flash_elapsed[int(message.seq)] = 0.0
+	if pause:
+		GameSession.session.set_game_paused(true)
 	if not today.is_empty():
 		var day := _game_day(today)
 		if day != _day or changed:
@@ -160,8 +286,10 @@ func _update_messages(delta: Dictionary, today: String) -> void:
 					_flash_elapsed.erase(int(message.seq))
 					_messages.remove_at(index)
 					changed = true
-	if changed and UiRuntime.is_window_shown(_body):
+	if changed and has_log() and UiRuntime.is_window_shown(_body):
 		_refresh_rows()
+	if changed and UiRuntime.is_window_shown(_bottom_log):
+		_refresh_bottom_log()
 
 
 static func _game_day(date: String) -> int:
@@ -199,7 +327,8 @@ func _paint_flashes(delta: float) -> void:
 
 func _refresh_rows() -> void:
 	var visible_messages := _messages.filter(func(message: Dictionary) -> bool:
-		return _enabled[message.bucket]
+		var bucket := _country_filters.bucket(message) if _country_filters != null else int(message.bucket)
+		return _enabled[bucket]
 	)
 	_view.bind_keyed_list("message_list", "message_item", visible_messages, "seq", _bind_message)
 	_paint_flashes(0.0)
@@ -208,8 +337,14 @@ func _refresh_rows() -> void:
 func _set_filter(on: bool, index: int) -> void:
 	_enabled[index] = on
 	_sync_filters()
+	_refresh_filter_results()
+
+
+func _refresh_filter_results() -> void:
 	_refresh_rows()
 	_list.scroll_vertical = 0
+	if UiRuntime.is_window_shown(_bottom_log):
+		_refresh_bottom_log()
 
 
 func _sync_filters() -> void:
@@ -219,7 +354,23 @@ func _sync_filters() -> void:
 		_view.set_sprite_frame(FILTERS[index], 2 if _enabled[index] else 1)
 
 
-func _setup_presets() -> void:
+func _setup_settings() -> void:
+	var settings := _view.get_control("menubar_msg_settings") as Button
+	if settings == null:
+		return
+	_country_filters = CountryFilters.new()
+	add_child(_country_filters)
+	if _country_filters.setup(_directory, _flags):
+		settings.tooltip_text = GameSession.assets.localise_eu4("MSG_FILTER_TOOLTIP_HEADER")
+		settings.pressed.connect(_country_filters.toggle)
+		_country_filters.selection_changed.connect(_refresh_filter_results)
+		return
+	_country_filters.free()
+	_country_filters = null
+	_setup_presets(settings)
+
+
+func _setup_presets(settings: Button) -> void:
 	_presets = PopupMenu.new()
 	add_child(_presets)
 	_presets.add_item(_loc("MENU_MESSAGES_ALL"))
@@ -229,10 +380,8 @@ func _setup_presets() -> void:
 	_presets.id_pressed.connect(func(id: int) -> void:
 		_enabled = [true, id <= 1, id == 0]
 		_sync_filters()
-		_refresh_rows()
-		_list.scroll_vertical = 0
+		_refresh_filter_results()
 	)
-	var settings := _view.get_control("menubar_msg_settings") as Button
 	settings.tooltip_text = _loc("MENU_BAR_MESSAGE_SETTINGS")
 	settings.pressed.connect(func() -> void:
 		var origin := Vector2i(settings.get_screen_transform().origin)
@@ -246,10 +395,25 @@ func _toggle() -> void:
 	var opened := not UiRuntime.is_window_shown(_body)
 	UiRuntime.set_window_shown(_body, opened)
 	_sync_toggle()
+	opened_changed.emit(opened)
 	if opened:
 		_refresh_rows()
 	else:
+		close_filters()
 		set_process(false)
+
+
+func is_open() -> bool:
+	return UiRuntime.is_window_shown(_body)
+
+
+func close_filters() -> void:
+	if _country_filters != null:
+		_country_filters.close()
+
+
+func close_filters_from_event(event: InputEvent) -> bool:
+	return _country_filters != null and _country_filters.close_from_event(event)
 
 
 func _sync_toggle() -> void:
@@ -268,6 +432,28 @@ func _bind_message(row: Control, message: Dictionary) -> void:
 	var flash := _view.get_control_in(row, "new_flash")
 	if flash != null:
 		flash.hide()
+	var content := _message_content(message)
+	_view.set_text_in_any(row, ["title"], content.title)
+	var icon := _view.get_control_in(row, "icon") as TextureRect
+	icon.texture = GameSession.ui_font_cache.texture_for(content.sprite)
+	for pair in [["flag", message.actor], ["other_flag", message.target]]:
+		var flag := _view.get_control_in(row, pair[0]) as RichTextLabel
+		flag.clear()
+		if not pair[1].is_empty():
+			var texture := _flags.get_flag(_directory, pair[1], "GFX_flag_smallest")
+			if texture != null:
+				# 同一旗框的透明留边与国家无关；消息行的坐标对齐实际旗面。
+				if not _flag_region.has_area():
+					_flag_region = Rect2(texture.get_image().get_used_rect())
+				var art := AtlasTexture.new()
+				art.atlas = texture
+				art.region = _flag_region
+				art.filter_clip = true
+				flag.add_image(art)
+	_tooltip.bind_tip(row, "%s · %s\n%s" % [message.date, content.title, content.detail])
+
+
+func _message_content(message: Dictionary) -> Dictionary:
 	var event: Dictionary = message.event
 	var title := ""
 	var detail := ""
@@ -355,21 +541,8 @@ func _bind_message(row: Control, message: Dictionary) -> void:
 					"march":
 						title = _loc("MARCH")
 						detail = _loc("X_IS_SUBJECT_OF_Y").replace("$COUNTRY|Y$", "§Y%s§!" % target).replace("$OVERLORD|Y$", "§Y%s§!" % actor)
-	_view.set_text_in_any(row, ["title"], title)
-	var icon := _view.get_control_in(row, "icon") as TextureRect
-	icon.texture = GameSession.ui_font_cache.texture_for(sprite)
-	for pair in [["flag", message.actor], ["other_flag", message.target]]:
-		var flag := _view.get_control_in(row, pair[0]) as RichTextLabel
-		flag.clear()
-		if not pair[1].is_empty():
-			var texture := _flags.get_flag(_directory, pair[1], "GFX_flag_smallest")
-			if texture != null:
-				# 同一旗框的透明留边与国家无关；消息行的坐标对齐实际旗面。
-				if not _flag_region.has_area():
-					_flag_region = Rect2(texture.get_image().get_used_rect())
-				var art := AtlasTexture.new()
-				art.atlas = texture
-				art.region = _flag_region
-				art.filter_clip = true
-				flag.add_image(art)
-	_tooltip.bind_tip(row, "%s · %s\n%s" % [message.date, title, detail])
+	if title.is_empty() and Delivery.TYPES.has(event.type):
+		title = Delivery.label_for(Delivery.TYPES[event.type])
+	if detail.is_empty():
+		detail = actor if target.is_empty() else "%s → %s" % [actor, target]
+	return {"title": title, "detail": detail, "sprite": sprite}

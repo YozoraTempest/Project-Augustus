@@ -9,8 +9,8 @@ use jomini::TextTape;
 use crate::Error;
 
 use super::model::{
-    ContentSource, GuiDocument, GuiNode, GuiNodeKind, UiField, UiOrientation, UiScalar, UiValue,
-    UiVec2,
+    ContentSource, GuiDocument, GuiNode, GuiNodeKind, UiField, UiOperator, UiOrientation, UiScalar,
+    UiValue, UiVec2,
 };
 use super::value::{self, Context};
 
@@ -36,7 +36,7 @@ fn absorb_root(field: UiField, source: &ContentSource, document: &mut GuiDocumen
         document.properties.push(field);
         return;
     };
-    if is_widget_key(&field.key) {
+    if is_widget_object(&field) {
         let UiValue::Object(fields) = field.value else {
             return;
         };
@@ -45,9 +45,14 @@ fn absorb_root(field: UiField, source: &ContentSource, document: &mut GuiDocumen
             .push(normalize_widget(&field.key, fields, source));
         return;
     }
-    let (children, rest) = split_widgets(fields.clone(), source);
     // `guiTypes` 以及任何包着控件的顶层对象都展开，避免只认识一层包装名。
-    if field.key == "guiTypes" || !children.is_empty() {
+    if field.operator == UiOperator::Equal
+        && (field.key.eq_ignore_ascii_case("guiTypes") || fields.iter().any(is_widget_object))
+    {
+        let UiValue::Object(fields) = field.value else {
+            return;
+        };
+        let (children, rest) = split_widgets(fields, source);
         document.roots.extend(children);
         document.properties.extend(rest);
         return;
@@ -108,7 +113,6 @@ fn normalize_widget(type_key: &str, fields: Vec<UiField>, source: &ContentSource
         children: Vec::new(),
         source: source.clone(),
     };
-    let mut effective_font = None;
     for field in fields {
         if is_widget_object(&field) {
             let UiValue::Object(body) = field.value else {
@@ -118,21 +122,25 @@ fn normalize_widget(type_key: &str, fields: Vec<UiField>, source: &ContentSource
                 .push(normalize_widget(&field.key, body, source));
             continue;
         }
-        if field.key.eq_ignore_ascii_case("font") {
-            // 原版按文件顺序设置字体；先写的声明仍留在扩展字段里。
-            if let Some(font) = value::scalar_text(&field.value) {
-                node.font = Some(font);
-                effective_font = Some(node.properties.len());
-            }
-            node.properties.push(field);
-        } else if !apply_known(&mut node, &field) {
+        if overrides_earlier(&node.kind, &field) || !apply_known(&mut node, &field) {
             node.properties.push(field);
         }
     }
-    if let Some(index) = effective_font {
-        node.properties.remove(index);
-    }
+    // 原版会在后文改写这些布局和样式字段，早先的声明按原顺序保留。
+    let mut properties = std::mem::take(&mut node.properties);
+    properties.reverse();
+    properties
+        .retain(|field| !overrides_earlier(&node.kind, field) || !apply_known(&mut node, field));
+    properties.reverse();
+    node.properties = properties;
     node
+}
+
+fn overrides_earlier(kind: &GuiNodeKind, field: &UiField) -> bool {
+    (kind == &GuiNodeKind::Button && field.key.eq_ignore_ascii_case("orientation"))
+        || ["font", "format", "spritetype", "text", "maxwidth"]
+            .iter()
+            .any(|key| field.key.eq_ignore_ascii_case(key))
 }
 
 /// 以 `Type` 结尾的对象是控件。`spriteType` 在 `.gui` 里是精灵名，不是子控件。
@@ -146,10 +154,15 @@ fn is_widget_key(key: &str) -> bool {
 }
 
 fn is_widget_object(field: &UiField) -> bool {
-    is_widget_key(&field.key) && matches!(field.value, UiValue::Object(_))
+    field.operator == UiOperator::Equal
+        && is_widget_key(&field.key)
+        && matches!(field.value, UiValue::Object(_))
 }
 
 fn apply_known(node: &mut GuiNode, field: &UiField) -> bool {
+    if field.operator != UiOperator::Equal {
+        return false;
+    }
     // 关键字表按小写查找，`fullScreen` 和 `fullscreen` 是同一个 token。
     match field.key.to_ascii_lowercase().as_str() {
         "name" => take_text(&mut node.name, &field.value),
@@ -172,6 +185,7 @@ fn apply_known(node: &mut GuiNode, field: &UiField) -> bool {
         "spritetype" => take_text(&mut node.sprite, &field.value),
         "quadtexturesprite" => take_text(&mut node.quad_texture_sprite, &field.value),
         "text" => take_text(&mut node.text, &field.value),
+        "font" => take_text(&mut node.font, &field.value),
         "buttontext" => take_text(&mut node.button_text, &field.value),
         "buttonfont" => take_text(&mut node.button_font, &field.value),
         "maxwidth" => take_scalar(&mut node.max_width, &field.value),
@@ -187,8 +201,12 @@ fn apply_known(node: &mut GuiNode, field: &UiField) -> bool {
         "shortcut" => take_text(&mut node.shortcut, &field.value),
         "scale" => take_scalar(&mut node.scale, &field.value),
         "slotsize" => put_vec2(&mut node.slot_size, &field.value),
-        "maxslotshorizontal" => take_scalar(&mut node.max_slots_horizontal, &field.value),
-        "maxslotsvertical" => take_scalar(&mut node.max_slots_vertical, &field.value),
+        "max_slots_horizontal" | "maxslotshorizontal" => {
+            take_scalar(&mut node.max_slots_horizontal, &field.value)
+        }
+        "max_slots_vertical" | "maxslotsvertical" => {
+            take_scalar(&mut node.max_slots_vertical, &field.value)
+        }
         "spacing" => take_scalar(&mut node.spacing, &field.value),
         _ => false,
     }
@@ -224,7 +242,12 @@ fn take_flag(slot: &mut Option<bool>, value: &UiValue, empty_string_is_false: bo
     if slot.is_some() {
         return false;
     }
-    match value::parse_flag(value, empty_string_is_false) {
+    let flag = match value {
+        UiValue::Atom(text) if text.eq_ignore_ascii_case("yes") => Some(true),
+        UiValue::Atom(text) if text.eq_ignore_ascii_case("no") => Some(false),
+        _ => value::parse_flag(value, empty_string_is_false),
+    };
+    match flag {
         Some(flag) => {
             *slot = Some(flag);
             true
@@ -245,7 +268,7 @@ fn take_orientation(slot: &mut Option<UiOrientation>, value: &UiValue) -> bool {
 }
 
 fn put_vec2(slot: &mut Option<UiVec2>, value: &UiValue) -> bool {
-    match vec2_from(value) {
+    match parse_vec2(value) {
         Some(parsed) => {
             *slot = Some(parsed);
             true
@@ -261,10 +284,6 @@ fn take_vec2(slot: &mut Option<UiVec2>, value: &UiValue) -> bool {
     put_vec2(slot, value)
 }
 
-fn vec2_from(value: &UiValue) -> Option<UiVec2> {
-    parse_vec2(value)
-}
-
 pub(super) fn parse_vec2(value: &UiValue) -> Option<UiVec2> {
     let UiValue::Object(fields) = value else {
         return None;
@@ -273,11 +292,23 @@ pub(super) fn parse_vec2(value: &UiValue) -> Option<UiVec2> {
     let mut y = None;
     let mut properties = Vec::new();
     for field in fields {
-        match field.key.to_ascii_lowercase().as_str() {
-            "x" | "width" if x.is_none() => x = UiScalar::from_value(&field.value),
-            "y" | "height" if y.is_none() => y = UiScalar::from_value(&field.value),
-            _ => properties.push(field.clone()),
+        if field.operator == UiOperator::Equal {
+            let target = match field.key.to_ascii_lowercase().as_str() {
+                "x" | "width" => &mut x,
+                "y" | "height" => &mut y,
+                _ => {
+                    properties.push(field.clone());
+                    continue;
+                }
+            };
+            if target.is_none()
+                && let Some(axis) = UiScalar::from_value(&field.value)
+            {
+                *target = Some(axis);
+                continue;
+            }
         }
+        properties.push(field.clone());
     }
     Some(UiVec2 {
         x: x?,

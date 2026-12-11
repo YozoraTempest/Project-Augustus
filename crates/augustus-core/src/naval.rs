@@ -122,6 +122,63 @@ pub(crate) struct NavalState {
     // Absent entries are full pools, including when opening old v4 saves.
     pub sailors: BTreeMap<String, u32>,
     pub last_id: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub battles: Vec<NavalBattle>,
+    #[serde(default, skip_serializing_if = "std::collections::VecDeque::is_empty")]
+    pub battle_reports: std::collections::VecDeque<NavalBattleReport>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct NavalBattleSide {
+    pub countries: BTreeSet<String>,
+    pub ships: BTreeMap<u32, ShipKind>,
+    pub sunk: BTreeSet<u32>,
+}
+
+impl NavalBattleSide {
+    fn totals(&self, ships: impl Iterator<Item = ShipKind>) -> [u32; 4] {
+        let mut counts = [0; 4];
+        for ship in ships {
+            let index = ShipKind::ALL.iter().position(|kind| *kind == ship).unwrap();
+            counts[index] += 1;
+        }
+        counts
+    }
+
+    pub fn report(&self) -> NavalBattleTotals {
+        NavalBattleTotals {
+            countries: self.countries.iter().cloned().collect(),
+            entered: self.totals(self.ships.values().copied()),
+            sunk: self.totals(self.sunk.iter().map(|id| self.ships[id])),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NavalBattle {
+    pub war: u32,
+    pub sea: u32,
+    pub started: crate::GameDate,
+    pub sides: [NavalBattleSide; 2],
+}
+
+/// 舰队交战后交给海战报告的真实参战及击沉数据。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NavalBattleReport {
+    pub seq: u64,
+    pub sea: u32,
+    pub ended: crate::GameDate,
+    pub winner: Option<usize>,
+    pub sides: [NavalBattleTotals; 2],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NavalBattleTotals {
+    pub countries: Vec<String>,
+    /// 按 `ShipKind::ALL` 排列的累计参战船数。
+    pub entered: [u32; 4],
+    /// 按 `ShipKind::ALL` 排列的实际击沉船数。
+    pub sunk: [u32; 4],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -2,6 +2,8 @@
 class_name UiFontCache
 extends RefCounted
 
+const TEXT_FX := preload("res://ui/runtime/ui_text_fx.gd")
+
 var backend: AugustusAssetBridge
 var _fonts: Dictionary = {}
 var _textures: Dictionary = {}
@@ -11,6 +13,7 @@ var _frame_styles: Dictionary = {}
 var _directory := ""
 var _tip_directory := ""
 var _tip_layout: Dictionary
+var _text_fx: TEXT_FX
 
 func _init(asset_backend: AugustusAssetBridge = null) -> void:
 	backend = asset_backend
@@ -28,6 +31,7 @@ func use_directory(directory: String) -> void:
 	_inline_icons.clear()
 	_tip_directory = ""
 	_tip_layout.clear()
+	_text_fx = null
 
 ## 大厅、对局和原生弹窗共用 core.gui 的提示框与 frontend.gui 的光标偏移。
 func tooltip_layout(directory: String) -> Dictionary:
@@ -42,7 +46,7 @@ func tooltip_layout(directory: String) -> Dictionary:
 		for spec: Dictionary in core.document.roots:
 			if spec.name != "ToolTip":
 				continue
-			_tip_layout.font = font_for(spec.style.font)
+			_tip_layout.font = font_for(spec.style.font, true)
 			_tip_layout.width = spec.layout.mode.max_size.x
 			for field: Dictionary in spec.extensions:
 				match str(field.key).to_lower():
@@ -115,11 +119,12 @@ func texture_for(sprite_name: String) -> Texture2D:
 	var info: Dictionary = backend.resolve_eu4_sprite(sprite_name)
 	return texture_from_path(str(info.get("absolute_path", "")))
 
-func font_for(font_name: String) -> Font:
+func font_for(font_name: String, paint_text := false) -> Font:
 	if font_name.is_empty() or backend == null:
 		return null
-	if _fonts.has(font_name):
-		return _fonts[font_name]
+	var key := [font_name, paint_text]
+	if _fonts.has(key):
+		return _fonts[key]
 	var sprite_info: Dictionary = backend.resolve_eu4_sprite(font_name)
 	var font_path := str(sprite_info.get("absolute_path", ""))
 	if font_path.is_empty():
@@ -140,7 +145,14 @@ func font_for(font_name: String) -> Font:
 	var face := maxi(absi(int(data.get("size", 17))), 1)
 	font.fixed_size = face
 	var cache_size := Vector2i(face, 0)
-	font.set_texture_image(0, cache_size, 0, texture.get_image())
+	var image := texture.get_image()
+	if paint_text:
+		if _text_fx == null:
+			_text_fx = TEXT_FX.new(backend, _directory)
+		if not _text_fx.source.is_empty():
+			image = TEXT_FX.mark_atlas(image, sprite_info.get("text_border", Color.TRANSPARENT))
+			font.set_meta("eu4_text_material", _text_fx.material_for())
+	font.set_texture_image(0, cache_size, 0, image)
 	var baseline := maxi(int(data.get("base", data.get("line_height", face))), 0)
 	var line_height := maxi(int(data.get("line_height", face)), 1)
 	font.set_cache_ascent(0, face, float(baseline))
@@ -156,5 +168,5 @@ func font_for(font_name: String) -> Font:
 	font.set_meta("eu4_text_colors", sprite_info.get("text_colors", {}))
 	font.set_meta("eu4_face", face)
 	font.set_meta("eu4_line_height", line_height)
-	_fonts[font_name] = font
+	_fonts[key] = font
 	return font

@@ -11,8 +11,9 @@ use crate::session::AugustusSession;
 
 use augustus_eu4::interface::{
     GfxCatalog, GuiDocument, InterfaceColors, InterfaceSource, LocalisationCatalog, MessageType,
-    RichSegment, SpriteSize, compile_eu4_rich_text, document_json, lower_gui_document,
-    resolve_texture_path, window_json,
+    RichSegment, SpriteSize, compile_eu4_rich_text, document_json,
+    fx::{FxLoadError, FxSource},
+    lower_gui_document, resolve_texture_path, window_json,
 };
 use godot::{
     classes::{Image, ImageTexture},
@@ -34,10 +35,274 @@ impl AugustusAssetBridge {
         self.session = Some(session);
     }
 
+    /// 返回安装目录中普通界面文字的原版 Text 入口。
+    #[func]
+    fn load_eu4_text_effect(&self, root: GString) -> GString {
+        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        match FxSource::load(&stack, "text.lua") {
+            Ok(source) => source
+                .ui_text_program()
+                .unwrap_or_else(|| {
+                    godot_warn!("无法转译原版文字入口 text:Text");
+                    String::new()
+                })
+                .as_str()
+                .into(),
+            Err(FxLoadError::Missing(_)) => GString::new(),
+            Err(error) => {
+                godot_warn!("{error}");
+                GString::new()
+            }
+        }
+    }
+
+    /// 返回地图箭头模板与地名字形入口的已转译代码，及箭头光照使用的原版方向。
+    #[func]
+    fn load_eu4_map_ink_effect(&self, root: GString) -> VarDictionary {
+        use augustus_eu4::{interface::fx::load_map_arrows, map::graphics::GraphicsDefines};
+        const MAP_NAME: &str = "gfx/FX/mapname.lua";
+        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let mut arrows = VarDictionary::new();
+        match load_map_arrows(&stack) {
+            Ok(declared) => {
+                for arrow in declared {
+                    arrows.set(arrow.name.as_str(), &godot::builtin::vdict! {
+                        "diffuse" => arrow.diffuse.as_str(), "normal" => arrow.normal.as_str(),
+                        "specular" => arrow.specular.as_str(), "program" => arrow.program.as_str(),
+                    });
+                }
+            }
+            Err(error) => godot_error!("地图箭头效果：{error}"),
+        }
+        let map_name = match FxSource::load(&stack, MAP_NAME) {
+            Ok(source) => source.map_name_program().unwrap_or_else(|| {
+                godot_error!("{MAP_NAME} 的 mapname 缺少顶点、片元或迷雾函数");
+                String::new()
+            }),
+            Err(FxLoadError::Missing(path)) if path == Path::new("gfx/FX/mapname.shader") => {
+                String::new()
+            }
+            Err(error) => {
+                godot_error!("地图地名效果：{error}");
+                String::new()
+            }
+        };
+        let [x, z, y] = GraphicsDefines::read(&stack).water_light_direction;
+        godot::builtin::vdict! {
+            "arrows" => &arrows, "map_name" => map_name.as_str(),
+            "light_direction" => Vector3::new(x, y, -z).normalized(),
+        }
+    }
+
+    /// 返回原版地图模型实际使用的效果、渲染状态和入射方向。
+    #[func]
+    fn load_eu4_model_effects(&self, root: GString) -> VarDictionary {
+        use augustus_eu4::map::graphics::GraphicsDefines;
+        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let mut effects = VarDictionary::new();
+        match FxSource::load(&stack, "pdxmesh.shader") {
+            Ok(source) => {
+                for tag in [
+                    "PdxMeshStandard",
+                    "PdxMeshStandardSkinned",
+                    "PdxMeshAdvanced",
+                    "PdxMeshAdvancedSkinned",
+                    "PdxMeshSnow",
+                    "PdxMeshSnowSkinned",
+                    "PdxMeshTextureAtlas",
+                    "PdxMeshTextureAtlasSkinned",
+                    "PdxMeshColor",
+                    "PdxMeshColorSkinned",
+                    "PdxMeshAlphaBlend",
+                    "PdxMeshAlphaBlendSkinned",
+                    "PdxMeshAlphaBlendNoZWriteSkinned",
+                    "PdxMeshStandard_NoFoW_NoTI",
+                    "PdxMeshStandard_NoFoW_NoTISkinned",
+                ] {
+                    if let Some(program) = source.model_effect(tag) {
+                        effects.set(tag, &godot::builtin::vdict! {
+                            "code" => program.code.as_str(), "skinned" => program.skinned,
+                            "blend" => program.blend, "no_depth_write" => program.no_depth_write,
+                            "shadow_alpha" => program.shadow_alpha,
+                        });
+                    }
+                }
+            }
+            Err(FxLoadError::Missing(_)) => (),
+            Err(error) => godot_warn!("{error}"),
+        }
+        match FxSource::load(&stack, "tree.shader") {
+            Ok(source) => {
+                if let Some(program) = source.tree_effect() {
+                    effects.set("tree", program.as_str());
+                } else {
+                    godot_warn!("无法转译原版树冠效果");
+                }
+            }
+            Err(FxLoadError::Missing(_)) => (),
+            Err(error) => godot_warn!("{error}"),
+        }
+        let [x, z, y] = GraphicsDefines::read(&stack).water_light_direction;
+        effects.set("light_direction", Vector3::new(x, y, z).normalized());
+        effects
+    }
+
+    /// 返回框架摆位及陆军选中环、框架实体的原版模型声明。
+    #[func]
+    fn load_eu4_map_items(&self, root: GString, with_frames: bool) -> VarDictionary {
+        use augustus_eu4::map::items;
+        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let mut models = VarDictionary::new();
+        for (name, model) in items::models(&stack) {
+            models.set(
+                name.as_str(),
+                &godot::builtin::vdict! {
+                    "mesh" => model.mesh.as_str(), "scale" => model.scale,
+                    "idle" => model.idle.as_deref().unwrap_or_default(),
+                },
+            );
+        }
+        let mut frames = Array::<VarDictionary>::new();
+        if with_frames {
+            for frame in items::frames(&stack) {
+                let [x, y, z] = frame.position;
+                let [rx, ry, rz] = frame.rotation;
+                frames.push(&godot::builtin::vdict! {
+                    "entity" => frame.entity.as_str(), "scale" => frame.scale,
+                    "position" => Vector3::new(x, y, z),
+                    "rotation" => Vector3::new(rx, ry, rz),
+                });
+            }
+        }
+        godot::builtin::vdict! {"models" => &models, "frames" => &frames}
+    }
+
     #[func]
     fn load_eu4_ui_document(&mut self, root: GString, relative: GString) -> VarDictionary {
         let root = root.to_string();
         load_document(&mut self.ui_sessions, &root, &relative.to_string())
+    }
+
+    /// Load the named pass bodies, including their installed FX dependencies.
+    #[func]
+    fn load_eu4_map_post_effects(&self, root: GString) -> VarDictionary {
+        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let mut output = VarDictionary::new();
+        for (file, passes) in [
+            ("downsample.lua", &[("downsample", &["MainScene"][..])][..]),
+            ("bloom.lua", &[("bloom", &["Specular"][..])][..]),
+            (
+                "restorescene.lua",
+                &[
+                    ("Restore", &["MainScene"][..]),
+                    ("RestoreBloom", &["MainScene", "RestoreBloom"][..]),
+                ][..],
+            ),
+            (
+                "shadowblur.lua",
+                &[
+                    ("ShadowBlurHorizontal", &["BlurSample"][..]),
+                    ("ShadowBlurVertical", &["BlurSample"][..]),
+                ][..],
+            ),
+        ] {
+            match FxSource::load(&stack, file) {
+                Ok(source) => {
+                    for (entry, samplers) in passes {
+                        if let Some(code) = source.map_post_shader(entry, samplers) {
+                            output.set(*entry, code.as_str());
+                        } else {
+                            godot_warn!("无法转译原版后处理入口 {file}:{entry}");
+                        }
+                    }
+                }
+                Err(FxLoadError::Missing(_)) => (),
+                Err(error) => godot_warn!("{error}"),
+            }
+        }
+        if let Ok(source) = FxSource::load(&stack, "pdxmap.shader")
+            && let Some(receiver) = source.map_shadow_receiver()
+        {
+            output.set("shadow_receiver", receiver.as_str());
+        }
+        if let Ok(defines) = stack.read("common/defines.lua") {
+            let source = String::from_utf8_lossy(&defines.bytes);
+            let cutoff = source.lines().find_map(|line| {
+                let (key, value) = line.split("--").next()?.split_once('=')?;
+                (key.trim() == "DRAW_SHADOWS_CUTOFF")
+                    .then(|| {
+                        value
+                            .trim()
+                            .trim_end_matches(',')
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                    })
+                    .flatten()
+            });
+            if let Some(cutoff) = cutoff {
+                output.set("shadow_cutoff", cutoff);
+            }
+        }
+        output
+    }
+
+    /// 从安装目录读取地图扩展 pass，按 Order 和源路径返回可用着色器。
+    #[func]
+    fn load_eu4_custom_map_post_effects(&self, root: GString) -> Array<VarDictionary> {
+        use augustus_eu4::interface::fx::{FxTarget, discover_effects};
+
+        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let mut output = Array::<VarDictionary>::new();
+        let plugins = match discover_effects(&stack, FxTarget::MapPost) {
+            Ok(plugins) => plugins,
+            Err(error) => {
+                godot_warn!("地图后处理扩展：{error}");
+                return output;
+            }
+        };
+        let mut plugins: Vec<_> = plugins
+            .into_iter()
+            .filter_map(|plugin| match plugin {
+                Ok(plugin) => Some(plugin),
+                Err(error) => {
+                    godot_warn!("地图后处理扩展：{error}");
+                    None
+                }
+            })
+            .collect();
+        plugins.sort_unstable_by(|a, b| {
+            a.binding
+                .order
+                .cmp(&b.binding.order)
+                .then_with(|| a.source.path.cmp(&b.source.path))
+        });
+        for plugin in plugins {
+            let source_path = plugin.source.path.to_string_lossy();
+            let input = plugin.binding.input.as_deref().unwrap_or("previous");
+            if !matches!(input, "scene" | "previous") {
+                godot_warn!("地图后处理扩展 {source_path}：Input 必须是 scene 或 previous");
+                continue;
+            }
+            let effect = match plugin.binding.effect.as_deref() {
+                Some(effect) => effect,
+                None => match plugin.source.effect_names().as_slice() {
+                    &[effect] => effect,
+                    _ => {
+                        godot_warn!("地图后处理扩展 {source_path}：未指定唯一 Effect");
+                        continue;
+                    }
+                },
+            };
+            match plugin.source.custom_map_post_shader(effect) {
+                Ok((code, sampler)) => output.push(&godot::builtin::vdict! {
+                    "source" => source_path.as_ref(), "code" => code.as_str(),
+                    "sampler" => sampler, "input" => input,
+                }),
+                Err(error) => godot_warn!("地图后处理扩展 {source_path}:{effect}：{error}"),
+            }
+        }
+        output
     }
 
     /// The cached document and all of its nested collections are read-only.
@@ -65,6 +330,18 @@ impl AugustusAssetBridge {
         ir_variant::segments(&compile_rich(&text.to_string(), self.ui_sessions.last()))
     }
 
+    /// Wraps source text in the named role's EU4 color for later rich-text compilation.
+    #[func]
+    fn colorize_text(&self, text: GString, role: GString) -> GString {
+        let code = match role.to_string().as_str() {
+            "positive" => 'G',
+            "negative" => 'R',
+            "highlight" => 'Y',
+            _ => return text,
+        };
+        GString::from(&format!("§{code}{text}§!"))
+    }
+
     #[func]
     fn localise_rich_text(&self, key: GString) -> Array<VarDictionary> {
         let Some(ui) = self.ui_sessions.last() else {
@@ -85,6 +362,88 @@ impl AugustusAssetBridge {
     #[func]
     fn resolve_eu4_sprite(&self, name: GString) -> VarDictionary {
         resolve_sprite(&self.ui_sessions, name.to_string().as_str())
+    }
+
+    /// 返回按钮各状态的 Godot 片元程序，或源不可用的原因。
+    #[func]
+    fn load_eu4_button_effect(&self, root: GString, effect_file: GString) -> VarDictionary {
+        use augustus_eu4::interface::fx::FxTarget;
+
+        let source = InterfaceSource::open(root.to_string()).content_stack();
+        let effect = match FxSource::load(&source, &effect_file.to_string()).and_then(|effect| {
+            if let Some((FxTarget::MapPost, _)) = effect.binding()? {
+                return Err(FxLoadError::Binding {
+                    path: effect.path,
+                    reason: "map_post 声明只能由地图后处理宿主使用".into(),
+                });
+            }
+            Ok(effect)
+        }) {
+            Ok(effect) => effect,
+            Err(error) => {
+                let status = match error {
+                    FxLoadError::Missing(ref path)
+                        if path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("fxh")) =>
+                    {
+                        "invalid"
+                    }
+                    FxLoadError::Missing(_) => "missing",
+                    FxLoadError::LegacyLua(_) => "legacy_lua",
+                    _ => "invalid",
+                };
+                return godot::builtin::vdict! { "status" => status, "error" => error.to_string().as_str() };
+            }
+        };
+        button_effect_output(&effect)
+    }
+
+    /// 返回当前目录自绑定的按钮效果，键为上游界面实际引用的 GFX 图块名。
+    #[func]
+    fn discover_eu4_button_effects(&self, root: GString) -> VarDictionary {
+        use augustus_eu4::interface::fx::{FxTarget, discover_effects};
+
+        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let mut output = VarDictionary::new();
+        let files = match discover_effects(&stack, FxTarget::UiButton) {
+            Ok(files) => files,
+            Err(error) => {
+                godot_warn!("{error}");
+                return output;
+            }
+        };
+        let mut plugins = files
+            .into_iter()
+            .filter_map(|file| match file {
+                Ok(plugin) => Some(plugin),
+                Err(error) => {
+                    godot_warn!("{error}");
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        plugins.sort_by_key(|plugin| std::cmp::Reverse(plugin.binding.order));
+        for plugin in plugins {
+            let slot = plugin.binding.slot.as_deref().expect("ui_button Slot");
+            let program = button_effect_output(&plugin.source);
+            let error = program.at("error").to::<GString>();
+            if !error.is_empty() {
+                godot_warn!("{error}");
+            }
+            if program.at("status").to::<GString>() != "supported" {
+                continue;
+            }
+            if output.contains_key(slot) {
+                godot_warn!(
+                    "{}：按钮图块 {slot} 已绑定，按 Order 和路径优先级保留前一个效果",
+                    plugin.source.path.display()
+                );
+            } else {
+                output.set(slot, &program);
+            }
+        }
+        output
     }
 
     /// 返回词条原文，保留 EU4 颜色码和占位符，供调用方拼接后一次排版；缺失时返回空串。
@@ -129,6 +488,107 @@ impl AugustusAssetBridge {
             result.set("b", i64::from(rgb.b));
         }
         result
+    }
+
+    /// 从精灵的 .gfx 声明选择进度效果；返回绘制颜色、方向及源加载状态。
+    #[func]
+    fn load_eu4_progress_effect(&self, sprite_name: GString) -> VarDictionary {
+        let Some(session) = self.ui_sessions.last() else {
+            return godot::builtin::vdict! { "status" => "missing" };
+        };
+        let Some(sprite) = session.sprites.resolve(&sprite_name.to_string()) else {
+            return godot::builtin::vdict! { "status" => "missing" };
+        };
+        if !sprite.kind.eq_ignore_ascii_case("progressbartype") {
+            return godot::builtin::vdict! { "status" => "unsupported" };
+        }
+        let field = |key: &str| {
+            sprite
+                .properties
+                .iter()
+                .find(|field| field.key.eq_ignore_ascii_case(key))
+                .map(|field| &field.value)
+        };
+        let Some(reference) =
+            field("effectFile").and_then(augustus_eu4::interface::UiScalar::from_value)
+        else {
+            return godot::builtin::vdict! { "status" => "missing" };
+        };
+        let textured = sprite.texture_file_1.is_some() || sprite.texture_file_2.is_some();
+        let vertical = matches!(
+            field("horizontal"),
+            Some(augustus_eu4::interface::UiValue::Bool(false))
+        );
+        let stack = InterfaceSource::open(&session.root).content_stack();
+        let source = match FxSource::load(&stack, &reference.to_text()) {
+            Ok(source) => source,
+            Err(error) => {
+                let status = match error {
+                    FxLoadError::Missing(_) => "missing",
+                    FxLoadError::LegacyLua(_) => "legacy_lua",
+                    _ => "invalid",
+                };
+                return godot::builtin::vdict! { "status" => status, "error" => error.to_string().as_str() };
+            }
+        };
+        let Some(shader) = source.progress_shader(textured, vertical) else {
+            return godot::builtin::vdict! { "status" => "unsupported" };
+        };
+        let colors = progress_color(field("color")).zip(progress_color(field("colortwo")));
+        if !textured && colors.is_none() {
+            return godot::builtin::vdict! { "status" => "unsupported" };
+        }
+        let (first, second) = colors.unwrap_or((Color::WHITE, Color::WHITE));
+        godot::builtin::vdict! {
+            "status" => "supported",
+            "shader" => shader.as_str(),
+            "textured" => textured,
+            "vertical" => vertical,
+            "first_color" => first,
+            "second_color" => second,
+        }
+    }
+
+    /// 根据 FX 路径返回各旗帜状态的蒙版倍率与颜色运算，或源加载失败的原因。
+    #[func]
+    fn load_eu4_flag_mask_effect(&self, root: GString, effect_file: GString) -> VarDictionary {
+        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        let source = match FxSource::load(&stack, &effect_file.to_string()) {
+            Ok(source) => source,
+            Err(error) => {
+                let status = match error {
+                    FxLoadError::Missing(_) => "missing",
+                    FxLoadError::LegacyLua(_) => "legacy_lua",
+                    _ => "invalid",
+                };
+                return godot::builtin::vdict! { "status" => status, "error" => error.to_string().as_str() };
+            }
+        };
+        let mut states = VarDictionary::new();
+        let mut alpha_scale = None;
+        for (name, state) in source.masked_flag_states() {
+            if name == "Up" {
+                alpha_scale = Some(state.alpha_scale);
+            }
+            let [r, g, b] = state.rgb_delta;
+            let grey = state
+                .grey_weights
+                .map_or_else(Variant::nil, |[r, g, b]| Vector3::new(r, g, b).to_variant());
+            states.set(
+                name,
+                &godot::builtin::vdict! {
+                    "alpha_scale" => state.alpha_scale,
+                    "rgb_delta" => Vector3::new(r, g, b),
+                    "grey_weights" => &grey,
+                },
+            );
+        }
+        match alpha_scale {
+            Some(scale) => godot::builtin::vdict! {
+                "status" => "supported_alpha", "alpha_scale" => scale, "states" => &states,
+            },
+            None => godot::builtin::vdict! { "status" => "unsupported", "states" => &states },
+        }
     }
 
     #[func]
@@ -236,6 +696,13 @@ impl AugustusAssetBridge {
         GString::from(&text)
     }
 
+    /// 返回安装目录的盾牌光晕变化幅度，供顶栏和外交页共用。
+    #[func]
+    fn load_eu4_shield_glow_range(&self, root: GString) -> f32 {
+        let stack = InterfaceSource::open(root.to_string()).content_stack();
+        augustus_eu4::map::graphics::GraphicsDefines::read(&stack).shield_glow_range
+    }
+
     #[func]
     fn read_content_bytes(&self, root: GString, relative: GString) -> PackedByteArray {
         read_content_bytes(root.to_string().as_str(), relative.to_string().as_str())
@@ -311,6 +778,52 @@ impl AugustusAssetBridge {
         }
         result.set("glyphs", &glyphs);
         result
+    }
+}
+
+fn button_effect_output(effect: &FxSource) -> VarDictionary {
+    let (programs, rejected) = effect.button_programs();
+    let mut states = VarDictionary::new();
+    for (name, code) in programs {
+        states.set(name, code.as_str());
+    }
+    let (status, error) = if states.is_empty() && rejected.is_empty() {
+        (
+            "unsupported",
+            format!(
+                "{}：没有声明按钮状态 Up、Over、Down、Disable 或 Greyed 系列",
+                effect.path.display()
+            ),
+        )
+    } else if !rejected.is_empty() {
+        let status = if states.is_empty() {
+            "unsupported"
+        } else {
+            "supported"
+        };
+        (
+            status,
+            format!(
+                "{}：无法转译按钮状态 {}；需要已绑定的顶点入口，以及只使用 MapTexture、UV、Color 和受支持算术的片元程序",
+                effect.path.display(),
+                rejected.join("、")
+            ),
+        )
+    } else {
+        ("supported", String::new())
+    };
+    let dependencies = PackedStringArray::from_iter(
+        effect
+            .units
+            .iter()
+            .map(|unit| GString::from(unit.path.to_string_lossy().replace('\\', "/").as_str())),
+    );
+    godot::builtin::vdict! {
+        "status" => status,
+        "error" => error.as_str(),
+        "dependencies" => &dependencies,
+        "states" => &states,
+        "filter" => effect.button_filter().unwrap_or_default(),
     }
 }
 
@@ -482,6 +995,19 @@ pub(crate) fn resolve_sprite(sessions: &[UiSession], name: &str) -> VarDictionar
                 palette.set(code.as_str(), color.hex().as_str());
             }
             info.set("text_colors", &palette);
+            if let Some(border) = sprite
+                .properties
+                .iter()
+                .find(|field| field.key.eq_ignore_ascii_case("border_color"))
+                .and_then(|field| augustus_eu4::interface::UiScalar::from_value(&field.value))
+                .and_then(|value| {
+                    let text = value.to_text();
+                    u32::from_str_radix(text.strip_prefix("0x")?, 16).ok()
+                })
+            {
+                let [a, r, g, b] = border.to_be_bytes();
+                info.set("text_border", Color::from_rgba8(r, g, b, a));
+            }
         }
         match sprite.texture_file.as_deref() {
             Some(texture) => {
@@ -558,6 +1084,31 @@ pub(crate) fn localise<T>(sessions: &[UiSession<T>], key: &str) -> String {
         }
     }
     String::new()
+}
+
+fn progress_color(value: Option<&augustus_eu4::interface::UiValue>) -> Option<Color> {
+    use augustus_eu4::interface::{UiScalar, UiValue};
+    let UiValue::Array(values) = value? else {
+        return None;
+    };
+    let channel = |value| {
+        UiScalar::from_value(value)?
+            .to_text()
+            .trim_end_matches(['f', 'F'])
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+    };
+    match values.as_slice() {
+        [r, g, b] => Some(Color::from_rgb(channel(r)?, channel(g)?, channel(b)?)),
+        [r, g, b, a] => Some(Color::from_rgba(
+            channel(r)?,
+            channel(g)?,
+            channel(b)?,
+            channel(a)?,
+        )),
+        _ => None,
+    }
 }
 
 fn session_mut<'a, T>(
@@ -772,6 +1323,7 @@ mod ir_variant {
             Container => "container",
             Text => "text",
             Icon => "icon",
+            Shield => "shield",
             Button => "button",
             CheckBox => "check_box",
             EditBox => "edit_box",
