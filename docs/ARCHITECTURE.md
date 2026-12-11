@@ -85,7 +85,7 @@ flowchart TD
 
 | 层 / 目录 | 核心职责 | 允许直接依赖 | 严禁出现 |
 | --- | --- | --- | --- |
-| `crates/augustus-core` | 纯规则状态机、30 节点确定性日结、统一 `Command`/结构化错误、11 域 `DirtyDomains`/`WorldChangeLog`、零开销 `EventSink`、`SaveCodec` v4、锁步 v5、`debug::protocol` | 纯 Rust 基础库（`serde`, `serde_json`, `rust_decimal`, `pathfinding`, `rayon`, `thiserror`, `tempfile`） | EU4 文件路径/精灵名、UI 成员（`tooltip`/`bbcode`/`sprite`/`texture_path`）、非注释 CJK 文案、Godot 类型、`jomini` |
+| `crates/augustus-core` | 纯规则状态机、30 节点确定性日结、统一 `Command`/结构化错误、11 域 `DirtyDomains`/`WorldChangeLog`、零开销 `EventSink`、`SaveCodec` v4、锁步 v5、`debug::protocol` | 纯 Rust 基础库（`serde`, `serde_json`, `rust_decimal`, `pathfinding`, `rayon`, `thiserror`, `tempfile`）、`jomini`（仅 `time.rs` 历法暂用，M3-A 剥离） | EU4 文件路径/精灵名、UI 成员（`tooltip`/`bbcode`/`sprite`/`texture_path`）、非注释 CJK 文案、Godot 类型 |
 | `crates/augustus-eu4` | `ContentStack`（含 `replace_paths`）、地图/历史/规则/书签/DLC 加载、`LocalisationCatalog`、DDS/BMFont 解码、引擎无关 UI IR（`ir.rs`）、`.gui`/`.gfx` 适配器、FX 源解析与参数规格（`interface/fx/`）、`RichSegment` 编译 | `augustus-core`, `jomini`, `csv`, `image` | Godot 类型、`mock.rs` 假 `"0"`、`ir.rs` 泄漏 EU4 类型或资源名、任何 `.gdshader`/Godot shader 语法 |
 | `crates/augustus-godot` | 类型转换、资源缓存、`ContentView` 会话共享、有界读模型投影、`fx/`（13 模块 `.gdshader` 发射）、`error_text.rs`（`command_errors_l_english.yml` / `tooltip_l_english.yml`）、`DebugIpcServer` | `augustus-core`, `augustus-eu4`, `godot` | 规则运算、存档版本迁移逻辑、重复的 DDS/文本解析 |
 | `apps/augustus-cli` | `map`/`ui`/`headless-sim` 离线验证、`augustus-lockstep` TCP 双端调试、`mcp` 13 工具（`headless` 与 `attached` 双模式） | `augustus-core`, `augustus-eu4` | 进程内嵌入 Godot 运行时 |
