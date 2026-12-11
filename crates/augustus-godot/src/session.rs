@@ -516,10 +516,7 @@ impl AugustusSession {
     /// 在工作线程读取指定 EU4 目录并准备地图像素，返回空串或启动错误。
     #[func]
     fn begin_opening(&mut self, game_dir: GString) -> GString {
-        if self.opening.is_some() || self.scenario.is_some() {
-            return project_message("session.opening_busy");
-        }
-        self.prepare_opening(self.view_for_opening(game_dir.to_string()))
+        self.begin_opening_with_stack(game_dir.to_string(), None)
     }
 
     /// 移交本次开局或读档的地表高度与树种 Image；地表构建完即可释放 CPU 图像。
@@ -4351,6 +4348,21 @@ impl AugustusSession {
         self.manual_opening_date = save.manual_opening_date;
         self.opening_bookmark = save.opening_bookmark;
         Ok(())
+    }
+
+    pub(crate) fn begin_opening_with_stack(
+        &mut self,
+        directory: String,
+        stack: Option<Arc<ContentStack>>,
+    ) -> GString {
+        if self.opening.is_some() || self.scenario.is_some() {
+            return project_message("session.opening_busy");
+        }
+        let view = match stack {
+            Some(stack) => ContentView::new(directory, stack),
+            None => self.view_for_opening(directory),
+        };
+        self.prepare_opening(view)
     }
 
     fn prepare_opening(&mut self, view: ContentView) -> GString {

@@ -31,7 +31,10 @@ func run(directory: String) -> String:
 		var error := session.begin_opening(_directory)
 		if not error.is_empty():
 			return tr("AUG_LOAD_ERROR").format({"error": error})
-	_assets = GameSession.assets.for_content(_directory)
+		_assets = GameSession.assets.for_content(_directory)
+	else:
+		_directory = GameSession.game_directory
+		_assets = GameSession.assets
 	_art_index = randi_range(0, ILLUSTRATIONS.size() - 1)
 	artwork.texture = _painting()
 	await _draw_status()

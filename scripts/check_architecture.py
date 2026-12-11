@@ -654,7 +654,7 @@ EU4_SHADER_SYNTAX = re.compile(
     r"\bshader_type\s+(?:spatial|canvas_item|particles|sky|fog|texture_blit)\s*;"
     r"|\brender_mode\s+(?:[A-Za-z_]\w*\s*,\s*)*[A-Za-z_]\w*\s*;"
     r"|\.gdshader(?:inc)?\b"
-    r"|\buniform\s+sampler2D\b"
+    r"|\buniform\s+sampler2D\s+[A-Za-z_]\w*\s*[:;=\[]"
     r"|\b(?:EU4_PAINT_GLYPH|STOCK_SHADOW_CAPTURE|MAP_RIM)\b"
 )
 RUST_SHADER_LITERAL = re.compile(
@@ -670,6 +670,7 @@ def rust_shader_regions(text: str):
     """Yield source code and individual string contents, preserving diagnostic offsets."""
     start = end = 0
     code = []
+    strings = {}
     while match := RUST_SHADER_LITERAL.search(text, end):
         code.append(text[end:match.start()])
         end = match.end()
@@ -696,7 +697,7 @@ def rust_shader_regions(text: str):
             content = text[start:stop]
             end = min(stop + len(close), len(text))
             if match["raw"]:
-                yield content, range(start, stop)
+                strings[match.start()] = (content, range(start, stop))
             else:
                 decoded, offsets = [], []
                 cursor = 0
@@ -718,10 +719,20 @@ def rust_shader_regions(text: str):
                     cursor = escape.end()
                 decoded.append(content[cursor:])
                 offsets.extend(range(start + cursor, stop))
-                yield "".join(decoded), offsets
-        code.append(re.sub(r"[^\n]", " ", text[match.start():end]))
+                strings[match.start()] = ("".join(decoded), offsets)
+        masked = re.sub(r"[^\n]", " ", text[match.start():end])
+        if match.start() in strings:
+            masked = "@" + masked[1:]
+        code.append(masked)
     code.append(text[end:])
-    yield "".join(code), range(len(text))
+    source = "".join(code)
+    for invocation in re.finditer(r"\bconcat\s*!\s*\(\s*(@(?:\s*,\s*@)*\s*,?)\s*\)", source):
+        positions = [invocation.start(1) + token.start() for token in re.finditer("@", invocation[1])]
+        if all(pos in strings for pos in positions):
+            args = [strings.pop(pos) for pos in positions]
+            yield "".join(value for value, _ in args), [offset for _, offsets in args for offset in offsets]
+    yield from strings.values()
+    yield source, range(len(text))
 
 
 def check_eu4_shader_purity(errors: list[str]) -> int:

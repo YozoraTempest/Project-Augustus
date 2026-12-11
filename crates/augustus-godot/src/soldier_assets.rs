@@ -59,29 +59,36 @@ impl SoldierAssets {
             let Some(path) = crate::asset_bridge::normalize_relative_path(&relative) else {
                 continue;
             };
-            if let Ok(source) = content.resolve(&path) {
-                let file = source.source_path;
-                let mut archive = ZipReader::new_gd();
-                if archive.open(&GString::from(file.to_string_lossy().as_ref()))
-                    != godot::global::Error::OK
+            let source = match content.resolve(&path) {
+                Ok(source) => source,
+                Err(Error::Read { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
                 {
                     continue;
                 }
-                let index = assets.archives.len();
-                for entry in archive.get_files().as_slice() {
-                    let relative = entry.to_string();
-                    if is_soldier_definition(&relative) {
-                        definitions.push((relative.clone(), archive.read_file(entry).to_vec()));
-                    }
-                    if relative.starts_with("gfx/") && !relative.ends_with('/') {
-                        assets.paths.insert(
-                            relative.to_ascii_lowercase(),
-                            Source::Archive(index, relative),
-                        );
-                    }
-                }
-                assets.archives.push(archive);
+                Err(error) => return Err(error),
+            };
+            let file = source.source_path;
+            let mut archive = ZipReader::new_gd();
+            if archive.open(&GString::from(file.to_string_lossy().as_ref()))
+                != godot::global::Error::OK
+            {
+                continue;
             }
+            let index = assets.archives.len();
+            for entry in archive.get_files().as_slice() {
+                let relative = entry.to_string();
+                if is_soldier_definition(&relative) {
+                    definitions.push((relative.clone(), archive.read_file(entry).to_vec()));
+                }
+                if relative.starts_with("gfx/") && !relative.ends_with('/') {
+                    assets.paths.insert(
+                        relative.to_ascii_lowercase(),
+                        Source::Archive(index, relative),
+                    );
+                }
+            }
+            assets.archives.push(archive);
         }
         assets.catalog = SoldierCatalog::load(&content, definitions)?;
         assets.content = Some(content);

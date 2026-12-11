@@ -113,6 +113,7 @@ vec4 eu4_text_pixel(Eu4TextInput {input}, vec4 eu4_atlas_color) {{
         let sampler = self
             .samplers(self.units.len().checked_sub(1)?)
             .into_iter()
+            .filter_map(Result::ok)
             .find(|sampler| sampler.name == "SimpleTexture")?;
         let value = match key {
             "MagFilter" => sampler.mag_filter,

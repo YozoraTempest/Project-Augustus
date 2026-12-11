@@ -79,6 +79,7 @@ impl Programs<'_> {
             match self
                 .samplers(index)
                 .into_iter()
+                .filter_map(Result::ok)
                 .find(|item| item.name == "MapTexture")?
                 .mag_filter?
             {

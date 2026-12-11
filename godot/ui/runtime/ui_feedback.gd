@@ -205,9 +205,7 @@ func _draw_state(button: BaseButton) -> void:
 	var mat: ShaderMaterial = overrides.get(state, variants.get(state, _states[mode] if mode >= 0 else null))
 	if button.has_meta("eu4_text_material"):
 		var text_material: ShaderMaterial = _text_fx.material_for(mat) if mat != null else null
-		mat = text_material if text_material != mat else button.get_meta("eu4_text_material")
-		if mat == null:
-			mat = button.get_meta("eu4_text_material")
+		mat = text_material if text_material != null and text_material != mat else button.get_meta("eu4_text_material")
 	var filter: int = CanvasItem.TEXTURE_FILTER_PARENT_NODE
 	if overrides.has(state):
 		filter = override_program.filter

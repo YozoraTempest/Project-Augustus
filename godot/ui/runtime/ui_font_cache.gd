@@ -140,9 +140,13 @@ func font_for(font_name: String, paint_text := false) -> Font:
 		return null
 	var pages: Array = data.get("pages", [])
 	var images := {}
-	for page: Dictionary in pages:
-		var page_path := font_path.get_base_dir().path_join(str(page.file))
-		var texture := texture_from_path(page_path)
+	for page_index in pages.size():
+		var page: Dictionary = pages[page_index]
+		var texture: Texture2D
+		if page_index == 0:
+			texture = texture_from_path(str(sprite_info.get("texture_file_1", "")))
+		if texture == null:
+			texture = texture_from_path(font_path.get_base_dir().path_join(str(page.file)))
 		if texture == null:
 			return null
 		images[int(page.id)] = texture.get_image()

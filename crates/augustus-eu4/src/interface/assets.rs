@@ -65,13 +65,7 @@ impl InterfaceSource {
 
     pub fn load_gfx_catalog(&self) -> Result<GfxCatalog, Error> {
         let mut catalog = GfxCatalog::new();
-        let files = match self.content.list_files("interface", "gfx", true) {
-            Ok(files) => files,
-            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(catalog);
-            }
-            Err(error) => return Err(error),
-        };
+        let files = self.content.list_files("interface", "gfx", true)?;
         for relative in files {
             let file = match self.content.read(&relative) {
                 Ok(file) => file,
@@ -90,20 +84,8 @@ impl InterfaceSource {
 
     /// 读取 `interface` 下全部 `.gui` 和 `.gfx`，再读英文界面文本。
     pub fn load_interface(&self) -> Result<InterfaceLoad, Error> {
-        let gui_files = match self.content.list_files("interface", "gui", true) {
-            Ok(files) => files,
-            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                Vec::new()
-            }
-            Err(error) => return Err(error),
-        };
-        let gfx_files = match self.content.list_files("interface", "gfx", true) {
-            Ok(files) => files,
-            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
-                Vec::new()
-            }
-            Err(error) => return Err(error),
-        };
+        let gui_files = self.content.list_files("interface", "gui", true)?;
+        let gfx_files = self.content.list_files("interface", "gfx", true)?;
         let mut failures = Vec::new();
         let mut documents = Vec::new();
         for relative in &gui_files {

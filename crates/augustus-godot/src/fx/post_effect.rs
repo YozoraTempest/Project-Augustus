@@ -130,7 +130,10 @@ impl Programs<'_> {
 
     fn post_scene_sampler(&self) -> Result<(&str, &'static str, &'static str), &'static str> {
         let mut samplers = (0..self.units.len()).flat_map(|index| self.samplers(index));
-        let sampler = samplers.next().ok_or("缺少场景颜色采样器")?;
+        let sampler = samplers
+            .next()
+            .ok_or("缺少场景颜色采样器")?
+            .map_err(|_| "场景颜色采样器需要声明块")?;
         if samplers.next().is_some() || !post_identifier(sampler.name) {
             return Err("地图 pass 需要一个有效的场景颜色采样器");
         }
@@ -279,6 +282,7 @@ impl Programs<'_> {
         (0..self.units.len())
             .rev()
             .flat_map(|index| self.samplers(index))
+            .filter_map(Result::ok)
             .filter(|sampler| sampler.name == name)
             .find_map(|sampler| match sampler.mag_filter {
                 Some("Point") => Some("filter_nearest"),

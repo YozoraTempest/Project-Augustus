@@ -173,7 +173,7 @@ pub struct SamplerSpec<'a> {
 }
 
 impl FxSource {
-    pub fn samplers(&self, unit: usize) -> Vec<SamplerSpec<'_>> {
+    pub fn samplers(&self, unit: usize) -> Vec<Result<SamplerSpec<'_>, &str>> {
         let Some(unit) = self.units.get(unit) else {
             return Vec::new();
         };
@@ -196,14 +196,16 @@ impl FxSource {
                                 _ => None,
                             })
                         };
-                        result.push(SamplerSpec {
+                        result.push(Ok(SamplerSpec {
                             name,
                             mag_filter: value("MagFilter"),
                             min_filter: value("MinFilter"),
                             mip_filter: value("MipFilter"),
                             address_u: value("AddressU"),
                             address_v: value("AddressV"),
-                        });
+                        }));
+                    } else {
+                        result.push(Err(*name));
                     }
                 }
             }
