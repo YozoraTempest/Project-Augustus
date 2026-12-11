@@ -2,11 +2,12 @@
 extends Control
 
 const GAME_SCENE := "res://scenes/game/game.tscn"
+const MAP_SCENE := preload("res://scenes/map/province_map_view.tscn")
 const UI_RUNTIME := preload("res://ui/runtime/ui_runtime.gd")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
-@onready var map_view: ProvinceMapView = %MapView
 @onready var save_error: AcceptDialog = $SaveError
 
+var map_view: ProvinceMapView
 var _backend: AugustusSession
 var _ui: UiRuntime
 var _view: UiView
@@ -16,6 +17,25 @@ const LobbyTooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
 var _tips: LobbyTooltip
 var _mode_dialog: UiRuntime
 var _load_banner: UiRuntime
+
+## 主菜单把已初始化的地图移入尚未挂载的选国场景。
+func adopt_menu_map(menu_map: ProvinceMapView) -> void:
+	map_view = menu_map
+	map_view.reparent(self, false)
+
+func _prepare_map() -> void:
+	var from_menu := map_view != null
+	if not from_menu:
+		map_view = MAP_SCENE.instantiate()
+		add_child(map_view)
+	move_child(map_view, 0)
+	map_view.owner = self
+	map_view.unique_name_in_owner = true
+	if from_menu:
+		map_view.leave_frontend_camera()
+	else:
+		map_view.present_for_country_pick()
+		map_view.show_map(_backend, GameSession.renderer)
 
 func _fit_lobby() -> void:
 	var factor := minf(AppSettings.gui_scale, minf(size.x / 1600.0, size.y / 960.0))
@@ -118,18 +138,21 @@ func _enter_game() -> void:
 	if _load_banner == null:
 		return
 	_loading = true
+	var scene_request := ResourceLoader.load_threaded_request(GAME_SCENE, "PackedScene")
 	_load_banner.view.set_text("text", _localise("LOAD_INIT"))
 	_fit_lobby()
 	if _mode_dialog != null:
 		_mode_dialog.hide()
 	_lock_lobby(true)
 	_ui.hide()
-	# 先显示地图和横幅，再做开局初始化。保留这一帧直到新场景完成首次绘制。
+	# 先画加载横幅；场景资源从后台读取，场景树仍在主线程挂接。
 	var headless := DisplayServer.get_name() == "headless"
 	await get_tree().process_frame
 	if not headless:
 		await RenderingServer.frame_post_draw
-	var scene := load(GAME_SCENE) as PackedScene
+	while scene_request == OK and ResourceLoader.load_threaded_get_status(GAME_SCENE) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		await get_tree().process_frame
+	var scene := ResourceLoader.load_threaded_get(GAME_SCENE) as PackedScene if scene_request == OK else null
 	var error := GameSession.start_game(_chosen_country) if scene != null else "无法读取 " + GAME_SCENE
 	if not error.is_empty():
 		_load_banner.queue_free()
@@ -139,5 +162,5 @@ func _enter_game() -> void:
 		_lock_lobby(false)
 		_show_save_error(error)
 		return
-	GameSession.reveal_game_after_draw(scene, Vector3(map_view.camera.position.x, map_view.camera.position.y, map_view.zoom_level))
+	GameSession.reveal_game_after_draw(scene, map_view, _load_banner)
 

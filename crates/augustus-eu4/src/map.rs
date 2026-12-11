@@ -5,6 +5,8 @@
 mod adjacency;
 mod anchors;
 mod contact_cache;
+pub mod graphics;
+pub mod items;
 mod lakes;
 mod lettering;
 pub(crate) mod regions;

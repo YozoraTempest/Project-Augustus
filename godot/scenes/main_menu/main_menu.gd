@@ -2,7 +2,7 @@
 extends Control
 
 # 局内欧陆菜单。安装目录和扫描留在启动器。画面从已配置的欧陆目录读取，贴图和声音仍由资产桥接提供。
-const COUNTRY_SELECT := "res://scenes/country_select/country_select.tscn"
+const COUNTRY_SELECT := preload("res://scenes/country_select/country_select.tscn")
 const LOAD_SCENE := preload("res://scenes/launcher/opening_load.tscn")
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
 const GUI_FILE := preload("res://ui/runtime/ui_runtime.gd")
@@ -13,6 +13,8 @@ const END_SPAN := 762.0
 const ENTRY_HOLD := 0.55
 const ENTRY_TRAVEL := 1.65
 const ACTIVE_BUTTONS := ["single_player_button", "settings_button", "exit_button"]
+# 菜单没有声明 effectFile 的按钮采用项目默认的原版通用按钮效果。
+const DEFAULT_BUTTON_EFFECT := "gfx/FX/buttonstate.lua"
 
 @onready var host: Control = %Host
 @onready var status_label: Label = %Status
@@ -47,7 +49,8 @@ func _start_game() -> void:
 	if _loading:
 		return
 	if GameSession.has_game() and not GameSession.is_started():
-		get_tree().change_scene_to_file(COUNTRY_SELECT)
+		_loading = true
+		_open_country_select.call_deferred()
 		return
 	var directory := GameSession.game_directory.strip_edges()
 	if directory.is_empty():
@@ -69,7 +72,15 @@ func _start_game() -> void:
 	if not error.is_empty():
 		_show_error(error)
 		return
-	get_tree().change_scene_to_file(COUNTRY_SELECT)
+	_open_country_select()
+
+
+func _open_country_select() -> void:
+	var lobby := COUNTRY_SELECT.instantiate()
+	if _map_view != null:
+		lobby.adopt_menu_map(_map_view)
+		_map_view = null
+	get_tree().change_scene_to_node(lobby)
 
 
 func _open_settings() -> void:
@@ -211,11 +222,15 @@ func _fill_social(directory: String) -> void:
 			return
 		entries.append(item)
 		var button := _gui.find_named("button", item) as Button
-		var texture := _gui.font_cache.texture_for(icon_name)
+		var sprite := GameSession.assets.resolve_eu4_sprite(icon_name)
+		var texture := _gui.font_cache.texture_from_path(str(sprite.get("absolute_path", "")))
 		if button != null and texture != null:
 			var style := StyleBoxTexture.new()
 			style.texture = texture
 			button.add_theme_stylebox_override("disabled", style)
+			var effect := str(sprite.get("effect_file", ""))
+			button.set_meta("eu4_effect_file", effect)
+			button.set_meta("eu4_effect", effect.get_file().get_basename().to_lower())
 			tips.bind_tip(button, GameSession.assets.localisation_source(icon_name + "_button_tooltip"))
 	var actual := box as BoxContainer
 	var gap := actual.get_theme_constant("separation")
@@ -241,55 +256,32 @@ func _fill_social(directory: String) -> void:
 
 func _style_menu(node: Node, social_strip := false) -> void:
 	social_strip = social_strip or node.get_meta("eu4_name", "") == "PersistentSocialButtons"
-	if social_strip and (node is Button or node.get_meta("eu4_name", "") == "frame"):
+	if social_strip and node.get_meta("eu4_name", "") == "frame":
 		(node as CanvasItem).material = GameSession.ui_feedback.disabled_material()
 	if node is Button:
 		var button := node as Button
-		button.set_meta("menu_local_visual", true)
 		var eu4_name := str(button.get_meta("eu4_name", ""))
+		if eu4_name == "continue_game_shield":
+			# 此控件是存档盾徽占位，不使用普通按钮的状态材质。
+			button.set_meta("menu_local_visual", true)
+		else:
+			button.set_meta("eu4_default_button_effect", DEFAULT_BUTTON_EFFECT)
 		button.disabled = eu4_name not in ACTIVE_BUTTONS
 		if button.disabled:
 			button.focus_mode = Control.FOCUS_NONE
-			button.self_modulate = Color.WHITE if social_strip else _button_tint(button)
 			for sibling in button.get_parent().get_children():
 				if sibling is CanvasItem and sibling.get_meta("eu4_name", "") == eu4_name + "_text":
 					sibling.modulate = Color(0.66, 0.66, 0.66)
 		else:
-			_style_button(button)
+			button.set_meta("eu4_focus_uses_over", true)
+			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
 	for child in node.get_children():
 		_style_menu(child, social_strip)
 
 
 func _quit_game() -> void:
 	get_tree().quit()
-
-
-func _style_button(button: Button) -> void:
-	button.self_modulate = _button_tint(button)
-	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	button.mouse_entered.connect(_refresh_button.bind(button))
-	button.mouse_exited.connect(_refresh_button.bind(button))
-	button.focus_entered.connect(_refresh_button.bind(button))
-	button.focus_exited.connect(_refresh_button.bind(button))
-	button.button_down.connect(_refresh_button.bind(button))
-	button.button_up.connect(_refresh_button.bind(button))
-
-
-func _button_tint(button: Button) -> Color:
-	if button.disabled:
-		return Color(0.46, 0.46, 0.46)
-	var shade := 0.78 if button.button_pressed else (1.0 if button.is_hovered() or button.has_focus() else 0.92)
-	return Color(shade, shade, shade)
-
-
-func _refresh_button(button: Button) -> void:
-	var previous: Tween = button.get_meta("menu_tint", null) if button.has_meta("menu_tint") else null
-	if previous != null:
-		previous.kill()
-	var fade := button.create_tween()
-	button.set_meta("menu_tint", fade)
-	fade.tween_property(button, "self_modulate", _button_tint(button), 0.09)
 
 
 func _set_menu_buttons_disabled(disabled: bool) -> void:
@@ -301,6 +293,5 @@ func _set_named_disabled(node: Node, disabled: bool) -> void:
 		var button := node as Button
 		if str(button.get_meta("eu4_name", "")) in ACTIVE_BUTTONS:
 			button.disabled = disabled
-			_refresh_button(button)
 	for child in node.get_children():
 		_set_named_disabled(child, disabled)

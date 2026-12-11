@@ -7,5 +7,5 @@ render_mode unshaded;
 
 void fragment() {
     float terrain_share;
-    COLOR = vec4(map_color(UV, dFdx(UV), dFdy(UV), vec3(0.0, 0.0, 1.0), terrain_share), 1.0);
+    COLOR = vec4(map_color(UV, dFdx(UV), dFdy(UV), vec3(0.0, 0.0, 1.0), SCREEN_UV, terrain_share), 1.0);
 }

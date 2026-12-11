@@ -160,8 +160,8 @@ func _paint() -> void:
 		view.set_text_in_any(row, ["country_name"], item.name)
 		for pair in [["country_opinion", "incoming"], ["country_opinion_2", "outgoing"]]:
 			var n := int(item[pair[1]])
-			var color_code := "§G" if n > 0 else ("§R" if n < 0 else "")
-			view.set_text_in_any(row, [str(pair[0])], color_code + ("%+d" % n if n != 0 else "0") + "§!")
+			var value := "0" if n == 0 else GameSession.assets.colorize_text("%+d" % n, "positive" if n > 0 else "negative")
+			view.set_text_in_any(row, [str(pair[0])], value)
 		if row.get_meta("opinion_tag", "") != item.tag:
 			row.set_meta("opinion_tag", item.tag)
 			var flag := view.get_control_in(row, "country_flag") as Button

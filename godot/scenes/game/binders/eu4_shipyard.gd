@@ -6,6 +6,7 @@ signal close_requested
 const KINDS := ["light", "heavy", "galley", "transport"]
 const FRAMES := [5, 4, 6, 7]
 const CAPTIONS := ["轻型舰", "重型舰", "桨帆舰", "运输舰"]
+const OFFER_MARKERS := ["build_unit", "build_unit_offset"]
 
 var _ui: UiRuntime
 var _rows: Array[Control] = []
@@ -51,14 +52,13 @@ func _mount_original(directory: String, host: Control) -> bool:
 func _mount_document(directory: String, source: Dictionary, host: Control) -> bool:
 	var document: Dictionary = source.duplicate(true)
 	var shipyard := _child(_child(document.templates.provinceview, "province_window"), "build_navy_view")
-	if shipyard.is_empty() or not ["build_unit", "build_unit_offset"].all(func(name: String) -> bool:
-		return document.roots.any(func(spec: Dictionary) -> bool: return spec.name == name)):
+	if shipyard.is_empty() or not UiBuilder.direct_markers(document.roots).has_all(OFFER_MARKERS):
 		return false
 	var row: Dictionary = document.templates.naval_unit
 	row.children = row.children.filter(func(item: Dictionary) -> bool:
 		return item.name in ["build_unit_banner", "icon_type", "unit_name", "unit_buildtime", "unit_cost", "unit_men", "speed_value"])
 	document.roots = [shipyard] + document.roots.filter(func(spec: Dictionary) -> bool:
-		return spec.name in ["build_unit", "build_unit_offset"])
+		return spec.name in OFFER_MARKERS)
 	document.templates = {"naval_unit": row, "queue_entry": document.templates.queue_entry}
 	document.coordinate_space = "baseline_1080"
 	GameSession.ui_font_cache.use_directory(directory)
@@ -75,15 +75,9 @@ func _mount_document(directory: String, source: Dictionary, host: Control) -> bo
 	var background := _ui.find_named("background")
 	if background != null: background.mouse_filter = Control.MOUSE_FILTER_STOP
 	_ui.view.bind_button("back_button", close_requested.emit)
-	var origin: Vector2 = _ui.positions.build_unit
-	var step: Vector2 = _ui.positions.build_unit_offset
+	var markers := PackedStringArray(OFFER_MARKERS)
 	for index in KINDS.size():
-		var slot := Control.new()
-		slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_ui.focus.add_child(slot)
-		slot.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		slot.position += origin + step * index
-		var entry := _ui.instance_template("naval_unit", slot)
+		var entry := _ui.view.mount_template("naval_unit", "build_navy_view", _ui.focus, null, null, markers, index)
 		var button := _ui.find_named("build_unit_banner", entry) as BaseButton
 		if button != null: button.pressed.connect(_build.bind(KINDS[index]))
 		_icon(entry, index)

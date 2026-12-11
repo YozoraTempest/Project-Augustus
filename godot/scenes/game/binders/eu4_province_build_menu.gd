@@ -3,10 +3,13 @@ extends RefCounted
 
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
+const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const SLOT_TEMPLATE := "building_progress_entry"
+const OVERLAY_TEMPLATE := "building_icon_overlay"
 const DEFAULT_ART := "GFX_building_default"
 # EU4 的建造页选择函数按视口高度 > 0x32d 切到大页。
 const SMALL_PICKER_MAX_HEIGHT := 813
+const SLOT_MARKERS := ["building_start", "building_offset", "building_max_per_row"]
 
 signal open_requested
 signal close_requested
@@ -36,11 +39,9 @@ var _confirmation: Window
 var _pending := false
 var _generation := 0
 var _dispatch: Callable
-var _glow: ShaderMaterial
-var _gray: ShaderMaterial
-var _red: ShaderMaterial
+var _glow_alpha := 0.55
 
-func _init(ui: UiRuntime, tooltip: Tooltip) -> void:
+func _init(ui: UiRuntime, tooltip: Tooltip, directory: String) -> void:
 	_dispatch = GameSession.dispatch_command
 	_ui = ui
 	_tooltip = tooltip
@@ -59,25 +60,11 @@ func _init(ui: UiRuntime, tooltip: Tooltip) -> void:
 		picker.move_child(back, -1)
 		back.pressed.connect(close_requested.emit)
 	_picker = _pickers[0] if _pickers[0] != null else _pickers[1]
-	var list := _picker_list()
-	var host := list.get_node("Items") as VBoxContainer
-	_grid = ui.instance_template("new_buildings_entry2", host)
-	_grid.custom_minimum_size = _grid.size
-	_grid.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	for button: Button in _grid.find_children("*", "Button", false, false):
-		var key := str(button.get_meta("eu4_name")).trim_prefix("build_")
-		button.focus_mode = Control.FOCUS_NONE
-		button.pressed.connect(_choose.bind(key))
-		var marker := _icon(button)
-		marker.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-		var cost := view.get_control_in(_grid, key + "_cost") as RichTextLabel
-		_choices[key] = {"button": button, "cost": cost, "marker": marker}
-	# 原版列表可画到名义宽度之外；滚动区域应覆盖网格中最后一列按钮。
-	_grid.resized.connect(_fit_picker_list)
-	_glow = _material("COLOR.a *= 0.79 + 0.21 * sin(TIME * 3.8);")
-	var shade := "float gray = dot(COLOR.rgb, vec3(0.299, 0.587, 0.114));"
-	_gray = _material(shade + "COLOR.rgb = vec3(gray);")
-	_red = _material(shade + "COLOR.rgb = mix(vec3(gray), vec3(0.95, 0.09, 0.05), 0.47);")
+	if _picker != null:
+		_grid = view.mount_template("new_buildings_entry2", "list1", _picker)
+	if _grid != null:
+		_bind_choices(view, _load_overlay_source(directory))
+	STOCK_GLOW.linear(ui, _paint_glow, _glow_alpha, 0.3)
 	_queue = view.get_control("construction_progress_window")
 	if _queue != null:
 		_queue.hide()
@@ -92,13 +79,50 @@ func _init(ui: UiRuntime, tooltip: Tooltip) -> void:
 	_fit_picker_list()
 	fit_resolution(ui.get_viewport_rect().size.y)
 
+func _load_overlay_source(directory: String) -> UiRuntime:
+	var loaded := GameSession.assets.load_ui_document(directory, "interface/macrobuildinterface.gui")
+	if not loaded.ok or not loaded.document.templates.has(OVERLAY_TEMPLATE):
+		return null
+	var template: Dictionary = loaded.document.templates[OVERLAY_TEMPLATE].duplicate()
+	template.children = template.children.filter(func(child: Dictionary) -> bool: return child.name == "cannot_afford")
+	if template.children.is_empty():
+		return null
+	var document: Dictionary = loaded.document.duplicate()
+	document.roots = []
+	document.templates = {OVERLAY_TEMPLATE: template}
+	document.coordinate_space = "baseline_1080"
+	var source := UiRuntime.new()
+	_ui.add_child(source)
+	source.open_spec(document, _ui.font_cache)
+	return source
+
+func _bind_choices(view: UiView, overlay_source: UiRuntime) -> void:
+	for button: Button in _grid.find_children("*", "Button", false, false):
+		var name := str(button.get_meta("eu4_name"))
+		var key := name.trim_prefix("build_")
+		button.focus_mode = Control.FOCUS_NONE
+		button.pressed.connect(_choose.bind(key))
+		var marker := _icon(button)
+		marker.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+		var cost := view.get_control_in(_grid, key + "_cost") as RichTextLabel
+		var cannot_afford: TextureRect
+		if overlay_source != null:
+			var overlay := view.mount_template(OVERLAY_TEMPLATE, name, button, overlay_source)
+			if overlay != null:
+				overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				cannot_afford = view.get_control_in(overlay, "cannot_afford") as TextureRect
+				cannot_afford.hide()
+		_choices[key] = {"button": button, "cost": cost, "marker": marker, "cannot_afford": cannot_afford}
+	# 原版列表可画到名义宽度之外；滚动区域应覆盖网格中最后一列按钮。
+	_grid.resized.connect(_fit_picker_list)
+
 func fit_resolution(height: float) -> void:
 	var selected := _pickers[int(height > SMALL_PICKER_MAX_HEIGHT)]
-	if selected == null or selected == _picker: return
+	if _grid == null or selected == null or selected == _picker: return
+	if not _ui.view.move_template(_grid, "list1", selected): return
 	var opened := picker_visible()
 	_picker.hide()
 	_picker = selected
-	_grid.reparent(_picker_list().get_node("Items"), false)
 	_fit_picker_list()
 	UiRuntime.WINDOW_MOTION.set_immediate(_picker, opened)
 
@@ -134,14 +158,15 @@ func present(province: Dictionary, data: Dictionary, owned: bool) -> void:
 	if changed: dismiss_confirmation()
 	if not in_progress.is_empty():
 		var slot_index := _built.find(replaces) if not replaces.is_empty() else _built.size()
-		if slot_index >= 0:
+		if slot_index >= 0 and slot_index < _slots.size():
 			var slot := _slots[slot_index]
 			if slot.progress != null: slot.progress.value = float(_project.get("progress", 0))
 			_tip(slot.button, _project_tip())
 	if picker_visible(): _show_choices()
 
 func show_picker() -> void:
-	_picker.show()
+	if _grid != null:
+		_picker.show()
 	_choice_state.clear()
 
 func has_project() -> bool:
@@ -154,7 +179,7 @@ func hide_picker() -> bool:
 	return true
 
 func picker_visible() -> bool:
-	return _picker.visible
+	return _grid != null and _picker.visible
 
 func dismiss_confirmation() -> void:
 	_generation += 1
@@ -180,16 +205,12 @@ func show_project(visible_here: bool) -> void:
 
 func _show_slots(capacity: int, count: int, requirements: Array,
 		in_progress: String, replaces: String, owned: bool, controlled: bool) -> void:
-	var host := _ui.view.get_control("general_buildings_window")
-	var first: Vector2 = _ui.positions["building_start"]
-	var step: Vector2 = _ui.positions["building_offset"]
-	var columns := int(_ui.positions["building_max_per_row"].x)
 	var project_index := -1 if in_progress.is_empty() else (_built.size() if replaces.is_empty() else _built.find(replaces))
 	var next_lock := maxi(capacity, maxi(_built.size(), project_index + 1))
 	for i in count:
 		if i == _slots.size():
-			var created := _make_slot(host)
-			created.row.position += first + Vector2(i % columns, floori(float(i) / columns)) * step
+			var created := _make_slot(i)
+			if created.is_empty(): break
 			created.button.pressed.connect(_slot_clicked.bind(i))
 			_slots.append(created)
 		var slot := _slots[i]
@@ -230,7 +251,11 @@ func _show_choices() -> void:
 		button.disabled = not option.get("can_build", false) and not (key == project_id and _can_cancel())
 		button.mouse_default_cursor_shape = Control.CURSOR_ARROW if button.disabled else Control.CURSOR_POINTING_HAND
 		var status := str(option.get("status", "unavailable"))
-		button.material = (_red if status == "unaffordable" else _gray) if button.disabled and key not in _built and key != project_id else null
+		var unaffordable := status == "unaffordable" and button.disabled and key not in _built and key != project_id
+		var cannot_afford: TextureRect = choice.cannot_afford
+		var has_afford_marker := cannot_afford != null and cannot_afford.texture != null
+		if cannot_afford != null:
+			cannot_afford.visible = unaffordable and has_afford_marker
 		var marker: TextureRect = choice.marker
 		marker.texture = _ui.font_cache.inline_icon("GFX_building_currentlybuilding") if key == project_id else (
 			_ui.font_cache.texture_for("GFX_built_building_icon") if key in _built else (
@@ -242,7 +267,10 @@ func _show_choices() -> void:
 		var value := "—" if price == null else str(price)
 		if "." in value: value = value.rstrip("0").trim_suffix(".")
 		var cost: RichTextLabel = choice.cost
-		UiRichText.set_source(cost, value + "¤" if price != null else value, _ui.font_cache)
+		if price != null: value += "¤"
+		if unaffordable and not has_afford_marker:
+			value = GameSession.assets.colorize_text(value, "negative")
+		UiRichText.set_source(cost, value, _ui.font_cache)
 		var tip := "§Y%s§!" % _building_name(key)
 		if key == project_id:
 			tip = _project_tip()
@@ -259,6 +287,7 @@ func _show_choices() -> void:
 	_fit_picker_list()
 
 func _fit_picker_list() -> void:
+	if _grid == null: return
 	var list := _picker_list()
 	var declared: Vector2 = list.get_meta("eu4_box")
 	var extent := declared
@@ -355,14 +384,17 @@ func _submit(command: String, args: Dictionary) -> void:
 		else:
 			construction_failed.emit(message)
 
-func _make_slot(host: Control) -> Dictionary:
-	var row := _ui.instance_template(SLOT_TEMPLATE, host)
+func _make_slot(index: int) -> Dictionary:
+	var row := _ui.view.mount_template(SLOT_TEMPLATE, "general_buildings_window",
+		null, null, null, PackedStringArray(SLOT_MARKERS), index)
+	if row == null:
+		return {}
 	var view := _ui.view
 	var button := view.get_control_in(row, "building") as Button
 	button.focus_mode = Control.FOCUS_NONE
 	button.disabled = true
 	var glow := view.get_control_in(row, "building_canbuild")
-	glow.material = _glow
+	glow.self_modulate.a = _glow_alpha
 	glow.hide()
 	var development := view.get_control_in(row, "required_development")
 	development.hide()
@@ -375,10 +407,24 @@ func _make_slot(host: Control) -> Dictionary:
 		active.visibility_changed.connect(func() -> void: meter.visible = active.visible)
 	return {"row": row, "button": button, "glow": glow, "development": development, "active": active, "progress": progress}
 
+func _paint_glow(alpha: float) -> void:
+	_glow_alpha = alpha
+	for slot in _slots:
+		slot.glow.self_modulate.a = alpha
+
 func _art(button: Button, sprite: String) -> void:
 	if button.get_meta("province_build_art", "") == sprite: return
 	button.set_meta("province_build_art", sprite)
-	var texture := _build_texture(sprite)
+	var info := GameSession.assets.resolve_eu4_sprite(sprite)
+	var texture := _build_texture(sprite, str(info.get("absolute_path", "")))
+	if texture == null and sprite != DEFAULT_ART:
+		info = GameSession.assets.resolve_eu4_sprite(DEFAULT_ART)
+		texture = _build_texture(DEFAULT_ART, str(info.get("absolute_path", "")))
+	var effect := str(info.get("effect_file", ""))
+	button.set_meta("eu4_effect_file", effect)
+	button.set_meta("eu4_effect", effect.get_file().get_basename().to_lower())
+	# 单图建筑和多帧图集一样，由原版精灵按普通按钮状态绘制。
+	button.set_meta("eu4_default_button_effect", GameSession.ui_feedback.DEFAULT_BUTTON_EFFECT)
 	var style := StyleBoxTexture.new()
 	style.texture = texture
 	if texture != null: apply_dynamic_sprite_size(button, texture)
@@ -394,31 +440,12 @@ static func apply_dynamic_sprite_size(control: Control, texture: Texture2D) -> v
 	control.size = extent
 
 static func attach_progress(meter: TextureRect, cache: UiFontCache) -> TextureProgressBar:
-	if meter == null: return null
-	var strip := GameSession.assets.resolve_eu4_sprite(str(meter.get_meta("eu4_sprite")))
-	var progress := TextureProgressBar.new()
-	progress.texture_under = cache.texture_from_path(str(strip.get("absolute_path_2", "")))
-	progress.texture_progress = cache.texture_from_path(str(strip.get("absolute_path_1", "")))
-	var texture := progress.texture_under if progress.texture_under != null else progress.texture_progress
-	var native: Vector2 = strip.get("size", texture.get_size() if texture != null else Vector2.ZERO)
-	var declared: Vector2 = meter.get_meta("eu4_box", Vector2.ZERO)
-	meter.texture = null
-	meter.size = Vector2(declared.x if declared.x > 0.0 else native.x,
-		declared.y if declared.y > 0.0 else native.y)
-	progress.nine_patch_stretch = true
-	progress.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	meter.add_child(progress)
-	progress.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	return progress
+	return preload("res://ui/runtime/ui_progress.gd").attach(meter, cache)
 
-func _build_texture(sprite: String) -> Texture2D:
+func _build_texture(sprite: String, path: String) -> Texture2D:
 	if _textures.has(sprite): return _textures[sprite]
-	var asset := GameSession.assets.resolve_eu4_sprite(sprite)
-	var path := str(asset.get("absolute_path", ""))
 	var texture := _ui.font_cache.texture_from_path(path)
-	if texture == null:
-		texture = _ui.font_cache.texture_for(DEFAULT_ART)
-	elif path.get_extension().to_lower() == "tga":
+	if texture != null and path.get_extension().to_lower() == "tga":
 		var file := FileAccess.open(path, FileAccess.READ)
 		if file != null:
 			file.seek(16)
@@ -452,13 +479,6 @@ static func _icon(parent: Control) -> TextureRect:
 	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	parent.add_child(rect)
 	return rect
-
-static func _material(fragment: String) -> ShaderMaterial:
-	var shader := Shader.new()
-	shader.code = "shader_type canvas_item; void fragment() { %s }" % fragment
-	var material := ShaderMaterial.new()
-	material.shader = shader
-	return material
 
 static func _loc(key: String) -> String:
 	return str(GameSession.assets.localisation_source(key))

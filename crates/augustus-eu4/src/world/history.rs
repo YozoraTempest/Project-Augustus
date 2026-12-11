@@ -6,6 +6,7 @@ use augustus_core::{
     BuildingDefinition, Country, CourtPerson, GameDate, MAX_AUTONOMY_MILLI, Money, Province,
 };
 
+use super::province_chronicle;
 use super::{ColonyHistory, CountryPresentation, DiplomaticTie};
 use jomini::{
     Windows1252Encoding,
@@ -447,6 +448,7 @@ pub(super) fn apply_provinces(
     let mut loaded = BTreeSet::new();
     let mut discoveries: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let mut colonies = BTreeMap::new();
+    let mut chronicles = BTreeMap::new();
     let mut apply =
         |id: u32, file: &ContentFile, parsed: Option<&jomini::TextTape<'_>>| -> Result<(), Error> {
             let province = provinces.get_mut(&id).ok_or_else(|| {
@@ -477,6 +479,10 @@ pub(super) fn apply_provinces(
             if colony != ColonyHistory::default() {
                 colonies.insert(id, colony);
             }
+            let chronicle = province_chronicle::read(file, tape, at, buildings)?;
+            if !chronicle.is_empty() {
+                chronicles.insert(id, chronicle);
+            }
             Ok(())
         };
     if let Some(prepared) = prepared {
@@ -496,6 +502,7 @@ pub(super) fn apply_provinces(
         loaded,
         discoveries,
         colonies,
+        chronicles,
     })
 }
 
@@ -504,6 +511,7 @@ pub(super) struct ProvinceHistory {
     pub loaded: BTreeSet<u32>,
     pub discoveries: BTreeMap<String, Vec<u32>>,
     pub colonies: BTreeMap<u32, ColonyHistory>,
+    pub chronicles: BTreeMap<u32, Vec<province_chronicle::Record>>,
 }
 
 fn replay_province_history(

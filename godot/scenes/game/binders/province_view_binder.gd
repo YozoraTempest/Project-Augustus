@@ -10,9 +10,12 @@ signal recruitment_requested(id: int)
 signal area_highlight_changed(members: PackedInt64Array)
 
 const ProvinceWindow := preload("res://scenes/game/binders/eu4_province_window.gd")
+const Chronicle := preload("res://scenes/game/binders/province_chronicle.gd")
 const ColonialWindow := preload("res://scenes/game/binders/eu4_colonial_window.gd")
+const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 var _original: ProvinceWindow
 var _colonial: ColonialWindow
+var _fallback_chronicle: Chronicle
 var _showing_colony := false
 
 const TOOLTIPS := {
@@ -101,6 +104,7 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 		_original.area_highlight_changed.connect(area_highlight_changed.emit)
 		visibility_changed.connect(func() -> void:
 			if not is_visible_in_tree(): _original.close_state())
+		_original.chronicle.visibility_changed.connect(_fit_original)
 		bindings = {}
 		actions = {}
 		for name in ["start_coring", "raise_autonomy", "lower_autonomy", "toggle_fort_mothball", "cancel_coring"]:
@@ -172,12 +176,13 @@ func uses_eu4_window() -> bool:
 
 
 func _fit_original() -> void:
+	runtime.set_layout_resolution(get_viewport_rect().size)
 	var panels: Array[Control] = []
-	for name in ["provinceview_bg_large", "provinceview_foreign_bg_large", "states_view_bg",
-			"provinceview_building_bg", "great_projects_window_bg"]:
+	for name in _original.background_names() + PackedStringArray(["states_view_bg", "provinceview_building_bg", "great_projects_window_bg"]):
 		panels.append(runtime.view.get_control(name))
 	_original._buildings.fit_resolution(get_viewport_rect().size.y)
 	panels.append(_original._buildings.picker_background())
+	panels.append(_original.chronicle.background())
 	_fit_from_art(runtime, panels)
 	if _colonial != null:
 		_fit_from_art(_colonial.ui, [_colonial.view.get_control("background")])
@@ -211,6 +216,8 @@ func set_panel_open(opened: bool) -> void:
 	if _panel_open == opened: return
 	_panel_open = opened
 	if not uses_eu4_window():
+		if not opened and _fallback_chronicle != null:
+			_fallback_chronicle.close()
 		visible = opened
 		return
 	var window := _active_window()
@@ -259,6 +266,13 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 			view.set_text("province_command_error", "")
 	if view.has_control("fallback_shipyard"):
 		view.set_visible("fallback_shipyard", province.get("port", false) and province.get("owner") == GameSession.get_player_country())
+	if _fallback_chronicle != null:
+		var show_history: bool = province.get("kind") == "land"
+		view.set_visible("fallback_history", show_history)
+		if show_history:
+			_fallback_chronicle.present(id)
+		else:
+			_fallback_chronicle.close()
 	# The transition panel supplies presentation fields absent from the bridge slices.
 	_context.apply_patch("details", {
 		"kind": province.get("kind"), "owner": province.get("owner_name", province.get("owner")),
@@ -421,6 +435,8 @@ func _show_error(_code: String, message: String) -> void:
 	if view.has_control("province_command_error"):
 		view.set_text("province_command_error", message)
 		return
+	if STOCK_DIALOG.open(self, _loc("LEDGER_PROVINCE"), message) != null:
+		return
 	var dialog := AcceptDialog.new()
 	dialog.ok_button_text = _loc("OK")
 	var content := RichTextLabel.new()
@@ -445,9 +461,14 @@ func _open_fallback() -> void:
 			UiSpec.button("start_coring", {"text": _loc("CV_BUILD_CORE")}), UiSpec.button("cancel_coring", {"text": _loc("CANCEL_CORE_PROGRESS")}),
 			UiSpec.button("raise_autonomy", {"text": _loc("can_increase_autonomy")}), UiSpec.button("lower_autonomy", {"text": _loc("can_decrease_autonomy")}),
 			UiSpec.button("toggle_fort_mothball"),
-		]), UiSpec.button("fallback_shipyard", {"text": "建造舰船"}), UiSpec.text("province_command_error"),
+		]), UiSpec.button("fallback_shipyard", {"text": "建造舰船"}),
+		UiSpec.button("fallback_history", {"text": Chronicle.caption()}), UiSpec.text("province_command_error"),
 	])
 	runtime.open_spec(UiSpec.document("m1.province", [panel]))
+	_fallback_chronicle = Chronicle.new()
+	_fallback_chronicle.setup(runtime, false)
+	runtime.view.bind_button("fallback_history", func() -> void: _fallback_chronicle.open(_province_id))
+	runtime.view.set_visible("fallback_history", false)
 	runtime.view.bind_button("fallback_shipyard", func() -> void: shipyard_requested.emit(_province_id))
 	runtime.view.set_visible("fallback_shipyard", false)
 	var body := runtime.view.get_control("province_summary")

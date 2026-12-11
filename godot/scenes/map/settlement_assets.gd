@@ -2,6 +2,9 @@
 extends RefCounted
 
 const PDX := preload("res://scenes/map/forest.gd")
+const MODEL_FX := preload("res://scenes/map/model_fx.gd")
+const MAP_FX := preload("res://scenes/map/map_fx_material.gd")
+const SETTLEMENT_SHADER := preload("res://scenes/map/settlement.gdshader")
 const FLAG_SHADER := preload("res://scenes/map/settlement_flag.gdshader")
 const FLAG_MOTION := preload("res://scenes/map/flag_motion.gd")
 const FLAG_PLAZA := Rect2(-.14,-.14,.28,.28)
@@ -17,6 +20,8 @@ var layouts := {}
 var flag_materials := {}
 var flag_clip := {}
 var _environment := {}
+var _surface_shader: Shader
+var _flag_shader: Shader
 
 
 func _init(directory: String, definitions: Dictionary) -> void:
@@ -24,6 +29,9 @@ func _init(directory: String, definitions: Dictionary) -> void:
 	catalog = definitions
 	surfaces = preload("res://scenes/map/model_materials.gd").new(root)
 	var surface := GameSession.renderer.get_surface_details()
+	var graphics: Dictionary = surface.get("graphics", {})
+	_surface_shader = MAP_FX.with_war_fog(SETTLEMENT_SHADER, graphics)
+	_flag_shader = MAP_FX.with_war_fog(FLAG_SHADER, graphics)
 	var relief = GameSession.relief
 	var points: Vector2i = relief.cells+Vector2i.ONE
 	var elevations := Image.create_from_data(points.x,points.y,false,Image.FORMAT_RF,relief.heights.to_byte_array())
@@ -194,7 +202,7 @@ func model(name: String) -> ArrayMesh:
 		WorkerThreadPool.wait_for_task_completion(job[0])
 		var pdx_building := name != "flag" and name != "capital_indicator"
 		for part: Array in job[1]:
-			var mat: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),part[0],pack,pdx_building)
+			var mat: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),part[0],pack,pdx_building,_surface_shader)
 			for key: String in _environment:
 				mat.set_shader_parameter(key,_environment[key])
 			var flags := 0
@@ -225,7 +233,7 @@ func flag_material(tag: String) -> Material:
 			return null
 		var original: ShaderMaterial = flag.surface_get_material(0)
 		var mat := ShaderMaterial.new()
-		mat.shader = FLAG_SHADER
+		mat.shader = MODEL_FX.with_mesh(_flag_shader,original.get_meta("pdx_effect",{}))
 		for property: Dictionary in original.shader.get_shader_uniform_list():
 			var key: String = property.name
 			var value: Variant = original.get_shader_parameter(key)

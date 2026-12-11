@@ -91,6 +91,7 @@ func _make_label() -> RichTextLabel:
 	return label
 
 func _apply_face(label: RichTextLabel) -> void:
+	UiType.paint_stock_effect(label, _face)
 	if _face != null:
 		label.add_theme_font_override("normal_font", _face)
 		label.add_theme_font_size_override("normal_font_size", int(_face.get_meta("eu4_face")))

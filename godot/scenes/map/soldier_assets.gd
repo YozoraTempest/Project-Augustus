@@ -3,6 +3,7 @@ extends RefCounted
 
 const PDX := preload("res://scenes/map/pdx_sections.gd")
 const Geometry := preload("res://scenes/map/forest.gd")
+const MODEL_FX := preload("res://scenes/map/model_fx.gd")
 const Surface := preload("res://scenes/map/soldier_surface.gdshader")
 const Cutout := preload("res://scenes/map/soldier_cutout.gdshader")
 const MIRROR := Basis(Vector3.RIGHT,Vector3.UP,Vector3.FORWARD)
@@ -10,6 +11,7 @@ const HAND_NAMES := {"attack_L_hand":"Left_hand_node", "attack_R_hand":"Right_ha
 const MAPS := {"diffuse":"diff", "normal":"normal_map", "specular":"spec"}
 
 var _read: Callable
+var _programs: Dictionary
 var _models := {}
 var _clips := {}
 var _textures := {}
@@ -20,6 +22,7 @@ var _texture_jobs := {}
 
 func _init(reader: Callable) -> void:
 	_read = reader
+	_programs = MODEL_FX.programs(GameSession.game_directory,GameSession.assets)
 
 
 static func _vec(data: PackedFloat32Array, i: int) -> Vector3:
@@ -72,6 +75,7 @@ static func _decode_model(bytes: PackedByteArray, output: Array) -> void:
 	result.surfaces = result.surfaces.filter(func(s): return s.has("p") and s.has("n") and s.has("u0") and s.has("tri"))
 	for record: Dictionary in result.surfaces:
 		var arrays := Geometry._mesh_arrays(record,true)
+		record.skinned = record.has("w")
 		if record.has("w") and not bones.is_empty():
 			var weights: PackedFloat32Array = record.w.to_float32_array()
 			var indices: PackedInt32Array = record.ix.to_int32_array()
@@ -82,7 +86,7 @@ static func _decode_model(bytes: PackedByteArray, output: Array) -> void:
 		_hit_boxes(result.hit_boxes,arrays)
 		geometry.append(arrays)
 		for field in record.keys():
-			if field not in ["diff","normal_map","spec","shader","ta","u1"]: record.erase(field)
+			if field not in ["diff","normal_map","spec","shader","ta","u1","skinned"]: record.erase(field)
 		if record.has("ta"): record.ta = true
 		if record.has("u1"): record.u1 = true
 	output.append(result)
@@ -101,9 +105,15 @@ func _prepare_model(path: String, deadline: int) -> bool:
 	var job: Array = _model_jobs[path]
 	if not WorkerThreadPool.is_task_completed(job[0]): return false
 	WorkerThreadPool.wait_for_task_completion(job[0])
-	var result: Dictionary = job[1][0]
+	_store_model(path,job[1])
+	_model_jobs.erase(path)
+	return true
+
+
+func _store_model(path: String, decoded: Array) -> void:
+	var result: Dictionary = decoded[0]
 	var mesh := ArrayMesh.new()
-	for arrays: Array in job[1][1]:
+	for arrays: Array in decoded[1]:
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
 	var skin := Skin.new()
 	var bones: Dictionary = result.bones
@@ -114,8 +124,6 @@ func _prepare_model(path: String, deadline: int) -> bool:
 	result.mesh = mesh
 	result.skin = skin
 	_models[path] = result
-	_model_jobs.erase(path)
-	return true
 
 
 ## 从参与蒙皮的真实顶点统计各骨骼包围盒，框选时只需投影骨骼包围盒。
@@ -245,7 +253,11 @@ func _material(path: String, record: Dictionary, overrides: Dictionary, flag: St
 	var key := [folder,names.diffuse,names.normal,names.specular,shader,record.has("ta"),flag if atlas else ""]
 	if not _materials.has(key):
 		var mat := ShaderMaterial.new()
-		mat.shader = Cutout if "AlphaBlend" in shader else Surface
+		var effect := MODEL_FX.mesh_effect(_programs,shader,record.skinned)
+		var alpha: bool = effect.get("blend","AlphaBlend" in shader)
+		mat.shader = MODEL_FX.with_mesh(Cutout if alpha else Surface,effect)
+		if not effect.is_empty():
+			mat.set_shader_parameter("pdx_light_direction",_programs.light_direction)
 		mat.set_shader_parameter("diffuse_map",_surface_texture(folder,names.diffuse))
 		var normal := _surface_texture(folder,names.normal) if record.has("ta") else null
 		var spec := _surface_texture(folder,names.specular)
@@ -321,11 +333,11 @@ func _clip(path: String, names: Array) -> Animation:
 	return clip
 
 
-func create(spec: Dictionary) -> Node3D:
+func create(spec: Dictionary, selection_surfaces: Array[ShaderMaterial] = []) -> Node3D:
 	var root := Node3D.new()
 	var pieces: Array[Dictionary] = []
 	var hit_pieces: Array[Array] = []
-	if not _piece(root,spec,1.,spec.get("colors",[]),spec.get("flag",""),pieces,hit_pieces):
+	if not _piece(root,spec,1.,spec.get("colors",[]),spec.get("flag",""),pieces,hit_pieces,selection_surfaces):
 		root.free()
 		return null
 	root.set_meta("pieces",pieces)
@@ -333,7 +345,7 @@ func create(spec: Dictionary) -> Node3D:
 	return root
 
 
-func _piece(parent: Node3D, spec: Dictionary, parent_scale: float, colors: Array, flag: String, pieces: Array[Dictionary], hit_pieces: Array[Array]) -> bool:
+func _piece(parent: Node3D, spec: Dictionary, parent_scale: float, colors: Array, flag: String, pieces: Array[Dictionary], hit_pieces: Array[Array], selection_surfaces: Array[ShaderMaterial] = []) -> bool:
 	var path: String = spec.get("mesh","")
 	if path.is_empty(): return false
 	var data: Dictionary = _models[path]
@@ -349,7 +361,8 @@ func _piece(parent: Node3D, spec: Dictionary, parent_scale: float, colors: Array
 	mesh.extra_cull_margin = 3.
 	var overrides := _surface_overrides(spec)
 	for i in data.surfaces.size():
-		mesh.set_surface_override_material(i,_material(path,data.surfaces[i],overrides.get(i,{}),flag))
+		var material := _material(path,data.surfaces[i],overrides.get(i,{}),flag) if selection_surfaces.is_empty() else selection_surfaces[i]
+		mesh.set_surface_override_material(i,material)
 	for i in mini(colors.size(),3):
 		mesh.set_instance_shader_parameter(["primary_color","secondary_color","tertiary_color"][i],colors[i])
 	root.add_child(mesh)
@@ -400,6 +413,36 @@ func _piece(parent: Node3D, spec: Dictionary, parent_scale: float, colors: Array
 		mount.transform = socket[1]
 		_piece(mount,child,scale_factor,colors,flag,pieces,hit_pieces)
 	return true
+
+
+## 选中环与兵模共用骨骼和动画解码，使用自己的材质与遮挡规则。
+func create_selection(model: Dictionary, material_for: Callable) -> Node3D:
+	var path: String = model.get("mesh","")
+	var idle: String = model.get("idle","")
+	if path.is_empty() or idle.is_empty():
+		return null
+	var output := []
+	_decode_model(_read.call(path),output)
+	var data: Dictionary = output[0]
+	if data.surfaces.is_empty() or data.bones.is_empty():
+		return null
+	var materials: Array[ShaderMaterial] = []
+	for record: Dictionary in data.surfaces:
+		var material: ShaderMaterial = material_for.call(path.get_base_dir(),record)
+		if material == null:
+			return null
+		materials.append(material)
+	_store_model(path,output)
+	var ring := create({"mesh":path,"scale":model.scale,"animations":{"idle":idle}},materials)
+	var pieces: Array[Dictionary] = ring.get_meta("pieces")
+	var piece: Dictionary = pieces[0]
+	if _clip(idle,piece.bones) == null:
+		ring.free()
+		return null
+	var mesh: MeshInstance3D = ring.get_meta("hit_pieces")[0][0]
+	mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	play(ring,"idle")
+	return ring
 
 
 ## 切换姿势或步态时只解码首次遇到的动作；相同模型的动画资源跨实例共享。

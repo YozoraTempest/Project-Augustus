@@ -8,10 +8,13 @@ signal command_failed(message: String)
 const KINDS := ["light", "heavy", "galley", "transport"]
 const ICONS := [5, 4, 6, 7]
 const NAVY_SLOTS := ["heavy", "light", "galley", "transport"]
+const ROWS := preload("res://scenes/game/binders/eu4_army_rows.gd")
+const REORG := preload("res://scenes/game/binders/eu4_fleet_reorganization.gd")
 
 var _ui: UiRuntime
 var _panel: Control
 var _header: Control
+var _card: Control
 var _list: VBoxContainer
 var _labels: Array[Label] = []
 var _fallback: VBoxContainer
@@ -21,26 +24,41 @@ var _merge_button: BaseButton
 var _cycle_button: BaseButton
 var _land_button: BaseButton
 var _embark_button: BaseButton
-var _landing := false
+var _landing := 0
 var _fleet: Dictionary
 var _others: Array[int] = []
+var _reorg: REORG
+var _cargo_button: Button
+var _cargo_menu: PopupMenu
 
 func setup(directory: String) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hide()
-	if _open_original(directory):
-		return
+	_cargo_menu = PopupMenu.new()
+	add_child(_cargo_menu)
+	_cargo_menu.index_pressed.connect(_choose_cargo)
+	if not _open_original(directory):
+		_open_fallback()
+	_reorg = REORG.new()
+	add_child(_reorg)
+	_reorg.setup(directory)
+	_reorg.failed.connect(command_failed.emit)
+	_reorg.committed.connect(func(id: int) -> void:
+		if id > 0: fleet_requested.emit(id))
+
+
+func _open_fallback() -> void:
 	var panel := PanelContainer.new()
 	add_child(panel)
 	_fallback = VBoxContainer.new()
 	panel.add_child(_fallback)
 	_title = Label.new()
 	_fallback.add_child(_title)
-	_split_button = _fallback_button("平分舰队", _split)
+	_split_button = _fallback_button("手动编组", _open_reorg)
 	_merge_button = _fallback_button("合并舰队", _merge)
 	_cycle_button = _fallback_button("下一支舰队", _cycle)
 	_embark_button = _fallback_button("装船", _embark)
-	_land_button = _fallback_button("登陆", _toggle_landing)
+	_land_button = _fallback_button("登陆", _land)
 	_fallback_button("关闭", close_requested.emit)
 	_list = VBoxContainer.new()
 	_fallback.add_child(_list)
@@ -63,8 +81,10 @@ func _open_original(directory: String) -> bool:
 	var document: Dictionary = main.document.duplicate(true)
 	var panel: Dictionary = document.templates.single_unitpanel
 	var header: Dictionary = document.templates.multi_unitpanel
+	var card := _naval_card(directory)
+	var slot := _child(header, "unitlist")
 	panel.children = panel.children.filter(func(child: Dictionary) -> bool:
-		return child.name in ["regiment_bg", "next_unit_button", "reorganize_units_button", "subunitlist", "nu_top_slots_bg", "mission_desc", "load_capacity", "ship_load_capacity_bg", "detach_unit_button"] \
+		return child.name in ["regiment_bg", "next_unit_button", "reorganize_units_button", "subunitlist", "nu_top_slots_bg", "mission_desc", "load_capacity", "ship_load_capacity_bg", "detach_unit_button", "attach_unit_button"] \
 			or (child.name.begins_with("nu_unit_type_")))
 	header.children = header.children.filter(func(child: Dictionary) -> bool:
 		return child.name in ["multiselect_bg", "desc", "mergebutton", "deselect_all"])
@@ -73,6 +93,12 @@ func _open_original(directory: String) -> bool:
 		return child.name in ["band_regiment", "icon_type", "subunit_name", "subunit_type"])
 	document.roots = [panel, header]
 	document.templates = {"ship": row}
+	if not card.is_empty() and not slot.is_empty():
+		# A single fleet uses one entry at the declared card-list origin. Its transport badge overhangs the row.
+		slot.kind = "container"
+		header.children.append(slot)
+		ROWS.park_at_slot(card)
+		document.templates.fleet_card = card
 	document.coordinate_space = "baseline_1080"
 	GameSession.ui_font_cache.use_directory(directory)
 	_ui = UiRuntime.new()
@@ -81,12 +107,28 @@ func _open_original(directory: String) -> bool:
 	_ui.open_spec(document, GameSession.ui_font_cache)
 	_panel = _ui.view.get_control("single_unitpanel")
 	_header = _ui.view.get_control("multi_unitpanel")
+	if document.templates.has("fleet_card"):
+		_card = _ui.view.mount_template("fleet_card", "unitlist", _header)
+	if _card != null:
+		var art := _ui.view.get_control_in(_card, "unitpanel_bg_pc") as TextureRect
+		if art.texture == null:
+			_card.free()
+			_card = null
+		else:
+			art.mouse_filter = Control.MOUSE_FILTER_STOP
+			for icon: BaseButton in _card.find_children("*", "BaseButton", true, false):
+				icon.focus_mode = Control.FOCUS_NONE
+				icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_cargo_button = _ui.view.get_control_in(_card, "button_embarked") as Button
+			if _cargo_button != null:
+				_cargo_button.mouse_filter = Control.MOUSE_FILTER_STOP
+				_cargo_button.pressed.connect(_land)
 	_panel.hide()
 	_header.hide()
 	for name in ["regiment_bg", "multiselect_bg"]:
 		var background := _ui.view.get_control(name)
 		if background != null: background.mouse_filter = Control.MOUSE_FILTER_STOP
-	_ui.view.bind_button("reorganize_units_button", _split)
+	_ui.view.bind_button("reorganize_units_button", _open_reorg)
 	_ui.view.bind_button("mergebutton", _merge)
 	_ui.view.bind_button("next_unit_button", _cycle)
 	_ui.view.bind_button("deselect_all", close_requested.emit)
@@ -94,19 +136,48 @@ func _open_original(directory: String) -> bool:
 	_merge_button = _ui.view.get_control("mergebutton") as BaseButton
 	_cycle_button = _ui.view.get_control("next_unit_button") as BaseButton
 	_land_button = _ui.view.get_control("detach_unit_button") as BaseButton
-	_ui.view.bind_button("detach_unit_button", _toggle_landing)
-	for item: Array in [[_split_button, "平分舰队"], [_merge_button, "合并同地停泊舰队"], [_cycle_button, "切换同地舰队"]]:
+	_embark_button = _ui.view.get_control("attach_unit_button") as BaseButton
+	_ui.view.bind_button("attach_unit_button", _embark)
+	_ui.view.bind_button("detach_unit_button", _land)
+	for item: Array in [[_split_button, "手动编组"], [_merge_button, "合并同地停泊舰队"], [_cycle_button, "切换同地舰队"]]:
 		if item[0] != null: item[0].tooltip_text = item[1]
 	get_viewport().size_changed.connect(_fit)
+	AppSettings.gui_scale_changed.connect(_fit)
 	_fit()
 	return true
+
+func _naval_card(directory: String) -> Dictionary:
+	var loaded := GameSession.assets.load_ui_document(directory, "interface/unitpanel_card.gui")
+	if not loaded.ok or not loaded.document.templates.has("unitpanel"):
+		return {}
+	var card: Dictionary = loaded.document.templates.unitpanel.duplicate(true)
+	var actual := _child(card, "actual")
+	if actual.is_empty():
+		return {}
+	var parts := ["unitpanel_bg_pc", "embarked_unit", "naval_units", "navy_seperate", "unitstrength_ship"]
+	for part: String in parts:
+		if _child(actual, part).is_empty():
+			return {}
+	var embarked := _child(actual, "embarked_unit")
+	embarked.children = embarked.children.filter(func(child: Dictionary) -> bool:
+		return child.name in ["icon_embarked", "button_embarked", "regiment_count", "free_count"])
+	actual.children = actual.children.filter(func(child: Dictionary) -> bool: return child.name in parts)
+	card.children = [actual]
+	return card
+
+static func _child(parent: Dictionary, name: String) -> Dictionary:
+	for child: Dictionary in parent.children:
+		if child.name == name:
+			return child
+	return {}
 
 func _fit() -> void:
 	if _ui != null: _ui.fit_window(get_viewport_rect().size, AppSettings.gui_scale, get_viewport_rect().size)
 
 func present(id: int, fleets: Dictionary) -> void:
-	if _fleet.get("id", 0) != id: _landing = false
+	if _fleet.get("id", 0) != id: _landing = 0
 	_fleet = fleets.get(id, {})
+	_reorg.refresh(_fleet)
 	_others.clear()
 	if _fleet.is_empty():
 		if _panel != null: UiRuntime.set_window_shown(_panel, false)
@@ -123,31 +194,37 @@ func present(id: int, fleets: Dictionary) -> void:
 	if _split_button != null: _split_button.disabled = not can_regroup or _fleet.ships.size() < 2
 	if _merge_button != null: _merge_button.disabled = not can_merge
 	if _cycle_button != null: _cycle_button.disabled = _others.is_empty()
-	if _fleet.cargo.is_empty(): _landing = false
+	if not can_regroup or not _fleet.cargo.any(func(army: Dictionary) -> bool: return army.id == _landing):
+		_landing = 0
 	if _land_button != null:
 		_land_button.disabled = not can_regroup or _fleet.cargo.is_empty()
 		_land_button.tooltip_text = "右键选择登陆点，再点击此处可取消" if _landing else "登陆 · 选择舰载陆军的上岸地点"
+		if _ui != null: _land_button.visible = not _fleet.cargo.is_empty()
 	if _embark_button != null:
 		_embark_button.disabled = _fleet.embark_army == 0
 		_embark_button.tooltip_text = "装载陆军 %d" % _fleet.embark_army if _fleet.embark_army > 0 else "没有可在此港口装船的陆军"
+		if _ui != null: _embark_button.visible = _fleet.cargo.is_empty() and _fleet.embark_army > 0
 	var name := "舰队 %d" % id
 	var load := "载运 %d/%d 团" % [_fleet.loaded, _fleet.capacity]
 	var position_text: String = "%s → %s" % [_fleet.location, _fleet.destination] if not stationary else _fleet.location
 	if _fleet.engaged: position_text += " · 海战"
 	if _fleet.retreating: position_text += " · 撤退"
-	if _landing and not _fleet.cargo.is_empty(): position_text += " · 为陆军 %d 选择登陆点" % _fleet.cargo[0].id
+	if _landing > 0: position_text += " · 为陆军 %d 选择登陆点" % _landing
 	if _ui != null:
 		UiRuntime.set_window_shown(_panel, true)
 		UiRuntime.set_window_shown(_header, true)
-		_ui.view.set_text("desc", name + " · " + str(_fleet.ships.size()))
+		_ui.view.set_text("desc", name if _card != null else name + " · " + str(_fleet.ships.size()))
 		_ui.view.set_text("mission_desc", position_text)
 		_ui.view.set_text("load_capacity", load)
+		var units := PackedStringArray()
+		for army: Dictionary in _fleet.cargo:
+			units.append(_cargo_label(army))
 		var capacity_label := _ui.view.get_control("load_capacity")
 		if capacity_label != null:
-			var units := PackedStringArray()
-			for army: Dictionary in _fleet.cargo: units.append("陆军 %d · %d 团" % [army.id, army.regiments])
 			capacity_label.mouse_filter = Control.MOUSE_FILTER_PASS
 			capacity_label.tooltip_text = "\n".join(units)
+		if _card != null:
+			_present_card(load, units)
 		for index in 4:
 			_ui.view.set_text("nu_unit_type_%d_count" % (index + 1), str(_fleet.counts[KINDS.find(NAVY_SLOTS[index])]))
 	else:
@@ -166,6 +243,22 @@ func present(id: int, fleets: Dictionary) -> void:
 			if label.visible:
 				label.text = _fleet.ships[index].name
 				label.tooltip_text = _ship_condition(_fleet.ships[index])
+
+func _present_card(load: String, units: PackedStringArray) -> void:
+	var view := _ui.view
+	view.set_text_in_any(_card, ["unitstrength_ship"], str(_fleet.ships.size()))
+	for index in NAVY_SLOTS.size():
+		view.set_text_in_any(_card, ["unit%d_count" % (index + 1)], str(_fleet.counts[KINDS.find(NAVY_SLOTS[index])]))
+	var embarked := view.get_control_in(_card, "embarked_unit")
+	embarked.visible = _fleet.capacity > 0 or _fleet.loaded > 0
+	if embarked.visible:
+		view.set_text_in_any(embarked, ["regiment_count"], str(_fleet.loaded))
+		view.set_text_in_any(embarked, ["free_count"], str(maxi(0, _fleet.capacity - _fleet.loaded)))
+		embarked.mouse_filter = Control.MOUSE_FILTER_PASS
+		embarked.tooltip_text = "\n".join(PackedStringArray([load]) + units)
+	if _cargo_button != null:
+		_cargo_button.disabled = _land_button.disabled
+		_cargo_button.tooltip_text = embarked.tooltip_text
 
 func _bind_ship(row: Control, ship: Dictionary, is_new: bool) -> void:
 	if is_new: row.custom_minimum_size.y = row.size.y
@@ -192,31 +285,56 @@ func _cycle() -> void:
 				return
 		fleet_requested.emit(_others[0])
 
-func _split() -> void:
-	var ships := PackedInt64Array()
-	for index in range(floori(float(_fleet.ships.size()) / 2.0)):
-		ships.append(_fleet.ships[index].id)
-	var result := await GameSession.dispatch_command("split_fleet", {"fleet_id": _fleet.id, "ships": ships})
-	if not result.ok: command_failed.emit(result.message)
+func _open_reorg() -> void:
+	if not _split_button.disabled:
+		_reorg.begin(_fleet)
+
+
+func close_reorganization() -> bool:
+	return _reorg.dismiss()
 
 func _embark() -> void:
 	var result := await GameSession.dispatch_command("embark_army", {"army_id": _fleet.embark_army, "fleet_id": _fleet.id})
 	if not result.ok: command_failed.emit(result.message)
 
 
-func _toggle_landing() -> void:
-	_landing = not _landing
+func _land() -> void:
+	if _landing > 0:
+		_landing = 0
+	elif _fleet.cargo.size() == 1:
+		_landing = _fleet.cargo[0].id
+	elif _fleet.cargo.size() > 1:
+		_cargo_menu.clear()
+		for army: Dictionary in _fleet.cargo:
+			_cargo_menu.add_item(_cargo_label(army))
+		_cargo_menu.position = Vector2i(get_global_mouse_position())
+		_cargo_menu.popup()
+		return
+	_present_latest()
+
+
+func _choose_cargo(index: int) -> void:
+	if index < _fleet.get("cargo", []).size():
+		_landing = _fleet.cargo[index].id
+		_present_latest()
+
+
+func _cargo_label(army: Dictionary) -> String:
+	return "%s · %d 团 · %d 人" % [army.get("name", "陆军 %d" % army.id), army.regiments, army.strength]
+
+
+func _present_latest() -> void:
 	var fleets := {}
 	for fleet in GameSession.backend.get_fleets(): fleets[fleet.id] = fleet
 	present(_fleet.id, fleets)
 
 
 func landing_army(fleet: int) -> int:
-	return _fleet.cargo[0].id if _landing and _fleet.get("id", 0) == fleet and not _fleet.cargo.is_empty() else 0
+	return _landing if _fleet.get("id", 0) == fleet else 0
 
 
 func finish_landing(fleet: int) -> void:
-	if _fleet.get("id", 0) == fleet: _landing = false
+	if _fleet.get("id", 0) == fleet: _landing = 0
 
 
 func _merge() -> void:

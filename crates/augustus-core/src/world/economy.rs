@@ -192,12 +192,7 @@ impl World {
     pub fn country_monthly_budget(&self, tag: &str) -> Option<MonthlyBudget> {
         self.country(tag)?;
         let mut budget = self.country_annual_budget(tag).monthly();
-        budget.trade = self
-            .trade_projection()
-            .income
-            .get(tag)
-            .copied()
-            .unwrap_or_default();
+        budget.trade = self.trade_income(tag);
         self.add_forecast_tribute(tag, &mut budget, |subject| {
             self.country_annual_budget(subject).monthly().tax
         });
@@ -220,12 +215,7 @@ impl World {
 
     pub(super) fn budget_before_reinforcement(&self, tag: &str) -> (MonthlyBudget, Money) {
         let mut annual = self.country_annual_budget(tag);
-        annual.monthly_trade = self
-            .trade_projection()
-            .income
-            .get(tag)
-            .copied()
-            .unwrap_or_default();
+        annual.monthly_trade = self.trade_income(tag);
         let mut budget = self.countries[tag].finances.budget_for_settlement(annual);
         self.add_forecast_tribute(tag, &mut budget, |subject| {
             self.countries[subject]

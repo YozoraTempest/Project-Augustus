@@ -104,7 +104,7 @@ impl AugustusMapRenderer {
         self.province_border.clone()
     }
 
-    /// 返回共享地图着色器所用的增强地表纹理；原版资源不齐时返回空字典。
+    /// 返回地图图形定义及已上传的增强地表纹理。纹理缺失时仍提供定义。
     #[func]
     fn get_surface_details(&self) -> VarDictionary {
         self.session

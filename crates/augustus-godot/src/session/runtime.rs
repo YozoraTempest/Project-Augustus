@@ -18,7 +18,7 @@ use augustus_core::{
 };
 use augustus_eu4::world::OpeningWorld;
 
-use super::{DebugResult, Reply, SessionEvents, country_event_parties};
+use super::{DebugResult, Reply, SessionEvents, retain_frontend_event};
 use crate::{
     error_text::{CommandSubject, player_command},
     save::SaveFile,
@@ -199,11 +199,12 @@ impl State {
 
     fn collect_events(&mut self) -> Vec<(GameDate, EventKind)> {
         let mut received = Vec::new();
+        let player = self.player.as_deref();
         if let Some(history) = &mut self.history {
             if self.events.latest_seq() != 0 {
                 let history = Arc::make_mut(history);
                 for event in self.events.drain() {
-                    if country_event_parties(&event.kind).is_some() {
+                    if retain_frontend_event(&event.kind, player) {
                         received.push((event.date, event.kind.clone()));
                     }
                     history.events.push(event.date, event.kind);
@@ -214,9 +215,7 @@ impl State {
             self.debug_cursor = history.events.latest_seq();
         } else {
             received.extend(self.events.drain().filter_map(|event| {
-                country_event_parties(&event.kind)
-                    .is_some()
-                    .then_some((event.date, event.kind))
+                retain_frontend_event(&event.kind, player).then_some((event.date, event.kind))
             }));
         }
         received
@@ -237,7 +236,7 @@ impl State {
                 history
                     .events
                     .query(self.debug_cursor, None, None)
-                    .filter(|event| country_event_parties(&event.kind).is_some())
+                    .filter(|event| retain_frontend_event(&event.kind, self.player.as_deref()))
                     .map(|event| (event.date, event.kind.clone())),
             );
         }

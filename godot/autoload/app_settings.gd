@@ -2,6 +2,7 @@
 extends Node
 
 signal gui_scale_changed
+signal reflections_changed
 
 # 显示偏好和 EU4 安装目录共用 user://settings.cfg，不另建文件。
 # 返回主菜单或重新开局不会清除设置。
@@ -15,11 +16,13 @@ const GUI_SCALE_MAX := 1.4
 var config_path := "user://settings.cfg"
 var window_mode: Window.Mode = Window.MODE_WINDOWED
 var vsync_enabled := true
+var draw_reflections := true
 var has_custom_resolution := false
 var game_resolution := Vector2i.ZERO
 var audio_levels := {"master": 100, "music": 100, "effects": 100}
 var gui_scale := 1.0
 var eu4_directory := ""
+var message_delivery := {}
 var _config_error := OK
 var _game_window_active := false
 
@@ -40,6 +43,7 @@ func load_settings() -> Error:
 		return error
 	window_mode = int(config.get_value("display", "window_mode", Window.MODE_WINDOWED)) as Window.Mode
 	vsync_enabled = bool(config.get_value("display", "vsync", true))
+	_set_draw_reflections(bool(config.get_value("display", "draw_reflections", true)))
 	var width := int(config.get_value("display", "width", 0))
 	var height := int(config.get_value("display", "height", 0))
 	has_custom_resolution = width > 0 and height > 0
@@ -47,17 +51,32 @@ func load_settings() -> Error:
 	for channel: String in AUDIO_BUSES:
 		audio_levels[channel] = clampi(int(config.get_value("audio", channel, 100)), 0, 100)
 	eu4_directory = _normalize_directory(str(config.get_value("game", "eu4_directory", "")))
+	var delivery: Variant = config.get_value("messages", "delivery", {})
+	message_delivery = delivery if delivery is Dictionary else {}
 	_set_gui_scale(_read_gui_scale(config))
 	return OK
 
 
+func save_message_delivery(delivery: Dictionary) -> Error:
+	var config := _load_config()
+	if config == null:
+		return _config_error
+	config.set_value("messages", "delivery", delivery)
+	var error := config.save(config_path)
+	if error == OK:
+		message_delivery = delivery
+	return error
+
+
 func save_and_apply(mode: Window.Mode, enable_vsync: bool, resolution: Vector2i, levels: Dictionary = {},
-		new_gui_scale := 0.0) -> Error:
+		new_gui_scale := 0.0, new_draw_reflections: Variant = null) -> Error:
 	var config := _load_config()
 	if config == null:
 		return _config_error
 	config.set_value("display", "window_mode", mode)
 	config.set_value("display", "vsync", enable_vsync)
+	if new_draw_reflections != null:
+		config.set_value("display", "draw_reflections", new_draw_reflections)
 	if resolution.x > 0 and resolution.y > 0:
 		config.set_value("display", "width", resolution.x)
 		config.set_value("display", "height", resolution.y)
@@ -88,6 +107,7 @@ func save_and_apply(mode: Window.Mode, enable_vsync: bool, resolution: Vector2i,
 	else:
 		_apply_vsync()
 	_set_gui_scale(_read_gui_scale(config))
+	_set_draw_reflections(bool(config.get_value("display", "draw_reflections", true)))
 	return OK
 
 
@@ -99,6 +119,12 @@ func _set_gui_scale(value: float) -> void:
 	if not is_equal_approx(gui_scale, value):
 		gui_scale = value
 		gui_scale_changed.emit()
+
+
+func _set_draw_reflections(value: bool) -> void:
+	if draw_reflections != value:
+		draw_reflections = value
+		reflections_changed.emit()
 
 
 func _apply_audio() -> void:

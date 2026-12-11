@@ -1,8 +1,7 @@
-[gd_scene load_steps=4 format=3]
+[gd_scene load_steps=3 format=3]
 
 [ext_resource type="Script" path="res://scenes/country_select/country_select.gd" id="1_script"]
 [ext_resource type="Theme" path="res://ui/main_theme.tres" id="2_theme"]
-[ext_resource type="PackedScene" path="res://scenes/map/province_map_view.tscn" id="3_map"]
 
 [node name="CountrySelect" type="Control"]
 layout_mode = 3
@@ -13,14 +12,5 @@ grow_horizontal = 2
 grow_vertical = 2
 theme = ExtResource("2_theme")
 script = ExtResource("1_script")
-
-[node name="MapView" parent="." instance=ExtResource("3_map")]
-unique_name_in_owner = true
-layout_mode = 1
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
 
 [node name="SaveError" type="AcceptDialog" parent="."]

@@ -4,9 +4,15 @@ use std::collections::BTreeMap;
 use crate::{
     DirtyDomains, MerchantAssignment, ModifierKey, Money, ProvinceKind, TradeError, TradeGraph,
     TradeProjection,
+    compute::{BatchSize, per_owner},
 };
 
 use super::World;
+
+struct TradeInput<'a> {
+    local: i128,
+    power: BTreeMap<&'a str, i128>,
+}
 
 impl World {
     pub fn with_trade_graph(mut self, graph: TradeGraph) -> Self {
@@ -104,78 +110,119 @@ impl World {
         if nodes.is_empty() {
             return None;
         }
-        let mut best_income = self
-            .trade_projection()
-            .income
-            .get(tag)
-            .copied()
-            .unwrap_or_default();
-        let mut best = None;
+        let mut options = Vec::new();
         for node in nodes {
-            let mut options = vec![None, Some(MerchantAssignment::Collect)];
+            let mut assignments = vec![None, Some(MerchantAssignment::Collect)];
             if let Some(definition) = self.trade_graph.nodes().get(node) {
-                options.extend(definition.outgoing.iter().map(|target| {
+                assignments.extend(definition.outgoing.iter().map(|target| {
                     Some(MerchantAssignment::Steer {
                         target: target.clone(),
                     })
                 }));
             }
-            for assignment in options {
-                if country.merchants.get(node) == assignment.as_ref()
-                    || self.quote_merchant(tag, node, assignment.as_ref()).is_err()
+            for assignment in assignments {
+                if country.merchants.get(node) != assignment.as_ref()
+                    && self.quote_merchant(tag, node, assignment.as_ref()).is_ok()
                 {
-                    continue;
+                    options.push((node, assignment));
                 }
-                let income = self
-                    .project_trade(Some((tag, node, assignment.as_ref())))
-                    .income
-                    .get(tag)
-                    .copied()
-                    .unwrap_or_default();
-                if income > best_income {
-                    best_income = income;
-                    best = Some((node.to_owned(), assignment));
-                }
+            }
+        }
+        if options.is_empty() {
+            return None;
+        }
+        // 同一国的备选订单共用当前各节点的产值和贸易力量；下一国仍读取已提交的商人订单。
+        let inputs = self.trade_inputs();
+        let mut best_income = self.project_trade_income(tag, &inputs, None);
+        let incomes = per_owner(
+            &options,
+            if inputs.len() >= 32 { 4 } else { usize::MAX },
+            BatchSize::Ordinary,
+            |_| 1,
+            |(node, assignment)| {
+                self.project_trade_income(tag, &inputs, Some((tag, node, assignment.as_ref())))
+            },
+        );
+        let mut best = None;
+        for ((node, assignment), income) in options.into_iter().zip(incomes) {
+            if income > best_income {
+                best_income = income;
+                best = Some((node.to_owned(), assignment));
             }
         }
         best
     }
 
     pub fn trade_projection(&self) -> TradeProjection {
-        self.project_trade(None)
+        self.project_trade(&self.trade_inputs(), None, None)
+    }
+
+    pub(super) fn trade_income(&self, tag: &str) -> Money {
+        self.project_trade_income(tag, &self.trade_inputs(), None)
+    }
+
+    fn project_trade_income(
+        &self,
+        tag: &str,
+        inputs: &[TradeInput<'_>],
+        change: Option<(&str, &str, Option<&MerchantAssignment>)>,
+    ) -> Money {
+        self.project_trade(inputs, change, Some(tag))
+            .income
+            .remove(tag)
+            .unwrap_or_default()
+    }
+
+    fn trade_inputs(&self) -> Vec<TradeInput<'_>> {
+        self.trade_graph
+            .order
+            .iter()
+            .map(|id| {
+                let mut local = Money::ZERO;
+                let mut power = BTreeMap::<&str, i128>::new();
+                for &id in &self.trade_graph.nodes()[id].members {
+                    if !self.active_provinces.contains(&id) {
+                        continue;
+                    }
+                    let province = &self.provinces[&id];
+                    if province.kind != ProvinceKind::Land {
+                        continue;
+                    }
+                    if let Some((_, value)) = self.province_goods_output(province) {
+                        local += value.max(Money::ZERO);
+                    }
+                    if let Some(owner) = province.owner.as_deref() {
+                        *power.entry(owner).or_default() += 2;
+                    }
+                }
+                TradeInput {
+                    local: units(local / Money::from(12)),
+                    power,
+                }
+            })
+            .collect()
     }
 
     fn project_trade(
         &self,
+        inputs: &[TradeInput<'_>],
         change: Option<(&str, &str, Option<&MerchantAssignment>)>,
+        income_for: Option<&str>,
     ) -> TradeProjection {
         let mut result = TradeProjection::default();
-        for id in &self.trade_graph.order {
+        let efficiency = income_for.map(|tag| {
+            self.country_modifier_breakdown(tag, ModifierKey::TradeEfficiency)
+                .unwrap()
+        });
+        for (id, input) in self.trade_graph.order.iter().zip(inputs) {
             let node = &self.trade_graph.nodes()[id];
-            let mut local = Money::ZERO;
-            let mut power = BTreeMap::<&str, i128>::new();
-            for &province_id in &node.members {
-                if !self.active_provinces.contains(&province_id) {
-                    continue;
-                }
-                let province = &self.provinces[&province_id];
-                if province.kind != ProvinceKind::Land {
-                    continue;
-                }
-                if let Some((_, value)) = self.province_goods_output(province) {
-                    local += value.max(Money::ZERO);
-                }
-                if let Some(owner) = province.owner.as_deref() {
-                    *power.entry(owner).or_default() += 2;
-                }
-            }
             let flow = result.nodes.entry(id.clone()).or_default();
-            let available = units(local / Money::from(12)) + units(flow.incoming);
-            flow.local = money(units(local / Money::from(12)));
+            let available = input.local + units(flow.incoming);
+            flow.local = money(input.local);
             let mut collectors = BTreeMap::new();
             let mut transfer = 0;
             let mut steering = BTreeMap::<&str, i128>::new();
-            for (tag, power) in power {
+            for (&tag, &power) in &input.power {
                 if self.main_trade_node(tag) == Some(id.as_str()) {
                     collectors.insert(tag, power);
                     continue;
@@ -211,14 +258,18 @@ impl World {
             );
             for (tag, amount) in shares {
                 if let Some(tag) = tag {
-                    flow.collected.insert(tag.to_owned(), money(amount));
-                    if amount != 0 {
-                        let efficiency = self
-                            .country_modifier_breakdown(tag, ModifierKey::TradeEfficiency)
-                            .unwrap();
-                        let income = efficiency
-                            .apply(money(amount), Money::ZERO)
-                            .max(Money::ZERO);
+                    if income_for.is_none() {
+                        flow.collected.insert(tag.to_owned(), money(amount));
+                    }
+                    if amount != 0 && income_for.is_none_or(|country| tag == country) {
+                        let income = match &efficiency {
+                            Some(rate) => rate.apply(money(amount), Money::ZERO),
+                            None => self
+                                .country_modifier_breakdown(tag, ModifierKey::TradeEfficiency)
+                                .unwrap()
+                                .apply(money(amount), Money::ZERO),
+                        }
+                        .max(Money::ZERO);
                         *result.income.entry(tag.to_owned()).or_default() += income;
                     }
                 } else if node.outgoing.is_empty() {

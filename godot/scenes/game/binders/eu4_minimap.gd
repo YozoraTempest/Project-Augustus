@@ -2,14 +2,16 @@
 extends Control
 
 signal menu_requested
+signal bottom_log_toggled
 
 const PANEL := "interface/minimappanel.gui"
 const FRAME := "interface/menubar.gui"
 const MAP_VISIBILITY := preload("res://scenes/game/binders/eu4_minimap.gdshader")
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
-# common/defines.lua: MINIMAP_FRIENDLY/PLAYER/ENEMY_COLOR 与 MINIMAP_UNIT_COLOR_BASE_LERP。
+const Categories := preload("res://scenes/game/binders/eu4_minimap_category_modes.gd")
+const CATEGORY_WINDOW := "mapmode_list_window"
+const CATEGORY_ITEM := "mapmode_item"
 const BLIP_COLORS := [Color.TRANSPARENT, Color("00b4ff"), Color("5abe00"), Color("ff0000")]
-const BLIP_EDGE_ALPHA := 0.4
 const MODES := [
 	["terrain", "MAPMODE_TERRAIN"], ["political", "MAPMODE_POLITICAL"],
 	["trade", "MAPMODE_TRADE"], ["areas", "MAPMODE_AREAS"], ["religion", "MAPMODE_RELIGION"],
@@ -21,9 +23,7 @@ const ART := ["minimap_bg", "minimap_pic", "minimap_size"]
 const INERT := {
 	"history_button": "M_HISTORY_BUTTON", "menubar_modifiers_button": "MODIFIERS_STRATEGIC_EFFECTS",
 	"ledger_button": "M_LEDGER_BUTTON", "button_goto": "M_GOTO_BUTTON",
-	"button_pick_shortcut": "ASSIGN_HOTKEY_TITLE", "OPENbutton": "OPEN_LOG",
-	"category_button_political": "政治地图模式", "category_button_map": "军事地图模式",
-	"category_button_geographical": "地理地图模式", "category_button_economical": "经济地图模式",
+	"button_pick_shortcut": "ASSIGN_HOTKEY_TITLE",
 }
 
 var _map: ProvinceMapView
@@ -33,12 +33,19 @@ var _surface: Control
 var _blip_surface: Control
 var _blip_size := Vector2i.ZERO
 var _blips := PackedVector3Array()
+var _blip_colors := PackedColorArray(BLIP_COLORS)
+var _blip_edge_alpha := 0.4
 var _visibility_material: ShaderMaterial
 var _outline := Rect2()
 var _dragging := false
 var _active_mode := -1
 var _art_dock: Control
 var _frame: TextureRect
+var _category_window: Control
+var _category_list: ScrollContainer
+var _category_close: Button
+var _category := ""
+var _category_buttons := {}
 
 
 ## 从原版窗口加载地图模式，并在屏幕右下角挂载地图底图。
@@ -51,6 +58,9 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	var document: Dictionary = controls.document.duplicate()
 	var panel: Dictionary = document.templates.minimap_panel.duplicate()
 	panel.children = _panel_buttons(panel.children)
+	if document.templates.has(CATEGORY_ITEM):
+		document.templates = document.templates.duplicate()
+		_add_category_templates(document.templates)
 	document.coordinate_space = "baseline_1080"
 	document.roots = []
 	for node: Dictionary in art.document.roots:
@@ -69,6 +79,8 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 		hide()
 		return
 	_map = map
+	_blip_colors = _map.graphics_defines.get("minimap_unit_colors", _blip_colors)
+	_blip_edge_alpha = _map.graphics_defines.get("minimap_unit_blend", _blip_edge_alpha)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	# menubar.gui 的底图使用相对右下角的负坐标，minimap_panel 自己声明了这个锚点。
 	_art_dock = Control.new()
@@ -111,13 +123,16 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	visibility_changed.connect(func(): _dragging = false)
 	get_window().focus_exited.connect(func(): _dragging = false)
 	_view.bind_button("menu_button", func(): menu_requested.emit())
+	_view.bind_button("OPENbutton", func(): bottom_log_toggled.emit())
+	_view.bind_button("closebutton", func(): bottom_log_toggled.emit())
+	set_bottom_log_open(false)
 	_view.bind_button("zoom_in", _zoom.bind(ProvinceMapView.ZOOM_STEP))
 	_view.bind_button("zoom_out", _zoom.bind(1.0 / ProvinceMapView.ZOOM_STEP))
 	_view.bind_button("custom_mapmode_1", _change_surface.bind(true))
 	_view.bind_button("custom_mapmode_2", _change_surface.bind(false))
 	for slot: String in INERT:
-		var key: String = INERT[slot]
-		_disable(slot, key if slot.begins_with("category_button_") else GameSession.assets.localisation_source(key))
+		_disable(slot, GameSession.assets.localisation_source(INERT[slot]))
+	_setup_categories()
 	for i in range(2, MODES.size()):
 		_disable("custom_mapmode_%d" % (i + 1))
 	if not _map.can_show_terrain():
@@ -132,6 +147,12 @@ func layout_hud(view_size: Vector2, factor: float) -> void:
 
 func dock_size() -> Vector2:
 	return (-_frame.position).max(Vector2.ZERO) if _frame != null else Vector2.ZERO
+
+
+func set_bottom_log_open(opened: bool) -> void:
+	if _view != null:
+		_view.set_visible("OPENbutton", not opened)
+		_view.set_visible("closebutton", opened)
 
 
 func _sync_visibility() -> void:
@@ -156,10 +177,10 @@ func _sync_blips() -> void:
 func _draw_blips() -> void:
 	var pixel_size := _blip_surface.size / Vector2(_blip_size)
 	for point: Vector3 in _blips:
-		var color: Color = BLIP_COLORS[int(point.z)]
-		var edge := Color(color, BLIP_EDGE_ALPHA)
+		var color: Color = _blip_colors[int(point.z)]
+		var edge := Color(color, _blip_edge_alpha)
 		var origin := (Vector2(point.x, point.y) - Vector2.ONE) * pixel_size
-		# 原版十字中心和四边为实色，四角以相同颜色向底图混合 40%。
+		# 十字为实色，四角按原版单位混合值叠到底图。
 		for corner: Vector2 in [Vector2.ZERO, Vector2(2, 0), Vector2(0, 2), Vector2(2, 2)]:
 			_blip_surface.draw_rect(Rect2(origin + corner * pixel_size, pixel_size), edge)
 		_blip_surface.draw_rect(Rect2(origin + Vector2(1, 0) * pixel_size, Vector2(1, 3) * pixel_size), color)
@@ -170,7 +191,10 @@ func _panel_buttons(children: Array) -> Array:
 	var buttons := []
 	for source: Dictionary in children:
 		var slot: String = source.name
-		if slot == "closebutton" or slot == "custom_mapmode_overlay" or source.kind != "button":
+		if slot == CATEGORY_WINDOW:
+			buttons.append(source)
+			continue
+		if slot == "custom_mapmode_overlay" or source.kind != "button":
 			continue
 		var node := source.duplicate(true)
 		if slot.begins_with("custom_mapmode_"):
@@ -184,6 +208,10 @@ func _panel_buttons(children: Array) -> Array:
 			node.interaction.tooltip_key = slot.to_upper()
 		elif slot == "menu_button":
 			node.interaction.tooltip_key = "M_MENU_BUTTON"
+		elif slot == "OPENbutton" or slot == "closebutton":
+			node.interaction.tooltip_key = "OPEN_LOG" if slot == "OPENbutton" else "CLOSE_LOG"
+		elif slot.begins_with("category_button_") and not node.interaction.tooltip_key:
+			node.interaction.tooltip_key = "CATEGORY_" + slot.trim_prefix("category_button_").to_upper()
 		buttons.append(node)
 	return buttons
 
@@ -192,9 +220,98 @@ func _disable(slot: String, title := "") -> void:
 	var button := _view.get_control(slot) as Button
 	if button == null:
 		return
+	_mark_unavailable(button, title)
+
+
+func _mark_unavailable(button: Button, title := "") -> void:
 	button.disabled = true
 	button.material = GameSession.ui_feedback.disabled_material()
 	button.tooltip_text = (button.tooltip_text if title.is_empty() else title) + "（尚未接入）"
+
+
+func _add_category_templates(templates: Dictionary) -> void:
+	for group: Array in Categories.MODES.values():
+		for mode: String in group:
+			var row: Dictionary = templates[CATEGORY_ITEM].duplicate(true)
+			for child: Dictionary in row.children:
+				if child.name == "mapmode_button" and child.style.sprite == "GFX_mapmode_notselected":
+					child.style.sprite = "GFX_mapmode_" + mode
+				elif child.name == "name":
+					child.style.text = Categories.title_key(mode)
+			templates[CATEGORY_ITEM + "_" + mode] = row
+
+
+func _setup_categories() -> void:
+	_category_window = _view.get_control(CATEGORY_WINDOW)
+	if _category_window != null:
+		_category_window.hide()
+		_category_list = _view.get_control_in(_category_window, "list") as ScrollContainer
+		_category_close = _view.get_control_in(_category_window, "close_button") as Button
+	for category: String in Categories.MODES:
+		var slot := "category_button_" + category
+		if _category_list == null or _category_close == null or _runtime.top_level_template(CATEGORY_ITEM) == null:
+			_disable(slot)
+		else:
+			_view.bind_button(slot, _toggle_category.bind(category))
+	if _category_close != null:
+		_category_close.pressed.connect(_close_category)
+
+
+func _toggle_category(category: String) -> void:
+	if UiRuntime.is_window_shown(_category_window) and _category == category:
+		_close_category()
+		return
+	_category = category
+	var host := _category_list.get_node("Items")
+	for child in host.get_children():
+		child.free()
+	_category_buttons.clear()
+	var heading := GameSession.assets.localise_eu4("CATEGORY_" + category.to_upper())
+	_view.set_text_in_any(_category_window, ["category_title"], heading)
+	for mode: String in Categories.MODES[category]:
+		var row := _runtime.instance_template(CATEGORY_ITEM + "_" + mode, host)
+		row.custom_minimum_size.y = row.size.y
+		var button := _view.get_control_in(row, "mapmode_button") as Button
+		var remove := _view.get_control_in(row, "remove_mapmode_button")
+		if remove != null:
+			remove.hide()
+		if button != null:
+			var key := Categories.title_key(mode)
+			button.tooltip_text = GameSession.assets.localise_eu4(key)
+			if mode == "political" or (mode == "terrain" and _map.can_show_terrain()):
+				button.pressed.connect(_change_surface.bind(mode == "terrain"))
+				_category_buttons[mode] = button
+			else:
+				_mark_unavailable(button)
+	_category_list.scroll_vertical = 0
+	_sync_category_selection()
+	UiRuntime.set_window_shown(_category_window, true)
+
+
+func _close_category() -> void:
+	UiRuntime.set_window_shown(_category_window, false)
+
+
+func _input(event: InputEvent) -> void:
+	if not UiRuntime.is_window_shown(_category_window) or not _category_window.is_visible_in_tree():
+		return
+	var key := OS.find_keycode_from_string(_category_close.get_meta("eu4_shortcut", ""))
+	if event is InputEventKey and event.pressed and not event.echo and key != KEY_NONE and event.get_keycode_with_modifiers() == key:
+		_close_category()
+		get_viewport().set_input_as_handled()
+
+
+func _sync_category_selection() -> void:
+	for mode: String in _category_buttons:
+		var button: Button = _category_buttons[mode]
+		var frame := int(_map.surface_terrain == (mode == "terrain"))
+		var sheet: Texture2D = button.get_meta("eu4_sprite_sheet", null)
+		var frames: int = button.get_meta("eu4_sprite_frames", 1)
+		if sheet == null or frames < 2:
+			continue
+		var style := GameSession.ui_font_cache.frame_style(sheet, frames, frame)
+		for state in ["normal", "hover", "pressed", "focus"]:
+			button.add_theme_stylebox_override(state, style)
 
 
 func _change_surface(terrain: bool) -> void:
@@ -221,6 +338,7 @@ func _sync_camera() -> void:
 		_view.set_sprite_frame("custom_mapmode_1", 2 if mode == 1 else 1)
 		_view.set_sprite_frame("custom_mapmode_2", 2 if mode == 2 else 1)
 		_active_mode = mode
+		_sync_category_selection()
 
 
 func _navigate(event: InputEvent) -> void:

@@ -11,7 +11,12 @@ const TechnologyView := preload("res://scenes/game/binders/eu4_technology_view.g
 const IdeasView := preload("res://scenes/game/binders/eu4_ideas_view.gd")
 const MilitaryView := preload("res://scenes/game/binders/eu4_military_view.gd")
 const TradeView := preload("res://scenes/game/binders/eu4_trade_view.gd")
-const PAGE_TABS := {"trade": "tab_trade", "court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy", "technology": "tab_technology", "military": "tab_military", "ideas": "tab_ideas"}
+const PoliticsPage := preload("res://scenes/game/binders/eu4_country_politics_page.gd")
+const SubjectsView := preload("res://scenes/game/binders/eu4_subjects_view.gd")
+const PAGE_TABS := {"trade": "tab_trade", "court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy",
+	"technology": "tab_technology", "military": "tab_military", "ideas": "tab_ideas",
+	"government": "tab_gov", "stability": "tab_stability", "religion": "tab_religion",
+	"subjects": "tab_subjects"}
 const POWERS := ["adm", "dip", "mil"]
 const TAB_TITLES := {
 	"tab_court": "CATEGORY_COURT", "tab_gov": "HEADER_GOVERNMENT",
@@ -41,7 +46,7 @@ var _refresh_queued := false
 var _war_sheet: Control
 
 
-func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control = null) -> void:
+func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control = null, staged := false) -> void:
 	if available:
 		return
 	hide()
@@ -122,16 +127,27 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	_view.set_tooltip("close_button", _text("CLOSE"))
 	_view.set_disabled("close_button", false)
 	_view.bind_button("close_button", close_requested.emit)
+	if staged:
+		await get_tree().process_frame
 	var economy := EconomyViewBinder.new()
 	_install_page("economy", economy, directory)
 	if _view.has_control("tab_trade"):
 		_install_page("trade", TradeView.new(), directory)
 	if _view.has_control("tab_technology"):
 		_install_page("technology", TechnologyView.new(), directory)
+	if staged:
+		await get_tree().process_frame
 	if _view.has_control("tab_ideas"):
 		_install_page("ideas", IdeasView.new(), directory)
 	if _view.has_control("tab_military"):
 		_install_page("military", MilitaryView.new(), directory)
+	for page: String in ["government", "stability", "religion"]:
+		if _view.has_control(PAGE_TABS[page]):
+			_install_page(page, PoliticsPage.new(page), directory)
+	if _view.has_control("tab_subjects"):
+		_install_page("subjects", SubjectsView.new(), directory)
+	if staged:
+		await get_tree().process_frame
 	if diplomacy_page != null:
 		_install_page("diplomacy", diplomacy_page, directory)
 		diplomacy_page.resized.connect(func() -> void:
@@ -254,7 +270,7 @@ func set_shown(shown: bool) -> void:
 	if not available or shown == is_shown():
 		return
 	var motion := _motion_source
-	if _is_diplomacy_page() or active_page in ["economy", "technology", "military", "ideas", "trade"]:
+	if _is_diplomacy_page() or active_page not in ["court", "diplomacy"]:
 		var page_motion: Control = _pages[active_page].call("motion_definition")
 		if page_motion != null:
 			motion = page_motion

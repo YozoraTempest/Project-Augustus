@@ -34,20 +34,20 @@ static func open(host: Node, title: String, message: String, on_confirm: Callabl
 	runtime.open_spec(spec, cache)
 	runtime.show_window(template)
 	var view := runtime.view
-	var agree := view.get_control("AgreeButton") as BaseButton
-	var decline := runtime.find_named("DeclineButton") as BaseButton
-	if agree == null or (on_confirm.is_valid() and decline == null):
+	var agree := view.get_control("AgreeButton") as Button
+	var decline := runtime.find_named("DeclineButton") as Button
+	var description := view.get_control("Description") as RichTextLabel
+	var background := runtime.find_named("Background") as Button
+	if not _has_art(background) or not _has_art(agree) or (on_confirm.is_valid() and not _has_art(decline)) \
+			or not view.has_control("Title") or description == null or runtime.focus.size.x <= 0 or runtime.focus.size.y <= 0:
 		popup.free()
 		return null
 	view.set_text("Title", title)
 	view.set_text("Description", message)
-	var description := view.get_control("Description") as RichTextLabel
 	description.scroll_active = true
 	description.mouse_filter = Control.MOUSE_FILTER_PASS
-	var background := runtime.find_named("Background") as Button
-	if background != null:
-		background.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		background.focus_mode = Control.FOCUS_NONE
+	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	background.focus_mode = Control.FOCUS_NONE
 	popup.visibility_changed.connect(func() -> void:
 		if not popup.visible:
 			if on_close.is_valid():
@@ -57,18 +57,12 @@ static func open(host: Node, title: String, message: String, on_confirm: Callabl
 	if decline != null:
 		decline.pressed.connect(popup.hide)
 	agree.pressed.connect(func() -> void:
+		if not popup.visible:
+			return
 		popup.hide()
 		if on_confirm.is_valid():
 			on_confirm.call())
-	var keys := {}
-	for child: Dictionary in definition.children:
-		if child.name not in ["AgreeButton", "DeclineButton"]:
-			continue
-		var target := agree if child.name == "AgreeButton" else decline
-		_shortcut(keys, str(child.interaction.shortcut), target)
-		for field: Dictionary in child.extensions:
-			if str(field.key).to_lower() == "extra_shortcut":
-				_shortcut(keys, str(field.value.get("value", "")), target)
+	var keys := button_shortcuts(definition, agree, decline)
 	popup.window_input.connect(func(event: InputEvent) -> void:
 		if event is InputEventKey and event.pressed and not event.echo:
 			var button: BaseButton = keys.get(event.keycode)
@@ -87,6 +81,38 @@ static func open(host: Node, title: String, message: String, on_confirm: Callabl
 	popup.popup(Rect2i(Vector2i(origin.round()), Vector2i((bounds * factor).ceil())))
 	(decline if decline != null else agree).grab_focus()
 	return popup
+
+
+## 显示命令错误；缺少原版布局或图像时沿用原生提示。
+static func open_notice(host: Node, title: String, message: String) -> void:
+	if open(host, title, message) != null:
+		return
+	var dialog := AcceptDialog.new()
+	dialog.dialog_text = message
+	host.add_child(dialog)
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	dialog.popup_centered()
+
+
+## 将原版确认和取消按钮的主键、副键映射到实际按钮。
+static func button_shortcuts(definition: Dictionary, agree: BaseButton, decline: BaseButton) -> Dictionary:
+	var keys := {}
+	for child: Dictionary in definition.children:
+		if child.name not in ["AgreeButton", "DeclineButton"]:
+			continue
+		var target := agree if child.name == "AgreeButton" else decline
+		if target == null:
+			continue
+		_shortcut(keys, str(child.interaction.shortcut), target)
+		for field: Dictionary in child.extensions:
+			if str(field.key).to_lower() == "extra_shortcut":
+				_shortcut(keys, str(field.value.get("value", "")), target)
+	return keys
+
+
+static func _has_art(button: Button) -> bool:
+	return button != null and button.get_theme_stylebox("normal") is StyleBoxTexture
 
 
 static func _shortcut(keys: Dictionary, text: String, button: BaseButton) -> void:

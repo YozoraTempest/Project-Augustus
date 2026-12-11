@@ -29,6 +29,7 @@ func setup(ui: UiRuntime, directory: String, flags: UiFlagCache = null) -> void:
 	add_theme_stylebox_override("panel", style)
 	var face: Font = layout.get("font")
 	if face != null:
+		UiType.paint_stock_effect(_label, face)
 		_label.add_theme_font_override("normal_font", face)
 		_label.add_theme_font_size_override("normal_font_size", int(face.get_meta("eu4_face")))
 	_label.add_theme_color_override("default_color", Color.WHITE)

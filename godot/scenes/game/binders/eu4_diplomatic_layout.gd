@@ -35,6 +35,16 @@ static func shown(spec: Dictionary) -> Vector2:
 	var mode: Dictionary = spec.layout.mode
 	return point(mode.show_position if mode.show_position != null else mode.position)
 
+## 外交正文使用模板族的停放原点，而不是当前实例的根坐标。
+static func dock_sheet(slot: Control, header: Control, reference: Dictionary, art_origin: Vector2, align_left: bool) -> void:
+	if slot.get_parent() == null:
+		header.get_parent().add_child(slot)
+	var origin := header.position - art_origin
+	if not align_left:
+		origin.x = 0.0
+	slot.position = origin - (shown(reference) if not reference.is_empty() else Vector2.ZERO)
+	slot.size = header.get_parent().size
+
 
 static func shift(spec: Dictionary, offset: Vector2) -> void:
 	var mode: Dictionary = spec.layout.mode

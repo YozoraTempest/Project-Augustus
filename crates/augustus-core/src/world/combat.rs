@@ -61,6 +61,12 @@ impl World {
         self.military.battle_reports.get(&province)
     }
 
+    /// 查询进行中的陆战；按侧返回当前平均士气及士气上限，单位为千分值。
+    pub fn battle_morale(&self, id: u32) -> Option<[(u32, u32); 2]> {
+        self.battle(id)?;
+        Some([0, 1].map(|side| (self.side_morale(id, side), self.side_max_morale(id, side))))
+    }
+
     /// 省份上正在进行或刚刚结束的战斗说明。没有战斗时为空。
     pub fn province_combat_status(&self, province: u32) -> String {
         if let Some(battle) = self.battle_in_province(province) {
@@ -687,21 +693,27 @@ impl World {
     fn lock_side(&mut self, battle_id: u32, side: usize) {
         let armies = self.military.battles[&battle_id].side_armies(side).to_vec();
         let mut joined = 0_u64;
+        let mut participants = Vec::new();
         for army_id in armies {
             let Some(army) = self.military.armies.get_mut(&army_id) else {
                 continue;
             };
             joined += army.strength();
+            if !participants.contains(&army.country) {
+                participants.push(army.country.clone());
+            }
             self.change_log.army(D::MILITARY, army_id, &army.country);
             army.battle_id = Some(battle_id);
             army.movement = None;
         }
-        self.military
+        let side = self
+            .military
             .battles
             .get_mut(&battle_id)
             .expect("core_text")
-            .side_mut(side)
-            .joined_strength += joined;
+            .side_mut(side);
+        side.participants = participants;
+        side.joined_strength += joined;
     }
 
     fn admit(&mut self, battle_id: u32) {
@@ -736,6 +748,9 @@ impl World {
                     .expect("core_text");
                 let battle_side = battle.side_mut(side);
                 battle_side.armies.push(army_id);
+                if !battle_side.participants.contains(&country) {
+                    battle_side.participants.push(country);
+                }
                 battle_side.joined_strength += joined;
             }
             let army = self.military.armies.get_mut(&army_id).expect("core_text");
@@ -1472,7 +1487,7 @@ impl World {
             let Some(army) = self.military.armies.get_mut(&army_id) else {
                 continue;
             };
-            let mut lost = 0_u64;
+            let mut losses = [0_u64; 3];
             for regiment in &mut army.regiments {
                 let drop_men = regiment.strength_pending.min(regiment.strength);
                 regiment.strength -= drop_men;
@@ -1481,8 +1496,9 @@ impl World {
                 regiment.morale = current - drop_morale;
                 regiment.strength_pending = 0;
                 regiment.morale_pending = 0;
-                lost += u64::from(drop_men);
+                losses[regiment.kind as usize] += u64::from(drop_men);
             }
+            let lost = losses.iter().sum::<u64>();
             if lost == 0 {
                 continue;
             }
@@ -1493,6 +1509,18 @@ impl World {
                 .expect("core_text");
             for side in 0..2 {
                 if battle.side_armies(side).contains(&army_id) {
+                    let enemies: Vec<_> = battle
+                        .side(1 - side)
+                        .participants
+                        .iter()
+                        .map(String::as_str)
+                        .collect();
+                    self.war_state
+                        .record_losses(&army.country, Some(&enemies), |war| {
+                            for (total, amount) in war.battle.iter_mut().zip(losses) {
+                                *total += amount;
+                            }
+                        });
                     let side = battle.side_mut(side);
                     side.strength_lost += lost;
                     *side.losses_by_army.entry(army_id).or_default() += lost;
@@ -1661,15 +1689,12 @@ impl World {
             },
         );
         self.record_finished_battle(province, date, &snapshot, outcome.loser());
-        emit(sink.as_deref_mut(), date, || EventKind::BattleEnded {
-            battle_id,
-            province,
-            countries: snapshot
-                .iter()
-                .flat_map(|side| side.countries.iter().cloned())
-                .collect(),
-            winner_side: outcome.loser().map(|loser| 1 - loser),
-            losses: [snapshot[0].lost, snapshot[1].lost],
+        emit(sink.as_deref_mut(), date, || {
+            battle_ended(
+                &battle,
+                outcome.loser().map(|loser| 1 - loser),
+                [snapshot[0].lost, snapshot[1].lost],
+            )
         });
         for army_id in (0..2).flat_map(|side| battle.side_armies(side)) {
             self.apply_battle_refits(*army_id);
@@ -1751,18 +1776,27 @@ impl World {
         report: &mut ReportedSide,
     ) -> bool {
         let mut ok = true;
+        let enemies = &battle.side(1 - side).participants;
         for army_id in battle.side_armies(side) {
-            if self.armies().contains_key(army_id) && !self.begin_retreat(*army_id, date, report) {
+            if self.armies().contains_key(army_id)
+                && !self.begin_retreat(*army_id, date, report, enemies)
+            {
                 ok = false;
             }
         }
         ok
     }
 
-    fn begin_retreat(&mut self, army_id: u32, date: GameDate, report: &mut ReportedSide) -> bool {
+    fn begin_retreat(
+        &mut self,
+        army_id: u32,
+        date: GameDate,
+        report: &mut ReportedSide,
+        enemies: &[String],
+    ) -> bool {
         match self.plan_retreat(army_id, date) {
             RetreatPlan::NoDestination => {
-                self.destroy_army(army_id, false, report);
+                self.destroy_army(army_id, false, report, enemies);
                 false
             }
             RetreatPlan::RouteFailed => {
@@ -1974,16 +2008,34 @@ impl World {
         report: &mut ReportedSide,
     ) {
         for army_id in battle.side_armies(side) {
-            self.destroy_army(*army_id, refund, report);
+            self.destroy_army(
+                *army_id,
+                refund,
+                report,
+                &battle.side(1 - side).participants,
+            );
         }
     }
 
-    fn destroy_army(&mut self, army_id: u32, refund: bool, report: &mut ReportedSide) {
+    fn destroy_army(
+        &mut self,
+        army_id: u32,
+        refund: bool,
+        report: &mut ReportedSide,
+        enemies: &[String],
+    ) {
         let Some(army) = self.military.armies.remove(&army_id) else {
             return;
         };
         let losses = army.strength();
         if losses != 0 {
+            let enemies: Vec<_> = enemies.iter().map(String::as_str).collect();
+            self.war_state
+                .record_losses(&army.country, Some(&enemies), |war| {
+                    for regiment in &army.regiments {
+                        war.battle[regiment.kind as usize] += u64::from(regiment.strength);
+                    }
+                });
             *report
                 .losses_by_country
                 .entry(army.country.clone())
@@ -2218,12 +2270,12 @@ impl World {
         }
         self.record_battle_change(battle_id);
         let battle = self.military.battles.remove(&battle_id).expect("core_text");
-        emit(sink, date, || EventKind::BattleEnded {
-            battle_id,
-            province: battle.province(),
-            countries: self.battle_countries(&battle),
-            winner_side: None,
-            losses: [battle.strength_lost(0), battle.strength_lost(1)],
+        emit(sink, date, || {
+            battle_ended(
+                &battle,
+                None,
+                [battle.strength_lost(0), battle.strength_lost(1)],
+            )
         });
         for side in 0..2 {
             for army_id in battle.side_armies(side) {
@@ -2609,6 +2661,18 @@ struct RegimentView {
     kind: UnitKind,
     strength: u32,
     morale: u32,
+}
+
+fn battle_ended(battle: &Battle, winner_side: Option<u8>, losses: [u64; 2]) -> EventKind {
+    let side_countries = [0, 1].map(|side| battle.side(side).participants.clone());
+    EventKind::BattleEnded {
+        battle_id: battle.id(),
+        province: battle.province(),
+        countries: side_countries.iter().flatten().cloned().collect(),
+        side_countries,
+        winner_side,
+        losses,
+    }
 }
 
 fn side_name(side: usize) -> &'static str {

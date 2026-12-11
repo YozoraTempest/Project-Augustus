@@ -5,6 +5,7 @@ signal close_requested
 
 const SOURCE := "interface/countryideasview.gui"
 const ROOT := "countryideasview"
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const PREFIX := "countryideaview_"
 const PICKER := PREFIX + "ideagroupunlock"
 const GROUP := PREFIX + "ideagroupitem"
@@ -308,14 +309,11 @@ func _progress(control: Control, done: int, total: int, hint: String) -> void:
 	_hint(control, hint, true)
 	var bar := control.get_node_or_null("IdeaProgress") as TextureProgressBar
 	if bar == null and control is TextureRect:
-		bar = TextureProgressBar.new()
+		var art: Texture2D = control.texture
+		bar = preload("res://ui/runtime/ui_progress.gd").attach(control, _runtime.font_cache)
 		bar.name = "IdeaProgress"
-		bar.texture_progress = control.texture
-		bar.nine_patch_stretch = true
-		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		control.texture = null
-		control.add_child(bar)
-		bar.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		if bar.texture_progress == null:
+			bar.texture_progress = art
 	if bar != null:
 		bar.max_value = maxi(1, total)
 		bar.value = done
@@ -398,12 +396,7 @@ func _dispatch(command: String, args: Dictionary) -> void:
 		if command == "select_idea_group":
 			_choosing = false
 	else:
-		var dialog := AcceptDialog.new()
-		dialog.dialog_text = result.message
-		add_child(dialog)
-		dialog.confirmed.connect(dialog.queue_free)
-		dialog.canceled.connect(dialog.queue_free)
-		dialog.popup_centered()
+		StockDialog.open_notice(self, _text("HEADER_IDEAS"), result.message)
 	_present(_data)
 
 

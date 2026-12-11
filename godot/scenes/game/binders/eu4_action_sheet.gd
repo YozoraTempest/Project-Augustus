@@ -6,6 +6,10 @@ signal closed
 const GUI := "interface/countrydiplomacyview.gui"
 const CLAIM_GUI := "interface/eu3dialog.gui"
 const CLAIM_ROW := "fabricateclaim_province_entry"
+const DEFAULT_FRAME := "DefaultDiplomacyDialog"
+const COALITION_FRAME := "FormCoalitionDialog"
+const DOCK_REFERENCE := "CallAllyDialog"
+const CLAIM_DOCK_REFERENCE := "FabricateClaimOnStateDialog"
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const DESCRIPTION := {
 	"offer_alliance": "ALLIANCENEWDESC", "break_alliance": "BREAKALLIANCENEWDESC",
@@ -34,6 +38,7 @@ var _negative: TextureRect
 var _reason_box: Control
 var _threshold_origin := 0.0
 var _flags: UiFlagCache
+var _slot: Control
 var host_header: Control
 
 
@@ -54,10 +59,19 @@ func open_for(directory: String, action: String, target: String, title: String, 
 	_selected = 0
 	_sent = false
 	_scornful = false
-	_frame = "FabricateClaimDialog" if action == "fabricate_claim" else ("SendInsultDiplomacyDialog" if action == "send_insult" else "DefaultDiplomacyDialog")
+	match action:
+		"fabricate_claim": _frame = "FabricateClaimDialog"
+		"send_insult": _frame = "SendInsultDiplomacyDialog"
+		"join_coalition": _frame = COALITION_FRAME
+		_: _frame = DEFAULT_FRAME
 	if not _mount():
-		dismiss()
-		return
+		if _frame != COALITION_FRAME:
+			dismiss()
+			return
+		_frame = DEFAULT_FRAME
+		if not _mount():
+			dismiss()
+			return
 	view.set_text("Header" if action == "fabricate_claim" else "Title", _loc(title))
 	_flags = UiFlagCache.new(GameSession.assets)
 	_shield("LeftShield", _player)
@@ -71,7 +85,9 @@ func open_for(directory: String, action: String, target: String, title: String, 
 		toggle.toggle_mode = true
 		toggle.toggled.connect(_toggle_scornful)
 		view.set_text("scornful_button_text", _loc("SCORNFUL"))
-		view.set_text("scornful_effect_text", "%s: %s §R-100§!, %s §R-5§!" % [_loc("SCORNFUL"), _loc("OPINION"), _loc("prestige")])
+		var assets := GameSession.assets
+		view.set_text("scornful_effect_text", "%s: %s %s, %s %s" % [_loc("SCORNFUL"),
+			_loc("OPINION"), assets.colorize_text("-100", "negative"), _loc("prestige"), assets.colorize_text("-5", "negative")])
 	show()
 	_refresh_quote()
 
@@ -87,9 +103,7 @@ func _mount() -> bool:
 	root.children = root.children.filter(func(row: Dictionary) -> bool: return row.name in keep)
 	var reasons: Dictionary
 	for row: Dictionary in root.children:
-		if row.name in ["LeftShield", "RightShield"]:
-			Layout.flag_icon(row)
-		elif row.name == "scornful":
+		if row.name == "scornful":
 			row.kind = "check_box"
 		elif row.name == "diplo_chance_reasons":
 			row.kind = "container"
@@ -97,7 +111,7 @@ func _mount() -> bool:
 			if row.layout.mode.size == null and reasons.has("size"):
 				var extent: Vector2 = reasons.size
 				row.layout.mode.size = {"x": extent.x, "y": extent.y}
-		elif row.name == "AgreeButton" and _action != "fabricate_claim":
+		elif row.name == "AgreeButton" and _action != "fabricate_claim" and _frame != COALITION_FRAME:
 			row.style.text = "CONFIRM"
 		elif row.kind == "text":
 			row.style.text = ""
@@ -119,15 +133,27 @@ func _mount() -> bool:
 	runtime.open_spec(doc, GameSession.ui_font_cache)
 	view = runtime.view
 	var background := view.get_control("Background") as TextureRect
-	if background.texture == null:
+	if background == null or background.texture == null:
+		return false
+	if _frame == COALITION_FRAME and not ["Title", "Description", "LeftShield", "RightShield",
+			"AgreeButton", "DeclineButton"].all(func(name: String) -> bool: return view.has_control(name)):
 		return false
 	runtime.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	background.set_script(Layout.ArtHit)
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
+	if host_header != null:
+		if _slot == null:
+			_slot = Control.new()
+			_slot.mouse_filter = MOUSE_FILTER_IGNORE
+		var reference_name := CLAIM_DOCK_REFERENCE if _action == "fabricate_claim" else DOCK_REFERENCE
+		var reference: Dictionary = loaded.document.templates.get(reference_name, {})
+		var art_origin := Layout.shown(Layout.child(reference if not reference.is_empty() else root, "Background"))
+		Layout.dock_sheet(_slot, host_header, reference, art_origin, true)
+		runtime.place_template(view.get_control(_frame), _slot, runtime)
 	for button: BaseButton in runtime.find_children("*", "BaseButton", true, false):
 		button.focus_mode = Control.FOCUS_NONE
-	if _action != "fabricate_claim":
-		_reason_box = view.get_control("diplo_chance_reasons")
+	_reason_box = view.get_control("diplo_chance_reasons")
+	if _reason_box != null:
 		_positive = _bar(_reason_box, str(reasons.get("absolute_path_1", "")))
 		_negative = _bar(_reason_box, str(reasons.get("absolute_path_2", "")))
 		_threshold_origin = view.get_control("diplo_chance_threshold").position.x
@@ -142,12 +168,8 @@ func _layout_sheet() -> void:
 	if threshold != null:
 		threshold.position.x = _threshold_origin
 	runtime.set_layout_resolution(get_viewport_rect().size)
-	var sheet := view.get_control(_frame)
 	var artwork := view.get_control("Background")
-	# 子页替换外交正文，桌面独立窗口的位置不再叠加到宿主上。
-	if host_header != null:
-		runtime.position = host_header.position - sheet.position - artwork.position
-	size = runtime.position + sheet.position + artwork.get_rect().end
+	size = get_global_transform().affine_inverse() * (artwork.get_global_transform() * artwork.size)
 	if threshold != null:
 		_threshold_origin = threshold.position.x
 		if visible:
@@ -156,7 +178,7 @@ func _layout_sheet() -> void:
 
 func _shield(slot: String, tag: String) -> void:
 	var icon := view.get_control(slot) as TextureRect
-	icon.texture = _flags.get_flag(_directory, tag, str(icon.get_meta("eu4_sprite", "standarddialogshield")))
+	icon.texture = _flags.get_flag(_directory, tag, str(icon.get_meta("eu4_sprite", "")))
 	Layout.fit_intrinsic_art(icon, icon.texture)
 	GameSession.ui_tooltip_manager.set_text_tooltip(icon, _loc(tag), "")
 
@@ -228,7 +250,9 @@ func _quote() -> Dictionary:
 		return {}
 	if _action in ["fabricate_claim", "join_coalition", "leave_coalition"]:
 		var data := GameSession.backend.get_country_diplomacy(_target)
-		return {"allowed": bool(data.get("can_" + _action, false)), "accepted": true, "claim_targets": data.get("claim_targets", []), "error_code": data.get(_action + "_code", "")}
+		return {"allowed": bool(data.get("can_" + _action, false)), "accepted": true,
+			"claim_targets": data.get("claim_targets", []), "has_coalition": data.get("has_coalition", false),
+			"error_code": data.get(_action + "_code", "")}
 	return GameSession.backend.get_diplomatic_quote(_command(), _target)
 
 
@@ -243,6 +267,8 @@ func _refresh_quote() -> Dictionary:
 			_draw_claims()
 		view.set_text("info_text", _description(quote))
 	else:
+		if _action == "join_coalition":
+			view.set_text("Title", _loc("JOIN_COALITIONTITLE" if quote.get("has_coalition", false) else "FORMCOALITIONTITLE"))
 		view.set_text("Description", _description(quote))
 		_show_acceptance(quote)
 	var agree := view.get_control("AgreeButton") as Button
@@ -263,7 +289,8 @@ func _can_send(quote: Dictionary) -> bool:
 func _show_acceptance(quote: Dictionary) -> void:
 	var needs: bool = quote.get("needs_acceptance", false)
 	for slot: String in CHANCE_CONTROLS:
-		view.set_visible(slot, needs)
+		if view.has_control(slot):
+			view.set_visible(slot, needs)
 	if not needs:
 		return
 	var positive := int(quote.get("positive", 0))
@@ -285,22 +312,28 @@ func _show_acceptance(quote: Dictionary) -> void:
 
 func _reason_text(quote: Dictionary) -> String:
 	var lines := PackedStringArray()
+	var assets := GameSession.assets
 	var yes: bool = quote.get("accepted", false)
 	lines.append(_loc("DIPLOMACYACTION_ACCEPT" if yes else "DIPLOMACYACTION_NOACCEPT"))
-	lines.append(_loc("DIPLO_POSITIVE").replace("$VAL|G$", "§G%d§!" % int(quote.get("positive", 0))))
-	lines.append(_loc("DIPLO_NEGATIVE").replace("$VAL|R$", "§R%d§!" % int(quote.get("negative", 0))))
+	lines.append(_loc("DIPLO_POSITIVE").replace("$VAL|G$", assets.colorize_text(str(int(quote.get("positive", 0))), "positive")))
+	lines.append(_loc("DIPLO_NEGATIVE").replace("$VAL|R$", assets.colorize_text(str(int(quote.get("negative", 0))), "negative")))
 	for reason: Dictionary in quote.get("reasons", []):
 		var amount := int(reason.score)
-		lines.append("%s %s%+d§!" % [reason.label, "§G" if amount >= 0 else "§R", amount])
+		lines.append("%s %s" % [reason.label, assets.colorize_text("%+d" % amount, "positive" if amount >= 0 else "negative")])
 	return "\n".join(lines)
 
 
 func _description(quote: Dictionary) -> String:
+	var assets := GameSession.assets
 	var name := _loc(_target)
-	var desc := _loc(DESCRIPTION[_command()])
+	var key: String = DESCRIPTION[_command()]
+	if _action == "join_coalition" and not quote.get("has_coalition", false):
+		key = "FORM_COALITION_AGAINST"
+	var desc := _loc(key)
 	for placeholder: String in ["$COUNTRY$", "$WHO$", "$TARGET$"]:
 		desc = desc.replace(placeholder, name)
-	desc = desc.replace("$COUNTRY|Y$", "§Y" + name + "§!").replace("$MODIFIER|R$", "§R%d§!" % (-100 if _scornful else -50))
+	desc = desc.replace("$COUNTRY|Y$", assets.colorize_text(name, "highlight")) \
+		.replace("$MODIFIER|R$", assets.colorize_text("-100" if _scornful else "-50", "negative"))
 	if _action == "fabricate_claim" and _claim_available():
 		for claim: Dictionary in _claims:
 			if int(claim.id) == _selected:
@@ -309,9 +342,9 @@ func _description(quote: Dictionary) -> String:
 	if not quote.get("allowed", false):
 		var code := str(quote.get("error_code", ""))
 		if code == "diplomacy_no_diplomat":
-			desc += "\n\n§R" + _loc("NODIPLOMATS") + "§!"
+			desc += "\n\n" + assets.colorize_text(_loc("NODIPLOMATS"), "negative")
 		elif _action == "fabricate_claim":
-			desc += "\n\n§R" + _loc("FABRICATECLAIMDESC_NOPROV") + "§!"
+			desc += "\n\n" + assets.colorize_text(_loc("FABRICATECLAIMDESC_NOPROV"), "negative")
 	return desc
 
 

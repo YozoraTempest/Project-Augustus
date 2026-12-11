@@ -4,9 +4,9 @@ extends Control
 signal close_requested
 
 const Tooltip := preload("res://scenes/country_select/lobby_tooltip.gd")
-const ARMY_ROWS := preload("res://scenes/game/binders/eu4_army_rows.gd")
 const SOURCE := "interface/provinceview.gui"
 const UNITS := ["infantry", "cavalry", "artillery"]
+const OFFER_MARKERS := ["build_unit", "build_unit_offset"]
 
 var _ui: UiRuntime
 var _tooltip: Tooltip
@@ -37,7 +37,7 @@ func _mount(directory: String, source: Dictionary, province_host: Control = null
 	var province_root: Dictionary = document.templates.provinceview.duplicate()
 	var province := _child(province_root, "province_window").duplicate()
 	var army := _child(province, "build_army_view")
-	if army.is_empty():
+	if army.is_empty() or not UiBuilder.direct_markers(document.roots).has_all(OFFER_MARKERS):
 		return false
 	province.children = [army]
 	GameSession.ui_font_cache.use_directory(directory)
@@ -58,7 +58,7 @@ func _mount(directory: String, source: Dictionary, province_host: Control = null
 		province_root.children = [province]
 		roots = [province_root]
 	for spec: Dictionary in document.roots:
-		if spec.name in ["build_unit", "build_unit_offset"]:
+		if spec.name in OFFER_MARKERS:
 			roots.append(spec)
 	document.roots = roots
 	document.templates = {"unit": unit, "queue_entry": document.templates.queue_entry}
@@ -87,16 +87,10 @@ func _mount(directory: String, source: Dictionary, province_host: Control = null
 		icon.mouse_filter = Control.MOUSE_FILTER_STOP
 		icon.tooltip_text = _loc("PW_" + type.to_upper())
 	_queue = _ui.find_named("buildqueue").get_node("Items")
-	var origin: Vector2 = _ui.positions.build_unit
-	var step: Vector2 = _ui.positions.build_unit_offset
+	var markers := PackedStringArray(OFFER_MARKERS)
 	for index in UNITS.size():
 		var kind: String = UNITS[index]
-		var slot := Control.new()
-		slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_ui.focus.add_child(slot)
-		slot.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		slot.position += origin + step * index
-		var row := _ui.instance_template("unit", slot)
+		var row := _ui.view.mount_template("unit", "build_army_view", _ui.focus, null, null, markers, index)
 		var button := _ui.find_named("build_unit_banner", row) as Button
 		_set_unit(row, kind)
 		button.pressed.connect(_recruit.bind(kind))
@@ -182,7 +176,9 @@ func _fill_queue(items: Array) -> void:
 		var id: int = order.id
 		var row := _orders.get(id) as Control
 		if row == null:
-			row = ARMY_ROWS.instance(_ui, "queue_entry", _queue.get_parent())
+			row = _ui.view.mount_clipped_list_template("queue_entry", "buildqueue", _ui.focus)
+			if row == null:
+				continue
 			_set_unit(row, order.kind_id)
 			_ui.find_named("qband_regiment", row).pressed.connect(_cancel.bind(id))
 			var date := _ui.find_named("subunit_date", row)

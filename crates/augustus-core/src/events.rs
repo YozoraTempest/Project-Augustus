@@ -62,6 +62,7 @@ pub enum EventKind {
         ceded: Vec<u32>,
         ducats: Money,
         offered: bool,
+        conclusion: crate::WarConclusion,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         returned_cores: Vec<(u32, String)>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -97,6 +98,8 @@ pub enum EventKind {
         battle_id: u32,
         province: u32,
         countries: Vec<String>,
+        /// 国家按战斗内的侧编号分组：防守方为 0，进攻方为 1。
+        side_countries: [Vec<String>; 2],
         winner_side: Option<u8>,
         losses: [u64; 2],
     },
@@ -214,9 +217,11 @@ impl EventKind {
             Self::WarDeclared {
                 attacker, defender, ..
             } => tag == attacker || tag == defender,
-            Self::PeaceSigned {
-                proposer, target, ..
-            } => tag == proposer || tag == target,
+            Self::PeaceSigned { conclusion, .. } => conclusion
+                .sides
+                .iter()
+                .flatten()
+                .any(|country| country == tag),
             Self::SeparatePeaceSigned {
                 proposer,
                 target,

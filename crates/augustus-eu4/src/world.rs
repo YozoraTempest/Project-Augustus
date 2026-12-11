@@ -19,11 +19,13 @@ mod military;
 mod naval;
 mod navigation;
 mod prices;
+mod province_chronicle;
 mod province_view;
 mod religions;
 mod technologies;
 mod terrain;
 mod trade;
+pub use province_chronicle::ProvinceChronicleEntry;
 pub use terrain::TerrainLayers;
 
 use std::{
@@ -178,6 +180,7 @@ pub struct ColonyHistory {
 pub struct OpeningWorld {
     province_projects: BTreeMap<u32, Vec<(String, u32)>>,
     colony_histories: BTreeMap<u32, ColonyHistory>,
+    province_chronicles: BTreeMap<u32, Vec<province_chronicle::Record>>,
     capital_history: history::CapitalHistory,
     geography: std::sync::Arc<ScenarioGeography>,
     opening_date: GameDate,
@@ -188,6 +191,7 @@ pub struct OpeningWorld {
     country_presentations: BTreeMap<String, CountryPresentation>,
     country_rank_names: BTreeMap<String, String>,
     religion_icons: BTreeMap<String, u32>,
+    subject_type_sprites: BTreeMap<String, String>,
     /// 顾问池。没有在职顾问，右栏不画。
     advisors: history::AdvisorBook,
     national_ideas: BTreeMap<String, ideas::NationalIdeas>,
@@ -503,6 +507,7 @@ impl OpeningWorld {
         Ok(Self {
             province_projects: monument_garrisons.sites,
             colony_histories: histories.colonies,
+            province_chronicles: histories.chronicles,
             capital_history: country_history.capitals,
             opening_date,
             geography,
@@ -512,6 +517,7 @@ impl OpeningWorld {
             country_presentations,
             country_rank_names,
             religion_icons: religions.icons,
+            subject_type_sprites: diplomacy::subject_type_sprites(&content)?,
             advisors,
             national_ideas,
             technology_groups,
@@ -762,6 +768,11 @@ impl OpeningWorld {
 
     pub fn religion_icon(&self, religion: &str) -> Option<u32> {
         self.religion_icons.get(religion).copied()
+    }
+
+    /// 返回指定属国类型在游戏内容中声明的图标名。
+    pub fn subject_type_sprite(&self, kind: &str) -> Option<&str> {
+        self.subject_type_sprites.get(kind).map(String::as_str)
     }
 
     pub fn display_name(&self, key: &str) -> String {

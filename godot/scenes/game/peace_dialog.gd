@@ -59,6 +59,8 @@ func setup(directory: String) -> void:
 	_frame = document.templates[SHEET]
 	document.roots = [_frame]
 	document.coordinate_space = "baseline_1080"
+	# 条款原型停在 (0, 20)；peace_list 提供行原点和条款间距。
+	UiRuntime.park_at_slot(document.templates[ENTRY])
 	for spec: Dictionary in _frame.children:
 		_prepare_shield(spec)
 		if spec.name == "belligerents_box":
@@ -303,10 +305,9 @@ func _render_shields() -> void:
 
 
 func _render_participants(list: String, template: String, countries: Array) -> void:
-	var host := _clear_list(list)
+	var slot := _clear_list(list)
 	for country: Dictionary in countries:
-		var side := _runtime.instance_template(template, host)
-		side.custom_minimum_size.y = side.size.y
+		var side := _runtime.instance_template(template, slot)
 		var shield := _view.get_control_in(side, "ShieldButton")
 		var leader: bool = country.role == "leader"
 		var can_select: bool = country.can_negotiate and list != "affected_allies"
@@ -350,12 +351,11 @@ func _refresh_catalog() -> void:
 		_view.set_sprite_frame(item[0], 2 if index == _category else 1)
 		_view.set_sprite_frame("peace_icon_" + item[1], 2 if index == _category else 1)
 	var kind: String = CATEGORIES[_category][3]
-	var host := _clear_list("peace_list")
-	(_view.get_control("peace_list") as ScrollContainer).scroll_vertical = 0
+	var list := _clear_list("peace_list")
+	list.scroll_vertical = 0
 	if _category == CATEGORIES.size() - 1:
-		var row := _runtime.instance_template(ENTRY, host)
+		var row := _runtime.instance_template(ENTRY, list)
 		var button := _view.get_control_in(row, "select") as Button
-		row.custom_minimum_size.y = row.size.y
 		_row_text(row, "text", _loc("WHITEPEACEWE_3"))
 		button.tooltip_text = _loc("WHITE_PEACE")
 		for slot: String in ["score", "overex", "dip_cost", "prestige"]:
@@ -376,9 +376,8 @@ func _refresh_catalog() -> void:
 				return left > right if _sort_descending else left < right
 		return a.name.naturalnocasecmp_to(b.name) > 0 if _sort_descending else a.name.naturalnocasecmp_to(b.name) < 0)
 	for option: Dictionary in options:
-		var row := _runtime.instance_template(ENTRY, host)
+		var row := _runtime.instance_template(ENTRY, list)
 		var button := _view.get_control_in(row, "select") as Button
-		row.custom_minimum_size.y = row.size.y
 		button.toggle_mode = true
 		button.set_pressed_no_signal(_is_selected(kind, option))
 		button.set_meta("peace_term", option)
@@ -437,8 +436,7 @@ func _toggle_term(on: bool, kind: String, item: Dictionary, button: Button) -> v
 	_row_frame(button)
 	if kind == "return_cores":
 		# 同一省份不能同时还给两个国家。
-		for row: Control in button.get_parent().get_parent().get_children():
-			var other := _view.get_control_in(row, "select") as Button
+		for other: Button in _catalog_buttons():
 			if other != button and other.get_meta("province_id", -1) == item.id and on:
 				other.set_pressed_no_signal(false)
 				_row_frame(other)
@@ -536,11 +534,17 @@ func _sync_catalog_selection() -> void:
 	var kind: String = CATEGORIES[_category][3]
 	if kind.is_empty():
 		return
-	var host := _view.get_control("peace_list").get_node("Items")
-	for row: Control in host.get_children():
-		var button := _view.get_control_in(row, "select") as Button
+	for button: Button in _catalog_buttons():
 		button.set_pressed_no_signal(_is_selected(kind, button.get_meta("peace_term")))
 		_row_frame(button)
+
+
+func _catalog_buttons() -> Array[Button]:
+	var buttons: Array[Button] = []
+	var host := _view.get_control("peace_list").get_node("Items")
+	for slot: Control in host.get_children():
+		buttons.append(_view.get_control_in(slot, "select") as Button)
+	return buttons
 
 
 func _ask_quote() -> Dictionary:
@@ -632,12 +636,13 @@ func _assign_icon(slot: String, sprite: String) -> void:
 	icon.mouse_filter = Control.MOUSE_FILTER_PASS
 
 
-func _clear_list(key: String) -> Container:
-	var host := _view.get_control(key).get_node("Items") as Container
+func _clear_list(key: String) -> ScrollContainer:
+	var list := _view.get_control(key) as ScrollContainer
+	var host := list.get_node("Items")
 	for row: Node in host.get_children():
 		host.remove_child(row)
 		row.queue_free()
-	return host
+	return list
 
 
 static func _prepare_shield(spec: Dictionary) -> void:

@@ -14,7 +14,11 @@ uniform bool pdx_building = false;
 uniform bool has_detail_normal = false;
 uniform bool has_spec = false;
 uniform bool gilt = false;
+#ifdef SOURCE_PDX_MESH
+uniform sampler2D banner : hint_default_white, filter_linear, repeat_disable;
+#else
 uniform sampler2D banner : source_color, hint_default_white, filter_linear, repeat_disable;
+#endif
 uniform bool national_flag = false;
 uniform sampler2D cloth_frames : filter_nearest, repeat_disable;
 uniform float clip_fps = 0.;
@@ -27,6 +31,9 @@ uniform sampler2D light_field : filter_linear_mipmap, repeat_disable;
 uniform sampler2D footing_field : filter_nearest, repeat_disable;
 uniform vec2 dimensions;
 varying flat float ground_snow;
+#ifdef PDX_ALPHA_SHADOW
+varying flat float pdx_shadow_pass;
+#endif
 
 float footing_height(vec2 uv) {
 	ivec2 cells = textureSize(footing_field,0)-ivec2(1);
@@ -50,6 +57,9 @@ vec3 footing_rotate(vec3 value, vec3 up) {
 }
 
 void vertex() {
+#ifdef PDX_ALPHA_SHADOW
+	pdx_shadow_pass = IN_SHADOW_PASS ? 1.0 : 0.0;
+#endif
 	if (national_flag && clip_fps > 0.) {
 		int count = textureSize(cloth_frames,0).y;
 		float f = mod(TIME * clip_fps + fract(MODEL_MATRIX[3].z * .117) * float(count), float(count));
@@ -125,7 +135,56 @@ float mesh_specular(float alignment) {
 	return (mesh_specular_integral(alignment+.5*width)-mesh_specular_integral(alignment-.5*width))/width;
 }
 
+#ifdef MAP_RIM
+vec3 grade_rim(vec3 lit) {
+	if (!rim_scene_restore) lit = srgb_to_map_light(season_grade(map_light_to_srgb(lit),rim_hsv,rim_balance));
+	return lit;
+}
+#endif
+
 void fragment() {
+#ifdef SOURCE_PDX_MESH
+	vec4 paint = texture(building_diffuse_map, UV);
+	vec4 spec = has_spec ? texture(surface_spec, UV) : vec4(0.0);
+	vec3 raw = has_detail_normal ? texture(surface_normal, UV).rgb : vec3(0.5, 0.5, 1.0);
+	mat3 model_frame = mat3(INV_VIEW_MATRIX) * mat3(normalize(TANGENT), normalize(BINORMAL), normalize(NORMAL));
+	float transmission = 1.0;
+#ifdef MAP_RIM
+	float fog_weight = 0.0;
+	// 正交画面的每个像素共用视线方向。高光继续指向相机位置。
+	vec3 fog_position = mat3(INV_VIEW_MATRIX) * (PROJECTION_MATRIX[3].w != 0.0 ? vec3(0.,0.,VERTEX.z) : VERTEX);
+#else
+	float fog_weight = war_fog_weight;
+	if (use_exploration && war_fog_weight > 0.0) {
+		vec2 at = map_uv(war_position);
+		vec2 dx = dFdx(war_position), dy = dFdy(war_position);
+		float footprint = max(length(dx*terrain_map_size),length(dy*terrain_map_size));
+		float coast = textureLod(height_coast,at,max(.55,log2(max(1.,footprint)))).g;
+		float coverage = settlement_war_coverage(at,smoothstep(.16,.94,coast));
+		transmission = war_transmission(at,dx,dy,coverage);
+	}
+#endif
+	vec4 pixel = pdx_mesh_pixel(paint, spec, raw, model_frame, mat3(INV_VIEW_MATRIX) * VERTEX,
+#ifdef MAP_RIM
+		fog_position,
+#endif
+		vec4(0.0, ground_snow, ground_snow, 1.0), transmission, fog_weight, pdx_light_direction,
+		vec4(1.0), vec4(1.0), vec4(1.0), banner, UV2);
+#ifdef PDX_ALPHA_BLEND
+	ALPHA = pixel.a;
+#ifdef PDX_ALPHA_SHADOW
+	if (pdx_shadow_pass > 0.5) {
+		if (!pdx_model_shadow(paint.a)) discard;
+		ALPHA = 1.0;
+	}
+#endif
+#endif
+#ifdef MAP_RIM
+	ALBEDO = grade_rim(srgb_to_map_light(pixel.rgb));
+#else
+	ALBEDO = srgb_to_map_light(pixel.rgb);
+#endif
+#else
 	if (has_detail_normal) {
 		vec3 n = texture(surface_normal,UV).xyz*2.-1.;
 		NORMAL = normalize(normalize(TANGENT)*n.x - normalize(BINORMAL)*n.y + normalize(NORMAL)*n.z);
@@ -177,13 +236,7 @@ void fragment() {
 		lit = map_highlight(srgb_to_map_light(diffuse+highlight));
 	}
 #ifdef MAP_RIM
-	lit = srgb_to_map_light(season_grade(map_light_to_srgb(lit),rim_hsv,rim_balance));
-	if (rim_wood && rim_snow > 0.) {
-		vec3 up = mat3(VIEW_MATRIX)*vec3(0.,1.,0.);
-		float shelf = smoothstep(.55,.88,dot(NORMAL,up));
-		float snow = shelf * smoothstep(.30,.95,rim_snow) * .85;
-		lit = mix(lit,srgb_to_map_light(vec3(.79,.81,.84)*(.75+.25*facing)),snow);
-	}
+	lit = grade_rim(lit);
 #else
 	if (use_exploration && war_fog_weight > 0.) {
 		vec2 at = map_uv(war_position);
@@ -196,4 +249,5 @@ void fragment() {
 	}
 #endif
 	ALBEDO = lit;
+#endif
 }

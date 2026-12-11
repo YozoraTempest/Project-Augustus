@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Node
 
+const DEFAULT_BUTTON_EFFECT := "gfx/FX/buttonstate.lua"
 const STATE_SHADER := preload("res://ui/runtime/ui_button_state.gdshader")
+const TEXT_FX := preload("res://ui/runtime/ui_text_fx.gd")
 var _states: Array[ShaderMaterial] = []
+var _effect_materials := {}
+var _button_plugins := {}
 var _sounds := {}
 var _tracks := {}
 var _remaining: Array = []
@@ -10,6 +14,7 @@ var _last_track := ""
 var _cues: Dictionary[String, AudioStreamPlayer] = {}
 var _directory := ""
 var _assets: AugustusAssetBridge
+var _text_fx: TEXT_FX
 var _music := AudioStreamPlayer.new()
 
 func _ready() -> void:
@@ -26,13 +31,20 @@ func _ready() -> void:
 	_music.finished.connect(_next_track)
 
 func disabled_material() -> ShaderMaterial:
-	return _states[2]
+	return _text_fx.material_for(_states[2]) if _text_fx != null else _states[2]
 
 func use_directory(directory: String, assets: AugustusAssetBridge) -> void:
-	if directory == _directory:
+	if directory == _directory and assets == _assets:
 		return
 	_directory = directory
 	_assets = assets
+	_text_fx = TEXT_FX.new(assets, directory)
+	_effect_materials.clear()
+	_button_plugins.clear()
+	if assets != null and not directory.is_empty():
+		var plugins := assets.discover_eu4_button_effects(directory)
+		for slot: String in plugins:
+			_button_plugins[slot] = _create_materials(plugins[slot])
 	_music.stop()
 	_music.stream = null
 	for voice: AudioStreamPlayer in _cues.values():
@@ -46,8 +58,10 @@ func use_directory(directory: String, assets: AugustusAssetBridge) -> void:
 	_tracks = _manifest("music/music.asset", "music")
 	if not get_tree().node_added.is_connected(_attach):
 		get_tree().node_added.connect(_attach)
-		for button in get_tree().root.find_children("*", "BaseButton", true, false):
-			_attach(button)
+	for button: BaseButton in get_tree().root.find_children("*", "BaseButton", true, false):
+		_attach(button)
+		if button.has_meta("eu4_effect"):
+			button.queue_redraw()
 	if not _play_track("maintheme"):
 		_next_track()
 
@@ -144,18 +158,84 @@ func _physical_press(button: BaseButton, down: bool) -> void:
 	button.queue_redraw()
 
 func _draw_state(button: BaseButton) -> void:
-	if button.get_meta("menu_local_visual", false):
+	if button.get_meta("menu_local_visual", false) or button.get_meta("eu4_flag_states", false):
 		return
 	var effect := str(button.get_meta("eu4_effect"))
+	var reference := str(button.get_meta("eu4_effect_file", effect))
+	var override_program: Dictionary = {}
+	if reference.is_empty():
+		override_program = _button_plugins.get(button.get_meta("eu4_sprite", ""), {})
+		var default_effect := DEFAULT_BUTTON_EFFECT if button.has_meta("eu4_sprite_sheet") else ""
+		reference = str(button.get_meta("eu4_default_button_effect", default_effect))
+		effect = reference.get_file().get_basename().to_lower()
+	var program := _materials_for(reference)
+	var variants: Dictionary = program.get("states", {})
+	var overrides: Dictionary = override_program.get("states", {})
+	var down := bool(button.get_meta("_eu4_down", false)) if button.toggle_mode else button.get_draw_mode() in [BaseButton.DRAW_PRESSED, BaseButton.DRAW_HOVER_PRESSED]
+	var hovered := button.is_hovered()
+	var state := "Up"
 	var mode := -1
 	if button.disabled:
+		state = "GreyedOver" if hovered and (overrides.has("GreyedOver") or variants.has("GreyedOver")) else "Disable"
 		mode = 2
-	elif effect not in ["buttonstate_onlydisable", "static_button"]:
-		var down := bool(button.get_meta("_eu4_down", false)) if button.toggle_mode else button.get_draw_mode() in [BaseButton.DRAW_PRESSED, BaseButton.DRAW_HOVER_PRESSED]
-		if down:
-			mode = -1 if effect == "buttonstate_nodowneffect" else 1
-		elif button.is_hovered():
+	elif down:
+		state = "Down"
+		if effect not in ["buttonstate_nodowneffect", "buttonstate_onlydisable", "static_button"]:
+			mode = 1
+	elif hovered or (button.get_meta("eu4_focus_uses_over", false) and button.has_focus()):
+		state = "Over"
+		if effect not in ["buttonstate_onlydisable", "static_button"]:
 			mode = 0
-	var mat := _states[mode] if mode >= 0 else null
+	if not button.disabled and button.get_meta("eu4_greyed", false):
+		var grey := "Greyed" + state
+		state = grey if overrides.has(grey) or variants.has(grey) else "Disable"
+		mode = 2
+	var mat: ShaderMaterial = overrides.get(state, variants.get(state, _states[mode] if mode >= 0 else null))
+	if button.has_meta("eu4_text_material"):
+		mat = _text_fx.material_for(mat) if mat != null else button.get_meta("eu4_text_material")
+	var filter: int = CanvasItem.TEXTURE_FILTER_PARENT_NODE
+	if overrides.has(state):
+		filter = override_program.filter
+	elif variants.has(state):
+		filter = program.filter
+	if filter != CanvasItem.TEXTURE_FILTER_PARENT_NODE:
+		if not button.has_meta("_eu4_previous_filter"):
+			button.set_meta("_eu4_previous_filter", button.texture_filter)
+		if button.texture_filter != filter:
+			button.texture_filter = filter
+	elif button.has_meta("_eu4_previous_filter"):
+		button.texture_filter = button.get_meta("_eu4_previous_filter")
+		button.remove_meta("_eu4_previous_filter")
 	if button.material != mat:
 		button.material = mat
+
+func _materials_for(reference: String) -> Dictionary:
+	if reference.is_empty() or _assets == null:
+		return {}
+	if _effect_materials.has(reference):
+		return _effect_materials[reference]
+	var loaded: Dictionary = _assets.load_eu4_button_effect(_directory, reference)
+	var error := str(loaded.get("error", ""))
+	if not error.is_empty() and loaded.get("status") != "missing":
+		push_warning(error)
+	var program := _create_materials(loaded)
+	_effect_materials[reference] = program
+	return program
+
+func _create_materials(loaded: Dictionary) -> Dictionary:
+	var variants := {}
+	var by_code := {}
+	for state: String in loaded.get("states", {}):
+		var code: String = loaded.states[state]
+		if not by_code.has(code):
+			var shader := Shader.new()
+			shader.code = code
+			var material := ShaderMaterial.new()
+			material.shader = shader
+			by_code[code] = material
+		variants[state] = by_code[code]
+	var filter := CanvasItem.TEXTURE_FILTER_PARENT_NODE
+	match loaded.get("filter"):
+		"point": filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		"linear": filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	return {"states": variants, "filter": filter}

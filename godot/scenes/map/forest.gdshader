@@ -25,6 +25,12 @@ varying vec2 map_uv;
 varying mat3 frame;
 varying flat float hidden_root;
 varying flat float root_snow;
+#ifdef SOURCE_PDX_TREE
+varying vec3 model_world_position;
+varying flat float model_shadow_pass;
+varying vec3 canopy_srgb;
+varying vec3 canopy_floor;
+#endif
 vec3 overlay(vec3 base, vec3 dye, float amount) {
     vec3 dyed = mix(2.*dye*base, 1.-2.*(1.-dye)*(1.-base), step(vec3(.5),dye));
     return mix(base,dyed,amount);
@@ -39,9 +45,18 @@ bool owned(vec2 uv) {
     return any(greaterThan(texelFetch(historical_palette,ivec2(int(i%256u),int(i/256u)),0),vec4(0.)));
 }
 void vertex() {
+    #ifdef SOURCE_PDX_TREE
+    frame = mat3(normalize(TANGENT), -normalize(BINORMAL), normalize(NORMAL));
+#else
     frame = mat3(normalize(TANGENT), normalize(BINORMAL), normalize(NORMAL));
+#endif
     vec2 seed = vec2(mod(MODEL_MATRIX[3].x, dimensions.x), MODEL_MATRIX[3].z);
+    #ifdef SOURCE_PDX_TREE
+    vec2 variation = pdx_tree_variation(mod(atan(MODEL_MATRIX[2].x,MODEL_MATRIX[2].z), TAU), UV2.x);
+    float phase = variation.x;
+#else
     float phase = atan(MODEL_MATRIX[2].x,MODEL_MATRIX[2].z)/TAU;
+#endif
     palette_uv = UV2 + vec2(phase,0.);
     vec2 root_uv = seed/dimensions;
     bool unknown = false;
@@ -56,13 +71,51 @@ void vertex() {
         float crown;
         root_snow = snow_cover(field,local_winter(field,root_uv.y),textureLod(ground,root_uv,1.35).b,1.,.5,crown);
     }
-    VERTEX.y = MODEL_MATRIX[3].y + (VERTEX.y-MODEL_MATRIX[3].y)*(.75+.5*fract(palette_uv.x));
+    #ifdef SOURCE_PDX_TREE
+    float height_scale = variation.y;
+#else
+    float height_scale = .75 + .5 * fract(palette_uv.x);
+#endif
+    VERTEX.y = MODEL_MATRIX[3].y + (VERTEX.y-MODEL_MATRIX[3].y)*height_scale;
     map_uv = vec2(mod(VERTEX.x, dimensions.x), VERTEX.z) / dimensions;
     VERTEX.y += clamp(ground_height(map_uv)-ground_height(seed/dimensions),-4.,4.);
+#ifdef SOURCE_PDX_TREE
+    model_world_position = VERTEX;
+    model_shadow_pass = IN_SHADOW_PASS ? 1.0 : 0.0;
+#endif
 }
 void fragment() {
     if (hidden_root > .5 || (political && owned(map_uv))) { discard; }
     vec4 leaf = texture(leaves, UV);
+#ifdef SOURCE_PDX_TREE
+    float coverage = pdx_tree_coverage(leaf.a,max(fwidth(leaf.a),.001));
+    if (model_shadow_pass > 0.5) {
+        if (!pdx_tree_shadow(leaf.a)) discard;
+        coverage = 1.;
+    }
+    if (coverage <= 0.) discard;
+    vec3 climate = season_color(map_uv);
+    vec3 season = vec3(.5);
+    if (tree_seasons_ready) {
+        vec2 columns = vec2(pdx_tree_season_column(tree_phase.x),pdx_tree_season_column(tree_phase.y));
+        vec3 a = texture(tree_seasons,vec2(columns.x,palette_uv.y)).rgb;
+        vec3 b = texture(tree_seasons,vec2(columns.y,palette_uv.y)).rgb;
+        season = mix(a,b,tree_phase.z);
+    }
+    vec3 eye_delta = model_world_position - CAMERA_POSITION_WORLD;
+    // 正交画面每个像素各有一条平行视线。到相机中心的斜线会把屏幕两侧误当成远景。
+    if (PROJECTION_MATRIX[3].w != 0.0) {
+        eye_delta = INV_VIEW_MATRIX[2].xyz * VERTEX.z;
+    }
+    vec3 color = pdx_tree_pixel(leaf, texture(tree_tint,palette_uv).rgb, climate, season,
+        texture(leaf_normal,UV).rgb, frame, model_world_position, eye_delta,
+        map_uv.y, vec4(0.,root_snow,root_snow,1.), 1., 1., 1., pdx_light_direction).rgb;
+    canopy_srgb = season_finish(color,map_uv.y);
+    ALBEDO = vec3(1.0);
+    canopy_floor = pow((canopy_srgb * GetShadowScaled(SHADOW_WEIGHT_TREE, 0.0, 1.0) + .055) / 1.055, vec3(2.4));
+    EMISSION = canopy_floor;
+    ALPHA = coverage;
+#else
     // 保留 MSAA 叶缘和树林自身的深度；在地表深度复制后绘制，不把树冠写进地名的投影底图。
     float coverage = clamp((leaf.a-.5)/max(fwidth(leaf.a),.001)+.5,0.,1.);
     if (coverage <= 0.) discard;
@@ -84,4 +137,13 @@ void fragment() {
     vec3 color = season_finish(max(green,vec3(0.))*(.24+.96*sun*sun),map_uv.y);
     ALBEDO = pow((color + 0.055) / 1.055, vec3(2.4));
     ALPHA = coverage;
+#endif
 }
+
+#ifdef SOURCE_PDX_TREE
+void light() {
+    float shadow = GetShadowScaled(SHADOW_WEIGHT_TREE, ATTENUATION, 1.0);
+    vec3 leaf = pow((canopy_srgb * shadow + .055) / 1.055, vec3(2.4));
+    DIFFUSE_LIGHT += (leaf - canopy_floor) * LIGHT_COLOR / PI;
+}
+#endif

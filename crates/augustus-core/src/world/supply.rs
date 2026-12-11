@@ -65,14 +65,39 @@ impl World {
             }
             for id in ids {
                 let army = self.military.armies.get_mut(&id).expect("core_text");
-                let mut changed = false;
+                let mut losses = [0_u64; 3];
                 army.regiments.retain_mut(|regiment| {
                     let loss = regiment_loss(regiment.strength, occupation, limit);
-                    changed |= loss > 0;
+                    losses[regiment.kind as usize] += u64::from(loss);
                     regiment.strength = regiment.strength.saturating_sub(loss);
                     regiment.strength > 0
                 });
-                if changed {
+                if losses.iter().any(|&loss| loss != 0) {
+                    let enemies =
+                        self.provinces[&province]
+                            .controller
+                            .as_deref()
+                            .filter(|&controller| {
+                                controller != army.country
+                                    && self.war_state.by_country.get(controller).is_some_and(
+                                        |ids| {
+                                            ids.iter().any(|id| {
+                                                self.war_state.active[id]
+                                                    .binds(&army.country, controller)
+                                            })
+                                        },
+                                    )
+                            })
+                            .map(|controller| [controller]);
+                    self.war_state.record_losses(
+                        &army.country,
+                        enemies.as_ref().map(|tags| tags.as_slice()),
+                        |war| {
+                            for (total, amount) in war.attrition.iter_mut().zip(losses) {
+                                *total += amount;
+                            }
+                        },
+                    );
                     self.change_log
                         .army(D::MILITARY | D::TREASURY, id, &army.country);
                 }

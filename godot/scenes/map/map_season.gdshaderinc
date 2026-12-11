@@ -10,6 +10,7 @@ uniform vec3 hsv_north = vec3(0.,1.,1.);
 uniform vec3 balance_south = vec3(1.);
 uniform vec3 balance_center = vec3(1.);
 uniform vec3 balance_north = vec3(1.);
+uniform bool use_scene_restore = false;
 
 float local_winter(vec4 field, float y) {
     return field.g*smoothstep(.33,1.,y < 1.-656./2048. ? winter_strength : austral_winter_strength);
@@ -42,6 +43,7 @@ vec3 season_grade(vec3 rgb, vec3 hsv, vec3 balance) {
 }
 
 vec3 season_finish(vec3 rgb, float y) {
+    if (use_scene_restore) return rgb;
     float equator = 1.-671./2048.;
     float lat = clamp((equator-y)/(y<equator ? equator : 1.-equator),-1.,1.);
     return season_grade(rgb, mix(hsv_center,lat>0. ? hsv_north : hsv_south,abs(lat)),
