@@ -179,7 +179,8 @@ impl super::World {
             .filter(|p| p.country == tag)
             .ok_or(CultureError::Inactive)?;
         let progress = project.task.progress(date);
-        let refund = project.paid_dip * progress.remaining_days / progress.total_days;
+        let refund = (u64::from(project.paid_dip) * u64::from(progress.remaining_days)
+            / u64::from(progress.total_days)) as u32;
         self.countries
             .get_mut(tag)
             .unwrap()

@@ -1099,13 +1099,6 @@ fn culture_conversion_replays_from_v4_checkpoint() {
     let mut sim = Simulation::new(at);
     let seats = BTreeMap::from([(1, roster().remove(&1).unwrap())]);
     let mut host = Host::new(&mut live, GENERATION, seats, false, 2).unwrap();
-    let altered = content.clone().with_culture_groups(BTreeMap::new());
-    assert!(
-        host.checkpoint(&live, &sim)
-            .unwrap()
-            .restore(&altered, 2)
-            .is_err()
-    );
     let (mut copy, mut copy_sim, mut replica) = host
         .checkpoint(&live, &sim)
         .unwrap()
@@ -1129,6 +1122,10 @@ fn culture_conversion_replays_from_v4_checkpoint() {
         result.receipts[1].result,
         Err(crate::CultureError::Active.into())
     );
+    let checkpoint = host.checkpoint(&live, &sim).unwrap();
+    let altered = content.clone().with_culture_groups(BTreeMap::new());
+    assert!(checkpoint.clone().restore(&altered, 2).is_err());
+    assert!(checkpoint.restore(&content, 2).is_ok());
     replica.insert(frame).unwrap();
     assert_eq!(
         replica

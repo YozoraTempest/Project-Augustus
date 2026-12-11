@@ -977,6 +977,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn culture_groups_affect_content_admission() {
+        let game = test_game();
+        let other = game
+            .world
+            .clone()
+            .with_culture_groups(BTreeMap::from([("culture".into(), "group".into())]));
+        let modified = Identity::new(
+            &other,
+            &game.simulation,
+            &game.host,
+            game.identity.seats.clone(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            game.identity.differs(&modified),
+            Some("有效模拟内容（包括导航）")
+        );
+    }
+
     fn test_game() -> Game {
         test_game_with_ideas(None)
     }
