@@ -27,6 +27,8 @@ mod organization;
 mod peace;
 mod politics;
 mod province;
+mod religion;
+pub use religion::{Conversion, ConversionError, Faith, ReligionRules};
 mod save;
 mod simulation;
 mod time;

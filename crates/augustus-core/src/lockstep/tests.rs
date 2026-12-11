@@ -978,3 +978,88 @@ fn land_model_selection_replays_after_checkpoint_without_refitting_twice() {
         serde_json::to_vec(&SavedGame::capture(&copy, &copy_sim, "AAA")).unwrap()
     );
 }
+
+#[test]
+fn conversion_replays_from_v4_checkpoint() {
+    let at = date();
+    let mut country = crate::Country::new("AAA");
+    country.religion = Some("one".into());
+    country.finances.refund(crate::Money::from(1000));
+    let mut province = crate::Province::new(crate::ProvinceKind::Land);
+    province.owner = Some("AAA".into());
+    province.controller = province.owner.clone();
+    province.religion = Some("two".into());
+    province.development = crate::Development {
+        tax: Some(1),
+        production: Some(1),
+        manpower: Some(1),
+    };
+    let rules = crate::ReligionRules {
+        faiths: [
+            (
+                "one".into(),
+                crate::Faith {
+                    group: "group".into(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "two".into(),
+                crate::Faith {
+                    group: "group".into(),
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+        ..Default::default()
+    };
+    let content = World::new(
+        [country],
+        BTreeMap::from([(1, province)]),
+        [1],
+        [],
+        crate::save::codec_tests::rules(),
+        [],
+    )
+    .unwrap()
+    .with_religion_rules(rules);
+    let mut live = content.clone();
+    let mut sim = Simulation::new(at);
+    let seats = BTreeMap::from([(1, roster().remove(&1).unwrap())]);
+    let mut host = Host::new(&mut live, GENERATION, seats, false, 2).unwrap();
+    let (mut copy, mut copy_sim, mut replica) = host
+        .checkpoint(&live, &sim)
+        .unwrap()
+        .restore(&content, 2)
+        .unwrap();
+    let command = Command::StartConversion {
+        country: "AAA".into(),
+        province: 1,
+    };
+    host.submit(7, proposal(1, command.clone())).unwrap();
+    host.submit(7, proposal(2, command)).unwrap();
+    let mut events = EventSink::for_commit();
+    let (frame, result) = host
+        .seal(&mut live, &mut sim, vec![], false, &mut events)
+        .unwrap();
+    assert_eq!(
+        result.receipts[0].result,
+        Ok((CommandOutcome::Applied, false))
+    );
+    assert_eq!(
+        result.receipts[1].result,
+        Err(crate::ConversionError::AlreadyAssigned.into())
+    );
+    replica.insert(frame).unwrap();
+    assert_eq!(
+        replica
+            .apply_next(&mut copy, &mut copy_sim, &mut events)
+            .unwrap(),
+        Some(result)
+    );
+    assert_eq!(
+        serde_json::to_vec(&SavedGame::capture(&live, &sim, "AAA")).unwrap(),
+        serde_json::to_vec(&SavedGame::capture(&copy, &copy_sim, "AAA")).unwrap()
+    );
+}

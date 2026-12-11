@@ -475,6 +475,7 @@ impl OpeningWorld {
         .with_economy_rules(economy_rules)
         .with_technology_rules(technology_rules)
         .with_idea_rules(idea_rules)
+        .with_religion_rules(religions.rules)
         .with_construction_rules(construction_rules)
         .with_diplomacy(diplomacy)
         .with_province_regions(map.regions.province_regions())

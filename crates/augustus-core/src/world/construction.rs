@@ -180,7 +180,8 @@ impl World {
                 .buildings
                 .iter()
                 .map(|id| self.buildings[id].tax_modifier)
-                .sum(),
+                .sum::<Money>()
+                + Money::new(self.intolerance_tax(id), 3),
             0,
         );
         // Local bonuses add to the national rate. Autonomy independently reduces output.

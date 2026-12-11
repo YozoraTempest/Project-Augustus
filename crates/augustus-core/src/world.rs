@@ -28,6 +28,7 @@ mod peace_ai;
 mod politics;
 mod recruitment_cancellation;
 mod reinforcement;
+mod religion;
 mod saved_state;
 mod siege;
 pub(crate) mod snapshot;
@@ -55,6 +56,8 @@ pub use technology::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorldError {
+    #[error("Invalid conversion task in province {0}")]
+    InvalidConversion(u32),
     #[error("duplicate country tag: {0}")]
     DuplicateCountry(String),
     #[error("province {province} references unknown country {owner}")]
@@ -117,6 +120,8 @@ pub struct World {
     construction_rules: crate::ConstructionRules,
     military_rules: Shared<MilitaryRules>,
     politics_rules: PoliticsRules,
+    religion_rules: Shared<crate::ReligionRules>,
+    conversions: Shared<BTreeSet<u32>>,
     economy_rules: EconomyRules,
     idea_rules: Shared<IdeaRules>,
     technology_rules: Shared<crate::TechnologyRules>,
@@ -345,6 +350,10 @@ impl World {
             land_routes.entry(from).or_default().insert(to, distance);
             land_routes.entry(to).or_default().insert(from, distance);
         }
+        let conversions = provinces
+            .iter()
+            .filter_map(|(&id, p)| p.conversion.is_some().then_some(id))
+            .collect::<BTreeSet<_>>();
         let mut world = Self {
             countries: registry.into(),
             provinces: provinces.into(),
@@ -355,6 +364,8 @@ impl World {
             construction_rules: crate::ConstructionRules::default(),
             military_rules: military_rules.into(),
             politics_rules: PoliticsRules::default(),
+            religion_rules: Shared::default(),
+            conversions: conversions.into(),
             economy_rules: EconomyRules::default(),
             idea_rules: Shared::default(),
             technology_rules: Shared::default(),
@@ -460,6 +471,14 @@ impl World {
         }
         if key == ModifierKey::LocalTaxModifier {
             self.collect_building_tax_modifiers(province, &mut modifiers);
+            let rate = self.intolerance_tax(id);
+            if rate != 0 {
+                modifiers.push(crate::ModifierEntry {
+                    scope: crate::ModifierScope::Province,
+                    source: crate::ModifierSource::ReligiousIntolerance,
+                    value: crate::ModifierValue::Flat(Money::new(rate, 3)),
+                });
+            }
         }
         if key == ModifierKey::LocalProductionEfficiency {
             self.collect_building_production_modifiers(province, &mut modifiers);

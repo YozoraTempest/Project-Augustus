@@ -951,6 +951,32 @@ mod tests {
         assert!(!disconnected(error.as_ref()));
     }
 
+    #[test]
+    fn admission_rejects_different_religious_rules() {
+        let game = test_game();
+        let seats = game.identity.seats.clone();
+        let ordinary = Identity::new(
+            &game.world,
+            &game.simulation,
+            &game.host,
+            seats.clone(),
+            false,
+        )
+        .unwrap();
+        let other = game
+            .world
+            .clone()
+            .with_religion_rules(augustus_core::ReligionRules {
+                base_missionaries: 2,
+                ..Default::default()
+            });
+        let modified = Identity::new(&other, &game.simulation, &game.host, seats, false).unwrap();
+        assert_eq!(
+            ordinary.differs(&modified),
+            Some("有效模拟内容（包括导航）")
+        );
+    }
+
     fn test_game() -> Game {
         test_game_with_ideas(None)
     }

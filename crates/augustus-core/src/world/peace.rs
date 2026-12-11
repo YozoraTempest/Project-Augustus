@@ -1101,6 +1101,12 @@ impl World {
     }
 
     fn transfer_province(&mut self, id: u32, recipient: &str) {
+        if let Some(project) = &self.provinces[&id].conversion
+            && project.country != recipient
+        {
+            // Loss of ownership forfeits the prepaid contract, unlike a voluntary recall.
+            self.clear_conversion(id, &project.country.clone());
+        }
         let province = &self.provinces[&id];
         if province.owner.as_deref() != Some(recipient)
             || province.controller.as_deref() != Some(recipient)

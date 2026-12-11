@@ -100,6 +100,7 @@ impl<'a> Text<'a> {
                     ("GREAT_PROJECT_OUTLINER".into(), format!(" {province}"))
                 }
                 ModifierSource::PeaceStatus => ("IS_ATPEACE".into(), String::new()),
+                ModifierSource::ReligiousIntolerance => ("intolerance".into(), String::new()),
                 ModifierSource::WarStatus => ("IS_ATWAR".into(), String::new()),
             };
             let Some(source) = (self.loc)(&source) else {

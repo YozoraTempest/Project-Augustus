@@ -24,6 +24,7 @@ const BINDINGS := {
 	"monthly_balance_icon": {"sprite_frame": {"frame_if": "finances.balance_negative", "true": 2, "false": 1}},
 	"manpower": {"aliases": ["text_manpower"], "text": {"path": "manpower.available", "fmt": "compact_thousands"},
 		"tooltip_ref": TOOLTIPS.manpower},
+	"missionaries": {"aliases": ["text_missionaries"]},
 	"sailors": {"aliases": ["text_sailors"], "text": {"path": "manpower.sailors", "fmt": "compact_thousands"}},
 	"admin_power": {"aliases": ["text_ADM"], "text": "politics.adm", "tooltip_ref": TOOLTIPS.adm},
 	"diplomatic_power": {"aliases": ["text_DIP"], "text": "politics.dip", "tooltip_ref": TOOLTIPS.dip},
@@ -37,7 +38,7 @@ const ACTIONS := {
 		"disabled": {"not": "politics.can_boost_stability"}, "feedback_channel": "topbar"},
 	"open_economy": {"trigger": "click", "command": "open_economy", "feedback_channel": "topbar"},
 }
-const CAPTIONS := {"treasury": "HINT_DUCATS_TITLE", "monthly_balance": "BALANCE", "manpower": "manpower", "sailors": "sailors",
+const CAPTIONS := {"missionaries": "MISSIONARIES", "treasury": "HINT_DUCATS_TITLE", "monthly_balance": "BALANCE", "manpower": "manpower", "sailors": "sailors",
 	"admin_power": "ADM_POWER", "diplomatic_power": "DIP_POWER", "military_power": "MIL_POWER", "stability": "stability"}
 const BUTTON_CAPTIONS := {"boost_stability": "BOOST", "open_economy": "HEADER_ECONOMY"}
 const ICON_TOOLTIPS := {"icon_manpower": "manpower", "icon_ADM": "adm", "icon_DIP": "dip",
@@ -125,6 +126,8 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 	for slice in ["finances", "manpower", "politics"]:
 		context.subscribe(slice, "player")
 	runtime.bind_sheet({"BINDINGS": bindings, "ACTIONS": actions}, context, _dispatch)
+	context.watch("politics", _update_missionaries)
+	_update_missionaries(context.resolve("politics", {}))
 	context.watch("manpower", _update_sailor_tip)
 	_update_sailor_tip(context.resolve("manpower", {}))
 	if _stock:
@@ -141,6 +144,22 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 			_update_stability(context.resolve("politics.stability"))
 		_setup_alerts(context)
 	_feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_error)
+
+
+func _update_missionaries(value: Variant) -> void:
+	if not value is Dictionary: return
+	var capacity: Variant = value.get("missionary_capacity")
+	var deployed := int(value.get("missionary_used", 0)) if capacity != null else 0
+	var unity: Variant = value.get("religious_unity_permille")
+	var tip := "" if capacity == null else "传教士 %d / %d 可用 · 宗教统一度 %.1f%%" % [int(capacity) - deployed, int(capacity), float(unity) / 10.0]
+	for name in ["text_missionaries", "missionaries", "icon_missionary"]:
+		var control := view.get_control(name)
+		if control == null: continue
+		control.visible = capacity != null
+		control.mouse_filter = Control.MOUSE_FILTER_STOP
+		control.tooltip_text = tip
+		if name != "icon_missionary" and capacity != null:
+			view.set_text(name, "%d/%d" % [int(capacity) - deployed, int(capacity)])
 
 
 func _update_sailor_tip(value: Variant) -> void:

@@ -36,6 +36,14 @@ pub enum Command {
     BoostStability {
         country: String,
     },
+    StartConversion {
+        country: String,
+        province: u32,
+    },
+    CancelConversion {
+        country: String,
+        province: u32,
+    },
     StartCoring {
         country: String,
         province: u32,
@@ -282,6 +290,8 @@ impl Command {
             | Self::BuyIdea { country, .. }
             | Self::AdvanceTechnology { country, .. }
             | Self::BoostStability { country }
+            | Self::StartConversion { country, .. }
+            | Self::CancelConversion { country, .. }
             | Self::StartCoring { country, .. }
             | Self::CancelCoring { country, .. }
             | Self::ChangeAutonomy { country, .. }
@@ -378,6 +388,8 @@ pub enum CommandError {
     #[error(transparent)]
     Politics(#[from] PoliticsError),
     #[error(transparent)]
+    Conversion(#[from] crate::ConversionError),
+    #[error(transparent)]
     Diplomacy(#[from] DiplomacyError),
     #[error(transparent)]
     Construction(#[from] ConstructionError),
@@ -425,6 +437,7 @@ impl CommandError {
             Self::Naval(error) => error.error_code(),
             Self::Diplomacy(error) => error.error_code(),
             Self::Politics(error) => error.error_code(),
+            Self::Conversion(error) => error.error_code(),
             Self::Construction(error) => error.error_code(),
             Self::Recruitment(error) => error.error_code(),
             Self::Leader(error) => error.error_code(),
@@ -524,6 +537,14 @@ impl World {
                         to,
                     }
                 });
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StartConversion { country, province } => {
+                self.start_conversion(&country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelConversion { country, province } => {
+                self.cancel_conversion(&country, province, date)?;
                 Ok(CommandOutcome::Applied)
             }
             Command::StartCoring { country, province } => {

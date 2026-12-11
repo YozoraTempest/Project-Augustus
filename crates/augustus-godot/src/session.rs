@@ -4522,6 +4522,14 @@ fn parse_player_command(
             target: text("target")?,
             province: province()?,
         },
+        "start_conversion" => Command::StartConversion {
+            country,
+            province: province()?,
+        },
+        "cancel_conversion" => Command::CancelConversion {
+            country,
+            province: province()?,
+        },
         "start_coring" => Command::StartCoring {
             country,
             province: province()?,

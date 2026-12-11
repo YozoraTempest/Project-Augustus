@@ -278,7 +278,8 @@ impl SliceKind {
                     | D::MAP_CONTROL
                     | D::PROVINCE_ECO
             }
-            Self::Ideas | Self::Technology | Self::Politics => D::MONARCH_PWR | D::MODIFIERS,
+            Self::Ideas | Self::Technology => D::MONARCH_PWR | D::MODIFIERS,
+            Self::Politics => D::MONARCH_PWR | D::MODIFIERS | D::PROVINCE_ECO,
             Self::Manpower => D::MANPOWER | D::MAP_CONTROL | D::PROVINCE_ECO,
             Self::DiplomacyCountry => D::DIPLOMACY | D::MILITARY | D::PROVINCE_ECO | D::MAP_CONTROL,
             Self::DiplomacyWars | Self::DiplomacyPeace => {
@@ -288,7 +289,7 @@ impl SliceKind {
                 D::PROVINCE_ECO | D::CONSTRUCTION | D::MILITARY | D::MAP_CONTROL | D::MODIFIERS
             }
             Self::ProvincePolitics => {
-                D::PROVINCE_ECO | D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS
+                D::PROVINCE_ECO | D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS | D::TREASURY
             }
             Self::LedgerCountries => D::TREASURY | D::PROVINCE_ECO | D::MONARCH_PWR,
             Self::LedgerProvinces => D::PROVINCE_ECO | D::MAP_CONTROL,
@@ -399,6 +400,7 @@ impl Subscription {
             && let SliceScope::Province(id) = self.scope
             && let Some(province) = view.world.and_then(|world| world.province(id))
             && (province.coring.is_some()
+                || province.conversion.is_some()
                 || province.autonomy_changed_until.is_some_and(|until| {
                     until <= view.date && last_date.is_none_or(|date| date < until)
                 }))
@@ -476,7 +478,9 @@ impl Subscription {
             SliceScope::Province(id) => {
                 let owner_domains = match self.kind {
                     SliceKind::ProvinceCore => D::MODIFIERS,
-                    SliceKind::ProvincePolitics => D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS,
+                    SliceKind::ProvincePolitics => {
+                        D::MONARCH_PWR | D::DIPLOMACY | D::MODIFIERS | D::TREASURY
+                    }
                     _ => D::EMPTY,
                 };
                 change.provinces.contains(id)
@@ -907,7 +911,22 @@ fn project<'a>(
                 });
             let power = &country.monarch_power;
             let boost = world.quote_stability(tag).ok();
+            let missionaries = world.missionaries(tag);
             Fields::from([
+                (
+                    "missionary_capacity",
+                    missionaries.map_or(Value::Nil, |(capacity, _)| number(capacity)),
+                ),
+                (
+                    "missionary_used",
+                    missionaries.map_or(Value::Nil, |(_, used)| number(used)),
+                ),
+                (
+                    "religious_unity_permille",
+                    world
+                        .religious_unity_permille(tag)
+                        .map_or(Value::Nil, number),
+                ),
                 ("adm", number(power.adm)),
                 ("dip", number(power.dip)),
                 ("mil", number(power.mil)),
@@ -1556,6 +1575,65 @@ fn province_fields(view: &View<'_>, world: &World, id: u32, kind: SliceKind) -> 
             });
             let quote = owner.and_then(|owner| world.quote_coring(owner.tag(), id, date).ok());
             let project = province.coring.as_ref();
+            let conversion = province.conversion.as_ref();
+            let (conversion_quote, conversion_error) = if controls && conversion.is_none() {
+                match world.quote_conversion(view.player.unwrap(), id, date) {
+                    Ok(quote) => (Some(quote), Value::Nil),
+                    Err(error) => (None, Value::Text(error.to_string())),
+                }
+            } else {
+                (None, Value::Nil)
+            };
+            fields.extend([
+                (
+                    "tolerance",
+                    world.province_tolerance(id).map_or(Value::Nil, number),
+                ),
+                ("conversion_error", conversion_error),
+                (
+                    "conversion_price",
+                    conversion_quote
+                        .as_ref()
+                        .or(conversion)
+                        .map_or(Value::Nil, |order| money(order.paid)),
+                ),
+                (
+                    "conversion_target",
+                    conversion_quote
+                        .as_ref()
+                        .or(conversion)
+                        .map_or(Value::Nil, |order| Value::Text(order.target.clone())),
+                ),
+                (
+                    "conversion_days",
+                    conversion_quote
+                        .as_ref()
+                        .or(conversion)
+                        .map_or(Value::Nil, |order| {
+                            number(order.task.progress(date).remaining_days)
+                        }),
+                ),
+                (
+                    "conversion_progress",
+                    conversion.map_or(Value::Nil, |order| {
+                        number(order.task.progress(date).progress_permille)
+                    }),
+                ),
+                (
+                    "conversion_paused",
+                    Value::Bool(conversion.is_some() && province.owner != province.controller),
+                ),
+                (
+                    "can_start_conversion",
+                    Value::Bool(conversion_quote.is_some()),
+                ),
+                (
+                    "can_cancel_conversion",
+                    Value::Bool(
+                        conversion.is_some_and(|order| view.player == Some(order.country.as_str())),
+                    ),
+                ),
+            ]);
             let cooldown = province
                 .autonomy_changed_until
                 .filter(|&until| date < until);

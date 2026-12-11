@@ -450,6 +450,7 @@ pub(crate) fn command(error: &CommandError) -> String {
         CommandError::War(error) => war(error),
         CommandError::Peace(error) => error.to_string(),
         CommandError::Politics(error) => politics(error),
+        CommandError::Conversion(error) => error.to_string(),
         CommandError::Economy(error) => economy(error),
         CommandError::Diplomacy(error) => diplomacy(error),
         CommandError::Leader(error) => match error {

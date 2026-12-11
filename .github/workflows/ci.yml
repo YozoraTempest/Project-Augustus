@@ -104,3 +104,7 @@ jobs:
       - name: Godot naval headless test
         run: |
           "$GODOT_COMMAND" --headless --path godot --script res://tests/m2b_naval_headless.gd
+
+      - name: Godot religion headless test
+        run: |
+          "$GODOT_COMMAND" --headless --path godot --script res://tests/m2c_religion_headless.gd

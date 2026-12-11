@@ -225,6 +225,18 @@ impl World {
             {
                 return Err(WorldError::InvalidCoring(*id).into());
             }
+            if let Some(project) = &province.conversion
+                && (!self.is_active_land(*id)
+                    || province.owner.as_deref() != Some(&project.country)
+                    || !pools.contains_key(project.country.as_str())
+                    || !self.religion_rules.faiths.contains_key(&project.target)
+                    || province.religion.as_deref() == Some(&project.target)
+                    || project.task.started_on > date
+                    || project.task.completes_on <= date
+                    || project.paid < Money::ZERO)
+            {
+                return Err(WorldError::InvalidConversion(*id).into());
+            }
             // 地形是地图内容。旧档没有该字段，也不能让存档里的副本覆盖当前内容。
             province.terrain_supply = self.provinces[id].terrain_supply;
             province.terrain_defence = self.provinces[id].terrain_defence;
@@ -267,6 +279,7 @@ impl World {
         restored.diplomat_travel = self.diplomat_travel.clone();
         restored.visibility = self.visibility.opening_data();
         restored.politics_rules = self.politics_rules.clone();
+        restored.religion_rules = self.religion_rules.clone();
         restored.economy_rules = self.economy_rules.clone();
         restored.technology_rules = self.technology_rules.clone();
         restored.idea_rules = self.idea_rules.clone();

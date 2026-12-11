@@ -64,13 +64,15 @@ const AREA_COLUMNS := {
 	"sort_state_religion": "religion", "sort_state_province_culture": "culture", "sort_state_unrest": "unrest", "sort_state_fort": "fort_level",
 }
 
-func open(root: String, runtime: UiRuntime) -> bool:
+func open(root: String, runtime: UiRuntime, supplied: Dictionary = {}) -> bool:
 	if root.is_empty():
 		return false
-	var loaded := GameSession.assets.load_ui_document(root, SOURCE)
-	if not loaded.ok:
-		return false
-	var document: Dictionary = loaded.document.duplicate()
+	var document := supplied.duplicate()
+	if document.is_empty():
+		var loaded := GameSession.assets.load_ui_document(root, SOURCE)
+		if not loaded.ok:
+			return false
+		document = loaded.document.duplicate()
 	var roots: Array = []
 	var has_panel := false
 	var positions := {}
@@ -113,11 +115,12 @@ func open(root: String, runtime: UiRuntime) -> bool:
 	_present_occupation("")
 	# 原版将红光铺在按钮下面，由按钮遮住中间，只露出边缘。
 	var religion_glow := view.get_control("bad_religion_icon")
-	religion_glow.hide()
-	religion_glow.self_modulate.a = 0.2
-	var pulse := religion_glow.create_tween().set_loops().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	pulse.tween_property(religion_glow, "self_modulate:a", 1.0, 0.85)
-	pulse.tween_property(religion_glow, "self_modulate:a", 0.2, 0.85)
+	if religion_glow != null:
+		religion_glow.hide()
+		religion_glow.self_modulate.a = 0.2
+		var pulse := religion_glow.create_tween().set_loops().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		pulse.tween_property(religion_glow, "self_modulate:a", 1.0, 0.85)
+		pulse.tween_property(religion_glow, "self_modulate:a", 0.2, 0.85)
 	for key in ["provinceview_bg_large", "provinceview_foreign_bg_large", "provinceview_building_bg", "great_projects_window_bg", "states_view_bg"]:
 		view.get_control(key).mouse_filter = Control.MOUSE_FILTER_STOP
 	# 原脚本的示例数字不属于任何省份。尚无模拟数据的栏位用短横线。
@@ -414,6 +417,15 @@ func show_coring(completes: Variant, progress: Variant) -> void:
 		_tooltip.bind_tip(_core_progress, tip)
 		var icon := view.get_control("mutually_progress_icon")
 		if icon != null: _tooltip.bind_tip(icon, tip)
+
+
+func show_conversion_progress(progress: float, tip: String) -> void:
+	if _core_progress == null:
+		return
+	view.set_visible("progress_bar_window", true)
+	_buildings.show_project(false)
+	_core_progress.value = progress
+	_core_progress.tooltip_text = tip
 
 
 func _refresh_construction() -> void:

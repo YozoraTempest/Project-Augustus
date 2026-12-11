@@ -52,6 +52,7 @@ pub enum ModifierSource {
     LocalAutonomy { permille: u32 },
     Overextension { permille: u32 },
     NonCorePenalty,
+    ReligiousIntolerance,
     AutonomyChange,
     ArmyMaintenance { permille: u32 },
     Bankruptcy,
