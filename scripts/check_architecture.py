@@ -323,6 +323,7 @@ FROZEN_MODEL_ACCESS = {
     ),
     ("godot/scenes/map/settlement_assets.gd", "model"): (
         'var pack: ZIPReader = def.get("pack")',
+        "var mat: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),part[0],pack,pdx_building,_surface_shader)",
     ),
     ("godot/scenes/map/map_landmarks.gd", "index"): (
         'for pack_id: String in ["dlc007_national_monuments","dlc009_national_monuments_ii"]: '
@@ -330,25 +331,36 @@ FROZEN_MODEL_ACCESS = {
         'var pack := ZIPReader.new() '
         'if not FileAccess.file_exists(root.path_join(path)) or pack.open(root.path_join(path)) != OK:',
         'var defs := pack.read_file("interface/assets/%s_ambient_objects.gfx" % suffix).get_string_from_ascii()',
+        'mesh_defs[m.get_string(1)] = {"file":m.get_string(2),"scale":m.get_string(3).to_float(),'
+        '"pack":pack,"archive":root.path_join(path)}',
         'var names := pack.read_file("gfx/entities/ambient_object_%s.asset" % suffix).get_string_from_ascii()',
     ),
     ("godot/scenes/map/model_materials.gd", "_texture"): (
         "func _texture(folder: String, name: String, pack: ZIPReader) -> Texture2D:",
+        "var key := [path,pack]",
         "if pack != null and pack.file_exists(path,false): bytes = pack.read_file(path,false)",
     ),
     ("godot/scenes/map/model_materials.gd", "for_surface"): (
         'func for_surface(folder: String, record: Dictionary, pack: ZIPReader, pdx_building: bool, '
         'shader: Shader = preload("res://scenes/map/settlement.gdshader")) -> ShaderMaterial:',
+        'var key := [folder,record.diff,normal_name,spec_name,record.has("ta"),pack,shader,pdx_building,'
+        'record.get("shader","")]',
+        'mat.set_shader_parameter("building_diffuse_map",_texture(folder,record.diff,pack))',
+        'mat.set_shader_parameter("building_diffuse_map" if pdx_building else "diffuse_map",'
+        '_texture(folder,record.diff,pack))',
+        "var n := _texture(folder,normal_name,pack)",
+        "var spec := _texture(folder,spec_name,pack)",
     ),
 }
 
 FILE_ACCESS_APIS = {"FileAccess", "ZIPReader"}
-# These names are the existing ZIP receivers in the frozen model scripts.
-FROZEN_ZIP_RECEIVERS = {
+# These handles may only be used or passed along at the registered sites.
+FROZEN_ZIP_HANDLES = {
     "godot/scenes/map/map_landmarks.gd": {"pack"},
     "godot/scenes/map/model_materials.gd": {"pack"},
     "godot/scenes/map/settlement_assets.gd": {"pack", "reader"},
 }
+ZIP_OPERATIONS = {"open", "close", "get_files", "file_exists", "read_file"}
 GD_FILE_ACCESS_STRING = GD_STRING.replace(r"\\.", r"\\(?:\r\n|[\s\S])")
 GD_FILE_ACCESS_TOKEN = re.compile(
     r"(?P<skip>#[^\n]*|\\\r?\n|\s+)"
@@ -368,7 +380,7 @@ def file_access_violations(relative: str, text: str) -> Iterable[tuple[int, str]
     """Restrict direct access by API reference, regardless of where paths come from."""
     tokens = list(file_access_tokens(text))
     values = [match[0] for match in tokens]
-    zip_receivers = FROZEN_ZIP_RECEIVERS.get(relative, ())
+    zip_handles = FROZEN_ZIP_HANDLES.get(relative, ())
     permits = {
         scope: [tuple(match[0] for match in file_access_tokens(fragment)) for fragment in fragments]
         for registry in (LOCAL_FILE_ACCESS, FROZEN_MODEL_ACCESS)
@@ -405,12 +417,10 @@ def file_access_violations(relative: str, text: str) -> Iterable[tuple[int, str]
             relative == "godot/scenes/launcher/eu4_install.gd" and value == "_read_text"
         ):
             yield line, value
-        elif value in zip_receivers:
-            member = values[index + 1:index + 3]
-            if len(member) == 2 and member[0] == ".":
-                yield line, f"{value}.{member[1]}"
-            elif member[:1] == ["["]:
-                yield line, value
+        elif value in zip_handles:
+            yield line, f"ZIP handle {value}"
+        elif zip_handles and value in ZIP_OPERATIONS and index > 0 and values[index - 1] == ".":
+            yield line, f"ZIP operation .{value}"
 
 
 def check_file_access(errors: list[str]) -> int:
