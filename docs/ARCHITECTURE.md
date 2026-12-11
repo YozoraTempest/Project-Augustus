@@ -193,7 +193,7 @@ pub struct SaveEnvelope {
   - `migrate_v1_to_v2` 补齐开局日期及 M1 的稳定度、君主点数、贷款/维护/破产、造核/自治度/要塞封存字段，保留已显式存储的值。
   - `migrate_v2_to_v3` 是 M2-A 外交迁移。补默认外交状态，把旧双边战争的攻守国按开战日期恢复为各方领导者，不覆盖已有参战方，并为旧形态补默认无 CB、非包围网防御及空战斗记录。
   - `migrate_v3_to_v4` 是 #58 的时钟迁移。旧 1×/2×/4×/8× 映射到 2/3/4/5 档，旧日内比例换算为新档位已运行的纳秒数，旧暂停映射为 0。#60 保留此链。
-  - 读档分为解码迁移与依据开局内容恢复世界两步。`world/saved_state.rs` 恢复并验证权威状态，UI 投影和瞬态变更日志不进存档。历史用例见 [存档编解码](../crates/augustus-core/src/save.rs) 与 [外交迁移测试](../crates/augustus-core/tests/diplomacy.rs)，其中部分测试名仍带 v2。
+  - 读档分为解码迁移与依据开局内容恢复世界两步。`world/saved_state.rs` 恢复并验证权威状态，UI 投影和瞬态变更日志不进存档。生产迁移实现见 [存档编解码](../crates/augustus-core/src/save.rs)。历史外交验收曾覆盖存档迁移，相关自动化用例已移除。
 - **调试污染与确定性**：干净存档省略 `debug_tainted` 字段，确保同一状态编解码与无头续算保持**逐字节确定性一致**；任一修改状态的调试命令都会置位 `debug_tainted = true` 并随存读档传播。
 - **观战模式与原子落盘**：`SavedGame::capture_observing` / `restore_with_observer` 支持空 `player_country` 观战存档；`SaveCodec::write_atomic` 通过同目录 `NamedTempFile` + `sync_all()` + `persist()` 保证原子替换。`crates/augustus-godot/src/save.rs` 仅做极薄封装与错误映射。
 
@@ -320,7 +320,7 @@ _feedback_id = GameSession.ui_feedback_bus.register_consumer("topbar", _show_err
 - **装配与执行分离**。EU4 的 `world/diplomacy.rs` 装配开局外交历史；Core 的 `DiplomacyState` 和 `world/{diplomacy,war,peace}.rs` 持有方向性好感、外交官与冷却、盟约、通行权、属国、宣称/CB、休战、AE 和包围网。战争按 ID 管理攻守方、角色与领导国。独立媾和移除对应参战者而非一律结束主战，和谈预览及提交区分指定战争、领导国权限与单独和谈。
 - **规则与 AI 同源**。和平期 AI 在 `world/peace_ai.rs` 评估盟友、关系槽、联盟双方实力与宣战机会，并在宣战后报价和召集盟友；战时 AI 在 `world/ai.rs` 负责军队任务及媾和决策。实际命令走权威校验，预览/接受度不代替提交校验；调试 `yesman` 不代表普通 AI 行为。
 - **桥接和 Godot 是不同的交付层**。`ui_bridge.rs` 按玩家与对象投影外交关系、参战信息和选定战争的和平数据。`declaration.rs` 与 `war_overview.rs` 提供宣战报价、盟友/敌方预览与战争总览。Godot 已接入 `eu4_diplomacy_page.gd`、宣战/和谈对话框和战争总览，可从外交页选择 CB、处理盟友、发出已实现的外交命令并提交指定战争的和约。不得用展现节点或预览字段推断整套 EU4 外交条款都可玩。
-- **原版布局来自实际加载的声明**。`countrydiplomacyview.gui`、`peaceview.gui` 等通过适配器与运行时解释父子关系、锚点、位置、尺寸、文字对齐、列表间距、分辨率条件和显隐动画；依赖素材的尺寸读 `.gfx`/素材。#60 扩展了声明接入，包括军队与招募、围城、战争总览、省份、经济和 HUD 等多个视图；页面绑定数据和交互，只补原版未声明的动态排布，资源缺失保留独立备用界面。[外交界面测试](../godot/tests/m2a_diplomacy_smoke.gd) 修改和平窗口取消按钮坐标，并确认旧点不响应、新点可点击。这是布局覆盖，不等同于原版全玩法人工验收。
+- **原版布局来自实际加载的声明**。`countrydiplomacyview.gui`、`peaceview.gui` 等通过适配器与运行时解释父子关系、锚点、位置、尺寸、文字对齐、列表间距、分辨率条件和显隐动画；依赖素材的尺寸读 `.gfx`/素材。#60 扩展了声明接入，包括军队与招募、围城、战争总览、省份、经济和 HUD 等多个视图；页面绑定数据和交互，只补原版未声明的动态排布，资源缺失保留独立备用界面。历史外交界面验收曾修改和平窗口取消按钮坐标，并确认旧点不响应、新点可点击。相关自动化用例已移除，这一结果也不等同于原版全玩法人工验收。
 
 ### 3.8 #58 模拟框架、陆战与内容边界（含 #60 后续）
 
