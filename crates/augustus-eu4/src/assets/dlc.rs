@@ -161,7 +161,7 @@ impl DlcSelection {
         }
     }
 
-    fn allows(&self, dlc: &DlcEntry, archive: &str, descriptor: &str) -> bool {
+    fn allows(&self, dlc: &DlcEntry, archive: &str, descriptor: &str, builtin: bool) -> bool {
         let archive = key_for(archive);
         let descriptor = key_for(descriptor);
         let name = key_for(&dlc.name);
@@ -178,7 +178,8 @@ impl DlcSelection {
         ];
         let matches =
             |ids: &BTreeSet<String>| keys.iter().any(|key| !key.is_empty() && ids.contains(*key));
-        !matches(&self.disabled) && self.enabled.as_ref().is_none_or(matches)
+        // Built-in packs normally have no entry in the launcher's enable list.
+        !matches(&self.disabled) && (builtin || self.enabled.as_ref().is_none_or(matches))
     }
 }
 
@@ -199,7 +200,7 @@ pub fn selected_archives(
 ) -> Result<Vec<DlcArchive>, Error> {
     let mut archives = Vec::new();
     let mut seen = BTreeSet::new();
-    for directory in ["builtin_dlc", "dlc"] {
+    for (directory, builtin) in [("builtin_dlc", true), ("dlc", false)] {
         for path in content.list_files(directory, "dlc", true)? {
             let dlc = match content
                 .read(&path)
@@ -216,7 +217,7 @@ pub fn selected_archives(
             };
             let layer_id = key_for(archive);
             if !layer_id.ends_with(".zip")
-                || !selection.allows(&dlc, archive, &path.to_string_lossy())
+                || !selection.allows(&dlc, archive, &path.to_string_lossy(), builtin)
                 || !seen.insert(layer_id.clone())
             {
                 continue;

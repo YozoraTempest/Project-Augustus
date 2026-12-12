@@ -69,14 +69,19 @@ pub(crate) fn active_archives(content: &ContentStack) -> Result<Vec<DlcArchive>,
     })
 }
 
+#[cfg(not(windows))]
+fn active_playset(_path: &Path) -> Result<Vec<(String, bool)>, Error> {
+    Ok(Vec::new())
+}
+
+#[cfg(windows)]
 fn active_playset(path: &Path) -> Result<Vec<(String, bool)>, Error> {
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
     type Row =
         unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int;
 
-    #[cfg_attr(windows, link(name = "winsqlite3"))]
-    #[cfg_attr(not(windows), link(name = "sqlite3"))]
+    #[link(name = "winsqlite3")]
     unsafe extern "C" {
         fn sqlite3_open_v2(
             name: *const c_char,
@@ -113,7 +118,7 @@ fn active_playset(path: &Path) -> Result<Vec<(String, bool)>, Error> {
         0
     }
 
-    let mut uri = String::from(if cfg!(windows) { "file:///" } else { "file:" });
+    let mut uri = String::from("file:///");
     for byte in path.to_string_lossy().replace('\\', "/").bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.~/:".contains(&byte) {
             uri.push(char::from(byte));

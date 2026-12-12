@@ -17,6 +17,7 @@ use crate::{
     session::{AugustusSession, ContentView},
 };
 
+use augustus_eu4::content::AssetOrigin;
 use augustus_eu4::interface::{
     GfxCatalog, GuiDocument, InterfaceColors, InterfaceSource, LocalisationCatalog, MessageType,
     RichSegment, SpriteSize, compile_eu4_rich_text, document_json,
@@ -29,6 +30,14 @@ use godot::{
     prelude::*,
 };
 
+#[derive(PartialEq, Eq, Hash)]
+struct DdsRequest {
+    view: i64,
+    layer: String,
+    primary: String,
+    fallbacks: Vec<String>,
+}
+
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub struct AugustusAssetBridge {
@@ -36,7 +45,8 @@ pub struct AugustusAssetBridge {
     textures: HashMap<(i64, PathBuf), Gd<ImageTexture>>,
     preview: RefCell<Option<ContentView>>,
     reader: RefCell<async_reader::Reader>,
-    dds: RefCell<HashMap<(i64, augustus_eu4::content::AssetOrigin), Gd<ImageTexture>>>,
+    dds_origins: RefCell<HashMap<DdsRequest, AssetOrigin>>,
+    dds: RefCell<HashMap<(i64, AssetOrigin), Gd<ImageTexture>>>,
     opening_scope: Option<(String, i64)>,
     fx: std::cell::RefCell<HashMap<i64, ViewFx>>,
     session: Option<Gd<AugustusSession>>,
@@ -160,8 +170,6 @@ impl AugustusAssetBridge {
         fallbacks: PackedStringArray,
     ) -> Option<Gd<ImageTexture>> {
         let view = self.view(&root.to_string())?;
-        let layer = preferred_layer.to_string();
-        let preferred = (!layer.is_empty()).then_some(layer.as_str());
         let name = name.to_string();
         let primary = if folder.is_empty()
             || name
@@ -172,15 +180,28 @@ impl AugustusAssetBridge {
         } else {
             format!("{}/{}", folder.to_string().trim_end_matches('/'), name)
         };
-        let paths: Vec<_> = fallbacks
-            .as_slice()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        let refs: Vec<_> = paths.iter().map(String::as_str).collect();
-        let asset = view.stack.read_relative(preferred, &primary, &refs).ok()?;
-        let key = (view.id, asset.origin);
+        let request = DdsRequest {
+            view: view.id,
+            layer: preferred_layer.to_string(),
+            primary,
+            fallbacks: fallbacks
+                .as_slice()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        };
+        if let Some(origin) = self.dds_origins.get_mut().get(&request) {
+            return self.dds.get_mut().get(&(view.id, origin.clone())).cloned();
+        }
+        let preferred = (!request.layer.is_empty()).then_some(request.layer.as_str());
+        let refs: Vec<_> = request.fallbacks.iter().map(String::as_str).collect();
+        let asset = view
+            .stack
+            .read_relative(preferred, &request.primary, &refs)
+            .ok()?;
+        let key = (view.id, asset.origin.clone());
         if let Some(texture) = self.dds.get_mut().get(&key) {
+            self.dds_origins.get_mut().insert(request, asset.origin);
             return Some(texture.clone());
         }
         let mut image = Image::new_gd();
@@ -197,6 +218,7 @@ impl AugustusAssetBridge {
         }
         let texture = ImageTexture::create_from_image(&image)?;
         self.dds.get_mut().insert(key, texture.clone());
+        self.dds_origins.get_mut().insert(request, asset.origin);
         Some(texture)
     }
 
@@ -1146,6 +1168,9 @@ fn load_fx(
 impl AugustusAssetBridge {
     fn retain_assets(&self, view: Option<i64>) {
         self.reader.borrow_mut().retain_views(|id| Some(id) == view);
+        self.dds_origins
+            .borrow_mut()
+            .retain(|request, _| Some(request.view) == view);
         self.dds.borrow_mut().retain(|(id, _), _| Some(*id) == view);
     }
 
