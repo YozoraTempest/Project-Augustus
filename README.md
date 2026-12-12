@@ -2,7 +2,7 @@
 
 Project Augustus 是使用 **Rust + Godot 4** 构建的通用大战略游戏引擎，《欧陆风云 IV》（EU4）是其首个官方内容与规则模块。
 
-当前主干已合入 **M0–M2 全量核心玩法与 UI/FX 单轨底座**（1444.11.11 原版 974 国 / 4,941 省开局、内政经济、多边外交与联盟战争、立体陆战与要塞 ZOC、海军海战与运兵远征、科技/理念/宗教/文化/贸易、单轨 UI 运行时、FX 着色器桥接、确定性 `SaveCodec` v4、无头 CLI/MCP 与锁步验证），正在推进 **M3（独立 `augustus-engine` 抽离、完整 Mod/脚本生态与局部脏区渲染）**。
+当前主干（`main@fecd258`）已合入 **M0–M3 全量阶段**：涵盖独立 [`augustus-engine`](crates/augustus-engine/Cargo.toml) 抽离与纯 Rust ZIP 内容栈（VFS）、`.mod` 拓扑排序与启动器 Mod 管理器、声明式 `defines.lua` 求值器、Clausewitz 脚本层（决议 / 事件 / `scripted_gui` 动态覆盖）、多书签历史回放（含默认 1444.11.11 原版 974 国 / 4,941 省开局）、内政经济、多边外交与联盟战争、立体陆战与要塞 ZOC、海战与运兵远征、科技/理念/宗教/文化/贸易、单轨 UI 运行时、FX 着色器桥接、地图 256 宽 LUT 局部脏刷新、确定性 `SaveCodec` v5、无头 CLI/MCP（13 工具）与锁步验证（`PROTOCOL_VERSION=6` / `RULES_VERSION=4`）。
 
 ## 构建与运行
 
@@ -26,7 +26,7 @@ cargo run --locked -p augustus-cli -- --help
 cargo run --release --locked -p augustus-cli -- headless-sim --game-dir "<EU4_DIR>" --years 20 --player FRA --save-at-year 10
 ```
 
-`headless-sim` 和 Godot 用户参数可用 `--start-date 1618.5.23` 或 `--bookmark USA_NAME` 选择开局。锁步两端使用 `--date` 或 `--bookmark`，MCP 的无头 `session_start` 使用 `start_date` 或 `bookmark`。书签按脚本 ID 或名称匹配，日期与书签互斥。省略时采用当前内容的默认书签，`headless-sim --load-save` 则沿用存档的开局日期。
+`headless-sim` 和 Godot 用户参数可用 `--start-date 1618.5.23` 或 `--bookmark USA_NAME` 选择开局，并支持 `--no-scripts` 关闭脚本事件/决议、通过 `--mod`（可重复）与 `--overlays`（JSON 列表）挂载内容覆盖；`ui inspect` / `ui window` 可用于离线 UI 检查。锁步两端使用 `--date` 或 `--bookmark`，MCP（13 个工具，含 `ui_inspect` / `ui_action`）的无头 `session_start` 使用 `start_date` 或 `bookmark`。书签按脚本 ID 或名称匹配，日期与书签互斥。省略时采用当前内容的默认书签，`headless-sim --load-save` 则沿用存档的开局日期。
 
 ## 许可与声明
 
@@ -43,3 +43,9 @@ cargo run --release --locked -p augustus-cli -- headless-sim --game-dir "<EU4_DI
 - [核心玩法与数值规则口径（docs/GAMEPLAY_RULES.md）](docs/GAMEPLAY_RULES.md)
 - [模拟与联机框架（docs/模拟与联机框架.md）](docs/模拟与联机框架.md)
 - [GUI 与渲染现状及余项（docs/GUI与渲染现状及余项.md）](docs/GUI与渲染现状及余项.md)
+- [GUI 自动布局与动态模板挂载方案（docs/GUI自动布局与动态模板挂载方案.md）](docs/GUI自动布局与动态模板挂载方案.md)
+- [UI 及其他渲染效果接入规范（docs/UI及其他渲染效果接入规范.md）](docs/UI及其他渲染效果接入规范.md)
+- [单文件渲染效果（docs/单文件渲染效果.md）](docs/单文件渲染效果.md)
+- [基本编码规范（docs/基本编码规范.md）](docs/基本编码规范.md)
+- [本地化规范（docs/本地化规范.md）](docs/本地化规范.md)
+- [省份窗口控件与数据（docs/省份窗口控件与数据.md）](docs/省份窗口控件与数据.md)
