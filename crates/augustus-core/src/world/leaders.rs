@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::combat::CombatDice;
 use crate::{DirtyDomains as D, Leader, LeaderError, MonarchPowerKind, PoliticsError, World};
 
 const GENERAL_COST: u32 = 50;

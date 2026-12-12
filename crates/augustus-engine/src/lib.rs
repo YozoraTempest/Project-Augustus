@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+pub mod compute;
 pub mod dirty;
+pub mod modifier;
+pub mod rng;
 pub mod save;
 pub mod time;
 pub mod ui;

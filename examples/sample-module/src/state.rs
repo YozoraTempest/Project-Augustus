@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_engine::{
     dirty::{ChangeRevision, DirtyBits},
+    modifier::{ModifierAccumulator, ModifierEntry, ModifierValue},
     time::GameClock,
     vfs::ContentStack,
 };
@@ -129,13 +130,23 @@ impl World {
             }
             for faction in self.factions.values_mut() {
                 let energy = faction.resources.get_mut("energy").unwrap();
+                let mut income = ModifierAccumulator::<_, _, _, i64>::new("energy");
                 for id in &faction.territory {
                     let site = &self.sectors[id];
-                    *energy += site.output;
+                    income.push(ModifierEntry {
+                        scope: id,
+                        source: "production",
+                        value: ModifierValue::Flat(site.output),
+                    });
                     if date.day() == 1 {
-                        *energy -= site.guard;
+                        income.push(ModifierEntry {
+                            scope: id,
+                            source: "upkeep",
+                            value: ModifierValue::Flat(-site.guard),
+                        });
                     }
                 }
+                *energy += income.finish().flat_total;
                 if date.day() == 1 {
                     faction.ledger.push(*energy);
                 }

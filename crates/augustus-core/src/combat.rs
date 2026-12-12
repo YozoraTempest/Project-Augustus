@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+pub use augustus_engine::rng::RandomStream;
 use serde::{Deserialize, Serialize};
 
 use crate::{GameDate, Money, UnitKind};
@@ -693,53 +694,25 @@ pub(crate) fn far_retreat_score(development: u64, hops: u32, owned: bool) -> u64
     }
 }
 
-/// 可继续的随机序列。不是原版生成器，只保证同一存档续算时消费顺序不变。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RandomStream {
-    #[serde(default = "default_random_state")]
-    state: u64,
-    #[serde(default)]
-    count: u64,
+pub(crate) trait CombatDice {
+    fn dice(&mut self) -> u8;
+    fn roll_to(&mut self, sides: u32) -> u32;
+    fn bonus_steps(&mut self) -> u32;
 }
 
-fn default_random_state() -> u64 {
-    0xA5A5_1444_8D9B_994B
-}
-
-impl Default for RandomStream {
-    fn default() -> Self {
-        Self {
-            state: default_random_state(),
-            count: 0,
-        }
-    }
-}
-
-impl RandomStream {
-    pub(crate) fn seeded(state: u64) -> Self {
-        Self { state, count: 0 }
-    }
-    pub(crate) fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut mixed = self.state;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        self.count = self.count.wrapping_add(1);
-        mixed ^ (mixed >> 31)
-    }
-
-    pub(crate) fn dice(&mut self) -> u8 {
-        (self.next_u64() % u64::from(DICE_SIDES)) as u8
+impl CombatDice for RandomStream {
+    fn dice(&mut self) -> u8 {
+        self.next_bounded(u64::from(DICE_SIDES)) as u8
     }
 
     /// 闭区间 1 到 `sides`。围城用 14 面，不走野战的 10 面。
-    pub(crate) fn roll_to(&mut self, sides: u32) -> u32 {
-        (self.next_u64() % u64::from(sides)) as u32 + 1
+    fn roll_to(&mut self, sides: u32) -> u32 {
+        self.next_bounded(u64::from(sides)) as u32 + 1
     }
 
     /// 相邻退路在基础分高于 2000 时追加的 0 到 3。
-    pub(crate) fn bonus_steps(&mut self) -> u32 {
-        (self.next_u64() % 4) as u32
+    fn bonus_steps(&mut self) -> u32 {
+        self.next_bounded(4) as u32
     }
 }
 

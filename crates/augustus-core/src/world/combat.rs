@@ -6,6 +6,7 @@
 //! 这些入口保留中性输入，不用另一套固定公式代替已经支持的步骑规则。
 
 use crate::DirtyDomains as D;
+use crate::combat::CombatDice;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::combat::{

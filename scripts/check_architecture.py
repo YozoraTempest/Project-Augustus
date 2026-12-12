@@ -275,7 +275,7 @@ def ui_runtime_violations(text: str, relative: str) -> list[tuple[int, str]]:
 
 
 ENGINE_DEPENDENCY_RE = re.compile(
-    r"\b(?:augustus-core|augustus-eu4|augustus-godot|godot|jomini)\b"
+    r"\b(?:augustus-core|augustus-eu4|augustus-godot|godot|jomini|rust_decimal)\b"
 )
 ENGINE_RESOURCE_RE = re.compile(
     r"(?i)\b(?:interface|gfx|localisation|common|history|map|dlc)[/\\]"
@@ -284,8 +284,8 @@ ENGINE_RESOURCE_RE = re.compile(
 ENGINE_COLOR_RE = re.compile(r"§|\\u\{0*[aA]7\}")
 ENGINE_SYMBOL_RE = re.compile(
     r"\b(?:GuiDocument|GuiNode|EU4_\w*)\b"
-    r"|\b(?:godot|augustus_eu4|augustus_core|augustus_godot|jomini)\s*::"
-    r"|\b(?:use|extern\s+crate)\s+(?:godot|augustus_eu4|augustus_core|augustus_godot|jomini)\b"
+    r"|\b(?:godot|augustus_eu4|augustus_core|augustus_godot|jomini|rust_decimal)\s*::"
+    r"|\b(?:use|extern\s+crate)\s+(?:godot|augustus_eu4|augustus_core|augustus_godot|jomini|rust_decimal)\b"
 )
 
 
