@@ -127,6 +127,8 @@ impl<'a> Text<'a> {
                 ProvinceTradePowerModifier => "MODIFIER_PROVINCE_TRADE_POWER_MODIFIER",
                 TechnologyCost => "MODIFIER_TECHNOLOGY_COST",
                 IdeaCost => "MODIFIER_IDEA_COST",
+                YearsOfNationalism => "MODIFIER_YEARS_OF_NATIONALISM",
+                HarshTreatmentCost => "MODIFIER_HARSH_TREATMENT_COST",
                 StabilityCostModifier => "MODIFIER_STABILITY_COST_MODIFIER",
                 WarExhaustion => "MODIFIER_WAR_EXHAUSTION",
                 YearlyPrestige => "AUG_YEARLY_PRESTIGE",
@@ -195,6 +197,8 @@ impl<'a> Text<'a> {
                 }
                 ModifierSource::PeaceStatus => ("IS_ATPEACE".into(), String::new()),
                 ModifierSource::CulturalDifference => ("culture".into(), String::new()),
+                ModifierSource::Separatism => ("separatism".into(), String::new()),
+                ModifierSource::RebelSuppression => ("friendly_regiments".into(), String::new()),
                 ModifierSource::ReligiousIntolerance => ("intolerance".into(), String::new()),
                 ModifierSource::WarStatus => ("IS_ATWAR".into(), String::new()),
             };

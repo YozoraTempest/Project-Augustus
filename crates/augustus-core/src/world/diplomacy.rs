@@ -257,6 +257,9 @@ impl World {
     ) -> Result<((usize, DiplomatTask), DiplomaticQuote), DiplomacyError> {
         use DiplomacyError as E;
         use DiplomaticAction as A;
+        if actor == crate::REBEL_TAG || target == crate::REBEL_TAG {
+            return Err(E::UnknownCountry);
+        }
         let actor_country = self.country(actor).ok_or(E::UnknownCountry)?;
         let target_country = self.country(target).ok_or(E::UnknownCountry)?;
         if actor == target {
@@ -735,6 +738,9 @@ impl World {
         }
         let diplomacy = &mut *self.diplomacy;
         for (actor, pool) in &diplomacy.diplomats {
+            if actor == crate::REBEL_TAG {
+                continue;
+            }
             for task in pool.tasks() {
                 if let DiplomatTask::ImprovingRelations { target } = task {
                     let modifiers = diplomacy

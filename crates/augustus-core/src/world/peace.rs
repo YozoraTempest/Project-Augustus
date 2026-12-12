@@ -824,7 +824,7 @@ impl World {
         let losers = &sides[loser_index].countries;
         let winners = &sides[winner_index].countries;
         // Once per resolved battle, even when several wars share participants.
-        for tag in winners {
+        for tag in winners.iter().filter(|t| *t != crate::REBEL_TAG) {
             self.reward_victory(tag, 100);
         }
         let wars: BTreeSet<_> = losers
@@ -1181,10 +1181,11 @@ impl World {
         let province = &self.provinces[&id];
         let transferred = province.owner.as_deref() != Some(recipient);
         if transferred {
+            self.conquest_separatism(id, recipient);
             self.change_log.map_control_provinces.insert(id);
             self.change_log.map_ownership_changed = true;
         }
-        if transferred || province.controller.as_deref() != Some(recipient) {
+        if transferred || self.provinces[&id].controller.as_deref() != Some(recipient) {
             self.set_province_controller(id, recipient);
         }
         let province = self.provinces.get_mut(&id).unwrap();

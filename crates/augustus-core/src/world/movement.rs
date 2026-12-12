@@ -110,6 +110,13 @@ fn find_land_goal<S: Copy + Ord + std::hash::Hash, I: IntoIterator<Item = (S, u6
 }
 
 impl World {
+    fn hostile_control(&self, country: &str, controller: &str) -> bool {
+        if country == crate::REBEL_TAG || controller == crate::REBEL_TAG {
+            country != controller
+        } else {
+            self.at_war(country, controller)
+        }
+    }
     // The capital's inherent siege level is not a fort building and projects no zone.
     fn hostile_fort(&self, country: &str, id: u32) -> bool {
         let province = &self.provinces[&id];
@@ -118,12 +125,13 @@ impl World {
             && province
                 .controller
                 .as_deref()
-                .is_some_and(|controller| self.at_war(country, controller))
+                .is_some_and(|controller| self.hostile_control(country, controller))
     }
 
     fn zone_forts<'a>(&'a self, country: &'a str, province: u32) -> impl Iterator<Item = u32> + 'a {
         let controller = self.provinces[&province].controller.as_deref();
-        let hostile = controller.is_some_and(|controller| self.at_war(country, controller));
+        let hostile =
+            controller.is_some_and(|controller| self.hostile_control(country, controller));
         hostile
             .then(|| self.land_neighbors(province))
             .flatten()
@@ -164,7 +172,8 @@ impl World {
                 .controller
                 .as_deref()
                 .is_some_and(|controller| {
-                    !self.at_war(country, controller) && self.same_war_side(country, controller)
+                    !self.hostile_control(country, controller)
+                        && self.same_war_side(country, controller)
                 });
         if in_zone
             && !safe_legacy_exit
@@ -553,7 +562,12 @@ impl World {
             }
         } else if next_position.is_none()
             || !self.can_enter(&country, to)
-            || (!retreating && self.hostile_present(&country, province))
+            || (!retreating
+                && self.armies().values().any(|other| {
+                    other.province == province
+                        && !other.is_retreating()
+                        && self.armies_hostile(id, other.id())
+                }))
         {
             self.clear_movement(id, retreating);
             if !retreating {
@@ -624,7 +638,9 @@ impl World {
     /// 该省是否有尚未撤退、且与该国交战的军队。行军中的敌军也算在当前省份。
     pub(crate) fn hostile_present(&self, country: &str, province: u32) -> bool {
         self.military.armies.values().any(|other| {
-            other.province == province && !other.retreating && self.at_war(country, &other.country)
+            other.province == province
+                && !other.retreating
+                && self.hostile_to_state(other.id(), country)
         })
     }
 
@@ -647,7 +663,9 @@ impl World {
         let Some(owner) = self.provinces[&province].owner.as_deref() else {
             return false;
         };
-        owner == country
+        country == crate::REBEL_TAG
+            || self.provinces[&province].controller.as_deref() == Some(crate::REBEL_TAG)
+            || owner == country
             || self.at_war(country, owner)
             || self.war_allies(country, owner)
             || self.provinces[&province]

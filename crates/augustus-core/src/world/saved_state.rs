@@ -378,7 +378,7 @@ impl World {
             }
         }
         // Construction clamps to the opening cap. Restore saved men against the
-        // actual cap after attaching script modifiers.
+        // actual cap after attaching all sources, including national ideas and religion.
         let garrisons: Vec<_> = provinces
             .iter()
             .filter_map(|(&id, p)| Some((id, p.garrison?)))
@@ -392,13 +392,10 @@ impl World {
             self.land_connections(),
             (*self.monument_garrison_permille).clone(),
         )?;
+        restored.rebel_rules = self.rebel_rules.clone();
         restored.script_catalog = self.script_catalog.clone();
         restored.script_index = self.script_index.clone();
         restored.restore_script_state(script, date)?;
-        for (id, men) in garrisons {
-            let cap = restored.province_garrison_cap(id);
-            restored.provinces.get_mut(&id).unwrap().garrison = Some(men.min(cap));
-        }
         restored.naval_rules = self.naval_rules.clone();
         restored.river_edges = self.river_edges.clone();
         restored.script_geography = self.script_geography.clone();
@@ -413,6 +410,11 @@ impl World {
         restored.technology_rules = self.technology_rules.clone();
         restored.idea_rules = self.idea_rules.clone();
         restored.construction_rules = self.construction_rules.clone();
+        for (id, men) in garrisons {
+            let cap = restored.province_garrison_cap(id);
+            restored.provinces.get_mut(&id).unwrap().garrison = Some(men.min(cap));
+        }
+
         for (&id, province) in restored.provinces.iter() {
             if let Some(project) = &province.construction {
                 // 项目已扣过费用，只恢复状态，不能重新执行建造命令。

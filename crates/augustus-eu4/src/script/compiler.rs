@@ -56,7 +56,7 @@ pub(super) enum FieldKind {
 }
 
 // Preserve duplicate fields, source order and operators across macro calls.
-pub(super) struct Field {
+pub(crate) struct Field {
     pub key: String,
     pub op: Operator,
     pub value: Option<String>,
@@ -267,12 +267,12 @@ fn instantiate_field(
 }
 
 #[derive(Default)]
-pub(super) struct Macros {
+pub(crate) struct Macros {
     pub triggers: BTreeMap<String, Field>,
     pub effects: BTreeMap<String, Field>,
 }
 
-pub(super) struct Compiler<'a> {
+pub(crate) struct Compiler<'a> {
     pub path: PathBuf,
     pub diagnostics: &'a mut Vec<ScriptDiagnostic>,
     pub macros: &'a Macros,

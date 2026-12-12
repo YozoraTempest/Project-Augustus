@@ -456,6 +456,7 @@ impl World {
         for (tag, trade) in self.trade_projection().income {
             budgets.get_mut(&tag).unwrap().monthly_trade = trade;
         }
+        budgets.remove(crate::REBEL_TAG);
         budgets
     }
 
@@ -484,6 +485,9 @@ impl World {
 
     fn settle_country_budgets(&mut self, date: GameDate, budgets: &BTreeMap<String, AnnualBudget>) {
         ordered(&mut self.countries, |(tag, country)| {
+            if tag == crate::REBEL_TAG {
+                return;
+            }
             country.finances.settle(budgets[tag], date);
             self.change_log.country(D::TREASURY, tag);
         });
@@ -595,7 +599,11 @@ impl World {
     /// 控制者为空时仍归所有者。人力上限和陆军上限仍按所有者计算。
     pub(super) fn province_tax_country(&self, id: u32) -> Option<&str> {
         let province = &self.provinces[&id];
-        province.controller.as_deref().or(province.owner.as_deref())
+        province
+            .controller
+            .as_deref()
+            .or(province.owner.as_deref())
+            .filter(|t| *t != crate::REBEL_TAG)
     }
 
     fn raw_land_force_limit(&self, tag: &str) -> Money {

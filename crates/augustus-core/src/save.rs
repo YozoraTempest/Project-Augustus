@@ -31,6 +31,8 @@ pub struct SavedGame {
     legacy_morale: bool,
     #[serde(default)]
     script: crate::script::ScriptState,
+    #[serde(default, skip_serializing_if = "crate::RebelState::is_empty")]
+    rebels: crate::RebelState,
     player_country: String,
     clock: SavedClock,
     countries: Vec<Country>,
@@ -105,6 +107,7 @@ impl SavedGame {
             countries,
             provinces,
             script: world.script_state.clone(),
+            rebels: world.rebels.clone(),
             military: world.military().clone(),
             naval: (*world.naval).clone(),
             wars: world.clone_wars(),
@@ -143,6 +146,7 @@ impl SavedGame {
         let mut world =
             content.restore_state(self.countries, self.provinces, self.clock.date, self.script)?;
         // 军队路线校验依赖已恢复的战争关系和通行权。
+        world.rebels = self.rebels;
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_diplomacy(self.diplomacy, self.clock.date)?;
         world.restore_navy(self.naval, self.clock.date)?;

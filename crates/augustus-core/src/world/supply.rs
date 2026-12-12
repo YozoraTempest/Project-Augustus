@@ -107,7 +107,9 @@ impl World {
             }
         }
         for id in empty {
-            self.military.armies.remove(&id);
+            if let Some(a) = self.military.armies.remove(&id) {
+                self.forget_rebel_army(&a);
+            }
         }
     }
 

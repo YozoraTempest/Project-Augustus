@@ -443,9 +443,15 @@ impl World {
     }
 
     fn phase_days_for(&self, id: u32, attacker: &str, defender: &str) -> u32 {
-        let tactics = self
-            .country_military(attacker)
-            .zip(self.country_military(defender))
+        let profile = |tag: &str, table: &BTreeMap<u32, u32>| {
+            if tag == crate::REBEL_TAG {
+                self.country_military(&self.rebels.factions.get(table.get(&id)?)?.owner_country)
+            } else {
+                self.country_military(tag)
+            }
+        };
+        let tactics = profile(attacker, &self.rebels.besiegers)
+            .zip(profile(defender, &self.rebels.province_occupiers))
             .map_or(0, |(attack, defense)| {
                 tactics_difference(thousandths(attack.tactics), thousandths(defense.tactics))
             });
@@ -727,6 +733,7 @@ impl World {
         };
         let owner = self.provinces[&id].owner.clone().expect("core_text");
         let men = self.hostile_stopped_men(id, &controller);
+        self.track_rebel_besieger(id, &controller, men.contains_key(crate::REBEL_TAG));
         if men.is_empty() {
             self.clear_siege(id);
             return;
@@ -906,7 +913,9 @@ impl World {
             }
         }
         for id in empty {
-            self.military.armies.remove(&id);
+            if let Some(a) = self.military.armies.remove(&id) {
+                self.forget_rebel_army(&a);
+            }
         }
     }
 
@@ -981,13 +990,19 @@ impl World {
         sink: Option<&mut EventSink>,
     ) {
         let owner = self.provinces[&id].owner.clone().expect("core_text");
-        let next = if side.includes_owner {
+        let next = if side.includes_owner
+            || (side.lead != crate::REBEL_TAG
+                && self.provinces[&id].controller.as_deref() == Some(crate::REBEL_TAG)
+                && !self.at_war(side.lead.as_ref(), &owner))
+        {
             owner
         } else {
             self.occupation_recipient(side.lead, &owner).to_owned()
         };
         self.clear_siege(id);
-        if self.provinces[&id].controller.as_deref() == Some(next.as_str()) {
+        if next != crate::REBEL_TAG
+            && self.provinces[&id].controller.as_deref() == Some(next.as_str())
+        {
             return;
         }
         emit(sink, date, || EventKind::SiegeCompleted {
@@ -995,8 +1010,7 @@ impl World {
             occupier: next.clone(),
             previous_controller: self.provinces[&id].controller.clone().unwrap(),
         });
-        self.set_province_controller(id, &next);
-        self.cancel_uncontrolled_recruitment(id, &next, date);
+        self.finish_control(id, &next, date);
     }
 
     fn clear_siege(&mut self, id: u32) {

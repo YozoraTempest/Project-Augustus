@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::World;
+use crate::{
+    CommandError, DirtyDomains as D, GameDate, ModifierKey, MonarchPowerKind, Money,
+    rebel::*,
+    script::{Evaluator, ScopeContext, ScopeTarget},
+};
+use std::collections::BTreeMap;
+mod demands;
+mod tactics;
+
+impl World {
+    pub fn with_rebel_rules(mut self, rules: RebelRules) -> Self {
+        self.rebel_rules = rules.into();
+        self
+    }
+    pub fn rebel_rules(&self) -> &RebelRules {
+        &self.rebel_rules
+    }
+    pub fn rebels(&self) -> &RebelState {
+        &self.rebels
+    }
+    pub(super) fn validate_rebels(
+        &self,
+        military: &crate::MilitaryState,
+        date: GameDate,
+    ) -> Result<(), crate::SaveError> {
+        let state = &self.rebels;
+        let invalid = state.next_faction_id == 0
+            || state.factions.iter().any(|(&id, f)| {
+                id == 0
+                    || id >= state.next_faction_id
+                    || f.progress > 100000
+                    || !self.rebel_rules.types.contains_key(&f.kind)
+                    || self.country(&f.owner_country).is_none()
+                    || f.target_tag
+                        .as_ref()
+                        .is_some_and(|t| self.country(t).is_none())
+                    || f.provinces.iter().any(|p| !self.is_active_land(*p))
+            })
+            || state.army_factions.iter().any(|(a, id)| {
+                !state.factions.contains_key(id)
+                    || military
+                        .armies
+                        .get(a)
+                        .is_none_or(|a| a.country != REBEL_TAG)
+            })
+            || military
+                .armies
+                .iter()
+                .any(|(id, a)| a.country == REBEL_TAG && !state.army_factions.contains_key(id))
+            || state
+                .separatism_milli
+                .iter()
+                .any(|(&p, &value)| value > 30000 || !self.is_active_land(p))
+            || state
+                .besiegers
+                .iter()
+                .any(|(&p, id)| !self.is_active_land(p) || !state.factions.contains_key(id))
+            || state.province_occupiers.iter().any(|(p, id)| {
+                !state.factions.contains_key(id)
+                    || self.province(*p).and_then(|p| p.controller.as_deref()) != Some(REBEL_TAG)
+                    || state.occupied_since.get(p).is_none_or(|d| *d > date)
+            });
+        if invalid {
+            return Err(crate::SaveError::InvalidMilitary);
+        }
+        Ok(())
+    }
+    pub fn is_playable_country(&self, tag: &str) -> bool {
+        tag != REBEL_TAG && self.owned_land_provinces(tag).next().is_some()
+    }
+    pub fn separatism_milli(&self, id: u32) -> u32 {
+        self.rebels
+            .separatism_milli
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
+    }
+    pub(super) fn conquest_separatism(&mut self, id: u32, owner: &str) {
+        self.rebels.separatism_milli.remove(&id);
+        if !self.provinces[&id].cores.contains(owner) {
+            let years = self.rebel_rules.years_of_nationalism
+                + i64::try_from(self.country_flat(owner, ModifierKey::YearsOfNationalism))
+                    .unwrap_or_default();
+            self.add_nationalism(id, years.clamp(0, 30) as i32);
+        }
+    }
+    pub(crate) fn add_nationalism(&mut self, id: u32, years: i32) {
+        let value =
+            (i64::from(self.separatism_milli(id)) + 1000 * i64::from(years)).clamp(0, 30000);
+        if value == 0 {
+            self.rebels.separatism_milli.remove(&id);
+        } else {
+            self.rebels.separatism_milli.insert(id, value as u32);
+        }
+        self.change_log.province(
+            D::REBELS | D::MODIFIERS,
+            id,
+            self.provinces[&id].owner.as_deref(),
+        );
+    }
+    pub(super) fn suppression_milli(&self, id: u32) -> u32 {
+        let owner = self.provinces[&id].owner.as_deref();
+        let strength = self
+            .armies()
+            .values()
+            .filter(|a| {
+                a.province == id
+                    && Some(a.country.as_str()) == owner
+                    && a.movement.is_none()
+                    && !a.is_retreating()
+                    && !a.is_exiled()
+                    && a.battle_id().is_none()
+            })
+            .flat_map(|a| &a.regiments)
+            .map(|r| {
+                u64::from(r.strength) * u64::from(self.rebel_rules.suppression[r.kind as usize])
+            })
+            .sum::<u64>();
+        (strength / 1000).min(self.rebel_rules.max_suppression.into()) as u32
+    }
+    fn separatist_target(&self, p: u32, owner: &str) -> Option<String> {
+        let province = &self.provinces[&p];
+        let same_culture = |tag: &str| {
+            province.culture.is_some()
+                && self
+                    .country(tag)
+                    .is_some_and(|c| c.primary_culture == province.culture)
+        };
+        province
+            .cores
+            .iter()
+            .filter(|t| *t != owner && *t != REBEL_TAG && self.country(t).is_some())
+            .min_by_key(|t| !same_culture(t))
+            .or_else(|| {
+                self.countries
+                    .keys()
+                    .find(|t| *t != owner && *t != REBEL_TAG && same_culture(t))
+            })
+            .cloned()
+    }
+    fn faction_for(&mut self, mut faction: RebelFaction) -> u32 {
+        if let Some((&id, _)) = self.rebels.factions.iter().find(|(_, f)| {
+            f.owner_country == faction.owner_country
+                && f.kind == faction.kind
+                && f.target_tag == faction.target_tag
+                && f.religion == faction.religion
+                && f.friend == faction.friend
+                && f.culture == faction.culture
+        }) {
+            if faction.leader.is_some() {
+                self.rebels.factions.get_mut(&id).unwrap().leader = faction.leader.take();
+            }
+            return id;
+        }
+        let id = self.rebels.next_faction_id;
+        self.rebels.next_faction_id += 1;
+        self.rebels.factions.insert(id, faction);
+        id
+    }
+    fn dominant_faction(&self, p: u32, owner: &str, date: GameDate) -> Option<RebelFaction> {
+        use RebelBehavior::*;
+        let province = &self.provinces[&p];
+        let country = &self.countries[owner];
+        let target = (self.separatism_milli(p) > 0)
+            .then(|| self.separatist_target(p, owner))
+            .flatten();
+        let context = ScopeContext::new(ScopeTarget::Province(p));
+        let evaluator = Evaluator::new(self, date, None);
+        let def = self
+            .rebel_rules
+            .types
+            .values()
+            .filter(|d| match d.behavior {
+                Separatist => target.is_some(),
+                Religious => province.religion == d.religion && country.religion != d.religion,
+                _ => true,
+            })
+            .filter_map(|d| {
+                // Unknown exclusions must not make event or estate factions universal.
+                if d.spawn_weight.modifiers.iter().any(|m| {
+                    m.factor_milli == 0
+                        && evaluator.eval_tri(&context, &m.trigger)
+                            == crate::script::TriBool::Unknown
+                }) {
+                    return None;
+                }
+                let weight = evaluator.eval_weight_milli(&context, &d.spawn_weight);
+                (weight > 0).then_some((weight, d))
+            })
+            .max_by_key(|(weight, d)| (*weight, d.behavior == Separatist, std::cmp::Reverse(&d.id)))
+            .map(|(_, d)| d)
+            .or_else(|| self.rebel_rules.types.get("particularist_rebels"))?;
+        Some(RebelFaction {
+            owner_country: owner.into(),
+            kind: def.id.clone(),
+            religion: def.religion.clone(),
+            target_tag: if def.behavior == Separatist {
+                target
+            } else {
+                None
+            },
+            ..Default::default()
+        })
+    }
+    fn refresh_factions(&mut self, date: GameDate) {
+        let decay = if date.month() == 1 { 87 } else { 83 };
+        self.rebels.separatism_milli.retain(|_, n| {
+            *n = n.saturating_sub(decay);
+            *n > 0
+        });
+        for f in self.rebels.factions.values_mut() {
+            f.provinces.clear();
+            f.total_unrest_milli = 0;
+        }
+        let mut groups = BTreeMap::new();
+        for (&id, p) in self.provinces.iter() {
+            let Some(owner) = p.owner.as_deref() else {
+                continue;
+            };
+            if p.controller != p.owner || owner == REBEL_TAG {
+                continue;
+            }
+            let Some(unrest) = self.province_unrest(id, date).filter(|n| *n > Money::ZERO) else {
+                continue;
+            };
+            if let Some(f) = self.dominant_faction(id, owner, date) {
+                groups.insert(
+                    id,
+                    (
+                        f,
+                        u64::try_from((unrest * Money::from(1000)).round()).unwrap_or_default(),
+                    ),
+                );
+            }
+        }
+        for (p, (f, n)) in groups {
+            let id = self.faction_for(f);
+            let faction = self.rebels.factions.get_mut(&id).unwrap();
+            faction.provinces.insert(p);
+            faction.total_unrest_milli += n;
+        }
+        for id in self.rebels.factions.keys().copied().collect::<Vec<_>>() {
+            if self.rebels.has_army(id) {
+                continue;
+            }
+            let f = self.rebels.factions.get_mut(&id).unwrap();
+            if f.total_unrest_milli == 0 {
+                f.progress = f.progress.saturating_sub(10000);
+                if f.progress == 0 && !self.rebels.active(id) {
+                    self.rebels.factions.remove(&id);
+                }
+            } else if self.rebels.rng.next_bounded(10000)
+                < (f.total_unrest_milli * self.rebel_rules.chance_per_point_bp / 1000).min(10000)
+            {
+                f.progress += 10000;
+                if f.progress >= 100000 {
+                    self.rise(id, 1000, date);
+                }
+            }
+        }
+        self.change_log.mark(D::REBELS | D::MODIFIERS);
+    }
+    pub(crate) fn settle_rebels(&mut self, date: GameDate, monthly: bool) {
+        if monthly {
+            self.refresh_factions(date);
+        }
+        self.advance_demands(date);
+        self.direct_rebels(date);
+    }
+    fn development(&self, f: &RebelFaction) -> u64 {
+        f.provinces
+            .iter()
+            .filter(|p| self.provinces[p].owner.as_ref() == Some(&f.owner_country))
+            .filter_map(|p| self.provinces[p].development.total())
+            .sum()
+    }
+    fn rise(&mut self, id: u32, scale: u32, date: GameDate) -> bool {
+        let f = &self.rebels.factions[&id];
+        let Some(&p) = f
+            .provinces
+            .iter()
+            .filter(|p| {
+                self.provinces[p].owner.as_ref() == Some(&f.owner_country)
+                    && self.provinces[p].controller == self.provinces[p].owner
+            })
+            .max_by_key(|p| (self.provinces[p].development.total(), std::cmp::Reverse(*p)))
+        else {
+            return false;
+        };
+        self.spawn_stack(id, p, scale, date);
+        true
+    }
+    pub(crate) fn spawn_script_rebels(
+        &mut self,
+        p: u32,
+        mut f: RebelFaction,
+        size: Money,
+        win: bool,
+        date: GameDate,
+    ) {
+        let Some(owner) = self.provinces[&p].owner.clone() else {
+            return;
+        };
+        f.owner_country = owner.clone();
+        if f.kind.is_empty() {
+            let Some(dominant) = self.dominant_faction(p, &owner, date) else {
+                return;
+            };
+            f.kind = dominant.kind;
+        } else if f.kind == "religious_rebels" {
+            let religion = f.religion.as_ref().or(self.provinces[&p].religion.as_ref());
+            let Some(def) = self.rebel_rules.types.values().find(|d| {
+                d.behavior == RebelBehavior::Religious && d.religion.as_ref() == religion
+            }) else {
+                return;
+            };
+            f.kind = def.id.clone();
+        }
+        let Some(def) = self.rebel_rules.types.get(&f.kind) else {
+            return;
+        };
+        if def.behavior == RebelBehavior::Separatist {
+            f.target_tag = f
+                .target_tag
+                .filter(|t| t != &owner && t != REBEL_TAG && self.country(t).is_some())
+                .or_else(|| self.separatist_target(p, &owner));
+        } else {
+            f.target_tag = None;
+        }
+        if f.religion.is_none() {
+            f.religion = def.religion.clone();
+        }
+        let id = self.faction_for(f);
+        self.rebels
+            .factions
+            .get_mut(&id)
+            .unwrap()
+            .provinces
+            .insert(p);
+        // Script tiers include fractional values (1.5) and large event armies (up to 6).
+        let scale = (Money::ONE + size.clamp(Money::ONE, Money::from(6))) * Money::from(500);
+        self.spawn_stack(id, p, scale.trunc().try_into().unwrap(), date);
+        if win {
+            self.rebel_victory(p, id, date);
+        }
+    }
+    pub fn quote_harsh_treatment(&self, tag: &str, id: u32) -> Option<u32> {
+        let f = self
+            .rebels
+            .factions
+            .get(&id)
+            .filter(|f| f.owner_country == tag)?;
+        let base = self
+            .development(f)
+            .max(50)
+            .min(self.rebel_rules.max_cost.into());
+        Some(
+            ((base as i64 * (1000 + self.country_rate(tag, ModifierKey::HarshTreatmentCost))
+                / 1000)
+                .max(self.rebel_rules.min_cost.into())) as u32,
+        )
+    }
+    pub(crate) fn harsh_treatment(
+        &mut self,
+        tag: &str,
+        id: u32,
+        date: GameDate,
+    ) -> Result<(), CommandError> {
+        let cost = self
+            .quote_harsh_treatment(tag, id)
+            .ok_or(CommandError::RebelAction)?;
+        let f = self.rebels.factions.get_mut(&id).unwrap();
+        if f.progress == 0
+            || f.treated_on
+                .is_some_and(|d| d.checked_add_months(1).is_some_and(|until| date < until))
+        {
+            return Err(CommandError::RebelAction);
+        }
+        self.countries
+            .get_mut(tag)
+            .unwrap()
+            .monarch_power
+            .spend(MonarchPowerKind::Mil, cost)?;
+        f.progress = f.progress.saturating_sub(self.rebel_rules.harsh_reduction);
+        f.treated_on = Some(date);
+        self.change_log.country(D::REBELS | D::MONARCH_PWR, tag);
+        Ok(())
+    }
+    pub(crate) fn provoke_revolt(
+        &mut self,
+        tag: &str,
+        id: u32,
+        date: GameDate,
+    ) -> Result<(), CommandError> {
+        if self.rebels.factions.get(&id).is_some_and(|f| {
+            f.owner_country == tag && f.progress >= self.rebel_rules.provoke_threshold
+        }) && !self.rebels.has_army(id)
+            && self.rise(id, 1000 + self.rebel_rules.provoke_bonus, date)
+        {
+            Ok(())
+        } else {
+            Err(CommandError::RebelAction)
+        }
+    }
+}

@@ -126,6 +126,18 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             node: text("node")?,
             assignment: None,
         },
+        "harsh_treatment" => Command::HarshTreatment {
+            country,
+            faction_id: id("faction_id")?,
+        },
+        "accept_rebel_demands" => Command::AcceptRebelDemands {
+            country,
+            faction_id: id("faction_id")?,
+        },
+        "provoke_revolt" => Command::ProvokeRevolt {
+            country,
+            faction_id: id("faction_id")?,
+        },
         "boost_stability" => Command::BoostStability { country },
         "start_culture_conversion" => Command::StartCultureConversion {
             country,

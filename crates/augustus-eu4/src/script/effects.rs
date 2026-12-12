@@ -62,6 +62,19 @@ impl Compiler<'_> {
         let v = f.value.as_deref();
         let days = |key| f.get(key).map_or(Some(0), |x| x.number(1));
         Some(match k {
+            "add_nationalism" => E::AddNationalism(f.number(1)?),
+            "spawn_rebels" => E::SpawnRebels {
+                kind: f.text("type").unwrap_or_default().into(),
+                size: f.text("size").unwrap_or("1").parse().ok()?,
+                friend: f.text("friend").and_then(super::compiler::scope),
+                leader: f.text("leader").map(str::to_owned),
+                religion: f.text("religion").map(str::to_owned),
+                culture: f.text("culture").map(str::to_owned),
+                win: f.yes("win"),
+                separatists_target: f
+                    .text("separatists_target")
+                    .and_then(super::compiler::scope),
+            },
             "every_country" => E::EveryCountry {
                 limit: self.condition(f, "limit"),
                 body: self.effects(f, &["limit"]),

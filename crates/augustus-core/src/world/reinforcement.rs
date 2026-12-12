@@ -78,6 +78,9 @@ impl World {
     /// 返回 `army_id` 对应军队在 `date` 后下一次月初结算的补员预测；不参加结算时返回空。
     pub fn army_reinforcement(&self, army_id: u32, date: GameDate) -> Option<ArmyReinforcement> {
         let tag = &self.armies().get(&army_id)?.country;
+        if tag == crate::REBEL_TAG {
+            return None;
+        }
         let next = next_supply_date(date)?;
         let mut plan = self.reinforcement_plan(tag, Some(next), || {
             let (budget, annual_income) = self.budget_before_reinforcement(tag);
@@ -96,7 +99,8 @@ impl World {
         annual_income: Money,
         operating_balance: Money,
     ) -> Money {
-        if self.military_rules.extra_land_reinforce_cost.is_zero()
+        if tag == crate::REBEL_TAG
+            || self.military_rules.extra_land_reinforce_cost.is_zero()
             || self.military_rules.land_maintenance_factor.is_zero()
             || self.monthly_reinforcement_men(tag, Money::ONE) == 0
         {
@@ -117,7 +121,12 @@ impl World {
 
     /// 使用当前国库和人力给各国不满编团补员。调用方须先完成月初军费、人力恢复和损耗。
     pub(crate) fn reinforce_armies(&mut self) {
-        let tags: Vec<_> = self.countries.keys().cloned().collect();
+        let tags: Vec<_> = self
+            .countries
+            .keys()
+            .filter(|t| *t != crate::REBEL_TAG)
+            .cloned()
+            .collect();
         for tag in tags {
             let treasury = self.countries[&tag].finances.treasury();
             let manpower = self.countries[&tag]

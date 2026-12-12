@@ -454,6 +454,7 @@ impl World {
         if military.next_army_id == 0 || ids.last().is_some_and(|id| *id >= military.next_army_id) {
             return Err(SaveError::InvalidMilitary);
         }
+        self.validate_rebels(&military, date)?;
         self.military = military;
         self.fill_unset_morale();
         self.validate_battles(date)?;

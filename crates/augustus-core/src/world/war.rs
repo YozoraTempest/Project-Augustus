@@ -259,7 +259,11 @@ impl World {
         defender: &str,
         enforce_truce_on: Option<GameDate>,
     ) -> Result<(), WarActionError> {
-        if self.country(attacker).is_none() || self.country(defender).is_none() {
+        if attacker == crate::REBEL_TAG
+            || defender == crate::REBEL_TAG
+            || self.country(attacker).is_none()
+            || self.country(defender).is_none()
+        {
             return Err(WarError::UnknownCountry.into());
         }
         if attacker == defender {
