@@ -267,13 +267,10 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn custom_gui_frame(&self, c: &ScopeContext, def: &CustomGuiDef) -> u32 {
-        let mut frame = 1;
-        for rule in &def.frames {
-            if self.eval_bool(c, &rule.trigger) {
-                frame = rule.number;
-            }
-        }
-        frame
+        def.frames
+            .iter()
+            .find(|rule| self.eval_bool(c, &rule.trigger))
+            .map_or(1, |rule| rule.number)
     }
 
     pub fn eval_bool(&self, c: &ScopeContext, e: &TriggerExpr) -> bool {
