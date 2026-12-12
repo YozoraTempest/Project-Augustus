@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Pure Rust asset and installation metadata parsers.
+//! Asset and installation metadata parsers.
 
 pub mod bookmarks;
 pub mod dds;
 pub mod dlc;
 pub mod fnt;
 pub mod install;
+pub mod mods;
+pub mod playset;
 pub mod soldiers;
 
 pub use bookmarks::{

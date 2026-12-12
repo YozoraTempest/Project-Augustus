@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+pub mod content_args;
+
 use std::{
     collections::BTreeMap,
     error::Error,

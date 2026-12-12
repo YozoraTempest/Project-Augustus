@@ -4,6 +4,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use augustus_cli::content_args::ContentArgs;
 use augustus_core::debug::protocol::event_types;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rmcp::{
@@ -27,6 +28,7 @@ use crate::{
 
 #[derive(Clone)]
 struct AugustusMcp {
+    content: ContentArgs,
     session: Arc<Mutex<Option<Session>>>,
     enable_debug: bool,
     screenshot_lock: Arc<Mutex<()>>,
@@ -47,6 +49,12 @@ enum Mode {
 #[derive(Deserialize, schemars::JsonSchema)]
 struct StartArgs {
     mode: Mode,
+    /// Headless .mod descriptors in load order. Defaults to server arguments.
+    #[serde(default)]
+    mods: Vec<PathBuf>,
+    /// Headless overlay list. Defaults to server arguments.
+    #[serde(default)]
+    overlays: Option<PathBuf>,
     /// EU4 installation directory, required in headless mode.
     game_dir: Option<PathBuf>,
     /// Active country tag, required in headless mode.
@@ -137,8 +145,9 @@ struct UiActionArgs {
 
 #[tool_router]
 impl AugustusMcp {
-    fn new(enable_debug: bool) -> Self {
+    fn new(enable_debug: bool, content: ContentArgs) -> Self {
         Self {
+            content,
             session: Arc::new(Mutex::new(None)),
             enable_debug,
             screenshot_lock: Arc::new(Mutex::new(())),
@@ -156,6 +165,8 @@ impl AugustusMcp {
                 .is_none_or(|path| path.as_os_str().is_empty())
                 || args.game_dir.is_some()
                 || args.country.is_some()
+                || !args.mods.is_empty()
+                || args.overlays.is_some()
             {
                 return response(Err(Failure::new(
                     "session.invalid_argument",
@@ -195,7 +206,19 @@ impl AugustusMcp {
             )));
         }
         self.play(move |session| {
-            let game = RunningGame::open(
+            let content = ContentArgs {
+                mods: if args.mods.is_empty() {
+                    self.content.mods.clone()
+                } else {
+                    args.mods
+                },
+                overlays: args.overlays.or_else(|| self.content.overlays.clone()),
+            };
+            let stack = content
+                .build_stack(&game_dir)
+                .map_err(|e| Failure::new("session.open_failed", e))?;
+            let game = RunningGame::open_with_stack(
+                stack,
                 game_dir,
                 country,
                 args.debug_dir,
@@ -455,10 +478,15 @@ fn response(result: GameResult<Reply>) -> CallToolResult {
     }
 }
 
-pub fn serve(enable_debug: bool) -> std::result::Result<(), Box<dyn std::error::Error>> {
+pub fn serve(
+    enable_debug: bool,
+    content: ContentArgs,
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
-        let service = AugustusMcp::new(enable_debug).serve(stdio()).await?;
+        let service = AugustusMcp::new(enable_debug, content)
+            .serve(stdio())
+            .await?;
         service.waiting().await?;
         Ok(())
     })

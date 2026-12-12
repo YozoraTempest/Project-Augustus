@@ -27,6 +27,8 @@ struct Cli {
 enum Commands {
     /// 运行给 AI 调用的调试服务。标准输入输出是 MCP，不是给人敲的命令。
     Mcp {
+        #[command(flatten)]
+        content: augustus_cli::content_args::ContentArgs,
         #[arg(long, help = "为所有 MCP 会话启用调试命令")]
         enable_debug: bool,
     },
@@ -34,6 +36,8 @@ enum Commands {
     Map {
         #[arg(long, value_name = "DIRECTORY", help = "EU4 游戏安装目录")]
         game_dir: PathBuf,
+        #[command(flatten)]
+        content: augustus_cli::content_args::ContentArgs,
         #[arg(long, num_args = 2, value_names = ["X", "Y"], help = "查询像素坐标；左上角为 (0, 0)，向右、向下递增")]
         at: Option<Vec<u32>>,
     },
@@ -41,6 +45,8 @@ enum Commands {
     HeadlessSim {
         #[arg(long, value_name = "DIR", help = "EU4 游戏安装目录")]
         game_dir: PathBuf,
+        #[command(flatten)]
+        content: augustus_cli::content_args::ContentArgs,
         #[arg(long, value_name = "N", help = "按游戏历法推进的年数")]
         years: u32,
         #[arg(long, value_name = "TAG", help = "玩家国家标签，例如 FRA")]
@@ -76,10 +82,14 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         None => Cli::command().print_help()?,
-        Some(Commands::Mcp { enable_debug }) => mcp::serve(enable_debug)?,
+        Some(Commands::Mcp {
+            enable_debug,
+            content,
+        }) => mcp::serve(enable_debug, content)?,
         Some(Commands::Ui { command }) => ui::run(command)?,
         Some(Commands::HeadlessSim {
             game_dir,
+            content,
             years,
             player,
             save_at_year,
@@ -90,10 +100,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 .as_deref()
                 .map(|path| read_headless_save(path, allow_debug_save))
                 .transpose()?;
-            run_headless_sim(game_dir, years, &player, save_at_year, source)?;
+            run_headless_sim(game_dir, content, years, &player, save_at_year, source)?;
         }
-        Some(Commands::Map { game_dir, at }) => {
-            let map = ProvinceMap::load(game_dir)?;
+        Some(Commands::Map {
+            game_dir,
+            content,
+            at,
+        }) => {
+            let map = ProvinceMap::load_from_stack(&content.build_stack(&game_dir)?)?;
             // 先完成可选的坐标查询，成功后统一输出，避免失败时留下部分摘要。
             let province = at
                 .as_ref()
@@ -117,6 +131,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 
 fn run_headless_sim(
     game_dir: PathBuf,
+    content: augustus_cli::content_args::ContentArgs,
     years: u32,
     player: &str,
     save_at_year: u32,
@@ -126,7 +141,7 @@ fn run_headless_sim(
         return Err("--save-at-year 必须小于 --years".into());
     }
     let started = std::time::Instant::now();
-    let opening = OpeningWorld::load(&game_dir)?;
+    let opening = OpeningWorld::load_from_stack(&content.build_stack(&game_dir)?)?;
     let source = source
         .map(|save| HeadlessStart::restore(save, opening.state()))
         .transpose()?;
