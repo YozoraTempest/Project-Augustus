@@ -87,20 +87,33 @@ func _refresh(_change: Dictionary) -> void:
 
 
 func _bind_row(slot: Control, item: Dictionary, fresh: bool) -> void:
+	slot.set_meta("decision_id", item.id)
 	var row := slot
 	if _original:
-		row = _runtime.instance_template(MAJOR if item.major else NORMAL, slot) if fresh else slot.get_child(0)
+		var template := MAJOR if item.major else NORMAL
+		row = slot.get_child(0) as Control if slot.get_child_count() else null
+		if row != null and row.get_meta("eu4_name") != template:
+			slot.remove_child(row)
+			row.free()
+			row = null
+		if row == null:
+			row = _runtime.instance_template(template, slot)
+			# Keep the authored subtree when reset_pooled_row clears transient children.
+			UiView.capture_row_defaults(row)
+			fresh = true
 		slot.custom_minimum_size = row.get_rect().end
-	if not row.has_meta("decision_view"):
-		row.set_meta("decision_view", UiView.new(row, null, _runtime))
-	var view: UiView = row.get_meta("decision_view")
+	var view: UiView = row.get_meta("decision_view") if row.has_meta("decision_view") else null
+	if view == null:
+		view = UiView.new(row, null, _runtime)
+		row.set_meta("decision_view", view)
+		var button := view.get_control("select_button") as BaseButton
+		button.pressed.connect(func() -> void: _enact(slot.get_meta("decision_id")))
 	if _original:
 		view.set_text("title", item.title)
 	else:
 		view.set_button_text("select_button", item.title)
 	view.set_disabled("select_button", not item.can_enact)
 	if fresh:
-		view.bind_button("select_button", _enact.bind(item.id))
 		view.set_tooltip_ref("select_button", "decision", {"id": item.id})
 		if _original:
 			view.set_tooltip_ref("info_icon", "decision", {"id": item.id})

@@ -124,16 +124,20 @@ func _refresh(change: Dictionary) -> void:
 	UiRuntime.set_window_shown(self, true, _runtime.focus)
 
 
-func _bind_option(row: Control, option: Dictionary, fresh: bool) -> void:
-	if not row.has_meta("event_view"):
-		row.set_meta("event_view", UiView.new(row, null, _runtime))
-	var view: UiView = row.get_meta("event_view")
-	if fresh:
+func _bind_option(row: Control, option: Dictionary) -> void:
+	row.set_meta("option_index", int(option.index))
+	if not row.has_meta("event_bound"):
+		var binding := UiView.new(row, null, _runtime)
 		if _original:
 			row.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 			row.custom_minimum_size = row.size
-			view.set_visible("event_option_goto_button", false)
-		view.bind_button(BUTTON, _resolve.bind(option.index))
+			binding.set_visible("event_option_goto_button", false)
+			UiView.capture_row_defaults(row)
+		# bind_button connections are cleared on checkout. This one belongs to the row.
+		var button := binding.get_control(BUTTON) as BaseButton
+		button.pressed.connect(func() -> void: _resolve(row.get_meta("option_index")))
+		row.set_meta("event_bound", binding)
+	var view: UiView = row.get_meta("event_bound")
 	view.set_button_text(BUTTON, option.label)
 	view.set_disabled(BUTTON, not option.enabled)
 	view.set_tooltip_ref(BUTTON, "event_option", {"instance_id": _instance, "option_index": option.index})
