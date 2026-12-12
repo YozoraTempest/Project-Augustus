@@ -17,7 +17,7 @@ impl World {
             .factions
             .get(self.rebels.army_factions.get(&id)?)
     }
-    pub(crate) fn hostile_to_state(&self, id: u32, tag: &str) -> bool {
+    pub fn hostile_to_state(&self, id: u32, tag: &str) -> bool {
         let Some(a) = self.armies().get(&id) else {
             return false;
         };
@@ -97,15 +97,20 @@ impl World {
             |a| self.country_morale_milli(&a.country),
         )
     }
-    pub(super) fn spawn_stack(&mut self, id: u32, p: u32, scale: u32, date: GameDate) {
-        let f = &self.rebels.factions[&id];
-        let def = &self.rebel_rules.types[&f.kind];
+    pub fn rebel_regiments(&self, id: u32, scale: u32) -> Option<u32> {
+        let f = self.rebels.factions.get(&id)?;
         let count = ((self.rebel_rules.revolt_base as u64
             + self.development(f) * u64::from(self.rebel_rules.development_multiplier) / 1000)
             .clamp(3, 60) as u32
             * scale
             / 1000)
             .max(1);
+        Some(count)
+    }
+    pub(super) fn spawn_stack(&mut self, id: u32, p: u32, scale: u32, date: GameDate) {
+        let f = &self.rebels.factions[&id];
+        let def = &self.rebel_rules.types[&f.kind];
+        let count = self.rebel_regiments(id, scale).unwrap();
         let cav = count * u32::from(def.cavalry_pct) / 100;
         let art = if self
             .country_military(&f.owner_country)

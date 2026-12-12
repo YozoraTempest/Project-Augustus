@@ -275,3 +275,4 @@ l_english:
  AUGUSTUS_ERROR_SCRIPT_INVALID_OPTION:0 "This event option is unavailable."
  AUGUSTUS_ERROR_SCRIPT_STEP_LIMIT:0 "The script exceeded its execution limit."
  AUGUSTUS_ERROR_SCRIPT_INVALID_DATE:0 "The script specified an invalid date."
+ AUGUSTUS_ERROR_REBELS_UNAVAILABLE:0 "The faction is gone or no longer meets the requirements for this action."

@@ -3,6 +3,7 @@ extends Control
 
 signal close_requested
 
+const Rebels := preload("res://scenes/game/binders/eu4_rebels_subview.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const SOURCE := {
@@ -67,6 +68,10 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 	else:
 		size = view.root.get_combined_minimum_size()
 	if _page == "stability":
+		if _original and view.has_control(Rebels.LIST) and view.has_control(Rebels.DETAIL):
+			var rebels := Rebels.new()
+			add_child(rebels)
+			rebels.setup(view, directory)
 		var player := {"scope": "player"}
 		for slot in ["stability_icon", "stability_value"]:
 			if view.has_control(slot):
@@ -90,16 +95,26 @@ func _mount_original(directory: String, source: Dictionary, root_name: String, o
 	if _background_spec.is_empty():
 		return false
 	var keep: Array = FIELDS[_page] + ART[_page] + ["window_title", "close_button"]
-	window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep or UiBuilder.contains_scripted(child))
+	if _page == "stability":
+		keep.append_array([Rebels.LIST, Rebels.DETAIL, "sub_title"])
+		for child: Dictionary in window.children:
+			if UiBuilder.contains_scripted(child):
+				keep.append(child.name)
+	else:
+		window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep or UiBuilder.contains_scripted(child))
 	_markers = UiBuilder.direct_markers(source.roots)
 	var mounted := source.duplicate()
 	mounted.roots = _markers.values() + [window]
-	mounted.templates = {}
+	mounted.templates = source.templates if _page == "stability" else {}
 	mounted.coordinate_space = "baseline_1080"
 	Layout.shift(window, -origin)
 	GameSession.ui_font_cache.use_directory(directory)
 	_runtime.open_spec(mounted, GameSession.ui_font_cache)
 	_runtime.show_window(root_name)
+	if _page == "stability":
+		for control in _runtime.focus.get_children():
+			if control is Control and control.get_meta("eu4_name", "") not in keep:
+				control.hide()
 	var candidate := _runtime.view
 	_background = candidate.get_control(BACKGROUND[_page]) as TextureRect
 	if _background == null or _background.texture == null or not candidate.has_control("close_button"):

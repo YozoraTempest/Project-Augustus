@@ -28,7 +28,29 @@ impl Stance {
     }
 }
 
-pub(crate) fn stance(world: &OpeningWorld, player: Option<&str>, country: &str) -> Stance {
+// REB stacks can have different allies and morale even though they fly the same flag.
+pub(crate) fn army_group<'a>(world: &OpeningWorld, army: &'a Army) -> (&'a str, Option<u32>) {
+    let faction = world
+        .state()
+        .rebels()
+        .army_factions
+        .get(&army.id())
+        .copied();
+    (&army.country, faction)
+}
+
+pub(crate) fn stance(world: &OpeningWorld, player: Option<&str>, army: &Army) -> Stance {
+    if army.country == augustus_core::REBEL_TAG {
+        return if player.is_some_and(|tag| world.state().hostile_to_state(army.id(), tag)) {
+            Stance::Enemy
+        } else {
+            Stance::Neutral
+        };
+    }
+    country_stance(world, player, &army.country)
+}
+
+fn country_stance(world: &OpeningWorld, player: Option<&str>, country: &str) -> Stance {
     match player {
         Some(player) if player == country => Stance::Own,
         Some(player) if world.state().at_war(player, country) => Stance::Enemy,
@@ -76,8 +98,8 @@ pub(crate) fn minimap_blips(
         if sight.get(army.province as usize) != Some(&2) {
             continue;
         }
-        let rank = *ranks.entry(army.country.as_str()).or_insert_with(|| {
-            match stance(world, Some(player), &army.country) {
+        let rank = *ranks.entry(army_group(world, army)).or_insert_with(|| {
+            match stance(world, Some(player), army) {
                 Stance::Neutral => 0,
                 Stance::Ally => 1,
                 Stance::Own => 2,
@@ -128,6 +150,9 @@ pub(crate) fn composition(world: &OpeningWorld, army: &Army) -> Array<VarDiction
 }
 
 pub(crate) fn army_name(world: &OpeningWorld, army: &Army) -> String {
+    if army.country == augustus_core::REBEL_TAG {
+        return crate::rebels::army_name(world, army.id());
+    }
     numbered_name(world, "ARMY_NAME", army.id(), "")
 }
 
@@ -183,17 +208,23 @@ pub(crate) fn counter_info(
 ) -> VarDictionary {
     let mut info = VarDictionary::new();
     info.set("id", i64::from(army.id()));
-    info.set("name", army_name(world, army).as_str());
+    let name = army_name(world, army);
+    info.set("name", name.as_str());
     info.set("country", army.country.as_str());
     info.set("can_command", player == Some(army.country.as_str()));
-    info.set("stance", stance(world, player, &army.country).name());
-    info.set("country_name", world.display_name(&army.country).as_str());
+    info.set("stance", stance(world, player, army).name());
+    let owner = if army.country == augustus_core::REBEL_TAG {
+        name
+    } else {
+        world.display_name(&army.country)
+    };
+    info.set("country_name", owner.as_str());
     info.set("province", i64::from(army.province));
     info.set("province_name", world.province_name(army.province).as_str());
     info.set("position", crate::movement::anchor(world, army.province));
     info.set("strength", army.strength() as i64);
     info.set("regiment_count", army.regiments.len() as i64);
-    let max_morale = world.state().country_morale_milli(&army.country);
+    let max_morale = world.state().army_morale_milli(army.id());
     let current_morale = army.average_morale(max_morale);
     info.set(
         "morale_ratio",
@@ -278,7 +309,7 @@ pub(crate) fn counter_locations(
                 row.set("siege_phase", *phase);
                 row.set("siege_lead", *lead);
             } else if siege_applies
-                && matches!(stance(world, player, &army.country), Stance::Neutral)
+                && matches!(stance(world, player, army), Stance::Neutral)
                 && army.movement.is_none()
                 && !army.is_retreating()
                 && !army.is_exiled()
@@ -557,7 +588,7 @@ pub(crate) fn recruitment_info(
                 let mut row = VarDictionary::new();
                 row.set("id", i64::from(army.id()));
                 row.set("name", army_name(world, army).as_str());
-                row.set("stance", stance(world, player, &army.country).name());
+                row.set("stance", stance(world, player, army).name());
                 row.set("strength", army.strength() as i64);
                 row.set("in_battle", army.battle_id().is_some());
                 row.set("retreating", army.is_retreating());
@@ -588,7 +619,10 @@ pub(crate) fn recruitment_details(
     details.set("province_name", world.province_name(province).as_str());
     details.set("queued", date < project.started_on);
     details.set("country", project.country.as_str());
-    details.set("stance", stance(world, player, &project.country).name());
+    details.set(
+        "stance",
+        country_stance(world, player, &project.country).name(),
+    );
     details.set("kind", localized_unit_kind(world, project.kind));
     details.set("kind_id", project.kind.id());
     details.set(

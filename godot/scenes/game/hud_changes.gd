@@ -9,7 +9,8 @@ const MILITARY := AugustusSession.DIRTY_MILITARY
 const DIPLOMACY := AugustusSession.DIRTY_DIPLOMACY
 const MODIFIERS := AugustusSession.DIRTY_MODIFIERS
 const MAP_CONTROL := AugustusSession.DIRTY_MAP_CONTROL
-const ARMIES := MILITARY | DIPLOMACY | MODIFIERS | MAP_CONTROL
+const REBELS := AugustusSession.DIRTY_REBELS
+const ARMIES := REBELS | MILITARY | DIPLOMACY | MODIFIERS | MAP_CONTROL
 
 static func has_domain(change: Dictionary, domains: int) -> bool:
 	return (int(change.domains) & domains) != 0

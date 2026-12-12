@@ -267,7 +267,8 @@ func _update_display() -> void:
 		tip.append("%s: %d%%" % [assets.localisation_source("SIEGE"),int(_siege.siege_chance)])
 		queue_redraw()
 	elif armies.size()==1:
-		tip.insert(1, army.name)
+		if army.name != army.country_name:
+			tip.insert(1, army.name)
 	else:
 		var count_text := "%d/%d" % [armies.size(), stack_count] if selected else str(armies.size())
 		tip.insert(1, "%s: %s" % [assets.localisation_source("ARMIES"), count_text])

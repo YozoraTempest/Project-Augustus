@@ -150,6 +150,8 @@ impl AugustusSession {
     #[constant]
     const DIRTY_TREASURY: i64 = DirtyDomains::TREASURY.bits() as i64;
     #[constant]
+    const DIRTY_REBELS: i64 = DirtyDomains::REBELS.bits() as i64;
+    #[constant]
     const DIRTY_MONARCH_PWR: i64 = DirtyDomains::MONARCH_PWR.bits() as i64;
     #[constant]
     const DIRTY_MANPOWER: i64 = DirtyDomains::MANPOWER.bits() as i64;
@@ -1594,6 +1596,14 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_country_rebels(&self) -> Array<VarDictionary> {
+        let (Some(opening), Some(player)) = (&self.world, &self.player_country) else {
+            return Array::new();
+        };
+        crate::rebels::panel(opening, player, self.world_date(opening))
+    }
+
+    #[func]
     fn get_technology_panel(&self) -> Array<VarDictionary> {
         let Some(opening) = &self.world else {
             return Array::new();
@@ -2608,18 +2618,18 @@ impl AugustusSession {
             .iter_shared()
             .filter_map(|id| u32::try_from(id).ok())
             .collect();
-        let mut status_by_country = BTreeMap::new();
+        let mut status_by_group = BTreeMap::new();
         let current_fingerprints: Vec<_> = world
             .state()
             .armies()
             .values()
             .map(|army| {
-                let (max, stance, reduced_maintenance) = *status_by_country
-                    .entry(army.country.as_str())
+                let (max, stance, reduced_maintenance) = *status_by_group
+                    .entry(crate::military::army_group(world, army))
                     .or_insert_with(|| {
                         (
-                            world.state().country_morale_milli(&army.country),
-                            crate::military::stance(world, player.as_deref(), &army.country),
+                            world.state().army_morale_milli(army.id()),
+                            crate::military::stance(world, player.as_deref(), army),
                             crate::military::reduced_army_maintenance(world, &army.country),
                         )
                     });
@@ -5250,6 +5260,18 @@ fn parse_player_command(
                 .ok_or(InvalidArgument("branch"))?,
             level: id("level")?,
             quoted_cost: id("quoted_cost")?,
+        },
+        "harsh_treatment" => Command::HarshTreatment {
+            country,
+            faction_id: id("faction_id")?,
+        },
+        "accept_rebel_demands" => Command::AcceptRebelDemands {
+            country,
+            faction_id: id("faction_id")?,
+        },
+        "provoke_revolt" => Command::ProvokeRevolt {
+            country,
+            faction_id: id("faction_id")?,
         },
         "boost_stability" => Command::BoostStability { country },
         "fabricate_claim" | "make_claim" => Command::FabricateClaim {
