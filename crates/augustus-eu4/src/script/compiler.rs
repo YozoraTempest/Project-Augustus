@@ -166,6 +166,7 @@ fn arguments(call: &Field) -> Option<Params<'_>> {
 enum ExpansionError {
     Unbound(String),
     Limit,
+    Budget,
     Unsupported,
 }
 
@@ -199,7 +200,7 @@ fn instantiate_field(
         out: &mut Vec<Field>,
     ) -> Result<(), ExpansionError> {
         for child in children {
-            *budget = budget.checked_sub(1).ok_or(ExpansionError::Limit)?;
+            *budget = budget.checked_sub(1).ok_or(ExpansionError::Budget)?;
             match &child.kind {
                 FieldKind::Normal => out.push(instantiate_field(child, params, budget)?),
                 FieldKind::IfParam(name) if !params.contains_key(name.as_str()) => continue,
@@ -244,7 +245,7 @@ pub(super) struct Compiler<'a> {
     pub macros: &'a Macros,
     pub calls: Vec<&'a str>,
     pub depth: u8,
-    pub macro_budget: usize,
+    pub macro_budget: Option<usize>,
 }
 
 impl<'a> Compiler<'a> {
@@ -269,13 +270,16 @@ impl<'a> Compiler<'a> {
     ) -> Option<T> {
         // Nested calls, including sibling branches, spend the same allowance.
         if self.calls.is_empty() {
-            self.macro_budget = MAX_MACRO_NODES;
+            self.macro_budget = Some(MAX_MACRO_NODES);
         }
+        // A failed budget aborts the entire outer call. Do not emit more
+        // diagnostics for siblings or retain a partially expanded effect.
+        let remaining = self.macro_budget.as_mut()?;
         let result =
             if self.calls.len() >= MAX_MACRO_DEPTH || self.calls.contains(&def.key.as_str()) {
                 Err(ExpansionError::Limit)
             } else if let Some(params) = arguments(f) {
-                instantiate_field(def, &params, &mut self.macro_budget)
+                instantiate_field(def, &params, remaining)
             } else {
                 Err(ExpansionError::Unsupported)
             };
@@ -284,7 +288,7 @@ impl<'a> Compiler<'a> {
                 self.calls.push(&def.key);
                 let result = compile(self, &expanded);
                 self.calls.pop();
-                return Some(result);
+                return self.macro_budget.map(|_| result);
             }
             Err(error) => error,
         };
@@ -293,6 +297,13 @@ impl<'a> Compiler<'a> {
         let diagnostic = match error {
             ExpansionError::Unsupported => {
                 ScriptDiagnostic::UnsupportedParameterizedMacro { path, name }
+            }
+            ExpansionError::Budget => {
+                self.macro_budget = None;
+                ScriptDiagnostic::MacroCycleOrDepthExceeded {
+                    path,
+                    name: self.calls.first().copied().unwrap_or(&name).to_owned(),
+                }
             }
             ExpansionError::Limit => ScriptDiagnostic::MacroCycleOrDepthExceeded { path, name },
             ExpansionError::Unbound(param) => ScriptDiagnostic::InvalidValue {

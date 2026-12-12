@@ -53,7 +53,7 @@ pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<Scrip
                 macros: &macros,
                 calls: vec![],
                 depth: 0,
-                macro_budget: 0,
+                macro_budget: None,
             };
             for field in fields {
                 compile(&mut c, &field, &mut catalog)
