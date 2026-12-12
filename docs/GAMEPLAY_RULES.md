@@ -1,6 +1,6 @@
 # 核心玩法与数值规则口径（EU4 模块实现边界）
 
-本文记录 `augustus-core` 与 `augustus-eu4` 当前已合入主干的核心玩法规则、数值公式及已知简化边界（M1–M3）。所有规则由引擎读取加载的 EU4 内容并在模拟层裁决；UI 仅展示报价与回执。
+本文记录 `augustus-core` 与 `augustus-eu4` 当前已合入主干的核心玩法规则、数值公式及已知简化边界（M1–M4-A）。所有规则由引擎读取加载的 EU4 内容并在模拟层裁决；UI 仅展示报价与回执。
 
 ---
 
@@ -15,7 +15,7 @@
 3. **返回省上下文**：普通行军记录最近跨边起点和当前控制区返回省（走进堡垒再退回前沿不丢失外层返程）；启用要塞覆盖原本自由的驻地时，以最近跨边起点作为退路。旧档缺上下文时能从已走路段补上则用之，否则只放行相邻己方控制地或允许进入的覆盖敌堡。
 4. **豁免场景**：对非敌对堡垒无此限制；战斗撤退绕过控制区（仍受原有撤退、外交和地形规则约束）；停战后失去站立权的流亡军保留原有回国通道。
 5. **同源复核**：新路线、途中改道、追加路点与 AI 批量路价共用同一跨边规则。
-6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v5 保存，不保存派生的控制区。
+6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v6 保存，不保存派生的控制区。
 
 ### 1.2 科技研究与陆军型号换装
 
@@ -62,8 +62,8 @@
 
 ### 3.1 理念组与国家理念
 
-- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v5 只保存已选组顺序与各组购买数量，读档由内容重算修正。
-- **已接入的 5 个 EU4 字段白名单**：`global_tax_modifier`、`production_efficiency`、`vassal_income`、`land_morale`、`core_creation`。开局传统中的贸易效率与关税来源保留，但未接入理念购买。**已知简化**：不支持未接入字段、效果脚本、带动态触发条件的选组、同系比例限制、理念折扣、弃组、政策或历史年份赠送理念。
+- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v6 只保存已选组顺序与各组购买数量，读档由内容重算修正。
+- **统一修正体系（57 键 `ModifierKey`）**：M4-A 起，`IdeaEffect` 升级支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 已扩容至 **57 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
 - **AI 口径**：和平 AI 先为一年内可研究的科技保留预算，再从含已支持效果的组中选组并逐项购买。
 
 ### 3.2 宗教统一度与传教
@@ -84,9 +84,19 @@
 
 ---
 
-## 4. 脚本层、决议、事件与修正口径（M3-C）
+## 4. 脚本层、决议、事件与修正口径（M3-C / M4-A）
 
 - **三值逻辑与步数上限**：[`crates/augustus-core/src/script/`](../crates/augustus-core/src/script/mod.rs) 采用 `TriBool` 三值逻辑求值触发器（`Unsupported` 不等同于 `false`）；执行受限 `EffectStmt` 效果集，单次效果执行受 `MAX_EFFECT_STEPS` 步数上限约束；`DirtyDomains::SCRIPT` 参与 UI 失效。
+- **参数化宏展开与覆盖率审计（M4-A）**：[`Compiler`](../crates/augustus-eu4/src/script/compiler.rs) 支持 `$PARAM$` 替换与 `[[PARAM]]` / `[[!PARAM]]` 条件内联展开，受 `MAX_MACRO_DEPTH = 8` 与 `MAX_MACRO_NODES = 4096` 预算保护；[`augustus scripts-audit`](../apps/augustus-cli/src/scripts_audit.rs) 提供只读分类 Top-N 未知键与 Clean / Partial / Blocked 覆盖率统计。
+- **扩展作用域、分桶剪枝与缓存（M4-A）**：支持 `Overlord`、`EventTarget`、`GlobalEventTarget`、`any/all/every/random_country`、`neighbor`、`subject` 作用域与确定性迭代，`event_targets` 跨延迟事件与存档保留；[`ScriptIndex`](../crates/augustus-core/src/script/index.rs) 执行静态三值剪枝与按 `tag` 分桶，[`income.rs`](../crates/augustus-core/src/script/income.rs) 按次缓存脚本查询中的收入与贸易值，保持存档逐字节一致。
+- **定点脚本变量与动态 `scripted_gui` 帧（M4-A）**：[`ScriptState`](../crates/augustus-core/src/script/state.rs) 维护纯千分位 `i64` 定点变量（`country_variables` / `province_variables`，支持 `set/change/multiply/divide/check_variable`，零浮点、除零 no-op、零值清键）；`CustomGuiDef::frames` 按原版首条命中帧语义求值（默认 `1`）并泛化省份宿主 `.gui` 扫描。
 - **MTTH 与事件自动结算**：平均触发时间（MTTH）采用纯整数毫秒基（`MtthSpec.base_days_milli`：`days×1000`、`months×30000`、`years×365000`，`total == 0` 判非法）；事件弹出后若在 `triggered_on + 120 天` 内未响应，默认自动按首选项结算。
-- **独立随机流与限时修正**：脚本层使用独立 `RandomStream`（种子 `0x5343_5249_5054_1444`），与战斗/围城随机流隔离；`TimedModifier` 经 `ModifierSource::TimedModifier` 接入分层修正聚合，并在每日日初 `105 TimedModifiers` 节点按日过期清理。
+- **独立随机流与限时修正**：脚本层使用独立 `RandomStream`（种子 `0x5343_5249_5054_1444`，原语位于 `augustus_engine::rng`），与战斗/围城随机流隔离；`TimedModifier` 经 `ModifierSource::TimedModifier` 接入分层修正聚合，并在每日日初 `105 TimedModifiers` 节点按日过期清理。
 - **`defines.lua` 动态取数**：由 [`lua_defines.rs`](../crates/augustus-eu4/src/script/lua_defines.rs) 声明式沙盒求值器统一加载并支持 `common/defines/*.lua` 补丁覆写（受 Token、拼接大小与递归深度预算约束）。
+
+---
+
+## 5. 威望与正统度闭环（M4-A）
+
+- **威望（`prestige_milli`）**：范围 `[-100_000, 100_000]`，月度衰减合入 `204 Politics` 节点（仍维持 32 节点日结拓扑），接入战斗、和谈与原版静态修正来源，消费 `YearlyPrestige` 与 `PrestigeDecay` 修正键并在顶栏展示拆解。
+- **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v6 持久化。

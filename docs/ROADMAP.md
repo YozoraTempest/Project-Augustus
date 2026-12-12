@@ -1,6 +1,6 @@
-# Project Augustus 分阶段路线图（Roadmap M0–M3）
+# Project Augustus 分阶段路线图（Roadmap M0–M5）
 
-> **文档状态**：正式基线（同步至 `main@fecd258` · M0–M3 已全部合入）
+> **文档状态**：正式基线（同步至 `main@6f9c4d3` · M0–M4-A 已全部合入）
 > **配合规范**：架构约束与门禁见 [ARCHITECTURE.md](./ARCHITECTURE.md)；已实现玩法口径见 [GAMEPLAY_RULES.md](./GAMEPLAY_RULES.md)。
 
 ---
@@ -13,8 +13,15 @@ flowchart LR
     M1["M1 内政与经济 (已合入)\nModifier 骨架 · 三点/稳定/造核\n生产/要塞/贷款 · 和平 AI"]
     M2["M2 大战略纵深与单轨底座 (已合入)\nA.多边外交 · B.立体陆海军事\nC.科技/理念/宗教/文化/贸易 · 单轨 UI/FX"]
     M3["M3 引擎抽离与 Mod 生态 (已合入 · PR #73–#88)\nA.augustus-engine/VFS · B..mod/defines\nC.脚本/scripted_gui · D.多书签/Mapfont/局部脏刷新"]
+    M4A["M4-A 脚本破壁与原语沉淀 (已合入 · PR #90–#94)\n引擎 A 级原语 · 五速脚本优化\n57 键修正 · 宏/作用域/定点变量 · 威望正统 v6"]
+    M4B["M4-B 纵深四闭环 (待推进)\n叛军/分离主义 · 思潮\n任务树 · 殖民闭环"]
+    M4C["M4-C Godot 联机大厅 (可并行)\nN 人锁步 · 重连与 OOS 定位"]
+    M4D["M4-D 高频 QoL 与清债 (可并行)\nMacrobuilder · Ledger\nGUI 红线清债 · 视听"]
+    M5["M5 远期扩展\n阶级/时代/HRE/教廷/灾难"]
 
-    M0 --> M1 --> M2 --> M3
+    M0 --> M1 --> M2 --> M3 --> M4A --> M4B --> M5
+    M3 -.-> M4C
+    M4A -.-> M4D
 ```
 
 ---
@@ -35,8 +42,8 @@ flowchart LR
 | --- | --- | --- |
 | **M2-A 多边外交与战争** | 方向性好感、外交官与冷却、盟约、通行权、属国、CB、多方战争与领导权、独立媾和、AE 与包围网；外交页、宣战/盟友预览、战争总览与指定战争和谈 UI；和平外交 AI 与战时 AI | 不将已挂载控件等同于覆盖原版全部外交条款与特殊事件 |
 | **M2-B 立体陆战与海陆联动** | 将领招募与委任、地形与渡河惩罚、炮兵后排作战与围城加成、6 条规则要塞 ZOC、4 类舰船造舰与水手池、海战与海峡封锁、运兵与登陆、海陆联动远征 AI；相关 Godot 面板与地图兵牌/海峡线 | 不覆盖原版全部海陆国策、随机脱离、海军学说、战利船、沿海经济封锁或自动运输 |
-| **M2-C 科技、理念、宗教文化与贸易** | 三系科技升级与解锁、陆军型号选择与战斗中延迟换装、理念组与国家理念（5 字段白名单）、宗教统一度与传教、文化税收三档与转文化、贸易节点拓扑/收税/引导与商人 AI；`SaveCodec` 演进至 v4（M3 已升至 v5，含 `v1..v5` 迁移） | 科技不计思潮/邻国/理念折扣；理念不含政策/弃组/动态触发；传教费用为线性近似；文化未接文化联盟/晋升；贸易不含轻舰/贸易公司/迁港/旅程时间；顶栏威望与部分省面板字段暂未交付 |
-| **模拟框架与无头验证** | 编译期日结计划（M2 30 节点，M3 扩至 32 节点）、常驻 Rayon 池（含大批寻路自适应分包）、核心锁步（现 `PROTOCOL_VERSION=6` / `RULES_VERSION=4`）、`augustus-cli`（`headless-sim` / `augustus-lockstep` TCP 双端 / `mcp` 13 工具） | 锁步 CLI 用于确定性验证，不含 Godot 联机大厅 |
+| **M2-C 科技、理念、宗教文化与贸易** | 三系科技升级与解锁、陆军型号选择与战斗中延迟换装、理念组与国家理念（M4-A 已扩至 57 键统一解析）、宗教统一度与传教、文化税收三档与转文化、贸易节点拓扑/收税/引导与商人 AI；`SaveCodec` 演进至 v4（M4-A 已升至 v6，含 `v1..v6` 迁移） | 科技暂不计思潮/邻国折扣（留待 M4-B）；理念不含政策/弃组/动态触发；传教费用为线性近似；文化未接文化联盟/晋升；贸易不含轻舰/贸易公司/迁港/旅程时间；威望与正统度闭环已于 M4-A 交付 |
+| **模拟框架与无头验证** | 编译期日结计划（M2 30 节点，M3 起 32 节点）、常驻 Rayon 池（M4-A 迁入 `augustus-engine::compute`）、核心锁步（现 `PROTOCOL_VERSION=6` / `RULES_VERSION=5`）、`augustus-cli`（`headless-sim` / `augustus-lockstep` TCP 双端 / `scripts-audit` / `mcp` 13 工具） | 锁步 CLI 用于确定性验证，Godot 联机大厅规划于 M4-C |
 | **UI 单轨与 FX/L10n 收口（#70/#71）** | 收口至 `poll_simulation()`/`world_committed` + `UiRefreshController` + 有界读模型 + `UiTooltipManager`（淘汰早期双轨订阅与旧桥接层）；会话共享 `ContentView`/`Arc<ContentStack>` 落实 `replace_paths`；13 个动态 `.gdshader` 发射器集中于 `augustus-godot/src/fx/` 并由 `fx_shader.gd` 统一编译（另有 29 个静态手写 `.gdshader`/`.gdshaderinc`）；玩家文案唯一英文/原版回退口径 | 已接与未接原版 `.gui` 清单见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md) |
 
 > **测试与验证注记**：PR #65 清理早期独立回归测试集后，`augustus-engine` 现保留 10 个核心单元测试（`save.rs` / `time.rs` / `vfs/tests.rs`）以验证引擎独立性，其余 crate 无单元测试；`augustus-cli headless-sim` 仍用于离线 20/30 年逐字节确定性核验，GUI 布局改动以「修改测试声明检查控件与点击区域跟随」结合同场景回归矩阵验收。
@@ -68,6 +75,28 @@ flowchart LR
 
 ---
 
-## 3. 下一阶段
+## 3. M4-A：引擎原语沉淀、脚本破壁与威望正统闭环（已合入 · PR #90–#94）
 
-M3（PR #73–#88）已全部合入收口，下一阶段 M4 规划待拍板。
+1. **`augustus-engine` A 级原语沉淀（PR #90）**：
+   - 从 `augustus-core` 抽离 `rng::RandomStream`、泛型 `modifier::ModifierAccumulator<K, Scope, Source, F>`（零 `rust_decimal` 依赖）与 `compute`（Rayon 批处理 + `adaptive` 分包器）；`augustus-engine` 保持零 EU4/Godot/`jomini`/`rust_decimal` 依赖（放行纯 Rust `rayon`）。
+   - `Simulation` DAG 与 `Lockstep` 暂缓抽离；`examples/sample-module` 已作为第二消费方接入 `RandomStream` 与 `ModifierAccumulator`。
+2. **五速脚本脉冲性能优化（PR #91）**：
+   - `ScriptIndex` 落地静态三值剪枝与按 `tag` 分桶，[`income.rs`](../crates/augustus-core/src/script/income.rs) 按次缓存脚本查询中的收入与贸易值，保持存档逐字节一致。
+3. **`ModifierKey` 扩容与统一解析（PR #92 + #94）**：
+   - [`ModifierKey`](../crates/augustus-core/src/modifier.rs) 扩容至 **57 个变体**并全部绑定真实玩法公式与 Tooltip 拆解；`IdeaEffect` 升级支持 `ModifierValue`（`Flat` + `Permille`），消除旧 `ideas.rs` 的 6 键硬截断，`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用统一解析器。
+4. **脚本破壁、动态 `scripted_gui` 帧与审计工具（PR #93 + #94）**：
+   - 参数化宏展开支持 `$PARAM$` 替换与 `[[PARAM]]` / `[[!PARAM]]` 条件内联，受深度 8（`MAX_MACRO_DEPTH`）与节点预算 4096（`MAX_MACRO_NODES`）保护。
+   - 新增 `Overlord`、`EventTarget`、`GlobalEventTarget`、`any/all/every/random_country`、`neighbor`、`subject` 作用域与确定性迭代，`event_targets` 跨延迟事件与存档保留；`CustomGuiDef::frames` 替换硬编码 `frame=1` 并泛化省份宿主 `.gui` 扫描。
+   - 新增 `augustus scripts-audit` 只读 CLI 子命令输出分类 Top-N 未知键与 Clean/Partial/Blocked 覆盖率；落地纯千分位 `i64` 定点脚本变量（`country_variables` / `province_variables`）及高频地域/外交/水手/科技语句；`.mod` 修复为 UTF-8 优先 + Windows-1252 回退解码。
+5. **威望正统闭环与版本基线（PR #94）**：
+   - 落地 `prestige_milli` 月度衰减（合入 `System::Politics`，仍维持 32 节点拓扑）、战斗/和谈威望来源、静态修正、`YearlyPrestige`/`PrestigeDecay`，以及 `legitimacy_milli`（`YearlyLegitimacy` 接入 `GlobalUnrest`/`DiplomaticReputation`、顶栏与宫廷 `election_info` Tooltip 拆解）。
+   - 存档升级至 `SAVE_SCHEMA_VERSION = 6`（完整 `v1→v2→v3→v4→v5→v6` 迁移链），`RULES_VERSION = 5`、`PROTOCOL_VERSION = 6`、`RANDOM_VERSION = 1`。
+
+---
+
+## 4. 下一阶段（M4-B / M4-C / M4-D 与 M5）
+
+- **M4-B · 大战略纵深四闭环（下一核心阶段）**：叛军与分离主义（`separatism`、叛军起义与镇压、`spawn_rebels`）、思潮（`common/institutions/`、发源/传播/拥抱与科技惩罚）、任务树（`missions/` 解析与复用 M4-A 脚本引擎）与殖民闭环（殖民者派遣/增长/成城商品抽取、`colonisationpanel.gui` 激活）。
+- **M4-C · Godot 多人联机大厅（可并行）**：抽离共享多端 TCP 传输协议（`1..N` 席位 + 观察者 + `Checkpoint` 断线重连），升级 `Local / NetHost / NetClient` 三态驱动并激活 `frontend.gui` 多人房间与 OOS 域定位提示。
+- **M4-D · 高频 QoL、GUI 红线清债与视听补强（可并行）**：接入 `macrobuildinterface.gui` 与 `ledger.gui` 高频页，清偿存量 GUI 红线擦边项，并补强音频选曲与地图视听细节。
+- **M5 · 远期扩展**：阶级（Estates）、时代（Ages）、HRE、教廷与灾难（Disasters）等机制留待 M5 分期推进。
