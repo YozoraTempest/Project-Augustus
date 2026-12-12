@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::localisation::LocalisationCatalog;
 use super::model::{GfxCatalog, GuiDocument, GuiNode, UiField, UiScalar, UiValue, UiVec2};
+use super::model::{UiActionKind, UiLayoutMode, UiNode};
 
 pub fn inspect_gui(
     document: &GuiDocument,
@@ -229,6 +230,60 @@ fn node_json(node: &GuiNode) -> Value {
         "properties": node.properties.iter().map(field_json).collect::<Vec<_>>(),
         "children": node.children.iter().map(node_json).collect::<Vec<_>>(),
     })
+}
+
+/// Inspect the lowered tree, including nodes introduced by external overlays.
+pub fn ui_node_json(node: &UiNode) -> Value {
+    let bindings = node
+        .bindings
+        .iter()
+        .map(|binding| {
+            json!({
+                "target": format!("{:?}", binding.target),
+                "source_path": binding.source_path,
+            })
+        })
+        .collect::<Vec<_>>();
+    let actions = node
+        .actions
+        .iter()
+        .filter_map(|action| match &action.kind {
+            UiActionKind::Command { id, args_map } => Some(json!({
+                "trigger": format!("{:?}", action.trigger),
+                "command": id,
+                "args": args_map,
+            })),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mut out = json!({
+        "kind": format!("{:?}", node.kind).to_ascii_lowercase(),
+        "name": node.name,
+        "type_key": node.source_type,
+        "visible": node.layout.visible,
+        "clipping": node.layout.clipping,
+        "sprite": node.style.sprite,
+        "frame": node.style.frame,
+        "text": node.style.text,
+        "font": node.style.font,
+        "scale": node.style.scale,
+        "rotation_deg": node.style.rotation_deg,
+        "text_align": node.style.text_align.as_ref().map(|a| format!("{a:?}")),
+        "theme_token": node.style.theme_token,
+        "extensions": node.extensions.iter().map(field_json).collect::<Vec<_>>(),
+        "bindings": bindings,
+        "actions": actions,
+        "children": node.children.iter().map(ui_node_json).collect::<Vec<_>>(),
+    });
+    if let UiLayoutMode::Absolute(l) = &node.layout.mode {
+        out["fullscreen"] = json!(l.fullscreen);
+        out["orientation"] = json!(l.anchor.as_str());
+        out["position"] = json!(l.position.as_ref().map(vec2_json));
+        out["size"] = json!(l.size.as_ref().map(vec2_json));
+        out["show_position"] = json!(l.show_position.as_ref().map(vec2_json));
+        out["hide_position"] = json!(l.hide_position.as_ref().map(vec2_json));
+    }
+    out
 }
 
 fn vec2_json(value: &UiVec2) -> Value {

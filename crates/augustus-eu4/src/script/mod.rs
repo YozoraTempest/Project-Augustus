@@ -1,15 +1,125 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! 复用 jomini 的脚本读取器，只解释当前功能需要的字段。
+mod compiler;
+mod custom_gui;
+mod decisions;
+mod effects;
+mod event_modifiers;
+mod events;
 pub mod lua_defines;
-
+mod triggers;
+use crate::{
+    Error,
+    content::{ContentFile, ContentStack, LayerKind},
+};
+use augustus_core::script::ScriptCatalog;
+pub use compiler::ScriptDiagnostic;
+use compiler::{Compiler, Field, Macros};
+pub(crate) use event_modifiers::parse_modifier_key;
 use jomini::{
     TextTape, Windows1252Encoding,
     common::Date,
     text::{ObjectReader, Operator, ValueReader},
 };
 
-use crate::{Error, content::ContentFile};
+pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<ScriptDiagnostic>) {
+    let mut catalog = ScriptCatalog::default();
+    let mut diagnostics = vec![];
+    let mut macros = Macros::default();
+    for (dir, table) in [
+        ("common/scripted_triggers", &mut macros.triggers),
+        ("common/scripted_effects", &mut macros.effects),
+    ] {
+        for_file(stack, dir, &mut diagnostics, |_, fields, _| {
+            for f in fields {
+                table.insert(f.key.clone(), f);
+            }
+        });
+    }
+    for (dir, compile) in [
+        (
+            "common/event_modifiers",
+            event_modifiers::compile as fn(&mut Compiler<'_>, &Field, &mut ScriptCatalog),
+        ),
+        ("decisions", decisions::compile),
+        ("events", events::compile),
+        ("common/custom_gui", custom_gui::compile),
+    ] {
+        for_file(stack, dir, &mut diagnostics, |path, fields, diagnostics| {
+            let mut c = Compiler {
+                path,
+                diagnostics,
+                macros: &macros,
+                calls: vec![],
+                depth: 0,
+            };
+            for field in fields {
+                compile(&mut c, &field, &mut catalog)
+            }
+        })
+    }
+    custom_gui::assign_province_scopes(stack, &mut catalog);
+    let dlcs = &mut catalog.enabled_dlcs;
+    dlcs.extend(
+        stack
+            .layers()
+            .iter()
+            .filter(|l| l.kind == LayerKind::Dlc)
+            .map(|l| l.id.clone()),
+    );
+    if !dlcs.is_empty() {
+        for dir in ["builtin_dlc", "dlc"] {
+            for file in crate::content::ordered_files(stack, dir, "dlc", true) {
+                match file.and_then(|f| crate::assets::parse_dlc_bytes(&f.path, &f.bytes)) {
+                    Ok(entry) => {
+                        if let Some(archive) = entry.archive
+                            && dlcs.contains(&archive.replace('\\', "/").to_ascii_lowercase())
+                        {
+                            dlcs.insert(entry.name.trim_start_matches("Expansion - ").to_owned());
+                            dlcs.insert(entry.name);
+                        }
+                    }
+                    Err(e) => diagnostics.push(ScriptDiagnostic::File {
+                        path: dir.into(),
+                        message: e.to_string(),
+                    }),
+                }
+            }
+        }
+    }
+    (catalog, diagnostics)
+}
+
+fn for_file(
+    stack: &ContentStack,
+    dir: &str,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+    mut visit: impl FnMut(std::path::PathBuf, Vec<Field>, &mut Vec<ScriptDiagnostic>),
+) {
+    for file in crate::content::ordered_files(stack, dir, "txt", false) {
+        let file = match file {
+            Ok(f) => f,
+            Err(e) => {
+                diagnostics.push(ScriptDiagnostic::File {
+                    path: dir.into(),
+                    message: e.to_string(),
+                });
+                continue;
+            }
+        };
+        match parse(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|tape| Field::read(tape.windows1252_reader(), 0))
+        {
+            Ok(fields) => visit(file.virtual_path, fields, diagnostics),
+            Err(message) => diagnostics.push(ScriptDiagnostic::File {
+                path: file.virtual_path,
+                message,
+            }),
+        }
+    }
+}
 
 pub(crate) fn parse(file: &ContentFile) -> Result<TextTape<'_>, Error> {
     TextTape::from_slice(&file.bytes).map_err(|error| Error::invalid(&file.path, error.to_string()))

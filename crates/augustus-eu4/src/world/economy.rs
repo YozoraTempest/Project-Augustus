@@ -22,13 +22,15 @@ pub(super) fn income_rates(
     let mut rates = IncomeRates::new();
     for (key, operator, value) in object.fields() {
         let name = key.read_str();
-        let key = match name.as_ref() {
-            "global_tax_modifier" => ModifierKey::GlobalTaxModifier,
-            "production_efficiency" => ModifierKey::ProductionEfficiency,
-            "trade_efficiency" => ModifierKey::TradeEfficiency,
-            "global_tariffs" => ModifierKey::GlobalTariffs,
-            "vassal_income" => ModifierKey::VassalIncome,
-            _ => continue,
+        let Some(
+            key @ (ModifierKey::GlobalTaxModifier
+            | ModifierKey::ProductionEfficiency
+            | ModifierKey::TradeEfficiency
+            | ModifierKey::GlobalTariffs
+            | ModifierKey::VassalIncome),
+        ) = script::parse_modifier_key(&name)
+        else {
+            continue;
         };
         script::equal(file, operator, &name)?;
         let raw = value

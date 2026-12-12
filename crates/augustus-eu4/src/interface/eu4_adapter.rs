@@ -159,6 +159,7 @@ fn lower_node(source: &GuiNode) -> UiNode {
         tooltip_ref: None,
     };
     node.extensions.clone_from(&source.properties);
+    bind_scripted(&mut node);
     node.children = source.children.iter().map(lower_node).collect();
     node
 }
@@ -175,7 +176,34 @@ fn button_field(
     }
 }
 
-fn text_align(value: &str) -> TextAlign {
+pub(super) fn bind_scripted(node: &mut UiNode) {
+    if !matches!(
+        node.kind,
+        UiWidgetKind::Button | UiWidgetKind::CheckBox | UiWidgetKind::Shield
+    ) {
+        return;
+    }
+    if let Some(widget) = scripted_name(node) {
+        node.actions.push(UiActionBinding {
+            trigger: UiActionTrigger::Click,
+            kind: UiActionKind::Command {
+                id: "trigger_custom_gui".into(),
+                args_map: [("widget_name".into(), widget)].into(),
+            },
+        });
+    }
+}
+
+pub(crate) fn scripted_name(node: &UiNode) -> Option<String> {
+    if let Some(name) = property(&node.extensions, "scripted_gui").and_then(value::scalar_text) {
+        return Some(name);
+    }
+    value::parse_flag(property(&node.extensions, "scripted")?, false)?
+        .then(|| node.name.clone())
+        .flatten()
+}
+
+pub(super) fn text_align(value: &str) -> TextAlign {
     match value.to_ascii_lowercase().as_str() {
         "left" => TextAlign::Left,
         "center" | "centre" | "centered" => TextAlign::Center,

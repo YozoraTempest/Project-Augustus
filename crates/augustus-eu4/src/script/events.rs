@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::compiler::{Compiler, Field};
+use augustus_core::script::{EventDef, EventOptionDef, MtthSpec, ScopeKind, ScriptCatalog};
+
+fn mtth(c: &mut Compiler<'_>, f: &Field) -> Option<MtthSpec> {
+    let mut total = 0u64;
+    for (key, scale) in [("days", 1000), ("months", 30000), ("years", 365000)] {
+        if let Some(x) = f.get(key) {
+            let Some(sum) = x.number(scale).and_then(|n| total.checked_add(n)) else {
+                c.invalid(x);
+                return None;
+            };
+            total = sum;
+        }
+    }
+    if total == 0 {
+        c.invalid(f);
+        return None;
+    }
+    Some(MtthSpec {
+        base_days_milli: total,
+        modifiers: c.factors(f),
+    })
+}
+
+// Namespaced IDs already include their prefix. Numeric legacy IDs remain global.
+pub(super) fn compile(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) {
+    let kind = match f.key.as_str() {
+        "namespace" => {
+            if f.value.is_none() {
+                c.invalid(f)
+            }
+            return;
+        }
+        "country_event" => ScopeKind::Country,
+        "province_event" => ScopeKind::Province,
+        _ => {
+            c.unknown(f);
+            return;
+        }
+    };
+    let Some(id) = f.text("id") else {
+        c.invalid(f);
+        return;
+    };
+    let label = |key: &str, suffix: &str| {
+        f.named(key)
+            .find_map(|x| x.value.as_deref().or_else(|| x.text("text")))
+            .map_or_else(|| format!("{id}.{suffix}"), str::to_owned)
+    };
+    out.events.insert(
+        id.into(),
+        EventDef {
+            id: id.into(),
+            kind,
+            title_key: label("title", "t"),
+            desc_key: label("desc", "d"),
+            picture_key: f.text("picture").map(str::to_owned),
+            trigger: c.condition(f, "trigger"),
+            mtth: f.get("mean_time_to_happen").and_then(|x| mtth(c, x)),
+            is_triggered_only: f.yes("is_triggered_only"),
+            fire_only_once: f.yes("fire_only_once"),
+            hidden: f.yes("hidden") || f.yes("hide_window"),
+            immediate: f
+                .named("immediate")
+                .flat_map(|x| c.effects(x, &[]))
+                .collect(),
+            options: f
+                .named("option")
+                .map(|o| EventOptionDef {
+                    label_key: o.text("name").unwrap_or_default().into(),
+                    trigger: c.condition(o, "trigger"),
+                    ai_chance: c.weight(o.get("ai_chance")),
+                    effect: c.effects(o, &["name", "trigger", "ai_chance", "highlight"]),
+                })
+                .collect(),
+            after: f.named("after").flat_map(|x| c.effects(x, &[])).collect(),
+        },
+    );
+}

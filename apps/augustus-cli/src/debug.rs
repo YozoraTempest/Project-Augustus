@@ -18,6 +18,34 @@ use augustus_core::{
 use augustus_eu4::world::OpeningWorld;
 use serde_json::{Map, Value, json};
 
+pub(crate) fn report_scripts(opening: &OpeningWorld) {
+    use augustus_eu4::ScriptDiagnostic::*;
+    let catalog = opening.state().script_catalog();
+    let mut counts = BTreeMap::new();
+    for diagnostic in opening.script_diagnostics() {
+        let kind = match diagnostic {
+            File { .. } => "file",
+            UnknownStatement { .. } => "unknown",
+            InvalidValue { .. } => "invalid",
+            UnsupportedParameterizedMacro { .. } => "parameterized",
+            MacroCycleOrDepthExceeded { .. } => "macro cycle/depth",
+            DepthExceeded { .. } => "depth",
+        };
+        let count = counts.entry(kind).or_insert(0);
+        *count += 1;
+        if *count <= 2 || kind == "file" {
+            eprintln!("script: {diagnostic:?}")
+        }
+    }
+    eprintln!(
+        "scripts: {} decisions, {} events, {} modifiers, {} custom GUIs, warnings {counts:?}",
+        catalog.decisions.len(),
+        catalog.events.len(),
+        catalog.modifiers.len(),
+        catalog.custom_guis.len()
+    );
+}
+
 pub(crate) struct RunningGame {
     world: World,
     simulation: Simulation,
@@ -44,6 +72,7 @@ impl RunningGame {
     ) -> Result<Self> {
         let (opening, _) = OpeningWorld::load_requested(&stack, start_date, bookmark, None)
             .map_err(|e| Failure::new("session.open_failed", e))?;
+        report_scripts(&opening);
         if !opening
             .country_summary(&country)
             .is_some_and(|summary| summary.provinces != 0)

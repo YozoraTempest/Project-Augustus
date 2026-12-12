@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::compiler::{Compiler, Field, scope};
+use augustus_core::script::{CompareOp, Metric, TriggerExpr as T};
+use jomini::text::Operator;
+
+fn metric(f: &Field) -> Option<(Metric, i64)> {
+    use Metric::*;
+    Some(match f.key.as_str() {
+        "is_year" => (Year, 1),
+        "is_month" => (Month, 1),
+        "treasury" => (Treasury, 1000),
+        "years_of_income" => (YearsOfIncome, 1000),
+        "monthly_income" => (MonthlyIncome, 1000),
+        "manpower" => (Manpower, 1000),
+        "manpower_percentage" => (ManpowerPercentage, 1000),
+        "war_exhaustion" => (WarExhaustion, 1000),
+        "overextension_percentage" => (OverextensionPercentage, 1000),
+        "religious_unity" => (ReligiousUnity, 1000),
+        "local_autonomy" => (LocalAutonomy, 1000),
+        "unrest" => (Unrest, 1000),
+        "num_of_loans" => (NumOfLoans, 1),
+        "army_size" => (ArmySize, 1),
+        "navy_size" => (NavySize, 1),
+        "stability" => (Stability, 1),
+        "prestige" => (Prestige, 1),
+        "adm_power" => (AdmPower, 1),
+        "dip_power" => (DipPower, 1),
+        "mil_power" => (MilPower, 1),
+        "adm" => (Adm, 1),
+        "dip" => (Dip, 1),
+        "mil" => (Mil, 1),
+        "adm_tech" => (AdmTech, 1),
+        "dip_tech" => (DipTech, 1),
+        "mil_tech" => (MilTech, 1),
+        "num_of_cities" => (NumOfCities, 1),
+        "total_development" => (TotalDevelopment, 1),
+        "base_tax" => (BaseTax, 1),
+        "base_production" => (BaseProduction, 1),
+        "base_manpower" => (BaseManpower, 1),
+        "development" => (Development, 1),
+        "has_opinion" => (Opinion(scope(f.text("who")?)?), 1000),
+        _ => return None,
+    })
+}
+
+fn compare(f: &Field, m: Metric, scale: i64) -> Option<T> {
+    let op = match f.op {
+        Operator::Equal | Operator::GreaterThanEqual => CompareOp::Ge,
+        Operator::Exact => CompareOp::Eq,
+        Operator::NotEqual => CompareOp::Ne,
+        Operator::LessThan => CompareOp::Lt,
+        Operator::LessThanEqual => CompareOp::Le,
+        Operator::GreaterThan => CompareOp::Gt,
+        Operator::Exists => return None,
+    };
+    Some(T::Compare(m, op, f.number(scale)?))
+}
+
+impl Compiler<'_> {
+    pub fn condition(&mut self, f: &Field, key: &str) -> T {
+        f.get(key)
+            .map_or(T::Always(true), |b| self.conditions(b, &[], false))
+    }
+    pub fn conditions(&mut self, f: &Field, skip: &[&str], or: bool) -> T {
+        if f.non_object {
+            self.invalid(f);
+            return T::Unsupported;
+        }
+        let mut fields = f
+            .fields
+            .iter()
+            .filter(|x| !skip.contains(&x.key.as_str()))
+            .peekable();
+        let mut terms = vec![];
+        while let Some(x) = fields.next() {
+            let term = self.nested(x, |c| {
+                if x.key == "if" {
+                    let mut branches = vec![x];
+                    while let Some(next) = fields.next_if(|n| n.key == "else_if") {
+                        branches.push(next)
+                    }
+                    let fallback = fields.next_if(|n| n.key == "else");
+                    if branches.len() > usize::from(augustus_core::script::MAX_SCOPE_DEPTH) {
+                        c.invalid(x);
+                        return T::Unsupported;
+                    }
+                    let mut tail = fallback.map(|b| c.conditions(b, &[], false));
+                    // Each arm gates the remaining chain with the inverse limit.
+                    for branch in branches.into_iter().rev() {
+                        let Some(limit) = branch.get("limit") else {
+                            c.invalid(branch);
+                            return T::Unsupported;
+                        };
+                        let limit = c.conditions(limit, &[], false);
+                        let body = c.conditions(branch, &["limit"], false);
+                        let arm = T::TriggerIf {
+                            limit: Box::new(limit.clone()),
+                            body: Box::new(body),
+                        };
+                        tail = Some(match tail {
+                            None => arm,
+                            Some(rest) => T::And(vec![arm, T::Or(vec![limit, rest])]),
+                        });
+                    }
+                    return tail.unwrap_or(T::Unsupported);
+                }
+                c.trigger(x).unwrap_or_else(|| {
+                    c.invalid(x);
+                    T::Unsupported
+                })
+            });
+            terms.push(term.unwrap_or(T::Unsupported));
+        }
+        if terms.len() == 1 {
+            terms.pop().unwrap()
+        } else if or {
+            T::Or(terms)
+        } else {
+            T::And(terms)
+        }
+    }
+    fn trigger(&mut self, f: &Field) -> Option<T> {
+        let k = f.key.as_str();
+        if let Some(def) = self.macros.triggers.get(k) {
+            return Some(
+                self.expand(f, def, |c, b| c.conditions(b, &[], false))
+                    .unwrap_or(T::Unsupported),
+            );
+        }
+        if let Some((m, scale)) = metric(f) {
+            return compare(
+                if k == "has_opinion" {
+                    f.get("value")?
+                } else {
+                    f
+                },
+                m,
+                scale,
+            );
+        }
+        let v = f.value.as_deref();
+        let boolean = |t: T| match v? {
+            "yes" | "true" => Some(t),
+            "no" | "false" => Some(T::Not(Box::new(t))),
+            _ => None,
+        };
+        let term = match k {
+            "AND" | "and" | "hidden_trigger" => self.conditions(f, &[], false),
+            "custom_trigger_tooltip" => self.conditions(f, &["tooltip"], false),
+            "OR" | "or" => self.conditions(f, &[], true),
+            "NOT" | "not" => T::Not(Box::new(self.conditions(f, &[], false))),
+            "any_owned_province" => T::AnyOwnedProvince(Box::new(self.conditions(f, &[], false))),
+            "all_owned_province" => T::AllOwnedProvince(Box::new(self.conditions(f, &[], false))),
+            "always"
+            | "normal_or_historical_nations"
+            | "is_playing_custom_nation"
+            | "is_former_colonial_nation"
+            | "is_random_new_world" => {
+                let yes = match v? {
+                    "yes" | "true" => true,
+                    "no" | "false" => false,
+                    _ => return None,
+                };
+                T::Always(yes == matches!(k, "always" | "normal_or_historical_nations"))
+            }
+            "ai" => boolean(T::Ai)?,
+            "is_subject" => boolean(T::IsSubject)?,
+            "is_at_war" => boolean(T::IsAtWar)?,
+            "is_bankrupt" => boolean(T::IsBankrupt)?,
+            "is_capital" => boolean(T::IsCapital)?,
+            "is_city" => boolean(T::IsCity)?,
+            "tag" => T::Tag(v?.into()),
+            "has_country_flag" => T::HasCountryFlag(v?.into()),
+            "has_global_flag" => T::HasGlobalFlag(v?.into()),
+            "has_province_flag" => T::HasProvinceFlag(v?.into()),
+            "has_country_modifier" => T::HasCountryModifier(v?.into()),
+            "has_province_modifier" => T::HasProvinceModifier(v?.into()),
+            "has_dlc" => T::HasDlc(v?.into()),
+            "has_idea_group" => T::HasIdeaGroup(v?.into()),
+            "has_idea" => T::HasIdea(v?.into()),
+            "religion" => T::Religion(v?.into()),
+            "religion_group" => T::ReligionGroup(v?.into()),
+            "primary_culture" => T::PrimaryCulture(v?.into()),
+            "culture_group" => T::CultureGroup(v?.into()),
+            "accepted_culture" => T::AcceptedCulture(v?.into()),
+            "culture" => T::Culture(v?.into()),
+            "trade_goods" => T::TradeGoods(v?.into()),
+            "has_building" => T::HasBuilding(v?.into()),
+            "exists" if matches!(v, Some("yes" | "no")) => {
+                boolean(T::AnyOwnedProvince(Box::new(T::Always(true))))?
+            }
+            "exists" => T::Exists(scope(v?)?),
+            "war_with" => T::WarWith(scope(v?)?),
+            "owns" => T::Owns(scope(v?)?),
+            "owns_core_province" => T::OwnsCoreProvince(scope(v?)?),
+            "controls" => T::Controls(scope(v?)?),
+            "capital" => T::Capital(scope(v?)?),
+            "alliance_with" => T::AllianceWith(scope(v?)?),
+            "truce_with" => T::TruceWith(scope(v?)?),
+            "is_neighbor_of" => T::IsNeighborOf(scope(v?)?),
+            "owned_by" => T::OwnedBy(scope(v?)?),
+            "controlled_by" => T::ControlledBy(scope(v?)?),
+            "is_core" => T::IsCore(scope(v?)?),
+            "is_claim" => T::IsClaim(scope(v?)?),
+            "province_id" => T::ProvinceId(v?.parse().ok()?),
+            _ if v.is_none() && scope(k).is_some() => {
+                T::Scope(scope(k)?, Box::new(self.conditions(f, &[], false)))
+            }
+            _ => {
+                self.unknown(f);
+                return Some(T::Unsupported);
+            }
+        };
+        match f.op {
+            Operator::Equal | Operator::Exact => Some(term),
+            Operator::NotEqual => Some(T::Not(Box::new(term))),
+            _ => None,
+        }
+    }
+}

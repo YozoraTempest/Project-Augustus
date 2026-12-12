@@ -5,6 +5,9 @@
 use std::path::PathBuf;
 
 use augustus_eu4::interface::{
+    GuiDocument, UiNode, apply_overlay_patches, lower_gui_document, ui_node_json,
+};
+use augustus_eu4::interface::{
     InterfaceSource, document_json, inspect_gfx, inspect_gui, inspect_window, window_json,
 };
 use clap::Subcommand;
@@ -80,6 +83,9 @@ fn inspect(
         return Ok(());
     }
     let document = source.load_gui(&file)?;
+    if inspect_overlays(&source, &document, &file, None, json)? {
+        return Ok(());
+    }
     let sprites = source.load_gfx_catalog()?;
     let localisation = source.load_localisation()?;
     if json {
@@ -100,6 +106,9 @@ fn window(
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let document = source.load_gui(&file)?;
+    if inspect_overlays(&source, &document, &file, Some(name), json)? {
+        return Ok(());
+    }
     let localisation = source.load_localisation()?;
     if json {
         let Some(json) = window_json(&document, name) else {
@@ -114,6 +123,78 @@ fn window(
     }
     println!("{}", inspect_window(&document, name, Some(&localisation))?);
     Ok(())
+}
+
+fn inspect_overlays(
+    source: &InterfaceSource,
+    document: &GuiDocument,
+    file: &std::path::Path,
+    name: Option<&str>,
+    json: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    fn find<'a>(nodes: &'a [UiNode], name: &str) -> Option<&'a UiNode> {
+        nodes.iter().find_map(|node| {
+            if node.name.as_deref() == Some(name) {
+                Some(node)
+            } else {
+                find(&node.children, name)
+            }
+        })
+    }
+    fn print_tree(node: &UiNode, depth: usize) {
+        println!(
+            "{}{:?} {} visible={} sprite={:?} actions={:?} bindings={:?}",
+            "  ".repeat(depth),
+            node.kind,
+            node.name.as_deref().unwrap_or_default(),
+            node.layout.visible,
+            node.style.sprite,
+            node.actions,
+            node.bindings
+        );
+        for child in &node.children {
+            print_tree(child, depth + 1)
+        }
+    }
+    let (patches, mut warnings) = source.overlay_patches();
+    let layer = source.content_stack().resolve(file)?.layer_id;
+    let mut ir = lower_gui_document(document, &file.to_string_lossy(), &layer);
+    warnings.extend(apply_overlay_patches(&mut ir, &patches));
+    for w in &warnings {
+        eprintln!("overlay: {w}")
+    }
+    // Keep legacy reports (including localisation and sprite diagnostics) for unpatched documents.
+    fn has_actions(node: &UiNode) -> bool {
+        !node.actions.is_empty() || node.children.iter().any(has_actions)
+    }
+    if !patches.iter().any(|p| p.target_document == ir.id)
+        && warnings.is_empty()
+        && !ir.roots.iter().any(has_actions)
+    {
+        return Ok(false);
+    }
+    let roots = if let Some(name) = name {
+        std::slice::from_ref(
+            find(&ir.roots, name)
+                .ok_or_else(|| format!("{}: window '{name}' was not found", ir.id))?,
+        )
+    } else {
+        &ir.roots
+    };
+    if json {
+        let mut out = if name.is_some() {
+            ui_node_json(&roots[0])
+        } else {
+            serde_json::json!({"source":ir.id,"roots":roots.iter().map(ui_node_json).collect::<Vec<_>>()})
+        };
+        out["overlay_warnings"] = serde_json::json!(warnings);
+        println!("{out}");
+    } else {
+        for node in roots {
+            print_tree(node, 0)
+        }
+    }
+    Ok(true)
 }
 
 fn is_gfx(path: &std::path::Path) -> bool {

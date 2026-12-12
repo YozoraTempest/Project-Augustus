@@ -31,6 +31,27 @@ impl From<VfsError> for Error {
 #[derive(Debug, Clone)]
 pub struct ContentStack(EngineContentStack);
 
+/// VFS resolves file replacements. Apply remaining definitions from low to
+/// high priority, preserving the VFS path order within each layer.
+pub(crate) fn ordered_files(
+    stack: &ContentStack,
+    dir: &str,
+    extension: &str,
+    recursive: bool,
+) -> Vec<Result<ContentFile, Error>> {
+    let paths = match stack.list_files(dir, extension, recursive) {
+        Ok(p) => p,
+        Err(e) => return vec![Err(e)],
+    };
+    let mut files: Vec<_> = paths.into_iter().map(|p| stack.read(p)).collect();
+    files.sort_by_cached_key(|file| {
+        file.as_ref()
+            .ok()
+            .and_then(|f| stack.layers().iter().position(|l| l.id == f.layer_id))
+    });
+    files
+}
+
 impl Deref for ContentStack {
     type Target = EngineContentStack;
 

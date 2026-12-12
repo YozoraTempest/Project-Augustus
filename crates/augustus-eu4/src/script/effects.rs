@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::compiler::{Compiler, Field, scope};
+use augustus_core::{
+    Money,
+    script::{EffectStmt as E, ScopeKind, WeightSpec},
+};
+
+impl Compiler<'_> {
+    pub fn effects(&mut self, f: &Field, skip: &[&str]) -> Vec<E> {
+        let mut result = vec![];
+        let mut fields = f
+            .fields
+            .iter()
+            .filter(|x| !skip.contains(&x.key.as_str()))
+            .peekable();
+        while let Some(x) = fields.next() {
+            let effects = self.nested(x, |c| {
+                if x.op != jomini::text::Operator::Equal {
+                    c.invalid(x);
+                    return vec![E::Unsupported];
+                }
+                if x.key == "if" {
+                    let mut branches = vec![(c.limit(x), c.effects(x, &["limit"]))];
+                    while let Some(other) = fields.next_if(|y| y.key == "else_if") {
+                        branches.push((c.limit(other), c.effects(other, &["limit"])));
+                    }
+                    let otherwise = fields
+                        .next_if(|y| y.key == "else")
+                        .map_or_else(Vec::new, |y| c.effects(y, &[]));
+                    return vec![E::If {
+                        branches,
+                        otherwise,
+                    }];
+                }
+                if let Some(def) = c.macros.effects.get(&x.key) {
+                    return c
+                        .expand(x, def, |c, b| c.effects(b, &[]))
+                        .unwrap_or_else(|| vec![E::Unsupported]);
+                }
+                match x.key.as_str() {
+                    "hidden_effect" | "custom_tooltip" | "effect" => c.effects(x, &["tooltip"]),
+                    _ => vec![c.effect(x).unwrap_or_else(|| {
+                        c.invalid(x);
+                        E::Unsupported
+                    })],
+                }
+            });
+            result.extend(effects.unwrap_or_else(|| vec![E::Unsupported]));
+        }
+        result
+    }
+    fn limit(&mut self, f: &Field) -> augustus_core::script::TriggerExpr {
+        if f.get("limit").is_none() {
+            self.invalid(f);
+            return augustus_core::script::TriggerExpr::Unsupported;
+        }
+        self.condition(f, "limit")
+    }
+    fn effect(&mut self, f: &Field) -> Option<E> {
+        let k = f.key.as_str();
+        let v = f.value.as_deref();
+        let days = |key| f.get(key).map_or(Some(0), |x| x.number(1));
+        Some(match k {
+            "every_owned_province" => E::EveryOwnedProvince {
+                limit: self.condition(f, "limit"),
+                body: self.effects(f, &["limit"]),
+            },
+            "random_owned_province" => E::RandomOwnedProvince {
+                limit: self.condition(f, "limit"),
+                body: self.effects(f, &["limit"]),
+            },
+            "random" => E::Random {
+                chance_milli: f.get("chance")?.number(10)?,
+                body: self.effects(f, &["chance"]),
+            },
+            "random_list" => E::RandomList(
+                f.fields
+                    .iter()
+                    .filter_map(|x| {
+                        let Some(base_milli) = x
+                            .key
+                            .parse::<Money>()
+                            .ok()
+                            .and_then(|n| n.checked_mul(1000.into()))
+                            .and_then(|n| u64::try_from(n.round()).ok())
+                        else {
+                            self.invalid(x);
+                            return None;
+                        };
+                        Some((
+                            WeightSpec {
+                                base_milli,
+                                modifiers: self.factors(x),
+                            },
+                            self.effects(x, &["modifier"]),
+                        ))
+                    })
+                    .collect(),
+            ),
+            "set_country_flag" => E::SetCountryFlag(v?.into()),
+            "clr_country_flag" => E::ClrCountryFlag(v?.into()),
+            "set_global_flag" => E::SetGlobalFlag(v?.into()),
+            "clr_global_flag" => E::ClrGlobalFlag(v?.into()),
+            "set_province_flag" => E::SetProvinceFlag(v?.into()),
+            "clr_province_flag" => E::ClrProvinceFlag(v?.into()),
+            "change_religion" => E::ChangeReligion(v?.into()),
+            "change_primary_culture" => E::ChangePrimaryCulture(v?.into()),
+            "add_accepted_culture" => E::AddAcceptedCulture(v?.into()),
+            "change_culture" => E::ChangeCulture(v?.into()),
+            "add_building" => E::AddBuilding(v?.into()),
+            "remove_building" => E::RemoveBuilding(v?.into()),
+            "add_treasury" => E::AddTreasury(f.number(1000)?),
+            "add_years_of_income" => E::AddYearsOfIncome(f.number(1000)?),
+            "add_war_exhaustion" => E::AddWarExhaustion(f.number(1000)?),
+            "add_manpower" => E::AddManpower(f.number(1000)?),
+            "add_yearly_manpower" => E::AddYearlyManpower(f.number(1000)?),
+            "add_local_autonomy" => E::AddLocalAutonomy(f.number(1000)?),
+            "add_adm_power" => E::AddAdmPower(f.number(1)?),
+            "add_dip_power" => E::AddDipPower(f.number(1)?),
+            "add_mil_power" => E::AddMilPower(f.number(1)?),
+            "add_stability" => E::AddStability(f.number(1)?),
+            "add_prestige" => E::AddPrestige(f.number(1)?),
+            "add_base_tax" => E::AddBaseTax(f.number(1)?),
+            "add_base_production" => E::AddBaseProduction(f.number(1)?),
+            "add_base_manpower" => E::AddBaseManpower(f.number(1)?),
+            "add_claim" => E::AddClaim(scope(v?)?),
+            "add_permanent_claim" => E::AddPermanentClaim(scope(v?)?),
+            "add_core" => E::AddCore(scope(v?)?),
+            "remove_core" => E::RemoveCore(scope(v?)?),
+            "cede_province" => E::CedeProvince(scope(v?)?),
+            "add_opinion" => E::AddOpinion {
+                who: scope(f.text("who")?)?,
+                value_milli: f.get("value")?.number(1000)?,
+                yearly_decay_milli: f.get("yearly_decay").map_or(Some(0), |x| x.number(1000))?,
+            },
+            "add_country_modifier"
+            | "add_province_modifier"
+            | "add_permanent_province_modifier" => E::AddModifier {
+                id: f.text("name").or(v)?.into(),
+                duration: match f.get("duration") {
+                    None => None,
+                    Some(x)
+                        if x.value.as_deref() == Some("-1")
+                            || k == "add_permanent_province_modifier" =>
+                    {
+                        None
+                    }
+                    Some(x) => Some(x.number(1)?),
+                },
+                hidden: f.yes("hidden"),
+            },
+            "remove_country_modifier" | "remove_province_modifier" => E::RemoveModifier(v?.into()),
+            "country_event" | "province_event" => E::ScheduleEvent {
+                kind: if k == "country_event" {
+                    ScopeKind::Country
+                } else {
+                    ScopeKind::Province
+                },
+                id: f.text("id").or(v)?.into(),
+                days: days("days")?,
+                random: days("random")?,
+            },
+            _ if v.is_none() && scope(k).is_some() => E::Scope(scope(k)?, self.effects(f, &[])),
+            _ => {
+                self.unknown(f);
+                E::Unsupported
+            }
+        })
+    }
+}

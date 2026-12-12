@@ -14,8 +14,8 @@ use crate::{
     script,
 };
 use augustus_core::{
-    Country, Idea, IdeaEffect, IdeaGroup as PurchasableGroup, IdeaRules, ModifierKey,
-    MonarchPowerKind, NationalIdeaRules,
+    Country, Idea, IdeaEffect, IdeaGroup as PurchasableGroup, IdeaRules, MonarchPowerKind,
+    NationalIdeaRules,
 };
 
 use super::economy::{IncomeRates, income_rates};
@@ -311,14 +311,11 @@ impl NationalIdea {
 
 impl IdeaModifier {
     pub(super) fn supported(&self) -> Option<IdeaEffect> {
-        let key = match self.key.as_str() {
-            "global_tax_modifier" => ModifierKey::GlobalTaxModifier,
-            "production_efficiency" => ModifierKey::ProductionEfficiency,
-            "trade_efficiency" => ModifierKey::TradeEfficiency,
-            "vassal_income" => ModifierKey::VassalIncome,
-            "land_morale" => ModifierKey::LandMoraleModifier,
-            "core_creation" => ModifierKey::CoreCreationCost,
-            _ => return None,
+        use augustus_core::ModifierKey::*;
+        let key @ (GlobalTaxModifier | ProductionEfficiency | TradeEfficiency | VassalIncome
+        | LandMoraleModifier | CoreCreationCost) = script::parse_modifier_key(&self.key)?
+        else {
+            return None;
         };
         let ModifierAmount::Number(value) = self.amount else {
             return None;
