@@ -133,6 +133,7 @@ dependencies = [
  "image",
  "jomini",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

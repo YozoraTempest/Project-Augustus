@@ -260,6 +260,7 @@ pub struct ColonyHistory {
 
 #[derive(Debug, Clone)]
 pub struct OpeningWorld {
+    script_diagnostics: Vec<crate::ScriptDiagnostic>,
     province_projects: BTreeMap<u32, Vec<(String, u32)>>,
     colony_histories: BTreeMap<u32, ColonyHistory>,
     province_chronicles: BTreeMap<u32, Vec<province_chronicle::Record>>,
@@ -300,6 +301,10 @@ impl OpeningWorld {
         Self::load_requested(stack, None, None, None).map(|(world, _)| world)
     }
 
+    pub fn script_diagnostics(&self) -> &[crate::ScriptDiagnostic] {
+        &self.script_diagnostics
+    }
+
     /// 从指定目录读取该历史日期的世界。
     pub fn load_at(game_dir: impl AsRef<Path>, date: &str) -> Result<Self, Error> {
         Self::load_with_terrain(
@@ -328,6 +333,17 @@ impl OpeningWorld {
         date: Option<&str>,
         bookmark: Option<&str>,
         cache_dir: Option<&Path>,
+    ) -> Result<(Self, TerrainLayers), Error> {
+        Self::load_requested_with_scripts(stack, date, bookmark, cache_dir, true)
+    }
+
+    /// 关闭脚本时仍使用相同的书签、日期边界和历史回放。
+    pub fn load_requested_with_scripts(
+        stack: &ContentStack,
+        date: Option<&str>,
+        bookmark: Option<&str>,
+        cache_dir: Option<&Path>,
+        scripts: bool,
     ) -> Result<(Self, TerrainLayers), Error> {
         let content = ContentRoot::from_stack(stack);
         let defines = std::sync::Arc::new(crate::Defines::load(stack)?);
@@ -428,6 +444,7 @@ impl OpeningWorld {
             date,
             Some(&parsed),
             Some(units),
+            scripts,
         )?;
         Ok((world, layers))
     }
@@ -450,7 +467,7 @@ impl OpeningWorld {
         geography: std::sync::Arc<ScenarioGeography>,
         date: &str,
     ) -> Result<Self, Error> {
-        Self::assemble(stack, geography, date, None, None)
+        Self::assemble(stack, geography, date, None, None, true)
     }
 
     fn assemble(
@@ -459,6 +476,7 @@ impl OpeningWorld {
         date: &str,
         prepared: Option<&[history::ParsedProvince<'_>]>,
         units: Option<Result<countries::HistoricalUnits, Error>>,
+        scripts: bool,
     ) -> Result<Self, Error> {
         let at = Date::parse(date).map_err(|_| Error::invalid("opening date", date))?;
         let opening_date = GameDate::new(at.year(), at.month(), at.day())
@@ -667,7 +685,16 @@ impl OpeningWorld {
         // 交战状态决定各国开局陆军比例。
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();
+        let (catalog, script_diagnostics) = if scripts {
+            crate::compile_script_catalog(stack)
+        } else {
+            Default::default()
+        };
+        state = state
+            .with_script_catalog(catalog)
+            .with_initial_country_flags(country_history.flags);
         Ok(Self {
+            script_diagnostics,
             province_projects: monument_garrisons.sites,
             colony_histories: histories.colonies,
             province_chronicles: histories.chronicles,

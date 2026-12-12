@@ -11,6 +11,8 @@ mod gui;
 mod localisation;
 mod messages;
 mod model;
+pub mod overlay_patches;
+pub use overlay_patches::load_overlay_patches;
 mod report;
 pub mod rich_text;
 mod value;
@@ -28,6 +30,7 @@ pub use localisation::{
 };
 pub use messages::{MessageType, parse_message_types_bytes};
 pub use model::{ContentSource, GfxCatalog, GuiDocument, GuiNode, GuiNodeKind, SpriteDefinition};
+pub use report::ui_node_json;
 pub use report::{UnboundSlot, unbound_slots};
 pub use report::{document_json, inspect_gfx, inspect_gui, inspect_window, window_json};
 pub use rich_text::{RichSegment, compile_eu4_rich_text, escape_bbcode_plain, segments_to_bbcode};

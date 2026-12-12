@@ -23,6 +23,16 @@ struct Cli {
     command: Option<Commands>,
 }
 
+#[derive(clap::Args)]
+struct OpeningArgs {
+    #[arg(long, conflicts_with = "bookmark", value_name = "YYYY.M.D")]
+    start_date: Option<String>,
+    #[arg(long, value_name = "ID_OR_NAME")]
+    bookmark: Option<String>,
+    #[arg(long, help = "跳过 EU4 脚本目录加载")]
+    no_scripts: bool,
+}
+
 #[derive(Subcommand)]
 enum Commands {
     /// 运行给 AI 调用的调试服务。标准输入输出是 MCP，不是给人敲的命令。
@@ -59,10 +69,8 @@ enum Commands {
             help = "从此存档继续模拟，玩家须与 --player 一致"
         )]
         load_save: Option<PathBuf>,
-        #[arg(long, conflicts_with = "bookmark", value_name = "YYYY.M.D")]
-        start_date: Option<String>,
-        #[arg(long, value_name = "ID_OR_NAME")]
-        bookmark: Option<String>,
+        #[command(flatten)]
+        opening: OpeningArgs,
         #[arg(long, requires = "load_save", help = "允许读取带有调试污染标记的存档")]
         allow_debug_save: bool,
     },
@@ -98,20 +106,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             player,
             save_at_year,
             load_save,
-            start_date,
-            bookmark,
+            opening,
             allow_debug_save,
         }) => {
             let source = load_save
                 .as_deref()
                 .map(|path| read_headless_save(path, allow_debug_save))
                 .transpose()?;
-            let date = start_date.or_else(|| {
-                source
-                    .as_ref()
-                    .filter(|_| bookmark.is_none())
-                    .map(|save| save.opening_date.to_string())
-            });
             run_headless_sim(
                 game_dir,
                 content,
@@ -119,7 +120,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 &player,
                 save_at_year,
                 source,
-                (date.as_deref(), bookmark.as_deref()),
+                opening,
             )?;
         }
         Some(Commands::Map {
@@ -156,17 +157,24 @@ fn run_headless_sim(
     player: &str,
     save_at_year: u32,
     source: Option<augustus_core::SaveEnvelope>,
-    selection: (Option<&str>, Option<&str>),
+    selection: OpeningArgs,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if save_at_year >= years {
         return Err("--save-at-year 必须小于 --years".into());
     }
     let started = std::time::Instant::now();
-    let (opening, _) = OpeningWorld::load_requested(
+    let date = selection.start_date.or_else(|| {
+        source
+            .as_ref()
+            .filter(|_| selection.bookmark.is_none())
+            .map(|save| save.opening_date.to_string())
+    });
+    let (opening, _) = OpeningWorld::load_requested_with_scripts(
         &content.build_stack(&game_dir)?,
-        selection.0,
-        selection.1,
+        date.as_deref(),
+        selection.bookmark.as_deref(),
         None,
+        !selection.no_scripts,
     )?;
     if source
         .as_ref()
@@ -174,6 +182,7 @@ fn run_headless_sim(
     {
         return Err("指定开局日期与存档不符".into());
     }
+    debug::report_scripts(&opening);
     let source = source
         .map(|save| HeadlessStart::restore(save, opening.state()))
         .transpose()?;
