@@ -23,11 +23,7 @@ impl SessionRead<'_> {
         let args = Args::new(values, "legal.invalid_argument");
         let mut actions = Vec::new();
         if scope == "country" {
-            let ev = crate::script::Evaluator {
-                world,
-                date,
-                humans: Some(self.player.as_slice()),
-            };
+            let ev = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
             for d in world
                 .script_catalog()
                 .decisions

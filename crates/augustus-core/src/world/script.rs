@@ -14,6 +14,7 @@ use std::{
 impl World {
     pub fn with_script_catalog(mut self, catalog: impl Into<Arc<ScriptCatalog>>) -> Self {
         self.script_catalog = catalog.into();
+        self.script_index = Arc::new(ScriptIndex::new(&self.script_catalog));
         self
     }
 

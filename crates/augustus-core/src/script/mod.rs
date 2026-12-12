@@ -8,6 +8,9 @@
 pub mod ast;
 pub mod eval;
 pub mod exec;
+mod income;
+mod index;
+pub(crate) use index::ScriptIndex;
 pub mod state;
 pub use ast::*;
 pub use eval::*;

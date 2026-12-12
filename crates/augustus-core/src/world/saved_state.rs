@@ -387,6 +387,7 @@ impl World {
             (*self.monument_garrison_permille).clone(),
         )?;
         restored.script_catalog = self.script_catalog.clone();
+        restored.script_index = self.script_index.clone();
         restored.restore_script_state(script, date)?;
         for (id, men) in garrisons {
             let cap = restored.province_garrison_cap(id);
