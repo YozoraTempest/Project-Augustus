@@ -20,7 +20,17 @@ pub struct PlaysetModRef {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
+pub enum PlaysetSource {
+    Sqlite,
+    DlcLoad,
+    #[default]
+    None,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct ImportedPlayset {
+    pub source: PlaysetSource,
+    pub error: String,
     pub enabled_mods: Vec<String>,
     pub missing_ids: Vec<String>,
 }
@@ -160,20 +170,40 @@ pub fn import_paradox_playset(
     catalog: &ModCatalog,
 ) -> ImportedPlayset {
     let profile = profile_dir.unwrap_or(game_dir);
-    let refs = read_active_playset_mods(&profile.join("launcher-v2.sqlite")).unwrap_or_else(|_| {
-        fs::read(profile.join("dlc_load.json"))
-            .ok()
-            .and_then(|b| DlcSelection::parse(&b).ok())
-            .unwrap_or_default()
-            .enabled_mods
-            .into_iter()
-            .map(|id| PlaysetModRef {
-                game_registry_id: Some(id),
-                ..Default::default()
-            })
-            .collect()
-    });
     let mut result = ImportedPlayset::default();
+    let sqlite = profile.join("launcher-v2.sqlite");
+    let refs = match read_active_playset_mods(&sqlite) {
+        Ok(refs) => {
+            result.source = PlaysetSource::Sqlite;
+            refs
+        }
+        Err(sql_error) => {
+            let path = profile.join("dlc_load.json");
+            let selection = fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| DlcSelection::parse(&bytes).map_err(|e| e.to_string()));
+            match selection {
+                Ok(selection) => {
+                    result.source = PlaysetSource::DlcLoad;
+                    selection
+                        .enabled_mods
+                        .into_iter()
+                        .map(|id| PlaysetModRef {
+                            game_registry_id: Some(id),
+                            ..Default::default()
+                        })
+                        .collect()
+                }
+                Err(error) => {
+                    result.error = format!("{}: {error}", path.display());
+                    if sqlite.exists() {
+                        result.error = format!("{sql_error}. {}", result.error);
+                    }
+                    return result;
+                }
+            }
+        }
+    };
     for item in refs {
         if let Some(m) = item.find(catalog, profile, game_dir) {
             if !result.enabled_mods.contains(&m.id) {

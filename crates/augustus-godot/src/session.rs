@@ -38,7 +38,7 @@ use serde_json::{Map, Value, json};
 use crate::debug_ipc::DebugIpcServer;
 use crate::error_text::{BridgeCommandError, CommandSubject, player_command, project};
 use crate::map_renderer::political_map::{PALETTE_STRIDE, PALETTE_WIDTH, PoliticalPalette};
-use crate::tooltip;
+use crate::{mod_stack, tooltip};
 use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
 mod land_combat;
@@ -507,7 +507,7 @@ impl AugustusSession {
         if self.opening.is_some() || self.scenario.is_some() {
             return project_message("session.opening_busy");
         }
-        let view = self.view_for_opening(game_dir.to_string());
+        let view = self.view_for_opening(game_dir.to_string(), &[]);
         let prepared = match PreparedOpening::read(view, &map_cache_dir(), || {}) {
             Ok(prepared) => prepared,
             Err(error) => return error.to_string().as_str().into(),
@@ -518,7 +518,36 @@ impl AugustusSession {
     /// 在工作线程读取指定 EU4 目录并准备地图像素，返回空串或启动错误。
     #[func]
     fn begin_opening(&mut self, game_dir: GString) -> GString {
-        self.begin_opening_with_stack(game_dir.to_string(), None)
+        self.begin_opening_with_mods(game_dir, PackedStringArray::new())
+    }
+
+    #[func]
+    fn begin_opening_with_mods(&mut self, game_dir: GString, mods: PackedStringArray) -> GString {
+        if self.opening.is_some() || self.scenario.is_some() {
+            return project_message("session.opening_busy");
+        }
+        let view = self.view_for_opening(game_dir.to_string(), &mod_stack::normalize(&mods));
+        self.prepare_opening(view)
+    }
+
+    fn active_mods(&self) -> &[String] {
+        self.content_view
+            .as_ref()
+            .map_or(&[], |view| &view.active_mods)
+    }
+
+    #[func]
+    fn get_active_mods(&self) -> PackedStringArray {
+        mod_stack::packed(self.active_mods())
+    }
+
+    #[func]
+    fn get_content_warnings(&self) -> PackedStringArray {
+        self.content_view
+            .as_ref()
+            .map_or_else(PackedStringArray::new, |view| {
+                mod_stack::packed(&view.warnings)
+            })
     }
 
     /// 移交本次开局或读档的地表高度与树种 Image；地表构建完即可释放 CPU 图像。
@@ -775,6 +804,7 @@ impl AugustusSession {
             self.debug_tainted,
             self.manual_opening_date,
             self.opening_bookmark.clone(),
+            self.active_mods().to_vec(),
         );
         match save.write(Path::new(&path.to_string()), compress) {
             Ok(()) => GString::new(),
@@ -3957,7 +3987,8 @@ impl AugustusSession {
         let directory = self.game_directory.clone();
         let manual_date = self.manual_opening_date;
         let bookmark = self.opening_bookmark.clone();
-        move |state| state.save(&path, compress, directory, manual_date, bookmark)
+        let mods = self.active_mods().to_vec();
+        move |state| state.save(&path, compress, directory, manual_date, bookmark, mods)
     }
 
     fn apply_runtime(&mut self, batch: runtime::Published) {
@@ -4331,7 +4362,18 @@ impl AugustusSession {
             return Err(project("session.opening_busy", &[]));
         }
         let save = crate::save::SaveFile::read(path)?;
-        let view = self.view_for_opening(save.game_directory.clone());
+        let requested = self
+            .content_view
+            .as_ref()
+            .map_or(&[][..], |view| view.requested_mods.as_slice());
+        let view = self.view_for_opening(save.game_directory.clone(), requested);
+        if save.active_mods != view.active_mods {
+            godot_warn!(
+                "Save mods {:?} differ from current mods {:?}. Keeping the session mod selection.",
+                save.active_mods,
+                view.active_mods
+            );
+        }
         let (mut world, layers) = OpeningWorld::load_with_terrain(
             &view.stack,
             &save.opening_date.to_string(),
@@ -4385,21 +4427,6 @@ impl AugustusSession {
         Ok(())
     }
 
-    pub(crate) fn begin_opening_with_stack(
-        &mut self,
-        directory: String,
-        stack: Option<Arc<ContentStack>>,
-    ) -> GString {
-        if self.opening.is_some() || self.scenario.is_some() {
-            return project_message("session.opening_busy");
-        }
-        let view = match stack {
-            Some(stack) => ContentView::new(directory, stack),
-            None => self.view_for_opening(directory),
-        };
-        self.prepare_opening(view)
-    }
-
     fn prepare_opening(&mut self, view: ContentView) -> GString {
         let candidate = view.clone();
         self.preparing_map.store(false, Ordering::Relaxed);
@@ -4424,12 +4451,12 @@ impl AugustusSession {
         }
     }
 
-    fn view_for_opening(&self, directory: String) -> ContentView {
+    fn view_for_opening(&self, directory: String, requested_mods: &[String]) -> ContentView {
         self.content_view
             .as_ref()
-            .filter(|view| view.directory == directory)
+            .filter(|view| view.directory == directory && view.requested_mods == requested_mods)
             .cloned()
-            .unwrap_or_else(|| ContentView::open(directory))
+            .unwrap_or_else(|| ContentView::open_with_mods(directory, requested_mods.to_vec()))
     }
 
     pub(crate) fn view_defines(&self, id: i64) -> Option<std::sync::Arc<augustus_eu4::Defines>> {
@@ -5480,6 +5507,9 @@ struct Scenario {
 
 #[derive(Clone)]
 pub(crate) struct ContentView {
+    requested_mods: Vec<String>,
+    active_mods: Vec<String>,
+    warnings: Vec<String>,
     pub(crate) directory: String,
     pub(crate) stack: Arc<ContentStack>,
     pub(crate) id: i64,
@@ -5487,6 +5517,13 @@ pub(crate) struct ContentView {
 
 impl ContentView {
     pub(crate) fn open(directory: String) -> Self {
+        Self::open_with_mods(directory, Vec::new())
+    }
+
+    fn open_with_mods(directory: String, requested_mods: Vec<String>) -> Self {
+        use augustus_eu4::assets::mods::{build_mod_layers, discover_mods};
+        let mut warnings = Vec::new();
+        let mut active_mods = Vec::new();
         let base = ContentStack::single_base(&directory);
         let mut layers = base.layers().to_vec();
         match crate::soldier_dlc::active_archives(&base) {
@@ -5499,22 +5536,37 @@ impl ContentView {
                             source: MountSource::Zip(Arc::new(zip)),
                             replace_paths: Vec::new(),
                         }),
-                        Err(error) => {
-                            godot_warn!("Skipping DLC {}: {error}", dlc.archive_path.display())
-                        }
+                        Err(error) => warnings.push(format!(
+                            "Skipping DLC {}: {error}",
+                            dlc.archive_path.display()
+                        )),
                     }
                 }
             }
-            Err(error) => godot_warn!("Could not load DLC configuration: {error}"),
+            Err(error) => warnings.push(format!("Could not load DLC configuration: {error}")),
         }
-        Self::new(directory, Arc::new(ContentStack::from_layers(layers)))
-    }
+        if !requested_mods.is_empty() {
+            let profile = crate::soldier_dlc::profile_dir(&base);
+            let catalog = discover_mods(Path::new(&directory), profile.as_deref());
+            let (resolved, mut issues) = mod_stack::resolve(catalog, &requested_mods);
+            for layer in build_mod_layers(&resolved, &mut issues) {
+                active_mods.push(layer.id.trim_start_matches("mod:").to_owned());
+                layers.push(layer);
+            }
+            warnings.extend(issues.iter().map(mod_stack::warning_text));
+        }
+        for warning in &warnings {
+            godot_warn!("{warning}");
+        }
+        let stack = Arc::new(ContentStack::from_layers(layers));
 
-    fn new(directory: String, stack: Arc<ContentStack>) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
         Self {
             stack,
             directory,
+            requested_mods,
+            active_mods,
+            warnings,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         }
     }

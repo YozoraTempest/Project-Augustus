@@ -36,6 +36,8 @@ struct SaveListing {
     content_root: String,
     opening_date: GameDate,
     game: ListingGame,
+    #[serde(default)]
+    active_mods: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +63,8 @@ struct OpeningSelection {
     manual_opening_date: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     opening_bookmark: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    active_mods: Vec<String>,
 }
 
 pub(crate) struct SaveFile {
@@ -70,6 +74,7 @@ pub(crate) struct SaveFile {
     pub debug_tainted: bool,
     pub manual_opening_date: bool,
     pub opening_bookmark: String,
+    pub active_mods: Vec<String>,
 }
 
 impl SaveFile {
@@ -80,6 +85,7 @@ impl SaveFile {
         debug_tainted: bool,
         manual_opening_date: bool,
         opening_bookmark: String,
+        active_mods: Vec<String>,
     ) -> Self {
         Self {
             game_directory,
@@ -88,6 +94,7 @@ impl SaveFile {
             debug_tainted,
             manual_opening_date,
             opening_bookmark,
+            active_mods,
         }
     }
 
@@ -106,6 +113,7 @@ impl SaveFile {
             debug_tainted: envelope.debug_tainted,
             manual_opening_date: selection.manual_opening_date,
             opening_bookmark: selection.opening_bookmark,
+            active_mods: selection.active_mods,
         })
     }
 
@@ -131,6 +139,7 @@ impl SaveFile {
             selection: OpeningSelection {
                 manual_opening_date: self.manual_opening_date,
                 opening_bookmark: self.opening_bookmark.clone(),
+                active_mods: self.active_mods.clone(),
             },
         })
         .map_err(|error| save_error(&SaveCodecError::Encode(error)))?;
@@ -158,6 +167,7 @@ impl SaveFile {
         });
         match listing {
             Ok(entry) => {
+                result.set("active_mods", &crate::mod_stack::packed(&entry.active_mods));
                 result.set("country", entry.game.player_country.as_str());
                 result.set("date", entry.game.clock.date.to_string().as_str());
                 result.set("directory", entry.content_root.as_str());

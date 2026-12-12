@@ -17,7 +17,12 @@ use crate::{
     session::{AugustusSession, ContentView},
 };
 
-use augustus_eu4::content::AssetOrigin;
+use crate::mod_stack::{self, packed, warning_text};
+use augustus_eu4::assets::{
+    mods::{self, ModCatalog, ModSource, ModWarning},
+    playset::{self, PlaysetSource},
+};
+use augustus_eu4::content::{AssetOrigin, ContentStack};
 use augustus_eu4::interface::{
     GfxCatalog, GuiDocument, InterfaceColors, InterfaceSource, LocalisationCatalog, MessageType,
     RichSegment, SpriteSize, compile_eu4_rich_text, document_json,
@@ -52,8 +57,107 @@ pub struct AugustusAssetBridge {
     session: Option<Gd<AugustusSession>>,
 }
 
+fn mod_catalog(game: &Path) -> (ModCatalog, Option<PathBuf>) {
+    let profile = crate::soldier_dlc::profile_dir(&ContentStack::single_base(game));
+    (mods::discover_mods(game, profile.as_deref()), profile)
+}
+
+fn mod_warnings<'a>(warnings: impl Iterator<Item = &'a ModWarning>) -> PackedStringArray {
+    warnings
+        .map(|warning| GString::from(&warning_text(warning)))
+        .collect()
+}
+
 #[godot_api]
 impl AugustusAssetBridge {
+    #[func]
+    fn discover_mods(&self, game_dir: GString) -> VarDictionary {
+        let (catalog, profile) = mod_catalog(Path::new(&game_dir.to_string()));
+        let mut entries = Array::<VarDictionary>::new();
+        for item in &catalog.entries {
+            let (kind, path) = match &item.source {
+                Some(ModSource::Directory(path)) => ("directory", path.to_string_lossy()),
+                Some(ModSource::Archive(path)) => ("zip", path.to_string_lossy()),
+                None => (
+                    "missing",
+                    item.path
+                        .as_deref()
+                        .or(item.archive.as_deref())
+                        .unwrap_or_default()
+                        .into(),
+                ),
+            };
+            let warnings = mod_warnings(catalog.warnings.iter().filter(|w| match w {
+                ModWarning::BrokenDescriptor { path, .. } => path == &item.descriptor_path,
+                ModWarning::CyclicDependency { cycle_mod_ids } => cycle_mod_ids.contains(&item.id),
+                ModWarning::MissingContent { mod_id, .. }
+                | ModWarning::DualSourcePreferPath { mod_id }
+                | ModWarning::MissingDependency { mod_id, .. }
+                | ModWarning::InvalidReplacePath { mod_id, .. }
+                | ModWarning::UnknownModId { mod_id } => mod_id == &item.id,
+            }));
+            let paths: PackedStringArray = item
+                .replace_paths
+                .iter()
+                .map(|p| GString::from(p.to_string_lossy().as_ref()))
+                .collect();
+            let mut row = VarDictionary::new();
+            row.set("id", item.id.as_str());
+            row.set("name", item.name.as_str());
+            row.set(
+                "supported_version",
+                item.supported_version.as_deref().unwrap_or_default(),
+            );
+            row.set("source_kind", kind);
+            row.set("source_path", path.as_ref());
+            row.set("dependencies", &packed(&item.dependencies));
+            row.set("replace_paths", &paths);
+            row.set("warnings", &warnings);
+            entries.push(&row);
+        }
+        let mut result = VarDictionary::new();
+        result.set("mods", &entries);
+        result.set("warnings", &mod_warnings(catalog.warnings.iter()));
+        result.set(
+            "profile_dir",
+            profile.unwrap_or_default().to_string_lossy().as_ref(),
+        );
+        result
+    }
+
+    #[func]
+    fn resolve_mod_order(
+        &self,
+        game_dir: GString,
+        enabled_ids: PackedStringArray,
+    ) -> VarDictionary {
+        let (catalog, _) = mod_catalog(Path::new(&game_dir.to_string()));
+        let (resolved, warnings) = mod_stack::resolve(catalog, &mod_stack::normalize(&enabled_ids));
+        let ids: PackedStringArray = resolved.iter().map(|m| GString::from(&m.id)).collect();
+        let mut result = VarDictionary::new();
+        result.set("ordered_ids", &ids);
+        result.set("warnings", &mod_warnings(warnings.iter()));
+        result
+    }
+
+    #[func]
+    fn import_paradox_playset(&self, game_dir: GString) -> VarDictionary {
+        let game = PathBuf::from(game_dir.to_string());
+        let (catalog, profile) = mod_catalog(&game);
+        let imported = playset::import_paradox_playset(&game, profile.as_deref(), &catalog);
+        let source = match imported.source {
+            PlaysetSource::Sqlite => "sqlite",
+            PlaysetSource::DlcLoad => "dlc_load",
+            PlaysetSource::None => "none",
+        };
+        let mut result = VarDictionary::new();
+        result.set("source", source);
+        result.set("enabled_mods", &packed(&imported.enabled_mods));
+        result.set("missing_ids", &packed(&imported.missing_ids));
+        result.set("error", imported.error.as_str());
+        result
+    }
+
     #[func]
     fn load_eu4_map_rendering_options(&self) -> VarDictionary {
         let documents = Os::singleton().get_system_dir(SystemDir::DOCUMENTS);

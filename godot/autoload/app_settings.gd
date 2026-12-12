@@ -21,6 +21,7 @@ var has_custom_resolution := false
 var game_resolution := Vector2i.ZERO
 var audio_levels := {"master": 100, "music": 100, "effects": 100}
 var gui_scale := 1.0
+var enabled_mods: PackedStringArray = PackedStringArray()
 var eu4_directory := ""
 var message_delivery := {}
 var _config_error := OK
@@ -51,6 +52,8 @@ func load_settings() -> Error:
 	for channel: String in AUDIO_BUSES:
 		audio_levels[channel] = clampi(int(config.get_value("audio", channel, 100)), 0, 100)
 	eu4_directory = _normalize_directory(str(config.get_value("game", "eu4_directory", "")))
+	var ids: Variant = config.get_value("mods", "enabled", PackedStringArray())
+	enabled_mods = normalize_mods(PackedStringArray(ids)) if ids is PackedStringArray or ids is Array else PackedStringArray()
 	var delivery: Variant = config.get_value("messages", "delivery", {})
 	message_delivery = delivery if delivery is Dictionary else {}
 	_set_gui_scale(_read_gui_scale(config))
@@ -225,3 +228,24 @@ func _center_on_current_screen(window: Window, resolution: Vector2i) -> void:
 	var origin := DisplayServer.screen_get_position(screen)
 	var screen_size := DisplayServer.screen_get_size(screen)
 	window.position = origin + (screen_size - resolution) / 2
+
+
+func normalize_mods(ids: PackedStringArray) -> PackedStringArray:
+	var result := PackedStringArray()
+	for raw in ids:
+		var id := raw.strip_edges().replace("\\", "/")
+		if not id.is_empty() and not result.has(id):
+			result.append(id)
+	return result
+
+
+func set_enabled_mods(ids: PackedStringArray) -> Error:
+	var config := _load_config()
+	if config == null:
+		return _config_error
+	var cleaned := normalize_mods(ids)
+	config.set_value("mods", "enabled", cleaned)
+	var error := config.save(config_path)
+	if error == OK:
+		enabled_mods = cleaned
+	return error
