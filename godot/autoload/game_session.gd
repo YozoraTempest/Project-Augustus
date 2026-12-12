@@ -66,6 +66,8 @@ var game_directory := "":
 				DisplayServer.set_native_icon.call_deferred(icon)
 var ui_feedback := preload("res://ui/runtime/ui_feedback.gd").new()
 var startup_country := ""
+var startup_bookmark := ""
+var startup_date := ""
 var _startup_requested := false
 var _loaded := false
 var _scene_suspended := false
@@ -100,6 +102,13 @@ func _ready() -> void:
 	elif game_directory.is_empty():
 		# 命令行优先。没有 --game-dir 时，开局页沿用启动器保存的安装目录。
 		game_directory = AppSettings.eu4_directory
+	index = arguments.find("--start-date")
+	if index >= 0 and index + 1 < arguments.size():
+		startup_date = arguments[index + 1]
+	index = arguments.find("--bookmark")
+	if index >= 0 and index + 1 < arguments.size():
+		startup_bookmark = arguments[index + 1]
+	session.set_requested_opening(startup_date, startup_bookmark)
 	index = arguments.find("--country")
 	if index >= 0 and index + 1 < arguments.size():
 		startup_country = arguments[index + 1]
@@ -340,7 +349,8 @@ func reset_frontend_scenario() -> void:
 	applied_bookmark = -1
 	custom_date = false
 	applied_custom_date = false
-	choose_date(_default_opening_date)
+	if startup_date.is_empty() and startup_bookmark.is_empty():
+		choose_date(_default_opening_date)
 
 
 func choose_date(date: String) -> void:
@@ -571,14 +581,13 @@ func load_saved_game(path: String) -> String:
 
 
 func _prepare_landscape() -> void:
-	_default_opening_date = session.get_start_date()
-	bookmarks.assign(assets.get_bookmarks())
+	var bounds := session.get_date_bounds()
+	_default_opening_date = bounds.default
+	bookmarks.assign(assets.get_bookmarks().filter(func(item: Dictionary) -> bool:
+		return date_stamp(item.date) >= date_stamp(bounds.min) and date_stamp(item.date) <= date_stamp(bounds.max)
+	))
 	bookmarks.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return date_stamp(a.date) < date_stamp(b.date))
 	_set_opening_shields()
-	for item: Dictionary in bookmarks:
-		if item.get("default",false):
-			_default_opening_date = str(item.date)
-			break
 	sea_reflection = _load_reflection(game_directory, "map/terrain/reflection.dds")
 	relief = null
 	forest = null

@@ -14,7 +14,7 @@ use augustus_core::{
     Command, Simulation, World,
     lockstep::{Control, Host, Seat, SeatRoster},
 };
-use augustus_eu4::world::{OpeningWorld, START_DATE};
+use augustus_eu4::world::OpeningWorld;
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -78,8 +78,10 @@ enum Mode {
 struct Opening {
     #[arg(long)]
     game_dir: PathBuf,
-    #[arg(long, default_value = START_DATE)]
-    date: String,
+    #[arg(long, conflicts_with = "bookmark")]
+    date: Option<String>,
+    #[arg(long)]
+    bookmark: Option<String>,
     #[arg(long, default_value = "FRA")]
     host_country: String,
     #[arg(long, default_value = "ENG")]
@@ -108,7 +110,12 @@ struct Game {
 impl Opening {
     fn load(self) -> Result<Game> {
         let stack = self.content.build_stack(&self.game_dir)?;
-        let (opening, _) = OpeningWorld::load_with_terrain(&stack, &self.date, None)?;
+        let (opening, _) = OpeningWorld::load_requested(
+            &stack,
+            self.date.as_deref(),
+            self.bookmark.as_deref(),
+            None,
+        )?;
         let mut world = opening.state().clone();
         let simulation = Simulation::new(opening.start_date());
         let seats = SeatRoster::from([

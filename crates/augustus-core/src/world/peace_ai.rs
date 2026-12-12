@@ -502,22 +502,11 @@ impl World {
         })
     }
 
-    fn subject_group_contains(&self, country: &str, root: &str) -> bool {
-        let mut current = country;
-        while let Some(relation) = self.diplomacy.subject(current) {
-            current = &relation.overlord;
-            if current == root {
-                return true;
-            }
-        }
-        false
-    }
-
     fn group_power(&self, root: &str, armies: &BTreeMap<String, (u64, u64)>) -> u64 {
         armies
             .iter()
             .filter(|(country, _)| {
-                country.as_str() == root || self.subject_group_contains(country, root)
+                country.as_str() == root || self.diplomacy.subject_group_contains(country, root)
             })
             .map(|(_, (_, power))| *power)
             .sum()

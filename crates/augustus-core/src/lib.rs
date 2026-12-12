@@ -95,8 +95,8 @@ pub use simulation::{DayAdvance, Simulation};
 pub use timed_task::{RefundPolicy, TaskProgress, TaskRefund, TimedTask};
 pub(crate) use war::WarState;
 pub use war::{
-    BattleScore, CasusBelli, DeclarationCost, Truce, War, WarActionError, WarConclusion, WarError,
-    WarLosses, WarParticipant, WarRole, WarSide, WarStatus,
+    BattleScore, CasusBelli, DeclarationCost, OpeningWarSpec, Truce, War, WarActionError,
+    WarConclusion, WarError, WarLosses, WarParticipant, WarRole, WarSide, WarStatus,
 };
 pub use world::{
     ArmyChoice, PeaceAiAction, PeaceAiDecision, PeaceChoice, RecruitChoice, SupplyForecast,

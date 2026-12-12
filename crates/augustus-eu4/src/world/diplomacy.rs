@@ -2,9 +2,12 @@
 
 //! 开局当天仍有效的外交关系，以及大厅展示用的标签与图标。
 
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 
-use augustus_core::{Country, DiplomacyState, Money, SubjectKind};
+use augustus_core::{DiplomacyState, GameDate, Money, SubjectKind};
 
 use super::{CountryPresentation, DiplomaticTie};
 use jomini::common::Date;
@@ -90,17 +93,18 @@ pub(super) fn subject_type_sprites(
 pub(super) fn apply(
     content: &ContentRoot,
     at: Date,
-    countries: &BTreeMap<String, Country>,
+    landed: &BTreeSet<String>,
+    truces: &mut Vec<(String, String, GameDate)>,
     presentations: &mut BTreeMap<String, CountryPresentation>,
     names: &BTreeMap<String, String>,
 ) -> Result<DiplomacyState, Error> {
     let mut diplomacy = DiplomacyState::default();
-    for (tag, presentation) in presentations.iter() {
+    for (tag, presentation) in presentations.iter_mut() {
+        presentation
+            .diplomacy
+            .retain(|tie| landed.contains(tag) && landed.contains(&tie.other));
         for tie in &presentation.diplomacy {
-            if tag != &tie.other
-                && countries.contains_key(tag)
-                && countries.contains_key(&tie.other)
-            {
+            if tag != &tie.other {
                 match tie.label.as_str() {
                     "historical_friend" => diplomacy.add_historical_friend(tag, &tie.other),
                     "historical_rival" => diplomacy.add_historical_rival(tag, &tie.other),
@@ -155,27 +159,42 @@ pub(super) fn apply(
             if !active(start, end, at) {
                 continue;
             }
-            if first == second
-                || !countries.contains_key(&first)
-                || !countries.contains_key(&second)
-            {
+            if first == second || !landed.contains(&first) || !landed.contains(&second) {
                 continue;
             }
-            match (kind.as_str(), subject_type.as_deref()) {
-                ("alliance", _) => diplomacy.add_alliance(&first, &second),
-                ("vassal", _) | ("dependency", Some("appanage")) => {
+            let vassal = matches!(
+                subject_type.as_deref(),
+                Some(
+                    "appanage"
+                        | "colony"
+                        | "daimyo_vassal"
+                        | "client_vassal"
+                        | "crown_colony"
+                        | "private_enterprise"
+                        | "self_governing_colony"
+                )
+            );
+            match kind.as_str() {
+                "military_access" => diplomacy.grant_military_access(&first, &second),
+                "truce" => {
+                    if let Some(end) = end {
+                        truces.push((first, second, super::game_date(end, &file.path)?));
+                    }
+                    continue;
+                }
+                "alliance" => diplomacy.add_alliance(&first, &second),
+                "vassal" | "dependency" if kind == "vassal" || vassal => {
                     diplomacy.add_subject(&first, &second, SubjectKind::Vassal);
                 }
-                ("march", _) => diplomacy.add_subject(&first, &second, SubjectKind::March),
-                ("union", _) => diplomacy.add_subject(&first, &second, SubjectKind::PersonalUnion),
-                ("historical_friend", _) => diplomacy.add_historical_friend(&first, &second),
-                ("historical_rival", _) => diplomacy.add_historical_rival(&first, &second),
+                "march" => diplomacy.add_subject(&first, &second, SubjectKind::March),
+                "union" => diplomacy.add_subject(&first, &second, SubjectKind::PersonalUnion),
+                "historical_friend" => diplomacy.add_historical_friend(&first, &second),
+                "historical_rival" => diplomacy.add_historical_rival(&first, &second),
                 _ => {}
             }
             let (first_label, second_label) = labels(&kind, subject_type.as_deref());
             let (first_icon, second_icon) = icons(&kind, subject_type.as_deref());
-            let presentation_only_subject =
-                kind == "dependency" && subject_type.as_deref() != Some("appanage");
+            let presentation_only_subject = kind == "dependency" && !vassal;
             let allied_or_subject = matches!(
                 kind.as_str(),
                 "alliance" | "vassal" | "march" | "union" | "dependency"

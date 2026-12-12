@@ -114,7 +114,7 @@ pub(super) fn apply_countries(
             for (key, operator, value) in block.fields() {
                 let name = key.read_str();
                 if day.is_some_and(|d| d > at) {
-                    if name == "capital"
+                    if matches!(name.as_ref(), "capital" | "fixed_capital")
                         && let Ok(id) = integer(&value, &file)
                         && let Ok(id) = u32::try_from(id)
                     {
@@ -163,6 +163,7 @@ pub(super) fn apply_countries(
                 if !matches!(
                     name.as_ref(),
                     "capital"
+                        | "fixed_capital"
                         | "primary_culture"
                         | "add_accepted_culture"
                         | "remove_accepted_culture"
@@ -174,6 +175,9 @@ pub(super) fn apply_countries(
                         | "government_rank"
                         | "add_prestige"
                         | "add_government_reform"
+                        | "remove_government_reform"
+                        | "remove_historical_friend"
+                        | "remove_historical_rival"
                         | "historical_rival"
                         | "historical_friend"
                         | "add_historical_rival"
@@ -181,7 +185,7 @@ pub(super) fn apply_countries(
                 ) {
                     continue;
                 }
-                if name == "capital" {
+                if matches!(name.as_ref(), "capital" | "fixed_capital") {
                     country.capital = Some(
                         u32::try_from(integer(&value, &file)?)
                             .ok()
@@ -217,6 +221,15 @@ pub(super) fn apply_countries(
                         "technology_group" => technology_group = text,
                         "unit_type" => unit_type = text,
                         "government" => presentation.government = text,
+                        "remove_government_reform" => presentation
+                            .government_reforms
+                            .retain(|r| Some(r) != text.as_ref()),
+                        "remove_historical_friend" | "remove_historical_rival" => {
+                            let label = name.trim_start_matches("remove_");
+                            presentation.diplomacy.retain(|tie| {
+                                tie.label != label || Some(&tie.other) != text.as_ref()
+                            });
+                        }
                         "add_government_reform" => {
                             if let Some(reform) = text {
                                 presentation.government_reforms.push(reform);
@@ -360,6 +373,7 @@ impl PoliticalTimeline {
         definitions: &BTreeMap<String, [u8; 3]>,
         max_id: u32,
         read_status: Result<(), Error>,
+        end_date: GameDate,
     ) -> Result<(Self, Vec<ParsedProvince<'a>>), Error> {
         let tags: Vec<_> = std::iter::once(String::new())
             .chain(definitions.keys().cloned())
@@ -388,10 +402,12 @@ impl PoliticalTimeline {
                 std::iter::once((Date::from_ymd(1, 1, 1), tape.windows1252_reader()))
                     .chain(script::dated_blocks(file, &tape)?)
             {
-                if date > Date::from_ymd(1821, 1, 1) {
+                if date > Date::from_ymd(end_date.year(), end_date.month(), end_date.day()) {
                     break;
                 }
                 let old = (owner, controller);
+                let mut owner_set = false;
+                let mut controller_set = false;
                 for (key, op, value) in block.fields() {
                     let key = key.read_str();
                     if !matches!(key.as_ref(), "owner" | "controller") {
@@ -406,9 +422,14 @@ impl PoliticalTimeline {
                         .unwrap_or(0);
                     if key == "owner" {
                         owner = n;
+                        owner_set = true;
                     } else {
                         controller = Some(n);
+                        controller_set = true;
                     }
+                }
+                if owner_set && !controller_set {
+                    controller = None;
                 }
                 if (owner, controller) != old {
                     let paint = controller.filter(|&c| c != 0).unwrap_or(owner);
@@ -455,6 +476,7 @@ pub(super) fn apply_provinces(
 ) -> Result<ProvinceHistory, Error> {
     let mut loaded = BTreeSet::new();
     let mut discoveries: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+    let mut claims = BTreeMap::new();
     let mut colonies = BTreeMap::new();
     let mut chronicles = BTreeMap::new();
     let mut apply =
@@ -479,8 +501,19 @@ pub(super) fn apply_provinces(
                     &fresh
                 }
             };
-            let (observations, colony) =
-                replay_province_history(file, tape, at, countries, province, buildings)?;
+            let mut province_claims = BTreeSet::new();
+            let (observations, colony) = replay_province_history(
+                file,
+                tape,
+                at,
+                countries,
+                province,
+                buildings,
+                &mut province_claims,
+            )?;
+            if !province_claims.is_empty() {
+                claims.insert(id, province_claims);
+            }
             for observer in observations {
                 discoveries.entry(observer).or_default().push(id);
             }
@@ -507,6 +540,7 @@ pub(super) fn apply_provinces(
         }
     }
     Ok(ProvinceHistory {
+        claims,
         loaded,
         discoveries,
         colonies,
@@ -516,6 +550,7 @@ pub(super) fn apply_provinces(
 
 #[derive(Debug)]
 pub(super) struct ProvinceHistory {
+    pub claims: BTreeMap<u32, BTreeSet<String>>,
     pub loaded: BTreeSet<u32>,
     pub discoveries: BTreeMap<String, Vec<u32>>,
     pub colonies: BTreeMap<u32, ColonyHistory>,
@@ -529,11 +564,13 @@ fn replay_province_history(
     countries: &BTreeMap<String, [u8; 3]>,
     province: &mut Province,
     buildings: &BTreeMap<String, BuildingDefinition>,
+    claims: &mut BTreeSet<String>,
 ) -> Result<(BTreeSet<String>, ColonyHistory), Error> {
-    let mut controller_supplied = false;
     let mut discoveries = BTreeSet::new();
     let mut colony = ColonyHistory::default();
     for block in script::history_blocks(file, tape, at)? {
+        let mut controller_supplied = false;
+        let mut owner_set = false;
         for (key, operator, value) in block.fields() {
             let name = key.read_str();
             match name.as_ref() {
@@ -550,6 +587,7 @@ fn replay_province_history(
                     }
                     if name == "owner" {
                         province.owner = tag;
+                        owner_set = true;
                     } else {
                         province.controller = tag;
                         controller_supplied = true;
@@ -620,7 +658,7 @@ fn replay_province_history(
                         colony.modifiers.remove(&key);
                     }
                 }
-                "add_core" | "remove_core" => {
+                "add_core" | "remove_core" | "add_claim" | "remove_claim" => {
                     script::equal(file, operator, &name)?;
                     let tag = value
                         .read_string()
@@ -635,10 +673,15 @@ fn replay_province_history(
                             format!("{name}: invalid country tag {tag}"),
                         ));
                     }
-                    if name == "add_core" {
-                        province.cores.insert(tag);
+                    let tags = if name.ends_with("_claim") {
+                        &mut *claims
                     } else {
-                        province.cores.remove(&tag);
+                        &mut province.cores
+                    };
+                    if name.starts_with("add_") {
+                        tags.insert(tag);
+                    } else {
+                        tags.remove(&tag);
                     }
                 }
                 "local_autonomy" => {
@@ -703,10 +746,9 @@ fn replay_province_history(
                 _ => (),
             }
         }
-    }
-    // 没有单独指定控制者时，初始控制权随所有者；显式 --- 不会被覆盖。
-    if !controller_supplied {
-        province.controller = province.owner.clone();
+        if owner_set && !controller_supplied {
+            province.controller.clone_from(&province.owner);
+        }
     }
     Ok((discoveries, colony))
 }

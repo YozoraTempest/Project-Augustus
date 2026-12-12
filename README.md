@@ -26,6 +26,8 @@ cargo run --locked -p augustus-cli -- --help
 cargo run --release --locked -p augustus-cli -- headless-sim --game-dir "<EU4_DIR>" --years 20 --player FRA --save-at-year 10
 ```
 
+`headless-sim` 和 Godot 用户参数可用 `--start-date 1618.5.23` 或 `--bookmark USA_NAME` 选择开局。锁步两端使用 `--date` 或 `--bookmark`，MCP 的无头 `session_start` 使用 `start_date` 或 `bookmark`。书签按脚本 ID 或名称匹配，日期与书签互斥。省略时采用当前内容的默认书签，`headless-sim --load-save` 则沿用存档的开局日期。
+
 ## 许可与声明
 
 项目代码采用 [GNU GPLv3](LICENSE)（`GPL-3.0-only`）。EU4 游戏本体、DLC 与 Mod 文件由玩家本地只读提供，不随项目分发。

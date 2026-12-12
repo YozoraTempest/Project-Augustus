@@ -47,8 +47,14 @@ impl TechTables {
         self.building_unlocks.get(id).copied()
     }
 
-    pub(super) fn into_rules(self, defines: &crate::Defines) -> Result<TechnologyRules, Error> {
+    pub(super) fn into_rules(
+        self,
+        defines: &crate::Defines,
+        bounds: super::DateBounds,
+    ) -> Result<TechnologyRules, Error> {
         Ok(TechnologyRules {
+            start_year: bounds.start.year() as u32,
+            end_year: bounds.end.year() as u32,
             base_cost: defines.required_u32("NCountry", "PS_ADVANCE_TECH")?,
             ahead_per_year: defines.required_money("NCountry", "TECH_AHEAD_OF_TIME")?,
             time_cost: defines.required_money("NCountry", "TECH_TIME_COST")?,
@@ -63,13 +69,13 @@ impl TechTables {
     }
 }
 
-pub(super) fn load(content: &ContentRoot, year: i16) -> Result<TechTables, Error> {
+pub(super) fn load(content: &ContentRoot, year: i16, start_year: u32) -> Result<TechTables, Error> {
     let (start_levels, group_order) = start_levels(content)?;
     let mut building_unlocks = BTreeMap::new();
     let [(adm, adm_income), (dip, dip_income), (mil, mil_income)] = [
-        table(content, "adm", year, 0, &mut building_unlocks)?,
-        table(content, "dip", year, 1, &mut building_unlocks)?,
-        table(content, "mil", year, 2, &mut building_unlocks)?,
+        table(content, "adm", year, start_year, 0, &mut building_unlocks)?,
+        table(content, "dip", year, start_year, 1, &mut building_unlocks)?,
+        table(content, "mil", year, start_year, 2, &mut building_unlocks)?,
     ];
     Ok(TechTables {
         start_levels,
@@ -135,6 +141,7 @@ fn table(
     content: &ContentRoot,
     field: &str,
     year: i16,
+    start_year: u32,
     branch: usize,
     building_unlocks: &mut BTreeMap<String, (usize, u32)>,
 ) -> Result<((u32, u32), Vec<TechnologyLevel>), Error> {
@@ -162,7 +169,7 @@ fn table(
             let key = key.read_str();
             if key == "year" {
                 let reached = whole(&file, &value, "year")?;
-                gained += u32::from(reached > 1444 && reached <= year as u32);
+                gained += u32::from(reached > start_year && reached <= year as u32);
                 historical_year = Some(reached);
             } else if key == "allowed_idea_groups" {
                 idea_slots = whole(&file, &value, "allowed_idea_groups")?;

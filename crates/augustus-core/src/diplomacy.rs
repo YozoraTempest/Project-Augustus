@@ -170,6 +170,13 @@ impl DiplomacyState {
         self.claims.get(country)
     }
 
+    pub fn add_claim(&mut self, country: &str, province: u32) {
+        self.claims
+            .entry(country.to_owned())
+            .or_default()
+            .insert(province);
+    }
+
     pub fn has_claim(&self, country: &str, province: u32) -> bool {
         self.claims(country)
             .is_some_and(|claims| claims.contains(&province))
@@ -225,7 +232,21 @@ impl DiplomacyState {
             .insert((grantee.into(), grantor.into()));
     }
 
+    pub(crate) fn subject_group_contains(&self, country: &str, root: &str) -> bool {
+        let mut current = country;
+        while let Some(relation) = self.subject(current) {
+            current = &relation.overlord;
+            if current == root {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn add_subject(&mut self, overlord: &str, subject: &str, kind: SubjectKind) {
+        if overlord == subject || self.subject_group_contains(overlord, subject) {
+            return;
+        }
         self.subjects.insert(
             subject.to_owned(),
             SubjectRelation {

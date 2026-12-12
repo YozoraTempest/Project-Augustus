@@ -35,12 +35,14 @@ pub(crate) struct RunningGame {
 impl RunningGame {
     pub fn open_with_stack(
         stack: augustus_eu4::content::ContentStack,
+        start_date: Option<&str>,
+        bookmark: Option<&str>,
         content_root: PathBuf,
         country: String,
         debug_dir: Option<PathBuf>,
         debug_enabled: bool,
     ) -> Result<Self> {
-        let opening = OpeningWorld::load_from_stack(&stack)
+        let (opening, _) = OpeningWorld::load_requested(&stack, start_date, bookmark, None)
             .map_err(|e| Failure::new("session.open_failed", e))?;
         if !opening
             .country_summary(&country)

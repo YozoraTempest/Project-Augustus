@@ -59,6 +59,10 @@ enum Commands {
             help = "从此存档继续模拟，玩家须与 --player 一致"
         )]
         load_save: Option<PathBuf>,
+        #[arg(long, conflicts_with = "bookmark", value_name = "YYYY.M.D")]
+        start_date: Option<String>,
+        #[arg(long, value_name = "ID_OR_NAME")]
+        bookmark: Option<String>,
         #[arg(long, requires = "load_save", help = "允许读取带有调试污染标记的存档")]
         allow_debug_save: bool,
     },
@@ -94,13 +98,29 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             player,
             save_at_year,
             load_save,
+            start_date,
+            bookmark,
             allow_debug_save,
         }) => {
             let source = load_save
                 .as_deref()
                 .map(|path| read_headless_save(path, allow_debug_save))
                 .transpose()?;
-            run_headless_sim(game_dir, content, years, &player, save_at_year, source)?;
+            let date = start_date.or_else(|| {
+                source
+                    .as_ref()
+                    .filter(|_| bookmark.is_none())
+                    .map(|save| save.opening_date.to_string())
+            });
+            run_headless_sim(
+                game_dir,
+                content,
+                years,
+                &player,
+                save_at_year,
+                source,
+                (date.as_deref(), bookmark.as_deref()),
+            )?;
         }
         Some(Commands::Map {
             game_dir,
@@ -136,12 +156,24 @@ fn run_headless_sim(
     player: &str,
     save_at_year: u32,
     source: Option<augustus_core::SaveEnvelope>,
+    selection: (Option<&str>, Option<&str>),
 ) -> Result<(), Box<dyn std::error::Error>> {
     if save_at_year >= years {
         return Err("--save-at-year 必须小于 --years".into());
     }
     let started = std::time::Instant::now();
-    let opening = OpeningWorld::load_from_stack(&content.build_stack(&game_dir)?)?;
+    let (opening, _) = OpeningWorld::load_requested(
+        &content.build_stack(&game_dir)?,
+        selection.0,
+        selection.1,
+        None,
+    )?;
+    if source
+        .as_ref()
+        .is_some_and(|save| save.opening_date != opening.start_date())
+    {
+        return Err("指定开局日期与存档不符".into());
+    }
     let source = source
         .map(|save| HeadlessStart::restore(save, opening.state()))
         .transpose()?;

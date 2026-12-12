@@ -48,6 +48,10 @@ enum Mode {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct StartArgs {
+    /// Headless opening date (YYYY.M.D), mutually exclusive with bookmark.
+    start_date: Option<String>,
+    /// Headless bookmark ID or name.
+    bookmark: Option<String>,
     mode: Mode,
     /// Headless .mod descriptors in load order. Defaults to server arguments.
     #[serde(default)]
@@ -158,11 +162,19 @@ impl AugustusMcp {
         description = "Start a headless session or attach to Godot started with --debug-ipc and --debug-dir."
     )]
     async fn session_start(&self, Parameters(args): Parameters<StartArgs>) -> CallToolResult {
+        if args.start_date.is_some() && args.bookmark.is_some() {
+            return response(Err(Failure::new(
+                "session.invalid_argument",
+                "Choose start_date or bookmark",
+            )));
+        }
         if matches!(args.mode, Mode::Attached) {
             if args
                 .debug_dir
                 .as_ref()
                 .is_none_or(|path| path.as_os_str().is_empty())
+                || args.start_date.is_some()
+                || args.bookmark.is_some()
                 || args.game_dir.is_some()
                 || args.country.is_some()
                 || !args.mods.is_empty()
@@ -219,6 +231,8 @@ impl AugustusMcp {
                 .map_err(|e| Failure::new("session.open_failed", e))?;
             let game = RunningGame::open_with_stack(
                 stack,
+                args.start_date.as_deref(),
+                args.bookmark.as_deref(),
                 game_dir,
                 country,
                 args.debug_dir,

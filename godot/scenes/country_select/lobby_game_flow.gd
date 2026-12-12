@@ -1,6 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
+const DATE_STEPS := {
+	"year_up1": Vector3i(100, 0, 0), "year_up2": Vector3i(10, 0, 0), "year_up3": Vector3i(1, 0, 0),
+	"year_down1": Vector3i(-100, 0, 0), "year_down2": Vector3i(-10, 0, 0), "year_down3": Vector3i(-1, 0, 0),
+	"month_up": Vector3i(0, 1, 0), "month_down": Vector3i(0, -1, 0),
+	"day_up": Vector3i(0, 0, 1), "day_down": Vector3i(0, 0, -1),
+}
+const MONTH_NAMES := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+const MONTH_LENGTHS := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 const GAME_SCENE := "res://scenes/game/game.tscn"
 const MAP_SCENE := preload("res://scenes/map/province_map_view.tscn")
 const UI_RUNTIME := preload("res://ui/runtime/ui_runtime.gd")
@@ -9,6 +17,7 @@ const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 
 var map_view: ProvinceMapView
 var _backend: AugustusSession
+var _date := ""
 var _ui: UiRuntime
 var _view: UiView
 var _chosen_country := ""
@@ -165,3 +174,33 @@ func _enter_game() -> void:
 		return
 	GameSession.reveal_game_after_draw(scene, map_view, _load_banner)
 
+
+func _date_parts(value: String) -> Vector3i:
+	var parts := value.split(".")
+	return Vector3i(int(parts[1]), int(parts[0]), int(parts[2])) if parts.size() == 3 else Vector3i.ZERO
+
+func _date_after_step(step: Vector3i) -> String:
+	var current := _date_parts(_date)
+	if current.x == 0:
+		return _date
+	var year := current.y + step.x
+	var month := current.x + step.y
+	var day := current.z + step.z
+	if day < 1:
+		month -= 1
+		day = MONTH_LENGTHS[posmod(month - 1, 12)]
+	elif step.z > 0 and day > MONTH_LENGTHS[month - 1]:
+		month += 1
+		day = 1
+	year += -1 if month < 1 else int(month > 12)
+	return _bounded_date(Vector3i(year, posmod(month - 1, 12) + 1, day))
+
+func _bounded_date(parts: Vector3i) -> String:
+	var date := "%d.%d.%d" % [parts.x, parts.y, mini(parts.z, MONTH_LENGTHS[parts.y - 1])]
+	var stamp := GameSession.date_stamp(date)
+	var bounds := _backend.get_date_bounds()
+	if stamp < GameSession.date_stamp(bounds.min):
+		return bounds.min
+	if stamp > GameSession.date_stamp(bounds.max):
+		return bounds.max
+	return date

@@ -103,6 +103,15 @@ pub enum WarSide {
     Defender,
 }
 
+/// Historical participants in join order. The first remaining member leads.
+#[derive(Debug, Clone)]
+pub struct OpeningWarSpec {
+    pub started_on: GameDate,
+    pub casus_belli: CasusBelli,
+    pub attackers: Vec<(String, GameDate)>,
+    pub defenders: Vec<(String, GameDate)>,
+}
+
 impl WarSide {
     const fn index(self) -> usize {
         match self {
