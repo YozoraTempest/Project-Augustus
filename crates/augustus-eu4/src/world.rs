@@ -705,7 +705,8 @@ impl OpeningWorld {
         // 交战状态决定各国开局陆军比例。
         state.spawn_starting_armies();
         let mut script_diagnostics = vec![];
-        let (macros,definitions) = crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
+        let (macros, definitions) =
+            crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
         let catalog = if scripts {
             crate::script::compile_with_macros(stack, &macros, &mut script_diagnostics)
         } else {

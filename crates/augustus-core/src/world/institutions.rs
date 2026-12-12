@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use crate::{
     CommandError, DirtyDomains as D, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey,
-    ModifierScope, ModifierSource, MonarchPowerKind, Money, SaveError, World,
+    ModifierScope, ModifierSource, MonarchPowerKind, Money, REBEL_TAG, SaveError, World,
     institution::{InstitutionError as E, *},
     script::{Evaluator, ScopeContext, ScopeTarget},
 };
@@ -38,7 +38,8 @@ impl World {
             .iter()
             .any(|(key, o)| !known(key) || o.date > date || !self.is_active_land(o.province))
             || state.country_embraced.iter().any(|(tag, ids)| {
-                self.country(tag).is_none()
+                tag == REBEL_TAG
+                    || self.country(tag).is_none()
                     || ids.iter().any(|key| !state.origins.contains_key(key))
             })
             || state.province_progress.iter().any(|(&id, map)| {
@@ -55,10 +56,13 @@ impl World {
     }
 
     fn institution_provinces(&self) -> impl Iterator<Item = u32> + '_ {
-        self.active_provinces
-            .iter()
-            .copied()
-            .filter(|&id| self.is_active_land(id) && self.provinces[&id].owner.is_some())
+        self.active_provinces.iter().copied().filter(|&id| {
+            self.is_active_land(id)
+                && self.provinces[&id]
+                    .owner
+                    .as_deref()
+                    .is_some_and(|tag| tag != REBEL_TAG)
+        })
     }
 
     fn replay_institutions(&mut self, date: GameDate) {
@@ -80,7 +84,9 @@ impl World {
             let Some(&first) = hits.first() else { continue };
             let province = def
                 .historical_start_province
-                .filter(|&p| self.is_active_land(p))
+                .filter(|&p| {
+                    self.is_active_land(p) && self.provinces[&p].owner.as_deref() != Some(REBEL_TAG)
+                })
                 .unwrap_or(first);
             let origin = GameDate::new(def.historical_start_year as i16, 1, 1).unwrap_or(date);
             self.institutions.origins.insert(
@@ -93,7 +99,11 @@ impl World {
             for id in hits {
                 self.institutions.advance(id, &def.id, FULL_PROGRESS.into());
             }
-            for tag in self.owned_land.keys() {
+            for tag in self
+                .owned_land
+                .keys()
+                .filter(|tag| tag.as_str() != REBEL_TAG)
+            {
                 let (present, total) = self.institution_coverage(tag, &def.id);
                 if total > 0 && present * 10 >= total
                     || self.countries[tag]
@@ -267,6 +277,9 @@ impl World {
         if !self.institutions.origins.contains_key(key) {
             return Err(E::Inactive);
         }
+        if tag == REBEL_TAG {
+            return Err(E::Prerequisite);
+        }
         if self.institutions.embraced(tag, key) {
             return Err(E::AlreadyEmbraced);
         }
@@ -333,7 +346,7 @@ impl World {
         let p = self
             .owned_controlled_land(tag, id)
             .map_err(|_| E::InvalidProvince)?;
-        if !p.cores.contains(tag) {
+        if tag == REBEL_TAG || !p.cores.contains(tag) {
             return Err(E::InvalidProvince);
         }
         let d = p.development;

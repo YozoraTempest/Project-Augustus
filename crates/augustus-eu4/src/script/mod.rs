@@ -217,7 +217,10 @@ pub(crate) fn dated_blocks<'data, 'tokens>(
     Ok(dated)
 }
 
-pub(crate) fn load_macros_and_institutions(stack: &ContentStack, diagnostics: &mut Vec<ScriptDiagnostic>) -> (Macros, Vec<augustus_core::InstitutionDef>) {
+pub(crate) fn load_macros_and_institutions(
+    stack: &ContentStack,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+) -> (Macros, Vec<augustus_core::InstitutionDef>) {
     let mut macros = Macros::default();
     for (dir, table) in [
         ("common/scripted_triggers", &mut macros.triggers),
@@ -229,6 +232,6 @@ pub(crate) fn load_macros_and_institutions(stack: &ContentStack, diagnostics: &m
             }
         });
     }
-    let definitions = institutions::compile(stack,&mut macros,diagnostics);
+    let definitions = institutions::compile(stack, &mut macros, diagnostics);
     (macros, definitions)
 }

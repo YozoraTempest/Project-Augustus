@@ -264,7 +264,7 @@ impl World {
             .by_country
             .keys()
             .map(String::as_str)
-            .filter(|tag| !humans.contains(tag))
+            .filter(|tag| *tag != crate::REBEL_TAG && !humans.contains(tag))
             .map(str::to_owned)
             .collect();
         participants
