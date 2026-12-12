@@ -23,6 +23,7 @@ mod military;
 mod modifier;
 mod movement;
 mod naval;
+pub mod script;
 pub use naval::{
     Fleet, NavalError, NavalRules, ShipCondition, ShipDefinition, ShipKind, ShipOrder, ShipQuote,
     TransportLoad, Voyage,

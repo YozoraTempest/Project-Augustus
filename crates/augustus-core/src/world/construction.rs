@@ -175,15 +175,13 @@ impl World {
         country_rate: &ModifierBreakdown,
     ) -> Option<Money> {
         let base = province.annual_tax()?;
-        let local_rate = ModifierBreakdown::rate(
-            province
-                .buildings
-                .iter()
-                .map(|id| self.buildings[id].tax_modifier)
-                .sum::<Money>()
-                + Money::new(self.intolerance_tax(id) + self.culture_tax(id), 3),
-            0,
-        );
+        let mut local_rate = self.timed_local(id, crate::ModifierKey::LocalTaxModifier);
+        local_rate.flat_total += province
+            .buildings
+            .iter()
+            .map(|id| self.buildings[id].tax_modifier)
+            .sum::<Money>()
+            + Money::new(self.intolerance_tax(id) + self.culture_tax(id), 3);
         // Local bonuses add to the national rate. Autonomy independently reduces output.
         let rate = local_rate.apply(country_rate.apply(Money::ONE, Money::ZERO), Money::ZERO);
         Some(base * rate * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO))

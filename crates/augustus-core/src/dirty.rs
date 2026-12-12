@@ -21,7 +21,8 @@ impl DirtyDomains {
     pub const MODIFIERS: Self = Self(DirtyBits::from_bits(1 << 8));
     pub const MAP_CONTROL: Self = Self(DirtyBits::from_bits(1 << 9));
     pub const TRADE: Self = Self(DirtyBits::from_bits(1 << 10));
-    pub const ALL: Self = Self(DirtyBits::from_bits((1 << 11) - 1));
+    pub const SCRIPT: Self = Self(DirtyBits::from_bits(1 << 11));
+    pub const ALL: Self = Self(DirtyBits::from_bits((1 << 12) - 1));
 
     pub fn contains(self, other: Self) -> bool {
         self.0.contains(other.0)

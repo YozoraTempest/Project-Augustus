@@ -14,6 +14,18 @@ pub fn decode(kind: &str, values: &Map<String, Value>) -> Result<DebugCommand> {
     let country = || args.optional::<String>("country");
     let province = || args.required::<u32>("province");
     Ok(match kind {
+        "event" => Event {
+            event_id: args.required("event_id")?,
+            target: args
+                .optional("target")?
+                .or(country()?)
+                .or(args.optional::<u32>("province")?.map(|p| p.to_string())),
+        },
+        "setflag" | "clrflag" => CountryFlag {
+            country: country()?,
+            flag: args.required("flag")?,
+            set: kind == "setflag",
+        },
         "tag" => Tag {
             country: args.required("country")?,
         },

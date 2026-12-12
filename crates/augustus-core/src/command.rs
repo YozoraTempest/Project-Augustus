@@ -12,6 +12,21 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    EnactDecision {
+        country: String,
+        decision_id: String,
+    },
+    ResolveEventOption {
+        country: String,
+        instance_id: u64,
+        option_index: usize,
+    },
+    TriggerCustomGui {
+        country: String,
+        widget_name: String,
+        scope_country: Option<String>,
+        scope_province: Option<u32>,
+    },
     SelectLandUnit {
         country: String,
         kind: UnitKind,
@@ -298,7 +313,10 @@ impl Command {
     /// 返回实际发令国；命令目标和受益方不授予控制权。
     pub fn actor_country(&self) -> &str {
         match self {
-            Self::SelectLandUnit { country, .. }
+            Self::EnactDecision { country, .. }
+            | Self::ResolveEventOption { country, .. }
+            | Self::TriggerCustomGui { country, .. }
+            | Self::SelectLandUnit { country, .. }
             | Self::SelectIdeaGroup { country, .. }
             | Self::BuyIdea { country, .. }
             | Self::AdvanceTechnology { country, .. }
@@ -394,6 +412,8 @@ pub enum CommandOutcome {
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
     #[error(transparent)]
+    Script(#[from] crate::script::ScriptError),
+    #[error(transparent)]
     Technology(#[from] crate::TechnologyError),
     #[error(transparent)]
     Idea(#[from] crate::IdeaError),
@@ -451,6 +471,7 @@ impl From<WarActionError> for CommandError {
 impl CommandError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::Script(error) => error.error_code(),
             Self::Idea(error) => error.error_code(),
             Self::Technology(error) => error.error_code(),
             Self::UnitSelection(error) => error.error_code(),
@@ -487,7 +508,16 @@ impl World {
         date: GameDate,
         sink: Option<&mut EventSink>,
     ) -> Result<CommandOutcome, CommandError> {
-        let outcome = self.apply_command(command, date, sink);
+        self.execute_with_seats(command, date, sink, None)
+    }
+    pub(crate) fn execute_with_seats(
+        &mut self,
+        command: Command,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+        humans: Option<&[&str]>,
+    ) -> Result<CommandOutcome, CommandError> {
+        let outcome = self.apply_command(command, date, sink, humans);
         self.refresh_player_visibility();
         outcome
     }
@@ -497,9 +527,15 @@ impl World {
         command: Command,
         date: GameDate,
         sink: Option<&mut EventSink>,
+        humans: Option<&[&str]>,
     ) -> Result<CommandOutcome, CommandError> {
         use crate::DirtyDomains as D;
         match command {
+            Command::EnactDecision { .. }
+            | Command::ResolveEventOption { .. }
+            | Command::TriggerCustomGui { .. } => {
+                Ok(self.script_command(command, date, humans, sink)?)
+            }
             Command::SelectLandUnit {
                 country,
                 kind,

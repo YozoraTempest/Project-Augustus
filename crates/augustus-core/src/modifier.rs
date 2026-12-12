@@ -38,6 +38,7 @@ pub enum ModifierScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
+    TimedModifier { id: String },
     BaseRule,
     Building { id: String },
     Stability { level: i8 },
@@ -62,7 +63,7 @@ pub enum ModifierSource {
     WarStatus,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierValue {
     /// Add directly to the base quantity.

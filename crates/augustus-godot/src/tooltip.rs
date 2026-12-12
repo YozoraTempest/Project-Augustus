@@ -101,7 +101,8 @@ impl<'a> Text<'a> {
         for entry in breakdown.entries {
             let (source, level) = match entry.source {
                 ModifierSource::BaseRule => ("base_values".into(), String::new()),
-                ModifierSource::Building { id }
+                ModifierSource::TimedModifier { id }
+                | ModifierSource::Building { id }
                 | ModifierSource::NationalTraditions { id }
                 | ModifierSource::NationalAmbition { id }
                 | ModifierSource::IdeaGroupBonus { id }

@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Restricted script interpreter. The content adapter normalizes wrappers to their
+//! bodies, constants to Always, and numeric comparisons to explicit operators.
+//! Control flow and effect amounts are independent of the source language.
+//! GUI scopes use the selected target as ROOT and the acting country as FROM.
+
+pub mod ast;
+pub mod eval;
+pub mod exec;
+pub mod state;
+pub use ast::*;
+pub use eval::*;
+pub use exec::MAX_EFFECT_STEPS;
+pub use state::*;

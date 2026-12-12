@@ -33,6 +33,7 @@ mod reinforcement;
 mod religion;
 pub use culture::{CultureConversion, CultureError, CultureStatus};
 mod saved_state;
+mod script;
 mod siege;
 pub(crate) mod snapshot;
 mod starting_army;
@@ -117,6 +118,8 @@ pub enum WorldError {
 
 #[derive(Debug, Clone)]
 pub struct World {
+    pub(crate) script_catalog: std::sync::Arc<crate::script::ScriptCatalog>,
+    pub(crate) script_state: crate::script::ScriptState,
     countries: SnapshotTable<String, Country>,
     provinces: SnapshotTable<u32, Province>,
     // 内容可以保留废弃省份定义，只有实际存在于地图上的省份参与模拟。
@@ -369,6 +372,8 @@ impl World {
             .filter_map(|(&id, p)| p.conversion.is_some().then_some(id))
             .collect::<BTreeSet<_>>();
         let mut world = Self {
+            script_catalog: Default::default(),
+            script_state: Default::default(),
             countries: registry.into(),
             provinces: provinces.into(),
             active_provinces: active_provinces.into(),
@@ -486,6 +491,7 @@ impl World {
         if let Some(owner) = province.owner.as_deref() {
             self.collect_country_modifiers(owner, key, &mut modifiers);
         }
+        self.collect_timed_province_modifiers(id, key, &mut modifiers);
         if key == ModifierKey::LocalTaxModifier {
             self.collect_building_tax_modifiers(province, &mut modifiers);
             let culture = self.culture_tax(id);
@@ -523,6 +529,7 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        self.collect_timed_country_modifiers(tag, key, modifiers);
         self.collect_idea_modifiers(tag, key, modifiers);
         self.collect_politics_country_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(tag, key, modifiers);

@@ -11,6 +11,86 @@ use crate::{
 use super::World;
 
 impl World {
+    pub(crate) fn restore_script_state(
+        &mut self,
+        s: crate::script::ScriptState,
+        date: GameDate,
+    ) -> Result<(), SaveError> {
+        use crate::script::ScopeKind;
+        let catalog = self.script_catalog();
+        let country = |t: &String| self.country(t).is_some();
+        let province = |id: &u32| self.province(*id).is_some();
+        let valid = |id: &String, t: &String, p: Option<u32>, from: Option<&String>| {
+            country(t)
+                && from.is_none_or(country)
+                && p.as_ref().is_none_or(province)
+                && catalog
+                    .events
+                    .get(id)
+                    .is_some_and(|e| (e.kind == ScopeKind::Province) == p.is_some())
+        };
+        let mut instances = BTreeSet::new();
+        let mut sequences = BTreeSet::new();
+        if !s
+            .country_flags
+            .keys()
+            .chain(s.country_modifiers.keys())
+            .chain(s.enacted_decisions.keys())
+            .all(country)
+            || !s
+                .province_flags
+                .keys()
+                .chain(s.province_modifiers.keys())
+                .all(province)
+            || s.country_modifiers
+                .values()
+                .chain(s.province_modifiers.values())
+                .any(|list| {
+                    let mut ids = BTreeSet::new();
+                    list.iter()
+                        .any(|m| !ids.insert(&m.id) || !catalog.modifiers.contains_key(&m.id))
+                })
+            || s.enacted_decisions
+                .values()
+                .flatten()
+                .any(|id| !catalog.decisions.contains_key(id))
+            || s.fired_unique_events
+                .iter()
+                .any(|id| !catalog.events.contains_key(id))
+            || s.next_scheduled_seq == 0
+            || s.next_event_instance_id == 0
+            || s.pending_events.iter().any(|e| {
+                !valid(
+                    &e.event_id,
+                    &e.target_country,
+                    e.target_province,
+                    e.from_country.as_ref(),
+                ) || e.instance_id == 0
+                    || e.instance_id >= s.next_event_instance_id
+                    || !instances.insert(e.instance_id)
+                    || e.triggered_on > date
+                    || e.triggered_on.checked_add_days(120) != Some(e.auto_resolve_on)
+            })
+            || !s
+                .scheduled_events
+                .is_sorted_by_key(|e| (e.fire_on, e.sequence))
+            || s.scheduled_events.iter().any(|e| {
+                !valid(
+                    &e.event_id,
+                    &e.target_country,
+                    e.target_province,
+                    e.from_country.as_ref(),
+                ) || e.sequence == 0
+                    || e.sequence >= s.next_scheduled_seq
+                    || !sequences.insert(e.sequence)
+            })
+        {
+            return Err(SaveError::InvalidScript);
+        }
+        self.script_state = s;
+        Ok(())
+    }
+
     pub(crate) fn restore_diplomacy(
         &mut self,
         diplomacy: DiplomacyState,
@@ -137,6 +217,7 @@ impl World {
         mut countries: Vec<Country>,
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
+        script: crate::script::ScriptState,
     ) -> Result<Self, SaveError> {
         let pools: BTreeMap<_, _> = countries
             .iter()
@@ -290,6 +371,12 @@ impl World {
                 );
             }
         }
+        // Construction clamps to the opening cap. Restore saved men against the
+        // actual cap after attaching script modifiers.
+        let garrisons: Vec<_> = provinces
+            .iter()
+            .filter_map(|(&id, p)| Some((id, p.garrison?)))
+            .collect();
         let mut restored = Self::with_garrison_monuments(
             countries,
             provinces,
@@ -299,6 +386,12 @@ impl World {
             self.land_connections(),
             (*self.monument_garrison_permille).clone(),
         )?;
+        restored.script_catalog = self.script_catalog.clone();
+        restored.restore_script_state(script, date)?;
+        for (id, men) in garrisons {
+            let cap = restored.province_garrison_cap(id);
+            restored.provinces.get_mut(&id).unwrap().garrison = Some(men.min(cap));
+        }
         restored.naval_rules = self.naval_rules.clone();
         restored.river_edges = self.river_edges.clone();
         restored.province_regions = self.province_regions.clone();

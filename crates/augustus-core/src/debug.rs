@@ -17,6 +17,15 @@ pub const MAX_ADVANCE_DAYS: u32 = 3650;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DebugCommand {
+    Event {
+        event_id: String,
+        target: Option<String>,
+    },
+    CountryFlag {
+        country: Option<String>,
+        flag: String,
+        set: bool,
+    },
     Tag {
         country: String,
     },
@@ -199,6 +208,9 @@ impl DebugError {
 }
 
 const USAGE: &[&str] = &[
+    "event <event_id> [tag|province_id]",
+    "setflag <flag> [country]",
+    "clrflag <flag> [country]",
     "tag <country>",
     "observe",
     "advance <days>",
@@ -278,6 +290,15 @@ pub fn parse_console_line(input: &str) -> Result<DebugCommand, DebugError> {
     let name = name.to_ascii_lowercase();
     let name = canonical_command(&name);
     Ok(match (name, args) {
+        ("event", [id] | [id, _]) => Event {
+            event_id: (*id).into(),
+            target: args.get(1).map(|v| (*v).into()),
+        },
+        ("setflag" | "clrflag", [flag] | [flag, _]) => CountryFlag {
+            country: args.get(1).map(|v| (*v).into()),
+            flag: (*flag).into(),
+            set: name == "setflag",
+        },
         ("tag", [country]) => Tag {
             country: (*country).into(),
         },
@@ -451,6 +472,39 @@ pub fn execute_debug(
             .ok_or(DebugError::InvalidArgument("active_land"))
     };
     let outcome = match cmd {
+        Event { event_id, target } => {
+            let province = target.as_ref().and_then(|v| v.parse::<u32>().ok());
+            let tag = if let Some(id) = province {
+                land(world, id)?;
+                world
+                    .province_owner(id)
+                    .ok_or(DebugError::InvalidArgument("owner"))?
+                    .tag()
+                    .to_owned()
+            } else {
+                country(world, target.as_deref())?
+            };
+            world
+                .debug_event(&event_id, &tag, province, date)
+                .map_err(|e| DebugError::InvalidArgument(e.error_code()))?;
+            DebugOutcome::Applied
+        }
+        CountryFlag {
+            country: tag,
+            flag,
+            set,
+        } => {
+            let tag = country(world, tag.as_deref())?;
+            let effect = if set {
+                crate::script::EffectStmt::SetCountryFlag(flag)
+            } else {
+                crate::script::EffectStmt::ClrCountryFlag(flag)
+            };
+            world
+                .script_change(&crate::script::ScopeContext::country(&tag), &effect, date)
+                .map_err(|e| DebugError::InvalidArgument(e.error_code()))?;
+            DebugOutcome::Applied
+        }
         Tag { country: tag } => {
             let tag = country(world, Some(&tag))?;
             if ctx.player.as_deref() != Some(&tag) {

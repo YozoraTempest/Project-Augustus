@@ -1,0 +1,588 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::*;
+use crate::{Command, CommandOutcome, DirtyDomains as D, EventKind, EventSink, GameDate, World};
+
+pub const MAX_EFFECT_STEPS: usize = 4096;
+const PULSE_DAYS: i32 = 20;
+const SCALE: u64 = 1_000_000;
+const LN2_MILLIONTHS: u64 = 693_147;
+type Result<T = ()> = std::result::Result<T, ScriptError>;
+
+fn context(province: Option<u32>, tag: &str, from: Option<&str>) -> ScopeContext {
+    let mut c = ScopeContext::new(
+        province.map_or_else(|| ScopeTarget::Country(tag.into()), ScopeTarget::Province),
+    );
+    if let Some(t) = from {
+        c.from = ScopeTarget::Country(t.into())
+    }
+    c
+}
+
+impl PendingEvent {
+    pub fn context(&self) -> ScopeContext {
+        context(
+            self.target_province,
+            &self.target_country,
+            self.from_country.as_deref(),
+        )
+    }
+}
+
+impl Evaluator<'_> {
+    pub fn decision_status(&self, t: &str, d: &DecisionDef) -> (bool, bool) {
+        let c = ScopeContext::country(t);
+        let visible = self.world.country(t).is_some() && self.eval_bool(&c, &d.potential);
+        (visible, visible && self.eval_bool(&c, &d.allow))
+    }
+
+    pub fn legal_options(&self, p: &PendingEvent) -> Vec<usize> {
+        let Some(def) = self.world.script_catalog.events.get(&p.event_id) else {
+            return vec![];
+        };
+        let c = p.context();
+        def.options
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| self.eval_bool(&c, &o.trigger).then_some(i))
+            .collect()
+    }
+
+    pub fn custom_gui_status(
+        &self,
+        actor: &str,
+        def: &CustomGuiDef,
+        country: Option<&str>,
+        province: Option<u32>,
+    ) -> Result<(ScopeContext, bool, bool)> {
+        let tag = country.unwrap_or(actor);
+        if self.world.country(actor).is_none()
+            || self.world.country(tag).is_none()
+            || province.is_some_and(|p| self.world.province(p).is_none())
+            || province.is_some() != (def.kind == ScopeKind::Province)
+        {
+            return Err(ScriptError::InvalidScope);
+        }
+        let c = context(province, tag, Some(actor));
+        let visible = self.eval_bool(&c, &def.visible);
+        let enabled = visible && self.eval_bool(&c, &def.enabled);
+        Ok((c, visible, enabled))
+    }
+}
+
+struct Runner<'a> {
+    world: &'a mut World,
+    date: GameDate,
+    humans: Option<&'a [&'a str]>,
+    remaining: usize,
+    sink: Option<&'a mut EventSink>,
+}
+
+impl Runner<'_> {
+    fn eval(&self) -> Evaluator<'_> {
+        Evaluator {
+            world: self.world,
+            date: self.date,
+            humans: self.humans,
+        }
+    }
+
+    fn emit(&mut self, event: EventKind) {
+        if let Some(s) = self.sink.as_deref_mut() {
+            s.push(self.date, event)
+        }
+    }
+    // Automatic actions use the same all-or-nothing semantics as player commands.
+    fn attempt(&mut self, action: impl FnOnce(&mut Runner<'_>) -> Result) -> Result {
+        let mut next = self.world.clone();
+        let mut staged = EventSink::for_commit();
+        let mut runner = Runner {
+            world: &mut next,
+            date: self.date,
+            humans: self.humans,
+            sink: Some(&mut staged),
+            remaining: MAX_EFFECT_STEPS,
+        };
+        action(&mut runner)?;
+        *self.world = next;
+        for event in staged.drain() {
+            self.emit(event.kind)
+        }
+        Ok(())
+    }
+
+    fn step(&mut self) -> Result {
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .ok_or(ScriptError::StepLimit)?;
+        Ok(())
+    }
+
+    fn roll(&mut self) -> u64 {
+        self.world.script_state.rng.next_u64()
+    }
+
+    fn weighted(&mut self, weights: &[u64]) -> Option<usize> {
+        let total = weights.iter().copied().map(u128::from).sum::<u128>();
+        if total == 0 {
+            return None;
+        }
+        let mut n = if total > u64::MAX.into() {
+            (u128::from(self.roll()) << 64) | u128::from(self.roll())
+        } else {
+            self.roll().into()
+        } % total;
+        weights.iter().position(|&w| {
+            if n < u128::from(w) {
+                true
+            } else {
+                n -= u128::from(w);
+                false
+            }
+        })
+    }
+
+    fn run(&mut self, c: &ScopeContext, body: &[EffectStmt], depth: u8) -> Result {
+        use EffectStmt::*;
+        if depth > MAX_SCOPE_DEPTH {
+            return Err(ScriptError::StepLimit);
+        }
+        for stmt in body {
+            self.step()?;
+            match stmt {
+                Unsupported => {}
+                Scope(r, body) => {
+                    if let Some(t) = c.resolve(self.world, r) {
+                        self.run(&c.enter(t).ok_or(ScriptError::StepLimit)?, body, depth + 1)?
+                    }
+                }
+                If {
+                    branches,
+                    otherwise,
+                } => {
+                    let chosen = branches
+                        .iter()
+                        .find(|(limit, _)| self.eval().eval_bool(c, limit))
+                        .map_or(otherwise, |(_, b)| b);
+                    self.run(c, chosen, depth + 1)?
+                }
+                Random { chance_milli, body } => {
+                    if self.roll() % 1000 < *chance_milli {
+                        self.run(c, body, depth + 1)?
+                    }
+                }
+                RandomList(items) => {
+                    let weights: Vec<_> = items
+                        .iter()
+                        .map(|(w, _)| self.eval().eval_weight_milli(c, w))
+                        .collect();
+                    if let Some(i) = self.weighted(&weights) {
+                        self.run(c, &items[i].1, depth + 1)?
+                    }
+                }
+                EveryOwnedProvince { limit, body } | RandomOwnedProvince { limit, body } => {
+                    let Some(tag) = c.current.country() else {
+                        continue;
+                    };
+                    let mut targets: Vec<_> = self
+                        .world
+                        .owned_land_provinces(tag)
+                        .filter_map(|p| c.enter(ScopeTarget::Province(p)))
+                        .filter(|n| self.eval().eval_bool(n, limit))
+                        .collect();
+                    if matches!(stmt, RandomOwnedProvince { .. }) && !targets.is_empty() {
+                        let i = (self.roll() % targets.len() as u64) as usize;
+                        targets.swap(0, i);
+                        targets.truncate(1)
+                    }
+                    for n in targets {
+                        self.step()?;
+                        self.run(&n, body, depth + 1)?
+                    }
+                }
+                ScheduleEvent {
+                    kind,
+                    id,
+                    days,
+                    random,
+                } => {
+                    if self
+                        .world
+                        .script_catalog
+                        .events
+                        .get(id)
+                        .is_none_or(|d| d.kind != *kind)
+                    {
+                        continue;
+                    }
+                    let Some(tag) = c.current.owner(self.world).map(str::to_owned) else {
+                        continue;
+                    };
+                    let province = match kind {
+                        ScopeKind::Country => None,
+                        ScopeKind::Province => {
+                            if c.current.province().is_none() {
+                                continue;
+                            }
+                            c.current.province()
+                        }
+                    };
+                    let jitter = if *random == 0 {
+                        0
+                    } else {
+                        (self.roll() % (u64::from(*random) + 1)) as u32
+                    };
+                    let fire_on = self
+                        .date
+                        .checked_add_days(days.saturating_add(jitter))
+                        .ok_or(ScriptError::InvalidDate)?;
+                    let from_country = c.root.owner(self.world).map(str::to_owned);
+                    let s = &mut self.world.script_state;
+                    let sequence = s.next_scheduled_seq;
+                    s.next_scheduled_seq = sequence.checked_add(1).ok_or(ScriptError::StepLimit)?;
+                    let event = ScheduledEvent {
+                        fire_on,
+                        sequence,
+                        event_id: id.clone(),
+                        target_country: tag,
+                        target_province: province,
+                        from_country,
+                    };
+                    let pos = s.scheduled_events.partition_point(|e| e.fire_on <= fire_on);
+                    s.scheduled_events.insert(pos, event);
+                }
+                _ => self.world.script_change(c, stmt, self.date)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn enact(&mut self, t: &str, d: &DecisionDef) -> Result {
+        if !self.eval().decision_status(t, d).1 {
+            return Err(ScriptError::Unavailable);
+        }
+        self.run(&ScopeContext::country(t), &d.effect, 0)?;
+        self.world
+            .script_state
+            .enacted_decisions
+            .entry(t.into())
+            .or_default()
+            .insert(d.id.clone());
+        self.world.change_log.country(D::SCRIPT, t);
+        self.emit(EventKind::DecisionEnacted {
+            country: t.into(),
+            decision_id: d.id.clone(),
+        });
+        Ok(())
+    }
+
+    fn fire(
+        &mut self,
+        d: &EventDef,
+        tag: &str,
+        province: Option<u32>,
+        from: Option<&str>,
+        force: bool,
+    ) -> Result {
+        if self.world.country(tag).is_none()
+            || province.is_some() != (d.kind == ScopeKind::Province)
+            || province.is_some_and(|p| self.world.province(p).is_none())
+        {
+            return Err(ScriptError::InvalidScope);
+        }
+        let c = context(province, tag, from);
+        if !force
+            && (!self.eval().eval_bool(&c, &d.trigger)
+                || self.world.script_state.fired_unique_events.contains(&d.id))
+        {
+            return Ok(());
+        }
+        let auto_resolve_on = self
+            .date
+            .checked_add_days(120)
+            .ok_or(ScriptError::InvalidDate)?;
+        let s = &mut self.world.script_state;
+        let instance_id = s.next_event_instance_id;
+        s.next_event_instance_id = instance_id.checked_add(1).ok_or(ScriptError::StepLimit)?;
+        if d.fire_only_once {
+            s.fired_unique_events.insert(d.id.clone());
+        }
+        self.world.change_log.country(D::SCRIPT, tag);
+        self.emit(EventKind::ScriptEventFired {
+            country: tag.into(),
+            event_id: d.id.clone(),
+            instance_id,
+            province,
+        });
+        self.run(&c, &d.immediate, 0)?;
+        let p = PendingEvent {
+            instance_id,
+            event_id: d.id.clone(),
+            target_country: tag.into(),
+            target_province: province,
+            from_country: from.map(str::to_owned),
+            triggered_on: self.date,
+            auto_resolve_on,
+        };
+        if d.options.is_empty() {
+            return self.run(&c, &d.after, 0);
+        }
+        if d.hidden {
+            if let Some(&i) = self.eval().legal_options(&p).first() {
+                return self.choose(&p, d, i);
+            }
+            return self.run(&c, &d.after, 0);
+        }
+        self.world.script_state.pending_events.push(p);
+        Ok(())
+    }
+
+    fn choose(&mut self, p: &PendingEvent, d: &EventDef, index: usize) -> Result {
+        let c = p.context();
+        self.run(&c, &d.options[index].effect, 0)?;
+        self.run(&c, &d.after, 0)?;
+        self.world.change_log.country(D::SCRIPT, &p.target_country);
+        self.emit(EventKind::EventOptionResolved {
+            country: p.target_country.clone(),
+            event_id: p.event_id.clone(),
+            instance_id: p.instance_id,
+            option_index: index,
+        });
+        Ok(())
+    }
+
+    fn resolve(&mut self, t: &str, id: u64, requested: Option<usize>) -> Result {
+        let pos = self
+            .world
+            .script_state
+            .pending_events
+            .iter()
+            .position(|p| p.instance_id == id && p.target_country == t)
+            .ok_or(ScriptError::UnknownEvent)?;
+        let p = self.world.script_state.pending_events[pos].clone();
+        let catalog = self.world.script_catalog.clone();
+        let d = &catalog.events[&p.event_id];
+        let legal = self.eval().legal_options(&p);
+        let index = if let Some(i) = requested {
+            if !legal.contains(&i) {
+                return Err(ScriptError::InvalidOption);
+            }
+            i
+        } else if legal.is_empty() {
+            self.world.script_state.pending_events.remove(pos);
+            self.world.change_log.country(D::SCRIPT, t);
+            return self.run(&p.context(), &d.after, 0);
+        } else if self.eval().is_ai(t) {
+            let weights: Vec<_> = legal
+                .iter()
+                .map(|&i| {
+                    self.eval()
+                        .eval_weight_milli(&p.context(), &d.options[i].ai_chance)
+                })
+                .collect();
+            legal[self.weighted(&weights).unwrap_or(0)]
+        } else {
+            legal[0]
+        };
+        self.world.script_state.pending_events.remove(pos);
+        self.choose(&p, d, index)
+    }
+
+    fn pulse(&mut self, d: &EventDef, mtth: &MtthSpec, t: &str, p: Option<u32>) {
+        let c = context(p, t, None);
+        if self.world.script_state.fired_unique_events.contains(&d.id)
+            || !self.eval().eval_bool(&c, &d.trigger)
+        {
+            return;
+        }
+        let days = self.eval().eval_mtth_days(&c, mtth);
+        if days == 0 {
+            return;
+        }
+        let threshold = (PULSE_DAYS as u64 * LN2_MILLIONTHS / days).min(SCALE);
+        if self.roll() % SCALE < threshold {
+            let _ = self.attempt(|r| r.fire(d, t, p, None, false));
+        }
+    }
+
+    fn day(&mut self, monthly: bool) {
+        let catalog = self.world.script_catalog.clone();
+        // Detach the due batch so zero-delay chains cannot recurse within a day.
+        let events = &mut self.world.script_state.scheduled_events;
+        let count = events.partition_point(|e| e.fire_on <= self.date);
+        let due: Vec<_> = events.drain(..count).collect();
+        if count > 0 {
+            self.world.change_log.mark(D::SCRIPT)
+        }
+        for e in due {
+            let _ = self.attempt(|r| {
+                r.fire(
+                    &catalog.events[&e.event_id],
+                    &e.target_country,
+                    e.target_province,
+                    e.from_country.as_deref(),
+                    false,
+                )
+            });
+        }
+        let epoch = GameDate::new(1, 1, 1).unwrap();
+        if epoch.days_until(self.date) % PULSE_DAYS == 0 {
+            for d in catalog.events.values().filter(|d| !d.is_triggered_only) {
+                let Some(mtth) = &d.mtth else { continue };
+                match d.kind {
+                    ScopeKind::Country => {
+                        for t in self.world.country_tags().cloned().collect::<Vec<_>>() {
+                            if self.world.owned_land_provinces(&t).next().is_some() {
+                                self.pulse(d, mtth, &t, None)
+                            }
+                        }
+                    }
+                    ScopeKind::Province => {
+                        for p in self
+                            .world
+                            .province_entries()
+                            .filter_map(|(&id, _)| self.world.is_active_land(id).then_some(id))
+                            .collect::<Vec<_>>()
+                        {
+                            if let Some(t) = self.world.province(p).and_then(|v| v.owner.clone()) {
+                                self.pulse(d, mtth, &t, Some(p))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let auto: Vec<_> = self
+            .world
+            .script_state
+            .pending_events
+            .iter()
+            .filter(|p| self.eval().is_ai(&p.target_country) || p.auto_resolve_on <= self.date)
+            .map(|p| (p.target_country.clone(), p.instance_id))
+            .collect();
+        for (t, id) in auto {
+            let _ = self.attempt(|r| r.resolve(&t, id, None));
+        }
+        if monthly && self.humans.is_some() && !catalog.decisions.is_empty() {
+            for t in self.world.country_tags().cloned().collect::<Vec<_>>() {
+                if !self.eval().is_ai(&t) || self.world.owned_land_provinces(&t).next().is_none() {
+                    continue;
+                }
+                for d in catalog.decisions.values() {
+                    if self.eval().decision_status(&t, d).1
+                        && self
+                            .eval()
+                            .eval_weight_milli(&ScopeContext::country(&t), &d.ai_will_do)
+                            > 0
+                    {
+                        let _ = self.attempt(|r| r.enact(&t, d));
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl World {
+    pub(crate) fn settle_scripts(
+        &mut self,
+        date: GameDate,
+        monthly: bool,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+    ) {
+        Runner {
+            world: self,
+            date,
+            humans,
+            sink,
+            remaining: MAX_EFFECT_STEPS,
+        }
+        .day(monthly)
+    }
+
+    pub(crate) fn debug_event(
+        &mut self,
+        id: &str,
+        tag: &str,
+        province: Option<u32>,
+        date: GameDate,
+    ) -> Result {
+        let catalog = self.script_catalog.clone();
+        let def = catalog.events.get(id).ok_or(ScriptError::UnknownEvent)?;
+        Runner {
+            world: self,
+            date,
+            humans: None,
+            sink: None,
+            remaining: MAX_EFFECT_STEPS,
+        }
+        .attempt(|r| r.fire(def, tag, province, None, true))
+    }
+
+    pub(crate) fn script_command(
+        &mut self,
+        command: Command,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+    ) -> Result<CommandOutcome> {
+        let catalog = self.script_catalog.clone();
+        // Commands commit only after the entire bounded effect succeeds.
+        let mut next = self.clone();
+        let mut r = Runner {
+            world: &mut next,
+            date,
+            humans,
+            sink,
+            remaining: MAX_EFFECT_STEPS,
+        };
+        match command {
+            Command::EnactDecision {
+                country,
+                decision_id,
+            } => r.enact(
+                &country,
+                catalog
+                    .decisions
+                    .get(&decision_id)
+                    .ok_or(ScriptError::UnknownDecision)?,
+            )?,
+            Command::ResolveEventOption {
+                country,
+                instance_id,
+                option_index,
+            } => r.resolve(&country, instance_id, Some(option_index))?,
+            Command::TriggerCustomGui {
+                country,
+                widget_name,
+                scope_country,
+                scope_province,
+            } => {
+                let def = catalog
+                    .custom_guis
+                    .get(&widget_name)
+                    .ok_or(ScriptError::UnknownWidget)?;
+                let (c, _, enabled) = r.eval().custom_gui_status(
+                    &country,
+                    def,
+                    scope_country.as_deref(),
+                    scope_province,
+                )?;
+                if !enabled {
+                    return Err(ScriptError::Unavailable);
+                }
+                r.run(&c, &def.effect, 0)?;
+                r.world.change_log.country(D::SCRIPT, &country);
+                r.emit(EventKind::CustomGuiTriggered {
+                    country,
+                    widget_name,
+                })
+            }
+            _ => unreachable!(),
+        }
+        *self = next;
+        Ok(CommandOutcome::Applied)
+    }
+}

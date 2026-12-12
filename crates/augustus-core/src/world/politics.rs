@@ -54,6 +54,13 @@ impl World {
             .filter(|tag| self.wars_of(tag).next().is_some())
             .collect();
         for id in &self.active_provinces {
+            let bonus = self.timed_local(*id, ModifierKey::MonthlyAutonomyChange);
+            let delta =
+                i32::try_from((bonus.flat_total * Money::from(1000)).trunc())
+                    .unwrap_or_default()
+                    .saturating_add(
+                        bonus.permille_total.clamp(i32::MIN.into(), i32::MAX.into()) as i32
+                    );
             let province = self
                 .provinces
                 .get_mut(id)
@@ -72,6 +79,12 @@ impl World {
                         .saturating_sub(rules.autonomy_peace_decay_milli)
                         .max(floor);
                 }
+            }
+            if delta != 0 && self.countries[owner].capital != Some(*id) {
+                province.local_autonomy_milli = province
+                    .local_autonomy_milli
+                    .saturating_add_signed(delta)
+                    .clamp(autonomy_floor(province), crate::MAX_AUTONOMY_MILLI);
             }
             if before != province.local_autonomy_milli {
                 self.change_log.province(
@@ -376,7 +389,10 @@ impl World {
             .province(id)
             .filter(|province| province.kind == ProvinceKind::Land)?;
         let mut modifiers = ModifierAccumulator::new(ModifierKey::LocalUnrest);
+        self.collect_timed_province_modifiers(id, ModifierKey::LocalUnrest, &mut modifiers);
         if let Some(owner) = &province.owner {
+            self.collect_timed_country_modifiers(owner, ModifierKey::GlobalUnrest, &mut modifiers);
+            self.collect_timed_country_modifiers(owner, ModifierKey::LocalUnrest, &mut modifiers);
             self.collect_politics_country_modifiers(
                 owner,
                 ModifierKey::GlobalUnrest,
@@ -446,7 +462,9 @@ impl World {
 
     pub(super) fn autonomy_modifier(&self, id: u32) -> ModifierBreakdown {
         let autonomy = self.province_effective_autonomy_milli(id).unwrap_or(0);
-        ModifierBreakdown::rate(-Money::new(i64::from(autonomy), 5), 0)
+        let mut rate = self.timed_local(id, ModifierKey::LocalAutonomyEffect);
+        rate.flat_total -= Money::new(i64::from(autonomy), 5);
+        rate
     }
 
     pub(super) fn collect_autonomy_modifiers(

@@ -8,6 +8,71 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+use crate::script::Evaluator;
+pub fn decisions(eval: Evaluator<'_>, t: &str) -> Value {
+    let world = eval.world;
+    let mut items: Vec<_> = world
+        .script_catalog()
+        .decisions
+        .values()
+        .filter_map(|d| {
+            let (visible, enabled) = eval.decision_status(t, d);
+            visible.then_some((d, enabled))
+        })
+        .collect();
+    items.sort_by_key(|(d, _)| !d.major);
+    Value::Array(
+        items
+            .iter()
+            .map(|(d, enabled)| {
+                json!({
+                "id": d.id, "title_key": d.title_key, "desc_key": d.desc_key,
+                "major": d.major, "can_enact": enabled
+                })
+            })
+            .collect(),
+    )
+}
+
+pub fn pending_events(eval: Evaluator<'_>, t: &str) -> Value {
+    let world = eval.world;
+    json!(
+        world
+            .script_state()
+            .pending_events
+            .iter()
+            .filter(|p| p.target_country == t)
+            .map(|p| {
+                let mut v = json!(p);
+                v["legal_options"] = json!(eval.legal_options(p));
+                v
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+pub fn custom_gui(
+    eval: Evaluator<'_>,
+    t: &str,
+    names: Vec<String>,
+    country: Option<&str>,
+    province: Option<u32>,
+) -> Value {
+    let world = eval.world;
+    let mut out = json!({});
+    for name in names {
+        if let Some(def) = world.script_catalog().custom_guis.get(&name)
+            && let Ok((_, visible, enabled)) = eval.custom_gui_status(t, def, country, province)
+        {
+            out[name] = json!({
+                "visible": visible, "enabled": enabled, "label_key": def.label_key,
+                "hint_key": def.hint_key, "picture_key": def.picture_key
+            });
+        }
+    }
+    out
+}
+
 pub fn clock_report(simulation: &Simulation) -> Value {
     let clock = simulation.clock();
     json!({

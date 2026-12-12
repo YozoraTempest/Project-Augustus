@@ -110,14 +110,12 @@ impl World {
         country_rate: &ModifierBreakdown,
     ) -> Option<Money> {
         let (_, trade_value) = self.province_goods_output(province)?;
-        let local_rate = ModifierBreakdown::rate(
-            province
-                .buildings
-                .iter()
-                .map(|id| self.buildings[id].local_production_efficiency)
-                .sum(),
-            0,
-        );
+        let mut local_rate = self.timed_local(id, ModifierKey::LocalProductionEfficiency);
+        local_rate.flat_total += province
+            .buildings
+            .iter()
+            .map(|id| self.buildings[id].local_production_efficiency)
+            .sum::<Money>();
         let rate = local_rate
             .apply(country_rate.apply(Money::ONE, Money::ZERO), Money::ZERO)
             .max(Money::ZERO);
@@ -279,10 +277,14 @@ impl World {
         } else {
             Money::ONE
         };
-        Money::from(levels)
-            * self.economy_rules.fort_maintenance_per_level
-            * ratio
-            * Money::from(12)
+        self.timed_local(id, ModifierKey::FortMaintenanceModifier)
+            .apply(
+                Money::from(levels)
+                    * self.economy_rules.fort_maintenance_per_level
+                    * ratio
+                    * Money::from(12),
+                Money::ZERO,
+            )
     }
 
     pub(super) fn country_annual_budget(&self, tag: &str) -> AnnualBudget {
@@ -593,15 +595,20 @@ impl World {
 
     fn raw_land_force_limit(&self, tag: &str) -> Money {
         self.owned_land.get(tag).map_or(Money::ZERO, |ids| {
-            self.military_rules.base_land_forcelimit
+            self.force_limit_base(tag)
                 + ids
                     .iter()
-                    .map(|id| self.province_force_limit(&self.provinces[id]))
+                    .map(|id| self.province_force_limit(*id, &self.provinces[id]))
                     .sum::<Money>()
         })
     }
 
-    fn province_force_limit(&self, province: &crate::Province) -> Money {
+    fn force_limit_base(&self, tag: &str) -> Money {
+        self.country_modifier_breakdown(tag, ModifierKey::LandForcelimitFlat)
+            .unwrap()
+            .apply(self.military_rules.base_land_forcelimit, Money::ZERO)
+    }
+    fn province_force_limit(&self, id: u32, province: &crate::Province) -> Money {
         let development = province.development.total().expect("core_text");
         let mut raw = self.military_rules.development_land_forcelimit * Money::from(development);
         for building in &province.buildings {
@@ -615,14 +622,16 @@ impl World {
                 .copied()
                 .unwrap_or(Money::ZERO);
         }
-        raw
+        let mut extra = ModifierAccumulator::new(ModifierKey::LandForcelimitFlat);
+        self.collect_timed_province_modifiers(id, ModifierKey::LandForcelimitFlat, &mut extra);
+        extra.finish().apply(raw, Money::ZERO)
     }
 
     /// 按省份编号取得对拥有者陆军上限的贡献，保留小数；非活跃或无主陆地没有贡献。
     pub fn local_land_force_limit(&self, id: u32) -> Option<Money> {
         let province = self.province(id)?;
         (self.is_active_land(id) && province.owner.is_some())
-            .then(|| self.province_force_limit(province))
+            .then(|| self.province_force_limit(id, province))
     }
 
     /// 批量结算按所有者累加有效陆地，各国只加一次基础上限；所有省份相加后再取整。
@@ -635,8 +644,8 @@ impl World {
             {
                 *amounts
                     .entry(owner)
-                    .or_insert(self.military_rules.base_land_forcelimit) +=
-                    self.province_force_limit(p);
+                    .or_insert_with(|| self.force_limit_base(owner)) +=
+                    self.province_force_limit(*id, p);
             }
         }
         amounts

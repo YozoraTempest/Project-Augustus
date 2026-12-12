@@ -32,6 +32,7 @@ impl World {
     ) -> Result<(), FrameError> {
         target.entries("countries", self.country_entries())?;
         target.entries("provinces", self.province_entries())?;
+        target.field("script", &self.script_state)?;
         target.field("military", &self.military)?;
         target.field("naval", &self.naval)?;
         target.field("wars", &self.war_state)?;
@@ -48,6 +49,7 @@ impl World {
             "construction_rules",
             (&self.construction_rules, &self.buildings),
         )?;
+        target.field("script_catalog", self.script_catalog.as_ref())?;
         target.field("naval_rules", &self.naval_rules)?;
         target.field("military_rules", &self.military_rules)?;
         target.field("politics_rules", &self.politics_rules)?;

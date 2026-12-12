@@ -116,7 +116,11 @@ impl World {
 
     fn credit_terms(&self, tag: &str, annual_income: Money) -> CreditTerms {
         let principal = self.country_loan_size(tag).expect("country is registered");
-        let interest_permille = self.economy_rules.base_interest_permille;
+        let interest_permille = self
+            .country_modifier_breakdown(tag, ModifierKey::InterestRate)
+            .expect("registered country")
+            .permille_total
+            .clamp(0, 1000) as u32;
         let annual_interest = principal * Money::new(i64::from(interest_permille), 3);
         // Both amounts are annualized, so dividing each by twelve cancels out.
         let max_loans = if annual_interest.is_zero() {

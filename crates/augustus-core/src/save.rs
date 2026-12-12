@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 4;
+pub const SAVE_SCHEMA_VERSION: u32 = 5;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
@@ -26,6 +26,8 @@ pub struct SaveCodec;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
+    #[serde(default)]
+    script: crate::script::ScriptState,
     player_country: String,
     clock: SavedClock,
     countries: Vec<Country>,
@@ -58,6 +60,8 @@ pub struct RestoredGame {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
+    #[error("save script references are invalid")]
+    InvalidScript,
     #[error("save content is incompatible with current country or province definitions")]
     IncompatibleContent,
     #[error("save player country does not exist")]
@@ -96,6 +100,7 @@ impl SavedGame {
             },
             countries,
             provinces,
+            script: world.script_state.clone(),
             military: world.military().clone(),
             naval: (*world.naval).clone(),
             wars: world.clone_wars(),
@@ -131,7 +136,8 @@ impl SavedGame {
                     && self.clock.opening_date <= self.clock.date
             })
             .ok_or(SaveError::InvalidClock)?;
-        let mut world = content.restore_state(self.countries, self.provinces, self.clock.date)?;
+        let mut world =
+            content.restore_state(self.countries, self.provinces, self.clock.date, self.script)?;
         // 军队路线校验依赖已恢复的战争关系和通行权。
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_diplomacy(self.diplomacy, self.clock.date)?;
@@ -175,7 +181,11 @@ impl SaveCodec {
                     2 => migrate_v2_to_v3(value),
                     _ => value,
                 };
-                migrate_v3_to_v4(value)
+                migrate_v4_to_v5(if version < 4 {
+                    migrate_v3_to_v4(value)
+                } else {
+                    value
+                })
             },
         )
     }
@@ -327,8 +337,16 @@ fn ensure_schema_version(found: u32) -> Result<(), SaveCodecError> {
     Ok(())
 }
 
-fn migrate_v3_to_v4(mut envelope: Value) -> Value {
+fn migrate_v4_to_v5(mut envelope: Value) -> Value {
     envelope["schema_version"] = json!(SAVE_SCHEMA_VERSION);
+    if let Some(game) = envelope.get_mut("game").and_then(Value::as_object_mut) {
+        game.entry("script")
+            .or_insert_with(|| json!(crate::script::ScriptState::default()));
+    }
+    envelope
+}
+fn migrate_v3_to_v4(mut envelope: Value) -> Value {
+    envelope["schema_version"] = json!(4);
     if let Some(clock) = envelope
         .get_mut("game")
         .and_then(|game| game.get_mut("clock"))
@@ -365,6 +383,7 @@ impl SaveError {
             Self::UnknownPlayer => "save.unknown_player",
             Self::InvalidClock => "save.invalid_clock",
             Self::InvalidConstruction(_) => "save.invalid_construction",
+            Self::InvalidScript => "save.invalid_script",
             Self::InvalidMilitary => "save.invalid_military",
             Self::InvalidNaval => "save.invalid_naval",
             Self::InvalidWar => "save.invalid_war",
