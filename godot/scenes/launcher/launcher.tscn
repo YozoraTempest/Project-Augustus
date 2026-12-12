@@ -93,6 +93,13 @@ layout_mode = 2
 size_flags_vertical = 3
 mouse_filter = 2
 
+[node name="Mods" type="Button" parent="Margin/Body/Sidebar/Side"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 48)
+layout_mode = 2
+theme_override_constants/icon_max_width = 22
+alignment = 0
+
 [node name="Settings" type="Button" parent="Margin/Body/Sidebar/Side"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 48)

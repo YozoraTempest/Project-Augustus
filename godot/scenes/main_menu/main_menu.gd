@@ -63,7 +63,7 @@ func _start_game() -> void:
 	status_label.hide()
 	var loader := LOAD_SCENE.instantiate()
 	add_child(loader)
-	var error: String = await loader.run(directory)
+	var error: String = await loader.run(directory, AppSettings.enabled_mods)
 	if not is_inside_tree():
 		return
 	loader.queue_free()
