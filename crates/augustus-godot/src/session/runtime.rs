@@ -191,6 +191,7 @@ impl State {
         directory: String,
         manual_date: bool,
         bookmark: String,
+        active_mods: Vec<String>,
     ) -> Result<(), String> {
         let game = self.player.as_deref().map_or_else(
             || augustus_core::SavedGame::capture_observing(self.world.state(), &self.simulation),
@@ -205,6 +206,7 @@ impl State {
             self.tainted,
             manual_date,
             bookmark,
+            active_mods,
         )
         .write(path, compress)
     }

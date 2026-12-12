@@ -18,6 +18,7 @@ mod manpower;
 mod map_renderer;
 mod military;
 mod military_overview;
+mod mod_stack;
 mod movement;
 mod naval;
 mod organization;

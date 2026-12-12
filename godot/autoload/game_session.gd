@@ -52,6 +52,8 @@ var assets: AugustusAssetBridge
 var ui_font_cache: UiFontCache
 var ui_tooltip_manager: UiTooltipManager
 var backend: AugustusSession
+var requested_mods: PackedStringArray = PackedStringArray()
+var active_mods: PackedStringArray = PackedStringArray()
 var game_directory := "":
 	set(value):
 		if game_directory == value:
@@ -502,7 +504,10 @@ func reveal_game_after_draw(scene: PackedScene, opening_map: ProvinceMapView, ba
 
 
 func load_game(directory: String) -> String:
-	return _complete_opening(directory, session.load_map(directory))
+	var error := _complete_opening(directory, session.load_map(directory))
+	if error.is_empty():
+		requested_mods = PackedStringArray()
+	return error
 
 
 func finish_opening(directory: String) -> String:
@@ -514,6 +519,7 @@ func _complete_opening(directory: String, error: String) -> String:
 		_cancel_runtime_receipts()
 		_loaded = true
 		game_directory = directory
+		active_mods = session.get_active_mods()
 		ui_feedback.use_directory(directory, assets)
 		renderer.bind_session(session)
 		assets.bind_session(session)
@@ -546,6 +552,7 @@ func load_saved_game(path: String) -> String:
 		_territory_changed = true
 		_loaded = true
 		game_directory = session.get_game_directory()
+		active_mods = session.get_active_mods()
 		ui_feedback.use_directory(game_directory, assets)
 		renderer.bind_session(session)
 		assets.bind_session(session)

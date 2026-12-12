@@ -2,10 +2,7 @@
 
 //! 只读取得原版启动器配置和活动播放集。
 
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{fs, io, path::PathBuf};
 
 use augustus_eu4::{
     Error,
@@ -15,19 +12,24 @@ use augustus_eu4::{
 };
 use serde_json::Value;
 
-fn profile_path(content: &ContentStack, documents: &Path) -> Option<PathBuf> {
+pub(crate) fn profile_dir(content: &ContentStack) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("AUGUSTUS_EU4_PROFILE") {
         return Some(PathBuf::from(path));
     }
+    use godot::{
+        classes::{Os, os::SystemDir},
+        prelude::*,
+    };
+    let documents = Os::singleton().get_system_dir(SystemDir::DOCUMENTS);
     let settings = content.read("launcher-settings.json").ok()?;
     let settings: Value = serde_json::from_slice(&settings.bytes).ok()?;
     let location = settings.get("gameDataPath")?.as_str()?;
-    let location = location.replace("%USER_DOCUMENTS%", documents.to_str()?);
+    let location = location.replace("%USER_DOCUMENTS%", &documents.to_string());
     let path = PathBuf::from(location);
     path.is_absolute().then_some(path)
 }
 
-fn read_selection(content: &ContentStack, documents: &Path) -> Result<DlcSelection, Error> {
+fn read_selection(content: &ContentStack) -> Result<DlcSelection, Error> {
     let parse = |path: PathBuf, bytes: &[u8]| {
         DlcSelection::parse(bytes).map_err(|error| Error::InvalidData {
             path,
@@ -39,7 +41,7 @@ fn read_selection(content: &ContentStack, documents: &Path) -> Result<DlcSelecti
         Err(Error::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let Some(profile) = profile_path(content, documents) else {
+    let Some(profile) = profile_dir(content) else {
         return Ok(DlcSelection::default());
     };
     let path = profile.join("dlc_load.json");
@@ -59,12 +61,8 @@ fn read_selection(content: &ContentStack, documents: &Path) -> Result<DlcSelecti
 }
 
 pub(crate) fn active_archives(content: &ContentStack) -> Result<Vec<DlcArchive>, Error> {
-    use godot::{
-        classes::{Os, os::SystemDir},
-        prelude::*,
-    };
-    let documents = Os::singleton().get_system_dir(SystemDir::DOCUMENTS);
-    let selection = read_selection(content, Path::new(&documents.to_string()))?;
+    use godot::prelude::*;
+    let selection = read_selection(content)?;
     selected_archives(content, &selection, |error| {
         godot_warn!("Skipping DLC: {error}")
     })

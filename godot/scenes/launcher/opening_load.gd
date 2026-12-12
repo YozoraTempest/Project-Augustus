@@ -20,15 +20,17 @@ var _stage: RichTextLabel
 var _tip: RichTextLabel
 
 
-func run(directory: String) -> String:
+func run(directory: String, mods: PackedStringArray = PackedStringArray()) -> String:
 	_directory = directory.strip_edges()
 	if not DirAccess.dir_exists_absolute(_directory):
 		return tr("AUG_DIRECTORY_MISSING")
 	var session := GameSession.session
+	mods = AppSettings.normalize_mods(mods)
 	var cold := not (GameSession.has_game() and not GameSession.is_started()
+		and mods == GameSession.requested_mods
 		and _directory.replace("\\", "/").trim_suffix("/").to_lower() == GameSession.game_directory.replace("\\", "/").trim_suffix("/").to_lower())
 	if cold:
-		var error := session.begin_opening(_directory)
+		var error := session.begin_opening_with_mods(_directory, mods)
 		if not error.is_empty():
 			return tr("AUG_LOAD_ERROR").format({"error": error})
 		_assets = GameSession.assets.for_content(_directory)
@@ -48,6 +50,7 @@ func run(directory: String) -> String:
 		var error := GameSession.finish_opening(_directory)
 		if not error.is_empty():
 			return tr("AUG_LOAD_ERROR").format({"error": error})
+		GameSession.requested_mods = mods
 	_set_stage("LOADING_GUI_DEF")
 	await _draw_status()
 	return ""
