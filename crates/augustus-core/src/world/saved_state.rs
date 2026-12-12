@@ -377,7 +377,7 @@ impl World {
             }
         }
         // Construction clamps to the opening cap. Restore saved men against the
-        // actual cap after attaching all sources, including national ideas and religion.
+        // actual cap after attaching ideas, religion and institution modifiers.
         let garrisons: Vec<_> = provinces
             .iter()
             .filter_map(|(&id, p)| Some((id, p.garrison?)))
@@ -407,9 +407,14 @@ impl World {
         restored.trade_graph = self.trade_graph.clone();
         restored.economy_rules = self.economy_rules.clone();
         restored.technology_rules = self.technology_rules.clone();
+        restored.construction_rules = self.construction_rules.clone();
         restored.idea_rules = self.idea_rules.clone();
         restored.institution_rules = self.institution_rules.clone();
         restored.restore_institutions(institutions, date)?;
+        for (id, men) in garrisons {
+            let cap = restored.province_garrison_cap(id);
+            restored.provinces.get_mut(&id).unwrap().garrison = Some(men.min(cap));
+        }
         // Merchant slots depend on the restored ideas, modifiers and institutions.
         for (tag, country) in restored.country_entries() {
             if !country.merchants.is_empty()
@@ -417,11 +422,6 @@ impl World {
             {
                 return Err(WorldError::InvalidMerchant(tag.clone()).into());
             }
-        }
-        restored.construction_rules = self.construction_rules.clone();
-        for (id, men) in garrisons {
-            let cap = restored.province_garrison_cap(id);
-            restored.provinces.get_mut(&id).unwrap().garrison = Some(men.min(cap));
         }
 
         for (&id, province) in restored.provinces.iter() {
