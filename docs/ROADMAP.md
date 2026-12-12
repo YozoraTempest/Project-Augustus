@@ -54,7 +54,7 @@ flowchart LR
    - 落地 `augustus-eu4/src/assets/mods.rs`（`.mod`/`descriptor.mod` 解析、依赖拓扑排序、`replace_path` 截断）与 `assets/playset.rs`（`rusqlite` 只读 `launcher-v2.sqlite`），并在启动器提供 `mod_manager_dialog.gd` 进行 Mod 勾选与排序。
    - 落地 `augustus-eu4/src/script/lua_defines.rs` 声明式沙盒 Lua 求值器（受 Token/字符串拼接/递归深度预算约束），驱动 `defines.lua` 动态取数与补丁覆写。
 3. **M3-C · 受限 Clausewitz 脚本层与 `scripted_gui` 动态覆盖**：
-   - 在 `augustus-core/src/script/` 落地 `TriBool` 三值逻辑、`EffectStmt`（42 变体）、独立 `RandomStream`、`MAX_EFFECT_STEPS`、`TimedModifier` 与 `SaveCodec` v5（`v1→v2→v3→v4→v5` 迁移链）；在 `augustus-eu4/src/script/` 落地编译器、Trigger/Effect、决议、事件、`event_modifiers` 与 `custom_gui`。
+   - 在 `augustus-core/src/script/` 落地 `TriBool` 三值逻辑、受限 `EffectStmt` 效果集、独立 `RandomStream`、`MAX_EFFECT_STEPS`、`TimedModifier` 与 `SaveCodec` v5（`v1→v2→v3→v4→v5` 迁移链）；在 `augustus-eu4/src/script/` 落地编译器、Trigger/Effect、决议、事件、`event_modifiers` 与 `custom_gui`。
    - 接入 `eu4_decisions_view.gd` 决议页与 `eu4_event_window.gd` 事件窗（挂在 `game.gd` 常驻 `EventHost` 锚点，单人自动暂停，PR #87）；落地 `augustus/ui_overlays/*.json` 外置补丁、`apply_overlay_patches`、`UiRuntime.register_dynamic_overlay` 与 `ui_scripted_overlay.gd`，并接入 5 处原版宿主面板（PR #88）。
 4. **M3-D · 多书签历史回放、Mapfont 修复与地图局部脏刷新**：
    - 落地 `DateBounds` 动态开局范围与多书签历史回放（PR #84），CLI/Godot/MCP 全面支持 `--start-date`、`--bookmark` 与 `--no-scripts`。
