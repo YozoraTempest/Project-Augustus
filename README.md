@@ -2,7 +2,7 @@
 
 Project Augustus 是使用 **Rust + Godot 4** 构建的通用大战略游戏引擎，《欧陆风云 IV》（EU4）是其首个官方内容与规则模块。
 
-当前主干（`main@fecd258`）已合入 **M0–M3 全量阶段**：涵盖独立 [`augustus-engine`](crates/augustus-engine/Cargo.toml) 抽离与纯 Rust ZIP 内容栈（VFS）、`.mod` 拓扑排序与启动器 Mod 管理器、声明式 `defines.lua` 求值器、Clausewitz 脚本层（决议 / 事件 / `scripted_gui` 动态覆盖）、多书签历史回放（含默认 1444.11.11 原版 974 国 / 4,941 省开局）、内政经济、多边外交与联盟战争、立体陆战与要塞 ZOC、海战与运兵远征、科技/理念/宗教/文化/贸易、单轨 UI 运行时、FX 着色器桥接、地图 256 宽 LUT 局部脏刷新、确定性 `SaveCodec` v5、无头 CLI/MCP（13 工具）与锁步验证（`PROTOCOL_VERSION=6` / `RULES_VERSION=4`）。
+当前主干（`main@6f9c4d3`）已合入 **M0–M4-A 阶段**：涵盖独立 [`augustus-engine`](crates/augustus-engine/Cargo.toml) 抽离（VFS、UI IR、时间、`DirtyBits`、`RandomStream`、泛型 `ModifierAccumulator` 与 `compute` 并行批处理）、`.mod` 拓扑排序（UTF-8 优先 + Windows-1252 回退）与启动器 Mod 管理器、声明式 `defines.lua` 求值器、Clausewitz 脚本层（参数化宏展开 / 扩展作用域 / 定点变量 / 决议 / 事件 / 动态帧 `scripted_gui` 覆盖）、多书签历史回放（含默认 1444.11.11 原版 974 国 / 4,941 省开局）、内政经济与威望正统闭环、57 键统一 `ModifierKey` 解析、多边外交与联盟战争、立体陆战与要塞 ZOC、海战与运兵远征、科技/理念/宗教/文化/贸易、单轨 UI 运行时、FX 着色器桥接、地图 256 宽 LUT 局部脏刷新、确定性 `SaveCodec` v6（`v1..v6` 迁移）、无头 CLI/MCP（13 工具，含 `scripts-audit` 覆盖率审计）与锁步验证（`PROTOCOL_VERSION=6` / `RULES_VERSION=5`）。
 
 ## 构建与运行
 
