@@ -34,7 +34,6 @@ varying flat float atlas_ink;
 #ifdef SOURCE_MAP_NAME
 uniform vec3 label_camera;
 uniform vec2 fog_texture_fraction;
-varying vec3 glyph_world_position;
 
 #define vCamPos label_camera
 #define vTargetOpacity_Fade vec2(opacity, ink_opacity)
@@ -105,25 +104,27 @@ void vertex() {
     }
     if (ink_opacity<.001) VERTEX=vec3(0.);
 #ifdef SOURCE_MAP_NAME
-    glyph_world_position = VERTEX;
     MapNameVertex projected = eu4_map_name_vertex(MapNameInput(VERTEX, UV), PROJECTION_MATRIX * VIEW_MATRIX, -INV_VIEW_MATRIX[2].xyz);
     POSITION = projected.vPosition;
 #endif
 }
+
+vec3 terrain_position(vec2 uv, mat4 inv_projection, mat4 inv_view) {
+    float z = textureLod(terrain_depth, uv, 0.).r;
+    vec4 eye = inv_projection * vec4(uv * 2. - 1., z, 1.);
+    return (inv_view * vec4(eye.xyz / eye.w, 1.)).xyz;
+}
+
 void fragment() {
     vec4 glyph = vec4(0.,0.,0.,1.);
 #ifdef SOURCE_MAP_NAME
-	vec3 ground = glyph_world_position;
-	vec2 at = UV;
+    // TextMesh 只定义笔画轮廓，深度和雾效与图集字形共用可见坡面。
+    vec3 ground = terrain_position(SCREEN_UV, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX);
+    vec2 at = UV;
 #endif
     if (atlas_ink > .5) {
-        // 字形依地形深度贴合坡面；整行的所有权与视野在排版和顶点阶段检查。
-        float z=textureLod(terrain_depth,SCREEN_UV,0.).r;
-        vec4 eye=INV_PROJECTION_MATRIX*vec4(SCREEN_UV*2.-1.,z,1.);
-#ifdef SOURCE_MAP_NAME
-        ground=(INV_VIEW_MATRIX*vec4(eye.xyz/eye.w,1.)).xyz;
-#else
-        vec3 ground=(INV_VIEW_MATRIX*vec4(eye.xyz/eye.w,1.)).xyz;
+#ifndef SOURCE_MAP_NAME
+        vec3 ground = terrain_position(SCREEN_UV, INV_PROJECTION_MATRIX, INV_VIEW_MATRIX);
 #endif
         vec2 delta=ground.xz-map_center;
 #ifdef SOURCE_MAP_NAME
