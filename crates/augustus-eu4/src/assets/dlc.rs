@@ -2,7 +2,11 @@
 
 //! EU4 DLC descriptor parser backed by jomini.
 
-use std::path::Path;
+use serde_json::Value;
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use jomini::{TextTape, Windows1252Encoding, text::Operator};
 
@@ -109,4 +113,123 @@ fn require_equal(path: &Path, operator: Option<Operator>, field: &str) -> Result
         return Err(Error::invalid(path, format!("{field}: expected '='")));
     }
     Ok(())
+}
+
+#[derive(Default)]
+pub struct DlcSelection {
+    enabled: Option<BTreeSet<String>>,
+    disabled: BTreeSet<String>,
+}
+
+impl DlcSelection {
+    pub fn parse(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        let config: Value = serde_json::from_slice(bytes)?;
+        let list = |key: &str| {
+            config
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(key_for)
+                .collect()
+        };
+        Ok(Self {
+            enabled: config
+                .get("enabled_dlcs")
+                .and_then(Value::as_array)
+                .map(|_| list("enabled_dlcs")),
+            disabled: list("disabled_dlcs"),
+        })
+    }
+
+    pub fn needs_playset(&self) -> bool {
+        self.enabled.is_none()
+    }
+
+    pub fn apply_playset(&mut self, switches: Vec<(String, bool)>) {
+        if !switches.is_empty() && self.needs_playset() {
+            let mut enabled = BTreeSet::new();
+            for (id, active) in switches {
+                if active {
+                    enabled.insert(key_for(&id));
+                } else {
+                    self.disabled.insert(key_for(&id));
+                }
+            }
+            self.enabled = Some(enabled);
+        }
+    }
+
+    fn allows(&self, dlc: &DlcEntry, archive: &str, descriptor: &str, builtin: bool) -> bool {
+        let archive = key_for(archive);
+        let descriptor = key_for(descriptor);
+        let name = key_for(&dlc.name);
+        let playset = key_for(dlc.playset_id.as_deref().unwrap_or_default());
+        let folder = archive.rsplit('/').nth(1).unwrap_or_default();
+        let legacy = format!("eu4_{folder}");
+        let keys = [
+            name.as_str(),
+            &archive,
+            &descriptor,
+            &playset,
+            folder,
+            &legacy,
+        ];
+        let matches =
+            |ids: &BTreeSet<String>| keys.iter().any(|key| !key.is_empty() && ids.contains(*key));
+        // Built-in packs normally have no entry in the launcher's enable list.
+        !matches(&self.disabled) && (builtin || self.enabled.as_ref().is_none_or(matches))
+    }
+}
+
+fn key_for(name: &str) -> String {
+    name.trim().replace('\\', "/").to_ascii_lowercase()
+}
+
+pub struct DlcArchive {
+    pub layer_id: String,
+    pub archive_path: PathBuf,
+}
+
+/// Keep descriptor order within each directory, skipping individual broken packs.
+pub fn selected_archives(
+    content: &ContentStack,
+    selection: &DlcSelection,
+    mut warn: impl FnMut(Error),
+) -> Result<Vec<DlcArchive>, Error> {
+    let mut archives = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (directory, builtin) in [("builtin_dlc", true), ("dlc", false)] {
+        for path in content.list_files(directory, "dlc", true)? {
+            let dlc = match content
+                .read(&path)
+                .and_then(|file| parse_dlc_bytes(&file.path, &file.bytes))
+            {
+                Ok(dlc) => dlc,
+                Err(error) => {
+                    warn(error);
+                    continue;
+                }
+            };
+            let Some(archive) = &dlc.archive else {
+                continue;
+            };
+            let layer_id = key_for(archive);
+            if !layer_id.ends_with(".zip")
+                || !selection.allows(&dlc, archive, &path.to_string_lossy(), builtin)
+                || !seen.insert(layer_id.clone())
+            {
+                continue;
+            }
+            match content.resolve(archive) {
+                Ok(source) => archives.push(DlcArchive {
+                    layer_id,
+                    archive_path: source.source_path,
+                }),
+                Err(error) => warn(error),
+            }
+        }
+    }
+    Ok(archives)
 }

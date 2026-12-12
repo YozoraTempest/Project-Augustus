@@ -25,7 +25,7 @@ use augustus_core::{
     EventKind, EventSink, EventType, GameDate, GameSpeed, SavedGame, Simulation, WorldChangeLog,
 };
 use augustus_eu4::{
-    content::ContentStack,
+    content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
     world::{OpeningWorld, START_DATE, ScenarioGeography, TerrainLayers, ui_budget::UiBudgetCache},
 };
 use godot::{
@@ -4394,7 +4394,7 @@ impl AugustusSession {
             .as_ref()
             .filter(|view| view.directory == directory)
             .cloned()
-            .unwrap_or_else(|| ContentView::base(directory))
+            .unwrap_or_else(|| ContentView::open(directory))
     }
 
     pub(crate) fn content_view(&self, directory: &str) -> Option<ContentView> {
@@ -5441,9 +5441,28 @@ pub(crate) struct ContentView {
 }
 
 impl ContentView {
-    pub(crate) fn base(directory: String) -> Self {
-        let stack = Arc::new(ContentStack::single_base(&directory));
-        Self::new(directory, stack)
+    pub(crate) fn open(directory: String) -> Self {
+        let base = ContentStack::single_base(&directory);
+        let mut layers = base.layers().to_vec();
+        match crate::soldier_dlc::active_archives(&base) {
+            Ok(archives) => {
+                for dlc in archives {
+                    match ZipLayer::open(&dlc.archive_path) {
+                        Ok(zip) => layers.push(ContentLayer {
+                            id: dlc.layer_id,
+                            kind: LayerKind::Dlc,
+                            source: MountSource::Zip(Arc::new(zip)),
+                            replace_paths: Vec::new(),
+                        }),
+                        Err(error) => {
+                            godot_warn!("Skipping DLC {}: {error}", dlc.archive_path.display())
+                        }
+                    }
+                }
+            }
+            Err(error) => godot_warn!("Could not load DLC configuration: {error}"),
+        }
+        Self::new(directory, Arc::new(ContentStack::from_layers(layers)))
     }
 
     fn new(directory: String, stack: Arc<ContentStack>) -> Self {

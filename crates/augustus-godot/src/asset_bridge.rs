@@ -2,7 +2,10 @@
 
 //! 把已解析的 EU4 界面定义交给 Godot。这里不创建控件。
 
+mod async_reader;
+
 use std::{
+    cell::RefCell,
     collections::HashMap,
     fs::File,
     io::Read,
@@ -14,6 +17,7 @@ use crate::{
     session::{AugustusSession, ContentView},
 };
 
+use augustus_eu4::content::AssetOrigin;
 use augustus_eu4::interface::{
     GfxCatalog, GuiDocument, InterfaceColors, InterfaceSource, LocalisationCatalog, MessageType,
     RichSegment, SpriteSize, compile_eu4_rich_text, document_json,
@@ -26,12 +30,23 @@ use godot::{
     prelude::*,
 };
 
+#[derive(PartialEq, Eq, Hash)]
+struct DdsRequest {
+    view: i64,
+    layer: String,
+    primary: String,
+    fallbacks: Vec<String>,
+}
+
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub struct AugustusAssetBridge {
     ui_sessions: Vec<UiSession>,
     textures: HashMap<(i64, PathBuf), Gd<ImageTexture>>,
-    preview: std::cell::RefCell<Option<ContentView>>,
+    preview: RefCell<Option<ContentView>>,
+    reader: RefCell<async_reader::Reader>,
+    dds_origins: RefCell<HashMap<DdsRequest, AssetOrigin>>,
+    dds: RefCell<HashMap<(i64, AssetOrigin), Gd<ImageTexture>>>,
     opening_scope: Option<(String, i64)>,
     fx: std::cell::RefCell<HashMap<i64, ViewFx>>,
     session: Option<Gd<AugustusSession>>,
@@ -96,6 +111,7 @@ impl AugustusAssetBridge {
     #[func]
     fn bind_session(&mut self, session: Gd<AugustusSession>) {
         let view = session.bind().content_view("").map(|view| view.id);
+        self.retain_assets(view);
         if let Some(id) = view {
             self.ui_sessions.retain(|ui| ui.view.id == id);
             self.textures
@@ -104,6 +120,106 @@ impl AugustusAssetBridge {
             *self.preview.get_mut() = None;
         }
         self.session = Some(session);
+    }
+
+    #[func]
+    fn content_view_id(&self, root: GString) -> i64 {
+        self.view(&root.to_string()).map_or(0, |view| view.id)
+    }
+
+    #[func]
+    fn request_asset_bytes(&mut self, root: GString, layer_id: GString, relative: GString) -> i64 {
+        let Some(view) = self.view(&root.to_string()) else {
+            return 0;
+        };
+        self.reader.get_mut().request(
+            view.id,
+            view.stack,
+            layer_id.to_string(),
+            relative.to_string(),
+        )
+    }
+
+    #[func]
+    fn poll_asset_bytes(&mut self, job_id: i64) -> Variant {
+        self.reader
+            .get_mut()
+            .poll(job_id)
+            .map_or_else(Variant::nil, |bytes| {
+                PackedByteArray::from(bytes.as_slice()).to_variant()
+            })
+    }
+
+    #[func]
+    fn wait_asset_bytes(&mut self, job_id: i64) -> PackedByteArray {
+        PackedByteArray::from(self.reader.get_mut().wait(job_id).as_slice())
+    }
+
+    #[func]
+    fn cancel_asset_jobs(&mut self, view_id: i64) {
+        self.reader.get_mut().retain_views(|id| id != view_id);
+    }
+
+    #[func]
+    fn load_relative_dds_texture(
+        &mut self,
+        root: GString,
+        preferred_layer: GString,
+        folder: GString,
+        name: GString,
+        fallbacks: PackedStringArray,
+    ) -> Option<Gd<ImageTexture>> {
+        let view = self.view(&root.to_string())?;
+        let name = name.to_string();
+        let primary = if folder.is_empty()
+            || name
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("gfx/"))
+        {
+            name
+        } else {
+            format!("{}/{}", folder.to_string().trim_end_matches('/'), name)
+        };
+        let request = DdsRequest {
+            view: view.id,
+            layer: preferred_layer.to_string(),
+            primary,
+            fallbacks: fallbacks
+                .as_slice()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        };
+        if let Some(origin) = self.dds_origins.get_mut().get(&request) {
+            return self.dds.get_mut().get(&(view.id, origin.clone())).cloned();
+        }
+        let preferred = (!request.layer.is_empty()).then_some(request.layer.as_str());
+        let refs: Vec<_> = request.fallbacks.iter().map(String::as_str).collect();
+        let asset = view
+            .stack
+            .read_relative(preferred, &request.primary, &refs)
+            .ok()?;
+        let key = (view.id, asset.origin.clone());
+        if let Some(texture) = self.dds.get_mut().get(&key) {
+            self.dds_origins.get_mut().insert(request, asset.origin);
+            return Some(texture.clone());
+        }
+        let mut image = Image::new_gd();
+        if image.load_dds_from_buffer(&PackedByteArray::from(asset.bytes.as_slice()))
+            != godot::global::Error::OK
+        {
+            return None;
+        }
+        if !image.has_mipmaps() && (image.get_width() > 1 || image.get_height() > 1) {
+            if image.is_compressed() {
+                image.decompress();
+            }
+            image.generate_mipmaps();
+        }
+        let texture = ImageTexture::create_from_image(&image)?;
+        self.dds.get_mut().insert(key, texture.clone());
+        self.dds_origins.get_mut().insert(request, asset.origin);
+        Some(texture)
     }
 
     #[func]
@@ -1050,6 +1166,14 @@ fn load_fx(
 }
 
 impl AugustusAssetBridge {
+    fn retain_assets(&self, view: Option<i64>) {
+        self.reader.borrow_mut().retain_views(|id| Some(id) == view);
+        self.dds_origins
+            .borrow_mut()
+            .retain(|request, _| Some(request.view) == view);
+        self.dds.borrow_mut().retain(|(id, _), _| Some(*id) == view);
+    }
+
     fn view(&self, root: &str) -> Option<ContentView> {
         if let Some((scoped, id)) = &self.opening_scope {
             if !root.is_empty() && root != scoped {
@@ -1073,7 +1197,8 @@ impl AugustusAssetBridge {
         }
         let mut preview = self.preview.borrow_mut();
         if !root.is_empty() && preview.as_ref().is_none_or(|view| view.directory != root) {
-            *preview = Some(ContentView::base(root.to_owned()));
+            self.retain_assets(None);
+            *preview = Some(ContentView::open(root.to_owned()));
         }
         preview.clone()
     }

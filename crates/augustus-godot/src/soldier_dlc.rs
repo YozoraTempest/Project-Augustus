@@ -1,71 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! 只读取得原版启动器所选的可选扩展；内置资源由安装本身提供。
+//! 只读取得原版启动器配置和活动播放集。
 
 use std::{
-    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
 };
 
 use augustus_eu4::{
     Error,
-    assets::dlc::{DlcEntry, load_builtin_dlcs, load_dlcs},
+    assets::dlc::{DlcArchive, DlcSelection, selected_archives},
     content::ContentStack,
 };
 use serde_json::Value;
-
-#[derive(Default)]
-struct Selection {
-    enabled: BTreeSet<String>,
-    disabled: BTreeSet<String>,
-}
-
-impl Selection {
-    fn parse(bytes: &[u8]) -> Result<(Self, bool), serde_json::Error> {
-        let config: Value = serde_json::from_slice(bytes)?;
-        let list = |key: &str| {
-            config
-                .get(key)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(key_for)
-                .collect()
-        };
-        Ok((
-            Self {
-                enabled: list("enabled_dlcs"),
-                disabled: list("disabled_dlcs"),
-            },
-            config.get("enabled_dlcs").is_some_and(Value::is_array),
-        ))
-    }
-
-    fn allows(&self, dlc: &DlcEntry, archive: &str, builtin: bool) -> bool {
-        let archive = key_for(archive);
-        let descriptor = format!("{}.dlc", archive.trim_end_matches(".zip"));
-        let name = key_for(&dlc.name);
-        let playset = key_for(dlc.playset_id.as_deref().unwrap_or_default());
-        let folder = archive.rsplit('/').nth(1).unwrap_or_default();
-        let legacy = format!("eu4_{folder}");
-        let keys = [
-            name.as_str(),
-            &archive,
-            &descriptor,
-            &playset,
-            folder,
-            &legacy,
-        ];
-        !keys.iter().any(|key| self.disabled.contains(*key))
-            && (builtin || keys.iter().any(|key| self.enabled.contains(*key)))
-    }
-}
-
-fn key_for(name: &str) -> String {
-    name.trim().replace('\\', "/").to_ascii_lowercase()
-}
 
 fn profile_path(content: &ContentStack, documents: &Path) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("AUGUSTUS_EU4_PROFILE") {
@@ -79,64 +26,56 @@ fn profile_path(content: &ContentStack, documents: &Path) -> Option<PathBuf> {
     path.is_absolute().then_some(path)
 }
 
-fn read_selection(content: &ContentStack, documents: &Path) -> Result<Selection, Error> {
+fn read_selection(content: &ContentStack, documents: &Path) -> Result<DlcSelection, Error> {
     let parse = |path: PathBuf, bytes: &[u8]| {
-        Selection::parse(bytes).map_err(|error| Error::InvalidData {
+        DlcSelection::parse(bytes).map_err(|error| Error::InvalidData {
             path,
             message: error.to_string(),
         })
     };
     match content.read("dlc_load.json") {
-        Ok(file) => return parse(file.path, &file.bytes).map(|(selection, _)| selection),
+        Ok(file) => return parse(file.path, &file.bytes),
         Err(Error::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
     let Some(profile) = profile_path(content, documents) else {
-        return Ok(Selection::default());
+        return Ok(DlcSelection::default());
     };
     let path = profile.join("dlc_load.json");
-    let (mut selection, explicit) = match fs::read(&path) {
+    let mut selection = match fs::read(&path) {
         Ok(bytes) => parse(path, &bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => (Selection::default(), false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => DlcSelection::default(),
         Err(source) => return Err(Error::Read { path, source }),
     };
     let playsets = profile.join("launcher-v2.sqlite");
-    if !explicit && playsets.is_file() {
-        selection.enabled = active_playset(&playsets)?;
+    if selection.needs_playset() && playsets.is_file() {
+        match active_playset(&playsets) {
+            Ok(switches) => selection.apply_playset(switches),
+            Err(error) => godot::prelude::godot_warn!("{error}"),
+        }
     }
     Ok(selection)
 }
 
-/// 返回启用归档的相对路径；未启用的外部档案不进入资源索引。
-pub(crate) fn active_archives(
-    content: &ContentStack,
-    documents: &Path,
-) -> Result<Vec<String>, Error> {
-    let selection = read_selection(content, documents)?;
-    let mut archives = Vec::new();
-    for (builtin, catalog) in [
-        (true, load_builtin_dlcs(content)?),
-        (false, load_dlcs(content)?),
-    ] {
-        for dlc in catalog.entries {
-            if let Some(archive) = &dlc.archive
-                && selection.allows(&dlc, archive, builtin)
-            {
-                archives.push(archive.clone());
-            }
-        }
-    }
-    Ok(archives)
+pub(crate) fn active_archives(content: &ContentStack) -> Result<Vec<DlcArchive>, Error> {
+    use godot::{
+        classes::{Os, os::SystemDir},
+        prelude::*,
+    };
+    let documents = Os::singleton().get_system_dir(SystemDir::DOCUMENTS);
+    let selection = read_selection(content, Path::new(&documents.to_string()))?;
+    selected_archives(content, &selection, |error| {
+        godot_warn!("Skipping DLC: {error}")
+    })
 }
 
 #[cfg(not(windows))]
-fn active_playset(_path: &Path) -> Result<BTreeSet<String>, Error> {
-    // 非 Windows 仍可用原版目录资源和显式 enabled_dlcs，不依赖外部 sqlite 命令。
-    Ok(BTreeSet::new())
+fn active_playset(_path: &Path) -> Result<Vec<(String, bool)>, Error> {
+    Ok(Vec::new())
 }
 
 #[cfg(windows)]
-fn active_playset(path: &Path) -> Result<BTreeSet<String>, Error> {
+fn active_playset(path: &Path) -> Result<Vec<(String, bool)>, Error> {
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
     type Row =
@@ -168,9 +107,12 @@ fn active_playset(path: &Path) -> Result<BTreeSet<String>, Error> {
     ) -> c_int {
         // SQLite 同步调用，第一列是非空 dlcId；context 指向查询期间活着的集合。
         unsafe {
-            if count == 1 && !(*values).is_null() {
-                let ids = &mut *context.cast::<BTreeSet<String>>();
-                ids.insert(key_for(&CStr::from_ptr(*values).to_string_lossy()));
+            if count == 2 && !(*values).is_null() && !(*values.add(1)).is_null() {
+                let ids = &mut *context.cast::<Vec<(String, bool)>>();
+                ids.push((
+                    CStr::from_ptr(*values).to_string_lossy().into_owned(),
+                    CStr::from_ptr(*values.add(1)).to_bytes() == b"1",
+                ));
             }
         }
         0
@@ -189,9 +131,9 @@ fn active_playset(path: &Path) -> Result<BTreeSet<String>, Error> {
     uri.push_str("?mode=ro&immutable=1");
     let uri = CString::new(uri).unwrap();
     let mut db = std::ptr::null_mut();
-    let mut ids = BTreeSet::new();
-    let sql = c"SELECT d.dlcId FROM playsets_dlcs d JOIN playsets p ON p.id = d.playsetId
-                WHERE p.isActive = 1 AND p.isRemoved = 0 AND d.enabled = 1 AND d.dlcId IS NOT NULL";
+    let mut ids = Vec::new();
+    let sql = c"SELECT d.dlcId, d.enabled FROM playsets_dlcs d JOIN playsets p ON p.id = d.playsetId
+                WHERE p.isActive = 1 AND p.isRemoved = 0 AND d.enabled IN (0, 1) AND d.dlcId IS NOT NULL";
     // URI 和结果集合在 SQLite 调用结束前有效。所有路径都以只读模式打开。
     let code = unsafe {
         const READ_ONLY_URI: c_int = 0x01 | 0x40;
