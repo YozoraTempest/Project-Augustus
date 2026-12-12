@@ -385,9 +385,8 @@ impl Runner<'_> {
         } else {
             legal[0]
         };
-        self.choose(&p, d, index)?;
         self.world.script_state.pending_events.remove(pos);
-        Ok(())
+        self.choose(&p, d, index)
     }
 
     fn pulse(&mut self, d: &EventDef, mtth: &MtthSpec, t: &str, p: Option<u32>) {

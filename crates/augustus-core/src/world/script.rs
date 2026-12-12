@@ -165,10 +165,17 @@ impl World {
                 flag(&mut state.global_flags, f, matches!(e, SetGlobalFlag(_)));
                 self.change_log.mark(D::SCRIPT)
             }
-            AddModifier { id, .. } | RemoveModifier(id) => {
+            AddModifier {
+                id,
+                duration,
+                hidden,
+            } => {
                 if !self.script_catalog.modifiers.contains_key(id) {
                     return Ok(());
                 }
+                let expires_on = duration
+                    .map(|d| date.checked_add_days(d).ok_or(ScriptError::InvalidDate))
+                    .transpose()?;
                 let list = match &c.current {
                     ScopeTarget::Country(t) => {
                         state.country_modifiers.entry(t.clone()).or_default()
@@ -176,20 +183,23 @@ impl World {
                     ScopeTarget::Province(p) => state.province_modifiers.entry(*p).or_default(),
                 };
                 list.retain(|m| m.id != *id);
-                if let AddModifier {
-                    duration, hidden, ..
-                } = e
-                {
-                    let expires_on = duration
-                        .map(|d| date.checked_add_days(d).ok_or(ScriptError::InvalidDate))
-                        .transpose()?;
-                    list.push(TimedModifier {
-                        id: id.clone(),
-                        expires_on,
-                        hidden: *hidden,
-                    })
-                }
+                list.push(TimedModifier {
+                    id: id.clone(),
+                    expires_on,
+                    hidden: *hidden,
+                });
                 self.modifiers_changed(&c.current)
+            }
+            RemoveModifier(id) => {
+                let removed = match &c.current {
+                    ScopeTarget::Country(t) => remove_modifier(&mut state.country_modifiers, t, id),
+                    ScopeTarget::Province(p) => {
+                        remove_modifier(&mut state.province_modifiers, p, id)
+                    }
+                };
+                if removed {
+                    self.modifiers_changed(&c.current)
+                }
             }
             AddCore(r) | RemoveCore(r) | AddClaim(r) | AddPermanentClaim(r) => {
                 let Some(other) = c.resolve(self, r) else {
@@ -278,8 +288,9 @@ impl World {
         let pool = &mut a.monarch_power;
         let d = match e {
             SetCountryFlag(f) | ClrCountryFlag(f) => {
-                flag(
-                    self.script_state.country_flags.entry(t.into()).or_default(),
+                scoped_flag(
+                    &mut self.script_state.country_flags,
+                    t.into(),
                     f,
                     matches!(e, SetCountryFlag(_)),
                 );
@@ -343,8 +354,9 @@ impl World {
         let p = self.provinces.get_mut(&id).unwrap();
         match e {
             SetProvinceFlag(f) | ClrProvinceFlag(f) => {
-                flag(
-                    self.script_state.province_flags.entry(id).or_default(),
+                scoped_flag(
+                    &mut self.script_state.province_flags,
+                    id,
                     f,
                     matches!(e, SetProvinceFlag(_)),
                 );
@@ -402,6 +414,34 @@ impl World {
         }
         self.change_log
             .province(domains, id, self.provinces[&id].owner.as_deref())
+    }
+}
+
+fn remove_modifier<K: Ord>(
+    modifiers: &mut BTreeMap<K, Vec<TimedModifier>>,
+    key: &K,
+    id: &str,
+) -> bool {
+    let Some(list) = modifiers.get_mut(key) else {
+        return false;
+    };
+    let before = list.len();
+    list.retain(|m| m.id != id);
+    let removed = list.len() != before;
+    if list.is_empty() {
+        modifiers.remove(key);
+    }
+    removed
+}
+
+fn scoped_flag<K: Ord>(flags: &mut BTreeMap<K, BTreeSet<String>>, key: K, id: &str, value: bool) {
+    if value {
+        flags.entry(key).or_default().insert(id.into());
+    } else if let Some(set) = flags.get_mut(&key) {
+        set.remove(id);
+        if set.is_empty() {
+            flags.remove(&key);
+        }
     }
 }
 
