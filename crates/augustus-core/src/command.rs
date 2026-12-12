@@ -12,6 +12,15 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    EmbraceInstitution {
+        country: String,
+        institution: String,
+    },
+    DevelopProvince {
+        country: String,
+        province: u32,
+        kind: crate::DevelopmentKind,
+    },
     EnactDecision {
         country: String,
         decision_id: String,
@@ -331,6 +340,8 @@ impl Command {
             | Self::SelectLandUnit { country, .. }
             | Self::SelectIdeaGroup { country, .. }
             | Self::BuyIdea { country, .. }
+            | Self::EmbraceInstitution { country, .. }
+            | Self::DevelopProvince { country, .. }
             | Self::AdvanceTechnology { country, .. }
             | Self::HarshTreatment { country, .. }
             | Self::AcceptRebelDemands { country, .. }
@@ -429,6 +440,8 @@ pub enum CommandError {
     #[error("rebel faction action unavailable")]
     RebelAction,
     #[error(transparent)]
+    Institution(#[from] crate::InstitutionError),
+    #[error(transparent)]
     Script(#[from] crate::script::ScriptError),
     #[error(transparent)]
     Technology(#[from] crate::TechnologyError),
@@ -495,6 +508,7 @@ impl CommandError {
             Self::UnitSelection(error) => error.error_code(),
             Self::Naval(error) => error.error_code(),
             Self::Diplomacy(error) => error.error_code(),
+            Self::Institution(e) => e.error_code(),
             Self::Politics(error) => error.error_code(),
             Self::Conversion(error) => error.error_code(),
             Self::Culture(error) => error.error_code(),
@@ -582,6 +596,21 @@ impl World {
                     branch: quote.branch,
                     paid: quote.cost,
                 })
+            }
+            Command::EmbraceInstitution {
+                country,
+                institution,
+            } => {
+                self.embrace_institution(&country, institution, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::DevelopProvince {
+                country,
+                province,
+                kind,
+            } => {
+                self.develop_province(&country, province, kind)?;
+                Ok(CommandOutcome::Applied)
             }
             Command::AdvanceTechnology {
                 country,

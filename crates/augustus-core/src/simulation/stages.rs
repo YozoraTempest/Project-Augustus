@@ -26,6 +26,7 @@ enum System {
     MonthlyFinances = 202,
     Manpower = 203,
     Politics = 204,
+    Institutions = 209,
     Debt = 205,
     BudgetForecast = 206,
     TributeTerms = 207,
@@ -124,7 +125,8 @@ const SYSTEMS: &[Node] = {
         (Manpower, &[MonthlyFinances], Monthly),
         (Sailors, &[Manpower], Monthly),
         (Politics, &[Sailors], Monthly),
-        (Debt, &[Politics], Monthly),
+        (Institutions, &[Politics], Monthly),
+        (Debt, &[Institutions], Monthly),
         // 本月账本完成后才落地建筑，抵达后的军队参加本月损耗和补员。
         (Construction, &[Debt], Daily),
         (NavalOperations, &[Construction], Daily),
@@ -335,6 +337,7 @@ pub(super) fn run_day(
             Manpower => world.recover_monthly_manpower(),
             Sailors => world.recover_sailors(),
             Politics => world.settle_monthly_politics(),
+            Institutions => world.settle_institutions(date),
             Debt => {
                 for (tag, budget) in budgets.take().expect("monthly budget forecast") {
                     world.settle_country_debt(

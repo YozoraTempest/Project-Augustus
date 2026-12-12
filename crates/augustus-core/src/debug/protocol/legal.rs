@@ -23,6 +23,21 @@ impl SessionRead<'_> {
         let args = Args::new(values, "legal.invalid_argument");
         let mut actions = Vec::new();
         if scope == "country" {
+            for def in &world.institution_rules().definitions {
+                actions.push(action(
+                    "embrace_institution",
+                    json!({"institution":def.id}),
+                    world
+                        .quote_embrace_institution(country, &def.id, date)
+                        .and_then(|cost| {
+                            if world.country(country).unwrap().finances.treasury() < cost {
+                                return Err(crate::InstitutionError::Funds);
+                            }
+                            Ok(json!({"ducats":cost}))
+                        })
+                        .map_err(|e| Failure::new(e.error_code(), e)),
+                ));
+            }
             let ev = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
             for d in world
                 .script_catalog()
@@ -60,6 +75,23 @@ impl SessionRead<'_> {
             ));
         } else if let Some(id) = scope.strip_prefix("province:") {
             let id = id.parse().map_err(|_| args.invalid("scope"))?;
+            use crate::{DevelopmentKind::*, MonarchPowerKind::*};
+            for (kind, power) in [(Tax, Adm), (Production, Dip), (Manpower, Mil)] {
+                let quote = world
+                    .quote_develop_province(country, id, kind)
+                    .map_err(|e| Failure::new(e.error_code(), e))
+                    .and_then(|cost| {
+                        let mut pool = world.country(country).unwrap().monarch_power.clone();
+                        pool.spend(power, cost)
+                            .map_err(|e| Failure::new(e.error_code(), e))?;
+                        Ok(json!({"power":power,"cost":cost}))
+                    });
+                actions.push(action(
+                    "develop_province",
+                    json!({"province_id":id,"kind":kind}),
+                    quote,
+                ));
+            }
             actions.push(action(
                 "start_coring",
                 json!({"province_id": id}),

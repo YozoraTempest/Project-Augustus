@@ -33,7 +33,11 @@ impl World {
         Some(if self.trade_graph.nodes().is_empty() {
             0
         } else {
-            self.economy_rules.base_merchants as usize
+            usize::try_from(
+                Money::from(self.economy_rules.base_merchants)
+                    + self.country_flat(tag, ModifierKey::Merchants),
+            )
+            .unwrap_or_default()
         })
     }
 
@@ -153,6 +157,21 @@ impl World {
         best
     }
 
+    pub(crate) fn highest_trade_node(&self) -> Option<(String, String)> {
+        let inputs = self.trade_inputs();
+        let projection = self.project_trade(&inputs, None, None);
+        let (node, _) = projection
+            .nodes
+            .iter()
+            .max_by_key(|(_, f)| f.local + f.incoming)?;
+        let index = self.trade_graph.order.iter().position(|id| id == node)?;
+        let leader = inputs[index]
+            .power
+            .iter()
+            .max_by_key(|(_, v)| *v)
+            .map_or("", |(t, _)| *t);
+        Some((node.clone(), leader.into()))
+    }
     pub fn trade_projection(&self) -> TradeProjection {
         self.project_trade(&self.trade_inputs(), None, None)
     }

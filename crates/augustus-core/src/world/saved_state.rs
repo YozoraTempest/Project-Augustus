@@ -220,6 +220,7 @@ impl World {
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
         script: crate::script::ScriptState,
+        institutions: crate::InstitutionState,
     ) -> Result<Self, SaveError> {
         let pools: BTreeMap<_, _> = countries
             .iter()
@@ -261,19 +262,17 @@ impl World {
             {
                 return Err(WorldError::InvalidFinances(country.tag().into()).into());
             }
-            if country.merchants.len() > self.economy_rules.base_merchants as usize
-                || country.merchants.iter().any(|(id, order)| {
-                    self.trade_graph
-                        .nodes()
-                        .get(id)
-                        .is_none_or(|node| match order {
-                            crate::MerchantAssignment::Collect => false,
-                            crate::MerchantAssignment::Steer { target } => {
-                                !node.outgoing.contains(target)
-                            }
-                        })
-                })
-            {
+            if country.merchants.iter().any(|(id, order)| {
+                self.trade_graph
+                    .nodes()
+                    .get(id)
+                    .is_none_or(|node| match order {
+                        crate::MerchantAssignment::Collect => false,
+                        crate::MerchantAssignment::Steer { target } => {
+                            !node.outgoing.contains(target)
+                        }
+                    })
+            }) {
                 return Err(WorldError::InvalidMerchant(country.tag().into()).into());
             }
             let slots = country
@@ -378,7 +377,7 @@ impl World {
             }
         }
         // Construction clamps to the opening cap. Restore saved men against the
-        // actual cap after attaching all sources, including national ideas and religion.
+        // actual cap after attaching ideas, religion and institution modifiers.
         let garrisons: Vec<_> = provinces
             .iter()
             .filter_map(|(&id, p)| Some((id, p.garrison?)))
@@ -408,11 +407,21 @@ impl World {
         restored.trade_graph = self.trade_graph.clone();
         restored.economy_rules = self.economy_rules.clone();
         restored.technology_rules = self.technology_rules.clone();
-        restored.idea_rules = self.idea_rules.clone();
         restored.construction_rules = self.construction_rules.clone();
+        restored.idea_rules = self.idea_rules.clone();
+        restored.institution_rules = self.institution_rules.clone();
+        restored.restore_institutions(institutions, date)?;
         for (id, men) in garrisons {
             let cap = restored.province_garrison_cap(id);
             restored.provinces.get_mut(&id).unwrap().garrison = Some(men.min(cap));
+        }
+        // Merchant slots depend on the restored ideas, modifiers and institutions.
+        for (tag, country) in restored.country_entries() {
+            if !country.merchants.is_empty()
+                && country.merchants.len() > restored.merchant_capacity(tag).unwrap_or_default()
+            {
+                return Err(WorldError::InvalidMerchant(tag.clone()).into());
+            }
         }
 
         for (&id, province) in restored.provinces.iter() {

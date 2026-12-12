@@ -86,10 +86,11 @@ impl TriggerExpr {
                 .support_for(!want)
                 .max(body.support_for(want))
                 .min(Partial),
-            Scope(_, x) => x.support_for(want),
+            Scope(_, x) | InstitutionOrigin(_, x) => x.support_for(want),
             AnyCountry(x)
             | AnyOwnedProvince(x)
             | AnyNeighborCountry(x)
+            | AnyFriendlyCoastBorderProvince(x)
             | AnyNeighborProvince(x)
             | AnySubjectCountry(x) => x
                 .support_for(want)
@@ -121,6 +122,13 @@ impl ScopeTarget {
         match self {
             Self::Province(p) => Some(*p),
             _ => None,
+        }
+    }
+
+    fn geographic_province(&self, w: &World) -> Option<u32> {
+        match self {
+            Self::Province(id) => Some(*id),
+            Self::Country(tag) => w.country(tag)?.capital,
         }
     }
 
@@ -258,6 +266,7 @@ pub struct Evaluator<'a> {
     pub world: &'a World,
     pub date: GameDate,
     pub humans: Option<&'a [&'a str]>,
+    pub(crate) trade_rank: Option<&'a std::cell::OnceCell<Option<(String, String)>>>,
     pub(super) income: Option<&'a IncomeCache>,
 }
 
@@ -268,6 +277,7 @@ impl<'a> Evaluator<'a> {
             date,
             humans,
             income: None,
+            trade_rank: None,
         }
     }
 
@@ -330,6 +340,40 @@ impl<'a> Evaluator<'a> {
                     false,
                 )
             }),
+            InstitutionOrigin(key, x) => self
+                .world
+                .institutions
+                .origins
+                .get(key)
+                .map_or(TriBool::Unknown, |o| {
+                    nested(ScopeTarget::Province(o.province), x)
+                }),
+            AnyFriendlyCoastBorderProvince(x) => {
+                let w = self.world;
+                let (Some(id), Some(tag)) = (c.current.province(), c.current.owner(w)) else {
+                    return TriBool::Unknown;
+                };
+                let ports = w.port_sea(id).into_iter().flat_map(|sea| {
+                    w.map_contacts(sea)
+                        .iter()
+                        .copied()
+                        .filter(move |&p| p != id && w.port_sea(p) == Some(sea))
+                });
+                combine(
+                    neighbor_provinces(w, id)
+                        .chain(ports)
+                        .filter(|&p| {
+                            w.province(p)
+                                .and_then(|p| p.owner.as_deref())
+                                .is_some_and(|owner| {
+                                    owner == tag
+                                        || w.opinion_milli(tag, owner).is_some_and(|n| n > 0)
+                                })
+                        })
+                        .map(|p| nested(ScopeTarget::Province(p), x)),
+                    false,
+                )
+            }
             AnyNeighborProvince(x) => c.current.province().map_or(TriBool::Unknown, |id| {
                 combine(
                     neighbor_provinces(self.world, id).map(|p| nested(ScopeTarget::Province(p), x)),
@@ -423,6 +467,39 @@ impl<'a> Evaluator<'a> {
                     .subject(&other(r)?)
                     .is_some_and(|s| s.overlord == t)
             }
+            HasInstitution(key) => match &c.current {
+                ScopeTarget::Province(p) => {
+                    w.institutions.progress(*p, key) == crate::FULL_PROGRESS
+                }
+                ScopeTarget::Country(t) => w.institutions.embraced(t, key),
+            },
+            IsInstitutionEnabled(key) => w.institutions.origins.contains_key(key),
+            TechnologyGroup(x) => w.institution_rules().technology_groups.get(tag?)? == x,
+            Government(x) => w.institution_rules().governments.get(tag?)? == x,
+            HasReform(x) => w.institution_rules().reforms.get(tag?)?.contains(x),
+            ProvinceHasCenterOfTradeOfLevel(level) => {
+                w.institution_rules()
+                    .trade_centers
+                    .get(&id?)
+                    .copied()
+                    .unwrap_or_default()
+                    >= *level
+            }
+            IsState => province()?.cores.contains(province()?.owner.as_ref()?),
+            IsIsland => w.is_island(id?),
+            HighestValueTradeNode | StrongestInHighestNode => {
+                let local = std::cell::OnceCell::new();
+                let (node, leader) = self
+                    .trade_rank
+                    .unwrap_or(&local)
+                    .get_or_init(|| w.highest_trade_node())
+                    .as_ref()?;
+                if matches!(e, StrongestInHighestNode) {
+                    tag? == leader
+                } else {
+                    w.trade_graph().province_node(id?) == Some(node.as_str())
+                }
+            }
             HasPort => w.port_sea(id?).is_some(),
             IsSea => province()?.kind == ProvinceKind::Sea,
             InCapitalArea => {
@@ -431,6 +508,17 @@ impl<'a> Evaluator<'a> {
                     == w.script_geography.get(&id?)?.area.as_ref()?
             }
             Terrain(name) => w.script_geography.get(&id?)?.terrain.as_ref()? == name,
+            SameContinent(reference) => {
+                let continent = |target: &ScopeTarget| {
+                    let province = target.geographic_province(w)?;
+                    w.script_geography
+                        .get(&province)?
+                        .continent
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                };
+                continent(&c.current)? == continent(&c.resolve(w, reference)?)?
+            }
             Area(target) | Region(target) | Superregion(target) | Continent(target) => {
                 let key = |id| {
                     let geo = w.script_geography.get(&id)?;
@@ -445,10 +533,7 @@ impl<'a> Evaluator<'a> {
                 match target {
                     GeographicTarget::Name(name) => here == name,
                     GeographicTarget::Scope(r) => {
-                        let other = match c.resolve(w, r)? {
-                            ScopeTarget::Province(p) => p,
-                            ScopeTarget::Country(t) => w.country(&t)?.capital?,
-                        };
+                        let other = c.resolve(w, r)?.geographic_province(w)?;
                         here == key(other)?
                     }
                 }
@@ -501,7 +586,7 @@ impl<'a> Evaluator<'a> {
                     })
             }
             ProvinceId(p) => id? == *p,
-            OwnedBy(r) => province()?.owner == Some(other(r)?),
+            OwnedBy(r) => province()?.owner.as_deref() == Some(c.resolve(w, r)?.owner(w)?),
             ControlledBy(r) => province()?.controller == Some(other(r)?),
             IsCore(r) => province()?.cores.contains(&other(r)?),
             IsClaim(r) => w.diplomacy().has_claim(&other(r)?, id?),
@@ -527,6 +612,18 @@ impl<'a> Evaluator<'a> {
             None => Some(w.country_monthly_budget(t?)?.total_income()),
         };
         Some(match m {
+            CurrentInstitution => w
+                .institution_rules()
+                .definitions
+                .iter()
+                .filter(|def| match &c.current {
+                    ScopeTarget::Country(t) => w.institutions.embraced(t, &def.id),
+                    ScopeTarget::Province(id) => {
+                        w.institutions.progress(*id, &def.id) == crate::FULL_PROGRESS
+                    }
+                })
+                .count() as i64,
+            InstitutionProgress(key) => w.institutions.progress(p?, key).into(),
             Year => self.date.year().into(),
             Month => (self.date.month() - 1).into(),
             Treasury => milli(a()?.finances.treasury())?,

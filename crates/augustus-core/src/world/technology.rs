@@ -21,7 +21,7 @@ pub struct TechnologyLevel {
     pub idea_slots: u32,
     /// Cumulative values at this level, in native modifier units.
     pub modifiers: BTreeMap<ModifierKey, ModifierValue>,
-    /// Institution expectations are content, but aren't charged until institutions exist.
+    /// Maximum cost increases for active, unembraced institutions.
     pub expects_institution: BTreeMap<String, Money>,
 }
 
@@ -62,6 +62,7 @@ pub struct TechnologyQuote {
     pub base_cost: u32,
     pub ahead_years: u32,
     pub ahead_cost: u32,
+    pub institution_penalty_permille: i64,
     pub time_cost: u32,
     pub cost: u32,
 }
@@ -152,6 +153,38 @@ impl World {
             },
         ]
     }
+    pub fn institution_tech_penalty(
+        &self,
+        tag: &str,
+        branch: MonarchPowerKind,
+        next_level: u32,
+        date: GameDate,
+    ) -> crate::ModifierBreakdown {
+        let mut out = ModifierAccumulator::new(ModifierKey::TechnologyCost);
+        if let Some(next) =
+            self.technology_rules.levels[branch_index(branch)].get(next_level as usize)
+        {
+            for (id, rate) in &next.expects_institution {
+                let Some(origin) = self.institutions.origins.get(id) else {
+                    continue;
+                };
+                if self.institutions.embraced(tag, id) {
+                    continue;
+                }
+                let years = i64::from(date.year()) - i64::from(origin.date.year());
+                let cap = i64::try_from((*rate * Money::from(1000)).round()).unwrap_or_default();
+                let penalty = cap.min(years * 10);
+                if penalty > 0 {
+                    out.push(ModifierEntry {
+                        scope: ModifierScope::Country,
+                        source: ModifierSource::InstitutionPenalty { id: id.clone() },
+                        value: ModifierValue::Permille(penalty),
+                    });
+                }
+            }
+        }
+        out.finish()
+    }
     pub fn quote_technology(
         &self,
         tag: &str,
@@ -186,11 +219,15 @@ impl World {
         let time = base * rules.time_cost * Money::from(elapsed) / Money::from(span);
         let points = |amount: Money| u32::try_from(amount.trunc()).unwrap_or(u32::MAX);
         let ahead_cost = points(ahead);
+        let institution_penalty_permille = self
+            .institution_tech_penalty(tag, branch, next_level, date)
+            .permille_total;
         let adjustment = Money::new(
-            Self::technology_cost_keys(branch)
-                .into_iter()
-                .map(|key| self.country_rate(tag, key))
-                .sum(),
+            institution_penalty_permille
+                + Self::technology_cost_keys(branch)
+                    .into_iter()
+                    .map(|key| self.country_rate(tag, key))
+                    .sum::<i64>(),
             3,
         );
         let cost = points((base * (Money::ONE + adjustment) + ahead + time).max(Money::ONE));
@@ -207,6 +244,7 @@ impl World {
             base_cost: rules.base_cost,
             ahead_years,
             ahead_cost,
+            institution_penalty_permille,
             cost,
             time_cost: points(time),
         })

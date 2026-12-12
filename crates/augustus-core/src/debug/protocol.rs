@@ -304,8 +304,17 @@ impl SessionRead<'_> {
     }
 
     fn country(&self, tag: &str) -> Result {
-        report::country_report(self.world, tag, &(self.country_name)(tag))
-            .map_err(|e| Failure::new("query.unknown_country", e))
+        let mut data = report::country_report(self.world, tag, &(self.country_name)(tag))
+            .map_err(|e| Failure::new("query.unknown_country", e))?;
+        for branch in crate::TECHNOLOGY_BRANCHES {
+            if let Ok(quote) =
+                self.world
+                    .quote_technology(tag, branch, self.simulation.clock().date())
+            {
+                data["technology"][branch.id()] = serde_json::json!(quote);
+            }
+        }
+        Ok(data)
     }
 
     pub fn observe(&self) -> Value {

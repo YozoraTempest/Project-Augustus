@@ -191,6 +191,10 @@ impl Compiler<'_> {
                     value,
                 )
             }
+            "add_institution_embracement" => E::AddInstitutionEmbracement {
+                which: f.text("which")?.into(),
+                value_milli: f.get("value")?.number(1000)?,
+            },
             "add_base_tax" => E::AddBaseTax(f.number(1)?),
             "add_base_production" => E::AddBaseProduction(f.number(1)?),
             "add_base_manpower" => E::AddBaseManpower(f.number(1)?),

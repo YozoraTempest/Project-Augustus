@@ -124,6 +124,12 @@ impl World {
         match t {
             ScopeTarget::Country(tag) => {
                 self.change_log.country(domains, tag);
+                if let Some(capacity) = self.merchant_capacity(tag) {
+                    let orders = &mut self.countries.get_mut(tag).unwrap().merchants;
+                    while orders.len() > capacity {
+                        orders.pop_last();
+                    }
+                }
                 self.clamp_country_army_morale(tag);
                 for p in self.owned_land_provinces(tag).collect::<Vec<_>>() {
                     if self.province_garrison(p).is_some() {
@@ -443,6 +449,18 @@ impl World {
                 domains = D::SCRIPT
             }
             _ if p.kind != crate::ProvinceKind::Land => return,
+            AddInstitutionEmbracement { which, value_milli } => {
+                if !self
+                    .institution_rules
+                    .definitions
+                    .iter()
+                    .any(|d| d.id == *which)
+                {
+                    return;
+                }
+                self.institutions.advance(id, which, *value_milli);
+                domains.insert(D::INSTITUTIONS);
+            }
             AddBaseTax(n) | AddBaseProduction(n) | AddBaseManpower(n) => {
                 let d = &mut p.development;
                 let x = match e {

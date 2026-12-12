@@ -202,6 +202,15 @@ fn project_fog(
 }
 
 impl World {
+    pub(crate) fn is_island(&self, id: u32) -> bool {
+        self.map_contacts(id).iter().any(|sea| {
+            self.visibility
+                .map
+                .island_shores
+                .get(sea)
+                .is_some_and(|ids| ids.contains(&id))
+        })
+    }
     pub(crate) fn map_contacts(&self, id: u32) -> &[u32] {
         self.visibility
             .map

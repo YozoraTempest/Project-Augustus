@@ -478,6 +478,7 @@ pub(super) fn apply_provinces(
     let mut discoveries: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let mut claims = BTreeMap::new();
     let mut colonies = BTreeMap::new();
+    let mut trade_centers = BTreeMap::new();
     let mut chronicles = BTreeMap::new();
     let mut apply =
         |id: u32, file: &ContentFile, parsed: Option<&jomini::TextTape<'_>>| -> Result<(), Error> {
@@ -502,7 +503,7 @@ pub(super) fn apply_provinces(
                 }
             };
             let mut province_claims = BTreeSet::new();
-            let (observations, colony) = replay_province_history(
+            let (observations, colony, center) = replay_province_history(
                 file,
                 tape,
                 at,
@@ -511,6 +512,9 @@ pub(super) fn apply_provinces(
                 buildings,
                 &mut province_claims,
             )?;
+            if center > 0 {
+                trade_centers.insert(id, center);
+            }
             if !province_claims.is_empty() {
                 claims.insert(id, province_claims);
             }
@@ -540,6 +544,7 @@ pub(super) fn apply_provinces(
         }
     }
     Ok(ProvinceHistory {
+        trade_centers,
         claims,
         loaded,
         discoveries,
@@ -550,6 +555,7 @@ pub(super) fn apply_provinces(
 
 #[derive(Debug)]
 pub(super) struct ProvinceHistory {
+    pub trade_centers: BTreeMap<u32, u8>,
     pub claims: BTreeMap<u32, BTreeSet<String>>,
     pub loaded: BTreeSet<u32>,
     pub discoveries: BTreeMap<String, Vec<u32>>,
@@ -565,7 +571,8 @@ fn replay_province_history(
     province: &mut Province,
     buildings: &BTreeMap<String, BuildingDefinition>,
     claims: &mut BTreeSet<String>,
-) -> Result<(BTreeSet<String>, ColonyHistory), Error> {
+) -> Result<(BTreeSet<String>, ColonyHistory, u8), Error> {
+    let mut center = 0;
     let mut discoveries = BTreeSet::new();
     let mut colony = ColonyHistory::default();
     for block in script::history_blocks(file, tape, at)? {
@@ -701,6 +708,10 @@ fn replay_province_history(
                     };
                     *slot = optional_text(&value, file)?;
                 }
+                "center_of_trade" => {
+                    center = u8::try_from(integer(&value, file)?)
+                        .map_err(|_| Error::invalid(&file.path, "invalid trade center"))?;
+                }
                 "base_tax"
                 | "add_base_tax"
                 | "base_production"
@@ -750,7 +761,7 @@ fn replay_province_history(
             province.controller.clone_from(&province.owner);
         }
     }
-    Ok((discoveries, colony))
+    Ok((discoveries, colony, center))
 }
 
 fn parse_local_autonomy(file: &ContentFile, text: &str) -> Result<u32, Error> {

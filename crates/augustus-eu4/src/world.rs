@@ -14,6 +14,7 @@ mod government_names;
 mod great_projects;
 mod history;
 mod ideas;
+mod institutions;
 mod manpower;
 mod military;
 mod naval;
@@ -704,12 +705,20 @@ impl OpeningWorld {
         // 交战状态决定各国开局陆军比例。
         state.spawn_starting_armies();
         let mut script_diagnostics = vec![];
-        let macros = crate::script::load_macros(stack, &mut script_diagnostics);
+        let (macros, definitions) =
+            crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
         let catalog = if scripts {
             crate::script::compile_with_macros(stack, &macros, &mut script_diagnostics)
         } else {
             Default::default()
         };
+        let institutions = institutions::load(
+            defines,
+            definitions,
+            histories.trade_centers,
+            &country_presentations,
+            country_history.groups,
+        )?;
         state = state
             .with_rebel_rules(rebels::load(
                 stack,
@@ -718,7 +727,8 @@ impl OpeningWorld {
                 &mut script_diagnostics,
             )?)
             .with_script_catalog(catalog)
-            .with_initial_country_flags(country_history.flags);
+            .with_initial_country_flags(country_history.flags)
+            .with_institution_rules(institutions, opening_date);
         Ok(Self {
             script_diagnostics,
             province_projects: monument_garrisons.sites,

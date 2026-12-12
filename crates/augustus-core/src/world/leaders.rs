@@ -65,6 +65,22 @@ impl World {
         self.generals().get(&self.armies().get(&id)?.general?)
     }
 
+    pub fn free_leader_pool(&self, tag: &str) -> u32 {
+        u32::try_from(self.country_flat(tag, crate::ModifierKey::FreeLeaderPool))
+            .unwrap_or_default()
+    }
+    pub(super) fn leader_upkeep(&self, tag: &str) -> u32 {
+        let count = self
+            .generals()
+            .values()
+            .filter(|g| g.country == tag)
+            .count() as u32;
+        if count == 0 {
+            0
+        } else {
+            count.saturating_sub(self.free_leader_pool(tag))
+        }
+    }
     pub fn quote_general(&self, country: &str) -> Result<u32, LeaderError> {
         let power = &self
             .country(country)
