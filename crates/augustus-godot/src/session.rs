@@ -27,7 +27,7 @@ use augustus_core::{
 use augustus_eu4::{
     content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
     map::landmarks::{Landmark, Landmarks},
-    world::{OpeningWorld, START_DATE, ScenarioGeography, TerrainLayers, ui_budget::UiBudgetCache},
+    world::{DateBounds, OpeningWorld, ScenarioGeography, TerrainLayers, ui_budget::UiBudgetCache},
 };
 use godot::{
     classes::{Image, ImageTexture, Json, image::Format},
@@ -52,6 +52,7 @@ use runtime::{Receipt, Runtime};
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub(crate) struct AugustusSession {
+    requested_opening: (Option<String>, Option<String>),
     world: Option<OpeningWorld>,
     ui_read_version: ui_version::ReadVersion,
     ui_budget: RefCell<UiBudgetCache>,
@@ -511,7 +512,12 @@ impl AugustusSession {
             return project_message("session.opening_busy");
         }
         let view = self.view_for_opening(game_dir.to_string(), &[]);
-        let prepared = match PreparedOpening::read(view, &map_cache_dir(), || {}) {
+        let prepared = match PreparedOpening::read(
+            view,
+            std::mem::take(&mut self.requested_opening),
+            &map_cache_dir(),
+            || {},
+        ) {
             Ok(prepared) => prepared,
             Err(error) => return error.to_string().as_str().into(),
         };
@@ -899,12 +905,7 @@ impl AugustusSession {
         };
         let opening = self.world.as_ref();
         let date = self.simulation.as_ref().map_or_else(
-            || {
-                opening.map_or_else(
-                    || GameDate::new(1444, 11, 11).unwrap(),
-                    OpeningWorld::start_date,
-                )
-            },
+            || opening.map_or_else(|| DateBounds::default().default, OpeningWorld::start_date),
             |simulation| simulation.clock().date(),
         );
         let tooltip_id = tooltip_id.to_string();
@@ -2912,9 +2913,31 @@ impl AugustusSession {
     }
 
     #[func]
+    fn set_requested_opening(&mut self, date: GString, bookmark: GString) {
+        self.requested_opening.0 = (!date.is_empty()).then(|| date.to_string());
+        self.requested_opening.1 = (!bookmark.is_empty()).then(|| bookmark.to_string());
+    }
+
+    #[func]
+    fn get_date_bounds(&self) -> VarDictionary {
+        let bounds = self
+            .world
+            .as_ref()
+            .map(OpeningWorld::date_bounds)
+            .unwrap_or_default();
+        let mut result = VarDictionary::new();
+        result.set("min", bounds.start.to_string().as_str());
+        result.set("max", bounds.end.to_string().as_str());
+        result.set("default", bounds.default.to_string().as_str());
+        result.set("min_year", i64::from(bounds.start.year()));
+        result.set("max_year", i64::from(bounds.end.year()));
+        result
+    }
+
+    #[func]
     fn get_start_date(&self) -> GString {
         self.world.as_ref().map_or_else(
-            || START_DATE.into(),
+            || DateBounds::default().default.to_string().as_str().into(),
             |w| w.start_date().to_string().as_str().into(),
         )
     }
@@ -4468,6 +4491,7 @@ impl AugustusSession {
     }
 
     fn prepare_opening(&mut self, view: ContentView) -> GString {
+        let requested = std::mem::take(&mut self.requested_opening);
         let candidate = view.clone();
         self.preparing_map.store(false, Ordering::Relaxed);
         let cache_dir = map_cache_dir();
@@ -4475,7 +4499,7 @@ impl AugustusSession {
         match thread::Builder::new()
             .name("eu4-opening".into())
             .spawn(move || {
-                PreparedOpening::read(view, &cache_dir, || {
+                PreparedOpening::read(view, requested, &cache_dir, || {
                     preparing_map.store(true, Ordering::Relaxed)
                 })
             }) {
@@ -5644,17 +5668,21 @@ fn map_cache_dir() -> PathBuf {
 impl PreparedOpening {
     fn read(
         view: ContentView,
+        requested: (Option<String>, Option<String>),
         cache_dir: &Path,
         world_ready: impl FnOnce(),
     ) -> Result<Self, String> {
         let game_directory = &view.directory;
-        let (world, layers) =
-            OpeningWorld::load_with_terrain(&view.stack, START_DATE, Some(cache_dir)).map_err(
-                |error| {
-                    eprintln!("Could not read the opening from {game_directory}: {error}");
-                    opening_load_error(game_directory)
-                },
-            )?;
+        let (world, layers) = OpeningWorld::load_requested(
+            &view.stack,
+            requested.0.as_deref(),
+            requested.1.as_deref(),
+            Some(cache_dir),
+        )
+        .map_err(|error| {
+            eprintln!("Could not read the opening from {game_directory}: {error}");
+            opening_load_error(game_directory)
+        })?;
         world_ready();
         Ok(Self::new(world, view, layers))
     }

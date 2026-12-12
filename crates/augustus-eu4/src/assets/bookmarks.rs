@@ -25,6 +25,14 @@ pub struct Bookmark {
     pub easy_countries: Vec<String>,
 }
 
+impl BookmarkCatalog {
+    pub fn resolve_date(&self, query: &str) -> Option<&Bookmark> {
+        self.bookmarks
+            .iter()
+            .find(|b| b.id == query || b.name == query)
+    }
+}
+
 pub fn parse_bookmarks(bytes: &[u8]) -> Result<BookmarkCatalog, Error> {
     parse_bookmarks_bytes(Path::new("<memory>.txt"), bytes)
 }

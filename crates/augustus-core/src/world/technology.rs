@@ -25,8 +25,25 @@ pub struct TechnologyLevel {
     pub expects_institution: BTreeMap<String, Money>,
 }
 
-#[derive(Debug, Clone, Default)]
+impl Default for TechnologyRules {
+    fn default() -> Self {
+        Self {
+            start_year: 1444,
+            end_year: 1821,
+            base_cost: 0,
+            ahead_per_year: Money::ZERO,
+            time_cost: Money::ZERO,
+            levels: Default::default(),
+            unit_models: Vec::new(),
+            military: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct TechnologyRules {
+    pub start_year: u32,
+    pub end_year: u32,
     pub base_cost: u32,
     pub ahead_per_year: Money,
     pub time_cost: Money,
@@ -153,9 +170,10 @@ impl World {
             .saturating_sub(u32::try_from(date.year()).unwrap_or(0));
         let base = Money::from(rules.base_cost);
         let ahead = base * rules.ahead_per_year * Money::from(ahead_years);
-        // EU4 scales by the historical year of the current level (1444–1821).
-        let elapsed = current.year.saturating_sub(1444).min(1821 - 1444);
-        let time = base * rules.time_cost * Money::from(elapsed) / Money::from(1821 - 1444);
+        // EU4 scales by the historical year of the current level.
+        let span = rules.end_year.saturating_sub(rules.start_year).max(1);
+        let elapsed = current.year.saturating_sub(rules.start_year).min(span);
+        let time = base * rules.time_cost * Money::from(elapsed) / Money::from(span);
         let points = |amount: Money| u32::try_from(amount.trunc()).unwrap_or(u32::MAX);
         let ahead_cost = points(ahead);
         let cost = points(base + ahead + time);

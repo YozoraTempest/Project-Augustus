@@ -26,6 +26,7 @@ mod technologies;
 mod terrain;
 mod trade;
 pub mod ui_budget;
+mod wars;
 pub use province_chronicle::ProvinceChronicleEntry;
 pub use terrain::TerrainLayers;
 
@@ -44,7 +45,83 @@ use crate::{
     map::ProvinceMap,
 };
 
-pub const START_DATE: &str = "1444.11.11";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DateBounds {
+    pub start: GameDate,
+    pub end: GameDate,
+    pub default: GameDate,
+}
+
+impl Default for DateBounds {
+    fn default() -> Self {
+        let start = crate::module_descriptor().default_start_date;
+        Self {
+            start,
+            end: GameDate::new(1821, 1, 1).unwrap(),
+            default: start,
+        }
+    }
+}
+
+fn game_date(date: Date, path: &Path) -> Result<GameDate, Error> {
+    GameDate::new(date.year(), date.month(), date.day())
+        .ok_or_else(|| Error::invalid(path, "invalid historical date"))
+}
+
+impl DateBounds {
+    pub fn from_stack(stack: &ContentStack) -> Result<Self, Error> {
+        Self::read(stack, &crate::Defines::load(stack)?).map(|(bounds, _)| bounds)
+    }
+
+    fn read(
+        stack: &ContentStack,
+        defines: &crate::Defines,
+    ) -> Result<(Self, crate::assets::BookmarkCatalog), Error> {
+        let parse = |raw: &str, path: &Path| {
+            Date::parse(raw)
+                .ok()
+                .and_then(|d| GameDate::new(d.year(), d.month(), d.day()))
+                .ok_or_else(|| Error::invalid(path, format!("invalid date: {raw}")))
+        };
+        let bound = |key| {
+            defines
+                .str("NGame", key)?
+                .map(|raw| parse(raw, defines.source_path("NGame", key)))
+                .transpose()
+        };
+        let fallback = Self::default();
+        let start = bound("START_DATE")?.unwrap_or(fallback.start);
+        let end = bound("END_DATE")?.unwrap_or(fallback.end);
+        if start > end {
+            return Err(Error::invalid(
+                defines.source_path("NGame", "END_DATE"),
+                format!("END_DATE {end} precedes START_DATE {start}"),
+            ));
+        }
+        let catalog = match crate::assets::load_bookmarks(stack) {
+            Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+                Default::default()
+            }
+            other => other?,
+        };
+        let default = catalog
+            .bookmarks
+            .iter()
+            .find(|b| b.default)
+            .map(|b| parse(&b.date, Path::new("common/bookmarks")))
+            .transpose()?
+            .unwrap_or(start)
+            .clamp(start, end);
+        Ok((
+            Self {
+                start,
+                end,
+                default,
+            },
+            catalog,
+        ))
+    }
+}
 
 /// 政治地图的两格颜色：所有者底色、占领者条纹色。条纹色的 alpha 为零时不绘制。
 pub type ProvincePigments = [[u8; 4]; 2];
@@ -80,6 +157,7 @@ pub struct CountryPresentation {
 
 #[derive(Debug)]
 pub struct ScenarioGeography {
+    date_bounds: DateBounds,
     defines: std::sync::Arc<crate::Defines>,
     province_view: province_view::Catalog,
     colonial_goods: colonial_goods::Catalog,
@@ -219,7 +297,7 @@ impl OpeningWorld {
     }
 
     pub fn load_from_stack(stack: &ContentStack) -> Result<Self, Error> {
-        Self::load_with_terrain(stack, START_DATE, None).map(|(world, _)| world)
+        Self::load_requested(stack, None, None, None).map(|(world, _)| world)
     }
 
     /// 从指定目录读取该历史日期的世界。
@@ -238,8 +316,41 @@ impl OpeningWorld {
         date: &str,
         cache_dir: Option<&Path>,
     ) -> Result<(Self, TerrainLayers), Error> {
+        Self::load_requested(stack, Some(date), None, cache_dir)
+    }
+
+    pub fn date_bounds(&self) -> DateBounds {
+        self.geography.date_bounds
+    }
+
+    pub fn load_requested(
+        stack: &ContentStack,
+        date: Option<&str>,
+        bookmark: Option<&str>,
+        cache_dir: Option<&Path>,
+    ) -> Result<(Self, TerrainLayers), Error> {
         let content = ContentRoot::from_stack(stack);
         let defines = std::sync::Arc::new(crate::Defines::load(stack)?);
+        let (date_bounds, catalog) = DateBounds::read(stack, &defines)?;
+        let default = date_bounds.default.to_string();
+        let date = match (date, bookmark) {
+            (Some(_), Some(_)) => {
+                return Err(Error::invalid(
+                    "opening",
+                    "start_date and bookmark are mutually exclusive",
+                ));
+            }
+            (Some(date), None) => date,
+            (None, Some(query)) => {
+                &catalog
+                    .resolve_date(query)
+                    .ok_or_else(|| {
+                        Error::invalid("common/bookmarks", format!("unknown bookmark: {query}"))
+                    })?
+                    .date
+            }
+            (None, None) => &default,
+        };
         let mut map = ProvinceMap::load_cached(stack, cache_dir)?;
         let mut provinces = map
             .defined_province_ids()
@@ -294,11 +405,13 @@ impl OpeningWorld {
             &country_defs.colors,
             map.defined_province_ids().last().copied().unwrap_or(0),
             read_status,
+            date_bounds.end,
         )?;
         let world = Self::assemble(
             stack,
             std::sync::Arc::new(ScenarioGeography {
                 defines,
+                date_bounds,
                 province_view: province_view::Catalog::load(&content, stack, attributes)?,
                 colonial_goods: colonial_goods::Catalog::load(&content, &map)?,
                 river_edges: std::mem::take(&mut layers.river_edges),
@@ -350,7 +463,8 @@ impl OpeningWorld {
         let at = Date::parse(date).map_err(|_| Error::invalid("opening date", date))?;
         let opening_date = GameDate::new(at.year(), at.month(), at.day())
             .ok_or_else(|| Error::invalid("opening date", date))?;
-        if at < Date::from_ymd(1444, 11, 11) || at >= Date::from_ymd(1821, 1, 2) {
+        let bounds = geography.date_bounds;
+        if opening_date < bounds.start || opening_date > bounds.end {
             return Err(Error::invalid("opening date", date));
         }
         let content = ContentRoot::from_stack(stack);
@@ -402,13 +516,6 @@ impl OpeningWorld {
         )?;
         let country_history_conflicts = country_history.conflicts;
         let mut country_presentations = country_history.presentations;
-        let diplomacy = diplomacy::apply(
-            &content,
-            at,
-            &countries.states,
-            &mut country_presentations,
-            &geography.names,
-        )?;
         let histories = history::apply_provinces(
             &content,
             prepared,
@@ -430,12 +537,39 @@ impl OpeningWorld {
                 ));
             }
         }
+        let landed: BTreeSet<_> = map
+            .mapped_province_ids()
+            .iter()
+            .filter_map(|id| provinces.get(id))
+            .filter(|p| p.kind == ProvinceKind::Land)
+            .filter_map(|p| p.owner.clone())
+            .filter(|tag| countries.states.contains_key(tag))
+            .collect();
+        let mut truces = Vec::new();
+        let mut diplomacy = diplomacy::apply(
+            &content,
+            at,
+            &landed,
+            &mut truces,
+            &mut country_presentations,
+            &geography.names,
+        )?;
+        for (id, tags) in histories.claims {
+            for tag in tags {
+                if countries.states.contains_key(&tag)
+                    && provinces[&id].owner.as_ref() != Some(&tag)
+                {
+                    diplomacy.add_claim(&tag, id);
+                }
+            }
+        }
+        let wars = wars::apply(&content, at, defines, &landed, &provinces, &mut truces)?;
         // 旧档没有分国配置，统一兵种仍取法国历史，只填 MilitaryRules。各国开局不读它。
         let historical = units.unwrap_or_else(|| countries::all_historical_units(&content))?;
         let (legacy_group, legacy_units) = france_legacy(&country_history.groups, &historical)?;
         let military_rules = military::load(&content, defines, &legacy_group, legacy_units)?;
         let opening_military = combat::OpeningMilitary::load(&content, defines)?;
-        let tech_tables = technologies::load(&content, at.year())?;
+        let tech_tables = technologies::load(&content, at.year(), bounds.start.year() as u32)?;
         for building in buildings.values() {
             if building.constructible
                 && let Some(unlock) = tech_tables.building_unlock(&building.id)
@@ -479,7 +613,7 @@ impl OpeningWorld {
             &religions.income,
         )?;
         let technology_groups = tech_tables.group_order().to_vec();
-        let mut technology_rules = tech_tables.into_rules(defines)?;
+        let mut technology_rules = tech_tables.into_rules(defines, bounds)?;
         technology_rules.military = technology_military;
         technology_rules.unit_models = opening_military.unit_models();
         let mut naval_rules = naval::load(&content, defines, map, &provinces)?;
@@ -505,12 +639,18 @@ impl OpeningWorld {
         .with_culture_groups(geography.province_view.cultures.clone())
         .with_construction_rules(construction_rules)
         .with_diplomacy(diplomacy)
+        .with_opening_wars(wars, truces)
         .with_province_regions(map.regions.province_regions())
         .with_visibility_geography(
             map.contacts().iter().copied(),
             histories.discoveries,
             &geography.province_view.geography.mainland_seeds,
         );
+        for (tag, presentation) in &mut country_presentations {
+            presentation
+                .diplomacy
+                .retain(|tie| tie.label != "alliance" || state.diplomacy().allied(tag, &tie.other));
+        }
         if let Some(speed) = diplomacy::diplomat_speed(defines)? {
             state = state.with_diplomat_travel(
                 map.summary().width,
@@ -524,7 +664,7 @@ impl OpeningWorld {
         if let Some(cap) = diplomacy::peace_cost_cap(defines)? {
             state = state.with_peace_cost_cap(cap);
         }
-        // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；
+        // 交战状态决定各国开局陆军比例。
         // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();
         Ok(Self {

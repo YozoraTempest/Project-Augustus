@@ -4,20 +4,11 @@ extends "res://scenes/country_select/lobby_game_flow.gd"
 const LAUNCHER := "res://scenes/launcher/launcher.tscn"
 const MAIN_MENU := "res://scenes/main_menu/main_menu.tscn"
 const SETTINGS_SCENE := preload("res://scenes/settings/settings_dialog.tscn")
-const DATE_STEPS := {
-	"year_up1": Vector3i(100, 0, 0), "year_up2": Vector3i(10, 0, 0), "year_up3": Vector3i(1, 0, 0),
-	"year_down1": Vector3i(-100, 0, 0), "year_down2": Vector3i(-10, 0, 0), "year_down3": Vector3i(-1, 0, 0),
-	"month_up": Vector3i(0, 1, 0), "month_down": Vector3i(0, -1, 0),
-	"day_up": Vector3i(0, 0, 1), "day_down": Vector3i(0, 0, -1),
-}
-const MONTH_NAMES := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
-const MONTH_LENGTHS := [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 const UI_FLAG_CACHE := preload("res://ui/runtime/ui_flag_cache.gd")
 const SAVE_BROWSER := preload("res://scenes/save/save_browser.gd")
 
-var _flags: UiFlagCache
 var _bookmarks: Array = []
-var _date := ""
+var _flags: UiFlagCache
 var _single: UiView
 var _empty: UiView
 var _relation_templates: UiRuntime
@@ -155,17 +146,34 @@ func _fill_bookmarks() -> void:
 		var items := list.get_node("Items")
 		if items.get_child_count() > 0:
 			bar.custom_step = (items.get_child(0) as Control).custom_minimum_size.y
-	if _bookmarks.is_empty():
-		return
 	if GameSession.bookmark_index < 0:
-		var default_index := _period_for(_date)
-		for index in _bookmarks.size():
-			if _bookmarks[index].get("default", false):
-				default_index = index
-				break
-		_select_bookmark(default_index)
-	else:
-		_show_bookmark()
+		_set_initial_period()
+	_show_bookmark()
+
+func _period_for(value: String) -> int:
+	var index := 0
+	var stamp := GameSession.date_stamp(value)
+	for i in _bookmarks.size():
+		if GameSession.date_stamp(str(_bookmarks[i].date)) > stamp:
+			break
+		index = i
+	return index
+
+func _set_initial_period() -> void:
+	var query := GameSession.startup_bookmark
+	GameSession.custom_date = true
+	GameSession.bookmark_index = -1 if _bookmarks.is_empty() else _period_for(_date)
+	for index in _bookmarks.size():
+		var item: Dictionary = _bookmarks[index]
+		if GameSession.date_stamp(item.date) != GameSession.date_stamp(_date):
+			continue
+		var use_default := query.is_empty() and GameSession.startup_date.is_empty()
+		if (use_default and item.get("default", false)) or query in [item.id, item.name]:
+			GameSession.bookmark_index = index
+			GameSession.custom_date = false
+			break
+	GameSession.startup_date = ""
+	GameSession.startup_bookmark = ""
 
 func _bind_bookmark_row(row: Control, entry: Dictionary) -> void:
 	row.custom_minimum_size.y = row.size.y
@@ -260,53 +268,16 @@ func _on_gui_action(eu4_name: String, _properties: Dictionary) -> void:
 func _submit_year(value: String) -> void:
 	var current := _date_parts(_date)
 	if value.is_valid_int() and current.x > 0:
-		_custom_date(Vector3i(clampi(int(value), 1444, 1821), current.x, current.z))
+		var bounds := _backend.get_date_bounds()
+		_custom_date(Vector3i(clampi(int(value), bounds.min_year, bounds.max_year), current.x, current.z))
 	else:
 		_show_date()
-
-func _date_parts(value: String) -> Vector3i:
-	var parts := value.split(".")
-	return Vector3i(int(parts[1]), int(parts[0]), int(parts[2])) if parts.size() == 3 else Vector3i.ZERO
-
-func _period_for(value: String) -> int:
-	var index := 0
-	var stamp := GameSession.date_stamp(value)
-	for i in _bookmarks.size():
-		if GameSession.date_stamp(str(_bookmarks[i].date)) > stamp:
-			break
-		index = i
-	return index
 
 func _step_date(step: Vector3i) -> void:
 	_apply_custom_date(_date_after_step(step))
 
-func _date_after_step(step: Vector3i) -> String:
-	var current := _date_parts(_date)
-	if current.x == 0:
-		return _date
-	var year := current.y + step.x
-	var month := current.x + step.y
-	var day := current.z + step.z
-	if day < 1:
-		month -= 1
-		day = MONTH_LENGTHS[posmod(month - 1, 12)]
-	elif step.z > 0 and day > MONTH_LENGTHS[month - 1]:
-		month += 1
-		day = 1
-	year += -1 if month < 1 else int(month > 12)
-	return _bounded_date(Vector3i(year, posmod(month - 1, 12) + 1, day))
-
 func _custom_date(parts: Vector3i) -> void:
 	_apply_custom_date(_bounded_date(parts))
-
-func _bounded_date(parts: Vector3i) -> String:
-	var date := "%d.%d.%d" % [parts.x, parts.y, mini(parts.z, MONTH_LENGTHS[parts.y - 1])]
-	var stamp := GameSession.date_stamp(date)
-	if stamp < 14441111:
-		date = "1444.11.11"
-	elif stamp > 18210101:
-		date = "1821.1.1"
-	return date
 
 func _apply_custom_date(date: String) -> void:
 	if date == _date:

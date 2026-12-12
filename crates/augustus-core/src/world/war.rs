@@ -47,6 +47,115 @@ impl DeclarationPreview {
 }
 
 impl World {
+    /// Older conflicts take precedence when scripts give a pair incompatible roles.
+    pub fn with_opening_wars(
+        mut self,
+        mut wars: Vec<crate::OpeningWarSpec>,
+        truces: Vec<(String, String, GameDate)>,
+    ) -> Self {
+        wars.sort_by_key(|w| w.started_on);
+        for spec in wars {
+            let mut sides = [spec.attackers, spec.defenders];
+            let mut seen = BTreeSet::new();
+            for side in &mut sides {
+                side.retain(|(tag, _)| {
+                    self.owned_land_provinces(tag).next().is_some() && seen.insert(tag.clone())
+                });
+            }
+            let [attackers, defenders] = sides;
+            let (Some((attacker, _)), Some((defender, _))) = (attackers.first(), defenders.first())
+            else {
+                continue;
+            };
+            if self.opening_enemies_conflict(attacker, defender) {
+                continue;
+            }
+            let mut war = War::new(
+                self.war_state.next_id,
+                attacker,
+                defender,
+                spec.started_on,
+                spec.casus_belli,
+            );
+            for (side, members) in [
+                (WarSide::Attacker, attackers),
+                (WarSide::Defender, defenders),
+            ] {
+                for (tag, joined_on) in members {
+                    let leader = tag == war.leader(side);
+                    if !leader
+                        && (war
+                            .participants(side)
+                            .keys()
+                            .any(|ally| self.at_war(&tag, ally))
+                            || war
+                                .participants(side.opposite())
+                                .keys()
+                                .any(|enemy| self.opening_enemies_conflict(&tag, enemy)))
+                    {
+                        continue;
+                    }
+                    war.participants_mut(side).insert(
+                        tag,
+                        WarParticipant {
+                            role: if leader {
+                                WarRole::Leader
+                            } else {
+                                WarRole::Ally
+                            },
+                            joined_on,
+                            overlord: None,
+                        },
+                    );
+                }
+                let participants = war.participants_mut(side);
+                let subjects: Vec<_> = participants
+                    .iter()
+                    .filter_map(|(tag, p)| {
+                        let ruler = &self.diplomacy.subject(tag)?.overlord;
+                        (p.role != WarRole::Leader && participants.contains_key(ruler))
+                            .then(|| (tag.clone(), ruler.clone()))
+                    })
+                    .collect();
+                for (tag, ruler) in subjects {
+                    let member = participants.get_mut(&tag).unwrap();
+                    member.role = WarRole::Subject;
+                    member.overlord = Some(ruler);
+                }
+            }
+            for a in war.attackers().keys() {
+                for b in war.defenders().keys() {
+                    self.diplomacy.alliances.remove(&alliance_key(a, b));
+                }
+            }
+            self.war_state.insert(war);
+        }
+        self.war_state.reindex();
+        let mut latest = BTreeMap::new();
+        for (a, b, until) in truces {
+            if a == b
+                || self.at_war(&a, &b)
+                || self.owned_land_provinces(&a).next().is_none()
+                || self.owned_land_provinces(&b).next().is_none()
+            {
+                continue;
+            }
+            let end = latest.entry(alliance_key(&a, &b)).or_insert(until);
+            *end = until.max(*end);
+        }
+        for ((a, b), until) in latest {
+            self.war_state.truces.push(crate::Truce::new([a, b], until));
+        }
+        self
+    }
+
+    fn opening_enemies_conflict(&self, a: &str, b: &str) -> bool {
+        self.at_war(a, b)
+            || self.war_allies(a, b)
+            || self.diplomacy.subject_group_contains(a, b)
+            || self.diplomacy.subject_group_contains(b, a)
+    }
+
     pub(crate) fn clone_wars(&self) -> WarState {
         self.war_state.clone()
     }
