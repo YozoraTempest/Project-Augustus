@@ -442,24 +442,28 @@ impl AugustusAssetBridge {
         {
             output.set("shadow_receiver", receiver.as_str());
         }
-        if let Ok(defines) = stack.read("common/defines.lua") {
-            let source = String::from_utf8_lossy(&defines.bytes);
-            let cutoff = source.lines().find_map(|line| {
-                let (key, value) = line.split("--").next()?.split_once('=')?;
-                (key.trim() == "DRAW_SHADOWS_CUTOFF")
-                    .then(|| {
-                        value
-                            .trim()
-                            .trim_end_matches(',')
-                            .trim()
-                            .parse::<f64>()
+        let mut cache = self.fx.borrow_mut();
+        let cutoff = cache
+            .entry(view.id)
+            .or_default()
+            .shadow_cutoff
+            .get_or_insert_with(|| {
+                let defines = self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.bind().view_defines(view.id))
+                    .or_else(|| {
+                        augustus_eu4::Defines::load(&stack)
                             .ok()
-                    })
+                            .map(std::sync::Arc::new)
+                    })?;
+                defines
+                    .f64("NGraphics", "DRAW_SHADOWS_CUTOFF")
+                    .ok()
                     .flatten()
             });
-            if let Some(cutoff) = cutoff {
-                output.set("shadow_cutoff", cutoff);
-            }
+        if let Some(value) = *cutoff {
+            output.set("shadow_cutoff", value);
         }
         output
     }
@@ -1076,6 +1080,7 @@ impl AugustusAssetBridge {
 
 #[derive(Default)]
 struct ViewFx {
+    shadow_cutoff: Option<Option<f64>>,
     text: Option<String>,
     ink: Option<MapInk>,
     strait: Option<String>,

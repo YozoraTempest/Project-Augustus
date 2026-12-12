@@ -213,22 +213,13 @@ pub(super) fn load(
         .collect()
 }
 
-pub(super) fn slot_rules(content: &ContentRoot) -> Result<ConstructionRules, Error> {
+pub(super) fn slot_rules(
+    content: &ContentRoot,
+    defines: &crate::Defines,
+) -> Result<ConstructionRules, Error> {
     let mut rules = ConstructionRules::default();
-    let file = content.read("common/defines.lua")?;
-    for line in String::from_utf8_lossy(&file.bytes).lines() {
-        let line = line.split("--").next().unwrap_or_default();
-        if let Some((key, value)) = line.split_once('=')
-            && key.trim() == "MAX_BUILDING_SLOTS"
-        {
-            rules.slot_limit = value
-                .trim()
-                .trim_end_matches(',')
-                .trim()
-                .parse()
-                .map_err(|_| Error::invalid(&file.path, "invalid MAX_BUILDING_SLOTS"))?;
-            break;
-        }
+    if let Some(limit) = defines.u32("NEconomy", "MAX_BUILDING_SLOTS")? {
+        rules.slot_limit = limit;
     }
     match content.text_files("common/static_modifiers") {
         Ok(paths) => {

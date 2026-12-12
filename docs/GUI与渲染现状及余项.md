@@ -57,7 +57,7 @@
    - **大厅外交关系行**：[`country_select_presentation.gd`](../godot/scenes/country_select/country_select_presentation.gd) 仍手写行高 38、图标 32、步长 17，待对照 `frontend.gui/diplomatic_listbox` 确认模板契约。
    - **舰队/海战部分组件**：`unitpanel_card.gui` 的 `embarked_unit`/`naval_units`/`unitstrength_ship` 与 `mapicons.gui` 的 `navy_combat_mapicon` 未接完整；`construction_progress_mapicon`、`fort_mapicon`、`trade_mapicon`、`battle_mapicon` 尚未按根名接入。
    - **低分辨率与局部混合**：`settings_dialog.gd` 新增的 VSync 行部分固定定位（无同名原版行）；小地图目前只实现地形/政治模式与部分颜色常数。
-2. **尚未消费的原版 FX / `defines.lua` 参数**：
+2. **原版 FX / `defines.lua` 参数**：
    - **未接 UI/地图 FX**：财政 `linechart.shader`（`inflation_linechart` 当前显式隐藏）、肖像 `portrait.shader`、书签推荐光晕透明度曲线（原精灵未声明曲线，保留项目动画）、全屏后处理链（`downsample`/`bloom`/`restorescene`）、独立 `sky.shader`、`traderoute.shader`、`strait.shader`、`particle.shader` 及 3D 舰船/尾流。
-   - **尚未动态读取的 `defines.lua` 常量**（已有活跃读取：`ARROW_MOVEMENT_SPEED`、`CITY_SPRAWL_AMOUNT`）：`LIGHT_SHADOW_DIRECTION_X/Y/Z`（`province_map_view.gd` 固定 `-5/-8/-5` 轴向转换）、`MINIMAP_PLAYER/FRIENDLY/ENEMY_COLOR_*`（`eu4_minimap.gd` 固定）、`MILD/NORMAL/SEVERE_WINTER_VALUE`（`seasons.rs` 固定 90/145/255）、`PROVINCE_NAME_DRAW_DISTANCE`（`map_ink.gdshader` 固定 500²）与 `DRAW_DETAILED_CUTOFF`（`map_names.gd` 固定 400）。
+   - 地图光照、小地图单位颜色、冬季强度、省名绘制距离和细节距离已全部经共享 `Defines` 动态读取，并支持 `common/defines/*.lua` 补丁覆写。
 3. **尚未按名接入的原版 `.gui` 文件**：基包 129 份 `.gui` 中约 33 份已有入口线索，其余约 96 份（含 HRE、教廷、天朝、阶层、任务树、议会、国家宗教/政府改革、`government_mechanics/*`、Macrobuilder 完整版、Ledger、Event Window 等）留待后续垂直切片按需接入。

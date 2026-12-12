@@ -3,7 +3,7 @@
 //! 地图和界面绘制使用的原版图形定义。
 
 use crate::content::ContentStack;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{fs, path::Path};
 
 pub struct MapRenderingOptions {
     pub draw_postfx: bool,
@@ -93,25 +93,20 @@ impl Default for GraphicsDefines {
 impl GraphicsDefines {
     /// 从内容栈读取 defines.lua 的数值赋值；缺项或非法值使用该项的原版默认值。
     pub fn read(content: &ContentStack) -> Self {
-        let Ok(file) = content.read("common/defines.lua") else {
-            return Self::default();
-        };
-        let text = String::from_utf8_lossy(&file.bytes);
-        let values: BTreeMap<_, _> = text
-            .lines()
-            .filter_map(|line| {
-                let (key, value) = line.split("--").next()?.split_once('=')?;
-                let value = value
-                    .trim()
-                    .trim_end_matches(',')
-                    .trim()
-                    .parse::<f32>()
-                    .ok()?;
-                value.is_finite().then(|| (key.trim(), value))
-            })
-            .collect();
+        crate::Defines::load(content)
+            .map(|d| Self::from_defines(&d))
+            .unwrap_or_default()
+    }
+
+    pub fn from_defines(defines: &crate::Defines) -> Self {
         let mut out = Self::default();
-        let number = |key: &str, fallback| values.get(key).copied().unwrap_or(fallback);
+        let number = |key: &str, fallback| {
+            defines
+                .f32("NGraphics", key)
+                .ok()
+                .flatten()
+                .unwrap_or(fallback)
+        };
         let byte =
             |key: &str, fallback| number(key, f32::from(fallback)).clamp(0., 255.).round() as u8;
         let direction = [

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use augustus_core::{Money, TechnologyLevel, TechnologyRules};
+use augustus_core::{TechnologyLevel, TechnologyRules};
 
 use crate::{Error, content::ContentRoot, script};
 
@@ -47,29 +47,11 @@ impl TechTables {
         self.building_unlocks.get(id).copied()
     }
 
-    pub(super) fn into_rules(self, content: &ContentRoot) -> Result<TechnologyRules, Error> {
-        let file = content.read("common/defines.lua")?;
-        let text = String::from_utf8_lossy(&file.bytes);
-        let find = |name: &str| -> Result<Money, Error> {
-            for line in text.lines() {
-                if let Some((key, value)) = line.split("--").next().unwrap_or("").split_once('=')
-                    && key.trim() == name
-                {
-                    return parse_money(
-                        value.trim().trim_end_matches(',').trim(),
-                        &file.path,
-                        name,
-                    );
-                }
-            }
-            Err(Error::invalid(&file.path, format!("missing {name}")))
-        };
-        let base_cost = u32::try_from(find("PS_ADVANCE_TECH")?)
-            .map_err(|_| Error::invalid(&file.path, "invalid PS_ADVANCE_TECH"))?;
+    pub(super) fn into_rules(self, defines: &crate::Defines) -> Result<TechnologyRules, Error> {
         Ok(TechnologyRules {
-            base_cost,
-            ahead_per_year: find("TECH_AHEAD_OF_TIME")?,
-            time_cost: find("TECH_TIME_COST")?,
+            base_cost: defines.required_u32("NCountry", "PS_ADVANCE_TECH")?,
+            ahead_per_year: defines.required_money("NCountry", "TECH_AHEAD_OF_TIME")?,
+            time_cost: defines.required_money("NCountry", "TECH_TIME_COST")?,
             levels: self.levels,
             military: BTreeMap::new(),
             unit_models: Vec::new(),

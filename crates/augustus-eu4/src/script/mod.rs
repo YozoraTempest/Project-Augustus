@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! 复用 jomini 的脚本读取器，只解释当前功能需要的字段。
+pub mod lua_defines;
 
 use jomini::{
     TextTape, Windows1252Encoding,

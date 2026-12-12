@@ -1,25 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use augustus_core::{ManpowerRules, Money};
 
 use crate::{Error, content::ContentRoot, script};
 
-pub(super) fn load(content: &ContentRoot, defines: &str) -> Result<ManpowerRules, Error> {
-    let path = content.path().join("common/defines.lua");
-    let mut values = BTreeMap::new();
-    for line in defines.lines() {
-        let line = line.split("--").next().unwrap_or("");
-        if let Some((key, value)) = line.split_once('=') {
-            values.insert(key.trim(), value.trim().trim_end_matches(',').trim());
-        }
-    }
-    let required = |key| {
-        values
-            .get(key)
-            .copied()
-            .ok_or_else(|| Error::invalid(&path, format!("missing {key}")))
+pub(super) fn load(
+    content: &ContentRoot,
+    defines: &crate::Defines,
+) -> Result<ManpowerRules, Error> {
+    let amount = |key, factor| {
+        scaled(
+            defines.required_money("NMilitary", key)?,
+            factor,
+            defines.source_path("NMilitary", key),
+        )
     };
     let mut base = None;
     for path in content.text_files("common/static_modifiers")? {
@@ -39,7 +35,13 @@ pub(super) fn load(content: &ContentRoot, defines: &str) -> Result<ManpowerRules
                     let value = value
                         .read_string()
                         .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-                    base = Some(scaled(&value, 1_000, &file.path)?);
+                    base = Some(scaled(
+                        value.parse().map_err(|e| {
+                            Error::invalid(&file.path, format!("invalid manpower value: {e}"))
+                        })?,
+                        1_000,
+                        &file.path,
+                    )?);
                 }
             }
         }
@@ -52,29 +54,28 @@ pub(super) fn load(content: &ContentRoot, defines: &str) -> Result<ManpowerRules
             )
         })?,
         // 原版人力以千人为单位；核心统一使用人数，避免浮点误差。
-        per_development: scaled(required("BASE_MP_TO_MANPOWER")?, 1_000, &path)?,
-        recovery_months: u32::try_from(scaled(required("MAX_MANPOWER")?, 12, &path)?)
-            .map_err(|error| Error::invalid(&path, error.to_string()))?,
-        minimum_monthly: scaled(required("MIN_MONTHLY_MANPOWER")?, 1_000, &path)?,
-        infantry_cost: scaled(required("INF_REGIMENT_MANPOWER_COST")?, 1_000, &path)?,
-        cavalry_cost: scaled(required("CAV_REGIMENT_MANPOWER_COST")?, 1_000, &path)?,
+        per_development: amount("BASE_MP_TO_MANPOWER", 1_000)?,
+        recovery_months: u32::try_from(amount("MAX_MANPOWER", 12)?).map_err(|error| {
+            Error::invalid(
+                defines.source_path("NMilitary", "MAX_MANPOWER"),
+                error.to_string(),
+            )
+        })?,
+        minimum_monthly: amount("MIN_MONTHLY_MANPOWER", 1_000)?,
+        infantry_cost: amount("INF_REGIMENT_MANPOWER_COST", 1_000)?,
+        cavalry_cost: amount("CAV_REGIMENT_MANPOWER_COST", 1_000)?,
     })
 }
 
-fn scaled(value: &str, factor: u32, path: &Path) -> Result<u64, Error> {
-    let value: Money = value
-        .parse()
-        .map_err(|error| Error::invalid(path, format!("invalid manpower value: {error}")))?;
-    (value * Money::from(factor))
-        .normalize()
-        .to_string()
-        .parse()
-        .map_err(|error| {
+fn scaled(value: Money, factor: u32, path: &Path) -> Result<u64, Error> {
+    value
+        .checked_mul(Money::from(factor))
+        .filter(Money::is_integer)
+        .and_then(|n| u64::try_from(n).ok())
+        .ok_or_else(|| {
             Error::invalid(
                 path,
-                format!(
-                    "manpower must be a non-negative integer number of people or months: {error}"
-                ),
+                "manpower must be a non-negative integer number of people or months",
             )
         })
 }
