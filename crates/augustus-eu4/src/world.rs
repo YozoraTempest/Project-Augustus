@@ -80,6 +80,7 @@ pub struct CountryPresentation {
 
 #[derive(Debug)]
 pub struct ScenarioGeography {
+    defines: std::sync::Arc<crate::Defines>,
     province_view: province_view::Catalog,
     colonial_goods: colonial_goods::Catalog,
     river_edges: BTreeSet<(u32, u32)>,
@@ -237,6 +238,7 @@ impl OpeningWorld {
         cache_dir: Option<&Path>,
     ) -> Result<(Self, TerrainLayers), Error> {
         let content = ContentRoot::from_stack(stack);
+        let defines = std::sync::Arc::new(crate::Defines::load(stack)?);
         let mut map = ProvinceMap::load_cached(stack, cache_dir)?;
         let mut provinces = map
             .defined_province_ids()
@@ -293,6 +295,7 @@ impl OpeningWorld {
         let world = Self::assemble(
             stack,
             std::sync::Arc::new(ScenarioGeography {
+                defines,
                 province_view: province_view::Catalog::load(&content, stack, attributes)?,
                 colonial_goods: colonial_goods::Catalog::load(&content, &map)?,
                 river_edges: std::mem::take(&mut layers.river_edges),
@@ -317,6 +320,14 @@ impl OpeningWorld {
         self.geography.clone()
     }
 
+    pub fn defines(&self) -> &crate::Defines {
+        &self.geography.defines
+    }
+
+    pub fn shared_defines(&self) -> std::sync::Arc<crate::Defines> {
+        self.geography.defines.clone()
+    }
+
     pub fn from_geography(
         stack: &ContentStack,
         geography: std::sync::Arc<ScenarioGeography>,
@@ -339,6 +350,7 @@ impl OpeningWorld {
             return Err(Error::invalid("opening date", date));
         }
         let content = ContentRoot::from_stack(stack);
+        let defines = geography.defines.as_ref();
         let map = &geography.map;
         let mut countries = geography.country_defs.clone();
         let (
@@ -350,7 +362,7 @@ impl OpeningWorld {
             advisors,
         ) = std::thread::scope(|scope| {
             let buildings = scope.spawn(|| {
-                let mut rules = buildings::slot_rules(&content)?;
+                let mut rules = buildings::slot_rules(&content, defines)?;
                 let definitions = buildings::load(&content, &mut rules)?;
                 Ok::<_, Error>((definitions, rules))
             });
@@ -372,6 +384,7 @@ impl OpeningWorld {
         let mut provinces = geography.provinces.clone();
         let (national_ideas, idea_rules) = ideas::load(
             &content,
+            defines,
             &countries.states,
             &country_history,
             &geography.province_view.cultures,
@@ -416,8 +429,8 @@ impl OpeningWorld {
         // 旧档没有分国配置，统一兵种仍取法国历史，只填 MilitaryRules。各国开局不读它。
         let historical = units.unwrap_or_else(|| countries::all_historical_units(&content))?;
         let (legacy_group, legacy_units) = france_legacy(&country_history.groups, &historical)?;
-        let military_rules = military::load(&content, &legacy_group, legacy_units)?;
-        let opening_military = combat::OpeningMilitary::load(&content)?;
+        let military_rules = military::load(&content, defines, &legacy_group, legacy_units)?;
+        let opening_military = combat::OpeningMilitary::load(&content, defines)?;
         let tech_tables = technologies::load(&content, at.year())?;
         for building in buildings.values() {
             if building.constructible
@@ -452,7 +465,7 @@ impl OpeningWorld {
             &provinces,
             &mut countries.states,
         )?;
-        let mut economy_rules = economy::load(&content)?;
+        let mut economy_rules = economy::load(&content, defines)?;
         economy::load_country_income(
             &mut economy_rules,
             &content,
@@ -462,10 +475,10 @@ impl OpeningWorld {
             &religions.income,
         )?;
         let technology_groups = tech_tables.group_order().to_vec();
-        let mut technology_rules = tech_tables.into_rules(&content)?;
+        let mut technology_rules = tech_tables.into_rules(defines)?;
         technology_rules.military = technology_military;
         technology_rules.unit_models = opening_military.unit_models();
-        let mut naval_rules = naval::load(&content, map, &provinces)?;
+        let mut naval_rules = naval::load(&content, defines, map, &provinces)?;
         naval_rules.inland_seas.clone_from(&geography.inland_seas);
         let connections = navigation::connections(map, &provinces);
         let mut state = World::with_garrison_monuments(
@@ -494,7 +507,7 @@ impl OpeningWorld {
             histories.discoveries,
             &geography.province_view.geography.mainland_seeds,
         );
-        if let Some(speed) = diplomacy::diplomat_speed(&content)? {
+        if let Some(speed) = diplomacy::diplomat_speed(defines)? {
             state = state.with_diplomat_travel(
                 map.summary().width,
                 map.mapped_province_ids()
@@ -504,7 +517,7 @@ impl OpeningWorld {
                 speed,
             );
         }
-        if let Some(cap) = diplomacy::peace_cost_cap(&content)? {
+        if let Some(cap) = diplomacy::peace_cost_cap(defines)? {
             state = state.with_peace_cost_cap(cap);
         }
         // 1444 的国家历史没有 army 编制。规模只读取 defines 的 STARTING_ARMY_SIZE；

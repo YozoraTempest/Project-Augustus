@@ -16,40 +16,10 @@ use crate::{Error, content::ContentRoot, script};
 
 pub(super) fn load(
     content: &ContentRoot,
-    defines: &str,
-    defines_path: &Path,
+    defines: &crate::Defines,
     unit_group: &str,
     historical_units: &[impl AsRef<str>],
 ) -> Result<CombatRules, Error> {
-    let mut width = None;
-    let mut recovery = None;
-    let mut recovery_own = None;
-    let mut shattered = None;
-    let mut length_damage = None;
-    for line in defines.lines() {
-        let line = line.split("--").next().unwrap_or("");
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        let value = value.trim().trim_end_matches(',').trim();
-        let parsed = match key {
-            "BASE_COMBAT_WIDTH"
-            | "MORALE_RECOVERY_SPEED"
-            | "MORALE_RECOVERY_SPEED_OWN_TERRITORY"
-            | "SHATTERED_RETREAT_SPEED_MODIFIER"
-            | "WAR_LENGTH_DAMAGE_MODIFIER" => Some(parse_money(value, defines_path, key)?),
-            _ => None,
-        };
-        match key {
-            "BASE_COMBAT_WIDTH" => width = parsed,
-            "MORALE_RECOVERY_SPEED" => recovery = parsed,
-            "MORALE_RECOVERY_SPEED_OWN_TERRITORY" => recovery_own = parsed,
-            "SHATTERED_RETREAT_SPEED_MODIFIER" => shattered = parsed,
-            "WAR_LENGTH_DAMAGE_MODIFIER" => length_damage = parsed,
-            _ => {}
-        }
-    }
     let technology = technology(content)?;
     let units = load_units(content, &technology.enabled)?;
     let infantry = choose(
@@ -67,24 +37,15 @@ pub(super) fn load(
         historical_units,
     )?;
     Ok(CombatRules {
-        width: positive_whole(
-            required(width, defines_path, "BASE_COMBAT_WIDTH")?,
-            defines_path,
-        )?,
+        width: combat_width(defines)?,
         max_morale: technology.land_morale,
         tactics: technology.tactics,
-        recovery: required(recovery, defines_path, "MORALE_RECOVERY_SPEED")?,
-        recovery_own_territory: required(
-            recovery_own,
-            defines_path,
-            "MORALE_RECOVERY_SPEED_OWN_TERRITORY",
-        )?,
-        shattered_retreat_speed: required(
-            shattered,
-            defines_path,
-            "SHATTERED_RETREAT_SPEED_MODIFIER",
-        )?,
-        battle_length_damage: required(length_damage, defines_path, "WAR_LENGTH_DAMAGE_MODIFIER")?,
+        recovery: defines.required_money("NMilitary", "MORALE_RECOVERY_SPEED")?,
+        recovery_own_territory: defines
+            .required_money("NMilitary", "MORALE_RECOVERY_SPEED_OWN_TERRITORY")?,
+        shattered_retreat_speed: defines
+            .required_money("NMilitary", "SHATTERED_RETREAT_SPEED_MODIFIER")?,
+        battle_length_damage: defines.required_money("NMilitary", "WAR_LENGTH_DAMAGE_MODIFIER")?,
         // 国家骑兵比例尚未分国读取。500 是基础允许比例，不是临时惩罚。
         allowed_cavalry_ratio: 500,
         infantry: with_damage(
@@ -182,21 +143,7 @@ pub(super) struct OpeningMilitary {
 }
 
 impl OpeningMilitary {
-    pub(super) fn load(content: &ContentRoot) -> Result<Self, Error> {
-        let file = content.read("common/defines.lua")?;
-        let text = String::from_utf8_lossy(&file.bytes);
-        let mut width = None;
-        for line in text.lines() {
-            let line = line.split("--").next().unwrap_or("");
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            if key.trim() != "BASE_COMBAT_WIDTH" {
-                continue;
-            }
-            let value = value.trim().trim_end_matches(',').trim();
-            width = Some(parse_money(value, &file.path, "BASE_COMBAT_WIDTH")?);
-        }
+    pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Self, Error> {
         let levels = read_levels(content)?;
         if levels.is_empty() {
             return Err(Error::invalid(
@@ -227,10 +174,7 @@ impl OpeningMilitary {
             })
             .collect();
         Ok(Self {
-            base_width: positive_whole(
-                required(width, &file.path, "BASE_COMBAT_WIDTH")?,
-                &file.path,
-            )?,
+            base_width: combat_width(defines)?,
             levels,
             units,
         })
@@ -574,17 +518,13 @@ fn with_damage(unit: &UnitCombat, fire: Money, shock: Money) -> UnitCombat {
     unit
 }
 
-fn positive_whole(value: Money, path: &Path) -> Result<u32, Error> {
+fn combat_width(defines: &crate::Defines) -> Result<u32, Error> {
+    let value = defines.required_money("NMilitary", "BASE_COMBAT_WIDTH")?;
+    let path = defines.source_path("NMilitary", "BASE_COMBAT_WIDTH");
     u32::try_from(value)
         .ok()
         .filter(|_| value.is_integer() && value >= Money::ONE)
         .ok_or_else(|| Error::invalid(path, "BASE_COMBAT_WIDTH must be a positive whole number"))
-}
-
-fn parse_money(value: &str, path: &Path, key: &str) -> Result<Money, Error> {
-    value
-        .parse()
-        .map_err(|error| Error::invalid(path, format!("invalid {key}: {error}")))
 }
 
 fn decimal(
@@ -597,8 +537,4 @@ fn decimal(
         .map_err(|error| Error::invalid(&file.path, error.to_string()))?
         .parse()
         .map_err(|error| Error::invalid(&file.path, format!("invalid {field}: {error}")))
-}
-
-fn required(value: Option<Money>, path: &Path, key: &str) -> Result<Money, Error> {
-    value.ok_or_else(|| Error::invalid(path, format!("missing {key}")))
 }

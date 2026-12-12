@@ -572,6 +572,7 @@ impl SurfaceImages {
             world,
             &height.bytes,
             rivers.as_ref().map(|r| r.bytes.as_slice()),
+            world.defines(),
         );
         let [east, south, up] = graphics.water_light_direction;
         Ok(Self {

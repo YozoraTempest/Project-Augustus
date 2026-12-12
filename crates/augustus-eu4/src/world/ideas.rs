@@ -117,6 +117,7 @@ pub(super) fn culture_groups(content: &ContentRoot) -> Result<BTreeMap<String, S
 
 pub(super) fn load(
     content: &ContentRoot,
+    defines: &crate::Defines,
     countries: &BTreeMap<String, Country>,
     history: &CountryHistory,
     cultures: &BTreeMap<String, String>,
@@ -246,17 +247,7 @@ pub(super) fn load(
         }
     }
     if !rules.groups.is_empty() {
-        let file = content.read("common/defines.lua")?;
-        rules.cost = String::from_utf8_lossy(&file.bytes)
-            .lines()
-            .find_map(|line| {
-                let (key, value) = line.split("--").next()?.split_once('=')?;
-                (key.trim() == "PS_BUY_IDEA").then_some(value)
-            })
-            .map(|value| value.trim().trim_end_matches(',').trim().parse())
-            .transpose()
-            .map_err(|_| Error::invalid(&file.path, "invalid PS_BUY_IDEA"))?
-            .unwrap_or(400);
+        rules.cost = defines.u32("NCountry", "PS_BUY_IDEA")?.unwrap_or(400);
     }
     rules.national = assigned
         .iter()

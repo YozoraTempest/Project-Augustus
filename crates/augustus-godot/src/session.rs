@@ -4432,6 +4432,11 @@ impl AugustusSession {
             .unwrap_or_else(|| ContentView::open(directory))
     }
 
+    pub(crate) fn view_defines(&self, id: i64) -> Option<std::sync::Arc<augustus_eu4::Defines>> {
+        self.content_view.as_ref().filter(|view| view.id == id)?;
+        Some(self.world.as_ref()?.shared_defines())
+    }
+
     pub(crate) fn content_view(&self, directory: &str) -> Option<ContentView> {
         self.content_view
             .as_ref()
@@ -5561,7 +5566,7 @@ impl PreparedOpening {
     fn new(world: OpeningWorld, view: ContentView, layers: TerrainLayers) -> Self {
         let country_render_ids = country_render_ids(&world);
         let content = view.stack.as_ref();
-        let graphics = augustus_eu4::map::graphics::GraphicsDefines::read(content);
+        let graphics = augustus_eu4::map::graphics::GraphicsDefines::from_defines(world.defines());
         let war_fog_source = crate::fx::war_fog_source(content);
         let landmarks = Landmarks::read_from_stack(content, &world);
         let water_reflection = crate::terrain_textures::water_reflection(content);

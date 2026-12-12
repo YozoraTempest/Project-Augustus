@@ -62,7 +62,13 @@ impl Settlements {
         water: &[u8],
         rivers: Option<&[u8]>,
     ) -> Result<Self, Error> {
-        Self::read_from_stack(&ContentStack::single_base(root), world, water, rivers)
+        Self::read_from_stack(
+            &ContentStack::single_base(root),
+            world,
+            water,
+            rivers,
+            world.defines(),
+        )
     }
 
     pub fn read_from_stack(
@@ -70,6 +76,7 @@ impl Settlements {
         world: &OpeningWorld,
         water: &[u8],
         rivers: Option<&[u8]>,
+        defines: &crate::Defines,
     ) -> Result<Self, Error> {
         let content = ContentRoot::from_stack(stack);
         let models = models(&content)?;
@@ -167,12 +174,10 @@ impl Settlements {
                 }
             }
         }
-        let defines = content.read("common/defines.lua")?;
-        let sprawl_amount = String::from_utf8_lossy(&defines.bytes)
-            .lines()
-            .filter_map(|line| line.split("--").next()?.split_once('='))
-            .find(|(key, _)| key.trim() == "CITY_SPRAWL_AMOUNT")
-            .and_then(|(_, value)| value.trim().trim_end_matches(',').trim().parse().ok())
+        let sprawl_amount = defines
+            .f32("NGraphics", "CITY_SPRAWL_AMOUNT")
+            .ok()
+            .flatten()
             .unwrap_or(3.);
         let mut tiles = BTreeMap::<_, Vec<_>>::new();
         let (sites, dry) = place(

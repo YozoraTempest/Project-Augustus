@@ -8,6 +8,7 @@ use crate::{Error, content::ContentRoot, map::ProvinceMap, script};
 
 pub(super) fn load(
     content: &ContentRoot,
+    defines: &crate::Defines,
     map: &ProvinceMap,
     provinces: &BTreeMap<u32, Province>,
 ) -> Result<NavalRules, Error> {
@@ -80,8 +81,6 @@ pub(super) fn load(
         }
     }
 
-    let defines = content.read("common/defines.lua")?;
-    let text = String::from_utf8_lossy(&defines.bytes);
     let tech = content.read("common/technologies/dip.txt")?;
     let tape = script::parse(&tech)?;
     for (level, value) in tape
@@ -129,9 +128,10 @@ pub(super) fn load(
                 _ => continue,
             };
             // Cost and duration are class-wide; sailors and speed are model data.
-            let cost: Money = define(&text, &defines.path, &format!("{prefix}_COST"))?;
-            let days = define(&text, &defines.path, &format!("{prefix}_TIME"))?;
-            let upkeep: Money = define(&text, &defines.path, &format!("{prefix}_MAINT_FACTOR"))?;
+            let cost: Money = defines.required_money("NMilitary", &format!("{prefix}_COST"))?;
+            let days = defines.required_u32("NMilitary", &format!("{prefix}_TIME"))?;
+            let upkeep: Money =
+                defines.required_money("NEconomy", &format!("{prefix}_MAINT_FACTOR"))?;
             let speed = field_value(&fields, &unit.path, "sail_speed")?;
             let hull = field_value::<u32>(&fields, &unit.path, "hull_size")?.max(1);
             let cannons = field_value::<u32>(&fields, &unit.path, "base_cannons")?;
@@ -144,7 +144,7 @@ pub(super) fn load(
                     ShipKind::Galley => "GALLEY",
                     ShipKind::Transport => "TRANSPORT",
                 };
-                define(&text, &defines.path, &format!("{class}_SHIP_SAILORS_COST"))?
+                defines.required_u32("NMilitary", &format!("{class}_SHIP_SAILORS_COST"))?
             };
             if speed <= Money::ZERO || days == 0 || cost < Money::ZERO || upkeep < Money::ZERO {
                 return Err(Error::invalid(&unit.path, "invalid ship terms"));
@@ -167,12 +167,14 @@ pub(super) fn load(
         }
     }
     if !rules.ships.is_empty() {
-        rules.galley_inland_bonus = define(&text, &defines.path, "GALLEY_BONUS_INLAND_SEA")?;
-        let years: u32 = define(&text, &defines.path, "MAX_SAILORS")?;
+        rules.galley_inland_bonus =
+            defines.required_money("NMilitary", "GALLEY_BONUS_INLAND_SEA")?;
+        let years: u32 = defines.required_u32("NMilitary", "MAX_SAILORS")?;
         rules.recovery_months = years.saturating_mul(12);
-        rules.min_monthly_sailors = define(&text, &defines.path, "MIN_MONTHLY_SAILORS")?;
-        rules.sailor_upkeep = define(&text, &defines.path, "SAILOR_MAINTAINANCE")?;
-        rules.tech_maintenance = define(&text, &defines.path, "NAVAL_TECH_MAINTENANCE_IMPACT")?;
+        rules.min_monthly_sailors = defines.required_u32("NMilitary", "MIN_MONTHLY_SAILORS")?;
+        rules.sailor_upkeep = defines.required_money("NMilitary", "SAILOR_MAINTAINANCE")?;
+        rules.tech_maintenance =
+            defines.required_money("NEconomy", "NAVAL_TECH_MAINTENANCE_IMPACT")?;
         for path in content.text_files("common/static_modifiers")? {
             let file = content
                 .read(Path::new("common/static_modifiers").join(path.file_name().unwrap()))?;
@@ -239,14 +241,6 @@ fn port_positions(
                 .then_some((id, [x as u32, (f64::from(size.height) - y) as u32]))
         })
         .collect())
-}
-
-fn define<T: FromStr>(text: &str, path: &Path, field: &str) -> Result<T, Error> {
-    text.lines()
-        .filter_map(|line| line.split("--").next()?.split_once('='))
-        .find(|(key, _)| key.trim() == field)
-        .and_then(|(_, value)| value.trim().trim_end_matches(',').trim().parse().ok())
-        .ok_or_else(|| Error::invalid(path, format!("invalid {field}")))
 }
 
 fn field_value<T: FromStr>(

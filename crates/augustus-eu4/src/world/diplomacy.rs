@@ -26,61 +26,36 @@ const NAMED_RELATIONS: &[&str] = &[
     "dependency",
 ];
 
-pub(super) fn diplomat_speed(content: &ContentRoot) -> Result<Option<NonZeroU32>, Error> {
-    let file = content.read("common/defines.lua")?;
-    String::from_utf8_lossy(&file.bytes)
-        .lines()
-        .filter_map(|line| line.split("--").next()?.split_once('='))
-        .find(|(key, _)| key.trim() == "DIPLOMAT_SPEED")
-        .map(|(_, value)| {
-            let value = value
-                .trim()
-                .trim_end_matches(',')
-                .trim()
-                .parse::<Money>()
-                .ok();
+pub(super) fn diplomat_speed(defines: &crate::Defines) -> Result<Option<NonZeroU32>, Error> {
+    defines
+        .money("NDiplomacy", "DIPLOMAT_SPEED")?
+        .map(|value| {
             value
-                .and_then(|speed| u32::try_from(speed.checked_mul(Money::from(1000))?).ok())
+                .checked_mul(Money::from(1000))
+                .and_then(|n| u32::try_from(n).ok())
                 .and_then(NonZeroU32::new)
-                .ok_or_else(|| Error::invalid(&file.path, "DIPLOMAT_SPEED must be positive"))
+                .ok_or_else(|| {
+                    Error::invalid(
+                        defines.source_path("NDiplomacy", "DIPLOMAT_SPEED"),
+                        "DIPLOMAT_SPEED must be positive",
+                    )
+                })
         })
         .transpose()
 }
 
-/// 读取外交定义中的战争分上限；测试内容省略该项时保留模拟默认值。
-pub(super) fn peace_cost_cap(content: &ContentRoot) -> Result<Option<i64>, Error> {
-    let mut cap = None;
-    let mut read = |file: ContentFile, key: &str| -> Result<(), Error> {
-        for (name, value) in String::from_utf8_lossy(&file.bytes)
-            .lines()
-            .filter_map(|line| line.split("--").next()?.split_once('='))
-        {
-            if name.trim() == key {
-                cap = Some(
-                    value
-                        .trim()
-                        .trim_end_matches(',')
-                        .trim()
-                        .parse::<i64>()
-                        .ok()
-                        .filter(|value| *value >= 0)
-                        .and_then(|value| value.checked_mul(1_000))
-                        .ok_or_else(|| {
-                            Error::invalid(
-                                &file.path,
-                                "MAX_WARSCORE must be a non-negative integer",
-                            )
-                        })?,
-                );
-            }
-        }
-        Ok(())
-    };
-    read(content.read("common/defines.lua")?, "MAX_WARSCORE")?;
-    for path in content.files("common/defines", "lua")? {
-        read(content.read(path)?, "NDefines.NDiplomacy.MAX_WARSCORE")?;
-    }
-    Ok(cap)
+pub(super) fn peace_cost_cap(defines: &crate::Defines) -> Result<Option<i64>, Error> {
+    defines
+        .i64("NDiplomacy", "MAX_WARSCORE")?
+        .map(|cap| {
+            cap.checked_mul(1000).filter(|n| *n >= 0).ok_or_else(|| {
+                Error::invalid(
+                    defines.source_path("NDiplomacy", "MAX_WARSCORE"),
+                    "MAX_WARSCORE must be a non-negative integer",
+                )
+            })
+        })
+        .transpose()
 }
 
 /// 读取属国定义中的图标名；没有定义文件的测试内容包保留空表。

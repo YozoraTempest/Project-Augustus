@@ -7,6 +7,7 @@ pub mod content;
 pub mod interface;
 pub mod map;
 mod script;
+pub use script::lua_defines::Defines;
 pub mod world;
 
 use std::path::PathBuf;

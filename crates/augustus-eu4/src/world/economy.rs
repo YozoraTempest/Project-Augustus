@@ -133,58 +133,45 @@ fn reform_income(content: &ContentRoot) -> Result<BTreeMap<String, IncomeRates>,
     Ok(reforms)
 }
 
-pub(super) fn load(content: &ContentRoot) -> Result<EconomyRules, Error> {
+pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<EconomyRules, Error> {
     let mut rules = EconomyRules {
         trade_good_prices: prices::load(content)?,
         ..EconomyRules::default()
     };
-    let file = content.read("common/defines.lua")?;
-    let mut section = "";
-    for line in String::from_utf8_lossy(&file.bytes).lines() {
-        let line = line.split("--").next().unwrap_or_default().trim();
-        if line.starts_with('}') {
-            section = "";
+    if let Some(rate) = defines.money("NEconomy", "BASE_INTERESTS")? {
+        rules.base_interest_permille = rate
+            .checked_mul(Money::TEN)
+            .and_then(|v| u32::try_from(v.round()).ok())
+            .filter(|v| *v <= 1000)
+            .ok_or_else(|| {
+                Error::invalid(
+                    defines.source_path("NEconomy", "BASE_INTERESTS"),
+                    "BASE_INTERESTS is outside 0..=100 percent",
+                )
+            })?;
+    }
+    for (key, target) in [
+        ("BANK_LOAN_DURATION", &mut rules.loan_months),
+        ("BANKRUPTCY_DURATION", &mut rules.bankruptcy_years),
+    ] {
+        if let Some(n) = defines.u32("NEconomy", key)? {
+            if n == 0 {
+                return Err(Error::invalid(
+                    defines.source_path("NEconomy", key),
+                    format!("{key} must be positive"),
+                ));
+            }
+            *target = n;
         }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        let value = value.trim().trim_end_matches(',').trim();
-        if matches!(key, "NEconomy" | "NMilitary") && value == "{" {
-            section = if key == "NEconomy" {
-                "economy"
-            } else {
-                "military"
-            };
-            continue;
+    }
+    if let Some(cost) = defines.money("NMilitary", "FORTRESS_COST")? {
+        if cost < Money::ZERO {
+            return Err(Error::invalid(
+                defines.source_path("NMilitary", "FORTRESS_COST"),
+                "FORTRESS_COST must be nonnegative",
+            ));
         }
-        match (section, key) {
-            ("economy", "BASE_INTERESTS") => {
-                let rate = (parse_money(value, &file.path, key)? * Money::from(10)).round();
-                rules.base_interest_permille = u32::try_from(rate)
-                    .ok()
-                    .filter(|rate| *rate <= 1_000)
-                    .ok_or_else(|| {
-                        Error::invalid(&file.path, "BASE_INTERESTS is outside 0..=100 percent")
-                    })?;
-            }
-            ("economy", "BANK_LOAN_DURATION") => {
-                rules.loan_months = positive_whole(value, &file.path, key)?
-            }
-            ("economy", "BANKRUPTCY_DURATION") => {
-                rules.bankruptcy_years = positive_whole(value, &file.path, key)?
-            }
-            ("military", "FORTRESS_COST") => {
-                rules.fort_maintenance_per_level = parse_money(value, &file.path, key)?;
-                if rules.fort_maintenance_per_level < Money::ZERO {
-                    return Err(Error::invalid(
-                        &file.path,
-                        "FORTRESS_COST must be nonnegative",
-                    ));
-                }
-            }
-            _ => (),
-        }
+        rules.fort_maintenance_per_level = cost;
     }
 
     // The slider's morale floor, cost range and mothball discount are product rules.
@@ -288,12 +275,4 @@ pub(super) fn parse_money(value: &str, path: &Path, key: &str) -> Result<Money, 
     value
         .parse()
         .map_err(|_| Error::invalid(path, format!("{key} must be numeric")))
-}
-
-fn positive_whole(value: &str, path: &Path, key: &str) -> Result<u32, Error> {
-    let amount = parse_money(value, path, key)?;
-    u32::try_from(amount)
-        .ok()
-        .filter(|value| *value > 0 && amount.fract().is_zero())
-        .ok_or_else(|| Error::invalid(path, format!("{key} must be a positive integer")))
 }
