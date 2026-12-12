@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 use augustus_core::{Army, Country};
 use augustus_eu4::{
@@ -11,31 +8,25 @@ use augustus_eu4::{
     assets::soldiers::{
         SoldierCatalog, SoldierKind, SoldierModel, flag_uniform_colors, is_soldier_definition,
     },
-    content::ContentStack,
+    content::{ContentStack, LayerKind, MountSource},
     world::OpeningWorld,
 };
 use godot::{
-    classes::{Image, Os, ZipReader, image::Format, os::SystemDir},
+    classes::{Image, image::Format},
     prelude::*,
 };
 
 #[derive(Default)]
 pub(crate) struct SoldierAssets {
     catalog: SoldierCatalog,
-    content: Option<std::sync::Arc<ContentStack>>,
-    paths: BTreeMap<String, Source>,
-    archives: Vec<Gd<ZipReader>>,
-}
-
-enum Source {
-    Directory(PathBuf),
-    Archive(usize, String),
+    content: Option<Arc<ContentStack>>,
+    paths: BTreeSet<String>,
 }
 
 pub(crate) type ModelIdentity = (SoldierKind, usize);
 
 impl SoldierAssets {
-    pub(crate) fn load(content: std::sync::Arc<ContentStack>) -> Result<Self, Error> {
+    pub(crate) fn load(content: Arc<ContentStack>) -> Result<Self, Error> {
         let mut assets = Self::default();
         for (folder, ext) in [
             ("gfx/models", "mesh"),
@@ -48,50 +39,18 @@ impl SoldierAssets {
                     .to_string_lossy()
                     .replace('\\', "/")
                     .to_ascii_lowercase();
-                assets.paths.insert(key, Source::Directory(path));
+                assets.paths.insert(key);
             }
         }
         let mut definitions = Vec::new();
-        let documents = Os::singleton().get_system_dir(SystemDir::DOCUMENTS);
-        for relative in
-            crate::soldier_dlc::active_archives(&content, Path::new(&documents.to_string()))?
-        {
-            let Some(path) = crate::asset_bridge::normalize_relative_path(&relative) else {
-                continue;
-            };
-            let source = match content.resolve(&path) {
-                Ok(source) => source,
-                Err(Error::Read { source, .. })
-                    if source.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    continue;
-                }
-                Err(error) => {
-                    godot_warn!("Could not resolve DLC archive {}: {error}", path.display());
-                    continue;
-                }
-            };
-            let file = source.source_path;
-            let mut archive = ZipReader::new_gd();
-            if archive.open(&GString::from(file.to_string_lossy().as_ref()))
-                != godot::global::Error::OK
-            {
-                continue;
-            }
-            let index = assets.archives.len();
-            for entry in archive.get_files().as_slice() {
-                let relative = entry.to_string();
-                if is_soldier_definition(&relative) {
-                    definitions.push((relative.clone(), archive.read_file(entry).to_vec()));
-                }
-                if relative.starts_with("gfx/") && !relative.ends_with('/') {
-                    assets.paths.insert(
-                        relative.to_ascii_lowercase(),
-                        Source::Archive(index, relative),
-                    );
+        for layer in content.layers() {
+            if let (LayerKind::Dlc, MountSource::Zip(archive)) = (layer.kind, &layer.source) {
+                for (key, _) in archive.list_entries() {
+                    if is_soldier_definition(key) {
+                        definitions.push((key.to_owned(), archive.read_entry(key)?));
+                    }
                 }
             }
-            assets.archives.push(archive);
         }
         assets.catalog = SoldierCatalog::load(&content, definitions)?;
         assets.content = Some(content);
@@ -112,7 +71,7 @@ impl SoldierAssets {
     pub(crate) fn spec(&self, country: &Country, army: &Army) -> Option<VarDictionary> {
         let (kind, _) = self.kind_and_level(country, army);
         let model = self.catalog.resolve(country, kind, |file| {
-            self.paths.contains_key(&file.to_ascii_lowercase())
+            self.paths.contains(&file.to_ascii_lowercase())
         })?;
         let mut result = encode_model(&model);
         let flag_path = format!("gfx/flags/{}.tga", country.tag());
@@ -153,20 +112,12 @@ impl SoldierAssets {
     }
 
     pub(crate) fn bytes(&self, relative: &str) -> PackedByteArray {
-        let normalized = relative.replace('\\', "/").to_ascii_lowercase();
-        match self.paths.get(&normalized) {
-            Some(Source::Directory(path)) => self
-                .content
-                .as_ref()
-                .and_then(|content| content.read(path).ok())
-                .map_or_else(PackedByteArray::new, |file| {
-                    PackedByteArray::from(file.bytes.as_slice())
-                }),
-            Some(Source::Archive(index, entry)) => self.archives[*index]
-                .clone()
-                .read_file(&GString::from(entry.as_str())),
-            None => PackedByteArray::new(),
-        }
+        self.content
+            .as_ref()
+            .and_then(|content| content.read(relative).ok())
+            .map_or_else(PackedByteArray::new, |file| {
+                PackedByteArray::from(file.bytes.as_slice())
+            })
     }
 
     /// 写入地图层刷新所需的轻量状态；不加载网格或构造整军面板。
