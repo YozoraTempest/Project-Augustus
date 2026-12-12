@@ -406,11 +406,7 @@ impl SessionRead<'_> {
             args.optional("tag")?
                 .map_or_else(|| self.player().map(str::to_owned), Ok)
         };
-        let eval = crate::script::Evaluator {
-            world,
-            date,
-            humans: Some(self.player.as_slice()),
-        };
+        let eval = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
         match kind {
             "decisions" => Ok(report::decisions(eval, &tag()?)),
             "pending_events" => Ok(report::pending_events(eval, &tag()?)),

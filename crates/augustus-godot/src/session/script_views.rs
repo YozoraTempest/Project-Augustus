@@ -59,11 +59,11 @@ impl AugustusSession {
 
 impl Scripts<'_> {
     fn eval(&self) -> Evaluator<'_> {
-        Evaluator {
-            world: self.opening.state(),
-            date: self.date,
-            humans: Some(std::slice::from_ref(&self.actor)),
-        }
+        Evaluator::new(
+            self.opening.state(),
+            self.date,
+            Some(std::slice::from_ref(&self.actor)),
+        )
     }
 
     // Before the first UI document is mounted the opening already has raw strings.

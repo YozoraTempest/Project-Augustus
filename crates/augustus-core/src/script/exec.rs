@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::*;
+use super::{income::IncomeCache, *};
 use crate::{Command, CommandOutcome, DirtyDomains as D, EventKind, EventSink, GameDate, World};
 
 pub const MAX_EFFECT_STEPS: usize = 4096;
@@ -75,6 +75,7 @@ struct Runner<'a> {
     date: GameDate,
     humans: Option<&'a [&'a str]>,
     remaining: usize,
+    income: IncomeCache,
     sink: Option<&'a mut EventSink>,
 }
 
@@ -82,6 +83,7 @@ impl Runner<'_> {
     fn eval(&self) -> Evaluator<'_> {
         Evaluator {
             world: self.world,
+            income: Some(&self.income),
             date: self.date,
             humans: self.humans,
         }
@@ -102,9 +104,11 @@ impl Runner<'_> {
             humans: self.humans,
             sink: Some(&mut staged),
             remaining: MAX_EFFECT_STEPS,
+            income: IncomeCache::default(),
         };
         action(&mut runner)?;
         *self.world = next;
+        self.income = IncomeCache::default();
         for event in staged.drain() {
             self.emit(event.kind)
         }
@@ -252,7 +256,11 @@ impl Runner<'_> {
                     let pos = s.scheduled_events.partition_point(|e| e.fire_on <= fire_on);
                     s.scheduled_events.insert(pos, event);
                 }
-                _ => self.world.script_change(c, stmt, self.date)?,
+                _ => {
+                    self.world.script_change(c, stmt, self.date)?;
+                    // The next branch in this same effect can read the changed budget.
+                    self.income = IncomeCache::default();
+                }
             }
         }
         Ok(())
@@ -389,6 +397,12 @@ impl Runner<'_> {
         self.choose(&p, d, index)
     }
 
+    fn country_pulse(&mut self, d: &EventDef, mtth: &MtthSpec, t: &str) {
+        if self.world.owned_land_provinces(t).next().is_some() {
+            self.pulse(d, mtth, t, None)
+        }
+    }
+
     fn pulse(&mut self, d: &EventDef, mtth: &MtthSpec, t: &str, p: Option<u32>) {
         let c = context(p, t, None);
         if self.world.script_state.fired_unique_events.contains(&d.id)
@@ -426,25 +440,31 @@ impl Runner<'_> {
                 )
             });
         }
+        let index = self.world.script_index.clone();
         let epoch = GameDate::new(1, 1, 1).unwrap();
-        if epoch.days_until(self.date) % PULSE_DAYS == 0 {
-            for d in catalog.events.values().filter(|d| !d.is_triggered_only) {
-                let Some(mtth) = &d.mtth else { continue };
+        if !index.pulses.is_empty() && epoch.days_until(self.date) % PULSE_DAYS == 0 {
+            // Script effects can transfer ownership, but cannot add tags or land.
+            let tags = self.world.country_tags().cloned().collect::<Vec<_>>();
+            let land = self
+                .world
+                .province_entries()
+                .filter_map(|(&id, _)| self.world.is_active_land(id).then_some(id))
+                .collect::<Vec<_>>();
+            for (id, tag) in &index.pulses {
+                let d = &catalog.events[id];
+                let mtth = d.mtth.as_ref().expect("indexed MTTH event");
                 match d.kind {
                     ScopeKind::Country => {
-                        for t in self.world.country_tags().cloned().collect::<Vec<_>>() {
-                            if self.world.owned_land_provinces(&t).next().is_some() {
-                                self.pulse(d, mtth, &t, None)
+                        if let Some(t) = tag {
+                            self.country_pulse(d, mtth, t);
+                        } else {
+                            for t in &tags {
+                                self.country_pulse(d, mtth, t);
                             }
                         }
                     }
                     ScopeKind::Province => {
-                        for p in self
-                            .world
-                            .province_entries()
-                            .filter_map(|(&id, _)| self.world.is_active_land(id).then_some(id))
-                            .collect::<Vec<_>>()
-                        {
+                        for &p in &land {
                             if let Some(t) = self.world.province(p).and_then(|v| v.owner.clone()) {
                                 self.pulse(d, mtth, &t, Some(p))
                             }
@@ -469,7 +489,8 @@ impl Runner<'_> {
                 if !self.eval().is_ai(&t) || self.world.owned_land_provinces(&t).next().is_none() {
                     continue;
                 }
-                for d in catalog.decisions.values() {
+                for id in index.decisions(&t) {
+                    let d = &catalog.decisions[id];
                     if self.eval().decision_status(&t, d).1
                         && self
                             .eval()
@@ -498,6 +519,7 @@ impl World {
             humans,
             sink,
             remaining: MAX_EFFECT_STEPS,
+            income: IncomeCache::default(),
         }
         .day(monthly)
     }
@@ -517,6 +539,7 @@ impl World {
             humans: None,
             sink: None,
             remaining: MAX_EFFECT_STEPS,
+            income: IncomeCache::default(),
         }
         .attempt(|r| r.fire(def, tag, province, None, true))
     }
@@ -537,6 +560,7 @@ impl World {
             humans,
             sink,
             remaining: MAX_EFFECT_STEPS,
+            income: IncomeCache::default(),
         };
         match command {
             Command::EnactDecision {

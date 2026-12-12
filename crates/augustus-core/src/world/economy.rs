@@ -188,9 +188,17 @@ impl World {
     }
 
     pub fn country_monthly_budget(&self, tag: &str) -> Option<MonthlyBudget> {
+        self.monthly_budget_with_trade(tag, || self.trade_income(tag))
+    }
+
+    pub(crate) fn monthly_budget_with_trade(
+        &self,
+        tag: &str,
+        trade: impl FnOnce() -> Money,
+    ) -> Option<MonthlyBudget> {
         self.country(tag)?;
         let mut budget = self.country_annual_budget(tag).monthly();
-        budget.trade = self.trade_income(tag);
+        budget.trade = trade();
         self.add_forecast_tribute(tag, &mut budget, |subject| {
             self.country_annual_budget(subject).monthly().tax
         });

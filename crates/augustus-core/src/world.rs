@@ -119,6 +119,7 @@ pub enum WorldError {
 #[derive(Debug, Clone)]
 pub struct World {
     pub(crate) script_catalog: std::sync::Arc<crate::script::ScriptCatalog>,
+    pub(crate) script_index: std::sync::Arc<crate::script::ScriptIndex>,
     pub(crate) script_state: crate::script::ScriptState,
     countries: SnapshotTable<String, Country>,
     provinces: SnapshotTable<u32, Province>,
@@ -373,6 +374,7 @@ impl World {
             .collect::<BTreeSet<_>>();
         let mut world = Self {
             script_catalog: Default::default(),
+            script_index: Default::default(),
             script_state: Default::default(),
             countries: registry.into(),
             provinces: provinces.into(),

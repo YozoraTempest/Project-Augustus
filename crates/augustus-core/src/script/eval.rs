@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::ast::*;
+use super::{ast::*, income::IncomeCache};
 use crate::{GameDate, Money, ProvinceKind, World};
 
 pub const MAX_SCOPE_DEPTH: u8 = 16;
@@ -135,9 +135,19 @@ pub struct Evaluator<'a> {
     pub world: &'a World,
     pub date: GameDate,
     pub humans: Option<&'a [&'a str]>,
+    pub(super) income: Option<&'a IncomeCache>,
 }
 
-impl Evaluator<'_> {
+impl<'a> Evaluator<'a> {
+    pub fn new(world: &'a World, date: GameDate, humans: Option<&'a [&'a str]>) -> Self {
+        Self {
+            world,
+            date,
+            humans,
+            income: None,
+        }
+    }
+
     pub fn is_ai(&self, t: &str) -> bool {
         self.humans.is_some_and(|h| !h.contains(&t))
     }
@@ -302,7 +312,10 @@ impl Evaluator<'_> {
         let a = || w.country(t?);
         let d = || Some(w.province(p?)?.development);
         let milli = |v: Money| i64::try_from((v * Money::from(1000)).trunc()).ok();
-        let income = || Some(w.country_monthly_budget(t?)?.total_income());
+        let income = || match self.income {
+            Some(cache) => cache.monthly(w, t?),
+            None => Some(w.country_monthly_budget(t?)?.total_income()),
+        };
         Some(match m {
             Year => self.date.year().into(),
             Month => (self.date.month() - 1).into(),
