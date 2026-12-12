@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use augustus_core::ProvinceKind;
 use augustus_eu4::world::OpeningWorld;
 use godot::{
-    classes::{Image, image::Format},
+    classes::{Image, ImageTexture, image::Format},
     prelude::*,
 };
 
@@ -16,7 +16,6 @@ pub(crate) const PALETTE_STRIDE: usize = 12;
 #[derive(Default)]
 pub(crate) struct PoliticalPalette {
     entries: Vec<[u8; PALETTE_STRIDE]>,
-    filled_wastelands: BTreeSet<u32>,
 }
 
 impl PoliticalPalette {
@@ -26,78 +25,71 @@ impl PoliticalPalette {
         let count = ids.last().copied().unwrap_or(0) as usize + 1;
         let mut palette = Self {
             entries: vec![[0; PALETTE_STRIDE]; count.next_multiple_of(PALETTE_WIDTH)],
-            filled_wastelands: BTreeSet::new(),
         };
         for id in std::iter::once(0).chain(ids.iter().copied()) {
             palette.entries[id as usize] = province_entry(world, countries, id);
         }
-        palette.refresh_wastelands(world, countries);
+        for (id, tag) in
+            world.wasteland_fills(|id| world.state().province_owner(id).map(|c| c.tag()))
+        {
+            palette.entries[id as usize] = wasteland_entry(world, countries, id, Some(tag));
+        }
         palette
     }
 
-    /// 应用已提交的脏省份，只有颜色或归属变化时才返回 true。
-    /// 占领只换颜色；陆地换所有者时才重算荒地的邻省投票。
-    pub(crate) fn refresh(
+    fn refresh_with_diff(
         &mut self,
         world: &OpeningWorld,
         countries: &BTreeMap<String, u32>,
         dirty: impl IntoIterator<Item = u32>,
-    ) -> bool {
-        let mut changed = false;
-        let mut ownership_changed = false;
+    ) -> PaletteRefreshResult {
+        let mut result = PaletteRefreshResult::default();
+        let mut affected = BTreeSet::<u32>::new();
         for id in dirty {
             if !world
                 .state()
                 .province(id)
-                .is_some_and(|province| province.kind == ProvinceKind::Land)
+                .is_some_and(|p| p.kind == ProvinceKind::Land)
             {
                 continue;
             }
+            result.provinces_checked += 1;
             let next = province_entry(world, countries, id);
-            let slot = &mut self.entries[id as usize];
-            if *slot != next {
-                changed = true;
-                ownership_changed |= slot[..4] != next[..4];
-                *slot = next;
+            if self.entries[id as usize][..4] != next[..4] {
+                result.ownership_changed = true;
+                affected.extend(world.adjacent_wastelands(id));
+            }
+            if self.replace(id, next, &mut result) {
+                result.provinces_updated += 1;
             }
         }
-        if ownership_changed {
-            self.refresh_wastelands(world, countries);
+        for id in affected {
+            let tag = world.wasteland_fill_for(id, |land| {
+                world.state().province_owner(land).map(|c| c.tag())
+            });
+            if self.replace(id, wasteland_entry(world, countries, id, tag), &mut result) {
+                result.wastelands_updated += 1;
+            }
         }
-        changed
+        result
     }
 
-    fn refresh_wastelands(&mut self, world: &OpeningWorld, countries: &BTreeMap<String, u32>) {
-        let mut previous = std::mem::take(&mut self.filled_wastelands);
-        for (id, tag) in
-            world.wasteland_fills(|id| world.state().province_owner(id).map(|c| c.tag()))
-        {
-            let mut next = province_entry(world, countries, id);
-            next[..4].copy_from_slice(&countries[tag].to_le_bytes());
-            if let Some(rgb) = world.country_color(tag) {
-                next[4..7].copy_from_slice(&rgb);
-            }
-            let slot = &mut self.entries[id as usize];
-            if *slot != next {
-                *slot = next;
-            }
-            previous.remove(&id);
-            self.filled_wastelands.insert(id);
+    fn replace(
+        &mut self,
+        id: u32,
+        next: [u8; PALETTE_STRIDE],
+        result: &mut PaletteRefreshResult,
+    ) -> bool {
+        let slot = &mut self.entries[id as usize];
+        if *slot == next {
+            return false;
         }
-        for id in previous {
-            self.entries[id as usize] = province_entry(world, countries, id);
+        if (slot[..4] == [0; 4]) != (next[..4] == [0; 4]) {
+            result.fill_mask_changed.push(id);
         }
-    }
-
-    /// 创建与历史预览同规格的上传图像；现有纹理可直接 update。
-    pub(crate) fn image(&self) -> Option<Gd<Image>> {
-        Image::create_from_data(
-            PALETTE_WIDTH as i32,
-            (self.entries.len() * (PALETTE_STRIDE / 4) / PALETTE_WIDTH) as i32,
-            false,
-            Format::RGBA8,
-            &PackedByteArray::from(self.entries.as_flattened()),
-        )
+        *slot = next;
+        result.changed.push((id, next));
+        true
     }
 
     /// 仅在地形准备时展开颜色图，供海岸和地表图层烘焙。
@@ -110,13 +102,103 @@ impl PoliticalPalette {
         colors.into_flattened()
     }
 
-    /// 返回树林 CPU 剔除所用的省级政治填色标记。
-    pub(crate) fn fill_mask(&self) -> PackedByteArray {
+    pub fn filled(&self, id: u32) -> bool {
         self.entries
+            .get(id as usize)
+            .is_some_and(|entry| entry[..4] != [0; 4])
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PaletteRefreshResult {
+    pub provinces_checked: u32,
+    pub provinces_updated: u32,
+    pub wastelands_updated: u32,
+    pub ownership_changed: bool,
+    pub fill_mask_changed: Vec<u32>,
+    pub changed: Vec<(u32, [u8; PALETTE_STRIDE])>,
+}
+
+pub(crate) struct PaletteTextureCache {
+    pub palette: PoliticalPalette,
+    image: Gd<Image>,
+    pub texture: Gd<ImageTexture>,
+}
+
+impl PaletteTextureCache {
+    fn image(palette: &PoliticalPalette) -> Option<Gd<Image>> {
+        Image::create_from_data(
+            PALETTE_WIDTH as i32,
+            (palette.entries.len() * 3 / PALETTE_WIDTH) as i32,
+            false,
+            Format::RGBA8,
+            &PackedByteArray::from(palette.entries.as_flattened()),
+        )
+    }
+
+    pub fn new(palette: PoliticalPalette) -> Option<Self> {
+        let image = Self::image(&palette)?;
+        let texture = ImageTexture::create_from_image(&image)?;
+        Some(Self {
+            palette,
+            image,
+            texture,
+        })
+    }
+
+    pub fn reset(&mut self, palette: PoliticalPalette) -> Option<()> {
+        self.image = Self::image(&palette)?;
+        self.palette = palette;
+        self.texture.update(&self.image);
+        Some(())
+    }
+
+    pub fn fill_mask(&self) -> PackedByteArray {
+        self.palette
+            .entries
             .iter()
             .map(|entry| u8::from(entry[..4] != [0; 4]))
             .collect()
     }
+
+    pub fn refresh(
+        &mut self,
+        world: &OpeningWorld,
+        countries: &BTreeMap<String, u32>,
+        ids: impl IntoIterator<Item = u32>,
+    ) -> PaletteRefreshResult {
+        let result = self.palette.refresh_with_diff(world, countries, ids);
+        for &(id, entry) in &result.changed {
+            for (slot, &[r, g, b, a]) in entry.as_chunks::<4>().0.iter().enumerate() {
+                let offset = id as usize * 3 + slot;
+                self.image.set_pixel(
+                    (offset % PALETTE_WIDTH) as i32,
+                    (offset / PALETTE_WIDTH) as i32,
+                    Color::from_rgba8(r, g, b, a),
+                );
+            }
+        }
+        if !result.changed.is_empty() {
+            self.texture.update(&self.image);
+        }
+        result
+    }
+}
+
+fn wasteland_entry(
+    world: &OpeningWorld,
+    countries: &BTreeMap<String, u32>,
+    id: u32,
+    tag: Option<&str>,
+) -> [u8; PALETTE_STRIDE] {
+    let mut entry = province_entry(world, countries, id);
+    if let Some(tag) = tag {
+        entry[..4].copy_from_slice(&countries[tag].to_le_bytes());
+        if let Some(rgb) = world.country_color(tag) {
+            entry[4..7].copy_from_slice(&rgb);
+        }
+    }
+    entry
 }
 
 fn province_entry(

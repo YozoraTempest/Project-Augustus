@@ -58,6 +58,27 @@ impl AugustusMapRenderer {
     }
 
     #[func]
+    fn refresh_dirty_provinces(&mut self, province_ids: PackedInt64Array) -> VarDictionary {
+        let start = std::time::Instant::now();
+        let stats = match (
+            &mut self.session,
+            normalize_dirty_provinces(province_ids.as_slice()),
+        ) {
+            (Some(session), Some(ids)) => session.bind_mut().refresh_palette_provinces(ids),
+            _ => Default::default(),
+        };
+        let elapsed = start.elapsed().as_micros() as i64;
+        let mut result = VarDictionary::new();
+        result.set("checked", stats.provinces_checked);
+        result.set("updated", stats.provinces_updated);
+        result.set("wastelands", stats.wastelands_updated);
+        result.set("ownership_changed", stats.ownership_changed);
+        result.set("uploaded", !stats.changed.is_empty());
+        result.set("elapsed_usec", elapsed);
+        result
+    }
+
+    #[func]
     fn get_map_texture(&self) -> Option<Gd<ImageTexture>> {
         self.map_texture.clone()
     }

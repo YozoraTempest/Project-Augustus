@@ -60,11 +60,21 @@ pub struct WorldChangeLog {
     pub domains: DirtyDomains,
     pub countries: BTreeSet<String>,
     pub provinces: BTreeSet<u32>,
+    /// Only owner/controller mutations affect the political palette.
+    pub map_control_provinces: BTreeSet<u32>,
+    pub map_ownership_changed: bool,
     pub armies: BTreeSet<u32>,
     pub month_ticked: bool,
 }
 
 impl WorldChangeLog {
+    pub fn take_map_control_changes(&mut self) -> (BTreeSet<u32>, bool) {
+        (
+            std::mem::take(&mut self.map_control_provinces),
+            std::mem::take(&mut self.map_ownership_changed),
+        )
+    }
+
     pub(crate) fn mark(&mut self, domains: DirtyDomains) {
         self.domains.insert(domains);
         self.revision += 1;

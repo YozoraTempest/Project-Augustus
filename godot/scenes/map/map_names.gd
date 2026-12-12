@@ -20,7 +20,7 @@ var _bins := [{},{}]
 var _parked := [{},{},{},{}]
 var _waiting := [{},{},{},{}]
 var _opening_country := false
-var _political_palette: Texture2D
+var _known_lookup: ImageTexture
 var _player_fog := false
 var _source_shader := false
 var _province_mix := -1.
@@ -163,14 +163,10 @@ func bind_surface() -> void:
 	_province_mix = -1.
 	_levels.clear()
 	_materials.clear()
-	if _political_palette != null:
-		_political_palette.changed.disconnect(_refresh_country_knowledge)
-		_political_palette = null
 	if view._relief == null or view._frontend_framed:
 		return
-	_political_palette = GameSession.renderer.get_political_palette()
-	# 归属可在省份视野字节不变时更新。等 Rust 完成查找表上传再读取新归属。
-	_political_palette.changed.connect(_refresh_country_knowledge, CONNECT_DEFERRED)
+	if not GameSession.territory_changed.is_connected(_refresh_country_knowledge):
+		GameSession.territory_changed.connect(_refresh_country_knowledge)
 	var ink_shader := INK
 	var source: String = GameSession.assets.load_eu4_map_ink_effect(GameSession.game_directory).get("map_name", "")
 	if not source.is_empty():
@@ -210,7 +206,7 @@ func bind_surface() -> void:
 	rebuild(0)
 
 
-func set_player_view(lookup: Texture2D) -> void:
+func set_player_view(lookup: Texture2D, exploration_changed: bool) -> void:
 	_player_fog = lookup != null
 	for mat in _materials:
 		mat.set_shader_parameter("player_fog", _player_fog)
@@ -220,7 +216,8 @@ func set_player_view(lookup: Texture2D) -> void:
 			mat.set_shader_parameter("war_fog_phase", view._war_fade.phase)
 	if _source_shader and _player_fog and view._war_fade.phase < 1.:
 		set_process(true)
-	_refresh_country_knowledge()
+	if exploration_changed:
+		_refresh_country_knowledge()
 	_coverage.fill(Rect2())
 	camera_changed()
 
@@ -234,7 +231,12 @@ func _refresh_country_knowledge() -> void:
 		var height := ceili(known.size()/256.0)
 		if height > 0:
 			known.resize(256*height)
-			known_lookup = ImageTexture.create_from_image(Image.create_from_data(256,height,false,Image.FORMAT_R8,known))
+			var image := Image.create_from_data(256,height,false,Image.FORMAT_R8,known)
+			if _known_lookup == null or _known_lookup.get_height() != height:
+				_known_lookup = ImageTexture.create_from_image(image)
+			else:
+				_known_lookup.update(image)
+			known_lookup = _known_lookup
 	_materials[0].set_shader_parameter("known_country_labels", known_lookup)
 
 

@@ -7,6 +7,7 @@ const CHUNK := 128
 var batches: Array[MultiMesh] = []
 var _models: Array[Array] = []
 var _provinces: Array[PackedInt32Array] = []
+var _batches_by_province: Dictionary = {}
 var _hidden := PackedByteArray()
 var _fill_mask := PackedByteArray()
 var _exploration := PackedByteArray()
@@ -109,6 +110,10 @@ func build(root: String, trees: Image, size: Vector2, relief: RefCounted) -> voi
 				batch.custom_aabb = AABB(bounds.position-Vector3.UP*sway,bounds.size+Vector3.UP*2.*sway)
 				if not _chunks.has(chunk): _chunks[chunk] = []
 				_chunks[chunk].append(batches.size())
+				for province: int in members:
+					if not _batches_by_province.has(province):
+						_batches_by_province[province] = PackedInt32Array()
+					_batches_by_province[province].append(batches.size())
 				batches.append(batch)
 				_provinces.append(PackedInt32Array(members.keys()))
 				_models.append(levels)
@@ -209,15 +214,33 @@ func refresh_ownership() -> void:
 	_refresh_hidden()
 
 
+func refresh_provinces(changed_ids: PackedInt64Array) -> void:
+	if not _political:
+		return
+	var affected := {}
+	for id in changed_ids:
+		var filled := int(GameSession.session.forest_province_filled(id))
+		if id >= _fill_mask.size() or _fill_mask[id] == filled:
+			continue
+		_fill_mask[id] = filled
+		for index: int in _batches_by_province.get(id, []):
+			affected[index] = true
+	for index: int in affected:
+		_refresh_batch(index)
+
+
 func _refresh_hidden() -> void:
 	for i in batches.size():
-		var hidden := true
-		for id in _provinces[i]:
-			if not _exploration.is_empty() and (id >= _exploration.size() or _exploration[id] == 0): continue
-			if id < _fill_mask.size() and _fill_mask[id] != 0: continue
-			hidden = false
-			break
-		_set_hidden(i, hidden)
+		_refresh_batch(i)
+
+
+func _refresh_batch(i: int) -> void:
+	for id in _provinces[i]:
+		if not _exploration.is_empty() and (id >= _exploration.size() or _exploration[id] == 0): continue
+		if id < _fill_mask.size() and _fill_mask[id] != 0: continue
+		_set_hidden(i, false)
+		return
+	_set_hidden(i, true)
 
 
 func _set_hidden(index: int, hidden: bool) -> void:
