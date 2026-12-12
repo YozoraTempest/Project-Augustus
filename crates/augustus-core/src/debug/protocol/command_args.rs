@@ -104,6 +104,19 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             idea: text("idea")?,
             quoted_cost: id("quoted_cost")?,
         },
+        "embrace_institution" => Command::EmbraceInstitution {
+            country,
+            institution: text("institution")?,
+        },
+        "develop_province" => Command::DevelopProvince {
+            country,
+            province: if args.has("province") {
+                id("province")?
+            } else {
+                province()?
+            },
+            kind: args.required("kind")?,
+        },
         "advance_technology" => Command::AdvanceTechnology {
             country,
             branch: args.required("branch")?,

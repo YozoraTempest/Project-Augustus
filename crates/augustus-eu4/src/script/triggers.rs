@@ -7,6 +7,7 @@ use jomini::text::Operator;
 fn metric(f: &Field) -> Option<(Metric, i64)> {
     use Metric::*;
     Some(match f.key.as_str() {
+        "current_institution" => (CurrentInstitution, 1),
         "is_year" => (Year, 1),
         "is_month" => (Month, 1),
         "treasury" => (Treasury, 1000),
@@ -137,6 +138,13 @@ impl Compiler<'_> {
                     .unwrap_or(T::Unsupported),
             );
         }
+        if self.macros.institutions.contains(k)
+            && f.value
+                .as_ref()
+                .is_some_and(|s| s.parse::<augustus_core::Money>().is_ok())
+        {
+            return compare(f, Metric::InstitutionProgress(k.into()), 1000);
+        }
         if let Some((m, scale)) = metric(f) {
             return compare(
                 if k == "has_opinion" {
@@ -170,7 +178,8 @@ impl Compiler<'_> {
             "AND" | "and" | "hidden_trigger" => self.conditions(f, &[], false),
             "custom_trigger_tooltip" => self.conditions(f, &["tooltip"], false),
             "OR" | "or" => self.conditions(f, &[], true),
-            "NOT" | "not" => T::Not(Box::new(self.conditions(f, &[], false))),
+            // Each child is excluded (e.g. mutually exclusive technology groups).
+            "NOT" | "not" => T::Not(Box::new(self.conditions(f, &[], true))),
             "any_country" => T::AnyCountry(Box::new(self.conditions(f, &[], false))),
             "all_country" => T::AllCountry(Box::new(self.conditions(f, &[], false))),
             "any_neighbor_country" => {
@@ -198,6 +207,45 @@ impl Compiler<'_> {
                     _ => return None,
                 };
                 T::Always(yes == matches!(k, "always" | "normal_or_historical_nations"))
+            }
+            "has_institution" => T::HasInstitution(v?.into()),
+            "is_institution_enabled" => T::IsInstitutionEnabled(v?.into()),
+            "technology_group" => T::TechnologyGroup(v?.into()),
+            "government" => T::Government(v?.into()),
+            "has_reform" => T::HasReform(v?.into()),
+            "is_island" => boolean(T::IsIsland)?,
+            "is_state" => boolean(T::IsState)?,
+            "highest_value_trade_node" => boolean(T::HighestValueTradeNode)?,
+            "any_active_trade_node"
+                if f.fields.len() == 2
+                    && f.text("is_strongest_trade_power") == Some("PREV")
+                    && f.yes("highest_value_trade_node") =>
+            {
+                T::StrongestInHighestNode
+            }
+            "province_has_center_of_trade_of_level" => {
+                T::ProvinceHasCenterOfTradeOfLevel(f.number(1)?)
+            }
+            "any_friendly_coast_border_province" => {
+                T::AnyFriendlyCoastBorderProvince(Box::new(self.conditions(f, &[], false)))
+            }
+            "same_continent" => T::Continent(geography(v?)),
+            "potential"
+                if self
+                    .path
+                    .parent()
+                    .is_some_and(|p| p.ends_with("institutions")) =>
+            {
+                self.conditions(f, &[], false)
+            }
+            _ if k
+                .strip_suffix("_origin")
+                .is_some_and(|key| self.macros.institutions.contains(key)) =>
+            {
+                T::InstitutionOrigin(
+                    k.strip_suffix("_origin")?.into(),
+                    Box::new(self.conditions(f, &[], false)),
+                )
             }
             "ai" => boolean(T::Ai)?,
             "area" if v.is_some() => T::Area(geography(v?)),

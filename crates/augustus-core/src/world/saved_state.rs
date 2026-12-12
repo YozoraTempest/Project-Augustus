@@ -220,6 +220,7 @@ impl World {
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
         script: crate::script::ScriptState,
+        institutions: crate::InstitutionState,
     ) -> Result<Self, SaveError> {
         let pools: BTreeMap<_, _> = countries
             .iter()
@@ -261,19 +262,17 @@ impl World {
             {
                 return Err(WorldError::InvalidFinances(country.tag().into()).into());
             }
-            if country.merchants.len() > self.economy_rules.base_merchants as usize
-                || country.merchants.iter().any(|(id, order)| {
-                    self.trade_graph
-                        .nodes()
-                        .get(id)
-                        .is_none_or(|node| match order {
-                            crate::MerchantAssignment::Collect => false,
-                            crate::MerchantAssignment::Steer { target } => {
-                                !node.outgoing.contains(target)
-                            }
-                        })
-                })
-            {
+            if country.merchants.iter().any(|(id, order)| {
+                self.trade_graph
+                    .nodes()
+                    .get(id)
+                    .is_none_or(|node| match order {
+                        crate::MerchantAssignment::Collect => false,
+                        crate::MerchantAssignment::Steer { target } => {
+                            !node.outgoing.contains(target)
+                        }
+                    })
+            }) {
                 return Err(WorldError::InvalidMerchant(country.tag().into()).into());
             }
             let slots = country
@@ -409,6 +408,16 @@ impl World {
         restored.economy_rules = self.economy_rules.clone();
         restored.technology_rules = self.technology_rules.clone();
         restored.idea_rules = self.idea_rules.clone();
+        restored.institution_rules = self.institution_rules.clone();
+        restored.restore_institutions(institutions, date)?;
+        // Merchant slots depend on the restored ideas, modifiers and institutions.
+        for (tag, country) in restored.country_entries() {
+            if !country.merchants.is_empty()
+                && country.merchants.len() > restored.merchant_capacity(tag).unwrap_or_default()
+            {
+                return Err(WorldError::InvalidMerchant(tag.clone()).into());
+            }
+        }
         restored.construction_rules = self.construction_rules.clone();
         for (id, men) in garrisons {
             let cap = restored.province_garrison_cap(id);

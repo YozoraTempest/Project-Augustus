@@ -173,6 +173,7 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
             if field.is_empty() {
                 let mut rates = modifier_values(&file, &object)?;
                 if block == "base_values" {
+                    rates.remove(&ModifierKey::Merchants);
                     if let Some((_, op, value)) = object
                         .fields()
                         .find(|(key, _, _)| key.read_str() == "merchants")

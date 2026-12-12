@@ -25,7 +25,7 @@ impl World {
         Some([
             i64::from(adm),
             i64::from(dip) - i64::from(self.relation_slot_penalty(tag)),
-            i64::from(mil),
+            i64::from(mil) - i64::from(self.leader_upkeep(tag)),
         ])
     }
 
@@ -72,6 +72,7 @@ impl World {
                         delta(ModifierKey::WarExhaustion),
                         delta(ModifierKey::GlobalAutonomy),
                         self.political_changes(tag).unwrap(),
+                        self.leader_upkeep(tag),
                     ),
                 )
             })
@@ -106,6 +107,7 @@ impl World {
             for (kind, income) in [(Adm, adm), (Dip, dip), (Mil, mil)] {
                 country.monarch_power.gain(kind, income);
             }
+            country.monarch_power.mil = country.monarch_power.mil.saturating_sub(monthly[tag].3);
             let penalty = relation_penalties.get(tag.as_str()).copied().unwrap_or(0);
             country.monarch_power.dip = country.monarch_power.dip.saturating_sub(penalty);
             if country.monarch_power != prior {
@@ -643,7 +645,11 @@ impl World {
             .is_some_and(|owner| owner.capital == Some(id))
     }
 
-    fn owned_controlled_land(&self, tag: &str, id: u32) -> Result<&Province, PoliticsError> {
+    pub(super) fn owned_controlled_land(
+        &self,
+        tag: &str,
+        id: u32,
+    ) -> Result<&Province, PoliticsError> {
         self.country(tag).ok_or(PoliticsError::UnknownCountry)?;
         let province = self
             .province(id)

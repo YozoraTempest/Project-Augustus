@@ -86,6 +86,7 @@ impl Runner<'_> {
         Evaluator {
             world: self.world,
             income: Some(&self.income),
+            trade_rank: None,
             date: self.date,
             humans: self.humans,
         }

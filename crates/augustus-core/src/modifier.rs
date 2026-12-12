@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierKey {
+    GlobalInstitutionSpread,
+    LocalInstitutionSpread,
+    EmbracementCost,
+    FreeLeaderPool,
+    Merchants,
+    CultureConversionCost,
+    DevelopmentCost,
     LocalTaxModifier,
     GlobalTaxModifier,
     LocalProductionEfficiency,
@@ -94,6 +101,9 @@ impl ModifierKey {
                 | AdmTechCostModifier
                 | DipTechCostModifier
                 | MilTechCostModifier
+                | CultureConversionCost
+                | DevelopmentCost
+                | EmbracementCost
                 | IdeaCost
                 | StabilityCostModifier
                 | WarExhaustion
@@ -116,6 +126,8 @@ pub enum ModifierScope {
 pub enum ModifierSource {
     Separatism,
     RebelSuppression,
+    InstitutionBonus { id: String },
+    InstitutionPenalty { id: String },
     TimedModifier { id: String },
     Prestige,
     Legitimacy,

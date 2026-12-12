@@ -268,6 +268,7 @@ fn instantiate_field(
 
 #[derive(Default)]
 pub(crate) struct Macros {
+    pub institutions: std::collections::BTreeSet<String>,
     pub triggers: BTreeMap<String, Field>,
     pub effects: BTreeMap<String, Field>,
 }

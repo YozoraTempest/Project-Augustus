@@ -64,6 +64,9 @@ pub enum PeaceAiAction {
         idea: String,
         quoted_cost: u32,
     },
+    EmbraceInstitution {
+        institution: String,
+    },
     AdvanceTechnology {
         branch: crate::MonarchPowerKind,
         level: u32,
@@ -160,6 +163,10 @@ impl PeaceAiDecision {
                 group: group.clone(),
                 idea: idea.clone(),
                 quoted_cost: *quoted_cost,
+            },
+            PeaceAiAction::EmbraceInstitution { institution } => Command::EmbraceInstitution {
+                country,
+                institution: institution.clone(),
             },
             PeaceAiAction::AdvanceTechnology {
                 branch,
@@ -331,6 +338,23 @@ impl World {
                 sink.as_deref_mut(),
             );
             if !at_war && self.countries[&tag].finances.bankrupt_until().is_none() {
+                if date.day() == 1 {
+                    let reserve = (-budget.monthly().balance()).max(Money::ZERO);
+                    let rules = self.institution_rules.clone();
+                    for def in &rules.definitions {
+                        if let Ok(cost) = self.quote_embrace_institution(&tag, &def.id, date)
+                            && self.countries[&tag].finances.treasury() >= cost + reserve
+                        {
+                            decision.order(
+                                self,
+                                PeaceAiAction::EmbraceInstitution {
+                                    institution: def.id.clone(),
+                                },
+                                sink.as_deref_mut(),
+                            );
+                        }
+                    }
+                }
                 for branch in crate::TECHNOLOGY_BRANCHES {
                     if let Ok(quote) = self.quote_technology(&tag, branch, date)
                         && quote.shortfall() == 0
@@ -411,6 +435,7 @@ impl World {
                             | PeaceAiAction::StartConversion { .. }
                             | PeaceAiAction::StartCultureConversion { .. }
                             | PeaceAiAction::SetMerchant { .. }
+                            | PeaceAiAction::EmbraceInstitution { .. }
                             | PeaceAiAction::AdvanceTechnology { .. }
                             | PeaceAiAction::SelectIdeaGroup { .. }
                             | PeaceAiAction::BuyIdea { .. }

@@ -53,7 +53,16 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "global_trade_power" => GlobalTradePower,
         "trade_steering" => TradeSteering,
         "province_trade_power_value" => ProvinceTradePowerValue,
-        "province_trade_power_modifier" => ProvinceTradePowerModifier,
+        "global_institution_spread" => GlobalInstitutionSpread,
+        "local_institution_spread" => LocalInstitutionSpread,
+        "embracement_cost" => EmbracementCost,
+        "free_leader_pool" => FreeLeaderPool,
+        "merchants" => Merchants,
+        "culture_conversion_cost" => CultureConversionCost,
+        "development_cost" => DevelopmentCost,
+        "global_prov_trade_power_modifier" | "province_trade_power_modifier" => {
+            ProvinceTradePowerModifier
+        }
         "technology_cost" => TechnologyCost,
         "adm_tech_cost_modifier" => AdmTechCostModifier,
         "dip_tech_cost_modifier" => DipTechCostModifier,
@@ -81,6 +90,8 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
     let amount = raw.parse::<Money>().ok()?;
     let value = match kind {
         YearsOfNationalism
+        | FreeLeaderPool
+        | Merchants
         | LocalUnrest
         | GlobalUnrest
         | MonthlyAutonomyChange

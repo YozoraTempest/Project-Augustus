@@ -7,6 +7,7 @@ mod decisions;
 mod effects;
 mod event_modifiers;
 mod events;
+mod institutions;
 pub mod lua_defines;
 mod triggers;
 use crate::{
@@ -25,7 +26,7 @@ use jomini::{
 
 pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<ScriptDiagnostic>) {
     let mut diagnostics = vec![];
-    let macros = load_macros(stack, &mut diagnostics);
+    let (macros, _) = load_macros_and_institutions(stack, &mut diagnostics);
     let catalog = compile_with_macros(stack, &macros, &mut diagnostics);
     (catalog, diagnostics)
 }
@@ -216,7 +217,7 @@ pub(crate) fn dated_blocks<'data, 'tokens>(
     Ok(dated)
 }
 
-pub(crate) fn load_macros(stack: &ContentStack, diagnostics: &mut Vec<ScriptDiagnostic>) -> Macros {
+pub(crate) fn load_macros_and_institutions(stack: &ContentStack, diagnostics: &mut Vec<ScriptDiagnostic>) -> (Macros, Vec<augustus_core::InstitutionDef>) {
     let mut macros = Macros::default();
     for (dir, table) in [
         ("common/scripted_triggers", &mut macros.triggers),
@@ -228,5 +229,6 @@ pub(crate) fn load_macros(stack: &ContentStack, diagnostics: &mut Vec<ScriptDiag
             }
         });
     }
-    macros
+    let definitions = institutions::compile(stack,&mut macros,diagnostics);
+    (macros, definitions)
 }

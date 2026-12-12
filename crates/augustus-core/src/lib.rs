@@ -16,10 +16,12 @@ pub use trade::{
     MerchantAssignment, TradeError, TradeFlow, TradeGraph, TradeNode, TradeProjection,
 };
 pub mod events;
+pub mod institution;
 mod loan;
 pub mod lockstep;
 mod manpower;
 mod military;
+pub use institution::*;
 mod modifier;
 mod movement;
 mod naval;

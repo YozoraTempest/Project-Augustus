@@ -33,6 +33,8 @@ pub struct SavedGame {
     script: crate::script::ScriptState,
     #[serde(default, skip_serializing_if = "crate::RebelState::is_empty")]
     rebels: crate::RebelState,
+    #[serde(default, skip_serializing_if = "crate::InstitutionState::is_empty")]
+    institutions: crate::InstitutionState,
     player_country: String,
     clock: SavedClock,
     countries: Vec<Country>,
@@ -108,6 +110,7 @@ impl SavedGame {
             provinces,
             script: world.script_state.clone(),
             rebels: world.rebels.clone(),
+            institutions: world.institutions.clone(),
             military: world.military().clone(),
             naval: (*world.naval).clone(),
             wars: world.clone_wars(),
@@ -143,8 +146,13 @@ impl SavedGame {
                     && self.clock.opening_date <= self.clock.date
             })
             .ok_or(SaveError::InvalidClock)?;
-        let mut world =
-            content.restore_state(self.countries, self.provinces, self.clock.date, self.script)?;
+        let mut world = content.restore_state(
+            self.countries,
+            self.provinces,
+            self.clock.date,
+            self.script,
+            self.institutions,
+        )?;
         // 军队路线校验依赖已恢复的战争关系和通行权。
         world.rebels = self.rebels;
         world.restore_wars(self.wars, self.clock.date)?;

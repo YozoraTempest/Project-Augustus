@@ -135,7 +135,11 @@ impl super::World {
             return Err(E::SameCulture);
         }
         let development = province.development.total().unwrap().min(30) as u32;
-        let paid_dip = (development * 10).max(1);
+        let paid_dip = self.country_points(
+            tag,
+            crate::ModifierKey::CultureConversionCost,
+            development * 10,
+        );
         if country.monarch_power.dip < paid_dip {
             return Err(E::Funds);
         }

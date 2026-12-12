@@ -162,7 +162,9 @@ impl<'a> Text<'a> {
                 ModifierSource::Prestige => ("prestige".into(), String::new()),
                 ModifierSource::Legitimacy => ("legitimacy".into(), String::new()),
                 ModifierSource::BaseRule => ("base_values".into(), String::new()),
-                ModifierSource::TimedModifier { id }
+                ModifierSource::InstitutionPenalty { id }
+                | ModifierSource::InstitutionBonus { id }
+                | ModifierSource::TimedModifier { id }
                 | ModifierSource::Building { id }
                 | ModifierSource::NationalTraditions { id }
                 | ModifierSource::NationalAmbition { id }

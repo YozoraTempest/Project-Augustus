@@ -14,6 +14,7 @@ pub use ideas::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
     NationalIdeaRules,
 };
+mod institutions;
 mod leaders;
 mod loans;
 mod manpower;
@@ -140,6 +141,8 @@ pub struct World {
     conversions: Shared<BTreeSet<u32>>,
     economy_rules: EconomyRules,
     trade_graph: Shared<crate::TradeGraph>,
+    pub(crate) institutions: crate::InstitutionState,
+    institution_rules: Shared<crate::InstitutionRules>,
     idea_rules: Shared<IdeaRules>,
     technology_rules: Shared<crate::TechnologyRules>,
     military: MilitaryState,
@@ -397,6 +400,8 @@ impl World {
             culture_conversions: culture_conversions.into(),
             economy_rules: EconomyRules::default(),
             trade_graph: Default::default(),
+            institutions: Default::default(),
+            institution_rules: Default::default(),
             idea_rules: Shared::default(),
             technology_rules: Shared::default(),
             military: MilitaryState::default(),
@@ -580,6 +585,7 @@ impl World {
             }
         }
         self.collect_timed_country_modifiers(tag, key, modifiers);
+        self.collect_institution_modifiers(tag, key, modifiers);
         self.collect_idea_modifiers(tag, key, modifiers);
         self.collect_politics_country_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(tag, key, modifiers);

@@ -101,6 +101,8 @@ pub fn country_report(world: &World, tag: &str, name: &str) -> Result<Value, Str
         "capital": country.capital,
         "treasury": money(country.finances.treasury()),
         "monarch_power": country.monarch_power,
+    "institutions":world.institutions().country_embraced.get(tag),
+    "institution_origins":world.institutions().origins,
         "stability": country.stability,
         "overextension_permille": world.country_overextension_permille(tag),
         "army_maintenance_permille": country.finances.army_maintenance_permille(),
@@ -146,7 +148,7 @@ pub fn province_report(
         "kind": province_kind(province),
         "owner": province.owner,
         "controller": province.controller,
-        "development": {
+        "institution_progress":world.institutions().province_progress.get(&id), "development": {
             "tax": province.development.tax,
             "production": province.development.production,
             "manpower": province.development.manpower,

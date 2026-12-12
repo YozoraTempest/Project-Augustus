@@ -21,10 +21,11 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8) -> bool {
         Or(xs) => xs.iter().all(|x| child(x, false)),
         TriggerIf { limit, body } if want => child(limit, false) || child(body, true),
         TriggerIf { limit, body } => child(limit, true) && child(body, false),
-        Scope(_, body) => child(body, want),
+        Scope(_, body) | InstitutionOrigin(_, body) => child(body, want),
         AnyOwnedProvince(body)
         | AnyCountry(body)
         | AnyNeighborCountry(body)
+        | AnyFriendlyCoastBorderProvince(body)
         | AnyNeighborProvince(body)
         | AnySubjectCountry(body)
             if want =>
@@ -51,6 +52,16 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8) -> bool {
         | Terrain(_)
         | InCapitalArea
         | HasPort
+        | HasInstitution(_)
+        | IsInstitutionEnabled(_)
+        | TechnologyGroup(_)
+        | Government(_)
+        | HasReform(_)
+        | HighestValueTradeNode
+        | StrongestInHighestNode
+        | ProvinceHasCenterOfTradeOfLevel(_)
+        | IsState
+        | IsIsland
         | IsSea => true,
         _ => true,
     }
