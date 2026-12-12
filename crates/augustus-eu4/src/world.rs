@@ -21,6 +21,7 @@ mod navigation;
 mod prices;
 mod province_chronicle;
 mod province_view;
+mod rebels;
 mod religions;
 mod technologies;
 mod terrain;
@@ -701,14 +702,21 @@ impl OpeningWorld {
             state = state.with_peace_cost_cap(cap);
         }
         // 交战状态决定各国开局陆军比例。
-        // 叛军威胁没有对应状态，因此不使用 STARTING_ARMY_SIZE_REBEL_THREAT。
         state.spawn_starting_armies();
-        let (catalog, script_diagnostics) = if scripts {
-            crate::compile_script_catalog(stack)
+        let mut script_diagnostics = vec![];
+        let macros = crate::script::load_macros(stack, &mut script_diagnostics);
+        let catalog = if scripts {
+            crate::script::compile_with_macros(stack, &macros, &mut script_diagnostics)
         } else {
             Default::default()
         };
         state = state
+            .with_rebel_rules(rebels::load(
+                stack,
+                defines,
+                &macros,
+                &mut script_diagnostics,
+            )?)
             .with_script_catalog(catalog)
             .with_initial_country_flags(country_history.flags);
         Ok(Self {

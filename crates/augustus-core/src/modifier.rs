@@ -17,6 +17,8 @@ pub enum ModifierKey {
     LocalManpowerModifier,
     GlobalManpowerModifier,
     LocalUnrest,
+    YearsOfNationalism,
+    HarshTreatmentCost,
     GlobalUnrest,
     CoreCreationCost,
     InterestRate,
@@ -78,6 +80,8 @@ impl ModifierKey {
             self,
             GlobalUnrest
                 | LocalUnrest
+                | YearsOfNationalism
+                | HarshTreatmentCost
                 | InterestRate
                 | CoreCreationCost
                 | FortMaintenanceModifier
@@ -110,6 +114,8 @@ pub enum ModifierScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
+    Separatism,
+    RebelSuppression,
     TimedModifier { id: String },
     Prestige,
     Legitimacy,

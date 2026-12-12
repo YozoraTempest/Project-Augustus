@@ -410,6 +410,30 @@ impl SessionRead<'_> {
         match kind {
             "decisions" => Ok(report::decisions(eval, &tag()?)),
             "pending_events" => Ok(report::pending_events(eval, &tag()?)),
+            "rebels" => {
+                let owner = tag()?;
+                let state = world.rebels();
+                let factions = state
+                    .factions
+                    .iter()
+                    .filter(|(_, f)| f.owner_country == owner)
+                    .map(|(&id, f)| {
+                        let members = |map: &std::collections::BTreeMap<u32, u32>| {
+                            map.iter()
+                                .filter_map(|(&key, &n)| (n == id).then_some(key))
+                                .collect::<Vec<_>>()
+                        };
+                        json!({
+                        "faction_id":id,
+                        "faction":f,
+                        "harsh_treatment_cost":world.quote_harsh_treatment(&owner,id),
+                        "army_ids":members(&state.army_factions),
+                        "occupied":members(&state.province_occupiers)
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                Ok(json!(factions))
+            }
             "script_state" => Ok(json!(world.script_state())),
             "custom_gui" => Ok(report::custom_gui(
                 eval,

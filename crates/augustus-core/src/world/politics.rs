@@ -78,6 +78,9 @@ impl World {
             .collect();
         let mut reduced_morale = Vec::new();
         for (tag, country) in &mut self.countries {
+            if tag == crate::REBEL_TAG {
+                continue;
+            }
             let (_, prestige, legitimacy) = monthly[tag].2;
             let old = (country.prestige_milli, country.legitimacy_milli);
             country.add_prestige_milli(prestige);
@@ -444,6 +447,24 @@ impl World {
             .province(id)
             .filter(|province| province.kind == ProvinceKind::Land)?;
         let mut modifiers = ModifierAccumulator::new(ModifierKey::LocalUnrest);
+        for (source, amount) in [
+            (
+                ModifierSource::Separatism,
+                i64::from(self.separatism_milli(id) / 2),
+            ),
+            (
+                ModifierSource::RebelSuppression,
+                -i64::from(self.suppression_milli(id)),
+            ),
+        ] {
+            if amount != 0 {
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Province,
+                    source,
+                    value: ModifierValue::Flat(Money::new(amount, 3)),
+                });
+            }
+        }
         self.collect_timed_province_modifiers(id, ModifierKey::LocalUnrest, &mut modifiers);
         if let Some(owner) = &province.owner {
             self.collect_country_modifiers(owner, ModifierKey::GlobalUnrest, &mut modifiers);

@@ -54,6 +54,7 @@ impl World {
             return;
         };
         let men = self.hostile_stopped_men(id, &controller);
+        self.track_rebel_besieger(id, &controller, men.contains_key(crate::REBEL_TAG));
         if men.is_empty() {
             self.clear_occupation(id);
             return;
@@ -116,14 +117,14 @@ impl World {
         men
     }
 
-    pub(super) fn can_besiege(&self, army: &Army, province: u32, controller: &str) -> bool {
+    pub(super) fn can_besiege(&self, army: &Army, province: u32, _controller: &str) -> bool {
         army.province == province
             && army.movement.is_none()
             && !army.is_retreating()
             && !army.is_exiled()
             && army.battle_id().is_none()
             && army.strength() > 0
-            && self.at_war(&army.country, controller)
+            && self.army_hostile_to_controller(army.id(), province)
     }
 
     /// 至少 1000 人的一侧里，人数最多者推进；人数相同则标签较小的国家作为记录方。
@@ -193,17 +194,22 @@ impl World {
 
     fn finish_occupation(&mut self, id: u32, side: &OccupyingSide, date: GameDate) {
         let owner = self.provinces[&id].owner.clone().expect("core_text");
-        let next = if side.includes_owner {
+        let next = if side.includes_owner
+            || (side.lead != crate::REBEL_TAG
+                && self.provinces[&id].controller.as_deref() == Some(crate::REBEL_TAG)
+                && !self.at_war(side.lead.as_ref(), &owner))
+        {
             owner
         } else {
             self.occupation_recipient(&side.lead, &owner).to_owned()
         };
         self.clear_occupation(id);
-        if self.provinces[&id].controller.as_deref() == Some(next.as_str()) {
+        if next != crate::REBEL_TAG
+            && self.provinces[&id].controller.as_deref() == Some(next.as_str())
+        {
             return;
         }
-        self.set_province_controller(id, &next);
-        self.cancel_uncontrolled_recruitment(id, &next, date);
+        self.finish_control(id, &next, date);
     }
 
     fn clear_occupation(&mut self, id: u32) {

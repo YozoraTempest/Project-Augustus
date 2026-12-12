@@ -44,6 +44,7 @@ enum System {
     Coring = 404,
     Conversion = 405,
     ScriptEvents = 406,
+    Rebels = 407,
     PeaceAi = 501,
     MobilizeAfterPeaceAi = 502,
     WarAi = 503,
@@ -139,7 +140,8 @@ const SYSTEMS: &[Node] = {
         (Coring, &[Sieges], Daily),
         (Conversion, &[Coring], Daily),
         (ScriptEvents, &[Conversion], Daily),
-        (PeaceAi, &[ScriptEvents], MonthlyAi),
+        (Rebels, &[ScriptEvents], Daily),
+        (PeaceAi, &[Rebels], MonthlyAi),
         (MobilizeAfterPeaceAi, &[PeaceAi], MonthlyAi),
         (WarAi, &[MobilizeAfterPeaceAi], Ai),
         (NavalAi, &[WarAi], Ai),
@@ -360,6 +362,7 @@ pub(super) fn run_day(
                 world.advance_culture_conversions(date);
             }
             ScriptEvents => world.settle_scripts(date, monthly, humans, sink.as_deref_mut()),
+            Rebels => world.settle_rebels(date, monthly),
             PeaceAi => peace.extend(world.direct_peace_ai(
                 humans.unwrap(),
                 date,

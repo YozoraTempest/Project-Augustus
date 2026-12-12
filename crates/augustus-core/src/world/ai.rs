@@ -160,19 +160,23 @@ impl World {
         date: GameDate,
         mut sink: Option<&mut EventSink>,
     ) -> Vec<WarAiDecision> {
+        let uprisings = self.rebel_threats();
         let tags: Vec<_> = self
             .war_state
             .by_country
             .keys()
+            .chain(uprisings.iter())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .map(String::as_str)
-            .filter(|tag| !humans.contains(tag))
+            .filter(|tag| *tag != crate::REBEL_TAG && !humans.contains(tag))
             .map(str::to_owned)
             .collect();
         let mut decisions = Vec::new();
         let mut powers = None;
         let mut budgets = BTreeMap::new();
         for (index, tag) in tags.iter().enumerate() {
-            if self.wars_of(tag).next().is_none() {
+            if self.wars_of(tag).next().is_none() && !uprisings.contains(tag) {
                 continue;
             }
             let diplomacy =
@@ -186,7 +190,7 @@ impl World {
             {
                 powers = None;
             }
-            if self.wars_of(tag).next().is_none() {
+            if self.wars_of(tag).next().is_none() && !uprisings.contains(tag) {
                 decisions.push(WarAiDecision {
                     date,
                     country: tag.clone(),
@@ -203,7 +207,8 @@ impl World {
             }
             if !budgets.contains_key(tag) {
                 let missing = tags[index..].iter().filter(|&other| {
-                    !budgets.contains_key(other) && self.wars_of(other).next().is_some()
+                    !budgets.contains_key(other)
+                        && (self.wars_of(other).next().is_some() || uprisings.contains(other))
                 });
                 let fresh = self.recruit_budgets(missing.map(String::as_str));
                 budgets.extend(fresh);
@@ -221,7 +226,7 @@ impl World {
                 armies,
             });
         }
-        self.prune_war_plans(humans);
+        self.prune_war_plans(humans, &uprisings);
         decisions
     }
 
@@ -654,11 +659,15 @@ impl World {
                     .map(String::as_str)
             })
             .collect();
-        let enemy_land: BTreeSet<_> = enemies
+        let mut enemy_land: BTreeSet<_> = enemies
             .iter()
             .flat_map(|&tag| self.owned_land.get(tag).into_iter().flatten().copied())
             .collect();
-        let picture = self.war_picture(humans, &enemies, powers);
+        enemy_land.extend(
+            self.owned_land_provinces(country)
+                .filter(|id| self.rebels.province_occupiers.contains_key(id)),
+        );
+        let picture = self.war_picture(country, humans, &enemies, powers);
         let siege_targets: Vec<_> = enemy_land
             .iter()
             .copied()
@@ -692,7 +701,7 @@ impl World {
     }
 
     /// 军队消失、属于玩家，或国家已经不在战争中时，计划不再保留。
-    fn prune_war_plans(&mut self, humans: &[&str]) {
+    fn prune_war_plans(&mut self, humans: &[&str], uprisings: &BTreeSet<String>) {
         let ids: Vec<u32> = self.military.war_plans.keys().copied().collect();
         let mut keep = BTreeSet::new();
         for id in ids {
@@ -704,13 +713,26 @@ impl World {
             else {
                 continue;
             };
-            if !humans.contains(&country.as_str()) && self.wars_of(&country).next().is_some() {
+            if !humans.contains(&country.as_str())
+                && (self.wars_of(&country).next().is_some() || uprisings.contains(&country))
+            {
                 keep.insert(id);
             }
         }
         self.military.war_plans.retain(|id, _| keep.contains(id));
     }
 
+    pub(super) fn rebel_threats(&self) -> BTreeSet<String> {
+        self.rebels
+            .province_occupiers
+            .keys()
+            .filter_map(|p| self.provinces[p].owner.clone())
+            .chain(self.rebels.army_factions.keys().filter_map(|id| {
+                let tag = self.provinces[&self.armies()[id].province].owner.as_ref()?;
+                self.hostile_to_state(*id, tag).then(|| tag.clone())
+            }))
+            .collect()
+    }
     fn army_powers(&self) -> BTreeMap<u32, u64> {
         let armies: Vec<_> = self.military.armies.iter().collect();
         per_owner(
@@ -725,7 +747,7 @@ impl World {
     }
 
     pub(super) fn army_power(&self, army: &crate::Army) -> u64 {
-        let max = self.country_morale_milli(&army.country);
+        let max = self.army_morale_milli(army.id());
         army.regiments.iter().fold(0, |total, regiment| {
             let pips = self.regiment_pips(army, regiment);
             total.saturating_add(regiment_power(
@@ -817,6 +839,7 @@ impl World {
 
     fn war_picture(
         &self,
+        country: &str,
         humans: &[&str],
         enemies: &BTreeSet<&str>,
         powers: &BTreeMap<u32, u64>,
@@ -838,7 +861,10 @@ impl World {
                 continue;
             }
             let power = powers.get(&id).copied().unwrap_or(0);
-            let is_enemy = enemies.contains(army.country.as_str());
+            let is_enemy = enemies.contains(army.country.as_str())
+                || (army.country == crate::REBEL_TAG
+                    && self.provinces[&army.province].owner.as_deref() == Some(country)
+                    && self.hostile_to_state(id, country));
             if !is_enemy && humans.contains(&army.country.as_str()) {
                 *picture.player_power.entry(army.province).or_default() += power;
             }
@@ -870,7 +896,13 @@ impl World {
                 let enemy_siege = self.province_siege(id).is_some_and(|siege| {
                     siege.besieger != country && self.at_war(country, &siege.besieger)
                 });
-                enemy_siege || self.province_fort_level(id) > 0
+                enemy_siege
+                    || self.province_fort_level(id) > 0
+                    || self.armies().values().any(|a| {
+                        a.country == crate::REBEL_TAG
+                            && a.province == id
+                            && self.hostile_to_state(a.id(), country)
+                    })
             })
             .collect()
     }

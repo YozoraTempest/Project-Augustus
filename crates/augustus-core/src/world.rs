@@ -32,6 +32,7 @@ mod recruitment_cancellation;
 mod reinforcement;
 mod religion;
 pub use culture::{CultureConversion, CultureError, CultureStatus};
+mod rebels;
 mod saved_state;
 mod script;
 mod siege;
@@ -118,6 +119,8 @@ pub enum WorldError {
 
 #[derive(Debug, Clone)]
 pub struct World {
+    pub(crate) rebels: crate::RebelState,
+    rebel_rules: Shared<crate::RebelRules>,
     pub(crate) script_catalog: std::sync::Arc<crate::script::ScriptCatalog>,
     pub(crate) script_index: std::sync::Arc<crate::script::ScriptIndex>,
     pub(crate) script_state: crate::script::ScriptState,
@@ -377,6 +380,8 @@ impl World {
             script_catalog: Default::default(),
             script_index: Default::default(),
             script_state: Default::default(),
+            rebels: Default::default(),
+            rebel_rules: Default::default(),
             countries: registry.into(),
             provinces: provinces.into(),
             active_provinces: active_provinces.into(),
@@ -628,7 +633,11 @@ impl World {
 
     fn set_province_controller(&mut self, id: u32, controller: &str) {
         let province = self.provinces.get_mut(&id).unwrap();
-        let domains = DirtyDomains::MAP_CONTROL
+        self.rebels.besiegers.remove(&id);
+        self.rebels.province_occupiers.remove(&id);
+        self.rebels.occupied_since.remove(&id);
+        let domains = DirtyDomains::REBELS
+            | DirtyDomains::MAP_CONTROL
             | DirtyDomains::PROVINCE_ECO
             | DirtyDomains::TREASURY
             | DirtyDomains::MILITARY;

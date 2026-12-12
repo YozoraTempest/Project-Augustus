@@ -302,12 +302,13 @@ impl World {
                     .map(|order| order.country.clone()),
             )
             .collect();
+        let uprisings = self.rebel_threats();
         let mut decisions = Vec::new();
         for (tag, mut budget) in budgets {
-            if humans.contains(&tag.as_str()) || !self.owned_land.contains_key(&tag) {
+            if humans.contains(&tag.as_str()) || !self.is_playable_country(&tag) {
                 continue;
             }
-            let at_war = self.wars_of(&tag).next().is_some();
+            let at_war = self.wars_of(&tag).next().is_some() || uprisings.contains(&tag);
             let limit = limits[&tag];
             let target = limit.saturating_mul(3).div_ceil(5);
             let count = regiments.get(&tag).copied().unwrap_or(0);

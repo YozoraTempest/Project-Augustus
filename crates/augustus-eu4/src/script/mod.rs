@@ -14,7 +14,7 @@ use crate::{
     content::{ContentFile, ContentStack, LayerKind},
 };
 use augustus_core::script::ScriptCatalog;
-use compiler::{Compiler, Field, Macros};
+pub(crate) use compiler::{Compiler, Field, Macros};
 pub use compiler::{ScriptDiagnostic, UnknownContext};
 pub(crate) use event_modifiers::parse_modifier_value;
 use jomini::{
@@ -24,19 +24,17 @@ use jomini::{
 };
 
 pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<ScriptDiagnostic>) {
-    let mut catalog = ScriptCatalog::default();
     let mut diagnostics = vec![];
-    let mut macros = Macros::default();
-    for (dir, table) in [
-        ("common/scripted_triggers", &mut macros.triggers),
-        ("common/scripted_effects", &mut macros.effects),
-    ] {
-        for_file(stack, dir, &mut diagnostics, |_, fields, _| {
-            for f in fields {
-                table.insert(f.key.clone(), f);
-            }
-        });
-    }
+    let macros = load_macros(stack, &mut diagnostics);
+    let catalog = compile_with_macros(stack, &macros, &mut diagnostics);
+    (catalog, diagnostics)
+}
+pub(crate) fn compile_with_macros(
+    stack: &ContentStack,
+    macros: &Macros,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+) -> ScriptCatalog {
+    let mut catalog = ScriptCatalog::default();
     for (dir, compile) in [
         (
             "common/event_modifiers",
@@ -46,11 +44,11 @@ pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<Scrip
         ("events", events::compile),
         ("common/custom_gui", custom_gui::compile),
     ] {
-        for_file(stack, dir, &mut diagnostics, |path, fields, diagnostics| {
+        for_file(stack, dir, diagnostics, |path, fields, diagnostics| {
             let mut c = Compiler {
                 path,
                 diagnostics,
-                macros: &macros,
+                macros,
                 calls: vec![],
                 depth: 0,
                 macro_budget: None,
@@ -89,10 +87,10 @@ pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<Scrip
             }
         }
     }
-    (catalog, diagnostics)
+    catalog
 }
 
-fn for_file(
+pub(crate) fn for_file(
     stack: &ContentStack,
     dir: &str,
     diagnostics: &mut Vec<ScriptDiagnostic>,
@@ -216,4 +214,19 @@ pub(crate) fn dated_blocks<'data, 'tokens>(
     }
     dated.sort_by_key(|(date, _)| *date);
     Ok(dated)
+}
+
+pub(crate) fn load_macros(stack: &ContentStack, diagnostics: &mut Vec<ScriptDiagnostic>) -> Macros {
+    let mut macros = Macros::default();
+    for (dir, table) in [
+        ("common/scripted_triggers", &mut macros.triggers),
+        ("common/scripted_effects", &mut macros.effects),
+    ] {
+        for_file(stack, dir, diagnostics, |_, fields, _| {
+            for f in fields {
+                table.insert(f.key.clone(), f);
+            }
+        });
+    }
+    macros
 }

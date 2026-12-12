@@ -162,6 +162,24 @@ impl Runner<'_> {
         Ok(())
     }
 
+    fn spawn_attribute(
+        &self,
+        c: &ScopeContext,
+        raw: &Option<String>,
+        country: fn(&crate::Country) -> &Option<String>,
+        province: fn(&crate::Province) -> &Option<String>,
+    ) -> Option<String> {
+        let target = match raw.as_deref()? {
+            "ROOT" | "root" => &c.root,
+            "PREV" | "prev" => c.prev.as_ref()?,
+            "FROM" | "from" => &c.from,
+            _ => return raw.clone(),
+        };
+        match target {
+            ScopeTarget::Country(tag) => country(self.world.country(tag)?).clone(),
+            ScopeTarget::Province(id) => province(self.world.province(*id)?).clone(),
+        }
+    }
     fn run(&mut self, c: &mut ScopeContext, body: &[EffectStmt], depth: u8) -> Result {
         use EffectStmt::*;
         if depth > MAX_SCOPE_DEPTH {
@@ -170,6 +188,58 @@ impl Runner<'_> {
         for stmt in body {
             self.step()?;
             match stmt {
+                AddNationalism(years) => {
+                    if let Some(p) = c.current.province() {
+                        self.world.add_nationalism(p, *years);
+                    }
+                }
+                SpawnRebels {
+                    kind,
+                    size,
+                    friend,
+                    leader,
+                    religion,
+                    culture,
+                    win,
+                    separatists_target,
+                } => {
+                    let resolve = |r: &Option<ScopeRef>| {
+                        c.resolve(self.world, r.as_ref()?)?
+                            .owner(self.world)
+                            .map(str::to_owned)
+                    };
+                    if let Some(p) = c
+                        .current
+                        .province()
+                        .or_else(|| self.world.country(c.current.country()?)?.capital)
+                    {
+                        self.world.spawn_script_rebels(
+                            p,
+                            crate::RebelFaction {
+                                kind: kind.clone(),
+                                friend: resolve(friend),
+                                leader: leader.clone(),
+                                religion: self.spawn_attribute(
+                                    c,
+                                    religion,
+                                    |c| &c.religion,
+                                    |p| &p.religion,
+                                ),
+                                culture: self.spawn_attribute(
+                                    c,
+                                    culture,
+                                    |c| &c.primary_culture,
+                                    |p| &p.culture,
+                                ),
+                                target_tag: resolve(separatists_target),
+                                ..Default::default()
+                            },
+                            *size,
+                            *win,
+                            self.date,
+                        );
+                    }
+                }
                 Unsupported => {}
                 Scope(r, body) => {
                     if let Some(t) = c.resolve(self.world, r) {
@@ -590,6 +660,23 @@ impl World {
         .day(monthly)
     }
 
+    pub(crate) fn rebel_effects(
+        &mut self,
+        date: GameDate,
+        target: ScopeTarget,
+        effects: &[EffectStmt],
+    ) {
+        let mut context = ScopeContext::new(target);
+        let _ = Runner {
+            world: self,
+            date,
+            humans: None,
+            sink: None,
+            remaining: MAX_EFFECT_STEPS,
+            income: IncomeCache::default(),
+        }
+        .attempt(|r| r.run(&mut context, effects, 0));
+    }
     pub(crate) fn debug_event(
         &mut self,
         id: &str,

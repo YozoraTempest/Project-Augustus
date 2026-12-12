@@ -22,7 +22,23 @@ impl DirtyDomains {
     pub const MAP_CONTROL: Self = Self(DirtyBits::from_bits(1 << 9));
     pub const TRADE: Self = Self(DirtyBits::from_bits(1 << 10));
     pub const SCRIPT: Self = Self(DirtyBits::from_bits(1 << 11));
-    pub const ALL: Self = Self(DirtyBits::from_bits((1 << 12) - 1));
+    pub const REBELS: Self = Self(DirtyBits::from_bits(1 << 12));
+    pub const ALL: Self = Self(DirtyBits::from_bits(
+        Self::EMPTY.bits()
+            | Self::CLOCK.bits()
+            | Self::TREASURY.bits()
+            | Self::MONARCH_PWR.bits()
+            | Self::MANPOWER.bits()
+            | Self::PROVINCE_ECO.bits()
+            | Self::CONSTRUCTION.bits()
+            | Self::MILITARY.bits()
+            | Self::DIPLOMACY.bits()
+            | Self::MODIFIERS.bits()
+            | Self::MAP_CONTROL.bits()
+            | Self::TRADE.bits()
+            | Self::SCRIPT.bits()
+            | Self::REBELS.bits(),
+    ));
 
     pub fn contains(self, other: Self) -> bool {
         self.0.contains(other.0)

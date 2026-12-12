@@ -74,6 +74,9 @@ pub enum Metric {
     NumOfLoans,
     Manpower,
     ManpowerPercentage,
+    NumOfRebelArmies,
+    NumOfRebelControlledProvinces,
+    Nationalism,
     ArmySize,
     NavySize,
     Stability,
@@ -124,6 +127,8 @@ pub enum TriggerExpr {
     HasSavedGlobalEventTarget(String),
     CheckVariable(String, CompareOp, VariableOperand),
     Compare(Metric, CompareOp, i64),
+    HasSpawnedRebels(String),
+    HasRebelFaction(String),
     Tag(String),
     Exists(ScopeRef),
     Ai,
@@ -208,6 +213,17 @@ pub struct MtthSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectStmt {
+    AddNationalism(i32),
+    SpawnRebels {
+        kind: String,
+        size: crate::Money,
+        friend: Option<ScopeRef>,
+        leader: Option<String>,
+        religion: Option<String>,
+        culture: Option<String>,
+        win: bool,
+        separatists_target: Option<ScopeRef>,
+    },
     Unsupported,
     Scope(ScopeRef, Vec<Self>),
     If {

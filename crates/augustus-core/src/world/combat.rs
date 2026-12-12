@@ -82,7 +82,7 @@ impl World {
         let Some(army) = self.armies().get(&army_id) else {
             return String::new();
         };
-        let max = self.country_morale_milli(&army.country);
+        let max = self.army_morale_milli(army.id());
         let mut lines = vec![format!(
             "core_text：{}",
             format_morale(army.average_morale(max), max)
@@ -109,7 +109,7 @@ impl World {
             }
             let province = army.province;
             let country = army.country.clone();
-            let max = self.country_morale_milli(&country);
+            let max = self.army_morale_milli(id);
             let rate = self.recovery_rate(&country, province);
             self.recover_army(id, max, rate);
         }
@@ -125,7 +125,7 @@ impl World {
         }
         let province = army.province;
         let country = army.country.clone();
-        let max = self.country_morale_milli(&country);
+        let max = self.army_morale_milli(id);
         let rate = self.recovery_rate(&country, province);
         self.recover_army(id, max, rate);
     }
@@ -139,7 +139,7 @@ impl World {
         }) else {
             return;
         };
-        let max = self.country_morale_milli(&country);
+        let max = self.army_morale_milli(id);
         let at_home = self
             .province(province)
             .is_some_and(|province| province.controller.as_deref() == Some(country.as_str()));
@@ -232,7 +232,7 @@ impl World {
         let army = self.military.armies.get_mut(&id).expect("core_text");
         army.movement = Some(movement);
         army.retreating = true;
-        army.retreat_shattered = Some(true);
+        army.retreat_shattered = Some(army.country != crate::REBEL_TAG);
         Ok(())
     }
 
@@ -341,7 +341,7 @@ impl World {
                     return Err(SaveError::InvalidMilitary);
                 }
             }
-            let max = self.country_morale_milli(&army.country);
+            let max = self.army_morale_milli(army.id());
             if army
                 .regiments
                 .iter()
@@ -381,7 +381,7 @@ impl World {
     pub(crate) fn fill_unset_morale(&mut self) {
         let ids: Vec<u32> = self.military.armies.keys().copied().collect();
         for id in ids {
-            let max = self.army_max_morale(id);
+            let max = self.army_morale_milli(id);
             let army = self.military.armies.get_mut(&id).expect("core_text");
             for regiment in &mut army.regiments {
                 if regiment.morale == UNSET_MORALE {
@@ -398,15 +398,8 @@ impl World {
             .expect("core_text")
     }
 
-    fn army_max_morale(&self, army_id: u32) -> u32 {
-        let country = self.armies().get(&army_id).map(|army| army.country.clone());
-        country
-            .map(|country| self.country_morale_milli(&country))
-            .unwrap_or_else(|| self.max_morale())
-    }
-
-    fn country_tactics_milli(&self, tag: &str) -> i64 {
-        self.country_military(tag)
+    fn army_tactics_milli(&self, id: u32) -> i64 {
+        self.army_military_stats(id)
             .map(|military| thousandths(military.tactics))
             .filter(|value| *value > 0)
             .unwrap_or_else(|| thousandths(self.military_rules.combat.tactics))
@@ -422,7 +415,7 @@ impl World {
     fn side_country_tags(&self, battle_id: u32, side: usize) -> Vec<String> {
         let ids = self.military.battles[&battle_id].side_armies(side).to_vec();
         ids.into_iter()
-            .filter_map(|id| self.armies().get(&id).map(|army| army.country.clone()))
+            .map(|id| self.military_tag(id).to_owned())
             .collect()
     }
 
@@ -468,9 +461,10 @@ impl World {
     }
 
     fn side_max_morale(&self, battle_id: u32, side: usize) -> u32 {
-        self.side_country_tags(battle_id, side)
+        self.military.battles[&battle_id]
+            .side_armies(side)
             .iter()
-            .map(|country| self.country_morale_milli(country))
+            .map(|id| self.army_morale_milli(*id))
             .max()
             .unwrap_or_else(|| self.max_morale())
     }
@@ -484,25 +478,23 @@ impl World {
     }
 
     fn combatant_max(&self, unit: &CombatantRef) -> u32 {
-        self.army_max_morale(unit.army_id)
+        self.army_morale_milli(unit.army_id)
     }
 
     fn combatant_tactics(&self, unit: &CombatantRef) -> i64 {
-        let country = self
-            .armies()
-            .get(&unit.army_id)
-            .map(|army| army.country.clone());
-        country
-            .map(|country| self.country_tactics_milli(&country))
-            .unwrap_or_else(|| thousandths(self.military_rules.combat.tactics))
+        self.army_tactics_milli(unit.army_id)
     }
 
     /// 伤害系数用所属国家的当前科技。团保存了点数时只覆盖点数。
     fn combatant_unit(&self, unit: &CombatantRef) -> UnitCombat {
         let Some((country, kind, pips)) = self.armies().get(&unit.army_id).and_then(|army| {
-            army.regiments
-                .get(unit.index)
-                .map(|regiment| (army.country.clone(), regiment.kind, regiment.pips))
+            army.regiments.get(unit.index).map(|regiment| {
+                (
+                    self.military_tag(army.id()).to_owned(),
+                    regiment.kind,
+                    regiment.pips,
+                )
+            })
         }) else {
             return self.military_rules.combat.infantry.clone();
         };
@@ -626,29 +618,28 @@ impl World {
 
     /// 新到的军队是进攻方。同省原驻、且与它交战的军队是防守方。
     fn arrival_pair(&self, province: u32, arriver: u32) -> Option<(Vec<u32>, Vec<u32>)> {
-        let country = self.armies().get(&arriver)?.country.clone();
         let present = self.present_armies(province);
         let mut attackers = vec![arriver];
         let mut defenders = Vec::new();
         for &id in &present {
-            let candidate = &self.armies()[&id].country;
-            if self.at_war(&country, candidate)
+            let candidate = id;
+            if self.armies_hostile(arriver, candidate)
                 && defenders
                     .iter()
-                    .all(|id| !self.at_war(candidate, &self.armies()[id].country))
+                    .all(|id| !self.armies_hostile(candidate, *id))
             {
                 defenders.push(id);
             }
         }
         for id in present.into_iter().filter(|id| *id != arriver) {
-            let candidate = &self.armies()[&id].country;
-            if self.same_war_side(candidate, &country)
+            let candidate = id;
+            if self.same_battle_side(candidate, arriver)
                 && defenders
                     .iter()
-                    .all(|id| self.at_war(candidate, &self.armies()[id].country))
+                    .all(|id| self.armies_hostile(candidate, *id))
                 && attackers
                     .iter()
-                    .all(|id| !self.at_war(candidate, &self.armies()[id].country))
+                    .all(|id| !self.armies_hostile(candidate, *id))
             {
                 attackers.push(id);
             }
@@ -657,16 +648,9 @@ impl World {
             return None;
         }
         if self.effective_fort_level(province) > 0 {
-            let controller = self
-                .province(province)
-                .and_then(|province| province.controller.clone());
-            let reverse = controller.as_deref().is_some_and(|controller| {
-                defenders.iter().any(|id| {
-                    self.armies()
-                        .get(id)
-                        .is_some_and(|army| self.at_war(&army.country, controller))
-                })
-            });
+            let reverse = defenders
+                .iter()
+                .any(|id| self.army_hostile_to_controller(*id, province));
             if reverse {
                 std::mem::swap(&mut defenders, &mut attackers);
             }
@@ -736,7 +720,7 @@ impl World {
             .collect();
         for army_id in candidates {
             let country = self.armies()[&army_id].country.clone();
-            let Some(side) = self.reinforcement_side(battle_id, &country) else {
+            let Some(side) = self.reinforcement_side(battle_id, army_id) else {
                 continue;
             };
             let joined = self.armies()[&army_id].strength();
@@ -761,41 +745,23 @@ impl World {
     }
 
     /// 同国军队加入已有一侧。否则必须与恰好一侧的全部军队交战。
-    fn reinforcement_side(&self, battle_id: u32, country: &str) -> Option<usize> {
+    fn reinforcement_side(&self, battle_id: u32, army: u32) -> Option<usize> {
         let battle = &self.military.battles[&battle_id];
-        let same = |side: usize| {
-            battle.side_armies(side).iter().any(|id| {
-                self.armies()
-                    .get(id)
-                    .is_some_and(|army| army.country == country)
-            })
-        };
-        if same(0) {
-            return Some(0);
+        for side in 0..2 {
+            let allies = battle.side_armies(side);
+            let enemies = battle.side_armies(1 - side);
+            if allies.iter().all(|&id| !self.armies_hostile(army, id))
+                && enemies.iter().all(|&id| self.armies_hostile(army, id))
+                && (allies.iter().any(|&id| self.same_battle_side(army, id))
+                    || (self.armies()[&army].country != crate::REBEL_TAG
+                        && allies
+                            .iter()
+                            .all(|id| self.armies()[id].country != crate::REBEL_TAG)))
+            {
+                return Some(side);
+            }
         }
-        if same(1) {
-            return Some(1);
-        }
-        let hostile_all = |side: usize| {
-            let armies = battle.side_armies(side);
-            !armies.is_empty()
-                && armies.iter().all(|id| {
-                    self.armies()
-                        .get(id)
-                        .is_some_and(|army| self.at_war(country, &army.country))
-                })
-        };
-        let no_hostiles = |side: usize| {
-            battle
-                .side_armies(side)
-                .iter()
-                .all(|id| !self.at_war(country, &self.armies()[id].country))
-        };
-        match (hostile_all(0), hostile_all(1)) {
-            (true, false) if no_hostiles(1) => Some(1),
-            (false, true) if no_hostiles(0) => Some(0),
-            _ => None,
-        }
+        None
     }
 
     fn overrun(&mut self, battle_id: u32, date: GameDate, sink: Option<&mut EventSink>) -> bool {
@@ -1497,7 +1463,7 @@ impl World {
     fn apply_pending(&mut self, battle_id: u32) {
         let armies = self.battle_armies(battle_id);
         for army_id in armies {
-            let max = self.army_max_morale(army_id);
+            let max = self.army_morale_milli(army_id);
             let Some(army) = self.military.armies.get_mut(&army_id) else {
                 continue;
             };
@@ -1733,7 +1699,7 @@ impl World {
             .side_armies(winner)
             .to_vec();
         for army_id in armies {
-            let max = self.army_max_morale(army_id);
+            let max = self.army_morale_milli(army_id);
             let floor = winner_morale_floor(loser_joined, winner_joined, i64::from(max));
             let floor = u32::try_from(floor.max(0)).unwrap_or(0).min(max);
             let Some(army) = self.military.armies.get_mut(&army_id) else {
@@ -1826,7 +1792,7 @@ impl World {
                 let army = self.military.armies.get_mut(&army_id).expect("core_text");
                 army.movement = Some(movement);
                 army.retreating = true;
-                army.retreat_shattered = Some(true);
+                army.retreat_shattered = Some(army.country != crate::REBEL_TAG);
                 army.battle_id = None;
                 true
             }
@@ -1838,10 +1804,26 @@ impl World {
         let army = &self.military.armies[&army_id];
         let country = army.country.clone();
         let from = army.province;
+        if country == crate::REBEL_TAG {
+            return self
+                .rebel_retreat(army_id)
+                .and_then(|p| {
+                    self.route_between(
+                        &country,
+                        from,
+                        p,
+                        army.march_speed(&self.military_rules),
+                        date,
+                    )
+                    .ok()
+                })
+                .filter(|m| m.legs().len() == 1)
+                .map_or(RetreatPlan::NoDestination, RetreatPlan::Ready);
+        }
         let our_men = army.strength();
         let speed = army.march_speed(&self.military_rules)
             * (Money::ONE + self.military_rules.combat.shattered_retreat_speed);
-        let max = self.country_morale_milli(&country);
+        let max = self.army_morale_milli(army_id);
         let low = self.army_weighted_morale(army_id, max) < LOW_MORALE_THRESHOLD;
         let destination = if low {
             self.far_retreat_destination(&country, from)
@@ -1881,7 +1863,7 @@ impl World {
             if army_id == leaver {
                 continue;
             }
-            let max = i64::from(self.army_max_morale(army_id));
+            let max = i64::from(self.army_morale_milli(army_id));
             let hit = trunc_mul(trunc_mul(max, share), DELIBERATE_RETREAT_PENALTY_MILLI);
             let hit = u32::try_from(hit.max(0)).unwrap_or(u32::MAX);
             if hit == 0 {
@@ -2008,7 +1990,9 @@ impl World {
             .armies
             .values()
             .filter(|army| {
-                army.province == province && !army.retreating && self.at_war(country, &army.country)
+                army.province == province
+                    && !army.retreating
+                    && self.hostile_to_state(army.id(), country)
             })
             .map(|army| army.strength())
             .sum()
@@ -2041,6 +2025,7 @@ impl World {
         let Some(army) = self.military.armies.remove(&army_id) else {
             return;
         };
+        self.forget_rebel_army(&army);
         let losses = army.strength();
         if losses != 0 {
             let enemies: Vec<_> = enemies.iter().map(String::as_str).collect();
@@ -2127,13 +2112,6 @@ impl World {
         }
     }
 
-    fn armies_hostile(&self, left: u32, right: u32) -> bool {
-        self.armies()
-            .get(&left)
-            .zip(self.armies().get(&right))
-            .is_some_and(|(left, right)| self.at_war(&left.country, &right.country))
-    }
-
     fn sides_still_hostile(&self, battle_id: u32) -> bool {
         let battle = &self.military.battles[&battle_id];
         battle.side_armies(0).iter().any(|&left| {
@@ -2193,17 +2171,17 @@ impl World {
     fn side_fightable(&self, battle_id: u32, side: usize) -> bool {
         let ids = self.military.battles[&battle_id].side_armies(side).to_vec();
         ids.iter().any(|id| {
-            let Some((country, rows)) = self.armies().get(id).map(|army| {
+            let Some(rows) = self.armies().get(id).map(|army| {
                 let rows: Vec<(u32, u32)> = army
                     .regiments
                     .iter()
                     .map(|regiment| (regiment.strength, regiment.morale))
                     .collect();
-                (army.country.clone(), rows)
+                rows
             }) else {
                 return false;
             };
-            let max = self.country_morale_milli(&country);
+            let max = self.army_morale_milli(*id);
             rows.iter()
                 .any(|(strength, morale)| *strength > 0 && resolved_morale(*morale, max) >= 10)
         })
@@ -2214,17 +2192,17 @@ impl World {
         let mut total = 0_u64;
         let mut count = 0_u64;
         for army_id in ids {
-            let Some((country, rows)) = self.armies().get(&army_id).map(|army| {
+            let Some(rows) = self.armies().get(&army_id).map(|army| {
                 let rows: Vec<(u32, u32)> = army
                     .regiments
                     .iter()
                     .map(|regiment| (regiment.strength, regiment.morale))
                     .collect();
-                (army.country.clone(), rows)
+                rows
             }) else {
                 continue;
             };
-            let max = self.country_morale_milli(&country);
+            let max = self.army_morale_milli(army_id);
             for (strength, morale) in rows {
                 if strength == 0 {
                     continue;
@@ -2427,7 +2405,7 @@ impl World {
         let mut armies = self.military.battles[&battle_id].side_armies(side).to_vec();
         armies.sort_unstable();
         for army_id in armies {
-            let Some((country, rows)) = self.armies().get(&army_id).map(|army| {
+            let Some(rows) = self.armies().get(&army_id).map(|army| {
                 let rows: Vec<_> = army
                     .regiments
                     .iter()
@@ -2442,18 +2420,18 @@ impl World {
                         )
                     })
                     .collect();
-                (army.country.clone(), rows)
+                rows
             }) else {
                 continue;
             };
-            let max = self.country_morale_milli(&country);
+            let max = self.army_morale_milli(army_id);
             for (index, kind, strength, morale, pips) in rows {
                 let morale = resolved_morale(morale, max);
                 if strength == 0 || morale < 10 {
                     continue;
                 }
                 order += 1;
-                let unit_rules = self.unit_from_parts(&country, kind, pips);
+                let unit_rules = self.unit_from_parts(self.military_tag(army_id), kind, pips);
                 listed.push(ListedRegiment {
                     unit: CombatantRef { army_id, index },
                     kind,
@@ -2501,13 +2479,13 @@ impl World {
         province: u32,
         unit: &CombatantRef,
     ) -> bool {
-        let Some((country, placed, regiment)) = self.armies().get(&unit.army_id).map(|army| {
+        let Some((placed, regiment)) = self.armies().get(&unit.army_id).map(|army| {
             let placed = army.province == province && army.battle_id() == Some(battle_id);
             let regiment = army
                 .regiments
                 .get(unit.index)
                 .map(|regiment| (regiment.strength, regiment.morale));
-            (army.country.clone(), placed, regiment)
+            (placed, regiment)
         }) else {
             return false;
         };
@@ -2518,7 +2496,7 @@ impl World {
         {
             return false;
         }
-        let max = self.country_morale_milli(&country);
+        let max = self.army_morale_milli(unit.army_id);
         regiment
             .is_some_and(|(strength, morale)| strength > 0 && resolved_morale(morale, max) >= 10)
     }
@@ -2614,17 +2592,15 @@ impl World {
         let mut weighted = 0_i64;
         let mut count = 0_i64;
         for army_id in self.battle_armies(battle_id) {
-            let Some((country, regiments)) = self.armies().get(&army_id).map(|army| {
-                let regiments = army
-                    .regiments
+            let Some(regiments) = self.armies().get(&army_id).map(|army| {
+                army.regiments
                     .iter()
                     .filter(|regiment| regiment.strength > 0)
-                    .count() as i64;
-                (army.country.clone(), regiments)
+                    .count() as i64
             }) else {
                 continue;
             };
-            let max = i64::from(self.country_morale_milli(&country));
+            let max = i64::from(self.army_morale_milli(army_id));
             weighted += regiments * max;
             count += regiments;
         }

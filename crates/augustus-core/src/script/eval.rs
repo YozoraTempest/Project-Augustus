@@ -380,6 +380,18 @@ impl<'a> Evaluator<'a> {
             CheckVariable(name, op, rhs) => {
                 op.matches(s.variable(&c.current, name), s.operand(&c.current, rhs))
             }
+            HasSpawnedRebels(kind) | HasRebelFaction(kind) => {
+                let owner = c.current.owner(w)?;
+                w.rebels.factions.iter().any(|(&id, f)| {
+                    f.owner_country == owner
+                        && (kind == "yes" || kind == "REB" || kind == &f.kind)
+                        && c.current.province().is_none_or(|p| {
+                            f.provinces.contains(&p)
+                                || w.rebels.province_occupiers.get(&p) == Some(&id)
+                        })
+                        && (matches!(e, HasRebelFaction(_)) || w.rebels.has_army(id))
+                })
+            }
             Tag(t) => tag? == t,
             Exists(r) => c.resolve(w, r).is_some_and(|t| {
                 t.country()
@@ -582,6 +594,19 @@ impl<'a> Evaluator<'a> {
             BaseManpower => d()?.manpower?.into(),
             Development => d()?.total()? as i64,
             LocalAutonomy => w.province(p?)?.local_autonomy_milli.into(),
+            Nationalism => w.separatism_milli(p?).into(),
+            NumOfRebelArmies => {
+                let tag = t?;
+                w.rebels
+                    .army_factions
+                    .values()
+                    .filter(|id| w.rebels.factions[id].owner_country == tag)
+                    .count() as i64
+            }
+            NumOfRebelControlledProvinces => w
+                .owned_land_provinces(t?)
+                .filter(|id| w.rebels.province_occupiers.contains_key(id))
+                .count() as i64,
             Unrest => milli(w.province_unrest(p?, self.date)?)?,
         })
     }

@@ -30,6 +30,9 @@ impl World {
     pub(super) fn initialize_manpower(&mut self) -> Result<(), WorldError> {
         let capacities = self.manpower_capacities();
         for (tag, country) in &mut self.countries {
+            if tag == crate::REBEL_TAG {
+                continue;
+            }
             let capacity = capacities[tag];
             if let Some(pool) = &country.manpower {
                 if pool.recovery_remainder >= self.military_rules.manpower.recovery_months {
@@ -57,6 +60,9 @@ impl World {
             })
             .collect();
         for (tag, country) in &mut self.countries {
+            if tag == crate::REBEL_TAG {
+                continue;
+            }
             let pool = country.manpower.as_mut().expect("core_text");
             let before = pool.available;
             pool.recover(

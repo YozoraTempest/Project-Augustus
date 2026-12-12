@@ -70,7 +70,12 @@ impl super::World {
         let (_, _, kind) = self.faith_pair(self.province(id)?.owner.as_deref()?, id)?;
         use crate::ModifierKey::*;
         let key = [ToleranceOwn, ToleranceHeretic, ToleranceHeathen][kind];
-        let tolerance = self.province_modifier_breakdown(id, key)?.flat_total;
+        let penalty = self
+            .rebels
+            .tolerance_penalty_until
+            .contains_key(self.province(id)?.owner.as_deref()?);
+        let tolerance =
+            self.province_modifier_breakdown(id, key)?.flat_total - Money::from(i32::from(penalty));
         Some(if kind == 0 {
             tolerance
         } else {

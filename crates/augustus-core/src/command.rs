@@ -48,6 +48,18 @@ pub enum Command {
         level: u32,
         quoted_cost: u32,
     },
+    HarshTreatment {
+        country: String,
+        faction_id: u32,
+    },
+    AcceptRebelDemands {
+        country: String,
+        faction_id: u32,
+    },
+    ProvokeRevolt {
+        country: String,
+        faction_id: u32,
+    },
     BoostStability {
         country: String,
     },
@@ -320,6 +332,9 @@ impl Command {
             | Self::SelectIdeaGroup { country, .. }
             | Self::BuyIdea { country, .. }
             | Self::AdvanceTechnology { country, .. }
+            | Self::HarshTreatment { country, .. }
+            | Self::AcceptRebelDemands { country, .. }
+            | Self::ProvokeRevolt { country, .. }
             | Self::BoostStability { country }
             | Self::StartCultureConversion { country, .. }
             | Self::CancelCultureConversion { country, .. }
@@ -411,6 +426,8 @@ pub enum CommandOutcome {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
+    #[error("rebel faction action unavailable")]
+    RebelAction,
     #[error(transparent)]
     Script(#[from] crate::script::ScriptError),
     #[error(transparent)]
@@ -471,6 +488,7 @@ impl From<WarActionError> for CommandError {
 impl CommandError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::RebelAction => "rebels.unavailable",
             Self::Script(error) => error.error_code(),
             Self::Idea(error) => error.error_code(),
             Self::Technology(error) => error.error_code(),
@@ -582,6 +600,27 @@ impl World {
                     level,
                     paid: quoted_cost,
                 })
+            }
+            Command::HarshTreatment {
+                country,
+                faction_id,
+            } => {
+                self.harsh_treatment(&country, faction_id, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AcceptRebelDemands {
+                country,
+                faction_id,
+            } => {
+                self.accept_rebel_demands(&country, faction_id, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::ProvokeRevolt {
+                country,
+                faction_id,
+            } => {
+                self.provoke_revolt(&country, faction_id, date)?;
+                Ok(CommandOutcome::Applied)
             }
             Command::BoostStability { country } => {
                 self.boost_stability(&country)?;

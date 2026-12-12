@@ -272,6 +272,9 @@ impl ArmyMaintenance {
 
 fn validate_month(world: &World, date: GameDate) -> Result<(), Box<dyn Error>> {
     for (tag, country) in world.countries() {
+        if tag == augustus_core::REBEL_TAG {
+            continue;
+        }
         let finances = &country.finances;
         let settlement = finances
             .last_settlement()

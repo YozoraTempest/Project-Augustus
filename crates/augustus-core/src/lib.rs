@@ -32,6 +32,8 @@ mod organization;
 mod peace;
 mod politics;
 mod province;
+pub mod rebel;
+pub use rebel::*;
 mod religion;
 pub use religion::{Conversion, ConversionError, Faith, ReligionRules};
 mod save;

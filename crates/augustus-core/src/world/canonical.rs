@@ -33,6 +33,7 @@ impl World {
         target.entries("countries", self.country_entries())?;
         target.entries("provinces", self.province_entries())?;
         // Includes global targets and the local targets of pending and scheduled events.
+        target.field("rebels", &self.rebels)?;
         target.field("script", &self.script_state)?;
         target.field("military", &self.military)?;
         target.field("naval", &self.naval)?;
@@ -50,6 +51,7 @@ impl World {
             "construction_rules",
             (&self.construction_rules, &self.buildings),
         )?;
+        target.field("rebel_rules", &self.rebel_rules)?;
         target.field("script_catalog", self.script_catalog.as_ref())?;
         target.field("naval_rules", &self.naval_rules)?;
         target.field("military_rules", &self.military_rules)?;
