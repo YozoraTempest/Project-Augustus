@@ -100,7 +100,12 @@ impl SessionEvents {
         let command = command_args::decode(kind, args, current_player(player)?)?;
         let since = self.events.latest_seq();
         let outcome = world
-            .execute_with_events(command, simulation.clock().date(), Some(&mut self.events))
+            .execute_with_seats(
+                command,
+                simulation.clock().date(),
+                Some(&mut self.events),
+                Some(player.as_slice()),
+            )
             .map_err(|error| Failure::new(error.error_code(), error))?;
         let data = match outcome {
             CommandOutcome::Applied => json!({}),
@@ -401,7 +406,22 @@ impl SessionRead<'_> {
             args.optional("tag")?
                 .map_or_else(|| self.player().map(str::to_owned), Ok)
         };
+        let eval = crate::script::Evaluator {
+            world,
+            date,
+            humans: Some(self.player.as_slice()),
+        };
         match kind {
+            "decisions" => Ok(report::decisions(eval, &tag()?)),
+            "pending_events" => Ok(report::pending_events(eval, &tag()?)),
+            "script_state" => Ok(json!(world.script_state())),
+            "custom_gui" => Ok(report::custom_gui(
+                eval,
+                &tag()?,
+                args.required("widget_names")?,
+                args.optional::<String>("scope_country")?.as_deref(),
+                args.optional("scope_province")?,
+            )),
             "clock" => Ok(report::clock_report(self.simulation)),
             "country" => self.country(&tag()?),
             "province" => {

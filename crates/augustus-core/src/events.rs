@@ -18,6 +18,26 @@ pub struct SimulationEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventKind {
+    DecisionEnacted {
+        country: String,
+        decision_id: String,
+    },
+    ScriptEventFired {
+        country: String,
+        event_id: String,
+        instance_id: u64,
+        province: Option<u32>,
+    },
+    EventOptionResolved {
+        country: String,
+        event_id: String,
+        instance_id: u64,
+        option_index: usize,
+    },
+    CustomGuiTriggered {
+        country: String,
+        widget_name: String,
+    },
     AllianceFormed {
         actor: String,
         target: String,
@@ -147,6 +167,10 @@ pub enum EventKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventType {
+    DecisionEnacted,
+    ScriptEventFired,
+    EventOptionResolved,
+    CustomGuiTriggered,
     AllianceFormed,
     AllianceBroken,
     MilitaryAccessGranted,
@@ -174,6 +198,10 @@ pub enum EventType {
 impl EventKind {
     pub fn event_type(&self) -> EventType {
         match self {
+            Self::DecisionEnacted { .. } => EventType::DecisionEnacted,
+            Self::ScriptEventFired { .. } => EventType::ScriptEventFired,
+            Self::EventOptionResolved { .. } => EventType::EventOptionResolved,
+            Self::CustomGuiTriggered { .. } => EventType::CustomGuiTriggered,
             Self::AllianceFormed { .. } => EventType::AllianceFormed,
             Self::AllianceBroken { .. } => EventType::AllianceBroken,
             Self::MilitaryAccessGranted { .. } => EventType::MilitaryAccessGranted,
@@ -201,6 +229,10 @@ impl EventKind {
 
     fn involves(&self, tag: &str) -> bool {
         match self {
+            Self::DecisionEnacted { country, .. }
+            | Self::ScriptEventFired { country, .. }
+            | Self::EventOptionResolved { country, .. }
+            | Self::CustomGuiTriggered { country, .. } => country == tag,
             Self::AllianceFormed { actor, target } | Self::AllianceBroken { actor, target } => {
                 tag == actor || tag == target
             }

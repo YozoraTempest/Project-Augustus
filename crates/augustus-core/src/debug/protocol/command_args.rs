@@ -74,6 +74,21 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "enact_decision" => Command::EnactDecision {
+            country,
+            decision_id: text("decision_id")?,
+        },
+        "resolve_event_option" => Command::ResolveEventOption {
+            country,
+            instance_id: args.required("instance_id")?,
+            option_index: args.required("option_index")?,
+        },
+        "trigger_custom_gui" => Command::TriggerCustomGui {
+            country,
+            widget_name: text("widget_name")?,
+            scope_country: args.optional("scope_country")?,
+            scope_province: args.optional("scope_province")?,
+        },
         "select_land_unit" => Command::SelectLandUnit {
             country,
             kind: args.required("kind")?,

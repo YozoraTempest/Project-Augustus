@@ -716,6 +716,9 @@ impl Default for RandomStream {
 }
 
 impl RandomStream {
+    pub(crate) fn seeded(state: u64) -> Self {
+        Self { state, count: 0 }
+    }
     pub(crate) fn next_u64(&mut self) -> u64 {
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut mixed = self.state;

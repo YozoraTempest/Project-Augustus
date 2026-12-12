@@ -15,8 +15,8 @@ use crate::{
 pub(crate) mod fingerprint;
 pub use fingerprint::{StateFingerprint, content_fingerprint};
 
-pub const PROTOCOL_VERSION: u32 = 5;
-pub const RULES_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 6;
+pub const RULES_VERSION: u32 = 4;
 pub const RANDOM_VERSION: u32 = 1;
 pub type SeatId = u32;
 pub type PeerId = u32;
@@ -242,6 +242,12 @@ impl FrameState {
     ) -> Result<FrameOutcome, FrameError> {
         self.validate(frame, simulation)?;
         let date = simulation.clock().date();
+        let command_humans = self
+            .seats
+            .values()
+            .filter(|s| s.peer.is_some())
+            .map(|s| s.country.as_str())
+            .collect::<Vec<_>>();
         let mut receipts = Vec::with_capacity(frame.commands.len());
         for input in &frame.commands {
             let moving = match input.command {
@@ -258,7 +264,12 @@ impl FrameState {
             }
             let before = moving.and_then(|id| movement(world, id)).cloned();
             let result = world
-                .execute_with_events(input.command.clone(), date, sink.as_deref_mut())
+                .execute_with_seats(
+                    input.command.clone(),
+                    date,
+                    sink.as_deref_mut(),
+                    self.ai_enabled.then_some(&command_humans),
+                )
                 .map(|outcome| {
                     let moved = moving.is_some_and(|id| before.as_ref() != movement(world, id));
                     (outcome, moved)

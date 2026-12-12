@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::ast::*;
+use crate::{GameDate, Money, ProvinceKind, World};
+
+pub const MAX_SCOPE_DEPTH: u8 = 16;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriBool {
+    True,
+    False,
+    Unknown,
+}
+
+impl From<bool> for TriBool {
+    fn from(b: bool) -> Self {
+        if b { Self::True } else { Self::False }
+    }
+}
+
+impl std::ops::Not for TriBool {
+    type Output = Self;
+    fn not(self) -> Self {
+        match self {
+            Self::True => Self::False,
+            Self::False => Self::True,
+            Self::Unknown => Self::Unknown,
+        }
+    }
+}
+
+fn combine(items: impl IntoIterator<Item = TriBool>, all: bool) -> TriBool {
+    let mut result = all.into();
+    for v in items {
+        if v == TriBool::from(!all) {
+            return v;
+        }
+        if v == TriBool::Unknown {
+            result = v
+        }
+    }
+    result
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScopeTarget {
+    Country(String),
+    Province(u32),
+}
+
+impl ScopeTarget {
+    pub fn country(&self) -> Option<&str> {
+        match self {
+            Self::Country(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn province(&self) -> Option<u32> {
+        match self {
+            Self::Province(p) => Some(*p),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn owner<'a>(&'a self, w: &'a World) -> Option<&'a str> {
+        match self {
+            Self::Country(t) => Some(t),
+            Self::Province(p) => w.province(*p)?.owner.as_deref(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScopeContext {
+    pub current: ScopeTarget,
+    pub root: ScopeTarget,
+    pub from: ScopeTarget,
+    pub prev: Option<ScopeTarget>,
+    pub depth: u8,
+}
+
+impl ScopeContext {
+    pub fn new(root: ScopeTarget) -> Self {
+        Self {
+            current: root.clone(),
+            from: root.clone(),
+            root,
+            prev: None,
+            depth: 0,
+        }
+    }
+
+    pub fn country(tag: &str) -> Self {
+        Self::new(ScopeTarget::Country(tag.into()))
+    }
+
+    pub fn enter(&self, target: ScopeTarget) -> Option<Self> {
+        (self.depth < MAX_SCOPE_DEPTH).then(|| Self {
+            current: target,
+            prev: Some(self.current.clone()),
+            depth: self.depth + 1,
+            ..self.clone()
+        })
+    }
+
+    pub fn resolve(&self, w: &World, r: &ScopeRef) -> Option<ScopeTarget> {
+        use ScopeRef::*;
+        let t = match r {
+            Root => self.root.clone(),
+            From => self.from.clone(),
+            Prev => self.prev.clone()?,
+            Owner => ScopeTarget::Country(w.province(self.current.province()?)?.owner.clone()?),
+            Controller => {
+                ScopeTarget::Country(w.province(self.current.province()?)?.controller.clone()?)
+            }
+            Capital => ScopeTarget::Province(w.country(self.current.country()?)?.capital?),
+            CountryTag(t) => ScopeTarget::Country(t.clone()),
+            ProvinceId(p) => ScopeTarget::Province(*p),
+        };
+        match &t {
+            ScopeTarget::Country(tag) => {
+                w.country(tag)?;
+            }
+            ScopeTarget::Province(id) => {
+                w.province(*id)?;
+            }
+        }
+        Some(t)
+    }
+}
+
+/// None disables AI for every seat.
+#[derive(Clone, Copy)]
+pub struct Evaluator<'a> {
+    pub world: &'a World,
+    pub date: GameDate,
+    pub humans: Option<&'a [&'a str]>,
+}
+
+impl Evaluator<'_> {
+    pub fn is_ai(&self, t: &str) -> bool {
+        self.humans.is_some_and(|h| !h.contains(&t))
+    }
+
+    pub fn eval_bool(&self, c: &ScopeContext, e: &TriggerExpr) -> bool {
+        self.eval_tri(c, e) == TriBool::True
+    }
+
+    pub fn eval_tri(&self, c: &ScopeContext, e: &TriggerExpr) -> TriBool {
+        self.evaluate(c, e, 0)
+    }
+
+    fn evaluate(&self, c: &ScopeContext, e: &TriggerExpr, depth: u8) -> TriBool {
+        use TriggerExpr::*;
+        if depth > MAX_SCOPE_DEPTH {
+            return TriBool::Unknown;
+        }
+        let eval = |x: &TriggerExpr| self.evaluate(c, x, depth + 1);
+        let nested = |t, x: &TriggerExpr| {
+            c.enter(t)
+                .map_or(TriBool::Unknown, |n| self.evaluate(&n, x, depth + 1))
+        };
+        match e {
+            And(xs) => combine(xs.iter().map(eval), true),
+            Or(xs) => combine(xs.iter().map(eval), false),
+            Not(x) => !eval(x),
+            TriggerIf { limit, body } => combine([!eval(limit), eval(body)], false),
+            Scope(r, x) => c
+                .resolve(self.world, r)
+                .map_or(TriBool::Unknown, |t| nested(t, x)),
+            AnyOwnedProvince(x) | AllOwnedProvince(x) => {
+                c.current.country().map_or(TriBool::Unknown, |tag| {
+                    combine(
+                        self.world
+                            .owned_land_provinces(tag)
+                            .map(|id| nested(ScopeTarget::Province(id), x)),
+                        matches!(e, AllOwnedProvince(_)),
+                    )
+                })
+            }
+            _ => self.predicate(c, e).map_or(TriBool::Unknown, Into::into),
+        }
+    }
+
+    fn predicate(&self, c: &ScopeContext, e: &TriggerExpr) -> Option<bool> {
+        use TriggerExpr::*;
+        let w = self.world;
+        let s = &w.script_state;
+        let tag = c.current.country();
+        let id = c.current.province();
+        let country = || w.country(tag?);
+        let province = || w.province(id?);
+        let other = |r: &ScopeRef| c.resolve(w, r)?.country().map(str::to_owned);
+        let pid = |r: &ScopeRef| c.resolve(w, r)?.province();
+        let faith = || {
+            country()
+                .and_then(|a| a.religion.as_ref())
+                .or_else(|| province()?.religion.as_ref())
+        };
+        let culture = || {
+            country()
+                .and_then(|a| a.primary_culture.as_ref())
+                .or_else(|| province()?.culture.as_ref())
+        };
+        Some(match e {
+            Always(v) => *v,
+            Compare(m, op, b) => {
+                let a = self.metric(c, m)?;
+                match op {
+                    CompareOp::Eq => a == *b,
+                    CompareOp::Ne => a != *b,
+                    CompareOp::Gt => a > *b,
+                    CompareOp::Ge => a >= *b,
+                    CompareOp::Lt => a < *b,
+                    CompareOp::Le => a <= *b,
+                }
+            }
+            Tag(t) => tag? == t,
+            Exists(r) => c.resolve(w, r).is_some_and(|t| {
+                t.country()
+                    .is_none_or(|a| w.owned_land_provinces(a).next().is_some())
+            }),
+            Ai => self.is_ai(tag?),
+            HasDlc(x) => w.script_catalog.enabled_dlcs.contains(x),
+            HasGlobalFlag(x) => s.global_flags.contains(x),
+            HasCountryFlag(x) => s.country_flags.get(tag?).is_some_and(|f| f.contains(x)),
+            HasProvinceFlag(x) => s.province_flags.get(&id?).is_some_and(|f| f.contains(x)),
+            HasCountryModifier(x) => s
+                .country_modifiers
+                .get(tag?)
+                .is_some_and(|v| v.iter().any(|m| m.id == *x)),
+            HasProvinceModifier(x) => s
+                .province_modifiers
+                .get(&id?)
+                .is_some_and(|v| v.iter().any(|m| m.id == *x)),
+            IsSubject => w.diplomacy().subject(tag?).is_some(),
+            IsAtWar => w.wars_of(tag?).next().is_some(),
+            WarWith(r) => w.at_war(tag?, &other(r)?),
+            IsBankrupt => country()?
+                .finances
+                .bankrupt_until()
+                .is_some_and(|d| d > self.date),
+            HasIdeaGroup(x) => country()?.idea_groups().iter().any(|g| g.group == *x),
+            HasIdea(x) => {
+                let a = tag?;
+                country()?.idea_groups().iter().any(|g| {
+                    w.idea_rules().groups.get(&g.group).is_some_and(|d| {
+                        d.ideas.iter().take(g.purchased).any(|i| i.id == *x)
+                            || (g.purchased == d.ideas.len() && d.bonus.id == *x)
+                    })
+                }) || w.national_idea_progress(a).is_some_and(|(n, full)| {
+                    let d = &w.idea_rules().national[a];
+                    d.ideas.iter().take(n).any(|i| i.id == *x) || (full && d.ambition.id == *x)
+                })
+            }
+            Religion(x) => faith()? == x,
+            ReligionGroup(x) => w.script_faith_group(faith()?)? == x,
+            CultureGroup(x) => w.script_culture_group(culture()?)? == x,
+            PrimaryCulture(x) => country()?.primary_culture.as_ref()? == x,
+            AcceptedCulture(x) => {
+                country()?.accepted_cultures.contains(x)
+                    || country()?.primary_culture.as_ref() == Some(x)
+            }
+            Owns(r) => w.province(pid(r)?)?.owner.as_deref() == Some(tag?),
+            OwnsCoreProvince(r) => {
+                let p = w.province(pid(r)?)?;
+                p.owner.as_deref() == Some(tag?) && p.cores.contains(tag?)
+            }
+            Controls(r) => w.province(pid(r)?)?.controller.as_deref() == Some(tag?),
+            Capital(r) => country()?.capital == Some(pid(r)?),
+            AllianceWith(r) => w.diplomacy().allied(tag?, &other(r)?),
+            TruceWith(r) => w.truce_between(tag?, &other(r)?).is_some(),
+            IsNeighborOf(r) => {
+                let b = other(r)?;
+                tag? != b
+                    && w.owned_land_provinces(tag?).any(|p| {
+                        w.land_neighbors(p).is_some_and(|ns| {
+                            ns.keys()
+                                .any(|n| w.province(*n).and_then(|p| p.owner.as_ref()) == Some(&b))
+                        })
+                    })
+            }
+            ProvinceId(p) => id? == *p,
+            OwnedBy(r) => province()?.owner == Some(other(r)?),
+            ControlledBy(r) => province()?.controller == Some(other(r)?),
+            IsCore(r) => province()?.cores.contains(&other(r)?),
+            IsClaim(r) => w.diplomacy().has_claim(&other(r)?, id?),
+            IsCapital => w.province_owner(id?).is_some_and(|a| a.capital == id),
+            IsCity => province()?.kind == ProvinceKind::Land && province()?.owner.is_some(),
+            Culture(x) => province()?.culture.as_ref()? == x,
+            TradeGoods(x) => province()?.trade_good.as_ref()? == x,
+            HasBuilding(x) => province()?.buildings.contains(x),
+            _ => return None,
+        })
+    }
+
+    fn metric(&self, c: &ScopeContext, m: &Metric) -> Option<i64> {
+        use Metric::*;
+        let w = self.world;
+        let t = c.current.country();
+        let p = c.current.province();
+        let a = || w.country(t?);
+        let d = || Some(w.province(p?)?.development);
+        let milli = |v: Money| i64::try_from((v * Money::from(1000)).trunc()).ok();
+        let income = || Some(w.country_monthly_budget(t?)?.total_income());
+        Some(match m {
+            Year => self.date.year().into(),
+            Month => (self.date.month() - 1).into(),
+            Treasury => milli(a()?.finances.treasury())?,
+            MonthlyIncome => milli(income()?)?,
+            YearsOfIncome => milli(
+                a()?.finances
+                    .treasury()
+                    .checked_div(income()? * Money::from(12))?,
+            )?,
+            NumOfLoans => a()?.finances.loans().len() as i64,
+            Manpower => a()?.manpower.as_ref()?.available.try_into().ok()?,
+            ManpowerPercentage => {
+                let pool = w.country_manpower(t?)?;
+                (u128::from(pool.available) * 1000 / u128::from(pool.capacity.max(1)))
+                    .try_into()
+                    .ok()?
+            }
+            ArmySize if t.is_none() => return None,
+            NavySize if t.is_none() => return None,
+            ArmySize => w
+                .armies()
+                .values()
+                .filter(|a| Some(a.country.as_str()) == t)
+                .map(|a| a.regiments.len() as i64)
+                .sum(),
+            NavySize => w
+                .fleets()
+                .values()
+                .filter(|a| Some(a.country.as_str()) == t)
+                .map(|a| a.ships.len() as i64)
+                .sum(),
+            Stability => a()?.stability.into(),
+            Prestige => a()?.prestige.into(),
+            WarExhaustion => a()?.war_exhaustion_milli.into(),
+            AdmPower => a()?.monarch_power.adm.into(),
+            DipPower => a()?.monarch_power.dip.into(),
+            MilPower => a()?.monarch_power.mil.into(),
+            Adm => a()?.monarch.as_ref()?.adm.into(),
+            Dip => a()?.monarch.as_ref()?.dip.into(),
+            Mil => a()?.monarch.as_ref()?.mil.into(),
+            AdmTech => a()?.adm_tech?.into(),
+            DipTech => a()?.dip_tech?.into(),
+            MilTech => a()?.mil_tech?.into(),
+            OverextensionPercentage => w.country_overextension_permille(t?)?.into(),
+            ReligiousUnity => w.religious_unity_permille(t?)?.into(),
+            NumOfCities => w.owned_land_provinces(t?).count() as i64,
+            TotalDevelopment => w
+                .owned_land_provinces(t?)
+                .filter_map(|id| w.province(id)?.development.total())
+                .sum::<u64>() as i64,
+            Opinion(r) => w.opinion_milli(t?, c.resolve(w, r)?.country()?)?.into(),
+            BaseTax => d()?.tax?.into(),
+            BaseProduction => d()?.production?.into(),
+            BaseManpower => d()?.manpower?.into(),
+            Development => d()?.total()? as i64,
+            LocalAutonomy => w.province(p?)?.local_autonomy_milli.into(),
+            Unrest => milli(w.province_unrest(p?, self.date)?)?,
+        })
+    }
+
+    fn scaled(&self, c: &ScopeContext, base: u64, mods: &[Factor]) -> u64 {
+        let mut n = u128::from(base);
+        for f in mods {
+            if n == 0 {
+                break;
+            }
+            if self.eval_bool(c, &f.trigger) {
+                if f.factor_milli == 0 {
+                    return 0;
+                }
+                n = (n.saturating_mul(f.factor_milli.into()) / 1000).max(1)
+            }
+        }
+        n.min(u64::MAX.into()) as u64
+    }
+
+    pub fn eval_weight_milli(&self, c: &ScopeContext, w: &WeightSpec) -> u64 {
+        self.scaled(c, w.base_milli, &w.modifiers)
+    }
+
+    pub fn eval_mtth_days(&self, c: &ScopeContext, m: &MtthSpec) -> u64 {
+        let milli = self.scaled(c, m.base_days_milli, &m.modifiers);
+        if milli == 0 { 0 } else { (milli / 1000).max(1) }
+    }
+}

@@ -21,6 +21,7 @@ enum System {
     MobilizeAtStart = 102,
     Bankruptcies = 103,
     DiplomatTasks = 104,
+    TimedModifiers = 105,
     MonthlyDiplomacy = 201,
     MonthlyFinances = 202,
     Manpower = 203,
@@ -42,6 +43,7 @@ enum System {
     Sieges = 403,
     Coring = 404,
     Conversion = 405,
+    ScriptEvents = 406,
     PeaceAi = 501,
     MobilizeAfterPeaceAi = 502,
     WarAi = 503,
@@ -113,7 +115,8 @@ const SYSTEMS: &[Node] = {
         (MobilizeAtStart, &[Clock], Ai),
         (Bankruptcies, &[MobilizeAtStart], Daily),
         (DiplomatTasks, &[Bankruptcies], Daily),
-        (MonthlyDiplomacy, &[DiplomatTasks], Monthly),
+        (TimedModifiers, &[DiplomatTasks], Daily),
+        (MonthlyDiplomacy, &[TimedModifiers], Monthly),
         (BudgetForecast, &[MonthlyDiplomacy], Monthly),
         (TributeTerms, &[MonthlyDiplomacy], Monthly),
         (MonthlyFinances, &[BudgetForecast, TributeTerms], Monthly),
@@ -135,7 +138,8 @@ const SYSTEMS: &[Node] = {
         (Sieges, &[Occupation], Daily),
         (Coring, &[Sieges], Daily),
         (Conversion, &[Coring], Daily),
-        (PeaceAi, &[Conversion], MonthlyAi),
+        (ScriptEvents, &[Conversion], Daily),
+        (PeaceAi, &[ScriptEvents], MonthlyAi),
         (MobilizeAfterPeaceAi, &[PeaceAi], MonthlyAi),
         (WarAi, &[MobilizeAfterPeaceAi], Ai),
         (NavalAi, &[WarAi], Ai),
@@ -316,6 +320,7 @@ pub(super) fn run_day(
             MobilizeAtStart => peace = world.mobilize_war_economies(humans.unwrap(), date),
             Bankruptcies => world.expire_bankruptcies(date),
             DiplomatTasks => world.settle_diplomat_tasks(date, sink.as_deref_mut()),
+            TimedModifiers => world.expire_script_modifiers(date),
             MonthlyDiplomacy => world.settle_monthly_diplomacy(date, sink.as_deref_mut()),
             BudgetForecast | TributeTerms => {
                 unreachable!("preparation nodes run on a read-only world")
@@ -354,6 +359,7 @@ pub(super) fn run_day(
                 world.advance_conversions(date);
                 world.advance_culture_conversions(date);
             }
+            ScriptEvents => world.settle_scripts(date, monthly, humans, sink.as_deref_mut()),
             PeaceAi => peace.extend(world.direct_peace_ai(
                 humans.unwrap(),
                 date,

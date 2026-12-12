@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::{ModifierKey, ModifierValue};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Country,
+    Province,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeRef {
+    Root,
+    From,
+    Prev,
+    Owner,
+    Controller,
+    Capital,
+    CountryTag(String),
+    ProvinceId(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompareOp {
+    Eq,
+    Ne,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+}
+
+/// Money, years, exhaustion, autonomy, opinion and unrest use thousandths.
+/// Ratios use permille, manpower uses men, months start at zero. Other values are whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Metric {
+    Year,
+    Month,
+    Treasury,
+    YearsOfIncome,
+    MonthlyIncome,
+    NumOfLoans,
+    Manpower,
+    ManpowerPercentage,
+    ArmySize,
+    NavySize,
+    Stability,
+    Prestige,
+    WarExhaustion,
+    AdmPower,
+    DipPower,
+    MilPower,
+    Adm,
+    Dip,
+    Mil,
+    AdmTech,
+    DipTech,
+    MilTech,
+    OverextensionPercentage,
+    ReligiousUnity,
+    NumOfCities,
+    TotalDevelopment,
+    Opinion(ScopeRef),
+    BaseTax,
+    BaseProduction,
+    BaseManpower,
+    Development,
+    LocalAutonomy,
+    Unrest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerExpr {
+    Unsupported,
+    Always(bool),
+    And(Vec<Self>),
+    Or(Vec<Self>),
+    Not(Box<Self>),
+    TriggerIf { limit: Box<Self>, body: Box<Self> },
+    Scope(ScopeRef, Box<Self>),
+    AnyOwnedProvince(Box<Self>),
+    AllOwnedProvince(Box<Self>),
+    Compare(Metric, CompareOp, i64),
+    Tag(String),
+    Exists(ScopeRef),
+    Ai,
+    HasCountryFlag(String),
+    HasProvinceFlag(String),
+    HasGlobalFlag(String),
+    HasCountryModifier(String),
+    HasProvinceModifier(String),
+    IsSubject,
+    IsAtWar,
+    WarWith(ScopeRef),
+    HasDlc(String),
+    IsBankrupt,
+    HasIdeaGroup(String),
+    HasIdea(String),
+    Religion(String),
+    ReligionGroup(String),
+    PrimaryCulture(String),
+    CultureGroup(String),
+    AcceptedCulture(String),
+    Owns(ScopeRef),
+    OwnsCoreProvince(ScopeRef),
+    Controls(ScopeRef),
+    Capital(ScopeRef),
+    AllianceWith(ScopeRef),
+    TruceWith(ScopeRef),
+    IsNeighborOf(ScopeRef),
+    ProvinceId(u32),
+    OwnedBy(ScopeRef),
+    ControlledBy(ScopeRef),
+    IsCore(ScopeRef),
+    IsClaim(ScopeRef),
+    IsCapital,
+    IsCity,
+    Culture(String),
+    TradeGoods(String),
+    HasBuilding(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Factor {
+    pub trigger: TriggerExpr,
+    pub factor_milli: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct WeightSpec {
+    pub base_milli: u64,
+    pub modifiers: Vec<Factor>,
+}
+
+impl Default for WeightSpec {
+    fn default() -> Self {
+        Self {
+            base_milli: 1000,
+            modifiers: vec![],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MtthSpec {
+    pub base_days_milli: u64,
+    pub modifiers: Vec<Factor>,
+}
+
+/// Same units as Metric. Duration None denotes a permanent modifier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectStmt {
+    Unsupported,
+    Scope(ScopeRef, Vec<Self>),
+    If {
+        branches: Vec<(TriggerExpr, Vec<Self>)>,
+        otherwise: Vec<Self>,
+    },
+    Random {
+        chance_milli: u64,
+        body: Vec<Self>,
+    },
+    RandomList(Vec<(WeightSpec, Vec<Self>)>),
+    EveryOwnedProvince {
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
+    RandomOwnedProvince {
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
+    SetCountryFlag(String),
+    ClrCountryFlag(String),
+    SetGlobalFlag(String),
+    ClrGlobalFlag(String),
+    SetProvinceFlag(String),
+    ClrProvinceFlag(String),
+    AddModifier {
+        id: String,
+        duration: Option<u32>,
+        hidden: bool,
+    },
+    RemoveModifier(String),
+    AddTreasury(i64),
+    AddYearsOfIncome(i32),
+    AddAdmPower(i32),
+    AddDipPower(i32),
+    AddMilPower(i32),
+    AddStability(i32),
+    AddPrestige(i32),
+    AddWarExhaustion(i32),
+    AddManpower(i64),
+    AddYearlyManpower(i32),
+    AddClaim(ScopeRef),
+    AddPermanentClaim(ScopeRef),
+    AddCore(ScopeRef),
+    RemoveCore(ScopeRef),
+    ChangeReligion(String),
+    ChangePrimaryCulture(String),
+    AddAcceptedCulture(String),
+    AddOpinion {
+        who: ScopeRef,
+        value_milli: i32,
+        yearly_decay_milli: u32,
+    },
+    AddBaseTax(i32),
+    AddBaseProduction(i32),
+    AddBaseManpower(i32),
+    AddLocalAutonomy(i32),
+    ChangeCulture(String),
+    AddBuilding(String),
+    RemoveBuilding(String),
+    CedeProvince(ScopeRef),
+    ScheduleEvent {
+        kind: ScopeKind,
+        id: String,
+        days: u32,
+        random: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ModifierDef {
+    pub id: String,
+    pub values: BTreeMap<ModifierKey, ModifierValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct DecisionDef {
+    pub id: String,
+    pub title_key: String,
+    pub desc_key: String,
+    pub major: bool,
+    pub potential: TriggerExpr,
+    pub allow: TriggerExpr,
+    pub effect: Vec<EffectStmt>,
+    pub ai_will_do: WeightSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct EventDef {
+    pub id: String,
+    pub kind: ScopeKind,
+    pub title_key: String,
+    pub desc_key: String,
+    pub picture_key: Option<String>,
+    pub trigger: TriggerExpr,
+    pub mtth: Option<MtthSpec>,
+    pub is_triggered_only: bool,
+    pub fire_only_once: bool,
+    pub hidden: bool,
+    pub immediate: Vec<EffectStmt>,
+    pub options: Vec<EventOptionDef>,
+    pub after: Vec<EffectStmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct EventOptionDef {
+    pub label_key: String,
+    pub trigger: TriggerExpr,
+    pub ai_chance: WeightSpec,
+    pub effect: Vec<EffectStmt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CustomGuiDef {
+    pub widget_name: String,
+    pub kind: ScopeKind,
+    pub label_key: Option<String>,
+    pub hint_key: Option<String>,
+    pub picture_key: Option<String>,
+    pub visible: TriggerExpr,
+    pub enabled: TriggerExpr,
+    pub effect: Vec<EffectStmt>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptCatalog {
+    pub enabled_dlcs: BTreeSet<String>,
+    pub modifiers: BTreeMap<String, ModifierDef>,
+    pub decisions: BTreeMap<String, DecisionDef>,
+    pub events: BTreeMap<String, EventDef>,
+    pub custom_guis: BTreeMap<String, CustomGuiDef>,
+}

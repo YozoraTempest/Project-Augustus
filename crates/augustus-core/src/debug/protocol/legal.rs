@@ -23,6 +23,37 @@ impl SessionRead<'_> {
         let args = Args::new(values, "legal.invalid_argument");
         let mut actions = Vec::new();
         if scope == "country" {
+            let ev = crate::script::Evaluator {
+                world,
+                date,
+                humans: Some(self.player.as_slice()),
+            };
+            for d in world
+                .script_catalog()
+                .decisions
+                .values()
+                .filter(|d| ev.decision_status(country, d).1)
+            {
+                actions.push(action(
+                    "enact_decision",
+                    json!({"decision_id":d.id}),
+                    Ok(json!({})),
+                ));
+            }
+            for p in world
+                .script_state()
+                .pending_events
+                .iter()
+                .filter(|p| p.target_country == country)
+            {
+                for i in ev.legal_options(p) {
+                    actions.push(action(
+                        "resolve_event_option",
+                        json!({"instance_id":p.instance_id,"option_index":i}),
+                        Ok(json!({})),
+                    ));
+                }
+            }
             actions.push(action(
                 "boost_stability",
                 json!({}),

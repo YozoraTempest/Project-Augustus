@@ -11,7 +11,7 @@ use super::World;
 impl World {
     pub fn country_manpower(&self, tag: &str) -> Option<ManpowerSummary> {
         let pool = self.country(tag)?.manpower.as_ref().expect("core_text");
-        let capacity = self.manpower_capacities()[tag];
+        let capacity = self.manpower_capacity(tag);
         Some(ManpowerSummary {
             available: pool.available,
             capacity,
@@ -62,30 +62,36 @@ impl World {
         }
         let base = Money::from(province.development.manpower?)
             * Money::from(self.military_rules.manpower.per_development);
-        let contribution =
-            (base * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO)).floor();
+        let base = self
+            .timed_local(id, crate::ModifierKey::LocalManpowerModifier)
+            .apply(base, Money::ZERO);
+        let contribution = (base * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO))
+            .max(Money::ZERO)
+            .floor();
         Some(u64::try_from(contribution).unwrap_or(u64::MAX))
     }
 
-    fn manpower_capacities(&self) -> BTreeMap<String, u64> {
-        let mut capacities: BTreeMap<_, _> =
-            self.countries.keys().map(|tag| (tag.clone(), 0)).collect();
-        let mut landed = std::collections::BTreeSet::new();
-        let rules = &self.military_rules.manpower;
-        for id in &self.active_provinces {
-            let province = &self.provinces[id];
-            if province.kind == ProvinceKind::Land
-                && let Some(tag) = &province.owner
-            {
-                let capacity = capacities.get_mut(tag).expect("core_text");
-                if landed.insert(tag) {
-                    *capacity += rules.base_capacity;
-                }
-                *capacity += self
-                    .province_manpower(*id)
-                    .expect("active owned land has manpower");
-            }
+    fn manpower_capacity(&self, tag: &str) -> u64 {
+        let mut land = self.owned_land_provinces(tag).peekable();
+        if land.peek().is_none() {
+            return 0;
         }
-        capacities
+        let total = land.fold(self.military_rules.manpower.base_capacity, |n, id| {
+            n.saturating_add(
+                self.province_manpower(id)
+                    .expect("active owned land has manpower"),
+            )
+        });
+        let adjusted = self
+            .country_modifier_breakdown(tag, crate::ModifierKey::GlobalManpowerModifier)
+            .unwrap()
+            .apply(Money::from(total), Money::ZERO);
+        u64::try_from(adjusted.max(Money::ZERO).floor()).unwrap_or(u64::MAX)
+    }
+
+    fn manpower_capacities(&self) -> BTreeMap<String, u64> {
+        self.country_tags()
+            .map(|t| (t.clone(), self.manpower_capacity(t)))
+            .collect()
     }
 }
