@@ -6,17 +6,19 @@
 
 | 目录 | 职责边界 |
 | --- | --- |
-| `crates/augustus-core` | 引擎无关的大战略模拟核心：单一真相源 `World`、确定性时钟与 `RandomStream`、30 节点日结计划、统一 `Command`/`CommandError`、`SaveCodec` v4、锁步核心与共享 `debug::protocol`。 |
-| `crates/augustus-eu4` | EU4 游戏内容与适配层：`ContentStack` 内容叠加栈、地图/历史/规则/书签/DLC 加载、`LocalisationCatalog`、DDS/FNT 解码、通用 `UiDocument` IR 与 EU4 `.gui`/`.gfx`/FX 源解析（0 行 `.gdshader`）。 |
-| `crates/augustus-godot` | 薄 GDExtension 桥接层：暴露 `AugustusSession`、`AugustusMapRenderer`、`AugustusAssetBridge`，负责有界读模型投影、FX `.gdshader` 发射（`src/fx/`）与资源缓存。 |
-| `apps/augustus-cli` | 无头 CLI 与调试工具：离线地图/UI 检查、`headless-sim` 多年验证、`augustus-lockstep` TCP 双端入口与 `mcp` 13 工具调试服务（不依赖进程内 Godot）。 |
-| `godot/` | Godot 表现层：单轨声明式 UI 运行时（`godot/ui/runtime/`）、按逻辑 `name` 绑定的薄 Binder（`godot/scenes/game/binders/`）、2D/3D 地图与局内调试壳。 |
+| `crates/augustus-engine` | 零 EU4/Godot 依赖的通用引擎原语：纯 Rust 线程安全 ZIP VFS（`ContentStack` / `ContentLayer` / `ZipLayer`）、引擎无关 UI IR（`UiDocument` / `UiNode` / `UiOverlayPatch`）、基础时钟与历法、通用 `DirtyBits`、`SaveCodecError` 与 `ModuleDescriptor`。 |
+| `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、32 节点日结计划、12 位域 `DirtyDomains`、统一 `Command`（62 变体）/ `CommandError`、脚本核（`TriBool` / `EffectStmt` / 独立 `RandomStream`）、`SaveCodec` v5、锁步核心（`PROTOCOL_VERSION=6` / `RULES_VERSION=4`）与 `debug::protocol`。 |
+| `crates/augustus-eu4` | EU4 游戏内容与适配层：适配 `augustus-engine::vfs`、`.mod` 依赖解析与只读 `launcher-v2.sqlite` Playset、地图/历史/战争/规则/书签/DLC 加载、声明式 `defines.lua` 求值器与 Clausewitz 脚本编译器、`LocalisationCatalog`、DDS/FNT 解码、`.gui`/`.gfx`/FX 源解析与 `augustus/ui_overlays/*.json` 补丁加载（0 行 `.gdshader`）。 |
+| `crates/augustus-godot` | 薄 GDExtension 桥接层：暴露 `AugustusSession`、`AugustusMapRenderer`、`AugustusAssetBridge`，负责有界读模型投影（含 `session/script_views.rs`）、Mod 栈与 DLC 兵模桥接（`mod_stack.rs` / `soldier_dlc.rs`）、`DIRTY_SCRIPT`、FX `.gdshader` 发射（`src/fx/`）与资源缓存。 |
+| `apps/augustus-cli` | 无头 CLI 与调试工具（workspace 默认构建成员）：`map` / `ui`（`inspect` / `window`）/ `headless-sim`（支持 `--start-date` / `--bookmark` / `--no-scripts` / `--mod` / `--overlays`）、`augustus-lockstep` TCP 双端入口与 `mcp` 13 工具调试服务（不依赖进程内 Godot）。 |
+| `examples/sample-module` | 最小非 EU4 示例模块（仅依赖 `augustus-engine`），用于验证引擎独立性、VFS 与存档往返。 |
+| `godot/` | Godot 表现层：单轨声明式 UI 运行时（`godot/ui/runtime/`，含 `ui_scripted_overlay.gd`）、按逻辑 `name` 绑定的薄 Binder（`godot/scenes/game/binders/`，含 `eu4_decisions_view.gd` / `eu4_event_window.gd`）、启动器 Mod 管理器（`mod_manager_dialog.gd`）、2D/3D 地图与局内调试壳。 |
 
 核心规范文档：
 
 - [GUI 布局最高准则（AGENTS.md）](AGENTS.md)：原版 `.gui`/`.gfx` 布局读取、备用界面与控件跟随验证硬约束。
-- [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)：分层边界、单轨 UI/FX/本地化架构、10 条核心铁律与 10 类自动门禁索引。
-- [分阶段路线图（docs/ROADMAP.md）](docs/ROADMAP.md)：M0–M2 已合入能力总览与 M3 引擎抽离目标。
+- [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)：分层边界、单轨 UI/FX/本地化架构、10 条核心铁律与 12 类自动门禁索引。
+- [分阶段路线图（docs/ROADMAP.md）](docs/ROADMAP.md)：M0–M3 已合入能力总览。
 - [核心玩法与数值规则口径（docs/GAMEPLAY_RULES.md）](docs/GAMEPLAY_RULES.md)：已合入玩法的数值公式与简化边界。
 
 ## 2. 本地开发环境与 EU4 资产边界
@@ -53,10 +55,10 @@ git push -u origin feat/your-topic
 以下命令与 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 对齐，请在推送前按改动范围本地验证：
 
 ```bash
-# 1. 架构守卫（10 类自动化检查）
+# 1. 架构守卫（12 类自动化检查）
 python scripts/check_architecture.py
 
-# 2. Rust 格式、静态检查和构建
+# 2. Rust 格式、静态检查和构建（注意 default-members 仅含 augustus-cli，全量需加 --workspace）
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
@@ -73,13 +75,14 @@ CI 通过仅代表构建、静态检查（架构、格式、Clippy）及 Godot �
 
 ## 5. 架构红线（CI 自动拦截与评审硬约束）
 
-完整 10 条架构铁律与 10 类自动化门禁见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#4-不可突破的架构铁律与自动化门禁索引)。其中以下红线由 [`scripts/check_architecture.py`](scripts/check_architecture.py) 在 CI 中自动拦截：
+完整 10 条架构铁律与 12 类自动化门禁见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#4-不可突破的架构铁律与自动化门禁索引)。其中以下红线由 [`scripts/check_architecture.py`](scripts/check_architecture.py) 在 CI 中自动拦截：
 
+- **`augustus-engine` 与 `sample-module` 纯净性**：严禁依赖 `augustus-core` / `augustus-eu4` / `augustus-godot` / `godot` / `jomini`，严禁出现 EU4 资源路径、`.gui`/`.gfx`/`.dds`/`.tga`/`.fnt` 扩展名、`GuiDocument`/`EU4_*`、`§` 色码，以及非 `src/ui` 路径的 UI 成员名或非注释 CJK。
 - **`augustus-core` 零 UI / EU4 / Godot 污染**：禁止引入面向玩家的中文文案、UI 成员（`tooltip`/`bbcode`/`sprite`/`texture_path`）、EU4 图标/结构字段（`country.rs` 中的 `DiplomaticTie`、`government_reforms`、`icon: String`）或历史兼容位（`save.rs` 中的 `uses_unified_military`）；错误统一使用结构化 `CommandError`。
-- **禁止 GDScript 直读 EU4 资产**。仅 `LOCAL_FILE_ACCESS` 登记的本地操作可使用 `FileAccess`。`godot/` 禁用 `ZIPReader`，`augustus-godot` 禁用 `ZipReader`，归档读取统一交给 `augustus-engine::vfs`。
-- **`augustus-eu4` 着色器纯净性**：`crates/augustus-eu4/src/` 严禁出现 `.gdshader`/`.gdshaderinc` 或 Godot 着色器语法（`shader_type`、`render_mode`、`uniform sampler2D` 等）；`.gdshader` 发射集中于 `crates/augustus-godot/src/fx/`。
-- **禁止恢复退役文件、符号或孤儿脚本**：严禁恢复 [`scripts/check_architecture.py`](scripts/check_architecture.py) `FORBIDDEN_PATHS`（含旧单轨前桥接与双轨上下文/绑定/反馈/大厅提示文件、`mock.rs`、`map_session.rs` 等 18 条路径）或 `RETIRED_SYMBOLS`（含已退役的双轨订阅/推送 API 与 `AugustusMap`、`gui_placeholders`）；严禁在 `godot/scenes/` 新增未被场景/脚本引用的孤儿玩法脚本。
-- **`country_select.gd` 行数红线**：`godot/scenes/country_select/country_select.gd` 不得超过 **450 行**。
+- **禁止 GDScript 直读 EU4 资产**。仅 `LOCAL_FILE_ACCESS` 登记的 6 个作用域可使用 `FileAccess`。`godot/` 禁用 `ZIPReader`，`augustus-godot` 禁用 `ZipReader`，归档读取统一交给 `augustus-engine::vfs`。
+- **`augustus-eu4` 着色器纯净性**：`crates/augustus-eu4/src/` 严禁出现 `.gdshader`/`.gdshaderinc` 或 Godot 着色器语法（`shader_type`、`render_mode`、`uniform sampler2D` 等）；动态 `.gdshader` 发射集中于 `crates/augustus-godot/src/fx/`。
+- **禁止恢复退役文件、符号或孤儿脚本**：严禁恢复 [`scripts/check_architecture.py`](scripts/check_architecture.py) `FORBIDDEN_PATHS`（21 条已退役路径）或 `RETIRED_SYMBOLS`（23 个符号与 4 个退役 UID，扫描范围含 `examples/`）；严禁在 `godot/scenes/` 新增未被场景/脚本引用的孤儿玩法脚本。
+- **`country_select.gd` 行数红线**：`godot/scenes/country_select/country_select.gd` 不得超过 **450 行**（当前 417 行）。
 
 ## 6. UI / Binder 单轨编写铁律
 
