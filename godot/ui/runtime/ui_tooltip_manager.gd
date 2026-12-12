@@ -298,6 +298,9 @@ static func _live_domains(id: String) -> int:
 		"country.manpower": return AugustusSession.DIRTY_MANPOWER | AugustusSession.DIRTY_MODIFIERS
 		"country.stability", "country.boost_stability", "country.power.adm", "country.power.dip", "country.power.mil":
 			return AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_PROVINCE_ECO
+		"province.unrest":
+			return (AugustusSession.DIRTY_REBELS | AugustusSession.DIRTY_MILITARY
+				| AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_PROVINCE_ECO)
 		"province.production", "province.autonomy", "province.coring":
 			return AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_MONARCH_PWR
 	return 0

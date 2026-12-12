@@ -256,6 +256,7 @@ func _update_display(p: Dictionary) -> void:
 	_button_state(fort_slots, owned and int(p.get("fort_level", 0)) > 0, controlled and p.get("can_toggle_fort_mothball", false))
 	if uses_eu4_window():
 		view.set_text("local_autonomy_value", "—" if autonomy == null else "§Y%s§!" % autonomy_text)
+		view.set_tooltip_ref("unrest_value", "province.unrest", scope)
 		view.set_tooltip_ref("local_autonomy_value", "province.autonomy", scope)
 		view.set_tooltip_ref("production_value", "province.production", scope)
 		return

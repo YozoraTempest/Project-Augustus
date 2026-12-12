@@ -22,6 +22,7 @@ mod mod_stack;
 mod movement;
 mod naval;
 mod organization;
+mod rebels;
 mod relief_light;
 mod river_field;
 mod save;

@@ -26,7 +26,7 @@ static PROJECT_ENGLISH: LazyLock<LocalisationCatalog> = LazyLock::new(|| {
     catalog
 });
 
-fn diplomacy_source<'a>(opening: &'a OpeningWorld, key: &str) -> Option<&'a str> {
+pub(crate) fn english<'a>(opening: &'a OpeningWorld, key: &str) -> Option<&'a str> {
     opening
         .loaded_text(key)
         .or_else(|| PROJECT_ENGLISH.raw(key))
@@ -199,7 +199,7 @@ impl<'a> Text<'a> {
                 }
                 ModifierSource::PeaceStatus => ("IS_ATPEACE".into(), String::new()),
                 ModifierSource::CulturalDifference => ("culture".into(), String::new()),
-                ModifierSource::Separatism => ("separatism".into(), String::new()),
+                ModifierSource::Separatism => ("nationalism".into(), String::new()),
                 ModifierSource::RebelSuppression => ("friendly_regiments".into(), String::new()),
                 ModifierSource::ReligiousIntolerance => ("intolerance".into(), String::new()),
                 ModifierSource::WarStatus => ("IS_ATWAR".into(), String::new()),
@@ -293,7 +293,7 @@ fn diplomacy_tooltip(
     observer: &str,
     date: GameDate,
 ) -> Option<Tooltip> {
-    let loc = |key: &str| diplomacy_source(opening, key);
+    let loc = |key: &str| english(opening, key);
     let mut text = Text::new(&loc);
     let world = opening.state();
     let target_country = world.country(target)?;
@@ -461,7 +461,7 @@ pub(crate) fn diplomatic_reason_label(
     target: &str,
     reason: &AcceptanceReason,
 ) -> Option<String> {
-    let loc = |key: &str| diplomacy_source(opening, key);
+    let loc = |key: &str| english(opening, key);
     let text = Text::new(&loc);
     let actor_name = opening.display_name(actor);
     let target_name = opening.display_name(target);
@@ -926,6 +926,11 @@ fn province_tooltip(
                 "local_autonomy",
                 modifier(ModifierKey::LocalAutonomyEffect)?,
             );
+        }
+        "province.unrest" => {
+            let breakdown = world.province_unrest_breakdown(province_id, date)?;
+            text.value("LOCAL_UNREST", &format!("{:+.2}", breakdown.flat_total));
+            text.breakdown("", breakdown);
         }
         "province.autonomy" => {
             let value = world.province_effective_autonomy_milli(province_id)?;

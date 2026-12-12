@@ -348,7 +348,7 @@ fn siege_panel(
         if player == Some(army.country.as_str()) {
             selectable.push(i64::from(army.id()));
         }
-        let max = u64::from(state.country_morale_milli(&army.country));
+        let max = u64::from(state.army_morale_milli(army.id()));
         for regiment in &army.regiments {
             let men = u64::from(regiment.strength);
             match regiment.kind {
