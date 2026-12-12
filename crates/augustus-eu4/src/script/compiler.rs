@@ -7,7 +7,16 @@ use jomini::{
 };
 use std::{collections::BTreeMap, path::PathBuf};
 
-pub(super) const MAX_MACRO_DEPTH: usize = 8;
+const MAX_MACRO_DEPTH: usize = 8;
+const MAX_MACRO_NODES: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownContext {
+    EventModifier,
+    Trigger,
+    Effect,
+    CustomGui,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptDiagnostic {
@@ -16,6 +25,7 @@ pub enum ScriptDiagnostic {
         message: String,
     },
     UnknownStatement {
+        context: UnknownContext,
         path: PathBuf,
         key: String,
     },
@@ -38,6 +48,13 @@ pub enum ScriptDiagnostic {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FieldKind {
+    Normal,
+    IfParam(String),
+    IfNotParam(String),
+}
+
 // Preserve duplicate fields, source order and operators across macro calls.
 pub(super) struct Field {
     pub key: String,
@@ -45,7 +62,7 @@ pub(super) struct Field {
     pub value: Option<String>,
     pub fields: Vec<Field>,
     pub non_object: bool,
-    parameterized: bool,
+    kind: FieldKind,
 }
 
 impl Field {
@@ -73,19 +90,19 @@ impl Field {
                 } else {
                     vec![]
                 };
-                let parameterized = matches!(
-                    k.token(),
-                    TextToken::Parameter(_) | TextToken::UndefinedParameter(_)
-                ) || key.contains('$')
-                    || value.as_ref().is_some_and(|s| s.contains('$'))
-                    || fields.iter().any(|f| f.parameterized);
+                // jomini exposes the bare name for both [[X] ...] and [[!X] ...].
+                let kind = match k.token() {
+                    TextToken::Parameter(_) => FieldKind::IfParam(key.clone()),
+                    TextToken::UndefinedParameter(_) => FieldKind::IfNotParam(key.clone()),
+                    _ => FieldKind::Normal,
+                };
                 Ok(Self {
                     key,
                     op: op.unwrap_or(Operator::Equal),
                     value,
                     fields,
                     non_object,
-                    parameterized,
+                    kind,
                 })
             })
             .collect()
@@ -123,6 +140,98 @@ impl Field {
     }
 }
 
+type Params<'a> = BTreeMap<&'a str, &'a str>;
+
+fn arguments(call: &Field) -> Option<Params<'_>> {
+    if call.op != Operator::Equal {
+        return None;
+    }
+    if call.value.as_deref() == Some("yes") {
+        return Some(Params::new());
+    }
+    if call.non_object {
+        return None;
+    }
+    call.fields
+        .iter()
+        .map(|arg| {
+            if arg.op != Operator::Equal || arg.kind != FieldKind::Normal {
+                return None;
+            }
+            Some((arg.key.as_str(), arg.value.as_deref()?))
+        })
+        .collect()
+}
+
+enum ExpansionError {
+    Unbound(String),
+    Limit,
+    Unsupported,
+}
+
+fn substitute(mut text: &str, params: &Params) -> Result<String, ExpansionError> {
+    let mut out = String::new();
+    while let Some((prefix, tail)) = text.split_once('$') {
+        let Some((name, rest)) = tail.split_once('$') else {
+            break;
+        };
+        out.push_str(prefix);
+        out.push_str(
+            params
+                .get(name)
+                .ok_or_else(|| ExpansionError::Unbound(name.to_owned()))?,
+        );
+        text = rest;
+    }
+    out.push_str(text);
+    Ok(out)
+}
+
+fn instantiate_field(
+    f: &Field,
+    params: &Params,
+    budget: &mut usize,
+) -> Result<Field, ExpansionError> {
+    fn append(
+        children: &[Field],
+        params: &Params,
+        budget: &mut usize,
+        out: &mut Vec<Field>,
+    ) -> Result<(), ExpansionError> {
+        for child in children {
+            *budget = budget.checked_sub(1).ok_or(ExpansionError::Limit)?;
+            match &child.kind {
+                FieldKind::Normal => out.push(instantiate_field(child, params, budget)?),
+                FieldKind::IfParam(name) if !params.contains_key(name.as_str()) => continue,
+                FieldKind::IfNotParam(name) if params.contains_key(name.as_str()) => continue,
+                FieldKind::IfParam(_) | FieldKind::IfNotParam(_) => {
+                    // A bare script fragment is not a list of key/value pairs.
+                    if child.non_object {
+                        return Err(ExpansionError::Unsupported);
+                    }
+                    append(&child.fields, params, budget, out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    let mut fields = Vec::new();
+    append(&f.fields, params, budget, &mut fields)?;
+    Ok(Field {
+        kind: FieldKind::Normal,
+        key: substitute(&f.key, params)?,
+        op: f.op,
+        value: f
+            .value
+            .as_deref()
+            .map(|v| substitute(v, params))
+            .transpose()?,
+        fields,
+        non_object: f.non_object,
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Macros {
     pub triggers: BTreeMap<String, Field>,
@@ -135,11 +244,16 @@ pub(super) struct Compiler<'a> {
     pub macros: &'a Macros,
     pub calls: Vec<&'a str>,
     pub depth: u8,
+    pub macro_budget: usize,
 }
 
 impl<'a> Compiler<'a> {
     pub fn unknown(&mut self, f: &Field) {
+        self.unknown_in(f, UnknownContext::EventModifier)
+    }
+    pub fn unknown_in(&mut self, f: &Field, context: UnknownContext) {
         self.diagnostics.push(ScriptDiagnostic::UnknownStatement {
+            context,
             path: self.path.clone(),
             key: f.key.clone(),
         })
@@ -153,24 +267,41 @@ impl<'a> Compiler<'a> {
         def: &'a Field,
         compile: impl FnOnce(&mut Self, &Field) -> T,
     ) -> Option<T> {
-        if f.value.as_deref() != Some("yes") || f.op != Operator::Equal || def.parameterized {
-            self.diagnostics
-                .push(ScriptDiagnostic::UnsupportedParameterizedMacro {
-                    path: self.path.clone(),
-                    name: f.key.clone(),
-                });
-        } else if self.calls.len() >= MAX_MACRO_DEPTH || self.calls.contains(&def.key.as_str()) {
-            self.diagnostics
-                .push(ScriptDiagnostic::MacroCycleOrDepthExceeded {
-                    path: self.path.clone(),
-                    name: f.key.clone(),
-                });
-        } else {
-            self.calls.push(&def.key);
-            let result = compile(self, def);
-            self.calls.pop();
-            return Some(result);
+        // Nested calls, including sibling branches, spend the same allowance.
+        if self.calls.is_empty() {
+            self.macro_budget = MAX_MACRO_NODES;
         }
+        let result =
+            if self.calls.len() >= MAX_MACRO_DEPTH || self.calls.contains(&def.key.as_str()) {
+                Err(ExpansionError::Limit)
+            } else if let Some(params) = arguments(f) {
+                instantiate_field(def, &params, &mut self.macro_budget)
+            } else {
+                Err(ExpansionError::Unsupported)
+            };
+        let error = match result {
+            Ok(expanded) => {
+                self.calls.push(&def.key);
+                let result = compile(self, &expanded);
+                self.calls.pop();
+                return Some(result);
+            }
+            Err(error) => error,
+        };
+        let path = self.path.clone();
+        let name = f.key.clone();
+        let diagnostic = match error {
+            ExpansionError::Unsupported => {
+                ScriptDiagnostic::UnsupportedParameterizedMacro { path, name }
+            }
+            ExpansionError::Limit => ScriptDiagnostic::MacroCycleOrDepthExceeded { path, name },
+            ExpansionError::Unbound(param) => ScriptDiagnostic::InvalidValue {
+                path,
+                key: name,
+                value: format!("${param}$"),
+            },
+        };
+        self.diagnostics.push(diagnostic);
         None
     }
     pub fn nested<T>(&mut self, f: &Field, compile: impl FnOnce(&mut Self) -> T) -> Option<T> {
@@ -219,10 +350,18 @@ impl<'a> Compiler<'a> {
 
 pub(super) fn scope(s: &str) -> Option<ScopeRef> {
     use ScopeRef::*;
+    if let Some((kind, name)) = s.split_once(':') {
+        return match kind {
+            "event_target" if !name.is_empty() => Some(EventTarget(name.into())),
+            "global_event_target" if !name.is_empty() => Some(GlobalEventTarget(name.into())),
+            _ => None,
+        };
+    }
     Some(match s {
         "ROOT" | "root" => Root,
         "FROM" | "from" => From,
         "PREV" | "prev" => Prev,
+        "overlord" => Overlord,
         "owner" => Owner,
         "controller" => Controller,
         "capital_scope" => Capital,

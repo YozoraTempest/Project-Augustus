@@ -5,7 +5,7 @@ use augustus_core::script::{DecisionDef, ScriptCatalog};
 
 pub(super) fn compile(c: &mut Compiler<'_>, root: &Field, out: &mut ScriptCatalog) {
     if root.key != "country_decisions" {
-        c.unknown(root);
+        c.invalid(root);
         return;
     }
     for d in &root.fields {

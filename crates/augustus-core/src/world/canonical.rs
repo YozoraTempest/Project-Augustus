@@ -32,6 +32,7 @@ impl World {
     ) -> Result<(), FrameError> {
         target.entries("countries", self.country_entries())?;
         target.entries("provinces", self.province_entries())?;
+        // Includes global targets and the local targets of pending and scheduled events.
         target.field("script", &self.script_state)?;
         target.field("military", &self.military)?;
         target.field("naval", &self.naval)?;

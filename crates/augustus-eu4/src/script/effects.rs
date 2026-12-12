@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::compiler::{Compiler, Field, scope};
+use super::compiler::{Compiler, Field, UnknownContext, scope};
 use augustus_core::{
     Money,
     script::{EffectStmt as E, ScopeKind, WeightSpec},
@@ -62,6 +62,29 @@ impl Compiler<'_> {
         let v = f.value.as_deref();
         let days = |key| f.get(key).map_or(Some(0), |x| x.number(1));
         Some(match k {
+            "every_country" => E::EveryCountry {
+                limit: self.condition(f, "limit"),
+                body: self.effects(f, &["limit"]),
+            },
+            "random_country" => E::RandomCountry {
+                limit: self.condition(f, "limit"),
+                body: self.effects(f, &["limit"]),
+            },
+            "every_neighbor_country" => E::EveryNeighborCountry {
+                limit: self.condition(f, "limit"),
+                body: self.effects(f, &["limit"]),
+            },
+            "every_neighbor_province" => E::EveryNeighborProvince {
+                limit: self.condition(f, "limit"),
+                body: self.effects(f, &["limit"]),
+            },
+            "every_subject_country" => E::EverySubjectCountry {
+                limit: self.condition(f, "limit"),
+                body: self.effects(f, &["limit"]),
+            },
+            "save_event_target_as" => E::SaveEventTargetAs(v?.into()),
+            "save_global_event_target_as" => E::SaveGlobalEventTargetAs(v?.into()),
+            "clear_global_event_target" => E::ClearGlobalEventTarget(v?.into()),
             "every_owned_province" => E::EveryOwnedProvince {
                 limit: self.condition(f, "limit"),
                 body: self.effects(f, &["limit"]),
@@ -163,7 +186,7 @@ impl Compiler<'_> {
             },
             _ if v.is_none() && scope(k).is_some() => E::Scope(scope(k)?, self.effects(f, &[])),
             _ => {
-                self.unknown(f);
+                self.unknown_in(f, UnknownContext::Effect);
                 E::Unsupported
             }
         })

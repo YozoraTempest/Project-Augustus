@@ -21,11 +21,13 @@ fn context(province: Option<u32>, tag: &str, from: Option<&str>) -> ScopeContext
 
 impl PendingEvent {
     pub fn context(&self) -> ScopeContext {
-        context(
+        let mut c = context(
             self.target_province,
             &self.target_country,
             self.from_country.as_deref(),
-        )
+        );
+        c.event_targets.clone_from(&self.event_targets);
+        c
     }
 }
 
@@ -147,7 +149,20 @@ impl Runner<'_> {
         })
     }
 
-    fn run(&mut self, c: &ScopeContext, body: &[EffectStmt], depth: u8) -> Result {
+    fn run_in_scope(
+        &mut self,
+        c: &mut ScopeContext,
+        target: ScopeTarget,
+        body: &[EffectStmt],
+        depth: u8,
+    ) -> Result {
+        let mut child = c.enter(target).ok_or(ScriptError::StepLimit)?;
+        self.run(&mut child, body, depth + 1)?;
+        c.event_targets = child.event_targets;
+        Ok(())
+    }
+
+    fn run(&mut self, c: &mut ScopeContext, body: &[EffectStmt], depth: u8) -> Result {
         use EffectStmt::*;
         if depth > MAX_SCOPE_DEPTH {
             return Err(ScriptError::StepLimit);
@@ -158,7 +173,7 @@ impl Runner<'_> {
                 Unsupported => {}
                 Scope(r, body) => {
                     if let Some(t) = c.resolve(self.world, r) {
-                        self.run(&c.enter(t).ok_or(ScriptError::StepLimit)?, body, depth + 1)?
+                        self.run_in_scope(c, t, body, depth)?
                     }
                 }
                 If {
@@ -185,24 +200,70 @@ impl Runner<'_> {
                         self.run(c, &items[i].1, depth + 1)?
                     }
                 }
-                EveryOwnedProvince { limit, body } | RandomOwnedProvince { limit, body } => {
-                    let Some(tag) = c.current.country() else {
-                        continue;
+                SaveEventTargetAs(name) => {
+                    c.event_targets.insert(name.clone(), c.current.clone());
+                }
+                SaveGlobalEventTargetAs(name) => {
+                    self.world
+                        .script_state
+                        .global_event_targets
+                        .insert(name.clone(), c.current.clone());
+                    self.world.change_log.mark(D::SCRIPT);
+                }
+                ClearGlobalEventTarget(name) => {
+                    self.world.script_state.global_event_targets.remove(name);
+                    self.world.change_log.mark(D::SCRIPT);
+                }
+                EveryOwnedProvince { limit, body }
+                | RandomOwnedProvince { limit, body }
+                | EveryCountry { limit, body }
+                | RandomCountry { limit, body }
+                | EveryNeighborCountry { limit, body }
+                | EveryNeighborProvince { limit, body }
+                | EverySubjectCountry { limit, body } => {
+                    let w = &*self.world;
+                    let candidates: Vec<_> = match stmt {
+                        EveryCountry { .. } | RandomCountry { .. } => active_countries(w).collect(),
+                        EveryNeighborProvince { .. } => {
+                            let Some(id) = c.current.province() else {
+                                continue;
+                            };
+                            neighbor_provinces(w, id)
+                                .map(ScopeTarget::Province)
+                                .collect()
+                        }
+                        _ => {
+                            let Some(tag) = c.current.country() else {
+                                continue;
+                            };
+                            match stmt {
+                                EveryNeighborCountry { .. } => neighbor_countries(w, tag).collect(),
+                                EverySubjectCountry { .. } => subject_countries(w, tag).collect(),
+                                _ => w
+                                    .owned_land_provinces(tag)
+                                    .map(ScopeTarget::Province)
+                                    .collect(),
+                            }
+                        }
                     };
-                    let mut targets: Vec<_> = self
-                        .world
-                        .owned_land_provinces(tag)
-                        .filter_map(|p| c.enter(ScopeTarget::Province(p)))
-                        .filter(|n| self.eval().eval_bool(n, limit))
-                        .collect();
-                    if matches!(stmt, RandomOwnedProvince { .. }) && !targets.is_empty() {
+                    // Evaluate all limits before any body can change ownership.
+                    let mut targets = Vec::new();
+                    for target in candidates {
+                        self.step()?;
+                        let n = c.enter(target).ok_or(ScriptError::StepLimit)?;
+                        if self.eval().eval_bool(&n, limit) {
+                            targets.push(n.current);
+                        }
+                    }
+                    if matches!(stmt, RandomOwnedProvince { .. } | RandomCountry { .. })
+                        && !targets.is_empty()
+                    {
                         let i = (self.roll() % targets.len() as u64) as usize;
                         targets.swap(0, i);
                         targets.truncate(1)
                     }
-                    for n in targets {
-                        self.step()?;
-                        self.run(&n, body, depth + 1)?
+                    for target in targets {
+                        self.run_in_scope(c, target, body, depth)?
                     }
                 }
                 ScheduleEvent {
@@ -252,6 +313,7 @@ impl Runner<'_> {
                         target_country: tag,
                         target_province: province,
                         from_country,
+                        event_targets: c.event_targets.clone(),
                     };
                     let pos = s.scheduled_events.partition_point(|e| e.fire_on <= fire_on);
                     s.scheduled_events.insert(pos, event);
@@ -270,7 +332,7 @@ impl Runner<'_> {
         if !self.eval().decision_status(t, d).1 {
             return Err(ScriptError::Unavailable);
         }
-        self.run(&ScopeContext::country(t), &d.effect, 0)?;
+        self.run(&mut ScopeContext::country(t), &d.effect, 0)?;
         self.world
             .script_state
             .enacted_decisions
@@ -291,6 +353,7 @@ impl Runner<'_> {
         tag: &str,
         province: Option<u32>,
         from: Option<&str>,
+        event_targets: std::collections::BTreeMap<String, ScopeTarget>,
         force: bool,
     ) -> Result {
         if self.world.country(tag).is_none()
@@ -299,7 +362,8 @@ impl Runner<'_> {
         {
             return Err(ScriptError::InvalidScope);
         }
-        let c = context(province, tag, from);
+        let mut c = context(province, tag, from);
+        c.event_targets = event_targets;
         if !force
             && (!self.eval().eval_bool(&c, &d.trigger)
                 || self.world.script_state.fired_unique_events.contains(&d.id))
@@ -323,33 +387,34 @@ impl Runner<'_> {
             instance_id,
             province,
         });
-        self.run(&c, &d.immediate, 0)?;
+        self.run(&mut c, &d.immediate, 0)?;
         let p = PendingEvent {
             instance_id,
             event_id: d.id.clone(),
             target_country: tag.into(),
             target_province: province,
             from_country: from.map(str::to_owned),
+            event_targets: c.event_targets.clone(),
             triggered_on: self.date,
             auto_resolve_on,
         };
         if d.options.is_empty() {
-            return self.run(&c, &d.after, 0);
+            return self.run(&mut c, &d.after, 0);
         }
         if d.hidden {
             if let Some(&i) = self.eval().legal_options(&p).first() {
                 return self.choose(&p, d, i);
             }
-            return self.run(&c, &d.after, 0);
+            return self.run(&mut c, &d.after, 0);
         }
         self.world.script_state.pending_events.push(p);
         Ok(())
     }
 
     fn choose(&mut self, p: &PendingEvent, d: &EventDef, index: usize) -> Result {
-        let c = p.context();
-        self.run(&c, &d.options[index].effect, 0)?;
-        self.run(&c, &d.after, 0)?;
+        let mut c = p.context();
+        self.run(&mut c, &d.options[index].effect, 0)?;
+        self.run(&mut c, &d.after, 0)?;
         self.world.change_log.country(D::SCRIPT, &p.target_country);
         self.emit(EventKind::EventOptionResolved {
             country: p.target_country.clone(),
@@ -380,7 +445,7 @@ impl Runner<'_> {
         } else if legal.is_empty() {
             self.world.script_state.pending_events.remove(pos);
             self.world.change_log.country(D::SCRIPT, t);
-            return self.run(&p.context(), &d.after, 0);
+            return self.run(&mut p.context(), &d.after, 0);
         } else if self.eval().is_ai(t) {
             let weights: Vec<_> = legal
                 .iter()
@@ -416,7 +481,7 @@ impl Runner<'_> {
         }
         let threshold = (PULSE_DAYS as u64 * LN2_MILLIONTHS / days).min(SCALE);
         if self.roll() % SCALE < threshold {
-            let _ = self.attempt(|r| r.fire(d, t, p, None, false));
+            let _ = self.attempt(|r| r.fire(d, t, p, None, Default::default(), false));
         }
     }
 
@@ -436,6 +501,7 @@ impl Runner<'_> {
                     &e.target_country,
                     e.target_province,
                     e.from_country.as_deref(),
+                    e.event_targets,
                     false,
                 )
             });
@@ -541,7 +607,7 @@ impl World {
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
         }
-        .attempt(|r| r.fire(def, tag, province, None, true))
+        .attempt(|r| r.fire(def, tag, province, None, Default::default(), true))
     }
 
     pub(crate) fn script_command(
@@ -588,7 +654,7 @@ impl World {
                     .custom_guis
                     .get(&widget_name)
                     .ok_or(ScriptError::UnknownWidget)?;
-                let (c, _, enabled) = r.eval().custom_gui_status(
+                let (mut c, _, enabled) = r.eval().custom_gui_status(
                     &country,
                     def,
                     scope_country.as_deref(),
@@ -597,7 +663,7 @@ impl World {
                 if !enabled {
                     return Err(ScriptError::Unavailable);
                 }
-                r.run(&c, &def.effect, 0)?;
+                r.run(&mut c, &def.effect, 0)?;
                 r.world.change_log.country(D::SCRIPT, &country);
                 r.emit(EventKind::CustomGuiTriggered {
                     country,

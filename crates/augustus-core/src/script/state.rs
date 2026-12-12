@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use super::ScopeTarget;
 use crate::{GameDate, combat::RandomStream};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,6 +22,8 @@ pub struct PendingEvent {
     pub target_province: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_country: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub event_targets: BTreeMap<String, ScopeTarget>,
     pub triggered_on: GameDate,
     /// 到期未响应则自动按首选项结算（默认 triggered_on + 120 天，对齐 EU4 4 个月规则）。
     pub auto_resolve_on: GameDate,
@@ -36,10 +39,14 @@ pub struct ScheduledEvent {
     pub target_province: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_country: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub event_targets: BTreeMap<String, ScopeTarget>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScriptState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub global_event_targets: BTreeMap<String, ScopeTarget>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub global_flags: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -79,6 +86,7 @@ impl ScriptState {
 impl Default for ScriptState {
     fn default() -> Self {
         Self {
+            global_event_targets: Default::default(),
             global_flags: Default::default(),
             country_flags: Default::default(),
             province_flags: Default::default(),
