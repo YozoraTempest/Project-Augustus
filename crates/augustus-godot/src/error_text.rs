@@ -564,6 +564,7 @@ fn command(world: &OpeningWorld, error: &CommandError) -> String {
 
     let code = error.error_code();
     match error {
+        CommandError::Script(error) => project(error.error_code(), &[]),
         CommandError::Construction(error) => construction(error),
         CommandError::Recruitment(error) => recruitment_in_world(world, error),
         CommandError::Naval(error) => naval_fallback(error),

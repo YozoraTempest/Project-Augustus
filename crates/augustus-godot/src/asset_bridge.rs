@@ -25,7 +25,8 @@ use augustus_eu4::assets::{
 use augustus_eu4::content::{AssetOrigin, ContentStack};
 use augustus_eu4::interface::{
     GfxCatalog, GuiDocument, InterfaceColors, InterfaceSource, LocalisationCatalog, MessageType,
-    RichSegment, SpriteSize, compile_eu4_rich_text, document_json,
+    RichSegment, SpriteSize, UiOverlayPatch, apply_overlay_patches, compile_eu4_rich_text,
+    document_json,
     fx::{FxLoadError, FxSource},
     lower_gui_document, window_json,
 };
@@ -646,9 +647,7 @@ impl AugustusAssetBridge {
                     &mut self.ui_sessions,
                     &view,
                     &relative,
-                    |doc, relative, layer| {
-                        ir_variant::document(&lower_gui_document(doc, relative, layer))
-                    },
+                    ir_variant::document,
                 )
             });
         match loaded {
@@ -1447,7 +1446,8 @@ pub(crate) struct UiSession<T = VarDictionary> {
     ir_documents: HashMap<PathBuf, T>,
     indices: HashMap<PathBuf, i64>,
     sprites: GfxCatalog,
-    localisation: LocalisationCatalog,
+    overlay_patches: Vec<UiOverlayPatch>,
+    localisation: std::sync::Arc<LocalisationCatalog>,
     colors: InterfaceColors,
     message_types: Vec<MessageType>,
 }
@@ -1479,7 +1479,7 @@ fn load_ir<T: Clone>(
     sessions: &mut Vec<UiSession<T>>,
     view: &ContentView,
     relative: &str,
-    encode: impl FnOnce(&GuiDocument, &str, &str) -> T,
+    encode: impl FnOnce(&augustus_eu4::interface::UiDocument) -> T,
 ) -> Result<(T, usize), String> {
     let relative = normalize_relative_path(relative)
         .ok_or_else(|| "界面路径必须是安全的相对路径".to_owned())?;
@@ -1488,7 +1488,9 @@ fn load_ir<T: Clone>(
         return Ok((document.clone(), session.sprites.errors.len()));
     }
     let (doc, layer) = gui_entry(session, &relative)?;
-    let document = encode(doc, &relative.to_string_lossy(), layer);
+    let mut ir = lower_gui_document(doc, &relative.to_string_lossy(), layer);
+    apply_overlay_patches(&mut ir, &session.overlay_patches);
+    let document = encode(&ir);
     session.ir_documents.insert(relative, document.clone());
     Ok((document, session.sprites.errors.len()))
 }
@@ -1697,9 +1699,16 @@ fn session_mut<'a, T>(
     let sprites = source
         .load_gfx_catalog()
         .map_err(|error| error.to_string())?;
-    let localisation = source
-        .load_localisation()
-        .map_err(|error| error.to_string())?;
+    let localisation = if let Some(catalog) = view.ui_text.get() {
+        catalog.clone()
+    } else {
+        let catalog = source
+            .load_localisation()
+            .map_err(|error| error.to_string())?;
+        view.ui_text
+            .get_or_init(|| std::sync::Arc::new(catalog))
+            .clone()
+    };
     let (mut colors, color_errors) = source.load_colors();
     if let Some(error) = color_errors.into_iter().next() {
         return Err(error);
@@ -1709,7 +1718,12 @@ fn session_mut<'a, T>(
     if let Some(error) = message_errors.into_iter().next() {
         return Err(error);
     }
+    let (overlay_patches, diagnostics) = source.overlay_patches();
+    for diagnostic in diagnostics {
+        godot_warn!("{}", diagnostic);
+    }
     sessions.push(UiSession {
+        overlay_patches,
         view: view.clone(),
         documents: HashMap::new(),
         ir_documents: HashMap::new(),

@@ -45,6 +45,14 @@ pub(crate) struct Tooltip {
     scope: Option<String>,
 }
 
+pub(crate) fn script(title: &str, conditions: &str, effects: &str) -> Tooltip {
+    Tooltip {
+        text: format!("§Y{title}§!\n{conditions}\n{effects}"),
+        delayed_text: String::new(),
+        scope: None,
+    }
+}
+
 struct Text<'a> {
     lines: Vec<String>,
     loc: Localise<'a>,

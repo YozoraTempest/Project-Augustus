@@ -220,12 +220,24 @@ func _ready() -> void:
 	move_child(_land_combat, peace_dialog.get_index())
 	_land_combat.setup(directory, backend, _blocks_message_popup)
 	_land_combat.active_closed.connect(_refresh_army_and_combat)
+	var events := preload("res://scenes/game/binders/eu4_event_window.gd").new()
+	var event_host := Control.new()
+	event_host.name = "EventHost"
+	event_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(event_host)
+	move_child(event_host, peace_dialog.get_index())
+	event_host.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	event_host.add_child(events)
+	events.province_requested.connect(map_view.pan_to_province)
+	events.setup(directory, event_host)
 	resized.connect(_layout_hud)
 	AppSettings.gui_scale_changed.connect(_layout_hud)
 	AppSettings.gui_scale_changed.connect(_layout_in_game_menu)
 	_topbar_binder.minimum_size_changed.connect(_layout_hud)
 	var fallback_bar := _topbar_binder.view.get_control("topbar_summary")
 	if fallback_bar != null:
+		if not _court.available:
+			_court.install_fallback_decisions(_topbar_binder.view.get_control("actions"))
 		fallback_bar.minimum_size_changed.connect(_layout_hud)
 	_layout_hud()
 	map_view.selection_changed.connect(_refresh_selection)

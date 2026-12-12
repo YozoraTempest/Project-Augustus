@@ -266,3 +266,15 @@ msgstr "Vertical sync"
 
 msgid "AUG_CURRENT_SCREEN"
 msgstr "Current screen"
+
+msgid "AUG_DECISIONS"
+msgstr "Decisions"
+
+msgid "AUG_SCRIPT_CLOSE"
+msgstr "Close"
+
+msgid "AUG_PERMANENT"
+msgstr "Permanent"
+
+msgid "AUG_EVENT_GOTO"
+msgstr "Go to province"

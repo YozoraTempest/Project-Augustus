@@ -13,11 +13,12 @@ const IdeasView := preload("res://scenes/game/binders/eu4_ideas_view.gd")
 const MilitaryView := preload("res://scenes/game/binders/eu4_military_view.gd")
 const TradeView := preload("res://scenes/game/binders/eu4_trade_view.gd")
 const PoliticsPage := preload("res://scenes/game/binders/eu4_country_politics_page.gd")
+const DecisionsView := preload("res://scenes/game/binders/eu4_decisions_view.gd")
 const SubjectsView := preload("res://scenes/game/binders/eu4_subjects_view.gd")
 const PAGE_TABS := {"trade": "tab_trade", "court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy",
 	"technology": "tab_technology", "military": "tab_military", "ideas": "tab_ideas",
 	"government": "tab_gov", "stability": "tab_stability", "religion": "tab_religion",
-	"subjects": "tab_subjects"}
+	"subjects": "tab_subjects", "decisions": "tab_decisions"}
 const POWERS := ["adm", "dip", "mil"]
 const TAB_TITLES := {
 	"tab_court": "CATEGORY_COURT", "tab_gov": "HEADER_GOVERNMENT",
@@ -145,6 +146,8 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	for page: String in ["government", "stability", "religion"]:
 		if _view.has_control(PAGE_TABS[page]):
 			_install_page(page, PoliticsPage.new(page), directory)
+	if _view.has_control("tab_decisions"):
+		_install_page("decisions", DecisionsView.new(), directory)
 	if _view.has_control("tab_subjects"):
 		_install_page("subjects", SubjectsView.new(), directory)
 	if staged:
@@ -185,6 +188,19 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	available = true
 	GameSession.world_committed.connect(func(change: Dictionary) -> void:
 		if change.reset or change.date_changed or GameSession.get_player_country() in change.countries: _queue_refresh())
+
+
+func install_fallback_decisions(actions: Control) -> void:
+	var page := DecisionsView.new()
+	add_child(page)
+	page.setup("", Vector2.ZERO)
+	page.close_requested.connect(hide)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	page.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_KEEP_SIZE)
+	var builder := UiBuilder.new()
+	builder.flow_layout = true
+	var button := builder.build_node(UiSpec.button("tab_decisions", {"text": tr("AUG_DECISIONS")}), actions) as Button
+	button.pressed.connect(func() -> void: visible = not visible)
 
 
 func _install_page(page: String, content: Control, directory: String) -> void:

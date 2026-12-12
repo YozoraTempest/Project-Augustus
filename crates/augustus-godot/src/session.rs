@@ -46,6 +46,7 @@ use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 mod land_combat;
 mod read_models;
 mod runtime;
+mod script_views;
 mod ui_version;
 use runtime::{Receipt, Runtime};
 
@@ -144,6 +145,8 @@ fn join_job<T>(slot: &mut Option<JoinHandle<T>>) {
 
 #[godot_api]
 impl AugustusSession {
+    #[constant]
+    const DIRTY_SCRIPT: i64 = DirtyDomains::SCRIPT.bits() as i64;
     #[constant]
     const DIRTY_TREASURY: i64 = DirtyDomains::TREASURY.bits() as i64;
     #[constant]
@@ -878,6 +881,30 @@ impl AugustusSession {
     }
 
     #[func]
+    fn get_country_decisions(&self, tag: GString) -> VarDictionary {
+        self.scripts()
+            .map(|s| s.decisions(&tag.to_string()))
+            .unwrap_or_default()
+    }
+
+    #[func]
+    fn get_pending_events(&self) -> Array<VarDictionary> {
+        self.scripts().map(|s| s.events()).unwrap_or_default()
+    }
+
+    #[func]
+    fn evaluate_custom_gui(
+        &self,
+        widget_names: PackedStringArray,
+        scope_country: GString,
+        scope_province: i64,
+    ) -> VarDictionary {
+        self.scripts()
+            .map(|s| s.widgets(widget_names, scope_country, scope_province))
+            .unwrap_or_default()
+    }
+
+    #[func]
     fn get_tooltip(&self, tooltip_id: GString, scope_args: VarDictionary) -> VarDictionary {
         let string_arg = |key: &str| {
             scope_args
@@ -909,6 +936,12 @@ impl AugustusSession {
             |simulation| simulation.clock().date(),
         );
         let tooltip_id = tooltip_id.to_string();
+        if matches!(tooltip_id.as_str(), "decision" | "event_option") {
+            return tooltip::document(
+                self.scripts()
+                    .and_then(|s| s.tooltip(&tooltip_id, country?, &scope_args)),
+            );
+        }
         if tooltip_id == "debug.province" {
             return tooltip::document(if self.debug_enabled {
                 opening
@@ -5173,6 +5206,20 @@ fn parse_player_command(
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "enact_decision" => Command::EnactDecision {
+            country,
+            decision_id: text("decision_id")?,
+        },
+        "resolve_event_option" => Command::ResolveEventOption {
+            country,
+            instance_id: integer("instance_id")?
+                .try_into()
+                .map_err(|_| InvalidArgument("instance_id"))?,
+            option_index: integer("option_index")?
+                .try_into()
+                .map_err(|_| InvalidArgument("option_index"))?,
+        },
+        "trigger_custom_gui" => script_views::widget_command(country, text("widget_name")?, get)?,
         "select_land_unit" => Command::SelectLandUnit {
             country,
             kind: match text("kind")?.as_str() {
@@ -5580,6 +5627,7 @@ pub(crate) struct ContentView {
     warnings: Vec<String>,
     pub(crate) directory: String,
     pub(crate) stack: Arc<ContentStack>,
+    pub(crate) ui_text: Arc<std::sync::OnceLock<Arc<augustus_eu4::interface::LocalisationCatalog>>>,
     pub(crate) id: i64,
 }
 
@@ -5635,6 +5683,7 @@ impl ContentView {
             requested_mods,
             active_mods,
             warnings,
+            ui_text: Default::default(),
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
