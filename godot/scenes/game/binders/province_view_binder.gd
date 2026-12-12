@@ -42,6 +42,7 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 	_original = ProvinceWindow.new()
 	if _original.open(directory, runtime, document):
 		_original.connect_controls(close_requested.emit)
+		runtime.register_dynamic_overlay(runtime.find_named("province_window"), "province_window", _province_scope)
 		var colonial := ColonialWindow.new()
 		if colonial.open(directory, self, close_requested.emit):
 			_colonial = colonial
@@ -176,6 +177,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+func _province_scope() -> Dictionary:
+	var owner_tag: String = _province.get("owner") if _province.get("owner") is String else ""
+	return {"country": GameSession.get_player_country() if owner_tag.is_empty() else owner_tag, "province": _province_id}
+
 func show_info(province: Dictionary, military_level: Variant = null, reset := false) -> void:
 	var id: int = province.get("id", 0)
 	# 离场时保留正在滑出的页；地图选择已经由调用者即时清掉。
@@ -187,8 +192,11 @@ func show_info(province: Dictionary, military_level: Variant = null, reset := fa
 		return
 	if _province_id != id and view.has_control("province_command_error"):
 		view.set_text("province_command_error", "")
+	var changed := _province_id != id
 	_province_id = id
 	_province = province
+	if changed:
+		runtime.refresh_dynamic_overlay("province_window")
 	if view.has_control("fallback_shipyard"):
 		view.set_visible("fallback_shipyard", province.get("port", false) and province.get("owner") == GameSession.get_player_country())
 	if _fallback_chronicle != null:

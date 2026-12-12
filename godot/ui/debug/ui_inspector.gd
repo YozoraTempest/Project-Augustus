@@ -20,6 +20,7 @@ static func ui_inspect(root: Node, panel_id: String, control_name: String = "") 
 	var runtime := view.runtime if view.runtime != null else panel.node as UiRuntime
 	var refresh := GameSession.ui_refresh.describe_view(panel.node, view.root)
 	if runtime != null:
+		result.dynamic_overlays = runtime.dynamic_overlays()
 		for entry: Dictionary in runtime.describe_refresh():
 			if not refresh.any(func(item: Dictionary) -> bool: return item.id == entry.id):
 				refresh.append(entry)

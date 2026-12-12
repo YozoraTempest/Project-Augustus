@@ -137,12 +137,12 @@ func set_text_any(names: Array[String], text: String, color: Color = Color.TRANS
 	set_text(_resolve_alias(names), text, color)
 
 func set_text_in_any(within: Control, names: Array[String], text: String) -> void:
-	_set_control_text(get_control_in_any(within, names), text, Color.TRANSPARENT)
+	set_control_text(get_control_in_any(within, names), text, Color.TRANSPARENT)
 
 func set_text(name: String, text: String, color: Color = Color.TRANSPARENT) -> void:
-	_set_control_text(_require(name), text, color)
+	set_control_text(_require(name), text, color)
 
-func _set_control_text(control: Control, text: String, color: Color) -> void:
+func set_control_text(control: Control, text: String, color := Color.TRANSPARENT) -> void:
 	if control == null:
 		return
 	var value := [text, color]
@@ -322,6 +322,9 @@ func set_sprite_frame(name: String, frame: int) -> void:
 	if not (control is TextureRect or control is Button) or not control.has_meta("eu4_sprite_sheet"):
 		diagnostics.skipped_binding(name)
 		return
+	set_control_frame(control, frame)
+
+func set_control_frame(control: Control, frame: int) -> void:
 	var sheet: Texture2D = control.get_meta("eu4_sprite_sheet")
 	var frames := maxi(int(control.get_meta("eu4_sprite_frames", 1)), 1)
 	var index := clampi(frame, 1, frames) - 1

@@ -164,10 +164,10 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 		keep.append_array([stat + "_icon", stat + "_value"])
 	for power: String in POWERS:
 		keep.append_array(["ruler_" + power + "_icon", "ruler_" + power + "_value"])
-	frame.children = frame.children.filter(func(item: Dictionary) -> bool: return item.name in keep)
+	frame.children = frame.children.filter(func(item: Dictionary) -> bool: return item.name in keep or UiBuilder.contains_scripted(item))
 	_background_sprite = str(Layout.child(frame, BACKGROUND).style.sprite)
 	for item: Dictionary in frame.children:
-		if item.kind == "text" and item.name not in ["window_title", "monarch_heir_label", "label_enemies", "label_rivals"]:
+		if item.kind == "text" and UiBuilder.scripted_widget(item).is_empty() and item.name not in ["window_title", "monarch_heir_label", "label_enemies", "label_rivals"]:
 			item.style.text = ""
 	var relation: Dictionary = doc.templates[RELATION_ROW].duplicate(true)
 	doc.roots = [frame]
@@ -255,6 +255,7 @@ func setup(directory: String, host_origin := Vector2.ZERO) -> void:
 	_layout_page()
 	_action_sheet.resized.connect(_update_page_size)
 	get_viewport().size_changed.connect(_layout_page)
+	runtime.register_dynamic_overlay(panel, FRAME, func() -> Dictionary: return {"country": tag})
 	_refresh_id = runtime.watch_refresh(self, _page_body, _matches_commit, _on_world_committed)
 
 
@@ -320,6 +321,7 @@ func present(country_tag: String) -> void:
 		if _action_sheet.visible:
 			return
 		tag = next
+		runtime.refresh_dynamic_overlay(FRAME)
 		_notice.hide()
 		_pending_refresh |= REFRESH_ALL
 	_subtab = 1 if tag == GameSession.get_player_country() else 0

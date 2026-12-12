@@ -59,6 +59,7 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 	view.bind_button("close_button", close_requested.emit)
 	view.set_tooltip("close_button", _loc("CLOSE"))
 	if _original:
+		_runtime.register_dynamic_overlay(_runtime.focus, root_name, func() -> Dictionary: return {"country": GameSession.get_player_country()})
 		_background.resized.connect(_fit_art)
 		_runtime.focus.item_rect_changed.connect(_fit_art)
 		get_viewport().size_changed.connect(_fit_art)
@@ -89,7 +90,7 @@ func _mount_original(directory: String, source: Dictionary, root_name: String, o
 	if _background_spec.is_empty():
 		return false
 	var keep: Array = FIELDS[_page] + ART[_page] + ["window_title", "close_button"]
-	window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep)
+	window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep or UiBuilder.contains_scripted(child))
 	_markers = UiBuilder.direct_markers(source.roots)
 	var mounted := source.duplicate()
 	mounted.roots = _markers.values() + [window]
