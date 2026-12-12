@@ -233,7 +233,7 @@ func _center_on_current_screen(window: Window, resolution: Vector2i) -> void:
 func normalize_mods(ids: PackedStringArray) -> PackedStringArray:
 	var result := PackedStringArray()
 	for raw in ids:
-		var id := raw.strip_edges().replace("\\", "/")
+		var id := raw.strip_edges().replace("\\", "/").to_lower()
 		if not id.is_empty() and not result.has(id):
 			result.append(id)
 	return result

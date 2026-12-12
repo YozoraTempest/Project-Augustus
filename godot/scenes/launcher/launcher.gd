@@ -3,11 +3,13 @@ extends Control
 
 const MAIN_MENU := "res://scenes/main_menu/main_menu.tscn"
 const LOAD_SCENE := preload("res://scenes/launcher/opening_load.tscn")
+const MODS_SCENE := preload("res://scenes/launcher/mod_manager_dialog.tscn")
 const DIRECTORY_SCENE := preload("res://scenes/launcher/eu4_directory_dialog.tscn")
 
 # 左侧目前只有欧陆风云 IV。以后可以在同一列加上原生奥古斯都对局，这里不实现。
 @onready var eu4_button: Button = %EuropaUniversalis
 @onready var play_button: Button = %Play
+@onready var mods_button: Button = %Mods
 @onready var settings_button: Button = %Settings
 @onready var directory_label: Label = %Directory
 @onready var status_label: Label = %Status
@@ -22,6 +24,7 @@ func _ready() -> void:
 		eu4_button.set_pressed_no_signal(true))
 	settings_button.icon = _gear_icon()
 	play_button.pressed.connect(_on_play)
+	mods_button.pressed.connect(_open_mod_manager)
 	settings_button.pressed.connect(_open_directory_settings)
 	_refresh_directory()
 	play_button.grab_focus()
@@ -45,16 +48,18 @@ func _begin_game(directory: String) -> void:
 	AppSettings.apply_game_window()
 	_loading = true
 	play_button.disabled = true
+	mods_button.disabled = true
 	settings_button.disabled = true
 	status_label.hide()
 	var loader := LOAD_SCENE.instantiate()
 	add_child(loader)
-	var error: String = await loader.run(path)
+	var error: String = await loader.run(path, AppSettings.enabled_mods)
 	if not is_inside_tree():
 		return
 	loader.queue_free()
 	_loading = false
 	play_button.disabled = false
+	mods_button.disabled = false
 	settings_button.disabled = false
 	if not error.is_empty():
 		AppSettings.apply_launcher_window()
@@ -72,7 +77,24 @@ func _open_directory_settings() -> void:
 	dialog.popup_centered()
 
 
+func _open_mod_manager() -> void:
+	if _loading:
+		return
+	if AppSettings.eu4_directory.strip_edges().is_empty():
+		_show_error(tr("AUG_MODS_DIRECTORY"))
+		return
+	var dialog := MODS_SCENE.instantiate()
+	add_child(dialog)
+	dialog.mods_changed.connect(_refresh_mods_button)
+	dialog.popup_centered()
+
+
+func _refresh_mods_button() -> void:
+	mods_button.text = tr("AUG_MODS_BUTTON").format({"count": AppSettings.enabled_mods.size()})
+
+
 func _refresh_directory() -> void:
+	_refresh_mods_button()
 	var path := AppSettings.eu4_directory.strip_edges()
 	directory_label.text = tr("AUG_DIRECTORY_UNSET") if path.is_empty() else path
 	directory_label.tooltip_text = directory_label.text

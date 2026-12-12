@@ -18,6 +18,66 @@ msgstr "Start date: 1444.11.11"
 msgid "PLAY"
 msgstr "PLAY"
 
+msgid "AUG_MODS_BUTTON"
+msgstr "Mods ({count})"
+
+msgid "AUG_MODS_TITLE"
+msgstr "Manage mods"
+
+msgid "AUG_MODS_DIRECTORY"
+msgstr "Select your Europa Universalis IV installation in Options before managing mods."
+
+msgid "AUG_MODS_COUNT"
+msgstr "{count} of {total} enabled"
+
+msgid "AUG_MODS_IMPORT"
+msgstr "Import Paradox Playset"
+
+msgid "AUG_MODS_REFRESH"
+msgstr "Refresh"
+
+msgid "AUG_MODS_ORDER_HINT"
+msgstr "Mods lower in the list take priority. Mods automatically load after their declared dependencies."
+
+msgid "AUG_MODS_EMPTY"
+msgstr "No mods found. Install a mod, then select Refresh."
+
+msgid "AUG_MODS_DIR"
+msgstr "Dir"
+
+msgid "AUG_MODS_ZIP"
+msgstr "ZIP"
+
+msgid "AUG_MODS_MISSING"
+msgstr "Missing"
+
+msgid "AUG_MODS_DEPENDENCIES"
+msgstr "Dependencies: {names}"
+
+msgid "AUG_MODS_UP"
+msgstr "▲"
+
+msgid "AUG_MODS_DOWN"
+msgstr "▼"
+
+msgid "AUG_MODS_MOVE_UP"
+msgstr "Move up"
+
+msgid "AUG_MODS_MOVE_DOWN"
+msgstr "Move down"
+
+msgid "AUG_MODS_IMPORT_FAILED"
+msgstr "Could not read a Paradox playset. Your selection is unchanged."
+
+msgid "AUG_MODS_IMPORTED"
+msgstr "Imported {count} mods from {source}. Missing: {missing}. Save to apply this selection."
+
+msgid "AUG_MODS_SQLITE"
+msgstr "launcher-v2.sqlite"
+
+msgid "AUG_MODS_DLC_LOAD"
+msgstr "dlc_load.json"
+
 msgid "AUG_DIRECTORY_UNSET"
 msgstr "No installation directory selected"
 
