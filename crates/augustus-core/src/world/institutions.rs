@@ -178,6 +178,7 @@ impl World {
                 }
                 let p = &self.provinces[&id];
                 let tag = p.owner.as_deref().unwrap();
+                // ROOT owns the destination. Entering an origin then makes this province PREV.
                 let scope = ScopeContext::country(tag)
                     .enter(ScopeTarget::Province(id))
                     .unwrap();
@@ -201,8 +202,9 @@ impl World {
                     .province_modifier_breakdown(id, ModifierKey::LocalInstitutionSpread)
                     .unwrap()
                     .permille_total;
+                // Script factors are annual. Apply both permille multipliers before rounding.
                 let delta =
-                    rate * i128::from(global) * i128::from((1000 + local).max(0)) / 1_000_000;
+                    rate * i128::from(global) * i128::from((1000 + local).max(0)) / 12_000_000;
                 if delta > 0 {
                     changes.push((id, &def.id, delta.min(FULL_PROGRESS.into()) as i64));
                 }

@@ -147,6 +147,7 @@ pub enum TriggerExpr {
     Region(GeographicTarget),
     Superregion(GeographicTarget),
     Continent(GeographicTarget),
+    SameContinent(ScopeRef),
     Terrain(String),
     InCapitalArea,
     HasPort,

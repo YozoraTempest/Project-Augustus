@@ -49,6 +49,7 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8) -> bool {
         | Region(_)
         | Superregion(_)
         | Continent(_)
+        | SameContinent(_)
         | Terrain(_)
         | InCapitalArea
         | HasPort

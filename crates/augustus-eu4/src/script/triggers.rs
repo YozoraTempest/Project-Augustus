@@ -162,14 +162,16 @@ impl Compiler<'_> {
             "no" | "false" => Some(T::Not(Box::new(t))),
             _ => None,
         };
-        let geography = |key: &str| {
-            use augustus_core::script::{GeographicTarget, ScopeRef};
-            let reference = if key == "CAPITAL" {
-                Some(ScopeRef::Capital)
+        let geographic_scope = |key: &str| {
+            if key.eq_ignore_ascii_case("capital") {
+                Some(augustus_core::script::ScopeRef::Capital)
             } else {
                 scope(key)
-            };
-            reference.map_or_else(
+            }
+        };
+        let geography = |key: &str| {
+            use augustus_core::script::GeographicTarget;
+            geographic_scope(key).map_or_else(
                 || GeographicTarget::Name(key.into()),
                 GeographicTarget::Scope,
             )
@@ -229,7 +231,7 @@ impl Compiler<'_> {
             "any_friendly_coast_border_province" => {
                 T::AnyFriendlyCoastBorderProvince(Box::new(self.conditions(f, &[], false)))
             }
-            "same_continent" => T::Continent(geography(v?)),
+            "same_continent" => T::SameContinent(geographic_scope(v?)?),
             "potential"
                 if self
                     .path

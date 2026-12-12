@@ -125,6 +125,13 @@ impl ScopeTarget {
         }
     }
 
+    fn geographic_province(&self, w: &World) -> Option<u32> {
+        match self {
+            Self::Province(id) => Some(*id),
+            Self::Country(tag) => w.country(tag)?.capital,
+        }
+    }
+
     pub(crate) fn owner<'a>(&'a self, w: &'a World) -> Option<&'a str> {
         match self {
             Self::Country(t) => Some(t),
@@ -501,6 +508,17 @@ impl<'a> Evaluator<'a> {
                     == w.script_geography.get(&id?)?.area.as_ref()?
             }
             Terrain(name) => w.script_geography.get(&id?)?.terrain.as_ref()? == name,
+            SameContinent(reference) => {
+                let continent = |target: &ScopeTarget| {
+                    let province = target.geographic_province(w)?;
+                    w.script_geography
+                        .get(&province)?
+                        .continent
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                };
+                continent(&c.current)? == continent(&c.resolve(w, reference)?)?
+            }
             Area(target) | Region(target) | Superregion(target) | Continent(target) => {
                 let key = |id| {
                     let geo = w.script_geography.get(&id)?;
@@ -515,10 +533,7 @@ impl<'a> Evaluator<'a> {
                 match target {
                     GeographicTarget::Name(name) => here == name,
                     GeographicTarget::Scope(r) => {
-                        let other = match c.resolve(w, r)? {
-                            ScopeTarget::Province(p) => p,
-                            ScopeTarget::Country(t) => w.country(&t)?.capital?,
-                        };
+                        let other = c.resolve(w, r)?.geographic_province(w)?;
                         here == key(other)?
                     }
                 }
@@ -571,7 +586,7 @@ impl<'a> Evaluator<'a> {
                     })
             }
             ProvinceId(p) => id? == *p,
-            OwnedBy(r) => province()?.owner == Some(other(r)?),
+            OwnedBy(r) => province()?.owner.as_deref() == Some(c.resolve(w, r)?.owner(w)?),
             ControlledBy(r) => province()?.controller == Some(other(r)?),
             IsCore(r) => province()?.cores.contains(&other(r)?),
             IsClaim(r) => w.diplomacy().has_claim(&other(r)?, id?),

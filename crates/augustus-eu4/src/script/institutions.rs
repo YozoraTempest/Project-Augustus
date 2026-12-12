@@ -58,11 +58,7 @@ fn definition(c: &mut Compiler<'_>, f: &Field) -> Option<InstitutionDef> {
             f.fields.iter().filter_map(first_year).min()
         }
     }
-    let historical_start_year = match (f.key.as_str(), declared) {
-        ("industrialization", Some(1750)) => first_year(history).unwrap_or(1750),
-        (_, Some(year)) => year,
-        (_, None) => first_year(history)?,
-    };
+    let historical_start_year = declared.or_else(|| first_year(history))?;
     let bonus = f
         .get("bonus")
         .into_iter()
