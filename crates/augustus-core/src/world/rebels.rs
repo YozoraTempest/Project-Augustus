@@ -255,7 +255,7 @@ impl World {
             } else if self.rebels.rng.next_bounded(10000)
                 < (f.total_unrest_milli * self.rebel_rules.chance_per_point_bp / 1000).min(10000)
             {
-                f.progress += 10000;
+                f.progress = (f.progress + 10000).min(100000);
                 if f.progress >= 100000 {
                     self.rise(id, 1000, date);
                 }

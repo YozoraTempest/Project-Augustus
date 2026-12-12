@@ -312,7 +312,9 @@ impl World {
         enforce.sort_unstable();
         enforce.dedup();
         for id in enforce {
-            self.enforce(id, date);
+            if self.rebels.factions.contains_key(&id) {
+                self.enforce(id, date);
+            }
         }
         for tag in broken {
             let c = self.countries.get_mut(&tag).unwrap();

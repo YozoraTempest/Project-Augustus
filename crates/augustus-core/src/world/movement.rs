@@ -664,7 +664,6 @@ impl World {
             return false;
         };
         country == crate::REBEL_TAG
-            || self.provinces[&province].controller.as_deref() == Some(crate::REBEL_TAG)
             || owner == country
             || self.at_war(country, owner)
             || self.war_allies(country, owner)

@@ -4,6 +4,13 @@ use super::*;
 use crate::{Army, CountryMilitary, Leader, REGIMENT_STRENGTH, UnitKind};
 use pathfinding::prelude::dijkstra_all;
 
+impl RebelFaction {
+    fn hostile_to_state(&self, tag: &str) -> bool {
+        self.friend.as_deref() != Some(tag)
+            && (self.target_tag.as_deref() != Some(tag) || self.owner_country == tag)
+    }
+}
+
 impl World {
     pub(super) fn rebel_army(&self, id: u32) -> Option<&RebelFaction> {
         self.rebels
@@ -14,13 +21,8 @@ impl World {
         let Some(a) = self.armies().get(&id) else {
             return false;
         };
-        self.rebel_army(id).map_or_else(
-            || self.at_war(&a.country, tag),
-            |f| {
-                f.friend.as_deref() != Some(tag)
-                    && (f.target_tag.as_deref() != Some(tag) || f.owner_country == tag)
-            },
-        )
+        self.rebel_army(id)
+            .map_or_else(|| self.at_war(&a.country, tag), |f| f.hostile_to_state(tag))
     }
     pub fn armies_hostile(&self, left: u32, right: u32) -> bool {
         let Some((a, b)) = self.armies().get(&left).zip(self.armies().get(&right)) else {
@@ -51,9 +53,14 @@ impl World {
             return false;
         };
         if controller == REBEL_TAG {
+            let occupier = self.rebels.province_occupiers.get(&p);
             return self.armies().get(&id).is_some_and(|a| {
-                a.country != REBEL_TAG
-                    || self.rebels.army_factions.get(&id) != self.rebels.province_occupiers.get(&p)
+                if a.country == REBEL_TAG {
+                    return self.rebels.army_factions.get(&id) != occupier;
+                }
+                occupier
+                    .and_then(|f| self.rebels.factions.get(f))
+                    .is_none_or(|f| f.hostile_to_state(&a.country))
             });
         }
         self.hostile_to_state(id, controller)
