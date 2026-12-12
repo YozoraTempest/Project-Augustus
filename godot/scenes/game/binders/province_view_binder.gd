@@ -41,7 +41,7 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 	add_child(runtime)
 	_original = ProvinceWindow.new()
 	if _original.open(directory, runtime, document):
-		_original.connect_controls(close_requested.emit)
+		_original.connect_controls(close_requested.emit, _province_action)
 		runtime.register_dynamic_overlay(runtime.find_named("province_window"), "province_window", _province_scope)
 		var colonial := ColonialWindow.new()
 		if colonial.open(directory, self, close_requested.emit):
@@ -106,8 +106,10 @@ func uses_eu4_window() -> bool:
 func _fit_original() -> void:
 	runtime.set_layout_resolution(get_viewport_rect().size)
 	var panels: Array[Control] = []
-	for name in _original.background_names() + PackedStringArray(["states_view_bg", "provinceview_building_bg", "great_projects_window_bg"]):
+	for name in _original.background_names() + PackedStringArray(["states_view_bg", "great_projects_window_bg"]):
 		panels.append(runtime.view.get_control(name))
+	panels.append(runtime.view.get_control_in(runtime.view.get_control("general_buildings_window"), "provinceview_building_bg"))
+	if _original.institutions != null: panels.append(_original.institutions.background)
 	_original._buildings.fit_resolution(get_viewport_rect().size.y)
 	panels.append(_original._buildings.picker_background())
 	panels.append(_original.chronicle.background())

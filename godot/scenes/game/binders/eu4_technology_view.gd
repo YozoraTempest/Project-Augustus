@@ -2,12 +2,16 @@
 extends Control
 
 signal close_requested
+signal origin_requested(id: int)
+
+const Institutions := preload("res://scenes/game/binders/eu4_country_institutions.gd")
+const DOMAINS := AugustusSession.DIRTY_INSTITUTIONS | AugustusSession.DIRTY_TREASURY | AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MAP_CONTROL
 
 const SOURCE := "interface/countrytechnologyview.gui"
 const ROOT := "countrytechnologyview"
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const BRANCHES := ["adm", "dip", "mil"]
-const ROW_SLOTS := ["tech", "current_techlevel_bg", "current_tech_level", "tech_research",
+const ROW_SLOTS := ["required_institutions_box", "tech", "current_techlevel_bg", "current_tech_level", "tech_research",
 	"tech_icon", "diplo_tech_icon", "tech_research_name", "time_icon", "time_value",
 	"tech_allowed_idea_groups", "tech_allowed_idea_groups_value"]
 
@@ -15,6 +19,7 @@ var view: UiView
 var _runtime: UiRuntime
 var _original := false
 var _epoch := -1
+var _institutions: Institutions
 var _quotes: Dictionary = {}
 var _pending: Dictionary = {}
 var _receipts: Dictionary = {}
@@ -33,10 +38,16 @@ func setup(directory: String, shell_origin: Vector2, source: Dictionary = {}) ->
 		_open_fallback()
 	view = _runtime.view
 	view.bind_button("close_button", close_requested.emit)
+	if _original and view.has_control("institutions_window"):
+		_institutions = Institutions.new(view, origin_requested.emit)
 	for branch: String in BRANCHES:
 		var row := view.get_control(branch)
 		if _original:
-			row.custom_minimum_size.y = row.size.y
+			row = view.instance_template(ROOT + "_table_" + branch + "_tech", view.get_control("tables"))
+			view.alias_control(branch, [ROOT + "_table_" + branch + "_tech"])
+			for child: Control in row.get_children():
+				if child.get_meta("eu4_name", "") not in ROW_SLOTS:
+					child.hide()
 		var research := view.get_control_in(row, "tech_research") as BaseButton
 		if research != null:
 			research.pressed.connect(_purchase.bind(branch))
@@ -45,7 +56,7 @@ func setup(directory: String, shell_origin: Vector2, source: Dictionary = {}) ->
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+	return change.get("date_changed", false) or (int(change.get("domains", 0)) & DOMAINS) != 0
 
 
 func _refresh(change: Dictionary) -> void:
@@ -55,6 +66,8 @@ func _refresh(change: Dictionary) -> void:
 		_receipts.clear()
 		_epoch = epoch
 	_present(GameSession.session.get_technology_panel())
+	if _institutions != null:
+		_institutions.present(GameSession.session.get_country_institutions())
 
 
 func motion_definition() -> Control:
@@ -64,30 +77,20 @@ func motion_definition() -> Control:
 func _open_original(document: Dictionary, shell_origin: Vector2) -> bool:
 	if document.is_empty():
 		return false
-	var window: Dictionary = document.templates.get(ROOT, {}).duplicate(true)
+	var window: Dictionary = document.templates.get(ROOT, {})
 	if window.is_empty():
 		return false
-	window.children = window.children.filter(func(spec: Dictionary) -> bool:
-		return spec.name in ["countrytechnologyview_bg", "window_title", "close_button", "tables"])
-	var tables: Dictionary = {}
-	for item: Dictionary in window.children:
-		if item.name == "tables":
-			tables = item
-			break
-	if tables.is_empty():
-		return false
 	for branch: String in BRANCHES:
-		var row: Dictionary = document.templates.get(ROOT + "_table_" + branch + "_tech", {}).duplicate(true)
-		if row.is_empty():
+		if not document.templates.has(ROOT + "_table_" + branch + "_tech"):
 			return false
-		row.name = branch
-		row.children = row.children.filter(func(spec: Dictionary) -> bool: return spec.name in ROW_SLOTS)
-		tables.children.append(row)
 	var mounted := document.duplicate()
 	mounted.roots = [window]
-	mounted.templates = {}
 	mounted.coordinate_space = "baseline_1080"
+	_runtime.responsive = true
 	_runtime.open_spec(mounted, GameSession.ui_font_cache)
+	for slot in ["innovativeness_icon", "innovativeness_text"]:
+		if _runtime.view.has_control(slot):
+			_runtime.view.set_visible(slot, false)
 	_runtime.source_file = SOURCE
 	_runtime.show_window(ROOT)
 	var background := _runtime.view.get_control("countrytechnologyview_bg") as TextureRect
@@ -119,6 +122,8 @@ func _present(data: Variant) -> void:
 	for branch: String in BRANCHES:
 		var row := view.get_control(branch)
 		var quote: Dictionary = _quotes.get(branch, {})
+		if _institutions != null:
+			_institutions.required(row, quote.get("required_institutions", []))
 		var current: Variant = quote.get("current_level")
 		view.set_text_in_any(row, ["current_tech_level"], "-" if current == null else str(current))
 		var slots: Variant = quote.get("idea_slots")

@@ -164,6 +164,8 @@ impl AugustusSession {
     #[constant]
     const DIRTY_DIPLOMACY: i64 = DirtyDomains::DIPLOMACY.bits() as i64;
     #[constant]
+    const DIRTY_INSTITUTIONS: i64 = DirtyDomains::INSTITUTIONS.bits() as i64;
+    #[constant]
     const DIRTY_MODIFIERS: i64 = DirtyDomains::MODIFIERS.bits() as i64;
     #[constant]
     const DIRTY_MAP_CONTROL: i64 = DirtyDomains::MAP_CONTROL.bits() as i64;
@@ -1601,6 +1603,26 @@ impl AugustusSession {
             return Array::new();
         };
         crate::rebels::panel(opening, player, self.world_date(opening))
+    }
+
+    #[func]
+    fn get_country_institutions(&self) -> VarDictionary {
+        let (Some(opening), Some(tag)) = (&self.world, self.player_country.as_deref()) else {
+            return VarDictionary::new();
+        };
+        crate::institutions::country(opening, tag, self.world_date(opening))
+    }
+
+    #[func]
+    fn get_province_institutions(&self, province_id: i64) -> VarDictionary {
+        let (Some(opening), Some(tag), Ok(id)) = (
+            &self.world,
+            self.player_country.as_deref(),
+            u32::try_from(province_id),
+        ) else {
+            return VarDictionary::new();
+        };
+        crate::institutions::province(opening, tag, id, self.world_date(opening))
     }
 
     #[func]
@@ -5253,6 +5275,20 @@ fn parse_player_command(
             group: text("group")?,
             idea: text("idea")?,
             quoted_cost: id("quoted_cost")?,
+        },
+        "embrace_institution" => Command::EmbraceInstitution {
+            country,
+            institution: text("institution")?,
+        },
+        "develop_province" => Command::DevelopProvince {
+            country,
+            province: province()?,
+            kind: match text("kind")?.as_str() {
+                "tax" => augustus_core::DevelopmentKind::Tax,
+                "production" => augustus_core::DevelopmentKind::Production,
+                "manpower" => augustus_core::DevelopmentKind::Manpower,
+                _ => return Err(InvalidArgument("kind")),
+            },
         },
         "advance_technology" => Command::AdvanceTechnology {
             country,

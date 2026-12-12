@@ -2,6 +2,7 @@
 extends Control
 
 signal close_requested
+signal origin_requested(id: int)
 signal diplomacy_visibility_changed(shown: bool)
 
 const COURT := "interface/countrycourtview.gui"
@@ -137,7 +138,9 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	if _view.has_control("tab_trade"):
 		_install_page("trade", TradeView.new(), directory)
 	if _view.has_control("tab_technology"):
-		_install_page("technology", TechnologyView.new(), directory)
+		var technology := TechnologyView.new()
+		technology.origin_requested.connect(origin_requested.emit)
+		_install_page("technology", technology, directory)
 	if staged:
 		await get_tree().process_frame
 	if _view.has_control("tab_ideas"):

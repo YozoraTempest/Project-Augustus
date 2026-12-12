@@ -14,6 +14,7 @@ mod exploration_fog;
 mod fx;
 mod info;
 mod ink_fit;
+mod institutions;
 mod manpower;
 mod map_renderer;
 mod military;
