@@ -10,7 +10,7 @@ use super::*;
 
 /// 一种批次在调用线程上维护的本机校准；数据不进入存档、回放或规则计算。
 #[derive(Default)]
-pub(crate) struct Calibration(BTreeMap<(usize, u32, u32), Trial>);
+pub struct Calibration(BTreeMap<(usize, u32, u32), Trial>);
 
 #[derive(Default)]
 struct Trial {
@@ -79,7 +79,7 @@ impl Trial {
 
 /// 对已经证明可独立计算的昂贵批次标定分包；结果始终按 `items` 的槽位返回。
 /// 只有固定块预计不均且实测拖尾时才试跑，每轮最多发布每可用槽 3 个连续块。
-pub(crate) fn calibrated_per_owner<T: Sync, U: Send>(
+pub fn calibrated_per_owner<T: Sync, U: Send>(
     calibration: &mut Calibration,
     items: &[T],
     parallel_at: usize,

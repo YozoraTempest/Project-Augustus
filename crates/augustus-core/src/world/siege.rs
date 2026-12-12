@@ -34,6 +34,7 @@
 //! 围城只改变控制者。状态上限是 `SIEGE_MEMORY + trunc(等级 * SIEGE_MEMORY_SCALED)`，向零截断。
 
 use crate::DirtyDomains as D;
+use crate::combat::CombatDice;
 use std::collections::BTreeMap;
 
 use crate::{

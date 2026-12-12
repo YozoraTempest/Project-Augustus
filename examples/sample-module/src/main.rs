@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use augustus_engine::rng::RandomStream;
 use augustus_sample_module::{
     Result, content, module_descriptor, save,
     state::{SampleDirty, World},
@@ -20,7 +21,12 @@ fn main() -> Result<()> {
 
     let mut resumed = continuous.clone();
     continuous.advance(365)?;
-    resumed.advance(180)?;
+    // Vary the first reload reproducibly without changing simulation rules.
+    let mut rng = RandomStream::seeded(42);
+    let checkpoint = 1 + rng.next_bounded(179) as u32;
+    resumed.advance(checkpoint)?;
+    let mut resumed = save::round_trip(&dir.path().join("early.json"), resumed)?;
+    resumed.advance(180 - checkpoint)?;
     let mut resumed = save::round_trip(&dir.path().join("year.json"), resumed)?;
     resumed.advance(185)?;
 
@@ -44,7 +50,7 @@ fn main() -> Result<()> {
     let expected = save::encode(continuous)?;
     assert!(expected == save::encode(resumed)?, "resumed save differs");
     println!(
-        "Day 180 reload: clean final JSON byte-identical ({} bytes)",
+        "Days {checkpoint} and 180 reload: clean final JSON byte-identical ({} bytes)",
         expected.len()
     );
     save::verify_migration(&expected)?;

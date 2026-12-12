@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::Money;
+use augustus_engine::modifier;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -63,65 +64,33 @@ pub enum ModifierSource {
     WarStatus,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModifierValue {
-    /// Add directly to the base quantity.
-    Flat(Money),
-    /// Add to the multiplier in thousandths: 400 denotes +40%.
-    Permille(i64),
-}
+pub type ModifierValue = modifier::ModifierValue<Money>;
+pub type ModifierEntry = modifier::ModifierEntry<ModifierScope, ModifierSource, Money>;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub struct ModifierEntry {
-    pub scope: ModifierScope,
-    pub source: ModifierSource,
-    pub value: ModifierValue,
-}
-
-/// Collects the contributions that apply to a single key and query target.
 #[derive(Debug, Clone)]
-pub struct ModifierAccumulator {
-    key: ModifierKey,
-    entries: Vec<ModifierEntry>,
-}
+pub struct ModifierAccumulator(
+    modifier::ModifierAccumulator<ModifierKey, ModifierScope, ModifierSource, Money>,
+);
 
 impl ModifierAccumulator {
     pub fn new(key: ModifierKey) -> Self {
-        Self {
-            key,
-            entries: Vec::new(),
-        }
+        Self(modifier::ModifierAccumulator::new(key))
     }
 
     pub fn push(&mut self, entry: ModifierEntry) {
-        self.entries.push(entry);
+        self.0.push(entry);
     }
 
     pub fn finish(self) -> ModifierBreakdown {
-        let Self { key, mut entries } = self;
-        // Sort by layer, then source and value, independently of collection order.
-        entries.sort();
-        let mut flat_total = Money::ZERO;
-        let mut permille_total = 0_i128;
-        for entry in &entries {
-            match entry.value {
-                ModifierValue::Flat(value) => flat_total += value,
-                ModifierValue::Permille(value) => {
-                    permille_total += i128::from(value);
-                    // Legacy monument data uses source-ordered i32 saturation.
-                    if key == ModifierKey::GarrisonSizeModifier {
-                        permille_total =
-                            permille_total.clamp(i128::from(i32::MIN), i128::from(i32::MAX));
-                    }
-                }
-            }
-        }
+        // Legacy monument data uses source-ordered i32 saturation.
+        let bounds = (*self.0.key() == ModifierKey::GarrisonSizeModifier)
+            .then_some((i32::MIN.into(), i32::MAX.into()));
+        let result = self.0.finish_with_permille_clamp(bounds);
         ModifierBreakdown {
-            key: Some(key),
-            flat_total,
-            permille_total: permille_total.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64,
-            entries,
+            key: result.key,
+            flat_total: result.flat_total,
+            permille_total: result.permille_total,
+            entries: result.entries,
         }
     }
 }
