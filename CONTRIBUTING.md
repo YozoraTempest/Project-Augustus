@@ -76,7 +76,7 @@ CI 通过仅代表构建、静态检查（架构、格式、Clippy）及 Godot �
 完整 10 条架构铁律与 10 类自动化门禁见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#4-不可突破的架构铁律与自动化门禁索引)。其中以下红线由 [`scripts/check_architecture.py`](scripts/check_architecture.py) 在 CI 中自动拦截：
 
 - **`augustus-core` 零 UI / EU4 / Godot 污染**：禁止引入面向玩家的中文文案、UI 成员（`tooltip`/`bbcode`/`sprite`/`texture_path`）、EU4 图标/结构字段（`country.rs` 中的 `DiplomaticTie`、`government_reforms`、`icon: String`）或历史兼容位（`save.rs` 中的 `uses_unified_military`）；错误统一使用结构化 `CommandError`。
-- **禁止 GDScript 直读 EU4 资产**：除注册在 `LOCAL_FILE_ACCESS`（`game_session.gd`、`eu4_install.gd`、`save_browser.gd`）与留待 M3-A 的 `FROZEN_MODEL_ACCESS`（`map_landmarks.gd`、`settlement_assets.gd`、`model_materials.gd`）外的精准白名单站点，严禁在 `godot/` 下使用 `FileAccess` 或 `ZIPReader` 读取本地文件或 EU4 资产。
+- **禁止 GDScript 直读 EU4 资产**。仅 `LOCAL_FILE_ACCESS` 登记的本地操作可使用 `FileAccess`。`godot/` 禁用 `ZIPReader`，`augustus-godot` 禁用 `ZipReader`，归档读取统一交给 `augustus-engine::vfs`。
 - **`augustus-eu4` 着色器纯净性**：`crates/augustus-eu4/src/` 严禁出现 `.gdshader`/`.gdshaderinc` 或 Godot 着色器语法（`shader_type`、`render_mode`、`uniform sampler2D` 等）；`.gdshader` 发射集中于 `crates/augustus-godot/src/fx/`。
 - **禁止恢复退役文件、符号或孤儿脚本**：严禁恢复 [`scripts/check_architecture.py`](scripts/check_architecture.py) `FORBIDDEN_PATHS`（含旧单轨前桥接与双轨上下文/绑定/反馈/大厅提示文件、`mock.rs`、`map_session.rs` 等 18 条路径）或 `RETIRED_SYMBOLS`（含已退役的双轨订阅/推送 API 与 `AugustusMap`、`gui_placeholders`）；严禁在 `godot/scenes/` 新增未被场景/脚本引用的孤儿玩法脚本。
 - **`country_select.gd` 行数红线**：`godot/scenes/country_select/country_select.gd` 不得超过 **450 行**。

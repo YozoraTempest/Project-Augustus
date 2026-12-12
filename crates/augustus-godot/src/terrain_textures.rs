@@ -119,8 +119,8 @@ pub fn selection_border_source(content: &ContentStack) -> Result<Option<String>,
 
 /// 从原版水面与水下地形入口取得颜色函数，缺失的入口保留内置材质。
 pub fn water_reflection(content: &ContentStack) -> Vec<(&'static str, String)> {
-    const WATER_FX: &str = "gfx/FX/pdxwater.shader";
-    let source = match FxSource::load(content, "gfx/FX/pdxwater.lua") {
+    const WATER_FX: &str = "gfx/FX/pdxwater.lua";
+    let source = match FxSource::load(content, WATER_FX) {
         Ok(source) => source,
         Err(FxLoadError::Missing(path)) if path == Path::new(WATER_FX) => return Vec::new(),
         Err(error) => {

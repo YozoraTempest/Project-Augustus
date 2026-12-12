@@ -89,7 +89,7 @@ flowchart TD
 | `crates/augustus-eu4` | `ContentStack`（含 `replace_paths`）、地图/历史/规则/书签/DLC 加载、`LocalisationCatalog`、DDS/BMFont 解码、引擎无关 UI IR（`ir.rs`）、`.gui`/`.gfx` 适配器、FX 源解析与参数规格（`interface/fx/`）、`RichSegment` 编译 | `augustus-core`, `jomini`, `csv`, `image` | Godot 类型、`mock.rs` 假 `"0"`、`ir.rs` 泄漏 EU4 类型或资源名、任何 `.gdshader`/Godot shader 语法 |
 | `crates/augustus-godot` | 类型转换、资源缓存、`ContentView` 会话共享、有界读模型投影、`fx/`（13 模块 `.gdshader` 发射）、`error_text.rs`（`command_errors_l_english.yml` / `tooltip_l_english.yml`）、`DebugIpcServer` | `augustus-core`, `augustus-eu4`, `godot` | 规则运算、存档版本迁移逻辑、重复的 DDS/文本解析 |
 | `apps/augustus-cli` | `map`/`ui`/`headless-sim` 离线验证、`augustus-lockstep` TCP 双端调试、`mcp` 13 工具（`headless` 与 `attached` 双模式） | `augustus-core`, `augustus-eu4` | 进程内嵌入 Godot 运行时 |
-| `godot/` | `UiRefreshController`、L5 声明式运行时（`godot/ui/runtime/`）、薄 Binder（`godot/scenes/game/binders/`）、调试壳（`godot/scenes/debug/`、`godot/ui/debug/`）、地图视图 | 3 个 GDExtension 桥接类 | 未注册 `FileAccess`/`ZIPReader` 直读、前端规则校验、Binder 深 `/` 路径或循环 `queue_free()`、手写 `1 << N`、裸连 `world_committed`、手写 `§` 解析、`JSON.parse_string`/`Expression`/`eval` |
+| `godot/` | `UiRefreshController`、L5 声明式运行时（`godot/ui/runtime/`）、薄 Binder（`godot/scenes/game/binders/`）、调试壳（`godot/scenes/debug/`、`godot/ui/debug/`）、地图视图 | 3 个 GDExtension 桥接类 | 未注册 `FileAccess`、任何 `ZIPReader` 直读、前端规则校验、Binder 深 `/` 路径或循环 `queue_free()`、手写 `1 << N`、裸连 `world_committed`、手写 `§` 解析、`JSON.parse_string`/`Expression`/`eval` |
 
 ### 2.3 未来 `crates/augustus-engine` 抽仓归属（M3-A 目标）
 
@@ -108,7 +108,7 @@ flowchart TD
 
 - **`replace_paths` 遮蔽生效**：`ContentStack::lookup()` 在 `read()`、`resolve()`、`resolve_first()` 与 `list_files()` 中均执行高优先级层 `blocked.extend(&layer.replace_paths)`，阻断低层穿透；并提供 `resolve_existing_texture()` 与 `ContentRoot::from_stack()`。
 - **会话共享视图**：`AugustusSession` 在预开局（`opening_content_view`）与正式会话持有共享不可变 `ContentView`（`Arc<ContentStack>`）；`AssetBridge::for_content` 与 `content_identity` 按内容视图代号建键缓存纹理、UI 文档与材质程序，消除单层/单根旁路。
-- **M3-A 遗留冻结项**：`godot/scenes/map/{map_landmarks,settlement_assets,model_materials}.gd` 的 DLC ZIP IO 由 `check_architecture.py` `FROZEN_MODEL_ACCESS` 暂时白名单冻结，待 M3-A 为 `ContentStack` 引入纯 Rust 线程安全 ZIP 层后连同 `SoldierAssets` 一并迁回 Rust。
+- **地图模型**开局时由 `Landmarks` 按挂载顺序解析地图地标并保留 `layer_id`。`AugustusAssetBridge` 异步读取模型与动画，Godot 工作线程在内存中解码，主线程提交网格。DDS 纹理由 Rust 按内容视图、来源层和虚拟路径缓存。
 
 ### 3.2 `World` 单一真相源、`Command` 与 `SaveCodec` v4（`crates/augustus-core`）
 
@@ -152,7 +152,7 @@ flowchart TD
 
 1. **单一真相源**：可变游戏状态只存于 `augustus-core::World` 与 `Simulation`，前端/桥接层/CLI 不维护第二份可写业务状态。
 2. **核心纯净性**：`crates/augustus-core/src/` 严禁 UI 成员名、非注释 CJK 文案或退化符号；错误统一使用结构化英文错误码。
-3. **单一内容与资产入口**：除白名单与 M3-A 冻结列表外，`godot/` 严禁 `FileAccess`/`ZIPReader` 直读本地或 EU4 文件，统一走 `ContentStack` + `AugustusAssetBridge`。
+3. **单一内容与资产入口**：除登记的本地 FileAccess 操作外，`godot/` 严禁 `FileAccess`/`ZIPReader` 直读本地或 EU4 文件，统一走 `ContentStack` + `AugustusAssetBridge`。
 4. **Shader 与 IR 边界纯净**：`crates/augustus-eu4/src/` 严禁出现 `.gdshader` 或 Godot 着色器语法；`ir.rs` 严禁泄漏 EU4 路径、扩展名或 `GuiDocument`/`EU4_*` 类型。
 5. **禁止 God Object 与重复加载**：三大桥接类职责保持分离；`ContentView` 与 `AssetBridge` 按内容视图去重缓存；`country_select.gd` ≤ **450 行**。
 6. **零空壳与零退役回流**：严禁铺设未接规则的空壳面板或孤儿玩法脚本，严禁恢复 `FORBIDDEN_PATHS` 与 `RETIRED_SYMBOLS`。
@@ -167,7 +167,7 @@ flowchart TD
 | --- | --- |
 | 1. `forbidden paths` | 拦截 `FORBIDDEN_PATHS` 中 18 条已退役路径（双轨上下文/绑定/反馈/大厅提示脚本、旧桥接与 `mock.rs`/`map_session.rs`/旧静态空壳目录等） |
 | 2. `orphan scripts` | 检查 `godot/scenes/**/*.gd`，拦截含 `panel`/`dialog`/`overview`/`binder`/`preview`/`play`/`new_game` 且未被 `.tscn`/`.gd`/`project.godot` 引用的孤儿脚本 |
-| 3. `FileAccess rules` | 扫描 `godot/**/*.gd`，拦截 `LOCAL_FILE_ACCESS` 与 `FROZEN_MODEL_ACCESS` 白名单外的一切 `FileAccess`/`ZIPReader` 及冻结 ZIP 句柄操作 |
+| 3. `FileAccess rules` | 拦截 GDScript 中未登记的 `FileAccess` 和全部 `ZIPReader`，禁止 `augustus-godot/src` 使用 `ZipReader` |
 | 4. `Binder rules 7/8` | 扫描 `godot/scenes/game/binders/**/*.gd`，拦截含 `/` 的 `get_node`/`$`（规则 7）与 `for` 循环内 `.free()`/`.queue_free()`（规则 8） |
 | 5. `UI runtime (rule 9) and IR purity` | 拦截 `godot/ui/runtime/` 与 `godot/scenes/` 手工 `§` 解析、运行时 `JSON.parse_string`/`Expression`/`eval`（规则 9），以及 `ir.rs` 中的 EU4 路径/扩展名/`GuiDocument`/`EU4_*` |
 | 6. `EU4 shader purity` | 扫描 `crates/augustus-eu4/src` 全部 `.rs`/着色器/文本/Lua 字面量，拦截 `.gdshader`/`.gdshaderinc`、`shader_type`、`render_mode`、`uniform sampler2D` 等 Godot 语法 |
