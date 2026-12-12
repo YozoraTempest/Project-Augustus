@@ -54,6 +54,9 @@ pub enum ModifierKey {
     IdeaCost,
     StabilityCostModifier,
     WarExhaustion,
+    YearlyPrestige,
+    PrestigeDecay,
+    YearlyLegitimacy,
     DiplomaticReputation,
     DiplomaticUpkeep,
     AeImpact,
@@ -63,6 +66,12 @@ pub enum ModifierKey {
     ToleranceHeathen,
 }
 impl ModifierKey {
+    pub(crate) fn is_political_rate(self) -> bool {
+        matches!(
+            self,
+            Self::YearlyPrestige | Self::PrestigeDecay | Self::YearlyLegitimacy
+        )
+    }
     pub fn lower_is_better(self) -> bool {
         use ModifierKey::*;
         matches!(
@@ -84,6 +93,7 @@ impl ModifierKey {
                 | IdeaCost
                 | StabilityCostModifier
                 | WarExhaustion
+                | PrestigeDecay
                 | AeImpact
         )
     }
@@ -101,6 +111,8 @@ pub enum ModifierScope {
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
     TimedModifier { id: String },
+    Prestige,
+    Legitimacy,
     BaseRule,
     Building { id: String },
     Stability { level: i8 },

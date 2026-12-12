@@ -234,6 +234,7 @@ pub(super) fn topbar(
     };
     let mut summary = crate::economy::country_politics_info(world, tag, date);
     summary.extend_dictionary(&crate::manpower::info(opening, tag), true);
+    crate::info::political_values(&mut summary, country);
     summary.set("tag", tag);
     summary.set("date", date.to_string().as_str());
     crate::info::money(&mut summary, "treasury", Some(country.finances.treasury()));

@@ -177,7 +177,8 @@ impl ScopeContext {
             Controller => {
                 ScopeTarget::Country(w.province(self.current.province()?)?.controller.clone()?)
             }
-            Capital => ScopeTarget::Province(w.country(self.current.country()?)?.capital?),
+            SeaZone => ScopeTarget::Province(w.port_sea(self.current.province()?)?),
+            Capital => ScopeTarget::Province(w.country(self.current.owner(w)?)?.capital?),
             Overlord => ScopeTarget::Country(
                 w.diplomacy()
                     .subject(self.current.country()?)?
@@ -213,9 +214,17 @@ pub(super) fn active_countries(w: &World) -> impl Iterator<Item = ScopeTarget> +
 }
 
 pub(super) fn neighbor_provinces(w: &World, id: u32) -> impl Iterator<Item = u32> + '_ {
+    let sea = w.province(id).is_some_and(|p| p.kind == ProvinceKind::Sea);
     w.land_neighbors(id)
+        .filter(|_| !sea)
         .into_iter()
         .flat_map(|ns| ns.keys().copied())
+        .chain(
+            sea.then(|| w.map_contacts(id))
+                .into_iter()
+                .flatten()
+                .copied(),
+        )
         .filter(|&p| w.is_active_land(p))
 }
 
@@ -367,16 +376,9 @@ impl<'a> Evaluator<'a> {
                 c.event_targets.contains_key(name) || s.global_event_targets.contains_key(name)
             }
             HasSavedGlobalEventTarget(name) => s.global_event_targets.contains_key(name),
-            Compare(m, op, b) => {
-                let a = self.metric(c, m)?;
-                match op {
-                    CompareOp::Eq => a == *b,
-                    CompareOp::Ne => a != *b,
-                    CompareOp::Gt => a > *b,
-                    CompareOp::Ge => a >= *b,
-                    CompareOp::Lt => a < *b,
-                    CompareOp::Le => a <= *b,
-                }
+            Compare(m, op, b) => op.matches(self.metric(c, m)?, *b),
+            CheckVariable(name, op, rhs) => {
+                op.matches(s.variable(&c.current, name), s.operand(&c.current, rhs))
             }
             Tag(t) => tag? == t,
             Exists(r) => c.resolve(w, r).is_some_and(|t| {
@@ -396,6 +398,49 @@ impl<'a> Evaluator<'a> {
                 .province_modifiers
                 .get(&id?)
                 .is_some_and(|v| v.iter().any(|m| m.id == *x)),
+            SubjectType(kind) => w.diplomacy().subject(tag?).is_some_and(|s| s.kind == *kind),
+            SubjectOf(r, kind) => {
+                let target = other(r)?;
+                w.diplomacy()
+                    .subject(tag?)
+                    .is_some_and(|s| s.overlord == target && kind.is_none_or(|k| s.kind == k))
+            }
+            OverlordOf(r) => {
+                let t = tag?;
+                w.diplomacy()
+                    .subject(&other(r)?)
+                    .is_some_and(|s| s.overlord == t)
+            }
+            HasPort => w.port_sea(id?).is_some(),
+            IsSea => province()?.kind == ProvinceKind::Sea,
+            InCapitalArea => {
+                let capital = w.country(province()?.owner.as_deref()?)?.capital?;
+                w.script_geography.get(&capital)?.area.as_ref()?
+                    == w.script_geography.get(&id?)?.area.as_ref()?
+            }
+            Terrain(name) => w.script_geography.get(&id?)?.terrain.as_ref()? == name,
+            Area(target) | Region(target) | Superregion(target) | Continent(target) => {
+                let key = |id| {
+                    let geo = w.script_geography.get(&id)?;
+                    match e {
+                        Area(_) => geo.area.as_deref(),
+                        Region(_) => geo.region.as_deref(),
+                        Superregion(_) => geo.superregion.as_deref(),
+                        _ => geo.continent.as_deref(),
+                    }
+                };
+                let here = key(id?)?;
+                match target {
+                    GeographicTarget::Name(name) => here == name,
+                    GeographicTarget::Scope(r) => {
+                        let other = match c.resolve(w, r)? {
+                            ScopeTarget::Province(p) => p,
+                            ScopeTarget::Country(t) => w.country(&t)?.capital?,
+                        };
+                        here == key(other)?
+                    }
+                }
+            }
             IsSubject => w.diplomacy().subject(tag?).is_some(),
             IsAtWar => w.wars_of(tag?).next().is_some(),
             WarWith(r) => w.at_war(tag?, &other(r)?),
@@ -502,7 +547,18 @@ impl<'a> Evaluator<'a> {
                 .map(|a| a.ships.len() as i64)
                 .sum(),
             Stability => a()?.stability.into(),
-            Prestige => a()?.prestige.into(),
+            NumOfAllies => w.diplomacy().allies_of(t?).count() as i64,
+            NumOfSubjects => subject_countries(w, t?).count() as i64,
+            WarScore => {
+                let tag = t?;
+                w.wars_of(tag)
+                    .filter_map(|war| w.war_score(tag, war.id()))
+                    .map(|s| s.total_milli)
+                    .max()
+                    .unwrap_or(0)
+            }
+            Prestige => a()?.prestige_milli.into(),
+            Legitimacy => a()?.legitimacy_milli.into(),
             WarExhaustion => a()?.war_exhaustion_milli.into(),
             AdmPower => a()?.monarch_power.adm.into(),
             DipPower => a()?.monarch_power.dip.into(),
@@ -553,5 +609,18 @@ impl<'a> Evaluator<'a> {
     pub fn eval_mtth_days(&self, c: &ScopeContext, m: &MtthSpec) -> u64 {
         let milli = self.scaled(c, m.base_days_milli, &m.modifiers);
         if milli == 0 { 0 } else { (milli / 1000).max(1) }
+    }
+}
+
+impl CompareOp {
+    fn matches(self, a: i64, b: i64) -> bool {
+        match self {
+            Self::Eq => a == b,
+            Self::Ne => a != b,
+            Self::Gt => a > b,
+            Self::Ge => a >= b,
+            Self::Lt => a < b,
+            Self::Le => a <= b,
+        }
     }
 }

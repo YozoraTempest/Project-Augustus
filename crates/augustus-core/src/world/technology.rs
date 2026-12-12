@@ -230,6 +230,35 @@ impl World {
                 actual: quote.cost,
             });
         }
+        let country = self.country_mut(tag).expect("quoted country");
+        country
+            .monarch_power
+            .spend(branch, quote.cost)
+            .map_err(|_| TechnologyError::InsufficientPower {
+                required: quote.cost,
+                available: quote.available,
+            })?;
+        self.apply_technology_level(tag, branch, level);
+        Ok(())
+    }
+
+    pub(super) fn grant_technology(
+        &mut self,
+        tag: &str,
+        branch: MonarchPowerKind,
+        count: u32,
+        date: GameDate,
+    ) {
+        // Each successful quote advances a level in the finite content table.
+        for _ in 0..count {
+            let Ok(quote) = self.quote_technology(tag, branch, date) else {
+                break;
+            };
+            self.apply_technology_level(tag, branch, quote.next_level);
+        }
+    }
+
+    fn apply_technology_level(&mut self, tag: &str, branch: MonarchPowerKind, level: u32) {
         let military = (branch == MonarchPowerKind::Mil)
             .then(|| self.military_at_technology(tag, level).cloned())
             .flatten();
@@ -250,13 +279,6 @@ impl World {
             next
         });
         let country = self.country_mut(tag).expect("quoted country");
-        country
-            .monarch_power
-            .spend(branch, quote.cost)
-            .map_err(|_| TechnologyError::InsufficientPower {
-                required: quote.cost,
-                available: quote.available,
-            })?;
         match branch {
             MonarchPowerKind::Adm => country.adm_tech = Some(level),
             MonarchPowerKind::Dip => country.dip_tech = Some(level),
@@ -265,7 +287,6 @@ impl World {
                 country.military = military;
             }
         }
-        Ok(())
     }
 
     pub(super) fn collect_technology_modifiers(

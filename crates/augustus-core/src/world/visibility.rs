@@ -202,6 +202,14 @@ fn project_fog(
 }
 
 impl World {
+    pub(crate) fn map_contacts(&self, id: u32) -> &[u32] {
+        self.visibility
+            .map
+            .neighbors
+            .get(&id)
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// Sets the physical province contacts and bookmark discoveries by country tag or technology group.
     /// Inactive map IDs are ignored when computing what the player can see.
     pub fn with_visibility_map(

@@ -19,6 +19,7 @@ pub enum ScopeRef {
     Owner,
     Controller,
     Capital,
+    SeaZone,
     Overlord,
     EventTarget(String),
     GlobalEventTarget(String),
@@ -37,7 +38,27 @@ pub enum CompareOp {
     Le,
 }
 
-/// Money, years, exhaustion, autonomy, opinion and unrest use thousandths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GeographicTarget {
+    Name(String),
+    Scope(ScopeRef),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VariableOperand {
+    Literal(i64),
+    Named(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VariableOp {
+    Set,
+    Change,
+    Multiply,
+    Divide,
+}
+
+/// Money, years, prestige, legitimacy, war score, exhaustion, autonomy, opinion and unrest use thousandths.
 /// Ratios use permille, manpower uses men, months start at zero. Other values are whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +68,9 @@ pub enum Metric {
     Treasury,
     YearsOfIncome,
     MonthlyIncome,
+    NumOfAllies,
+    NumOfSubjects,
+    WarScore,
     NumOfLoans,
     Manpower,
     ManpowerPercentage,
@@ -54,6 +78,7 @@ pub enum Metric {
     NavySize,
     Stability,
     Prestige,
+    Legitimacy,
     WarExhaustion,
     AdmPower,
     DipPower,
@@ -97,6 +122,7 @@ pub enum TriggerExpr {
     AnySubjectCountry(Box<Self>),
     HasSavedEventTarget(String),
     HasSavedGlobalEventTarget(String),
+    CheckVariable(String, CompareOp, VariableOperand),
     Compare(Metric, CompareOp, i64),
     Tag(String),
     Exists(ScopeRef),
@@ -107,6 +133,17 @@ pub enum TriggerExpr {
     HasCountryModifier(String),
     HasProvinceModifier(String),
     IsSubject,
+    SubjectType(crate::SubjectKind),
+    SubjectOf(ScopeRef, Option<crate::SubjectKind>),
+    OverlordOf(ScopeRef),
+    Area(GeographicTarget),
+    Region(GeographicTarget),
+    Superregion(GeographicTarget),
+    Continent(GeographicTarget),
+    Terrain(String),
+    InCapitalArea,
+    HasPort,
+    IsSea,
     IsAtWar,
     WarWith(ScopeRef),
     HasDlc(String),
@@ -231,10 +268,18 @@ pub enum EffectStmt {
     AddDipPower(i32),
     AddMilPower(i32),
     AddStability(i32),
+    Variable(String, VariableOp, VariableOperand),
     AddPrestige(i32),
+    AddLegitimacy(i32),
     AddWarExhaustion(i32),
     AddManpower(i64),
     AddYearlyManpower(i32),
+    Alliance(ScopeRef, bool),
+    CreateVassal(ScopeRef),
+    AddTruce(ScopeRef),
+    AddTechnology(crate::MonarchPowerKind, u32),
+    AddSailors(i64),
+    AddYearlySailors(i32),
     AddClaim(ScopeRef),
     AddPermanentClaim(ScopeRef),
     AddCore(ScopeRef),

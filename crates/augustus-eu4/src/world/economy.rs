@@ -163,7 +163,7 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                 "provincial_production_size" => "trade_goods_size",
                 "bankruptcy" => "land_morale",
                 "base_values" | "peace" | "stability" | "positive_stability"
-                | "negative_stability" => "",
+                | "negative_stability" | "prestige" | "legitimacy" => "",
                 _ => continue,
             };
             script::equal(&file, operator, &block)?;
@@ -207,6 +207,8 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                         "stability" => rules.stability_modifiers = rates,
                         "positive_stability" => rules.positive_stability_modifiers = rates,
                         "negative_stability" => rules.negative_stability_modifiers = rates,
+                        "prestige" => rules.prestige_modifiers = rates,
+                        "legitimacy" => rules.legitimacy_modifiers = rates,
                         "peace" => rules.peace_modifiers = rates,
                         _ => unreachable!(),
                     }

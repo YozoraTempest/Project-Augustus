@@ -116,6 +116,7 @@ impl World {
                 )
             }),
         )?;
+        target.field("script_geography", &self.script_geography)?;
         target.field("regions", &self.province_regions)?;
         target.field("monuments", &self.monument_garrison_permille)?;
         target.field("visibility_rules", self.visibility_rules())?;

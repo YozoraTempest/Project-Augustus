@@ -1644,6 +1644,7 @@ impl AugustusSession {
             return view;
         };
         let date = self.world_date(world);
+        crate::info::political_values(&mut view, country);
         view.set("country", tag.as_str());
         view.set("date", date.to_string().as_str());
         for (key, person) in [
@@ -1872,10 +1873,13 @@ impl AugustusSession {
             view.set("claim_targets", &claim_targets);
             view.set(
                 "player_prestige",
-                i64::from(state.country(player).unwrap().prestige),
+                i64::from(state.country(player).unwrap().prestige()),
             );
         }
-        view.set("prestige", i64::from(state.country(&tag).unwrap().prestige));
+        view.set(
+            "prestige",
+            i64::from(state.country(&tag).unwrap().prestige()),
+        );
         for (key, opinion) in [
             (
                 "player_opinion",

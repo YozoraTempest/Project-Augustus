@@ -29,6 +29,29 @@ impl World {
         ])
     }
 
+    /// Annual decay and net monthly changes, in thousandths of a point.
+    pub fn political_changes(&self, tag: &str) -> Option<(i32, i32, i32)> {
+        let current = self.country(tag)?.prestige_milli;
+        let rate = self
+            .country_rate(tag, ModifierKey::PrestigeDecay)
+            .clamp(0, 1000);
+        let decay = -(i64::from(current) * rate / 1000) as i32;
+        let monthly = |key, base: i32| {
+            let annual = self.country_flat(tag, key) * Money::from(1000) + Money::from(base);
+            i32::try_from(
+                (annual / Money::from(12))
+                    .round()
+                    .clamp(Money::from(-200000), Money::from(200000)),
+            )
+            .unwrap()
+        };
+        Some((
+            decay,
+            monthly(ModifierKey::YearlyPrestige, decay),
+            monthly(ModifierKey::YearlyLegitimacy, 0),
+        ))
+    }
+
     pub(crate) fn settle_monthly_politics(&mut self) {
         use MonarchPowerKind::{Adm, Dip, Mil};
 
@@ -48,11 +71,26 @@ impl World {
                     (
                         delta(ModifierKey::WarExhaustion),
                         delta(ModifierKey::GlobalAutonomy),
+                        self.political_changes(tag).unwrap(),
                     ),
                 )
             })
             .collect();
+        let mut reduced_morale = Vec::new();
         for (tag, country) in &mut self.countries {
+            let (_, prestige, legitimacy) = monthly[tag].2;
+            let old = (country.prestige_milli, country.legitimacy_milli);
+            country.add_prestige_milli(prestige);
+            country.add_legitimacy_milli(legitimacy);
+            if country.prestige_milli < old.0 {
+                reduced_morale.push(tag.clone());
+            }
+            if old != (country.prestige_milli, country.legitimacy_milli) {
+                self.change_log.country(
+                    D::MODIFIERS | D::SCRIPT | D::DIPLOMACY | D::MILITARY | D::TREASURY,
+                    tag,
+                );
+            }
             let exhaustion = (i32::from(country.war_exhaustion_milli) + monthly[tag].0)
                 .clamp(0, i32::from(crate::country::MAX_WAR_EXHAUSTION_MILLI))
                 as u16;
@@ -70,6 +108,9 @@ impl World {
             if country.monarch_power != prior {
                 self.change_log.country(D::MONARCH_PWR, tag);
             }
+        }
+        for tag in reduced_morale {
+            self.clamp_country_army_morale(&tag);
         }
         for id in &self.active_provinces {
             let bonus = self
@@ -444,6 +485,37 @@ impl World {
         let stability = self.countries[tag].stability;
         let level = i64::from(stability);
         let rules = &self.economy_rules;
+        let country = &self.countries[tag];
+        for (table, points, source) in [
+            (
+                &rules.prestige_modifiers,
+                country.prestige_milli,
+                ModifierSource::Prestige,
+            ),
+            (
+                &rules.legitimacy_modifiers,
+                country.legitimacy_milli as i32 - 50000,
+                ModifierSource::Legitimacy,
+            ),
+        ] {
+            if points != 0
+                && let Some(rate) = table.get(&key)
+            {
+                let value = match rate {
+                    ModifierValue::Flat(n) => {
+                        ModifierValue::Flat(*n * Money::new(points.into(), 5))
+                    }
+                    ModifierValue::Permille(n) => ModifierValue::Permille(
+                        (i128::from(*n) * i128::from(points) / 100000) as i64,
+                    ),
+                };
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source,
+                    value,
+                });
+            }
+        }
         if level != 0 {
             let sign_rules = if level > 0 {
                 &rules.positive_stability_modifiers

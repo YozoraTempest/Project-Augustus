@@ -29,7 +29,7 @@ const TAB_TITLES := {
 	"tab_religion": "HEADER_RELIGION", "tab_military": "HEADER_MILITARY",
 	"tab_subjects": "HEADER_SUBJECTS", "tab_estates": "HEADER_ESTATES",
 }
-const PRUNED_COURT := ["court_select", "election_info", "monarch_heir_claim",
+const PRUNED_COURT := ["court_select", "monarch_heir_claim",
 	"monarch_heir_crown_icon", "monarch_queen_crown_icon", "support_heir_button"]
 const ADVISOR_SLOTS := ["advisor_name", "advisor_button", "advisor_indicator_religion",
 	"advisor_indicator_culture", "advisor_skill_icon", "ability_skill", "power",
@@ -326,6 +326,11 @@ func _refresh() -> void:
 
 
 func _present(court: Dictionary) -> void:
+	if court.has("prestige"):
+		_view.set_text("election_info", "%s %s    %s %s" % [_text("prestige"), court.prestige, _text("legitimacy"), court.legitimacy])
+		var prestige: Dictionary = GameSession.session.get_tooltip("country.prestige", {})
+		var legitimacy: Dictionary = GameSession.session.get_tooltip("country.legitimacy", {})
+		_view.set_tooltip("election_info", str(prestige.get("text", "")) + "\n" + str(legitimacy.get("text", "")))
 	var heir: Dictionary = court.get("heir", {})
 	_show_person("monarch", "monarch_gender", "monarch_title", "monarch_ruler_age", court.get("ruler", {}), "—")
 	_show_person("monarch_heir", "heir_gender", "monarch_heir_name", "monarch_heir_age", heir, _text("NO_HEIR"))

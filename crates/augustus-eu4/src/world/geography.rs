@@ -13,6 +13,7 @@ use crate::{
 #[derive(Debug, Default)]
 pub(super) struct Attributes {
     pub climates: BTreeMap<u32, String>,
+    pub superregions: BTreeMap<String, String>,
     pub continents: BTreeMap<u32, String>,
     pub mainland_seeds: Vec<u32>,
 }
@@ -25,6 +26,7 @@ pub(super) fn apply(
     let tape = script::parse(&file)?;
     let mut climate = None;
     let mut continent = None;
+    let mut superregion = None;
     let (mut area, mut region) = ("area.txt".to_owned(), "region.txt".to_owned());
     for (key, operator, value) in tape.windows1252_reader().fields() {
         let name = key.read_str();
@@ -50,6 +52,11 @@ pub(super) fn apply(
                 }
                 continue;
             }
+            "superregion" => {
+                script::equal(&file, operator, &name)?;
+                superregion = Some(script::content_path(&value, &file)?);
+                continue;
+            }
             "continent" => {
                 script::equal(&file, operator, &name)?;
                 continent = Some(script::content_path(&value, &file)?);
@@ -66,6 +73,18 @@ pub(super) fn apply(
         )?;
     }
     let mut attributes = Attributes::default();
+    if let Some(name) = superregion {
+        let file = content.read(Path::new("map").join(name))?;
+        let tape = script::parse(&file)?;
+        let bad = |e: jomini::DeserializeError| Error::invalid(&file.path, e.to_string());
+        for (key, _, list) in tape.windows1252_reader().fields() {
+            for region in list.read_array().map_err(bad)?.values() {
+                attributes
+                    .superregions
+                    .insert(region.read_string().map_err(bad)?, key.read_string());
+            }
+        }
+    }
     if let Some(climate) = climate {
         let file = content.read(Path::new("map").join(climate))?;
         let tape = script::parse(&file)?;

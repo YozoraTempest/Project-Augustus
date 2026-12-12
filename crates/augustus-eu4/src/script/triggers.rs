@@ -19,11 +19,15 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "religious_unity" => (ReligiousUnity, 1000),
         "local_autonomy" => (LocalAutonomy, 1000),
         "unrest" => (Unrest, 1000),
+        "num_of_allies" => (NumOfAllies, 1),
+        "num_of_subjects" => (NumOfSubjects, 1),
+        "war_score" => (WarScore, 1000),
         "num_of_loans" => (NumOfLoans, 1),
         "army_size" => (ArmySize, 1),
         "navy_size" => (NavySize, 1),
         "stability" => (Stability, 1),
-        "prestige" => (Prestige, 1),
+        "prestige" => (Prestige, 1000),
+        "legitimacy" => (Legitimacy, 1000),
         "adm_power" => (AdmPower, 1),
         "dip_power" => (DipPower, 1),
         "mil_power" => (MilPower, 1),
@@ -45,7 +49,10 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
 }
 
 fn compare(f: &Field, m: Metric, scale: i64) -> Option<T> {
-    let op = match f.op {
+    Some(T::Compare(m, comparison(f.op)?, f.number(scale)?))
+}
+fn comparison(op: Operator) -> Option<CompareOp> {
+    Some(match op {
         Operator::Equal | Operator::GreaterThanEqual => CompareOp::Ge,
         Operator::Exact => CompareOp::Eq,
         Operator::NotEqual => CompareOp::Ne,
@@ -53,8 +60,7 @@ fn compare(f: &Field, m: Metric, scale: i64) -> Option<T> {
         Operator::LessThanEqual => CompareOp::Le,
         Operator::GreaterThan => CompareOp::Gt,
         Operator::Exists => return None,
-    };
-    Some(T::Compare(m, op, f.number(scale)?))
+    })
 }
 
 impl Compiler<'_> {
@@ -145,6 +151,18 @@ impl Compiler<'_> {
             "no" | "false" => Some(T::Not(Box::new(t))),
             _ => None,
         };
+        let geography = |key: &str| {
+            use augustus_core::script::{GeographicTarget, ScopeRef};
+            let reference = if key == "CAPITAL" {
+                Some(ScopeRef::Capital)
+            } else {
+                scope(key)
+            };
+            reference.map_or_else(
+                || GeographicTarget::Name(key.into()),
+                GeographicTarget::Scope,
+            )
+        };
         let term = match k {
             "AND" | "and" | "hidden_trigger" => self.conditions(f, &[], false),
             "custom_trigger_tooltip" => self.conditions(f, &["tooltip"], false),
@@ -179,6 +197,40 @@ impl Compiler<'_> {
                 T::Always(yes == matches!(k, "always" | "normal_or_historical_nations"))
             }
             "ai" => boolean(T::Ai)?,
+            "area" if v.is_some() => T::Area(geography(v?)),
+            "region" if v.is_some() => T::Region(geography(v?)),
+            "superregion" if v.is_some() => T::Superregion(geography(v?)),
+            "continent" if v.is_some() => T::Continent(geography(v?)),
+            "has_terrain" => T::Terrain(v?.into()),
+            "is_in_capital_area" => boolean(T::InCapitalArea)?,
+            "has_port" => boolean(T::HasPort)?,
+            "sea_zone" if v.is_some() => boolean(T::IsSea)?,
+            "is_vassal" => boolean(T::SubjectType(augustus_core::SubjectKind::Vassal))?,
+            "is_lesser_in_union" => {
+                boolean(T::SubjectType(augustus_core::SubjectKind::PersonalUnion))?
+            }
+            "is_subject_of_type" if matches!(v, Some("vassal" | "march" | "personal_union")) => {
+                use augustus_core::SubjectKind::*;
+                T::SubjectType(match v? {
+                    "vassal" => Vassal,
+                    "march" => March,
+                    _ => PersonalUnion,
+                })
+            }
+            "is_subject_of" => T::SubjectOf(scope(v?)?, None),
+            "vassal_of" => T::SubjectOf(scope(v?)?, Some(augustus_core::SubjectKind::Vassal)),
+            "junior_union_with" => {
+                T::SubjectOf(scope(v?)?, Some(augustus_core::SubjectKind::PersonalUnion))
+            }
+            "overlord_of" => T::OverlordOf(scope(v?)?),
+            "check_variable" => {
+                let (name, rhs, op) = f.variable()?;
+                return Some(T::CheckVariable(
+                    name,
+                    comparison(if op == Operator::Equal { f.op } else { op })?,
+                    rhs,
+                ));
+            }
             "is_subject" => boolean(T::IsSubject)?,
             "is_at_war" => boolean(T::IsAtWar)?,
             "is_bankrupt" => boolean(T::IsBankrupt)?,

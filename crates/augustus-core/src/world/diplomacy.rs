@@ -283,7 +283,7 @@ impl World {
                 if date.checked_add_months(120).is_none() {
                     return Err(E::ReturnDateOutOfRange);
                 }
-                if action == A::SendScornfulInsult && actor_country.prestige < -95 {
+                if action == A::SendScornfulInsult && actor_country.prestige_milli < -95_000 {
                     return Err(E::InsufficientPrestige);
                 }
             }
@@ -523,7 +523,12 @@ impl World {
                     .insult_opinion_expirations
                     .insert(pair, date.checked_add_months(120).unwrap());
                 if scornful {
-                    self.country_mut(&actor).expect("known actor").prestige -= 5;
+                    self.country_mut(&actor)
+                        .expect("known actor")
+                        .add_prestige_milli(-5000);
+                    self.clamp_country_army_morale(&actor);
+                    self.change_log
+                        .country(D::MODIFIERS | D::MILITARY | D::SCRIPT | D::TREASURY, &actor);
                 }
                 D::DIPLOMACY
             }

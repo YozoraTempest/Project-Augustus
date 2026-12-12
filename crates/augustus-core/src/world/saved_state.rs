@@ -34,12 +34,14 @@ impl World {
         if !s
             .country_flags
             .keys()
+            .chain(s.country_variables.keys())
             .chain(s.country_modifiers.keys())
             .chain(s.enacted_decisions.keys())
             .all(country)
             || !s
                 .province_flags
                 .keys()
+                .chain(s.province_variables.keys())
                 .chain(s.province_modifiers.keys())
                 .all(province)
             || s.country_modifiers
@@ -236,6 +238,10 @@ impl World {
             return Err(SaveError::IncompatibleContent);
         }
         for country in &countries {
+            if country.prestige_milli.unsigned_abs() > 100_000 || country.legitimacy_milli > 100_000
+            {
+                return Err(SaveError::IncompatibleContent);
+            }
             let finances = &country.finances;
             let mut ids = BTreeSet::new();
             if finances.army_maintenance_permille() > 1_000
@@ -395,6 +401,7 @@ impl World {
         }
         restored.naval_rules = self.naval_rules.clone();
         restored.river_edges = self.river_edges.clone();
+        restored.script_geography = self.script_geography.clone();
         restored.province_regions = self.province_regions.clone();
         restored.diplomat_travel = self.diplomat_travel.clone();
         restored.visibility = self.visibility.opening_data();

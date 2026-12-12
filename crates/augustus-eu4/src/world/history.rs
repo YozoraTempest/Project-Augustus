@@ -196,8 +196,8 @@ pub(super) fn apply_countries(
                     );
                     seats.push((day, country.capital.unwrap()));
                 } else if name == "add_prestige" {
-                    country.prestige = (i64::from(country.prestige) + integer(&value, &file)?)
-                        .clamp(-100, 100) as i8;
+                    country
+                        .add_prestige_milli(integer(&value, &file)?.clamp(-200, 200) as i32 * 1000);
                 } else if name == "government_rank" {
                     presentation.government_rank = u8::try_from(integer(&value, &file)?)
                         .ok()
@@ -275,7 +275,7 @@ pub(super) fn apply_countries(
         };
         if loaded.insert(tag.clone()) {
             target.capital = country.capital;
-            target.prestige = country.prestige;
+            target.prestige_milli = country.prestige_milli;
             target.primary_culture = country.primary_culture;
             target.accepted_cultures = country.accepted_cultures;
             target.religion = country.religion;

@@ -46,6 +46,10 @@ pub struct ScheduledEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScriptState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub country_variables: BTreeMap<String, BTreeMap<String, i64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub province_variables: BTreeMap<u32, BTreeMap<String, i64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub global_event_targets: BTreeMap<String, ScopeTarget>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub global_flags: BTreeSet<String>,
@@ -73,6 +77,73 @@ pub struct ScriptState {
     pub rng: RandomStream,
 }
 
+impl ScriptState {
+    pub fn variable(&self, scope: &ScopeTarget, name: &str) -> i64 {
+        match scope {
+            ScopeTarget::Country(tag) => self.country_variables.get(tag),
+            ScopeTarget::Province(id) => self.province_variables.get(id),
+        }
+        .and_then(|vars| vars.get(name))
+        .copied()
+        .unwrap_or(0)
+    }
+
+    pub(crate) fn operand(&self, scope: &ScopeTarget, value: &super::VariableOperand) -> i64 {
+        match value {
+            super::VariableOperand::Literal(n) => *n,
+            super::VariableOperand::Named(name) => self.variable(scope, name),
+        }
+    }
+
+    pub(crate) fn update_variable(
+        &mut self,
+        scope: &ScopeTarget,
+        name: &str,
+        op: super::VariableOp,
+        value: &super::VariableOperand,
+    ) {
+        use super::VariableOp::*;
+        let a = i128::from(self.variable(scope, name));
+        let b = i128::from(self.operand(scope, value));
+        let n = match op {
+            Set => b,
+            Change => a + b,
+            Multiply => a * b / 1000,
+            Divide if b == 0 => return,
+            Divide => a * 1000 / b,
+        }
+        .clamp(i64::MIN.into(), i64::MAX.into()) as i64;
+        fn store<K: Ord>(
+            table: &mut BTreeMap<K, BTreeMap<String, i64>>,
+            key: K,
+            name: &str,
+            n: i64,
+        ) {
+            if n != 0 {
+                table.entry(key).or_default().insert(name.into(), n);
+            } else if let Some(vars) = table.get_mut(&key) {
+                vars.remove(name);
+                if vars.is_empty() {
+                    table.remove(&key);
+                }
+            }
+        }
+        match scope {
+            ScopeTarget::Country(tag) => store(&mut self.country_variables, tag.clone(), name, n),
+            ScopeTarget::Province(id) => store(&mut self.province_variables, *id, name, n),
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct ProvinceGeography {
+    pub area: Option<String>,
+    pub region: Option<String>,
+    pub superregion: Option<String>,
+    pub continent: Option<String>,
+    pub terrain: Option<String>,
+}
+
 fn default_next_id() -> u64 {
     1
 }
@@ -86,6 +157,8 @@ impl ScriptState {
 impl Default for ScriptState {
     fn default() -> Self {
         Self {
+            country_variables: Default::default(),
+            province_variables: Default::default(),
             global_event_targets: Default::default(),
             global_flags: Default::default(),
             country_flags: Default::default(),

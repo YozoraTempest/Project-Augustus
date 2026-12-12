@@ -136,6 +136,22 @@ impl Compiler<'_> {
             "add_treasury" => E::AddTreasury(f.number(1000)?),
             "add_years_of_income" => E::AddYearsOfIncome(f.number(1000)?),
             "add_war_exhaustion" => E::AddWarExhaustion(f.number(1000)?),
+            "create_alliance" | "break_alliance" => E::Alliance(scope(v?)?, k == "create_alliance"),
+            "create_vassal" => E::CreateVassal(scope(v?)?),
+            "add_truce_with" => E::AddTruce(scope(v?)?),
+            "add_sailors" => E::AddSailors(f.number(1)?),
+            "add_yearly_sailors" => E::AddYearlySailors(f.number(1000)?),
+            "add_adm_tech" | "add_dip_tech" | "add_mil_tech" => {
+                use augustus_core::MonarchPowerKind::*;
+                E::AddTechnology(
+                    match k {
+                        "add_adm_tech" => Adm,
+                        "add_dip_tech" => Dip,
+                        _ => Mil,
+                    },
+                    v?.parse().ok()?,
+                )
+            }
             "add_manpower" => E::AddManpower(f.number(1000)?),
             "add_yearly_manpower" => E::AddYearlyManpower(f.number(1000)?),
             "add_local_autonomy" => E::AddLocalAutonomy(f.number(1000)?),
@@ -143,7 +159,25 @@ impl Compiler<'_> {
             "add_dip_power" => E::AddDipPower(f.number(1)?),
             "add_mil_power" => E::AddMilPower(f.number(1)?),
             "add_stability" => E::AddStability(f.number(1)?),
-            "add_prestige" => E::AddPrestige(f.number(1)?),
+            "add_prestige" => E::AddPrestige(f.number(1000)?),
+            "add_legitimacy" => E::AddLegitimacy(f.number(1000)?),
+            "set_variable" | "change_variable" | "multiply_variable" | "divide_variable" => {
+                use augustus_core::script::VariableOp::*;
+                let (name, value, op) = f.variable()?;
+                if op != jomini::text::Operator::Equal {
+                    return None;
+                }
+                E::Variable(
+                    name,
+                    match k {
+                        "set_variable" => Set,
+                        "change_variable" => Change,
+                        "multiply_variable" => Multiply,
+                        _ => Divide,
+                    },
+                    value,
+                )
+            }
             "add_base_tax" => E::AddBaseTax(f.number(1)?),
             "add_base_production" => E::AddBaseProduction(f.number(1)?),
             "add_base_manpower" => E::AddBaseManpower(f.number(1)?),
