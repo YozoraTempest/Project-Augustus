@@ -76,7 +76,7 @@ impl ProvinceMap {
         Self::load_from_stack(&ContentStack::single_base(game_dir.as_ref().to_path_buf()))
     }
 
-    pub(crate) fn load_from_stack(stack: &ContentStack) -> Result<Self, Error> {
+    pub fn load_from_stack(stack: &ContentStack) -> Result<Self, Error> {
         Self::load_cached(stack, None)
     }
 

@@ -94,7 +94,7 @@ fn load_directory(content: &ContentStack, directory: &str) -> Result<DlcCatalog,
     Ok(catalog)
 }
 
-fn read_text(
+pub(super) fn read_text(
     path: &Path,
     value: &jomini::text::ValueReader<'_, '_, Windows1252Encoding>,
     field: &str,
@@ -108,7 +108,11 @@ fn read_text(
         .map_err(|error| Error::invalid(path, format!("invalid {field}: {error}")))
 }
 
-fn require_equal(path: &Path, operator: Option<Operator>, field: &str) -> Result<(), Error> {
+pub(super) fn require_equal(
+    path: &Path,
+    operator: Option<Operator>,
+    field: &str,
+) -> Result<(), Error> {
     if operator.is_some_and(|operator| operator != Operator::Equal) {
         return Err(Error::invalid(path, format!("{field}: expected '='")));
     }
@@ -117,6 +121,7 @@ fn require_equal(path: &Path, operator: Option<Operator>, field: &str) -> Result
 
 #[derive(Default)]
 pub struct DlcSelection {
+    pub enabled_mods: Vec<String>,
     enabled: Option<BTreeSet<String>>,
     disabled: BTreeSet<String>,
 }
@@ -132,14 +137,14 @@ impl DlcSelection {
                 .flatten()
                 .filter_map(Value::as_str)
                 .map(key_for)
-                .collect()
         };
         Ok(Self {
             enabled: config
                 .get("enabled_dlcs")
                 .and_then(Value::as_array)
-                .map(|_| list("enabled_dlcs")),
-            disabled: list("disabled_dlcs"),
+                .map(|_| list("enabled_dlcs").collect()),
+            disabled: list("disabled_dlcs").collect(),
+            enabled_mods: list("enabled_mods").collect(),
         })
     }
 
@@ -183,7 +188,7 @@ impl DlcSelection {
     }
 }
 
-fn key_for(name: &str) -> String {
+pub(super) fn key_for(name: &str) -> String {
     name.trim().replace('\\', "/").to_ascii_lowercase()
 }
 

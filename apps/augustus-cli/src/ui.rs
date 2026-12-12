@@ -15,6 +15,8 @@ pub enum UiCommand {
     Inspect {
         #[arg(long, value_name = "DIRECTORY")]
         game_dir: PathBuf,
+        #[command(flatten)]
+        content: augustus_cli::content_args::ContentArgs,
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
         /// 输出 JSON，而不是缩进文本。
@@ -25,6 +27,8 @@ pub enum UiCommand {
     Window {
         #[arg(long, value_name = "DIRECTORY")]
         game_dir: PathBuf,
+        #[command(flatten)]
+        content: augustus_cli::content_args::ContentArgs,
         #[arg(long, value_name = "FILE")]
         file: PathBuf,
         #[arg(long)]
@@ -38,20 +42,34 @@ pub fn run(command: UiCommand) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         UiCommand::Inspect {
             game_dir,
+            content,
             file,
             json,
-        } => inspect(game_dir, file, json),
+        } => inspect(
+            InterfaceSource::from_stack(std::sync::Arc::new(content.build_stack(&game_dir)?)),
+            file,
+            json,
+        ),
         UiCommand::Window {
             game_dir,
+            content,
             file,
             name,
             json,
-        } => window(game_dir, file, &name, json),
+        } => window(
+            InterfaceSource::from_stack(std::sync::Arc::new(content.build_stack(&game_dir)?)),
+            file,
+            &name,
+            json,
+        ),
     }
 }
 
-fn inspect(game_dir: PathBuf, file: PathBuf, json: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let source = InterfaceSource::open(game_dir);
+fn inspect(
+    source: InterfaceSource,
+    file: PathBuf,
+    json: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     if is_gfx(&file) {
         let catalog = source.load_gfx(&file)?;
         if json {
@@ -76,12 +94,11 @@ fn inspect(game_dir: PathBuf, file: PathBuf, json: bool) -> Result<(), Box<dyn s
 }
 
 fn window(
-    game_dir: PathBuf,
+    source: InterfaceSource,
     file: PathBuf,
     name: &str,
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let source = InterfaceSource::open(game_dir);
     let document = source.load_gui(&file)?;
     let localisation = source.load_localisation()?;
     if json {

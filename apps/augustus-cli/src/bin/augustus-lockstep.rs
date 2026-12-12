@@ -14,10 +14,7 @@ use augustus_core::{
     Command, Simulation, World,
     lockstep::{Control, Host, Seat, SeatRoster},
 };
-use augustus_eu4::{
-    content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
-    world::{OpeningWorld, START_DATE},
-};
+use augustus_eu4::world::{OpeningWorld, START_DATE};
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -89,25 +86,8 @@ struct Opening {
     guest_country: String,
     #[arg(long)]
     no_ai: bool,
-    /// JSON 列表，按启用顺序填写 id、kind（dlc 或 mod）、root、replace_paths
-    #[arg(long)]
-    overlays: Option<PathBuf>,
-}
-
-#[derive(Deserialize)]
-struct Overlay {
-    id: String,
-    kind: OverlayKind,
-    root: PathBuf,
-    #[serde(default)]
-    replace_paths: Vec<PathBuf>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum OverlayKind {
-    Dlc,
-    Mod,
+    #[command(flatten)]
+    content: augustus_cli::content_args::ContentArgs,
 }
 
 #[derive(Default, Deserialize)]
@@ -127,33 +107,8 @@ struct Game {
 
 impl Opening {
     fn load(self) -> Result<Game> {
-        let mut layers = ContentStack::single_base(self.game_dir).layers().to_vec();
-        if let Some(path) = self.overlays {
-            let from = path.parent().unwrap_or(Path::new(""));
-            for overlay in read_json::<Vec<Overlay>>(&path)? {
-                let root = from.join(overlay.root);
-                let source = if root
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-                    && !root.is_dir()
-                {
-                    MountSource::Zip(std::sync::Arc::new(ZipLayer::open(root)?))
-                } else {
-                    MountSource::Directory(root)
-                };
-                layers.push(ContentLayer {
-                    id: overlay.id,
-                    kind: match overlay.kind {
-                        OverlayKind::Dlc => LayerKind::Dlc,
-                        OverlayKind::Mod => LayerKind::Mod,
-                    },
-                    source,
-                    replace_paths: overlay.replace_paths,
-                });
-            }
-        }
-        let (opening, _) =
-            OpeningWorld::load_with_terrain(&ContentStack::from_layers(layers), &self.date, None)?;
+        let stack = self.content.build_stack(&self.game_dir)?;
+        let (opening, _) = OpeningWorld::load_with_terrain(&stack, &self.date, None)?;
         let mut world = opening.state().clone();
         let simulation = Simulation::new(opening.start_date());
         let seats = SeatRoster::from([
