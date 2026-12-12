@@ -188,7 +188,7 @@ func _branch(spec: Dictionary) -> Dictionary:
 	var children: Array = []
 	var names: PackedStringArray = str(CONTENT.get(spec.name, "")).split(" ", false)
 	for child: Dictionary in spec.children:
-		if not CONTENT.has(spec.name) or child.name in names:
+		if not CONTENT.has(spec.name) or child.name in names or UiBuilder.contains_scripted(child):
 			children.append(_branch(child))
 	node.children = children
 	if node.name in ["provincename", "capitalname"]:

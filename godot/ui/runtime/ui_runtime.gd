@@ -66,6 +66,8 @@ func describe_refresh() -> Array[Dictionary]:
 	return result
 
 func _release_refresh() -> void:
+	for overlay_id: String in _dynamic_overlays.keys():
+		unregister_dynamic_overlay(overlay_id)
 	if is_instance_valid(GameSession.ui_refresh):
 		for id: int in _refresh_ids:
 			GameSession.ui_refresh.remove(id)
@@ -551,14 +553,38 @@ func _relayout_template_children(node: Control) -> void:
 				_builder.apply_responsive_rules(child)
 			_relayout_template_children(child)
 
-func register_dynamic_overlay(host_window: String, overlay_id: String, scope_provider: Callable) -> void:
-	_dynamic_overlays[overlay_id] = {"host_window": host_window, "scope_provider": scope_provider}
+func register_dynamic_overlay(host_window: Control, overlay_id: String, scope_provider: Callable) -> void:
+	unregister_dynamic_overlay(overlay_id)
+	if host_window == null:
+		return
+	var overlay := preload("res://ui/runtime/ui_scripted_overlay.gd").new()
+	if not overlay.collect(host_window):
+		overlay.free()
+		return
+	_dynamic_overlays[overlay_id] = overlay
+	add_child(overlay)
+	overlay.mount(self, overlay_id, scope_provider)
 
 func unregister_dynamic_overlay(overlay_id: String) -> void:
+	if not _dynamic_overlays.has(overlay_id):
+		return
+	var overlay = _dynamic_overlays[overlay_id]
 	_dynamic_overlays.erase(overlay_id)
+	_refresh_ids.erase(overlay.refresh_id)
+	if is_instance_valid(GameSession.ui_refresh):
+		GameSession.ui_refresh.remove(overlay.refresh_id)
+	overlay.unregister()
+
+func refresh_dynamic_overlay(overlay_id: String) -> void:
+	if _dynamic_overlays.has(overlay_id):
+		var overlay = _dynamic_overlays[overlay_id]
+		GameSession.ui_refresh.request(overlay.refresh_id)
 
 func dynamic_overlays() -> Dictionary:
-	return _dynamic_overlays.duplicate(true)
+	var result := {}
+	for id: String in _dynamic_overlays:
+		result[id] = _dynamic_overlays[id].describe(id)
+	return result
 
 func missing_controls() -> PackedStringArray:
 	return diagnostics.missing_controls()
@@ -596,7 +622,7 @@ func _keep_path(node: Node, on_path: Dictionary, target: Node) -> void:
 
 func inspect_tree_snapshot() -> Dictionary:
 	return {"source_file": source_file, "focus": str(focus.get_meta("eu4_name", "")) if is_instance_valid(focus) else "",
-		"tree": _describe(self), "slots": view.inspect_slots() if view != null else {}}
+		"dynamic_overlays": dynamic_overlays(), "tree": _describe(self), "slots": view.inspect_slots() if view != null else {}}
 
 func _describe(node: CanvasItem) -> Dictionary:
 	var children: Array[Dictionary] = []

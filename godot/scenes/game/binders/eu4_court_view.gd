@@ -77,7 +77,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	Layout.shift(court, -art_origin)
 	Layout.shift(country, -art_origin)
 	court.children = court.children.filter(func(item: Dictionary) -> bool:
-		return (item.kind != "list" or item.name == "abilities_listbox") and item.name not in PRUNED_COURT)
+		return UiBuilder.contains_scripted(item) or (item.kind != "list" or item.name == "abilities_listbox") and item.name not in PRUNED_COURT)
 	for item: Dictionary in court.children:
 		_prepare_text(item)
 	for kind: String in POWERS:
@@ -124,6 +124,7 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	for button: BaseButton in _ui.find_children("*", "BaseButton", true, false):
 		button.disabled = true
 		button.focus_mode = Control.FOCUS_NONE
+	_ui.register_dynamic_overlay(_motion_source, "countrycourtview", func() -> Dictionary: return {"country": GameSession.get_player_country()})
 	for name: String in TAB_TITLES:
 		_view.set_tooltip(name, _text(TAB_TITLES[name]))
 	_view.set_tooltip("close_button", _text("CLOSE"))
@@ -396,5 +397,5 @@ static func _child(parent: Dictionary, wanted: String) -> Dictionary:
 static func _prepare_text(spec: Dictionary) -> void:
 	if spec.kind != "text":
 		return
-	if spec.name != "window_title":
+	if spec.name != "window_title" and UiBuilder.scripted_widget(spec).is_empty():
 		spec.style.text = ""

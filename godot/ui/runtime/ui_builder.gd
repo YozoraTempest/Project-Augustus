@@ -107,7 +107,7 @@ func build_node(data: Dictionary, parent: Control) -> Control:
 				_: control = Control.new()
 		"overlapping_box": control = _overlapping(items)
 		"icon": control = _icon(data)
-		"shield": control = _shield(data)
+		"shield": control = _shield(data) if scripted_widget(data).is_empty() else _button(data)
 		"text": control = _text(data)
 		"button": control = _button(data)
 		"grid": control = _grid(mode, items)
@@ -304,11 +304,12 @@ func _button(data: Dictionary) -> Button:
 	var picture_scale := _number(data.style.scale)
 	if picture_scale > 0.0:
 		button.scale = Vector2.ONE * picture_scale
-	var properties := _property_map(data.extensions)
-	var eu4_name := _string(data.get("name"))
 	button.set_meta("eu4_shortcut", _string(data.interaction.shortcut))
 	button.set_meta("eu4_clicksound", _string(data.interaction.click_sound))
-	button.pressed.connect(func() -> void: action_requested.emit(eu4_name, properties))
+	if scripted_widget(data).is_empty():
+		var properties := _property_map(data.extensions)
+		var eu4_name := _string(data.get("name"))
+		button.pressed.connect(func() -> void: action_requested.emit(eu4_name, properties))
 	return button
 
 
@@ -379,6 +380,8 @@ func _checkbox(data: Dictionary) -> CheckButton:
 	checkbox.toggled.connect(func(pressed: bool) -> void:
 		if texture != null:
 			checkbox.icon = _placed_texture(sprite, 2 if pressed else 1)
+		if not scripted_widget(data).is_empty():
+			return
 		var properties := _property_map(data.extensions)
 		properties["checked"] = pressed
 		action_requested.emit(_string(data.get("name")), properties)
@@ -564,6 +567,19 @@ func _list_bar_texture(nodes: Array, key: String) -> Texture2D:
 	return null
 
 
+static func scripted_widget(data: Dictionary) -> String:
+	for action: Dictionary in data.get("actions", []):
+		var kind: Dictionary = action.kind
+		if kind.get("id") in ["trigger_custom_gui", "scripted_gui"]:
+			return kind.args_map.widget_name
+	var widget := _extension_text(data.extensions, "scripted_gui")
+	if widget.is_empty() and _extension_text(data.extensions, "scripted").to_lower() in ["yes", "1", "true"]:
+		return str(data.name) if data.name != null else ""
+	return widget
+
+static func contains_scripted(data: Dictionary) -> bool:
+	return not scripted_widget(data).is_empty() or data.children.any(contains_scripted)
+
 func _apply_meta(control: Control, data: Dictionary) -> void:
 	var mode: Dictionary = data.layout.mode
 	if control is BaseButton:
@@ -572,6 +588,9 @@ func _apply_meta(control: Control, data: Dictionary) -> void:
 		control.set_meta("eu4_clicksound", "" if silent else ("click" if cue.is_empty() else cue))
 	control.set_meta("eu4_name", _string(data.name))
 	control.set_meta("eu4_kind", data.kind)
+	var widget := scripted_widget(data)
+	if not widget.is_empty():
+		control.set_meta("ui_scripted_widget", widget)
 	control.set_meta("eu4_type", _string(data.source_type))
 	if data.kind == "window" and data.interaction.get("moveable", false) == true:
 		control.set_meta(WINDOW_DRAG.DECLARED, true)

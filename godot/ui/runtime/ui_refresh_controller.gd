@@ -12,8 +12,9 @@ func register(owner: Node, anchors: Array[Control], matches: Callable,
 		refresh: Callable, throttle_ms: int = 0) -> int:
 	_next_id += 1
 	var id := _next_id
-	var visibility := _visibility_changed.bind(id)
-	var remove_entry := remove.bind(id)
+	# Each subscription needs its own callable when several views share an anchor.
+	var visibility := func() -> void: _visibility_changed(id)
+	var remove_entry := func() -> void: remove(id)
 	_entries[id] = {"owner": weakref(owner), "anchors": anchors, "matches": matches,
 		"refresh": refresh, "enabled": true, "visibility": visibility, "remove": remove_entry,
 		"throttle": throttle_ms, "last_at": -throttle_ms, "last_change": {}, "was_active": false}

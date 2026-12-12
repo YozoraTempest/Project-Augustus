@@ -58,6 +58,7 @@ func _mount(source: Dictionary, directory: String, origin: Vector2) -> void:
 	if art == null or art.texture == null:
 		return
 	_original = true
+	_runtime.register_dynamic_overlay(_runtime.focus, WINDOW, func() -> Dictionary: return {"country": GameSession.get_player_country()})
 	art.mouse_filter = Control.MOUSE_FILTER_STOP
 	art.resized.connect(_fit.bind(art))
 	_fit(art)
