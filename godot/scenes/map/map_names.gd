@@ -73,8 +73,12 @@ static func typeset(rows: Array, font: Font, glyphs: Dictionary, countries: bool
 		var total := 0.
 		for c in value:
 			var code := c.unicode_at(0)
-			var face := font if font.has_char(code) else GameSession._map_fallback
-			var advance := face.get_char_size(code,FACE).x
+			var advance: float
+			if font.has_char(code):
+				advance = font.get_char_size(code, FACE).x
+			else:
+				# get_char_size 不查找系统替代字体，缺字时按 TextMesh 的文本排版测量。
+				advance = GameSession._map_fallback.get_string_size(c, HORIZONTAL_ALIGNMENT_LEFT, -1, FACE).x
 			advances.append(advance)
 			total += advance
 		if total <= 0. or length < .05:

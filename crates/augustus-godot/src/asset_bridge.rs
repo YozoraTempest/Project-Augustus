@@ -704,8 +704,15 @@ impl AugustusAssetBridge {
     }
 
     #[func]
-    fn resolve_eu4_sprite(&self, name: GString) -> VarDictionary {
-        resolve_sprite(self.ui().as_slice(), name.to_string().as_str())
+    fn resolve_eu4_sprite(&mut self, name: GString) -> VarDictionary {
+        // Map lettering can request a bitmap font before the first GUI document.
+        let Some(view) = self.view("") else {
+            return VarDictionary::new();
+        };
+        match session_mut(&mut self.ui_sessions, &view) {
+            Ok(ui) => resolve_sprite(&[ui], &name.to_string()),
+            Err(_) => VarDictionary::new(),
+        }
     }
 
     /// 返回按钮各状态的 Godot 片元程序，或源不可用的原因。

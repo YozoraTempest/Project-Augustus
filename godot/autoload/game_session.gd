@@ -602,6 +602,7 @@ func _prepare_landscape() -> void:
 	_ink_job = 1
 	session.begin_lettering(false)
 	_map_fallback.font_names = PackedStringArray(["Palatino Linotype", "Georgia", "Microsoft YaHei"])
+	ui_font_cache.use_directory(game_directory)
 	cartographic_font = ui_font_cache.font_for("tahoma_60")
 	map_font_atlas = null
 	if cartographic_font is FontFile:
