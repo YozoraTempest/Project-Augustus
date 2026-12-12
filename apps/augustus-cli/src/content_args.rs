@@ -39,8 +39,16 @@ enum OverlayKind {
 
 impl ContentArgs {
     pub fn build_stack(&self, game_dir: &Path) -> Result<ContentStack, Box<dyn Error>> {
+        self.build_with_overlays(game_dir, self.overlays.iter())
+    }
+
+    pub fn build_with_overlays<'a>(
+        &self,
+        game_dir: &Path,
+        manifests: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Result<ContentStack, Box<dyn Error>> {
         let mut layers = ContentStack::single_base(game_dir).layers().to_vec();
-        if let Some(path) = &self.overlays {
+        for path in manifests {
             let from = path.parent().unwrap_or(Path::new(""));
             for overlay in serde_json::from_slice::<Vec<Overlay>>(&std::fs::read(path)?)? {
                 let root = from.join(overlay.root);

@@ -314,16 +314,16 @@ impl Scripts<'_> {
             else {
                 continue;
             };
-            let (visible, enabled) = eval
+            let (visible, enabled, frame) = eval
                 .custom_gui_status(self.actor, d, country, province)
-                .map(|(_, v, e)| (v, e))
-                .unwrap_or_default();
+                .map(|(c, v, e)| (v, e, eval.custom_gui_frame(&c, d)))
+                .unwrap_or((false, false, 1));
             out.set(
                 name,
                 &vdict! {
                     "visible" => visible,
                     "enabled" => enabled,
-                    "frame" => 1i64,
+                    "frame" => i64::from(frame),
                     "text" => self.local(d.label_key.as_deref().unwrap_or_default()).as_str(),
                     "tooltip" => self.local(d.hint_key.as_deref().unwrap_or_default()).as_str(),
                 },

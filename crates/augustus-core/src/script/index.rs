@@ -22,8 +22,21 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8) -> bool {
         TriggerIf { limit, body } if want => child(limit, false) || child(body, true),
         TriggerIf { limit, body } => child(limit, true) && child(body, false),
         Scope(_, body) => child(body, want),
-        AnyOwnedProvince(body) if want => child(body, true),
-        AllOwnedProvince(body) if !want => child(body, false),
+        AnyOwnedProvince(body)
+        | AnyCountry(body)
+        | AnyNeighborCountry(body)
+        | AnyNeighborProvince(body)
+        | AnySubjectCountry(body)
+            if want =>
+        {
+            child(body, true)
+        }
+        AllOwnedProvince(body) | AllCountry(body) | AllNeighborCountry(body) if !want => {
+            child(body, false)
+        }
+        // Empty collections can satisfy all or falsify any. Saved targets
+        // depend on the event chain and can change between pulses.
+        HasSavedEventTarget(_) | HasSavedGlobalEventTarget(_) => true,
         _ => true,
     }
 }

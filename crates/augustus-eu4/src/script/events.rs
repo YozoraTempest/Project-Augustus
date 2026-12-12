@@ -36,7 +36,7 @@ pub(super) fn compile(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) 
         "country_event" => ScopeKind::Country,
         "province_event" => ScopeKind::Province,
         _ => {
-            c.unknown(f);
+            c.invalid(f);
             return;
         }
     };

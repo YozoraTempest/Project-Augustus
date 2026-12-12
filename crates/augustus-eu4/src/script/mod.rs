@@ -14,8 +14,8 @@ use crate::{
     content::{ContentFile, ContentStack, LayerKind},
 };
 use augustus_core::script::ScriptCatalog;
-pub use compiler::ScriptDiagnostic;
 use compiler::{Compiler, Field, Macros};
+pub use compiler::{ScriptDiagnostic, UnknownContext};
 pub(crate) use event_modifiers::parse_modifier_value;
 use jomini::{
     TextTape, Windows1252Encoding,
@@ -53,6 +53,7 @@ pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<Scrip
                 macros: &macros,
                 calls: vec![],
                 depth: 0,
+                macro_budget: None,
             };
             for field in fields {
                 compile(&mut c, &field, &mut catalog)

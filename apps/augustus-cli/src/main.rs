@@ -6,6 +6,7 @@ mod attached;
 mod debug;
 mod mcp;
 mod screenshot;
+mod scripts_audit;
 mod ui;
 
 use augustus_cli::{HeadlessRun, HeadlessStart, read_headless_save};
@@ -51,6 +52,8 @@ enum Commands {
         #[arg(long, num_args = 2, value_names = ["X", "Y"], help = "查询像素坐标；左上角为 (0, 0)，向右、向下递增")]
         at: Option<Vec<u32>>,
     },
+    /// 统计开局脚本的支持程度、三值求值结果和未识别语句。
+    ScriptsAudit(scripts_audit::Args),
     /// 离线推进 EU4 开局并检查存档续算的一致性。
     HeadlessSim {
         #[arg(long, value_name = "DIR", help = "EU4 游戏安装目录")]
@@ -99,6 +102,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             content,
         }) => mcp::serve(enable_debug, content)?,
         Some(Commands::Ui { command }) => ui::run(command)?,
+        Some(Commands::ScriptsAudit(args)) => scripts_audit::run(args)?,
         Some(Commands::HeadlessSim {
             game_dir,
             content,

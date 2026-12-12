@@ -3,12 +3,21 @@
 use super::{ast::*, income::IncomeCache};
 use crate::{GameDate, Money, ProvinceKind, World};
 
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
 pub const MAX_SCOPE_DEPTH: u8 = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriBool {
     True,
     False,
     Unknown,
+}
+
+impl TriBool {
+    pub fn all(items: impl IntoIterator<Item = Self>) -> Self {
+        combine(items, true)
+    }
 }
 
 impl From<bool> for TriBool {
@@ -41,7 +50,60 @@ fn combine(items: impl IntoIterator<Item = TriBool>, all: bool) -> TriBool {
     result
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TriggerSupport {
+    Clean,
+    Partial,
+    Blocked,
+}
+
+impl TriggerExpr {
+    /// Classify unsupported syntax separately from runtime truth. A NOT
+    /// reverses which operands are mandatory, including inside nested groups.
+    pub fn support_status(&self) -> TriggerSupport {
+        self.support_for(true)
+    }
+
+    fn support_for(&self, want: bool) -> TriggerSupport {
+        use TriggerExpr::*;
+        use TriggerSupport::*;
+        match self {
+            Unsupported => Blocked,
+            Not(x) => x.support_for(!want),
+            And(xs) | Or(xs) => {
+                let worst = xs
+                    .iter()
+                    .map(|x| x.support_for(want))
+                    .max()
+                    .unwrap_or(Clean);
+                if matches!(self, And(_)) == want {
+                    worst
+                } else {
+                    worst.min(Partial)
+                }
+            }
+            TriggerIf { limit, body } => limit
+                .support_for(!want)
+                .max(body.support_for(want))
+                .min(Partial),
+            Scope(_, x) => x.support_for(want),
+            AnyCountry(x)
+            | AnyOwnedProvince(x)
+            | AnyNeighborCountry(x)
+            | AnyNeighborProvince(x)
+            | AnySubjectCountry(x) => x
+                .support_for(want)
+                .min(if want { Blocked } else { Partial }),
+            AllCountry(x) | AllOwnedProvince(x) | AllNeighborCountry(x) => x
+                .support_for(want)
+                .min(if want { Partial } else { Blocked }),
+            _ => Clean,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ScopeTarget {
     Country(String),
     Province(u32),
@@ -77,6 +139,7 @@ pub struct ScopeContext {
     pub from: ScopeTarget,
     pub prev: Option<ScopeTarget>,
     pub depth: u8,
+    pub event_targets: BTreeMap<String, ScopeTarget>,
 }
 
 impl ScopeContext {
@@ -87,6 +150,7 @@ impl ScopeContext {
             root,
             prev: None,
             depth: 0,
+            event_targets: BTreeMap::new(),
         }
     }
 
@@ -114,6 +178,18 @@ impl ScopeContext {
                 ScopeTarget::Country(w.province(self.current.province()?)?.controller.clone()?)
             }
             Capital => ScopeTarget::Province(w.country(self.current.country()?)?.capital?),
+            Overlord => ScopeTarget::Country(
+                w.diplomacy()
+                    .subject(self.current.country()?)?
+                    .overlord
+                    .clone(),
+            ),
+            EventTarget(name) => self
+                .event_targets
+                .get(name)
+                .or_else(|| w.script_state.global_event_targets.get(name))?
+                .clone(),
+            GlobalEventTarget(name) => w.script_state.global_event_targets.get(name)?.clone(),
             CountryTag(t) => ScopeTarget::Country(t.clone()),
             ProvinceId(p) => ScopeTarget::Province(*p),
         };
@@ -127,6 +203,44 @@ impl ScopeContext {
         }
         Some(t)
     }
+}
+
+pub(super) fn active_countries(w: &World) -> impl Iterator<Item = ScopeTarget> + '_ {
+    w.country_tags()
+        .filter(|tag| w.owned_land_provinces(tag).next().is_some())
+        .cloned()
+        .map(ScopeTarget::Country)
+}
+
+pub(super) fn neighbor_provinces(w: &World, id: u32) -> impl Iterator<Item = u32> + '_ {
+    w.land_neighbors(id)
+        .into_iter()
+        .flat_map(|ns| ns.keys().copied())
+        .filter(|&p| w.is_active_land(p))
+}
+
+pub(super) fn neighbor_countries<'a>(
+    w: &'a World,
+    tag: &str,
+) -> impl Iterator<Item = ScopeTarget> + 'a {
+    w.owned_land_provinces(tag)
+        .flat_map(|id| neighbor_provinces(w, id))
+        .filter_map(|id| w.province(id)?.owner.as_deref())
+        .filter(|&other| other != tag)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|t| ScopeTarget::Country(t.into()))
+}
+
+pub(super) fn subject_countries<'a>(
+    w: &'a World,
+    tag: &'a str,
+) -> impl Iterator<Item = ScopeTarget> + 'a {
+    w.diplomacy()
+        .subjects
+        .iter()
+        .filter(move |(_, s)| s.overlord == tag)
+        .map(|(t, _)| ScopeTarget::Country(t.clone()))
 }
 
 /// None disables AI for every seat.
@@ -152,6 +266,13 @@ impl<'a> Evaluator<'a> {
         self.humans.is_some_and(|h| !h.contains(&t))
     }
 
+    pub fn custom_gui_frame(&self, c: &ScopeContext, def: &CustomGuiDef) -> u32 {
+        def.frames
+            .iter()
+            .find(|rule| self.eval_bool(c, &rule.trigger))
+            .map_or(1, |rule| rule.number)
+    }
+
     pub fn eval_bool(&self, c: &ScopeContext, e: &TriggerExpr) -> bool {
         self.eval_tri(c, e) == TriBool::True
     }
@@ -171,13 +292,41 @@ impl<'a> Evaluator<'a> {
                 .map_or(TriBool::Unknown, |n| self.evaluate(&n, x, depth + 1))
         };
         match e {
-            And(xs) => combine(xs.iter().map(eval), true),
+            And(xs) => TriBool::all(xs.iter().map(eval)),
             Or(xs) => combine(xs.iter().map(eval), false),
             Not(x) => !eval(x),
-            TriggerIf { limit, body } => combine([!eval(limit), eval(body)], false),
+            TriggerIf { limit, body } => match eval(limit) {
+                TriBool::False => TriBool::True,
+                TriBool::True => eval(body),
+                TriBool::Unknown => combine([TriBool::Unknown, eval(body)], false),
+            },
             Scope(r, x) => c
                 .resolve(self.world, r)
                 .map_or(TriBool::Unknown, |t| nested(t, x)),
+            AnyCountry(x) | AllCountry(x) => combine(
+                active_countries(self.world).map(|t| nested(t, x)),
+                matches!(e, AllCountry(_)),
+            ),
+            AnyNeighborCountry(x) | AllNeighborCountry(x) => {
+                c.current.country().map_or(TriBool::Unknown, |tag| {
+                    combine(
+                        neighbor_countries(self.world, tag).map(|t| nested(t, x)),
+                        matches!(e, AllNeighborCountry(_)),
+                    )
+                })
+            }
+            AnySubjectCountry(x) => c.current.country().map_or(TriBool::Unknown, |tag| {
+                combine(
+                    subject_countries(self.world, tag).map(|t| nested(t, x)),
+                    false,
+                )
+            }),
+            AnyNeighborProvince(x) => c.current.province().map_or(TriBool::Unknown, |id| {
+                combine(
+                    neighbor_provinces(self.world, id).map(|p| nested(ScopeTarget::Province(p), x)),
+                    false,
+                )
+            }),
             AnyOwnedProvince(x) | AllOwnedProvince(x) => {
                 c.current.country().map_or(TriBool::Unknown, |tag| {
                     combine(
@@ -214,6 +363,10 @@ impl<'a> Evaluator<'a> {
         };
         Some(match e {
             Always(v) => *v,
+            HasSavedEventTarget(name) => {
+                c.event_targets.contains_key(name) || s.global_event_targets.contains_key(name)
+            }
+            HasSavedGlobalEventTarget(name) => s.global_event_targets.contains_key(name),
             Compare(m, op, b) => {
                 let a = self.metric(c, m)?;
                 match op {

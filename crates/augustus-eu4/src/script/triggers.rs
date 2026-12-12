@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::compiler::{Compiler, Field, scope};
+use super::compiler::{Compiler, Field, UnknownContext, scope};
 use augustus_core::script::{CompareOp, Metric, TriggerExpr as T};
 use jomini::text::Operator;
 
@@ -150,6 +150,20 @@ impl Compiler<'_> {
             "custom_trigger_tooltip" => self.conditions(f, &["tooltip"], false),
             "OR" | "or" => self.conditions(f, &[], true),
             "NOT" | "not" => T::Not(Box::new(self.conditions(f, &[], false))),
+            "any_country" => T::AnyCountry(Box::new(self.conditions(f, &[], false))),
+            "all_country" => T::AllCountry(Box::new(self.conditions(f, &[], false))),
+            "any_neighbor_country" => {
+                T::AnyNeighborCountry(Box::new(self.conditions(f, &[], false)))
+            }
+            "all_neighbor_country" => {
+                T::AllNeighborCountry(Box::new(self.conditions(f, &[], false)))
+            }
+            "any_neighbor_province" => {
+                T::AnyNeighborProvince(Box::new(self.conditions(f, &[], false)))
+            }
+            "any_subject_country" => T::AnySubjectCountry(Box::new(self.conditions(f, &[], false))),
+            "has_saved_event_target" => T::HasSavedEventTarget(v?.into()),
+            "has_saved_global_event_target" => T::HasSavedGlobalEventTarget(v?.into()),
             "any_owned_province" => T::AnyOwnedProvince(Box::new(self.conditions(f, &[], false))),
             "all_owned_province" => T::AllOwnedProvince(Box::new(self.conditions(f, &[], false))),
             "always"
@@ -208,7 +222,7 @@ impl Compiler<'_> {
                 T::Scope(scope(k)?, Box::new(self.conditions(f, &[], false)))
             }
             _ => {
-                self.unknown(f);
+                self.unknown_in(f, UnknownContext::Trigger);
                 return Some(T::Unsupported);
             }
         };

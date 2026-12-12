@@ -19,6 +19,9 @@ pub enum ScopeRef {
     Owner,
     Controller,
     Capital,
+    Overlord,
+    EventTarget(String),
+    GlobalEventTarget(String),
     CountryTag(String),
     ProvinceId(u32),
 }
@@ -86,6 +89,14 @@ pub enum TriggerExpr {
     Scope(ScopeRef, Box<Self>),
     AnyOwnedProvince(Box<Self>),
     AllOwnedProvince(Box<Self>),
+    AnyCountry(Box<Self>),
+    AllCountry(Box<Self>),
+    AnyNeighborCountry(Box<Self>),
+    AllNeighborCountry(Box<Self>),
+    AnyNeighborProvince(Box<Self>),
+    AnySubjectCountry(Box<Self>),
+    HasSavedEventTarget(String),
+    HasSavedGlobalEventTarget(String),
     Compare(Metric, CompareOp, i64),
     Tag(String),
     Exists(ScopeRef),
@@ -179,6 +190,29 @@ pub enum EffectStmt {
         limit: TriggerExpr,
         body: Vec<Self>,
     },
+    EveryCountry {
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
+    RandomCountry {
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
+    EveryNeighborCountry {
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
+    EveryNeighborProvince {
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
+    EverySubjectCountry {
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
+    SaveEventTargetAs(String),
+    SaveGlobalEventTargetAs(String),
+    ClearGlobalEventTarget(String),
     SetCountryFlag(String),
     ClrCountryFlag(String),
     SetGlobalFlag(String),
@@ -278,7 +312,16 @@ pub struct EventOptionDef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub struct FrameRule {
+    pub number: u32,
+    pub trigger: TriggerExpr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub struct CustomGuiDef {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<FrameRule>,
     pub widget_name: String,
     pub kind: ScopeKind,
     pub label_key: Option<String>,
