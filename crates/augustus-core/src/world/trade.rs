@@ -192,50 +192,61 @@ impl World {
             .unwrap_or_default()
     }
 
+    pub(crate) fn node_power(&self, province: u32, tag: &str) -> Option<(i64, bool)> {
+        let node = self.trade_graph.province_node(province)?;
+        let input = self.trade_input(node);
+        let total: i128 = input.power.values().sum();
+        let power = input.power.get(tag).copied().unwrap_or_default();
+        Some((
+            i64::try_from((power * 1000).checked_div(total)?).ok()?,
+            input
+                .power
+                .iter()
+                .max_by_key(|(_, v)| *v)
+                .is_some_and(|(&t, _)| t == tag),
+        ))
+    }
     fn trade_inputs(&self) -> Vec<TradeInput<'_>> {
         self.trade_graph
             .order
             .iter()
-            .map(|id| {
-                let mut local = Money::ZERO;
-                let mut power = BTreeMap::<&str, i128>::new();
-                for &id in &self.trade_graph.nodes()[id].members {
-                    if !self.active_provinces.contains(&id) {
-                        continue;
-                    }
-                    let province = &self.provinces[&id];
-                    if province.kind != ProvinceKind::Land {
-                        continue;
-                    }
-                    if let Some((_, value)) = self.province_goods_output(id) {
-                        local += value.max(Money::ZERO);
-                    }
-                    if let Some(owner) = province.owner.as_deref() {
-                        let flat = self
-                            .province_modifier_breakdown(id, ModifierKey::ProvinceTradePowerValue)
-                            .unwrap()
-                            .flat_total;
-                        let local = self
-                            .province_modifier_breakdown(
-                                id,
-                                ModifierKey::ProvinceTradePowerModifier,
-                            )
-                            .unwrap()
-                            .apply((Money::ONE + flat).max(Money::ZERO), Money::ZERO);
-                        *power.entry(owner).or_default() += units(local) * 2;
-                    }
-                }
-                for (tag, n) in &mut power {
-                    *n = *n * i128::from(self.country_factor(tag, ModifierKey::GlobalTradePower))
-                        / 1000;
-                }
-                power.retain(|_, v| *v > 0);
-                TradeInput {
-                    local: units(local / Money::from(12)),
-                    power,
-                }
-            })
+            .map(|id| self.trade_input(id))
             .collect()
+    }
+    fn trade_input(&self, id: &str) -> TradeInput<'_> {
+        let mut local = Money::ZERO;
+        let mut power = BTreeMap::<&str, i128>::new();
+        for &id in &self.trade_graph.nodes()[id].members {
+            if !self.active_provinces.contains(&id) {
+                continue;
+            }
+            let province = &self.provinces[&id];
+            if province.kind != ProvinceKind::Land {
+                continue;
+            }
+            if let Some((_, value)) = self.province_goods_output(id) {
+                local += value.max(Money::ZERO);
+            }
+            if let Some(owner) = province.owner.as_deref() {
+                let flat = self
+                    .province_modifier_breakdown(id, ModifierKey::ProvinceTradePowerValue)
+                    .unwrap()
+                    .flat_total;
+                let local = self
+                    .province_modifier_breakdown(id, ModifierKey::ProvinceTradePowerModifier)
+                    .unwrap()
+                    .apply((Money::ONE + flat).max(Money::ZERO), Money::ZERO);
+                *power.entry(owner).or_default() += units(local) * 2;
+            }
+        }
+        for (tag, n) in &mut power {
+            *n = *n * i128::from(self.country_factor(tag, ModifierKey::GlobalTradePower)) / 1000;
+        }
+        power.retain(|_, v| *v > 0);
+        TradeInput {
+            local: units(local / Money::from(12)),
+            power,
+        }
     }
 
     fn project_trade(

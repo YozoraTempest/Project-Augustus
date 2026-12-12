@@ -39,6 +39,15 @@ impl SessionRead<'_> {
                 ));
             }
             let ev = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
+            for node in ev.mission_tree(country) {
+                if node.status == crate::MissionStatus::Available {
+                    actions.push(action(
+                        "complete_mission",
+                        json!({"mission_id":node.mission_id}),
+                        Ok(json!({})),
+                    ));
+                }
+            }
             for d in world
                 .script_catalog()
                 .decisions

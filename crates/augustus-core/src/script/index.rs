@@ -22,6 +22,16 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8) -> bool {
         TriggerIf { limit, body } if want => child(limit, false) || child(body, true),
         TriggerIf { limit, body } => child(limit, true) && child(body, false),
         Scope(_, body) | InstitutionOrigin(_, body) => child(body, want),
+        CalcTrueIf { amount, terms } => {
+            let n = terms.iter().filter(|x| child(x, want)).count();
+            if want {
+                n >= *amount
+            } else {
+                terms.len() - n < *amount
+            }
+        }
+        GeoScope { body, all, .. } if *all != want => child(body, want),
+        CountOwned { value, body, .. } if want => *value == 0 || child(body, true),
         AnyOwnedProvince(body)
         | AnyCountry(body)
         | AnyNeighborCountry(body)

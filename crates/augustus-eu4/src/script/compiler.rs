@@ -61,6 +61,7 @@ pub(crate) struct Field {
     pub op: Operator,
     pub value: Option<String>,
     pub fields: Vec<Field>,
+    pub items: Vec<String>,
     pub non_object: bool,
     kind: FieldKind,
 }
@@ -96,11 +97,19 @@ impl Field {
                     TextToken::UndefinedParameter(_) => FieldKind::IfNotParam(key.clone()),
                     _ => FieldKind::Normal,
                 };
+                let key_is_list = key == "required_missions";
                 Ok(Self {
                     key,
                     op: op.unwrap_or(Operator::Equal),
                     value,
                     fields,
+                    items: if key_is_list {
+                        v.read_array()
+                            .map(|a| a.values().filter_map(|v| v.read_string().ok()).collect())
+                            .unwrap_or_default()
+                    } else {
+                        vec![]
+                    },
                     non_object,
                     kind,
                 })
@@ -263,11 +272,13 @@ fn instantiate_field(
             .transpose()?,
         fields,
         non_object: f.non_object,
+        items: f.items.clone(),
     })
 }
 
 #[derive(Default)]
 pub(crate) struct Macros {
+    pub geography: BTreeMap<String, GeoKind>,
     pub institutions: std::collections::BTreeSet<String>,
     pub triggers: BTreeMap<String, Field>,
     pub effects: BTreeMap<String, Field>,
@@ -410,6 +421,7 @@ pub(super) fn scope(s: &str) -> Option<ScopeRef> {
         "owner" => Owner,
         "controller" => Controller,
         "sea_zone" => SeaZone,
+        "home_trade_node" => HomeTradeNode,
         "capital_scope" => Capital,
         s if s.len() == 3
             && s.as_bytes()[0].is_ascii_uppercase()

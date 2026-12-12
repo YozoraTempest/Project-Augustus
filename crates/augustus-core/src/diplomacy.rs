@@ -147,6 +147,8 @@ pub struct DiplomacyState {
     pub(crate) historical_friends: BTreeSet<Pair>,
     pub(crate) historical_rivals: BTreeSet<Pair>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) permanent_claims: BTreeMap<String, BTreeSet<u32>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) claims: BTreeMap<String, BTreeSet<u32>>,
 }
 
@@ -177,6 +179,11 @@ impl DiplomacyState {
             .insert(province);
     }
 
+    pub fn has_permanent_claim(&self, tag: &str, id: u32) -> bool {
+        self.permanent_claims
+            .get(tag)
+            .is_some_and(|ids| ids.contains(&id))
+    }
     pub fn has_claim(&self, country: &str, province: u32) -> bool {
         self.claims(country)
             .is_some_and(|claims| claims.contains(&province))

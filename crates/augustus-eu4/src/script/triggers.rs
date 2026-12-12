@@ -27,6 +27,14 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "num_of_subjects" => (NumOfSubjects, 1),
         "war_score" => (WarScore, 1000),
         "num_of_loans" => (NumOfLoans, 1),
+        "monthly_adm" => (MonthlyAdm, 1),
+        "monthly_dip" => (MonthlyDip, 1),
+        "monthly_mil" => (MonthlyMil, 1),
+        "liberty_desire" => (LibertyDesire, 1),
+        "num_of_generals" => (NumOfGenerals, 1),
+        "army_size_percentage" => (ArmySizePercentage, 1000),
+        "navy_size_percentage" => (NavySizePercentage, 1000),
+        "trade_share" => (TradeShare(scope(f.text("country")?)?), 10),
         "army_size" => (ArmySize, 1),
         "navy_size" => (NavySize, 1),
         "stability" => (Stability, 1),
@@ -73,9 +81,19 @@ impl Compiler<'_> {
             .map_or(T::Always(true), |b| self.conditions(b, &[], false))
     }
     pub fn conditions(&mut self, f: &Field, skip: &[&str], or: bool) -> T {
+        let mut terms = self.condition_terms(f, skip);
+        if terms.len() == 1 {
+            terms.pop().unwrap()
+        } else if or {
+            T::Or(terms)
+        } else {
+            T::And(terms)
+        }
+    }
+    fn condition_terms(&mut self, f: &Field, skip: &[&str]) -> Vec<T> {
         if f.non_object {
             self.invalid(f);
-            return T::Unsupported;
+            return vec![T::Unsupported];
         }
         let mut fields = f
             .fields
@@ -90,7 +108,10 @@ impl Compiler<'_> {
                     while let Some(next) = fields.next_if(|n| n.key == "else_if") {
                         branches.push(next)
                     }
-                    let fallback = fields.next_if(|n| n.key == "else");
+                    // Older missions put the fallback inside the if block.
+                    let fallback = fields
+                        .next_if(|n| n.key == "else")
+                        .or_else(|| branches.last()?.get("else"));
                     if branches.len() > usize::from(augustus_core::script::MAX_SCOPE_DEPTH) {
                         c.invalid(x);
                         return T::Unsupported;
@@ -103,7 +124,7 @@ impl Compiler<'_> {
                             return T::Unsupported;
                         };
                         let limit = c.conditions(limit, &[], false);
-                        let body = c.conditions(branch, &["limit"], false);
+                        let body = c.conditions(branch, &["limit", "else"], false);
                         let arm = T::TriggerIf {
                             limit: Box::new(limit.clone()),
                             body: Box::new(body),
@@ -122,13 +143,7 @@ impl Compiler<'_> {
             });
             terms.push(term.unwrap_or(T::Unsupported));
         }
-        if terms.len() == 1 {
-            terms.pop().unwrap()
-        } else if or {
-            T::Or(terms)
-        } else {
-            T::And(terms)
-        }
+        terms
     }
     fn trigger(&mut self, f: &Field) -> Option<T> {
         let k = f.key.as_str();
@@ -147,7 +162,9 @@ impl Compiler<'_> {
         }
         if let Some((m, scale)) = metric(f) {
             return compare(
-                if k == "has_opinion" {
+                if k == "trade_share" {
+                    f.get("share")?
+                } else if k == "has_opinion" {
                     f.get("value")?
                 } else {
                     f
@@ -291,7 +308,39 @@ impl Compiler<'_> {
             "is_city" => boolean(T::IsCity)?,
             "has_spawned_rebels" => T::HasSpawnedRebels(v?.into()),
             "has_rebel_faction" => T::HasRebelFaction(v?.into()),
-            "tag" => T::Tag(v?.into()),
+            "map_setup" => T::Always(match v? {
+                "map_setup_random" => false,
+                "map_setup_normal" => true,
+                _ => return None,
+            }),
+            "mission_completed" => T::MissionCompleted(v?.into()),
+            "has_mission" => T::HasMission(v?.into()),
+            "full_idea_group" => T::FullIdeaGroup(v?.into()),
+            "is_permanent_claim" => T::IsPermanentClaim(scope(v?)?),
+            "country_or_non_sovereign_subject_holds" => T::CountryOrSubjectHolds(scope(v?)?),
+            "owns_or_non_sovereign_subject_of" => T::OwnsOrSubject(scope(v?)?),
+            "has_discovered" if matches!(v, Some("yes" | "no")) => {
+                boolean(T::HasDiscovered(augustus_core::script::ScopeRef::Root))?
+            }
+            "has_discovered" => T::HasDiscovered(scope(v?)?),
+            "is_strongest_trade_power" => T::StrongestTradePower(scope(v?)?),
+            "calc_true_if" => T::CalcTrueIf {
+                amount: f.get("amount")?.number(1)?,
+                terms: self.condition_terms(f, &["amount", "desc"]),
+            },
+            "num_of_owned_provinces_with"
+            | "num_of_provinces_owned_or_owned_by_non_sovereign_subjects_with" => T::CountOwned {
+                value: f.get("value")?.number(1)?,
+                include_subjects: k != "num_of_owned_provinces_with",
+                body: Box::new(self.conditions(f, &["value"], false)),
+            },
+            _ if v.is_none() && self.macros.geography.contains_key(k) => T::GeoScope {
+                kind: self.macros.geography[k],
+                name: k.into(),
+                all: f.text("type") == Some("all"),
+                body: Box::new(self.conditions(f, &["type"], false)),
+            },
+            "was_tag" | "tag" => T::Tag(v?.into()),
             "has_country_flag" => T::HasCountryFlag(v?.into()),
             "has_global_flag" => T::HasGlobalFlag(v?.into()),
             "has_province_flag" => T::HasProvinceFlag(v?.into()),

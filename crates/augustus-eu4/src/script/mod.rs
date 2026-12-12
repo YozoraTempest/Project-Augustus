@@ -9,6 +9,7 @@ mod event_modifiers;
 mod events;
 mod institutions;
 pub mod lua_defines;
+pub(crate) mod missions;
 mod triggers;
 use crate::{
     Error,

@@ -21,6 +21,10 @@ pub enum Command {
         province: u32,
         kind: crate::DevelopmentKind,
     },
+    CompleteMission {
+        country: String,
+        mission_id: String,
+    },
     EnactDecision {
         country: String,
         decision_id: String,
@@ -334,7 +338,8 @@ impl Command {
     /// 返回实际发令国；命令目标和受益方不授予控制权。
     pub fn actor_country(&self) -> &str {
         match self {
-            Self::EnactDecision { country, .. }
+            Self::CompleteMission { country, .. }
+            | Self::EnactDecision { country, .. }
             | Self::ResolveEventOption { country, .. }
             | Self::TriggerCustomGui { country, .. }
             | Self::SelectLandUnit { country, .. }
@@ -563,7 +568,8 @@ impl World {
     ) -> Result<CommandOutcome, CommandError> {
         use crate::DirtyDomains as D;
         match command {
-            Command::EnactDecision { .. }
+            Command::CompleteMission { .. }
+            | Command::EnactDecision { .. }
             | Command::ResolveEventOption { .. }
             | Command::TriggerCustomGui { .. } => {
                 Ok(self.script_command(command, date, humans, sink)?)

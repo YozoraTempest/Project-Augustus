@@ -37,6 +37,27 @@ impl std::ops::Not for TriBool {
     }
 }
 
+fn at_least(required: usize, items: impl Iterator<Item = TriBool>) -> TriBool {
+    if required == 0 {
+        return TriBool::True;
+    }
+    let (mut yes, mut unknown) = (0, 0);
+    for item in items {
+        match item {
+            TriBool::True => yes += 1,
+            TriBool::Unknown => unknown += 1,
+            TriBool::False => (),
+        }
+        if yes >= required {
+            return TriBool::True;
+        }
+    }
+    if yes + unknown >= required {
+        TriBool::Unknown
+    } else {
+        TriBool::False
+    }
+}
 fn combine(items: impl IntoIterator<Item = TriBool>, all: bool) -> TriBool {
     let mut result = all.into();
     for v in items {
@@ -87,7 +108,35 @@ impl TriggerExpr {
                 .max(body.support_for(want))
                 .min(Partial),
             Scope(_, x) | InstitutionOrigin(_, x) => x.support_for(want),
-            AnyCountry(x)
+            CalcTrueIf { amount, terms } => {
+                let needed = if want {
+                    *amount
+                } else {
+                    terms.len().saturating_add(1).saturating_sub(*amount)
+                };
+                let possible = terms
+                    .iter()
+                    .filter(|x| x.support_for(want) != Blocked)
+                    .count();
+                if possible == terms.len() {
+                    Clean
+                } else if possible < needed {
+                    Blocked
+                } else {
+                    Partial
+                }
+            }
+            GeoScope {
+                body: x,
+                all: false,
+                ..
+            }
+            | CountOwned {
+                body: x,
+                value: 1..,
+                ..
+            }
+            | AnyCountry(x)
             | AnyOwnedProvince(x)
             | AnyNeighborCountry(x)
             | AnyFriendlyCoastBorderProvince(x)
@@ -95,9 +144,15 @@ impl TriggerExpr {
             | AnySubjectCountry(x) => x
                 .support_for(want)
                 .min(if want { Blocked } else { Partial }),
-            AllCountry(x) | AllOwnedProvince(x) | AllNeighborCountry(x) => x
-                .support_for(want)
-                .min(if want { Partial } else { Blocked }),
+            GeoScope {
+                body: x, all: true, ..
+            }
+            | AllCountry(x)
+            | AllOwnedProvince(x)
+            | AllNeighborCountry(x) => {
+                x.support_for(want)
+                    .min(if want { Partial } else { Blocked })
+            }
             _ => Clean,
         }
     }
@@ -186,7 +241,9 @@ impl ScopeContext {
                 ScopeTarget::Country(w.province(self.current.province()?)?.controller.clone()?)
             }
             SeaZone => ScopeTarget::Province(w.port_sea(self.current.province()?)?),
-            Capital => ScopeTarget::Province(w.country(self.current.owner(w)?)?.capital?),
+            HomeTradeNode | Capital => {
+                ScopeTarget::Province(w.country(self.current.owner(w)?)?.capital?)
+            }
             Overlord => ScopeTarget::Country(
                 w.diplomacy()
                     .subject(self.current.country()?)?
@@ -266,6 +323,7 @@ pub struct Evaluator<'a> {
     pub world: &'a World,
     pub date: GameDate,
     pub humans: Option<&'a [&'a str]>,
+    pub(crate) discovery: Option<&'a std::cell::OnceCell<(String, Vec<u8>)>>,
     pub(crate) trade_rank: Option<&'a std::cell::OnceCell<Option<(String, String)>>>,
     pub(super) income: Option<&'a IncomeCache>,
 }
@@ -277,6 +335,7 @@ impl<'a> Evaluator<'a> {
             date,
             humans,
             income: None,
+            discovery: None,
             trade_rank: None,
         }
     }
@@ -297,10 +356,16 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn eval_tri(&self, c: &ScopeContext, e: &TriggerExpr) -> TriBool {
-        self.evaluate(c, e, 0)
+        // A single region condition may visit hundreds of provinces for one country.
+        let cache = std::cell::OnceCell::new();
+        Evaluator {
+            discovery: self.discovery.or(Some(&cache)),
+            ..*self
+        }
+        .evaluate(c, e, 0)
     }
 
-    fn evaluate(&self, c: &ScopeContext, e: &TriggerExpr, depth: u8) -> TriBool {
+    pub(crate) fn evaluate(&self, c: &ScopeContext, e: &TriggerExpr, depth: u8) -> TriBool {
         use TriggerExpr::*;
         if depth > MAX_SCOPE_DEPTH {
             return TriBool::Unknown;
@@ -311,6 +376,40 @@ impl<'a> Evaluator<'a> {
                 .map_or(TriBool::Unknown, |n| self.evaluate(&n, x, depth + 1))
         };
         match e {
+            HasMission(id) => c
+                .current
+                .country()
+                .map_or(TriBool::Unknown, |tag| self.has_mission(tag, id, depth + 1)),
+            CalcTrueIf { amount, terms } => at_least(*amount, terms.iter().map(eval)),
+            GeoScope {
+                kind,
+                name,
+                all,
+                body,
+            } => combine(
+                self.world
+                    .region_provinces(*kind, name)
+                    .iter()
+                    .map(|&p| nested(ScopeTarget::Province(p), body)),
+                *all,
+            ),
+            CountOwned {
+                value,
+                include_subjects,
+                body,
+            } => c.current.country().map_or(TriBool::Unknown, |tag| {
+                let w = self.world;
+                let subjects = w
+                    .diplomacy()
+                    .subjects
+                    .iter()
+                    .filter(|(_, s)| s.overlord == tag)
+                    .flat_map(|(t, _)| w.owned_land_provinces(t));
+                let ids = w
+                    .owned_land_provinces(tag)
+                    .chain(include_subjects.then_some(subjects).into_iter().flatten());
+                at_least(*value, ids.map(|p| nested(ScopeTarget::Province(p), body)))
+            }),
             And(xs) => TriBool::all(xs.iter().map(eval)),
             Or(xs) => combine(xs.iter().map(eval), false),
             Not(x) => !eval(x),
@@ -435,6 +534,47 @@ impl<'a> Evaluator<'a> {
                         })
                         && (matches!(e, HasRebelFaction(_)) || w.rebels.has_army(id))
                 })
+            }
+            MissionCompleted(m) => w.missions().contains(tag?, m),
+            FullIdeaGroup(x) => country()?.idea_groups().iter().any(|g| {
+                g.group == *x
+                    && w.idea_rules()
+                        .groups
+                        .get(x)
+                        .is_some_and(|d| g.purchased == d.ideas.len())
+            }),
+            IsPermanentClaim(r) => w.diplomacy().has_permanent_claim(&other(r)?, id?),
+            CountryOrSubjectHolds(r) | OwnsOrSubject(r) => {
+                let (p, t) = if matches!(e, OwnsOrSubject(_)) {
+                    (pid(r)?, tag?.to_owned())
+                } else {
+                    (id?, other(r)?)
+                };
+                w.province(p)?.owner.as_deref().is_some_and(|owner| {
+                    owner == t
+                        || w.diplomacy()
+                            .subject(owner)
+                            .is_some_and(|s| s.overlord == t)
+                })
+            }
+            StrongestTradePower(r) => w.node_power(id?, &other(r)?)?.1,
+            HasDiscovered(r) => {
+                let target = c.resolve(w, r)?;
+                let (t, p) = if let Some(id) = id {
+                    (target.country()?, id)
+                } else {
+                    (tag?, target.geographic_province(w)?)
+                };
+                let cached = self
+                    .discovery
+                    .map(|v| v.get_or_init(|| (t.to_owned(), w.visibility_for(Some(t)))));
+                if let Some((country, levels)) = cached
+                    && country == t
+                {
+                    *levels.get(p as usize)? > 0
+                } else {
+                    *w.visibility_for(Some(t)).get(p as usize)? > 0
+                }
             }
             Tag(t) => tag? == t,
             Exists(r) => c.resolve(w, r).is_some_and(|t| {
@@ -640,6 +780,25 @@ impl<'a> Evaluator<'a> {
                 (u128::from(pool.available) * 1000 / u128::from(pool.capacity.max(1)))
                     .try_into()
                     .ok()?
+            }
+            MonthlyAdm | MonthlyDip | MonthlyMil => w.monthly_monarch_power(t?)?[match m {
+                MonthlyAdm => 0,
+                MonthlyDip => 1,
+                _ => 2,
+            }],
+            LibertyDesire => w.liberty_desire(t?)?.into(),
+            NumOfGenerals => {
+                let tag = t?;
+                w.generals().values().filter(|g| g.country == tag).count() as i64
+            }
+            TradeShare(r) => w.node_power(p?, c.resolve(w, r)?.country()?)?.0,
+            ArmySizePercentage | NavySizePercentage => {
+                let (size, limit) = if matches!(m, ArmySizePercentage) {
+                    (ArmySize, w.country_land_force_limit(t?)?)
+                } else {
+                    (NavySize, w.country_naval_force_limit(t?)?)
+                };
+                (self.metric(c, &size)? * 1000).checked_div(i64::try_from(limit).ok()?)?
             }
             ArmySize if t.is_none() => return None,
             NavySize if t.is_none() => return None,

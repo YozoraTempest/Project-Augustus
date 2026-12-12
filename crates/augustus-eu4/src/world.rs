@@ -262,6 +262,7 @@ pub struct ColonyHistory {
 
 #[derive(Debug, Clone)]
 pub struct OpeningWorld {
+    mission_diagnostics: crate::script::missions::MissionDiagnostics,
     script_diagnostics: Vec<crate::ScriptDiagnostic>,
     province_projects: BTreeMap<u32, Vec<(String, u32)>>,
     colony_histories: BTreeMap<u32, ColonyHistory>,
@@ -303,6 +304,11 @@ impl OpeningWorld {
         Self::load_requested(stack, None, None, None).map(|(world, _)| world)
     }
 
+    pub fn mission_diagnostics(&self, id: &str) -> &[crate::ScriptDiagnostic] {
+        self.mission_diagnostics
+            .get(id)
+            .map_or(&[], |r| &self.script_diagnostics[r.clone()])
+    }
     pub fn script_diagnostics(&self) -> &[crate::ScriptDiagnostic] {
         &self.script_diagnostics
     }
@@ -705,8 +711,14 @@ impl OpeningWorld {
         // 交战状态决定各国开局陆军比例。
         state.spawn_starting_armies();
         let mut script_diagnostics = vec![];
-        let (macros, definitions) =
+        let (mut macros, definitions) =
             crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
+        macros.geography = state.script_region_names();
+        let (missions, mission_diagnostics) = if scripts {
+            crate::script::missions::compile(stack, &macros, &mut script_diagnostics)
+        } else {
+            Default::default()
+        };
         let catalog = if scripts {
             crate::script::compile_with_macros(stack, &macros, &mut script_diagnostics)
         } else {
@@ -726,10 +738,12 @@ impl OpeningWorld {
                 &macros,
                 &mut script_diagnostics,
             )?)
+            .with_mission_catalog(missions)
             .with_script_catalog(catalog)
             .with_initial_country_flags(country_history.flags)
             .with_institution_rules(institutions, opening_date);
         Ok(Self {
+            mission_diagnostics,
             script_diagnostics,
             province_projects: monument_garrisons.sites,
             colony_histories: histories.colonies,

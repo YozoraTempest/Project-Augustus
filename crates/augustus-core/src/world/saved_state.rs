@@ -189,6 +189,14 @@ impl World {
                 }
             }
         }
+        for (country, ids) in &diplomacy.permanent_claims {
+            if !diplomacy
+                .claims(country)
+                .is_some_and(|all| ids.is_subset(all))
+            {
+                return Err(SaveError::InvalidWar);
+            }
+        }
         for (country, claims) in &diplomacy.claims {
             if !countries(country) {
                 return Err(SaveError::InvalidWar);
@@ -220,6 +228,7 @@ impl World {
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
         script: crate::script::ScriptState,
+        missions: crate::MissionState,
         institutions: crate::InstitutionState,
     ) -> Result<Self, SaveError> {
         let pools: BTreeMap<_, _> = countries
@@ -397,6 +406,7 @@ impl World {
         restored.restore_script_state(script, date)?;
         restored.naval_rules = self.naval_rules.clone();
         restored.river_edges = self.river_edges.clone();
+        restored.script_regions = self.script_regions.clone();
         restored.script_geography = self.script_geography.clone();
         restored.province_regions = self.province_regions.clone();
         restored.diplomat_travel = self.diplomat_travel.clone();
@@ -409,6 +419,17 @@ impl World {
         restored.technology_rules = self.technology_rules.clone();
         restored.construction_rules = self.construction_rules.clone();
         restored.idea_rules = self.idea_rules.clone();
+        if missions.completed.iter().any(|(tag, ids)| {
+            tag == crate::REBEL_TAG
+                || self.country(tag).is_none()
+                || ids
+                    .iter()
+                    .any(|id| !self.mission_catalog.missions.contains_key(id))
+        }) {
+            return Err(SaveError::InvalidScript);
+        }
+        restored.mission_catalog = self.mission_catalog.clone();
+        restored.missions = missions;
         restored.institution_rules = self.institution_rules.clone();
         restored.restore_institutions(institutions, date)?;
         for (id, men) in garrisons {

@@ -33,7 +33,9 @@ impl Compiler<'_> {
                         otherwise,
                     }];
                 }
-                if let Some(def) = c.macros.effects.get(&x.key) {
+                if let Some(def) = c.macros.effects.get(&x.key)
+                    && !(x.key == "add_stability_or_adm_power" && x.number::<i32>(1).is_some())
+                {
                     return c
                         .expand(x, def, |c, b| c.effects(b, &[]))
                         .unwrap_or_else(|| vec![E::Unsupported]);
@@ -98,6 +100,13 @@ impl Compiler<'_> {
             "save_event_target_as" => E::SaveEventTargetAs(v?.into()),
             "save_global_event_target_as" => E::SaveGlobalEventTargetAs(v?.into()),
             "clear_global_event_target" => E::ClearGlobalEventTarget(v?.into()),
+            "every_province" => E::EveryProvince {
+                limit: self.condition(f, "limit"),
+                body: self.effects(f, &["limit"]),
+            },
+            "add_stability_or_adm_power" => {
+                E::AddStabilityOrAdmPower(if v == Some("yes") { 1 } else { f.number(1)? })
+            }
             "every_owned_province" => E::EveryOwnedProvince {
                 limit: self.condition(f, "limit"),
                 body: self.effects(f, &["limit"]),
@@ -234,6 +243,12 @@ impl Compiler<'_> {
                 id: f.text("id").or(v)?.into(),
                 days: days("days")?,
                 random: days("random")?,
+            },
+            _ if v.is_none() && self.macros.geography.contains_key(k) => E::GeoEffect {
+                kind: self.macros.geography[k],
+                name: k.into(),
+                limit: self.condition(f, "limit"),
+                body: self.effects(f, &["limit"]),
             },
             _ if v.is_none() && scope(k).is_some() => E::Scope(scope(k)?, self.effects(f, &[])),
             _ => {

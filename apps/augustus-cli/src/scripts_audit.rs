@@ -82,6 +82,12 @@ struct Entry<'a> {
 #[derive(Serialize)]
 struct Report<'a> {
     country: &'a str,
+    mission_files: usize,
+    mission_series: Coverage,
+    missions: Coverage,
+    country_missions: Coverage,
+    mission_slots: BTreeMap<u8, usize>,
+    mission_status: BTreeMap<&'static str, usize>,
     events: Coverage,
     decisions: Coverage,
     modifiers: usize,
@@ -96,7 +102,17 @@ impl Report<'_> {
             "country={} modifiers={} custom_gui={}",
             self.country, self.modifiers, self.custom_gui
         );
-        for (name, stats) in [("events", &self.events), ("decisions", &self.decisions)] {
+        println!(
+            "mission_files={} slots={:?} status={:?}",
+            self.mission_files, self.mission_slots, self.mission_status
+        );
+        for (name, stats) in [
+            ("mission_series", &self.mission_series),
+            ("missions", &self.missions),
+            ("country_missions", &self.country_missions),
+            ("events", &self.events),
+            ("decisions", &self.decisions),
+        ] {
             print!("{name}={}  support", stats.total);
             for k in ["clean", "partial", "blocked"] {
                 let s = &stats.support[k];
@@ -146,10 +162,19 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         ("effect", 0),
         ("custom_gui", 0),
     ]);
-    let mut counts = ["event_modifier", "trigger", "effect", "parameterized_macro"]
-        .map(|k| (k, BTreeMap::new()))
-        .into_iter()
-        .collect::<BTreeMap<_, _>>();
+    let mut counts = [
+        "country_mission_trigger",
+        "country_mission_effect",
+        "mission_trigger",
+        "mission_effect",
+        "event_modifier",
+        "trigger",
+        "effect",
+        "parameterized_macro",
+    ]
+    .map(|k| (k, BTreeMap::new()))
+    .into_iter()
+    .collect::<BTreeMap<_, _>>();
     for diagnostic in opening.script_diagnostics() {
         use ScriptDiagnostic::*;
         let (kind, entry) = match diagnostic {
@@ -160,7 +185,19 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
             UnsupportedParameterizedMacro { name, .. } => {
                 ("parameterized", Some(("parameterized_macro", name)))
             }
-            UnknownStatement { context, key, .. } => {
+            UnknownStatement { context, key, path } => {
+                if path.starts_with("missions") {
+                    let category = if *context == UnknownContext::Trigger {
+                        "mission_trigger"
+                    } else {
+                        "mission_effect"
+                    };
+                    *counts
+                        .get_mut(category)
+                        .unwrap()
+                        .entry(key.as_str())
+                        .or_insert(0) += 1;
+                }
                 let category = match context {
                     UnknownContext::EventModifier => "event_modifier",
                     UnknownContext::Trigger => "trigger",
@@ -177,6 +214,24 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
             *table.entry(key.as_str()).or_insert(0) += 1;
         }
     }
+    let missions = world.mission_catalog();
+    let tree = eval.mission_tree(&args.country);
+    for n in &tree {
+        for diagnostic in opening.mission_diagnostics(n.mission_id) {
+            if let ScriptDiagnostic::UnknownStatement { context, key, .. } = diagnostic {
+                let category = if *context == UnknownContext::Trigger {
+                    "country_mission_trigger"
+                } else {
+                    "country_mission_effect"
+                };
+                *counts
+                    .get_mut(category)
+                    .unwrap()
+                    .entry(key.as_str())
+                    .or_default() += 1;
+            }
+        }
+    }
     let top = counts
         .into_iter()
         .map(|(category, counts)| {
@@ -189,7 +244,47 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
             (category, entries)
         })
         .collect();
+
+    let mut mission_slots: BTreeMap<_, _> = (1..=5).map(|n| (n, 0)).collect();
+    let mut mission_status: BTreeMap<_, _> = [
+        "available",
+        "completed",
+        "prerequisite",
+        "blocked",
+        "condition",
+        "unknown",
+    ]
+    .map(|s| (s, 0))
+    .into();
+    for n in &tree {
+        use augustus_core::{MissionLock::*, MissionStatus::*};
+        let key = match n.status {
+            Completed => "completed",
+            Available => "available",
+            Locked(Prerequisite) => "prerequisite",
+            Locked(Condition) => "condition",
+            Locked(Blocked) => "blocked",
+            Locked(Unknown) => "unknown",
+        };
+        *mission_status.entry(key).or_default() += 1;
+        *mission_slots.entry(n.slot).or_default() += 1;
+    }
     let report = Report {
+        mission_files: missions.files,
+        mission_series: measure(&eval, &ctx, missions.series.iter().map(|s| [&s.potential])),
+        missions: measure(
+            &eval,
+            &ctx,
+            missions.missions.values().map(|m| [&m.trigger]),
+        ),
+        country_missions: measure(
+            &eval,
+            &ctx,
+            tree.iter()
+                .map(|m| [&missions.missions[m.mission_id].trigger]),
+        ),
+        mission_slots,
+        mission_status,
         country: &args.country,
         events: measure(&eval, &ctx, catalog.events.values().map(|d| [&d.trigger])),
         decisions: measure(
