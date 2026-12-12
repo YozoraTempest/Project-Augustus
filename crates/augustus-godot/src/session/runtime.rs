@@ -300,6 +300,10 @@ pub(super) fn merge_dirty(pending: &mut WorldChangeLog, new: WorldChangeLog) {
     pending.domains.insert(new.domains);
     pending.countries.extend(new.countries);
     pending.provinces.extend(new.provinces);
+    pending
+        .map_control_provinces
+        .extend(new.map_control_provinces);
+    pending.map_ownership_changed |= new.map_ownership_changed;
     pending.armies.extend(new.armies);
     pending.month_ticked |= new.month_ticked;
 }

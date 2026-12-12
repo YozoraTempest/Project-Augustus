@@ -452,6 +452,10 @@ impl World {
         delta.domains.insert(earlier.domains);
         delta.countries.append(&mut earlier.countries);
         delta.provinces.append(&mut earlier.provinces);
+        delta
+            .map_control_provinces
+            .append(&mut earlier.map_control_provinces);
+        delta.map_ownership_changed |= earlier.map_ownership_changed;
         delta.armies.append(&mut earlier.armies);
         delta.month_ticked |= earlier.month_ticked;
         result

@@ -90,6 +90,7 @@ pub struct ScenarioGeography {
     timeline: history::PoliticalTimeline,
     country_defs: countries::CountryDefinitions,
     wasteland_neighbors: BTreeMap<u32, Vec<u32>>,
+    land_to_wastelands: BTreeMap<u32, Vec<u32>>,
     provinces: BTreeMap<u32, Province>,
     names: BTreeMap<String, String>,
 }
@@ -253,6 +254,7 @@ impl OpeningWorld {
             water[id as usize] = matches!(province.kind, ProvinceKind::Sea | ProvinceKind::Lake);
         }
         map.prepare_ink_straits(water);
+        let mut land_to_wastelands = BTreeMap::<u32, Vec<u32>>::new();
         let mut wasteland_neighbors = BTreeMap::<u32, Vec<u32>>::new();
         for &(a, b) in map.contacts() {
             for (w, land) in [(a, b), (b, a)] {
@@ -263,6 +265,7 @@ impl OpeningWorld {
                         .get(&land)
                         .is_some_and(|p| p.kind == ProvinceKind::Land)
                 {
+                    land_to_wastelands.entry(land).or_default().push(w);
                     wasteland_neighbors.entry(w).or_default().push(land);
                 }
             }
@@ -306,6 +309,7 @@ impl OpeningWorld {
                 names,
                 timeline,
                 wasteland_neighbors,
+                land_to_wastelands,
                 country_defs,
             }),
             date,
@@ -564,6 +568,21 @@ impl OpeningWorld {
             colors[id as usize] = province_pigments(Some(p.kind), land, occupation);
         }
         Ok((owners, colors))
+    }
+
+    pub fn adjacent_wastelands(&self, land_province: u32) -> &[u32] {
+        self.geography
+            .land_to_wastelands
+            .get(&land_province)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn wasteland_fill_for<T: Copy + Ord>(
+        &self,
+        id: u32,
+        owner: impl Fn(u32) -> Option<T>,
+    ) -> Option<T> {
+        strict_majority(self.geography.wasteland_neighbors.get(&id)?, owner)
     }
 
     /// 根据相邻陆地的真实所有者返回荒地的显示归属。无主陆地参与分母，海和湖不投票。

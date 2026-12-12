@@ -1159,9 +1159,12 @@ impl World {
             self.clear_conversion(id, &project.country.clone());
         }
         let province = &self.provinces[&id];
-        if province.owner.as_deref() != Some(recipient)
-            || province.controller.as_deref() != Some(recipient)
-        {
+        let transferred = province.owner.as_deref() != Some(recipient);
+        if transferred {
+            self.change_log.map_control_provinces.insert(id);
+            self.change_log.map_ownership_changed = true;
+        }
+        if transferred || province.controller.as_deref() != Some(recipient) {
             self.set_province_controller(id, recipient);
         }
         let province = self.provinces.get_mut(&id).unwrap();

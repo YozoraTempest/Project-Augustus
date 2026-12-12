@@ -37,7 +37,9 @@ use serde_json::{Map, Value, json};
 
 use crate::debug_ipc::DebugIpcServer;
 use crate::error_text::{BridgeCommandError, CommandSubject, player_command, project};
-use crate::map_renderer::political_map::{PALETTE_STRIDE, PALETTE_WIDTH, PoliticalPalette};
+use crate::map_renderer::political_map::{
+    PALETTE_STRIDE, PALETTE_WIDTH, PaletteRefreshResult, PaletteTextureCache, PoliticalPalette,
+};
 use crate::{mod_stack, tooltip};
 use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
@@ -56,8 +58,9 @@ pub(crate) struct AugustusSession {
     opening_state: Option<augustus_core::World>,
     map_colors_changed: bool,
     texture: Option<Gd<ImageTexture>>,
-    political_palette: PoliticalPalette,
-    political_palette_texture: Option<Gd<ImageTexture>>,
+    political_palette: Option<PaletteTextureCache>,
+    map_refresh_usec: i64,
+    fill_mask_changed: BTreeSet<u32>,
     terrain_color: Option<Gd<ImageTexture>>,
     terrain_atlas: Option<Gd<ImageTexture>>,
     terrain_index: Option<Gd<ImageTexture>>,
@@ -711,13 +714,14 @@ impl AugustusSession {
             }
             Err(_) => return project_message("session.scenario_load"),
         };
-        let (Some(image), Some(texture)) =
-            (data.palette.image(), &mut self.political_palette_texture)
-        else {
+        if self
+            .political_palette
+            .as_mut()
+            .and_then(|cache| cache.reset(data.palette))
+            .is_none()
+        {
             return project_message("session.map_display");
-        };
-        texture.update(&image);
-        self.political_palette = data.palette;
+        }
         if let Some(old) = self.world.replace(data.world) {
             self.recent_openings.push_back(old);
             if self.recent_openings.len() > 3 {
@@ -1242,6 +1246,15 @@ impl AugustusSession {
         if std::mem::take(&mut self.runtime_territory_changed) {
             result.set("territory_changed", true);
         }
+        result.set(
+            "map_refresh_usec",
+            std::mem::take(&mut self.map_refresh_usec),
+        );
+        let fill: PackedInt64Array = std::mem::take(&mut self.fill_mask_changed)
+            .into_iter()
+            .map(i64::from)
+            .collect();
+        result.set("fill_mask_changed", &fill);
         let date_changed = std::mem::take(&mut self.runtime_date_changed) || reset;
         let manual_step = std::mem::take(&mut self.runtime_manual_step);
         if let Some(mut changes) = self
@@ -1338,16 +1351,28 @@ impl AugustusSession {
         let Ok(elapsed) = u64::try_from(elapsed_usec) else {
             return result;
         };
-        if self.runtime.is_some() {
+        if let Some(runtime) = &self.runtime {
             let previous = self.simulation.as_ref().map(|sim| sim.clock().date());
-            self.call_runtime(false, move |state| {
+            if let Some((_, batch)) = runtime.call(false, move |state| {
                 state.advance(Duration::from_micros(elapsed))
-            });
+            }) {
+                if let Some(update) = &batch.update {
+                    let ids: PackedInt64Array = update
+                        .dirty
+                        .map_control_provinces
+                        .iter()
+                        .copied()
+                        .map(i64::from)
+                        .collect();
+                    result.set("control_changed", update.control_changed);
+                    result.set("dirty_provinces", &ids);
+                }
+                self.apply_runtime(batch);
+            }
             result.set(
                 "advanced",
                 previous != self.simulation.as_ref().map(|sim| sim.clock().date()),
             );
-            result.set("control_changed", self.runtime_control_changed);
             return result;
         }
         let player = self.player_country.clone();
@@ -1384,7 +1409,12 @@ impl AugustusSession {
             self.relay_debug_country_events();
         }
         if control_changed {
-            self.refresh_map_colors();
+            let ids: PackedInt64Array = self
+                .refresh_map_colors()
+                .into_iter()
+                .map(i64::from)
+                .collect();
+            result.set("dirty_provinces", &ids);
         }
         result.set("advanced", advanced);
         result.set("control_changed", control_changed);
@@ -3861,7 +3891,23 @@ impl AugustusSession {
                 .map(|pixel| u8::from(pixel[..4] != [0; 4]))
                 .collect();
         }
-        self.political_palette.fill_mask()
+        self.political_palette
+            .as_ref()
+            .map_or_else(Default::default, |cache| cache.fill_mask())
+    }
+
+    #[func]
+    fn forest_province_filled(&self, id: u32) -> bool {
+        if !self.preview_date.is_empty() {
+            let offset = id as usize * PALETTE_STRIDE;
+            return self
+                .preview_pixels
+                .get(offset..offset + 4)
+                .is_some_and(|v| v != [0; 4]);
+        }
+        self.political_palette
+            .as_ref()
+            .is_some_and(|cache| cache.palette.filled(id))
     }
 
     #[func]
@@ -3936,6 +3982,8 @@ impl AugustusSession {
     fn stop_runtime(&mut self) {
         self.runtime.take();
         self.runtime_changes = None;
+        self.map_refresh_usec = 0;
+        self.fill_mask_changed.clear();
         self.runtime_receipts.clear();
         self.runtime_clock_at = None;
         self.runtime_date_changed = false;
@@ -4010,15 +4058,6 @@ impl AugustusSession {
         self.runtime_clock_at = Some(update.at);
         self.runtime_suspended = update.suspended;
         if let (Some(world), Some(next)) = (&mut self.world, update.world.take()) {
-            if update.control_changed {
-                self.runtime_territory_changed |= update.dirty.provinces.iter().any(|&id| {
-                    world
-                        .state()
-                        .province_owner(id)
-                        .map(|country| country.tag())
-                        != next.province_owner(id).map(|country| country.tag())
-                });
-            }
             *world.state_mut() = next;
         }
         for (date, event) in update.take_events() {
@@ -4037,17 +4076,7 @@ impl AugustusSession {
             self.army_marker_fp.clear();
             self.ui_read_version.reset();
         }
-        if !update.dirty.domains.is_empty() {
-            runtime::merge_dirty(
-                self.runtime_changes
-                    .get_or_insert_with(WorldChangeLog::default),
-                update.dirty,
-            );
-        }
-        if update.control_changed {
-            self.runtime_control_changed = true;
-            self.refresh_map_colors();
-        }
+        self.collect_changes(update.dirty);
     }
 
     fn execute_runtime_command(
@@ -4297,7 +4326,9 @@ impl AugustusSession {
     }
 
     pub(crate) fn political_palette_texture(&self) -> Option<Gd<ImageTexture>> {
-        self.political_palette_texture.clone()
+        self.political_palette
+            .as_ref()
+            .map(|cache| cache.texture.clone())
     }
 
     pub(crate) fn texture_snapshot(&self) -> [Option<Gd<ImageTexture>>; 7] {
@@ -4350,6 +4381,15 @@ impl AugustusSession {
             return;
         }
         let change = world.state_mut().take_change_log();
+        self.collect_changes(change);
+    }
+
+    fn collect_changes(&mut self, mut change: WorldChangeLog) {
+        if change.domains.is_empty() {
+            return;
+        }
+        let (ids, ownership) = change.take_map_control_changes();
+        self.consume_map_changes(&ids, ownership);
         runtime::merge_dirty(
             self.runtime_changes
                 .get_or_insert_with(WorldChangeLog::default),
@@ -4520,10 +4560,7 @@ impl AugustusSession {
             godot_warn!("Could not create the province ID texture");
             return project_message("session.map_display");
         };
-        let Some(palette_texture) = palette
-            .image()
-            .and_then(|image| ImageTexture::create_from_image(&image))
-        else {
+        let Some(cache) = PaletteTextureCache::new(palette) else {
             godot_warn!("Could not create the province political palette");
             return project_message("session.map_display");
         };
@@ -4549,8 +4586,7 @@ impl AugustusSession {
         self.opening_state = None;
         self.map_colors_changed = false;
         self.texture = Some(texture);
-        self.political_palette = palette;
-        self.political_palette_texture = Some(palette_texture);
+        self.political_palette = Some(cache);
         self.terrain_color = terrain.as_ref().map(|item| item.color.clone());
         self.terrain_atlas = terrain.as_ref().map(|item| item.atlas.clone());
         self.terrain_index = terrain.as_ref().map(|item| item.indices.clone());
@@ -4613,41 +4649,49 @@ impl AugustusSession {
         GString::new()
     }
 
-    /// 用合并后的脏省份更新政治色与归属表；所有视图继续使用同一张小纹理。
-    fn refresh_map_colors(&mut self) {
-        self.map_colors_changed = true;
-        let Some(world) = self.world.as_ref() else {
+    fn refresh_map_colors(&mut self) -> BTreeSet<u32> {
+        let (ids, ownership) = self
+            .world
+            .as_mut()
+            .unwrap()
+            .state_mut()
+            .take_map_control_changes();
+        self.consume_map_changes(&ids, ownership);
+        ids
+    }
+
+    fn consume_map_changes(&mut self, ids: &BTreeSet<u32>, ownership: bool) {
+        if ids.is_empty() {
             return;
-        };
-        let dirty = if self.runtime.is_some() {
-            self.runtime_changes.as_ref()
-        } else {
-            Some(world.state().change_log())
-        };
-        if let Some(dirty) = dirty
-            && self.political_palette.refresh(
-                world,
-                &self.country_render_ids,
-                dirty.provinces.iter().copied(),
-            )
-            && let (Some(texture), Some(image)) = (
-                &mut self.political_palette_texture,
-                self.political_palette.image(),
-            )
-        {
-            texture.update(&image);
         }
+        self.runtime_control_changed = true;
+        let result = self.refresh_palette_provinces(ids.iter().copied());
+        self.runtime_territory_changed |= ownership && result.ownership_changed;
+    }
+
+    pub(crate) fn refresh_palette_provinces(
+        &mut self,
+        ids: impl IntoIterator<Item = u32>,
+    ) -> PaletteRefreshResult {
+        let (Some(cache), Some(world)) = (&mut self.political_palette, &self.world) else {
+            return PaletteRefreshResult::default();
+        };
+        let start = Instant::now();
+        let result = cache.refresh(world, &self.country_render_ids, ids);
+        self.map_colors_changed |= !result.changed.is_empty();
+        for &id in &result.fill_mask_changed {
+            // Two flips before the next poll cancel each other.
+            if !self.fill_mask_changed.insert(id) {
+                self.fill_mask_changed.remove(&id);
+            }
+        }
+        self.map_refresh_usec += start.elapsed().as_micros() as i64;
+        result
     }
 
     fn reset_political_palette(&mut self) {
-        if let Some(world) = &self.world {
-            self.political_palette = PoliticalPalette::new(world, &self.country_render_ids);
-            if let (Some(texture), Some(image)) = (
-                &mut self.political_palette_texture,
-                self.political_palette.image(),
-            ) {
-                texture.update(&image);
-            }
+        if let (Some(world), Some(cache)) = (&self.world, &mut self.political_palette) {
+            cache.reset(PoliticalPalette::new(world, &self.country_render_ids));
         }
     }
 }

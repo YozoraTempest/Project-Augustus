@@ -5,6 +5,7 @@ const NOT_STARTED_KEY := "AUG_SESSION_NOT_STARTED"
 const POLITICAL_PALETTE_STRIDE := 3 * 4
 
 signal clock_changed
+signal territory_changed
 signal world_changed
 signal world_committed(change: Dictionary)
 signal army_move_finished(token: RefCounted, moved_armies: PackedInt64Array)
@@ -147,10 +148,13 @@ func _poll_simulation() -> void:
 	var batch: Dictionary = session.poll_simulation()
 	if batch.get("clock_changed", false):
 		clock_changed.emit()
+	var changed: PackedInt64Array = batch.fill_mask_changed
+	if forest != null and not changed.is_empty():
+		forest.refresh_provinces(changed)
 	if batch.get("control_changed", false):
-		_refresh_forest_ownership()
 		world_changed.emit()
 	if batch.get("territory_changed", false):
+		territory_changed.emit()
 		_territory_changed = true
 		refresh_country_labels()
 	if batch.has("change"):
@@ -798,10 +802,6 @@ func _dispatch_debug_mutation(method: String, params_json: String) -> Dictionary
 func publish_debug_change(_method: String, result: Dictionary) -> void:
 	if not result.ok:
 		return
-	if result.data.get("control_changed", false):
-		_refresh_forest_ownership()
-		_territory_changed = true
-		refresh_country_labels()
 	if _debug_console != null:
 		_debug_console.update_badge()
 	world_changed.emit()

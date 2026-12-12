@@ -594,6 +594,7 @@ impl World {
             self.change_log.country(domains, previous);
         }
         self.change_log.country(domains, controller);
+        self.change_log.map_control_provinces.insert(id);
         province.controller = Some(controller.to_owned());
         self.control_changed = true;
         self.visibility.invalidate_territory();
@@ -602,6 +603,10 @@ impl World {
 
     pub fn change_log(&self) -> &WorldChangeLog {
         &self.change_log
+    }
+
+    pub fn take_map_control_changes(&mut self) -> (BTreeSet<u32>, bool) {
+        self.change_log.take_map_control_changes()
     }
 
     pub fn take_change_log(&mut self) -> WorldChangeLog {

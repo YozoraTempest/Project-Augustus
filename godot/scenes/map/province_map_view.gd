@@ -58,6 +58,8 @@ var _peace_map_active := false
 var _peace_camera := Vector3.ZERO
 var _peace_drag_button := 0
 var _peace_dragging := false
+var _peace_owner_texture: ImageTexture
+var _peace_term_texture: ImageTexture
 var _peace_owner_palette := PackedByteArray()
 var _peace_term_palette := PackedByteArray()
 var _country_outline_hover := ""
@@ -720,7 +722,19 @@ func set_peace_map_colors(friendly: PackedStringArray, hostile: PackedStringArra
 
 func _set_peace_palette(parameter: StringName, bytes: PackedByteArray) -> void:
 	var image := Image.create_from_data(256, bytes.size() >> 8, false, Image.FORMAT_R8, bytes)
-	_flat_material().set_shader_parameter(parameter, ImageTexture.create_from_image(image))
+	var owner := parameter == &"peace_owner_palette"
+	var texture := _peace_owner_texture if owner else _peace_term_texture
+	if texture == null:
+		texture = ImageTexture.create_from_image(image)
+		if owner:
+			_peace_owner_texture = texture
+		else:
+			_peace_term_texture = texture
+	elif texture.get_height() != image.get_height():
+		texture.set_image(image)
+	else:
+		texture.update(image)
+	_flat_material().set_shader_parameter(parameter, texture)
 
 
 ## 只显示指定国家的脉动红边；空标签关闭红边，不改地图点击模式或选择。
@@ -943,6 +957,13 @@ func _sync_player_visibility(force := false) -> bool:
 	_visibility_revision = revision
 	var states := _backend.get_player_visibility() if playing else PackedByteArray()
 	if not force and states == visibility_states: return false
+	# 国名与森林只区分未知和已探索，战争迷雾的 1 ↔ 2 变化不影响它们。
+	var exploration_changed := force or states.size() != visibility_states.size()
+	if not exploration_changed:
+		for id in states.size():
+			if (states[id] == 0) != (visibility_states[id] == 0):
+				exploration_changed = true
+				break
 	visibility_states = states
 	if states.is_empty():
 		visibility_lookup = null
@@ -970,8 +991,8 @@ func _sync_player_visibility(force := false) -> bool:
 		if _war_fade.phase < 1.0:
 			_war_tween = create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 			_war_tween.tween_method(_set_war_fog_phase,0.0,1.0,_war_fade.DURATION)
-	_names.set_player_view(visibility_lookup)
-	if GameSession.forest != null:
+	_names.set_player_view(visibility_lookup, exploration_changed)
+	if exploration_changed and GameSession.forest != null:
 		GameSession.forest.set_player_view(states,visibility_lookup,playing)
 	if _models != null:
 		_models.set_player_view(states,playing)
