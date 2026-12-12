@@ -146,7 +146,7 @@ pub struct DiplomacyState {
     pub(crate) diplomats: BTreeMap<String, DiplomatPool>,
     pub(crate) historical_friends: BTreeSet<Pair>,
     pub(crate) historical_rivals: BTreeSet<Pair>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) permanent_claims: BTreeMap<String, BTreeSet<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) claims: BTreeMap<String, BTreeSet<u32>>,
