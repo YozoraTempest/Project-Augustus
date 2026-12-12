@@ -119,6 +119,39 @@ impl Field {
     pub fn named<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a Field> {
         self.fields.iter().filter(move |f| f.key == key)
     }
+    pub fn variable(&self) -> Option<(String, augustus_core::script::VariableOperand, Operator)> {
+        use augustus_core::script::VariableOperand;
+        let [left, right] = self.fields.as_slice() else {
+            return None;
+        };
+        let (left, right) = if left.key == "value" && right.key == "which" {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        if self.non_object
+            || left.key != "which"
+            || left.op != Operator::Equal
+            || !matches!(right.key.as_str(), "which" | "value")
+        {
+            return None;
+        }
+        let name = |field: &Field| {
+            field.value.clone().filter(|v| {
+                !v.is_empty()
+                    && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !v.as_bytes()[0].is_ascii_digit()
+            })
+        };
+        let rhs = if right.key == "value"
+            && let Some(n) = right.number(1000)
+        {
+            VariableOperand::Literal(n)
+        } else {
+            VariableOperand::Named(name(right)?)
+        };
+        Some((name(left)?, rhs, right.op))
+    }
     pub fn number<T: TryFrom<i64>>(&self, scale: i64) -> Option<T> {
         let n = self
             .value
@@ -375,6 +408,7 @@ pub(super) fn scope(s: &str) -> Option<ScopeRef> {
         "overlord" => Overlord,
         "owner" => Owner,
         "controller" => Controller,
+        "sea_zone" => SeaZone,
         "capital_scope" => Capital,
         s if s.len() == 3
             && s.as_bytes()[0].is_ascii_uppercase()

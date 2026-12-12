@@ -735,6 +735,8 @@ impl World {
             quote.truce_until,
             sink.as_deref_mut(),
         );
+        // One prestige per twenty points of tribute, capped at five.
+        self.reward_victory(recipient, (quote.cost_milli / 20).clamp(0, 5000) as i32);
         if let Some(until) = quote.alliance_cooldown_until {
             for ally in terms.annul_alliances.iter().collect::<BTreeSet<_>>() {
                 let key = alliance_key(payer, ally);
@@ -791,6 +793,18 @@ impl World {
         Ok(quote.truce_until)
     }
 
+    fn reward_victory(&mut self, tag: &str, amount: i32) {
+        if amount > 0
+            && let Some(country) = self.country_mut(tag)
+        {
+            country.add_prestige_milli(amount);
+            self.change_log.country(
+                D::MODIFIERS | D::SCRIPT | D::MILITARY | D::DIPLOMACY | D::TREASURY,
+                tag,
+            );
+        }
+    }
+
     /// 只记录正常结束的战斗。和约中止的战斗没有胜负，不进入账本。
     pub(crate) fn record_finished_battle(
         &mut self,
@@ -809,6 +823,10 @@ impl World {
         let winner_index = 1 - loser_index;
         let losers = &sides[loser_index].countries;
         let winners = &sides[winner_index].countries;
+        // Once per resolved battle, even when several wars share participants.
+        for tag in winners {
+            self.reward_victory(tag, 100);
+        }
         let wars: BTreeSet<_> = losers
             .iter()
             .flat_map(|tag| self.wars_of(tag).map(War::id))
@@ -1460,7 +1478,7 @@ impl World {
         }
     }
 
-    fn upsert_truce(&mut self, left: &str, right: &str, until: GameDate) {
+    pub(super) fn upsert_truce(&mut self, left: &str, right: &str, until: GameDate) {
         let mut countries = [left.to_owned(), right.to_owned()];
         countries.sort();
         self.war_state

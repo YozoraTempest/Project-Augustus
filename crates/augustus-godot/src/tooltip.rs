@@ -85,7 +85,7 @@ impl<'a> Text<'a> {
     }
 
     fn value(&mut self, key: &str, value: &str) {
-        if let Some(label) = (self.loc)(key) {
+        if let Some(label) = (self.loc)(key).or_else(|| PROJECT_ENGLISH.raw(key)) {
             self.lines
                 .push(format!("{}: {value}", label.trim_end_matches(':')));
         }
@@ -116,6 +116,8 @@ impl<'a> Text<'a> {
                 LandForcelimitModifier => "MODIFIER_LAND_FORCELIMIT_MODIFIER",
                 SiegeAbility => "MODIFIER_SIEGE_ABILITY",
                 Defensiveness => "MODIFIER_DEFENSIVENESS",
+                GlobalUnrest => "MODIFIER_GLOBAL_UNREST",
+                LandMoraleModifier => "MODIFIER_LAND_MORALE",
                 NavalMoraleModifier => "MODIFIER_NAVAL_MORALE",
                 NavalForcelimitModifier => "MODIFIER_NAVAL_FORCELIMIT_MODIFIER",
                 NavalForcelimitFlat => "MODIFIER_NAVAL_FORCELIMIT",
@@ -127,6 +129,9 @@ impl<'a> Text<'a> {
                 IdeaCost => "MODIFIER_IDEA_COST",
                 StabilityCostModifier => "MODIFIER_STABILITY_COST_MODIFIER",
                 WarExhaustion => "MODIFIER_WAR_EXHAUSTION",
+                YearlyPrestige => "AUG_YEARLY_PRESTIGE",
+                PrestigeDecay => "AUG_PRESTIGE_DECAY",
+                YearlyLegitimacy => "AUG_YEARLY_LEGITIMACY",
                 DiplomaticReputation => "MODIFIER_DIPLOMATIC_REPUTATION",
                 DiplomaticUpkeep => "MODIFIER_DIPLOMATIC_UPKEEP",
                 AeImpact => "MODIFIER_AE_IMPACT",
@@ -152,6 +157,8 @@ impl<'a> Text<'a> {
         }
         for entry in breakdown.entries {
             let (source, level) = match entry.source {
+                ModifierSource::Prestige => ("prestige".into(), String::new()),
+                ModifierSource::Legitimacy => ("legitimacy".into(), String::new()),
                 ModifierSource::BaseRule => ("base_values".into(), String::new()),
                 ModifierSource::TimedModifier { id }
                 | ModifierSource::Building { id }
@@ -725,6 +732,28 @@ fn country_tooltip(mut text: Text, id: &str, world: &World, tag: &str) -> Option
                 world.country_modifier_breakdown(tag, ModifierKey::GlobalManpowerModifier)?,
             );
         }
+        "country.prestige" | "country.legitimacy" => {
+            let (decay, prestige, legitimacy) = world.political_changes(tag)?;
+            let monthly = if id == "country.prestige" {
+                text.value(
+                    "prestige",
+                    &format!("{:.3}", Money::new(country.prestige_milli.into(), 3)),
+                );
+                text.score("AUG_ANNUAL_DECAY", Money::new(decay.into(), 3));
+                text.score(
+                    "AUG_MONTHLY_DECAY",
+                    Money::new(decay.into(), 3) / Money::from(12),
+                );
+                prestige
+            } else {
+                text.value(
+                    "legitimacy",
+                    &format!("{:.3}", Money::new(country.legitimacy_milli.into(), 3)),
+                );
+                legitimacy
+            };
+            text.score("AUG_MONTHLY_CHANGE", Money::new(monthly.into(), 3));
+        }
         "country.stability" | "country.boost_stability" => {
             let power = &country.monarch_power;
             text.add(
@@ -799,6 +828,16 @@ fn country_tooltip(mut text: Text, id: &str, world: &World, tag: &str) -> Option
             LandForcelimitModifier,
             LandMaintenanceModifier,
         ],
+        "country.prestige" => &[
+            YearlyPrestige,
+            PrestigeDecay,
+            LandMoraleModifier,
+            NavalMoraleModifier,
+            GlobalTradePower,
+            AeImpact,
+            YearlyLegitimacy,
+        ],
+        "country.legitimacy" => &[YearlyLegitimacy, GlobalUnrest, DiplomaticReputation],
         "country.stability" | "country.boost_stability" => &[
             StabilityCostModifier,
             WarExhaustion,

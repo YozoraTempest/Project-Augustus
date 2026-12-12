@@ -10,6 +10,8 @@ const TOOLTIPS := {
 	"adm": {"id": "country.power.adm", "scope": "player"},
 	"dip": {"id": "country.power.dip", "scope": "player"},
 	"mil": {"id": "country.power.mil", "scope": "player"},
+	"prestige": {"id": "country.prestige", "scope": "player"},
+	"legitimacy": {"id": "country.legitimacy", "scope": "player"},
 	"stability": {"id": "country.stability", "scope": "player"},
 }
 const ALIASES := {
@@ -18,13 +20,13 @@ const ALIASES := {
 	"merchants": ["text_merchants"], "missionaries": ["text_missionaries"],
 	"sailors": ["text_sailors"], "admin_power": ["text_ADM"],
 	"diplomatic_power": ["text_DIP"], "military_power": ["text_MIL"],
-	"stability": ["text_stability"],
+	"stability": ["text_stability"], "prestige": ["text_prestige"], "legitimacy": ["text_leg"],
 }
 const CAPTIONS := {"merchants": "MERCHANTS", "missionaries": "MISSIONARIES", "treasury": "HINT_DUCATS_TITLE", "monthly_balance": "BALANCE", "manpower": "manpower", "sailors": "sailors",
 	"admin_power": "ADM_POWER", "diplomatic_power": "DIP_POWER", "military_power": "MIL_POWER", "stability": "stability"}
 const BUTTON_CAPTIONS := {"boost_stability": "BOOST", "open_economy": "HEADER_ECONOMY"}
 const ICON_TOOLTIPS := {"icon_manpower": "manpower", "icon_ADM": "adm", "icon_DIP": "dip",
-	"icon_MIL": "mil", "icon_stability": "stability"}
+	"icon_MIL": "mil", "icon_stability": "stability", "icon_prestige": "prestige", "icon_leg": "legitimacy"}
 const AGES := {1400: "age_of_discovery", 1530: "age_of_reformation",
 	1620: "age_of_absolutism", 1710: "age_of_revolutions"}
 const ALERTS := [
@@ -97,6 +99,8 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 	_set_tip("admin_power", "country.power.adm")
 	_set_tip("diplomatic_power", "country.power.dip")
 	_set_tip("military_power", "country.power.mil")
+	_set_tip("prestige", "country.prestige")
+	_set_tip("legitimacy", "country.legitimacy")
 	_set_tip("stability", "country.stability")
 	_set_tip("boost_stability", "country.boost_stability")
 	for icon: String in ICON_TOOLTIPS:
@@ -118,7 +122,7 @@ func _matches_commit(change: Dictionary) -> bool:
 
 func _refresh(change: Dictionary) -> void:
 	var data: Dictionary = GameSession.session.get_topbar_summary()
-	var fields := {"monthly_balance": "monthly_balance", "monthly_tax": "monthly_tax",
+	var fields := {"prestige": "prestige", "legitimacy": "legitimacy", "monthly_balance": "monthly_balance", "monthly_tax": "monthly_tax",
 		"army_maintenance": "army_maintenance", "admin_power": "adm", "diplomatic_power": "dip",
 		"military_power": "mil", "merchants": "merchants"}
 	for name: String in fields:
@@ -248,11 +252,11 @@ func _setup_original_art(toggle_court: Callable) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	for name in ["pause_window", "powerprojection_topbar", "liberty_desire_topbar", "government_reforms_progress"]:
 		runtime.set_named_visible(name, false)
-	# 政体指标共用一个槽位。模拟尚未提供对应数值，关闭这五组原版示例。
-	for suffix in ["dev", "meritocracy", "leg", "rep", "unity"]:
+	# 政体指标共用一个槽位。当前显示正统度。
+	for suffix in ["dev", "meritocracy", "rep", "unity"]:
 		runtime.set_named_visible("icon_" + suffix, false)
 		runtime.set_named_visible("text_" + suffix, false)
-	for suffix in ["sailors", "corruption", "prestige", "merchants", "settlers", "diplomats", "missionaries"]:
+	for suffix in ["sailors", "corruption", "merchants", "settlers", "diplomats", "missionaries"]:
 		if view.has_control("text_" + suffix):
 			view.set_text("text_" + suffix, "")
 	for name in ["open_build_interface_button", "great_power_button",

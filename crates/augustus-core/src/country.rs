@@ -44,9 +44,10 @@ pub struct Country {
     pub monarch_power: MonarchPowerPool,
     #[serde(default)]
     pub stability: i8,
-    /// 国家威望，单位为点，范围 -100 至 100。
+    /// 国家威望，单位为千分之一点，范围 -100 至 100。
     #[serde(default)]
-    pub prestige: i8,
+    pub prestige_milli: i32,
+    pub legitimacy_milli: u32,
     /// 当前厌战度，单位为千分之一点。
     #[serde(default)]
     pub war_exhaustion_milli: u16,
@@ -59,6 +60,22 @@ pub struct Country {
 }
 
 impl Country {
+    pub fn prestige(&self) -> i8 {
+        (self.prestige_milli / 1000) as i8
+    }
+    pub fn add_prestige_milli(&mut self, amount: i32) {
+        self.prestige_milli = self
+            .prestige_milli
+            .saturating_add(amount)
+            .clamp(-100_000, 100_000);
+    }
+    pub fn add_legitimacy_milli(&mut self, amount: i32) {
+        self.legitimacy_milli = self
+            .legitimacy_milli
+            .saturating_add_signed(amount)
+            .min(100_000);
+    }
+
     pub fn new(tag: impl Into<String>) -> Self {
         Self {
             tag: tag.into(),
@@ -78,7 +95,8 @@ impl Country {
             finances: CountryFinances::default(),
             monarch_power: MonarchPowerPool::default(),
             stability: 0,
-            prestige: 0,
+            prestige_milli: 0,
+            legitimacy_milli: 100_000,
             war_exhaustion_milli: 0,
             manpower: None,
             military: None,

@@ -45,6 +45,8 @@ pub struct EconomyRules {
     pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub opening_modifiers:
         BTreeMap<String, Vec<(ModifierKey, ModifierSource, crate::ModifierValue)>>,
+    pub prestige_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
+    pub legitimacy_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub stability_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub positive_stability_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
     pub negative_stability_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
@@ -68,8 +70,13 @@ impl Default for EconomyRules {
             bankruptcy_morale_penalty_permille: -500,
             trade_good_prices: BTreeMap::new(),
             base_vassal_tribute_permille: 100,
-            base_modifiers: BTreeMap::new(),
+            base_modifiers: BTreeMap::from([(
+                ModifierKey::PrestigeDecay,
+                crate::ModifierValue::Permille(50),
+            )]),
             opening_modifiers: BTreeMap::new(),
+            prestige_modifiers: BTreeMap::new(),
+            legitimacy_modifiers: BTreeMap::new(),
             stability_modifiers: BTreeMap::new(),
             positive_stability_modifiers: BTreeMap::from([
                 (

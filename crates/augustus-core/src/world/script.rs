@@ -150,6 +150,44 @@ impl World {
         use EffectStmt::*;
         let state = &mut self.script_state;
         match e {
+            AddTechnology(branch, count) => {
+                if let Some(tag) = c.current.country() {
+                    self.grant_technology(tag, *branch, *count, date);
+                    self.modifiers_changed(&c.current);
+                }
+            }
+            AddSailors(_) | AddYearlySailors(_) => {
+                if let Some(tag) = c.current.country() {
+                    let (old, cap) = self.sailors(tag);
+                    let delta = match e {
+                        AddSailors(n) => i128::from(*n),
+                        AddYearlySailors(n) => {
+                            i128::from(*n) * 12 * i128::from(self.monthly_sailors(cap)) / 1000
+                        }
+                        _ => unreachable!(),
+                    };
+                    let new = (i128::from(old) + delta).clamp(0, cap.into()) as u32;
+                    if new == cap {
+                        self.naval.sailors.remove(tag);
+                    } else {
+                        self.naval.sailors.insert(tag.into(), new);
+                    }
+                    self.change_log.country(D::SCRIPT | D::MILITARY, tag);
+                }
+            }
+            Alliance(r, _) | AddTruce(r) | CreateVassal(r) => {
+                if let (Some(t), Some(ScopeTarget::Country(other))) =
+                    (c.current.country(), c.resolve(self, r))
+                    && t != other
+                    && self.owned_land_provinces(&other).next().is_some()
+                {
+                    self.script_relation(t, &other, e, date);
+                }
+            }
+            Variable(name, op, value) => {
+                state.update_variable(&c.current, name, *op, value);
+                self.change_log.mark(D::SCRIPT);
+            }
             SetGlobalFlag(f) | ClrGlobalFlag(f) => {
                 flag(&mut state.global_flags, f, matches!(e, SetGlobalFlag(_)));
                 self.change_log.mark(D::SCRIPT)
@@ -257,6 +295,52 @@ impl World {
         Ok(())
     }
 
+    fn script_relation(&mut self, t: &str, other: &str, e: &EffectStmt, date: GameDate) {
+        use EffectStmt::*;
+        let key = crate::diplomacy::alliance_key(t, other);
+        match e {
+            Alliance(_, false) => {
+                if !self.diplomacy.alliances.remove(&key) {
+                    return;
+                }
+                self.settle_armies_after_passage_loss([t, other], date);
+            }
+            _ if self.at_war(t, other) => return,
+            Alliance(_, true) => {
+                if self.diplomacy.subject_pair(t, other) {
+                    return;
+                }
+                self.diplomacy.alliance_cooldowns.remove(&key);
+                self.diplomacy.add_alliance(t, other);
+            }
+            CreateVassal(_) => {
+                if self.diplomacy.subject(other).is_some()
+                    || self.diplomacy.subject_group_contains(t, other)
+                {
+                    return;
+                }
+                self.diplomacy.alliances.remove(&key);
+                self.diplomacy
+                    .add_subject(t, other, crate::SubjectKind::Vassal);
+            }
+            AddTruce(_) => {
+                if let Some(until) = crate::peace::truce_expiry(date, 0)
+                    && self
+                        .truce_between(t, other)
+                        .is_none_or(|old| old.until() < until)
+                {
+                    self.upsert_truce(t, other, until);
+                }
+            }
+            _ => return,
+        }
+        self.sync_shared_sight(t, other);
+        for tag in [t, other] {
+            self.change_log
+                .country(D::SCRIPT | D::DIPLOMACY | D::MONARCH_PWR | D::TREASURY, tag);
+        }
+    }
+
     fn script_country_change(&mut self, t: &str, e: &EffectStmt) {
         use EffectStmt::*;
         let income = if let AddYearsOfIncome(n) = e {
@@ -307,7 +391,11 @@ impl World {
                 D::MODIFIERS | D::TREASURY
             }
             AddPrestige(n) => {
-                a.prestige = n.saturating_add(a.prestige.into()).clamp(-100, 100) as i8;
+                a.add_prestige_milli(*n);
+                D::MODIFIERS | D::DIPLOMACY | D::MILITARY | D::TREASURY
+            }
+            AddLegitimacy(n) => {
+                a.add_legitimacy_milli(*n);
                 D::MODIFIERS | D::DIPLOMACY
             }
             AddWarExhaustion(n) => {
@@ -334,6 +422,9 @@ impl World {
             }
             _ => return,
         };
+        if matches!(e,AddPrestige(n) if *n<0) {
+            self.clamp_country_army_morale(t);
+        }
         self.change_log.country(d | D::SCRIPT, t);
     }
 

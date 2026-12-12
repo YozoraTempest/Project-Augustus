@@ -88,6 +88,14 @@ pub enum ModWarning {
     },
 }
 
+fn descriptor_text(raw: &[u8]) -> String {
+    if std::str::from_utf8(raw).is_ok() {
+        jomini::Utf8Encoding::decode(raw).into_owned()
+    } else {
+        Windows1252Encoding::decode(raw).into_owned()
+    }
+}
+
 fn parse(
     path: &Path,
     bytes: &[u8],
@@ -99,7 +107,12 @@ fn parse(
     for (key, op, value) in tape.windows1252_reader().fields() {
         let field = key.read_str();
         require_equal(path, op, &field)?;
-        let text = || super::dlc::read_text(path, &value, &field);
+        let text = || {
+            value
+                .read_scalar()
+                .map(|s| descriptor_text(s.as_bytes()))
+                .map_err(|e| Error::invalid(path, e.to_string()))
+        };
         // Jomini removes escape characters when decoding strings. Preserve native separators.
         let file = || {
             let scalar = value
@@ -110,7 +123,7 @@ fn parse(
                 .iter()
                 .map(|&b| if b == b'\\' { b'/' } else { b })
                 .collect::<Vec<_>>();
-            Ok::<_, Error>(Windows1252Encoding::decode(&raw).into_owned())
+            Ok::<_, Error>(descriptor_text(&raw))
         };
         match field.as_ref() {
             "name" if !inner => descriptor.name = text()?,
@@ -136,7 +149,11 @@ fn parse(
                     .read_array()
                     .map_err(|e| Error::invalid(path, e.to_string()))?;
                 for item in array.values() {
-                    let name = super::dlc::read_text(path, &item, "dependency")?;
+                    let name = descriptor_text(
+                        item.read_scalar()
+                            .map_err(|e| Error::invalid(path, e.to_string()))?
+                            .as_bytes(),
+                    );
                     if !descriptor
                         .dependencies
                         .iter()

@@ -36,7 +36,20 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8) -> bool {
         }
         // Empty collections can satisfy all or falsify any. Saved targets
         // depend on the event chain and can change between pulses.
-        HasSavedEventTarget(_) | HasSavedGlobalEventTarget(_) => true,
+        HasSavedEventTarget(_)
+        | HasSavedGlobalEventTarget(_)
+        | CheckVariable(..)
+        | SubjectType(_)
+        | SubjectOf(..)
+        | OverlordOf(_)
+        | Area(_)
+        | Region(_)
+        | Superregion(_)
+        | Continent(_)
+        | Terrain(_)
+        | InCapitalArea
+        | HasPort
+        | IsSea => true,
         _ => true,
     }
 }

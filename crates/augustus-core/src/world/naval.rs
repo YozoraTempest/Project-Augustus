@@ -432,6 +432,14 @@ impl World {
             * (Money::ONE + self.naval_rules.tech_maintenance * Money::from(tech))
     }
 
+    pub(super) fn monthly_sailors(&self, cap: u32) -> u32 {
+        if cap == 0 {
+            0
+        } else {
+            (cap / self.naval_rules.recovery_months.max(1))
+                .max(self.naval_rules.min_monthly_sailors)
+        }
+    }
     pub(crate) fn recover_sailors(&mut self) {
         if self.naval_rules.ports.is_empty() {
             return;
@@ -459,12 +467,7 @@ impl World {
             .collect();
         for tag in tags {
             let (old, cap) = self.sailors(&tag);
-            let recovery = if cap == 0 {
-                0
-            } else {
-                (cap / self.naval_rules.recovery_months.max(1))
-                    .max(self.naval_rules.min_monthly_sailors)
-            };
+            let recovery = self.monthly_sailors(cap);
             let upkeep: u32 = at_sea
                 .get(&tag)
                 .copied()

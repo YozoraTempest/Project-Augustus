@@ -59,6 +59,9 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "idea_cost" => IdeaCost,
         "stability_cost_modifier" => StabilityCostModifier,
         "war_exhaustion" => WarExhaustion,
+        "prestige" => YearlyPrestige,
+        "legitimacy" => YearlyLegitimacy,
+        "prestige_decay" => PrestigeDecay,
         "diplomatic_reputation" => DiplomaticReputation,
         "diplomatic_upkeep" => DiplomaticUpkeep,
         "ae_impact" => AeImpact,
@@ -84,6 +87,8 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | NavalForcelimitFlat
         | ProvinceTradePowerValue
         | WarExhaustion
+        | YearlyPrestige
+        | YearlyLegitimacy
         | DiplomaticReputation
         | DiplomaticUpkeep
         | ToleranceOwn

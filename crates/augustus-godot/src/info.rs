@@ -585,6 +585,13 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
     info
 }
 
+pub(crate) fn political_values(view: &mut VarDictionary, country: &augustus_core::Country) {
+    view.set("prestige", i64::from(country.prestige()));
+    view.set("legitimacy", i64::from(country.legitimacy_milli / 1000));
+    view.set("prestige_milli", i64::from(country.prestige_milli));
+    view.set("legitimacy_milli", i64::from(country.legitimacy_milli));
+}
+
 pub(crate) fn country_info(
     world: &OpeningWorld,
     tag: &str,

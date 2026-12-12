@@ -151,6 +151,7 @@ pub struct World {
     ai_trace_enabled: bool,
     river_edges: Shared<BTreeSet<(u32, u32)>>,
     land_routes: Shared<BTreeMap<u32, BTreeMap<u32, u32>>>,
+    pub(crate) script_geography: Shared<BTreeMap<u32, crate::script::ProvinceGeography>>,
     province_regions: Shared<BTreeMap<u32, u32>>,
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
     monument_garrison_permille: Shared<BTreeMap<u32, i32>>,
@@ -403,6 +404,7 @@ impl World {
             ai_trace_enabled: false,
             river_edges: Shared::default(),
             land_routes: land_routes.into(),
+            script_geography: Shared::default(),
             province_regions: Shared::default(),
             monument_garrison_permille: monument_garrison_permille.into(),
             change_log: WorldChangeLog::default(),
@@ -414,6 +416,14 @@ impl World {
         world.initialize_manpower()?;
         world.ensure_garrisons();
         Ok(world)
+    }
+
+    pub fn with_script_geography(
+        mut self,
+        table: BTreeMap<u32, crate::script::ProvinceGeography>,
+    ) -> Self {
+        self.script_geography = table.into();
+        self
     }
 
     /// Regions are opening-map data. Unmapped provinces have no region.
@@ -547,7 +557,9 @@ impl World {
                 });
             }
         }
-        self.collect_building_modifiers(province, key, &mut modifiers);
+        if !key.is_political_rate() {
+            self.collect_building_modifiers(province, key, &mut modifiers);
+        }
         modifiers
     }
 
@@ -557,6 +569,11 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
+        if key.is_political_rate() {
+            for id in self.owned_land_provinces(tag) {
+                self.collect_building_modifiers(&self.provinces[&id], key, modifiers);
+            }
+        }
         self.collect_timed_country_modifiers(tag, key, modifiers);
         self.collect_idea_modifiers(tag, key, modifiers);
         self.collect_politics_country_modifiers(tag, key, modifiers);

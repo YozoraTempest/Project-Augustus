@@ -658,6 +658,25 @@ impl OpeningWorld {
         .with_diplomacy(diplomacy)
         .with_opening_wars(wars, truces)
         .with_province_regions(map.regions.province_regions())
+        .with_script_geography(
+            map.mapped_province_ids()
+                .iter()
+                .map(|&id| {
+                    let (area, region) = map.regions.province_keys(id);
+                    let attrs = &geography.province_view.geography;
+                    (
+                        id,
+                        augustus_core::script::ProvinceGeography {
+                            area: area.map(String::from),
+                            region: region.map(String::from),
+                            superregion: region.and_then(|k| attrs.superregions.get(k)).cloned(),
+                            continent: attrs.continents.get(&id).cloned(),
+                            terrain: geography.terrain_names.get(&id).cloned(),
+                        },
+                    )
+                })
+                .collect(),
+        )
         .with_visibility_geography(
             map.contacts().iter().copied(),
             histories.discoveries,
