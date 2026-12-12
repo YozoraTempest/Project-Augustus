@@ -359,7 +359,7 @@ static func build_frames(root: String, dimensions: Vector2) -> Array[MultiMesh]:
 			parts = _parts(GameSession.assets.read_content_bytes(root,path))
 		for diffuse: String in parts:
 			for record: Dictionary in parts[diffuse]:
-				var material: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),record,null,false,preload("res://scenes/map/frame.gdshader"))
+				var material: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),record,"",false,preload("res://scenes/map/frame.gdshader"))
 				var batch := MultiMesh.new()
 				batch.transform_format = MultiMesh.TRANSFORM_3D
 				batch.mesh = _mesh(record,material,true)

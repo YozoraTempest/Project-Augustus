@@ -41,7 +41,10 @@ func _init(directory: String, definitions: Dictionary) -> void:
 		"province_ids":GameSession.renderer.get_map_texture(),
 		"border_lines":surface.border_lines,"border_links":surface.border_links,"border_segments":surface.border_segments,
 		"clouds":surface.get("clouds"),"clouds_ready":surface.has("clouds")}
-	landmarks = preload("res://scenes/map/map_landmarks.gd").index(root,catalog,GameSession.relief.dimensions,urban)
+	var index := GameSession.session.landmark_index()
+	landmarks = index.tiles
+	urban = index.urban
+	catalog.merge(index.models,true)
 	banners = UiFlagCache.new(GameSession.assets)
 
 
@@ -67,13 +70,8 @@ func _set_environment(values: Dictionary) -> void:
 			mat.set_shader_parameter(key,values[key])
 
 
-## 后台读取模型并解码顶点。每个压缩包任务使用自己的读取器；上传材质和网格由主线程完成。
-static func _decode(path: String, file: String, archive: String, bytes: PackedByteArray, output: Array, animation: PackedByteArray, clip: Array) -> void:
-	if not archive.is_empty():
-		var reader := ZIPReader.new()
-		if reader.open(archive) == OK: bytes = reader.read_file(path,false)
-	elif not file.is_empty():
-		bytes = FileAccess.get_file_as_bytes(file)
+## 工作线程只处理内存中的模型和动画，材质和网格由主线程上传。
+static func _decode(path: String, bytes: PackedByteArray, output: Array, animation: PackedByteArray, clip: Array) -> void:
 	if not animation.is_empty(): clip.append(FLAG_MOTION.bake(bytes,animation))
 	var parts := PDX._parts(bytes,true)
 	for diffuse: String in parts:
@@ -149,27 +147,38 @@ func _request(name: String) -> void:
 	if not catalog.has(name): return
 	var def: Dictionary = catalog[name]
 	var path: String = def.file
-	if meshes.has(path) or _jobs.has(path): return
-	var archive: String = def.get("archive","")
-	var file := ""
-	var bytes := PackedByteArray()
-	if archive.is_empty():
-		var relative := path.simplify_path()
-		if relative.begins_with("gfx/") and FileAccess.file_exists(root.path_join(relative)):
-			file = root.path_join(relative)
-		else:
-			bytes = GameSession.assets.read_content_bytes(root,path)
-	var result := []
-	var clip := []
-	var animation := GameSession.assets.read_content_bytes(root,path.get_basename()+"_idle.anim") if name == "flag" else PackedByteArray()
-	var task := WorkerThreadPool.add_task(_decode.bind(path,file,archive,bytes,result,animation,clip),false,"Map model: "+path.get_file())
-	_jobs[path] = [task,result,clip]
+	var layer_id: String = def.get("layer_id","")
+	var key := [layer_id,path]
+	if meshes.has(key) or _jobs.has(key): return
+	var mesh_id := GameSession.assets.request_asset_bytes(root,layer_id,path)
+	var animation_id := 0
+	if name == "flag":
+		animation_id = GameSession.assets.request_asset_bytes(root,layer_id,path.get_basename()+"_idle.anim")
+	_jobs[key] = {"state":"reading","mesh_id":mesh_id,"animation_id":animation_id,
+		"bytes":null,"result":[],"clip":[]}
+
+
+func _start_decode(path: String, job: Dictionary, wait: bool) -> bool:
+	if job.state == "decoding": return true
+	var assets := GameSession.assets
+	if job.bytes == null:
+		job.bytes = assets.wait_asset_bytes(job.mesh_id) if wait else assets.poll_asset_bytes(job.mesh_id)
+		if job.bytes == null: return false
+	var animation: Variant = PackedByteArray()
+	if job.animation_id != 0:
+		animation = assets.wait_asset_bytes(job.animation_id) if wait else assets.poll_asset_bytes(job.animation_id)
+		if animation == null: return false
+	job.task = WorkerThreadPool.add_task(_decode.bind(path,job.bytes,job.result,animation,job.clip),false,"Map model: "+path.get_file())
+	job.erase("bytes")
+	job.state = "decoding"
+	return true
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
-		for job: Array in _jobs.values():
-			WorkerThreadPool.wait_for_task_completion(job[0])
+		for job: Dictionary in _jobs.values():
+			if job.state == "decoding":
+				WorkerThreadPool.wait_for_task_completion(job.task)
 
 
 ## 调用方先请求整个分块的共享资源，再在每帧预算内提交已解码网格。
@@ -179,9 +188,10 @@ func prepare(names: Dictionary, deadline: int) -> bool:
 	var ready := true
 	for name: String in names:
 		if not catalog.has(name): continue
-		var path: String = catalog[name].file
-		if not _jobs.has(path): continue
-		if not WorkerThreadPool.is_task_completed(_jobs[path][0]) or Time.get_ticks_usec() >= deadline:
+		var def: Dictionary = catalog[name]
+		var job: Dictionary = _jobs.get([def.get("layer_id",""),def.file],{})
+		if job.is_empty(): continue
+		if not _start_decode(def.file,job,false) or not WorkerThreadPool.is_task_completed(job.task) or Time.get_ticks_usec() >= deadline:
 			ready = false
 		else:
 			model(name)
@@ -194,15 +204,17 @@ func model(name: String) -> ArrayMesh:
 	if def.is_empty():
 		return null
 	var path: String = def.file
-	if not meshes.has(path):
+	var layer_id: String = def.get("layer_id","")
+	var mesh_key := [layer_id,path]
+	if not meshes.has(mesh_key):
 		var mesh := ArrayMesh.new()
-		var pack: ZIPReader = def.get("pack")
 		_request(name)
-		var job: Array = _jobs[path]
-		WorkerThreadPool.wait_for_task_completion(job[0])
+		var job: Dictionary = _jobs[mesh_key]
+		_start_decode(path,job,true)
+		WorkerThreadPool.wait_for_task_completion(job.task)
 		var pdx_building := name != "flag" and name != "capital_indicator"
-		for part: Array in job[1]:
-			var mat: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),part[0],pack,pdx_building,_surface_shader)
+		for part: Array in job.result:
+			var mat: ShaderMaterial = surfaces.for_surface(path.get_base_dir(),part[0],layer_id,pdx_building,_surface_shader)
 			for key: String in _environment:
 				mat.set_shader_parameter(key,_environment[key])
 			var flags := 0
@@ -212,18 +224,18 @@ func model(name: String) -> ArrayMesh:
 			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,part[1],[],{},flags)
 			mesh.surface_set_material(mesh.get_surface_count()-1,mat)
 		if name == "flag":
-			var clip: Dictionary = job[2][0] if not job[2].is_empty() else {}
+			var clip: Dictionary = job.clip[0] if not job.clip.is_empty() else {}
 			flag_clip = {"fps":0.0}
 			if clip.is_empty():
 				push_warning("缺少旗帜的骨骼或待机动画：" + path)
 			else:
 				flag_clip = {"fps":clip.fps,"texture":ImageTexture.create_from_image(clip.image)}
 				mesh.custom_aabb = mesh.get_aabb().merge(clip.bounds)
-		_jobs.erase(path)
-		meshes[path] = mesh if mesh.get_surface_count() > 0 else null
-		if meshes[path] == null:
+		_jobs.erase(mesh_key)
+		meshes[mesh_key] = mesh if mesh.get_surface_count() > 0 else null
+		if meshes[mesh_key] == null:
 			push_warning("省份模型没有可用网格：" + path)
-	return meshes[path]
+	return meshes[mesh_key]
 
 
 func flag_material(tag: String) -> Material:

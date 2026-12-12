@@ -37,7 +37,7 @@ flowchart LR
 | **M2-B 立体陆战与海陆联动** | 将领招募与委任、地形与渡河惩罚、炮兵后排作战与围城加成、6 条规则要塞 ZOC、4 类舰船造舰与水手池、海战与海峡封锁、运兵与登陆、海陆联动远征 AI；相关 Godot 面板与地图兵牌/海峡线 | 不覆盖原版全部海陆国策、随机脱离、海军学说、战利船、沿海经济封锁或自动运输 |
 | **M2-C 科技、理念、宗教文化与贸易** | 三系科技升级与解锁、陆军型号选择与战斗中延迟换装、理念组与国家理念（5 字段白名单）、宗教统一度与传教、文化税收三档与转文化、贸易节点拓扑/收税/引导与商人 AI；`SaveCodec` 演进至 v4（含 `v1..v4` 迁移） | 科技不计思潮/邻国/理念折扣；理念不含政策/弃组/动态触发；传教费用为线性近似；文化未接文化联盟/晋升；贸易不含轻舰/贸易公司/迁港/旅程时间；顶栏威望与部分省面板字段暂未交付 |
 | **模拟框架与无头验证** | 30 节点编译期日结计划、常驻 Rayon 池（含大批寻路自适应分包）、核心锁步（`PROTOCOL_VERSION=5`）、`augustus-cli`（`headless-sim` / `augustus-lockstep` TCP 双端 / `mcp` 13 工具） | 锁步 CLI 用于确定性验证，不含 Godot 联机大厅 |
-| **UI 单轨与 FX/L10n 收口（#70/#71）** | 收口至 `poll_simulation()`/`world_committed` + `UiRefreshController` + 有界读模型 + `UiTooltipManager`（淘汰早期双轨订阅与旧桥接层）；会话共享 `ContentView`/`Arc<ContentStack>` 落实 `replace_paths`；13 个 `.gdshader` 发射器集中于 `augustus-godot/src/fx/` 并由 `fx_shader.gd` 统一编译；玩家文案唯一英文/原版回退口径 | 模型/DLC ZIP 读取（3 份地图脚本）暂保留于 `FROZEN_MODEL_ACCESS`，待 M3-A 迁回 Rust；未接原版 `.gui` 约 96 份见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md) |
+| **UI 单轨与 FX/L10n 收口（#70/#71）** | 收口至 `poll_simulation()`/`world_committed` + `UiRefreshController` + 有界读模型 + `UiTooltipManager`（淘汰早期双轨订阅与旧桥接层）；会话共享 `ContentView`/`Arc<ContentStack>` 落实 `replace_paths`；13 个 `.gdshader` 发射器集中于 `augustus-godot/src/fx/` 并由 `fx_shader.gd` 统一编译；玩家文案唯一英文/原版回退口径 | 未接原版 `.gui` 约 96 份见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md) |
 
 > **测试与验证注记**：PR #65 已清理早期独立回归测试集；`augustus-cli headless-sim` 仍用于离线 20/30 年逐字节确定性核验，GUI 布局改动以「修改测试声明检查控件与点击区域跟随」结合同场景回归矩阵验收。
 
@@ -49,7 +49,7 @@ flowchart LR
 
 1. **M3-A · 正式抽离 `crates/augustus-engine` 与纯 Rust ZIP 内容栈**：
    - 将已验证的通用原语（`ContentStack`、确定性 `Simulation`/`GameClock`/`RandomStream`、`Command`/`EventSink`、`Modifier`、`SaveCodec`、通用声明式 UI IR、`GameContentModule` 插件 trait、通用地图管线）迁入独立 `crates/augustus-engine`，使 `augustus-eu4` 成为标准可插拔模块，并补最小非 EU4 示例模块验证引擎独立性。
-   - 在 `ContentStack` 中引入纯 Rust 线程安全 ZIP 归档层与 `ResolvedAsset`，将 `FROZEN_MODEL_ACCESS` 冻结的 3 份模型/DLC ZIP 脚本连同 `SoldierAssets` 一次性迁回 Rust 并移除冻结白名单。
+   - 已在 `ContentStack` 中引入纯 Rust 线程安全 ZIP 归档层与 `ResolvedAsset`。地图模型与 `SoldierAssets` 统一通过 Rust 读取 DLC，旧脚本豁免已移除。
 2. **完整多层 `ContentStack` 与 EU4 Mod 加载**：
    - 解析 `.mod` / `descriptor.mod` 元数据、Mod 依赖顺序、文件覆盖与 `replace_path` 截断；在启动器提供 Mod 勾选与排序，跑通 UI 改版、数据改动与全改地图 Mod。
 3. **受限脚本层与 `scripted_gui` 挂载**：

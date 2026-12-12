@@ -8,6 +8,7 @@ mod contact_cache;
 pub mod graphics;
 pub mod items;
 mod lakes;
+pub mod landmarks;
 mod lettering;
 pub(crate) mod regions;
 pub mod seasons;

@@ -26,6 +26,7 @@ use augustus_core::{
 };
 use augustus_eu4::{
     content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
+    map::landmarks::{Landmark, Landmarks},
     world::{OpeningWorld, START_DATE, ScenarioGeography, TerrainLayers, ui_budget::UiBudgetCache},
 };
 use godot::{
@@ -66,6 +67,7 @@ pub(crate) struct AugustusSession {
     province_border: Option<Gd<ImageTexture>>,
     surface_details: Option<crate::terrain_textures::SurfaceTextures>,
     map_graphics: VarDictionary,
+    landmarks: Landmarks,
     preparing_map: Arc<AtomicBool>,
     scenario: Option<JoinHandle<Result<Scenario, String>>>,
     recent_openings: std::collections::VecDeque<OpeningWorld>,
@@ -3832,6 +3834,39 @@ impl AugustusSession {
         self.political_palette.fill_mask()
     }
 
+    #[func]
+    fn landmark_index(&self) -> VarDictionary {
+        fn rows(sites: &[Landmark]) -> VarArray {
+            let mut rows = VarArray::new();
+            for site in sites {
+                let [x, z, y, yaw] = site.site;
+                rows.push(
+                    &vdict! {
+                        "model" => site.model.as_str(), "host" => site.host,
+                        "site" => Vector4::new(x,z,y,yaw), "landmark_scale" => site.landmark_scale,
+                    }
+                    .to_variant(),
+                );
+            }
+            rows
+        }
+        let mut tiles = VarDictionary::new();
+        for (&(x, z), sites) in &self.landmarks.tiles {
+            tiles.set(Vector2i::new(x, z), &rows(sites));
+        }
+        let mut urban = VarDictionary::new();
+        for (&host, sites) in &self.landmarks.urban {
+            urban.set(host, &rows(sites));
+        }
+        let mut models = VarDictionary::new();
+        for (name, model) in &self.landmarks.models {
+            models.set(name.as_str(), &vdict! {
+                "file" => model.file.as_str(), "scale" => model.scale, "layer_id" => model.layer_id.as_str(),
+            });
+        }
+        vdict! { "tiles" => &tiles, "urban" => &urban, "models" => &models }
+    }
+
     /// 返回省份编号；0 表示无省份，-1 表示未载入地图或坐标越界。
     #[func]
     fn province_at(&self, pixel: Vector2i) -> i64 {
@@ -4433,6 +4468,7 @@ impl AugustusSession {
             terrain,
             graphics,
             war_fog_source,
+            landmarks,
             water_reflection,
             selection_border_source,
         } = prepared;
@@ -4495,19 +4531,23 @@ impl AugustusSession {
             .as_ref()
             .and_then(|item| item.province_border.clone());
         self.surface_details = terrain.and_then(|item| item.details);
+        self.landmarks = landmarks.unwrap_or_else(|error| {
+            godot_warn!("地图地标不可用：{error}");
+            Landmarks::default()
+        });
         self.map_graphics = crate::terrain_textures::graphics_parameters(&graphics);
         if !water_reflection.is_empty() {
             for (key, source) in water_reflection {
                 self.map_graphics.set(key, source.as_str());
             }
-            let [x, y, z] = graphics.water_light_direction;
-            self.map_graphics
-                .set("water_light_direction", Vector3::new(x, y, z));
-            if let Some(world) = &self.world
-                && let Some(lakes) = crate::terrain_textures::lake_lookup(world)
-            {
-                self.map_graphics.set("lake_provinces", &lakes);
-            }
+        }
+        let [x, y, z] = graphics.water_light_direction;
+        self.map_graphics
+            .set("water_light_direction", Vector3::new(x, y, z));
+        if let Some(world) = &self.world
+            && let Some(lakes) = crate::terrain_textures::lake_lookup(world)
+        {
+            self.map_graphics.set("lake_provinces", &lakes);
         }
         match war_fog_source {
             Ok(Some(source)) => self.map_graphics.set("war_fog_source", source.as_str()),
@@ -5486,6 +5526,7 @@ struct PreparedOpening {
     terrain: Result<crate::terrain_textures::TerrainImages, String>,
     graphics: augustus_eu4::map::graphics::GraphicsDefines,
     war_fog_source: Result<Option<String>, String>,
+    landmarks: Result<Landmarks, augustus_eu4::Error>,
     water_reflection: Vec<(&'static str, String)>,
     selection_border_source: Result<Option<String>, String>,
 }
@@ -5522,6 +5563,7 @@ impl PreparedOpening {
         let content = view.stack.as_ref();
         let graphics = augustus_eu4::map::graphics::GraphicsDefines::read(content);
         let war_fog_source = crate::fx::war_fog_source(content);
+        let landmarks = Landmarks::read_from_stack(content, &world);
         let water_reflection = crate::terrain_textures::water_reflection(content);
         let selection_border_source = crate::terrain_textures::selection_border_source(content);
         let (opening_ink, bookmark_ink, (palette, ids), terrain) = thread::scope(|scope| {
@@ -5572,6 +5614,7 @@ impl PreparedOpening {
             terrain,
             graphics,
             war_fog_source,
+            landmarks,
             water_reflection,
             selection_border_source,
         }

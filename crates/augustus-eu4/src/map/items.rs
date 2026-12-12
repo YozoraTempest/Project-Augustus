@@ -13,7 +13,7 @@ const MODELS: &str = "interface/assets/mapitems.gfx";
 const ENTITIES: &str = "gfx/entities/mapitems.asset";
 const ANIMATIONS: &str = "gfx/models/Mapitems/mapitemes_animation.asset";
 
-type Object<'a, 'b> = ObjectReader<'a, 'b, Windows1252Encoding>;
+pub(super) type Object<'a, 'b> = ObjectReader<'a, 'b, Windows1252Encoding>;
 type Value<'a, 'b> = ValueReader<'a, 'b, Windows1252Encoding>;
 
 pub struct Model {
@@ -29,17 +29,17 @@ pub struct Frame {
     pub scale: f32,
 }
 
-fn field<'a, 'b>(obj: &Object<'a, 'b>, key: &str) -> Option<Value<'a, 'b>> {
+pub(super) fn field<'a, 'b>(obj: &Object<'a, 'b>, key: &str) -> Option<Value<'a, 'b>> {
     obj.fields()
         .find(|(name, _, _)| name.read_str() == key)
         .map(|(_, _, value)| value)
 }
 
-fn string(obj: &Object<'_, '_>, key: &str) -> Option<String> {
+pub(super) fn string(obj: &Object<'_, '_>, key: &str) -> Option<String> {
     field(obj, key)?.read_string().ok()
 }
 
-fn objects<'a, 'b>(
+pub(super) fn objects<'a, 'b>(
     obj: &Object<'a, 'b>,
     key: &'static str,
 ) -> impl Iterator<Item = Object<'a, 'b>> + use<'a, 'b> {
@@ -50,13 +50,13 @@ fn objects<'a, 'b>(
     })
 }
 
-fn scale(obj: &Object<'_, '_>) -> f32 {
+pub(super) fn scale(obj: &Object<'_, '_>) -> f32 {
     string(obj, "scale")
         .and_then(|v| v.trim_end_matches('f').parse().ok())
         .unwrap_or(1.0)
 }
 
-fn vector(obj: &Object<'_, '_>, key: &str) -> Option<[f32; 3]> {
+pub(super) fn vector(obj: &Object<'_, '_>, key: &str) -> Option<[f32; 3]> {
     let array = field(obj, key)?.read_array().ok()?;
     let mut components = array.values().map(|v| v.read_string().ok()?.parse().ok());
     Some([
