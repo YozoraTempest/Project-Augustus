@@ -2,9 +2,8 @@
 
 use super::World;
 use crate::{
-    DirtyDomains as D, GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry,
-    ModifierKey, ModifierScope, ModifierSource, Money, OpinionModifier, OpinionModifierKind,
-    script::*,
+    DirtyDomains as D, GameDate, ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope,
+    ModifierSource, Money, OpinionModifier, OpinionModifierKind, script::*,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -88,17 +87,6 @@ impl World {
             k,
             out,
         )
-    }
-
-    pub(super) fn timed_local(&self, id: u32, k: ModifierKey) -> ModifierBreakdown {
-        let mut a = ModifierAccumulator::new(k);
-        if !self.script_state.country_modifiers.is_empty()
-            && let Some(t) = self.province(id).and_then(|p| p.owner.as_ref())
-        {
-            self.collect_timed_country_modifiers(t, k, &mut a)
-        }
-        self.collect_timed_province_modifiers(id, k, &mut a);
-        a.finish()
     }
 
     pub(crate) fn expire_script_modifiers(&mut self, date: GameDate) {

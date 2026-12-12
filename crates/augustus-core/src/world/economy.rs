@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     Army, EconomyError, GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry,
-    ModifierKey, ModifierScope, ModifierSource, ModifierValue, Money, MonthlyBudget, Province,
-    ProvinceKind,
+    ModifierKey, ModifierScope, ModifierSource, Money, MonthlyBudget, Province, ProvinceKind,
     compute::{BatchSize, ordered, per_owner},
     economy::AnnualBudget,
 };
@@ -91,9 +90,20 @@ impl World {
     }
 
     /// 给定省份，返回年商品产量与按当前价格计算的年贸易值；没有基础生产时返回空。
-    pub fn province_goods_output(&self, province: &Province) -> Option<(Money, Money)> {
+    pub fn province_goods_output(&self, id: u32) -> Option<(Money, Money)> {
+        self.goods_output(id, self.province(id)?)
+    }
+    fn goods_output(&self, id: u32, province: &Province) -> Option<(Money, Money)> {
         let rules = &self.economy_rules;
         let quantity = Money::from(province.development.production?) * rules.goods_produced_per_dev;
+        let flat = self
+            .province_modifiers(id, province, ModifierKey::GoodsProducedFlat)
+            .finish()
+            .flat_total;
+        let quantity = self
+            .province_modifiers(id, province, ModifierKey::GoodsProducedModifier)
+            .finish()
+            .apply((quantity + flat).max(Money::ZERO), Money::ZERO);
         let price = province
             .trade_good
             .as_deref()
@@ -109,16 +119,14 @@ impl World {
         province: &Province,
         country_rate: &ModifierBreakdown,
     ) -> Option<Money> {
-        let (_, trade_value) = self.province_goods_output(province)?;
-        let mut local_rate = self.timed_local(id, ModifierKey::LocalProductionEfficiency);
-        local_rate.flat_total += province
-            .buildings
-            .iter()
-            .map(|id| self.buildings[id].local_production_efficiency)
-            .sum::<Money>();
-        let rate = local_rate
-            .apply(country_rate.apply(Money::ONE, Money::ZERO), Money::ZERO)
-            .max(Money::ZERO);
+        let (_, trade_value) = self.goods_output(id, province)?;
+        let local = self
+            .province_modifiers(id, province, ModifierKey::LocalProductionEfficiency)
+            .finish();
+        let rate = (country_rate.apply(Money::ONE, Money::ZERO)
+            + local.flat_total
+            + Money::new(local.permille_total, 3))
+        .max(Money::ZERO);
         Some(trade_value * rate * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO))
     }
 
@@ -138,43 +146,26 @@ impl World {
         income(&completed) - income(&self.provinces[&id])
     }
 
-    pub(super) fn collect_building_production_modifiers(
-        &self,
-        province: &Province,
-        modifiers: &mut ModifierAccumulator,
-    ) {
-        for id in &province.buildings {
-            let value = self.buildings[id].local_production_efficiency;
-            if !value.is_zero() {
-                modifiers.push(ModifierEntry {
-                    scope: ModifierScope::Province,
-                    source: ModifierSource::Building { id: id.clone() },
-                    value: ModifierValue::Flat(value),
-                });
-            }
-        }
-    }
-
-    pub(super) fn collect_country_income_modifiers(
+    pub(super) fn collect_country_rule_modifiers(
         &self,
         tag: &str,
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
         self.collect_technology_modifiers(tag, key, modifiers);
-        if let Some(&permille) = self.economy_rules.base_income_modifiers.get(&key) {
+        if let Some(&value) = self.economy_rules.base_modifiers.get(&key) {
             modifiers.push(ModifierEntry {
                 scope: ModifierScope::Global,
                 source: ModifierSource::BaseRule,
-                value: ModifierValue::Permille(permille),
+                value,
             });
         }
-        if let Some(entries) = self.economy_rules.opening_income_modifiers.get(tag) {
-            for (_, source, permille) in entries.iter().filter(|(entry, _, _)| *entry == key) {
+        if let Some(entries) = self.economy_rules.opening_modifiers.get(tag) {
+            for (_, source, value) in entries.iter().filter(|(entry, _, _)| *entry == key) {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Country,
                     source: source.clone(),
-                    value: ModifierValue::Permille(*permille),
+                    value: *value,
                 });
             }
         }
@@ -285,7 +276,8 @@ impl World {
         } else {
             Money::ONE
         };
-        self.timed_local(id, ModifierKey::FortMaintenanceModifier)
+        self.province_modifier_breakdown(id, ModifierKey::FortMaintenanceModifier)
+            .unwrap()
             .apply(
                 Money::from(levels)
                     * self.economy_rules.fort_maintenance_per_level
@@ -584,6 +576,11 @@ impl World {
             i64::from(500 + self.countries[tag].finances.army_maintenance_permille() / 2),
             3,
         );
+        let ratio = ratio
+            * Money::new(
+                self.country_factor(tag, ModifierKey::LandMaintenanceModifier),
+                3,
+            );
         CountryArmyCost {
             excess_annual: self.military_rules.excess_annual_maintenance(
                 base_annual,
@@ -603,11 +600,14 @@ impl World {
 
     fn raw_land_force_limit(&self, tag: &str) -> Money {
         self.owned_land.get(tag).map_or(Money::ZERO, |ids| {
-            self.force_limit_base(tag)
+            Money::new(
+                self.country_factor(tag, ModifierKey::LandForcelimitModifier),
+                3,
+            ) * (self.force_limit_base(tag)
                 + ids
                     .iter()
                     .map(|id| self.province_force_limit(*id, &self.provinces[id]))
-                    .sum::<Money>()
+                    .sum::<Money>())
         })
     }
 
@@ -619,9 +619,7 @@ impl World {
     fn province_force_limit(&self, id: u32, province: &crate::Province) -> Money {
         let development = province.development.total().expect("core_text");
         let mut raw = self.military_rules.development_land_forcelimit * Money::from(development);
-        for building in &province.buildings {
-            raw += self.buildings[building].land_forcelimit;
-        }
+
         if let Some(good) = &province.trade_good {
             raw += self
                 .military_rules
@@ -632,6 +630,7 @@ impl World {
         }
         let mut extra = ModifierAccumulator::new(ModifierKey::LandForcelimitFlat);
         self.collect_timed_province_modifiers(id, ModifierKey::LandForcelimitFlat, &mut extra);
+        self.collect_building_modifiers(province, ModifierKey::LandForcelimitFlat, &mut extra);
         extra.finish().apply(raw, Money::ZERO)
     }
 
@@ -658,7 +657,17 @@ impl World {
         }
         amounts
             .into_iter()
-            .map(|(tag, n)| (tag.to_owned(), whole_limit(n)))
+            .map(|(tag, n)| {
+                (
+                    tag.to_owned(),
+                    whole_limit(
+                        n * Money::new(
+                            self.country_factor(tag, ModifierKey::LandForcelimitModifier),
+                            3,
+                        ),
+                    ),
+                )
+            })
             .collect()
     }
 }

@@ -323,7 +323,7 @@ func _bind_effect_slot(prefix: String, suffix: String, effect: Dictionary, activ
 	if value != null:
 		value.visible = not effect.is_empty()
 		if not effect.is_empty():
-			view.set_text(prefix + "_desc" + suffix, _percent(effect.permille))
+			view.set_text(prefix + "_desc" + suffix, _effect_amount(effect))
 			value.modulate = Color.WHITE if active else Color(0.60, 0.60, 0.60)
 
 
@@ -370,7 +370,11 @@ func _text(key: String) -> String:
 	return GameSession.assets.localise_eu4(key)
 
 
-func _percent(permille: int) -> String:
+func _effect_amount(effect: Dictionary) -> String:
+	if effect.has("flat"):
+		var amount := str(effect.flat)
+		return amount if amount.begins_with("-") else "+" + amount
+	var permille := int(effect.permille)
 	return "%+.1f%%" % (float(permille) / 10.0)
 
 
@@ -379,7 +383,7 @@ func _effect_line(effect: Dictionary) -> String:
 	var label := _text(key)
 	if label == key:
 		label = effect.key.replace("_", " ").capitalize()
-	return "%s %s" % [label, _percent(effect.permille)]
+	return "%s %s" % [label, _effect_amount(effect)]
 
 
 func _effect_lines(effects: Array) -> PackedStringArray:

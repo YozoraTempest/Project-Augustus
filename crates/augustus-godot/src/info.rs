@@ -52,7 +52,7 @@ pub(crate) fn province_info(
         "trade_good_frame",
         good.and_then(|k| world.trade_good_frame(k)).map(u64::from),
     );
-    let output = good.and_then(|_| world.state().province_goods_output(province));
+    let output = good.and_then(|_| world.state().province_goods_output(id));
     money(
         &mut info,
         "goods_produced",

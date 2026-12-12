@@ -241,6 +241,9 @@ pub struct MilitaryRules {
     pub supply_base: u32,
     /// 有陆地领土的国家获得一次，来自 static modifier `all_nations`。
     pub base_land_forcelimit: Money,
+    pub base_naval_forcelimit: Money,
+    pub development_naval_forcelimit: Money,
+    pub naval_forcelimit_extra_cost_factor: Money,
     /// 本国每点发展度提供的陆军上限，来自 static modifier `development`，不按自治度折减。
     pub development_land_forcelimit: Money,
     /// 超编时作用于全部基础军费的系数，来自 `LAND_FORCELIMIT_EXTRA_COST_FACTOR`。

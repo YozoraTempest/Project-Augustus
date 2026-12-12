@@ -26,31 +26,77 @@ impl super::World {
         Some((a, b, kind))
     }
 
-    pub fn province_tolerance(&self, id: u32) -> Option<i32> {
-        let (faith, _, kind) = self.faith_pair(self.province(id)?.owner.as_deref()?, id)?;
-        let tolerance = self.religion_rules.base_tolerance[kind] + faith.tolerance[kind];
+    pub(super) fn collect_faith_modifiers(
+        &self,
+        tag: &str,
+        key: crate::ModifierKey,
+        into: &mut crate::ModifierAccumulator,
+    ) {
+        use crate::{ModifierEntry, ModifierKey::*, ModifierScope, ModifierSource, ModifierValue};
+        let index = match key {
+            ToleranceOwn => 0,
+            ToleranceHeretic => 1,
+            ToleranceHeathen => 2,
+            GlobalMissionaryStrength => 3,
+            _ => return,
+        };
+        let value = |tolerance: [i32; 3], strength: i32| {
+            if index == 3 {
+                ModifierValue::Permille(i64::from(strength))
+            } else {
+                ModifierValue::Flat(Money::from(tolerance[index]))
+            }
+        };
+        let rules = &self.religion_rules;
+        into.push(ModifierEntry {
+            scope: ModifierScope::Global,
+            source: ModifierSource::BaseRule,
+            value: value(rules.base_tolerance, rules.base_strength_permille),
+        });
+        if let Some(id) = &self.countries[tag].religion
+            && let Some(faith) = rules.faiths.get(id)
+        {
+            let bonus = value(faith.tolerance, faith.strength_permille);
+            if bonus != ModifierValue::Flat(Money::ZERO) && bonus != ModifierValue::Permille(0) {
+                into.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: ModifierSource::Religion { id: id.clone() },
+                    value: bonus,
+                });
+            }
+        }
+    }
+    pub fn province_tolerance(&self, id: u32) -> Option<Money> {
+        let (_, _, kind) = self.faith_pair(self.province(id)?.owner.as_deref()?, id)?;
+        use crate::ModifierKey::*;
+        let key = [ToleranceOwn, ToleranceHeretic, ToleranceHeathen][kind];
+        let tolerance = self.province_modifier_breakdown(id, key)?.flat_total;
         Some(if kind == 0 {
             tolerance
         } else {
-            tolerance.min(3)
+            tolerance.min(Money::from(3))
         })
     }
 
     pub(super) fn intolerance_tax(&self, id: u32) -> i64 {
-        i64::from(self.province_tolerance(id).unwrap_or(0).min(0))
-            * self.religion_rules.intolerance_tax_permille
+        let tolerance = self
+            .province_tolerance(id)
+            .unwrap_or_default()
+            .min(Money::ZERO);
+        i64::try_from(
+            (tolerance * Money::from(self.religion_rules.intolerance_tax_permille)).round(),
+        )
+        .unwrap_or_default()
     }
 
     fn unity_weight(&self, id: u32, tag: &str) -> u32 {
         match self.faith_pair(tag, id) {
             None | Some((_, _, 0)) => 1_000,
-            Some(_) => match self.province_tolerance(id).unwrap_or_default() {
-                3.. => 1_000,
-                2 => 750,
-                1 => 500,
-                0 => 250,
-                _ => 0,
-            },
+            Some(_) => {
+                let weight = (Money::ONE + self.province_tolerance(id).unwrap_or_default())
+                    * Money::from(250);
+                u32::try_from(weight.max(Money::ZERO).min(Money::from(1000)).round()).unwrap()
+            }
         }
     }
 
@@ -101,8 +147,10 @@ impl super::World {
         let dev = province.development.total().unwrap();
         // Thousandths of monthly progress. The signed strength also includes
         // the province faith's resistance and the development penalty.
-        let strength = i64::from(self.religion_rules.base_strength_permille)
-            + i64::from(faith.strength_permille)
+        let strength = self
+            .province_modifier_breakdown(id, crate::ModifierKey::GlobalMissionaryStrength)
+            .unwrap()
+            .permille_total
             + i64::from(faith.other_strength_permille[kind - 1])
             - i64::from(local.resistance_permille)
             - dev as i64 * i64::from(self.religion_rules.strength_penalty_per_dev);

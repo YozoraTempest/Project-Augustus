@@ -293,6 +293,14 @@ impl World {
         }
         let mut sunk = BTreeSet::new();
         for ((id, ship), (hull, morale, attackers)) in damage {
+            // Ship morale is stored as a fraction of maximum morale.
+            let factor = self
+                .country_factor(
+                    &self.fleets()[&id].country,
+                    crate::ModifierKey::NavalMoraleModifier,
+                )
+                .max(1) as u64;
+            let morale = (u64::from(morale) * 1000).div_ceil(factor).min(1000) as u32;
             let fleet = self.naval.fleets.get_mut(&id).unwrap();
             let health = fleet.condition.entry(ship).or_default();
             health.hull = health.hull.saturating_sub(hull);

@@ -16,7 +16,7 @@ use crate::{
 use augustus_core::script::ScriptCatalog;
 pub use compiler::ScriptDiagnostic;
 use compiler::{Compiler, Field, Macros};
-pub(crate) use event_modifiers::parse_modifier_key;
+pub(crate) use event_modifiers::parse_modifier_value;
 use jomini::{
     TextTape, Windows1252Encoding,
     common::Date,

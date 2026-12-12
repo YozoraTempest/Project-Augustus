@@ -40,25 +40,32 @@ impl ManpowerPool {
         }
     }
 
-    pub(crate) fn monthly_recovery(&self, capacity: u64, rules: &ManpowerRules) -> u64 {
+    fn accrual(&self, capacity: u64, rules: &ManpowerRules, factor: u64) -> u64 {
+        let base = capacity.max(rules.minimum_monthly * u64::from(rules.recovery_months));
+        base.saturating_mul(factor) / 1000 + u64::from(self.recovery_remainder)
+    }
+    pub(crate) fn monthly_recovery(
+        &self,
+        capacity: u64,
+        rules: &ManpowerRules,
+        factor: u64,
+    ) -> u64 {
         if self.available >= capacity {
             return 0;
         }
         let months = u64::from(rules.recovery_months);
-        let accrued =
-            capacity.max(rules.minimum_monthly * months) + u64::from(self.recovery_remainder);
+        let accrued = self.accrual(capacity, rules, factor);
         (accrued / months).min(capacity - self.available)
     }
 
-    pub(crate) fn recover(&mut self, capacity: u64, rules: &ManpowerRules) {
+    pub(crate) fn recover(&mut self, capacity: u64, rules: &ManpowerRules, factor: u64) {
         if self.available >= capacity {
             // 超额储备停止自然增长，保留取消招募等操作返还的人力。
             self.recovery_remainder = 0;
             return;
         }
         let months = u64::from(rules.recovery_months);
-        let accrued =
-            capacity.max(rules.minimum_monthly * months) + u64::from(self.recovery_remainder);
+        let accrued = self.accrual(capacity, rules, factor);
         self.available = (self.available + accrued / months).min(capacity);
         self.recovery_remainder = if self.available == capacity {
             0

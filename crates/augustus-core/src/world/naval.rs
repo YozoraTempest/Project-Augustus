@@ -381,16 +381,55 @@ impl World {
         Ok(new_id)
     }
 
+    pub fn country_naval_force_limit(&self, tag: &str) -> Option<u64> {
+        use crate::ModifierKey::*;
+        self.country(tag)?;
+        let mut total =
+            self.military_rules.base_naval_forcelimit + self.country_flat(tag, NavalForcelimitFlat);
+        for id in self
+            .owned_land_provinces(tag)
+            .filter(|id| self.port_sea(*id).is_some())
+        {
+            let p = &self.provinces[&id];
+            let mut extra = crate::ModifierAccumulator::new(NavalForcelimitFlat);
+            self.collect_timed_province_modifiers(id, NavalForcelimitFlat, &mut extra);
+            self.collect_building_modifiers(p, NavalForcelimitFlat, &mut extra);
+            let local = Money::from(p.development.total()?)
+                * self.military_rules.development_naval_forcelimit
+                + extra.finish().flat_total;
+            total += self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO) * local;
+        }
+        u64::try_from(
+            (total * Money::new(self.country_factor(tag, NavalForcelimitModifier), 3))
+                .floor()
+                .max(Money::ZERO),
+        )
+        .ok()
+    }
     pub(super) fn annual_naval_maintenance(&self, tag: &str) -> Money {
+        let mut count = 0u64;
         let upkeep: Money = self
             .fleets()
             .values()
             .filter(|fleet| fleet.country == tag)
             .flat_map(|fleet| fleet.ships.values())
+            .inspect(|_| count += 1)
             .map(|model| self.naval_rules.ships[model].annual_maintenance)
             .sum();
         let tech = self.country(tag).and_then(|c| c.dip_tech).unwrap_or(0);
-        upkeep * (Money::ONE + self.naval_rules.tech_maintenance * Money::from(tech))
+        if count == 0 {
+            return Money::ZERO;
+        }
+        let limit = self
+            .country_naval_force_limit(tag)
+            .unwrap_or_default()
+            .max(1);
+        let excess = Money::from(count.saturating_sub(limit))
+            * self.military_rules.naval_forcelimit_extra_cost_factor
+            / Money::from(limit);
+        upkeep
+            * (Money::ONE + excess)
+            * (Money::ONE + self.naval_rules.tech_maintenance * Money::from(tech))
     }
 
     pub(crate) fn recover_sailors(&mut self) {

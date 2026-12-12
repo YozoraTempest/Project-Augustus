@@ -622,12 +622,11 @@ impl OpeningWorld {
             &mut countries.states,
         )?;
         let mut economy_rules = economy::load(&content, defines)?;
-        economy::load_country_income(
+        economy::load_country_modifiers(
             &mut economy_rules,
             &content,
             &countries.states,
             &country_presentations,
-            &national_ideas,
             &religions.income,
         )?;
         let technology_groups = tech_tables.group_order().to_vec();

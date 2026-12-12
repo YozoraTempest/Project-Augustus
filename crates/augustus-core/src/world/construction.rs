@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     BuildingDefinition, Construction, ConstructionError, ConstructionQuote, ConstructionRefund,
     ConstructionRules, GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry,
-    ModifierScope, ModifierSource, ModifierValue, Money, Province, ProvinceKind,
+    ModifierScope, ModifierSource, Money, Province, ProvinceKind,
 };
 
 use crate::events::{EventKind, EventSink, emit};
@@ -105,30 +105,28 @@ impl World {
         &self.buildings
     }
 
-    pub(super) fn collect_building_tax_modifiers(
+    pub(super) fn collect_building_modifiers(
         &self,
         province: &Province,
-        modifiers: &mut ModifierAccumulator,
+        key: crate::ModifierKey,
+        into: &mut ModifierAccumulator,
     ) {
         for id in &province.buildings {
-            let tax_modifier = self.buildings[id].tax_modifier;
-            if tax_modifier != Money::ZERO {
-                modifiers.push(ModifierEntry {
+            if let Some(&value) = self.buildings[id].modifiers.get(&key) {
+                into.push(ModifierEntry {
                     scope: ModifierScope::Province,
                     source: ModifierSource::Building { id: id.clone() },
-                    // A flat addition to the tax rate retains the content's decimal precision.
-                    value: ModifierValue::Flat(tax_modifier),
+                    value,
                 });
             }
         }
     }
-
     pub fn province_building_tax_modifier(&self, id: u32) -> Option<Money> {
         Some(
             self.province(id)?
                 .buildings
                 .iter()
-                .map(|id| self.buildings[id].tax_modifier)
+                .map(|id| self.buildings[id].tax_modifier())
                 .sum(),
         )
     }
@@ -175,18 +173,34 @@ impl World {
         country_rate: &ModifierBreakdown,
     ) -> Option<Money> {
         let base = province.annual_tax()?;
-        let mut local_rate = self.timed_local(id, crate::ModifierKey::LocalTaxModifier);
-        local_rate.flat_total += province
-            .buildings
-            .iter()
-            .map(|id| self.buildings[id].tax_modifier)
-            .sum::<Money>()
-            + Money::new(self.intolerance_tax(id) + self.culture_tax(id), 3);
-        // Local bonuses add to the national rate. Autonomy independently reduces output.
-        let rate = local_rate.apply(country_rate.apply(Money::ONE, Money::ZERO), Money::ZERO);
+        let local = self
+            .province_modifiers(id, province, crate::ModifierKey::LocalTaxModifier)
+            .finish();
+        let rate = (country_rate.apply(Money::ONE, Money::ZERO)
+            + local.flat_total
+            + Money::new(local.permille_total, 3))
+        .max(Money::ZERO);
         Some(base * rate * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO))
     }
 
+    pub fn construction_terms(
+        &self,
+        id: u32,
+        definition: &BuildingDefinition,
+        date: GameDate,
+    ) -> Option<(Money, GameDate)> {
+        let cost = self
+            .province_modifier_breakdown(id, crate::ModifierKey::BuildCost)?
+            .apply(definition.cost, Money::ZERO)
+            .trunc_with_scale(3);
+        let end = date.checked_add_months(definition.months)?;
+        let days = self
+            .province_modifier_breakdown(id, crate::ModifierKey::BuildTime)?
+            .apply(Money::from(date.days_until(end)), Money::ZERO)
+            .ceil()
+            .max(Money::ONE);
+        Some((cost, date.checked_add_days(u32::try_from(days).ok()?)?))
+    }
     /// 预览和实际建造共用条件；界面禁用按钮不能替代核心层对命令的检查。
     pub fn quote_construction(
         &self,
@@ -247,17 +261,15 @@ impl World {
             return Err(ConstructionError::NoBuildingSlots);
         }
         let available = country.finances.treasury();
-        if available < definition.cost {
-            return Err(ConstructionError::InsufficientFunds {
-                cost: definition.cost,
-                available,
-            });
+        let (cost, completes_on) = self
+            .construction_terms(id, definition, date)
+            .ok_or(ConstructionError::DateOutOfRange)?;
+        if available < cost {
+            return Err(ConstructionError::InsufficientFunds { cost, available });
         }
         Ok(ConstructionQuote {
-            cost: definition.cost,
-            completes_on: date
-                .checked_add_months(definition.months)
-                .ok_or(ConstructionError::DateOutOfRange)?,
+            cost,
+            completes_on,
             monthly_tax_before: self.province_monthly_tax(id).expect("core_text"),
             monthly_tax_after: self
                 .province_monthly_tax_after_building(id, building)

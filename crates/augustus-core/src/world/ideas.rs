@@ -42,7 +42,7 @@ pub struct Idea {
 pub struct IdeaEffect {
     pub key: ModifierKey,
     pub script_key: String,
-    pub permille: i64,
+    pub value: ModifierValue,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,6 +144,9 @@ impl World {
         Ok(())
     }
 
+    pub fn idea_cost(&self, tag: &str) -> u32 {
+        self.country_points(tag, ModifierKey::IdeaCost, self.idea_rules.cost)
+    }
     pub fn quote_idea(&self, tag: &str, group: &str, idea: &str) -> Result<IdeaQuote, IdeaError> {
         let country = self.country(tag).ok_or(IdeaError::UnknownCountry)?;
         let definition = self
@@ -171,7 +174,7 @@ impl World {
         };
         Ok(IdeaQuote {
             branch,
-            cost: self.idea_rules.cost,
+            cost: self.idea_cost(tag),
             available,
         })
     }
@@ -222,7 +225,7 @@ impl World {
                 into.push(ModifierEntry {
                     scope: ModifierScope::Country,
                     source: source(),
-                    value: ModifierValue::Permille(effect.permille),
+                    value: effect.value,
                 });
             }
         };

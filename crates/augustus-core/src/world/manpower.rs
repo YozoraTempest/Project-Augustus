@@ -18,7 +18,11 @@ impl World {
             monthly_recovery: if capacity == 0 {
                 0
             } else {
-                pool.monthly_recovery(capacity, &self.military_rules.manpower)
+                pool.monthly_recovery(
+                    capacity,
+                    &self.military_rules.manpower,
+                    self.country_factor(tag, crate::ModifierKey::ManpowerRecoverySpeed) as u64,
+                )
             },
         })
     }
@@ -40,11 +44,26 @@ impl World {
     }
 
     pub(crate) fn recover_monthly_manpower(&mut self) {
-        let capacities = self.manpower_capacities();
+        let capacities: BTreeMap<_, _> = self
+            .country_tags()
+            .map(|tag| {
+                (
+                    tag.clone(),
+                    (
+                        self.manpower_capacity(tag),
+                        self.country_factor(tag, crate::ModifierKey::ManpowerRecoverySpeed) as u64,
+                    ),
+                )
+            })
+            .collect();
         for (tag, country) in &mut self.countries {
             let pool = country.manpower.as_mut().expect("core_text");
             let before = pool.available;
-            pool.recover(capacities[tag], &self.military_rules.manpower);
+            pool.recover(
+                capacities[tag].0,
+                &self.military_rules.manpower,
+                capacities[tag].1,
+            );
             if before != pool.available {
                 self.change_log.country(D::MANPOWER, tag);
             }
@@ -63,7 +82,8 @@ impl World {
         let base = Money::from(province.development.manpower?)
             * Money::from(self.military_rules.manpower.per_development);
         let base = self
-            .timed_local(id, crate::ModifierKey::LocalManpowerModifier)
+            .province_modifiers(id, province, crate::ModifierKey::LocalManpowerModifier)
+            .finish()
             .apply(base, Money::ZERO);
         let contribution = (base * self.autonomy_modifier(id).apply(Money::ONE, Money::ZERO))
             .max(Money::ZERO)

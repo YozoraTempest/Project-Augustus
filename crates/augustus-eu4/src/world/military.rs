@@ -62,6 +62,10 @@ pub(super) fn load(
             .required_money("NEconomy", "REGAIN_COST_BEFORE_PROGRESS")?,
         supply_base,
         base_land_forcelimit: limits.base,
+        base_naval_forcelimit: limits.naval_base,
+        development_naval_forcelimit: limits.naval_per_development,
+        naval_forcelimit_extra_cost_factor: defines
+            .required_money("NCountry", "NAVAL_FORCELIMIT_EXTRA_COST_FACTOR")?,
         development_land_forcelimit: limits.per_development,
         land_forcelimit_extra_cost_factor: defines
             .required_money("NCountry", "LAND_FORCELIMIT_EXTRA_COST_FACTOR")?,

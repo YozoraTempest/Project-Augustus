@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use jomini::Windows1252Encoding;
 use jomini::text::{ObjectReader, ValueReader};
 
-use super::economy::{IncomeRates, income_rates};
+use super::economy::{ModifierValues, modifier_values};
 use crate::{
     Error,
     content::{ContentFile, ContentRoot},
@@ -17,7 +17,7 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Religions {
     pub icons: BTreeMap<String, u32>,
-    pub income: BTreeMap<String, IncomeRates>,
+    pub income: BTreeMap<String, ModifierValues>,
     pub rules: augustus_core::ReligionRules,
 }
 
@@ -210,9 +210,21 @@ fn insert(
                 .ok_or_else(|| Error::invalid(&file.path, format!("{name}: expected number")))?;
             *out = (number * factor).round() as i32;
         }
-        religions
-            .income
-            .insert(name.to_owned(), income_rates(file, &modifiers)?);
+        religions.income.insert(
+            name.to_owned(),
+            modifier_values(file, &modifiers)?
+                .into_iter()
+                .filter(|(k, _)| {
+                    !matches!(
+                        k,
+                        augustus_core::ModifierKey::ToleranceOwn
+                            | augustus_core::ModifierKey::ToleranceHeretic
+                            | augustus_core::ModifierKey::ToleranceHeathen
+                            | augustus_core::ModifierKey::GlobalMissionaryStrength
+                    )
+                })
+                .collect(),
+        );
     }
     if let Some((_, _, value)) = object
         .fields()

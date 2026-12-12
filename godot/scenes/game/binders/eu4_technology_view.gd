@@ -140,6 +140,9 @@ func _present(data: Variant) -> void:
 			tooltip += _format("TECH_EXPL_BASE_COST", {"VAL": quote.base_cost})
 			tooltip += tr("AUG_TECH_COST_DETAIL").format({"time": quote.time_cost,
 				"ahead": quote.ahead_cost, "years": quote.ahead_years}) + "\n"
+			if not str(quote.get("modifiers", "")).is_empty():
+				tooltip += str(quote.modifiers) + "
+"
 			if quote.shortfall > 0:
 				tooltip += _format("CV_RESEARCH_TECH_NOPOWER", {"TYPE": power,
 					"POWER_COST": quote.cost, "POWER_AVAILABLE": quote.available})

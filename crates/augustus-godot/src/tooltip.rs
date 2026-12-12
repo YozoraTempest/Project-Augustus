@@ -91,18 +91,62 @@ impl<'a> Text<'a> {
         }
     }
 
+    fn modifiers(
+        &mut self,
+        keys: &[ModifierKey],
+        lookup: impl Fn(ModifierKey) -> Option<ModifierBreakdown>,
+    ) {
+        use ModifierKey::*;
+        for &key in keys {
+            let Some(data) = lookup(key).filter(|d| !d.entries.is_empty()) else {
+                continue;
+            };
+            let name = match key {
+                BuildCost => "MODIFIER_BUILD_COST",
+                BuildTime => "MODIFIER_BUILD_TIME",
+                GoodsProducedModifier => "MODIFIER_GLOBAL_TRADE_GOODS_SIZE_MODIFIER",
+                GoodsProducedFlat => "MODIFIER_TRADE_GOODS_SIZE",
+                GlobalAutonomy => "MODIFIER_GLOBAL_AUTONOMY",
+                LandMaintenanceModifier => "MODIFIER_LAND_MAINTENANCE_MODIFIER",
+                Discipline => "MODIFIER_DISCIPLINE",
+                InfantryPower => "MODIFIER_INFANTRY_POWER",
+                CavalryPower => "MODIFIER_CAVALRY_POWER",
+                ArtilleryPower => "MODIFIER_ARTILLERY_POWER",
+                ManpowerRecoverySpeed => "MODIFIER_MANPOWER_RECOVERY_SPEED",
+                LandForcelimitModifier => "MODIFIER_LAND_FORCELIMIT_MODIFIER",
+                SiegeAbility => "MODIFIER_SIEGE_ABILITY",
+                Defensiveness => "MODIFIER_DEFENSIVENESS",
+                NavalMoraleModifier => "MODIFIER_NAVAL_MORALE",
+                NavalForcelimitModifier => "MODIFIER_NAVAL_FORCELIMIT_MODIFIER",
+                NavalForcelimitFlat => "MODIFIER_NAVAL_FORCELIMIT",
+                GlobalTradePower => "MODIFIER_GLOBAL_TRADE_POWER",
+                TradeSteering => "MODIFIER_TRADE_STEERING",
+                ProvinceTradePowerValue => "MODIFIER_PROVINCE_TRADE_POWER_VALUE",
+                ProvinceTradePowerModifier => "MODIFIER_PROVINCE_TRADE_POWER_MODIFIER",
+                TechnologyCost => "MODIFIER_TECHNOLOGY_COST",
+                IdeaCost => "MODIFIER_IDEA_COST",
+                StabilityCostModifier => "MODIFIER_STABILITY_COST_MODIFIER",
+                WarExhaustion => "MODIFIER_WAR_EXHAUSTION",
+                DiplomaticReputation => "MODIFIER_DIPLOMATIC_REPUTATION",
+                DiplomaticUpkeep => "MODIFIER_DIPLOMATIC_UPKEEP",
+                AeImpact => "MODIFIER_AE_IMPACT",
+                GlobalMissionaryStrength => "MODIFIER_GLOBAL_MISSIONARY_STRENGTH",
+                ToleranceOwn => "MODIFIER_TOLERANCE_OWN",
+                ToleranceHeretic => "MODIFIER_TOLERANCE_HERETIC",
+                ToleranceHeathen => "MODIFIER_TOLERANCE_HEATHEN",
+                AdmTechCostModifier => "MODIFIER_ADM_TECH_COST_MODIFIER",
+                DipTechCostModifier => "MODIFIER_DIP_TECH_COST_MODIFIER",
+                MilTechCostModifier => "MODIFIER_MIL_TECH_COST_MODIFIER",
+                _ => continue,
+            };
+            if let Some(label) = (self.loc)(name).or_else(|| PROJECT_ENGLISH.raw(name)) {
+                self.lines.push(label.to_owned());
+            }
+            self.breakdown("", data);
+        }
+    }
     fn breakdown(&mut self, key: &str, breakdown: ModifierBreakdown) {
-        let lower_is_better = matches!(
-            breakdown.key,
-            Some(
-                ModifierKey::GlobalUnrest
-                    | ModifierKey::LocalUnrest
-                    | ModifierKey::InterestRate
-                    | ModifierKey::CoreCreationCost
-                    | ModifierKey::FortMaintenanceModifier
-                    | ModifierKey::MonthlyAutonomyChange
-            )
-        );
+        let lower_is_better = breakdown.key.is_some_and(ModifierKey::lower_is_better);
         if !breakdown.entries.is_empty() && !key.is_empty() {
             self.add(key, &[]);
         }
@@ -147,9 +191,9 @@ impl<'a> Text<'a> {
                 ModifierSource::ReligiousIntolerance => ("intolerance".into(), String::new()),
                 ModifierSource::WarStatus => ("IS_ATWAR".into(), String::new()),
             };
-            let Some(source) = (self.loc)(&source) else {
-                continue;
-            };
+            let source = (self.loc)(&source)
+                .or_else(|| PROJECT_ENGLISH.raw(&source))
+                .unwrap_or(&source);
             let (value, formatted) = match entry.value {
                 ModifierValue::Flat(value) => (value, format!("{value:+.3}")),
                 ModifierValue::Permille(value) => {
@@ -193,6 +237,17 @@ fn signed_score(value: Money) -> String {
     colored(value, &format!("{value:+.3}"))
 }
 
+pub(crate) fn country_modifiers(opening: &OpeningWorld, tag: &str, keys: &[ModifierKey]) -> String {
+    let loc = |key: &str| opening.loaded_text(key);
+    let mut text = Text::new(&loc);
+    text.modifiers(keys, |key| {
+        opening.state().country_modifier_breakdown(tag, key)
+    });
+    text.lines.join(
+        "
+",
+    )
+}
 pub(crate) fn get_tooltip(
     id: &str,
     opening: &OpeningWorld,
@@ -398,6 +453,7 @@ pub(crate) fn diplomatic_reason_label(
     let actor_name = opening.display_name(actor);
     let target_name = opening.display_name(target);
     let label = match reason.factor {
+        AcceptanceFactor::DiplomaticReputation => text.raw("MODIFIER_DIPLOMATIC_REPUTATION", &[]),
         AcceptanceFactor::Base => text.raw("DIPLO_BASE", &[]),
         AcceptanceFactor::Opinion => text.raw(
             "DIPLO_OPINION",
@@ -618,6 +674,30 @@ fn finance_tooltip(
         }
         _ => return None,
     }
+    use ModifierKey::*;
+    let keys: &[_] = match id {
+        "finance.income" => &[
+            GlobalTradePower,
+            TradeSteering,
+            GoodsProducedModifier,
+            GoodsProducedFlat,
+        ],
+        "finance.expenses" => &[
+            LandMaintenanceModifier,
+            LandForcelimitModifier,
+            NavalForcelimitModifier,
+            NavalForcelimitFlat,
+        ],
+        "finance.balance" => &[
+            BuildCost,
+            BuildTime,
+            LandMaintenanceModifier,
+            GlobalTradePower,
+            TradeSteering,
+        ],
+        _ => &[],
+    };
+    text.modifiers(keys, |k| world.country_modifier_breakdown(tag, k));
     Some(text.done(scope))
 }
 
@@ -712,6 +792,56 @@ fn country_tooltip(mut text: Text, id: &str, world: &World, tag: &str) -> Option
         }
         _ => return None,
     }
+    use ModifierKey::*;
+    let keys: &[_] = match id {
+        "country.manpower" => &[
+            ManpowerRecoverySpeed,
+            LandForcelimitModifier,
+            LandMaintenanceModifier,
+        ],
+        "country.stability" | "country.boost_stability" => &[
+            StabilityCostModifier,
+            WarExhaustion,
+            GlobalAutonomy,
+            ToleranceOwn,
+            ToleranceHeretic,
+            ToleranceHeathen,
+        ],
+        "country.power.adm" => &[
+            TechnologyCost,
+            AdmTechCostModifier,
+            IdeaCost,
+            GlobalMissionaryStrength,
+            BuildCost,
+            BuildTime,
+        ],
+        "country.power.dip" => &[
+            TechnologyCost,
+            DipTechCostModifier,
+            IdeaCost,
+            DiplomaticReputation,
+            DiplomaticUpkeep,
+            AeImpact,
+            GlobalTradePower,
+            TradeSteering,
+            NavalMoraleModifier,
+            NavalForcelimitModifier,
+            NavalForcelimitFlat,
+        ],
+        "country.power.mil" => &[
+            TechnologyCost,
+            MilTechCostModifier,
+            IdeaCost,
+            Discipline,
+            InfantryPower,
+            CavalryPower,
+            ArtilleryPower,
+            SiegeAbility,
+            Defensiveness,
+        ],
+        _ => &[],
+    };
+    text.modifiers(keys, |k| world.country_modifier_breakdown(tag, k));
     Some(text.done(Some(format!("country:{tag}"))))
 }
 
@@ -787,6 +917,27 @@ fn province_tooltip(
         }
         _ => return None,
     }
+    use ModifierKey::*;
+    let keys: &[_] = match id {
+        "province.production" => &[
+            GoodsProducedFlat,
+            GoodsProducedModifier,
+            ProvinceTradePowerValue,
+            ProvinceTradePowerModifier,
+            GlobalTradePower,
+            BuildCost,
+            BuildTime,
+        ],
+        "province.autonomy" => &[GlobalAutonomy, Defensiveness, NavalForcelimitFlat],
+        "province.coring" => &[
+            GlobalMissionaryStrength,
+            ToleranceOwn,
+            ToleranceHeretic,
+            ToleranceHeathen,
+        ],
+        _ => &[],
+    };
+    text.modifiers(keys, modifier);
     Some(text.done(Some(format!("province:{province_id}"))))
 }
 
