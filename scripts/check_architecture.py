@@ -539,14 +539,21 @@ def check_ui_runtime_rules(errors: list[str]) -> int:
 
 
 def check_engine_purity(errors: list[str]) -> int:
-    engine = ROOT / "crates/augustus-engine"
-    manifest = engine / "Cargo.toml"
+    return check_portable_crate("crates/augustus-engine", "engine", errors)
+
+
+def check_sample_module_purity(errors: list[str]) -> int:
+    return check_portable_crate("examples/sample-module", "sample module", errors)
+
+
+def check_portable_crate(base: str, label: str, errors: list[str]) -> int:
+    manifest = ROOT / base / "Cargo.toml"
     for number, line in enumerate(read_text(manifest).splitlines(), 1):
         for match in ENGINE_DEPENDENCY_RE.finditer(line):
-            errors.append(f"{rel(manifest)}:{number}: engine dependency {match[0]!r}")
+            errors.append(f"{rel(manifest)}:{number}: {label} dependency {match[0]!r}")
 
     checked = 1
-    for path in iter_files("crates/augustus-engine/src", {".rs"}):
+    for path in iter_files(f"{base}/src", {".rs"}):
         checked += 1
         text = read_text(path)
         relative = rel(path)
@@ -557,9 +564,9 @@ def check_engine_purity(errors: list[str]) -> int:
         for pattern in (ENGINE_SYMBOL_RE, ENGINE_RESOURCE_RE, EU4_SHADER_SYNTAX, ENGINE_COLOR_RE):
             for match in pattern.finditer(source):
                 number = source.count("\n", 0, match.start()) + 1
-                errors.append(f"{relative}:{number}: engine-specific content {match[0]!r}")
+                errors.append(f"{relative}:{number}: forbidden content in {label} {match[0]!r}")
 
-        if path.relative_to(engine / "src").parts[0] != "ui":
+        if base == "crates/augustus-engine" and not path.is_relative_to(ROOT / base / "src/ui"):
             for number, name in core_ui_members(text):
                 errors.append(f"{relative}:{number}: UI member {name!r} in augustus-engine")
             for number, line in enumerate(code_lines_without_comments(text), 1):
@@ -604,7 +611,7 @@ def check_country_select_limit(errors: list[str]) -> int:
 
 def check_retired_symbols(errors: list[str]) -> int:
     checked = 0
-    for base in ("crates", "apps", "godot"):
+    for base in ("crates", "apps", "examples", "godot"):
         for path in iter_files(base, CODE_SUFFIXES | {".tscn", ".tres"}):
             checked += 1
             text = read_text(path)
@@ -775,6 +782,7 @@ def main() -> int:
         "Binder rules 7/8": check_binder_rules(errors),
         "UI runtime (rule 9)": check_ui_runtime_rules(errors),
         "engine purity": check_engine_purity(errors),
+        "sample module purity": check_sample_module_purity(errors),
         "EU4 shader purity": check_eu4_shader_purity(errors),
         "core purity (rule 10)": check_core_purity(errors),
         "country_select limit": check_country_select_limit(errors),
