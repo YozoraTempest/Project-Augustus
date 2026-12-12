@@ -2,8 +2,6 @@
 
 use crate::DirtyDomains as D;
 
-use std::collections::BTreeSet;
-
 use crate::{
     AutonomyAction, Coring, Country, GameDate, MAX_AUTONOMY_MILLI, MAX_STABILITY,
     ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
@@ -26,7 +24,7 @@ impl World {
         let [adm, dip, mil] = monthly_power_income(self.country(tag)?, &self.politics_rules);
         Some([
             i64::from(adm),
-            i64::from(dip) - i64::from(self.diplomacy.relation_slot_penalty(tag)),
+            i64::from(dip) - i64::from(self.relation_slot_penalty(tag)),
             i64::from(mil),
         ])
     }
@@ -35,8 +33,33 @@ impl World {
         use MonarchPowerKind::{Adm, Dip, Mil};
 
         let rules = &self.politics_rules;
-        let relation_penalties = self.diplomacy.monthly_relation_slot_penalties();
+        let relation_penalties = self
+            .diplomacy
+            .monthly_relation_slot_penalties(|t| self.relation_slots(t));
+        let monthly: std::collections::BTreeMap<_, _> = self
+            .country_tags()
+            .map(|tag| {
+                let delta = |key| {
+                    i32::try_from((self.country_flat(tag, key) * Money::from(1000)).round())
+                        .unwrap_or_default()
+                };
+                (
+                    tag.clone(),
+                    (
+                        delta(ModifierKey::WarExhaustion),
+                        delta(ModifierKey::GlobalAutonomy),
+                    ),
+                )
+            })
+            .collect();
         for (tag, country) in &mut self.countries {
+            let exhaustion = (i32::from(country.war_exhaustion_milli) + monthly[tag].0)
+                .clamp(0, i32::from(crate::country::MAX_WAR_EXHAUSTION_MILLI))
+                as u16;
+            if exhaustion != country.war_exhaustion_milli {
+                country.war_exhaustion_milli = exhaustion;
+                self.change_log.country(D::MODIFIERS | D::SCRIPT, tag);
+            }
             let prior = country.monarch_power.clone();
             let [adm, dip, mil] = monthly_power_income(country, rules);
             for (kind, income) in [(Adm, adm), (Dip, dip), (Mil, mil)] {
@@ -48,13 +71,10 @@ impl World {
                 self.change_log.country(D::MONARCH_PWR, tag);
             }
         }
-        let at_war: BTreeSet<_> = self
-            .countries
-            .keys()
-            .filter(|tag| self.wars_of(tag).next().is_some())
-            .collect();
         for id in &self.active_provinces {
-            let bonus = self.timed_local(*id, ModifierKey::MonthlyAutonomyChange);
+            let bonus = self
+                .province_modifier_breakdown(*id, ModifierKey::MonthlyAutonomyChange)
+                .unwrap();
             let delta =
                 i32::try_from((bonus.flat_total * Money::from(1000)).trunc())
                     .unwrap_or_default()
@@ -68,19 +88,11 @@ impl World {
             let Some(owner) = &province.owner else {
                 continue;
             };
+            let delta = delta.saturating_add(monthly[owner].1);
             let before = province.local_autonomy_milli;
             if self.countries[owner].capital == Some(*id) {
                 province.local_autonomy_milli = 0;
-            } else if !at_war.contains(owner) {
-                let floor = autonomy_floor(province);
-                if province.local_autonomy_milli > floor {
-                    province.local_autonomy_milli = province
-                        .local_autonomy_milli
-                        .saturating_sub(rules.autonomy_peace_decay_milli)
-                        .max(floor);
-                }
-            }
-            if delta != 0 && self.countries[owner].capital != Some(*id) {
+            } else if delta != 0 {
                 province.local_autonomy_milli = province
                     .local_autonomy_milli
                     .saturating_add_signed(delta)
@@ -117,7 +129,7 @@ impl World {
 
     pub fn diplomatic_relation_penalty_breakdown(&self, tag: &str) -> Option<ModifierBreakdown> {
         self.country(tag)?;
-        let penalty = self.diplomacy.relation_slot_penalty(tag);
+        let penalty = self.relation_slot_penalty(tag);
         let flat_total = -Money::from(penalty);
         let entries = if penalty == 0 {
             Vec::new()
@@ -156,13 +168,15 @@ impl World {
             self.country_overextension_permille(tag)
                 .expect("known country"),
         );
-        let positive_stability = u64::from(country.stability.max(0) as u8);
+
         // Both surcharges are additive percentages of the base cost.
         let disunity = 1_000 - u64::from(self.religious_unity_permille(tag).unwrap_or(1_000));
         let numerator = 2_000
-            + positive_stability * 1_000
             + overextension
             + 2 * disunity * u64::from(self.religion_rules.disunity_stability_permille) / 1_000;
+        let numerator = numerator
+            .saturating_add_signed(2 * self.country_rate(tag, ModifierKey::StabilityCostModifier))
+            .max(20);
         let cost = u128::from(base) * u128::from(numerator) / 2_000;
         Ok(u32::try_from(cost).unwrap_or(u32::MAX))
     }
@@ -391,13 +405,18 @@ impl World {
         let mut modifiers = ModifierAccumulator::new(ModifierKey::LocalUnrest);
         self.collect_timed_province_modifiers(id, ModifierKey::LocalUnrest, &mut modifiers);
         if let Some(owner) = &province.owner {
-            self.collect_timed_country_modifiers(owner, ModifierKey::GlobalUnrest, &mut modifiers);
-            self.collect_timed_country_modifiers(owner, ModifierKey::LocalUnrest, &mut modifiers);
-            self.collect_politics_country_modifiers(
-                owner,
-                ModifierKey::GlobalUnrest,
-                &mut modifiers,
-            );
+            self.collect_country_modifiers(owner, ModifierKey::GlobalUnrest, &mut modifiers);
+            self.collect_country_modifiers(owner, ModifierKey::LocalUnrest, &mut modifiers);
+            self.collect_building_modifiers(province, ModifierKey::LocalUnrest, &mut modifiers);
+            if let Some(tolerance) = self.province_tolerance(id)
+                && !tolerance.is_zero()
+            {
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Province,
+                    source: ModifierSource::ReligiousIntolerance,
+                    value: ModifierValue::Flat(-tolerance),
+                });
+            }
         }
         if province
             .autonomy_changed_until
@@ -416,12 +435,6 @@ impl World {
         Some(modifiers.finish())
     }
 
-    pub(super) fn stability_tax_permille(&self, tag: &str) -> i64 {
-        let stability = i64::from(self.countries[tag].stability);
-        stability.max(0) * self.economy_rules.positive_stability_tax_permille
-            + (-stability).max(0) * self.economy_rules.negative_stability_tax_permille
-    }
-
     pub(super) fn collect_politics_country_modifiers(
         &self,
         tag: &str,
@@ -430,19 +443,42 @@ impl World {
     ) {
         let stability = self.countries[tag].stability;
         let level = i64::from(stability);
-        let value = match key {
-            ModifierKey::GlobalTaxModifier => {
-                Some(ModifierValue::Permille(self.stability_tax_permille(tag)))
+        let rules = &self.economy_rules;
+        if level != 0 {
+            let sign_rules = if level > 0 {
+                &rules.positive_stability_modifiers
+            } else {
+                &rules.negative_stability_modifiers
+            };
+            for value in [rules.stability_modifiers.get(&key), sign_rules.get(&key)]
+                .into_iter()
+                .flatten()
+            {
+                let value = match value {
+                    ModifierValue::Flat(n) => ModifierValue::Flat(*n * Money::from(level)),
+                    ModifierValue::Permille(n) => ModifierValue::Permille(*n * level),
+                };
+                modifiers.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: ModifierSource::Stability { level: stability },
+                    value,
+                });
             }
-            ModifierKey::GlobalUnrest => Some(ModifierValue::Flat(Money::from(
-                -level * if level < 0 { 2 } else { 1 },
-            ))),
-            _ => None,
-        };
-        if let Some(value) = value.filter(|_| stability != 0) {
+        }
+        let peace = rules.peace_modifiers.get(&key).copied().or_else(|| {
+            (key == ModifierKey::GlobalAutonomy).then(|| {
+                ModifierValue::Flat(-Money::new(
+                    i64::from(self.politics_rules.autonomy_peace_decay_milli),
+                    3,
+                ))
+            })
+        });
+        if let Some(value) = peace
+            && self.wars_of(tag).next().is_none()
+        {
             modifiers.push(ModifierEntry {
                 scope: ModifierScope::Country,
-                source: ModifierSource::Stability { level: stability },
+                source: ModifierSource::PeaceStatus,
                 value,
             });
         }
@@ -462,7 +498,9 @@ impl World {
 
     pub(super) fn autonomy_modifier(&self, id: u32) -> ModifierBreakdown {
         let autonomy = self.province_effective_autonomy_milli(id).unwrap_or(0);
-        let mut rate = self.timed_local(id, ModifierKey::LocalAutonomyEffect);
+        let mut rate = self
+            .province_modifiers(id, &self.provinces[&id], ModifierKey::LocalAutonomyEffect)
+            .finish();
         rate.flat_total -= Money::new(i64::from(autonomy), 5);
         rate
     }

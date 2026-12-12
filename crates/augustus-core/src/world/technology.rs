@@ -19,8 +19,8 @@ pub const TECHNOLOGY_BRANCHES: [MonarchPowerKind; 3] = [
 pub struct TechnologyLevel {
     pub year: u32,
     pub idea_slots: u32,
-    /// Cumulative values at this level, in thousandths.
-    pub modifiers: BTreeMap<ModifierKey, i64>,
+    /// Cumulative values at this level, in native modifier units.
+    pub modifiers: BTreeMap<ModifierKey, ModifierValue>,
     /// Institution expectations are content, but aren't charged until institutions exist.
     pub expects_institution: BTreeMap<String, Money>,
 }
@@ -142,6 +142,16 @@ impl World {
             .as_ref()
     }
 
+    pub fn technology_cost_keys(branch: MonarchPowerKind) -> [ModifierKey; 2] {
+        [
+            ModifierKey::TechnologyCost,
+            match branch {
+                MonarchPowerKind::Adm => ModifierKey::AdmTechCostModifier,
+                MonarchPowerKind::Dip => ModifierKey::DipTechCostModifier,
+                MonarchPowerKind::Mil => ModifierKey::MilTechCostModifier,
+            },
+        ]
+    }
     pub fn quote_technology(
         &self,
         tag: &str,
@@ -176,7 +186,14 @@ impl World {
         let time = base * rules.time_cost * Money::from(elapsed) / Money::from(span);
         let points = |amount: Money| u32::try_from(amount.trunc()).unwrap_or(u32::MAX);
         let ahead_cost = points(ahead);
-        let cost = points(base + ahead + time);
+        let adjustment = Money::new(
+            Self::technology_cost_keys(branch)
+                .into_iter()
+                .map(|key| self.country_rate(tag, key))
+                .sum(),
+            3,
+        );
+        let cost = points((base * (Money::ONE + adjustment) + ahead + time).max(Money::ONE));
         let available = match branch {
             MonarchPowerKind::Adm => country.monarch_power.adm,
             MonarchPowerKind::Dip => country.monarch_power.dip,
@@ -191,9 +208,7 @@ impl World {
             ahead_years,
             ahead_cost,
             cost,
-            time_cost: cost
-                .saturating_sub(rules.base_cost)
-                .saturating_sub(ahead_cost),
+            time_cost: points(time),
         })
     }
 
@@ -266,12 +281,11 @@ impl World {
             if let Some(level) = country.technology_level(kind)
                 && let Some(rule) = self.technology_rules.levels[branch].get(level as usize)
                 && let Some(&rate) = rule.modifiers.get(&key)
-                && rate != 0
             {
                 modifiers.push(ModifierEntry {
                     scope: ModifierScope::Country,
                     source: ModifierSource::Technology { branch, level },
-                    value: ModifierValue::Permille(rate),
+                    value: rate,
                 });
             }
         }

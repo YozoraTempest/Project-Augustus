@@ -8,7 +8,7 @@ use augustus_core::{TechnologyLevel, TechnologyRules};
 
 use crate::{Error, content::ContentRoot, script};
 
-use super::economy::{IncomeRates, income_rates, parse_money};
+use super::economy::{ModifierValues, modifier_values, parse_money};
 
 #[derive(Debug)]
 pub(super) struct TechTables {
@@ -149,7 +149,7 @@ fn table(
     let mut gained = 0;
     let tape = script::parse(&file)?;
     let mut count = 0u32;
-    let mut totals = IncomeRates::new();
+    let mut totals = ModifierValues::new();
     let mut levels = Vec::new();
     let mut idea_slots = 0;
     for (key, operator, value) in tape.windows1252_reader().fields() {
@@ -160,8 +160,23 @@ fn table(
         let tech = value
             .read_object()
             .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-        for (key, rate) in income_rates(&file, &tech)? {
-            *totals.entry(key).or_default() += rate;
+        for (key, rate) in modifier_values(&file, &tech)? {
+            use augustus_core::{ModifierKey, ModifierValue};
+            // Technology grants base morale points, not percentage modifiers.
+            if matches!(
+                key,
+                ModifierKey::LandMoraleModifier | ModifierKey::NavalMoraleModifier
+            ) {
+                continue;
+            }
+            totals
+                .entry(key)
+                .and_modify(|total| match (total, rate) {
+                    (ModifierValue::Flat(a), ModifierValue::Flat(b)) => *a += b,
+                    (ModifierValue::Permille(a), ModifierValue::Permille(b)) => *a += b,
+                    _ => unreachable!("modifier units are fixed by key"),
+                })
+                .or_insert(rate);
         }
         let mut historical_year = None;
         let mut expects_institution = BTreeMap::new();

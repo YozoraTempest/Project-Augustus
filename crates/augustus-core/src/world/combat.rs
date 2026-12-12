@@ -11,13 +11,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::combat::{
     CombatantRef, DELIBERATE_RETREAT_PENALTY_MILLI, FRONT_SCALAR, LOW_MORALE_THRESHOLD,
-    MoraleStrike, NEUTRAL_ABILITY, NEUTRAL_DISCIPLINE, PhaseKind, RETREAT_LOCK_DAYS,
-    SHATTERED_CLEAR_RELATIVE, StrengthStrike, cavalry_support_penalty, center_out,
-    daily_morale_loss, effective_tactics, enemy_strength_blocks_retreat, far_retreat_score,
-    flank_distance, front_ratio_loser, initial_overrun_loser, line_plan, morale_damage,
-    recovered_morale, regiment_sort_score, strength_damage, strength_quarter,
-    strength_weighted_morale, thousandths, trunc_div, trunc_mul, winner_morale_floor,
-    wipe_refund_men, wipes_after_defeat,
+    MoraleStrike, PhaseKind, RETREAT_LOCK_DAYS, SHATTERED_CLEAR_RELATIVE, StrengthStrike,
+    cavalry_support_penalty, center_out, daily_morale_loss, effective_tactics,
+    enemy_strength_blocks_retreat, far_retreat_score, flank_distance, front_ratio_loser,
+    initial_overrun_loser, line_plan, morale_damage, recovered_morale, regiment_sort_score,
+    strength_damage, strength_quarter, strength_weighted_morale, thousandths, trunc_div, trunc_mul,
+    winner_morale_floor, wipe_refund_men, wipes_after_defeat,
 };
 use crate::{
     ArmyMovement, Battle, BattleOutcome, BattleReport, GameDate, Money, MovementError,
@@ -1423,8 +1422,22 @@ impl World {
             PhaseKind::Fire => attacker_unit.fire_damage,
             PhaseKind::Shock => attacker_unit.shock_damage,
         });
+        let tag = &self.armies()[&attacker.army_id].country;
+        let discipline = self.country_factor(tag, crate::ModifierKey::Discipline);
+        let ability = self.country_factor(
+            tag,
+            match attacker_regiment.kind {
+                UnitKind::Infantry => crate::ModifierKey::InfantryPower,
+                UnitKind::Cavalry => crate::ModifierKey::CavalryPower,
+                UnitKind::Artillery => crate::ModifierKey::ArtilleryPower,
+            },
+        );
+        let defense = self.country_factor(
+            &self.armies()[&defender.army_id].country,
+            crate::ModifierKey::Discipline,
+        );
         let tactics = effective_tactics(
-            self.combatant_tactics(defender),
+            self.combatant_tactics(defender) * defense / 1000,
             defender_regiment.kind == UnitKind::Cavalry,
             defender_penalty,
         );
@@ -1432,11 +1445,11 @@ impl World {
             die,
             margin: margin - phase_support / 2,
             strength: i64::from(attacker_regiment.strength),
-            discipline: NEUTRAL_DISCIPLINE,
+            discipline,
             front_scalar: scalar,
             defender_tactics: tactics,
             tech_multiplier: tech,
-            ability: NEUTRAL_ABILITY,
+            ability,
             defender_received: 0,
             attacker_dealt: 0,
             elapsed_days: elapsed,
@@ -1448,10 +1461,10 @@ impl World {
             margin: margin + morale_off - morale_def - (phase_support + morale_support) / 2,
             max_morale: i64::from(attacker_max),
             strength: i64::from(attacker_regiment.strength),
-            discipline: NEUTRAL_DISCIPLINE,
+            discipline,
             front_scalar: scalar,
             defender_tactics: tactics,
-            ability: NEUTRAL_ABILITY,
+            ability,
             tech_multiplier: tech,
             elapsed_days: elapsed,
             defender_received: 0,

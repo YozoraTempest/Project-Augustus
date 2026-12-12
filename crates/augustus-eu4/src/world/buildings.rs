@@ -14,9 +14,7 @@ use crate::{
 struct PendingBuilding {
     cost: Option<Money>,
     months: Option<u32>,
-    tax_modifier: Money,
-    local_production_efficiency: Money,
-    land_forcelimit: Money,
+    modifiers: super::economy::ModifierValues,
     local_regiment_cost: Money,
     regiment_recruit_speed: Money,
     fort_level: u32,
@@ -49,9 +47,7 @@ pub(super) fn load(
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
             let mut cost = None;
             let mut months = None;
-            let mut tax_modifier = Money::ZERO;
-            let mut local_production_efficiency = Money::ZERO;
-            let mut land_forcelimit = Money::ZERO;
+            let mut modifiers = BTreeMap::new();
             let mut local_regiment_cost = Money::ZERO;
             let mut regiment_recruit_speed = Money::ZERO;
             let mut fort_level = 0;
@@ -105,20 +101,14 @@ pub(super) fn load(
                             let key = key.read_str();
                             if let Ok(decimal) = decimal(&value, &file) {
                                 effects.insert(key.to_string(), decimal);
+                                if let Some((kind, amount)) =
+                                    script::parse_modifier_value(&key, &decimal.to_string())
+                                {
+                                    script::equal(&file, operator, &key)?;
+                                    modifiers.insert(kind, amount);
+                                }
                             }
                             match key.as_ref() {
-                                "local_production_efficiency" => {
-                                    script::equal(&file, operator, "local_production_efficiency")?;
-                                    local_production_efficiency = decimal(&value, &file)?;
-                                }
-                                "local_tax_modifier" => {
-                                    script::equal(&file, operator, "local_tax_modifier")?;
-                                    tax_modifier = decimal(&value, &file)?;
-                                }
-                                "land_forcelimit" => {
-                                    script::equal(&file, operator, "land_forcelimit")?;
-                                    land_forcelimit = decimal(&value, &file)?;
-                                }
                                 "local_regiment_cost" => {
                                     script::equal(&file, operator, "local_regiment_cost")?;
                                     local_regiment_cost = decimal(&value, &file)?;
@@ -146,9 +136,7 @@ pub(super) fn load(
             let definition = PendingBuilding {
                 cost,
                 months,
-                tax_modifier,
-                local_production_efficiency,
-                land_forcelimit,
+                modifiers,
                 local_regiment_cost,
                 regiment_recruit_speed,
                 fort_level,
@@ -200,9 +188,7 @@ pub(super) fn load(
                     id,
                     cost,
                     months,
-                    tax_modifier: pending.tax_modifier,
-                    local_production_efficiency: pending.local_production_efficiency,
-                    land_forcelimit: pending.land_forcelimit,
+                    modifiers: pending.modifiers,
                     local_regiment_cost: pending.local_regiment_cost,
                     regiment_recruit_speed: pending.regiment_recruit_speed,
                     fort_level: pending.fort_level,

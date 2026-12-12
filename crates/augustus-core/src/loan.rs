@@ -42,10 +42,13 @@ pub struct EconomyRules {
     pub bankruptcy_morale_penalty_permille: i64,
     pub trade_good_prices: BTreeMap<String, Money>,
     pub base_vassal_tribute_permille: i64,
-    pub base_income_modifiers: BTreeMap<ModifierKey, i64>,
-    pub opening_income_modifiers: BTreeMap<String, Vec<(ModifierKey, ModifierSource, i64)>>,
-    pub positive_stability_tax_permille: i64,
-    pub negative_stability_tax_permille: i64,
+    pub base_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
+    pub opening_modifiers:
+        BTreeMap<String, Vec<(ModifierKey, ModifierSource, crate::ModifierValue)>>,
+    pub stability_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
+    pub positive_stability_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
+    pub negative_stability_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
+    pub peace_modifiers: BTreeMap<ModifierKey, crate::ModifierValue>,
 }
 
 impl Default for EconomyRules {
@@ -65,10 +68,34 @@ impl Default for EconomyRules {
             bankruptcy_morale_penalty_permille: -500,
             trade_good_prices: BTreeMap::new(),
             base_vassal_tribute_permille: 100,
-            base_income_modifiers: BTreeMap::new(),
-            opening_income_modifiers: BTreeMap::new(),
-            positive_stability_tax_permille: 50,
-            negative_stability_tax_permille: -100,
+            base_modifiers: BTreeMap::new(),
+            opening_modifiers: BTreeMap::new(),
+            stability_modifiers: BTreeMap::new(),
+            positive_stability_modifiers: BTreeMap::from([
+                (
+                    ModifierKey::GlobalTaxModifier,
+                    crate::ModifierValue::Permille(50),
+                ),
+                (
+                    ModifierKey::GlobalUnrest,
+                    crate::ModifierValue::Flat(-Money::ONE),
+                ),
+                (
+                    ModifierKey::StabilityCostModifier,
+                    crate::ModifierValue::Permille(500),
+                ),
+            ]),
+            negative_stability_modifiers: BTreeMap::from([
+                (
+                    ModifierKey::GlobalTaxModifier,
+                    crate::ModifierValue::Permille(100),
+                ),
+                (
+                    ModifierKey::GlobalUnrest,
+                    crate::ModifierValue::Flat(-Money::TWO),
+                ),
+            ]),
+            peace_modifiers: BTreeMap::new(),
         }
     }
 }

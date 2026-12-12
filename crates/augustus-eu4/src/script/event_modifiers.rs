@@ -28,30 +28,87 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "core_creation" => CoreCreationCost,
         "garrison_size" | "garrison_size_modifier" => GarrisonSizeModifier,
         "land_forcelimit" | "land_forcelimit_flat" => LandForcelimitFlat,
+        "build_cost" | "local_build_cost" => BuildCost,
+        "build_time" | "local_build_time" => BuildTime,
+        "global_trade_goods_size_modifier"
+        | "trade_goods_size_modifier"
+        | "goods_produced_modifier"
+        | "local_goods_produced_modifier" => GoodsProducedModifier,
+        "trade_goods_size" => GoodsProducedFlat,
+        "global_autonomy" => GlobalAutonomy,
+        "land_maintenance_modifier" => LandMaintenanceModifier,
+        "discipline" => Discipline,
+        "infantry_power" => InfantryPower,
+        "cavalry_power" => CavalryPower,
+        "artillery_power" => ArtilleryPower,
+        "manpower_recovery_speed" => ManpowerRecoverySpeed,
+        "land_forcelimit_modifier" => LandForcelimitModifier,
+        "siege_ability" => SiegeAbility,
+        "defensiveness" | "local_defensiveness" => Defensiveness,
+        "naval_morale" => NavalMoraleModifier,
+        "naval_forcelimit_modifier" => NavalForcelimitModifier,
+        "naval_forcelimit" => NavalForcelimitFlat,
+        "global_trade_power" => GlobalTradePower,
+        "trade_steering" => TradeSteering,
+        "province_trade_power_value" => ProvinceTradePowerValue,
+        "province_trade_power_modifier" => ProvinceTradePowerModifier,
+        "technology_cost" => TechnologyCost,
+        "adm_tech_cost_modifier" => AdmTechCostModifier,
+        "dip_tech_cost_modifier" => DipTechCostModifier,
+        "mil_tech_cost_modifier" => MilTechCostModifier,
+        "idea_cost" => IdeaCost,
+        "stability_cost_modifier" => StabilityCostModifier,
+        "war_exhaustion" => WarExhaustion,
+        "diplomatic_reputation" => DiplomaticReputation,
+        "diplomatic_upkeep" => DiplomaticUpkeep,
+        "ae_impact" => AeImpact,
+        "global_missionary_strength" | "local_missionary_strength" => GlobalMissionaryStrength,
+        "tolerance_own" => ToleranceOwn,
+        "tolerance_heretic" => ToleranceHeretic,
+        "tolerance_heathen" => ToleranceHeathen,
         _ => return None,
     })
 }
 
-pub(super) fn compile(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) {
+pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey, ModifierValue)> {
     use ModifierKey::*;
+    let kind = parse_modifier_key(key)?;
+    let amount = raw.parse::<Money>().ok()?;
+    let value = match kind {
+        LocalUnrest
+        | GlobalUnrest
+        | MonthlyAutonomyChange
+        | LandForcelimitFlat
+        | GoodsProducedFlat
+        | GlobalAutonomy
+        | NavalForcelimitFlat
+        | ProvinceTradePowerValue
+        | WarExhaustion
+        | DiplomaticReputation
+        | DiplomaticUpkeep
+        | ToleranceOwn
+        | ToleranceHeretic
+        | ToleranceHeathen => ModifierValue::Flat(amount),
+        _ => {
+            // EU4 interest is expressed in percentage points.
+            let scale = if key == "interest" { 10 } else { 1000 };
+            ModifierValue::Permille(amount.checked_mul(scale.into())?.round().try_into().ok()?)
+        }
+    };
+    Some((kind, value))
+}
+
+pub(super) fn compile(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) {
     let mut values = std::collections::BTreeMap::new();
     for x in &f.fields {
-        let Some(key) = parse_modifier_key(&x.key) else {
-            c.unknown(x);
-            continue;
-        };
-        let amount = match key {
-            // EU4 interest is in percentage points, like BASE_INTERESTS.
-            InterestRate if x.key == "interest" => x.number(10).map(ModifierValue::Permille),
-            LocalUnrest | GlobalUnrest | MonthlyAutonomyChange | LandForcelimitFlat => x
-                .value
-                .as_ref()
-                .and_then(|v| v.parse::<Money>().ok())
-                .map(ModifierValue::Flat),
-            _ => x.number(1000).map(ModifierValue::Permille),
-        };
-        if let Some(amount) = amount {
-            values.insert(key, amount);
+        if let Some((key, value)) = x
+            .value
+            .as_deref()
+            .and_then(|raw| parse_modifier_value(&x.key, raw))
+        {
+            values.insert(key, value);
+        } else if parse_modifier_key(&x.key).is_none() {
+            c.unknown(x)
         } else {
             c.invalid(x)
         }

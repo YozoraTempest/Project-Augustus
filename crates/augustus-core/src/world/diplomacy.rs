@@ -25,6 +25,29 @@ impl World {
         self
     }
 
+    pub fn relation_slots(&self, tag: &str) -> usize {
+        let slots = self.country_flat(tag, crate::ModifierKey::DiplomaticUpkeep);
+        let base = if self
+            .economy_rules
+            .base_modifiers
+            .contains_key(&crate::ModifierKey::DiplomaticUpkeep)
+        {
+            0
+        } else {
+            crate::BASE_RELATION_SLOTS
+        };
+        usize::try_from(
+            (crate::Money::from(base) + slots)
+                .max(crate::Money::ZERO)
+                .floor(),
+        )
+        .unwrap_or(usize::MAX)
+    }
+    pub fn relation_slot_penalty(&self, tag: &str) -> u32 {
+        self.diplomacy
+            .used_relation_slots(tag)
+            .saturating_sub(self.relation_slots(tag)) as u32
+    }
     pub fn diplomacy(&self) -> &DiplomacyState {
         &self.diplomacy
     }
@@ -367,6 +390,14 @@ impl World {
                 );
             }
             _ => add(F::Base, 1),
+        }
+        if action.needs_acceptance() {
+            let reputation = self.country_flat(actor, crate::ModifierKey::DiplomaticReputation);
+            let bonus =
+                i32::try_from((reputation * crate::Money::from(5)).round()).unwrap_or_default();
+            if bonus != 0 {
+                add(F::DiplomaticReputation, bonus);
+            }
         }
         let score = reasons.iter().map(|reason| reason.score).sum();
         let accepted = score > 0;

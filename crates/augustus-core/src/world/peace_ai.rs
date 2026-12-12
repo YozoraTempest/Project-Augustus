@@ -560,7 +560,7 @@ impl World {
             .collect();
         let mut candidates: Vec<_> = neighbors.into_iter().collect();
         candidates.sort();
-        if self.diplomacy.used_relation_slots(&tag) > crate::diplomacy::BASE_RELATION_SLOTS {
+        if self.diplomacy.used_relation_slots(&tag) > self.relation_slots(&tag) {
             let weakest_alliance = self
                 .countries
                 .keys()
@@ -607,7 +607,7 @@ impl World {
             );
             if quote.allowed
                 && quote.accepted
-                && self.diplomacy.used_relation_slots(&tag) < crate::diplomacy::BASE_RELATION_SLOTS
+                && self.diplomacy.used_relation_slots(&tag) < self.relation_slots(&tag)
             {
                 decision.order(
                     self,
@@ -721,10 +721,16 @@ impl World {
             idea.effects
                 .iter()
                 .map(|effect| {
-                    if effect.key == crate::ModifierKey::CoreCreationCost {
-                        -effect.permille
+                    let amount = match effect.value {
+                        crate::ModifierValue::Flat(n) => {
+                            i64::try_from((n * crate::Money::from(100)).round()).unwrap_or_default()
+                        }
+                        crate::ModifierValue::Permille(n) => n,
+                    };
+                    if effect.key.lower_is_better() {
+                        -amount
                     } else {
-                        effect.permille
+                        amount
                     }
                 })
                 .sum()
@@ -754,7 +760,7 @@ impl World {
                     };
                     (utility > 0
                         && available
-                            >= self.idea_rules().cost.saturating_add(reserve(
+                            >= self.idea_cost(&tag).saturating_add(reserve(
                                 self,
                                 group.branch,
                                 decision.date,

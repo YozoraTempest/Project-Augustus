@@ -114,7 +114,7 @@ pub(super) fn province_projects(
         info.set("construction", construction.building.as_str());
     }
     if let Some(tolerance) = world.province_tolerance(id) {
-        info.set("tolerance", i64::from(tolerance));
+        info.set("tolerance", format!("{:+}", tolerance.normalize()));
     }
     let subject = CommandSubject::Province(id, None);
     let conversion = province.conversion.as_ref();
@@ -270,7 +270,12 @@ pub(super) fn topbar(
     summary.set("diplomats_total", pool.tasks().len() as i64);
     summary
 }
-pub(super) fn technology(world: &World, country: &Country, date: GameDate) -> Array<VarDictionary> {
+pub(super) fn technology(
+    opening: &OpeningWorld,
+    country: &Country,
+    date: GameDate,
+) -> Array<VarDictionary> {
+    let world = opening.state();
     TECHNOLOGY_BRANCHES
         .into_iter()
         .map(|branch| {
@@ -288,6 +293,14 @@ pub(super) fn technology(world: &World, country: &Country, date: GameDate) -> Ar
                     row.set("ahead_cost", i64::from(quote.ahead_cost));
                     row.set("time_cost", i64::from(quote.time_cost));
                     row.set("cost", i64::from(quote.cost));
+                    row.set(
+                        "modifiers",
+                        crate::tooltip::country_modifiers(
+                            opening,
+                            tag,
+                            &World::technology_cost_keys(branch),
+                        ),
+                    );
                     row.set("available", i64::from(quote.available));
                     row.set("shortfall", i64::from(quote.shortfall()));
                 }
@@ -306,7 +319,14 @@ pub(super) fn technology(world: &World, country: &Country, date: GameDate) -> Ar
 fn idea_effects(effects: &[IdeaEffect]) -> Array<VarDictionary> {
     effects
         .iter()
-        .map(|effect| vdict! { "key" => effect.script_key.as_str(), "permille" => effect.permille })
+        .map(|effect| match effect.value {
+            augustus_core::ModifierValue::Flat(n) => {
+                vdict! {"key"=>effect.script_key.as_str(),"flat"=>n.normalize().to_string()}
+            }
+            augustus_core::ModifierValue::Permille(n) => {
+                vdict! {"key"=>effect.script_key.as_str(),"permille"=>n}
+            }
+        })
         .collect()
 }
 
@@ -330,7 +350,7 @@ pub(super) fn ideas(world: &World, country: &Country) -> VarDictionary {
             "id" => id,
             "branch" => group.branch.id(),
             "purchased" => purchased as i64,
-            "cost" => quote.as_ref().map_or(rules.cost, |quote| quote.cost),
+            "cost" => world.idea_cost(tag),
             "ideas" => &group.ideas.iter().map(idea).collect::<Array<VarDictionary>>(),
             "bonus" => &idea_effects(&group.bonus.effects),
         };

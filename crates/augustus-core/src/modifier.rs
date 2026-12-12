@@ -26,6 +26,67 @@ pub enum ModifierKey {
     MonthlyAutonomyChange,
     LocalAutonomyEffect,
     LandForcelimitFlat,
+    BuildCost,
+    BuildTime,
+    GoodsProducedModifier,
+    GoodsProducedFlat,
+    GlobalAutonomy,
+    LandMaintenanceModifier,
+    Discipline,
+    InfantryPower,
+    CavalryPower,
+    ArtilleryPower,
+    ManpowerRecoverySpeed,
+    LandForcelimitModifier,
+    SiegeAbility,
+    Defensiveness,
+    NavalMoraleModifier,
+    NavalForcelimitModifier,
+    NavalForcelimitFlat,
+    GlobalTradePower,
+    TradeSteering,
+    ProvinceTradePowerValue,
+    ProvinceTradePowerModifier,
+    TechnologyCost,
+    AdmTechCostModifier,
+    DipTechCostModifier,
+    MilTechCostModifier,
+    IdeaCost,
+    StabilityCostModifier,
+    WarExhaustion,
+    DiplomaticReputation,
+    DiplomaticUpkeep,
+    AeImpact,
+    GlobalMissionaryStrength,
+    ToleranceOwn,
+    ToleranceHeretic,
+    ToleranceHeathen,
+}
+impl ModifierKey {
+    pub fn lower_is_better(self) -> bool {
+        use ModifierKey::*;
+        matches!(
+            self,
+            GlobalUnrest
+                | LocalUnrest
+                | InterestRate
+                | CoreCreationCost
+                | FortMaintenanceModifier
+                | MonthlyAutonomyChange
+                | BuildCost
+                | BuildTime
+                | GlobalAutonomy
+                | LandMaintenanceModifier
+                | TechnologyCost
+                | AdmTechCostModifier
+                | DipTechCostModifier
+                | MilTechCostModifier
+                | IdeaCost
+                | StabilityCostModifier
+                | WarExhaustion
+                | AeImpact
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]

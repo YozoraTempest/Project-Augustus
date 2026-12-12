@@ -332,11 +332,10 @@ impl DiplomacyState {
             .len()
     }
 
-    pub fn relation_slot_penalty(&self, tag: &str) -> u32 {
-        excess_relation_slots(self.used_relation_slots(tag))
-    }
-
-    pub(crate) fn monthly_relation_slot_penalties(&self) -> BTreeMap<&str, u32> {
+    pub(crate) fn monthly_relation_slot_penalties(
+        &self,
+        limit: impl Fn(&str) -> usize,
+    ) -> BTreeMap<&str, u32> {
         let mut partners = BTreeMap::<_, BTreeSet<_>>::new();
         for (country, partner) in self.relation_partners() {
             partners.entry(country).or_default().insert(partner);
@@ -344,15 +343,11 @@ impl DiplomacyState {
         partners
             .into_iter()
             .filter_map(|(country, partners)| {
-                let penalty = excess_relation_slots(partners.len());
+                let penalty = partners.len().saturating_sub(limit(country)) as u32;
                 (penalty != 0).then_some((country, penalty))
             })
             .collect()
     }
-}
-
-fn excess_relation_slots(used: usize) -> u32 {
-    used.saturating_sub(BASE_RELATION_SLOTS) as u32
 }
 
 pub(crate) fn alliance_key(left: &str, right: &str) -> Pair {
@@ -410,6 +405,7 @@ impl DiplomaticAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcceptanceFactor {
+    DiplomaticReputation,
     Base,
     Opinion,
     SameReligion,

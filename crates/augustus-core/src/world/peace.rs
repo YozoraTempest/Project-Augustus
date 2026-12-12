@@ -997,6 +997,7 @@ impl World {
         target: &str,
         demands: &[ProvinceCost],
     ) -> BTreeMap<String, i32> {
+        let ae_factor = i128::from(self.country_factor(offerer, crate::ModifierKey::AeImpact));
         let mut impacts = BTreeMap::<String, i32>::new();
         for demand in demands {
             let id = demand.province;
@@ -1043,7 +1044,8 @@ impl World {
                     * distance_percent
                     * religion_percent
                     * culture_percent
-                    / 100_i128.pow(5);
+                    * ae_factor
+                    / (100_i128.pow(5) * 1000);
                 if milli > 0 {
                     let total = impacts.entry(observer.to_owned()).or_default();
                     *total =

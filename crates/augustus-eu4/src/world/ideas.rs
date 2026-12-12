@@ -18,14 +18,13 @@ use augustus_core::{
     NationalIdeaRules,
 };
 
-use super::economy::{IncomeRates, income_rates};
 use super::history::CountryHistory;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct NationalIdeas {
     pub id: String,
     pub ideas: Vec<NationalIdea>,
-    pub tradition_income: IncomeRates,
+
     traditions: Vec<IdeaEffect>,
     ambition: Idea,
 }
@@ -41,6 +40,7 @@ pub(super) struct NationalIdea {
 pub(super) struct IdeaModifier {
     pub key: String,
     pub amount: ModifierAmount,
+    raw: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -178,22 +178,11 @@ pub(super) fn load(
             }
             // 没写 trigger 的 free 组视为通过。default_ideas 因此能当最后的保底。
             let trigger = trigger_of(&file, &object)?;
-            let tradition_income = object
-                .fields()
-                .find(|(key, _, _)| key.read_str() == "start")
-                .map(|(_, _, value)| {
-                    let start = value
-                        .read_object()
-                        .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-                    income_rates(&file, &start)
-                })
-                .transpose()?
-                .unwrap_or_default();
             groups.push(IdeaGroup {
                 ideas: NationalIdeas {
                     id: id.clone(),
                     ideas: idea_entries(content, &file, &object)?,
-                    tradition_income,
+
                     traditions: section(content, &file, &object, "start", format!("{id}_start"))?
                         .effects,
                     ambition: section(content, &file, &object, "bonus", format!("{id}_bonus"))?,
@@ -311,20 +300,11 @@ impl NationalIdea {
 
 impl IdeaModifier {
     pub(super) fn supported(&self) -> Option<IdeaEffect> {
-        use augustus_core::ModifierKey::*;
-        let key @ (GlobalTaxModifier | ProductionEfficiency | TradeEfficiency | VassalIncome
-        | LandMoraleModifier | CoreCreationCost) = script::parse_modifier_key(&self.key)?
-        else {
-            return None;
-        };
-        let ModifierAmount::Number(value) = self.amount else {
-            return None;
-        };
-        let permille = (value * 1000.0).round() as i64;
-        (permille != 0).then(|| IdeaEffect {
+        let (key, value) = script::parse_modifier_value(&self.key, &self.raw)?;
+        Some(IdeaEffect {
             key,
             script_key: self.key.clone(),
-            permille,
+            value,
         })
     }
 }
@@ -533,7 +513,11 @@ fn idea_modifiers(
                 continue;
             }
         };
-        modifiers.push(IdeaModifier { key: name, amount });
+        modifiers.push(IdeaModifier {
+            key: name,
+            amount,
+            raw: scalar.to_string(),
+        });
     }
     Ok(modifiers)
 }
@@ -602,7 +586,11 @@ impl IdeaModifier {
         match self.amount {
             ModifierAmount::Yes => "Yes".to_owned(),
             ModifierAmount::Number(value) => {
-                if is_percent(&self.key, value) {
+                let percent = self.supported().map_or_else(
+                    || is_percent(&self.key, value),
+                    |effect| matches!(effect.value, augustus_core::ModifierValue::Permille(_)),
+                );
+                if percent && self.key != "interest" {
                     format_percent(value)
                 } else {
                     format_number(value)

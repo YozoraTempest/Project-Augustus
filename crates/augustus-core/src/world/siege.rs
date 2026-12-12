@@ -5,9 +5,7 @@
 //! 项目首都的围城等级最低为 2，和建筑 `fort_level` 取较大值。原版 `capital_city.fort_level` 为 1。
 //! 围城惩罚和状态上限用这个较大值。驻军仍按首都的 1 条与各建筑的 `fort_level` 相加。
 //! 人数 = 条数 × `GARRISON_SIZE` × (1000 + 国家 `garrison_size` 千分比) / 1000，向零截断。
-//! 千分比只来自开局奇观的 `country_modifiers`，按奇观所在省份的当前所有者相加。
-//! 同一修正名的多处来源在引擎写入时相加。1444 只有马里恩堡一处实测，加法按这条写入规则实现。
-//! 理念、政体改革、特权、事件和省份 `local_garrison_size` 不接：内容侧没有这些来源，1444 也不生效。
+//! Country and province contributions include monuments owned by the current country.
 //! 奇观易主后上限按新所有者重算，已经在营的人数不立刻下调，只在读档时截到当时上限。
 //! 推进围城所需的是满员团数，不是当前驻军人数的三倍。
 //! 真实等级大于 0 且当前驻军为 0 时要 1 个满员团。否则团数是
@@ -16,7 +14,7 @@
 //! 驻军少于 `SIEGE_GARRISON_SURRENDER` 时同样要达到这个人数才当天结束。
 //! 围攻军全部离开、撤退或继续行军时清除围城。交战当天暂停。
 //! 换一个交战方时进度作废，与无要塞占领使用同一条项目规则。破墙次数一并清掉。
-//! 阶段天数以双方的军事战术差调整 `DAYS_PER_SIEGE_PHASE`；防御和围城能力暂时没有来源。
+//! Phase length combines tactics, defensiveness and siege ability.
 //! 骰子 14 面。
 //! 顺序是投降、疾病、破墙，然后才按 `< 5`、`< SIEGE_WIN - 8`、`< SIEGE_WIN - 6`、`< SIEGE_WIN - 4`、`< SIEGE_WIN` 分档。
 //! 达到 `SIEGE_WIN` 投降。自然 1 造成疾病，除非修正后已经达到投降。
@@ -62,9 +60,6 @@ const SIEGE_WIN: u32 = 20;
 /// `DAYS_PER_SIEGE_PHASE`。
 const BASE_PHASE_DAYS: u32 = 30;
 const MAX_TACTICS_TERM: i32 = 500;
-/// 有战术差、没有防御或围城能力修正的最长阶段。存档中已累计天数必须小于该值。
-pub(super) const MAX_SIEGE_PHASE_DAYS: u32 =
-    BASE_PHASE_DAYS * (1_000 + MAX_TACTICS_TERM as u32) / 1_000;
 /// `SIEGE_DISEASE_IMPACT`，以千分比保存。
 const SIEGE_DISEASE_IMPACT_PERMILLE: u64 = 50;
 /// `SIEGE_MEMORY`。
@@ -442,19 +437,24 @@ impl World {
             return BASE_PHASE_DAYS;
         };
         match (&province.siege, &province.controller) {
-            (Some(siege), Some(controller)) => self.phase_days_for(&siege.besieger, controller),
+            (Some(siege), Some(controller)) => self.phase_days_for(id, &siege.besieger, controller),
             _ => BASE_PHASE_DAYS,
         }
     }
 
-    fn phase_days_for(&self, attacker: &str, defender: &str) -> u32 {
+    fn phase_days_for(&self, id: u32, attacker: &str, defender: &str) -> u32 {
         let tactics = self
             .country_military(attacker)
             .zip(self.country_military(defender))
             .map_or(0, |(attack, defense)| {
                 tactics_difference(thousandths(attack.tactics), thousandths(defense.tactics))
             });
-        phase_length_days(0, 0, 0, tactics)
+        let defense = self
+            .province_modifier_breakdown(id, crate::ModifierKey::Defensiveness)
+            .unwrap()
+            .permille_total;
+        let ability = self.country_rate(attacker, crate::ModifierKey::SiegeAbility);
+        phase_length_days(defense as i32, 0, ability as i32, tactics)
     }
 
     pub fn province_siege(&self, id: u32) -> Option<&SiegeProgress> {
@@ -534,7 +534,7 @@ impl World {
                         .count();
                     wins as u32 * 100 / SIEGE_DICE_SIDES
                 };
-                (chance, self.phase_days_for(side.lead, controller))
+                (chance, self.phase_days_for(id, side.lead, controller))
             }
             (Some(_), None) => (0, self.siege_phase_days(id)),
         };
@@ -769,7 +769,7 @@ impl World {
         };
         self.change_log.province(D::MILITARY, id, Some(&owner));
         let days = previous.days + 1;
-        if days >= self.phase_days_for(side.lead, &controller) {
+        if days >= self.phase_days_for(id, side.lead, &controller) {
             self.resolve_siege_phase(id, &side, previous.status, previous.breaches, date, sink);
             return;
         }

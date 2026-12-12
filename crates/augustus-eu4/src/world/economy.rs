@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, io::ErrorKind, path::Path};
 
-use augustus_core::{Country, EconomyRules, ModifierKey, ModifierSource, Money};
+use augustus_core::{Country, EconomyRules, ModifierKey, ModifierSource, ModifierValue, Money};
 use jomini::{Windows1252Encoding, text::ObjectReader};
 
 use crate::{
@@ -11,74 +11,44 @@ use crate::{
     script,
 };
 
-use super::{CountryPresentation, ideas::NationalIdeas, prices};
+use super::{CountryPresentation, prices};
 
-pub(super) type IncomeRates = BTreeMap<ModifierKey, i64>;
+pub(super) type ModifierValues = BTreeMap<ModifierKey, ModifierValue>;
 
-pub(super) fn income_rates(
+pub(super) fn modifier_values(
     file: &ContentFile,
     object: &ObjectReader<'_, '_, Windows1252Encoding>,
-) -> Result<IncomeRates, Error> {
-    let mut rates = IncomeRates::new();
+) -> Result<ModifierValues, Error> {
+    let mut rates = ModifierValues::new();
     for (key, operator, value) in object.fields() {
         let name = key.read_str();
-        let Some(
-            key @ (ModifierKey::GlobalTaxModifier
-            | ModifierKey::ProductionEfficiency
-            | ModifierKey::TradeEfficiency
-            | ModifierKey::GlobalTariffs
-            | ModifierKey::VassalIncome),
-        ) = script::parse_modifier_key(&name)
-        else {
-            continue;
-        };
-        script::equal(file, operator, &name)?;
-        let raw = value
-            .read_str()
-            .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-        let ratio = parse_money(&raw, &file.path, &name)?;
-        let rate = i64::try_from((ratio * Money::from(1000)).round()).map_err(|_| {
-            Error::invalid(&file.path, format!("{name} is outside the supported range"))
-        })?;
-        rates.insert(key, rate);
+        if let Ok(raw) = value.read_str()
+            && let Some((key, amount)) = script::parse_modifier_value(&name, &raw)
+        {
+            script::equal(file, operator, &name)?;
+            rates.insert(key, amount);
+        }
     }
     Ok(rates)
 }
 
-pub(super) fn load_country_income(
+pub(super) fn load_country_modifiers(
     rules: &mut EconomyRules,
     content: &ContentRoot,
     countries: &BTreeMap<String, Country>,
     presentations: &BTreeMap<String, CountryPresentation>,
-    ideas: &BTreeMap<String, NationalIdeas>,
-    religions: &BTreeMap<String, IncomeRates>,
+    religions: &BTreeMap<String, ModifierValues>,
 ) -> Result<(), Error> {
-    let reforms = reform_income(content)?;
+    let reforms = reform_modifiers(content)?;
     for (tag, country) in countries {
         let mut entries = Vec::new();
-        let mut add = |rates: &IncomeRates, source: ModifierSource| {
+        let mut add = |rates: &ModifierValues, source: ModifierSource| {
             entries.extend(
                 rates
                     .iter()
-                    .filter(|&(_, &rate)| rate != 0)
                     .map(|(&key, &rate)| (key, source.clone(), rate)),
             );
         };
-        if let Some(ideas) = ideas.get(tag) {
-            add(
-                // The active income traditions are provided by IdeaRules. Keep only legacy
-                // projections for the keys that do not yet have an economic consumer.
-                &ideas
-                    .tradition_income
-                    .iter()
-                    .filter(|(key, _)| matches!(key, ModifierKey::GlobalTariffs))
-                    .map(|(&key, &value)| (key, value))
-                    .collect(),
-                ModifierSource::NationalTraditions {
-                    id: ideas.id.clone(),
-                },
-            );
-        }
         if let Some(presentation) = presentations.get(tag) {
             for id in presentation
                 .government_reforms
@@ -96,13 +66,13 @@ pub(super) fn load_country_income(
             add(rates, ModifierSource::Religion { id: id.clone() });
         }
         if !entries.is_empty() {
-            rules.opening_income_modifiers.insert(tag.clone(), entries);
+            rules.opening_modifiers.insert(tag.clone(), entries);
         }
     }
     Ok(())
 }
 
-fn reform_income(content: &ContentRoot) -> Result<BTreeMap<String, IncomeRates>, Error> {
+fn reform_modifiers(content: &ContentRoot) -> Result<BTreeMap<String, ModifierValues>, Error> {
     let files = match content.text_files("common/government_reforms") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == ErrorKind::NotFound => {
@@ -127,7 +97,7 @@ fn reform_income(content: &ContentRoot) -> Result<BTreeMap<String, IncomeRates>,
                     .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
                 reforms.insert(
                     key.read_str().into_owned(),
-                    income_rates(&file, &modifiers)?,
+                    modifier_values(&file, &modifiers)?,
                 );
             }
         }
@@ -184,9 +154,6 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
         }
         Err(error) => return Err(error),
     };
-    let mut stability = 0;
-    let mut positive = None;
-    let mut negative = None;
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
@@ -195,7 +162,8 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
             let field = match block.as_ref() {
                 "provincial_production_size" => "trade_goods_size",
                 "bankruptcy" => "land_morale",
-                "base_values" | "stability" | "positive_stability" | "negative_stability" => "",
+                "base_values" | "peace" | "stability" | "positive_stability"
+                | "negative_stability" => "",
                 _ => continue,
             };
             script::equal(&file, operator, &block)?;
@@ -203,7 +171,7 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                 .read_object()
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
             if field.is_empty() {
-                let mut rates = income_rates(&file, &object)?;
+                let mut rates = modifier_values(&file, &object)?;
                 if block == "base_values" {
                     if let Some((_, op, value)) = object
                         .fields()
@@ -218,21 +186,28 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                             Error::invalid(&file.path, "merchants must be a nonnegative integer")
                         })?;
                     }
-                    if let Some(tribute) = rates.remove(&ModifierKey::VassalIncome) {
+                    if let Some(ModifierValue::Permille(tribute)) =
+                        rates.remove(&ModifierKey::VassalIncome)
+                    {
                         rules.base_vassal_tribute_permille = tribute;
                     }
                     rules
-                        .base_income_modifiers
-                        .extend(rates.into_iter().filter(|&(_, rate)| rate != 0));
+                        .base_modifiers
+                        .extend(rates.into_iter().filter(|(k, _)| {
+                            !matches!(
+                                k,
+                                ModifierKey::ToleranceOwn
+                                    | ModifierKey::ToleranceHeretic
+                                    | ModifierKey::ToleranceHeathen
+                                    | ModifierKey::GlobalMissionaryStrength
+                            )
+                        }));
                 } else {
-                    let rate = rates
-                        .get(&ModifierKey::GlobalTaxModifier)
-                        .copied()
-                        .unwrap_or(0);
                     match block.as_ref() {
-                        "stability" => stability = rate,
-                        "positive_stability" => positive = Some(rate),
-                        "negative_stability" => negative = Some(rate),
+                        "stability" => rules.stability_modifiers = rates,
+                        "positive_stability" => rules.positive_stability_modifiers = rates,
+                        "negative_stability" => rules.negative_stability_modifiers = rates,
+                        "peace" => rules.peace_modifiers = rates,
                         _ => unreachable!(),
                     }
                 }
@@ -266,10 +241,6 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
             }
         }
     }
-    rules.positive_stability_tax_permille =
-        positive.unwrap_or(rules.positive_stability_tax_permille) + stability;
-    rules.negative_stability_tax_permille =
-        negative.unwrap_or(rules.negative_stability_tax_permille) - stability;
     Ok(rules)
 }
 

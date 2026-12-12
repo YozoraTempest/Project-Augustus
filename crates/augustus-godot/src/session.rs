@@ -1603,7 +1603,7 @@ impl AugustusSession {
             .as_deref()
             .and_then(|tag| world.country(tag))
             .map_or_else(Array::new, |country| {
-                read_models::technology(world, country, self.world_date(opening))
+                read_models::technology(opening, country, self.world_date(opening))
             })
     }
 

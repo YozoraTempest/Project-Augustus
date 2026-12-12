@@ -9,10 +9,10 @@ use super::World;
 
 // Modifier accumulation is independent of declaration order. Only the resolved
 // key and amount matter here, not the spelling used for UI localization.
-fn idea_effects(effects: &[IdeaEffect]) -> Vec<(ModifierKey, i64)> {
+fn idea_effects(effects: &[IdeaEffect]) -> Vec<(ModifierKey, crate::ModifierValue)> {
     let mut effective: Vec<_> = effects
         .iter()
-        .map(|effect| (effect.key, effect.permille))
+        .map(|effect| (effect.key, effect.value))
         .collect();
     effective.sort_unstable();
     effective

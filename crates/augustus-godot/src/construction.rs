@@ -105,7 +105,13 @@ fn construction_view(
                 .construction_replacement(id, &definition.id)
                 .unwrap_or(""),
         );
-        option.set("months", i64::from(definition.months));
+        let terms = state.construction_terms(id, definition, date);
+        let months = terms.map(|(_, end)| {
+            let span = i64::from(end.year() - date.year()) * 12 + i64::from(end.month())
+                - i64::from(date.month());
+            span + i64::from(end.day() > date.day())
+        });
+        option.set("months", months.unwrap_or_default());
         money(
             &mut option,
             "monthly_maintenance",
@@ -122,11 +128,11 @@ fn construction_view(
             "tax_bonus",
             format!(
                 "{}%",
-                (definition.tax_modifier * Money::from(100)).normalize()
+                (definition.tax_modifier() * Money::from(100)).normalize()
             )
             .as_str(),
         );
-        money(&mut option, "cost", Some(definition.cost));
+        money(&mut option, "cost", terms.map(|(cost, _)| cost));
         let before = state.province_monthly_tax(id);
         let after = state.province_monthly_tax_after_building(id, &definition.id);
         money(&mut option, "tax_before", before);
@@ -139,9 +145,7 @@ fn construction_view(
         text(
             &mut option,
             "completes_on",
-            date.checked_add_months(definition.months)
-                .map(|date| date.to_string())
-                .as_deref(),
+            terms.map(|(_, end)| end.to_string()).as_deref(),
         );
         let loc = |key| world.loaded_text(key).unwrap_or_default();
         let name = world.building_name(&definition.id);
@@ -273,6 +277,8 @@ fn building_effects(world: &OpeningWorld, building: &str, fort_level: u32) -> Pa
                 || matches!(
                     key.as_str(),
                     "local_production_efficiency"
+                        | "local_defensiveness"
+                        | "local_missionary_strength"
                         | "local_regiment_cost"
                         | "regiment_recruit_speed"
                         | "local_development_cost"

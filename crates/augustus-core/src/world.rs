@@ -283,7 +283,7 @@ impl World {
             if let Some(progress) = &province.siege
                 && (fort_level == 0
                     || province.kind != ProvinceKind::Land
-                    || progress.days >= siege::MAX_SIEGE_PHASE_DAYS
+                    || progress.days == u32::MAX
                     || progress.status > siege::max_siege_status(fort_level)
                     || !siege::breach_count_allowed(progress.breaches)
                     || !registry.contains_key(&progress.besieger))
@@ -468,6 +468,21 @@ impl World {
         self.countries.get(tag)
     }
 
+    fn country_rate(&self, tag: &str, key: ModifierKey) -> i64 {
+        self.country_modifier_breakdown(tag, key)
+            .map_or(0, |m| m.permille_total)
+    }
+    fn country_factor(&self, tag: &str, key: ModifierKey) -> i64 {
+        (1000 + self.country_rate(tag, key)).max(0)
+    }
+    fn country_flat(&self, tag: &str, key: ModifierKey) -> Money {
+        self.country_modifier_breakdown(tag, key)
+            .map_or(Money::ZERO, |m| m.flat_total)
+    }
+    fn country_points(&self, tag: &str, key: ModifierKey, base: u32) -> u32 {
+        u32::try_from((u64::from(base) * self.country_factor(tag, key) as u64 / 1000).max(1))
+            .unwrap_or(u32::MAX)
+    }
     /// Returns the contributions for a country, including any global rules for this key.
     pub fn country_modifier_breakdown(
         &self,
@@ -487,13 +502,32 @@ impl World {
         key: ModifierKey,
     ) -> Option<ModifierBreakdown> {
         let province = self.province(id)?;
+        let mut modifiers = self.province_modifiers(id, province, key);
+        if matches!(
+            key,
+            ModifierKey::LocalAutonomyEffect | ModifierKey::LocalManpowerModifier
+        ) {
+            self.collect_autonomy_modifiers(id, province, &mut modifiers);
+        }
+        Some(modifiers.finish())
+    }
+    fn province_modifiers(
+        &self,
+        id: u32,
+        province: &Province,
+        key: ModifierKey,
+    ) -> ModifierAccumulator {
         let mut modifiers = ModifierAccumulator::new(key);
-        if let Some(owner) = province.owner.as_deref() {
-            self.collect_country_modifiers(owner, key, &mut modifiers);
+        let country = if key == ModifierKey::Defensiveness {
+            province.controller.as_ref().or(province.owner.as_ref())
+        } else {
+            province.owner.as_ref()
+        };
+        if let Some(tag) = country {
+            self.collect_country_modifiers(tag, key, &mut modifiers);
         }
         self.collect_timed_province_modifiers(id, key, &mut modifiers);
         if key == ModifierKey::LocalTaxModifier {
-            self.collect_building_tax_modifiers(province, &mut modifiers);
             let culture = self.culture_tax(id);
             if culture != 0 {
                 modifiers.push(crate::ModifierEntry {
@@ -511,16 +545,8 @@ impl World {
                 });
             }
         }
-        if key == ModifierKey::LocalProductionEfficiency {
-            self.collect_building_production_modifiers(province, &mut modifiers);
-        }
-        if matches!(
-            key,
-            ModifierKey::LocalAutonomyEffect | ModifierKey::LocalManpowerModifier
-        ) {
-            self.collect_autonomy_modifiers(id, province, &mut modifiers);
-        }
-        Some(modifiers.finish())
+        self.collect_building_modifiers(province, key, &mut modifiers);
+        modifiers
     }
 
     fn collect_country_modifiers(
@@ -533,16 +559,8 @@ impl World {
         self.collect_idea_modifiers(tag, key, modifiers);
         self.collect_politics_country_modifiers(tag, key, modifiers);
         self.collect_economy_country_modifiers(tag, key, modifiers);
-        if matches!(
-            key,
-            ModifierKey::GlobalTaxModifier
-                | ModifierKey::ProductionEfficiency
-                | ModifierKey::TradeEfficiency
-                | ModifierKey::GlobalTariffs
-                | ModifierKey::VassalIncome
-        ) {
-            self.collect_country_income_modifiers(tag, key, modifiers);
-        }
+        self.collect_country_rule_modifiers(tag, key, modifiers);
+        self.collect_faith_modifiers(tag, key, modifiers);
         if key == ModifierKey::GarrisonSizeModifier {
             for (owner, entry) in siege::monument_garrison_modifiers(
                 |id| self.province(id),

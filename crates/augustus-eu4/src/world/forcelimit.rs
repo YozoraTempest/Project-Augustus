@@ -9,21 +9,27 @@ use crate::{Error, content::ContentFile, content::ContentRoot, script};
 
 pub(super) struct ForceLimitSources {
     pub base: Money,
+    pub naval_base: Money,
+    pub naval_per_development: Money,
     pub per_development: Money,
     pub goods: BTreeMap<String, Money>,
 }
 
 pub(super) fn load(content: &ContentRoot) -> Result<ForceLimitSources, Error> {
-    let (base, per_development) = static_limits(content)?;
+    let (base, per_development, naval_base, naval_per_development) = static_limits(content)?;
     Ok(ForceLimitSources {
         base,
+        naval_base,
+        naval_per_development,
         per_development,
         goods: trade_goods(content)?,
     })
 }
 
-fn static_limits(content: &ContentRoot) -> Result<(Money, Money), Error> {
+fn static_limits(content: &ContentRoot) -> Result<(Money, Money, Money, Money), Error> {
     let mut base = None;
+    let mut naval_base = Money::ZERO;
+    let mut naval_per_development = Money::ZERO;
     let mut per_development = None;
     let directory = content.path().join("common/static_modifiers");
     for path in content.text_files("common/static_modifiers")? {
@@ -40,6 +46,14 @@ fn static_limits(content: &ContentRoot) -> Result<(Money, Money), Error> {
                 .read_object()
                 .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
             for (key, operator, value) in object.fields() {
+                if key.read_str() == "naval_forcelimit" {
+                    let amount = decimal(&value, &file)?;
+                    if name == "all_nations" {
+                        naval_base = amount
+                    } else {
+                        naval_per_development = amount
+                    }
+                }
                 if key.read_str() != "land_forcelimit" {
                     continue;
                 }
@@ -59,6 +73,8 @@ fn static_limits(content: &ContentRoot) -> Result<(Money, Money), Error> {
         })?,
         per_development
             .ok_or_else(|| Error::invalid(directory, "missing development.land_forcelimit"))?,
+        naval_base,
+        naval_per_development,
     ))
 }
 

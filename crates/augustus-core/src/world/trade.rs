@@ -188,13 +188,29 @@ impl World {
                     if province.kind != ProvinceKind::Land {
                         continue;
                     }
-                    if let Some((_, value)) = self.province_goods_output(province) {
+                    if let Some((_, value)) = self.province_goods_output(id) {
                         local += value.max(Money::ZERO);
                     }
                     if let Some(owner) = province.owner.as_deref() {
-                        *power.entry(owner).or_default() += 2;
+                        let flat = self
+                            .province_modifier_breakdown(id, ModifierKey::ProvinceTradePowerValue)
+                            .unwrap()
+                            .flat_total;
+                        let local = self
+                            .province_modifier_breakdown(
+                                id,
+                                ModifierKey::ProvinceTradePowerModifier,
+                            )
+                            .unwrap()
+                            .apply((Money::ONE + flat).max(Money::ZERO), Money::ZERO);
+                        *power.entry(owner).or_default() += units(local) * 2;
                     }
                 }
+                for (tag, n) in &mut power {
+                    *n = *n * i128::from(self.country_factor(tag, ModifierKey::GlobalTradePower))
+                        / 1000;
+                }
+                power.retain(|_, v| *v > 0);
                 TradeInput {
                     local: units(local / Money::from(12)),
                     power,
@@ -239,7 +255,12 @@ impl World {
                     Some(MerchantAssignment::Steer { target })
                         if node.outgoing.contains(target) =>
                     {
-                        *steering.entry(target.as_str()).or_default() += power;
+                        let weight = power
+                            * i128::from(self.country_factor(tag, ModifierKey::TradeSteering))
+                            / 1000;
+                        if weight > 0 {
+                            *steering.entry(target.as_str()).or_default() += weight;
+                        }
                         transfer += power;
                     }
                     _ => transfer += power,

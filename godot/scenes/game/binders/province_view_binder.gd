@@ -324,7 +324,7 @@ func _show_conversion(politics: Dictionary, owned: bool, free_progress: bool) ->
 	var active: bool = politics.get("conversion_progress") != null
 	var status := ""
 	if politics.get("tolerance") != null:
-		status = "%s: %+d" % [GameText.label("TOLERANCE"), int(politics.tolerance)]
+		status = "%s: %s" % [GameText.label("TOLERANCE"), politics.tolerance]
 	if politics.get("conversion_target") != null:
 		var faith := _loc(str(politics.conversion_target))
 		var progress := GameText.label("CONFIRMMISSIONTITLE")

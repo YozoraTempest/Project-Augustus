@@ -24,10 +24,6 @@ pub const DICE_SIDES: u32 = 10;
 pub const RETREAT_LOCK_DAYS: u32 = 12;
 /// 士气链使用的除数。满士气 2.0 与基数 2.7 都按千分保存时为 2700。
 pub(crate) const MORALE_DIVISOR_MILLI: i64 = 2_700;
-/// 中性训练度。1000 表示 100%，乘进去不改变千分整数。
-pub(crate) const NEUTRAL_DISCIPLINE: i64 = 1_000;
-/// 中性作战能力。必须是 1000；写成 0 会把后续伤害全部截成 0。
-pub(crate) const NEUTRAL_ABILITY: i64 = 1_000;
 /// 普通前排的战线系数。
 pub(crate) const FRONT_SCALAR: i64 = 1_000;
 /// 低士气退路阈值，绝对 0.5 点，不是最大士气的一半。
