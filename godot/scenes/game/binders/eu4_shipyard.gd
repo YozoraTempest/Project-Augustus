@@ -151,6 +151,7 @@ func _bind_order(row: Control, order: Dictionary, is_new: bool) -> void:
 
 func _build(kind: String) -> void:
 	var result := await GameSession.dispatch_command("build_ship", {"province_id": _port, "kind": kind})
+	if result.ok: GameSession.ui_feedback.play_cue("build_navy")
 	_failure = result.message
 	if visible: _refresh()
 

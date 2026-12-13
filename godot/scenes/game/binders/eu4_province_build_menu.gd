@@ -374,7 +374,9 @@ func _submit(command: String, args: Dictionary) -> void:
 	_pending = false
 	if generation != _generation: return
 	if result.ok:
-		if command == "start_construction": close_requested.emit()
+		if command == "start_construction":
+			GameSession.ui_feedback.play_cue("build_building")
+			close_requested.emit()
 	refresh_requested.emit()
 	if not result.ok:
 		var message := str(result.message)

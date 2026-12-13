@@ -52,6 +52,7 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 			_show_candidates())
 	var close := view.get_control_in(_page, "close_button") as BaseButton
 	if close != null:
+		close.set_meta("eu4_clicksound", "close_window")
 		close.pressed.connect(close_requested.emit)
 	for kind: String in KINDS:
 		var button := _button(kind)
@@ -250,6 +251,7 @@ func _select(kind: String, id: String) -> void:
 	_pending = false
 	_refresh()
 	if result.ok:
+		GameSession.ui_feedback.play_cue("change_unit_type")
 		_receipt = tr("AUG_UNIT_TYPE_SELECTED").format({"unit": _text(id)})
 		_show_page()
 	else:

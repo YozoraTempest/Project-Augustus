@@ -20,6 +20,7 @@ use crate::{
 use crate::mod_stack::{self, packed, warning_text};
 use augustus_eu4::assets::{
     mods::{self, ModCatalog, ModSource, ModWarning},
+    music,
     playset::{self, PlaysetSource},
 };
 use augustus_eu4::content::{AssetOrigin, ContentStack};
@@ -347,6 +348,41 @@ impl AugustusAssetBridge {
     #[func]
     fn content_identity(&self, root: GString) -> i64 {
         self.view(&root.to_string()).map_or(0, |view| view.id)
+    }
+
+    #[func]
+    fn load_music_catalog(&self, directory: GString) -> Array<VarDictionary> {
+        let mut tracks = Array::new();
+        let Some(view) = self.view(&directory.to_string()) else {
+            return tracks;
+        };
+        for track in music::catalog(&view.stack) {
+            let mut modifiers = Array::<VarDictionary>::new();
+            for rule in track.modifiers {
+                let mut row = VarDictionary::new();
+                row.set("factor_milli", rule.factor_milli);
+                if let Some(war) = rule.is_at_war {
+                    row.set("is_at_war", war);
+                }
+                if let Some(count) = rule.min_colonists {
+                    row.set("min_colonists", count);
+                }
+                modifiers.push(&row);
+            }
+            tracks.push(&godot::builtin::vdict!{"name"=>track.name.as_str(),"file"=>track.file.as_str(),"modifiers"=>&modifiers});
+        }
+        tracks
+    }
+
+    #[func]
+    fn load_sound_catalog(&self, directory: GString) -> VarDictionary {
+        let mut sounds = VarDictionary::new();
+        if let Some(view) = self.view(&directory.to_string()) {
+            for (name, file) in music::sounds(&view.stack) {
+                sounds.set(name.as_str(), file.as_str());
+            }
+        }
+        sounds
     }
 
     /// 返回安装目录中普通界面文字的原版 Text 入口。

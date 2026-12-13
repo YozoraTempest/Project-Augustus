@@ -11,7 +11,19 @@ var _effect_materials := {}
 var _button_plugins := {}
 var _sounds := {}
 var _tracks := {}
-var _remaining: Array = []
+const MUSIC_DB := -14.0
+const CUE_ALIASES := {
+	"army_retreat": "navy_move",
+	"bought_new_idea": "unlock_idea",
+	"burn_colony": "burncolony",
+	"alert_new": "new_alert",
+	"attach_unit_ship": "attach_transport",
+	"change_unit_type": "preferred_unit",
+}
+var _rng := RandomNumberGenerator.new()
+var _in_game := false
+var _at_war := false
+var _fade: Tween
 var _last_track := ""
 var _cues: Dictionary[String, AudioStreamPlayer] = {}
 var _directory := ""
@@ -27,10 +39,11 @@ func _ready() -> void:
 		mat.set_shader_parameter("lift", [0.1, -0.1, 0.0][mode])
 		mat.set_shader_parameter("disabled", mode == 2)
 		_states.append(mat)
-	_music.volume_db = -14
+	_music.volume_db = MUSIC_DB
 	_music.bus = AppSettings.AUDIO_BUSES.music
 	add_child(_music)
 	_music.finished.connect(_next_track)
+	GameSession.ui_refresh.register(self, [], _music_changed, _refresh_music)
 
 func disabled_material() -> ShaderMaterial:
 	return _text_fx.material_for(_states[2]) if _text_fx != null else _states[2]
@@ -52,48 +65,76 @@ func use_directory(directory: String, assets: AugustusAssetBridge) -> void:
 		var plugins := assets.discover_eu4_button_effects(directory)
 		for slot: String in plugins:
 			_button_plugins[slot] = _create_materials(plugins[slot])
-	if same_directory:
-		for button: BaseButton in get_tree().root.find_children("*", "BaseButton", true, false):
-			if button.has_meta("eu4_effect"):
-				button.queue_redraw()
-		return
+	_cancel_fade()
 	_music.stop()
 	_music.stream = null
 	for voice: AudioStreamPlayer in _cues.values():
 		voice.stop()
 		voice.queue_free()
 	_cues.clear()
-	_remaining.clear()
+	_tracks.clear()
+	_sounds.clear()
 	_last_track = ""
-	_sounds = _manifest("sound/all_sounds.asset", "sound")
-	_sounds["army_retreat"] = "give_flee_move_order.wav"
-	_tracks = _manifest("music/music.asset", "music")
+	if assets == null or directory.is_empty():
+		return
+	_sounds = assets.load_sound_catalog(directory)
+	for track: Dictionary in assets.load_music_catalog(directory):
+		_tracks[track.name] = track
 	if not get_tree().node_added.is_connected(_attach):
 		get_tree().node_added.connect(_attach)
 	for button: BaseButton in get_tree().root.find_children("*", "BaseButton", true, false):
 		_attach(button)
 		if button.has_meta("eu4_effect"):
 			button.queue_redraw()
-	if not _play_track("maintheme"):
-		_next_track()
+	_next_track()
 
-func _manifest(path: String, kind: String) -> Dictionary:
-	var entries := {}
-	var source := RegEx.create_from_string("#[^\n]*").sub(_assets.read_content_text(_directory, path), "", true)
-	var block := RegEx.create_from_string("\\b" + kind + "\\s*=\\s*\\{([^{}]*)\\}")
-	var field := RegEx.create_from_string("\\b(name|file)\\s*=\\s*(?:\"([^\"]+)\"|([^\\s}]+))")
-	for entry in block.search_all(source):
-		var pair := {}
-		for part in field.search_all(entry.get_string(1)):
-			pair[part.get_string(1)] = part.get_string(2) if part.get_string(2) != "" else part.get_string(3)
-		if pair.has_all(["name", "file"]):
-			entries[pair.name] = pair.file
-	return entries
+
+func _music_changed(change: Dictionary) -> bool:
+	return bool(int(change.get("domains", 0)) & AugustusSession.DIRTY_DIPLOMACY)
+
+
+func _refresh_music(_change: Dictionary) -> void:
+	var started := GameSession.is_started()
+	var war := started and not GameSession.session.get_player_wars().is_empty()
+	if started != _in_game:
+		_next_track()
+	elif war != _at_war:
+		_at_war = war
+		if war and _tracks.has(_last_track) and _weight(_tracks[_last_track], war, _colonists()) == 0:
+			_cancel_fade()
+			_fade = create_tween()
+			_fade.tween_property(_music, "volume_db", -60.0, 1.2)
+			_fade.tween_callback(_next_track)
+		elif not war:
+			_cancel_fade()
+
+
+func _cancel_fade() -> void:
+	if _fade != null:
+		_fade.kill()
+		_fade = null
+	_music.volume_db = MUSIC_DB
+
+
+func _colonists() -> int:
+	return GameSession.session.get_topbar_summary().get("colonists", {}).get("capacity", 0)
+
+
+static func _weight(track: Dictionary, war: bool, colonists: int) -> float:
+	var weight := 1.0
+	for rule: Dictionary in track.modifiers:
+		if rule.get("is_at_war", war) != war or colonists < rule.get("min_colonists", 0):
+			continue
+		weight *= rule.factor_milli / 1000.0
+		if weight == 0:
+			break
+	return weight
+
 
 func _play_track(key: String) -> bool:
 	if not _tracks.has(key):
 		return false
-	var bytes := _assets.read_content_bytes(_directory, "music/" + str(_tracks[key]))
+	var bytes := _assets.read_content_bytes(_directory, "music/" + str(_tracks[key].file))
 	var song := AudioStreamOggVorbis.load_from_buffer(bytes) if not bytes.is_empty() else null
 	if song == null:
 		return false
@@ -104,18 +145,40 @@ func _play_track(key: String) -> bool:
 	return true
 
 func _next_track() -> void:
-	if _remaining.is_empty():
-		_remaining = _tracks.keys()
-		_remaining.erase("maintheme")
-		_remaining.erase("theendofanera_endcredits")
-		_remaining.shuffle()
-		if _remaining.size() > 1 and _remaining.back() == _last_track:
-			_remaining.push_front(_remaining.pop_back())
-	while not _remaining.is_empty():
-		if _play_track(str(_remaining.pop_back())):
+	_cancel_fade()
+	_music.stop()
+	_in_game = GameSession.is_started()
+	_at_war = _in_game and not GameSession.session.get_player_wars().is_empty()
+	if not _in_game:
+		_play_track("maintheme")
+		return
+	_play_weighted(_at_war, _colonists())
+
+
+func _play_weighted(war: bool, colonists: int) -> void:
+	var choices: Array[String] = []
+	var weights := PackedFloat32Array()
+	for key: String in _tracks:
+		if key == _last_track or key == "maintheme":
+			continue
+		var weight := _weight(_tracks[key], war, colonists)
+		if weight > 0:
+			choices.append(key)
+			weights.append(weight)
+	while not choices.is_empty():
+		var index := _rng.rand_weighted(weights)
+		if _play_track(choices[index]):
 			return
+		choices.remove_at(index)
+		weights.remove_at(index)
+	# A mod may leave only one playable track.
+	if _tracks.has(_last_track) and _last_track != "maintheme" and _weight(_tracks[_last_track], war, colonists) > 0:
+		_play_track(_last_track)
+
 
 func _load_wave(key: String) -> AudioStreamWAV:
+	if not _sounds.has(key):
+		key = CUE_ALIASES.get(key, key)
 	if not _sounds.has(key):
 		return null
 	var bytes := _assets.read_content_bytes(_directory, "sound/" + str(_sounds[key]))

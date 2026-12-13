@@ -8,6 +8,7 @@ pub mod dlc;
 pub mod fnt;
 pub mod install;
 pub mod mods;
+pub mod music;
 pub mod playset;
 pub mod ships;
 pub mod soldiers;

@@ -263,6 +263,7 @@ func _update_messages(delta: Dictionary, today: String) -> void:
 		_flash_started.clear()
 		_delivery.clear()
 	var pause := false
+	var alerted := false
 	if not delta.is_empty():
 		_epoch = delta.epoch
 		_cursor = delta.cursor
@@ -270,6 +271,7 @@ func _update_messages(delta: Dictionary, today: String) -> void:
 			var routes := Delivery.routes(message)
 			if not reset and routes & (Delivery.POPUP | Delivery.PAUSE_POPUP):
 				_delivery.enqueue(message, _message_content(message))
+				alerted = true
 				pause = pause or bool(routes & Delivery.PAUSE_POPUP)
 			if not has_delivery_log() or not routes & Delivery.LOG:
 				continue
@@ -279,6 +281,8 @@ func _update_messages(delta: Dictionary, today: String) -> void:
 			changed = true
 			if not reset and _flash_fps > 0.0 and _flash_frames > 0:
 				_flash_started[int(message.seq)] = Time.get_ticks_msec()
+	if alerted:
+		GameSession.ui_feedback.play_cue("alert_new")
 	if pause:
 		GameSession.session.set_game_paused(true)
 	if not today.is_empty():
