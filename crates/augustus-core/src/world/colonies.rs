@@ -372,6 +372,8 @@ impl World {
         let _ = self.recall_colonist(tag, id, date);
         self.end_native_raids(id, date);
         self.colonies.active_colonies.remove(&id);
+        self.clear_rebel_province(id);
+        self.change_log.mark(D::REBELS | D::MODIFIERS);
         self.rebels.besiegers.remove(&id);
         self.rebels.occupied_since.remove(&id);
         self.rebels.province_occupiers.remove(&id);

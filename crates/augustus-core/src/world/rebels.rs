@@ -63,10 +63,9 @@ impl World {
             })
             || state.army_factions.iter().any(|(a, id)| {
                 !state.factions.contains_key(id)
-                    || military
-                        .armies
-                        .get(a)
-                        .is_none_or(|a| a.country != REBEL_TAG)
+                    || military.armies.get(a).is_none_or(|a| {
+                        a.country != REBEL_TAG || (a.strength() == 0 && a.battle_id().is_none())
+                    })
             })
             || military
                 .armies
@@ -80,8 +79,10 @@ impl World {
                 .besiegers
                 .iter()
                 .any(|(&p, id)| !self.is_active_land(p) || !state.factions.contains_key(id))
+            || state.occupied_since.len() != state.province_occupiers.len()
             || state.province_occupiers.iter().any(|(p, id)| {
-                !state.factions.contains_key(id)
+                !self.is_active_land(*p)
+                    || !state.factions.contains_key(id)
                     || self.province(*p).and_then(|p| p.controller.as_deref()) != Some(REBEL_TAG)
                     || state.occupied_since.get(p).is_none_or(|d| *d > date)
             });
@@ -100,8 +101,14 @@ impl World {
             .copied()
             .unwrap_or_default()
     }
-    pub(super) fn conquest_separatism(&mut self, id: u32, owner: &str) {
+    pub(super) fn clear_rebel_province(&mut self, id: u32) {
+        for faction in self.rebels.factions.values_mut() {
+            faction.provinces.remove(&id);
+        }
         self.rebels.separatism_milli.remove(&id);
+    }
+    pub(super) fn conquest_separatism(&mut self, id: u32, owner: &str) {
+        self.clear_rebel_province(id);
         if !self.provinces[&id].cores.contains(owner) {
             let years = self.rebel_rules.years_of_nationalism
                 + i64::try_from(self.country_flat(owner, ModifierKey::YearsOfNationalism))

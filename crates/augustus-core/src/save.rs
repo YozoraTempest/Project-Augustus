@@ -17,18 +17,26 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 6;
+pub const SAVE_SCHEMA_VERSION: u32 = 7;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
 
 pub struct SaveCodec;
 
+pub(crate) struct InstitutionRestore {
+    pub state: crate::InstitutionState,
+    pub replay_history: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
     // The new cap depends on content and can only be applied at restore time.
     #[serde(skip)]
     legacy_morale: bool,
+    // Historical triggers need the restored provinces and the loaded rules.
+    #[serde(skip)]
+    legacy_institutions: bool,
     #[serde(default)]
     script: crate::script::ScriptState,
     #[serde(default, skip_serializing_if = "crate::RebelState::is_empty")]
@@ -99,6 +107,7 @@ impl SavedGame {
         let (countries, provinces) = world.capture_entities();
         Self {
             legacy_morale: false,
+            legacy_institutions: false,
             player_country: player_country.to_owned(),
             clock: SavedClock {
                 opening_date: simulation.opening_date(),
@@ -158,7 +167,10 @@ impl SavedGame {
             self.clock.date,
             self.script,
             self.missions,
-            self.institutions,
+            InstitutionRestore {
+                state: self.institutions,
+                replay_history: self.legacy_institutions,
+            },
         )?;
         // 军队路线校验依赖已恢复的战争关系和通行权。
         world.restore_colonies(self.colonies, self.clock.date)?;
@@ -204,31 +216,30 @@ impl SaveCodec {
     }
 
     pub fn decode_json(bytes: &[u8]) -> Result<SaveEnvelope, SaveCodecError> {
-        let mut legacy = false;
+        let mut source_version = SAVE_SCHEMA_VERSION;
         let mut envelope: SaveEnvelope = decode_envelope_with_migration(
             bytes,
             SAVE_SCHEMA_VERSION,
             MIN_SUPPORTED_SAVE_SCHEMA_VERSION,
-            |version, value| {
-                legacy = true;
-                let value = match version {
-                    1 => migrate_v2_to_v3(migrate_v1_to_v2(value)),
-                    2 => migrate_v2_to_v3(value),
-                    _ => value,
-                };
-                let value = if version < 4 {
-                    migrate_v3_to_v4(value)
-                } else {
-                    value
-                };
-                migrate_v5_to_v6(if version < 5 {
-                    migrate_v4_to_v5(value)
-                } else {
-                    value
-                })
+            |version, mut value| {
+                source_version = version;
+                for from in version..SAVE_SCHEMA_VERSION {
+                    value = match from {
+                        1 => migrate_v1_to_v2(value),
+                        2 => migrate_v2_to_v3(value),
+                        3 => migrate_v3_to_v4(value),
+                        4 => migrate_v4_to_v5(value),
+                        5 => migrate_v5_to_v6(value),
+                        6 => migrate_v6_to_v7(value),
+                        _ => unreachable!(),
+                    };
+                }
+                value
             },
         )?;
-        envelope.game.legacy_morale = legacy;
+        envelope.game.legacy_morale = source_version < 6;
+        envelope.game.legacy_institutions =
+            source_version < 7 && envelope.game.institutions.origins.is_empty();
         Ok(envelope)
     }
 
@@ -377,6 +388,19 @@ fn ensure_schema_version(found: u32) -> Result<(), SaveCodecError> {
         });
     }
     Ok(())
+}
+
+fn migrate_v6_to_v7(mut envelope: Value) -> Value {
+    // Transitional v6 saves can already contain any of the four states.
+    // Let serde default only missing states, including an empty history stub.
+    envelope["schema_version"] = json!(7);
+    if let Some(game) = envelope["game"].as_object_mut()
+        && let Some(state) = game.get("institutions")
+        && (state == &json!({}) || state == &json!({"origins": {}}))
+    {
+        game.remove("institutions");
+    }
+    envelope
 }
 
 fn migrate_v5_to_v6(mut envelope: Value) -> Value {
