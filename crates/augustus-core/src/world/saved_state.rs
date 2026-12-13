@@ -229,7 +229,7 @@ impl World {
         date: GameDate,
         script: crate::script::ScriptState,
         missions: crate::MissionState,
-        institutions: crate::InstitutionState,
+        institutions: crate::save::InstitutionRestore,
     ) -> Result<Self, SaveError> {
         let pools: BTreeMap<_, _> = countries
             .iter()

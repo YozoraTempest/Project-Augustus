@@ -24,9 +24,15 @@ impl World {
 
     pub(super) fn restore_institutions(
         &mut self,
-        state: InstitutionState,
+        saved: crate::save::InstitutionRestore,
         date: GameDate,
     ) -> Result<(), SaveError> {
+        self.institutions = saved.state;
+        if saved.replay_history {
+            // Keep any scripted progress and the saved random stream.
+            self.replay_institutions(date);
+        }
+        let state = &self.institutions;
         let known = |key: &String| {
             self.institution_rules
                 .definitions
@@ -51,7 +57,6 @@ impl World {
         {
             return Err(SaveError::IncompatibleContent);
         }
-        self.institutions = state;
         Ok(())
     }
 
@@ -97,7 +102,9 @@ impl World {
                 },
             );
             for id in hits {
-                self.institutions.advance(id, &def.id, FULL_PROGRESS.into());
+                if self.institutions.progress(id, &def.id) == 0 {
+                    self.institutions.advance(id, &def.id, FULL_PROGRESS.into());
+                }
             }
             for tag in self
                 .owned_land
