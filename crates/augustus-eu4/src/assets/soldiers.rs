@@ -248,17 +248,7 @@ impl SoldierCatalog {
             } else if path.starts_with("interface/assets/") {
                 catalog.read_meshes(&root);
             } else if path.starts_with("gfx/models/") {
-                for (key, _, value) in root.fields() {
-                    if key.read_str() == "animation"
-                        && let Ok(obj) = value.read_object()
-                        && let (Some(name), Some(file)) = (field(&obj, "name"), field(&obj, "file"))
-                    {
-                        let relative = relative_to(&path, &file);
-                        catalog
-                            .animations
-                            .insert(name.to_ascii_lowercase(), relative);
-                    }
-                }
+                catalog.read_animations(&path, &root);
             } else if path.starts_with("common/country_colors/") {
                 for (tag, _, value) in root.fields() {
                     if let Ok(obj) = value.read_object() {
@@ -385,6 +375,18 @@ impl SoldierCatalog {
         }
     }
 
+    pub(super) fn read_animations(&mut self, path: &str, root: &Object<'_, '_>) {
+        for (key, _, value) in root.fields() {
+            if key.read_str() == "animation"
+                && let Ok(obj) = value.read_object()
+                && let (Some(name), Some(file)) = (field(&obj, "name"), file_field(&obj))
+            {
+                self.animations
+                    .insert(name.to_ascii_lowercase(), relative_to(path, &file));
+            }
+        }
+    }
+
     fn read_meshes(&mut self, root: &Object<'_, '_>) {
         for (key, _, value) in root.fields() {
             let Ok(obj) = value.read_object() else {
@@ -393,8 +395,7 @@ impl SoldierCatalog {
             match key.read_str().as_ref() {
                 "objectTypes" => self.read_meshes(&obj),
                 "pdxmesh" => {
-                    let (Some(name), Some(file)) = (field(&obj, "name"), field(&obj, "file"))
-                    else {
+                    let (Some(name), Some(file)) = (field(&obj, "name"), file_field(&obj)) else {
                         continue;
                     };
                     let mut mesh = Mesh {
@@ -611,7 +612,7 @@ impl SoldierCatalog {
         Some(entity)
     }
 
-    fn model(
+    pub(super) fn model(
         &self,
         name: &str,
         exists: &impl Fn(&str) -> bool,
@@ -719,6 +720,22 @@ fn relative_to(source: &str, path: &str) -> String {
 
 fn parse<'a>(path: &str, bytes: &'a [u8]) -> Result<TextTape<'a>, Error> {
     TextTape::from_slice(bytes).map_err(|error| Error::invalid(path, error.to_string()))
+}
+
+// ships.gfx uses single backslashes, which jomini treats as escapes in strings.
+fn file_field(obj: &Object<'_, '_>) -> Option<String> {
+    let file = obj
+        .fields()
+        .find(|(key, _, _)| key.read_str() == "file")?
+        .2
+        .read_scalar()
+        .ok()?;
+    let mut bytes = file.as_bytes().to_vec();
+    bytes
+        .iter_mut()
+        .filter(|b| **b == b'\\')
+        .for_each(|b| *b = b'/');
+    Some(Windows1252Encoding::decode(&bytes).replace("//", "/"))
 }
 
 fn field(obj: &Object<'_, '_>, name: &str) -> Option<String> {

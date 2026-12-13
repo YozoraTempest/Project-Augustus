@@ -53,6 +53,9 @@ impl SoldierAssets {
             }
         }
         assets.catalog = SoldierCatalog::load(&content, definitions)?;
+        if let Err(error) = assets.catalog.load_ship_animations(&content) {
+            godot_warn!("舰船动画未完整载入：{error}");
+        }
         assets.content = Some(content);
         Ok(assets)
     }
@@ -73,7 +76,16 @@ impl SoldierAssets {
         let model = self.catalog.resolve(country, kind, |file| {
             self.paths.contains(&file.to_ascii_lowercase())
         })?;
-        let mut result = encode_model(&model);
+        Some(self.country_model(country, &model))
+    }
+
+    pub(crate) fn ship_spec(&self, country: &Country, name: &str) -> Option<VarDictionary> {
+        let model = self.catalog.ship_model(name, &self.paths)?;
+        Some(self.country_model(country, &model))
+    }
+
+    fn country_model(&self, country: &Country, model: &SoldierModel) -> VarDictionary {
+        let mut result = encode_model(model);
         let flag_path = format!("gfx/flags/{}.tga", country.tag());
         let colors: Array<Color> = self
             .catalog
@@ -89,7 +101,7 @@ impl SoldierAssets {
             .collect();
         result.set("colors", &colors);
         result.set("flag", flag_path.as_str());
-        Some(result)
+        result
     }
 
     fn flag_colors(&self, path: &str) -> Option<[[u8; 3]; 3]> {

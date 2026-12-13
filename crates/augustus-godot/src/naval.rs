@@ -91,7 +91,7 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         row.set("position", position(fleet.province));
         row.set("location", world.province_name(fleet.province).as_str());
         row.set("in_port", state.port_sea(fleet.province).is_some());
-        row.set("engaged", state.fleet_engaged(id));
+        crate::ship_assets::marker_fields(&mut row, world, fleet, state.fleet_engaged(id));
         row.set("retreating", fleet.retreating);
         let load = state.transport_load(id).unwrap();
         row.set("capacity", load.capacity as i64);
@@ -130,8 +130,10 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         row.set("ships", &ships);
         row.set("counts", &counts.into_iter().collect::<PackedInt64Array>());
         if let Some(voyage) = &fleet.movement {
+            let next = position(voyage.path[0]);
             row.set("next", i64::from(voyage.path[0]));
-            row.set("next_position", position(voyage.path[0]));
+            row.set("next_position", next);
+            row.set("destination_position", next);
             row.set(
                 "progress",
                 i64::from(voyage.leg.progress(date).progress_permille),
