@@ -486,7 +486,7 @@ impl<'a> Evaluator<'a> {
                     true,
                 )
             }),
-            // Content without states maps the subject scope onto vassals.
+            // Content without states maps the subject scope onto every subject.
             AllSubjectCountry(x) => c.current.country().map_or(TriBool::Unknown, |tag| {
                 combine(
                     self.world
@@ -494,12 +494,6 @@ impl<'a> Evaluator<'a> {
                         .subjects
                         .iter()
                         .filter(|(_, s)| s.overlord == tag)
-                        .filter(|(t, _)| {
-                            self.world
-                                .diplomacy()
-                                .subject(t)
-                                .is_some_and(|s| s.kind == crate::SubjectKind::Vassal)
-                        })
                         .map(|(t, _)| nested(ScopeTarget::Country(t.clone()), x)),
                     true,
                 )

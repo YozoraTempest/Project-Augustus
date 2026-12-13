@@ -252,10 +252,6 @@ pub enum TriggerExpr {
     IsReligionEnabled(String),
     AllStateProvince(Box<Self>),
     AllSubjectCountry(Box<Self>),
-    NumOfOwnedProvincesWith {
-        value: u32,
-        body: Box<Self>,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
