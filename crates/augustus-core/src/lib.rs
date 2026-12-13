@@ -38,6 +38,8 @@ mod organization;
 mod peace;
 mod politics;
 mod province;
+pub mod query;
+pub use query::{LedgerPageKind, LedgerPolicy, QueryRequest, QueryResponse};
 pub mod rebel;
 pub use rebel::*;
 mod religion;

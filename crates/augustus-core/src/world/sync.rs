@@ -22,13 +22,13 @@ pub enum SeatSyncTarget {
 }
 
 impl SeatSyncTarget {
-    fn own(&self) -> Option<&str> {
+    pub(crate) fn own(&self) -> Option<&str> {
         match self {
             Self::Country(tag) => Some(tag),
             Self::Observer { focus } => focus.as_deref(),
         }
     }
-    fn observer(&self) -> bool {
+    pub(crate) fn observer(&self) -> bool {
         matches!(self, Self::Observer { .. })
     }
 }

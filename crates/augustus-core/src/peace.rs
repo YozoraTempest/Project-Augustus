@@ -10,6 +10,8 @@
 
 use crate::GameDate;
 
+pub(crate) const DUCATS_LOAN_COST_MILLI: i64 = 5_000;
+pub(crate) const MAX_DUCATS_LOANS: u32 = 5;
 pub const MAX_WARSCORE: i64 = 100;
 pub const MAX_BATTLE_WARSCORE: i64 = 40;
 const SCALE: i64 = 1_000;
@@ -122,7 +124,7 @@ pub fn accepts_terms(score_milli: i64, cost_milli: i64, white_peace: bool) -> bo
 }
 
 /// 从查询国视角看到的战争分数，以及可向界面说明的来源。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WarScoreView {
     pub total_milli: i64,
     pub battle_milli: i64,
@@ -136,7 +138,7 @@ pub struct WarScoreView {
 }
 
 /// 一场战斗在查询国视角下的贡献。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ViewerBattle {
     pub province: u32,
     pub on: GameDate,
@@ -190,7 +192,7 @@ impl WarScoreView {
 }
 
 /// 一个可割让省份的费用。费用已经包含本阶段使用的乘数。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProvinceCost {
     pub province: u32,
     pub development: u64,
@@ -230,7 +232,7 @@ pub struct PeaceTerms<'a> {
 }
 
 /// 条款是否合法、能否接受，以及接受后的停战到期日。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PeaceQuote {
     pub offer: bool,
     pub white_peace: bool,
@@ -241,6 +243,8 @@ pub struct PeaceQuote {
     pub acceptance_score_milli: i64,
     pub cost_milli: i64,
     pub accepted: bool,
+    /// Local diagnostic only. Network consumers localize from the structured fields.
+    #[serde(skip)]
     pub reason: String,
     pub demands: Vec<ProvinceCost>,
     pub alliance_cooldown_until: Option<GameDate>,
@@ -251,7 +255,7 @@ pub struct PeaceQuote {
 }
 
 /// 和谈界面一次取回的分数、可割让省份和白和平。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PeaceSheet {
     pub score: WarScoreView,
     pub provinces: Vec<ProvinceCost>,
@@ -259,7 +263,7 @@ pub struct PeaceSheet {
 }
 
 /// Available treaty terms in a specific war, with prices measured in thousandths of a war score point.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PeaceNegotiationSheet {
     pub sheet: PeaceSheet,
     pub separate: bool,
@@ -272,7 +276,7 @@ pub struct PeaceNegotiationSheet {
 }
 
 /// Additional treaty failures exposed by the treaty quote and normal commands.
-#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TreatyError {
     #[error(transparent)]
     Peace(#[from] PeaceError),
@@ -304,7 +308,7 @@ impl TreatyError {
     }
 }
 
-#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PeaceError {
     #[error("peace can transfer at most five loan shares, got {ducats_loans}")]
     InvalidDucatsLoans { ducats_loans: u32 },

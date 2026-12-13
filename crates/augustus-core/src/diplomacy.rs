@@ -386,7 +386,7 @@ pub(crate) mod pair_entries {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiplomaticAction {
     OfferAlliance,
     BreakAlliance,
@@ -410,7 +410,7 @@ impl DiplomaticAction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AcceptanceFactor {
     DiplomaticReputation,
     Base,
@@ -423,19 +423,19 @@ pub enum AcceptanceFactor {
     AtWar,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptanceReason {
     pub factor: AcceptanceFactor,
     pub score: i32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiplomaticQuote {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiplomaticQuote<Code = &'static str> {
     pub allowed: bool,
     pub accepted: bool,
     pub score: i32,
     pub reasons: Vec<AcceptanceReason>,
-    pub error_code: Option<&'static str>,
+    pub error_code: Option<Code>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
