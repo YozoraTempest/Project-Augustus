@@ -88,7 +88,6 @@ version = "0.1.0"
 dependencies = [
  "augustus-core",
  "augustus-eu4",
- "augustus-net",
  "base64 0.22.1",
  "clap",
  "rmcp",
@@ -176,6 +175,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "augustus-server"
+version = "0.1.0"
+dependencies = [
+ "augustus-core",
+ "augustus-eu4",
+ "augustus-net",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

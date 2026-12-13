@@ -15,7 +15,6 @@ path = "src/main.rs"
 
 [dependencies]
 augustus-core = { path = "../../crates/augustus-core" }
-augustus-net = { path = "../../crates/augustus-net" }
 augustus-eu4 = { path = "../../crates/augustus-eu4" }
 base64 = "0.22"
 clap.workspace = true
