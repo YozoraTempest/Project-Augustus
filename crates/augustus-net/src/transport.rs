@@ -2,7 +2,7 @@
 
 use crate::{
     Result,
-    identity::{Identity, Reject, validate_peers},
+    identity::{Identity, validate_peers},
     proof::{Divergence, DivergenceKind, Proof},
     recovery::HISTORY,
 };
@@ -14,9 +14,7 @@ use augustus_core::{
     },
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io, net::TcpStream, num::NonZeroUsize, time::Duration};
-
-pub const TIMEOUT: Duration = Duration::from_secs(120);
+use std::{collections::BTreeMap, num::NonZeroUsize};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Input {
@@ -76,26 +74,6 @@ pub struct Rejection {
     pub code: String,
 }
 
-pub fn configure(stream: &TcpStream) -> io::Result<()> {
-    stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))
-}
-
-pub fn disconnected(error: &(dyn std::error::Error + 'static)) -> bool {
-    error.downcast_ref::<io::Error>().is_some_and(|e| {
-        matches!(
-            e.kind(),
-            io::ErrorKind::BrokenPipe
-                | io::ErrorKind::UnexpectedEof
-                | io::ErrorKind::ConnectionAborted
-                | io::ErrorKind::ConnectionReset
-                | io::ErrorKind::TimedOut
-                | io::ErrorKind::WouldBlock
-        )
-    })
-}
-
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Verification {
     pub checkpoint_every: NonZeroUsize,
@@ -139,6 +117,25 @@ fn check_assignments(seats: &SeatRoster, controls: &[Control]) -> Result<()> {
     Ok(())
 }
 
+// Restoring a v7 checkpoint seeds visibility from the current territory and
+// armies. Apply that same transition on every participant at a checkpoint
+// boundary, before taking the proof. Keep the running clock and session.
+fn checkpoint_world(
+    world: &mut World,
+    simulation: &Simulation,
+    number: u64,
+    verification: Verification,
+) -> Result<()> {
+    if number.is_multiple_of(30) || verification.checkpoint(number) {
+        let mut normalized = augustus_core::SavedGame::capture_observing(world, simulation)
+            .restore_with_observer(world)?
+            .world;
+        normalized.enable_lockstep_exploration();
+        *world = normalized;
+    }
+    Ok(())
+}
+
 pub struct Game {
     pub world: World,
     pub simulation: Simulation,
@@ -164,26 +161,11 @@ impl Game {
         })
     }
 
-    pub fn submit_local(&mut self, peer: PeerId, commands: Vec<Command>) -> Result<()> {
-        for input in inputs(
-            self.host.seats(),
-            self.host.generation(),
-            |seat| self.host.sequence(seat),
-            commands,
-        )? {
-            match input {
-                Input::Proposal(p) => {
-                    self.host.submit(peer, p)?;
-                }
-                Input::Unseated(actor) => return Err(Reject::new("unseated", vec![actor]).into()),
-            }
-        }
-        Ok(())
-    }
-
-    pub fn submit(&mut self, peer: PeerId, batch: Vec<Input>) -> Vec<Rejection> {
+    pub(crate) fn submit(&mut self, peer: PeerId, batch: Vec<Input>) -> Vec<Rejection> {
         let mut rejected = Vec::new();
-        for (input, command) in batch.into_iter().enumerate() {
+        let mut ordered = batch.into_iter().enumerate().collect::<Vec<_>>();
+        ordered.sort_by_key(|(_, cmd)| cmd.number());
+        for (input, command) in ordered {
             let (seat, sequence) = command.number();
             let code = match command {
                 Input::Unseated(_) => "unseated",
@@ -206,10 +188,11 @@ impl Game {
                 code: code.into(),
             });
         }
+        rejected.sort_by_key(|r| r.input);
         rejected
     }
 
-    pub fn seal(
+    pub(crate) fn seal(
         &mut self,
         controls: Vec<Control>,
         advance: bool,
@@ -225,6 +208,12 @@ impl Game {
             controls,
             advance,
             &mut events,
+        )?;
+        checkpoint_world(
+            &mut self.world,
+            &self.simulation,
+            frame.number,
+            verification,
         )?;
         let state = verification
             .required(
@@ -286,7 +275,7 @@ impl LocalReplica {
         Ok(())
     }
 
-    pub fn apply(&mut self, sealed: SealedFrame, proof: &Proof) -> Result<()> {
+    pub fn execute(&mut self, sealed: SealedFrame, proof: &Proof) -> Result<Proof> {
         check_assignments(self.replica.seats(), &sealed.controls)?;
         let number = sealed.number;
         let pause = sealed.controls.contains(&Control::Pause(true));
@@ -299,6 +288,7 @@ impl LocalReplica {
                 expected: self.replica.last_frame().saturating_add(1),
                 actual: number,
             })?;
+        checkpoint_world(&mut self.world, &self.simulation, number, self.verification)?;
         let state = (proof.state.is_some()
             || self.verification.required(
                 number,
@@ -317,9 +307,353 @@ impl LocalReplica {
             Vec::new(),
             proof.done,
         )?;
-        proof.check(&actual, self.replica.generation(), self.peer)?;
+        Ok(actual)
+    }
+    pub fn publish(&mut self) {
         self.world
             .track_player_visibility(view(self.replica.seats(), self.peer));
-        Ok(())
+    }
+}
+
+use crate::wire::{CHUNK, Context, MAX_CHECKPOINT, MAX_MESSAGE, Message, Packet};
+use std::{
+    io::{self, Read, Write},
+    net::{Shutdown, TcpStream},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+const BUDGET: usize = 16 << 20;
+const SMALL: usize = 64 << 10;
+const HEARTBEAT: Duration = Duration::from_secs(2);
+const TIMEOUT: Duration = Duration::from_secs(10);
+type Bytes = Arc<AtomicUsize>;
+struct Permit(Bytes, usize);
+impl Permit {
+    fn reserve(counter: &Bytes, len: usize) -> io::Result<Self> {
+        counter
+            .fetch_update(Relaxed, Relaxed, |n| (n + len <= BUDGET).then_some(n + len))
+            .map_err(|_| io::Error::other("queue_byte_limit"))?;
+        Ok(Self(counter.clone(), len))
+    }
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Relaxed);
+    }
+}
+pub enum Incoming {
+    Packet(Box<Packet>),
+    Checkpoint(Context, u64, u64, String),
+}
+enum Out {
+    Data(Vec<u8>, Permit),
+    Source(Context, Arc<str>, u64, u64),
+    Close,
+}
+#[derive(Default)]
+struct Pulse {
+    sent: u64,
+    received: u64,
+    pong: Option<u64>,
+    source: bool,
+}
+pub struct Link {
+    stream: TcpStream,
+    rx: Receiver<(Incoming, Option<Permit>)>,
+    tx: SyncSender<Out>,
+    bytes: Bytes,
+    pulse: Arc<Mutex<Pulse>>,
+    failed: Arc<AtomicBool>,
+    writer: Option<thread::JoinHandle<()>>,
+}
+fn invalid() -> io::Error {
+    io::Error::other("invalid_packet")
+}
+fn encode(packet: &Packet) -> io::Result<Vec<u8>> {
+    let data = serde_json::to_vec(packet).map_err(|_| invalid())?;
+    let limit = match packet.kind {
+        Message::Chunk { .. } | Message::Frame { .. } | Message::OosReport { .. } => MAX_MESSAGE,
+        _ => SMALL,
+    };
+    if data.len() > limit {
+        return Err(invalid());
+    }
+    Ok(data)
+}
+fn write(stream: &mut TcpStream, data: &[u8]) -> io::Result<()> {
+    stream.write_all(&(data.len() as u32).to_be_bytes())?;
+    stream.write_all(data)
+}
+fn read(stream: &mut TcpStream, limit: usize) -> io::Result<(Packet, usize)> {
+    let mut header = [0; 4];
+    stream.read_exact(&mut header)?;
+    let len = u32::from_be_bytes(header) as usize;
+    if !(1..=limit.min(MAX_MESSAGE)).contains(&len) {
+        return Err(invalid());
+    }
+    let mut data = vec![0; len];
+    stream.read_exact(&mut data)?;
+    let packet = match serde_json::from_slice::<Packet>(&data) {
+        Ok(p) => p,
+        Err(_) if len <= SMALL => {
+            let legacy: serde_json::Value = serde_json::from_slice(&data).map_err(|_| invalid())?;
+            if legacy.get("Hello").is_none() && legacy.get("Rejected").is_none() {
+                return Err(invalid());
+            }
+            Packet {
+                context: Context {
+                    room_id: 0,
+                    connection: 0,
+                    generation: 0,
+                },
+                kind: Message::Reject(crate::identity::Reject::new(
+                    "unsupported_transport",
+                    vec!["upgrade_to_v3".into()],
+                )),
+            }
+        }
+        Err(_) => return Err(invalid()),
+    };
+    match packet.kind {
+        Message::Chunk { .. } if len <= CHUNK * 6 + SMALL => {}
+        Message::Frame { .. } | Message::OosReport { .. } => {}
+        _ if len > SMALL => return Err(invalid()),
+        _ => {}
+    }
+    Ok((packet, len))
+}
+fn receive(
+    mut stream: TcpStream,
+    server: bool,
+    tx: SyncSender<(Incoming, Option<Permit>)>,
+    pulse: Arc<Mutex<Pulse>>,
+    mut before_read: impl FnMut(),
+) -> io::Result<()> {
+    let bytes = Bytes::default();
+    // A queued checkpoint owns the single transfer slot until polled.
+    let checkpoint_slot = Bytes::default();
+    let mut transfer = None;
+    let mut first = true;
+    loop {
+        before_read();
+        let (packet, len) = read(&mut stream, if first { SMALL } else { BUDGET })?;
+        let c = packet.context;
+        let item = match packet.kind {
+            Message::Ping(n) => {
+                pulse.lock().unwrap().pong = Some(n);
+                continue;
+            }
+            Message::Pong(n) => {
+                let mut p = pulse.lock().unwrap();
+                if n > p.received && n <= p.sent {
+                    p.received = n;
+                }
+                continue;
+            }
+            Message::Begin {
+                total,
+                base,
+                through,
+            } if !server && transfer.is_none() && total <= MAX_CHECKPOINT => {
+                let slot = Permit::reserve(&checkpoint_slot, BUDGET)?;
+                transfer = Some((c, base, through, total, 0, String::new(), slot));
+                continue;
+            }
+            Message::Chunk { index, data } if !server => {
+                let (ctx, _, _, total, next, buf, _) = transfer.as_mut().ok_or_else(invalid)?;
+                if *ctx != c
+                    || data.is_empty()
+                    || data.len() > CHUNK
+                    || index != *next
+                    || buf.len() + data.len() > *total
+                {
+                    return Err(invalid());
+                }
+                buf.push_str(&data);
+                *next += 1;
+                continue;
+            }
+            Message::End if !server => {
+                let (ctx, b, t, total, _, buf, slot) = transfer.take().ok_or_else(invalid)?;
+                if c != ctx || buf.len() != total {
+                    return Err(invalid());
+                }
+                (Incoming::Checkpoint(c, b, t, buf), Some(slot))
+            }
+            _ if transfer.is_some() => return Err(invalid()),
+            _ => (
+                Incoming::Packet(Box::new(packet)),
+                Some(Permit::reserve(&bytes, len)?),
+            ),
+        };
+        first = false;
+        tx.try_send(item)
+            .map_err(|_| io::Error::other("inbound_full"))?;
+    }
+}
+fn transmit(
+    mut stream: TcpStream,
+    rx: Receiver<Out>,
+    pulse: Arc<Mutex<Pulse>>,
+    failed: Arc<AtomicBool>,
+) -> io::Result<()> {
+    let mut ping = Instant::now();
+    let mut outstanding = std::collections::VecDeque::new();
+    let mut source: Option<(Context, Arc<str>, usize, usize)> = None;
+    let empty = Context {
+        room_id: 0,
+        generation: 0,
+        connection: 0,
+    };
+    while !failed.load(Relaxed) {
+        let (pong, nonce) = {
+            let mut p = pulse.lock().unwrap();
+            outstanding.retain(|(nonce, _)| *nonce > p.received);
+            if outstanding
+                .front()
+                .is_some_and(|(_, at): &(u64, Instant)| at.elapsed() >= TIMEOUT)
+            {
+                return Err(io::Error::other("heartbeat_timeout"));
+            }
+            let nonce = if ping.elapsed() >= HEARTBEAT {
+                ping = Instant::now();
+                p.sent += 1;
+                outstanding.push_back((p.sent, ping));
+                Some(p.sent)
+            } else {
+                None
+            };
+            (p.pong.take(), nonce)
+        };
+        for kind in [pong.map(Message::Pong), nonce.map(Message::Ping)]
+            .into_iter()
+            .flatten()
+        {
+            write(
+                &mut stream,
+                &encode(&Packet {
+                    context: empty,
+                    kind,
+                })?,
+            )?
+        }
+        if let Some((context, data, start, index)) = source.take() {
+            let kind = if start == data.len() {
+                pulse.lock().unwrap().source = false;
+                Message::End
+            } else {
+                let end = data.floor_char_boundary((start + CHUNK).min(data.len()));
+                let chunk = data[start..end].to_owned();
+                source = Some((context, data, end, index + 1));
+                Message::Chunk { index, data: chunk }
+            };
+            write(&mut stream, &encode(&Packet { context, kind })?)?;
+            continue;
+        }
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(Out::Data(bytes, _permit)) => write(&mut stream, &bytes)?,
+            Ok(Out::Source(context, data, base, through)) => {
+                let kind = Message::Begin {
+                    total: data.len(),
+                    base,
+                    through,
+                };
+                write(&mut stream, &encode(&Packet { context, kind })?)?;
+                source = Some((context, data, 0, 0));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            _ => break,
+        }
+    }
+    Ok(())
+}
+impl Link {
+    /// The listener may be nonblocking on Windows. A connected stream always
+    /// uses blocking reads with a deadline, including a partially read header.
+    pub fn new(stream: TcpStream, server: bool) -> io::Result<Self> {
+        Self::with_reader(stream, server, || {})
+    }
+    pub fn with_reader(
+        stream: TcpStream,
+        server: bool,
+        before_read: impl FnMut() + Send + 'static,
+    ) -> io::Result<Self> {
+        stream.set_nonblocking(false)?;
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        let (incoming, rx) = mpsc::sync_channel(128);
+        let (tx, outgoing) = mpsc::sync_channel(64);
+        let pulse = Arc::new(Mutex::new(Pulse::default()));
+        let failed = Arc::new(AtomicBool::new(false));
+        let (reader, p, f) = (stream.try_clone()?, pulse.clone(), failed.clone());
+        thread::spawn(move || {
+            let _ = receive(reader, server, incoming, p, before_read);
+            f.store(true, Relaxed);
+        });
+        let (writer, p, f) = (stream.try_clone()?, pulse.clone(), failed.clone());
+        let writer = thread::spawn(move || {
+            let _ = transmit(writer, outgoing, p, f.clone());
+            f.store(true, Relaxed);
+        });
+        Ok(Self {
+            stream,
+            rx,
+            tx,
+            bytes: Bytes::default(),
+            pulse,
+            failed,
+            writer: Some(writer),
+        })
+    }
+    pub fn poll(&self) -> io::Result<Option<Incoming>> {
+        match self.rx.try_recv() {
+            Ok((v, _)) => Ok(Some(v)),
+            Err(TryRecvError::Empty) if !self.failed.load(Relaxed) => Ok(None),
+            _ => Err(io::Error::other("lost")),
+        }
+    }
+    fn enqueue(&self, out: Out) -> io::Result<()> {
+        self.tx.try_send(out).map_err(|error| {
+            self.failed.store(true, Relaxed);
+            io::Error::other(match error {
+                mpsc::TrySendError::Full(_) => "outbound_full",
+                mpsc::TrySendError::Disconnected(_) => "lost",
+            })
+        })
+    }
+    pub fn send(&self, context: Context, kind: Message) -> io::Result<()> {
+        let data = encode(&Packet { context, kind })?;
+        let permit = Permit::reserve(&self.bytes, data.len())
+            .inspect_err(|_| self.failed.store(true, Relaxed))?;
+        self.enqueue(Out::Data(data, permit))
+    }
+    pub fn checkpoint(
+        &self,
+        context: Context,
+        data: Arc<str>,
+        base: u64,
+        through: u64,
+    ) -> io::Result<()> {
+        let mut p = self.pulse.lock().unwrap();
+        if p.source || data.len() > MAX_CHECKPOINT {
+            return Err(io::Error::other("checkpoint_limit"));
+        }
+        p.source = true;
+        self.enqueue(Out::Source(context, data, base, through))
+    }
+    pub fn finish(mut self) {
+        let _ = self.tx.send(Out::Close);
+        let _ = self.writer.take().unwrap().join();
+    }
+}
+impl Drop for Link {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 }

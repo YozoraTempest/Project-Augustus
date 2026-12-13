@@ -9,25 +9,17 @@ use std::{
     process::ExitCode,
 };
 
-use augustus_core::{
-    Command, Simulation, World,
-    lockstep::{Control, Seat, SeatRoster},
-};
+use augustus_core::{Command, Simulation, World, lockstep::Control};
 use augustus_eu4::world::OpeningWorld;
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, de::DeserializeOwned};
 
-use augustus_net::{
-    Result,
-    transport::{Game, Verification},
-};
+use augustus_net::{Result, transport::Verification};
+mod live;
 mod plan;
 
-const HOST_PEER: u32 = 1;
-const REMOTE_PEER: u32 = 2;
-
 #[derive(Parser)]
-#[command(version, about = "在可信局域网上运行无窗口的两端锁步会话")]
+#[command(version, about = "在可信局域网上运行无窗口的多人锁步会话")]
 struct Cli {
     #[command(subcommand)]
     command: Mode,
@@ -39,6 +31,8 @@ enum Mode {
     Host {
         #[command(flatten)]
         opening: Opening,
+        #[command(flatten)]
+        options: Options,
         #[arg(long, default_value = "127.0.0.1:47845")]
         listen: SocketAddr,
         /// JSON 帧数组；每项可写 advance、controls 与 commands
@@ -52,11 +46,19 @@ enum Mode {
         /// 除月初和终局外，也逐帧核对权威状态
         #[arg(long)]
         verify_every_frame: bool,
+        #[arg(long, value_delimiter = ',')]
+        seats: Vec<String>,
+        #[arg(long, default_value_t = 0)]
+        observers: usize,
+        #[arg(long)]
+        days: Option<std::num::NonZeroU32>,
     },
     /// 提交席位命令，独立执行收到的封帧并对账
     Join {
         #[command(flatten)]
         opening: Opening,
+        #[command(flatten)]
+        options: Options,
         #[arg(long, default_value = "127.0.0.1:47845")]
         address: SocketAddr,
         /// 使用旁观视角，不绑定远端席位
@@ -102,13 +104,10 @@ struct PlannedFrame {
 struct Scenario {
     world: World,
     simulation: Simulation,
-    host_country: String,
-    guest_country: String,
-    ai: bool,
 }
 
 impl Opening {
-    fn load(self) -> Result<Scenario> {
+    fn load(&self) -> Result<Scenario> {
         let stack = self.content.build_stack(&self.game_dir)?;
         let (opening, _) = OpeningWorld::load_requested_with_scripts(
             &stack,
@@ -121,38 +120,7 @@ impl Opening {
         Ok(Scenario {
             world: opening.state().clone(),
             simulation: Simulation::new(opening.start_date()),
-            host_country: self.host_country,
-            guest_country: self.guest_country,
-            ai: !self.no_ai,
         })
-    }
-}
-
-impl Scenario {
-    fn game(&self, spectator: bool) -> Result<Game> {
-        let seats = SeatRoster::from([
-            (
-                1,
-                Seat {
-                    country: self.host_country.clone(),
-                    peer: Some(HOST_PEER),
-                },
-            ),
-            (
-                2,
-                Seat {
-                    country: self.guest_country.clone(),
-                    peer: (!spectator).then_some(REMOTE_PEER),
-                },
-            ),
-        ]);
-        Game::new(
-            self.world.clone(),
-            self.simulation.clone(),
-            1,
-            seats,
-            self.ai,
-        )
     }
 }
 
@@ -183,6 +151,51 @@ fn default_plan() -> Vec<PlannedFrame> {
     ]
 }
 
+pub fn main() -> ExitCode {
+    match run(Cli::parse().command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+#[derive(Args)]
+struct Options {
+    #[arg(long)]
+    realtime: bool,
+    #[arg(long)]
+    nick: Option<String>,
+    /// Trusted LAN only. TCP is unencrypted. Use a unique room password.
+    #[arg(long)]
+    password: Option<String>,
+    #[arg(long)]
+    country: Option<String>,
+    #[arg(long, default_value_t = 1)]
+    resume_delay: u64,
+    #[cfg(debug_assertions)]
+    #[arg(long,value_parser=pair)]
+    stall_apply: Option<(u64, u64)>,
+    #[cfg(debug_assertions)]
+    #[arg(long,value_parser=pair)]
+    stall_io: Option<(u64, u64)>,
+    #[cfg(debug_assertions)]
+    #[arg(long,value_parser=pair)]
+    recover_from: Option<(u64, u64)>,
+    #[cfg(debug_assertions)]
+    #[arg(long,value_parser=injection)]
+    inject_proof: Option<(u64, String)>,
+}
+#[cfg(debug_assertions)]
+fn injection(s: &str) -> std::result::Result<(u64, String), String> {
+    let (a, b) = s.split_once(':').ok_or("expected frame:domain")?;
+    Ok((a.parse().map_err(|_| "invalid number")?, b.into()))
+}
+#[cfg(debug_assertions)]
+fn pair(s: &str) -> std::result::Result<(u64, u64), String> {
+    let (a, b) = injection(s)?;
+    Ok((a, b.parse().map_err(|_| "invalid number")?))
+}
 fn run(command: Mode) -> Result<()> {
     match command {
         Mode::Host {
@@ -192,18 +205,34 @@ fn run(command: Mode) -> Result<()> {
             offline_frames,
             checkpoint_every,
             verify_every_frame,
+            seats,
+            observers,
+            days,
+            options,
         } => {
-            let plan = script.as_deref().map(read_json).transpose()?;
-            plan::host(
-                opening.load()?,
+            if options.realtime && (script.is_some() || offline_frames != 0) {
+                return Err("plan_options_in_realtime".into());
+            }
+            let frames = script
+                .as_deref()
+                .map(read_json)
+                .transpose()?
+                .unwrap_or_else(default_plan);
+            plan::HostConfig {
+                opening,
                 listen,
-                plan.unwrap_or_else(default_plan).into_iter(),
+                options,
                 offline_frames,
-                Verification {
+                seats,
+                observers,
+                days: days.map(|n| n.get()),
+                verification: Verification {
                     checkpoint_every,
                     verify_every_frame,
                 },
-            )
+                frames,
+            }
+            .run()
         }
         Mode::Join {
             opening,
@@ -211,32 +240,27 @@ fn run(command: Mode) -> Result<()> {
             spectator,
             script,
             disconnect_after,
+            options,
         } => {
+            if options.realtime && script.is_some() {
+                return Err("script_in_realtime".into());
+            }
             let commands: BTreeMap<u64, Vec<Command>> = script
                 .as_deref()
                 .map(read_json)
                 .transpose()?
                 .unwrap_or_default();
             if commands.contains_key(&0) {
-                return Err("生效帧从 1 开始".into());
+                return Err("first_turn_is_one".into());
             }
-            plan::join(
-                opening.load()?.game(spectator)?,
+            live::join(
+                opening,
                 address,
                 spectator,
                 commands,
                 disconnect_after,
+                options,
             )
-        }
-    }
-}
-
-pub fn main() -> ExitCode {
-    match run(Cli::parse().command) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
         }
     }
 }
