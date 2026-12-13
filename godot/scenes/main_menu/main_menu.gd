@@ -182,7 +182,7 @@ func _show_menu_map() -> void:
 	_map_view.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_map_view)
 	move_child(_map_view, 0)
-	_map_view.surface_terrain = true
+	_map_view.set_surface_terrain(true)
 	_map_view.present_for_country_pick()
 	_map_view.show_map(GameSession.session, GameSession.renderer)
 	_map_view.frame_frontend_camera.call_deferred(EUROPE, START_SPAN)

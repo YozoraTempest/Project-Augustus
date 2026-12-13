@@ -102,7 +102,7 @@ func _set_stage(key: String) -> void:
 		return
 	_stage_key = key
 	if _stage != null:
-		_stage.text = GameSession.assets.localise_eu4(key)
+		_stage.text = _assets.localise_eu4(key)
 	var now := Time.get_ticks_msec()
 	if now - _tip_time >= 5000:
 		_tip_time = now
