@@ -20,6 +20,7 @@ pub enum ScopeRef {
     Controller,
     Capital,
     SeaZone,
+    HomeTradeNode,
     Overlord,
     EventTarget(String),
     GlobalEventTarget(String),
@@ -63,6 +64,14 @@ pub enum VariableOp {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
+    ArmySizePercentage,
+    NavySizePercentage,
+    NumOfGenerals,
+    LibertyDesire,
+    MonthlyAdm,
+    MonthlyDip,
+    MonthlyMil,
+    TradeShare(ScopeRef),
     Year,
     CurrentInstitution,
     InstitutionProgress(String),
@@ -115,8 +124,34 @@ pub enum TriggerExpr {
     And(Vec<Self>),
     Or(Vec<Self>),
     Not(Box<Self>),
-    TriggerIf { limit: Box<Self>, body: Box<Self> },
+    TriggerIf {
+        limit: Box<Self>,
+        body: Box<Self>,
+    },
     Scope(ScopeRef, Box<Self>),
+    GeoScope {
+        kind: GeoKind,
+        name: String,
+        all: bool,
+        body: Box<Self>,
+    },
+    CountOwned {
+        value: usize,
+        include_subjects: bool,
+        body: Box<Self>,
+    },
+    CalcTrueIf {
+        amount: usize,
+        terms: Vec<Self>,
+    },
+    MissionCompleted(String),
+    HasMission(String),
+    FullIdeaGroup(String),
+    HasDiscovered(ScopeRef),
+    StrongestTradePower(ScopeRef),
+    IsPermanentClaim(ScopeRef),
+    CountryOrSubjectHolds(ScopeRef),
+    OwnsOrSubject(ScopeRef),
     AnyOwnedProvince(Box<Self>),
     AllOwnedProvince(Box<Self>),
     AnyCountry(Box<Self>),
@@ -250,6 +285,17 @@ pub enum EffectStmt {
         body: Vec<Self>,
     },
     RandomList(Vec<(WeightSpec, Vec<Self>)>),
+    GeoEffect {
+        kind: GeoKind,
+        name: String,
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
+    EveryProvince {
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
+    AddStabilityOrAdmPower(i32),
     EveryOwnedProvince {
         limit: TriggerExpr,
         body: Vec<Self>,
@@ -419,4 +465,12 @@ pub struct ScriptCatalog {
     pub decisions: BTreeMap<String, DecisionDef>,
     pub events: BTreeMap<String, EventDef>,
     pub custom_guis: BTreeMap<String, CustomGuiDef>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum GeoKind {
+    Area,
+    Region,
+    Superregion,
+    Continent,
 }

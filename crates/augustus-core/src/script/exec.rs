@@ -86,6 +86,7 @@ impl Runner<'_> {
         Evaluator {
             world: self.world,
             income: Some(&self.income),
+            discovery: None,
             trade_rank: None,
             date: self.date,
             humans: self.humans,
@@ -285,7 +286,9 @@ impl Runner<'_> {
                     self.world.script_state.global_event_targets.remove(name);
                     self.world.change_log.mark(D::SCRIPT);
                 }
-                EveryOwnedProvince { limit, body }
+                EveryProvince { limit, body }
+                | GeoEffect { limit, body, .. }
+                | EveryOwnedProvince { limit, body }
                 | RandomOwnedProvince { limit, body }
                 | EveryCountry { limit, body }
                 | RandomCountry { limit, body }
@@ -294,6 +297,15 @@ impl Runner<'_> {
                 | EverySubjectCountry { limit, body } => {
                     let w = &*self.world;
                     let candidates: Vec<_> = match stmt {
+                        EveryProvince { .. } => {
+                            w.active_land().map(ScopeTarget::Province).collect()
+                        }
+                        GeoEffect { kind, name, .. } => w
+                            .region_provinces(*kind, name)
+                            .iter()
+                            .copied()
+                            .map(ScopeTarget::Province)
+                            .collect(),
                         EveryCountry { .. } | RandomCountry { .. } => active_countries(w).collect(),
                         EveryNeighborProvince { .. } => {
                             let Some(id) = c.current.province() else {
@@ -717,6 +729,26 @@ impl World {
             income: IncomeCache::default(),
         };
         match command {
+            Command::CompleteMission {
+                country,
+                mission_id,
+            } => {
+                let missions = self.mission_catalog.clone();
+                if !r.eval().mission_available(&country, &mission_id) {
+                    return Err(ScriptError::Unavailable);
+                }
+                let def = &missions.missions[&mission_id];
+                r.world
+                    .missions
+                    .completed
+                    .entry(country.clone())
+                    .or_default()
+                    .insert(mission_id);
+                r.run(&mut ScopeContext::country(&country), &def.effect, 0)?;
+                r.world
+                    .change_log
+                    .country(D::MISSIONS | D::SCRIPT, &country);
+            }
             Command::EnactDecision {
                 country,
                 decision_id,

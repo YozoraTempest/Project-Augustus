@@ -64,6 +64,9 @@ pub enum PeaceAiAction {
         idea: String,
         quoted_cost: u32,
     },
+    CompleteMission {
+        mission_id: String,
+    },
     EmbraceInstitution {
         institution: String,
     },
@@ -120,6 +123,15 @@ impl PeaceAiDecision {
     }
 
     fn order(&mut self, world: &mut World, action: PeaceAiAction, sink: Option<&mut EventSink>) {
+        self.order_with_seats(world, action, sink, None);
+    }
+    fn order_with_seats(
+        &mut self,
+        world: &mut World,
+        action: PeaceAiAction,
+        sink: Option<&mut EventSink>,
+        humans: Option<&[&str]>,
+    ) {
         let country = self.country.clone();
         if let PeaceAiAction::DeclareWarWithAllies { defender, allies } = &action {
             if let Some(action) =
@@ -163,6 +175,10 @@ impl PeaceAiDecision {
                 group: group.clone(),
                 idea: idea.clone(),
                 quoted_cost: *quoted_cost,
+            },
+            PeaceAiAction::CompleteMission { mission_id } => Command::CompleteMission {
+                country,
+                mission_id: mission_id.clone(),
             },
             PeaceAiAction::EmbraceInstitution { institution } => Command::EmbraceInstitution {
                 country,
@@ -237,7 +253,10 @@ impl PeaceAiDecision {
                 target: target.clone(),
             },
         };
-        if world.execute_with_events(command, self.date, sink).is_ok() {
+        if world
+            .execute_with_seats(command, self.date, sink, humans)
+            .is_ok()
+        {
             self.actions.push(action);
         }
     }
@@ -309,6 +328,24 @@ impl World {
                     .map(|order| order.country.clone()),
             )
             .collect();
+        // Plan against one monthly state so all countries share the trade ranking.
+        // The command re-evaluates its own node after earlier rewards have landed.
+        let mut rewards: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        if date.day() == 1 && !self.mission_catalog.series.is_empty() {
+            let rank = std::cell::OnceCell::new();
+            let mut eval = crate::script::Evaluator::new(self, date, Some(humans));
+            eval.trade_rank = Some(&rank);
+            for tag in budgets.keys().filter(|t| !humans.contains(&t.as_str())) {
+                for n in eval.mission_tree(tag) {
+                    if n.ai && n.status == crate::MissionStatus::Available {
+                        rewards
+                            .entry(tag.clone())
+                            .or_default()
+                            .push(n.mission_id.to_owned());
+                    }
+                }
+            }
+        }
         let uprisings = self.rebel_threats();
         let mut decisions = Vec::new();
         for (tag, mut budget) in budgets {
@@ -320,6 +357,14 @@ impl World {
             let target = limit.saturating_mul(3).div_ceil(5);
             let count = regiments.get(&tag).copied().unwrap_or(0);
             let mut decision = PeaceAiDecision::new(tag.clone(), date);
+            for mission_id in rewards.remove(&tag).unwrap_or_default() {
+                decision.order_with_seats(
+                    self,
+                    PeaceAiAction::CompleteMission { mission_id },
+                    sink.as_deref_mut(),
+                    Some(humans),
+                );
+            }
             if date.day() == 1
                 && date.month() == assessment_month
                 && let Some((node, assignment)) = self.best_merchant_order(&tag)
@@ -435,6 +480,7 @@ impl World {
                             | PeaceAiAction::StartConversion { .. }
                             | PeaceAiAction::StartCultureConversion { .. }
                             | PeaceAiAction::SetMerchant { .. }
+                            | PeaceAiAction::CompleteMission { .. }
                             | PeaceAiAction::EmbraceInstitution { .. }
                             | PeaceAiAction::AdvanceTechnology { .. }
                             | PeaceAiAction::SelectIdeaGroup { .. }

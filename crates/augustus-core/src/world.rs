@@ -19,6 +19,7 @@ mod leaders;
 mod loans;
 mod manpower;
 mod military;
+mod missions;
 mod unit_selection;
 pub use unit_selection::UnitSelectionError;
 mod culture;
@@ -141,6 +142,8 @@ pub struct World {
     conversions: Shared<BTreeSet<u32>>,
     economy_rules: EconomyRules,
     trade_graph: Shared<crate::TradeGraph>,
+    pub(crate) mission_catalog: std::sync::Arc<crate::MissionCatalog>,
+    pub(crate) missions: crate::MissionState,
     pub(crate) institutions: crate::InstitutionState,
     institution_rules: Shared<crate::InstitutionRules>,
     idea_rules: Shared<IdeaRules>,
@@ -157,6 +160,7 @@ pub struct World {
     ai_trace_enabled: bool,
     river_edges: Shared<BTreeSet<(u32, u32)>>,
     land_routes: Shared<BTreeMap<u32, BTreeMap<u32, u32>>>,
+    script_regions: Shared<BTreeMap<String, (crate::script::GeoKind, Vec<u32>)>>,
     pub(crate) script_geography: Shared<BTreeMap<u32, crate::script::ProvinceGeography>>,
     province_regions: Shared<BTreeMap<u32, u32>>,
     /// 奇观所在省份的国家 `garrison_size`，千分比。上限由它和当前所有者现算，不写入存档。
@@ -400,6 +404,8 @@ impl World {
             culture_conversions: culture_conversions.into(),
             economy_rules: EconomyRules::default(),
             trade_graph: Default::default(),
+            missions: Default::default(),
+            mission_catalog: Default::default(),
             institutions: Default::default(),
             institution_rules: Default::default(),
             idea_rules: Shared::default(),
@@ -414,6 +420,7 @@ impl World {
             ai_trace_enabled: false,
             river_edges: Shared::default(),
             land_routes: land_routes.into(),
+            script_regions: Shared::default(),
             script_geography: Shared::default(),
             province_regions: Shared::default(),
             monument_garrison_permille: monument_garrison_permille.into(),
@@ -432,6 +439,24 @@ impl World {
         mut self,
         table: BTreeMap<u32, crate::script::ProvinceGeography>,
     ) -> Self {
+        use crate::script::GeoKind::*;
+        let mut regions = BTreeMap::new();
+        for (&id, g) in &table {
+            for (kind, name) in [
+                (Area, &g.area),
+                (Region, &g.region),
+                (Superregion, &g.superregion),
+                (Continent, &g.continent),
+            ] {
+                if let Some(name) = name {
+                    let (_, ids) = regions.entry(name.clone()).or_insert((kind, Vec::new()));
+                    if self.is_active_land(id) {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        self.script_regions = regions.into();
         self.script_geography = table.into();
         self
     }

@@ -11,6 +11,25 @@ use std::{
 };
 
 impl World {
+    pub fn script_region_names(&self) -> BTreeMap<String, GeoKind> {
+        self.script_regions
+            .iter()
+            .map(|(name, (kind, _))| (name.clone(), *kind))
+            .collect()
+    }
+    pub(crate) fn region_provinces(&self, kind: GeoKind, name: &str) -> &[u32] {
+        self.script_regions
+            .get(name)
+            .filter(|(k, _)| *k == kind)
+            .map_or(&[], |(_, ids)| ids.as_slice())
+    }
+    pub(crate) fn active_land(&self) -> impl Iterator<Item = u32> + '_ {
+        self.active_provinces
+            .iter()
+            .copied()
+            .filter(|&p| self.is_active_land(p))
+    }
+
     pub fn with_script_catalog(mut self, catalog: impl Into<Arc<ScriptCatalog>>) -> Self {
         self.script_catalog = catalog.into();
         self.script_index = Arc::new(ScriptIndex::new(&self.script_catalog));
@@ -250,8 +269,14 @@ impl World {
                 if matches!(e, AddCore(_) | RemoveCore(_)) {
                     self.set_province_core(p, t, matches!(e, AddCore(_)))
                 } else {
-                    // Claims in the diplomacy model have no expiration.
-                    self.diplomacy.claims.entry(t.into()).or_default().insert(p);
+                    if matches!(e, AddPermanentClaim(_)) {
+                        self.diplomacy
+                            .permanent_claims
+                            .entry(t.into())
+                            .or_default()
+                            .insert(p);
+                    }
+                    self.diplomacy.add_claim(t, p);
                 }
                 self.change_log
                     .province(D::SCRIPT | D::DIPLOMACY, p, Some(t))
@@ -392,7 +417,14 @@ impl World {
                 *field = field.saturating_add_signed(*n).min(pool.cap);
                 D::MONARCH_PWR
             }
-            AddStability(n) => {
+            AddStabilityOrAdmPower(n) if a.stability == 3 => {
+                pool.adm = pool
+                    .adm
+                    .saturating_add_signed(n.saturating_mul(50))
+                    .min(pool.cap);
+                D::MONARCH_PWR
+            }
+            AddStabilityOrAdmPower(n) | AddStability(n) => {
                 a.stability = n.saturating_add(a.stability.into()).clamp(-3, 3) as i8;
                 D::MODIFIERS | D::TREASURY
             }
