@@ -1,6 +1,6 @@
 # Project Augustus 分阶段路线图（Roadmap M0–M5）
 
-> **文档状态**：正式基线（同步至 `main` · M0–M4-B 已全量合入）
+> **文档状态**：正式基线（同步至 `main` · M0–M4-D 已全量合入）
 > **配合规范**：架构约束与门禁见 [ARCHITECTURE.md](./ARCHITECTURE.md)；已实现玩法口径见 [GAMEPLAY_RULES.md](./GAMEPLAY_RULES.md)。
 
 ---
@@ -15,13 +15,15 @@ flowchart LR
     M3["M3 引擎抽离与 Mod 生态 (已合入 · PR #73–#88)\nA.augustus-engine/VFS · B..mod/defines\nC.脚本/scripted_gui · D.多书签/Mapfont/局部脏刷新"]
     M4A["M4-A 脚本破壁与原语沉淀 (已合入 · PR #90–#94)\n引擎 A 级原语 · 五速脚本优化\n57 键修正 · 宏/作用域/定点变量 · 威望正统 v6"]
     M4B["M4-B 纵深四闭环 (已合入 · PR #96–#105)\n叛军/分离主义 · 思潮与地图模式\n任务树 · 殖民闭环与红线清债"]
-    M4C["M4-C Godot 联机大厅 (可并行)\nN 人锁步 · 重连与 OOS 定位"]
-    M4D["M4-D 高频 QoL 与清债 (可并行)\nMacrobuilder · Ledger\nGUI 红线清债 · 视听"]
-    M5["M5 远期扩展\n阶级/时代/HRE/教廷/灾难"]
+    M4C["M4-C Godot 联机大厅 (已合入 · PR #108/#112/#116–#118)\nN 人锁步 · 重连与 14 域 OOS 定位"]
+    M4D["M4-D 高频 QoL 与清债 (已合入 · PR #109–#111/#113/#114)\nMacrobuilder · Ledger\nGUI 红线清债 · 3D 舰船/音乐"]
+    M5["M5 远期扩展\n阶级/时代/HRE/教廷/灾难\n殖民领 · 中继/NAT 穿透"]
 
     M0 --> M1 --> M2 --> M3 --> M4A --> M4B --> M5
     M3 -.-> M4C
     M4A -.-> M4D
+    M4C --> M5
+    M4D --> M5
 ```
 
 ---
@@ -43,7 +45,7 @@ flowchart LR
 | **M2-A 多边外交与战争** | 方向性好感、外交官与冷却、盟约、通行权、属国、CB、多方战争与领导权、独立媾和、AE 与包围网；外交页、宣战/盟友预览、战争总览与指定战争和谈 UI；和平外交 AI 与战时 AI | 不将已挂载控件等同于覆盖原版全部外交条款与特殊事件 |
 | **M2-B 立体陆战与海陆联动** | 将领招募与委任、地形与渡河惩罚、炮兵后排作战与围城加成、6 条规则要塞 ZOC、4 类舰船造舰与水手池、海战与海峡封锁、运兵与登陆、海陆联动远征 AI；相关 Godot 面板与地图兵牌/海峡线 | 不覆盖原版全部海陆国策、随机脱离、海军学说、战利船、沿海经济封锁或自动运输 |
 | **M2-C 科技、理念、宗教文化与贸易** | 三系科技升级与解锁、陆军型号选择与战斗中延迟换装、理念组与国家理念（M4-A 扩至 57 键，M4-B 扩至 71 键统一解析）、宗教统一度与传教、文化税收三档与转文化、贸易节点拓扑/收税/引导与商人 AI；`SaveCodec` 演进至 v7（含 `v1..v7` 迁移） | 思潮惩罚（`expects_institution`）已于 M4-B 接入，科技暂不计邻国折扣；理念不含政策/弃组/动态触发；传教费用为线性近似；文化未接文化联盟/晋升；贸易不含轻舰/贸易公司/迁港/旅程时间；威望与正统度闭环已于 M4-A 交付 |
-| **模拟框架与无头验证** | 编译期日结计划（M2 30 节点，M3 32 节点，M4-B 36 节点）、常驻 Rayon 池（M4-A 迁入 `augustus-engine::compute`）、核心锁步（现 `PROTOCOL_VERSION=7` / `RULES_VERSION=6` / `RANDOM_VERSION=1`）、`augustus-cli`（`headless-sim` / `augustus-lockstep` TCP 双端 / `scripts-audit` / `mcp` 13 工具） | 锁步 CLI 用于确定性验证，Godot 联机大厅规划于 M4-C |
+| **模拟框架与无头验证** | 编译期日结计划（M2 30 节点，M3 32 节点，M4-B 36 节点）、常驻 Rayon 池（M4-A 迁入 `augustus-engine::compute`）、核心锁步（现 `PROTOCOL_VERSION=7` / `RULES_VERSION=6` / `RANDOM_VERSION=1` / `TCP_PROTOCOL_VERSION=3`）、`augustus-cli`（`headless-sim` / `augustus-lockstep` N 人 TCP 锁步 / `scripts-audit` / `mcp` 13 工具） | `augustus-lockstep` 与 Godot 多人联机大厅已于 M4-C 实现双向互通 |
 | **UI 单轨与 FX/L10n 收口（#70/#71）** | 收口至 `poll_simulation()`/`world_committed` + `UiRefreshController` + 有界读模型 + `UiTooltipManager`（淘汰早期双轨订阅与旧桥接层）；会话共享 `ContentView`/`Arc<ContentStack>` 落实 `replace_paths`；13 个动态 `.gdshader` 发射器集中于 `augustus-godot/src/fx/` 并由 `fx_shader.gd` 统一编译（另有 29 个静态手写 `.gdshader`/`.gdshaderinc`）；玩家文案唯一英文/原版回退口径 | 已接与未接原版 `.gui` 清单见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md) |
 
 > **测试与验证注记**：PR #65 清理早期独立回归测试集后，`augustus-engine` 现保留 10 个核心单元测试（`save.rs` / `time.rs` / `vfs/tests.rs`）以验证引擎独立性，其余 crate 无单元测试；`augustus-cli headless-sim` 仍用于离线 20/30 年逐字节确定性核验，GUI 布局改动以「修改测试声明检查控件与点击区域跟随」结合同场景回归矩阵验收。
@@ -119,8 +121,36 @@ flowchart LR
 
 ---
 
-## 5. 下一阶段（M4-C / M4-D 与 M5）
+## 5. M4-C：Godot 多人联机大厅与 N 人直连锁步（已合入 · PR #108 / #112 / #116 / #117 / #118）
 
-- **M4-C · Godot 多人联机大厅**：抽离共享多端 TCP 传输协议（`1..N` 席位 + 观察者 + `Checkpoint` 断线重连），升级 `Local / NetHost / NetClient` 三态驱动并激活 `frontend.gui` 多人房间与 OOS 域定位提示。
-- **M4-D · 高频 QoL、剩余红线清债与视听补强（可并行）**：接入 `macrobuildinterface.gui` 与 `ledger.gui` 高频页，清偿除 `eu4_colonial_window.gd` 外的剩余存量 GUI 红线擦边项，并补强音频选曲与地图视听细节。
-- **M5 · 远期扩展**：殖民领（Colonial Nations）、阶级（Estates）、时代（Ages）、HRE、教廷与灾难（Disasters）等机制留待 M5 分期推进。
+1. **共享传输层与 N 人房间协议（PR #108 / #112）**：
+   - 抽离纯 `std::net`（零 `tokio`）共享锁步传输 crate [`crates/augustus-net`](../crates/augustus-net/Cargo.toml)，统一 `augustus-lockstep` 与 Godot 客户端的 TCP v3（`TCP_PROTOCOL_VERSION = 3`）线缆协议。
+   - 支持 `1..N` 人类席位（上限 32）+ 旁观者实时封帧、32 字节重连令牌与原席重连、32 帧背压、2s/10s 心跳、256 KiB 分块检查点恢复（`Checkpoint::restore` 保留探索视野）与 14 域 `StateFingerprint::diff_domains` 失步定位。
+2. **三态模拟驱动与联机权限隔离（PR #116）**：
+   - `augustus-godot` 落地 `RuntimeDriver::{Local, NetHost, NetClient}` 三态模拟运行时与异步联机回执，保持 `poll_simulation()` / `world_committed` 单轨刷新。
+   - 落实联机权限隔离：任何人类席位可暂停，仅房主可恢复推进与调速；联机模式下 ESC 菜单不冻结 `tree.paused`；联机局严格禁用 Debug IPC 与 `yesman`；联机模式下事件与消息弹窗仅在本地弹出、不触发全房全局暂停（单人局才自动暂停）。
+3. **原版联机大厅与局内管理（PR #117 / #118）**：
+   - 接入 `frontend.gui` / `matchmaking.gui` 直连开房与加入、[`country_select.gd`](../godot/scenes/country_select/country_select.gd)（415 行 ≤ 450）+ [`lobby_multiplayer.gd`](../godot/scenes/country_select/lobby_multiplayer.gd) 多人选国大厅与 `Source::CleanSaveV7` 干净 v7 存档开房。
+   - 接入 `chat.gui`（[`multiplayer_chat.gd`](../godot/scenes/game/binders/multiplayer_chat.gd)）局内聊天、`menubar.gui` + `ingamelobby.gui`（[`multiplayer_players.gd`](../godot/scenes/game/binders/multiplayer_players.gd)）玩家列表/踢人/原席归还/掉线 AI 接管，以及 `eu3dialog.gui` / `stock_dialog.gd` 14 域 OOS 定位弹窗与重同步。
+   - **关键边界**：首版联机基于直连 TCP v3（未加密，仅限可信局域网，建议使用独立房间密码），中继服务器与 NAT 穿透留待后续阶段。
+
+---
+
+## 6. M4-D：高频 QoL、视听补强与 GUI 红线清债（已合入 · PR #109 / #110 / #111 / #113 / #114）
+
+1. **伴生模板与全场景 GUI 红线清零（PR #109 / #114）**：
+   - `UiRuntime` 新增 `register_templates_from` 伴生模板只读登记，不修改已冻结的模板字典；清偿省窗建造菜单、理念页 VFS、舰队兵牌国旗、选国页与小地图模板字典只读修改及全仓 GDScript 裸 `§` 色码。
+   - `scripts/check_architecture.py` 加固：规则 8 扩展至全 `godot/scenes/**/*.gd` 拦截循环 `.free()`/`.queue_free()`，规则 9 拦截 `godot/scenes/` 裸 `§` 色码字面量。
+2. **3D 舰船模型与动态音乐音效（PR #110 / #111）**：
+   - [`assets/ships.rs`](../crates/augustus-eu4/src/assets/ships.rs) 与 [`ship_assets.rs`](../crates/augustus-godot/src/ship_assets.rs) 接入 `gfx/models/ships/*.asset` 3D 舰船模型与航行/海战动画管线，支持共享异步读取、分帧构建与点击选中。
+   - [`assets/music.rs`](../crates/augustus-eu4/src/assets/music.rs) 解析原版 `songs.txt` 实现战时（`is_at_war`）与殖民（`num_of_colonists`）加权选曲，并补齐高频交互音效。
+3. **原版 Macrobuilder 与 Ledger 总账（PR #113 / #114）**：
+   - Macrobuilder（[`macrobuilder.rs`](../crates/augustus-godot/src/macrobuilder.rs)、[`eu4_macrobuilder.gd`](../godot/scenes/game/binders/eu4_macrobuilder.gd)）：通过 `macrobuildinterface_override.gui` + `macrobuildinterface.gui` 接入 8 个生产/内政页（`land` / `navy` / `core` / `missionary` / `autonomy` / `culture` / `building` / `development`）及外交页（`diplomacy` 4 子类），支持单趟批量报价与地图点击联动。
+   - Ledger（[`ledger.rs`](../crates/augustus-godot/src/ledger.rs)、[`eu4_ledger.gd`](../godot/scenes/game/binders/eu4_ledger.gd)）：接入 `ledger.gui` 五大章节（`Country`/`Military`/`Economy`/`Trade`/`Relations`）7 页总账与 20 行（`WINDOW_ROWS = 20`）虚拟滚动池。
+
+---
+
+## 7. M5 及后续规划边界
+
+- **M5 · 远期扩展**：殖民领（Colonial Nations）、阶级（Estates）、时代（Ages）、HRE、教廷、灾难（Disasters）以及联机中继服务器 / NAT 穿透等留待 M5 分期推进。
+- **架构演进前瞻**：关于后续模拟并行度与联机架构的进一步演进方案，参见独立前瞻文档 [模拟并行与联机架构革新方案](./模拟并行与联机架构革新方案.md)。
