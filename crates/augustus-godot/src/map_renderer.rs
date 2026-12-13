@@ -39,6 +39,8 @@ pub struct AugustusMapRenderer {
     province_border: Option<Gd<ImageTexture>>,
     exploration: Exploration,
     institutions: institution_map::InstitutionMap,
+    macro_overlay: Option<Gd<ImageTexture>>,
+    macro_colors: Vec<[u8; 4]>,
 }
 
 #[godot_api]
@@ -108,6 +110,47 @@ impl AugustusMapRenderer {
         let (world, player) = session.map_context()?;
         self.institutions
             .refresh(world, player, Some(ids.as_slice()))
+    }
+
+    #[func]
+    fn set_macrobuilder_overlay(&mut self, states: PackedInt64Array) -> Option<Gd<ImageTexture>> {
+        use political_map::PALETTE_WIDTH;
+        let session = self.session.as_ref()?.bind();
+        let (world, _) = session.map_context()?;
+        let ids = world.map().defined_province_ids();
+        let len = (*ids.last()? as usize + 1).next_multiple_of(PALETTE_WIDTH);
+        let mut colors = vec![[0; 4]; len];
+        colors[0] = world.province_colors(0)[0];
+        for &id in ids {
+            colors[id as usize] = world.province_colors(id)[0];
+        }
+        for pair in states.as_slice().chunks_exact(2) {
+            let Some(slot) = colors.get_mut(pair[0] as usize) else {
+                continue;
+            };
+            // The renderer input can carry a development price tint above the state byte.
+            let tint = ((pair[1] >> 8) & 255) as u8;
+            *slot = match pair[1] & 255 {
+                1 => [48 + tint / 4, 181 - tint / 3, 88 - tint / 4, 255],
+                2 => [229, 164, 43, 255],
+                3 => [71, 176, 231, 255],
+                4 => [59, 61, 65, 255],
+                _ => continue,
+            };
+        }
+        if colors == self.macro_colors {
+            return self.macro_overlay.clone();
+        }
+        let image = Image::create_from_data(
+            PALETTE_WIDTH as i32,
+            (len / PALETTE_WIDTH) as i32,
+            false,
+            Format::RGBA8,
+            &PackedByteArray::from(colors.as_flattened()),
+        )?;
+        self.macro_overlay = ImageTexture::create_from_image(&image);
+        self.macro_colors = colors;
+        self.macro_overlay.clone()
     }
 
     #[func]

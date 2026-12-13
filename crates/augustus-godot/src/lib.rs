@@ -15,6 +15,7 @@ mod fx;
 mod info;
 mod ink_fit;
 mod institutions;
+mod macrobuilder;
 mod manpower;
 mod map_renderer;
 mod military;

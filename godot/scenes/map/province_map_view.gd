@@ -10,6 +10,7 @@ signal fleet_movement_requested(fleet: int, destination: int)
 signal diplomacy_requested(tag: String)
 signal peace_province_picked(province: int)
 signal player_visibility_changed
+signal macrobuilder_province_clicked(province_id: int, secondary: bool)
 
 enum PeaceTermState { NONE, AVAILABLE, OVER_LIMIT, SELECTED }
 
@@ -57,6 +58,10 @@ var _renderer: AugustusMapRenderer
 var _click_origin := Vector2.INF
 var _click_counter: BaseButton
 var _selection_box: Panel
+var _macrobuilder_active := false
+var _macrobuilder_tips: Dictionary
+var _institution_texture: ImageTexture
+var _macro_texture: ImageTexture
 var _diplomacy_map_active := false
 var _peace_map_active := false
 var _peace_camera := Vector3.ZERO
@@ -524,7 +529,17 @@ func cycle_map_institution() -> void:
 
 func _set_institution_palette(palette: ImageTexture) -> void:
 	surface_mode = MapMode.Surface.INSTITUTIONS if palette != null else MapMode.Surface.POLITICAL
-	_flat_material().set_shader_parameter("institution_palette", palette)
+	_institution_texture = palette
+	_institution_hover = -1
+	_apply_surface()
+
+
+func set_macrobuilder_overlay(states: PackedInt64Array, tips: Dictionary = {}) -> void:
+	if states.is_empty() and not _macrobuilder_active:
+		return
+	_macro_texture = null if states.is_empty() else _renderer.set_macrobuilder_overlay(states)
+	_macrobuilder_active = _macro_texture != null
+	_macrobuilder_tips = tips
 	_institution_hover = -1
 	_apply_surface()
 
@@ -537,6 +552,9 @@ func _update_institution_hover() -> void:
 	if id == _institution_hover:
 		return
 	_institution_hover = id
+	if _macrobuilder_active:
+		GameSession.ui_tooltip_manager.set_text_tooltip(self, _macrobuilder_tips.get(id, ""))
+		return
 	var info := _renderer.institution_hover(id) if _is_selectable_land(id) else {}
 	var text := ""
 	if not info.is_empty():
@@ -548,7 +566,7 @@ func _update_institution_hover() -> void:
 
 
 func _apply_surface() -> void:
-	var enabled := surface_terrain
+	var enabled := surface_terrain and not _macrobuilder_active
 	_names.camera_changed()
 	if GameSession.forest != null:
 		GameSession.forest.set_political(not enabled)
@@ -556,7 +574,8 @@ func _apply_surface() -> void:
 		return
 	var show_terrain := enabled and _terrain_available and not _peace_map_active
 	var material := _flat_material()
-	var institutions := surface_mode == MapMode.Surface.INSTITUTIONS and not _peace_map_active
+	var institutions := (_macrobuilder_active or surface_mode == MapMode.Surface.INSTITUTIONS) and not _peace_map_active
+	material.set_shader_parameter("institution_palette", _macro_texture if _macrobuilder_active else _institution_texture)
 	material.set_shader_parameter("institutions_active", institutions)
 	if not institutions and _institution_hover != 0:
 		GameSession.ui_tooltip_manager.set_text_tooltip(self, "")
@@ -693,6 +712,10 @@ func select_at(pixel: Vector2i, from_map_click := false) -> void:
 		return
 	if _diplomacy_map_active:
 		_pick_diplomacy_owner(province_id)
+		return
+	if _macrobuilder_active:
+		if _macrobuilder_tips.has(province_id):
+			macrobuilder_province_clicked.emit(province_id, false)
 		return
 	if not _is_selectable_land(province_id):
 		clear_selection()
@@ -1219,6 +1242,10 @@ func request_move_at(pixel: Vector2i, append := false) -> void:
 
 
 func _right_click_province(id: int, append := false) -> void:
+	if _macrobuilder_active and not _peace_map_active and not _diplomacy_map_active:
+		if _macrobuilder_tips.has(id):
+			macrobuilder_province_clicked.emit(id, true)
+		return
 	if _draw_armies and not move_selected_to(id, append):
 		_pick_diplomacy_owner(id)
 
@@ -1434,7 +1461,7 @@ func _notification(what: int) -> void:
 
 
 func _process(delta: float) -> void:
-	if surface_mode == MapMode.Surface.INSTITUTIONS and not _peace_map_active:
+	if (_macrobuilder_active or surface_mode == MapMode.Surface.INSTITUTIONS) and not _peace_map_active:
 		_update_institution_hover()
 	if fleet_markers != null:
 		fleet_markers.update_positions()
@@ -1577,6 +1604,8 @@ func _finish_map_click(point: Vector2) -> void:
 		select_armies(armies)
 		if not selected_armies.is_empty():
 			GameSession.ui_feedback.play_cue("army_click")
+	elif not dragged and _macrobuilder_active and (hovered == self or over_counter):
+		select_at(texture_pixel_at(point), true)
 	elif not dragged and counter != null:
 		if hovered == counter:
 			counter.pressed.emit()

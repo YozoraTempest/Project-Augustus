@@ -2,6 +2,8 @@
 class_name TopbarBinder
 extends Control
 
+signal macrobuilder_requested
+
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
@@ -25,7 +27,7 @@ const ALIASES := {
 }
 const CAPTIONS := {"merchants": "MERCHANTS", "missionaries": "MISSIONARIES", "treasury": "HINT_DUCATS_TITLE", "monthly_balance": "BALANCE", "manpower": "manpower", "sailors": "sailors",
 	"admin_power": "ADM_POWER", "diplomatic_power": "DIP_POWER", "military_power": "MIL_POWER", "stability": "stability"}
-const BUTTON_CAPTIONS := {"boost_stability": "BOOST", "open_economy": "HEADER_ECONOMY"}
+const BUTTON_CAPTIONS := {"boost_stability": "BOOST", "open_economy": "HEADER_ECONOMY", "open_build_interface_button": "MACRO_ARMY_BUILDER"}
 const ICON_TOOLTIPS := {"icon_manpower": "manpower", "icon_ADM": "adm", "icon_DIP": "dip",
 	"icon_MIL": "mil", "icon_stability": "stability", "icon_prestige": "prestige", "icon_leg": "legitimacy"}
 const AGES := {1400: "age_of_discovery", 1530: "age_of_reformation",
@@ -92,6 +94,8 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 		for slot: String in BUTTON_CAPTIONS:
 			view.set_button_text(slot, GameSession.assets.localise_eu4(BUTTON_CAPTIONS[slot]))
 		view.bind_button("open_economy", _open_economy)
+	view.bind_button("open_build_interface_button", macrobuilder_requested.emit)
+	view.set_tooltip("open_build_interface_button", GameText.label("MACRO_OPEN_INTERFACE_TOOLTIP"))
 	view.bind_button("boost_stability", _boost_stability)
 	_set_tip("treasury", "finance.treasury")
 	_set_tip("treasury_icon", "finance.treasury")
@@ -271,14 +275,14 @@ func _setup_original_art(toggle_court: Callable) -> void:
 	for suffix in ["sailors", "corruption", "merchants", "diplomats", "missionaries"]:
 		if view.has_control("text_" + suffix):
 			view.set_text("text_" + suffix, "")
-	for name in ["open_build_interface_button", "great_power_button",
+	for name in ["great_power_button",
 			"government_reforms_button", "icon_merchant", "icon_settler", "icon_diplomat",
 			"icon_missionary", "current_age_button", "age_icon"]:
 		var button := view.get_control(name) as BaseButton
 		if button != null:
 			button.disabled = true
 			button.focus_mode = Control.FOCUS_NONE
-			button.mouse_filter = Control.MOUSE_FILTER_STOP if name in ["open_build_interface_button", "great_power_button", "government_reforms_button"] else Control.MOUSE_FILTER_IGNORE
+			button.mouse_filter = Control.MOUSE_FILTER_STOP if name in ["great_power_button", "government_reforms_button"] else Control.MOUSE_FILTER_IGNORE
 	var shield := view.get_control("player_shield") as Button
 	if shield != null:
 		shield.disabled = not toggle_court.is_valid()
