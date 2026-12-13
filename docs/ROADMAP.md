@@ -153,7 +153,7 @@ flowchart LR
 
 ## 7. 路线 A：服务端权威 TCP v4 联机与独立专用服（已合入 · PR #120–#127）
 
-1. **多席迷雾防开图与席位增量同步（PR #122）**：
+1. **多席迷雾防开图与席位增量同步（PR #123）**：
    - `augustus-core` 新增 `world/visibility.rs` `MultiSeatFog`（按人类席位与旁观视角隔离视野）与 `world/sync.rs`（席位基线 `AuthoritativeBaseline`、字段级增量 `AuthoritativeDelta` 与影子世界修补），从根源阻断开图信息泄露。
 2. **TCP v4 二进制增量协议、慢客合批与权威房间引擎（PR #125）**：
    - `crates/augustus-net/src/v4/` 落地 `TCP_PROTOCOL_VERSION_V4 = 4`：`FrameTag` 控制帧（JSON `Message`）+ Deflate 二进制帧（`WireDictionary` + 字段掩码）、Per-Client `DeltaCoalescer`（`ClientSyncQueue` 慢客合批不拖全房）、超限/断线 32 字节令牌 Hot Resync（含 `last_event_seq` 事件补发）与 `AuthorityRoom` 统一房间引擎。
@@ -162,8 +162,10 @@ flowchart LR
 4. **瘦客户端切换与独立零 `tokio` 专用服（PR #126 / #127）**：
    - `RuntimeDriver::NetHost` 运行权威房间与房主 FoW 裁剪影子视图（存盘使用完整权威 `World`），`RuntimeDriver::NetClient` 彻底切换为零模拟瘦客户端。
    - 新增独立零 `tokio` / 零 `rmcp` 专用服务端 `apps/augustus-server`（`serve` 支持 `HostKind::Dedicated`、Room Operator、自动开局、定期干净 v7 自动存档；`probe` 提供 V1–V3 / V5 自动化验收），并从 `apps/augustus-cli` 移除旧 `augustus-lockstep` 与 `augustus-net` 依赖。
-5. **实机体验与联机 UI 修复（PR #120 / #121）**：
-   - PR #120 修复 `matchmaking.gui` 缩放与嵌入底框、移除原生灰框 `AcceptDialog`（改大厅聊天栏输出地址 + `StockDialog.open_notice`）、过滤 `169.254.x.x` 链路地址、新增大厅 `LimitedLedger` 开关、旁观者上帝视野与切国，并退役旧 OOS 弹窗。
+5. **实机体验与联机 UI 修复（PR #120 / #121 / #122 / #127）**：
+   - PR #120 修复 `matchmaking.gui` 缩放与嵌入底框及大厅玩家行图标；
+   - PR #122 移除原生灰框 `AcceptDialog`（改大厅聊天栏输出地址 + `StockDialog.open_notice`）并过滤 `169.254.x.x` 链路本地地址；
+   - PR #127 新增联机大厅 `LimitedLedger` 开关与旁观者上帝视野切国，并退役旧 14 域 OOS 弹窗；
    - PR #121 在 `crates/augustus-eu4/src/encoding.rs` 统一 `Utf8OrWindows1252` 解码（兼容原版 Windows-1252 与汉化 Mod UTF-8），并修复 `bitmapfont.color` 默认字体色（事件羊皮纸黑字）。
 
 ---
