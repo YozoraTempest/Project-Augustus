@@ -495,6 +495,27 @@ impl View<'_> {
         t.province_occupiers = select(&r.province_occupiers, |id, _| self.explored(*id));
         t.occupied_since = select(&r.occupied_since, |id, _| self.explored(*id));
         t.besiegers = select(&r.besiegers, |id, _| self.visible(*id));
+        // Only references that survived fog pruning may expose a foreign
+        // faction's identity. Keep the full records already selected for us.
+        for id in t
+            .army_factions
+            .values()
+            .chain(t.province_occupiers.values())
+            .chain(t.besiegers.values())
+        {
+            if let Some(f) = r.factions.get(id) {
+                t.factions.entry(*id).or_insert_with(|| RebelFaction {
+                    owner_country: f.owner_country.clone(),
+                    kind: f.kind.clone(),
+                    target_tag: f.target_tag.clone(),
+                    religion: f.religion.clone(),
+                    culture: f.culture.clone(),
+                    leader: f.leader.clone(),
+                    friend: f.friend.clone(),
+                    ..RebelFaction::default()
+                });
+            }
+        }
         t.separatism_milli = select(&r.separatism_milli, |id, _| {
             w.provinces
                 .get(id)
