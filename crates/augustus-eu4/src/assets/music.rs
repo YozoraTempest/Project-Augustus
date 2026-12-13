@@ -25,7 +25,7 @@ fn modifier(block: Block<'_, '_>) -> Option<MusicChanceModifier> {
     for (key, _, value) in block.fields() {
         let text = value.read_string().ok()?;
         match key.read_str().as_ref() {
-            "factor" => factor = Some((text.parse::<f64>().ok()? * 1000.).round() as u32),
+            "factor" => factor = Some((text.parse::<f64>().ok()?.max(0.0) * 1000.).round() as u32),
             "is_at_war" => {
                 is_at_war = Some(match text.as_str() {
                     "yes" => true,
