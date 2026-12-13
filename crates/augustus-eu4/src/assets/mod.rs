@@ -9,6 +9,7 @@ pub mod fnt;
 pub mod install;
 pub mod mods;
 pub mod playset;
+pub mod ships;
 pub mod soldiers;
 
 pub use bookmarks::{

@@ -28,6 +28,7 @@ mod relief_light;
 mod river_field;
 mod save;
 mod session;
+mod ship_assets;
 mod soldier_assets;
 mod soldier_dlc;
 mod terrain_textures;

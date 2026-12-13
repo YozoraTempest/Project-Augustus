@@ -29,6 +29,8 @@ const RELIEF_CLEARANCE := 100.0
 const MAP_SHADOW_ATLAS := 8192
 const SHADOW_RECEIVER_MARGIN := 24.0
 const CLOSE_SHADOW_RADIUS := 96.0
+const UnitAssets := preload("res://scenes/map/soldier_assets.gd")
+const FleetFigures := preload("res://scenes/map/fleet_figures.gd")
 
 @onready var map_viewport: SubViewport = $ViewportContainer/MapViewport
 @onready var map_sprite: Sprite2D = $ViewportContainer/MapViewport/Map
@@ -46,6 +48,8 @@ var selected_province := 0
 var selected_country := ""
 var selected_fleet := 0
 var fleet_markers: Control
+var _unit_assets: UnitAssets
+var _fleet_figures: FleetFigures
 var selected_army := 0
 var selected_armies := PackedInt64Array()
 var _backend: AugustusSession
@@ -428,6 +432,7 @@ func _flat_material() -> ShaderMaterial:
 
 
 func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
+	_unit_assets = null
 	_backend = backend
 	_renderer = renderer
 	var details := renderer.get_surface_details()
@@ -640,16 +645,27 @@ func _change_mode(next_mode: MapMode.Type) -> bool:
 	return true
 
 
+func unit_assets() -> UnitAssets:
+	if _unit_assets == null:
+		_unit_assets = UnitAssets.new(Callable(_backend, "read_soldier_asset"))
+	return _unit_assets
+
+
 func enable_fleet_markers() -> void:
 	fleet_markers = preload("res://scenes/map/fleet_markers.gd").new()
 	add_child(fleet_markers)
 	move_child(fleet_markers, army_markers.get_index())
 	fleet_markers.setup(self)
+	_fleet_figures = FleetFigures.new()
+	map_viewport.add_child(_fleet_figures)
+	_fleet_figures.bind(self, &"fleet_model_spec")
+	_fleet_figures.refresh(fleet_markers.fleets)
 
 
 func refresh_fleets() -> void:
 	if fleet_markers == null: return
 	fleet_markers.refresh()
+	_fleet_figures.refresh(fleet_markers.fleets)
 	if selected_fleet != 0 and not fleet_markers.fleets.has(selected_fleet):
 		selected_fleet = 0
 
@@ -660,6 +676,7 @@ func select_fleet(id: int) -> void:
 	selected_province = 0
 	selected_country = ""
 	selected_fleet = id
+	_fleet_figures.refresh(fleet_markers.fleets)
 	fleet_markers.update_positions()
 	_update_selection()
 
@@ -1419,7 +1436,9 @@ func _notification(what: int) -> void:
 func _process(delta: float) -> void:
 	if surface_mode == MapMode.Surface.INSTITUTIONS and not _peace_map_active:
 		_update_institution_hover()
-	if fleet_markers != null: fleet_markers.update_positions()
+	if fleet_markers != null:
+		fleet_markers.update_positions()
+		_fleet_figures.sync(delta)
 	if _exploration_pending and _apply_exploration_update(_renderer.poll_exploration_surface()):
 		army_markers.refresh()
 		if _models != null: _models.invalidate()
@@ -1549,14 +1568,21 @@ func _finish_map_click(point: Vector2) -> void:
 		return
 	var hovered := get_viewport().gui_get_hovered_control()
 	var over_counter := hovered != null and army_markers.is_ancestor_of(hovered)
-	if _draw_armies and dragged and (hovered == self or over_counter):
-		select_armies(army_markers.army_ids_in_rect(Rect2(start, point - start).abs()))
+	var over_fleet := hovered != null and fleet_markers != null and fleet_markers.is_ancestor_of(hovered)
+	if _draw_armies and dragged and (hovered == self or over_counter or over_fleet):
+		var rect := Rect2(start, point - start).abs()
+		var armies := army_markers.army_ids_in_rect(rect)
+		if armies.is_empty() and not _diplomacy_map_active and _fleet_figures != null and _fleet_figures.select_in_rect(rect):
+			return
+		select_armies(armies)
 		if not selected_armies.is_empty():
 			GameSession.ui_feedback.play_cue("army_click")
 	elif not dragged and counter != null:
 		if hovered == counter:
 			counter.pressed.emit()
 	elif not dragged and (hovered == self or (_diplomacy_map_active and over_counter)):
+		if not _diplomacy_map_active and _fleet_figures != null and _fleet_figures.select_in_rect(Rect2(point, Vector2.ZERO).grow(1.0)):
+			return
 		var pixel := texture_pixel_at(point)
 		if pixel.x >= 0:
 			select_at(pixel, true)

@@ -18,6 +18,7 @@ var _textures := {}
 var _materials := {}
 var _model_jobs := {}
 var _texture_jobs := {}
+var _clip_jobs := {}
 
 
 func _init(reader: Callable) -> void:
@@ -123,6 +124,7 @@ func _store_model(path: String, decoded: Array) -> void:
 		skin.add_bind(id,bones[id].inverse)
 	result.mesh = mesh
 	result.skin = skin
+	result.bone_names = ids.map(func(id): return bones[id].name)
 	_models[path] = result
 
 
@@ -212,7 +214,7 @@ func _surface_overrides(spec: Dictionary) -> Dictionary:
 
 
 ## 只为当前可见的兵模准备资源；后台解码，主线程按帧预算读取和上传。
-func prepare(spec: Dictionary, flag: String, deadline: int) -> bool:
+func prepare(spec: Dictionary, flag: String, deadline: int, state := "") -> bool:
 	var path: String = spec.get("mesh","")
 	if path.is_empty(): return true
 	if not _prepare_model(path,deadline): return false
@@ -233,14 +235,19 @@ func prepare(spec: Dictionary, flag: String, deadline: int) -> bool:
 				if _textures[texture] != null: break
 		if "TextureAtlas" in record.get("shader","") and not flag.is_empty() and record.has("u1"):
 			if not _prepare_texture(flag,deadline): ready = false
+	if not state.is_empty() and not data.bone_names.is_empty():
+		var animations: Dictionary = spec.get("animations", {})
+		var clip: String = animations.get(_state_name(animations, state), "")
+		if not clip.is_empty() and not _prepare_clip(clip, data.bone_names, deadline):
+			ready = false
 	for child: Dictionary in spec.get("attachments",[]):
-		if not prepare(child,flag,deadline): ready = false
+		if not prepare(child,flag,deadline,state): ready = false
 	return ready
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
-		for jobs: Dictionary in [_model_jobs,_texture_jobs]:
+		for jobs: Dictionary in [_model_jobs,_texture_jobs,_clip_jobs]:
 			for job: Array in jobs.values():
 				WorkerThreadPool.wait_for_task_completion(job[0])
 
@@ -275,21 +282,49 @@ func _material(path: String, record: Dictionary, overrides: Dictionary, flag: St
 	return _materials[key]
 
 
+## 原版船帆常带 Maya 命名空间。保留完整层级，但转义 Godot 骨骼路径分隔符。
+static func _bone_name(source: String) -> String:
+	return source.replace(":", "_").replace("/", "_")
+
+
 static func _track(clip: Animation, bone: String, kind: Animation.TrackType) -> int:
 	var index := clip.add_track(kind)
-	clip.track_set_path(index,NodePath("Rig:"+bone))
+	clip.track_set_path(index,NodePath("Rig:"+_bone_name(bone)))
 	return index
 
 
-## 将原版逐帧位置、旋转、缩放转为 Godot 骨骼轨道。等长旋转插值交给 AnimationPlayer。
+func _prepare_clip(path: String, names: Array, deadline: int) -> bool:
+	var key := [path, names]
+	if _clips.has(key): return true
+	if Time.get_ticks_usec() >= deadline: return false
+	if not _clip_jobs.has(key):
+		var output := []
+		var bytes: PackedByteArray = _read.call(path)
+		var task := WorkerThreadPool.add_task(func(): output.append(_decode_clip(bytes, names)), false, "Unit animation")
+		_clip_jobs[key] = [task, output]
+		return false
+	var job: Array = _clip_jobs[key]
+	if not WorkerThreadPool.is_task_completed(job[0]): return false
+	WorkerThreadPool.wait_for_task_completion(job[0])
+	_clips[key] = job[1][0]
+	_clip_jobs.erase(key)
+	return true
+
+
 func _clip(path: String, names: Array) -> Animation:
 	var key := [path,names]
-	if _clips.has(key): return _clips[key]
+	if not _clips.has(key):
+		_clips[key] = _decode_clip(_read.call(path), names)
+	return _clips[key]
+
+
+## 将原版逐帧位置、旋转、缩放转为 Godot 骨骼轨道。等长旋转插值交给 AnimationPlayer。
+static func _decode_clip(bytes: PackedByteArray, names: Array) -> Animation:
 	var frames := 0
 	var fps := 0.
 	var channels := []
 	var samples := {}
-	for row in PDX.read(_read.call(path),["sa","fps","t","q","s"]):
+	for row in PDX.read(bytes,["sa","fps","t","q","s"]):
 		var f: Dictionary = row.fields
 		if row.name == "info":
 			frames = f.sa.decode_s32(0)
@@ -301,7 +336,6 @@ func _clip(path: String, names: Array) -> Animation:
 			if bone not in names: bone = HAND_NAMES.get(bone,bone)
 			channels.append([bone, f])
 	if frames <= 0 or fps <= 0.:
-		_clips[key] = null
 		return null
 	var clip := Animation.new()
 	clip.length = frames/fps
@@ -329,7 +363,6 @@ func _clip(path: String, names: Array) -> Animation:
 				if field=="t": clip.position_track_insert_key(index,frame/fps,MIRROR*_vec(data,i))
 				elif field=="q": clip.rotation_track_insert_key(index,frame/fps,_rotation(data,i))
 				else: clip.scale_track_insert_key(index,frame/fps,Vector3.ONE*data[i])
-	_clips[key] = clip
 	return clip
 
 
@@ -371,11 +404,10 @@ func _piece(parent: Node3D, spec: Dictionary, parent_scale: float, colors: Array
 	root.add_child(rig)
 	var bone_ids: Array = data.bones.keys()
 	bone_ids.sort()
-	var names := []
+	var names: Array = data.bone_names
 	for id: int in bone_ids:
 		var bone: Dictionary = data.bones[id]
-		rig.add_bone(bone.name)
-		names.append(bone.name)
+		rig.add_bone(_bone_name(bone.name))
 	for id: int in bone_ids:
 		var bone: Dictionary = data.bones[id]
 		var inverse: Transform3D = bone.inverse
@@ -399,9 +431,9 @@ func _piece(parent: Node3D, spec: Dictionary, parent_scale: float, colors: Array
 		var node: String = child.get("node","")
 		var socket: Array = data.sockets.get(node,[node,Transform3D.IDENTITY])
 		var mount: Node3D
-		if rig.find_bone(socket[0])>=0:
+		if rig.find_bone(_bone_name(socket[0]))>=0:
 			var joint := BoneAttachment3D.new()
-			joint.bone_name = socket[0]
+			joint.bone_name = _bone_name(socket[0])
 			rig.add_child(joint)
 			mount = Node3D.new()
 			joint.add_child(mount)
@@ -445,6 +477,11 @@ func create_selection(model: Dictionary, material_for: Callable) -> Node3D:
 	return ring
 
 
+static func _state_name(animations: Dictionary, state: String) -> String:
+	if animations.has(state): return state
+	return "walk" if state == "retreat" and animations.has("walk") else "idle"
+
+
 ## 切换姿势或步态时只解码首次遇到的动作；相同模型的动画资源跨实例共享。
 func play(model_root: Node3D, state: String) -> void:
 	if state == model_root.get_meta("state",""): return
@@ -452,8 +489,7 @@ func play(model_root: Node3D, state: String) -> void:
 	for piece: Dictionary in model_root.get_meta("pieces"):
 		var player: AnimationPlayer = piece.player
 		var animations: Dictionary = piece.animations
-		var name := state
-		if not animations.has(name): name = "walk" if state=="retreat" and animations.has("walk") else "idle"
+		var name := _state_name(animations, state)
 		if player.current_animation == name or not animations.has(name): continue
 		if not player.has_animation(name):
 			var clip := _clip(animations[name],piece.bones)

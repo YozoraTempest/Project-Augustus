@@ -2583,6 +2583,16 @@ impl AugustusSession {
     }
 
     #[func]
+    fn fleet_model_spec(&self, id: i64) -> VarDictionary {
+        self.world
+            .as_ref()
+            .and_then(|world| {
+                crate::ship_assets::spec(&self.soldier_assets, world, u32::try_from(id).ok()?)
+            })
+            .unwrap_or_default()
+    }
+
+    #[func]
     fn read_soldier_asset(&self, relative: GString) -> PackedByteArray {
         self.soldier_assets.bytes(&relative.to_string())
     }
