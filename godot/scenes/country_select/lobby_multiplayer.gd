@@ -143,11 +143,11 @@ func action(key: String) -> bool:
 			if not _host:
 				_request("observe")
 		"checksum_click_button":
-			var lines := PackedStringArray([_room.name, _room.version, _room.checksum])
+			var lines := PackedStringArray([_room.name, _room.version])
 			lines.append_array(GameSession.lobby_addresses.split(", ", false))
 			for domain: String in _room.domains:
 				lines.append(domain + "  " + _room.domains[domain])
-			StockDialog.open_notice(_screen, _text("CHECKSUM"), "\n".join(lines))
+			StockDialog.open_notice(_screen, _text("CHECKSUM") + _room.checksum, "\n".join(lines))
 		"lobby_chat_button":
 			_send(_chat.text)
 		"play_button":
