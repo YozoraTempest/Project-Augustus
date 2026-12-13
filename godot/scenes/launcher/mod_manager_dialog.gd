@@ -43,9 +43,7 @@ func _refresh() -> void:
 
 func _build_rows() -> void:
 	_rows.clear()
-	for child in rows.get_children():
-		rows.remove_child(child)
-		child.queue_free()
+	UiListController.retire_rows(rows.get_children())
 	for id in _enabled:
 		if not _catalog.has(id):
 			_add_row(id, {})

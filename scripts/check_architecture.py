@@ -259,7 +259,7 @@ def ui_runtime_violations(text: str, relative: str) -> list[tuple[int, str]]:
                 re.search(r"(?:\+|\belse\s*\(?)\s*$", prefix)
                 or re.match(r"\s*(?:\+|\bif\b)", suffix)
             )
-            if parsing or (re.fullmatch(r"\u00a7\w?!?", literal) and not composing):
+            if not runtime or parsing or (re.fullmatch(r"\u00a7\w?!?", literal) and not composing):
                 violations.add((text.count("\n", 0, match.start()) + 1, "manual EU4 color code"))
         return mask(token)
 
@@ -518,12 +518,14 @@ def check_file_access(errors: list[str]) -> int:
 
 
 def check_binder_rules(errors: list[str]) -> int:
-    files = iter_files("godot/scenes/game/binders", {".gd"})
+    files = iter_files("godot/scenes", {".gd"})
     for path in files:
         for number, rule in binder_violations(read_text(path)):
+            if rule == 7 and not rel(path).startswith("godot/scenes/game/binders/"):
+                continue
             message = (
                 "use UiView names instead of deep node paths" if rule == 7
-                else "use UiView.bind_keyed_list instead of freeing nodes in a for loop"
+                else "use UiListController.retire_rows instead of freeing nodes in a for loop"
             )
             errors.append(f"{rel(path)}:{number}: rule {rule}: {message}")
     return len(files)

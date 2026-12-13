@@ -567,7 +567,7 @@ func _set_score(label: RichTextLabel, milli: int, precise := false, neutral := "
 	if color.is_empty():
 		label.remove_theme_color_override("default_color")
 		if not key.is_empty():
-			text = "§%s%s§!" % [key, text]
+			text = GameSession.assets.colorize_text(text, {"G": "positive", "R": "negative", "Y": "highlight"}[key])
 	else:
 		label.add_theme_color_override("default_color", Color(color))
 	UiRichText.set_source(label, text, GameSession.ui_font_cache)

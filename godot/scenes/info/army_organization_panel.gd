@@ -43,9 +43,7 @@ func show_info(info: Dictionary) -> void:
 	for id: int in _checked.keys():
 		if not eligible.has(id):
 			_checked.erase(id)
-	for child in candidates_box.get_children():
-		candidates_box.remove_child(child)
-		child.queue_free()
+	UiListController.retire_rows(candidates_box.get_children())
 	for candidate: Dictionary in info.candidates:
 		var id: int = candidate.id
 		var checkbox := CheckBox.new()

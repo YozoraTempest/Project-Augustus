@@ -59,6 +59,7 @@ pub(crate) struct AugustusSession {
     world: Option<OpeningWorld>,
     ui_read_version: ui_version::ReadVersion,
     ui_budget: RefCell<UiBudgetCache>,
+    ledger: RefCell<Option<crate::ledger::LedgerCache>>,
     opening_state: Option<augustus_core::World>,
     map_colors_changed: bool,
     texture: Option<Gd<ImageTexture>>,
@@ -4130,6 +4131,46 @@ impl AugustusSession {
             flags,
         }
         .rows(&sort_by.to_string(), descending, action)
+    }
+
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn get_ledger_page(
+        &self,
+        page: GString,
+        sort_by: GString,
+        descending: bool,
+        filter_text: GString,
+        filter_flags: i64,
+        offset: i64,
+        limit: i64,
+    ) -> VarDictionary {
+        let Some((world, Some(player))) = self.map_context() else {
+            return VarDictionary::new();
+        };
+        let date = self.world_date(world);
+        let version = self
+            .ui_read_version
+            .observe(core_revision(Some(world)), Some(date));
+        let mut cache = self.ledger.borrow_mut();
+        let ledger = cache.get_or_insert_with(Default::default);
+        ledger
+            .snapshot(
+                world,
+                self.content_view.as_ref().map(|v| v.stack.as_ref()),
+                player,
+                date,
+                (version.epoch, version.revision),
+                &page.to_string(),
+            )
+            .query(
+                &sort_by.to_string(),
+                descending,
+                &filter_text.to_string(),
+                filter_flags,
+                offset,
+                limit,
+            )
     }
 }
 

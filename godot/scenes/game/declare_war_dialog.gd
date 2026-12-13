@@ -300,9 +300,9 @@ func _render() -> void:
 	_view.set_text("aggressive_expansion_desc", ae)
 	_tooltip("aggressive_expansion_icon", ae)
 	var label: String = GOAL_KEYS[_goal]
-	var description := "%s: §Y%s§!\n%s" % [_loc("CASUS_BELLI"), _loc(label), _loc(label + "_desc")]
+	var description := "%s: %s\n%s" % [_loc("CASUS_BELLI"), GameSession.assets.colorize_text(_loc(label), "highlight"), _loc(label + "_desc")]
 	if not _data.stability_reasons.is_empty():
-		description += "\n\n§Y%s§!\n%s" % [_loc("STABILITY_EFFECTS"), _stability_text(_data)]
+		description += "\n\n%s\n%s" % [GameSession.assets.colorize_text(_loc("STABILITY_EFFECTS"), "highlight"), _stability_text(_data)]
 	description += "\n\n" + _exhaustion_text(_data)
 	for row: Dictionary in _data.enemies:
 		if row.subject:
@@ -486,14 +486,14 @@ func _stability_text(quote: Dictionary) -> String:
 	var nominal := 0
 	for reason: Dictionary in quote.stability_reasons:
 		nominal += int(reason.delta)
-		lines.append("§R%d§!: %s" % [reason.delta, _loc(reason.key)])
+		lines.append("%s: %s" % [GameSession.assets.colorize_text(str(reason.delta), "negative"), _loc(reason.key)])
 	if nominal != int(quote.stability_delta) or lines.is_empty():
-		lines.append("%s: §R%d§!" % [_loc("stability"), quote.stability_delta])
+		lines.append("%s: %s" % [_loc("stability"), GameSession.assets.colorize_text(str(quote.stability_delta), "negative")])
 	return "\n".join(lines)
 
 
 func _exhaustion_text(quote: Dictionary) -> String:
-	return _loc("WAREX_FROM_STABHIT").replace("$VALUE|0R$", "§R%s§!" % _milli(quote.war_exhaustion_milli))
+	return _loc("WAREX_FROM_STABHIT").replace("$VALUE|0R$", GameSession.assets.colorize_text(_milli(quote.war_exhaustion_milli), "negative"))
 
 
 func _expansion_text(quote: Dictionary) -> String:
@@ -506,9 +506,7 @@ static func _milli(value: int) -> String:
 
 func _clear_list(key: String) -> Container:
 	var host := _view.get_control(key).get_node("Items") as Container
-	for row: Node in host.get_children():
-		host.remove_child(row)
-		row.queue_free()
+	UiListController.retire_rows(host.get_children())
 	return host
 
 

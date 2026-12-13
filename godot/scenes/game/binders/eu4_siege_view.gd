@@ -132,17 +132,17 @@ func present(province: Dictionary) -> void:
 	var bonus: int = siege.get("artillery_bonus", 0)
 	view.set_text("attacker_unit3_value", artillery)
 	view.set_text("modifier_art_value", _score(bonus))
-	_tooltip("unit_type_3", _loc("SIEGE_ATTACKER_ARTILLERY_DESC").replace("$NUM|Y$", "§Y%s§!" % artillery))
+	_tooltip("unit_type_3", _loc("SIEGE_ATTACKER_ARTILLERY_DESC").replace("$NUM|Y$", GameSession.assets.colorize_text(str(artillery), "highlight")))
 	_tooltip("modifier_art_icon", _loc("SIEGEINFO_ARTILLERY").replace("$VAL$", str(bonus)))
 	view.set_text("attacker_unit1_value", infantry)
 	view.set_text("attacker_unit2_value", cavalry)
-	_tooltip("unit_type_1", _loc("SIEGE_ATTACKER_INFANTRY_DESC").replace("$NUM|Y$", "§Y%s§!" % infantry))
-	_tooltip("unit_type_2", _loc("SIEGE_ATTACKER_CAVALRY_DESC").replace("$NUM|Y$", "§Y%s§!" % cavalry))
+	_tooltip("unit_type_1", _loc("SIEGE_ATTACKER_INFANTRY_DESC").replace("$NUM|Y$", GameSession.assets.colorize_text(str(infantry), "highlight")))
+	_tooltip("unit_type_2", _loc("SIEGE_ATTACKER_CAVALRY_DESC").replace("$NUM|Y$", GameSession.assets.colorize_text(str(cavalry), "highlight")))
 	_morale.visible = siege.has("morale")
 	var morale_readout := UNKNOWN
 	if _morale.visible:
 		_morale.value = siege.morale
-		morale_readout = "§Y%.2f / %.2f§!" % [siege.morale_current, siege.morale_max]
+		morale_readout = GameSession.assets.colorize_text("%.2f / %.2f" % [siege.morale_current, siege.morale_max], "highlight")
 	_tooltip("attacker_morale_frame", "%s: %s\n%s" % [_loc("MORALE"), morale_readout, _loc("SIEGE_MORALE_DESC")])
 	_present_phase(province, siege)
 	_set_action_available("open_unit_view", not _armies.is_empty())
@@ -175,8 +175,8 @@ func _present_phase(province: Dictionary, siege: Dictionary) -> void:
 	if result in RESULT_FRAMES:
 		view.set_sprite_frame("defender_status", int(RESULT_FRAMES[result]))
 		_tooltip("defender_status", _loc(result))
-	var phase_tip := _loc("SIEGE_PHASE_DESC").replace("$DAYS|Y$", "§Y%d§!" % maxi(0, province.siege_total - province.siege_days))
-	phase_tip = phase_tip.replace("$PHASEDAYS|Y$", "§Y%d§!" % province.siege_total)
+	var phase_tip := _loc("SIEGE_PHASE_DESC").replace("$DAYS|Y$", GameSession.assets.colorize_text(str(maxi(0, province.siege_total - province.siege_days)), "highlight"))
+	phase_tip = phase_tip.replace("$PHASEDAYS|Y$", GameSession.assets.colorize_text(str(province.siege_total), "highlight"))
 	_tooltip("siege_tick_pie_overlay", phase_tip)
 	_phase = siege.phase
 	_phase_pie.queue_redraw()

@@ -131,8 +131,14 @@ func update_view(rect: Rect2, map_size: Vector2, wrap: float, zoom: float, playi
 			_queue_tile(key)
 
 
+func _retire_stands(nodes: Array) -> void:
+	var retired: Array[Node] = []
+	retired.assign(nodes)
+	UiListController.retire_rows(retired)
+
+
 func _discard_job(key: Vector3i) -> void:
-	for node: Node3D in _pending[key].get("staged",[]): node.free()
+	_retire_stands(_pending[key].get("staged", []))
 	_pending.erase(key)
 
 
@@ -223,7 +229,7 @@ func _publish_tile(key: Vector3i, job: Dictionary) -> void:
 	var entry: Dictionary = cache.get(key,{})
 	if job.has("staged"):
 		if not entry.is_empty():
-			for node: Node3D in entry.nodes: node.free()
+			_retire_stands(entry.nodes)
 		entry = {"rows":job.rows,"nodes":job.staged}
 		cache[key] = entry
 	entry.version = revision
