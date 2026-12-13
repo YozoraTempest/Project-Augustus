@@ -499,7 +499,7 @@ func _mount_in_game_menu(directory: String) -> void:
 		if slot == "menu_message_button":
 			button.pressed.connect(_open_message_settings)
 			continue
-		if not actions.has(slot) or (slot == "menu_load_button" and backend.is_network_game()) or (slot == "menu_save_button" and not backend.can_manage_time()):
+		if not actions.has(slot) or (slot == "menu_load_button" and backend.is_network_game()) or (slot == "menu_save_button" and not backend.can_save_game()):
 			button.disabled = true
 			button.self_modulate = Color(0.58, 0.58, 0.58)
 			continue
@@ -624,7 +624,7 @@ func _settings_closed() -> void:
 
 
 func _open_save_dialog() -> void:
-	if not backend.can_manage_time():
+	if not backend.can_save_game():
 		return
 	var filename := "%s_%s.augustus" % [GameSession.get_player_country(), GameSession.get_clock_state().date]
 	var error := save_dialog.open_for_saving(filename)
@@ -742,6 +742,10 @@ func _refresh_selected_province(change: Dictionary) -> void:
 
 func _refresh_selection() -> void:
 	var id := map_view.selected_province
+	if id > 0 and GameSession.is_observer():
+		var owner: Variant = backend.get_province_info(id).get("owner")
+		if owner is String and not owner.is_empty():
+			GameSession.observe_country(owner)
 	_show_province_during_siege = false
 	if id > 0 or map_view.selected_army > 0 or map_view.selected_fleet > 0:
 		_close_war_pages()

@@ -1,19 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends "res://scenes/game/binders/multiplayer_chat.gd"
 
-var lost: Control
 var _hud: Control
 var _start: Button
 var _rows: VBoxContainer
-var _title: Control
-var _description: Control
-var _ai: BaseButton
-var _label: Control
-var _continue: Button
-var _waiting := 0
-var _returning := {}
 var _host := false
 var _progress := ""
+var _free: Button
 
 
 func setup(hud: Control) -> void:
@@ -25,7 +18,10 @@ func setup(hud: Control) -> void:
 		view = runtime.view
 		setup_log("lobby_chat_edit", "chatlog", "ingame_lobby_chat_text", "messagelogtext")
 		_start = view.get_control("start_button")
-		_start.pressed.connect(_resume)
+		_start.pressed.connect(_primary)
+		_free = view.get_control("mic_button")
+		_free.text = text("AUG_MP_FREE")
+		_free.pressed.connect(_secondary)
 		view.set_button_text("back_button", text("AUG_MP_BACK"))
 		view.bind_button("back_button", close)
 	else:
@@ -37,66 +33,24 @@ func setup(hud: Control) -> void:
 		_rows = VBoxContainer.new()
 		scroll.add_child(_rows)
 		fallback_log(box)
-		_start = button(box, "AUG_MP_RESUME", _resume)
+		_start = button(box, "AUG_MP_RESUME", _primary)
+		_free = button(box, "AUG_MP_FREE", _secondary)
 		button(box, "AUG_MP_BACK", close)
 	close()
-	_setup_lost(hud.window("ingamelobby.gui", "player_lost_window"))
 
-
-func _setup_lost(runtime: UiRuntime) -> void:
-	var save: Button
-	var end: Button
-	if runtime:
-		lost = runtime.focus
-		var popup := runtime.view
-		_title = popup.get_control("Title")
-		_description = popup.get_control("Description")
-		_ai = popup.get_control("ai_checkbox")
-		_label = popup.get_control("ai_checkbox_label")
-		_continue = popup.get_control("continue_button")
-		save = popup.get_control("save_button")
-		end = popup.get_control("quit_button")
-		popup.get_control("Background").mouse_filter = Control.MOUSE_FILTER_IGNORE
-		if _ai.has_meta("eu4_sprite_sheet"):
-			_ai.toggled.connect(func(on: bool): popup.set_sprite_frame("ai_checkbox", 2 if on else 1))
-	else:
-		var box := fallback(_hud)
-		lost = box.get_parent()
-		_title = Label.new()
-		_description = Label.new()
-		box.add_child(_title)
-		box.add_child(_description)
-		var row := HBoxContainer.new()
-		box.add_child(row)
-		_ai = CheckBox.new()
-		_label = Label.new()
-		row.add_child(_ai)
-		row.add_child(_label)
-		_continue = button(box, "CONTINUE", _decide)
-		save = button(box, "SAVE", _hud.save)
-		end = button(box, "QUIT", _hud.confirm_exit)
-	if runtime:
-		_continue.pressed.connect(_decide)
-		save.pressed.connect(_hud.save)
-		end.pressed.connect(_hud.confirm_exit)
-	save.disabled = not _host
-	end.disabled = not _host
-	_ai.toggle_mode = true
-	plain(_title, text("AUG_MP_LOST"))
-	lost.hide()
 
 
 func refresh(room: Dictionary, progress: String) -> void:
+	_host = room.peer == room.operator
 	_progress = progress
+	_free.visible = GameSession.is_observer() or (_host and room.host_kind == "Dedicated")
+	if _host and room.host_kind == "Dedicated":
+		_free.text = text("AUG_MP_RESYNC")
 	var members: Array = room.members.values()
-	_returning = {}
-	if _host:
-		for m: Dictionary in members:
-			if m.status == "Ai" and m.peer in room.synced:
-				_returning = m
-				break
-	_start.text = text("AUG_MP_RESUME" if _returning.is_empty() else "AUG_MP_RETURN")
-	_start.disabled = not _host or (not room.waiting.is_empty() and _returning.is_empty())
+	_start.text = text("AUG_MP_RESUME" if _host else "AUG_MP_RESYNC")
+	if not _host and not _progress.is_empty():
+		_start.text = _progress
+	_start.disabled = not _progress.is_empty()
 	if view:
 		view.bind_keyed_list("multiplayer_list", prefix + "ingame_multiplayer_entry", members, "peer", _member)
 	else:
@@ -105,24 +59,24 @@ func refresh(room: Dictionary, progress: String) -> void:
 			var kick := button(_rows, "AUG_MP_PLAYERS", _kick.bind(m.peer))
 			kick.text = m.nick + " • " + _status(m)
 			kick.disabled = not _host or m.peer == room.peer
-	var next := 0 if room.waiting.is_empty() else int(room.waiting.front())
-	if next != _waiting:
-		_ai.button_pressed = false
-		_waiting = next
-		UiRuntime.set_window_shown(lost, next != 0)
-	if not _waiting:
-		return
-	var member: Dictionary = room.members[str(_waiting)]
-	var syncing: bool = member.status == "Syncing"
-	_continue.disabled = not _host or syncing
-	_ai.disabled = _continue.disabled or not room.ai
-	_label.modulate.a = 0.5 if _ai.disabled else 1.0
-	var country := _country(member)
-	plain(_label, text("ACTIVE_AI").replace("$NAME$", country))
-	var message := text("AUG_MP_WAITING") % [member.nick, country]
-	if syncing:
-		message += "\n" + _status(member)
-	plain(_description, message)
+			if _can_transfer(m):
+				button(_rows, "AUG_MP_RETURN" if m.status == "Ai" else "AUG_MP_AI", _transfer.bind(m))
+
+
+func _can_transfer(m: Dictionary) -> bool:
+	return _host and m.role == "Human" and m.peer != GameSession.lobby_state.peer and m.status in ["Connected", "Ai"]
+
+
+func _transfer(member: Dictionary) -> void:
+	var handover: bool = member.status == "Ai"
+	var name := _country(member)
+	var message: String = text("AUG_MP_HANDOVER") % [name, member.nick] if handover else text("ACTIVE_AI").replace("$NAME$", name)
+	_hud.confirm(message, GameSession.multiplayer_action.bind("return" if handover else "ai", str(member.peer)))
+
+
+func _control(event: InputEvent, member: Dictionary) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		_transfer(member)
 
 
 func _country(member: Dictionary) -> String:
@@ -140,6 +94,15 @@ func _member(node: Control, member: Dictionary) -> void:
 	var label := row.get_control("name")
 	plain(label, member.nick)
 	label.tooltip_text = _status(member)
+	if label.has_meta("control_callback"):
+		label.gui_input.disconnect(label.get_meta("control_callback"))
+		label.remove_meta("control_callback")
+	if _can_transfer(member):
+		label.tooltip_text += "
+" + text("AUG_MP_CONTROL")
+		var callback := _control.bind(member)
+		label.gui_input.connect(callback)
+		label.set_meta("control_callback", callback)
 	label.mouse_filter = Control.MOUSE_FILTER_PASS
 	CountrySelectPresentation.set_flag(row, member.country if member.country != null else "", GameSession.game_directory, flags)
 	var syncing: bool = member.status == "Syncing"
@@ -162,13 +125,15 @@ func _kick(peer: int) -> void:
 		_hud.confirm(text("AUG_MP_KICK") % m.nick, GameSession.multiplayer_action.bind("kick", str(peer)))
 
 
-func _decide() -> void:
-	GameSession.multiplayer_action("ai" if _ai.button_pressed and not _ai.disabled else "continue", str(_waiting))
+func _secondary() -> void:
+	if GameSession.is_observer():
+		GameSession.observe_country("")
+	else:
+		GameSession.multiplayer_action("resync")
 
 
-func _resume() -> void:
-	if _returning.is_empty():
+func _primary() -> void:
+	if _host:
 		GameSession.session.set_game_paused(false)
 	else:
-		_hud.confirm(text("AUG_MP_HANDOVER") % [_country(_returning), _returning.nick],
-			GameSession.multiplayer_action.bind("return", str(_returning.peer)))
+		GameSession.multiplayer_action("resync")

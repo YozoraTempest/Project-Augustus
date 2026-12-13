@@ -300,14 +300,17 @@ impl Scripts<'_> {
             .filter(|p| p.target_country == self.actor)
     }
 
-    pub(super) fn events(&self) -> Array<VarDictionary> {
+    pub(super) fn events(
+        &self,
+        masks: Option<&std::collections::BTreeMap<u64, u32>>,
+    ) -> Array<VarDictionary> {
         let mut out = Array::new();
         let eval = self.eval();
         for p in self.pending() {
             let Some(d) = eval.world.script_catalog().events.get(&p.event_id) else {
                 continue;
             };
-            let legal = eval.legal_options(p);
+            let legal = masks.is_none().then(|| eval.legal_options(p));
             let mut options = Array::<VarDictionary>::new();
             for (i, o) in d.options.iter().enumerate() {
                 let tip = format!(
@@ -318,7 +321,7 @@ impl Scripts<'_> {
                 options.push(&vdict! {
                     "index" => i as i64,
                     "label" => self.local(&o.label_key).as_str(),
-                    "enabled" => legal.binary_search(&i).is_ok(),
+                    "enabled" => legal.as_ref().map_or_else(||masks.and_then(|m|m.get(&p.instance_id)).is_some_and(|bits|i<32 && bits&(1<<i)!=0),|v|v.binary_search(&i).is_ok()),
                     "tooltip" => tip.as_str(),
                 });
             }

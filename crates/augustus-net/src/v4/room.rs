@@ -17,6 +17,7 @@ use augustus_core::{
     EventSink, GameDate, MultiSeatFog, SAVE_SCHEMA_VERSION, SaveEnvelope, SeatViewKind, Simulation,
     World,
     lockstep::{Control as CoreControl, Host, PeerId, content_fingerprint},
+    query::{LedgerPolicy, QueryRequest, QueryResponse},
     sync::*,
 };
 use std::{
@@ -88,6 +89,9 @@ fn prepare(
             if !e.debug_tainted && e.schema_version == SAVE_SCHEMA_VERSION =>
         {
             let r = e.game.restore_with_observer(opening)?;
+            if r.world.yesman_enabled() || r.simulation.clock().date() < e.opening_date {
+                return Err("incompatible_save".into());
+            }
             Ok((r.world, r.simulation, dict))
         }
         _ => Err("invalid_source".into()),
@@ -121,11 +125,42 @@ impl AuthorityRoom {
     pub fn world(&self) -> &World {
         &self.world
     }
+    fn query(&self, t: &SeatSyncTarget, req: &QueryRequest) -> Option<QueryResponse> {
+        let vis = &self.fog.seats().get(&view(t))?.states;
+        let policy = if self.lobby.limited_ledger {
+            LedgerPolicy::Limited
+        } else {
+            LedgerPolicy::Standard
+        };
+        Some(
+            self.world
+                .execute_query(t, vis, policy, self.simulation.clock().date(), req),
+        )
+    }
+    pub fn query_local(&self, req: &QueryRequest) -> Option<QueryResponse> {
+        self.query(&self.peers.get(&HOST)?.stream.as_ref()?.target, req)
+    }
     pub fn simulation(&self) -> &Simulation {
         &self.simulation
     }
     pub fn tick(&self) -> u64 {
         self.host.as_ref().map_or(0, Host::last_frame)
+    }
+    /// Change the running dedicated server clock from the embedding process.
+    pub fn set_clock(&mut self, paused: bool, speed: u8) -> Result<()> {
+        if !self.started() {
+            return Err("not_started".into());
+        }
+        if self.lobby.host_kind != HostKind::Dedicated {
+            return Err("forbidden".into());
+        }
+        if !(1..=5).contains(&speed) {
+            return Err("invalid_speed".into());
+        }
+        self.commit(
+            vec![CoreControl::Speed(speed.into()), CoreControl::Pause(paused)],
+            false,
+        )
     }
     pub fn started(&self) -> bool {
         self.host.is_some()
@@ -280,6 +315,13 @@ impl AuthorityRoom {
             .country
             .clone()
             .map(SeatSyncTarget::Country)
+            .or_else(|| {
+                self.peers
+                    .get(&id)?
+                    .stream
+                    .as_ref()
+                    .map(|s| s.target.clone())
+            })
             .unwrap_or(SeatSyncTarget::Observer { focus: None });
         self.send(
             id,
@@ -589,14 +631,18 @@ impl AuthorityRoom {
             }
             Message::QueryRequest(q) => {
                 let t = &self.peers[&id].stream.as_ref().ok_or("not_started")?.target;
-                let f = self.options.on_query.as_mut().ok_or("queries_disabled")?;
-                let bytes = f(
-                    &self.world,
-                    t,
-                    self.lobby.limited_ledger,
-                    self.simulation.clock().date(),
-                    &q.payload,
-                );
+                let bytes = if let Some(f) = self.options.on_query.as_mut() {
+                    f(
+                        &self.world,
+                        t,
+                        self.lobby.limited_ledger,
+                        self.simulation.clock().date(),
+                        &q.payload,
+                    )
+                } else {
+                    let req = serde_json::from_slice(&q.payload)?;
+                    serde_json::to_vec(&self.query(t, &req).ok_or("missing_view")?)?
+                };
                 let data = codec::compress(&bytes, codec::MAX_FRAME)?;
                 self.peers[&id]
                     .link

@@ -33,6 +33,8 @@ var _frame: Dictionary
 var _backend: AugustusSession
 var _tag := ""
 var _war_id := 0
+var _pending_sheet := {}
+var _suggestion := 0
 var _offer := false
 var _category := 0
 var _info := {}
@@ -133,17 +135,31 @@ func open_for_country(backend: AugustusSession, tag: String, war_id := 0) -> Str
 	if not available:
 		return "%s: %s" % [_loc("PEACETITLE"), GUI]
 	var data: Dictionary = backend.get_peace_view(tag, war_id, false)
-	if not data.get("ok", false):
+	if not data.get("ok", false) and not data.get("loading", false):
 		return str(data.reason)
 	_backend = backend
 	_epoch = int(backend.get_ui_read_version().epoch)
 	_war.clear()
-	_apply_view(data, false)
+	if data.get("loading", false):
+		_tag = tag
+		_wait_sheet(tag, war_id, false)
+	else:
+		_apply_view(data, false)
 	show()
 	return ""
 
 
+func _wait_sheet(tag: String, war_id: int, offer: bool) -> void:
+	_pending_sheet = {"tag": tag, "war_id": war_id, "offer": offer}
+	_view.set_text("desc", "…")
+	_view.set_disabled("send", true)
+	_view.root.process_mode = PROCESS_MODE_DISABLED
+
+
 func dismiss() -> void:
+	_pending_sheet.clear()
+	_suggestion += 1
+	if _view: _view.root.process_mode = PROCESS_MODE_INHERIT
 	hide()
 	_tag = ""
 
@@ -166,6 +182,7 @@ func _sync_map_visibility() -> void:
 
 
 func _on_map_province_picked(id: int) -> void:
+	if not _pending_sheet.is_empty(): return
 	for option: Dictionary in _info.provinces:
 		if option.id == id:
 			var adding := not _is_selected("provinces", option)
@@ -201,6 +218,7 @@ func _layout() -> void:
 
 
 func _apply_view(info: Dictionary, offer: bool) -> void:
+	_suggestion += 1
 	var war_id: int = info.war_id
 	if war_id != _war_id or _war.is_empty():
 		_war = _backend.get_war_overview(war_id)
@@ -248,6 +266,18 @@ func _refresh_status(_change: Dictionary) -> void:
 		_quote.clear()
 		_view.set_text("desc", _loc("PEACETITLE"))
 		return
+	if not _pending_sheet.is_empty():
+		var pending := _pending_sheet
+		var sheet := _backend.get_peace_view(pending.tag, pending.war_id, pending.offer)
+		if sheet.get("loading", false):
+			return
+		_pending_sheet = {}
+		_view.root.process_mode = PROCESS_MODE_INHERIT
+		if sheet.get("ok", false):
+			_apply_view(sheet, pending.offer)
+		else:
+			_view.set_text("desc", str(sheet.reason))
+		return
 	var status: Dictionary = _backend.get_peace_status(_tag, _war_id, _offer)
 	var latest: Dictionary = _backend.get_peace_view(_tag, _war_id, _offer)
 	if not latest.get("ok", false) or status.war_id != _war_id:
@@ -270,7 +300,9 @@ func _set_direction(offer: bool) -> void:
 	if _offer == offer or not _same_session():
 		return
 	var data: Dictionary = _backend.get_peace_view(_tag, _war_id, offer)
-	if data.get("ok", false):
+	if data.get("loading", false):
+		_wait_sheet(_tag, _war_id, offer)
+	elif data.get("ok", false):
 		_apply_view(data, offer)
 	else:
 		_view.set_text("desc", str(data.reason))
@@ -280,7 +312,9 @@ func _select_target(tag: String) -> void:
 	if not visible or tag == _tag or not _same_session():
 		return
 	var data: Dictionary = _backend.get_peace_view(tag, _war_id, _offer)
-	if data.get("ok", false):
+	if data.get("loading", false):
+		_wait_sheet(tag, _war_id, _offer)
+	elif data.get("ok", false):
 		_apply_view(data, _offer)
 	else:
 		_view.set_text("desc", str(data.reason))
@@ -441,6 +475,7 @@ func _is_selected(kind: String, item: Dictionary) -> bool:
 
 
 func _toggle_term(on: bool, kind: String, item: Dictionary) -> void:
+	_suggestion += 1
 	_set_term(on, kind, item)
 	_refresh_quote()
 
@@ -474,27 +509,44 @@ func _clear_terms() -> void:
 
 
 func _reset() -> void:
+	_suggestion += 1
 	_clear_terms()
 	_refresh_quote()
 
 
 func _prepare_white_peace() -> void:
+	_suggestion += 1
 	_clear_terms()
 	_refresh_quote()
 
 
 func _change_cash(delta: int) -> void:
+	_suggestion += 1
 	_terms.ducats_loans = clampi(_terms.ducats_loans + delta, 0, 5)
 	_refresh_quote()
 
 
+func _suggest_quote(serial: int) -> Dictionary:
+	var result := _ask_quote()
+	while result.get("loading", false) and serial == _suggestion:
+		await get_tree().process_frame
+		if not _same_session():
+			_suggestion += 1
+			break
+		result = _ask_quote()
+	return result
+
+
 func _suggest() -> void:
+	_suggestion += 1
+	var serial := _suggestion
 	_clear_terms()
 	var quote := {}
 	if _offer:
 		for shares in range(1, 6):
 			_terms.ducats_loans = shares
-			quote = _ask_quote()
+			quote = await _suggest_quote(serial)
+			if serial != _suggestion: return
 			if quote.get("accepted", false):
 				break
 		if not quote.get("accepted", false):
@@ -502,7 +554,8 @@ func _suggest() -> void:
 			quote = {}
 			for option: Dictionary in _info.provinces:
 				_set_term(true, "provinces", option)
-				quote = _ask_quote()
+				quote = await _suggest_quote(serial)
+				if serial != _suggestion: return
 				if quote.get("accepted", false):
 					break
 	else:
@@ -513,7 +566,8 @@ func _suggest() -> void:
 		for option: Dictionary in options:
 			if option.cost_milli <= remaining:
 				_set_term(true, "provinces", option)
-				var trial := _ask_quote()
+				var trial := await _suggest_quote(serial)
+				if serial != _suggestion: return
 				if trial.get("accepted", false):
 					quote = trial
 					remaining -= int(option.cost_milli)
@@ -521,13 +575,15 @@ func _suggest() -> void:
 					_set_term(false, "provinces", option)
 		for shares in range(1, 6):
 			_terms.ducats_loans = shares
-			var trial := _ask_quote()
+			var trial := await _suggest_quote(serial)
+			if serial != _suggestion: return
 			if not trial.get("accepted", false):
 				_terms.ducats_loans = shares - 1
 				break
 			quote = trial
 	if quote.is_empty():
-		quote = _ask_quote()
+		quote = await _suggest_quote(serial)
+		if serial != _suggestion: return
 	if not quote.get("accepted", false):
 		_clear_terms()
 		quote = {}
@@ -615,7 +671,7 @@ func _refresh_quote(quote: Dictionary = {}) -> void:
 	var send_error := str(_quote.get("send_error", ""))
 	_view.set_tooltip("send", send_error if not send_error.is_empty() else tip + "\n" + str(_quote.get("reason", "")))
 	for key: String in ["terms_accepted", "terms_declined"]:
-		_view.set_visible(key, accepted == (key == "terms_accepted"))
+		_view.set_visible(key, not _quote.get("loading", false) and accepted == (key == "terms_accepted"))
 		_view.get_control(key).mouse_filter = Control.MOUSE_FILTER_PASS
 		_view.set_tooltip(key, tip)
 	_view.set_visible("better_offer_icon", false)

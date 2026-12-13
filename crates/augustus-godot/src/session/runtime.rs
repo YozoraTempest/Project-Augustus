@@ -27,7 +27,7 @@ use crate::{
 pub(super) mod network;
 use network::{Notices, Pending, RuntimeDriver};
 
-pub(super) type CommandFailure = (&'static str, String);
+pub(super) type CommandFailure = (String, String);
 pub(super) type CommandResult = Result<(CommandOutcome, bool), CommandFailure>;
 
 fn new_local_host(world: &mut OpeningWorld, player: Option<&str>) -> Result<Host, FrameError> {
@@ -166,7 +166,7 @@ impl State {
         }
         if ViewSeat(Some(1)).country(host.seats()) != Some(player) {
             return Err((
-                "session.not_started",
+                "session.not_started".into(),
                 render(&self.world, "FE_NO_COUNTRY_SELECTED", &[])
                     .unwrap_or_else(|| project("unknown_country", &[])),
             ));
@@ -188,7 +188,7 @@ impl State {
         .map_err(|error| {
             eprintln!("Rejected local simulation order: {error}");
             (
-                "session.command_rejected",
+                "session.command_rejected".into(),
                 project("session.command_rejected", &[]),
             )
         })?;
@@ -207,7 +207,7 @@ impl State {
             })?;
         receipt.result.map_err(|error| {
             (
-                error.error_code(),
+                error.error_code().into(),
                 player_command(&self.world, player, &subject, &error),
             )
         })
@@ -356,6 +356,8 @@ impl Update {
 #[derive(Default)]
 pub(super) struct Published {
     pub notices: Notices,
+    pub seat: Option<network::SeatRead>,
+    pub query_replies: Vec<super::query_cache::Reply>,
     pub update: Option<Update>,
     pub receipts: Vec<(i64, Receipt)>,
 }

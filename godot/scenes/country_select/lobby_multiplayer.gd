@@ -2,7 +2,7 @@
 class_name LobbyMultiplayer
 extends Node
 
-signal launch_requested(hosting: bool)
+signal launch_requested
 signal started
 signal aborted
 
@@ -26,13 +26,14 @@ var _fallback: VBoxContainer
 var _summary: Label
 var _feed: Label
 var _play: Button
+var _limited: BaseButton
 
 
 func attach(screen: Control) -> void:
 	_screen = screen
 	_view = screen._view
 	_room = GameSession.lobby_state
-	_host = _room.host == _room.peer
+	_host = _room.operator == _room.peer
 	if _view == null:
 		_build_fallback()
 		_listen()
@@ -46,9 +47,11 @@ func attach(screen: Control) -> void:
 		_enable(_right, key)
 	# checksum_click_button 是覆盖在文字上的透明点击区。
 	_right.get_control("checksum_click_button").self_modulate.a = 0.0
-	# 原版的组队操作共用一个位置。直连大厅没有队伍。
-	for key in ["create_team_button", "leave_team_button"]:
-		_right.set_visible(key, false)
+	# 直连不分队，使用原版玩家列表下的组队按钮切换总账规则。
+	_right.set_visible("leave_team_button", false)
+	_enable(_right, "create_team_button")
+	_limited = _right.get_control("create_team_button")
+	_limited.toggle_mode = true
 	for key in ["players_tab_title", "country_tab_title"]:
 		_right.set_visible(key, true)
 	for key in ["observe_mode_button", "observe_mode_title"]:
@@ -78,7 +81,7 @@ func _listen() -> void:
 
 
 func _chat_lines() -> Array:
-	if not _host:
+	if _room.peer != _room.host:
 		return GameSession.lobby_chat
 	var lines := [{"chat_id": "local_room", "nick": _text("AUG_MP_SESSION"), "text": _room.name + "  " + GameSession.lobby_addresses}]
 	lines.append_array(GameSession.lobby_chat)
@@ -139,6 +142,9 @@ func action(key: String) -> bool:
 		"country_tab", "players_tab":
 			_players = key == "players_tab"
 			refresh()
+		"create_team_button":
+			if _host:
+				_request("limited_ledger", str(not _room.limited_ledger))
 		"observe_mode_button":
 			if not _host:
 				_request("observe")
@@ -158,8 +164,8 @@ func action(key: String) -> bool:
 				_screen._show_saves(false)
 				_screen._tab_group.get_buttons()[0].button_pressed = true
 			elif _host and _room.launchable:
-				launch_requested.emit(true)
-			elif not _host:
+				launch_requested.emit()
+			elif not _host or _room.host_kind == "Dedicated":
 				_request("ready", str(not _me.ready))
 		_:
 			return not _host and key in _screen.DATE_STEPS
@@ -167,10 +173,14 @@ func action(key: String) -> bool:
 
 
 func refresh() -> void:
+	_limited.disabled = not _host
+	_limited.set_pressed_no_signal(_room.limited_ledger)
+	_limited.text = ("✓ " if _room.limited_ledger else "") + _text("AUG_MP_LIMITED")
+	var launch: bool = _host and (_room.host_kind == "Listen" or _room.launchable)
 	var selected: bool = not _screen._chosen_country.is_empty()
 	if _fallback != null:
-		_play.disabled = _chat.has_focus() or (not _room.launchable if _host else not _me.loaded or (_me.role == "Human" and _me.country == null))
-		_play.text = _text("PLAY" if _host else ("AUG_MP_CANCEL" if _me.ready else "READY"))
+		_play.disabled = _chat.has_focus() or (not _room.launchable if launch else not _me.loaded or (_me.role == "Human" and _me.country == null))
+		_play.text = _text("PLAY" if launch else ("AUG_MP_CANCEL" if _me.ready else "READY"))
 		return
 	_right.set_visible("singleplayer", not _players and selected)
 	_right.set_visible("no_player", not _players and not selected)
@@ -186,6 +196,7 @@ func refresh() -> void:
 	if not _host:
 		for key: String in _screen.DATE_STEPS:
 			_left.set_disabled(key, true)
+	if not launch and not (_host and _screen._browsing_saves):
 		enabled = _me.loaded and (_me.role == "Observer" or _me.country != null)
 		label = "AUG_MP_CANCEL" if _me.ready else "READY"
 		_left.set_sprite_frame("observe_mode_button", 2 if _me.role == "Observer" else 1)
@@ -200,6 +211,18 @@ func _updated(batch: Dictionary) -> void:
 	if batch.has("room"):
 		_room = batch.room
 		_me = _room.members[str(_room.peer)]
+		var operator: bool = _room.operator == _room.peer
+		if operator != _host:
+			_host = operator
+			if _fallback == null:
+				for tab: BaseButton in _screen._tab_group.get_buttons():
+					tab.disabled = not _host
+				for node in _left.get_control("bookmarks").find_children("*", "BaseButton", true, false):
+					node.disabled = not _host
+				_left.get_control("year").editable = _host
+				_screen._show_date()
+				_left.set_visible("observe_mode_button", not _host)
+				_left.set_visible("observe_mode_title", not _host)
 		if _fallback == null and (_room.scenario_rev > _revision or batch.has("room_world")):
 			_revision = _room.scenario_rev
 			_screen._date = _room.date
@@ -227,9 +250,6 @@ func _updated(batch: Dictionary) -> void:
 		log_box.set_deferred("scroll_vertical", int(log_box.get_v_scroll_bar().max_value))
 	for event: Dictionary in batch.get("network_events", []):
 		match event.get("phase"):
-			"CatchingUp":
-				if not _host:
-					launch_requested.emit(false)
 			"Playing":
 				started.emit()
 			"Lobby":
@@ -328,6 +348,9 @@ func _build_fallback() -> void:
 	_screen._ui.add_child(_fallback)
 	_summary = Label.new()
 	_fallback.add_child(_summary)
+	_limited = CheckBox.new()
+	_fallback.add_child(_limited)
+	_limited.toggled.connect(func(on: bool): _request("limited_ledger", str(on)))
 	_fallback_button("CHECKSUM", action.bind("checksum_click_button"))
 	if _host:
 		var bookmarks := OptionButton.new()

@@ -95,11 +95,20 @@ func handle_key(event: InputEvent) -> bool:
 
 func _updated(batch: Dictionary) -> void:
 	var room := GameSession.lobby_state
+	for event: Dictionary in batch.get("network_events", []):
+		match event.get("phase"):
+			"Reconnecting":
+				_progress = Chat.text("AUG_MP_RECONNECT")
+				players.open()
+			"CatchingUp":
+				_progress = Chat.text("AUG_MP_SYNC")
+			"Playing":
+				_progress = ""
 	if batch.has("checkpoint_total"):
 		_progress = "%d%%" % (100.0 * batch.checkpoint_bytes / batch.checkpoint_total) if batch.checkpoint_total > 0 else ""
 	if batch.has("room"):
 		chat.roster(room.members.values())
-	if batch.has("room") or batch.has("checkpoint_total"):
+	if batch.has("room") or batch.has("checkpoint_total") or batch.has("network_events"):
 		players.refresh(room, _progress)
 	if batch.has("chat"):
 		chat.refresh_log()
@@ -116,47 +125,26 @@ func confirm(message: String, action: Callable) -> void:
 
 
 func confirm_exit(action := Callable()) -> void:
-	confirm(Chat.text("AUG_MP_END" if GameSession.session.can_manage_time() else "AUG_MP_EXIT"),
+	confirm(Chat.text("AUG_MP_END" if GameSession.session.can_save_game() else "AUG_MP_EXIT"),
 		action if action.is_valid() else _leave)
 
 
 func _notice(event: Dictionary) -> void:
-	if event.has("detail"):
-		var d: Dictionary = event.detail
-		var player: Dictionary = GameSession.lobby_state.members.get(str(d.peer), {})
-		var domains := PackedStringArray()
-		for domain: String in d.domains:
-			domains.append(Chat.text("AUG_MP_" + domain.to_upper()) + " (" + domain + ")")
-		var summary := Chat.text("AUG_MP_DETAILS") % [player.get("nick", ""), d.peer, d.generation, d.frame,
-			d.date, Chat.text("AUG_MP_" + str(d.kind).to_upper()),
-			Chat.text("AUG_MP_EXECUTION") if domains.is_empty() else ", ".join(domains), d.last_verified]
-		_dialogs.append({"message":summary + "\n" + Chat.text("AUG_MP_RECOVER"), "oos":true, "action":_acknowledge})
-	else:
-		_dialogs.append(event)
+	_dialogs.append(event)
 	_next()
-
-
-func _acknowledge() -> void:
-	if GameSession.room_phase == "Frozen":
-		GameSession.multiplayer_action("resync")
 
 
 func _next() -> void:
 	if is_instance_valid(_popup) or _dialogs.is_empty():
 		return
 	var item: Dictionary = _dialogs.pop_front()
-	var oos: bool = item.get("oos", false)
-	var title := Chat.text("AUG_MP_OOS" if oos else "AUG_MP_PLAYERS")
+	var title := Chat.text("AUG_MP_PLAYERS")
 	var action: Callable = item.get("action", Callable())
 	var message: String = item.message
 	_popup = Dialog.open(self, title, "", action)
 	if _popup:
 		var runtime := _popup.get_child(0) as UiRuntime
 		Chat.plain(runtime.view.get_control("Description"), message)
-		if oos:
-			runtime.view.set_button_text("AgreeButton", Chat.text("OK"))
-			runtime.view.set_button_text("DeclineButton", Chat.text("AUG_MP_LEAVE"))
-			runtime.view.bind_button("DeclineButton", confirm_exit)
 	else:
 		var dialog := ConfirmationDialog.new() if action.is_valid() else AcceptDialog.new()
 		add_child(dialog)
@@ -164,9 +152,6 @@ func _next() -> void:
 		dialog.dialog_text = message
 		if action.is_valid():
 			dialog.confirmed.connect(action)
-		if oos:
-			dialog.get_cancel_button().text = Chat.text("AUG_MP_LEAVE")
-			dialog.get_cancel_button().pressed.connect(confirm_exit)
 		dialog.visibility_changed.connect(func():
 			if not dialog.visible:
 				dialog.queue_free())

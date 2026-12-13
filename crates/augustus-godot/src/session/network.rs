@@ -5,6 +5,10 @@ use std::io::Read;
 
 pub(super) struct RoomHandle {
     pub host: bool,
+    pub operator: bool,
+    pub observer: bool,
+    pub seat: runtime::network::SeatRead,
+    pub cache: RefCell<query_cache::QueryCache>,
     pub original: Option<OpeningWorld>,
     actions: std::sync::mpsc::Sender<Input>,
     pub lobby: Option<Runtime>,
@@ -17,29 +21,27 @@ impl AugustusSession {
     }
 
     pub(super) fn send_multiplayer(&self, key: &str, value: String) -> bool {
-        use augustus_net::room::Decision;
+        use augustus_net::v4::wire::Control;
         use runtime::network::PlayAction;
         let (Some(room), Some(runtime)) = (&self.room, &self.runtime) else {
             return false;
         };
         let action = match key {
             "chat" if !value.trim().is_empty() => PlayAction::Chat(value),
-            "resync" if !room.host => PlayAction::Resync,
-            _ if room.host => {
+            "resync" if !room.host => PlayAction::Control(Control::Resync),
+            "observe" if room.observer => PlayAction::Control(Control::ObserveCountry(
+                (!value.is_empty()).then_some(value),
+            )),
+            _ if room.operator => {
                 let Ok(peer) = value.parse() else {
                     return false;
                 };
-                PlayAction::Decide(
-                    peer,
-                    match key {
-                        "ai" => Decision::Ai,
-                        "wait" => Decision::Wait,
-                        "continue" => Decision::Continue,
-                        "kick" => Decision::Kick,
-                        "return" => Decision::Return,
-                        _ => return false,
-                    },
-                )
+                PlayAction::Control(match key {
+                    "ai" => Control::TakeOver(peer),
+                    "return" => Control::Return(peer),
+                    "kick" => Control::Kick(peer),
+                    _ => return false,
+                })
             }
             _ => return false,
         };
@@ -55,17 +57,18 @@ impl AugustusSession {
             "observe" => Input::Action(Action::Observe),
             "chat" => Input::Action(Action::Chat(value)),
             "ready" => Input::Action(Action::Ready(value == "true")),
-            "kick" if handle.host => match value.parse() {
+            "kick" if handle.operator => match value.parse() {
                 Ok(id) => Input::Action(Action::Kick(id)),
                 Err(_) => return false,
             },
-            "history" | "save" if handle.host => Input::Scenario {
+            "history" | "save" if handle.operator => Input::Scenario {
                 save: key == "save",
                 value,
                 bookmark,
             },
-            "launch" if handle.host => Input::Launch,
-            "loaded" => Input::Preloaded,
+            "launch" if handle.operator => Input::Launch,
+            "limited_ledger" if handle.operator => Input::Limited(value == "true"),
+
             _ => return false,
         };
         handle.lobby.is_some() && handle.actions.send(input).is_ok()
@@ -129,6 +132,7 @@ impl AugustusSession {
         let password = arg("password");
         let config = Config {
             interactive,
+            admin_password: arg("admin_password"),
             inputs,
             name: arg("name"),
             host,
@@ -153,6 +157,10 @@ impl AugustusSession {
             Ok(runtime) => {
                 self.room = Some(RoomHandle {
                     host,
+                    operator: host,
+                    observer: spectator,
+                    seat: Default::default(),
+                    cache: Default::default(),
                     lobby: Some(runtime),
                     actions,
                     original,
@@ -192,6 +200,10 @@ impl AugustusSession {
             result.set("room_world", true);
         }
         if let Some(value) = room {
+            if let Some(handle) = &mut self.room {
+                handle.operator = value["operator"] == value["peer"];
+                handle.observer = value["members"][value["peer"].to_string()]["role"] == "Observer";
+            }
             result.set("room", &json_dict(&value))
         }
         if let Some(handle) = &mut self.room {
@@ -202,11 +214,12 @@ impl AugustusSession {
                 for id in std::mem::take(&mut handle.outstanding) {
                     batch.receipts.push((
                         id,
-                        Receipt::Command(Err(("net.ended", project("net.ended", &[])))),
+                        Receipt::Command(Err(("net.ended".into(), project("net.ended", &[])))),
                     ));
                 }
             }
         }
+        let invalidate = events.iter().any(|e| e["phase"] == "Reconnecting");
         if !events.is_empty() {
             result.set("network_events", &json_variant(&Value::Array(events)))
         }
@@ -221,6 +234,11 @@ impl AugustusSession {
             self.manual_opening_date = manual;
             self.opening_bookmark = bookmark
         }
+        self.receive_queries(
+            batch.seat,
+            batch.query_replies,
+            invalidate || batch.update.as_ref().is_some_and(|u| u.reset),
+        );
         self.apply_runtime(runtime::Published {
             update: batch.update,
             receipts: batch.receipts,
@@ -243,17 +261,10 @@ impl AugustusSession {
         let bookmark = self.opening_bookmark.clone();
         let mods = self.active_mods().to_vec();
         let path = PathBuf::from(path.to_string());
-        if runtime.network_save(id, move |state| {
-            let game = SavedGame::capture_observing(state.world.state(), &state.simulation);
-            let file = crate::save::SaveFile::new(
-                directory,
-                state.world.start_date(),
-                game,
-                false,
-                manual,
-                bookmark,
-                mods,
-            );
+        if runtime.network_save(id, move |room, opening| {
+            let game = SavedGame::capture_observing(room.world(), room.simulation());
+            let file =
+                crate::save::SaveFile::new(directory, opening, game, false, manual, bookmark, mods);
             Box::new(move || file.write(&path, compress))
         }) {
             self.track_request(id)
@@ -269,6 +280,9 @@ impl AugustusSession {
         vdict! {"ok"=>true,"request_id"=>id}
     }
     pub(super) fn network_orders(&mut self, commands: Vec<Command>, march: bool) -> VarDictionary {
+        if self.room.as_ref().is_some_and(|r| r.observer) {
+            return denied();
+        }
         if let Some(id) = self.runtime_request.checked_add(1)
             && self
                 .runtime
@@ -291,7 +305,7 @@ pub(super) fn denied() -> VarDictionary {
 }
 
 // Match the CLI rules stack. Automatically mounted art archives stay available
-// through the renderer and asset bridge, but do not add scripts to lockstep.
+// through the renderer and asset bridge, but do not add scripts to room rules.
 pub(super) fn prepare(config: &mut Config, world: &mut OpeningWorld) -> augustus_net::Result<()> {
     if let Some(stack) = &config.stack
         && stack.layers().iter().any(|l| l.kind == LayerKind::Dlc)
@@ -312,8 +326,7 @@ pub(super) fn prepare(config: &mut Config, world: &mut OpeningWorld) -> augustus
 pub(super) fn restore(
     config: &mut Config,
     world: &mut OpeningWorld,
-    sim: &mut Simulation,
-) -> augustus_net::Result<()> {
+) -> augustus_net::Result<augustus_core::SaveEnvelope> {
     #[derive(serde::Deserialize)]
     struct Header {
         schema_version: u32,
@@ -350,14 +363,7 @@ pub(super) fn restore(
         )?
         .0;
     }
-    let restored = save.game.restore_with_observer(world.state())?;
-    if restored.world.yesman_enabled() || restored.simulation.clock().date() < world.start_date() {
-        return Err("incompatible_save".into());
-    }
-    *world.state_mut() = restored.world;
-    *sim = restored.simulation;
-    sim.set_paused(true);
     config.bookmark = header.opening_bookmark;
     config.manual = header.manual_opening_date;
-    Ok(())
+    Ok(save)
 }

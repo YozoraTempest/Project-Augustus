@@ -119,7 +119,7 @@ func _ready() -> void:
 		startup_bookmark = arguments[index + 1]
 	session.set_requested_opening(startup_date, startup_bookmark)
 	if "--host" in arguments or "--join" in arguments:
-		for key: String in ["host", "join", "nick", "country", "seats", "password", "save", "bookmark", "start-date"]:
+		for key: String in ["host", "join", "nick", "country", "seats", "password", "admin_password", "save", "bookmark", "start-date"]:
 			index = arguments.find("--" + key)
 			if index >= 0 and index + 1 < arguments.size():
 				startup_room[key] = arguments[index + 1]
@@ -211,12 +211,21 @@ func open_room(options: Dictionary) -> String:
 	return session.start_network_room(options)
 
 
+func is_observer() -> bool:
+	return not lobby_state.is_empty() and lobby_state.members.get(str(lobby_state.peer), {}).get("role") == "Observer"
+
+
+func observe_country(tag: String) -> void:
+	if is_observer() and tag != session.get_player_country():
+		multiplayer_action("observe", tag)
+
+
 func multiplayer_action(key: String, value := "") -> bool:
 	return session.multiplayer_action(key, value)
 
 
 func can_toggle_pause() -> bool:
-	return session.can_manage_time() or (not get_player_country().is_empty() and not session.get_clock_summary().paused)
+	return session.can_manage_time() or (not is_observer() and not get_player_country().is_empty() and not session.get_clock_summary().paused)
 
 
 func _sync_scene_pause() -> void:
@@ -252,12 +261,6 @@ func _poll_simulation() -> void:
 		scenario_finished.emit("")
 	if batch.has("room") or batch.has("network_events") or batch.has("chat") or batch.has("checkpoint_total"):
 		if batch.has("room"):
-			# During resume, keep a lost human in the queue until SyncAck.
-			if batch.room.peer != batch.room.host:
-				for peer in lobby_state.get("waiting", []):
-					var member: Dictionary = batch.room.members.get(str(peer), {})
-					if member.get("status") == "Syncing":
-						batch.room.waiting.append(peer)
 			lobby_state = batch.room
 		if batch.has("chat"):
 			lobby_chat.append_array(batch.chat)
@@ -462,7 +465,7 @@ func reset_frontend_scenario() -> void:
 
 func choose_date(date: String) -> void:
 	if session.is_network_game():
-		if lobby_state.get("peer") == lobby_state.get("host") and not lobby_state.is_empty():
+		if lobby_state.get("peer") == lobby_state.get("operator") and not lobby_state.is_empty():
 			session.lobby_action("history", date, "" if custom_date else str(bookmarks[bookmark_index].name))
 		return
 	requested_date = date

@@ -31,6 +31,25 @@ pub(super) fn diplomatic_actor(opening: &OpeningWorld, tag: &str) -> VarDictiona
     actor
 }
 
+pub(super) fn claim_targets(
+    view: &mut VarDictionary,
+    world: &OpeningWorld,
+    data: &augustus_core::query::DiplomacyTarget,
+    available: bool,
+) {
+    let claims: Array<VarDictionary> = data
+        .claim_targets
+        .iter()
+        .map(|(&id, &dev)| {
+            vdict! {
+            "id"=>i64::from(id),"name"=>world.province_name(id).as_str(),"development"=>dev as i64
+            }
+        })
+        .collect();
+    view.set("can_fabricate_claim", available && !claims.is_empty());
+    view.set("claim_targets", &claims);
+}
+
 pub(super) fn player_target(
     opening: &OpeningWorld,
     player: &str,

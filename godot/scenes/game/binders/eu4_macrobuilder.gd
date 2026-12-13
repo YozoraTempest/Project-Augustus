@@ -234,7 +234,7 @@ func _refresh(_change: Dictionary) -> void:
 	_by_id.clear()
 	if not grid and (not units or not _subject.is_empty()):
 		var result := GameSession.backend.get_macrobuilder_rows(_tab, _subject, _sort, _descending, _filters)
-		rows = result.rows
+		rows = result.get("rows", [])
 		states = result.map_states
 		if _tab != "diplomacy":
 			for item: Dictionary in rows:

@@ -18,6 +18,11 @@ pub(super) struct ReadVersion {
 }
 
 impl ReadVersion {
+    pub(super) fn bump(&self) {
+        if let Some((core, date, v)) = self.observed.get() {
+            self.observed.set(Some((core, date, v + 1)));
+        }
+    }
     pub(super) fn reset(&mut self) {
         self.epoch += 1;
         self.observed.set(None);
