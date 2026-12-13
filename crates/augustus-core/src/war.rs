@@ -154,7 +154,7 @@ pub struct WarLosses {
 }
 
 /// 全面和约关闭战争时保留的双方名册及损失，顺序为进攻方、防守方。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WarConclusion {
     pub casus_belli: CasusBelli,
     pub sides: [Vec<String>; 2],

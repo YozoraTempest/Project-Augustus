@@ -45,7 +45,7 @@ pub struct IdeaEffect {
     pub value: ModifierValue,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IdeaGroupProgress {
     pub group: String,
     pub purchased: usize,

@@ -128,8 +128,8 @@ pub(crate) struct NavalState {
     pub battle_reports: std::collections::VecDeque<NavalBattleReport>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct NavalBattleSide {
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NavalBattleSide {
     pub countries: BTreeSet<String>,
     pub ships: BTreeMap<u32, ShipKind>,
     pub sunk: BTreeSet<u32>,
@@ -154,8 +154,8 @@ impl NavalBattleSide {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct NavalBattle {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NavalBattle {
     pub war: u32,
     pub sea: u32,
     pub started: crate::GameDate,
@@ -163,7 +163,7 @@ pub(crate) struct NavalBattle {
 }
 
 /// 舰队交战后交给海战报告的真实参战及击沉数据。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NavalBattleReport {
     pub seq: u64,
     pub sea: u32,
@@ -172,7 +172,7 @@ pub struct NavalBattleReport {
     pub sides: [NavalBattleTotals; 2],
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NavalBattleTotals {
     pub countries: Vec<String>,
     /// 按 `ShipKind::ALL` 排列的累计参战船数。
@@ -182,7 +182,7 @@ pub struct NavalBattleTotals {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Expedition {
+pub struct Expedition {
     pub army: u32,
     pub carrier: u32,
     pub port: u32,

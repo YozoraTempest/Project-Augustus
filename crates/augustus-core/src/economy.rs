@@ -56,7 +56,7 @@ impl MonthlySettlement {
 }
 
 /// 当前世界状态对应的月度预算，与已发生的结算记录分开。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonthlyBudget {
     pub naval_maintenance: Money,
     pub tax: Money,
@@ -135,7 +135,7 @@ const fn first_loan_id() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CountryFinances {
     treasury: Money,
     #[serde(default)]

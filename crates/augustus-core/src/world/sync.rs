@@ -1,0 +1,1281 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Per-view replication. Keep one SeatSnapshot per distinct target on the authority.
+//! Start a new stream (including a fresh baseline) whenever the target changes.
+//! The receiving world is read-only between commits. Never advance its simulation.
+
+pub use crate::naval::{
+    Expedition, NavalBattle, NavalBattleReport, NavalBattleSide, NavalBattleTotals,
+};
+use crate::{
+    DirtyDomains as D,
+    script::{Evaluator, PendingEvent, ScopeTarget, TimedModifier},
+    *,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap as Map, BTreeSet as Set, VecDeque};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeatSyncTarget {
+    Country(String),
+    Observer { focus: Option<String> },
+}
+
+impl SeatSyncTarget {
+    fn own(&self) -> Option<&str> {
+        match self {
+            Self::Country(tag) => Some(tag),
+            Self::Observer { focus } => focus.as_deref(),
+        }
+    }
+    fn observer(&self) -> bool {
+        matches!(self, Self::Observer { .. })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingChoice {
+    pub event: PendingEvent,
+    pub legal_option_mask: u32,
+}
+
+pub type VisibleArmy = Army;
+pub type VisibleFleet = Fleet;
+pub type SyncEvent = SimulationEvent;
+
+// An absent field is unchanged. A present null must survive decoding as
+// Some(None) so cancellation and loss of sight can clear an old value.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
+macro_rules! fields {
+    ($patch:ident, $entity:ty, $($key:ident: $ty:ty),+ $(,)?) => {
+        #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+        pub struct $patch {
+            $(
+                #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+                pub $key: Option<$ty>,
+            )+
+        }
+
+        impl $patch {
+            fn between(old: Option<&$entity>, new: &$entity) -> Option<Self> {
+                let patch = Self {
+                    $($key: old.is_none_or(|v| v.$key != new.$key).then(|| new.$key.clone()),)+
+                };
+                ($(patch.$key.is_some())||+).then_some(patch)
+            }
+
+            fn write(&self, to: &mut $entity) {
+                $(if let Some(value) = &self.$key { to.$key = value.clone(); })+
+            }
+        }
+    }
+}
+
+fields!(
+    ProvinceSyncPatch,
+    Province,
+    owner: Option<String>,
+    controller: Option<String>,
+    city_name: Option<String>,
+    culture: Option<String>,
+    religion: Option<String>,
+    trade_good: Option<String>,
+    development: Development,
+    buildings: Set<String>,
+    cores: Set<String>,
+    garrison: Option<u32>,
+    siege: Option<SiegeProgress>,
+    occupation: Option<OccupationProgress>,
+    fort_mothballed: bool,
+    construction: Option<Construction>,
+    construction_order_id: u32,
+    coring: Option<Coring>,
+    conversion: Option<Conversion>,
+    culture_conversion: Option<CultureConversion>,
+    local_autonomy_milli: u32,
+    autonomy_changed_until: Option<GameDate>,
+    autonomy_action: Option<AutonomyAction>,
+);
+
+fields!(
+    CountryPublicPatch,
+    Country,
+    capital: Option<u32>,
+    merchants: Map<String, MerchantAssignment>,
+    accepted_cultures: Set<String>,
+    primary_culture: Option<String>,
+    religion: Option<String>,
+    secondary_religion: Option<String>,
+    adm_tech: Option<u32>,
+    dip_tech: Option<u32>,
+    mil_tech: Option<u32>,
+    monarch: Option<CourtPerson>,
+    heir: Option<CourtPerson>,
+    consort: Option<CourtPerson>,
+    idea_groups: Vec<IdeaGroupProgress>,
+    stability: i8,
+    prestige_milli: i32,
+    legitimacy_milli: u32,
+    war_exhaustion_milli: u16,
+    military: Option<CountryMilitary>,
+);
+
+fields!(
+    CountryOwnPatch,
+    Country,
+    finances: CountryFinances,
+    monarch_power: MonarchPowerPool,
+    manpower: Option<ManpowerPool>,
+);
+
+/// Keyed upserts and tombstones. The baseline contains only upserts.
+pub type Rows<K, V> = Map<K, Option<V>>;
+
+fn diff<K: Ord + Clone, V: Clone + PartialEq>(old: &Map<K, V>, new: &Map<K, V>) -> Rows<K, V> {
+    let mut rows = Map::new();
+    for (key, value) in new {
+        if old.get(key) != Some(value) {
+            rows.insert(key.clone(), Some(value.clone()));
+        }
+    }
+    for key in old.keys() {
+        if !new.contains_key(key) {
+            rows.insert(key.clone(), None);
+        }
+    }
+    rows
+}
+
+fn write_rows<K: Ord + Clone, V: Clone>(to: &mut Map<K, V>, rows: &Rows<K, V>) {
+    for (key, value) in rows {
+        if let Some(value) = value {
+            to.insert(key.clone(), value.clone());
+        } else {
+            to.remove(key);
+        }
+    }
+}
+
+// Keep extraction, tombstone handling and invalidation paired. In particular,
+// don't touch shared maps at all on an empty patch.
+macro_rules! tables {
+    ($($(#[$attr:meta])* $name:ident: $k:ty, $v:ty => $domain:ident.$field:ident, $bit:ident;)+) => {
+        #[derive(Default)]
+        struct Tables {
+            $($name: Map<$k, $v>,)+
+        }
+
+        #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+        pub struct TablePatch {
+            $($(#[$attr])* pub $name: Rows<$k, $v>,)+
+        }
+
+        impl Tables {
+            fn changes(&self, old: &Self) -> TablePatch {
+                TablePatch {
+                    $($name: diff(&old.$name, &self.$name),)+
+                }
+            }
+        }
+
+        impl TablePatch {
+            fn write(&self, world: &mut World) {
+                $(if !self.$name.is_empty() {
+                    write_rows(&mut world.$domain.$field, &self.$name);
+                    world.change_log.domains.insert(D::$bit);
+                })+
+            }
+        }
+    }
+}
+
+type Pair = (String, String);
+tables! {
+    armies: u32, VisibleArmy => military.armies, MILITARY;
+    generals: u32, Leader => military.generals, MILITARY;
+    battles: u32, Battle => military.battles, MILITARY;
+    reports: u32, BattleReport => military.battle_reports, MILITARY;
+    recruitments: u32, Vec<Recruitment> => military.recruitments, MILITARY;
+    fleets: u32, VisibleFleet => naval.fleets, MILITARY;
+    cargo: u32, Map<u32, Army> => naval.cargo, MILITARY;
+    orders: u32, Vec<ShipOrder> => naval.orders, MILITARY;
+    wars: u32, War => war_state.active, DIPLOMACY;
+    subjects: String, SubjectRelation => diplomacy.subjects, DIPLOMACY;
+    coalitions: String, Set<String> => diplomacy.coalitions, DIPLOMACY;
+    claims: String, Set<u32> => diplomacy.claims, DIPLOMACY;
+    permanent_claims: String, Set<u32> => diplomacy.permanent_claims, DIPLOMACY;
+    #[serde(with = "crate::diplomacy::pair_entries")]
+    opinions: Pair, Vec<OpinionModifier> => diplomacy.opinions, DIPLOMACY;
+    #[serde(with = "crate::diplomacy::pair_entries")]
+    insult_cbs: Pair, GameDate => diplomacy.insult_cbs, DIPLOMACY;
+    #[serde(with = "crate::diplomacy::pair_entries")]
+    alliance_cooldowns: Pair, GameDate => diplomacy.alliance_cooldowns, DIPLOMACY;
+    #[serde(with = "crate::diplomacy::pair_entries")]
+    insult_opinion_expirations: Pair, GameDate => diplomacy.insult_opinion_expirations, DIPLOMACY;
+    origins: String, InstitutionOrigin => institutions.origins, INSTITUTIONS;
+    country_embraced: String, Set<String> => institutions.country_embraced, INSTITUTIONS;
+    active_colonies: u32, ColonyProgress => colonies.active_colonies, COLONIES;
+    native_populations: u32, u32 => colonies.native_populations, COLONIES;
+    factions: u32, RebelFaction => rebels.factions, REBELS;
+    army_factions: u32, u32 => rebels.army_factions, REBELS;
+    province_occupiers: u32, u32 => rebels.province_occupiers, REBELS;
+    besiegers: u32, u32 => rebels.besiegers, REBELS;
+    occupied_since: u32, GameDate => rebels.occupied_since, REBELS;
+    separatism_milli: u32, u32 => rebels.separatism_milli, REBELS;
+    completed: String, Set<String> => missions.completed, MISSIONS;
+    country_modifiers: String, Vec<TimedModifier> => script_state.country_modifiers, MODIFIERS;
+    province_modifiers: u32, Vec<TimedModifier> => script_state.province_modifiers, MODIFIERS;
+    global_event_targets: String, ScopeTarget => script_state.global_event_targets, SCRIPT;
+}
+
+#[derive(Default, Clone)]
+struct Lists {
+    alliances: Set<Pair>,
+    military_access: Set<Pair>,
+    historical_friends: Set<Pair>,
+    historical_rivals: Set<Pair>,
+    truces: Vec<Truce>,
+    naval_battles: Vec<NavalBattle>,
+    naval_reports: VecDeque<NavalBattleReport>,
+    global_flags: Set<String>,
+    pending_events: Vec<PendingChoice>,
+    diplomats: Option<DiplomatPool>,
+    sailors: Option<u32>,
+    expedition: Option<Expedition>,
+    colonists: Option<Vec<ColonistTask>>,
+    tolerance_penalty_until: Option<GameDate>,
+    country_flags: Option<Set<String>>,
+    country_variables: Option<Map<String, i64>>,
+    enacted_decisions: Option<Set<String>>,
+}
+
+fields!(
+    ListPatch,
+    Lists,
+    alliances: Set<Pair>,
+    military_access: Set<Pair>,
+    historical_friends: Set<Pair>,
+    historical_rivals: Set<Pair>,
+    truces: Vec<Truce>,
+    naval_battles: Vec<NavalBattle>,
+    naval_reports: VecDeque<NavalBattleReport>,
+    global_flags: Set<String>,
+    pending_events: Vec<PendingChoice>,
+    diplomats: Option<DiplomatPool>,
+    sailors: Option<u32>,
+    expedition: Option<Expedition>,
+    colonists: Option<Vec<ColonistTask>>,
+    tolerance_penalty_until: Option<GameDate>,
+    country_flags: Option<Set<String>>,
+    country_variables: Option<Map<String, i64>>,
+    enacted_decisions: Option<Set<String>>,
+);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthoritativeDelta {
+    pub target: SeatSyncTarget,
+    pub date: GameDate,
+    pub month_ticked: bool,
+    pub visibility: Vec<(u32, u8)>,
+    pub provinces: Map<u32, ProvinceSyncPatch>,
+    pub province_progress: Rows<u32, Map<String, u32>>,
+    pub countries: Map<String, CountryPublicPatch>,
+    pub forgotten: Set<String>,
+    pub bankrupt_until: Rows<String, GameDate>,
+    pub own: Option<CountryOwnPatch>,
+    pub budget: Option<MonthlyBudget>,
+    pub tables: TablePatch,
+    pub lists: ListPatch,
+    pub events: Vec<SyncEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthoritativeBaseline {
+    pub states: Vec<u8>,
+    pub initial: AuthoritativeDelta,
+}
+
+/// Private authority cursor. Never serialize or send this cache.
+pub struct SeatSnapshot {
+    target: SeatSyncTarget,
+    states: Vec<u8>,
+    provinces: Map<u32, Province>,
+    progress: Map<u32, Map<String, u32>>,
+    countries: Map<String, Country>,
+    ownership: Map<String, usize>,
+    tables: Tables,
+    lists: Lists,
+    budget: Option<MonthlyBudget>,
+}
+
+struct View<'a> {
+    own: Option<&'a str>,
+    observer: bool,
+    states: &'a [u8],
+    providers: Set<&'a str>,
+    known: Set<&'a str>,
+}
+
+fn select<K: Ord + Clone, V: Clone>(
+    map: &Map<K, V>,
+    mut keep: impl FnMut(&K, &V) -> bool,
+) -> Map<K, V> {
+    map.iter()
+        .filter(|(k, v)| keep(k, v))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn filtered<K: Ord + Clone, V: Clone>(
+    map: &Map<K, Vec<V>>,
+    mut keep: impl FnMut(&K, &V) -> bool,
+) -> Map<K, Vec<V>> {
+    let mut result = Map::<K, Vec<V>>::new();
+    for (key, items) in map {
+        for item in items.iter().filter(|item| keep(key, item)) {
+            result.entry(key.clone()).or_default().push(item.clone());
+        }
+    }
+    result
+}
+
+impl View<'_> {
+    fn own(&self, tag: &str) -> bool {
+        self.own == Some(tag)
+    }
+    fn known(&self, tag: &str) -> bool {
+        self.observer || self.known.contains(tag)
+    }
+    fn sight(&self, id: u32) -> u8 {
+        self.states.get(id as usize).copied().unwrap_or_default()
+    }
+    fn visible(&self, id: u32) -> bool {
+        self.sight(id) == 2
+    }
+    fn explored(&self, id: u32) -> bool {
+        self.sight(id) > 0
+    }
+    fn shares(&self, tag: &str) -> bool {
+        self.observer || self.providers.contains(tag)
+    }
+    fn pair(&self, a: &str, b: &str) -> bool {
+        self.known(a) || self.known(b)
+    }
+    fn involved(&self, a: &str, b: &str) -> bool {
+        self.own(a) || self.own(b)
+    }
+    fn private<T: Clone>(&self, map: &Map<String, T>) -> Option<T> {
+        self.own.and_then(|tag| map.get(tag)).cloned()
+    }
+
+    fn forces(&self, w: &World, t: &mut Tables) {
+        let m = &w.military;
+        for (&id, a) in &m.armies {
+            let shared = self.shares(&a.country);
+            if !shared && !self.visible(a.province) {
+                continue;
+            }
+            let mut army = a.clone();
+            if !shared {
+                army.retreat_previous = None;
+                army.retreat_return = None;
+                if let Some(march) = &mut army.movement {
+                    march.legs = vec![march.current_leg().clone()];
+                    march.leg_index = 0;
+                }
+            }
+            t.armies.insert(id, army);
+        }
+        for (&id, f) in &w.naval.fleets {
+            let shared = self.shares(&f.country);
+            if !shared && !self.visible(f.province) {
+                continue;
+            }
+            let mut fleet = f.clone();
+            if shared {
+                if let Some(cargo) = w.naval.cargo.get(&id) {
+                    t.cargo.insert(id, cargo.clone());
+                }
+            } else if let Some(voyage) = &mut fleet.movement {
+                voyage.path.truncate(1);
+            }
+            t.fleets.insert(id, fleet);
+        }
+        let assigned: Set<_> = t
+            .armies
+            .values()
+            .chain(t.cargo.values().flat_map(Map::values))
+            .filter_map(Army::general_id)
+            .collect();
+        t.generals = select(&m.generals, |id, g| {
+            self.own(&g.country) || assigned.contains(id)
+        });
+        t.battles = select(&m.battles, |_, b| {
+            self.visible(b.province())
+                || (0..2)
+                    .flat_map(|i| b.side_armies(i))
+                    .any(|id| t.armies.get(id).is_some_and(|a| self.own(&a.country)))
+        });
+        t.reports = select(&m.battle_reports, |_, r| {
+            self.visible(r.province)
+                || r.sides
+                    .iter()
+                    .any(|side| side.countries.iter().any(|tag| self.own(tag)))
+        });
+        t.recruitments = filtered(&m.recruitments, |_, r| self.own(&r.country));
+        t.orders = filtered(&w.naval.orders, |_, o| self.own(&o.country));
+    }
+
+    fn diplomacy(&self, w: &World, t: &mut Tables) {
+        let d = &w.diplomacy;
+        t.wars = select(&w.war_state.active, |_, war| {
+            war.attackers()
+                .keys()
+                .chain(war.defenders().keys())
+                .any(|tag| self.known(tag))
+        });
+        t.subjects = select(&d.subjects, |tag, s| self.pair(tag, &s.overlord));
+        for (tag, members) in &d.coalitions {
+            let known: Set<_> = members
+                .iter()
+                .filter(|m| self.pair(tag, m))
+                .cloned()
+                .collect();
+            if !known.is_empty() {
+                t.coalitions.insert(tag.clone(), known);
+            }
+        }
+        let claims = |entries: &Map<String, Set<u32>>| {
+            let mut result = Map::new();
+            for (tag, ids) in entries {
+                let visible: Set<_> = ids
+                    .iter()
+                    .copied()
+                    .filter(|&id| self.own(tag) || self.explored(id))
+                    .collect();
+                if !visible.is_empty() {
+                    result.insert(tag.clone(), visible);
+                }
+            }
+            result
+        };
+        t.claims = claims(&d.claims);
+        t.permanent_claims = claims(&d.permanent_claims);
+        t.opinions = select(&d.opinions, |(a, b), _| self.involved(a, b));
+        t.insult_cbs = select(&d.insult_cbs, |(a, b), _| self.involved(a, b));
+        t.alliance_cooldowns = select(&d.alliance_cooldowns, |(a, b), _| self.involved(a, b));
+        t.insult_opinion_expirations = select(&d.insult_opinion_expirations, |(a, b), _| {
+            self.involved(a, b)
+        });
+    }
+
+    fn tables(&self, w: &World) -> Tables {
+        let mut t = Tables::default();
+        self.forces(w, &mut t);
+        self.diplomacy(w, &mut t);
+        t.origins = w.institutions.origins.clone();
+        t.country_embraced = select(&w.institutions.country_embraced, |tag, _| self.known(tag));
+        t.active_colonies = select(&w.colonies.active_colonies, |id, _| self.explored(*id));
+        for colony in t.active_colonies.values_mut() {
+            if !self.own(&colony.owner) {
+                colony.native_uprising_cooldown = None;
+            }
+        }
+        t.native_populations = select(&w.colonies.native_populations, |id, _| self.explored(*id));
+        let r = &w.rebels;
+        t.factions = select(&r.factions, |_, f| self.own(&f.owner_country));
+        t.army_factions = select(&r.army_factions, |id, _| {
+            t.armies.get(id).is_some_and(|a| self.visible(a.province))
+        });
+        t.province_occupiers = select(&r.province_occupiers, |id, _| self.explored(*id));
+        t.occupied_since = select(&r.occupied_since, |id, _| self.explored(*id));
+        t.besiegers = select(&r.besiegers, |id, _| self.visible(*id));
+        // Only references that survived fog pruning may expose a foreign
+        // faction's identity. Keep the full records already selected for us.
+        for id in t
+            .army_factions
+            .values()
+            .chain(t.province_occupiers.values())
+            .chain(t.besiegers.values())
+        {
+            if let Some(f) = r.factions.get(id) {
+                t.factions.entry(*id).or_insert_with(|| RebelFaction {
+                    owner_country: f.owner_country.clone(),
+                    kind: f.kind.clone(),
+                    target_tag: f.target_tag.clone(),
+                    religion: f.religion.clone(),
+                    culture: f.culture.clone(),
+                    leader: f.leader.clone(),
+                    friend: f.friend.clone(),
+                    ..RebelFaction::default()
+                });
+            }
+        }
+        t.separatism_milli = select(&r.separatism_milli, |id, _| {
+            w.provinces
+                .get(id)
+                .and_then(|p| p.owner.as_deref())
+                .is_some_and(|tag| self.own(tag))
+        });
+        t.completed = select(&w.missions.completed, |tag, _| self.known(tag));
+        let s = &w.script_state;
+        t.country_modifiers = filtered(&s.country_modifiers, |tag, m| !m.hidden && self.known(tag));
+        t.province_modifiers = filtered(&s.province_modifiers, |id, m| {
+            !m.hidden && self.explored(*id)
+        });
+        t.global_event_targets = s.global_event_targets.clone();
+        t
+    }
+
+    fn lists(&self, w: &World, date: GameDate, humans: &[&str]) -> Lists {
+        let d = &w.diplomacy;
+        let s = &w.script_state;
+        let public = |pairs: &Set<Pair>| {
+            pairs
+                .iter()
+                .filter(|(a, b)| self.pair(a, b))
+                .cloned()
+                .collect()
+        };
+        let eval = Evaluator::new(w, date, Some(humans));
+        let pending_events = s
+            .pending_events
+            .iter()
+            .filter(|p| self.own(&p.target_country))
+            .map(|p| {
+                let legal_option_mask = eval
+                    .legal_options(p)
+                    .into_iter()
+                    .filter(|&i| i < 32)
+                    .fold(0, |mask, i| mask | (1 << i));
+                PendingChoice {
+                    event: p.clone(),
+                    legal_option_mask,
+                }
+            })
+            .collect();
+        Lists {
+            alliances: public(&d.alliances),
+            military_access: public(&d.military_access),
+            historical_friends: public(&d.historical_friends),
+            historical_rivals: public(&d.historical_rivals),
+            truces: w.war_state.truces.to_vec(),
+            naval_battles: w
+                .naval
+                .battles
+                .iter()
+                .filter(|b| self.visible(b.sea))
+                .cloned()
+                .collect(),
+            naval_reports: w
+                .naval
+                .battle_reports
+                .iter()
+                .filter(|r| {
+                    self.visible(r.sea)
+                        || r.sides
+                            .iter()
+                            .any(|s| s.countries.iter().any(|c| self.own(c)))
+                })
+                .cloned()
+                .collect(),
+            global_flags: s.global_flags.clone(),
+            pending_events,
+            diplomats: self.private(&d.diplomats),
+            sailors: self.private(&w.naval.sailors),
+            expedition: self.private(&w.naval.expeditions),
+            colonists: self.private(&w.colonies.colonists),
+            tolerance_penalty_until: self.private(&w.rebels.tolerance_penalty_until),
+            country_flags: self.private(&s.country_flags),
+            country_variables: self.private(&s.country_variables),
+            enacted_decisions: self.private(&s.enacted_decisions),
+        }
+    }
+
+    fn event(&self, e: &SimulationEvent) -> bool {
+        use EventKind::*;
+        match &e.kind {
+            AllianceFormed { actor, target } | AllianceBroken { actor, target } => {
+                self.pair(actor, target)
+            }
+            MilitaryAccessGranted { grantee, grantor }
+            | MilitaryAccessCanceled { grantee, grantor } => self.pair(grantee, grantor),
+            SubjectChanged {
+                overlord, subject, ..
+            } => self.pair(overlord, subject),
+            WarDeclared {
+                attacker, defender, ..
+            } => self.pair(attacker, defender),
+            WarJoined {
+                country,
+                leader,
+                opposing_leader,
+                ..
+            } => self.known(country) || self.pair(leader, opposing_leader),
+            CoalitionJoined { country, target } | CoalitionLeft { country, target } => {
+                self.pair(country, target)
+            }
+            PeaceSigned {
+                proposer,
+                target,
+                ceded,
+                returned_cores,
+                ..
+            }
+            | SeparatePeaceSigned {
+                proposer,
+                target,
+                ceded,
+                returned_cores,
+                ..
+            } => {
+                self.involved(proposer, target)
+                    || (self.pair(proposer, target)
+                        && ceded.iter().all(|&id| self.explored(id))
+                        && returned_cores.iter().all(|&(id, _)| self.explored(id)))
+            }
+            BattleStarted {
+                province,
+                countries,
+                ..
+            }
+            | BattleEnded {
+                province,
+                countries,
+                ..
+            } => self.visible(*province) || countries.iter().any(|c| self.own(c)),
+            SiegeCompleted {
+                province,
+                occupier,
+                previous_controller,
+            } => self.visible(*province) || self.involved(occupier, previous_controller),
+            DecisionEnacted { country, .. }
+            | ScriptEventFired { country, .. }
+            | EventOptionResolved { country, .. }
+            | CustomGuiTriggered { country, .. }
+            | ClaimFabricated { country, .. }
+            | CoreCompleted { country, .. }
+            | BuildingCompleted { country, .. }
+            | RecruitmentCompleted { country, .. }
+            | LoanTaken { country, .. }
+            | LoanRepaid { country, .. }
+            | BankruptcyDeclared { country, .. }
+            | StabilityChanged { country, .. } => self.own(country),
+        }
+    }
+}
+
+fn prune_province(p: &mut Province, visible: bool) {
+    p.construction = None;
+    p.construction_order_id = 0;
+    p.coring = None;
+    p.conversion = None;
+    p.culture_conversion = None;
+    p.autonomy_action = None;
+    p.autonomy_changed_until = None;
+    p.local_autonomy_milli = 0;
+    if !visible {
+        p.siege = None;
+        p.occupation = None;
+        p.garrison = None;
+        p.fort_mothballed = false;
+    }
+}
+
+fn prune_country(c: &mut Country) {
+    let until = c.finances.bankrupt_until;
+    c.finances = CountryFinances::default();
+    c.finances.bankrupt_until = until;
+    c.monarch_power = MonarchPowerPool::default();
+    c.manpower = None;
+}
+
+/// Inputs from the same committed simulation tick. Supply the entire human
+/// roster for script conditions, including when spectating another country.
+pub struct SeatFrame<'a> {
+    pub date: GameDate,
+    pub humans: &'a [&'a str],
+    pub events: &'a [SimulationEvent],
+}
+
+impl World {
+    pub fn extract_seat_baseline(
+        &self,
+        target: SeatSyncTarget,
+        states: &[u8],
+        frame: SeatFrame<'_>,
+    ) -> (AuthoritativeBaseline, SeatSnapshot) {
+        let mut snapshot = SeatSnapshot {
+            target,
+            states: states.to_vec(),
+            provinces: Map::new(),
+            progress: Map::new(),
+            ownership: Map::new(),
+            countries: Map::new(),
+            tables: Tables::default(),
+            lists: Lists::default(),
+            budget: None,
+        };
+        let initial = self.project_seat(&mut snapshot, frame, None, &[]);
+        (
+            AuthoritativeBaseline {
+                states: snapshot.states.clone(),
+                initial,
+            },
+            snapshot,
+        )
+    }
+
+    /// Advance the cursor even if the transport will coalesce this tick.
+    pub fn extract_seat_delta(
+        &self,
+        snapshot: &mut SeatSnapshot,
+        frame: SeatFrame<'_>,
+        log: &WorldChangeLog,
+        sight: Option<&SightDelta>,
+    ) -> AuthoritativeDelta {
+        let changes = sight.map_or(&[][..], |s| s.changes.as_slice());
+        for &(id, state) in changes {
+            if let Some(v) = snapshot.states.get_mut(id as usize) {
+                *v = state;
+            }
+        }
+        self.project_seat(snapshot, frame, Some(log), changes)
+    }
+
+    fn project_seat(
+        &self,
+        s: &mut SeatSnapshot,
+        frame: SeatFrame<'_>,
+        log: Option<&WorldChangeLog>,
+        changes: &[(u32, u8)],
+    ) -> AuthoritativeDelta {
+        let target = &s.target;
+        let own = target.own();
+        let mut provinces = Map::new();
+        let mut province_progress = Map::new();
+        let project = |id: u32| {
+            let v = s.states.get(id as usize).copied().unwrap_or(0);
+            if v == 0 {
+                return;
+            }
+            let Some(source) = self.provinces.get(&id) else {
+                return;
+            };
+            // Progress and geography use the same dirty/discovery set. Avoid
+            // copying every explored province's institution map each day.
+            let progress = self.institutions.province_progress.get(&id);
+            if s.progress.get(&id) != progress {
+                province_progress.insert(id, progress.cloned());
+            }
+            let mut p = source.clone();
+            if !own.is_some_and(|tag| p.owner.as_deref() == Some(tag)) {
+                prune_province(&mut p, v == 2);
+            }
+            let old = s.provinces.get(&id);
+            let Some(patch) = ProvinceSyncPatch::between(old, &p) else {
+                return;
+            };
+            if patch.owner.is_some() {
+                if let Some(previous) = old.and_then(|p| p.owner.as_ref())
+                    && let Some(count) = s.ownership.get_mut(previous)
+                {
+                    *count -= 1;
+                    if *count == 0 {
+                        s.ownership.remove(previous);
+                    }
+                }
+                if let Some(owner) = &p.owner {
+                    *s.ownership.entry(owner.clone()).or_default() += 1;
+                }
+            }
+            provinces.insert(id, patch);
+            s.provinces.insert(id, p);
+        };
+        if let Some(log) = log.filter(|l| !l.month_ticked) {
+            let mut ids = log.provinces.clone();
+            ids.extend(&log.map_control_provinces);
+            ids.extend(changes.iter().map(|&(id, _)| id));
+            ids.into_iter().for_each(project);
+        } else {
+            self.provinces.keys().copied().for_each(project);
+        }
+        write_rows(&mut s.progress, &province_progress);
+        let providers = own
+            .map(|tag| super::visibility::sight_providers(&self.diplomacy, tag))
+            .unwrap_or_default();
+        let view = View {
+            own,
+            providers,
+            states: &s.states,
+            observer: target.observer(),
+            known: s.ownership.keys().map(String::as_str).chain(own).collect(),
+        };
+        let mut countries = Map::new();
+        let mut bankrupt_until = Map::new();
+        let mut private = None;
+        let mut forgotten = Set::new();
+        s.countries.retain(|tag, _| {
+            if view.known(tag) {
+                true
+            } else {
+                forgotten.insert(tag.clone());
+                false
+            }
+        });
+        for (tag, c) in self.countries.iter() {
+            if !view.known(tag) {
+                continue;
+            }
+            let old = s.countries.get(tag);
+            let public = CountryPublicPatch::between(old, c);
+            if view.own(tag) {
+                private = CountryOwnPatch::between(old, c);
+            }
+            let bankruptcy =
+                old.is_none_or(|o| o.finances.bankrupt_until != c.finances.bankrupt_until);
+            if bankruptcy {
+                bankrupt_until.insert(tag.clone(), c.finances.bankrupt_until);
+            }
+            if public.is_some() || bankruptcy || (view.own(tag) && private.is_some()) {
+                let mut stored = c.clone();
+                if !view.own(tag) {
+                    prune_country(&mut stored);
+                }
+                s.countries.insert(tag.clone(), stored);
+            }
+            if let Some(fields) = public {
+                countries.insert(tag.clone(), fields);
+            }
+        }
+        let tables = view.tables(self);
+        let lists = view.lists(self, frame.date, frame.humans);
+        let budget = own.and_then(|tag| self.forecast_country_monthly_budget(tag, frame.date));
+        let patch = AuthoritativeDelta {
+            target: target.clone(),
+            date: frame.date,
+            month_ticked: log.is_some_and(|l| l.month_ticked),
+            visibility: changes.to_vec(),
+            provinces,
+            province_progress,
+            countries,
+            forgotten,
+            bankrupt_until,
+            own: private,
+            budget: if budget != s.budget {
+                budget.clone()
+            } else {
+                None
+            },
+            tables: tables.changes(&s.tables),
+            lists: ListPatch::between(Some(&s.lists), &lists).unwrap_or_default(),
+            events: frame
+                .events
+                .iter()
+                .filter(|e| view.event(e))
+                .cloned()
+                .collect(),
+        };
+        s.tables = tables;
+        patch.lists.write(&mut s.lists);
+        s.budget = budget;
+        patch
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("incompatible shadow state or malformed authoritative patch")]
+pub struct InvalidPatch;
+
+impl AuthoritativeDelta {
+    fn validate(&self, w: &World, len: usize) -> Result<(), InvalidPatch> {
+        if self
+            .target
+            .own()
+            .is_some_and(|tag| !w.countries.contains_key(tag))
+            || self
+                .visibility
+                .iter()
+                .any(|&(id, v)| id as usize >= len || v > 2 || !w.provinces.contains_key(&id))
+            || self
+                .countries
+                .keys()
+                .chain(self.bankrupt_until.keys())
+                .chain(&self.forgotten)
+                .any(|tag| !w.countries.contains_key(tag))
+        {
+            return Err(InvalidPatch);
+        }
+        for (id, row) in &self.provinces {
+            let old = w.provinces.get(id).ok_or(InvalidPatch)?;
+            let owner = row.owner.as_ref().unwrap_or(&old.owner);
+            let controller = row.controller.as_ref().unwrap_or(&old.controller);
+            if owner
+                .iter()
+                .chain(controller)
+                .any(|tag| !w.countries.contains_key(tag))
+                || (owner.is_some()
+                    && row
+                        .development
+                        .as_ref()
+                        .unwrap_or(&old.development)
+                        .total()
+                        .is_none())
+            {
+                return Err(InvalidPatch);
+            }
+        }
+        for (&id, a) in self
+            .tables
+            .armies
+            .iter()
+            .filter_map(|(id, a)| Some((id, a.as_ref()?)))
+            .chain(self.tables.cargo.values().flatten().flatten())
+        {
+            if a.id() != id
+                || !w.provinces.contains_key(&a.province)
+                || a.movement
+                    .as_ref()
+                    .is_some_and(|m| m.leg_index >= m.legs.len())
+            {
+                return Err(InvalidPatch);
+            }
+        }
+        if self.tables.fleets.values().flatten().any(|f| {
+            !w.provinces.contains_key(&f.province)
+                || f.movement.as_ref().is_some_and(|m| m.path.is_empty())
+        }) {
+            return Err(InvalidPatch);
+        }
+        Ok(())
+    }
+}
+
+impl World {
+    /// Rebuild from the immutable bookmark, including for a hot resync or change
+    /// of focus. The caller retains the authoritative budget and option masks.
+    pub fn apply_authoritative_baseline(
+        &mut self,
+        opening: &World,
+        base: &AuthoritativeBaseline,
+    ) -> Result<(), InvalidPatch> {
+        if base.states.len()
+            != opening.provinces.keys().next_back().copied().unwrap_or(0) as usize + 1
+            || base.states.iter().any(|v| *v > 2)
+        {
+            return Err(InvalidPatch);
+        }
+        base.initial.validate(opening, base.states.len())?;
+        let mut fresh = opening.clone();
+        fresh.change_log = WorldChangeLog {
+            revision: self.change_log.revision,
+            domains: D::ALL,
+            ..Default::default()
+        };
+        fresh.change_log.armies.extend(self.military.armies.keys());
+        fresh.military = MilitaryState::default();
+        fresh.naval = Default::default();
+        fresh.war_state = WarState {
+            peace_cap_milli: opening.war_state.peace_cap_milli,
+            ..Default::default()
+        };
+        fresh.diplomacy = Default::default();
+        fresh.rebels = Default::default();
+        fresh.colonies = Default::default();
+        fresh.institutions = Default::default();
+        fresh.missions = Default::default();
+        fresh.script_state = Default::default();
+        for c in fresh.countries.values_mut() {
+            prune_country(c);
+        }
+        for p in fresh.provinces.values_mut() {
+            prune_province(p, false);
+        }
+        fresh.conversions.clear();
+        fresh.culture_conversions.clear();
+        fresh.replace_shadow_sight(base.states.clone(), self.player_visibility_revision());
+        fresh.commit_patch(opening, &base.initial, true);
+        fresh.control_changed = true;
+        *self = fresh;
+        Ok(())
+    }
+
+    /// Validate all fallible lookups before mutating the shadow under exclusive
+    /// access. The immutable bookmark supplies stubs for countries losing contact.
+    pub fn apply_authoritative_patch(
+        &mut self,
+        opening: &World,
+        patch: &AuthoritativeDelta,
+    ) -> Result<(), InvalidPatch> {
+        patch.validate(self, self.player_visibility().len())?;
+        if patch
+            .forgotten
+            .iter()
+            .any(|tag| !opening.countries.contains_key(tag))
+        {
+            return Err(InvalidPatch);
+        }
+        self.commit_patch(opening, patch, false);
+        Ok(())
+    }
+
+    fn commit_patch(&mut self, opening: &World, p: &AuthoritativeDelta, initial: bool) {
+        let tag = p.target.own();
+        self.patch_shadow_sight(&p.visibility);
+        let log = &mut self.change_log;
+        log.mark(D::CLOCK);
+        log.month_ticked |= p.month_ticked;
+        if !p.visibility.is_empty() {
+            log.domains.insert(D::MAP_CONTROL | D::MILITARY);
+            log.provinces.extend(p.visibility.iter().map(|&(id, _)| id));
+        }
+        for name in &p.forgotten {
+            let country = self.countries.get_mut(name).unwrap();
+            country.clone_from(&opening.countries[name]);
+            prune_country(country);
+            log.country(D::MODIFIERS | D::DIPLOMACY | D::TRADE | D::MILITARY, name);
+        }
+        for (name, fields) in &p.countries {
+            fields.write(self.countries.get_mut(name).unwrap());
+            log.country(D::MODIFIERS | D::DIPLOMACY, name);
+            if fields.merchants.is_some() {
+                log.domains.insert(D::TRADE);
+            }
+            if fields.military.is_some() {
+                log.domains.insert(D::MILITARY);
+            }
+        }
+        for (name, until) in &p.bankrupt_until {
+            self.countries
+                .get_mut(name)
+                .unwrap()
+                .finances
+                .bankrupt_until = *until;
+            log.country(D::MODIFIERS | D::MILITARY, name);
+        }
+        if let Some(tag) = tag {
+            if let Some(own) = &p.own {
+                own.write(self.countries.get_mut(tag).unwrap());
+                if own.finances.is_some() {
+                    log.country(D::TREASURY | D::MILITARY, tag);
+                }
+                if own.manpower.is_some() {
+                    log.country(D::MANPOWER, tag);
+                }
+                if own.monarch_power.is_some() {
+                    log.country(D::MONARCH_PWR, tag);
+                }
+            }
+            if p.budget.is_some() {
+                log.country(D::TREASURY | D::TRADE, tag);
+            }
+        }
+        let mut reindex = initial || !p.tables.active_colonies.is_empty();
+        for (&id, row) in &p.provinces {
+            let province = self.provinces.get_mut(&id).unwrap();
+            let old_owner = province.owner.clone();
+            let old_control = province.controller.clone();
+            row.write(province);
+            let ownership = old_owner != province.owner;
+            if ownership || old_control != province.controller {
+                log.map_control_provinces.insert(id);
+                log.map_ownership_changed |= ownership;
+                log.domains.insert(D::MAP_CONTROL);
+                log.countries.extend(old_owner);
+                log.countries.extend(old_control);
+                log.countries.extend(province.controller.clone());
+                self.control_changed = true;
+            }
+            reindex |= ownership || row.cores.is_some() || row.development.is_some();
+            if row.conversion.is_some() {
+                set_membership(&mut self.conversions, id, province.conversion.is_some());
+            }
+            if row.culture_conversion.is_some() {
+                set_membership(
+                    &mut self.culture_conversions,
+                    id,
+                    province.culture_conversion.is_some(),
+                );
+            }
+            let mut domains = D::PROVINCE_ECO;
+            if row.construction.is_some() || row.buildings.is_some() {
+                domains.insert(D::CONSTRUCTION);
+            }
+            if row.siege.is_some()
+                || row.occupation.is_some()
+                || row.garrison.is_some()
+                || row.fort_mothballed.is_some()
+            {
+                domains.insert(D::MILITARY);
+            }
+            if row.trade_good.is_some() || row.development.is_some() || ownership {
+                domains.insert(D::TRADE);
+            }
+            log.province(domains, id, province.owner.as_deref());
+        }
+        let t = &p.tables;
+        for (&id, row) in &t.armies {
+            log.armies.insert(id);
+            for army in self.military.armies.get(&id).into_iter().chain(row) {
+                log.province(D::MILITARY, army.province, Some(&army.country));
+            }
+        }
+        for (&id, row) in &t.fleets {
+            for fleet in self.naval.fleets.get(&id).into_iter().chain(row) {
+                log.province(D::MILITARY, fleet.province, Some(&fleet.country));
+            }
+        }
+        if !p.province_progress.is_empty() {
+            write_rows(
+                &mut self.institutions.province_progress,
+                &p.province_progress,
+            );
+            log.domains.insert(D::INSTITUTIONS);
+        }
+        for (&id, row) in &t.battles {
+            for battle in self.military.battles.get(&id).into_iter().chain(row) {
+                log.provinces.insert(battle.province());
+                for side in 0..2 {
+                    log.armies.extend(battle.side_armies(side));
+                }
+            }
+        }
+        for (&id, row) in &t.wars {
+            for war in self.war_state.active.get(&id).into_iter().chain(row) {
+                log.countries.extend(
+                    war.attackers()
+                        .keys()
+                        .chain(war.defenders().keys())
+                        .cloned(),
+                );
+            }
+        }
+        for (a, b) in t
+            .opinions
+            .keys()
+            .chain(t.insult_cbs.keys())
+            .chain(t.alliance_cooldowns.keys())
+        {
+            log.countries.extend([a.clone(), b.clone()]);
+        }
+        for (name, tie) in &t.subjects {
+            log.countries.insert(name.clone());
+            for relation in self.diplomacy.subjects.get(name).into_iter().chain(tie) {
+                log.countries.insert(relation.overlord.clone());
+            }
+        }
+        if let Some(pairs) = &p.lists.alliances {
+            for (a, b) in pairs.symmetric_difference(&self.diplomacy.alliances) {
+                log.countries.extend([a.clone(), b.clone()]);
+            }
+        }
+        log.provinces.extend(
+            p.province_progress
+                .keys()
+                .chain(t.active_colonies.keys())
+                .chain(t.native_populations.keys())
+                .chain(t.besiegers.keys())
+                .chain(t.occupied_since.keys())
+                .chain(t.province_modifiers.keys())
+                .chain(t.recruitments.keys())
+                .chain(t.orders.keys())
+                .chain(t.province_occupiers.keys())
+                .chain(t.separatism_milli.keys()),
+        );
+        log.countries.extend(
+            t.country_embraced
+                .keys()
+                .chain(t.country_modifiers.keys())
+                .chain(t.completed.keys())
+                .chain(t.coalitions.keys())
+                .chain(t.claims.keys())
+                .chain(t.permanent_claims.keys())
+                .cloned(),
+        );
+        t.write(self);
+        if !t.wars.is_empty() {
+            self.war_state.reindex();
+        }
+        if reindex {
+            self.reindex_owned_land();
+        }
+        self.commit_lists(tag, &p.lists);
+    }
+
+    fn commit_lists(&mut self, tag: Option<&str>, lists: &ListPatch) {
+        macro_rules! replace {
+            ($key:ident,$dest:expr,$bit:ident) => {
+                if let Some(v) = &lists.$key {
+                    $dest = v.clone().into();
+                    self.change_log.domains.insert(D::$bit);
+                }
+            };
+        }
+        replace!(alliances, self.diplomacy.alliances, DIPLOMACY);
+        replace!(military_access, self.diplomacy.military_access, DIPLOMACY);
+        replace!(
+            historical_friends,
+            self.diplomacy.historical_friends,
+            DIPLOMACY
+        );
+        replace!(
+            historical_rivals,
+            self.diplomacy.historical_rivals,
+            DIPLOMACY
+        );
+        replace!(truces, self.war_state.truces, DIPLOMACY);
+        replace!(naval_battles, self.naval.battles, MILITARY);
+        replace!(naval_reports, self.naval.battle_reports, MILITARY);
+        replace!(global_flags, self.script_state.global_flags, SCRIPT);
+        let Some(tag) = tag else { return };
+        if let Some(pending) = &lists.pending_events {
+            self.script_state.pending_events = pending.iter().map(|p| p.event.clone()).collect();
+            self.change_log.country(D::SCRIPT, tag);
+        }
+        macro_rules! pool {
+            ($key:ident,$dest:expr,$bit:ident) => {
+                if let Some(v) = &lists.$key {
+                    if let Some(v) = v {
+                        $dest.insert(tag.to_owned(), v.clone());
+                    } else {
+                        $dest.remove(tag);
+                    }
+                    self.change_log.country(D::$bit, tag);
+                }
+            };
+        }
+        pool!(diplomats, self.diplomacy.diplomats, DIPLOMACY);
+        pool!(sailors, self.naval.sailors, MILITARY);
+        pool!(expedition, self.naval.expeditions, MILITARY);
+        pool!(colonists, self.colonies.colonists, COLONIES);
+        pool!(
+            tolerance_penalty_until,
+            self.rebels.tolerance_penalty_until,
+            REBELS
+        );
+        pool!(country_flags, self.script_state.country_flags, SCRIPT);
+        pool!(
+            country_variables,
+            self.script_state.country_variables,
+            SCRIPT
+        );
+        pool!(
+            enacted_decisions,
+            self.script_state.enacted_decisions,
+            SCRIPT
+        );
+    }
+}
+
+fn set_membership(ids: &mut Set<u32>, id: u32, present: bool) {
+    if present {
+        ids.insert(id);
+    } else {
+        ids.remove(&id);
+    }
+}

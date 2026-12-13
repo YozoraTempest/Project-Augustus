@@ -44,6 +44,8 @@ mod starting_army;
 mod supply;
 mod technology;
 mod visibility;
+pub use visibility::{MultiSeatFog, SeatViewKind, SeatVisibility, SightDelta};
+pub mod sync;
 mod war;
 
 use snapshot::{Shared, SnapshotTable};
