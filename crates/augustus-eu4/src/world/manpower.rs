@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::Eu4Tape;
 use std::path::Path;
 
 use augustus_core::{ManpowerRules, Money};
@@ -21,7 +22,7 @@ pub(super) fn load(
     for path in content.text_files("common/static_modifiers")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             if key.read_str() != "base_values" {
                 continue;
             }

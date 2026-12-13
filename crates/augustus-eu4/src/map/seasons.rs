@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! 从地图配置读取地表、树冠的季节区间与各省冬季强度。
+use crate::encoding::Eu4Tape;
 use jomini::TextTape;
 use std::collections::BTreeMap;
 
@@ -16,7 +17,7 @@ pub struct Season {
 pub fn palette(bytes: &[u8]) -> Result<Vec<Season>, String> {
     let tape = TextTape::from_slice(bytes).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    for (key, _, block) in tape.windows1252_reader().fields() {
+    for (key, _, block) in tape.eu4_reader().fields() {
         let mut s = Season {
             name: key.read_str().into_owned(),
             start: String::new(),
@@ -74,7 +75,7 @@ pub fn palette(bytes: &[u8]) -> Result<Vec<Season>, String> {
 pub fn winter(bytes: &[u8], strength: [u8; 3]) -> Result<BTreeMap<u32, u8>, String> {
     let tape = TextTape::from_slice(bytes).map_err(|e| e.to_string())?;
     let mut out = BTreeMap::new();
-    for (k, _, v) in tape.windows1252_reader().fields() {
+    for (k, _, v) in tape.eu4_reader().fields() {
         let intensity = match k.read_str().as_ref() {
             "mild_winter" => strength[0],
             "normal_winter" => strength[1],

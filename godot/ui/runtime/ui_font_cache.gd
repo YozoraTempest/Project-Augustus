@@ -186,6 +186,7 @@ func font_for(font_name: String, paint_text := false) -> Font:
 		font.set_glyph_size(0, cache_size, id, Vector2(int(glyph.get("width", 0)), int(glyph.get("height", 0))))
 		font.set_glyph_offset(0, cache_size, id, Vector2(int(glyph.get("xoffset", 0)), int(glyph.get("yoffset", 0)) - baseline))
 		font.set_glyph_advance(0, face, id, Vector2(int(glyph.get("xadvance", 0)), 0))
+	font.set_meta("eu4_font_color", sprite_info.get("font_color", Color.WHITE))
 	font.set_meta("eu4_text_colors", sprite_info.get("text_colors", {}))
 	font.set_meta("eu4_face", face)
 	font.set_meta("eu4_line_height", line_height)

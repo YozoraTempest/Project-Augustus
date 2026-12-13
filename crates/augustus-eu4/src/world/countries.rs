@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::Eu4Tape;
 use std::{collections::BTreeMap, path::Path};
 
 use augustus_core::Country;
@@ -29,7 +30,7 @@ pub(super) fn load(
     for path in content.text_files("common/country_tags")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let tag = key.read_string();
             script::equal(&file, operator, &tag)?;
             if tag.len() != 3
@@ -87,7 +88,7 @@ pub(super) fn all_historical_units(
     for path in content.text_files("common/country_tags")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let tag = key.read_string();
             script::equal(&file, operator, &tag)?;
             if units.contains_key(&tag) {
@@ -118,7 +119,7 @@ fn read_historical_units(
     tape: &jomini::TextTape<'_>,
 ) -> Result<Vec<String>, Error> {
     let mut units = None;
-    for (key, operator, value) in tape.windows1252_reader().fields() {
+    for (key, operator, value) in tape.eu4_reader().fields() {
         if key.read_str() != "historical_units" {
             continue;
         }
@@ -146,7 +147,7 @@ fn read_historical_units(
 
 fn read_color(file: &ContentFile, tape: &jomini::TextTape<'_>) -> Result<[u8; 3], Error> {
     let mut color = None;
-    for (key, operator, value) in tape.windows1252_reader().fields() {
+    for (key, operator, value) in tape.eu4_reader().fields() {
         if key.read_str() != "color" {
             continue;
         }

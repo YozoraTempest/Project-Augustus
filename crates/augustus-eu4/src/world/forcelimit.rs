@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::collections::BTreeMap;
 
 use augustus_core::Money;
-use jomini::{Windows1252Encoding, text::ValueReader};
+use jomini::text::ValueReader;
 
 use crate::{Error, content::ContentFile, content::ContentRoot, script};
 
@@ -35,7 +36,7 @@ fn static_limits(content: &ContentRoot) -> Result<(Money, Money, Money, Money), 
     for path in content.text_files("common/static_modifiers")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let name = key.read_str().into_owned();
             // 原版基础陆军上限写在 static modifier all_nations。
             if name != "all_nations" && name != "development" {
@@ -83,7 +84,7 @@ fn trade_goods(content: &ContentRoot) -> Result<BTreeMap<String, Money>, Error> 
     for path in content.text_files("common/tradegoods")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let id = key.read_str().into_owned();
             script::equal(&file, operator, &id)?;
             let object = value
@@ -119,7 +120,7 @@ fn trade_goods(content: &ContentRoot) -> Result<BTreeMap<String, Money>, Error> 
 }
 
 fn decimal(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
 ) -> Result<Money, Error> {
     value

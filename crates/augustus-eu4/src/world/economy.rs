@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::{collections::BTreeMap, io::ErrorKind, path::Path};
 
 use augustus_core::{Country, EconomyRules, ModifierKey, ModifierSource, ModifierValue, Money};
-use jomini::{Windows1252Encoding, text::ObjectReader};
+use jomini::text::ObjectReader;
 
 use crate::{
     Error,
@@ -17,7 +18,7 @@ pub(super) type ModifierValues = BTreeMap<ModifierKey, ModifierValue>;
 
 pub(super) fn modifier_values(
     file: &ContentFile,
-    object: &ObjectReader<'_, '_, Windows1252Encoding>,
+    object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<ModifierValues, Error> {
     let mut rates = ModifierValues::new();
     for (key, operator, value) in object.fields() {
@@ -84,7 +85,7 @@ fn reform_modifiers(content: &ContentRoot) -> Result<BTreeMap<String, ModifierVa
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, _, value) in tape.windows1252_reader().fields() {
+        for (key, _, value) in tape.eu4_reader().fields() {
             let Ok(reform) = value.read_object() else {
                 continue;
             };
@@ -157,7 +158,7 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let block = key.read_str();
             let field = match block.as_ref() {
                 "provincial_production_size" => "trade_goods_size",

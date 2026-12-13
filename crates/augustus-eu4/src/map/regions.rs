@@ -3,8 +3,9 @@
 //! 面积区（area）提供省份名单，大区（region）给地图上的飞地命名。
 
 use super::*;
+use crate::encoding::Eu4Tape;
 use crate::{content::ContentFile, script};
-use jomini::{TextTape, TextToken, Windows1252Encoding};
+use jomini::{TextTape, TextToken};
 
 #[derive(Debug, Default)]
 pub(crate) struct LabelRegions {
@@ -24,7 +25,7 @@ pub(super) fn areas(bytes: &[u8]) -> Result<(BTreeMap<u32, u32>, Vec<String>), S
     for token in tape.tokens() {
         match token {
             TextToken::Unquoted(s) | TextToken::Quoted(s) if depth == 0 => {
-                key = Windows1252Encoding::decode(s.as_bytes()).into_owned()
+                key = crate::encoding::decode_eu4_text(s.as_bytes()).into_owned()
             }
             TextToken::Array { .. } | TextToken::Object { .. } => {
                 if depth == 0 {
@@ -87,7 +88,7 @@ impl LabelRegions {
         let tape = script::parse(file)?;
         let mut by_area = BTreeMap::new();
         self.keys.push(String::new());
-        for (name, _, v) in tape.windows1252_reader().fields() {
+        for (name, _, v) in tape.eu4_reader().fields() {
             let region = self.keys.len() as u32;
             self.keys.push(name.read_string());
             let bad = |e: jomini::DeserializeError| Error::invalid(&file.path, e.to_string());

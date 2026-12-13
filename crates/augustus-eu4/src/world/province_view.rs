@@ -2,16 +2,17 @@
 
 //! 省名与州窗口入口的原版数据，所有书签共享一份。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use crate::{
     Error,
     content::{ContentRoot, ContentStack},
     script,
 };
 use augustus_core::Country;
-use jomini::{Windows1252Encoding, text::ObjectReader};
+use jomini::text::ObjectReader;
 use std::collections::{BTreeMap, BTreeSet};
 
-type Object<'a, 'b> = ObjectReader<'a, 'b, Windows1252Encoding>;
+type Object<'a, 'b> = ObjectReader<'a, 'b, Utf8OrWindows1252>;
 
 #[derive(Debug, Default)]
 pub(super) struct Catalog {
@@ -37,7 +38,7 @@ impl Catalog {
         for path in content.text_files("common/colonial_regions")? {
             let file = content.read(path)?;
             let tape = script::parse(&file)?;
-            for (key, _, value) in tape.windows1252_reader().fields() {
+            for (key, _, value) in tape.eu4_reader().fields() {
                 let name = key.read_str();
                 for (field, op, members) in value
                     .read_object()
@@ -57,7 +58,7 @@ impl Catalog {
             for path in content.text_files(folder)? {
                 let file = content.read(path)?;
                 let tape = script::parse(&file)?;
-                for (key, _, value) in tape.windows1252_reader().fields() {
+                for (key, _, value) in tape.eu4_reader().fields() {
                     let Ok(body) = value.read_object() else {
                         continue;
                     };
@@ -78,7 +79,7 @@ impl Catalog {
             let file = content.read(&path)?;
             let tape = script::parse(&file)?;
             let mut names = BTreeMap::new();
-            for (key, _, val) in tape.windows1252_reader().fields() {
+            for (key, _, val) in tape.eu4_reader().fields() {
                 let Ok(id) = key.read_str().parse::<u32>() else {
                     continue;
                 };
@@ -102,7 +103,7 @@ impl Catalog {
         for path in content.text_files("common/government_reforms")? {
             let file = content.read(path)?;
             let tape = script::parse(&file)?;
-            for (key, _, val) in tape.windows1252_reader().fields() {
+            for (key, _, val) in tape.eu4_reader().fields() {
                 let Ok(body) = val.read_object() else {
                     continue;
                 };

@@ -3,11 +3,12 @@
 //! EU4 mod discovery, descriptor merging and dependency order.
 
 use super::dlc::{key_for, require_equal};
+use crate::encoding::Eu4Tape;
 use crate::{
     Error,
     content::{ContentLayer, LayerKind, MountSource, ZipLayer, validate_virtual_path},
 };
-use jomini::{TextTape, Windows1252Encoding};
+use jomini::TextTape;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap},
@@ -88,14 +89,6 @@ pub enum ModWarning {
     },
 }
 
-fn descriptor_text(raw: &[u8]) -> String {
-    if std::str::from_utf8(raw).is_ok() {
-        jomini::Utf8Encoding::decode(raw).into_owned()
-    } else {
-        Windows1252Encoding::decode(raw).into_owned()
-    }
-}
-
 fn parse(
     path: &Path,
     bytes: &[u8],
@@ -104,13 +97,12 @@ fn parse(
     warnings: &mut Vec<ModWarning>,
 ) -> Result<(), Error> {
     let tape = TextTape::from_slice(bytes).map_err(|e| Error::invalid(path, e.to_string()))?;
-    for (key, op, value) in tape.windows1252_reader().fields() {
+    for (key, op, value) in tape.eu4_reader().fields() {
         let field = key.read_str();
         require_equal(path, op, &field)?;
         let text = || {
             value
-                .read_scalar()
-                .map(|s| descriptor_text(s.as_bytes()))
+                .read_string()
                 .map_err(|e| Error::invalid(path, e.to_string()))
         };
         // Jomini removes escape characters when decoding strings. Preserve native separators.
@@ -123,7 +115,7 @@ fn parse(
                 .iter()
                 .map(|&b| if b == b'\\' { b'/' } else { b })
                 .collect::<Vec<_>>();
-            Ok::<_, Error>(descriptor_text(&raw))
+            Ok::<_, Error>(crate::encoding::decode_eu4_text(&raw).into_owned())
         };
         match field.as_ref() {
             "name" if !inner => descriptor.name = text()?,
@@ -149,11 +141,9 @@ fn parse(
                     .read_array()
                     .map_err(|e| Error::invalid(path, e.to_string()))?;
                 for item in array.values() {
-                    let name = descriptor_text(
-                        item.read_scalar()
-                            .map_err(|e| Error::invalid(path, e.to_string()))?
-                            .as_bytes(),
-                    );
+                    let name = item
+                        .read_string()
+                        .map_err(|e| Error::invalid(path, e.to_string()))?;
                     if !descriptor
                         .dependencies
                         .iter()

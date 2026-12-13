@@ -2,13 +2,14 @@
 
 //! EU4 installation validation shared by Rust frontends.
 
+use crate::encoding::Eu4Tape;
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
 
-use jomini::{TextTape, Windows1252Encoding, text::Operator};
+use jomini::{TextTape, text::Operator};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallValidation {
@@ -160,7 +161,7 @@ fn parse_map_fields(path: &Path, bytes: &[u8]) -> Result<BTreeMap<String, String
     let tape =
         TextTape::from_slice(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut fields = BTreeMap::new();
-    for (key, operator, value) in tape.windows1252_reader().fields() {
+    for (key, operator, value) in tape.eu4_reader().fields() {
         let key = key.read_str().into_owned();
         if operator.is_some_and(|operator| operator != Operator::Equal) {
             return Err(format!("{}::{key} expected '='", path.display()));
@@ -173,7 +174,7 @@ fn parse_map_fields(path: &Path, bytes: &[u8]) -> Result<BTreeMap<String, String
             .iter()
             .map(|byte| if *byte == b'\\' { b'/' } else { *byte })
             .collect::<Vec<_>>();
-        let value = Windows1252Encoding::decode(&value).into_owned();
+        let value = crate::encoding::decode_eu4_text(&value).into_owned();
         if fields.insert(key.clone(), value).is_some()
             && (REQUIRED_MAP_KEYS.contains(&key.as_str())
                 || OPTIONAL_MAP_KEYS.contains(&key.as_str()))

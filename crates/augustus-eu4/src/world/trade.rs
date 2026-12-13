@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+use crate::encoding::Eu4Tape;
 use std::{collections::BTreeMap, io::ErrorKind};
 
 use crate::{Error, content::ContentRoot, script};
@@ -16,7 +17,7 @@ pub(super) fn load(content: &ContentRoot) -> Result<TradeGraph, Error> {
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, _, value) in tape.windows1252_reader().fields() {
+        for (key, _, value) in tape.eu4_reader().fields() {
             let id = key.read_string();
             let bad = || Error::invalid(&file.path, format!("invalid trade node {id}"));
             let mut node = TradeNode::default();

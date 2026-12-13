@@ -2,9 +2,9 @@
 
 //! 宗教名到 GFX_icon_religion 帧号。帧从 1 起，catholic 是第 1 帧。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::collections::BTreeMap;
 
-use jomini::Windows1252Encoding;
 use jomini::text::{ObjectReader, ValueReader};
 
 use super::economy::{ModifierValues, modifier_values};
@@ -34,7 +34,7 @@ pub(super) fn load(content: &ContentRoot) -> Result<Religions, Error> {
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let name = key.read_str();
             script::equal(&file, operator, &name)?;
             let Ok(object) = value.read_object() else {
@@ -55,7 +55,7 @@ fn load_static_rules(
     for path in content.text_files("common/static_modifiers")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, _, value) in tape.windows1252_reader().fields() {
+        for (key, _, value) in tape.eu4_reader().fields() {
             let section = key.read_str();
             if !matches!(
                 section.as_ref(),
@@ -99,7 +99,7 @@ fn load_static_rules(
 fn read_religion(
     file: &ContentFile,
     name: &str,
-    object: &ObjectReader<'_, '_, Windows1252Encoding>,
+    object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
     religions: &mut Religions,
 ) -> Result<(), Error> {
     // 组本身没有 icon。有 icon 的是宗教；组下面再扫一层，不把流派和修正当成宗教。
@@ -121,7 +121,7 @@ fn read_religion(
 
 fn direct_icon(
     file: &ContentFile,
-    object: &ObjectReader<'_, '_, Windows1252Encoding>,
+    object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<Option<u32>, Error> {
     let mut frame = None;
     for (key, operator, value) in object.fields() {
@@ -142,7 +142,7 @@ fn direct_icon(
 
 fn icon_frame(
     file: &ContentFile,
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<u32, Error> {
     let scalar = value
         .read_scalar()
@@ -162,7 +162,7 @@ fn insert(
     group: &str,
     name: &str,
     frame: u32,
-    object: &ObjectReader<'_, '_, Windows1252Encoding>,
+    object: &ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<(), Error> {
     if let Some(previous) = religions.icons.insert(name.to_owned(), frame)
         && previous != frame

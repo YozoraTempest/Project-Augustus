@@ -2,17 +2,18 @@
 
 //! 将原版的兵模包、实体和动画表连接为地图模型。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
 use augustus_core::{Country, UnitKind};
-use jomini::{TextTape, Windows1252Encoding, text::ObjectReader};
+use jomini::{TextTape, text::ObjectReader};
 
 use crate::{Error, content::ContentStack};
 
-type Object<'a, 'b> = ObjectReader<'a, 'b, Windows1252Encoding>;
+type Object<'a, 'b> = ObjectReader<'a, 'b, Utf8OrWindows1252>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SoldierKind {
@@ -196,7 +197,7 @@ impl SoldierCatalog {
         let tech = content.read("common/technologies/mil.txt")?;
         let tape = crate::script::parse(&tech)?;
         let mut level = 0;
-        for (key, _, value) in tape.windows1252_reader().fields() {
+        for (key, _, value) in tape.eu4_reader().fields() {
             if key.read_str() == "technology"
                 && let Ok(obj) = value.read_object()
             {
@@ -229,7 +230,7 @@ impl SoldierCatalog {
         for (path, bytes) in &definitions {
             if path.starts_with("gfx/sprite_packs_order/") {
                 let tape = parse(path, bytes)?;
-                for (name, _, value) in tape.windows1252_reader().fields() {
+                for (name, _, value) in tape.eu4_reader().fields() {
                     if let Ok(value) = value.read_str()
                         && let Ok(priority) = value.parse::<i32>()
                     {
@@ -240,7 +241,7 @@ impl SoldierCatalog {
         }
         for (path, bytes) in definitions {
             let tape = parse(&path, &bytes)?;
-            let root = tape.windows1252_reader();
+            let root = tape.eu4_reader();
             if path.starts_with("gfx/sprite_packs/") {
                 catalog.read_packs(&root, &orders);
             } else if path.starts_with("gfx/entities/") {
@@ -455,20 +456,18 @@ impl SoldierCatalog {
         for path in content.list_files("common/country_tags", "txt", false)? {
             let file = content.read(&path)?;
             let tape = crate::script::parse(&file)?;
-            for (tag, _, value) in tape.windows1252_reader().fields() {
+            for (tag, _, value) in tape.eu4_reader().fields() {
                 let path = crate::script::content_path(&value, &file)?;
                 let definition = content.read(PathBuf::from("common").join(path))?;
                 let tape = crate::script::parse(&definition)?;
-                self.countries.insert(
-                    tag.read_string(),
-                    Graphics::read(&tape.windows1252_reader()),
-                );
+                self.countries
+                    .insert(tag.read_string(), Graphics::read(&tape.eu4_reader()));
             }
         }
         for path in content.list_files("common/cultures", "txt", false)? {
             let file = content.read(&path)?;
             let tape = crate::script::parse(&file)?;
-            for (group, _, value) in tape.windows1252_reader().fields() {
+            for (group, _, value) in tape.eu4_reader().fields() {
                 let Ok(obj) = value.read_object() else {
                     continue;
                 };
@@ -735,7 +734,7 @@ fn file_field(obj: &Object<'_, '_>) -> Option<String> {
         .iter_mut()
         .filter(|b| **b == b'\\')
         .for_each(|b| *b = b'/');
-    Some(Windows1252Encoding::decode(&bytes).replace("//", "/"))
+    Some(crate::encoding::decode_eu4_text(&bytes).replace("//", "/"))
 }
 
 fn field(obj: &Object<'_, '_>, name: &str) -> Option<String> {

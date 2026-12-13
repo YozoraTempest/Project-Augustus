@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::Utf8OrWindows1252;
 use augustus_core::{Money, script::*};
-use jomini::{
-    Windows1252Encoding,
-    text::{ObjectReader, Operator, TextToken},
-};
+use jomini::text::{ObjectReader, Operator, TextToken};
 use std::{collections::BTreeMap, path::PathBuf};
 
 const MAX_MACRO_DEPTH: usize = 8;
@@ -68,7 +66,7 @@ pub(crate) struct Field {
 
 impl Field {
     pub fn read(
-        object: ObjectReader<'_, '_, Windows1252Encoding>,
+        object: ObjectReader<'_, '_, Utf8OrWindows1252>,
         depth: u8,
     ) -> Result<Vec<Self>, String> {
         if depth > 64 {

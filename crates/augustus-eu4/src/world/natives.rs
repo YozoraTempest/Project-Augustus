@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::OpeningWorld;
+use crate::encoding::Eu4Tape;
 use crate::{Error, content::ContentRoot, script};
 use augustus_core::{ColonyRules, ColonySite, Money, NativeGroup, ProvinceKind};
 
@@ -49,7 +50,7 @@ pub(super) fn load(content: &ContentRoot, opening: &OpeningWorld) -> Result<Colo
     for path in content.text_files("common/natives")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, _, value) in tape.windows1252_reader().fields() {
+        for (key, _, value) in tape.eu4_reader().fields() {
             let mut group = NativeGroup {
                 icon: 0,
                 provinces: vec![],

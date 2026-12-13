@@ -27,7 +27,7 @@ impl Definitions {
         let mut ids = BTreeSet::new();
         let mut by_color = HashMap::new();
         let mut names = std::collections::BTreeMap::new();
-        // 按字节读取数值列，名称列单独使用原版的 Windows-1252 编码解码。
+        // 按字节读取数值列，名称列单独使用共享文本编码解码。
         for row in reader.byte_records() {
             let row = row.map_err(|error| Error::invalid(&file.path, error.to_string()))?;
             let line = row.position().map_or(0, |position| position.line());
@@ -47,7 +47,7 @@ impl Definitions {
                 return Err(fail(format!("duplicate province ID: {id}")));
             }
             if let Some(name) = row.get(4).filter(|bytes| !bytes.is_empty()) {
-                names.insert(id, jomini::Windows1252Encoding::decode(name).into_owned());
+                names.insert(id, crate::encoding::decode_eu4_text(name).into_owned());
             }
             let mut color = [0; 3];
             for (index, channel) in color.iter_mut().enumerate() {

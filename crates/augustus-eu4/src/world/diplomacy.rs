@@ -2,6 +2,7 @@
 
 //! 开局当天仍有效的外交关系，以及大厅展示用的标签与图标。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU32,
@@ -76,7 +77,7 @@ pub(super) fn subject_type_sprites(
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (kind, _, definition) in tape.windows1252_reader().fields() {
+        for (kind, _, definition) in tape.eu4_reader().fields() {
             let Ok(definition) = definition.read_object() else {
                 continue;
             };
@@ -124,7 +125,7 @@ pub(super) fn apply(
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let kind = key.read_str().into_owned();
             let Ok(object) = value.read_object() else {
                 continue;
@@ -317,7 +318,7 @@ fn active(start: Option<Date>, end: Option<Date>, at: Date) -> bool {
 
 fn text(
     file: &ContentFile,
-    value: &jomini::text::ValueReader<'_, '_, jomini::Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<String, Error> {
     value
         .read_string()
@@ -326,7 +327,7 @@ fn text(
 
 fn date(
     file: &ContentFile,
-    value: &jomini::text::ValueReader<'_, '_, jomini::Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
     field: &str,
 ) -> Result<Date, Error> {
     let text = text(file, value)?;

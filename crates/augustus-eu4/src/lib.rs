@@ -4,6 +4,7 @@
 
 pub mod assets;
 pub mod content;
+mod encoding;
 pub mod interface;
 pub mod map;
 pub mod script;

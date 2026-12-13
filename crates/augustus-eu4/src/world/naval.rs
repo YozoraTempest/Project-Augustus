@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::Eu4Tape;
 use std::{collections::BTreeMap, path::Path, str::FromStr};
 
 use augustus_core::{Money, NavalRules, Province, ProvinceKind, ShipDefinition, ShipKind};
@@ -84,7 +85,7 @@ pub(super) fn load(
     let tech = content.read("common/technologies/dip.txt")?;
     let tape = script::parse(&tech)?;
     for (level, value) in tape
-        .windows1252_reader()
+        .eu4_reader()
         .fields()
         .filter(|(key, _, _)| key.read_str() == "technology")
         .map(|(_, _, value)| value)
@@ -111,7 +112,7 @@ pub(super) fn load(
             };
             let tape = script::parse(&unit)?;
             let fields: BTreeMap<_, _> = tape
-                .windows1252_reader()
+                .eu4_reader()
                 .fields()
                 .filter_map(|(key, _, val)| {
                     Some((
@@ -180,7 +181,7 @@ pub(super) fn load(
                 .read(Path::new("common/static_modifiers").join(path.file_name().unwrap()))?;
             let tape = script::parse(&file)?;
             for (_, _, value) in tape
-                .windows1252_reader()
+                .eu4_reader()
                 .fields()
                 .filter(|(key, _, _)| key.read_str() == "development")
             {
@@ -207,7 +208,7 @@ fn port_positions(
     let config = content.read("map/default.map")?;
     let tape = script::parse(&config)?;
     let Some(name) = tape
-        .windows1252_reader()
+        .eu4_reader()
         .fields()
         .find(|(key, _, _)| key.read_str() == "positions")
         .and_then(|(_, _, value)| value.read_str().ok())
@@ -224,7 +225,7 @@ fn port_positions(
     let tape = script::parse(&file)?;
     let size = map.summary();
     Ok(tape
-        .windows1252_reader()
+        .eu4_reader()
         .fields()
         .filter_map(|(key, _, value)| {
             let id = key.read_str().parse().ok()?;

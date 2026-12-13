@@ -9,10 +9,11 @@
 //! 理念、政体改革、特权、事件和省份 `local_garrison_size` 不读。
 //! 这些来源当前没有加载器，1444 开局也不生效。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::Money;
-use jomini::{Windows1252Encoding, common::Date, text::ValueReader};
+use jomini::{common::Date, text::ValueReader};
 
 use crate::{
     Error,
@@ -39,7 +40,7 @@ pub(super) fn load(content: &ContentRoot, opening: Date) -> Result<Projects, Err
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let id = key.read_str().into_owned();
             script::equal(&file, operator, &id)?;
             if !seen.insert(id.clone()) {
@@ -122,7 +123,7 @@ pub(super) fn load(content: &ContentRoot, opening: Date) -> Result<Projects, Err
 
 /// 只取该档 `country_modifiers.garrison_size`。没有这项时返回 None。
 fn tier_garrison(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
 ) -> Result<Option<i32>, Error> {
     let mut garrison = None;
@@ -151,7 +152,7 @@ fn tier_garrison(
 }
 
 fn permille(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
 ) -> Result<i32, Error> {
     let amount: Money = value
@@ -166,7 +167,7 @@ fn permille(
 }
 
 fn whole_u32(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
     label: &str,
 ) -> Result<u32, Error> {

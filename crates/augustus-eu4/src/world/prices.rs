@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::Eu4Tape;
 use std::{collections::BTreeMap, io::ErrorKind};
 
 use augustus_core::Money;
@@ -20,7 +21,7 @@ pub(super) fn goods(content: &ContentRoot) -> Result<Catalog, Error> {
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, _, value) in tape.windows1252_reader().fields() {
+        for (key, _, value) in tape.eu4_reader().fields() {
             if let Ok(body) = value.read_object() {
                 let id = key.read_string();
                 let index = catalog.frames.len() as u32 + 1;
@@ -55,7 +56,7 @@ pub(super) fn load(content: &ContentRoot) -> Result<BTreeMap<String, Money>, Err
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let good = key.read_str();
             script::equal(&file, operator, &good)?;
             let object = value

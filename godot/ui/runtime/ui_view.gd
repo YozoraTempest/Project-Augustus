@@ -158,11 +158,9 @@ func set_control_text(control: Control, text: String, color := Color.TRANSPARENT
 		diagnostics.skipped_binding(str(control.get_meta("eu4_name", "")))
 		return
 	if color != Color.TRANSPARENT:
-		control.add_theme_color_override("font_color", color)
-		control.add_theme_color_override("default_color", color)
+		control.add_theme_color_override("default_color" if control is RichTextLabel else "font_color", color)
 	else:
-		control.remove_theme_color_override("font_color")
-		control.remove_theme_color_override("default_color")
+		UiType.apply_font_color(control, UiType.face_of(control))
 	control.set_meta("_ui_view_text", value)
 	if _tooltip_refs.has(control.get_instance_id()) and control.mouse_filter == Control.MOUSE_FILTER_IGNORE:
 		control.mouse_filter = Control.MOUSE_FILTER_PASS

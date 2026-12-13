@@ -201,10 +201,7 @@ impl Defines {
     }
 
     fn eval(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Error> {
-        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-        let text = std::str::from_utf8(bytes)
-            .map(std::borrow::Cow::Borrowed)
-            .unwrap_or_else(|_| jomini::Windows1252Encoding::decode(bytes));
+        let text = crate::encoding::decode_eu4_text(bytes);
         let tokens = lex(path, &text)?;
         let file = self.paths.len();
         self.paths.push(path.into());
