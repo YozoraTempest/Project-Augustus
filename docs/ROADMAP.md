@@ -1,6 +1,6 @@
 # Project Augustus 分阶段路线图（Roadmap M0–M5）
 
-> **文档状态**：正式基线（同步至 `main` · M0–M4-D 已全量合入）
+> **文档状态**：正式基线（同步至 `main` · M0–M4-D 与路线 A 服务端权威联机已全量合入）
 > **配合规范**：架构约束与门禁见 [ARCHITECTURE.md](./ARCHITECTURE.md)；已实现玩法口径见 [GAMEPLAY_RULES.md](./GAMEPLAY_RULES.md)。
 
 ---
@@ -15,14 +15,15 @@ flowchart LR
     M3["M3 引擎抽离与 Mod 生态 (已合入 · PR #73–#88)\nA.augustus-engine/VFS · B..mod/defines\nC.脚本/scripted_gui · D.多书签/Mapfont/局部脏刷新"]
     M4A["M4-A 脚本破壁与原语沉淀 (已合入 · PR #90–#94)\n引擎 A 级原语 · 五速脚本优化\n57 键修正 · 宏/作用域/定点变量 · 威望正统 v6"]
     M4B["M4-B 纵深四闭环 (已合入 · PR #96–#105)\n叛军/分离主义 · 思潮与地图模式\n任务树 · 殖民闭环与红线清债"]
-    M4C["M4-C Godot 联机大厅 (已合入 · PR #108/#112/#116–#118)\nN 人锁步 · 重连与 14 域 OOS 定位"]
+    M4C["M4-C Godot 联机大厅 (已合入 · PR #108/#112/#116–#118)\nN 人房间与大厅 · 断线重连与 AI 接管"]
     M4D["M4-D 高频 QoL 与清债 (已合入 · PR #109–#111/#113/#114)\nMacrobuilder · Ledger\nGUI 红线清债 · 3D 舰船/音乐"]
+    RouteA["路线 A · 服务端权威 TCP v4 与专用服 (已合入 · PR #120–#127)\n增量同步/慢客合批 · MultiSeatFog 防开图\nQueryCache/LimitedLedger · augustus-server"]
     M5["M5 远期扩展\n阶级/时代/HRE/教廷/灾难\n殖民领 · 中继/NAT 穿透"]
 
     M0 --> M1 --> M2 --> M3 --> M4A --> M4B --> M5
     M3 -.-> M4C
     M4A -.-> M4D
-    M4C --> M5
+    M4C --> RouteA --> M5
     M4D --> M5
 ```
 
@@ -45,7 +46,7 @@ flowchart LR
 | **M2-A 多边外交与战争** | 方向性好感、外交官与冷却、盟约、通行权、属国、CB、多方战争与领导权、独立媾和、AE 与包围网；外交页、宣战/盟友预览、战争总览与指定战争和谈 UI；和平外交 AI 与战时 AI | 不将已挂载控件等同于覆盖原版全部外交条款与特殊事件 |
 | **M2-B 立体陆战与海陆联动** | 将领招募与委任、地形与渡河惩罚、炮兵后排作战与围城加成、6 条规则要塞 ZOC、4 类舰船造舰与水手池、海战与海峡封锁、运兵与登陆、海陆联动远征 AI；相关 Godot 面板与地图兵牌/海峡线 | 不覆盖原版全部海陆国策、随机脱离、海军学说、战利船、沿海经济封锁或自动运输 |
 | **M2-C 科技、理念、宗教文化与贸易** | 三系科技升级与解锁、陆军型号选择与战斗中延迟换装、理念组与国家理念（M4-A 扩至 57 键，M4-B 扩至 71 键统一解析）、宗教统一度与传教、文化税收三档与转文化、贸易节点拓扑/收税/引导与商人 AI；`SaveCodec` 演进至 v7（含 `v1..v7` 迁移） | 思潮惩罚（`expects_institution`）已于 M4-B 接入，科技暂不计邻国折扣；理念不含政策/弃组/动态触发；传教费用为线性近似；文化未接文化联盟/晋升；贸易不含轻舰/贸易公司/迁港/旅程时间；威望与正统度闭环已于 M4-A 交付 |
-| **模拟框架与无头验证** | 编译期日结计划（M2 30 节点，M3 32 节点，M4-B 36 节点）、常驻 Rayon 池（M4-A 迁入 `augustus-engine::compute`）、核心锁步（现 `PROTOCOL_VERSION=7` / `RULES_VERSION=6` / `RANDOM_VERSION=1` / `TCP_PROTOCOL_VERSION=3`）、`augustus-cli`（`headless-sim` / `augustus-lockstep` N 人 TCP 锁步 / `scripts-audit` / `mcp` 13 工具） | `augustus-lockstep` 与 Godot 多人联机大厅已于 M4-C 实现双向互通 |
+| **模拟框架与无头验证** | 编译期日结计划（M2 30 节点，M3 32 节点，M4-B 36 节点）、常驻 Rayon 池（M4-A 迁入 `augustus-engine::compute`）、`lockstep.rs`（`PROTOCOL_VERSION=7` / `RULES_VERSION=6` / `RANDOM_VERSION=1` 服务于单机 `Local` 驱动、内容指纹与离线确定性校验）、`augustus-cli`（`headless-sim` / `scripts-audit` / `mcp` 13 工具）与独立专用服 `augustus-server`（`serve` / `probe`） | 联机已于路线 A 全面切换为服务端权威 TCP v4 增量同步，旧 `augustus-lockstep` CLI 已移除 |
 | **UI 单轨与 FX/L10n 收口（#70/#71）** | 收口至 `poll_simulation()`/`world_committed` + `UiRefreshController` + 有界读模型 + `UiTooltipManager`（淘汰早期双轨订阅与旧桥接层）；会话共享 `ContentView`/`Arc<ContentStack>` 落实 `replace_paths`；13 个动态 `.gdshader` 发射器集中于 `augustus-godot/src/fx/` 并由 `fx_shader.gd` 统一编译（另有 29 个静态手写 `.gdshader`/`.gdshaderinc`）；玩家文案唯一英文/原版回退口径 | 已接与未接原版 `.gui` 清单见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md) |
 
 > **测试与验证注记**：PR #65 清理早期独立回归测试集后，`augustus-engine` 现保留 10 个核心单元测试（`save.rs` / `time.rs` / `vfs/tests.rs`）以验证引擎独立性，其余 crate 无单元测试；`augustus-cli headless-sim` 仍用于离线 20/30 年逐字节确定性核验，GUI 布局改动以「修改测试声明检查控件与点击区域跟随」结合同场景回归矩阵验收。
@@ -150,7 +151,24 @@ flowchart LR
 
 ---
 
-## 7. M5 及后续规划边界
+## 7. 路线 A：服务端权威 TCP v4 联机与独立专用服（已合入 · PR #120–#127）
+
+1. **多席迷雾防开图与席位增量同步（PR #122）**：
+   - `augustus-core` 新增 `world/visibility.rs` `MultiSeatFog`（按人类席位与旁观视角隔离视野）与 `world/sync.rs`（席位基线 `AuthoritativeBaseline`、字段级增量 `AuthoritativeDelta` 与影子世界修补），从根源阻断开图信息泄露。
+2. **TCP v4 二进制增量协议、慢客合批与权威房间引擎（PR #125）**：
+   - `crates/augustus-net/src/v4/` 落地 `TCP_PROTOCOL_VERSION_V4 = 4`：`FrameTag` 控制帧（JSON `Message`）+ Deflate 二进制帧（`WireDictionary` + 字段掩码）、Per-Client `DeltaCoalescer`（`ClientSyncQueue` 慢客合批不拖全房）、超限/断线 32 字节令牌 Hot Resync（含 `last_event_seq` 事件补发）与 `AuthorityRoom` 统一房间引擎。
+3. **按需只读 Query RPC 与竞技总账（PR #124 / #127）**：
+   - `augustus-core/src/query.rs` 落地按需只读查询聚合与 `LedgerPolicy::{Standard, Limited}`；`crates/augustus-godot/src/session/query_cache.rs` 落地非阻塞 `QueryCache`（Stale-While-Revalidate），覆盖总账 7 页、外交 10 项报价与 acceptance tooltip、宏观外交、和谈表单/报价、贸易总览及权威 `MonthlyBudget` / `pending_option_masks`。
+4. **瘦客户端切换与独立零 `tokio` 专用服（PR #126 / #127）**：
+   - `RuntimeDriver::NetHost` 运行权威房间与房主 FoW 裁剪影子视图（存盘使用完整权威 `World`），`RuntimeDriver::NetClient` 彻底切换为零模拟瘦客户端。
+   - 新增独立零 `tokio` / 零 `rmcp` 专用服务端 `apps/augustus-server`（`serve` 支持 `HostKind::Dedicated`、Room Operator、自动开局、定期干净 v7 自动存档；`probe` 提供 V1–V3 / V5 自动化验收），并从 `apps/augustus-cli` 移除旧 `augustus-lockstep` 与 `augustus-net` 依赖。
+5. **实机体验与联机 UI 修复（PR #120 / #121）**：
+   - PR #120 修复 `matchmaking.gui` 缩放与嵌入底框、移除原生灰框 `AcceptDialog`（改大厅聊天栏输出地址 + `StockDialog.open_notice`）、过滤 `169.254.x.x` 链路地址、新增大厅 `LimitedLedger` 开关、旁观者上帝视野与切国，并退役旧 OOS 弹窗。
+   - PR #121 在 `crates/augustus-eu4/src/encoding.rs` 统一 `Utf8OrWindows1252` 解码（兼容原版 Windows-1252 与汉化 Mod UTF-8），并修复 `bitmapfont.color` 默认字体色（事件羊皮纸黑字）。
+
+---
+
+## 8. M5 及后续规划边界
 
 - **M5 · 远期扩展**：殖民领（Colonial Nations）、阶级（Estates）、时代（Ages）、HRE、教廷、灾难（Disasters）以及联机中继服务器 / NAT 穿透等留待 M5 分期推进。
-- **架构演进前瞻**：关于后续模拟并行度与联机架构的进一步演进方案，参见独立前瞻文档 [模拟并行与联机架构革新方案](./模拟并行与联机架构革新方案.md)。
+- **架构演进前瞻**：关于早期模拟并行度与联机演进讨论的历史提案，参见 [模拟并行与联机架构革新方案](./模拟并行与联机架构革新方案.md)（当前现行框架以 [模拟与联机框架](./模拟与联机框架.md) 为准）。
