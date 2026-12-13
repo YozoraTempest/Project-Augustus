@@ -69,6 +69,10 @@ pub struct Room {
     diverged: BTreeSet<PeerId>,
     pacing: Pacing,
     cursor: usize,
+    #[cfg(debug_assertions)]
+    injection: Option<(u64, String)>,
+    #[cfg(debug_assertions)]
+    injected: Option<(PeerId, Proof)>,
 }
 fn nonce() -> Result<u64> {
     Ok(getrandom::u64().map_err(|e| e.to_string())?)
@@ -97,8 +101,17 @@ impl Room {
             diverged: BTreeSet::new(),
             pacing: Pacing::default(),
             cursor: 0,
+            #[cfg(debug_assertions)]
+            injection: None,
+            #[cfg(debug_assertions)]
+            injected: None,
         })
     }
+    #[cfg(debug_assertions)]
+    pub fn inject_proof(&mut self, frame: u64, domain: String) {
+        self.injection = Some((frame, domain));
+    }
+
     pub fn checkpoint_progress(&self) -> (usize, usize) {
         self.clients
             .values()
@@ -577,6 +590,12 @@ impl Room {
                     .journal
                     .proof(frame)
                     .ok_or("expired_proof")?;
+                #[cfg(debug_assertions)]
+                let expected = self
+                    .injected
+                    .as_ref()
+                    .filter(|(target, sent)| *target == id && sent.frame == frame)
+                    .map_or(expected, |(_, sent)| sent);
                 let divergence = expected
                     .check(&actual, self.generation, id)
                     .err()
@@ -831,9 +850,25 @@ impl Room {
                 c.progress = Instant::now()
             }
             c.sent = frame.number;
+            let proof = commit.proof.clone();
+            // Change only the first streaming peer's copy. Replay uses the original journal.
+            #[cfg(debug_assertions)]
+            let proof =
+                if let Some((_, domain)) = self.injection.take_if(|(n, _)| *n == frame.number) {
+                    let mut sent = proof;
+                    *sent
+                        .state
+                        .as_mut()
+                        .and_then(|s| s.domains.get_mut(&domain))
+                        .ok_or("unknown_or_unsampled_domain")? ^= 1;
+                    self.injected = Some((id, sent.clone()));
+                    sent
+                } else {
+                    proof
+                };
             c.send(Message::Frame {
                 sealed: frame.clone(),
-                proof: commit.proof.clone(),
+                proof,
             });
         }
         for control in frame.controls {

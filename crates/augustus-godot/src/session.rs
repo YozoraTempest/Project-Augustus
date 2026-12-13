@@ -195,6 +195,14 @@ impl AugustusSession {
         self.send_lobby(&key.to_string(), value.to_string(), bookmark.to_string())
     }
     #[func]
+    fn poll_room_shutdown(&mut self) -> bool {
+        self.shutdown_room()
+    }
+    #[func]
+    fn multiplayer_action(&self, key: GString, value: GString) -> bool {
+        self.send_multiplayer(&key.to_string(), value.to_string())
+    }
+    #[func]
     fn lobby_text(&self, key: GString) -> GString {
         self.world
             .as_ref()

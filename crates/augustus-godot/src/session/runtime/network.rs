@@ -3,7 +3,7 @@ use super::*;
 use augustus_core::lockstep::{StateFingerprint, content_fingerprint};
 use augustus_net::{
     Result as NetResult,
-    lobby::{Action, Capacity, HOST, Lobby, LobbyState, Role, Scenario, Source},
+    lobby::{Action, Capacity, HOST, Lobby, LobbyState, Role, Scenario, Source, Status},
     proof::Divergence,
     replica::Session,
     room::{Decision, Room},
@@ -60,6 +60,13 @@ impl Notices {
     fn phase(&mut self, phase: &str) {
         self.events.push(json!({"phase":phase}))
     }
+    fn divergence(&mut self, e: &Divergence, date: &str, verified: u64) {
+        let mut detail = json!(e);
+        detail["date"] = json!(date);
+        detail["last_verified"] = json!(verified);
+        self.events
+            .push(json!({"code":"net.oos","message":project("net.oos",&[]),"detail":detail}))
+    }
     fn notice(&mut self, code: &str) {
         self.events
             .push(json!({"code":code,"message":project(code,&[])}))
@@ -78,7 +85,8 @@ pub(super) struct Server {
     rev: u64,
     chat: u64,
     progress: (usize, usize),
-    waiting: Vec<u32>,
+    statuses: BTreeMap<u32, Status>,
+    synced: std::collections::BTreeSet<u32>,
 }
 pub(super) struct Client {
     address: SocketAddr,
@@ -88,6 +96,7 @@ pub(super) struct Client {
     content: StateFingerprint,
     chat: u64,
     recovering: bool,
+    frames: VecDeque<(u64, String, u64)>,
     progress: (usize, usize),
 }
 pub(super) fn denied() -> CommandFailure {
@@ -192,7 +201,86 @@ impl Pending {
         }
     }
 }
+pub(in crate::session) enum PlayAction {
+    Chat(String),
+    Decide(u32, Decision),
+    Resync,
+}
 impl Runtime {
+    pub(in crate::session) fn shutdown_room(&mut self) -> bool {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+            if !worker.is_finished() {
+                return false;
+            }
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        true
+    }
+
+    pub(in crate::session) fn play_action(&self, action: PlayAction) -> bool {
+        self.send(
+            false,
+            Box::new(move |state| {
+                let failure = match (&mut state.driver, action) {
+                    (RuntimeDriver::NetHost(server), PlayAction::Chat(text)) => server
+                        .room
+                        .action(HOST, server.room.lobby.state.rev, Action::Chat(text))
+                        .err()
+                        .map(|_| "net.chat"),
+                    (RuntimeDriver::NetClient(client), PlayAction::Chat(text))
+                        if !client.recovering =>
+                    {
+                        client
+                            .link
+                            .send(
+                                client.session.context,
+                                Message::Lobby {
+                                    rev: 0,
+                                    action: Action::Chat(text),
+                                },
+                            )
+                            .err()
+                            .map(|_| "net.denied")
+                    }
+                    (RuntimeDriver::NetHost(server), PlayAction::Decide(peer, decision)) => {
+                        let allowed = match decision {
+                            Decision::Return => {
+                                server.synced.contains(&peer)
+                                    && server.statuses.get(&peer) == Some(&Status::Ai)
+                            }
+                            Decision::Ai | Decision::Continue => {
+                                server.statuses.get(&peer) == Some(&Status::Lost)
+                            }
+                            _ => true,
+                        };
+                        (!allowed || server.room.decide(HOST, peer, decision).is_err())
+                            .then_some("net.denied")
+                    }
+                    (RuntimeDriver::NetClient(client), PlayAction::Resync) => {
+                        // An OOS report already requests a full checkpoint.
+                        if client.recovering {
+                            None
+                        } else {
+                            let s = &mut client.session;
+                            client.recovering = s.recover(&client.link, s.confirmed).is_ok();
+                            (!client.recovering).then_some("net.denied")
+                        }
+                    }
+                    _ => Some("net.denied"),
+                };
+                Box::new(move |batch| {
+                    if let Some(code) = failure {
+                        batch.notices.notice(code)
+                    }
+                })
+            }),
+        )
+    }
+
     pub(in crate::session) fn network_save(
         &self,
         id: i64,
@@ -335,6 +423,15 @@ impl Worker<'_> {
         self.room_with_preview(lobby, peer, None)
     }
     fn room_with_preview(&self, lobby: &LobbyState, peer: u32, preview: Option<OpeningWorld>) {
+        self.room_with_status(lobby, peer, preview, None)
+    }
+    fn room_with_status(
+        &self,
+        lobby: &LobbyState,
+        peer: u32,
+        preview: Option<OpeningWorld>,
+        server: Option<&Server>,
+    ) {
         let domains: BTreeMap<_, _> = lobby
             .scenario
             .content
@@ -348,7 +445,20 @@ impl Worker<'_> {
             .domains
             .values()
             .fold(0u64, |a, v| a.rotate_left(7) ^ v);
+        let lost: Vec<_> = lobby
+            .members
+            .values()
+            .filter(|m| m.status == Status::Lost)
+            .collect();
+        let waiting: Vec<_> = lost
+            .iter()
+            .filter(|m| m.role == Role::Human)
+            .map(|m| m.peer)
+            .collect();
+        let waiting = server.map_or(waiting, |s| s.room.waiting.iter().copied().collect());
         let value = json!({
+            "synced":server.map(|s|&s.synced),
+            "ai":lobby.scenario.ai,"lost":lost,"waiting":waiting,
             "launchable":lobby.roster().is_ok(),"host":lobby.host,"scenario_rev":lobby.scenario.scenario_rev,
             "bookmark":lobby.scenario.bookmark,"domains":domains,"checksum":format!("{summary:016x}")[..8].to_owned(),
             "version":format!("Augustus {} / TCP v{}",env!("CARGO_PKG_VERSION"),TCP_PROTOCOL_VERSION),
@@ -740,6 +850,7 @@ impl Worker<'_> {
                         chat,
                         progress,
                         recovering: false,
+                        frames: VecDeque::new(),
                     });
                 }
                 _ => return Err("unexpected_packet".into()),
@@ -887,6 +998,21 @@ fn change_scenario(
     };
     Ok((next, sim, scenario))
 }
+// Room exposes its host notifications as display strings. Keep that format
+// local to the adapter and look up the detection date in the proof journal.
+fn room_divergence(event: &str) -> Option<Divergence> {
+    let (fields, domains) = event.strip_prefix("OOS ")?.split_once(" domains=")?;
+    let mut data = json!({"domains":serde_json::from_str::<Vec<String>>(domains).ok()?});
+    for field in fields.split_whitespace() {
+        let (key, value) = field.split_once('=')?;
+        data[key] = if key == "kind" {
+            json!(value)
+        } else {
+            json!(value.parse::<u64>().ok()?)
+        };
+    }
+    serde_json::from_value(data).ok()
+}
 impl Server {
     fn new(
         config: &Config,
@@ -949,28 +1075,57 @@ impl Server {
             rev: 0,
             chat: 0,
             progress: (0, 0),
-            waiting: vec![],
+            statuses: BTreeMap::new(),
+            synced: Default::default(),
         })
     }
     fn poll(&mut self, io: &Worker) -> NetResult<()> {
         self.room.poll(&self.listener)?;
         let lobby = &self.room.lobby;
-        let waiting = self.room.waiting.iter().copied().collect::<Vec<_>>();
-        if self.rev != lobby.state.rev || self.waiting != waiting {
+        let mut changed = false;
+        for event in self.room.events.drain(..) {
+            if let Some(peer) = event
+                .strip_prefix("synced peer=")
+                .and_then(|v| v.split_whitespace().next()?.parse::<u32>().ok())
+            {
+                self.synced.insert(peer);
+                changed = true;
+            } else if let Some(e) = room_divergence(&event)
+                && let Some(a) = &self.room.authority
+                && let Some(proof) = a.journal.proof(e.frame)
+            {
+                let verified = (e
+                    .frame
+                    .saturating_sub(augustus_net::recovery::HISTORY as u64)
+                    ..e.frame)
+                    .rev()
+                    .find(|&n| a.journal.proof(n).is_some_and(|p| p.state.is_some()))
+                    .unwrap_or(0);
+                io.publish(|n| n.divergence(&e, &proof.date.to_string(), verified));
+            }
+        }
+        if changed
+            || self.rev != lobby.state.rev
+            || self.statuses.len() != lobby.state.members.len()
+            || lobby
+                .state
+                .members
+                .iter()
+                .any(|(id, m)| self.statuses.get(id) != Some(&m.status))
+        {
             self.rev = lobby.state.rev;
-            self.waiting = waiting;
-            io.room(&lobby.state, HOST)
+            self.statuses = lobby
+                .state
+                .members
+                .iter()
+                .map(|(&id, m)| (id, m.status))
+                .collect();
+            self.synced
+                .retain(|id| matches!(self.statuses.get(id), Some(Status::Connected | Status::Ai)));
+            io.room_with_status(&lobby.state, HOST, None, Some(self));
         }
         for line in &lobby.history {
             io.chat(&mut self.chat, line)
-        }
-        for e in self.room.events.drain(..) {
-            if e.starts_with("lost ") {
-                io.publish(|n| n.notice("net.lost"))
-            }
-            if e.starts_with("OOS ") {
-                io.publish(|n| n.notice("net.oos"))
-            }
         }
         io.progress(&mut self.progress, self.room.checkpoint_progress());
         Ok(())
@@ -980,11 +1135,6 @@ impl RuntimeDriver {
     pub(super) fn control(&mut self, c: Control) {
         match self {
             Self::NetHost(server) => {
-                if c == Control::Pause(false) {
-                    for id in server.room.waiting.clone() {
-                        let _ = server.room.decide(HOST, id, Decision::Return);
-                    }
-                }
                 let _ = server.room.control(HOST, c);
             }
             Self::NetClient(client)
@@ -1177,6 +1327,7 @@ impl Client {
                 self.token = next;
                 s.context = packet.context;
             }
+            Message::Reject(e) if e.code == "chat_limit" => io.publish(|n| n.notice("net.chat")),
             Message::Reject(e) => return Err(e.code.into()),
             _ if packet.context != s.context => return Err("context".into()),
             Message::Tail { through } => {
@@ -1189,22 +1340,37 @@ impl Client {
                 self.recovering = false;
                 return Ok(Step::Reset);
             }
-            Message::Frame { sealed, proof } => match s.frame(&self.link, sealed, proof, |_| {}) {
-                Ok(Some(_)) => return Ok(Step::Frame),
-                Ok(None) => {}
-                Err(e) if e.is::<Divergence>() && !self.recovering => {
-                    self.recovering = true;
-                    io.publish(|n| {
-                        n.phase("Frozen");
-                        n.notice("net.oos")
-                    })
+            Message::Frame { sealed, proof } => {
+                if !self.recovering {
+                    if self.frames.len() == augustus_net::recovery::HISTORY {
+                        self.frames.pop_front();
+                    }
+                    self.frames
+                        .push_back((proof.frame, proof.date.to_string(), s.verified));
                 }
-                Err(e) => return Err(e),
-            },
-            Message::OosNotice(e) => io.publish(|n| {
-                n.events
-                    .push(json!({"code":"net.oos","message":project("net.oos",&[]),"detail":e}))
-            }),
+                match s.frame(&self.link, sealed, proof, |_| {}) {
+                    Ok(Some(_)) => return Ok(Step::Frame),
+                    Ok(None) => {}
+                    Err(e) if e.is::<Divergence>() && !self.recovering => {
+                        self.recovering = true;
+                        io.publish(|n| {
+                            n.phase("Frozen");
+                            if let Some((_, date, last)) = self.frames.back() {
+                                n.divergence(e.downcast_ref::<Divergence>().unwrap(), date, *last)
+                            }
+                        })
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Message::OosNotice(e) => {
+                if e.peer != s.peer
+                    && let Some((_, date, last)) =
+                        self.frames.iter().find(|(f, _, _)| *f == e.frame)
+                {
+                    io.publish(|n| n.divergence(&e, date, *last));
+                }
+            }
             Message::Rejected(items) => {
                 s.rejected(items);
                 return Ok(Step::Rejected);
