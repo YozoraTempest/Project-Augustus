@@ -2,7 +2,8 @@
 
 use super::*;
 use augustus_core::script::{
-    CompareOp, DecisionDef, EffectStmt, Evaluator, Metric, PendingEvent, ScopeContext, TriggerExpr,
+    CompareOp, DecisionDef, EffectStmt, Evaluator, Metric, PendingEvent, ScopeContext, ScopeRef,
+    TriggerExpr,
 };
 use augustus_core::{ModifierValue, Money};
 use augustus_eu4::interface::LocalisationCatalog;
@@ -67,15 +68,17 @@ impl Scripts<'_> {
     }
 
     // Before the first UI document is mounted the opening already has raw strings.
-    fn local(&self, key: &str) -> String {
+    pub(super) fn text(&self, key: &str) -> Option<&str> {
         self.localisation
             .and_then(|catalog| catalog.raw(key))
-            .or_else(|| self.opening.loaded_text(key))
-            .unwrap_or(key)
-            .to_owned()
+            .or_else(|| crate::tooltip::english(self.opening, key))
     }
 
-    fn condition(&self, c: &ScopeContext, expr: &TriggerExpr) -> String {
+    fn local(&self, key: &str) -> String {
+        self.text(key).unwrap_or(key).to_owned()
+    }
+
+    pub(super) fn condition(&self, c: &ScopeContext, expr: &TriggerExpr) -> String {
         use TriggerExpr::*;
         let status = if self.eval().eval_bool(c, expr) {
             "§G✓§!"
@@ -83,21 +86,30 @@ impl Scripts<'_> {
             "§RX§!"
         };
         let label = match expr {
-            Always(true) => "Always".into(),
-            Always(false) => "Never".into(),
+            Unsupported => self.local("AUG_UNSUPPORTED_CONDITION"),
+            Always(true) => self.local("ALWAYS_TRUE"),
+            And(parts) if parts.is_empty() => self.local("ALWAYS_TRUE"),
+            GeoScope {
+                name, all, body, ..
+            } if matches!(body.as_ref(), CountryOrSubjectHolds(ScopeRef::Root)) => self
+                .local(if *all { "AUG_HOLD_ALL" } else { "AUG_HOLD_ANY" })
+                .replace("$AREA$", &self.local(name)),
+            Always(false) => self.local("ALWAYS_FALSE"),
             And(parts) | Or(parts) if !parts.is_empty() => {
                 let sep = if matches!(expr, And(_)) {
-                    " and "
+                    self.local("AND")
                 } else {
-                    " or "
+                    self.local("OR")
                 };
                 parts
                     .iter()
                     .map(|p| self.condition(c, p))
                     .collect::<Vec<_>>()
-                    .join(sep)
+                    .join(&sep)
             }
-            Not(inner) => format!("Not ({})", self.condition(c, inner)),
+            Not(inner) => self
+                .local("AUG_NOT")
+                .replace("$TEST$", &self.condition(c, inner)),
             Compare(metric, op, value) => {
                 let sign = match op {
                     CompareOp::Eq => "=",
@@ -115,7 +127,9 @@ impl Scripts<'_> {
                     | Metric::LocalAutonomy
                     | Metric::Unrest
                     | Metric::Opinion(_) => milli(*value),
-                    Metric::ManpowerPercentage
+                    Metric::ArmySizePercentage
+                    | Metric::NavySizePercentage
+                    | Metric::ManpowerPercentage
                     | Metric::OverextensionPercentage
                     | Metric::ReligiousUnity => format!("{}%", *value as f64 / 10.),
                     _ => value.to_string(),
@@ -161,20 +175,33 @@ impl Scripts<'_> {
         lines.join("\n")
     }
 
-    fn effects(&self, items: &[EffectStmt]) -> String {
+    pub(super) fn effects(&self, items: &[EffectStmt]) -> String {
         use EffectStmt::*;
         let lines = items
             .iter()
             .filter_map(|e| {
                 Some(match e {
+                    Unsupported => self.local("AUG_UNSUPPORTED_EFFECT"),
+                    GeoEffect { name, body, .. }
+                        if matches!(body.as_slice(), [AddPermanentClaim(ScopeRef::Root)]) =>
+                    {
+                        self.local("AUG_MISSION_AREA_CLAIM")
+                            .replace("$AREA$", &self.local(name))
+                    }
                     AddModifier { hidden: true, .. } => return None,
                     AddModifier { id, duration, .. } => format!(
                         "{}: {}",
-                        duration.map_or_else(|| "Permanent".into(), |d| format!("{d} days")),
+                        duration.map_or_else(
+                            || self.local("PERMANENT").trim().to_owned(),
+                            |d| self
+                                .local("AUG_DURATION_DAYS")
+                                .replace("$DAYS$", &d.to_string())
+                        ),
                         self.modifier_summary(id)
                     ),
                     ScheduleEvent { id, .. } => format!(
-                        "Event: {}",
+                        "{}: {}",
+                        self.local("AUG_SCRIPT_EVENT"),
                         self.eval()
                             .world
                             .script_catalog()
@@ -182,17 +209,33 @@ impl Scripts<'_> {
                             .get(id)
                             .map_or_else(|| id.clone(), |ev| self.local(&ev.title_key))
                     ),
-                    AddTreasury(v) => format!("Treasury: {}", milli(*v)),
-                    AddYearsOfIncome(v) => format!("Years of income: {}", milli((*v).into())),
-                    AddWarExhaustion(v) => format!("War exhaustion: {}", milli((*v).into())),
-                    AddLocalAutonomy(v) => format!("Local autonomy: {}", milli((*v).into())),
-                    If { .. } => "Conditional effects".into(),
-                    Random { .. } | RandomList(_) => "Random effects".into(),
+                    AddTreasury(v) => {
+                        format!("{}: {}", self.local("AUG_SCRIPT_TREASURY"), milli(*v))
+                    }
+                    AddYearsOfIncome(v) => {
+                        format!("{}: {}", self.local("AUG_YEARS_INCOME"), milli((*v).into()))
+                    }
+                    AddWarExhaustion(v) => {
+                        format!("{}: {}", self.local("war_exhaustion"), milli((*v).into()))
+                    }
+                    AddLocalAutonomy(v) => {
+                        format!("{}: {}", self.local("local_autonomy"), milli((*v).into()))
+                    }
+                    If { .. } => self.local("AUG_CONDITIONAL_EFFECTS"),
+                    Random { .. } | RandomList(_) => self.local("AUG_RANDOM_EFFECTS"),
                     EveryOwnedProvince { body, .. } => {
-                        format!("Owned provinces: {}", self.effects(body))
+                        format!(
+                            "{}: {}",
+                            self.local("AUG_OWNED_PROVINCES"),
+                            self.effects(body)
+                        )
                     }
                     RandomOwnedProvince { body, .. } => {
-                        format!("Random owned province: {}", self.effects(body))
+                        format!(
+                            "{}: {}",
+                            self.local("AUG_RANDOM_OWNED_PROVINCE"),
+                            self.effects(body)
+                        )
                     }
                     Scope(scope, body) => format!("{}: {}", self.label(scope), self.effects(body)),
                     _ => self.label(e),

@@ -3,6 +3,7 @@ extends Control
 
 signal close_requested
 signal origin_requested(id: int)
+signal highlight_provinces_changed(ids: PackedInt64Array)
 signal diplomacy_visibility_changed(shown: bool)
 
 const COURT := "interface/countrycourtview.gui"
@@ -15,11 +16,12 @@ const MilitaryView := preload("res://scenes/game/binders/eu4_military_view.gd")
 const TradeView := preload("res://scenes/game/binders/eu4_trade_view.gd")
 const PoliticsPage := preload("res://scenes/game/binders/eu4_country_politics_page.gd")
 const DecisionsView := preload("res://scenes/game/binders/eu4_decisions_view.gd")
+const MissionsView := preload("res://scenes/game/binders/eu4_missions_view.gd")
 const SubjectsView := preload("res://scenes/game/binders/eu4_subjects_view.gd")
 const PAGE_TABS := {"trade": "tab_trade", "court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy",
 	"technology": "tab_technology", "military": "tab_military", "ideas": "tab_ideas",
 	"government": "tab_gov", "stability": "tab_stability", "religion": "tab_religion",
-	"subjects": "tab_subjects", "decisions": "tab_decisions"}
+	"missions": "tab_missions", "subjects": "tab_subjects", "decisions": "tab_decisions"}
 const POWERS := ["adm", "dip", "mil"]
 const TAB_TITLES := {
 	"tab_court": "CATEGORY_COURT", "tab_gov": "HEADER_GOVERNMENT",
@@ -150,6 +152,10 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	for page: String in ["government", "stability", "religion"]:
 		if _view.has_control(PAGE_TABS[page]):
 			_install_page(page, PoliticsPage.new(page), directory)
+	if _view.has_control("tab_missions"):
+		var missions := MissionsView.new()
+		missions.highlight_provinces_changed.connect(highlight_provinces_changed.emit)
+		_install_page("missions", missions, directory)
 	if _view.has_control("tab_decisions"):
 		_install_page("decisions", DecisionsView.new(), directory)
 	if _view.has_control("tab_subjects"):
@@ -302,6 +308,8 @@ func set_shown(shown: bool) -> void:
 		GameSession.ui_feedback.play_cue(PAGE_TABS[active_page])
 	else:
 		close_war_sheet()
+		if active_page == "missions":
+			_pages.missions.clear_highlight()
 		UiRuntime.set_window_shown(_ui, false, motion, hide)
 	diplomacy_visibility_changed.emit(shown and _is_diplomacy_page())
 
