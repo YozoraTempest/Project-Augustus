@@ -64,6 +64,9 @@ pub enum PeaceAiAction {
         idea: String,
         quoted_cost: u32,
     },
+    SendColonist {
+        province: u32,
+    },
     CompleteMission {
         mission_id: String,
     },
@@ -175,6 +178,10 @@ impl PeaceAiDecision {
                 group: group.clone(),
                 idea: idea.clone(),
                 quoted_cost: *quoted_cost,
+            },
+            PeaceAiAction::SendColonist { province } => Command::SendColonist {
+                country,
+                province: *province,
             },
             PeaceAiAction::CompleteMission { mission_id } => Command::CompleteMission {
                 country,
@@ -384,6 +391,13 @@ impl World {
             );
             if !at_war && self.countries[&tag].finances.bankrupt_until().is_none() {
                 if date.day() == 1 {
+                    if let Some(province) = self.ai_colony_target(&tag, date) {
+                        decision.order(
+                            self,
+                            PeaceAiAction::SendColonist { province },
+                            sink.as_deref_mut(),
+                        );
+                    }
                     let reserve = (-budget.monthly().balance()).max(Money::ZERO);
                     let rules = self.institution_rules.clone();
                     for def in &rules.definitions {
@@ -480,6 +494,7 @@ impl World {
                             | PeaceAiAction::StartConversion { .. }
                             | PeaceAiAction::StartCultureConversion { .. }
                             | PeaceAiAction::SetMerchant { .. }
+                            | PeaceAiAction::SendColonist { .. }
                             | PeaceAiAction::CompleteMission { .. }
                             | PeaceAiAction::EmbraceInstitution { .. }
                             | PeaceAiAction::AdvanceTechnology { .. }
@@ -1199,5 +1214,8 @@ impl World {
 }
 
 fn expenses(budget: &MonthlyBudget) -> Money {
-    budget.army_maintenance + budget.fort_maintenance + budget.loan_interest
+    budget.army_maintenance
+        + budget.fort_maintenance
+        + budget.loan_interest
+        + budget.colony_maintenance
 }

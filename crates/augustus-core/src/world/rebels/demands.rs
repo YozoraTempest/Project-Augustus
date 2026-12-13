@@ -54,6 +54,13 @@ impl World {
         }
     }
     pub(super) fn rebel_victory(&mut self, p: u32, id: u32, date: GameDate) {
+        if self.rebels.factions[&id].kind == super::NATIVE_RAID {
+            self.dissolve(id, date);
+            // A successful raid removes 100 settlers per thousand natives.
+            let loss = self.native_population(p).div_ceil(1000) * 100;
+            self.change_colony_size(p, -(loss as i32), date);
+            return;
+        }
         if self.rebels.province_occupiers.get(&p) == Some(&id) {
             return;
         }
@@ -131,6 +138,18 @@ impl World {
             .iter()
             .filter_map(|(&p, &f)| (id == f).then_some(p))
             .collect()
+    }
+    pub(in crate::world) fn end_native_raids(&mut self, p: u32, date: GameDate) {
+        let raids: Vec<_> = self
+            .armies()
+            .values()
+            .filter(|a| a.province == p)
+            .filter_map(|a| self.rebels.army_factions.get(&a.id()).copied())
+            .filter(|id| self.rebels.factions[id].kind == NATIVE_RAID)
+            .collect();
+        for id in raids {
+            self.dissolve(id, date);
+        }
     }
     fn dissolve(&mut self, id: u32, date: GameDate) {
         for p in self.held_by(id) {
@@ -305,7 +324,8 @@ impl World {
             }
         }
         for (&id, f) in &self.rebels.factions {
-            if broken.contains(&f.owner_country) && self.rebels.active(id) {
+            if f.kind != NATIVE_RAID && broken.contains(&f.owner_country) && self.rebels.active(id)
+            {
                 enforce.push(id);
             }
         }

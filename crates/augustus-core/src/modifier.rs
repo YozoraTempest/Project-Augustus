@@ -24,6 +24,11 @@ pub enum ModifierKey {
     LocalManpowerModifier,
     GlobalManpowerModifier,
     LocalUnrest,
+    Colonists,
+    GlobalColonialGrowth,
+    ColonialRange,
+    ColonistPlacementChance,
+    NativeUprisingChance,
     YearsOfNationalism,
     HarshTreatmentCost,
     GlobalUnrest,
@@ -87,6 +92,7 @@ impl ModifierKey {
             self,
             GlobalUnrest
                 | LocalUnrest
+                | NativeUprisingChance
                 | YearsOfNationalism
                 | HarshTreatmentCost
                 | InterestRate
@@ -126,6 +132,7 @@ pub enum ModifierScope {
 pub enum ModifierSource {
     Separatism,
     RebelSuppression,
+    Climate { id: String },
     InstitutionBonus { id: String },
     InstitutionPenalty { id: String },
     TimedModifier { id: String },

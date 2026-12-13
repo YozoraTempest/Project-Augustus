@@ -14,6 +14,7 @@ pub use ideas::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
     NationalIdeaRules,
 };
+mod colonies;
 mod institutions;
 mod leaders;
 mod loans;
@@ -143,6 +144,8 @@ pub struct World {
     economy_rules: EconomyRules,
     trade_graph: Shared<crate::TradeGraph>,
     pub(crate) mission_catalog: std::sync::Arc<crate::MissionCatalog>,
+    pub(crate) colonies: crate::ColonyState,
+    colony_rules: Shared<crate::ColonyRules>,
     pub(crate) missions: crate::MissionState,
     pub(crate) institutions: crate::InstitutionState,
     institution_rules: Shared<crate::InstitutionRules>,
@@ -404,6 +407,8 @@ impl World {
             culture_conversions: culture_conversions.into(),
             economy_rules: EconomyRules::default(),
             trade_graph: Default::default(),
+            colonies: Default::default(),
+            colony_rules: Default::default(),
             missions: Default::default(),
             mission_catalog: Default::default(),
             institutions: Default::default(),
@@ -574,6 +579,18 @@ impl World {
             self.collect_country_modifiers(tag, key, &mut modifiers);
         }
         self.collect_timed_province_modifiers(id, key, &mut modifiers);
+        if key == ModifierKey::GlobalColonialGrowth
+            && let Some(site) = self.colony_rules.sites.get(&id)
+            && let Some(climate) = &site.climate
+        {
+            modifiers.push(crate::ModifierEntry {
+                scope: crate::ModifierScope::Province,
+                source: crate::ModifierSource::Climate {
+                    id: climate.clone(),
+                },
+                value: crate::ModifierValue::Flat(Money::from(-site.growth_penalty())),
+            });
+        }
         if key == ModifierKey::LocalTaxModifier {
             let culture = self.culture_tax(id);
             if culture != 0 {

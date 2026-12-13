@@ -190,6 +190,23 @@ impl Runner<'_> {
         for stmt in body {
             self.step()?;
             match stmt {
+                CreateColony(n) => {
+                    if let Some(id) = c.current.province()
+                        && let Some(owner) = c
+                            .prev
+                            .as_ref()
+                            .and_then(|p| p.country())
+                            .or_else(|| c.root.owner(self.world))
+                            .map(str::to_owned)
+                    {
+                        self.world.create_colony(&owner, id, *n, self.date);
+                    }
+                }
+                AddColonysize(n) => {
+                    if let Some(id) = c.current.province() {
+                        self.world.change_colony_size(id, *n, self.date);
+                    }
+                }
                 AddNationalism(years) => {
                     if let Some(p) = c.current.province() {
                         self.world.add_nationalism(p, *years);

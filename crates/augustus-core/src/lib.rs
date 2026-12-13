@@ -15,7 +15,9 @@ mod trade;
 pub use trade::{
     MerchantAssignment, TradeError, TradeFlow, TradeGraph, TradeNode, TradeProjection,
 };
+pub mod colony;
 pub mod events;
+pub use colony::*;
 pub mod mission;
 pub use mission::*;
 pub mod institution;

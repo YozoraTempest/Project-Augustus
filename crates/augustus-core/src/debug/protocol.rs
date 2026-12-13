@@ -417,6 +417,7 @@ impl SessionRead<'_> {
         };
         let eval = crate::script::Evaluator::new(world, date, Some(self.player.as_slice()));
         match kind {
+            "colonies" => Ok(report::colonies(world, &tag()?)),
             "missions" => Ok(json!(eval.mission_tree(&tag()?))),
             "decisions" => Ok(report::decisions(eval, &tag()?)),
             "pending_events" => Ok(report::pending_events(eval, &tag()?)),

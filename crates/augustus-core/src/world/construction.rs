@@ -60,7 +60,7 @@ impl World {
             .iter()
             .filter_map(|building| rules.building_slots.get(building).copied())
             .sum();
-        let city = if province.owner.is_some() {
+        let city = if self.is_city(id) {
             rules.city_slots
         } else {
             Money::ZERO
@@ -172,6 +172,9 @@ impl World {
         province: &Province,
         country_rate: &ModifierBreakdown,
     ) -> Option<Money> {
+        if self.colonies.active_colonies.contains_key(&id) {
+            return Some(Money::ZERO);
+        }
         let base = province.annual_tax()?;
         let local = self
             .province_modifiers(id, province, crate::ModifierKey::LocalTaxModifier)
@@ -215,7 +218,9 @@ impl World {
         let province = self
             .province(id)
             .filter(|province| {
-                self.active_provinces.contains(&id) && province.kind == ProvinceKind::Land
+                self.active_provinces.contains(&id)
+                    && province.kind == ProvinceKind::Land
+                    && self.is_city(id)
             })
             .ok_or(ConstructionError::InvalidProvince)?;
         if province.owner.as_deref() != Some(country.tag())
@@ -315,7 +320,9 @@ impl World {
         let project = self
             .province(id)
             .filter(|province| {
-                self.active_provinces.contains(&id) && province.kind == ProvinceKind::Land
+                self.active_provinces.contains(&id)
+                    && province.kind == ProvinceKind::Land
+                    && self.is_city(id)
             })
             .and_then(|province| province.construction.as_ref())
             .filter(|project| {

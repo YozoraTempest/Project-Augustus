@@ -35,6 +35,8 @@ pub struct SavedGame {
     rebels: crate::RebelState,
     #[serde(default, skip_serializing_if = "crate::MissionState::is_empty")]
     missions: crate::MissionState,
+    #[serde(default, skip_serializing_if = "crate::ColonyState::is_empty")]
+    colonies: crate::ColonyState,
     #[serde(default, skip_serializing_if = "crate::InstitutionState::is_empty")]
     institutions: crate::InstitutionState,
     player_country: String,
@@ -113,6 +115,7 @@ impl SavedGame {
             script: world.script_state.clone(),
             rebels: world.rebels.clone(),
             missions: world.missions.clone(),
+            colonies: world.colonies.clone(),
             institutions: world.institutions.clone(),
             military: world.military().clone(),
             naval: (*world.naval).clone(),
@@ -158,6 +161,7 @@ impl SavedGame {
             self.institutions,
         )?;
         // 军队路线校验依赖已恢复的战争关系和通行权。
+        world.restore_colonies(self.colonies, self.clock.date)?;
         world.rebels = self.rebels;
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_diplomacy(self.diplomacy, self.clock.date)?;

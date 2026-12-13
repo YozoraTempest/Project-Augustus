@@ -19,6 +19,7 @@ pub const TECHNOLOGY_BRANCHES: [MonarchPowerKind; 3] = [
 pub struct TechnologyLevel {
     pub year: u32,
     pub idea_slots: u32,
+    pub colonial_range: u32,
     /// Cumulative values at this level, in native modifier units.
     pub modifiers: BTreeMap<ModifierKey, ModifierValue>,
     /// Maximum cost increases for active, unembraced institutions.

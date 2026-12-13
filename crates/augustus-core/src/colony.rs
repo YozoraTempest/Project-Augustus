@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::GameDate;
+use augustus_engine::rng::RandomStream;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColonistTask {
+    Traveling {
+        target: u32,
+        started_on: GameDate,
+        arrives_on: GameDate,
+    },
+    Settling {
+        target: u32,
+    },
+    Returning {
+        from: u32,
+        started_on: GameDate,
+        arrives_on: GameDate,
+    },
+}
+impl ColonistTask {
+    pub fn target(&self) -> Option<u32> {
+        match *self {
+            Self::Traveling { target, .. } | Self::Settling { target } => Some(target),
+            Self::Returning { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ColonyProgress {
+    pub owner: String,
+    pub population: u32,
+    pub started_on: GameDate,
+    pub native_uprising_cooldown: Option<GameDate>,
+    pub trade_good_revealed: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ColonyState {
+    pub active_colonies: BTreeMap<u32, ColonyProgress>,
+    pub colonists: BTreeMap<String, Vec<ColonistTask>>,
+    pub native_populations: BTreeMap<u32, u32>,
+    pub rng: RandomStream,
+}
+impl Default for ColonyState {
+    fn default() -> Self {
+        Self {
+            active_colonies: BTreeMap::new(),
+            colonists: BTreeMap::new(),
+            native_populations: BTreeMap::new(),
+            rng: RandomStream::seeded(0x434F_4C4F_4E59_1444),
+        }
+    }
+}
+impl ColonyState {
+    pub fn is_empty(&self) -> bool {
+        self.active_colonies.is_empty()
+            && self.colonists.is_empty()
+            && self.native_populations.is_empty()
+            && self.rng.count() == 0
+    }
+    pub fn tasks(&self, tag: &str) -> &[ColonistTask] {
+        self.colonists.get(tag).map_or(&[], Vec::as_slice)
+    }
+    pub fn owned(&self, tag: &str, id: u32) -> bool {
+        self.active_colonies
+            .get(&id)
+            .is_some_and(|p| p.owner == tag)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NativeGroup {
+    pub icon: u32,
+    pub provinces: Vec<u32>,
+}
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ColonySite {
+    pub native_population: u32,
+    pub aggressiveness: u32,
+    pub ferocity: u32,
+    pub climate: Option<String>,
+    pub goods: Vec<(String, u32)>,
+    pub original_good: Option<String>,
+}
+impl ColonySite {
+    pub fn growth_penalty(&self) -> i64 {
+        match self.climate.as_deref() {
+            Some("tropical" | "arid") => 10,
+            Some("arctic") => 20,
+            _ => 0,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct ColonyRules {
+    pub initial_population: u32,
+    pub annual_growth: u32,
+    pub travel_milli: u32,
+    pub autonomy_milli: u32,
+    pub cooldown_months: u32,
+    pub uprising_per_point_bp: u32,
+    pub bankruptcy_growth: i64,
+    pub sites: BTreeMap<u32, ColonySite>,
+    pub native_groups: BTreeMap<String, NativeGroup>,
+    pub regions: BTreeMap<u32, String>,
+}
+impl Default for ColonyRules {
+    fn default() -> Self {
+        Self {
+            initial_population: 10,
+            annual_growth: 25,
+            travel_milli: 300,
+            autonomy_milli: 50000,
+            cooldown_months: 12,
+            uprising_per_point_bp: 100,
+            bankruptcy_growth: -200,
+            sites: Default::default(),
+            native_groups: Default::default(),
+            regions: Default::default(),
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ColonizationQuote {
+    pub distance: u32,
+    pub range: u32,
+    pub travel_days: u32,
+}
+#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
+pub enum ColonyError {
+    #[error("invalid colony target")]
+    Target,
+    #[error("province undiscovered")]
+    Undiscovered,
+    #[error("no free colonist")]
+    Capacity,
+    #[error("outside colonial range")]
+    Range,
+    #[error("no colonist assigned")]
+    Unassigned,
+    #[error("arrival date out of range")]
+    Date,
+}
+impl ColonyError {
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::Target => "colonies.invalid_target",
+            Self::Undiscovered => "colonies.undiscovered",
+            Self::Capacity => "colonies.capacity",
+            Self::Range => "colonies.range",
+            Self::Unassigned => "colonies.unassigned",
+            Self::Date => "colonies.date",
+        }
+    }
+}

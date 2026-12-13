@@ -64,6 +64,8 @@ impl Compiler<'_> {
         let v = f.value.as_deref();
         let days = |key| f.get(key).map_or(Some(0), |x| x.number(1));
         Some(match k {
+            "create_colony" => E::CreateColony(v?.parse().ok()?),
+            "add_colonysize" => E::AddColonysize(f.number(1)?),
             "add_nationalism" => E::AddNationalism(f.number(1)?),
             "spawn_rebels" => E::SpawnRebels {
                 kind: f.text("type").unwrap_or_default().into(),

@@ -66,6 +66,7 @@ pub enum VariableOp {
 pub enum Metric {
     ArmySizePercentage,
     NavySizePercentage,
+    NumOfColonists,
     NumOfGenerals,
     LibertyDesire,
     MonthlyAdm,
@@ -223,6 +224,9 @@ pub enum TriggerExpr {
     IsCore(ScopeRef),
     IsClaim(ScopeRef),
     IsCapital,
+    IsEmpty,
+    IsColony,
+    ColonialRegion(String),
     IsCity,
     Culture(String),
     TradeGoods(String),
@@ -263,6 +267,8 @@ pub struct MtthSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectStmt {
+    CreateColony(u32),
+    AddColonysize(i32),
     AddNationalism(i32),
     SpawnRebels {
         kind: String,

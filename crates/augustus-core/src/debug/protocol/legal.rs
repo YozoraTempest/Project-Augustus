@@ -84,6 +84,36 @@ impl SessionRead<'_> {
             ));
         } else if let Some(id) = scope.strip_prefix("province:") {
             let id = id.parse().map_err(|_| args.invalid("scope"))?;
+            let colony_args = json!({"province_id":id});
+            let unavailable = |e: crate::ColonyError| Failure::new(e.error_code(), e);
+            actions.push(action(
+                "send_colonist",
+                colony_args.clone(),
+                world
+                    .quote_colonize(country, id)
+                    .map(|q| json!(q))
+                    .map_err(unavailable),
+            ));
+            actions.push(action(
+                "recall_colonist",
+                colony_args.clone(),
+                world
+                    .colonies()
+                    .tasks(country)
+                    .iter()
+                    .any(|t| t.target() == Some(id))
+                    .then(|| json!({}))
+                    .ok_or_else(|| unavailable(crate::ColonyError::Unassigned)),
+            ));
+            actions.push(action(
+                "abandon_colony",
+                colony_args,
+                world
+                    .colonies()
+                    .owned(country, id)
+                    .then(|| json!({}))
+                    .ok_or_else(|| unavailable(crate::ColonyError::Target)),
+            ));
             use crate::{DevelopmentKind::*, MonarchPowerKind::*};
             for (kind, power) in [(Tax, Adm), (Production, Dip), (Manpower, Mil)] {
                 let quote = world

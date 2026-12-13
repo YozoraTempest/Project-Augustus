@@ -18,6 +18,11 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "vassal_income" => VassalIncome,
         "local_manpower_modifier" => LocalManpowerModifier,
         "global_manpower_modifier" => GlobalManpowerModifier,
+        "colonists" => Colonists,
+        "global_colonial_growth" => GlobalColonialGrowth,
+        "range" => ColonialRange,
+        "colonist_placement_chance" => ColonistPlacementChance,
+        "native_uprising_chance" => NativeUprisingChance,
         "years_of_nationalism" => YearsOfNationalism,
         "harsh_treatment_cost" => HarshTreatmentCost,
         "local_unrest" => LocalUnrest,
@@ -89,7 +94,9 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
     let kind = parse_modifier_key(key)?;
     let amount = raw.parse::<Money>().ok()?;
     let value = match kind {
-        YearsOfNationalism
+        Colonists
+        | GlobalColonialGrowth
+        | YearsOfNationalism
         | FreeLeaderPool
         | Merchants
         | LocalUnrest

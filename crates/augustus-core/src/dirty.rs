@@ -24,6 +24,7 @@ impl DirtyDomains {
     pub const SCRIPT: Self = Self(DirtyBits::from_bits(1 << 11));
     pub const REBELS: Self = Self(DirtyBits::from_bits(1 << 12));
     pub const INSTITUTIONS: Self = Self(DirtyBits::from_bits(1 << 13));
+    pub const COLONIES: Self = Self(DirtyBits::from_bits(1 << 15));
     pub const MISSIONS: Self = Self(DirtyBits::from_bits(1 << 14));
     pub const ALL: Self = Self(DirtyBits::from_bits(
         Self::CLOCK.bits()
@@ -40,7 +41,8 @@ impl DirtyDomains {
             | Self::SCRIPT.bits()
             | Self::REBELS.bits()
             | Self::INSTITUTIONS.bits()
-            | Self::MISSIONS.bits(),
+            | Self::MISSIONS.bits()
+            | Self::COLONIES.bits(),
     ));
 
     pub fn contains(self, other: Self) -> bool {

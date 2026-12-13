@@ -17,6 +17,7 @@ mod ideas;
 mod institutions;
 mod manpower;
 mod military;
+mod natives;
 mod naval;
 mod navigation;
 mod prices;
@@ -742,7 +743,7 @@ impl OpeningWorld {
             .with_script_catalog(catalog)
             .with_initial_country_flags(country_history.flags)
             .with_institution_rules(institutions, opening_date);
-        Ok(Self {
+        let mut opening = Self {
             mission_diagnostics,
             script_diagnostics,
             province_projects: monument_garrisons.sites,
@@ -761,7 +762,10 @@ impl OpeningWorld {
             advisors,
             national_ideas,
             technology_groups,
-        })
+        };
+        let rules = natives::load(&content, &opening)?;
+        opening.state = opening.state.with_colony_rules(rules);
+        Ok(opening)
     }
 
     /// 按省 ID 填充当日所有者、底色和占领色；首项为地图背景，国家编号顺序同国家定义。
@@ -996,12 +1000,14 @@ impl OpeningWorld {
         if province.kind != ProvinceKind::Land {
             return None;
         }
-        if province.owner.is_none() {
+        let Some(owner) = &province.owner else {
             return Some(false);
-        }
-        self.colony_history(id)
-            .is_some_and(|history| history.is_city == Some(false))
-            .then_some(true)
+        };
+        (self.state.colonies().active_colonies.contains_key(&id)
+            || self.colony_history(id).is_some_and(|history| {
+                history.is_city == Some(false) && !province.cores.contains(owner)
+            }))
+        .then_some(true)
     }
 
     /// 指定省份所属的原版殖民区域键；区域外没有键。
