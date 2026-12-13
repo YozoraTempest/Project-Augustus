@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Seat-scoped reads from the authority. The caller supplies the seat, fog and
+//! date from the same revision. None of these is chosen by the requesting peer.
+
+mod ledger;
+mod trade;
+pub use ledger::*;
+pub use trade::*;
+
+use crate::{
+    DiplomaticAction, DiplomaticQuote, GameDate, Money, PeaceError, PeaceNegotiationSheet,
+    PeaceQuote, PeaceTerms, TreatyError, World, sync::SeatSyncTarget,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LedgerPolicy {
+    #[default]
+    Standard,
+    Limited,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueryRequest {
+    LedgerPage {
+        page: LedgerPageKind,
+    },
+    DiplomacyTarget {
+        target: String,
+    },
+    MacroDiplomacy {
+        action: DiplomaticAction,
+    },
+    PeaceSheet {
+        war_id: u32,
+        target: String,
+        offer: bool,
+    },
+    PeaceQuote {
+        war_id: u32,
+        target: String,
+        terms: OwnedPeaceTerms,
+    },
+    TradeOverview,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnedPeaceTerms {
+    pub offer: bool,
+    pub provinces: Vec<u32>,
+    pub ducats_loans: u32,
+    pub annul_alliances: Vec<String>,
+    pub return_cores: Vec<(u32, String)>,
+}
+
+impl OwnedPeaceTerms {
+    pub fn as_terms(&self) -> PeaceTerms<'_> {
+        PeaceTerms {
+            offer: self.offer,
+            provinces: &self.provinces,
+            ducats_loans: self.ducats_loans,
+            annul_alliances: &self.annul_alliances,
+            return_cores: &self.return_cores,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueryResponse {
+    LedgerPage(LedgerPage),
+    DiplomacyTarget(DiplomacyTarget),
+    MacroDiplomacy(Vec<ActionQuote>),
+    PeaceSheet(Box<Negotiation>),
+    PeaceQuote(Box<TreatyQuote>),
+    TradeOverview(Vec<TradeOverviewNode>),
+    Error(QueryError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QueryError {
+    NoCountry,
+    UnavailableTarget,
+    Treaty(TreatyError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Negotiation {
+    pub war_id: u32,
+    pub target: String,
+    pub view: PeaceNegotiationSheet,
+    pub control: BTreeMap<u32, ProvinceControl>,
+    pub max_ducats_loans: u32,
+    pub max_ducats: Money,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProvinceControl {
+    pub owner: Option<String>,
+    pub controller: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreatyQuote {
+    pub war_id: u32,
+    pub target: String,
+    pub quote: PeaceQuote,
+    pub can_send: bool,
+    pub send_error: Option<TreatyError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionQuote {
+    pub target: String,
+    pub action: DiplomaticAction,
+    pub quote: DiplomaticQuote<String>,
+    pub positive: i32,
+    pub negative: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiplomacyTarget {
+    pub actions: Vec<ActionQuote>,
+    pub has_coalition: bool,
+    pub join_coalition_error: Option<String>,
+    pub can_leave_coalition: bool,
+    pub claim_targets: BTreeMap<u32, u64>,
+}
+
+impl DiplomaticAction {
+    pub const ALL: [Self; 10] = [
+        Self::OfferAlliance,
+        Self::BreakAlliance,
+        Self::SendImproveRelations,
+        Self::RecallDiplomat,
+        Self::RequestMilitaryAccess,
+        Self::CancelMilitaryAccess,
+        Self::DemandVassalization,
+        Self::ReleaseSubject,
+        Self::SendInsult,
+        Self::SendScornfulInsult,
+    ];
+}
+
+struct View<'a> {
+    world: &'a World,
+    viewer: &'a SeatSyncTarget,
+    visibility: &'a [u8],
+    date: GameDate,
+}
+
+impl World {
+    pub fn execute_query(
+        &self,
+        viewer: &SeatSyncTarget,
+        visibility: &[u8],
+        policy: LedgerPolicy,
+        date: GameDate,
+        request: &QueryRequest,
+    ) -> QueryResponse {
+        View {
+            world: self,
+            viewer,
+            visibility,
+            date,
+        }
+        .execute(policy, request)
+        .unwrap_or_else(QueryResponse::Error)
+    }
+}
+
+impl View<'_> {
+    fn explored(&self, id: u32) -> bool {
+        self.viewer.observer() || self.visibility.get(id as usize).is_some_and(|&v| v > 0)
+    }
+
+    fn known(&self, tag: &str) -> bool {
+        self.viewer.own() == Some(tag)
+            || self.viewer.observer()
+            || self
+                .world
+                .owned_land_provinces(tag)
+                .any(|id| self.explored(id))
+    }
+
+    fn actor(&self) -> Result<&str, QueryError> {
+        self.viewer
+            .own()
+            .filter(|tag| self.world.is_playable_country(tag))
+            .ok_or(QueryError::NoCountry)
+    }
+
+    fn execute(
+        &self,
+        policy: LedgerPolicy,
+        request: &QueryRequest,
+    ) -> Result<QueryResponse, QueryError> {
+        let world = self.world;
+        Ok(match request {
+            QueryRequest::LedgerPage { page } => {
+                QueryResponse::LedgerPage(self.ledger(*page, policy))
+            }
+            QueryRequest::TradeOverview => QueryResponse::TradeOverview(self.trade_overview()),
+            QueryRequest::DiplomacyTarget { target } => {
+                let actor = self.actor()?;
+                if target == actor || !self.known(target) || !world.is_playable_country(target) {
+                    return Err(QueryError::UnavailableTarget);
+                }
+                let coalition = world.diplomacy().coalition_members(target);
+                let claim_targets = world
+                    .owned_land_provinces(actor)
+                    .filter_map(|id| world.land_neighbors(id))
+                    .flat_map(|edges| edges.keys().copied())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .filter(|&id| world.quote_claim(actor, target, id, self.date).is_ok())
+                    .filter_map(|id| {
+                        Some((
+                            id,
+                            world.province(id)?.development.total().unwrap_or_default(),
+                        ))
+                    })
+                    .collect();
+                QueryResponse::DiplomacyTarget(DiplomacyTarget {
+                    actions: DiplomaticAction::ALL
+                        .into_iter()
+                        .map(|action| self.action(actor, target, action))
+                        .collect(),
+                    has_coalition: coalition.is_some_and(|m| !m.is_empty()),
+                    join_coalition_error: world
+                        .quote_join_coalition(actor, target, self.date)
+                        .err()
+                        .map(|e| e.error_code().into()),
+                    can_leave_coalition: coalition.is_some_and(|m| m.contains(actor)),
+                    claim_targets,
+                })
+            }
+            QueryRequest::MacroDiplomacy { action } => {
+                let actor = self.actor()?;
+                QueryResponse::MacroDiplomacy(
+                    world
+                        .country_tags()
+                        .filter(|&tag| {
+                            tag != actor && world.is_playable_country(tag) && self.known(tag)
+                        })
+                        .map(|tag| self.action(actor, tag, *action))
+                        .filter(|r| {
+                            r.quote.allowed
+                                || r.quote.error_code.as_deref() == Some("diplomacy_no_diplomat")
+                        })
+                        .collect(),
+                )
+            }
+            QueryRequest::PeaceSheet {
+                war_id,
+                target,
+                offer,
+            } => {
+                let actor = self.actor()?;
+                let war_id = self.resolve_war(*war_id, actor, target)?;
+                let mut view = world
+                    .peace_negotiation_sheet(war_id, actor, target, *offer, self.date)
+                    .map_err(QueryError::Treaty)?;
+                view.sheet.white_peace.reason.clear();
+                let control = view
+                    .sheet
+                    .provinces
+                    .iter()
+                    .filter_map(|cost| {
+                        let p = world.province(cost.province)?;
+                        Some((
+                            cost.province,
+                            ProvinceControl {
+                                owner: p.owner.clone(),
+                                controller: p.controller.clone(),
+                            },
+                        ))
+                    })
+                    .collect();
+                let max_ducats_loans = (view.cost_cap_milli / crate::peace::DUCATS_LOAN_COST_MILLI)
+                    .min(i64::from(crate::peace::MAX_DUCATS_LOANS))
+                    as u32;
+                QueryResponse::PeaceSheet(Box::new(Negotiation {
+                    war_id,
+                    target: target.clone(),
+                    control,
+                    max_ducats_loans,
+                    max_ducats: view.loan_ducats * Money::from(max_ducats_loans),
+                    view,
+                }))
+            }
+            QueryRequest::PeaceQuote {
+                war_id,
+                target,
+                terms,
+            } => {
+                let actor = self.actor()?;
+                let war_id = self.resolve_war(*war_id, actor, target)?;
+                let mut quote = world
+                    .quote_peace_treaty_in_war(war_id, actor, target, terms.as_terms(), self.date)
+                    .map_err(QueryError::Treaty)?;
+                quote.reason.clear();
+                let send_error = world
+                    .check_peace_dispatch_in_war(war_id, actor, target, self.date)
+                    .err();
+                QueryResponse::PeaceQuote(Box::new(TreatyQuote {
+                    war_id,
+                    target: target.clone(),
+                    can_send: quote.accepted && send_error.is_none(),
+                    quote,
+                    send_error,
+                }))
+            }
+        })
+    }
+
+    // A war participant can negotiate even when the payer's land is unexplored.
+    fn resolve_war(&self, id: u32, actor: &str, target: &str) -> Result<u32, QueryError> {
+        if id != 0 {
+            return Ok(id);
+        }
+        self.world
+            .war_between(actor, target)
+            .map(|war| war.id())
+            .ok_or(QueryError::Treaty(PeaceError::NotAtWar.into()))
+    }
+
+    fn action(&self, actor: &str, target: &str, action: DiplomaticAction) -> ActionQuote {
+        let DiplomaticQuote {
+            allowed,
+            accepted,
+            score,
+            reasons,
+            error_code,
+        } = self
+            .world
+            .quote_diplomatic_action(actor, target, action, self.date);
+        let positive: i32 = reasons.iter().map(|r| r.score.max(0)).sum();
+        let negative: i32 = reasons.iter().map(|r| r.score.min(0)).sum();
+        let rest = score - positive - negative;
+        ActionQuote {
+            target: target.into(),
+            action,
+            positive: positive + rest.max(0),
+            negative: negative + rest.min(0),
+            quote: DiplomaticQuote {
+                allowed,
+                accepted,
+                score,
+                reasons,
+                error_code: error_code.map(str::to_owned),
+            },
+        }
+    }
+}

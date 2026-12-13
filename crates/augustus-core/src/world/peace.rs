@@ -425,7 +425,7 @@ impl World {
         let war = &self.war_state.active[&scope.war_id];
         let (recipient, payer) = tribute_parties(offerer, target, offer);
         let demands = self.demand_costs(war, recipient, payer, provinces)?;
-        if ducats_loans > 5 {
+        if ducats_loans > crate::peace::MAX_DUCATS_LOANS {
             return Err(PeaceError::InvalidDucatsLoans { ducats_loans });
         }
         let ducats = self
@@ -433,7 +433,7 @@ impl World {
             .ok_or(PeaceError::UnknownCountry)?
             * Money::from(ducats_loans);
         let cost_milli = demands.iter().map(|demand| demand.cost_milli).sum::<i64>()
-            + i64::from(ducats_loans) * 5_000
+            + i64::from(ducats_loans) * crate::peace::DUCATS_LOAN_COST_MILLI
             + extensions.cost_milli;
         let white_peace = provinces.is_empty()
             && ducats_loans == 0
