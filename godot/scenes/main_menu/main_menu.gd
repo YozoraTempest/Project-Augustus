@@ -32,6 +32,9 @@ func _ready() -> void:
 	AppSettings.apply_game_window()
 	if GameSession.has_game() and not GameSession.is_started():
 		GameSession.reset_frontend_scenario()
+	if not GameSession.startup_room.is_empty():
+		_open_country_select.call_deferred()
+		return
 	_show_menu_map()
 	_dress_from_eu4()
 	resized.connect(_fit_menu)

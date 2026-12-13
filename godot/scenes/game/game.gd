@@ -484,7 +484,7 @@ func _mount_in_game_menu(directory: String) -> void:
 		if slot == "menu_message_button":
 			button.pressed.connect(_open_message_settings)
 			continue
-		if not actions.has(slot):
+		if not actions.has(slot) or (slot == "menu_load_button" and backend.is_network_game()) or (slot == "menu_save_button" and not backend.can_manage_time()):
 			button.disabled = true
 			button.self_modulate = Color(0.58, 0.58, 0.58)
 			continue
@@ -541,8 +541,11 @@ func _layout_in_game_menu() -> void:
 
 func _show_in_game_menu() -> void:
 	_messages.close_filters()
-	_menu_was_paused = get_tree().paused
-	get_tree().paused = true
+	if backend.is_network_game():
+		process_mode = PROCESS_MODE_DISABLED
+	else:
+		_menu_was_paused = get_tree().paused
+		get_tree().paused = true
 	menu_layer.show()
 	if _menu_close != null:
 		_menu_close.grab_focus()
@@ -551,7 +554,10 @@ func _show_in_game_menu() -> void:
 func _hide_in_game_menu() -> void:
 	if menu_layer.visible:
 		menu_layer.hide()
-		get_tree().paused = _menu_was_paused
+		if backend.is_network_game():
+			process_mode = PROCESS_MODE_INHERIT
+		else:
+			get_tree().paused = _menu_was_paused
 
 
 func _open_message_settings() -> void:
@@ -594,6 +600,8 @@ func _settings_closed() -> void:
 
 
 func _open_save_dialog() -> void:
+	if not backend.can_manage_time():
+		return
 	var filename := "%s_%s.augustus" % [GameSession.get_player_country(), GameSession.get_clock_state().date]
 	var error := save_dialog.open_for_saving(filename)
 	if not error.is_empty():
@@ -601,6 +609,8 @@ func _open_save_dialog() -> void:
 
 
 func _open_load_dialog() -> void:
+	if backend.is_network_game():
+		return
 	var error := save_dialog.open_for_loading()
 	if not error.is_empty():
 		_show_notice("SAVEGAME_ERROR_LOADING", error)

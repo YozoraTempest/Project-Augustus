@@ -65,6 +65,9 @@ var game_directory := "":
 			if FileAccess.file_exists(icon):
 				DisplayServer.set_native_icon.call_deferred(icon)
 var ui_feedback := preload("res://ui/runtime/ui_feedback.gd").new()
+signal room_updated(batch: Dictionary)
+var startup_room := {}
+var room_error := ""
 var startup_country := ""
 var startup_bookmark := ""
 var startup_date := ""
@@ -109,6 +112,14 @@ func _ready() -> void:
 	if index >= 0 and index + 1 < arguments.size():
 		startup_bookmark = arguments[index + 1]
 	session.set_requested_opening(startup_date, startup_bookmark)
+	if "--host" in arguments or "--join" in arguments:
+		for key: String in ["host", "join", "nick", "country", "seats", "password", "save", "bookmark", "start-date"]:
+			index = arguments.find("--" + key)
+			if index >= 0 and index + 1 < arguments.size():
+				startup_room[key] = arguments[index + 1]
+		startup_room.spectator = "--spectator" in arguments
+		_startup_requested = true
+		return
 	index = arguments.find("--country")
 	if index >= 0 and index + 1 < arguments.size():
 		startup_country = arguments[index + 1]
@@ -145,7 +156,25 @@ func _notification(what: int) -> void:
 		_sync_scene_pause()
 
 
+func open_room(options: Dictionary) -> String:
+	room_error = ""
+	stop_debug_ipc()
+	debug_directory = ""
+	if _debug_console != null:
+		_debug_console.queue_free()
+		_debug_console = null
+	if options.has("save"):
+		options.save = ProjectSettings.globalize_path(options.save)
+	return session.start_network_room(options)
+
+
+func can_toggle_pause() -> bool:
+	return session.can_manage_time() or (not get_player_country().is_empty() and not session.get_clock_summary().paused)
+
+
 func _sync_scene_pause() -> void:
+	if session.is_network_game():
+		return
 	var suspended := get_tree().paused
 	if suspended != _scene_suspended:
 		_scene_suspended = suspended
@@ -170,6 +199,23 @@ func _poll_simulation() -> void:
 		world_committed.emit(batch.change)
 	for reply: Dictionary in batch.get("replies", []):
 		_runtime_replied.emit(reply.request_id, reply)
+	if batch.has("room") or batch.has("network_events") or batch.has("chat") or batch.has("checkpoint_total"):
+		room_updated.emit(batch)
+	for event: Dictionary in batch.get("network_events", []):
+		if event.get("phase") == "Playing":
+			_set_opening_shields()
+		if event.has("message"):
+			print(event.message)
+			if event.get("terminal", false):
+				room_error = event.message
+				_cancel_runtime_receipts()
+			if is_started() and DisplayServer.get_name() != "headless":
+				var dialog := AcceptDialog.new()
+				add_child(dialog)
+				dialog.dialog_text = event.message
+				dialog.confirmed.connect(dialog.queue_free)
+				dialog.canceled.connect(dialog.queue_free)
+				dialog.popup_centered()
 
 
 func _publish_world_reset() -> void:
@@ -199,13 +245,13 @@ func get_clock_state() -> Dictionary:
 
 
 func toggle_pause() -> void:
-	if is_started():
+	if is_started() and can_toggle_pause():
 		_sync_scene_pause()
 		backend.toggle_runtime_pause()
 
 
 func set_game_speed(level: int) -> void:
-	if not is_started():
+	if not is_started() or not session.can_manage_time():
 		return
 	_sync_scene_pause()
 	var error: String = backend.queue_game_speed(level)
@@ -213,7 +259,7 @@ func set_game_speed(level: int) -> void:
 		push_error(error)
 
 func shift_game_speed(step: int) -> void:
-	if is_started():
+	if is_started() and session.can_manage_time():
 		_sync_scene_pause()
 		backend.queue_shift_game_speed(step)
 
@@ -502,7 +548,8 @@ func _set_opening_shields() -> void:
 func reveal_game_after_draw(scene: PackedScene, opening_map: ProvinceMapView, banner: UiRuntime) -> void:
 	var tree := get_tree()
 	var was_paused := tree.paused
-	tree.paused = true
+	if not session.is_network_game():
+		tree.paused = true
 	await opening_map.prepare_opening_visibility()
 	var game := scene.instantiate()
 	game.adopt_opening_map(opening_map)

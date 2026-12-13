@@ -49,6 +49,7 @@ pub enum Decision {
 }
 pub struct Room {
     pub id: u64,
+    pub wake: crate::transport::Wake,
     pub lobby: Lobby,
     pub mode: Mode,
     pub authority: Option<Authority>,
@@ -76,6 +77,7 @@ impl Room {
     pub fn new(lobby: Lobby, mode: Mode, password: Option<String>) -> Result<Self> {
         Ok(Self {
             id: nonce()?,
+            wake: std::sync::Arc::new(|| {}),
             lobby,
             mode,
             password,
@@ -96,6 +98,12 @@ impl Room {
             pacing: Pacing::default(),
             cursor: 0,
         })
+    }
+    pub fn checkpoint_progress(&self) -> (usize, usize) {
+        self.clients
+            .values()
+            .map(|c| c.link.checkpoint_progress())
+            .fold((0, 0), |(n, total), (a, b)| (n + a, total + b))
     }
     pub fn frame(&self) -> u64 {
         self.authority
@@ -163,9 +171,10 @@ impl Room {
                 break;
             }
             match listener.accept() {
-                Ok((s, _)) => self
-                    .pending
-                    .push_back((Instant::now(), Link::new(s, true)?)),
+                Ok((s, _)) => self.pending.push_back((
+                    Instant::now(),
+                    Link::with_wake(s, true, || {}, self.wake.clone())?,
+                )),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e.into()),
             }
@@ -277,6 +286,12 @@ impl Room {
             return Err("already_launched".into());
         }
         let roster = self.lobby.roster()?;
+        if self.generation == 0
+            && self.lobby.state.scenario.source == crate::lobby::Source::CleanSaveV7
+        {
+            // Reopening a save never reuses its old room's proposal namespace.
+            self.generation = self.id >> 1;
+        }
         self.generation = self.generation.checked_add(1).ok_or("generation_limit")?;
         let game = Game::new(
             world,

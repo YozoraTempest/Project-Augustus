@@ -104,7 +104,7 @@ func _refresh(change: Dictionary) -> void:
 	var ev: Dictionary = queue.front()
 	if ev.instance_id != _instance:
 		_instance = ev.instance_id
-		if multiplayer.multiplayer_peer is OfflineMultiplayerPeer and not GameSession.get_player_country().is_empty():
+		if not GameSession.session.is_network_game() and not GameSession.get_player_country().is_empty():
 			GameSession.session.set_game_paused(true)
 		_runtime.view.get_control(LIST).scroll_vertical = 0
 		_runtime.view.get_control("Description").scroll_to_line(0)
@@ -139,7 +139,7 @@ func _bind_option(row: Control, option: Dictionary) -> void:
 		row.set_meta("event_bound", binding)
 	var view: UiView = row.get_meta("event_bound")
 	view.set_button_text(BUTTON, option.label)
-	view.set_disabled(BUTTON, not option.enabled)
+	view.set_disabled(BUTTON, not option.enabled or GameSession.get_player_country().is_empty())
 	view.set_tooltip_ref(BUTTON, "event_option", {"instance_id": _instance, "option_index": option.index})
 
 

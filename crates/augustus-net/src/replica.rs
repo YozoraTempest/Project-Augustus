@@ -20,6 +20,7 @@ pub(crate) struct Opening {
 }
 pub struct Session {
     pub peer: PeerId,
+    pub execution: Option<crate::transport::Execution>,
     pub context: Context,
     pub confirmed: u64,
     pub verified: u64,
@@ -75,6 +76,7 @@ impl Session {
         Ok(Self {
             peer,
             context,
+            execution: None,
             confirmed: 0,
             verified: 0,
             opening: Opening {
@@ -93,6 +95,17 @@ impl Session {
             recovered_receipts: vec![],
             unresolved: 0,
         })
+    }
+    /// Copy the committed view and consume only presentation changes.
+    pub fn published_world(&mut self) -> Option<World> {
+        if self.recovering {
+            return None;
+        }
+        let world = &mut self.local.as_mut()?.world;
+        let view = world.clone();
+        world.take_change_log();
+        world.take_control_changed();
+        Some(view)
     }
     pub fn local(&self) -> Option<&LocalReplica> {
         self.local.as_ref().filter(|_| !self.recovering)
@@ -250,7 +263,7 @@ impl Session {
             local.verify_inputs(&sealed, &proof, &self.sent)?;
             self.sent.clear();
         }
-        let mut actual = local.execute(sealed, &proof)?;
+        let (mut actual, execution) = local.execute_with_result(sealed, &proof)?;
         observe(&mut actual);
         if let Err(error) = proof.check(&actual, generation, self.peer) {
             self.recovering = true;
@@ -264,6 +277,7 @@ impl Session {
             return Err(error.into());
         }
         local.publish();
+        self.execution = Some(execution);
         self.confirmed = proof.frame;
         if proof.state.is_some() {
             self.verified = self.confirmed

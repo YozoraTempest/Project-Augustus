@@ -117,6 +117,12 @@ fn check_assignments(seats: &SeatRoster, controls: &[Control]) -> Result<()> {
     Ok(())
 }
 
+/// Application-side results. Never serialized or replayed as notifications.
+pub struct Execution {
+    pub outcome: augustus_core::lockstep::FrameOutcome,
+    pub events: EventSink,
+}
+
 pub struct Game {
     pub world: World,
     pub simulation: Simulation,
@@ -180,7 +186,7 @@ impl Game {
         rejected: Vec<Rejection>,
         done: bool,
         verification: Verification,
-    ) -> Result<(SealedFrame, Proof)> {
+    ) -> Result<(SealedFrame, Proof, Execution)> {
         check_assignments(self.host.seats(), &controls)?;
         let mut events = EventSink::for_commit();
         let (frame, outcome) = self.host.seal(
@@ -208,7 +214,7 @@ impl Game {
             rejected,
             done,
         )?;
-        Ok((frame, proof))
+        Ok((frame, proof, Execution { outcome, events }))
     }
 }
 
@@ -251,6 +257,13 @@ impl LocalReplica {
     }
 
     pub fn execute(&mut self, sealed: SealedFrame, proof: &Proof) -> Result<Proof> {
+        self.execute_with_result(sealed, proof).map(|v| v.0)
+    }
+    pub(crate) fn execute_with_result(
+        &mut self,
+        sealed: SealedFrame,
+        proof: &Proof,
+    ) -> Result<(Proof, Execution)> {
         check_assignments(self.replica.seats(), &sealed.controls)?;
         let number = sealed.number;
         let pause = sealed.controls.contains(&Control::Pause(true));
@@ -281,7 +294,7 @@ impl LocalReplica {
             Vec::new(),
             proof.done,
         )?;
-        Ok(actual)
+        Ok((actual, Execution { outcome, events }))
     }
     pub fn publish(&mut self) {
         self.world
@@ -336,7 +349,9 @@ struct Pulse {
     received: u64,
     pong: Option<u64>,
     source: bool,
+    progress: (usize, usize),
 }
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 pub struct Link {
     stream: TcpStream,
     rx: Receiver<(Incoming, Option<Permit>)>,
@@ -408,6 +423,7 @@ fn receive(
     tx: SyncSender<(Incoming, Option<Permit>)>,
     pulse: Arc<Mutex<Pulse>>,
     mut before_read: impl FnMut(),
+    wake: &Wake,
 ) -> io::Result<()> {
     let bytes = Bytes::default();
     // A queued checkpoint owns the single transfer slot until polled.
@@ -436,6 +452,7 @@ fn receive(
                 through,
             } if !server && transfer.is_none() && total <= MAX_CHECKPOINT => {
                 let slot = Permit::reserve(&checkpoint_slot, BUDGET)?;
+                pulse.lock().unwrap().progress = (0, total);
                 transfer = Some((c, base, through, total, 0, String::new(), slot));
                 continue;
             }
@@ -450,6 +467,7 @@ fn receive(
                     return Err(invalid());
                 }
                 buf.push_str(&data);
+                pulse.lock().unwrap().progress = (buf.len(), *total);
                 *next += 1;
                 continue;
             }
@@ -469,6 +487,7 @@ fn receive(
         first = false;
         tx.try_send(item)
             .map_err(|_| io::Error::other("inbound_full"))?;
+        wake();
     }
 }
 fn transmit(
@@ -528,11 +547,15 @@ fn transmit(
                 Message::Chunk { index, data: chunk }
             };
             write(&mut stream, &encode(&Packet { context, kind })?)?;
+            if let Some((_, data, end, _)) = &source {
+                pulse.lock().unwrap().progress = (*end, data.len());
+            }
             continue;
         }
         match rx.recv_timeout(Duration::from_millis(25)) {
             Ok(Out::Data(bytes, _permit)) => write(&mut stream, &bytes)?,
             Ok(Out::Source(context, data, base, through)) => {
+                pulse.lock().unwrap().progress = (0, data.len());
                 let kind = Message::Begin {
                     total: data.len(),
                     base,
@@ -558,6 +581,17 @@ impl Link {
         server: bool,
         before_read: impl FnMut() + Send + 'static,
     ) -> io::Result<Self> {
+        Self::with_wake(stream, server, before_read, Arc::new(|| {}))
+    }
+    pub fn checkpoint_progress(&self) -> (usize, usize) {
+        self.pulse.lock().unwrap().progress
+    }
+    pub fn with_wake(
+        stream: TcpStream,
+        server: bool,
+        before_read: impl FnMut() + Send + 'static,
+        wake: Wake,
+    ) -> io::Result<Self> {
         stream.set_nonblocking(false)?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(TIMEOUT))?;
@@ -568,8 +602,9 @@ impl Link {
         let failed = Arc::new(AtomicBool::new(false));
         let (reader, p, f) = (stream.try_clone()?, pulse.clone(), failed.clone());
         thread::spawn(move || {
-            let _ = receive(reader, server, incoming, p, before_read);
+            let _ = receive(reader, server, incoming, p, before_read, &wake);
             f.store(true, Relaxed);
+            wake();
         });
         let (writer, p, f) = (stream.try_clone()?, pulse.clone(), failed.clone());
         let writer = thread::spawn(move || {

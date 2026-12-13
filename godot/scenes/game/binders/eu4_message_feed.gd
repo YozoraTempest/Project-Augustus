@@ -283,7 +283,7 @@ func _update_messages(delta: Dictionary, today: String) -> void:
 				_flash_started[int(message.seq)] = Time.get_ticks_msec()
 	if alerted:
 		GameSession.ui_feedback.play_cue("alert_new")
-	if pause:
+	if pause and not GameSession.session.is_network_game():
 		GameSession.session.set_game_paused(true)
 	if not today.is_empty():
 		var day := _game_day(today)

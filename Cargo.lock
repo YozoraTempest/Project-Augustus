@@ -147,6 +147,7 @@ version = "0.1.0"
 dependencies = [
  "augustus-core",
  "augustus-eu4",
+ "augustus-net",
  "flate2",
  "godot",
  "serde",
