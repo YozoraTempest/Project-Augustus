@@ -10,6 +10,12 @@ use std::{
     time::{Duration, Instant},
 };
 pub const HOST: PeerId = 1;
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum HostKind {
+    #[default]
+    Listen,
+    Dedicated,
+}
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Role {
     Human,
@@ -95,6 +101,9 @@ pub struct ChatLine {
     pub generation: u64,
 }
 pub struct Lobby {
+    pub host_kind: HostKind,
+    pub limited_ledger: bool,
+    pub operator: Option<PeerId>,
     pub state: LobbyState,
     pub history: VecDeque<ChatLine>,
     rate: BTreeMap<PeerId, VecDeque<Instant>>,
@@ -104,6 +113,38 @@ fn reject(code: &str) -> Reject {
     Reject::new(code, vec![])
 }
 impl Lobby {
+    pub fn new_dedicated(scenario: Scenario, capacity: Capacity, room_name: String) -> Self {
+        Self {
+            host_kind: HostKind::Dedicated,
+            limited_ledger: false,
+            operator: None,
+            state: LobbyState {
+                rev: 0,
+                host: HOST,
+                room_name,
+                scenario,
+                capacity,
+                members: BTreeMap::new(),
+                chat_cursor: 0,
+            },
+            history: VecDeque::new(),
+            rate: BTreeMap::new(),
+            next: HOST + 1,
+        }
+    }
+    pub fn elect_operator(&mut self) {
+        if self.host_kind == HostKind::Dedicated {
+            let eligible = |m: &&Member| {
+                m.role == Role::Human && matches!(m.status, Status::Connected | Status::Syncing)
+            };
+            self.operator = self
+                .operator
+                .and_then(|id| self.state.members.get(&id))
+                .filter(eligible)
+                .or_else(|| self.state.members.values().find(eligible))
+                .map(|m| m.peer);
+        }
+    }
     pub fn new(
         scenario: Scenario,
         capacity: Capacity,
@@ -111,6 +152,9 @@ impl Lobby {
         room_name: String,
     ) -> Result<Self, Reject> {
         let mut lobby = Self {
+            host_kind: HostKind::Listen,
+            limited_ledger: false,
+            operator: Some(HOST),
             state: LobbyState {
                 rev: 0,
                 host: HOST,
@@ -172,11 +216,13 @@ impl Lobby {
             },
         );
         self.state.rev += 1;
+        self.elect_operator();
         Ok(peer)
     }
     pub fn leave(&mut self, peer: PeerId) {
         if self.state.members.remove(&peer).is_some() {
             self.rate.remove(&peer);
+            self.elect_operator();
             self.state.rev += 1;
         }
     }
@@ -253,11 +299,11 @@ impl Lobby {
             Action::Ready(value) if m.loaded && (m.role == Role::Observer || m.seat.is_some()) => {
                 m.ready = value
             }
-            Action::Kick(id) if peer == HOST && id != HOST => {
+            Action::Kick(id) if Some(peer) == self.operator && id != HOST => {
                 self.leave(id);
                 return Ok(None);
             }
-            Action::SetScenario(mut next) if peer == HOST => {
+            Action::SetScenario(mut next) if Some(peer) == self.operator => {
                 next.scenario_rev = s.scenario.scenario_rev + 1;
                 for v in self.state.members.values_mut() {
                     v.loaded = v.peer == HOST;
@@ -274,20 +320,25 @@ impl Lobby {
             _ => return Err(reject("forbidden")),
         }
         self.state.members.insert(peer, m);
+        self.elect_operator();
         self.state.rev += 1;
         Ok(None)
     }
     pub fn roster(&self) -> Result<SeatRoster, Reject> {
-        self.state.roster()
+        self.state.roster_for(self.host_kind)
     }
 }
 impl LobbyState {
     pub fn roster(&self) -> Result<SeatRoster, Reject> {
+        self.roster_for(HostKind::Listen)
+    }
+    pub fn roster_for(&self, kind: HostKind) -> Result<SeatRoster, Reject> {
         if self.host != HOST
-            || self
-                .members
-                .get(&HOST)
-                .is_none_or(|m| m.role != Role::Human)
+            || kind == HostKind::Listen
+                && self
+                    .members
+                    .get(&HOST)
+                    .is_none_or(|m| m.role != Role::Human)
         {
             return Err(reject("missing_host"));
         }

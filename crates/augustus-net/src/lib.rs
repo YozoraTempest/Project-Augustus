@@ -9,6 +9,7 @@ pub mod recovery;
 pub mod replica;
 pub mod room;
 pub mod transport;
+pub mod v4;
 pub mod wire;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
