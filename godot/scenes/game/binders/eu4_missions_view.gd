@@ -193,7 +193,8 @@ func _bind_hover(control: Control, mission: Dictionary, text: String) -> void:
 
 
 func _claim(button: BaseButton) -> void:
-	GameSession.dispatch_command("complete_mission", {"mission_id": button.get_meta("mission_id")})
+	var result := await GameSession.dispatch_command("complete_mission", {"mission_id": button.get_meta("mission_id")})
+	if result.ok: GameSession.ui_feedback.play_cue("complete_mission")
 
 
 func _highlight(control: Control) -> void:

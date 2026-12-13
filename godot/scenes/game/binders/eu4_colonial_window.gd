@@ -63,7 +63,10 @@ func _confirm_abandon() -> void:
 	var id := _province_id
 	var confirm := func() -> void:
 		if id == _province_id and ui.focus.is_visible_in_tree():
-			_action.call("abandon_colony", {})
+			var epoch: int = GameSession.session.get_ui_read_version().epoch
+			await _action.call("abandon_colony", {})
+			if epoch == GameSession.session.get_ui_read_version().epoch and GameSession.session.get_committed_province_owner(id).is_empty():
+				GameSession.ui_feedback.play_cue("burn_colony")
 	var title := _loc("ABANDON_MERCHANT")
 	_confirmation = Dialog.open(ui, title, _warning, confirm)
 	if _confirmation == null:

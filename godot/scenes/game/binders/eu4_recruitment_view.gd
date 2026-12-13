@@ -214,7 +214,9 @@ func _fill_queue(items: Array) -> void:
 
 
 func _recruit(kind: String) -> void:
-	_show_failure(await GameSession.start_recruitment(_province_id, kind))
+	var result := await GameSession.dispatch_command("start_recruitment", {"province_id": _province_id, "kind": kind})
+	if result.ok: GameSession.ui_feedback.play_cue("build_army")
+	_show_failure(result.message)
 
 
 func _cancel(id: int) -> void:

@@ -59,7 +59,7 @@ func _open_fallback() -> void:
 	_cycle_button = _fallback_button(tr("AUG_NEXT_FLEET"), _cycle)
 	_embark_button = _fallback_button(tr("AUG_EMBARK_ARMY"), _embark)
 	_land_button = _fallback_button(tr("AUG_DISEMBARK_ARMY"), _land)
-	_fallback_button(GameText.label("CLOSE"), close_requested.emit)
+	_fallback_button(GameText.label("CLOSE"), close_requested.emit).set_meta("eu4_clicksound", "close_window")
 	_list = VBoxContainer.new()
 	_fallback.add_child(_list)
 
@@ -132,6 +132,8 @@ func _open_original(directory: String) -> bool:
 	_ui.view.bind_button("mergebutton", _merge)
 	_ui.view.bind_button("next_unit_button", _cycle)
 	_ui.view.bind_button("deselect_all", close_requested.emit)
+	var close := _ui.view.get_control("deselect_all") as BaseButton
+	if close != null: close.set_meta("eu4_clicksound", "close_window")
 	_split_button = _ui.view.get_control("reorganize_units_button") as BaseButton
 	_merge_button = _ui.view.get_control("mergebutton") as BaseButton
 	_cycle_button = _ui.view.get_control("next_unit_button") as BaseButton
@@ -300,7 +302,8 @@ func close_reorganization() -> bool:
 
 func _embark() -> void:
 	var result := await GameSession.dispatch_command("embark_army", {"army_id": _fleet.embark_army, "fleet_id": _fleet.id})
-	if not result.ok: command_failed.emit(result.message)
+	if result.ok: GameSession.ui_feedback.play_cue("attach_unit_ship")
+	else: command_failed.emit(result.message)
 
 
 func _land() -> void:

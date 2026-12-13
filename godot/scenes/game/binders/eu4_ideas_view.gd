@@ -428,6 +428,7 @@ func _dispatch(command: String, args: Dictionary) -> void:
 	_pending = false
 	_receipt = result
 	if result.ok:
+		if command == "buy_idea": GameSession.ui_feedback.play_cue("bought_new_idea")
 		if command == "select_idea_group":
 			_choosing = false
 	else:

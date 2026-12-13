@@ -485,6 +485,7 @@ func close_announcement() -> bool:
 
 
 func _mark_announcement_read(seq: int) -> void:
+	GameSession.ui_feedback.play_cue("alert_new")
 	GameSession.ui_tooltip_manager.end_hover_within(self)
 	for message: Dictionary in _messages:
 		if message.seq == seq:
