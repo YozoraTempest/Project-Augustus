@@ -25,7 +25,7 @@ pub(crate) fn province_info(
     info.set("kind", kind_name(province.kind));
     info.set("port", world.state().port_sea(id).is_some());
     info.set("ship_orders", world.state().ship_queue(id).len() as i64);
-    info.set("colony", &colony_info(world, id));
+    info.set("colony", &colony_info(world, id, player, date));
     info.set(
         "land_orders",
         world.state().recruitment_queue(id).len() as i64,
@@ -1032,20 +1032,19 @@ pub(crate) fn country_finances(world: &OpeningWorld, tag: &str, date: GameDate) 
     info
 }
 
-fn colony_info(world: &OpeningWorld, id: u32) -> VarDictionary {
+fn colony_info(
+    world: &OpeningWorld,
+    id: u32,
+    player: Option<&str>,
+    date: GameDate,
+) -> VarDictionary {
     let mut colony = VarDictionary::new();
     let Some(in_progress) = world.colony_status(id) else {
         return colony;
     };
     colony.set("in_progress", in_progress);
     let history = world.colony_history(id);
-    number(
-        &mut colony,
-        "native_population",
-        history
-            .and_then(|h| h.native_size)
-            .map(|size| u64::from(size) * 100),
-    );
+    colony.set("native_population", world.state().native_population(id));
     number(
         &mut colony,
         "native_aggressiveness",
@@ -1064,9 +1063,7 @@ fn colony_info(world: &OpeningWorld, id: u32) -> VarDictionary {
         region.map(|key| world.display_name(key)).as_deref(),
     );
     text(&mut colony, "continent_key", world.province_continent(id));
-    for key in ["progress", "travel_days", "settler_chance"] {
-        number(&mut colony, key, None);
-    }
+    crate::colonial_goods::province(&mut colony, world, id, player, date);
     colony.set("has_strait", world.map().has_strait(id));
     let mut modifiers = Array::<VarDictionary>::new();
     for (key, sprite) in world.colony_modifiers(id) {
@@ -1074,7 +1071,7 @@ fn colony_info(world: &OpeningWorld, id: u32) -> VarDictionary {
         row.set("key", key);
         row.set("name", world.display_name(key).as_str());
         if let Some(sprite) = sprite {
-            row.set("sprite", sprite);
+            row.set("sprite", format!("GFX_modifier_{sprite}").as_str());
         }
         modifiers.push(&row);
     }

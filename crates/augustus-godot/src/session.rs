@@ -152,6 +152,8 @@ impl AugustusSession {
     #[constant]
     const DIRTY_TREASURY: i64 = DirtyDomains::TREASURY.bits() as i64;
     #[constant]
+    const DIRTY_COLONIES: i64 = DirtyDomains::COLONIES.bits() as i64;
+    #[constant]
     const DIRTY_MISSIONS: i64 = DirtyDomains::MISSIONS.bits() as i64;
     #[constant]
     const DIRTY_REBELS: i64 = DirtyDomains::REBELS.bits() as i64;
@@ -5314,6 +5316,18 @@ fn parse_player_command(
         "embrace_institution" => Command::EmbraceInstitution {
             country,
             institution: text("institution")?,
+        },
+        "send_colonist" => Command::SendColonist {
+            country,
+            province: province()?,
+        },
+        "recall_colonist" => Command::RecallColonist {
+            country,
+            province: province()?,
+        },
+        "abandon_colony" => Command::AbandonColony {
+            country,
+            province: province()?,
         },
         "develop_province" => Command::DevelopProvince {
             country,

@@ -608,6 +608,7 @@ fn finance_tooltip(
                 ("INCOMETAX", last.tax),
                 ("INCOMEPROD", last.production),
                 ("INCOMEVASSAL", last.vassal_income),
+                ("COLONIESMAINTENANCE", -last.colony_maintenance),
                 ("EXPENSEAM", -last.army_maintenance),
                 ("MODIFIER_REINFORCE_COST", -last.army_reinforcement),
                 ("EXPENSEFORTM", -last.fort_maintenance),
@@ -647,6 +648,7 @@ fn finance_tooltip(
                 ("INCOMETAX", budget.tax),
                 ("INCOMEPROD", budget.production),
                 ("INCOMEVASSAL", budget.vassal_income),
+                ("COLONIESMAINTENANCE", -budget.colony_maintenance),
                 ("EXPENSEAM", -budget.army_maintenance),
                 ("MODIFIER_REINFORCE_COST", -budget.army_reinforcement),
                 ("EXPENSEFORTM", -budget.fort_maintenance),
@@ -1093,4 +1095,151 @@ pub(crate) fn document(tooltip: Option<Tooltip>) -> VarDictionary {
         document.set("delayed_text", tooltip.delayed_text.as_str());
     }
     document
+}
+
+pub(crate) fn colonial_resource(opening: &OpeningWorld, id: u32, goods: &[(&str, f64)]) -> String {
+    let mut lines = vec![
+        label(opening, "unknownDESC").to_owned(),
+        String::new(),
+        label(opening, "TRADE_GOODS_ONMAP_UNKNOWN_1").to_owned(),
+    ];
+    for &(key, chance) in goods {
+        let percent = (chance * 10. + 1e-9).floor() / 10.;
+        lines.push(format!(
+            "§G{}§!: §Y{percent:.1}%§!",
+            opening.display_name(key)
+        ));
+    }
+    if let Some(history) = opening
+        .colony_history(id)
+        .filter(|h| !h.latent_trade_goods.is_empty())
+    {
+        let body = history
+            .latent_trade_goods
+            .iter()
+            .map(|g| format!("§Y{}§!", opening.display_name(g)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        lines.push(label(opening, "LATENT_TRADE_GOODS_TOOLTIP_HEADER").replace("$BODY$", &body));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn colonist_summary(
+    opening: &OpeningWorld,
+    free: u32,
+    capacity: u32,
+    range: u32,
+    count: i64,
+    maintenance: Money,
+) -> String {
+    let loc = |key: &str| english(opening, key);
+    let mut text = Text::new(&loc);
+    text.value("NUMBER_OF_COLONISTS", &format!("§Y{free}/{capacity}§!"));
+    text.value("MODIFIER_COLONIAL_RANGE", &range.to_string());
+    text.value("AUG_COLONY_COUNT", &count.to_string());
+    text.value(
+        "COLONIESMAINTENANCE",
+        &format!(
+            "{}¤ ({})",
+            colored(-maintenance, &format!("{maintenance:.2}")),
+            label(opening, "MONTHLY")
+        ),
+    );
+    text.lines.join("\n")
+}
+
+pub(crate) fn colonist_task(
+    opening: &OpeningWorld,
+    state: &str,
+    id: u32,
+    arrival: Option<GameDate>,
+) -> String {
+    let key = match state {
+        "traveling" => "AUG_COLONY_TRAVELING",
+        "returning" => "AUG_COLONY_RETURNING",
+        "settling" => "AUG_COLONY_SETTLING",
+        _ => return String::new(),
+    };
+    let mut title = label(opening, key).replace("$PROV$", &opening.province_name(id));
+    if let Some(date) = arrival {
+        let loc = |key: &str| english(opening, key);
+        let when = diplomatic_date(&Text::new(&loc), date);
+        title.push('\n');
+        title.push_str(&label(opening, "AUG_COLONY_ARRIVAL").replace("$DATE$", &when));
+    }
+    title
+}
+
+pub(crate) fn colonist_duration(opening: &OpeningWorld, days: Option<u32>) -> String {
+    days.map_or_else(
+        || "—".into(),
+        |n| label(opening, "DURATION_DAYS").replace("$NUM$", &format!("§Y{n}§!")),
+    )
+}
+
+pub(crate) fn colonist_recall(opening: &OpeningWorld, status: &str) -> String {
+    format!("{}\n{status}", label(opening, "RECALL"))
+}
+
+pub(crate) fn colonist_send(
+    opening: &OpeningWorld,
+    quote: Result<augustus_core::ColonizationQuote, augustus_core::ColonyError>,
+    time: &str,
+) -> String {
+    let q = match quote {
+        Ok(q) => q,
+        Err(e) => return crate::error_text::project(e.error_code(), &[]),
+    };
+    let loc = |key: &str| english(opening, key);
+    let mut text = Text::new(&loc);
+    text.value("MODIFIER_COLONIAL_RANGE", &q.range.to_string());
+    text.value("AUG_COLONY_DISTANCE", &q.distance.to_string());
+    text.value("PP_TIME", time);
+    text.lines.join("\n")
+}
+
+pub(crate) fn colonial_growth(opening: &OpeningWorld, id: u32, growth: u32) -> String {
+    let world = opening.state();
+    let Some(c) = world.colonies().active_colonies.get(&id) else {
+        return String::new();
+    };
+    let loc = |key: &str| english(opening, key);
+    let mut text = Text::new(&loc);
+    text.value(
+        "PW_GROWTH",
+        &format!("§Y+{growth}§! ({})", label(opening, "YEARLY")),
+    );
+    text.score(
+        "base_values",
+        Money::from(world.colony_rules().annual_growth),
+    );
+    if let Some(data) = world.province_modifier_breakdown(id, ModifierKey::GlobalColonialGrowth) {
+        text.breakdown("", data);
+    }
+    if world
+        .country(&c.owner)
+        .is_some_and(|owner| owner.finances.bankrupt_until().is_some())
+    {
+        text.score(
+            "bankruptcy",
+            Money::from(world.colony_rules().bankruptcy_growth),
+        );
+    }
+    text.lines.join("\n")
+}
+
+pub(crate) fn colonial_chance(opening: &OpeningWorld, bp: u64) -> String {
+    format!(
+        "{}: §Y{}%§!",
+        label(opening, "AUG_COLONY_CHANCE"),
+        Money::new(bp as i64, 2)
+    )
+}
+
+pub(crate) fn abandon_colony(opening: &OpeningWorld, owner: Option<&str>) -> String {
+    owner.map_or_else(
+        || label(opening, "AUG_COLONY_ABANDON").to_owned(),
+        |tag| label(opening, "ABANDONCOLONY").replace("$COUNTRY$", &opening.display_name(tag)),
+    )
 }

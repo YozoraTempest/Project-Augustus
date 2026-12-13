@@ -10,6 +10,9 @@ const DIPLOMACY := AugustusSession.DIRTY_DIPLOMACY
 const MODIFIERS := AugustusSession.DIRTY_MODIFIERS
 const MAP_CONTROL := AugustusSession.DIRTY_MAP_CONTROL
 const REBELS := AugustusSession.DIRTY_REBELS
+const ECONOMY := TREASURY | PROVINCE_ECO | CONSTRUCTION | AugustusSession.DIRTY_TRADE
+const COUNTRY := MODIFIERS | DIPLOMACY | AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_MANPOWER
+const POLITICS := AugustusSession.DIRTY_INSTITUTIONS | AugustusSession.DIRTY_SCRIPT | AugustusSession.DIRTY_MISSIONS
 const ARMIES := REBELS | MILITARY | DIPLOMACY | MODIFIERS | MAP_CONTROL
 
 static func has_domain(change: Dictionary, domains: int) -> bool:

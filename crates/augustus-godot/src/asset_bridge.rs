@@ -1446,6 +1446,7 @@ pub(crate) struct UiSession<T = VarDictionary> {
     ir_documents: HashMap<PathBuf, T>,
     indices: HashMap<PathBuf, i64>,
     sprites: GfxCatalog,
+    modifier_pictures: HashMap<String, String>,
     overlay_patches: Vec<UiOverlayPatch>,
     localisation: std::sync::Arc<LocalisationCatalog>,
     colors: InterfaceColors,
@@ -1541,6 +1542,14 @@ pub(crate) fn resolve_sprite(sessions: &[&UiSession], name: &str) -> VarDictiona
     }
     for session in sessions.iter().rev() {
         let Some(sprite) = session.sprites.resolve(name) else {
+            if let Some(texture) = session.modifier_pictures.get(name)
+                && let Ok(path) = resolve_texture(&session.view, texture)
+            {
+                info.set("name", name);
+                info.set("texture_file", texture.as_str());
+                info.set("absolute_path", path.display().to_string().as_str());
+                return info;
+            }
             continue;
         };
         info.set("name", sprite.name.as_str());
@@ -1722,7 +1731,29 @@ fn session_mut<'a, T>(
     for diagnostic in diagnostics {
         godot_warn!("{}", diagnostic);
     }
+    // The stock modifier pictures share the colony icon's texture directory,
+    // but most of them have no individual spriteType declaration.
+    let mut modifier_pictures = HashMap::new();
+    if let Some(texture) = sprites
+        .resolve("GFX_colony_icon")
+        .and_then(|s| s.texture_file.as_deref())
+    {
+        let path = Path::new(texture);
+        if let (Some(dir), Some(ext)) = (path.parent(), path.extension().and_then(|e| e.to_str()))
+            && let Ok(files) = view.stack.list_files(dir, ext, false)
+        {
+            for file in files {
+                if let Some(stem) = file.file_stem().and_then(|s| s.to_str()) {
+                    modifier_pictures.insert(
+                        format!("GFX_modifier_{stem}"),
+                        file.to_string_lossy().into_owned(),
+                    );
+                }
+            }
+        }
+    }
     sessions.push(UiSession {
+        modifier_pictures,
         overlay_patches,
         view: view.clone(),
         documents: HashMap::new(),

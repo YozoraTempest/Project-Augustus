@@ -9,6 +9,8 @@ signal shipyard_requested(id: int)
 signal recruitment_requested(id: int)
 signal area_highlight_changed(members: PackedInt64Array)
 
+const HudChanges := preload("res://scenes/game/hud_changes.gd")
+const DOMAINS := HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES
 const ProvinceWindow := preload("res://scenes/game/binders/eu4_province_window.gd")
 const Chronicle := preload("res://scenes/game/binders/province_chronicle.gd")
 const ColonialWindow := preload("res://scenes/game/binders/eu4_colonial_window.gd")
@@ -44,7 +46,7 @@ func setup(directory: String, document: Dictionary = {}) -> void:
 		_original.connect_controls(close_requested.emit, _province_action)
 		runtime.register_dynamic_overlay(runtime.find_named("province_window"), "province_window", _province_scope)
 		var colonial := ColonialWindow.new()
-		if colonial.open(directory, self, close_requested.emit):
+		if colonial.open(directory, self, close_requested.emit, _province_action):
 			_colonial = colonial
 		_original.province_requested.connect(province_requested.emit)
 		_original.owner_requested.connect(owner_requested.emit)

@@ -2,6 +2,7 @@
 class_name TopbarBinder
 extends Control
 
+const HudChanges := preload("res://scenes/game/hud_changes.gd")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const TOOLTIPS := {
@@ -106,7 +107,7 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 	for icon: String in ICON_TOOLTIPS:
 		if view.has_control(icon):
 			view.set_tooltip_ref(icon, TOOLTIPS[ICON_TOOLTIPS[icon]].id)
-	view.note_read_source("get_topbar_summary", ["treasury", "text_gold", "manpower", "text_manpower", "text_stability", "text_diplomats"])
+	view.note_read_source("get_topbar_summary", ["treasury", "text_gold", "manpower", "text_manpower", "text_stability", "text_diplomats", "text_settlers", "icon_settler"])
 	GameSession.ui_refresh.register(self, [self, view.root], _matches_commit, _refresh)
 
 
@@ -117,7 +118,8 @@ func _set_tip(slot: String, id: String) -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	return change.get("date_changed", false) or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0
+	const DOMAINS := HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES
+	return change.get("date_changed", false) or HudChanges.has_domain(change, DOMAINS)
 
 
 func _refresh(change: Dictionary) -> void:
@@ -145,6 +147,7 @@ func _refresh(change: Dictionary) -> void:
 	_update_missionaries(data)
 	_update_sailor_tip(data)
 	if _stock:
+		_update_colonists(data.get("colonists", {}))
 		var epoch := int(change.epoch) if change.has("epoch") else int(GameSession.session.get_ui_read_version().epoch)
 		var key := [epoch, data.get("tag", "")]
 		if key != _country_key:
@@ -173,6 +176,15 @@ func _update_merchants(value: Variant) -> void:
 			control.visible = not capacity.is_empty()
 			control.mouse_filter = Control.MOUSE_FILTER_STOP
 			control.tooltip_text = GameSession.assets.localise_eu4("MERCHANTS") + " " + capacity
+
+
+func _update_colonists(data: Dictionary) -> void:
+	view.set_text("text_settlers", "" if data.is_empty() else "%d/%d" % [data.free, data.capacity])
+	for name in ["icon_settler", "text_settlers"]:
+		var slot := view.get_control(name)
+		if slot == null: continue
+		slot.mouse_filter = Control.MOUSE_FILTER_STOP
+		GameSession.ui_tooltip_manager.set_text_tooltip(slot, data.get("tooltip", ""))
 
 
 func _update_missionaries(value: Variant) -> void:
@@ -256,7 +268,7 @@ func _setup_original_art(toggle_court: Callable) -> void:
 	for suffix in ["dev", "meritocracy", "rep", "unity"]:
 		runtime.set_named_visible("icon_" + suffix, false)
 		runtime.set_named_visible("text_" + suffix, false)
-	for suffix in ["sailors", "corruption", "merchants", "settlers", "diplomats", "missionaries"]:
+	for suffix in ["sailors", "corruption", "merchants", "diplomats", "missionaries"]:
 		if view.has_control("text_" + suffix):
 			view.set_text("text_" + suffix, "")
 	for name in ["open_build_interface_button", "great_power_button",
