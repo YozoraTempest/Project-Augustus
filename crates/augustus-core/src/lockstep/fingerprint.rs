@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,6 +16,17 @@ pub struct StateFingerprint {
 }
 
 impl StateFingerprint {
+    pub fn diff_domains(&self, other: &Self) -> Vec<String> {
+        self.domains
+            .keys()
+            .chain(other.domains.keys())
+            .filter(|key| self.domains.get(*key) != other.domains.get(*key))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn entries<T: Serialize>(
         &mut self,
         domain: &str,
