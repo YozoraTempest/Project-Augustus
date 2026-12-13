@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Read-only replica. The opening bookmark never contains a server save.
+//! Only expose the shadow to the UI after the first baseline commits.
+use super::{
+    V4Link,
+    codec::{self, MAX_BASELINE, MAX_FRAME, WireDictionary},
+    invalid,
+    wire::*,
+};
+use crate::{
+    identity::Reject,
+    lobby::{Action, ChatLine},
+};
+use augustus_core::{
+    Command, GameDate, MonthlyBudget, World, WorldChangeLog,
+    lockstep::{PeerId, Proposal, content_fingerprint},
+    sync::*,
+};
+use std::{
+    collections::BTreeMap,
+    io::{self, Result},
+};
+
+pub struct QueryReply {
+    pub request_id: u64,
+    pub world_revision: u64,
+    pub payload: Vec<u8>,
+}
+#[derive(Default)]
+pub struct Poll {
+    pub dirty: WorldChangeLog,
+    pub events: Vec<SyncEvent>,
+    pub receipts: Vec<CommandReceipt>,
+    pub query_replies: Vec<QueryReply>,
+    pub chat: Vec<ChatLine>,
+    pub rejected: Vec<Reject>,
+    pub room_changed: bool,
+    pub disconnected: bool,
+    pub baselines: usize,
+    pub deltas: usize,
+}
+struct Assembly {
+    tick: u64,
+    clock: ClockState,
+    total: usize,
+    data: Vec<u8>,
+}
+pub struct ShadowClient {
+    opening: World,
+    shadow: Option<World>,
+    dict: WireDictionary,
+    link: V4Link,
+    assembly: Option<Assembly>,
+    pub peer: Option<PeerId>,
+    pub state: Option<RoomState>,
+    pub token: Option<Token>,
+    pub last_event_seq: u64,
+    generation: u64,
+    sequence: u64,
+    pub server_tick: u64,
+    pub date: Option<GameDate>,
+    pub clock: ClockState,
+    pub authoritative_budget: Option<MonthlyBudget>,
+    pub pending_option_masks: BTreeMap<u64, u32>,
+    pub target: Option<SeatSyncTarget>,
+}
+impl ShadowClient {
+    pub fn new(opening: World, link: V4Link) -> Result<Self> {
+        let dict = WireDictionary::new(&opening)?;
+        Ok(Self {
+            opening,
+            shadow: None,
+            dict,
+            link,
+            assembly: None,
+            peer: None,
+            state: None,
+            token: None,
+            last_event_seq: 0,
+            generation: 0,
+            sequence: 0,
+            server_tick: 0,
+            date: None,
+            clock: ClockState::default(),
+            authoritative_budget: None,
+            pending_option_masks: BTreeMap::new(),
+            target: None,
+        })
+    }
+    pub fn shadow(&self) -> Option<&World> {
+        self.shadow.as_ref()
+    }
+    pub fn progress(&self) -> Option<(usize, usize)> {
+        self.assembly.as_ref().map(|a| (a.data.len(), a.total))
+    }
+    pub fn hello(&self, h: Hello) -> Result<()> {
+        self.link.send(Message::Hello(h))
+    }
+    pub fn resume(&mut self, token: Token, last_event_seq: u64) -> Result<()> {
+        self.last_event_seq = last_event_seq;
+        self.link.send(Message::Resume {
+            versions: Versions::default(),
+            token,
+            last_event_seq,
+            content: content_fingerprint(&self.opening).map_err(io::Error::other)?,
+        })
+    }
+    /// Replace the immutable bookmark when the lobby changes scenario.
+    pub fn loaded(&mut self, opening: World) -> Result<()> {
+        if self.generation != 0 {
+            return Err(invalid());
+        }
+        let scenario = &self.state.as_ref().ok_or_else(invalid)?.lobby.scenario;
+        let content = content_fingerprint(&opening).map_err(io::Error::other)?;
+        if !scenario.content.diff_domains(&content).is_empty() {
+            return Err(invalid());
+        }
+        self.dict = WireDictionary::new(&opening)?;
+        self.opening = opening;
+        self.action(Action::Loaded {
+            scenario_rev: scenario.scenario_rev,
+            content,
+        })
+    }
+    pub fn action(&self, action: Action) -> Result<()> {
+        self.link.send(Message::LobbyAction {
+            rev: self.state.as_ref().ok_or_else(invalid)?.lobby.rev,
+            action,
+        })
+    }
+    pub fn send_command(&mut self, command: Command) -> Result<u64> {
+        let peer = self.peer.ok_or_else(invalid)?;
+        let seat = self
+            .state
+            .as_ref()
+            .and_then(|s| s.lobby.members.get(&peer))
+            .filter(|m| {
+                m.country.as_deref() == Some(command.actor_country())
+                    && m.status != crate::lobby::Status::Ai
+            })
+            .and_then(|m| m.seat)
+            .ok_or_else(invalid)?;
+        if self.shadow.is_none() {
+            return Err(invalid());
+        }
+        let sequence = self.sequence.checked_add(1).ok_or_else(invalid)?;
+        self.link.send(Message::SubmitCommand(Proposal {
+            generation: self.generation,
+            seat,
+            sequence,
+            command,
+        }))?;
+        self.sequence = sequence;
+        Ok(sequence)
+    }
+    pub fn send_control(&self, c: Control) -> Result<()> {
+        self.link.send(Message::Control(c))
+    }
+    pub fn send_chat(&self, text: String) -> Result<()> {
+        self.action(Action::Chat(text))
+    }
+    pub fn send_query(&self, request_id: u64, payload: Vec<u8>) -> Result<()> {
+        self.link.send(Message::QueryRequest(QueryRequestPayload {
+            request_id,
+            payload,
+        }))
+    }
+    pub fn finish(self) {
+        self.link.finish()
+    }
+    fn applied(
+        &mut self,
+        tick: u64,
+        clock: ClockState,
+        d: AuthoritativeDelta,
+        base: bool,
+        out: &mut Poll,
+    ) -> Result<()> {
+        self.server_tick = tick;
+        self.clock = clock;
+        self.date = Some(d.date);
+        self.target = Some(d.target);
+        if base || d.budget.is_some() {
+            self.authoritative_budget = d.budget;
+        }
+        if base || d.lists.pending_events.is_some() {
+            self.pending_option_masks = d
+                .lists
+                .pending_events
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| (p.event.instance_id, p.legal_option_mask))
+                .collect();
+        }
+        for e in d.events {
+            if e.seq > self.last_event_seq {
+                self.last_event_seq = e.seq;
+                out.events.push(e);
+            }
+        }
+        self.link.send(if base {
+            Message::SyncAck(tick)
+        } else {
+            Message::DeltaAck(tick)
+        })
+    }
+    pub fn poll(&mut self) -> Result<Poll> {
+        let mut out = Poll::default();
+        for _ in 0..128 {
+            let frame = match self.link.poll() {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(_) => {
+                    out.disconnected = true;
+                    break;
+                }
+            };
+            match frame {
+                Frame::Control(m) => match *m {
+                    Message::Welcome { peer, token } | Message::Resumed { peer, token } => {
+                        self.peer = Some(peer);
+                        self.token = Some(token);
+                    }
+                    Message::Launch {
+                        generation,
+                        sequence,
+                    } => {
+                        self.generation = generation;
+                        self.sequence = sequence;
+                    }
+                    Message::LobbyState(s) => {
+                        self.state = Some(*s);
+                        out.room_changed = true;
+                    }
+                    Message::Reject(r) => out.rejected.push(r),
+                    Message::CommandReceipt(r) => out.receipts.push(r),
+                    Message::ChatLine(line) => out.chat.push(line),
+                    Message::Done => {
+                        out.disconnected = true;
+                        break;
+                    }
+                    _ => return Err(invalid()),
+                },
+                Frame::QueryBlob {
+                    request_id,
+                    world_revision,
+                    data,
+                } => out.query_replies.push(QueryReply {
+                    request_id,
+                    world_revision,
+                    payload: codec::expand(&data, MAX_FRAME)?,
+                }),
+                Frame::BaselineChunk(part) => match part {
+                    BaselineChunk::Begin {
+                        server_tick,
+                        clock,
+                        total,
+                    } if self.assembly.is_none() && total <= MAX_BASELINE => {
+                        self.assembly = Some(Assembly {
+                            tick: server_tick,
+                            clock,
+                            total,
+                            data: vec![],
+                        })
+                    }
+                    BaselineChunk::Chunk(data) => {
+                        let a = self.assembly.as_mut().ok_or_else(invalid)?;
+                        if a.data.len() + data.len() > a.total {
+                            return Err(invalid());
+                        }
+                        a.data.extend(data);
+                    }
+                    BaselineChunk::End => {
+                        let a = self.assembly.take().ok_or_else(invalid)?;
+                        if a.data.len() != a.total {
+                            return Err(invalid());
+                        }
+                        let b = codec::decode_baseline(&self.dict, &a.data)?;
+                        let shadow = self.shadow.get_or_insert_with(|| self.opening.clone());
+                        shadow
+                            .apply_authoritative_baseline(&self.opening, &b)
+                            .map_err(|_| invalid())?;
+                        self.applied(a.tick, a.clock, b.initial, true, &mut out)?;
+                        out.baselines += 1;
+                    }
+                    _ => return Err(invalid()),
+                },
+                Frame::StateDelta {
+                    server_tick,
+                    clock,
+                    data,
+                } => {
+                    if server_tick <= self.server_tick || self.assembly.is_some() {
+                        return Err(invalid());
+                    }
+                    let d = codec::decode_delta(&self.dict, &data)?;
+                    if self.target.as_ref() != Some(&d.target) {
+                        return Err(invalid());
+                    }
+                    self.shadow
+                        .as_mut()
+                        .ok_or_else(invalid)?
+                        .apply_authoritative_patch(&self.opening, &d)
+                        .map_err(|_| invalid())?;
+                    self.applied(server_tick, clock, d, false, &mut out)?;
+                    out.deltas += 1;
+                }
+            }
+        }
+        if let Some(w) = &mut self.shadow {
+            out.dirty = w.take_change_log();
+        }
+        Ok(out)
+    }
+}

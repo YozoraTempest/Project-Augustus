@@ -160,6 +160,7 @@ name = "augustus-net"
 version = "0.1.0"
 dependencies = [
  "augustus-core",
+ "flate2",
  "getrandom 0.4.3",
  "serde",
  "serde_json",
