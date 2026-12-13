@@ -668,7 +668,7 @@ func _flush_world_refresh() -> void:
 
 func _matches_province_commit(change: Dictionary) -> bool:
 	return map_view.selected_province > 0 and (change.get("date_changed", false) \
-		or (int(change.get("domains", 0)) & ~AugustusSession.DIRTY_CLOCK) != 0)
+		or HudChanges.has_domain(change, ProvinceViewBinder.DOMAINS))
 
 
 func _siege_open() -> bool:

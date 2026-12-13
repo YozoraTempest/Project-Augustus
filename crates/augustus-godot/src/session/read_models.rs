@@ -236,6 +236,10 @@ pub(super) fn topbar(
     summary.extend_dictionary(&crate::manpower::info(opening, tag), true);
     crate::info::political_values(&mut summary, country);
     summary.set("tag", tag);
+    summary.set(
+        "colonists",
+        &crate::colonial_goods::country(opening, tag, budget.colony_maintenance),
+    );
     summary.set("date", date.to_string().as_str());
     crate::info::money(&mut summary, "treasury", Some(country.finances.treasury()));
     crate::info::money(&mut summary, "monthly_tax", Some(budget.tax));

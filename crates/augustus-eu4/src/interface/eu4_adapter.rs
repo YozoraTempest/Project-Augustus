@@ -14,6 +14,7 @@ pub fn lower_gui_document(doc: &GuiDocument, relative: &str, source_layer: &str)
     let coordinate_space = match id.as_str() {
         "interface/frontend.gui"
         | "interface/topbar.gui"
+        | "interface/colonisationpanel.gui"
         | "interface/load_screen.gui"
         | "interface/startgamedialog.gui" => UiCoordSpace::Baseline1080,
         _ => UiCoordSpace::ViewportAnchored,

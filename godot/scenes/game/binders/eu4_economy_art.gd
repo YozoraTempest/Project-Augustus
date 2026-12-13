@@ -9,7 +9,7 @@ const INCOME := [
 ]
 const EXPENSES := [
 	["EXPENSECOURT"], ["EXPENSE_STATE_MAINTENANCE"], ["EXPENSEINTEREST", "loan_interest"],
-	["EXPENSEDIPLOMATIC", "vassal_fee"], ["EXPENSEFORTM", "fort_maintenance"], ["COLONIESMAINTENANCE", "", true],
+	["EXPENSEDIPLOMATIC", "vassal_fee"], ["EXPENSEFORTM", "fort_maintenance"], ["COLONIESMAINTENANCE", "colony_maintenance", true],
 	["MISSIONARIESMAINTENANCE", "", true], ["EXPENSE_CORRUPTION", "", true],
 	["EXPENSEAM", "army_maintenance", true], ["EXPENSEFM", "naval_maintenance", true],
 ]
@@ -176,7 +176,7 @@ static func _mount_slider(view: UiView, row: Control, item: Dictionary) -> void:
 	var list := row.get_parent().get_parent() as ScrollContainer
 	var background := view.get_control("background") as TextureRect
 	# 原脚本使用比率，财政命令使用千分比。
-	var slider := SCROLLBAR.mount(frame, item.supported, 1000.0, _background_rail_center.bind(list, background))
+	var slider := SCROLLBAR.mount(frame, item.supported and item.id != "COLONIESMAINTENANCE", 1000.0, _background_rail_center.bind(list, background))
 	row.item_rect_changed.connect(frame.item_rect_changed.emit)
 	if item.id == "EXPENSEAM":
 		slider.set_meta("eu4_name", "slider")
