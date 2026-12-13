@@ -144,6 +144,12 @@ struct FrameState {
 }
 
 impl FrameState {
+    fn seat_for_peer(&self, peer: PeerId) -> Option<SeatId> {
+        self.seats
+            .iter()
+            .find_map(|(&id, seat)| (seat.peer == Some(peer)).then_some(id))
+    }
+
     fn generation_is(&self, actual: u64) -> Result<(), FrameError> {
         if self.generation != actual {
             return Err(FrameError::Generation {
@@ -507,6 +513,10 @@ impl Host {
         &self.state.seats
     }
 
+    pub fn seat_for_peer(&self, peer: PeerId) -> Option<SeatId> {
+        self.state.seat_for_peer(peer)
+    }
+
     pub fn sequence(&self, seat: SeatId) -> Option<u64> {
         self.state.water.get(&seat).copied()
     }
@@ -668,8 +678,16 @@ impl Replica {
         self.state.last_frame
     }
 
+    pub fn generation(&self) -> u64 {
+        self.state.generation
+    }
+
     pub fn seats(&self) -> &SeatRoster {
         &self.state.seats
+    }
+
+    pub fn seat_for_peer(&self, peer: PeerId) -> Option<SeatId> {
+        self.state.seat_for_peer(peer)
     }
 
     pub fn sequence(&self, seat: SeatId) -> Option<u64> {
