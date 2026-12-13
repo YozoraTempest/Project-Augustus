@@ -133,6 +133,7 @@ func _ready() -> void:
 		_diplomacy.peace_requested.connect(_open_peace_dialog)
 		_diplomacy.capital_requested.connect(map_view.pan_to_province)
 		_diplomacy.shield_hover_changed.connect(map_view.set_diplomacy_hover)
+		_court.origin_requested.connect(map_view.pan_to_province)
 		_court.diplomacy_visibility_changed.connect(map_view.set_diplomacy_map_active)
 		_court.minimum_size_changed.connect(_layout_hud)
 	else:

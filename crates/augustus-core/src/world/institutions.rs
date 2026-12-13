@@ -168,6 +168,59 @@ impl World {
         }
     }
 
+    /// Monthly progress in thousandths of a percentage point, before saturation.
+    pub fn institution_monthly_growth(&self, id: u32, key: &str, date: GameDate) -> u32 {
+        let Some(def) = self
+            .institution_rules
+            .definitions
+            .iter()
+            .find(|d| d.id == key)
+        else {
+            return 0;
+        };
+        if !self.is_active_land(id)
+            || self.provinces[&id]
+                .owner
+                .as_deref()
+                .is_none_or(|tag| tag == REBEL_TAG)
+            || !self.institutions.origins.contains_key(key)
+            || self.institutions.progress(id, key) == FULL_PROGRESS
+        {
+            return 0;
+        }
+        self.spread_delta(id, def, &Evaluator::new(self, date, None))
+    }
+
+    fn spread_delta(&self, id: u32, def: &InstitutionDef, eval: &Evaluator<'_>) -> u32 {
+        let p = &self.provinces[&id];
+        let tag = p.owner.as_deref().unwrap();
+        // ROOT owns the destination. Entering an origin then makes this province PREV.
+        let scope = ScopeContext::country(tag)
+            .enter(ScopeTarget::Province(id))
+            .unwrap();
+        if !eval.eval_bool(&scope, &def.can_embrace) {
+            return 0;
+        }
+        let dev = p.development.total().unwrap_or(0);
+        let rate: i128 = def
+            .spread_rules
+            .iter()
+            .filter(|rule| eval.eval_bool(&scope, &rule.trigger))
+            .map(|rule| i128::from(rule.factor) * if rule.scale { i128::from(dev) } else { 1 })
+            .sum();
+        if rate <= 0 {
+            return 0;
+        }
+        let global = self.country_factor(tag, ModifierKey::GlobalInstitutionSpread);
+        let local = self
+            .province_modifier_breakdown(id, ModifierKey::LocalInstitutionSpread)
+            .unwrap()
+            .permille_total;
+        // Script factors are annual. Apply both permille multipliers before rounding.
+        let delta = rate * i128::from(global) * i128::from((1000 + local).max(0)) / 12_000_000;
+        delta.min(FULL_PROGRESS.into()) as u32
+    }
+
     pub(crate) fn settle_institutions(&mut self, date: GameDate) {
         if date.month() == 1 {
             self.spawn_institutions(date);
@@ -186,37 +239,9 @@ impl World {
                 if self.institutions.progress(id, &def.id) == FULL_PROGRESS {
                     continue;
                 }
-                let p = &self.provinces[&id];
-                let tag = p.owner.as_deref().unwrap();
-                // ROOT owns the destination. Entering an origin then makes this province PREV.
-                let scope = ScopeContext::country(tag)
-                    .enter(ScopeTarget::Province(id))
-                    .unwrap();
-                if !eval.eval_bool(&scope, &def.can_embrace) {
-                    continue;
-                }
-                let dev = p.development.total().unwrap_or(0);
-                let rate: i128 = def
-                    .spread_rules
-                    .iter()
-                    .filter(|rule| eval.eval_bool(&scope, &rule.trigger))
-                    .map(|rule| {
-                        i128::from(rule.factor) * if rule.scale { i128::from(dev) } else { 1 }
-                    })
-                    .sum();
-                if rate <= 0 {
-                    continue;
-                }
-                let global = self.country_factor(tag, ModifierKey::GlobalInstitutionSpread);
-                let local = self
-                    .province_modifier_breakdown(id, ModifierKey::LocalInstitutionSpread)
-                    .unwrap()
-                    .permille_total;
-                // Script factors are annual. Apply both permille multipliers before rounding.
-                let delta =
-                    rate * i128::from(global) * i128::from((1000 + local).max(0)) / 12_000_000;
+                let delta = self.spread_delta(id, def, &eval);
                 if delta > 0 {
-                    changes.push((id, &def.id, delta.min(FULL_PROGRESS.into()) as i64));
+                    changes.push((id, &def.id, i64::from(delta)));
                 }
             }
         }
@@ -372,6 +397,22 @@ impl World {
         Ok(cost.clamp(1, u32::MAX.into()) as u32)
     }
 
+    /// Actual gain from the next development point, capped at full presence.
+    pub fn development_institution_gain(&self, id: u32) -> Option<(String, u32)> {
+        let dev = self.province(id)?.development.total()? + 1;
+        let rules = &self.institution_rules;
+        let def = rules.definitions.iter().find(|def| {
+            self.institutions.origins.contains_key(&def.id)
+                && self.institutions.progress(id, &def.id) < FULL_PROGRESS
+        })?;
+        let bonus = u64::from(rules.development_bonus);
+        let base = u64::from(rules.development_base);
+        let cap = u64::from(rules.development_cap) * base;
+        let delta = dev.min(cap.checked_div(bonus)?) * (1000 * bonus).checked_div(base)?;
+        let remaining = FULL_PROGRESS - self.institutions.progress(id, &def.id);
+        Some((def.id.clone(), delta.min(u64::from(remaining)) as u32))
+    }
+
     pub(crate) fn develop_province(
         &mut self,
         tag: &str,
@@ -379,6 +420,7 @@ impl World {
         kind: DevelopmentKind,
     ) -> Result<(), CommandError> {
         let cost = self.quote_develop_province(tag, id, kind)?;
+        let gain = self.development_institution_gain(id);
         let d = &mut self.provinces.get_mut(&id).unwrap().development;
         let (power, slot) = match kind {
             DevelopmentKind::Tax => (MonarchPowerKind::Adm, &mut d.tax),
@@ -391,20 +433,8 @@ impl World {
             .monarch_power
             .spend(power, cost)?;
         *slot = Some(slot.unwrap() + 1);
-        let rules = &self.institution_rules;
-        if let Some(def) = rules.definitions.iter().find(|def| {
-            self.institutions.origins.contains_key(&def.id)
-                && self.institutions.progress(id, &def.id) < FULL_PROGRESS
-        }) {
-            let bonus = u64::from(rules.development_bonus);
-            let base = u64::from(rules.development_base);
-            let cap = u64::from(rules.development_cap) * base;
-            if let (Some(max_dev), Some(step)) =
-                (cap.checked_div(bonus), (1000 * bonus).checked_div(base))
-            {
-                let delta = d.total().unwrap().min(max_dev) * step;
-                self.institutions.advance(id, &def.id, delta as i64);
-            }
+        if let Some((key, delta)) = gain {
+            self.institutions.advance(id, &key, i64::from(delta));
         }
 
         self.change_log.province(

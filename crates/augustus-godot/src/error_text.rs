@@ -566,6 +566,7 @@ fn command(world: &OpeningWorld, error: &CommandError) -> String {
     match error {
         CommandError::RebelAction => render(world, "AUGUSTUS_ERROR_REBELS_UNAVAILABLE", &[])
             .unwrap_or_else(|| project(code, &[])),
+        CommandError::Institution(error) => project(error.error_code(), &[]),
         CommandError::Script(error) => project(error.error_code(), &[]),
         CommandError::Construction(error) => construction(error),
         CommandError::Recruitment(error) => recruitment_in_world(world, error),

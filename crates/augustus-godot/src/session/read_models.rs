@@ -294,13 +294,27 @@ pub(super) fn technology(
                     row.set("ahead_cost", i64::from(quote.ahead_cost));
                     row.set("time_cost", i64::from(quote.time_cost));
                     row.set("cost", i64::from(quote.cost));
+                    let penalties =
+                        world.institution_tech_penalty(tag, branch, quote.next_level, date);
+                    row.set(
+                        "required_institutions",
+                        &crate::institutions::penalties(opening, &penalties),
+                    );
+                    let modifiers = crate::tooltip::country_modifiers(
+                        opening,
+                        tag,
+                        &World::technology_cost_keys(branch),
+                    );
+                    let detail =
+                        crate::tooltip::details(opening, penalties, "AUG_INSTITUTION_PENALTY");
                     row.set(
                         "modifiers",
-                        crate::tooltip::country_modifiers(
-                            opening,
-                            tag,
-                            &World::technology_cost_keys(branch),
-                        ),
+                        [modifiers, detail]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                            .as_str(),
                     );
                     row.set("available", i64::from(quote.available));
                     row.set("shortfall", i64::from(quote.shortfall()));

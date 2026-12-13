@@ -4,6 +4,7 @@ extends RefCounted
 const SOURCE := "interface/provinceview.gui"
 const COMPACT_BACKGROUNDS := ["provinceview_bg", "provinceview_foreign_bg"]
 const LARGE_BACKGROUNDS := ["provinceview_bg_large", "provinceview_foreign_bg_large"]
+const Institutions := preload("res://scenes/game/binders/eu4_province_institutions.gd")
 const Buildings := preload("res://scenes/game/binders/eu4_province_build_menu.gd")
 const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const Chronicle := preload("res://scenes/game/binders/province_chronicle.gd")
@@ -17,7 +18,7 @@ signal construction_failed(message: String)
 signal area_highlight_changed(members: PackedInt64Array)
 # 只组装省份页使用的原版分支。
 const CONTENT := {
-	"provinceview": "provinceview_bg provinceview_foreign_bg provinceview_bg_large provinceview_foreign_bg_large trade_icon military_icon province_terrain top_section_window province_window state_window buildings_window history_window",
+	"provinceview": "provinceview_bg provinceview_foreign_bg provinceview_bg_large provinceview_foreign_bg_large trade_icon military_icon province_terrain top_section_window province_window state_window buildings_window history_window institution_icon institutions_window",
 	"top_section_window": "province_tab_button states_tab_button province_banner_foreign province_banner provincename capitalname area_name region_name move_capital move_trade_port have_capital history close_button",
 	"province_window": "tax_base_increase_button tax_base_exploit_button tax_base_value prod_base_increase_button prod_base_exploit_button prod_base_value mp_base_increase_button mp_base_exploit_button mp_base_value development_icon development_value tax tax_value production production_value total total_value religion_title religion bad_religion_icon religion_button religion_icon claims_title add_core_button abandon_core_button claim_province_button cores_box progress_bar_window unrest_title unrest_value local_autonomy_title local_autonomy_value inc_autonomy_button dec_autonomy_button culture_title change_culture_button culture build_landunit_button build_merc_button build_navy_button occupied_by transfer_occupation_button occupied_by_shield sailor sailor_value manpower manpower_value supply supply_value warscore_icon warscore_value no_building_fort maintenance_icon fort_maintenance_checkbox defensiveness_icon garrison_value building_fort fort_number tradepower tradepower_value tradevalue tradevalue_value goodsproduced goodsproduced_value resource_icon resource_price_value resource_price_gold queue_window foreign_province_window buildings_button tradegoods_province_window",
 	"progress_bar_window": "mutually_progress_frame mutually_progress mutually_progress_icon mutually_cancel",
@@ -42,6 +43,7 @@ const DYNAMIC := {
 }
 var mounted := false
 var _shortcuts: Dictionary = {}
+var institutions: Institutions
 var ui: UiRuntime
 var directory: String
 var view: UiView
@@ -99,7 +101,7 @@ func open(root: String, runtime: UiRuntime, supplied: Dictionary = {}) -> bool:
 			return false
 	document.roots = roots
 	var templates := {}
-	for key in ["great_project_entry", "building_progress_entry", "new_buildings_entry2", "state_province_entry", "pasha_state_view", "janissaries_state_view"]:
+	for key in ["province_institution_entry", "great_project_entry", "building_progress_entry", "new_buildings_entry2", "state_province_entry", "pasha_state_view", "janissaries_state_view"]:
 		if document.templates.has(key): templates[key] = _branch(document.templates[key])
 	var history_row := Chronicle.template(root)
 	if not history_row.is_empty():
@@ -123,8 +125,9 @@ func open(root: String, runtime: UiRuntime, supplied: Dictionary = {}) -> bool:
 	if religion_glow != null:
 		religion_glow.hide()
 		STOCK_GLOW.linear(religion_glow, func(alpha: float) -> void: religion_glow.self_modulate.a = alpha, 0.2, 0.75)
-	for key in _available_backgrounds + PackedStringArray(["provinceview_building_bg", "great_projects_window_bg", "states_view_bg"]):
+	for key in _available_backgrounds + PackedStringArray(["great_projects_window_bg", "states_view_bg"]):
 		view.get_control(key).mouse_filter = Control.MOUSE_FILTER_STOP
+	view.get_control_in(view.get_control("general_buildings_window"), "provinceview_building_bg").mouse_filter = Control.MOUSE_FILTER_STOP
 	# 原脚本的示例数字不属于任何省份。尚无模拟数据的栏位用短横线。
 	for key in ["sailor_value", "tradepower_value", "naval_forcelimit_value", "land_forcelimit_value", "capacity_value", "build_allowed_value", "build_cost_modifier", "build_time_modifier"]:
 		view.set_text(key, "—")
@@ -226,7 +229,7 @@ func _branch(spec: Dictionary) -> Dictionary:
 			if child.name == "background": child.kind = "icon"
 	return node
 
-func connect_controls(close: Callable) -> void:
+func connect_controls(close: Callable, action: Callable) -> void:
 	for button: BaseButton in ui.focus.find_children("*", "BaseButton", true, false):
 		button.disabled = true
 		button.focus_mode = Control.FOCUS_NONE
@@ -238,6 +241,8 @@ func connect_controls(close: Callable) -> void:
 			_shortcuts[key].append(button)
 	for key in ["add_core_button","mutually_cancel","inc_autonomy_button","dec_autonomy_button","fort_maintenance_checkbox"]:
 		view.set_disabled(key, false)
+	if view.has_control("institutions_window"):
+		institutions = Institutions.new(view, _toggle_institutions, action)
 	_buildings = Buildings.new(ui, directory)
 	_buildings.open_requested.connect(_open_building_picker)
 	_buildings.close_requested.connect(close_building_picker)
@@ -262,6 +267,7 @@ func connect_controls(close: Callable) -> void:
 	_connect("buildings_button", _show_buildings.bind(true))
 	GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control("buildings_button"), str(GameSession.assets.localisation_source("LEDGER_BUILDINGS")))
 	_connect("resource_icon", func() -> void:
+		_close_institutions()
 		chronicle.close()
 		close_building_picker()
 		view.set_visible("tradegoods_province_window", true))
@@ -290,7 +296,21 @@ func press_shortcut(code: Key) -> bool:
 		return true
 	return false
 
+func _toggle_institutions() -> void:
+	var opened := not UiRuntime.is_window_shown(institutions.drawer)
+	if opened:
+		chronicle.close()
+		close_building_picker()
+		view.set_visible("tradegoods_province_window", false)
+	UiRuntime.set_window_shown(institutions.drawer, opened)
+	_apply_building_visibility()
+
+func _close_institutions() -> void:
+	if institutions != null and UiRuntime.is_window_shown(institutions.drawer):
+		_toggle_institutions()
+
 func begin_slide_out() -> void:
+	_close_institutions()
 	chronicle.close()
 	_buildings.dismiss_confirmation()
 	_war_hover = null
@@ -311,6 +331,7 @@ func _open_building_picker() -> void:
 	_apply_building_visibility()
 
 func _open_history() -> void:
+	_close_institutions()
 	close_building_picker()
 	GameSession.ui_tooltip_manager.end_hover_within(view.root)
 	view.set_visible("tradegoods_province_window", false)
@@ -324,7 +345,8 @@ func close_building_picker() -> bool:
 
 func _apply_building_visibility() -> void:
 	var picker_open := _buildings.picker_visible()
-	var overview := not _state_open and not picker_open
+	var drawer_open := institutions != null and UiRuntime.is_window_shown(institutions.drawer)
+	var overview := not _state_open and not picker_open and not drawer_open
 	var overview_open := overview and _buildings_open
 	view.set_visible("buildings_window", not _state_open and (overview_open or picker_open))
 	for key in ["general_buildings_window", "province_values_window", "building_close_button"]:
@@ -357,6 +379,7 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 		GameSession.ui_tooltip_manager.end_hover_within(view.root)
 		view.set_visible("tradegoods_province_window", false)
 	if changed or reset:
+		if institutions != null: institutions.present(province_id())
 		chronicle.present(province_id())
 	var same_faith: Variant = p.get("same_faith")
 	view.set_visible("bad_religion_icon", same_faith != null and not same_faith)
@@ -377,6 +400,7 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 	var occupied: bool = not controlled and p.get("controller") != null
 	var land: bool = p.get("kind") == "land"
 	if changed: _refresh_construction()
+	if institutions != null: view.set_visible("institution_icon", land and not _state_open)
 	view.set_disabled("buildings_button", not land)
 	view.set_visible("foreign_province_window", foreign)
 	view.set_visible("queue_window", not foreign)
@@ -496,10 +520,12 @@ func _refresh_construction() -> void:
 
 
 func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String, reset: bool) -> void:
+	var institution_dirty := false
 	var project_dirty := reset or (date_stamp != 0 and (_buildings.has_project() or _buildings.picker_visible()))
 	var area_dirty := _state_open and (reset or _area_data.any(func(row: Dictionary) -> bool: return HudChanges.autonomy_expires(row, date_stamp)))
 	var war_total_dirty := reset
 	for change in commits:
+		institution_dirty = institution_dirty or HudChanges.has_domain(change, Institutions.DOMAINS)
 		var slots_changed := HudChanges.has_domain(change, HudChanges.CONSTRUCTION | HudChanges.PROVINCE_ECO | HudChanges.MAP_CONTROL)
 		var country_modifiers := HudChanges.has_domain(change, HudChanges.MODIFIERS)
 		project_dirty = project_dirty or (slots_changed and province_id() in change.provinces)
@@ -514,6 +540,8 @@ func refresh_related(commits: Array[Dictionary], date_stamp: int, player: String
 			if country_modifiers:
 				area_dirty = area_dirty or _area_data.any(func(row: Dictionary) -> bool: return row.owner != null and row.owner in change.countries)
 		war_total_dirty = war_total_dirty or ((slots_changed or country_modifiers) and _current.get("owner") in change.countries)
+	if institution_dirty and institutions != null and province_id() > 0 and not reset:
+		institutions.present(province_id())
 	if project_dirty: _refresh_construction()
 	if area_dirty:
 		if reset:
@@ -619,6 +647,8 @@ func close_state() -> void:
 	if _state_open: _show_state(false)
 
 func _apply_tabs() -> void:
+	if _state_open: _close_institutions()
+	if institutions != null: view.set_visible("institution_icon", not _state_open and _current.get("kind") == "land")
 	var foreign: bool = _current.get("owner") != GameSession.get_player_country()
 	view.set_visible("state_window", _state_open)
 	view.set_visible("province_window", not _state_open)
@@ -731,6 +761,7 @@ func _select_area_province(id: int) -> void:
 	province_requested.emit(id)
 
 func clear_selection() -> void:
+	_close_institutions()
 	chronicle.close()
 	_buildings.dismiss_confirmation()
 	close_state()
