@@ -120,6 +120,7 @@ impl<'a> Text<'a> {
                 ModifierSource::Legitimacy => ("legitimacy".into(), String::new()),
                 ModifierSource::BaseRule => ("base_values".into(), String::new()),
                 ModifierSource::InstitutionPenalty { id }
+                | ModifierSource::Climate { id }
                 | ModifierSource::InstitutionBonus { id }
                 | ModifierSource::TimedModifier { id }
                 | ModifierSource::Building { id }
@@ -209,6 +210,11 @@ fn modifier_key(key: ModifierKey) -> Option<&'static str> {
         ProvinceTradePowerModifier => "MODIFIER_PROVINCE_TRADE_POWER_MODIFIER",
         TechnologyCost => "MODIFIER_TECHNOLOGY_COST",
         IdeaCost => "MODIFIER_IDEA_COST",
+        Colonists => "MODIFIER_COLONISTS",
+        GlobalColonialGrowth => "MODIFIER_GLOBAL_COLONIAL_GROWTH",
+        ColonialRange => "MODIFIER_COLONIAL_RANGE",
+        ColonistPlacementChance => "MODIFIER_COLONIST_PLACEMENT_CHANCE",
+        NativeUprisingChance => "MODIFIER_NATIVE_UPRISING_CHANCE",
         YearsOfNationalism => "MODIFIER_YEARS_OF_NATIONALISM",
         HarshTreatmentCost => "MODIFIER_HARSH_TREATMENT_COST",
         StabilityCostModifier => "MODIFIER_STABILITY_COST_MODIFIER",

@@ -21,6 +21,18 @@ pub enum Command {
         province: u32,
         kind: crate::DevelopmentKind,
     },
+    SendColonist {
+        country: String,
+        province: u32,
+    },
+    RecallColonist {
+        country: String,
+        province: u32,
+    },
+    AbandonColony {
+        country: String,
+        province: u32,
+    },
     CompleteMission {
         country: String,
         mission_id: String,
@@ -338,7 +350,10 @@ impl Command {
     /// 返回实际发令国；命令目标和受益方不授予控制权。
     pub fn actor_country(&self) -> &str {
         match self {
-            Self::CompleteMission { country, .. }
+            Self::SendColonist { country, .. }
+            | Self::RecallColonist { country, .. }
+            | Self::AbandonColony { country, .. }
+            | Self::CompleteMission { country, .. }
             | Self::EnactDecision { country, .. }
             | Self::ResolveEventOption { country, .. }
             | Self::TriggerCustomGui { country, .. }
@@ -442,6 +457,8 @@ pub enum CommandOutcome {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
+    #[error(transparent)]
+    Colony(#[from] crate::ColonyError),
     #[error("rebel faction action unavailable")]
     RebelAction,
     #[error(transparent)]
@@ -506,6 +523,7 @@ impl From<WarActionError> for CommandError {
 impl CommandError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::Colony(e) => e.error_code(),
             Self::RebelAction => "rebels.unavailable",
             Self::Script(error) => error.error_code(),
             Self::Idea(error) => error.error_code(),
@@ -568,6 +586,18 @@ impl World {
     ) -> Result<CommandOutcome, CommandError> {
         use crate::DirtyDomains as D;
         match command {
+            Command::SendColonist { country, province } => {
+                self.send_colonist(country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::RecallColonist { country, province } => {
+                self.recall_colonist(&country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AbandonColony { country, province } => {
+                self.abandon_colony(&country, province, date)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::CompleteMission { .. }
             | Command::EnactDecision { .. }
             | Command::ResolveEventOption { .. }

@@ -304,6 +304,7 @@ impl World {
     }
 
     fn add_army_and_interest(&self, tag: &str, upkeep: CountryArmyCost, budget: &mut AnnualBudget) {
+        budget.colony_maintenance = self.colony_maintenance(tag) * Money::from(12);
         budget.naval_maintenance = self.annual_naval_maintenance(tag);
         budget.base_maintenance = upkeep.base_annual;
         budget.excess_maintenance = upkeep.excess_annual;
@@ -598,6 +599,9 @@ impl World {
     /// 有控制者时，扣除自治度后的税额全部归控制者。
     /// 控制者为空时仍归所有者。人力上限和陆军上限仍按所有者计算。
     pub(super) fn province_tax_country(&self, id: u32) -> Option<&str> {
+        if self.colonies.active_colonies.contains_key(&id) {
+            return None;
+        }
         let province = &self.provinces[&id];
         province
             .controller

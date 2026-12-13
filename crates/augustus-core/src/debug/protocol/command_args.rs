@@ -74,6 +74,18 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
     let province = || id("province_id");
     let army = || id("army_id");
     Ok(match kind {
+        "send_colonist" => Command::SendColonist {
+            country,
+            province: province()?,
+        },
+        "recall_colonist" => Command::RecallColonist {
+            country,
+            province: province()?,
+        },
+        "abandon_colony" => Command::AbandonColony {
+            country,
+            province: province()?,
+        },
         "complete_mission" => Command::CompleteMission {
             country,
             mission_id: text("mission_id")?,

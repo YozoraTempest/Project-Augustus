@@ -564,6 +564,7 @@ fn command(world: &OpeningWorld, error: &CommandError) -> String {
 
     let code = error.error_code();
     match error {
+        CommandError::Colony(_) => project(code, &[]),
         CommandError::RebelAction => render(world, "AUGUSTUS_ERROR_REBELS_UNAVAILABLE", &[])
             .unwrap_or_else(|| project(code, &[])),
         CommandError::Institution(error) => project(error.error_code(), &[]),

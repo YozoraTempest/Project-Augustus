@@ -163,7 +163,9 @@ impl World {
                 && let Some(owner) = &province.owner
             {
                 self.owned_land.entry(owner.clone()).or_default().insert(id);
-                if !province.cores.contains(owner) {
+                if !province.cores.contains(owner)
+                    && !self.colonies.active_colonies.contains_key(&id)
+                {
                     *self.non_core_development.entry(owner.clone()).or_default() += province
                         .development
                         .total()
@@ -654,7 +656,9 @@ impl World {
         let province = self
             .province(id)
             .filter(|province| {
-                self.active_provinces.contains(&id) && province.kind == ProvinceKind::Land
+                self.active_provinces.contains(&id)
+                    && province.kind == ProvinceKind::Land
+                    && self.is_city(id)
             })
             .ok_or(PoliticsError::InvalidProvince)?;
         if province.owner.as_deref() != Some(tag) || province.controller.as_deref() != Some(tag) {

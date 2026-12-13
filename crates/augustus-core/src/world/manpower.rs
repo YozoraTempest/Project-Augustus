@@ -85,6 +85,9 @@ impl World {
         {
             return None;
         }
+        if !self.is_city(id) {
+            return Some(0);
+        }
         let base = Money::from(province.development.manpower?)
             * Money::from(self.military_rules.manpower.per_development);
         let base = self

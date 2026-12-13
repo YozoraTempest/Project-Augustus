@@ -63,6 +63,19 @@ impl Catalog {
     }
 
     pub(super) fn chances(&self, world: &OpeningWorld, id: u32) -> Vec<(&str, f64)> {
+        let mut weights: Vec<_> = self
+            .weights(world, id)
+            .into_iter()
+            .map(|(k, w)| (k, f64::from(w)))
+            .collect();
+        weights.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let total: f64 = weights.iter().map(|(_, w)| *w).sum();
+        for (_, weight) in &mut weights {
+            *weight = *weight * 100.0 / total;
+        }
+        weights
+    }
+    pub(super) fn weights(&self, world: &OpeningWorld, id: u32) -> Vec<(&str, u32)> {
         let Some(province) = world.state().province(id) else {
             return Vec::new();
         };
@@ -105,20 +118,13 @@ impl Catalog {
             catalog: self,
         };
         // 原版先将参与抽取的权重截为整数，再按总权重换算百分比。
-        let mut weights: Vec<_> = self
-            .rules
+        self.rules
             .iter()
             .filter_map(|(id, rule)| {
-                let weight = f64::try_from(rule.weight(&facts).trunc()).ok()?;
-                (weight > 0.0).then_some((id.as_str(), weight))
+                let weight = u32::try_from(rule.weight(&facts).trunc()).ok()?;
+                (weight > 0).then_some((id.as_str(), weight))
             })
-            .collect();
-        weights.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let total: f64 = weights.iter().map(|(_, w)| *w).sum();
-        for (_, weight) in &mut weights {
-            *weight = *weight * 100.0 / total;
-        }
-        weights
+            .collect()
     }
 }
 

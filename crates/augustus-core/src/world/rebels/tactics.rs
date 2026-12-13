@@ -108,9 +108,12 @@ impl World {
         Some(count)
     }
     pub(super) fn spawn_stack(&mut self, id: u32, p: u32, scale: u32, date: GameDate) {
+        let count = self.rebel_regiments(id, scale).unwrap();
+        self.spawn_regiments(id, p, count, date);
+    }
+    pub(super) fn spawn_regiments(&mut self, id: u32, p: u32, count: u32, date: GameDate) {
         let f = &self.rebels.factions[&id];
         let def = &self.rebel_rules.types[&f.kind];
-        let count = self.rebel_regiments(id, scale).unwrap();
         let cav = count * u32::from(def.cavalry_pct) / 100;
         let art = if self
             .country_military(&f.owner_country)
@@ -206,6 +209,9 @@ impl World {
     fn rebel_step(&self, aid: u32, id: u32) -> Option<u32> {
         let army = &self.armies()[&aid];
         let start = army.province;
+        if self.rebels.factions[&id].kind == NATIVE_RAID_KIND {
+            return None;
+        }
         let tag = &self.rebels.factions[&id].owner_country;
         if army.is_retreating()
             || army.battle_id().is_some()

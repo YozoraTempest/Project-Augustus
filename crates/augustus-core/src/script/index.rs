@@ -47,7 +47,10 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8) -> bool {
         }
         // Empty collections can satisfy all or falsify any. Saved targets
         // depend on the event chain and can change between pulses.
-        HasSpawnedRebels(_)
+        IsEmpty
+        | IsColony
+        | ColonialRegion(_)
+        | HasSpawnedRebels(_)
         | HasRebelFaction(_)
         | HasSavedEventTarget(_)
         | HasSavedGlobalEventTarget(_)

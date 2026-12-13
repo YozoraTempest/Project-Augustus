@@ -152,6 +152,7 @@ fn table(
     let mut totals = ModifierValues::new();
     let mut levels = Vec::new();
     let mut idea_slots = 0;
+    let mut colonial_range = 0;
     for (key, operator, value) in tape.windows1252_reader().fields() {
         if key.read_str() != "technology" {
             continue;
@@ -162,10 +163,12 @@ fn table(
             .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
         for (key, rate) in modifier_values(&file, &tech)? {
             use augustus_core::{ModifierKey, ModifierValue};
-            // Technology grants base morale points, not percentage modifiers.
+            // Technology grants absolute range and morale, unlike percentage modifiers.
             if matches!(
                 key,
-                ModifierKey::LandMoraleModifier | ModifierKey::NavalMoraleModifier
+                ModifierKey::ColonialRange
+                    | ModifierKey::LandMoraleModifier
+                    | ModifierKey::NavalMoraleModifier
             ) {
                 continue;
             }
@@ -182,7 +185,9 @@ fn table(
         let mut expects_institution = BTreeMap::new();
         for (key, _, value) in tech.fields() {
             let key = key.read_str();
-            if key == "year" {
+            if key == "range" {
+                colonial_range += whole(&file, &value, "range")?;
+            } else if key == "year" {
                 let reached = whole(&file, &value, "year")?;
                 gained += u32::from(reached > start_year && reached <= year as u32);
                 historical_year = Some(reached);
@@ -210,6 +215,7 @@ fn table(
             year: historical_year
                 .ok_or_else(|| Error::invalid(&file.path, "technology has no year"))?,
             idea_slots,
+            colonial_range,
             modifiers: totals.clone(),
             expects_institution,
         });

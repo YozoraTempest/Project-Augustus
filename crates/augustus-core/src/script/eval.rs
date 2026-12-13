@@ -731,7 +731,10 @@ impl<'a> Evaluator<'a> {
             IsCore(r) => province()?.cores.contains(&other(r)?),
             IsClaim(r) => w.diplomacy().has_claim(&other(r)?, id?),
             IsCapital => w.province_owner(id?).is_some_and(|a| a.capital == id),
-            IsCity => province()?.kind == ProvinceKind::Land && province()?.owner.is_some(),
+            IsCity => w.is_city(id?),
+            IsEmpty => province()?.kind == ProvinceKind::Land && province()?.owner.is_none(),
+            IsColony => w.colonies().active_colonies.contains_key(&id?),
+            ColonialRegion(region) => w.colony_rules().regions.get(&id?) == Some(region),
             Culture(x) => province()?.culture.as_ref()? == x,
             TradeGoods(x) => province()?.trade_good.as_ref()? == x,
             HasBuilding(x) => province()?.buildings.contains(x),
@@ -787,6 +790,7 @@ impl<'a> Evaluator<'a> {
                 _ => 2,
             }],
             LibertyDesire => w.liberty_desire(t?)?.into(),
+            NumOfColonists => w.colonist_capacity(t?).into(),
             NumOfGenerals => {
                 let tag = t?;
                 w.generals().values().filter(|g| g.country == tag).count() as i64

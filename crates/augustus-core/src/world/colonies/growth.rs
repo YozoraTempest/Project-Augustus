@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::*;
+
+impl World {
+    pub fn colony_annual_growth(&self, id: u32) -> Option<u32> {
+        let c = self.colonies.active_colonies.get(&id)?;
+        let bonus = self
+            .province_modifier_breakdown(id, K::GlobalColonialGrowth)?
+            .flat_total;
+        let penalty = if self.countries[&c.owner].finances.bankrupt_until().is_some() {
+            self.colony_rules.bankruptcy_growth
+        } else {
+            0
+        };
+        let growth = Money::from(self.colony_rules.annual_growth) + bonus + Money::from(penalty);
+        Some(u32::try_from(growth.trunc()).unwrap_or_default())
+    }
+    pub fn placement_chance_bp(&self, id: u32) -> Option<u64> {
+        let c = self.colonies.active_colonies.get(&id)?;
+        if !self
+            .colonies
+            .tasks(&c.owner)
+            .iter()
+            .any(|t| matches!(t, Task::Settling { target } if *target == id))
+        {
+            return Some(0);
+        }
+        // Each point of climate growth penalty also costs 0.1 percentage points.
+        let climate = self
+            .colony_rules
+            .sites
+            .get(&id)
+            .map_or(0, |s| s.growth_penalty() * 10);
+        Some(
+            (500 + i64::from(c.population) * 5
+                + self.country_rate(&c.owner, K::ColonistPlacementChance) * 10
+                - climate)
+                .clamp(0, 10000) as u64,
+        )
+    }
+    pub(crate) fn settle_colonies(&mut self, date: GameDate) {
+        for id in self
+            .colonies
+            .active_colonies
+            .keys()
+            .copied()
+            .collect::<Vec<_>>()
+        {
+            let annual = self.colony_annual_growth(id).unwrap_or_default();
+            let mut gain = annual / 12 + u32::from(u32::from(date.month()) <= annual % 12);
+            let chance = self.placement_chance_bp(id).unwrap_or_default();
+            if chance > 0 && self.colonies.rng.next_bounded(10000) < chance {
+                gain += 25;
+            }
+            self.change_colony_size(id, gain as i32, date);
+            self.check_uprising(id, date);
+        }
+    }
+    fn reveal_good(&mut self, id: u32) {
+        let Some(site) = self.colony_rules.sites.get(&id) else {
+            return;
+        };
+        let total = site.goods.iter().map(|(_, w)| u64::from(*w)).sum();
+        if total == 0 {
+            return;
+        }
+        let mut roll = self.colonies.rng.next_bounded(total);
+        for (good, w) in &site.goods {
+            if roll < u64::from(*w) {
+                self.provinces.get_mut(&id).unwrap().trade_good = Some(good.clone());
+                self.colonies
+                    .active_colonies
+                    .get_mut(&id)
+                    .unwrap()
+                    .trade_good_revealed = true;
+                self.change_log.mark(D::TRADE | D::PROVINCE_ECO);
+                break;
+            }
+            roll -= u64::from(*w);
+        }
+    }
+    pub(crate) fn change_colony_size(&mut self, id: u32, delta: i32, date: GameDate) {
+        let Some(c) = self.colonies.active_colonies.get_mut(&id) else {
+            return;
+        };
+        let owner = c.owner.clone();
+        let size = c.population.saturating_add_signed(delta);
+        if size == 0 {
+            let _ = self.abandon_colony(&owner, id, date);
+            return;
+        }
+        c.population = size.clamp(10, 1000);
+        self.change_log.province(D::COLONIES, id, Some(&owner));
+        if size >= 400 && !c.trade_good_revealed {
+            self.reveal_good(id);
+        }
+        if size < 1000 {
+            return;
+        }
+        let _ = self.recall_colonist(&owner, id, date);
+        self.end_native_raids(id, date);
+        self.colonies.active_colonies.remove(&id);
+        let autonomy = if self.capital_connected(&owner, id) {
+            0
+        } else {
+            self.colony_rules.autonomy_milli
+        };
+        let p = self.provinces.get_mut(&id).unwrap();
+        let country = &self.countries[&owner];
+        p.culture.clone_from(&country.primary_culture);
+        p.religion.clone_from(&country.religion);
+        p.cores.insert(owner.clone());
+        p.local_autonomy_milli = autonomy;
+        self.colony_changed(&owner, id);
+    }
+    pub fn native_population(&self, id: u32) -> u32 {
+        self.colonies
+            .native_populations
+            .get(&id)
+            .copied()
+            .or_else(|| {
+                self.colony_rules
+                    .sites
+                    .get(&id)
+                    .map(|s| s.native_population)
+            })
+            .unwrap_or_default()
+    }
+    fn check_uprising(&mut self, id: u32, date: GameDate) {
+        let Some(c) = self.colonies.active_colonies.get(&id) else {
+            return;
+        };
+        let population = self.native_population(id);
+        if population == 0
+            || c.native_uprising_cooldown.is_some_and(|until| until > date)
+            || self.armies().values().any(|a| {
+                a.province == id
+                    && a.country == c.owner
+                    && a.movement.is_none()
+                    && !a.is_exiled()
+                    && !a.is_retreating()
+            })
+        {
+            return;
+        }
+        let aggression = self
+            .colony_rules
+            .sites
+            .get(&id)
+            .map_or(0, |s| s.aggressiveness);
+        let chance = u64::from(aggression)
+            * u64::from(self.colony_rules.uprising_per_point_bp)
+            * self.country_factor(&c.owner, K::NativeUprisingChance) as u64
+            / 1000;
+        if chance == 0 || self.colonies.rng.next_bounded(10000) >= chance {
+            return;
+        }
+        let owner = c.owner.clone();
+        self.colonies
+            .active_colonies
+            .get_mut(&id)
+            .unwrap()
+            .native_uprising_cooldown = date.checked_add_months(self.colony_rules.cooldown_months);
+        self.spawn_native_raid(owner, id, population.div_ceil(1000), date);
+    }
+}

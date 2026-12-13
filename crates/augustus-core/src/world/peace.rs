@@ -1158,7 +1158,7 @@ impl World {
                 .cores
                 .insert(recipient.to_owned());
         }
-        self.transfer_province(id, recipient);
+        self.transfer_province(id, recipient, date);
         self.cancel_uncontrolled_recruitment(id, recipient, date);
         self.finish_territorial_transfer(
             std::iter::once(recipient).chain(previous.as_deref()),
@@ -1166,7 +1166,15 @@ impl World {
         );
     }
 
-    fn transfer_province(&mut self, id: u32, recipient: &str) {
+    fn transfer_province(&mut self, id: u32, recipient: &str, date: GameDate) {
+        if let Some(colony) = self.colonies.active_colonies.get_mut(&id)
+            && colony.owner != recipient
+        {
+            let old = std::mem::replace(&mut colony.owner, recipient.to_owned());
+            let _ = self.recall_colonist(&old, id, date);
+            self.end_native_raids(id, date);
+            self.change_log.province(D::COLONIES, id, Some(recipient));
+        }
         if let Some(project) = &self.provinces[&id].culture_conversion
             && project.country != recipient
         {
@@ -1278,7 +1286,7 @@ impl World {
             let province = &self.provinces[&id];
             let owner = province.owner.as_deref().unwrap();
             if let Some(&recipient) = transferred.get(&id) {
-                self.transfer_province(id, recipient);
+                self.transfer_province(id, recipient, date);
                 controllers.push((id, recipient.to_owned()));
                 continue;
             }

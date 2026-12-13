@@ -11,7 +11,29 @@ mod demands;
 mod tactics;
 
 impl World {
-    pub fn with_rebel_rules(mut self, rules: RebelRules) -> Self {
+    pub fn with_rebel_rules(mut self, mut rules: RebelRules) -> Self {
+        rules.types.insert(
+            NATIVE_RAID_KIND.into(),
+            RebelTypeDef {
+                id: NATIVE_RAID_KIND.into(),
+                behavior: RebelBehavior::Peasant,
+                religion: None,
+                morale_permille: 1000,
+                infantry_pct: 100,
+                cavalry_pct: 0,
+                artillery_pct: 0,
+                general: false,
+                resilient: false,
+                can_negotiate: false,
+                defect_delay_months: 0,
+                spawn_weight: crate::script::WeightSpec {
+                    base_milli: 0,
+                    modifiers: vec![],
+                },
+                siege_won_effects: vec![],
+                demands_enforced_effects: vec![],
+            },
+        );
         self.rebel_rules = rules.into();
         self
     }
@@ -160,6 +182,20 @@ impl World {
         self.rebels.factions.insert(id, faction);
         id
     }
+    pub(super) fn spawn_native_raid(&mut self, owner: String, p: u32, count: u32, date: GameDate) {
+        let id = self.rebels.next_faction_id;
+        self.rebels.next_faction_id += 1;
+        self.rebels.factions.insert(
+            id,
+            RebelFaction {
+                owner_country: owner,
+                kind: NATIVE_RAID_KIND.into(),
+                provinces: [p].into(),
+                ..Default::default()
+            },
+        );
+        self.spawn_regiments(id, p, count, date);
+    }
     fn dominant_faction(&self, p: u32, owner: &str, date: GameDate) -> Option<RebelFaction> {
         use RebelBehavior::*;
         let province = &self.provinces[&p];
@@ -173,6 +209,7 @@ impl World {
             .rebel_rules
             .types
             .values()
+            .filter(|d| d.id != NATIVE_RAID_KIND)
             .filter(|d| match d.behavior {
                 Separatist => target.is_some(),
                 Religious => province.religion == d.religion && country.religion != d.religion,
@@ -220,7 +257,10 @@ impl World {
             let Some(owner) = p.owner.as_deref() else {
                 continue;
             };
-            if p.controller != p.owner || owner == REBEL_TAG {
+            if self.colonies.active_colonies.contains_key(&id)
+                || p.controller != p.owner
+                || owner == REBEL_TAG
+            {
                 continue;
             }
             let Some(unrest) = self.province_unrest(id, date).filter(|n| *n > Money::ZERO) else {

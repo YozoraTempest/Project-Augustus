@@ -135,6 +135,43 @@ pub fn country_report(world: &World, tag: &str, name: &str) -> Result<Value, Str
     }))
 }
 
+pub fn colonies(world: &World, tag: &str) -> Value {
+    let rules = world.colony_rules();
+    let state = world.colonies();
+    let active: Vec<_> = state
+        .active_colonies
+        .iter()
+        .filter(|(_, c)| c.owner == tag)
+        .map(|(&id, c)| {
+            json!({
+            "province_id": id,
+            "progress": c,
+            "annual_growth": world.colony_annual_growth(id),
+            "placement_chance_bp": world.placement_chance_bp(id),
+            "trade_good": world.province(id).and_then(|p|p.trade_good.as_ref()),
+            })
+        })
+        .collect();
+    let targets: Vec<_> = world
+        .colonial_targets(tag)
+        .into_iter()
+        .map(|(id, d)| json!({"province_id":id,"distance":d,"natives":world.native_population(id)}))
+        .collect();
+    let capacity = world.colonist_capacity(tag);
+    let tasks = state.tasks(tag);
+    json!({
+    "tag": tag,
+    "capacity": capacity,
+    "free": capacity.saturating_sub(tasks.len() as u32),
+    "tasks": tasks,
+    "range": world.effective_colonial_range(tag),
+    "active_colonies": active,
+    "maintenance": money(world.colony_maintenance(tag)),
+    "targets": targets,
+    "native_groups": rules.native_groups.len(),
+    "colonial_regions": rules.regions.values().collect::<std::collections::BTreeSet<_>>().len()
+    })
+}
 pub fn province_report(
     world: &World,
     id: u32,
@@ -148,7 +185,15 @@ pub fn province_report(
         "kind": province_kind(province),
         "owner": province.owner,
         "controller": province.controller,
-        "institution_progress":world.institutions().province_progress.get(&id), "development": {
+        "is_city": world.is_city(id),
+        "trade_good": province.trade_good,
+        "culture": province.culture,
+        "religion": province.religion,
+        "colony": world.colonies().active_colonies.get(&id),
+        "native_population": world.native_population(id),
+        "colonial_region": world.colony_rules().regions.get(&id),
+        "institution_progress": world.institutions().province_progress.get(&id),
+        "development": {
             "tax": province.development.tax,
             "production": province.development.production,
             "manpower": province.development.manpower,
@@ -318,13 +363,14 @@ pub(super) fn peace_value(sheet: &PeaceSheet) -> Value {
 
 fn budget_value(budget: MonthlyBudget) -> Value {
     json!({
-        "tax": money(budget.tax),
-        "production": money(budget.production),
-        "fort_maintenance": money(budget.fort_maintenance),
-        "loan_interest": money(budget.loan_interest),
-        "army_maintenance": money(budget.army_maintenance),
-        "balance": money(budget.balance()),
-    })
+           "tax": money(budget.tax),
+           "production": money(budget.production),
+           "colony_maintenance":money(budget.colony_maintenance),
+    "fort_maintenance": money(budget.fort_maintenance),
+           "loan_interest": money(budget.loan_interest),
+           "army_maintenance": money(budget.army_maintenance),
+           "balance": money(budget.balance()),
+       })
 }
 
 fn province_kind(province: &Province) -> &'static str {

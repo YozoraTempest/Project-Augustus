@@ -430,6 +430,7 @@ impl World {
         }
         restored.mission_catalog = self.mission_catalog.clone();
         restored.missions = missions;
+        restored.colony_rules = self.colony_rules.clone();
         restored.institution_rules = self.institution_rules.clone();
         restored.restore_institutions(institutions, date)?;
         for (id, men) in garrisons {
