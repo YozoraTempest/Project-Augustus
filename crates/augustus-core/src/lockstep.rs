@@ -596,7 +596,7 @@ impl Checkpoint {
             return Err(FrameError::Checkpoint);
         }
         self.frame.validate_roster(&world)?;
-        world.enable_lockstep_exploration();
+        world.restore_lockstep_exploration();
         simulation.set_paused(self.paused);
         Ok((
             world,

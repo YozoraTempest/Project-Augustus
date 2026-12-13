@@ -117,25 +117,6 @@ fn check_assignments(seats: &SeatRoster, controls: &[Control]) -> Result<()> {
     Ok(())
 }
 
-// Restoring a v7 checkpoint seeds visibility from the current territory and
-// armies. Apply that same transition on every participant at a checkpoint
-// boundary, before taking the proof. Keep the running clock and session.
-fn checkpoint_world(
-    world: &mut World,
-    simulation: &Simulation,
-    number: u64,
-    verification: Verification,
-) -> Result<()> {
-    if number.is_multiple_of(30) || verification.checkpoint(number) {
-        let mut normalized = augustus_core::SavedGame::capture_observing(world, simulation)
-            .restore_with_observer(world)?
-            .world;
-        normalized.enable_lockstep_exploration();
-        *world = normalized;
-    }
-    Ok(())
-}
-
 pub struct Game {
     pub world: World,
     pub simulation: Simulation,
@@ -208,12 +189,6 @@ impl Game {
             controls,
             advance,
             &mut events,
-        )?;
-        checkpoint_world(
-            &mut self.world,
-            &self.simulation,
-            frame.number,
-            verification,
         )?;
         let state = verification
             .required(
@@ -288,7 +263,6 @@ impl LocalReplica {
                 expected: self.replica.last_frame().saturating_add(1),
                 actual: number,
             })?;
-        checkpoint_world(&mut self.world, &self.simulation, number, self.verification)?;
         let state = (proof.state.is_some()
             || self.verification.required(
                 number,
@@ -327,6 +301,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub(crate) const MAX_INCOMING: usize = 128;
 const BUDGET: usize = 16 << 20;
 const SMALL: usize = 64 << 10;
 const HEARTBEAT: Duration = Duration::from_secs(2);
@@ -587,7 +562,7 @@ impl Link {
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
-        let (incoming, rx) = mpsc::sync_channel(128);
+        let (incoming, rx) = mpsc::sync_channel(MAX_INCOMING);
         let (tx, outgoing) = mpsc::sync_channel(64);
         let pulse = Arc::new(Mutex::new(Pulse::default()));
         let failed = Arc::new(AtomicBool::new(false));

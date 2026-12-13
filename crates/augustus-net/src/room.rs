@@ -595,7 +595,7 @@ impl Room {
                 if self.mode == Mode::Realtime
                     && self.lobby.state.members[&id].status == Status::Connected =>
             {
-                self.authority.as_mut().unwrap().batch(id, vec![input])?
+                self.authority.as_mut().unwrap().propose(id, vec![input])?
             }
             _ => return Err("forbidden".into()),
         }
@@ -741,7 +741,7 @@ impl Room {
                 .ok_or("not_started")?
                 .control(HOST, control)?;
         }
-        self.authority.as_mut().unwrap().local(commands)?;
+        self.authority.as_mut().unwrap().plan_local(commands)?;
         self.commit(advance, done, false)
     }
     /// Commit at most one frame. final_day marks the next advancing frame,

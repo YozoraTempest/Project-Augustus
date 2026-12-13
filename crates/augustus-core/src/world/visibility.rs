@@ -321,11 +321,10 @@ impl World {
         if self.visibility.beneficiaries.is_some() {
             return;
         }
-        let mut beneficiaries = BTreeMap::new();
+        self.rebuild_lockstep_beneficiaries();
         let fog = &mut self.visibility;
         for country in self.countries.values() {
             let tag = country.tag();
-            beneficiaries.insert(tag.to_owned(), BTreeSet::from([tag.to_owned()]));
             let group = country
                 .military
                 .as_ref()
@@ -335,6 +334,44 @@ impl World {
                 .entry(tag.to_owned())
                 .or_default()
                 .extend(discovered);
+        }
+        for &id in &self.active_provinces {
+            let province = &self.provinces[&id];
+            if let Some(owner) = province.owner.as_deref() {
+                fog.remember_lockstep_source(owner, id);
+            }
+            if let Some(controller) = province
+                .controller
+                .as_deref()
+                .filter(|_| province.controller != province.owner)
+            {
+                fog.remember_lockstep_source(controller, id);
+            }
+        }
+        for army in self.military.armies.values() {
+            fog.remember_lockstep_source(&army.country, army.province);
+        }
+        fog.discoveries_changed = true;
+        self.refresh_player_visibility();
+    }
+
+    /// Checkpoints already contain exploration history. Replaying sight sources
+    /// here could reveal additional shores using discoveries made since opening.
+    pub(crate) fn restore_lockstep_exploration(&mut self) {
+        self.rebuild_lockstep_beneficiaries();
+        for tag in self.countries.keys() {
+            self.visibility.memory.entry(tag.clone()).or_default();
+        }
+        self.visibility.discoveries_changed = true;
+        self.refresh_player_visibility();
+    }
+
+    fn rebuild_lockstep_beneficiaries(&mut self) {
+        let mut beneficiaries = BTreeMap::new();
+        let fog = &mut self.visibility;
+        for country in self.countries.values() {
+            let tag = country.tag();
+            beneficiaries.insert(tag.to_owned(), BTreeSet::from([tag.to_owned()]));
         }
         let pairs = self
             .diplomacy
@@ -354,24 +391,6 @@ impl World {
             }
         }
         fog.beneficiaries = Some(beneficiaries.into());
-        for &id in &self.active_provinces {
-            let province = &self.provinces[&id];
-            if let Some(owner) = province.owner.as_deref() {
-                fog.remember_lockstep_source(owner, id);
-            }
-            if let Some(controller) = province
-                .controller
-                .as_deref()
-                .filter(|_| province.controller != province.owner)
-            {
-                fog.remember_lockstep_source(controller, id);
-            }
-        }
-        for army in self.military.armies.values() {
-            fog.remember_lockstep_source(&army.country, army.province);
-        }
-        fog.discoveries_changed = true;
-        self.refresh_player_visibility();
     }
 
     /// 按国家只读投影视野。每个省编号索引对应 0 未知、1 已探索、2 正可见；无有效国家时返回空。

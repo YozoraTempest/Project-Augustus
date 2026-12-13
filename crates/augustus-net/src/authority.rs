@@ -5,11 +5,11 @@ use crate::{
     lobby::HOST,
     proof::Proof,
     recovery::Journal,
-    transport::{Game, Input, Rejection, Verification, inputs},
+    transport::{Game, Input, MAX_INCOMING, Rejection, Verification, inputs},
 };
 use augustus_core::{
     Command,
-    lockstep::{Control, PeerId, SealedFrame, SeatId},
+    lockstep::{Control, FrameError, PeerId, SealedFrame, SeatId},
 };
 use std::collections::{BTreeMap, VecDeque};
 pub struct Authority {
@@ -35,7 +35,55 @@ impl Authority {
             transfers: VecDeque::new(),
         })
     }
+
+    /// Number local commands after earlier proposals for this seat in the same tick.
     pub fn local(&mut self, commands: Vec<Command>) -> Result<()> {
+        let host = &self.game.host;
+        let seat = host.seat_for_peer(HOST).ok_or("unseated")?;
+        let queued = self
+            .batches
+            .get(&HOST)
+            .into_iter()
+            .flatten()
+            .filter(|input| matches!(input, Input::Proposal(p) if p.seat == seat))
+            .count();
+        let water = host
+            .sequence(seat)
+            .ok_or("unseated")?
+            .checked_add(u64::try_from(queued)?)
+            .ok_or(FrameError::CounterLimit)?;
+        let batch = inputs(
+            host.seats(),
+            host.generation(),
+            |s| {
+                if s == seat {
+                    Some(water)
+                } else {
+                    host.sequence(s)
+                }
+            },
+            commands,
+        )?;
+        self.propose(HOST, batch)
+    }
+
+    pub(crate) fn propose(&mut self, peer: PeerId, batch: Vec<Input>) -> Result<()> {
+        if self.game.host.seat_for_peer(peer).is_none() {
+            return Err("unseated".into());
+        }
+        if batch.is_empty() {
+            return Ok(());
+        }
+        // Bound accumulation across polls while sealing is blocked.
+        let queued = self.batches.get(&peer).map_or(0, Vec::len);
+        if batch.len() > MAX_INCOMING.saturating_sub(queued) {
+            return Err("proposal_queue_full".into());
+        }
+        self.batches.entry(peer).or_default().extend(batch);
+        Ok(())
+    }
+
+    pub(crate) fn plan_local(&mut self, commands: Vec<Command>) -> Result<()> {
         let host = &self.game.host;
         self.batch(
             HOST,
@@ -45,8 +93,7 @@ impl Authority {
                 |s| host.sequence(s),
                 commands,
             )?,
-        )?;
-        Ok(())
+        )
     }
     pub fn batch(&mut self, peer: PeerId, batch: Vec<Input>) -> Result<()> {
         if self.game.host.seat_for_peer(peer).is_none() || self.batches.contains_key(&peer) {
