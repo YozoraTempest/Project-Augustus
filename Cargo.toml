@@ -8,6 +8,7 @@ members = [
     "crates/augustus-eu4",
     "crates/augustus-godot",
     "apps/augustus-cli",
+    "apps/augustus-server",
     "examples/sample-module",
 ]
 default-members = ["apps/augustus-cli"]

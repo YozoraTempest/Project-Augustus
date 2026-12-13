@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+mod audit;
+mod capture;
+
+use crate::{
+    FAST_DAY,
+    content::{Content, Opening},
+    serve::queries,
+};
+use augustus_core::{
+    Command, GameDate, SavedGame, World,
+    sync::{SeatFrame, SeatSyncTarget},
+};
+use augustus_net::{
+    Result,
+    lobby::{Action, Capacity, Lobby, Role, Status},
+    v4::{
+        AuthorityRoom, ShadowClient, V4Link,
+        client::Poll,
+        room::RoomOptions,
+        wire::{CommandResult, Control, Hello},
+    },
+};
+use clap::{Args, ValueEnum};
+use serde_json::{Value, json};
+use std::{
+    net::{TcpListener, TcpStream},
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+enum Case {
+    All,
+    V1,
+    V2,
+    V3,
+    V5,
+}
+#[derive(Args)]
+pub struct Options {
+    #[command(flatten)]
+    content: Content,
+    #[arg(long, value_enum, default_value = "all")]
+    case: Case,
+}
+
+pub fn run(opts: Options) -> Result<()> {
+    let assets = opts.content.mount()?;
+    let opening = assets.initial(true)?;
+    let mut failed = false;
+    for (case, key) in [
+        (Case::V1, "v1"),
+        (Case::V2, "v2"),
+        (Case::V3, "v3"),
+        (Case::V5, "v5"),
+    ] {
+        if opts.case != Case::All && opts.case != case {
+            continue;
+        }
+        let result = match case {
+            Case::V1 => flow(&opening),
+            Case::V2 => audit::privacy(&opening),
+            Case::V3 => bandwidth(&opening),
+            Case::V5 => resume(&opening),
+            Case::All => unreachable!(),
+        };
+        let report = result.unwrap_or_else(|e| json!({"pass":false,"error":e.to_string()}));
+        failed |= report["pass"] != true;
+        println!(
+            "{}",
+            json!({"case":key,"date":opening.scenario.date,"result":report})
+        );
+    }
+    if failed {
+        return Err("probe failed".into());
+    }
+    Ok(())
+}
+
+fn sockets() -> Result<(TcpStream, TcpStream)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let client = TcpStream::connect(listener.local_addr()?)?;
+    Ok((client, listener.accept()?.0))
+}
+
+fn poll(client: &mut ShadowClient) -> Result<Poll> {
+    let out = client.poll()?;
+    if out.disconnected {
+        return Err("unexpected disconnect".into());
+    }
+    if let Some(r) = out.rejected.first() {
+        return Err(r.code.clone().into());
+    }
+    Ok(out)
+}
+
+fn wait(
+    room: &mut AuthorityRoom,
+    c: &mut ShadowClient,
+    done: impl Fn(&ShadowClient, &Poll) -> bool,
+) -> Result<Poll> {
+    let start = Instant::now();
+    loop {
+        room.poll()?;
+        let out = poll(c)?;
+        if done(c, &out) {
+            return Ok(out);
+        }
+        if start.elapsed() > Duration::from_secs(6) {
+            return Err(
+                format!("timeout at tick {} (client {})", room.tick(), c.server_tick).into(),
+            );
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn join(
+    room: &mut AuthorityRoom,
+    world: &World,
+    tag: &str,
+    record: bool,
+) -> Result<(ShadowClient, capture::Trace)> {
+    let (socket, server) = sockets()?;
+    room.attach(V4Link::new(server, true)?);
+    let (socket, trace) = capture::tap(socket, record)?;
+    let mut client = ShadowClient::new(world.clone(), V4Link::new(socket, false)?)?;
+    client.hello(Hello {
+        versions: Default::default(),
+        nickname: tag.to_owned(),
+        role: Role::Human,
+        password: None,
+        admin_password: None,
+        content: room.lobby.state.scenario.content.clone(),
+    })?;
+    wait(room, &mut client, |c, _| c.state.is_some())?;
+    for action in [
+        Action::Loaded {
+            scenario_rev: room.lobby.state.scenario.scenario_rev,
+            content: room.lobby.state.scenario.content.clone(),
+        },
+        Action::SelectCountry(tag.into()),
+        Action::Ready(true),
+    ] {
+        client.action(action)?;
+        wait(room, &mut client, |_, p| p.room_changed)?;
+    }
+    Ok((client, trace))
+}
+
+struct Session {
+    room: AuthorityRoom,
+    fast: ShadowClient,
+    other: Option<ShadowClient>,
+    trace: capture::Trace,
+    next: Instant,
+}
+impl Session {
+    fn new(opening: &Opening, second: Option<&str>, record: bool, limited: bool) -> Result<Self> {
+        let mut lobby = Lobby::new_dedicated(
+            opening.scenario.clone(),
+            Capacity::default(),
+            "probe".into(),
+        );
+        lobby.limited_ledger = limited;
+        let save = opening
+            .save
+            .as_ref()
+            .map(|s| serde_json::from_slice(&serde_json::to_vec(s)?))
+            .transpose()?;
+        let mut room = AuthorityRoom::new(
+            lobby,
+            &opening.world,
+            save,
+            RoomOptions {
+                on_query: Some(queries()),
+                ..Default::default()
+            },
+        )?;
+        let (mut fast, trace) = join(&mut room, &opening.world, "FRA", record)?;
+        let mut other = second
+            .map(|tag| join(&mut room, &opening.world, tag, false).map(|(c, _)| c))
+            .transpose()?;
+        room.start()?;
+        wait(&mut room, &mut fast, |c, _| c.shadow().is_some())?;
+        fast.send_control(Control::Speed(5))?;
+        fast.send_control(Control::Pause(false))?;
+        wait(&mut room, &mut fast, |c, _| {
+            !c.clock.paused && c.clock.speed == 5
+        })?;
+        if let Some(c) = &mut other {
+            wait(&mut room, c, |c, _| !c.clock.paused && c.clock.speed == 5)?;
+        }
+        let mut s = Self {
+            room,
+            fast,
+            other,
+            trace,
+            next: Instant::now(),
+        };
+        s.sync()?;
+        Ok(s)
+    }
+    fn date(&self) -> GameDate {
+        self.room.simulation().clock().date()
+    }
+    fn sync(&mut self) -> Result<()> {
+        let tick = self.room.tick();
+        for c in std::iter::once(&mut self.fast).chain(&mut self.other) {
+            wait(&mut self.room, c, |c, _| c.server_tick == tick)?;
+        }
+        Ok(())
+    }
+    // The authority never waits for a client tick or acknowledgement.
+    fn day(&mut self) -> Result<()> {
+        self.next += FAST_DAY;
+        loop {
+            self.room.poll()?;
+            poll(&mut self.fast)?;
+            if let Some(c) = &mut self.other {
+                poll(c)?;
+            }
+            let left = self.next.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            thread::sleep(left.min(Duration::from_millis(2)));
+        }
+        if !self.room.advance(FAST_DAY)? {
+            return Err("calendar stalled".into());
+        }
+        Ok(())
+    }
+}
+
+fn verify(room: &AuthorityRoom, c: &ShadowClient, world: &World, tag: &str) -> Result<()> {
+    let date = room.simulation().clock().date();
+    let shadow = c.shadow().ok_or("no shadow")?;
+    let states = room.world().visibility_for(Some(tag));
+    if c.server_tick != room.tick() || c.date != Some(date) || shadow.player_visibility() != states
+    {
+        return Err(format!("{tag} date, tick or sight mismatch").into());
+    }
+    let humans: Vec<_> = room
+        .lobby
+        .state
+        .members
+        .values()
+        .filter_map(|m| m.country.as_deref())
+        .collect();
+    let (base, _) = room.world().extract_seat_baseline(
+        SeatSyncTarget::Country(tag.into()),
+        &states,
+        SeatFrame {
+            date,
+            humans: &humans,
+            events: &[],
+        },
+    );
+    let mut expected = world.clone();
+    expected
+        .apply_authoritative_baseline(world, &base)
+        .map_err(|_| "invalid reference projection")?;
+    let snapshot = |w| serde_json::to_value(SavedGame::capture_observing(w, room.simulation()));
+    let a = snapshot(&expected)?;
+    let b = snapshot(shadow)?;
+    for (key, v) in a.as_object().ok_or("invalid snapshot")? {
+        if b[key] != *v {
+            return Err(format!("{tag} shadow mismatch: {key}").into());
+        }
+    }
+    Ok(())
+}
+
+fn timed(o: &Opening, slow: bool) -> Result<(f64, f64, usize)> {
+    let mut s = Session::new(o, slow.then_some("ENG"), false, false)?;
+    let end = s.date().checked_add_days(180).ok_or("invalid end date")?;
+    let worker = s.other.take().map(|mut c| {
+        thread::spawn(move || {
+            let mut packets = 0;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while c.date != Some(end) {
+                thread::sleep(Duration::from_millis(250));
+                let p = poll(&mut c).map_err(|e| e.to_string())?;
+                if p.baselines != 0 || Instant::now() > deadline {
+                    return Err("slow client resync or timeout".to_string());
+                }
+                packets += p.deltas;
+            }
+            Ok((c, packets))
+        })
+    });
+    let start = Instant::now();
+    s.next = start;
+    for _ in 0..180 {
+        s.day()?;
+    }
+    let host = start.elapsed().as_secs_f64();
+    s.sync()?;
+    let fast = start.elapsed().as_secs_f64();
+    let mut packets = 0;
+    if let Some(w) = worker {
+        while !w.is_finished() {
+            s.room.poll()?;
+            thread::sleep(Duration::from_millis(1));
+        }
+        let (client, count) = w.join().map_err(|_| "slow client panic")??;
+        packets = count;
+        verify(&s.room, &client, &o.world, "ENG")?;
+    }
+    verify(&s.room, &s.fast, &o.world, "FRA")?;
+    Ok((host, fast, packets))
+}
+
+fn flow(o: &Opening) -> Result<Value> {
+    let (h0, f0, _) = timed(o, false)?;
+    let (h, f, n) = timed(o, true)?;
+    let diff = |a: f64, b: f64| 100.0 * (a / b - 1.0).abs();
+    let (dh, df) = (diff(h, h0), diff(f, f0));
+    Ok(json!({
+        "pass":dh<3.0 && df<3.0 && (1..135).contains(&n),
+        "days":180, "host_s":[h0,h], "fast_s":[f0,f],
+        "host_diff_pct":dh, "fast_diff_pct":df,
+        "slow_packets":n, "disconnects":0, "visible_match":true
+    }))
+}
+
+fn resume(o: &Opening) -> Result<Value> {
+    let mut s = Session::new(o, Some("ENG"), false, false)?;
+    for _ in 0..25 {
+        s.day()?;
+    }
+    s.sync()?;
+    let c = s.other.take().ok_or("missing ENG")?;
+    let (peer, token, seq) = (
+        c.peer.ok_or("missing peer")?,
+        c.token.ok_or("missing token")?,
+        c.last_event_seq,
+    );
+    drop(c);
+    for _ in 0..40 {
+        s.day()?;
+    }
+    if s.room.lobby.state.members[&peer].status != Status::Lost {
+        return Err("disconnect not detected".into());
+    }
+    let start = Instant::now();
+    let (socket, server) = sockets()?;
+    s.room.attach(V4Link::new(server, true)?);
+    // Rebuilding the client's dictionary and preparing Resume must not block the host.
+    let world = o.world.clone();
+    let reconnect = thread::spawn(move || {
+        let mut c = ShadowClient::new(world, V4Link::new(socket, false)?)?;
+        c.resume(token, seq)?;
+        std::io::Result::Ok(c)
+    });
+    let offline_end = s.date();
+    while !reconnect.is_finished() {
+        s.room.poll()?;
+        poll(&mut s.fast)?;
+        if s.next.elapsed() >= FAST_DAY {
+            s.day()?;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let mut c = reconnect.join().map_err(|_| "resume thread failed")??;
+    let mut bases = 0;
+    while start.elapsed() < Duration::from_secs(2) {
+        s.room.poll()?;
+        poll(&mut s.fast)?;
+        bases += poll(&mut c)?.baselines;
+        if bases > 0 && c.server_tick == s.room.tick() && c.state.is_some() {
+            break;
+        }
+        if s.next.elapsed() >= FAST_DAY {
+            s.day()?;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let elapsed = start.elapsed();
+    let advanced = offline_end.days_until(s.date());
+    verify(&s.room, &c, &o.world, "ENG")?;
+    let command = c.send_command(Command::MoveArmy {
+        country: "ENG".into(),
+        army_id: u32::MAX,
+        destination: 236,
+    })?;
+    let out = wait(&mut s.room, &mut c, |_, p| !p.receipts.is_empty())?;
+    let receipt = &out.receipts[0];
+    let CommandResult::Rejected { code, detail } = &receipt.result else {
+        return Err("illegal command applied".into());
+    };
+    let pass = elapsed <= Duration::from_secs(2)
+        && bases == 1
+        && c.peer == Some(peer)
+        && receipt.sequence == command
+        && !code.is_empty()
+        && !detail.is_empty();
+    Ok(json!({
+        "pass":pass, "offline_days":40, "days_during_resume":advanced,
+        "recovery_ms":elapsed.as_secs_f64()*1000.0, "baselines":bases,
+        "last_event_seq":seq, "rejected":code, "detail":detail, "visible_match":true
+    }))
+}
+
+fn bandwidth(o: &Opening) -> Result<Value> {
+    let mut s = Session::new(o, None, true, false)?;
+    // Keep the FRA stream connected while handing its simulation to the AI.
+    let id = s.fast.peer.ok_or("missing FRA")?;
+    s.fast.send_control(Control::TakeOver(id))?;
+    wait(&mut s.room, &mut s.fast, |c, _| {
+        c.state
+            .as_ref()
+            .is_some_and(|state| state.lobby.members[&id].status == Status::Ai)
+    })?;
+    let first = s.date();
+    let mut hot = 0;
+    for day in 1..=365 {
+        s.day()?;
+        s.sync()?;
+        if day == 182 {
+            s.fast.send_control(Control::Resync)?;
+            wait(&mut s.room, &mut s.fast, |_, p| p.baselines == 1)?;
+        }
+    }
+    let mut ordinary = vec![];
+    let mut month = vec![];
+    let mut baselines = 0;
+    let total = s.trace.wire_bytes();
+    for packet in s.trace.packets(&o.world)? {
+        if packet.base.is_some() {
+            baselines += 1;
+            hot = packet.bytes;
+            continue;
+        }
+        if packet.delta.date == first {
+            continue;
+        }
+        if packet.delta.date.day() == 1 {
+            month.push(packet.bytes);
+        } else {
+            ordinary.push(packet.bytes);
+        }
+    }
+    let avg = ordinary.iter().sum::<usize>() as f64 / ordinary.len() as f64;
+    let max = month.iter().copied().max().ok_or("no monthly packets")?;
+    let mbps = total as f64 * 8.0 * 8.0 * 15.0 / 365.0 / 1e6;
+    let pass = baselines == 2
+        && ordinary.len() + month.len() == 365
+        && avg <= 2500.0
+        && max <= 15000
+        && hot <= 250000
+        && mbps < 1.5;
+    Ok(json!({
+        "pass":pass, "days":365, "ordinary_days":ordinary.len(),
+        "ordinary_mean_bytes":avg, "month_bytes":month, "month_max_bytes":max,
+        "hot_bytes":hot, "wire_bytes":total, "eight_clients_mbps":mbps
+    }))
+}
