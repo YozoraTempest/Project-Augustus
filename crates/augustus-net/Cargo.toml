@@ -2,7 +2,7 @@
 
 [package]
 name = "augustus-net"
-description = "Shared lockstep transport and authoritative frame verification"
+description = "Server-authoritative incremental sync transport and room engine for Project Augustus"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
