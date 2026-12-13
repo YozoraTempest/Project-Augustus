@@ -47,6 +47,8 @@ mod land_combat;
 #[path = "missions.rs"]
 mod missions;
 mod network;
+mod query_cache;
+use augustus_core::query::{OwnedPeaceTerms, QueryError, QueryRequest, QueryResponse};
 mod read_models;
 mod runtime;
 mod script_views;
@@ -135,8 +137,14 @@ struct SessionSharedState {
 impl Drop for AugustusSession {
     fn drop(&mut self) {
         // These jobs execute code from the extension and must finish before it unloads.
-        self.room.take();
-        self.runtime.take();
+        if let Some(mut lobby) = self.room.as_mut().and_then(|room| room.lobby.take()) {
+            lobby.shutdown_room_and_join();
+        }
+        if self.room.is_some()
+            && let Some(mut runtime) = self.runtime.take()
+        {
+            runtime.shutdown_room_and_join();
+        }
         join_job(&mut self.opening);
         join_job(&mut self.scenario);
         join_job(&mut self.lettering);
@@ -215,10 +223,14 @@ impl AugustusSession {
         self.room.is_some()
     }
     #[func]
+    fn can_save_game(&self) -> bool {
+        self.room.as_ref().is_none_or(|r| r.host)
+    }
+    #[func]
     fn can_manage_time(&self) -> bool {
         self.room
             .as_ref()
-            .is_none_or(|r| r.host && self.player_country.is_some())
+            .is_none_or(|r| r.operator && self.player_country.is_some())
     }
     #[func]
     fn has_started_game(&self) -> bool {
@@ -981,7 +993,9 @@ impl AugustusSession {
 
     #[func]
     fn get_pending_events(&self) -> Array<VarDictionary> {
-        self.scripts().map(|s| s.events()).unwrap_or_default()
+        self.scripts()
+            .map(|s| s.events(self.room.as_ref().map(|r| &r.seat.masks)))
+            .unwrap_or_default()
     }
 
     #[func]
@@ -1043,12 +1057,38 @@ impl AugustusSession {
                 None
             });
         }
+        if tooltip_id == "diplomacy.acceptance"
+            && self.room.is_some()
+            && let Some(target) = country
+            && self
+                .query(QueryRequest::DiplomacyTarget {
+                    target: target.to_owned(),
+                })
+                .is_none()
+        {
+            return vdict! {"loading"=>true,"text"=>"…","read_scope"=>&Variant::nil()};
+        }
         tooltip::document(opening.and_then(|world| {
             let budget = if matches!(
                 tooltip_id.as_str(),
                 "finance.balance" | "finance.income" | "finance.expenses"
             ) {
                 self.budget(world, country?, date)
+            } else {
+                None
+            };
+            let quote = if tooltip_id == "diplomacy.acceptance" {
+                Some(
+                    self.action_quote(
+                        world,
+                        observer
+                            .as_deref()
+                            .or(self.player_country.as_deref())
+                            .or(country)?,
+                        country?,
+                        augustus_core::DiplomaticAction::OfferAlliance,
+                    )?,
+                )
             } else {
                 None
             };
@@ -1060,13 +1100,16 @@ impl AugustusSession {
                 observer.as_deref().or(self.player_country.as_deref()),
                 date,
                 budget.as_deref(),
+                quote,
             )
         }))
     }
 
     #[func]
     fn get_world_revision(&self) -> i64 {
-        self.world_revision() as i64
+        self.room
+            .as_ref()
+            .map_or_else(|| self.world_revision(), |r| r.seat.tick) as i64
     }
 
     #[func]
@@ -1213,7 +1256,9 @@ impl AugustusSession {
         {
             let paused = !sim.clock().is_paused();
             if self.room.is_none()
-                || self.player_country.is_some() && (paused || self.can_manage_time())
+                || self.room.as_ref().is_some_and(|r| !r.observer)
+                    && self.player_country.is_some()
+                    && (paused || self.can_manage_time())
             {
                 runtime.notify(move |s| s.set_paused(paused))
             }
@@ -1366,7 +1411,7 @@ impl AugustusSession {
             } else {
                 Err(failure.take().unwrap_or_else(|| {
                     (
-                        "movement.no_army",
+                        "movement.no_army".into(),
                         BridgeCommandError::InvalidArgument("army_id").message(Some(&state.world)),
                     )
                 }))
@@ -1467,7 +1512,7 @@ impl AugustusSession {
                             payload.set("moved_armies", &PackedInt64Array::from(moved_armies));
                         }
                         if let Some((code, message)) = failure {
-                            payload.set("partial_failure_code", code);
+                            payload.set("partial_failure_code", code.as_str());
                             payload.set("partial_failure_message", message.as_str());
                         }
                         reply.set("outcome", &payload);
@@ -1490,7 +1535,9 @@ impl AugustusSession {
     fn set_game_paused(&mut self, paused: bool) {
         if let Some(runtime) = &self.runtime {
             if self.room.is_none()
-                || self.player_country.is_some() && (paused || self.can_manage_time())
+                || self.room.as_ref().is_some_and(|r| !r.observer)
+                    && self.player_country.is_some()
+                    && (paused || self.can_manage_time())
             {
                 runtime.notify(move |state| state.set_paused(paused))
             }
@@ -1636,6 +1683,38 @@ impl AugustusSession {
         let (Some(world), Some(tag)) = (&self.world, self.player_country.as_deref()) else {
             return rows;
         };
+        if self.room.is_some() {
+            use augustus_core::MerchantAssignment::*;
+            if let Some(QueryResponse::TradeOverview(nodes)) =
+                self.query(QueryRequest::TradeOverview).as_deref()
+            {
+                for n in nodes {
+                    let mut actions = VarArray::new();
+                    for a in &n.assignments {
+                        match a {
+                            Collect => actions.push("collect"),
+                            Steer { target } => {
+                                actions.push(&GString::from(&format!("steer:{target}")))
+                            }
+                        }
+                    }
+                    if n.can_recall {
+                        actions.push("recall");
+                    }
+                    let mission = if n.home {
+                        "Home".into()
+                    } else {
+                        match &n.mission {
+                            Some(Collect) => "Collect".into(),
+                            Some(Steer { target }) => format!("→ {target}"),
+                            None => String::new(),
+                        }
+                    };
+                    rows.push(&vdict!{"id"=>n.summary.id.as_str(),"mission"=>mission.as_str(),"value"=>n.summary.value.to_string().as_str(),"collection"=>n.collection.to_string().as_str(),"actions"=>&actions}.to_variant());
+                }
+            }
+            return rows;
+        }
         let world = world.state();
         let Some(country) = world.country(tag) else {
             return rows;
@@ -1722,6 +1801,9 @@ impl AugustusSession {
     #[func]
     fn get_trade_panel(&self) -> VarDictionary {
         let mut panel = vdict! { "rows" => &self.get_trade_overview() };
+        if self.room.is_some() {
+            panel.set("loading", self.query(QueryRequest::TradeOverview).is_none());
+        }
         let (Some(world), Some(tag)) = (&self.world, self.player_country.as_deref()) else {
             return panel;
         };
@@ -2027,7 +2109,38 @@ impl AugustusSession {
             })
             }),
         );
-        if include_actions {
+        if include_actions && self.room.is_some() && player.is_some() {
+            let data = self.query(QueryRequest::DiplomacyTarget {
+                target: tag.clone(),
+            });
+            view.set("loading", data.is_none());
+            if let Some(QueryResponse::DiplomacyTarget(d)) = data.as_deref() {
+                for (allowed, error, kind) in COUNTRY_DIPLOMATIC_ACTIONS {
+                    if let Some(a) = d.actions.iter().find(|a| a.action == kind) {
+                        let command = allowed.trim_start_matches("can_");
+                        view.set(allowed, a.quote.allowed);
+                        view.set(format!("{command}_accepted").as_str(), a.quote.accepted);
+                        view.set(
+                            format!("{command}_needs_acceptance").as_str(),
+                            kind.needs_acceptance(),
+                        );
+                        if let Some(code) = a.quote.error_code.as_deref() {
+                            view.set(error, code);
+                        }
+                    }
+                }
+                view.set("has_coalition", d.has_coalition);
+                view.set("can_join_coalition", d.join_coalition_error.is_none());
+                if let Some(e) = d.join_coalition_error.as_deref() {
+                    view.set("join_coalition_code", e);
+                }
+                view.set("can_leave_coalition", d.can_leave_coalition);
+                read_models::claim_targets(&mut view, world, d, true);
+            }
+            if let Some(actor) = player.and_then(|t| state.country(t)) {
+                view.set("player_prestige", i64::from(actor.prestige()));
+            }
+        } else if include_actions {
             for (allowed, error, action) in COUNTRY_DIPLOMATIC_ACTIONS {
                 let quote =
                     player.map(|player| state.quote_diplomatic_action(player, &tag, action, date));
@@ -2048,7 +2161,10 @@ impl AugustusSession {
                 }
             }
         }
-        if include_actions && let Some(player) = player {
+        if include_actions
+            && self.room.is_none()
+            && let Some(player) = player
+        {
             let coalition = relations.coalition_members(&tag);
             view.set(
                 "has_coalition",
@@ -2134,13 +2250,27 @@ impl AugustusSession {
                 ),
                 "court" => panel.set(part, &self.get_country_court(target.clone())),
                 "player_target" if other != player => {
-                    let relation = read_models::player_target(
+                    let claims = expanded.as_slice().iter().any(|group| *group == "covert");
+                    let mut relation = read_models::player_target(
                         opening,
                         player,
                         &other,
                         date,
-                        expanded.as_slice().iter().any(|group| *group == "covert"),
+                        claims && self.room.is_none(),
                     );
+                    if self.room.is_some() {
+                        let reply = self.query(QueryRequest::DiplomacyTarget {
+                            target: other.clone(),
+                        });
+                        relation.set("loading", reply.is_none());
+                        if let Some(QueryResponse::DiplomacyTarget(d)) = reply.as_deref() {
+                            relation.set("coalition_member", d.can_leave_coalition);
+                            if claims {
+                                let available = relation.at("diplomats_available").to::<i64>() > 0;
+                                read_models::claim_targets(&mut relation, opening, d, available);
+                            }
+                        }
+                    }
                     panel.set(part, &relation);
                     panel.set("actor", &read_models::diplomatic_actor(opening, player));
                 }
@@ -2154,7 +2284,20 @@ impl AugustusSession {
                                 let member = diplomacy
                                     .coalition_members(&other)
                                     .is_some_and(|members| members.contains(player));
-                                if member {
+                                if self.room.is_some() {
+                                    let data = self.query(QueryRequest::DiplomacyTarget {
+                                        target: other.clone(),
+                                    });
+                                    if let Some(QueryResponse::DiplomacyTarget(d)) = data.as_deref()
+                                    {
+                                        if d.can_leave_coalition {
+                                            quotes
+                                                .set("leave_coalition", &vdict! {"allowed"=>true});
+                                        } else {
+                                            quotes.set("join_coalition",&vdict!{"allowed"=>d.join_coalition_error.is_none(),"error_code"=>d.join_coalition_error.as_deref().unwrap_or_default()});
+                                        }
+                                    }
+                                } else if member {
                                     quotes.set("leave_coalition", &vdict! { "allowed" => true });
                                 } else {
                                     let join = world.quote_join_coalition(player, &other, date);
@@ -2219,10 +2362,9 @@ impl AugustusSession {
             return view;
         };
         let target = target.to_string();
-        let quote =
-            world
-                .state()
-                .quote_diplomatic_action(player, &target, *kind, self.world_date(world));
+        let Some(quote) = self.action_quote(world, player, &target, *kind) else {
+            return vdict! {"loading"=>true,"allowed"=>false};
+        };
         view.set("allowed", quote.allowed);
         view.set("accepted", quote.accepted);
         view.set("needs_acceptance", kind.needs_acceptance());
@@ -2238,7 +2380,7 @@ impl AugustusSession {
             i64::from(negative + (quote.score - positive - negative).min(0)),
         );
         if let Some(code) = quote.error_code {
-            view.set("error_code", code);
+            view.set("error_code", code.as_str());
         }
         let mut reasons = Array::<VarDictionary>::new();
         if kind.needs_acceptance() {
@@ -3211,6 +3353,9 @@ impl AugustusSession {
             || world.start_date(),
             |simulation| simulation.clock().date(),
         );
+        if self.room.is_some() {
+            return self.get_peace_view(tag.as_str().into(), 0, false);
+        }
         match world.state().peace_treaty_sheet(offerer, &tag, date) {
             Ok(sheet) => crate::info::peace_sheet(&sheet, world, offerer, &tag),
             Err(error) => {
@@ -3244,6 +3389,17 @@ impl AugustusSession {
             || world.start_date(),
             |simulation| simulation.clock().date(),
         );
+        if self.room.is_some() {
+            return self.peace_query(
+                world,
+                player,
+                QueryRequest::PeaceSheet {
+                    war_id,
+                    target: tag,
+                    offer,
+                },
+            );
+        }
         let mut result = match world
             .state()
             .peace_negotiation_sheet(war_id, player, &tag, offer, date)
@@ -3295,6 +3451,23 @@ impl AugustusSession {
             |simulation| simulation.clock().date(),
         );
         let state = world.state();
+        if self.room.is_some() {
+            return self.peace_query(
+                world,
+                &proposer,
+                QueryRequest::PeaceQuote {
+                    war_id,
+                    target,
+                    terms: OwnedPeaceTerms {
+                        offer,
+                        provinces,
+                        ducats_loans,
+                        annul_alliances,
+                        return_cores,
+                    },
+                },
+            );
+        }
         match state.quote_peace_treaty_in_war(
             war_id,
             &proposer,
@@ -3351,6 +3524,21 @@ impl AugustusSession {
                 &BridgeCommandError::InvalidArgument("ducats_loans").peace_message(Some(world)),
             );
         };
+        if self.room.is_some() {
+            return self.peace_query(
+                world,
+                offerer,
+                QueryRequest::PeaceQuote {
+                    war_id: 0,
+                    target: tag,
+                    terms: OwnedPeaceTerms {
+                        provinces,
+                        ducats_loans,
+                        ..Default::default()
+                    },
+                },
+            );
+        }
         match world.state().quote_peace_order(
             offerer,
             &tag,
@@ -3419,6 +3607,23 @@ impl AugustusSession {
             || world.start_date(),
             |simulation| simulation.clock().date(),
         );
+        if self.room.is_some() {
+            return self.peace_query(
+                world,
+                &proposer,
+                QueryRequest::PeaceQuote {
+                    war_id: 0,
+                    target,
+                    terms: OwnedPeaceTerms {
+                        offer: false,
+                        provinces,
+                        ducats_loans,
+                        annul_alliances,
+                        return_cores,
+                    },
+                },
+            );
+        }
         match world.state().quote_peace_treaty(
             &proposer,
             &target,
@@ -3433,20 +3638,7 @@ impl AugustusSession {
         ) {
             Ok(quote) => {
                 let mut result = crate::info::peace_quote(&quote, world);
-                let ae: Array<VarDictionary> = quote
-                    .ae_impacts
-                    .iter()
-                    .map(|(tag, &amount)| {
-                        vdict! { "tag" => tag.as_str(), "amount_milli" => i64::from(amount) }
-                    })
-                    .collect();
-                let risk: PackedStringArray = quote
-                    .coalition_risk_countries
-                    .iter()
-                    .map(|tag| GString::from(tag.as_str()))
-                    .collect();
-                result.set("ae_impacts", &ae);
-                result.set("coalition_risk", &risk);
+                Self::peace_impacts(&mut result, &quote);
                 result
             }
             Err(error) => {
@@ -4272,7 +4464,20 @@ impl AugustusSession {
             .iter()
             .find(|(key, _, _)| key.strip_prefix("can_") == Some(subject.as_str()))
             .map(|entry| entry.2);
-        crate::macrobuilder::Query {
+        let data = if self.room.is_some() && tab == "diplomacy" {
+            action.and_then(|action| self.query(QueryRequest::MacroDiplomacy { action }))
+        } else {
+            None
+        };
+        let remote = if self.room.is_some() && tab == "diplomacy" {
+            match data.as_deref() {
+                Some(QueryResponse::MacroDiplomacy(xs)) => Some(xs.as_slice()),
+                _ => Some(&[][..]),
+            }
+        } else {
+            None
+        };
+        let mut result = crate::macrobuilder::Query {
             world,
             tag,
             date: self.world_date(world),
@@ -4280,7 +4485,11 @@ impl AugustusSession {
             subject: &subject,
             flags,
         }
-        .rows(&sort_by.to_string(), descending, action)
+        .rows(&sort_by.to_string(), descending, action, remote);
+        if remote.is_some() && data.is_none() {
+            result.set("loading", true);
+        }
+        result
     }
 
     #[func]
@@ -4295,7 +4504,31 @@ impl AugustusSession {
         offset: i64,
         limit: i64,
     ) -> VarDictionary {
-        let Some((world, Some(player))) = self.map_context() else {
+        let Some((world, player)) = self.map_context() else {
+            return VarDictionary::new();
+        };
+        if self.room.is_some() {
+            let Some(kind) = crate::ledger::page_kind(&page.to_string()) else {
+                return VarDictionary::new();
+            };
+            let response = self.query(QueryRequest::LedgerPage { page: kind });
+            let Some(QueryResponse::LedgerPage(data)) = response.as_deref() else {
+                return vdict! {"loading"=>response.is_none(),"rows"=>&VarArray::new(),"total"=>0};
+            };
+            let mut ledger = self.ledger.borrow_mut();
+            let cache = ledger.get_or_insert_with(Default::default);
+            return cache
+                .remote(world, data, self.world_revision(), &page.to_string())
+                .query(
+                    &sort_by.to_string(),
+                    descending,
+                    &filter_text.to_string(),
+                    filter_flags,
+                    offset,
+                    limit,
+                );
+        }
+        let Some(player) = player else {
             return VarDictionary::new();
         };
         let date = self.world_date(world);
@@ -4325,12 +4558,104 @@ impl AugustusSession {
 }
 
 impl AugustusSession {
+    fn peace_impacts(result: &mut VarDictionary, quote: &augustus_core::PeaceQuote) {
+        let ae: Array<VarDictionary> = quote
+            .ae_impacts
+            .iter()
+            .map(|(tag, &amount)| {
+                vdict! { "tag" => tag.as_str(), "amount_milli" => i64::from(amount) }
+            })
+            .collect();
+        let risk: PackedStringArray = quote
+            .coalition_risk_countries
+            .iter()
+            .map(|tag| GString::from(tag.as_str()))
+            .collect();
+        result.set("ae_impacts", &ae);
+        result.set("coalition_risk", &risk);
+    }
+    fn peace_query(&self, world: &OpeningWorld, player: &str, req: QueryRequest) -> VarDictionary {
+        let target = match &req {
+            QueryRequest::PeaceSheet { target, .. } | QueryRequest::PeaceQuote { target, .. } => {
+                target.clone()
+            }
+            _ => unreachable!(),
+        };
+        let legacy = matches!(&req, QueryRequest::PeaceQuote { war_id: 0, .. });
+        let data = self.query(req);
+        let mut result = match data.as_deref() {
+            None => vdict! {"loading"=>true,"ok"=>false,"can_send"=>false,"reason"=>"..."},
+            Some(QueryResponse::PeaceSheet(n)) => {
+                let mut d =
+                    crate::info::peace_negotiation_sheet(&n.view, world, player, &target, n.war_id);
+                d.set("max_ducats_loans", n.max_ducats_loans);
+                d.set("max_ducats", n.max_ducats.to_string().as_str());
+                d
+            }
+            Some(QueryResponse::PeaceQuote(t)) => {
+                let mut d = crate::info::peace_quote(&t.quote, world);
+                if legacy {
+                    Self::peace_impacts(&mut d, &t.quote);
+                }
+                d.set("can_send", t.can_send);
+                if let Some(e) = &t.send_error {
+                    d.set(
+                        "send_error",
+                        crate::error_text::player_treaty(world, &target, e).as_str(),
+                    );
+                }
+                d
+            }
+            Some(QueryResponse::Error(QueryError::Treaty(e))) => {
+                crate::info::peace_error(&crate::error_text::player_treaty(world, &target, e))
+            }
+            _ => crate::info::peace_error(&project("net.denied", &[])),
+        };
+        result.extend_dictionary(&self.get_ui_read_version(), true);
+        result
+    }
+    fn action_quote(
+        &self,
+        world: &OpeningWorld,
+        player: &str,
+        target: &str,
+        kind: augustus_core::DiplomaticAction,
+    ) -> Option<augustus_core::DiplomaticQuote<String>> {
+        if self.room.is_some() {
+            let data = self.query(QueryRequest::DiplomacyTarget {
+                target: target.into(),
+            })?;
+            let QueryResponse::DiplomacyTarget(d) = data.as_ref() else {
+                return None;
+            };
+            return d
+                .actions
+                .iter()
+                .find(|a| a.action == kind)
+                .map(|a| a.quote.clone());
+        }
+        let q = world
+            .state()
+            .quote_diplomatic_action(player, target, kind, self.world_date(world));
+        Some(augustus_core::DiplomaticQuote {
+            allowed: q.allowed,
+            accepted: q.accepted,
+            score: q.score,
+            reasons: q.reasons,
+            error_code: q.error_code.map(str::to_owned),
+        })
+    }
     fn budget(
         &self,
         world: &OpeningWorld,
         tag: &str,
         date: GameDate,
     ) -> Option<Arc<augustus_core::MonthlyBudget>> {
+        if let Some(room) = &self.room
+            && self.player_country.as_deref() == Some(tag)
+        {
+            return room.seat.budget.clone();
+        }
         let version = self
             .ui_read_version
             .observe(core_revision(Some(world)), Some(date));
@@ -4433,6 +4758,9 @@ impl AugustusSession {
         if let (Some(world), Some(next)) = (&mut self.world, update.world.take()) {
             *world.state_mut() = next;
         }
+        if update.reset {
+            self.country_events = EventSink::default();
+        }
         for (date, event) in update.take_events() {
             self.country_events.push(date, event);
         }
@@ -4446,7 +4774,6 @@ impl AugustusSession {
         };
         if update.reset {
             self.runtime_changes = None;
-            self.country_events = EventSink::default();
             self.reset_political_palette();
             self.map_colors_changed = true;
             self.runtime_control_changed = true;
@@ -4467,13 +4794,13 @@ impl AugustusSession {
         events: bool,
     ) -> runtime::CommandResult {
         if self.room.is_some() {
-            return Err(("net.denied", project("net.denied", &[])));
+            return Err(("net.denied".into(), project("net.denied", &[])));
         }
 
         self.call_runtime(false, move |state| state.execute(command, &country, events))
             .unwrap_or_else(|| {
                 Err((
-                    "session.not_started",
+                    "session.not_started".into(),
                     project("session.runtime_stopped", &[]),
                 ))
             })
@@ -5314,7 +5641,7 @@ fn runtime_command_response(result: runtime::CommandResult) -> VarDictionary {
             }
             command_response(true, "", "", payload)
         }
-        Err((code, message)) => command_response(false, code, &message, VarDictionary::new()),
+        Err((code, message)) => command_response(false, &code, &message, VarDictionary::new()),
     }
 }
 

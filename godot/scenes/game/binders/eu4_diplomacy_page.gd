@@ -743,6 +743,7 @@ func _action_reason(code: String) -> String:
 
 
 func _action_details(quote: Dictionary) -> String:
+	if quote.get("loading", false): return "…"
 	if quote.has("aggressive_expansion"):
 		return _format("AGGRESSIVE_EXPANSION_OPINION", {"FROM": _name(GameSession.get_player_country()),
 			"TO": _name(tag), "VAL|+": "%+d" % -int(quote.aggressive_expansion)})

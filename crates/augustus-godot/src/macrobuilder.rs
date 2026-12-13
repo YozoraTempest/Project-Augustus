@@ -220,6 +220,7 @@ impl Query<'_> {
         sort: &str,
         descending: bool,
         action: Option<DiplomaticAction>,
+        remote: Option<&[augustus_core::query::ActionQuote]>,
     ) -> VarDictionary {
         let state = self.world.state();
         let mut rows = Vec::new();
@@ -229,7 +230,15 @@ impl Query<'_> {
             "any_can_decrease" => false,
         };
         if self.tab == "diplomacy" {
-            if let Some(kind) = action {
+            if let Some(xs) = remote {
+                for a in xs {
+                    let q = &a.quote;
+                    rows.push(vdict!{
+ "id"=>a.target.as_str(),"name"=>self.world.display_name(&a.target).as_str(),
+ "allowed"=>q.allowed,"accepted"=>q.accepted,"score"=>q.score,"needs_acceptance"=>a.action.needs_acceptance(),"reason_key"=>q.error_code.as_deref().unwrap_or_default()
+ });
+                }
+            } else if let Some(kind) = action {
                 let sight = state.player_visibility();
                 for target in state.countries().keys() {
                     if target == self.tag

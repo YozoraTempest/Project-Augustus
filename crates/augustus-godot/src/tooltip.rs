@@ -3,9 +3,8 @@
 use std::{path::Path, sync::LazyLock};
 
 use augustus_core::{
-    AcceptanceFactor, AcceptanceReason, DiplomatTask, DiplomaticAction, GameDate,
-    ModifierBreakdown, ModifierKey, ModifierSource, ModifierValue, Money, MonthlyBudget,
-    OpinionModifierKind, SubjectKind, World,
+    AcceptanceFactor, AcceptanceReason, DiplomatTask, GameDate, ModifierBreakdown, ModifierKey,
+    ModifierSource, ModifierValue, Money, MonthlyBudget, OpinionModifierKind, SubjectKind, World,
 };
 use augustus_eu4::{
     interface::{LocalisationCatalog, parse_localisation_bytes},
@@ -307,6 +306,7 @@ pub(crate) fn country_modifiers(opening: &OpeningWorld, tag: &str, keys: &[Modif
 ",
     )
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn get_tooltip(
     id: &str,
     opening: &OpeningWorld,
@@ -315,6 +315,7 @@ pub(crate) fn get_tooltip(
     observer: Option<&str>,
     date: GameDate,
     budget: Option<&MonthlyBudget>,
+    acceptance: Option<augustus_core::DiplomaticQuote<String>>,
 ) -> Option<Tooltip> {
     let loc = |key: &str| opening.loaded_text(key);
     let text = Text::new(&loc);
@@ -322,7 +323,14 @@ pub(crate) fn get_tooltip(
     if id.starts_with("finance.") {
         finance_tooltip(text, id, world, country?, date, budget)
     } else if id.starts_with("diplomacy.") {
-        diplomacy_tooltip(opening, id, country?, observer.or(country)?, date)
+        diplomacy_tooltip(
+            opening,
+            id,
+            country?,
+            observer.or(country)?,
+            date,
+            acceptance,
+        )
     } else if id.starts_with("country.") {
         country_tooltip(text, id, world, country?)
     } else if id.starts_with("province.") {
@@ -338,6 +346,7 @@ fn diplomacy_tooltip(
     target: &str,
     observer: &str,
     date: GameDate,
+    acceptance: Option<augustus_core::DiplomaticQuote<String>>,
 ) -> Option<Tooltip> {
     let loc = |key: &str| english(opening, key);
     let mut text = Text::new(&loc);
@@ -399,12 +408,7 @@ fn diplomacy_tooltip(
         }
         "diplomacy.acceptance" => {
             world.country(observer)?;
-            let quote = world.quote_diplomatic_action(
-                observer,
-                target,
-                DiplomaticAction::OfferAlliance,
-                date,
-            );
+            let quote = acceptance?;
             text.add("ALLIANCETITLE", &[]);
             if quote.allowed {
                 text.add(

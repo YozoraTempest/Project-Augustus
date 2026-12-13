@@ -66,7 +66,7 @@ func _abort_room() -> void:
 	_lock_lobby(false)
 	_online.refresh()
 
-func _preload_room(hosting: bool) -> void:
+func _preload_room() -> void:
 	if _loading:
 		return
 	_loading = true
@@ -80,7 +80,7 @@ func _preload_room(hosting: bool) -> void:
 		_show_save_error(_localise("LOAD_GAME_FAILED"))
 		return
 	_prepared = scene
-	GameSession.session.lobby_action("launch" if hosting else "loaded", "", "")
+	GameSession.session.lobby_action("launch", "", "")
 
 
 ## 主菜单把已初始化的地图移入尚未挂载的选国场景。

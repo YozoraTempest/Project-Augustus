@@ -55,7 +55,11 @@ impl LedgerRow {
             d.set(key, value.as_str());
         }
         for &(key, value) in &self.numbers {
-            d.set(key, value);
+            if value.is_nan() {
+                d.set(key, &Variant::nil());
+            } else {
+                d.set(key, value);
+            }
         }
         d
     }
@@ -197,6 +201,21 @@ fn forces<'a>(s: &'a World, page: &str) -> HashMap<&'a str, Forces> {
 }
 
 impl LedgerCache {
+    pub(crate) fn remote(
+        &mut self,
+        world: &OpeningWorld,
+        data: &LedgerPage,
+        revision: u64,
+        key: &str,
+    ) -> &Page {
+        self.pages
+            .entry(key.to_owned())
+            .or_insert_with(|| remote(world, data, revision))
+    }
+    pub(crate) fn invalidate_remote(&mut self) {
+        self.pages.clear();
+    }
+
     pub(crate) fn snapshot(
         &mut self,
         world: &OpeningWorld,
@@ -634,4 +653,262 @@ fn trade(
         rows.push(r);
     }
     rows
+}
+
+use augustus_core::query::{CountryRow, LedgerFlags, LedgerPage, LedgerPageKind, RelationStatus};
+pub(crate) fn page_kind(key: &str) -> Option<LedgerPageKind> {
+    use LedgerPageKind::*;
+    Some(match key {
+        "country" => Country,
+        "army" => Army,
+        "navy" => Navy,
+        "economy" => Economy,
+        "wars" => Wars,
+        "trade" => Trade,
+        "relations" => Relations,
+        _ => return None,
+    })
+}
+fn remote(world: &OpeningWorld, page: &LedgerPage, revision: u64) -> Page {
+    fn flags(f: LedgerFlags) -> i64 {
+        i64::from(f.known) + 2 * i64::from(f.neighbor) + 4 * i64::from(f.at_war)
+    }
+    fn row<T>(world: &OpeningWorld, x: &CountryRow<T>) -> LedgerRow {
+        LedgerRow::new(
+            &x.tag,
+            world.display_name(&x.tag),
+            x.province,
+            flags(x.flags),
+        )
+    }
+    let rows = match page {
+        LedgerPage::Army(xs) => xs
+            .iter()
+            .map(|x| {
+                let mut r = row(world, x);
+                r.numbers = vec![
+                    (
+                        "infantry",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.infantry as f64),
+                    ),
+                    (
+                        "cavalry",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.cavalry as f64),
+                    ),
+                    (
+                        "artillery",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.artillery as f64),
+                    ),
+                    ("men", x.stats.as_ref().map_or(f64::NAN, |a| a.men as f64)),
+                    (
+                        "limit",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.limit as f64),
+                    ),
+                    (
+                        "manpower",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.manpower as f64),
+                    ),
+                    (
+                        "capacity",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.capacity as f64),
+                    ),
+                    (
+                        "morale",
+                        x.stats
+                            .as_ref()
+                            .map_or(f64::NAN, |a| a.morale_milli as f64 / 1000.),
+                    ),
+                    (
+                        "discipline",
+                        x.stats
+                            .as_ref()
+                            .map_or(f64::NAN, |a| value(a.discipline_percent)),
+                    ),
+                ];
+                r
+            })
+            .collect(),
+        LedgerPage::Navy(xs) => xs
+            .iter()
+            .map(|x| {
+                let mut r = row(world, x);
+                r.numbers = vec![
+                    (
+                        "heavy",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.heavy as f64),
+                    ),
+                    (
+                        "light",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.light as f64),
+                    ),
+                    (
+                        "galley",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.galley as f64),
+                    ),
+                    (
+                        "transport",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.transport as f64),
+                    ),
+                    (
+                        "ships",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.ships as f64),
+                    ),
+                    (
+                        "limit",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.limit as f64),
+                    ),
+                    (
+                        "sailors",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.sailors as f64),
+                    ),
+                    (
+                        "morale",
+                        x.stats
+                            .as_ref()
+                            .map_or(f64::NAN, |a| value(a.morale_milli) / 1000.),
+                    ),
+                ];
+                r
+            })
+            .collect(),
+        LedgerPage::Economy(xs) => xs
+            .iter()
+            .map(|x| {
+                let mut r = row(world, x);
+                r.numbers = vec![
+                    (
+                        "income",
+                        x.stats.as_ref().map_or(f64::NAN, |a| value(a.income)),
+                    ),
+                    ("tax", x.stats.as_ref().map_or(f64::NAN, |a| value(a.tax))),
+                    (
+                        "production",
+                        x.stats.as_ref().map_or(f64::NAN, |a| value(a.production)),
+                    ),
+                    (
+                        "trade",
+                        x.stats.as_ref().map_or(f64::NAN, |a| value(a.trade)),
+                    ),
+                    (
+                        "expense",
+                        x.stats.as_ref().map_or(f64::NAN, |a| value(a.expense)),
+                    ),
+                    ("net", x.stats.as_ref().map_or(f64::NAN, |a| value(a.net))),
+                    (
+                        "treasury",
+                        x.stats.as_ref().map_or(f64::NAN, |a| value(a.treasury)),
+                    ),
+                    (
+                        "loans",
+                        x.stats.as_ref().map_or(f64::NAN, |a| a.loans as f64),
+                    ),
+                    (
+                        "inflation",
+                        x.stats
+                            .as_ref()
+                            .map_or(f64::NAN, |a| a.inflation.map_or(f64::NAN, value)),
+                    ),
+                ];
+                r
+            })
+            .collect(),
+        LedgerPage::Country(xs) => xs
+            .iter()
+            .map(|x| {
+                let mut r = row(world, x);
+                let a = &x.stats;
+                let label = |k: Option<&str>| k.map_or_else(String::new, |k| world.display_name(k));
+                r.text = vec![
+                    (
+                        "government",
+                        label(
+                            world
+                                .country_presentation(&x.tag)
+                                .and_then(|v| v.government.as_deref()),
+                        ),
+                    ),
+                    ("religion", label(a.religion.as_deref())),
+                ];
+                r.numbers = vec![
+                    ("provinces", a.provinces.into()),
+                    ("dev", a.dev.into()),
+                    ("tech", a.tech.into()),
+                    ("stability", a.stability.into()),
+                    ("prestige", a.prestige_milli as f64 / 1000.),
+                    ("legitimacy", a.legitimacy_milli as f64 / 1000.),
+                    ("score", a.score_milli as f64 / 1000.),
+                ];
+                r
+            })
+            .collect(),
+        LedgerPage::Relations(xs) => xs
+            .iter()
+            .map(|x| {
+                let mut r = row(world, x);
+                let a = &x.stats;
+                r.text = vec![(
+                    "status",
+                    match a.status {
+                        RelationStatus::Own => "Self".into(),
+                        RelationStatus::Neutral => "—".into(),
+                        other => format!("{other:?}"),
+                    },
+                )];
+                r.numbers = vec![
+                    ("opinion", a.opinion_milli as f64 / 1000.),
+                    ("reputation", value(a.reputation)),
+                    ("allies", a.allies.into()),
+                    ("subjects", a.subjects.into()),
+                ];
+                r
+            })
+            .collect(),
+        LedgerPage::Trade(xs) => xs
+            .iter()
+            .map(|a| {
+                let tag = a.leader.as_deref().unwrap_or_default();
+                let mut r = LedgerRow::new(
+                    tag,
+                    world.display_name(&a.id),
+                    a.fallback_province,
+                    flags(a.flags),
+                );
+                r.text = vec![("leader", world.display_name(tag))];
+                r.numbers = vec![
+                    ("value", value(a.value)),
+                    ("local", value(a.local)),
+                    ("incoming", value(a.incoming)),
+                    ("outgoing", value(a.outgoing)),
+                    ("power", value(a.power)),
+                    ("share", value(a.share_percent)),
+                ];
+                r
+            })
+            .collect(),
+        LedgerPage::Wars(xs) => xs
+            .iter()
+            .map(|a| {
+                let attacker = world.display_name(&a.attacker);
+                let defender = world.display_name(&a.defender);
+                let mut r = LedgerRow::new(
+                    &a.attacker,
+                    format!("{attacker} – {defender}"),
+                    a.province,
+                    flags(a.flags),
+                );
+                r.text = vec![
+                    ("attacker", attacker),
+                    ("defender", defender),
+                    ("date", a.date.to_string()),
+                ];
+                r.numbers = vec![
+                    ("score", a.score_milli as f64 / 1000.),
+                    ("attack", a.attack.map_or(f64::NAN, |v| v as f64)),
+                    ("defense", a.defense.map_or(f64::NAN, |v| v as f64)),
+                ];
+                r
+            })
+            .collect(),
+    };
+    Page { revision, rows }
 }

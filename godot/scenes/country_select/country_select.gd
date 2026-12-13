@@ -391,6 +391,10 @@ func _mount_save_browser() -> void:
 		_view.get_control(name).modulate = Color(0.62, 0.62, 0.62)
 
 func _show_saves(shown: bool) -> void:
+	if shown and _online and GameSession.lobby_state.host_kind == "Dedicated":
+		GameSession.session.lobby_action("save", "", "")
+		_tab_group.get_buttons()[0].button_pressed = true
+		return
 	if _browsing_saves == shown:
 		return
 	_browsing_saves = shown

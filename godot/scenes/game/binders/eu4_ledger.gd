@@ -294,6 +294,8 @@ func _refresh(_change: Dictionary) -> void:
 	_offset = maxi(0, floori(_list.scroll_vertical / _height) - 2)
 	var result := _query(_offset, WINDOW_ROWS)
 	_slice = result.get("rows", [])
+	if result.get("loading", false):
+		_view.set_text("ledger_header", _title(_page) + " …")
 	var total: int = result.get("total", 0)
 	# Keep the viewport mounted across an empty result, especially a peacetime wars page.
 	_view.set_visible("default_listbox", total > 0)
@@ -369,6 +371,7 @@ func _create_cells(row: Control) -> void:
 
 
 func _format(key: String, value: Variant) -> String:
+	if value == null: return "?"
 	if not value is float: return str(value)
 	var text := String.num(value, 2)
 	if key == "net" and value > 0: text = "+" + text
