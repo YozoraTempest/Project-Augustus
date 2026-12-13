@@ -106,6 +106,10 @@ impl HostConfig {
             },
             self.options.password,
         )?;
+        #[cfg(debug_assertions)]
+        if let Some((frame, domain)) = self.options.inject_proof {
+            room.inject_proof(frame, domain);
+        }
         let listener = TcpListener::bind(self.listen)?;
         listener.set_nonblocking(true)?;
         println!(

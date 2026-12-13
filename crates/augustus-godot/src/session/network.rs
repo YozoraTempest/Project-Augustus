@@ -12,6 +12,39 @@ pub(super) struct RoomHandle {
 }
 
 impl AugustusSession {
+    pub(super) fn shutdown_room(&mut self) -> bool {
+        self.room.is_none() || self.runtime.as_mut().is_none_or(Runtime::shutdown_room)
+    }
+
+    pub(super) fn send_multiplayer(&self, key: &str, value: String) -> bool {
+        use augustus_net::room::Decision;
+        use runtime::network::PlayAction;
+        let (Some(room), Some(runtime)) = (&self.room, &self.runtime) else {
+            return false;
+        };
+        let action = match key {
+            "chat" if !value.trim().is_empty() => PlayAction::Chat(value),
+            "resync" if !room.host => PlayAction::Resync,
+            _ if room.host => {
+                let Ok(peer) = value.parse() else {
+                    return false;
+                };
+                PlayAction::Decide(
+                    peer,
+                    match key {
+                        "ai" => Decision::Ai,
+                        "wait" => Decision::Wait,
+                        "continue" => Decision::Continue,
+                        "kick" => Decision::Kick,
+                        "return" => Decision::Return,
+                        _ => return false,
+                    },
+                )
+            }
+            _ => return false,
+        };
+        runtime.play_action(action)
+    }
     pub(super) fn send_lobby(&self, key: &str, value: String, bookmark: String) -> bool {
         let Some(handle) = &self.room else {
             return false;

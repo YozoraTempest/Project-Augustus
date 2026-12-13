@@ -44,6 +44,8 @@ var opening_hud_built := false
 @onready var _pause_banner: UiRuntime = $PauseBanner
 var _diplomacy: Control
 @onready var _court = $CourtView
+const MultiplayerHud := preload("res://scenes/game/binders/multiplayer_hud.gd")
+var _multiplayer: MultiplayerHud
 var _menu_runtime: UiRuntime
 var _menu_art: Control
 var _menu_panel: Control
@@ -223,6 +225,11 @@ func _ready() -> void:
 		ProvinceMapView.add_surface_modes(controls, directory, map_view)
 	if staged:
 		await get_tree().process_frame
+	if backend.is_network_game():
+		_multiplayer = MultiplayerHud.new()
+		add_child(_multiplayer)
+		move_child(_multiplayer, menu_layer.get_index())
+		_multiplayer.setup(_open_save_dialog, _return_to_menu)
 	_mount_in_game_menu(directory)
 	_land_combat = LandCombat.new()
 	add_child(_land_combat)
@@ -375,6 +382,8 @@ func _set_recruitment(province_id: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _multiplayer and not _menu_modal_active() and not menu_layer.visible and _multiplayer.handle_key(event):
+		return
 	if not _blocks_message_popup() and _ledger.handle_key(event):
 		return
 	if not _blocks_message_popup() and _macrobuilder.handle_key(event):
@@ -478,6 +487,11 @@ func _mount_in_game_menu(directory: String) -> void:
 		"menu_options_button": _open_settings, "menu_resign_button": _return_to_menu,
 		"menu_quit_button": get_tree().quit, "menu_close_button": _hide_in_game_menu,
 	}
+	if _multiplayer:
+		actions.menu_ai_prefs_button = _multiplayer.show_players
+		actions.menu_resign_button = _multiplayer.confirm_exit
+		actions.menu_quit_button = _multiplayer.confirm_exit.bind(_quit_multiplayer)
+		_menu_runtime.view.set_button_text("menu_ai_prefs_button", GameSession.session.lobby_text("AUG_MP_PLAYERS"))
 	for slot: String in MENU_LABELS:
 		var button := _menu_runtime.view.get_control(slot) as Button
 		if button == null:
@@ -580,6 +594,15 @@ func _return_from_message_settings() -> void:
 	var button := _menu_runtime.view.get_control("menu_message_button") as Button
 	if button != null:
 		button.grab_focus()
+
+
+func _quit_multiplayer() -> void:
+	# Let the room worker finish sending Done before unloading the extension.
+	process_mode = PROCESS_MODE_DISABLED
+	while not backend.poll_room_shutdown():
+		await get_tree().process_frame
+	GameSession.clear_game()
+	get_tree().quit()
 
 
 func _return_to_menu() -> void:

@@ -304,3 +304,4 @@ l_english:
  AUGUSTUS_ERROR_NET_FULL:0 "The room is full."
  AUGUSTUS_ERROR_NET_CONFLICT:0 "Your request was declined. Check the available seats and try again."
  AUGUSTUS_ERROR_NET_ABORT:0 "The game could not start. Check the connected players and ready up again."
+ AUGUSTUS_ERROR_NET_CHAT:0 "Chat is limited to 512 bytes per message and five messages per second."

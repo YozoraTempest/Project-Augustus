@@ -66,6 +66,9 @@ var game_directory := "":
 				DisplayServer.set_native_icon.call_deferred(icon)
 var ui_feedback := preload("res://ui/runtime/ui_feedback.gd").new()
 signal room_updated(batch: Dictionary)
+signal multiplayer_notice(event: Dictionary)
+var pending_notices: Array[Dictionary] = []
+var room_phase := ""
 var startup_room := {}
 var room_error := ""
 var lobby_state := {}
@@ -161,6 +164,8 @@ func _notification(what: int) -> void:
 
 func open_room(options: Dictionary) -> String:
 	room_error = ""
+	pending_notices.clear()
+	room_phase = ""
 	lobby_state = {}
 	lobby_chat = []
 	lobby_addresses = ""
@@ -181,6 +186,10 @@ func open_room(options: Dictionary) -> String:
 	if options.has("save"):
 		options.save = ProjectSettings.globalize_path(options.save)
 	return session.start_network_room(options)
+
+
+func multiplayer_action(key: String, value := "") -> bool:
+	return session.multiplayer_action(key, value)
 
 
 func can_toggle_pause() -> bool:
@@ -220,12 +229,19 @@ func _poll_simulation() -> void:
 		scenario_finished.emit("")
 	if batch.has("room") or batch.has("network_events") or batch.has("chat") or batch.has("checkpoint_total"):
 		if batch.has("room"):
+			# During resume, keep a lost human in the queue until SyncAck.
+			if batch.room.peer != batch.room.host:
+				for peer in lobby_state.get("waiting", []):
+					var member: Dictionary = batch.room.members.get(str(peer), {})
+					if member.get("status") == "Syncing":
+						batch.room.waiting.append(peer)
 			lobby_state = batch.room
 		if batch.has("chat"):
 			lobby_chat.append_array(batch.chat)
 			lobby_chat = lobby_chat.slice(-100)
 		room_updated.emit(batch)
 	for event: Dictionary in batch.get("network_events", []):
+		room_phase = event.get("phase", room_phase)
 		if event.get("phase") == "Playing":
 			_set_opening_shields()
 		if event.has("message"):
@@ -233,13 +249,11 @@ func _poll_simulation() -> void:
 			if event.get("terminal", false):
 				room_error = event.message
 				_cancel_runtime_receipts()
-			if is_started() and DisplayServer.get_name() != "headless":
-				var dialog := AcceptDialog.new()
-				add_child(dialog)
-				dialog.dialog_text = event.message
-				dialog.confirmed.connect(dialog.queue_free)
-				dialog.canceled.connect(dialog.queue_free)
-				dialog.popup_centered()
+			if is_started():
+				if multiplayer_notice.has_connections():
+					multiplayer_notice.emit(event)
+				else:
+					pending_notices.append(event)
 
 
 func _publish_world_reset() -> void:
@@ -823,6 +837,8 @@ func _write_debug_file(file_name: String, text: String) -> void:
 
 
 func clear_game() -> void:
+	pending_notices.clear()
+	room_phase = ""
 	lobby_state = {}
 	lobby_chat = []
 	lobby_addresses = ""
