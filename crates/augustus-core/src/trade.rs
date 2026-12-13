@@ -101,6 +101,40 @@ pub struct TradeProjection {
     pub income: BTreeMap<String, Money>,
 }
 
+/// Power of each country at a single trade node, with the shared denominator and leader.
+pub(crate) struct TradeNodePower {
+    power: BTreeMap<String, i128>,
+    total: i128,
+    leader: Option<String>,
+}
+
+impl TradeNodePower {
+    pub(crate) fn new(power: BTreeMap<&str, i128>) -> Self {
+        let total = power.values().sum();
+        let leader = power
+            .iter()
+            .max_by_key(|(_, value)| *value)
+            .map(|(&tag, _)| tag.to_owned());
+        let power = power
+            .into_iter()
+            .map(|(tag, value)| (tag.to_owned(), value))
+            .collect();
+        Self {
+            power,
+            total,
+            leader,
+        }
+    }
+
+    pub(crate) fn for_country(&self, tag: &str) -> Option<(i64, bool)> {
+        let power = self.power.get(tag).copied().unwrap_or_default();
+        Some((
+            i64::try_from((power * 1000).checked_div(self.total)?).ok()?,
+            self.leader.as_deref() == Some(tag),
+        ))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum TradeError {
     #[error("unknown merchant country")]

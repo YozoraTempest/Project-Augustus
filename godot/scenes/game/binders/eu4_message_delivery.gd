@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
-extends Node
+extends Control
 
 signal settings_requested
 signal presented(seq: int)
 
-const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const HERALD := preload("res://scenes/game/binders/eu4_message_herald.gd")
 const LOG := 1
 const POPUP := 2
@@ -54,7 +53,6 @@ static var _catalog: Dictionary = {}
 static var _catalog_directory := ""
 
 var _pending: Array[Array] = []
-var _popup: Window
 var _directory: String
 var _flags: UiFlagCache
 
@@ -115,6 +113,7 @@ static func label_for(definition: Array) -> String:
 
 
 func setup(directory: String, flags: UiFlagCache) -> void:
+	mouse_filter = MOUSE_FILTER_IGNORE
 	_directory = directory
 	_flags = flags
 
@@ -125,28 +124,30 @@ func enqueue(message: Dictionary, content: Dictionary) -> void:
 
 func clear() -> void:
 	_pending.clear()
-	close()
+	for popup: Control in get_children():
+		popup.hide()
 
 
 func close() -> bool:
-	if not is_instance_valid(_popup) or not _popup.visible:
+	var popup := _front_popup()
+	if popup == null:
 		return false
-	_popup.hide()
+	popup.hide()
 	return true
 
 
 func present_next() -> void:
-	if not _pending.is_empty() and (not is_instance_valid(_popup) or not _popup.visible):
+	if not _pending.is_empty() and _front_popup() == null:
 		var entry: Array = _pending.front()
 		open(entry[0], entry[1])
 
 
 func open(message: Dictionary, content: Dictionary) -> void:
-	var popup := _open_window(message, content)
-	if popup == null:
-		return
-	close()
-	_popup = popup
+	move_to_front()
+	var popup := HERALD.open(self, _directory, _flags, message, content, settings_requested.emit)
+	popup.visibility_changed.connect(func() -> void:
+		if not popup.visible:
+			popup.queue_free())
 	for index in _pending.size():
 		if _pending[index][0].seq == message.seq:
 			_pending.remove_at(index)
@@ -154,29 +155,9 @@ func open(message: Dictionary, content: Dictionary) -> void:
 	presented.emit(message.seq)
 
 
-func _open_window(message: Dictionary, content: Dictionary) -> Window:
-	var popup := HERALD.open(self, _directory, _flags, message, content, settings_requested.emit)
-	if popup != null:
-		return popup
-	var detail := "%s\n%s" % [message.date, content.detail]
-	popup = STOCK_DIALOG.open_announcement(self, content.title, detail)
-	if popup != null:
-		return popup
-	var fallback := AcceptDialog.new()
-	fallback.title = content.title
-	var text := ""
-	for segment: Dictionary in GameSession.assets.compile_rich_text(detail):
-		if segment.kind == "plain":
-			text += segment.text
-		elif segment.kind == "concept":
-			text += segment.label
-	fallback.dialog_text = text
-	fallback.exclusive = false
-	fallback.transient = true
-	fallback.process_mode = Node.PROCESS_MODE_ALWAYS
-	fallback.visibility_changed.connect(func() -> void:
-		if not fallback.visible:
-			fallback.queue_free())
-	add_child(fallback)
-	fallback.popup_centered()
-	return fallback if fallback.visible else null
+func _front_popup() -> Control:
+	for index in range(get_child_count() - 1, -1, -1):
+		var popup := get_child(index) as Control
+		if popup.visible:
+			return popup
+	return null

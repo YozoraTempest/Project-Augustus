@@ -381,8 +381,9 @@ func bind_grid(control_name: String, template_name: String, items: Array, key_fi
 		controller.bind_items(items, key_field, row_binder)
 
 func bind_virtual_list(control_name: String, template_name: String, total_count: int, row_height: float,
-		range_fetcher: Callable, row_binder: Callable, overscan: int = 3, within: Control = null) -> void:
-	var controller := _list_controller(control_name, template_name, UiListController.Mode.VIRTUAL, "", within)
+		range_fetcher: Callable, row_binder: Callable, overscan: int = 3, within: Control = null,
+		preserve_list_layout := false) -> void:
+	var controller := _list_controller(control_name, template_name, UiListController.Mode.VIRTUAL, "", within, preserve_list_layout)
 	if controller != null:
 		controller.bind_virtual(total_count, row_height, range_fetcher, row_binder, overscan)
 
@@ -400,7 +401,7 @@ func list_controller(name: String) -> UiListController:
 	return _list_controllers.get(_list_host(get_control(name)))
 
 func _list_controller(name: String, template_name: String, mode: UiListController.Mode,
-		key_field := "", within: Control = null) -> UiListController:
+		key_field := "", within: Control = null, preserve_list_layout := false) -> UiListController:
 	var control := get_control_in(within, name) if within != null else _require(name)
 	if control == null:
 		return null
@@ -409,7 +410,7 @@ func _list_controller(name: String, template_name: String, mode: UiListControlle
 		diagnostics.skipped_binding(name)
 		return null
 	var current: UiListController = _list_controllers.get(host)
-	var schema := [mode, template_name, key_field]
+	var schema := [mode, template_name, key_field, preserve_list_layout]
 	if current != null:
 		if host.get_meta("ui_list_schema") == schema:
 			return current
@@ -417,7 +418,7 @@ func _list_controller(name: String, template_name: String, mode: UiListControlle
 	var template := _list_template(host, template_name) if not template_name.is_empty() else null
 	for child in host.get_children():
 		child.free()
-	current = UiListController.new(host, mode, template, _resources, diagnostics, name, runtime)
+	current = UiListController.new(host, mode, template, _resources, diagnostics, name, runtime, preserve_list_layout)
 	_list_controllers[host] = current
 	host.set_meta("ui_list_schema", schema)
 	return current

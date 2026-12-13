@@ -18,6 +18,7 @@ var _top: Control
 var _bottom: Control
 var _total_count := 0
 var _row_height := 1.0
+var _row_stride := 1.0
 var _overscan := 3
 var _fetch: Callable
 var _bind_row: Callable
@@ -25,6 +26,8 @@ var _window := Vector2i(-1, -1)
 var _first_visible := 0
 var _overlap_spacing := 0
 var _list_spacing := 0
+var _preserve_list_layout := false
+var _virtual_gap := 0.0
 
 ## Keep generated rows directly under the authored layout container, without
 ## replacing its original children or introducing a second layout pass.
@@ -58,7 +61,8 @@ static func retire_rows(rows: Array[Node]) -> void:
 	retired.free()
 
 func _init(host: Container, list_mode: Mode = Mode.POOLED, row_template: Control = null,
-		cache: UiFontCache = null, diagnostics: UiDiagnostics = null, slot_name := "", runtime: UiRuntime = null) -> void:
+		cache: UiFontCache = null, diagnostics: UiDiagnostics = null, slot_name := "", runtime: UiRuntime = null,
+		preserve_list_layout := false) -> void:
 	_host = host
 	mode = list_mode
 	template = row_template
@@ -72,7 +76,11 @@ func _init(host: Container, list_mode: Mode = Mode.POOLED, row_template: Control
 	elif mode == Mode.VIRTUAL:
 		_scroll = host.get_parent() as ScrollContainer
 		_list_spacing = host.get_theme_constant("separation")
-		host.add_theme_constant_override("separation", 0)
+		_preserve_list_layout = preserve_list_layout
+		if _preserve_list_layout:
+			_virtual_gap = float(host.get_meta("ui_list_spacing", _list_spacing))
+		else:
+			host.add_theme_constant_override("separation", 0)
 		_top = _spacer("TopSpacer")
 		_bottom = _spacer("BottomSpacer")
 		_scroll.get_v_scroll_bar().value_changed.connect(_on_scroll)
@@ -98,6 +106,7 @@ func bind_items(items: Array, key_field: String = "id", row_binder: Callable = C
 func bind_virtual(total_count: int, row_height: float, range_fetcher: Callable, row_binder: Callable, overscan: int = 3) -> void:
 	_total_count = maxi(0, total_count)
 	_row_height = maxf(1.0, row_height)
+	_row_stride = maxf(1.0, _row_height + _virtual_gap)
 	_overscan = maxi(0, overscan)
 	_fetch = range_fetcher
 	_bind_row = row_binder
@@ -114,7 +123,8 @@ func dispose() -> void:
 	if is_instance_valid(_scroll) and is_instance_valid(_host):
 		_scroll.get_v_scroll_bar().value_changed.disconnect(_on_scroll)
 		_scroll.resized.disconnect(_update_window)
-		_host.add_theme_constant_override("separation", _list_spacing)
+		if not _preserve_list_layout:
+			_host.add_theme_constant_override("separation", _list_spacing)
 	if is_instance_valid(_host) and mode == Mode.OVERLAPPING:
 		_host.resized.disconnect(_layout_overlap)
 	for entry: Dictionary in _rows.values():
@@ -153,7 +163,8 @@ func _reconcile(entries: Dictionary, binder: Callable, start_index := -1) -> voi
 			_host.move_child(arranged, position)
 		var row_index := start_index + position - 1 if mode == Mode.VIRTUAL else -1
 		position += 1
-		if is_new or version == null or previous.version != version or previous.index != row_index:
+		var index_changed: bool = previous.get("index", -1) != row_index and (arity == 3 or not _preserve_list_layout)
+		if is_new or version == null or previous.version != version or index_changed:
 			if arity == 3:
 				binder.call(row, item, row_index if mode == Mode.VIRTUAL else is_new)
 			elif arity == 2:
@@ -189,7 +200,7 @@ func _checkout() -> Control:
 			row.mouse_exited.connect(_lower_row.bind(row))
 	var runtime := _runtime.get_ref() as UiRuntime if _runtime != null else null
 	if runtime != null:
-		runtime.attach_list_row(row, _host, mode == Mode.POOLED)
+		runtime.attach_list_row(row, _host, mode == Mode.POOLED or _preserve_list_layout)
 	else:
 		_host.add_child(row)
 	row.show()
@@ -252,10 +263,11 @@ func _update_window() -> void:
 	if not _fetch.is_valid():
 		return
 	var viewport_height := maxf(_scroll.size.y - _scroll.get_theme_stylebox("panel").get_minimum_size().y, _row_height)
-	var offset := clampf(_scroll.get_v_scroll_bar().value, 0.0, maxf(0.0, _total_count * _row_height - viewport_height))
-	_first_visible = floori(offset / _row_height)
+	var content_height := _total_count * _row_stride - _virtual_gap
+	var offset := clampf(_scroll.get_v_scroll_bar().value, 0.0, maxf(0.0, content_height - viewport_height))
+	_first_visible = floori(offset / _row_stride)
 	var start := maxi(0, _first_visible - _overscan)
-	var end := mini(_total_count, ceili((offset + viewport_height) / _row_height) + _overscan)
+	var end := mini(_total_count, ceili((offset + viewport_height) / _row_stride) + _overscan)
 	var next := Vector2i(start, end)
 	if next == _window:
 		return
@@ -269,12 +281,19 @@ func _update_window() -> void:
 		if key == null or entries.has(key):
 			key = ["index", start + index]
 		entries[key] = item
-	_top.custom_minimum_size.y = start * _row_height
-	_bottom.custom_minimum_size.y = (_total_count - start - items.size()) * _row_height
+	_set_spacer_extent(_top, start)
+	_set_spacer_extent(_bottom, _total_count - start - items.size())
 	_reconcile(entries, _bind_row, start)
 	for entry: Dictionary in _rows.values():
 		if entry.row.custom_minimum_size.y != _row_height:
 			entry.row.custom_minimum_size.y = _row_height
+
+
+func _set_spacer_extent(spacer: Control, count: int) -> void:
+	# BoxContainer inserts the gap at the spacer boundary.
+	if _preserve_list_layout:
+		spacer.visible = count > 0
+	spacer.custom_minimum_size.y = maxf(0.0, count * _row_stride - _virtual_gap)
 
 
 class UiNodePool extends RefCounted:

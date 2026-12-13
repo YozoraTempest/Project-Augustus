@@ -3,40 +3,22 @@ extends RefCounted
 
 const SOURCE := "interface/eu3dialog.gui"
 const TEMPLATE := "DefaultPopup"
+const DRAG := preload("res://ui/runtime/ui_window_drag.gd")
 
 
-## 按原版消息模板绘制某一条已提交事件；素材不齐时交给通用公告。
-static func open(host: Node, directory: String, flags: UiFlagCache, message: Dictionary,
-		content: Dictionary, settings_requested: Callable) -> Window:
-	var loaded := GameSession.assets.load_ui_document(directory, SOURCE)
-	if not loaded.ok or not loaded.document.templates.has(TEMPLATE):
-		return null
-	var document: Dictionary = loaded.document.duplicate()
-	document.coordinate_space = "baseline_1080"
-	var popup := Window.new()
-	popup.name = TEMPLATE
-	popup.hide()
-	popup.process_mode = Node.PROCESS_MODE_ALWAYS
-	popup.transient = true
-	popup.borderless = true
-	popup.unresizable = true
-	popup.transparent_bg = true
-	popup.transparent = true
-	var runtime := UiRuntime.new()
-	runtime.responsive = true
-	popup.add_child(runtime)
-	host.add_child(popup)
-	var cache := GameSession.ui_font_cache
-	cache.use_directory(directory)
-	runtime.open_spec(document, cache, TEMPLATE)
-	runtime.show_window(TEMPLATE)
+## 每条已提交事件使用独立的公告控件，与右侧列表共用游戏界面。
+static func open(host: Control, directory: String, flags: UiFlagCache, message: Dictionary,
+		content: Dictionary, settings_requested: Callable) -> Control:
+	var runtime := _mount(host, directory)
+	if runtime == null:
+		return _fallback(host, message, content, settings_requested)
 	var view := runtime.view
 	var background := view.get_control("Background") as Button
 	var ok := view.get_control("CenterOK") as Button
 	var band := view.get_control("message_band") as TextureRect
 	if not _has_art(background) or not _has_art(ok) or band == null or band.texture == null:
-		popup.free()
-		return null
+		runtime.free()
+		return _fallback(host, message, content, settings_requested)
 	for name in ["DeclineButton", "AgreeButton", "header_decoration", "footer_decoration"]:
 		view.set_visible(name, false)
 	var settings := view.get_control("Settings") as Button
@@ -48,11 +30,9 @@ static func open(host: Node, directory: String, flags: UiFlagCache, message: Dic
 		settings.set_begin(-inset)
 		settings.set_end(-inset + art_size)
 		settings.tooltip_text = _loc("MENU_BAR_MESSAGE_SETTINGS")
-		view.bind_button("Settings", func() -> void:
-			popup.hide()
-			settings_requested.call())
 	elif settings != null:
 		settings.hide()
+		settings = null
 	_bind_lines(runtime, message, content)
 	for entry in [["LeftShield", message.actor, message.actor_name],
 			["RightShield", message.target, message.target_name]]:
@@ -63,33 +43,100 @@ static func open(host: Node, directory: String, flags: UiFlagCache, message: Dic
 			UiFlagCache.fit_host(shield, shield.texture)
 			shield.tooltip_text = entry[2]
 			shield.mouse_filter = Control.MOUSE_FILTER_PASS
-	view.bind_button("CenterOK", popup.hide)
-	popup.close_requested.connect(popup.hide)
-	popup.visibility_changed.connect(func() -> void:
-		if not popup.visible:
-			popup.queue_free())
-	var shortcut := OS.find_keycode_from_string(ok.get_meta("eu4_shortcut", ""))
-	popup.window_input.connect(func(event: InputEvent) -> void:
-		if not event.is_pressed() or event.is_echo():
-			return
-		if event.is_action_pressed("ui_cancel"):
-			popup.set_input_as_handled()
-			popup.hide()
-		elif event is InputEventKey and (event.is_action_pressed("ui_accept") or event.keycode == shortcut):
-			popup.set_input_as_handled()
-			ok.pressed.emit())
-	var screen := host.get_viewport().get_visible_rect().size
+	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	background.focus_mode = Control.FOCUS_NONE
 	var extent := Rect2(Vector2.ZERO, runtime.focus.size)
 	for child: Control in runtime.focus.get_children():
 		if child.visible:
 			extent = extent.merge(Rect2(child.position, child.size * child.scale))
-	var factor := minf(AppSettings.gui_scale, minf(screen.x / extent.size.x, screen.y / extent.size.y))
-	runtime.fit_window(screen, factor)
-	var origin := ((runtime.focus.position + extent.position) * factor).round()
-	runtime.position = -origin
-	popup.popup(Rect2i(Vector2i(origin), Vector2i((extent.size * factor).ceil())))
+	var fit := func() -> void:
+		var screen := host.get_viewport_rect().size
+		var factor := minf(AppSettings.gui_scale, minf(screen.x / extent.size.x, screen.y / extent.size.y))
+		runtime.fit_window(screen, factor)
+	host.get_viewport().size_changed.connect(fit)
+	AppSettings.gui_scale_changed.connect(fit)
+	runtime.tree_exiting.connect(func() -> void:
+		host.get_viewport().size_changed.disconnect(fit)
+		AppSettings.gui_scale_changed.disconnect(fit))
+	fit.call()
+	_bind_input(runtime, runtime.focus, background, ok, settings, settings_requested)
+	return runtime
+
+
+static func _mount(host: Control, directory: String) -> UiRuntime:
+	var loaded := GameSession.assets.load_ui_document(directory, SOURCE)
+	if not loaded.ok or not loaded.document.templates.has(TEMPLATE):
+		return null
+	var document: Dictionary = loaded.document.duplicate()
+	document.coordinate_space = "baseline_1080"
+	var runtime := UiRuntime.new()
+	runtime.name = TEMPLATE
+	runtime.responsive = true
+	host.add_child(runtime)
+	var cache := GameSession.ui_font_cache
+	cache.use_directory(directory)
+	if not runtime.open_spec(document, cache, TEMPLATE):
+		runtime.free()
+		return null
+	runtime.show_window(TEMPLATE)
+	return runtime
+
+
+static func _bind_input(popup: Control, target: Control, surface: Control, ok: Button,
+		settings: Button, settings_requested: Callable) -> void:
+	var activate := func() -> void:
+		popup.move_to_front()
+		ok.grab_focus()
+	target.mouse_filter = Control.MOUSE_FILTER_STOP
+	target.gui_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+			activate.call())
+	DRAG.attach(target, surface, activate)
+	ok.pressed.connect(popup.hide)
+	ok.focus_entered.connect(popup.move_to_front)
+	if settings != null:
+		settings.focus_entered.connect(popup.move_to_front)
+		settings.pressed.connect(func() -> void:
+			popup.hide()
+			settings_requested.call())
+	var key := OS.find_keycode_from_string(ok.get_meta("eu4_shortcut", ""))
+	if key != KEY_NONE:
+		var shortcut := InputEventKey.new()
+		shortcut.keycode = key
+		ok.shortcut = Shortcut.new()
+		ok.shortcut.events = [shortcut]
+		ok.shortcut_context = target
 	ok.grab_focus()
-	return popup
+
+
+static func _fallback(host: Control, message: Dictionary, content: Dictionary,
+		settings_requested: Callable) -> Control:
+	var panel := PanelContainer.new()
+	var column := VBoxContainer.new()
+	var heading := Label.new()
+	heading.text = content.title
+	var detail := RichTextLabel.new()
+	detail.custom_minimum_size = Vector2(360, 96)
+	UiRichText.set_source(detail, "%s\n%s" % [message.date, content.detail], GameSession.ui_font_cache)
+	detail.mouse_filter = Control.MOUSE_FILTER_PASS
+	var buttons := HBoxContainer.new()
+	buttons.alignment = BoxContainer.ALIGNMENT_END
+	var settings := Button.new()
+	settings.text = GameText.label("MENU_BAR_MESSAGE_SETTINGS")
+	var ok := Button.new()
+	ok.text = GameText.label("OK")
+	host.add_child(panel)
+	panel.add_child(column)
+	column.add_child(heading)
+	column.add_child(detail)
+	column.add_child(buttons)
+	buttons.add_child(settings)
+	buttons.add_child(ok)
+	panel.reset_size()
+	panel.position = (host.get_viewport_rect().size - panel.size) * 0.5
+	panel.set_meta(DRAG.DECLARED, true)
+	_bind_input(panel, panel, heading, ok, settings, settings_requested)
+	return panel
 
 
 static func _bind_lines(runtime: UiRuntime, message: Dictionary, content: Dictionary) -> void:

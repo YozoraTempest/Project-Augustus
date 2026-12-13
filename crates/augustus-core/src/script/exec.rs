@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{income::IncomeCache, *};
+use super::{
+    cache::{EvaluationCache, IncomeCache},
+    index::{PulseMemo, PulsePlan},
+    *,
+};
 use crate::{Command, CommandOutcome, DirtyDomains as D, EventKind, EventSink, GameDate, World};
 
 pub const MAX_EFFECT_STEPS: usize = 4096;
@@ -78,6 +82,7 @@ struct Runner<'a> {
     humans: Option<&'a [&'a str]>,
     remaining: usize,
     income: IncomeCache,
+    cache: Option<EvaluationCache>,
     sink: Option<&'a mut EventSink>,
 }
 
@@ -86,6 +91,7 @@ impl Runner<'_> {
         Evaluator {
             world: self.world,
             income: Some(&self.income),
+            cache: self.cache.as_ref(),
             discovery: None,
             trade_rank: None,
             date: self.date,
@@ -109,10 +115,14 @@ impl Runner<'_> {
             sink: Some(&mut staged),
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
+            cache: None,
         };
         action(&mut runner)?;
         *self.world = next;
         self.income = IncomeCache::default();
+        if let Some(cache) = &mut self.cache {
+            *cache = EvaluationCache::default();
+        }
         for event in staged.drain() {
             self.emit(event.kind)
         }
@@ -420,7 +430,7 @@ impl Runner<'_> {
                 }
                 _ => {
                     self.world.script_change(c, stmt, self.date)?;
-                    // The next branch in this same effect can read the changed budget.
+                    // The next branch can observe this effect's changes.
                     self.income = IncomeCache::default();
                 }
             }
@@ -562,17 +572,35 @@ impl Runner<'_> {
         self.choose(&p, d, index)
     }
 
-    fn country_pulse(&mut self, d: &EventDef, mtth: &MtthSpec, t: &str) {
+    fn country_pulse(
+        &mut self,
+        d: &EventDef,
+        mtth: &MtthSpec,
+        t: &str,
+        plan: &PulsePlan,
+        memo: &mut PulseMemo,
+    ) {
         if self.world.owned_land_provinces(t).next().is_some() {
-            self.pulse(d, mtth, t, None)
+            self.pulse(d, mtth, t, None, plan, memo)
         }
     }
 
-    fn pulse(&mut self, d: &EventDef, mtth: &MtthSpec, t: &str, p: Option<u32>) {
-        let c = context(p, t, None);
+    fn pulse(
+        &mut self,
+        d: &EventDef,
+        mtth: &MtthSpec,
+        t: &str,
+        p: Option<u32>,
+        plan: &PulsePlan,
+        memo: &mut PulseMemo,
+    ) {
         if self.world.script_state.fired_unique_events.contains(&d.id)
-            || !self.eval().eval_bool(&c, &d.trigger)
+            || !plan.global_passes(self.eval(), memo)
         {
+            return;
+        }
+        let c = context(p, t, None);
+        if !plan.local_passes(self.eval(), &c, t, memo) {
             return;
         }
         let days = self.eval().eval_mtth_days(&c, mtth);
@@ -580,8 +608,13 @@ impl Runner<'_> {
             return;
         }
         let threshold = (PULSE_DAYS as u64 * LN2_MILLIONTHS / days).min(SCALE);
-        if self.roll() % SCALE < threshold {
-            let _ = self.attempt(|r| r.fire(d, t, p, None, Default::default(), false));
+        if self.roll() % SCALE < threshold
+            && self
+                .attempt(|r| r.fire(d, t, p, None, Default::default(), false))
+                .is_ok()
+        {
+            // The next target sees any flags, ownership or country data the event changed.
+            *memo = PulseMemo::default();
         }
     }
 
@@ -611,28 +644,29 @@ impl Runner<'_> {
         if !index.pulses.is_empty() && epoch.days_until(self.date) % PULSE_DAYS == 0 {
             // Script effects can transfer ownership, but cannot add tags or land.
             let tags = self.world.country_tags().cloned().collect::<Vec<_>>();
-            let land = self
-                .world
-                .province_entries()
-                .filter_map(|(&id, _)| self.world.is_active_land(id).then_some(id))
-                .collect::<Vec<_>>();
-            for (id, tag) in &index.pulses {
-                let d = &catalog.events[id];
+            let land = self.world.active_land().collect::<Vec<_>>();
+            for plan in &index.pulses {
+                let d = &catalog.events[&plan.id];
+                let mut memo = PulseMemo::default();
+                if self.world.script_state.fired_unique_events.contains(&d.id)
+                    || !plan.global_passes(self.eval(), &mut memo)
+                {
+                    continue;
+                }
                 let mtth = d.mtth.as_ref().expect("indexed MTTH event");
                 match d.kind {
                     ScopeKind::Country => {
-                        if let Some(t) = tag {
-                            self.country_pulse(d, mtth, t);
-                        } else {
-                            for t in &tags {
-                                self.country_pulse(d, mtth, t);
-                            }
+                        for t in plan.tags.as_deref().unwrap_or(&tags) {
+                            self.country_pulse(d, mtth, t, plan, &mut memo);
                         }
                     }
                     ScopeKind::Province => {
-                        for &p in &land {
-                            if let Some(t) = self.world.province(p).and_then(|v| v.owner.clone()) {
-                                self.pulse(d, mtth, &t, Some(p))
+                        for &p in plan.provinces.as_deref().unwrap_or(&land) {
+                            if (plan.provinces.is_none() || land.binary_search(&p).is_ok())
+                                && let Some(t) =
+                                    self.world.province(p).and_then(|v| v.owner.clone())
+                            {
+                                self.pulse(d, mtth, &t, Some(p), plan, &mut memo)
                             }
                         }
                     }
@@ -686,6 +720,7 @@ impl World {
             sink,
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
+            cache: Some(EvaluationCache::default()),
         }
         .day(monthly)
     }
@@ -704,6 +739,7 @@ impl World {
             sink: None,
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
+            cache: None,
         }
         .attempt(|r| r.run(&mut context, effects, 0));
     }
@@ -723,6 +759,7 @@ impl World {
             sink: None,
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
+            cache: None,
         }
         .attempt(|r| r.fire(def, tag, province, None, Default::default(), true))
     }
@@ -744,6 +781,7 @@ impl World {
             sink,
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
+            cache: None,
         };
         match command {
             Command::CompleteMission {

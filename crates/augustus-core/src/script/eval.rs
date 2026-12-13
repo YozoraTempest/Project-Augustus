@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{ast::*, income::IncomeCache};
+use super::{
+    ast::*,
+    cache::{EvaluationCache, IncomeCache},
+};
 use crate::{GameDate, Money, ProvinceKind, World};
 
 use serde::{Deserialize, Serialize};
@@ -324,8 +327,9 @@ pub struct Evaluator<'a> {
     pub date: GameDate,
     pub humans: Option<&'a [&'a str]>,
     pub(crate) discovery: Option<&'a std::cell::OnceCell<(String, Vec<u8>)>>,
-    pub(crate) trade_rank: Option<&'a std::cell::OnceCell<Option<(String, String)>>>,
+    pub(crate) trade_rank: Option<&'a std::sync::OnceLock<Option<(String, String)>>>,
     pub(super) income: Option<&'a IncomeCache>,
+    pub(super) cache: Option<&'a EvaluationCache>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -335,6 +339,7 @@ impl<'a> Evaluator<'a> {
             date,
             humans,
             income: None,
+            cache: None,
             discovery: None,
             trade_rank: None,
         }
@@ -342,6 +347,34 @@ impl<'a> Evaluator<'a> {
 
     pub fn is_ai(&self, t: &str) -> bool {
         self.humans.is_some_and(|h| !h.contains(&t))
+    }
+
+    fn node_power(&self, province: u32, tag: &str) -> Option<(i64, bool)> {
+        match self.cache {
+            Some(cache) => cache.node_power(self.world, province, tag),
+            None => self.world.node_power(province, tag),
+        }
+    }
+
+    pub(crate) fn has_mission(&self, tag: &str, id: &str, depth: u8) -> TriBool {
+        if depth > MAX_SCOPE_DEPTH {
+            return TriBool::Unknown;
+        }
+        if !self.world.is_playable_country(tag) {
+            return TriBool::False;
+        }
+        if let Some(cache) = self.cache
+            && let Some(found) =
+                cache.has_mission(self.world.mission_catalog(), tag, id, depth, |candidates| {
+                    self.mission_slot_winner(tag, depth, candidates)
+                })
+        {
+            return found.into();
+        }
+        self.assembled(tag, depth)
+            .values()
+            .any(|(_, mission)| mission.id == id)
+            .into()
     }
 
     pub fn custom_gui_frame(&self, c: &ScopeContext, def: &CustomGuiDef) -> u32 {
@@ -557,7 +590,7 @@ impl<'a> Evaluator<'a> {
                             .is_some_and(|s| s.overlord == t)
                 })
             }
-            StrongestTradePower(r) => w.node_power(id?, &other(r)?)?.1,
+            StrongestTradePower(r) => self.node_power(id?, &other(r)?)?.1,
             HasDiscovered(r) => {
                 let target = c.resolve(w, r)?;
                 let (t, p) = if let Some(id) = id {
@@ -565,6 +598,9 @@ impl<'a> Evaluator<'a> {
                 } else {
                     (tag?, target.geographic_province(w)?)
                 };
+                if let Some(cache) = self.cache {
+                    return cache.discovered(w, t, p);
+                }
                 let cached = self
                     .discovery
                     .map(|v| v.get_or_init(|| (t.to_owned(), w.visibility_for(Some(t)))));
@@ -628,7 +664,7 @@ impl<'a> Evaluator<'a> {
             IsState => province()?.cores.contains(province()?.owner.as_ref()?),
             IsIsland => w.is_island(id?),
             HighestValueTradeNode | StrongestInHighestNode => {
-                let local = std::cell::OnceCell::new();
+                let local = std::sync::OnceLock::new();
                 let (node, leader) = self
                     .trade_rank
                     .unwrap_or(&local)
@@ -795,7 +831,7 @@ impl<'a> Evaluator<'a> {
                 let tag = t?;
                 w.generals().values().filter(|g| g.country == tag).count() as i64
             }
-            TradeShare(r) => w.node_power(p?, c.resolve(w, r)?.country()?)?.0,
+            TradeShare(r) => self.node_power(p?, c.resolve(w, r)?.country()?)?.0,
             ArmySizePercentage | NavySizePercentage => {
                 let (size, limit) = if matches!(m, ArmySizePercentage) {
                     (ArmySize, w.country_land_force_limit(t?)?)

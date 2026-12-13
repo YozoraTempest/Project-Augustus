@@ -6,9 +6,9 @@
 //! GUI scopes use the selected target as ROOT and the acting country as FROM.
 
 pub mod ast;
+mod cache;
 pub mod eval;
 pub mod exec;
-mod income;
 mod index;
 pub(crate) use index::ScriptIndex;
 pub mod state;

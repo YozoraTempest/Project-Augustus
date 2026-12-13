@@ -3,15 +3,15 @@ extends RefCounted
 
 const ROW_GUTTER := "army_row_clip_origin"
 
-## 按模板的可见内容扩展裁剪区；列表声明仍决定行原点和间距。
-static func fit_clip(list: ScrollContainer, row: Control, staged := false) -> void:
+## 为模板凸出的图像预留裁剪空间；保留声明右边缘时只扩展左侧。
+static func fit_clip(list: ScrollContainer, row: Control, staged := false, keep_declared_right := false) -> void:
 	var transform := row.get_transform()
 	if staged:
 		var parked: Dictionary = row.get_meta("eu4_show_position", {})
 		transform.origin -= Vector2(float(parked.get("x", 0)), float(parked.get("y", 0)))
 	var rect := content_bounds(row, transform)
 	var left := minf(0.0, rect.position.x)
-	var right := maxf(list.size.x, rect.end.x)
+	var right := list.size.x if keep_declared_right else maxf(list.size.x, rect.end.x)
 	list.set_meta("army_row_inset", -left)
 	list.set_meta("army_list_outset", Vector2(left, right - list.size.x - left))
 	var markers: Dictionary = list.get_meta("ui_position_markers", {})

@@ -17,6 +17,8 @@ const FILTER_TOOLTIPS := ["FILTER_ME", "FILTER_INTERESTING", "FILTER_OTHER"]
 const BOTTOM_FILTERS := ["logfilter_me", "logfilter_interesting", "logfilter_other"]
 const BOTTOM_CATEGORIES := {"messagecat_combat": "COMBAT", "messagecat_diplomacy": "DIPLOMACY",
 	"messagecat_government": "GOVERNMENT", "messagecat_trade": "TRADE", "messagecat_events": "EVENTS"}
+const COMBAT_EVENTS := ["war_declared", "war_joined", "peace_signed", "separate_peace_signed",
+	"military_access_granted", "military_access_canceled", "coalition_joined", "coalition_left"]
 const MESSAGE_LIFETIME_DAYS := 90
 const SUBSCRIBE_INTERVAL := 0.25
 
@@ -29,7 +31,9 @@ var _background: TextureRect
 var _container: Control
 var _menubar: Control
 var _list: ScrollContainer
+var _message_row_height := 0.0
 var _bottom_log: Control
+var _log_row_height := 0.0
 var _bottom_filters := [true, true, true]
 var _bottom_categories: Dictionary
 var _presets: PopupMenu
@@ -38,11 +42,15 @@ var _delivery: Delivery
 var _popup_blocked: Callable
 var _flags: UiFlagCache
 var _flag_region := Rect2()
+var _message_icons: Dictionary[String, Texture2D] = {}
 var _directory := ""
 var _epoch := -1
 var _cursor := 0
 var _day := -1
 var _messages: Array[Dictionary] = []
+var _messages_by_seq: Dictionary[int, Dictionary] = {}
+var _visible_messages: Array[Dictionary] = []
+var _log_entries: Array[Dictionary] = []
 var _enabled := [true, true, false]
 var _flash_sheet: Texture2D
 var _flash_frames := 0
@@ -144,6 +152,7 @@ func _setup_bottom_log(has_row: bool) -> void:
 	backdrop.mouse_filter = MOUSE_FILTER_STOP
 	var row := _runtime.top_level_template("logtext")
 	row.custom_minimum_size.y = row.size.y
+	_log_row_height = row.size.y
 	var line := _view.get_control_in(row, "messagelogbutton") as Button
 	var spec := Layout.child(_runtime._template_specs.logtext, "messagelogbutton")
 	match str(spec.style.text_align):
@@ -190,21 +199,18 @@ func toggle_bottom_log() -> void:
 
 
 func _refresh_bottom_log() -> void:
-	var entries: Array[Dictionary] = []
-	for message: Dictionary in _messages:
-		var bucket := _country_filters.bucket(message) if _country_filters != null else int(message.bucket)
-		if not _bottom_filters[bucket]:
-			continue
-		var content := _message_content(message)
-		var category := "messagecat_combat" if content.sprite == "GFX_msg_combat" else "messagecat_diplomacy"
-		if _bottom_categories.get(category, true):
-			entries.append({"seq": message.seq, "date": message.date, "detail": content.detail})
-	_view.bind_keyed_list("messagelog", "logtext", entries, "seq", _bind_log_entry, _bottom_log)
+	_log_entries = _messages.filter(func(message: Dictionary) -> bool:
+		var category := "messagecat_combat" if message.event.type in COMBAT_EVENTS else "messagecat_diplomacy"
+		return _bottom_filters[_bucket(message)] and _bottom_categories.get(category, true)
+	)
+	_view.bind_virtual_list("messagelog", "logtext", _log_entries.size(), _log_row_height,
+		func(start: int, count: int) -> Array: return _log_entries.slice(start, start + count),
+		_bind_log_entry, 3, _bottom_log, true)
 
 
-func _bind_log_entry(row: Control, entry: Dictionary) -> void:
+func _bind_log_entry(row: Control, message: Dictionary) -> void:
 	var line := _view.get_control_in(row, "messagelogbutton") as Button
-	var raw := "%s  %s" % [entry.date, entry.detail]
+	var raw := "%s  %s" % [message.date, _message_content(message).detail]
 	var plain := ""
 	for segment: Dictionary in GameSession.assets.compile_rich_text(raw):
 		if segment.kind == "plain":
@@ -229,6 +235,7 @@ func _prepare_template() -> void:
 	background.mouse_default_cursor_shape = CURSOR_POINTING_HAND
 	row.mouse_filter = MOUSE_FILTER_PASS
 	row.custom_minimum_size.y = row.size.y
+	_message_row_height = row.size.y
 	var flash := _view.get_control_in(row, "new_flash") as TextureRect
 	if flash != null:
 		flash.hide()
@@ -260,6 +267,7 @@ func _update_messages(delta: Dictionary, today: String) -> void:
 	var changed := reset
 	if reset:
 		_messages.clear()
+		_messages_by_seq.clear()
 		_flash_started.clear()
 		_delivery.clear()
 	var pause := false
@@ -276,8 +284,10 @@ func _update_messages(delta: Dictionary, today: String) -> void:
 			if not has_delivery_log() or not routes & Delivery.LOG:
 				continue
 			var entry := message.duplicate()
+			entry.id = message.seq
 			entry.retire_day = _game_day(message.date) + MESSAGE_LIFETIME_DAYS
 			_messages.push_front(entry)
+			_messages_by_seq[int(message.seq)] = entry
 			changed = true
 			if not reset and _flash_fps > 0.0 and _flash_frames > 0:
 				_flash_started[int(message.seq)] = Time.get_ticks_msec()
@@ -293,6 +303,7 @@ func _update_messages(delta: Dictionary, today: String) -> void:
 				var message := _messages[index]
 				if day > int(message.retire_day):
 					_flash_started.erase(int(message.seq))
+					_messages_by_seq.erase(int(message.seq))
 					_messages.remove_at(index)
 					changed = true
 	if changed and has_log() and UiRuntime.is_window_shown(_body):
@@ -343,18 +354,20 @@ static func _stop_flash(flash: TextureRect, button: Button) -> void:
 
 
 func _refresh_rows() -> void:
-	var visible_messages := _messages.filter(func(message: Dictionary) -> bool:
-		var bucket := _country_filters.bucket(message) if _country_filters != null else int(message.bucket)
-		return _enabled[bucket] and not message.get("read", false)
+	_visible_messages = _messages.filter(func(message: Dictionary) -> bool:
+		return _enabled[_bucket(message)] and not message.get("read", false)
 	)
-	_view.bind_keyed_list("message_list", "message_item", visible_messages, "seq", _bind_message)
-	_flashes.clear()
-	for entry: Control in _list.get_node("Items").get_children():
-		var flash := _view.get_control_in(entry, "new_flash") as TextureRect
-		if flash != null:
-			var seq := int(flash.get_parent().get_meta("message_seq"))
-			if _flash_started.has(seq):
-				_flashes[seq] = flash
+	_bind_message_window()
+
+
+func _bucket(message: Dictionary) -> int:
+	return _country_filters.bucket(message) if _country_filters != null else int(message.bucket)
+
+
+func _bind_message_window() -> void:
+	_view.bind_virtual_list("message_list", "message_item", _visible_messages.size(), _message_row_height,
+		func(start: int, count: int) -> Array: return _visible_messages.slice(start, start + count),
+		_bind_message, 3, _body, true)
 	_paint_flashes()
 
 
@@ -452,16 +465,25 @@ func _loc(key: String) -> String:
 
 
 func _bind_message(row: Control, message: Dictionary) -> void:
-	row.set_meta("message_seq", int(message.seq))
+	var seq := int(message.seq)
+	_untrack_row_flash(row)
+	row.set_meta("message_seq", seq)
 	var button := _view.get_control_in(row, "background") as Button
 	var flash := _view.get_control_in(row, "new_flash") as TextureRect
 	if flash != null:
 		_stop_flash(flash, button)
+		if _flash_started.has(seq):
+			_flashes[seq] = flash
+			set_process(true)
+			if not row.tree_exiting.is_connected(_untrack_row_flash.bind(row)):
+				row.tree_exiting.connect(_untrack_row_flash.bind(row))
 	var content := _message_content(message)
 	_view.bind_button_in_any(row, ["background"], _open_announcement.bind(message, content))
 	_view.set_text_in_any(row, ["title"], content.title)
 	var icon := _view.get_control_in(row, "icon") as TextureRect
-	icon.texture = GameSession.ui_font_cache.texture_for(content.sprite)
+	if not _message_icons.has(content.sprite):
+		_message_icons[content.sprite] = GameSession.ui_font_cache.texture_for(content.sprite)
+	icon.texture = _message_icons[content.sprite]
 	for pair in [["flag", message.actor], ["other_flag", message.target]]:
 		var flag := _view.get_control_in(row, pair[0]) as RichTextLabel
 		flag.clear()
@@ -479,6 +501,10 @@ func _bind_message(row: Control, message: Dictionary) -> void:
 	GameSession.ui_tooltip_manager.set_text_tooltip(button, "%s · %s\n%s" % [message.date, content.title, content.detail])
 
 
+func _untrack_row_flash(row: Control) -> void:
+	_flashes.erase(int(row.get_meta("message_seq", -1)))
+
+
 func _open_announcement(message: Dictionary, content: Dictionary) -> void:
 	if not message.get("read", false) and (not _popup_blocked.is_valid() or not _popup_blocked.call()):
 		_delivery.open(message, content)
@@ -490,20 +516,21 @@ func close_announcement() -> bool:
 
 func _mark_announcement_read(seq: int) -> void:
 	GameSession.ui_tooltip_manager.end_hover_within(self)
-	for message: Dictionary in _messages:
-		if message.seq == seq:
-			message.read = true
-			_flash_started.erase(seq)
-			if has_log() and is_open():
-				_refresh_rows()
-			return
+	var message: Dictionary = _messages_by_seq.get(seq, {})
+	if message.is_empty() or message.get("read", false):
+		return
+	message.read = true
+	_flash_started.erase(seq)
+	if has_log() and is_open() and _enabled[_bucket(message)]:
+		_visible_messages.erase(message)
+		_bind_message_window()
 
 
 func _message_content(message: Dictionary) -> Dictionary:
 	var event: Dictionary = message.event
 	var title := ""
 	var detail := ""
-	var sprite := "GFX_msg_diplo"
+	var sprite := "GFX_msg_combat" if event.type in COMBAT_EVENTS else "GFX_msg_diplo"
 	var opposing: String = message.opposing_leader_name
 	var actor: String = message.actor_name
 	var target: String = message.target_name
@@ -514,14 +541,12 @@ func _message_content(message: Dictionary) -> Dictionary:
 		"war_declared":
 			title = _loc("DECLWAROTHER_TITLE")
 			detail = _loc("DECLWAROTHER_LOG").replace("$AGRESSOR$", actor).replace("$WAR$", _loc("TUT_BAS_CHAPTER04_TITLE")).replace("$DEFENDER$", target)
-			sprite = "GFX_msg_combat"
 		"war_joined":
 			title = _loc("ENEMYMILALLHONOUR_TITLE")
 			if opposing == message.actor_name or opposing == message.target_name:
 				opposing = "%s (%s)" % [opposing, event.opposing_leader]
 			detail = actor if target.is_empty() else _loc("ENEMYMILALLHONOUR_LOG").replace(
 					"$RECIPIENT$", actor).replace("$ACTOR$", target).replace("$TARGETLIST$", opposing)
-			sprite = "GFX_msg_combat"
 		"peace_signed", "separate_peace_signed":
 			var terms: PackedStringArray = []
 			var offered := bool(event.get("offered", false))
@@ -548,7 +573,6 @@ func _message_content(message: Dictionary) -> Dictionary:
 				detail = _loc("WHITEPEACEOTHER_LOG").replace("$OTHER$", actor).replace("$COUNTRYSIDE$", target)
 			else:
 				detail = _loc("PEACEACCEPTOTHER_LOG").replace("$RECIPIENT$", target).replace("$ACTOR$", actor).replace("$TERMS$", " ".join(terms))
-			sprite = "GFX_msg_combat"
 		"alliance_formed":
 			title = _loc("MILLALLINVACCEPTOTHER_TITLE")
 			detail = _loc("MILLALLINVACCEPTOTHER_LOG").replace("$ACTOR$", actor).replace("$RECIPIENT$", target)
@@ -558,16 +582,13 @@ func _message_content(message: Dictionary) -> Dictionary:
 		"military_access_granted":
 			title = _loc("ACCMILOTHER_TITLE")
 			detail = _loc("ACCMILOTHER_LOG").replace("$RECIPIENT$", target).replace("$ACTOR$", actor)
-			sprite = "GFX_msg_combat"
 		"military_access_canceled":
 			title = _loc("CANMILOTHE_TITLE")
 			detail = _loc("CANMILOTHE_LOG").replace("$ACTOR$", actor).replace("$RECIPIENT$", target)
-			sprite = "GFX_msg_combat"
 		"coalition_joined", "coalition_left":
 			var key := "FORMCOALITIONINVACCEPTOTHER" if event.type == "coalition_joined" else "LEAVECOALITIONOTHER"
 			title = _loc(key + "_TITLE")
 			detail = _loc(key + "_LOG").replace("$ACTOR$", actor).replace("$RECIPIENT$", target)
-			sprite = "GFX_msg_combat"
 		"claim_fabricated":
 			title = _loc("FABRICATECLAIMSTHEM_TITLE")
 			detail = _loc("FABRICATECLAIMSTHEM_LOG").replace("$WHO$", actor).replace("$TARGET$", message.province)

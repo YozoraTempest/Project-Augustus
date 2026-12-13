@@ -4,7 +4,7 @@ use super::World;
 use crate::{
     GameDate,
     mission::*,
-    script::{Evaluator, MAX_SCOPE_DEPTH, ScopeContext, ScopeTarget, TriBool, TriggerSupport},
+    script::{Evaluator, ScopeContext, ScopeTarget, TriBool, TriggerSupport},
 };
 use std::collections::BTreeMap;
 
@@ -54,7 +54,7 @@ impl World {
 
 impl<'a> Evaluator<'a> {
     // Only evaluate series gates here. A node trigger may itself query tree membership.
-    fn assembled(
+    pub(crate) fn assembled(
         &self,
         tag: &str,
         depth: u8,
@@ -79,15 +79,32 @@ impl<'a> Evaluator<'a> {
         }
         slots
     }
-    pub(crate) fn has_mission(&self, tag: &str, id: &str, depth: u8) -> TriBool {
-        if depth > MAX_SCOPE_DEPTH {
-            return TriBool::Unknown;
+
+    /// Chooses the winning (series index, mission index) for one slot in catalog order.
+    pub(crate) fn mission_slot_winner(
+        &self,
+        tag: &str,
+        depth: u8,
+        candidates: &[(usize, usize)],
+    ) -> Option<(usize, usize)> {
+        let catalog = self.world.mission_catalog();
+        let root = ScopeContext::country(tag);
+        let mut winner = None;
+        for group in candidates.chunk_by(|a, b| a.0 == b.0) {
+            let series = &catalog.series[group[0].0];
+            if (winner.is_none() || !series.generic)
+                && self.evaluate(&root, &series.potential, depth) == TriBool::True
+            {
+                winner = Some(if series.generic {
+                    group[0]
+                } else {
+                    group[group.len() - 1]
+                });
+            }
         }
-        self.assembled(tag, depth)
-            .values()
-            .any(|(_, m)| m.id == id)
-            .into()
+        winner
     }
+
     fn mission_status(&self, tag: &str, root: &ScopeContext, m: &MissionDef) -> MissionStatus {
         let state = self.world.missions();
         use MissionStatus::*;
@@ -114,6 +131,19 @@ impl<'a> Evaluator<'a> {
             .is_some_and(|(_, node)| node.id == id)
             && self.mission_status(tag, &ScopeContext::country(tag), m) == MissionStatus::Available
     }
+
+    /// Returns available AI mission IDs in slot order from this read-only world.
+    pub(super) fn available_ai_missions(&self, tag: &str) -> Vec<String> {
+        let root = ScopeContext::country(tag);
+        self.assembled(tag, 0)
+            .into_values()
+            .filter(|(series, m)| {
+                series.ai && self.mission_status(tag, &root, m) == MissionStatus::Available
+            })
+            .map(|(_, m)| m.id.clone())
+            .collect()
+    }
+
     pub fn mission_tree(&self, tag: &str) -> Vec<MissionNode<'a>> {
         let root = ScopeContext::country(tag);
         self.assembled(tag, 0)

@@ -9,7 +9,7 @@ signal unit_deselected(id: int)
 signal disband_requested(army_id: int)
 signal command_failed(message: String)
 signal retreat_requested(army_id: int)
-signal split_requested(army_id: int, count: int)
+signal split_requested(army_ids: PackedInt64Array)
 signal merge_requested(target: int, sources: PackedInt64Array)
 signal reorganize_requested(army_id: int, right_indices: PackedInt32Array, select_right: bool, target_id: int)
 
@@ -46,6 +46,7 @@ var _selection_list: ScrollContainer
 var _selection_cards: Dictionary = {}
 var _selection_tail: Control
 var _selected := PackedInt64Array()
+var _split_key := KEY_NONE
 var _org_data: Dictionary
 var _reorg := REORGANIZATION.new()
 var _reorg_ready := false
@@ -155,7 +156,7 @@ func _mount(directory: String, main: Dictionary, card: Dictionary, sub: Dictiona
 	_selection_list.hide()
 	_rows = _list.get_node("Items")
 	var template := _ui.top_level_template("subunit_entry")
-	ARMY_ROWS.fit_clip(_list, template)
+	ARMY_ROWS.fit_clip(_list, template, false, true)
 	ARMY_ROWS.fit_clip(_selection_list, _card)
 	_selection_tail = Control.new()
 	_selection_tail.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -341,6 +342,8 @@ func _bind_controls() -> void:
 			button.material = GameSession.ui_feedback.disabled_material()
 	var locate := _view.get_control("select_army_button") as Button
 	locate.text = GameSession.assets.localise_eu4("GOTO")
+	var split := _view.get_control_in(_card, "newunitbutton02") as Button
+	_split_key = OS.find_keycode_from_string(str(split.get_meta("eu4_shortcut", "")))
 	_view.set_text("unitleader", GameSession.assets.localise_eu4("NO_LEADER"))
 	_view.set_text("desc", _army_count(1))
 	for name in ["loot_capability", "siege_capability", "rebel_suppression"]:
@@ -580,7 +583,12 @@ func _present_rows(regiments: Array) -> void:
 		_rows.remove_child(child)
 		child.queue_free()
 	for index in regiments.size():
-		var row: Control = _rows.get_child(index).get_child(0) if index < _rows.get_child_count() else ARMY_ROWS.mount_template(_ui, "subunit_entry", _list)
+		var row: Control
+		if index < _rows.get_child_count():
+			row = _rows.get_child(index).get_child(0)
+		else:
+			row = ARMY_ROWS.mount_template(_ui, "subunit_entry", _list)
+			_ui.clip_template_list_cross_axis(row)
 		var data: Dictionary = regiments[index]
 		var kind := KINDS.find(str(data.get("kind_id", "")))
 		var icon := _view.get_control_in(row, "icon_type") as TextureRect
@@ -669,20 +677,16 @@ func _split_in_half() -> void:
 	_split_selection_army(_army_id)
 
 
-func try_split_selected() -> bool:
-	if not is_visible_in_tree() or _selected.size() != 1 or _reorg.visible:
+func try_split_shortcut(key: Key) -> bool:
+	if _split_key == KEY_NONE or key != _split_key or not is_visible_in_tree() or _selected.is_empty() or _reorg.visible:
 		return false
-	return _split_selection_army(_army_id)
+	split_requested.emit(_selected.duplicate())
+	return true
 
 
-func _split_selection_army(id: int) -> bool:
-	if _reorg.visible:
-		return false
-	var data := GameSession.backend.get_army_organization_info(id)
-	if data.get("can_split", false):
-		split_requested.emit(id, int(data.regiment_count) >> 1)
-		return true
-	return false
+func _split_selection_army(id: int) -> void:
+	if not _reorg.visible and id in _selected:
+		split_requested.emit(PackedInt64Array([id]))
 
 
 func _select_left() -> void:
