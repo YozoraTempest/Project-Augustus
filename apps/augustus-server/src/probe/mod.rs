@@ -6,7 +6,6 @@ mod capture;
 use crate::{
     FAST_DAY,
     content::{Content, Opening},
-    serve::queries,
 };
 use augustus_core::{
     Command, GameDate, SavedGame, World,
@@ -170,28 +169,26 @@ impl Session {
             .as_ref()
             .map(|s| serde_json::from_slice(&serde_json::to_vec(s)?))
             .transpose()?;
-        let mut room = AuthorityRoom::new(
-            lobby,
-            &opening.world,
-            save,
-            RoomOptions {
-                on_query: Some(queries()),
-                ..Default::default()
-            },
-        )?;
+        let mut room = AuthorityRoom::new(lobby, &opening.world, save, RoomOptions::default())?;
         let (mut fast, trace) = join(&mut room, &opening.world, "FRA", record)?;
         let mut other = second
             .map(|tag| join(&mut room, &opening.world, tag, false).map(|(c, _)| c))
             .transpose()?;
         room.start()?;
-        wait(&mut room, &mut fast, |c, _| c.shadow().is_some())?;
-        fast.send_control(Control::Speed(5))?;
-        fast.send_control(Control::Pause(false))?;
+        room.set_clock(false, 5)?;
         wait(&mut room, &mut fast, |c, _| {
-            !c.clock.paused && c.clock.speed == 5
+            c.shadow().is_some() && !c.clock.paused && c.clock.speed == 5
+        })?;
+        // 同步验证已选举的 operator 仍具备真实 TCP 时钟控制权限
+        let tick = room.tick();
+        fast.send_control(Control::Speed(5))?;
+        wait(&mut room, &mut fast, |c, _| {
+            c.server_tick > tick && !c.clock.paused && c.clock.speed == 5
         })?;
         if let Some(c) = &mut other {
-            wait(&mut room, c, |c, _| !c.clock.paused && c.clock.speed == 5)?;
+            wait(&mut room, c, |c, _| {
+                c.shadow().is_some() && !c.clock.paused && c.clock.speed == 5
+            })?;
         }
         let mut s = Self {
             room,

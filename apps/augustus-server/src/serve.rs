@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::{FAST_DAY, content::Content};
-use augustus_core::{
-    query::{LedgerPolicy, QueryRequest},
-    sync::SeatSyncTarget,
-};
 use augustus_net::{
     Result,
     lobby::{Capacity, Lobby, Role, Source, Status},
     v4::{
         AuthorityRoom, V4Link,
-        room::{LocalUpdate, QueryHandler, RoomOptions},
+        room::{LocalUpdate, RoomOptions},
     },
 };
 use clap::Args;
@@ -47,7 +43,7 @@ pub struct Options {
     ai: bool,
     #[arg(long)]
     no_ai: bool,
-    /// 建议初速，当前需管理员在开局后调速并解除暂停
+    /// 开局初始速度；配合 --auto-start-when-ready 时自动取消暂停并按此速度推进
     #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u8).range(1..=5))]
     speed: u8,
     #[arg(long)]
@@ -58,25 +54,6 @@ pub struct Options {
     autosave_months: u32,
     #[arg(long, default_value = "saves")]
     save_dir: PathBuf,
-}
-
-pub fn queries() -> QueryHandler {
-    Box::new(|world, target, limited, date, bytes| {
-        let Ok(q) = serde_json::from_slice::<QueryRequest>(bytes) else {
-            return vec![];
-        };
-        let sight = match target {
-            SeatSyncTarget::Country(tag) => world.visibility_for(Some(tag)),
-            SeatSyncTarget::Observer { .. } => vec![],
-        };
-        let policy = if limited {
-            LedgerPolicy::Limited
-        } else {
-            LedgerPolicy::Standard
-        };
-        serde_json::to_vec(&world.execute_query(target, &sight, policy, date, &q))
-            .unwrap_or_default()
-    })
 }
 
 fn shutdown() -> mpsc::Receiver<()> {
@@ -114,7 +91,7 @@ pub fn run(opts: Options) -> Result<()> {
         RoomOptions {
             password: opts.password,
             admin_password: opts.admin_password,
-            on_query: Some(queries()),
+            on_query: None,
         },
     )?;
     drop(opening.world);
@@ -199,9 +176,11 @@ pub fn run(opts: Options) -> Result<()> {
             }
         }
         if !running && room.started() {
+            let paused = !opts.auto_start_when_ready;
+            room.set_clock(paused, opts.speed)?;
             println!(
-                "event=started operator={:?} requested_speed={} awaiting_operator_clock=true",
-                room.lobby.operator, opts.speed
+                "event=started operator={:?} paused={} speed={}",
+                room.lobby.operator, paused, opts.speed
             );
             last = Instant::now();
         }
