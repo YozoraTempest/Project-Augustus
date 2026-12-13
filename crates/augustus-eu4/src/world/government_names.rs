@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::Eu4Tape;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{io::ErrorKind, path::PathBuf};
 
@@ -27,7 +28,7 @@ pub(super) fn load(
     for path in optional_files(content, "common/government_reforms")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (id, _, value) in tape.windows1252_reader().fields() {
+        for (id, _, value) in tape.eu4_reader().fields() {
             let Ok(fields) = value.read_object() else {
                 continue;
             };
@@ -46,7 +47,7 @@ pub(super) fn load(
     for path in optional_files(content, "common/government_names")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (_, _, value) in tape.windows1252_reader().fields() {
+        for (_, _, value) in tape.eu4_reader().fields() {
             let Ok(fields) = value.read_object() else {
                 continue;
             };

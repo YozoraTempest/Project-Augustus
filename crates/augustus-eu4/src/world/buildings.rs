@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::{collections::BTreeMap, path::PathBuf};
 
 use augustus_core::{BuildingDefinition, ConstructionRules, Money};
-use jomini::{Windows1252Encoding, text::ValueReader};
+use jomini::text::ValueReader;
 
 use crate::{
     Error,
@@ -39,7 +40,7 @@ pub(super) fn load(
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let id = key.read_str().into_owned();
             script::equal(&file, operator, &id)?;
             let object = value
@@ -212,7 +213,7 @@ pub(super) fn slot_rules(
             for path in paths {
                 let file = content.read(path)?;
                 let tape = script::parse(&file)?;
-                for (key, _, value) in tape.windows1252_reader().fields() {
+                for (key, _, value) in tape.eu4_reader().fields() {
                     let target = match key.read_str().as_ref() {
                         "city" => &mut rules.city_slots,
                         "development" => &mut rules.slots_per_development,
@@ -237,7 +238,7 @@ pub(super) fn slot_rules(
         match content.read("map/climate.txt") {
             Ok(file) => {
                 let tape = script::parse(&file)?;
-                for (key, _, value) in tape.windows1252_reader().fields() {
+                for (key, _, value) in tape.eu4_reader().fields() {
                     if key.read_str() != "arctic" {
                         continue;
                     }
@@ -259,7 +260,7 @@ pub(super) fn slot_rules(
 }
 
 fn whole_u32(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
     label: &str,
 ) -> Result<u32, Error> {
@@ -277,7 +278,7 @@ fn whole_u32(
 }
 
 fn decimal(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
 ) -> Result<Money, Error> {
     value

@@ -2,10 +2,10 @@
 
 //! 国家理念。带 `free = yes` 的组按开局日期分配，开局经济只使用传统。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use jomini::Windows1252Encoding;
 use jomini::text::ValueReader;
 
 use crate::{
@@ -101,7 +101,7 @@ pub(super) fn culture_groups(content: &ContentRoot) -> Result<BTreeMap<String, S
     for path in culture_files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, _, value) in tape.windows1252_reader().fields() {
+        for (key, _, value) in tape.eu4_reader().fields() {
             if let Ok(group) = value.read_object() {
                 for (name, _, entry) in group.fields() {
                     let name = name.read_str();
@@ -134,7 +134,7 @@ pub(super) fn load(
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let id = key.read_str().into_owned();
             script::equal(&file, operator, &id)?;
             let Ok(object) = value.read_object() else {
@@ -263,7 +263,7 @@ pub(super) fn load(
 fn section(
     content: &ContentRoot,
     file: &ContentFile,
-    group: &jomini::text::ObjectReader<'_, '_, Windows1252Encoding>,
+    group: &jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
     key: &str,
     id: String,
 ) -> Result<Idea, Error> {
@@ -311,7 +311,7 @@ impl IdeaModifier {
 
 fn is_free(
     file: &ContentFile,
-    object: &jomini::text::ObjectReader<'_, '_, Windows1252Encoding>,
+    object: &jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<bool, Error> {
     for (key, operator, value) in object.fields() {
         if key.read_str() != "free" {
@@ -328,7 +328,7 @@ fn is_free(
 
 pub(super) fn trigger_of(
     file: &ContentFile,
-    group: &jomini::text::ObjectReader<'_, '_, Windows1252Encoding>,
+    group: &jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<Cond, Error> {
     for (key, operator, value) in group.fields() {
         if key.read_str() != "trigger" {
@@ -345,7 +345,7 @@ pub(super) fn trigger_of(
 
 fn parse_all(
     file: &ContentFile,
-    object: &jomini::text::ObjectReader<'_, '_, Windows1252Encoding>,
+    object: &jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<Cond, Error> {
     let mut parts = Vec::new();
     for (key, operator, value) in object.fields() {
@@ -359,7 +359,7 @@ fn parse_all(
 fn parse_one(
     file: &ContentFile,
     name: &str,
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<Cond, Error> {
     match name {
         "AND" => {
@@ -446,7 +446,7 @@ pub(super) fn matches_trigger(cond: &Cond, country: &IdeaSubject<'_>) -> Option<
 fn idea_entries(
     content: &ContentRoot,
     file: &ContentFile,
-    group: &jomini::text::ObjectReader<'_, '_, Windows1252Encoding>,
+    group: &jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<Vec<NationalIdea>, Error> {
     let mut ideas = Vec::new();
     for (key, operator, value) in group.fields() {
@@ -473,7 +473,7 @@ fn idea_entries(
 fn icon_for(
     content: &ContentRoot,
     file: &ContentFile,
-    idea: &jomini::text::ObjectReader<'_, '_, Windows1252Encoding>,
+    idea: &jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<String, Error> {
     for (key, operator, value) in idea.fields() {
         if value.read_object().is_ok() {
@@ -491,7 +491,7 @@ fn icon_for(
 
 fn idea_modifiers(
     file: &ContentFile,
-    idea: &jomini::text::ObjectReader<'_, '_, Windows1252Encoding>,
+    idea: &jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<Vec<IdeaModifier>, Error> {
     let mut modifiers = Vec::new();
     for (key, operator, value) in idea.fields() {
@@ -654,7 +654,7 @@ fn format_number(value: f64) -> String {
 
 fn text(
     file: &ContentFile,
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<String, Error> {
     value
         .read_string()

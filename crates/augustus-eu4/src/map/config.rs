@@ -2,9 +2,10 @@
 
 //! 读取 default.map 中省份地图所需的字段，其他配置留给对应功能处理。
 
+use crate::encoding::Eu4Tape;
 use std::{collections::HashMap, path::PathBuf};
 
-use jomini::{TextTape, Windows1252Encoding, text::Operator};
+use jomini::{TextTape, text::Operator};
 
 use crate::{Error, content::ContentFile};
 
@@ -23,7 +24,7 @@ impl MapConfig {
         let fail = |message| Error::invalid(&file.path, message);
         let tape = TextTape::from_slice(&file.bytes).map_err(|error| fail(error.to_string()))?;
         let mut fields = HashMap::new();
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let key = key.read_str();
             if !matches!(
                 key.as_ref(),
@@ -43,7 +44,7 @@ impl MapConfig {
                 .iter()
                 .map(|&byte| if byte == b'\\' { b'/' } else { byte })
                 .collect();
-            let value = Windows1252Encoding::decode(&bytes).into_owned();
+            let value = crate::encoding::decode_eu4_text(&bytes).into_owned();
             if fields.insert(key.to_string(), value).is_some() {
                 return Err(fail(format!("duplicate map field: {key}")));
             }

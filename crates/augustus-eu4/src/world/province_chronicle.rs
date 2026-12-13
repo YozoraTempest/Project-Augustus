@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::Eu4Tape;
 use std::collections::BTreeMap;
 
 use augustus_core::{BuildingDefinition, GameDate};
@@ -63,7 +64,7 @@ pub(super) fn read(
     let mut rows = Vec::new();
     let mut state = BTreeMap::<String, String>::new();
     let mut cores = BTreeMap::<String, bool>::new();
-    for (date, block) in std::iter::once((None, tape.windows1252_reader())).chain(
+    for (date, block) in std::iter::once((None, tape.eu4_reader())).chain(
         script::dated_blocks(file, tape)?
             .into_iter()
             .take_while(|(date, _)| *date <= at)

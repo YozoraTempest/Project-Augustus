@@ -22,6 +22,8 @@ static func set_source(label: RichTextLabel, text: String, cache: UiFontCache, l
 static func render(label: RichTextLabel, segments: Array, cache: UiFontCache = null) -> void:
 	label.text = ""
 	label.clear()
+	var face := UiType.face_of(label)
+	var palette: Dictionary = face.get_meta("eu4_text_colors", {}) if face != null else {}
 	var colors := 0
 	for segment: Dictionary in segments:
 		match segment.kind:
@@ -29,7 +31,8 @@ static func render(label: RichTextLabel, segments: Array, cache: UiFontCache = n
 				# add_text bypasses the BBCode parser, including inside a pushed tag.
 				label.add_text(segment.text)
 			"push_color":
-				label.push_color(Color8(segment.r, segment.g, segment.b))
+				var fallback := Color8(segment.r, segment.g, segment.b)
+				label.push_color(Color.from_string(palette.get(segment.get("code", ""), ""), fallback))
 				colors += 1
 			"pop_color":
 				if colors > 0:

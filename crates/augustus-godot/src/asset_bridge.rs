@@ -1618,18 +1618,15 @@ pub(crate) fn resolve_sprite(sessions: &[&UiSession], name: &str) -> VarDictiona
                 palette.set(code.as_str(), color.hex().as_str());
             }
             info.set("text_colors", &palette);
-            if let Some(border) = sprite
-                .properties
-                .iter()
-                .find(|field| field.key.eq_ignore_ascii_case("border_color"))
-                .and_then(|field| augustus_eu4::interface::UiScalar::from_value(&field.value))
-                .and_then(|value| {
-                    let text = value.to_text();
-                    u32::from_str_radix(text.strip_prefix("0x")?, 16).ok()
-                })
-            {
-                let [a, r, g, b] = border.to_be_bytes();
-                info.set("text_border", Color::from_rgba8(r, g, b, a));
+            for (field, key) in [("color", "font_color"), ("border_color", "text_border")] {
+                if let Some(color) = sprite
+                    .properties
+                    .iter()
+                    .find(|property| property.key.eq_ignore_ascii_case(field))
+                    .and_then(|property| bitmap_color(&property.value))
+                {
+                    info.set(key, color);
+                }
             }
         }
         match sprite.texture_file.as_deref() {
@@ -1704,6 +1701,19 @@ pub(crate) fn localise<T>(sessions: &[&UiSession<T>], key: &str) -> String {
         }
     }
     String::new()
+}
+
+fn bitmap_color(value: &augustus_eu4::interface::UiValue) -> Option<Color> {
+    use augustus_eu4::interface::{UiScalar, UiValue};
+    if matches!(value, UiValue::Array(_)) {
+        return progress_color(Some(value));
+    }
+    let text = UiScalar::from_value(value)?.to_text();
+    let hex = text
+        .strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))?;
+    let [a, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    Some(Color::from_rgba8(r, g, b, a))
 }
 
 fn progress_color(value: Option<&augustus_eu4::interface::UiValue>) -> Option<Color> {
@@ -2114,8 +2124,8 @@ mod ir_variant {
     pub(super) fn segments(segments: &[RichSegment]) -> Array<VarDictionary> {
         segments.iter().map(|segment| match segment {
             RichSegment::Plain(text) => vdict! { "kind" => "plain", "text" => text.as_str() },
-            RichSegment::PushColor(rgb) => vdict! {
-                "kind" => "push_color", "r" => i64::from(rgb.r), "g" => i64::from(rgb.g), "b" => i64::from(rgb.b),
+            RichSegment::PushColor(code, rgb) => vdict! {
+                "kind" => "push_color", "code" => code.to_string().as_str(), "r" => i64::from(rgb.r), "g" => i64::from(rgb.g), "b" => i64::from(rgb.b),
             },
             RichSegment::PopColor => vdict! { "kind" => "pop_color" },
             RichSegment::InlineIcon { source, sprite, frame, height_px } => vdict! {

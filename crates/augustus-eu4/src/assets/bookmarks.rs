@@ -2,9 +2,10 @@
 
 //! Bookmark metadata parser backed by jomini.
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::path::Path;
 
-use jomini::{TextTape, Windows1252Encoding, text::Operator};
+use jomini::{TextTape, text::Operator};
 
 use crate::{Error, content::ContentStack};
 
@@ -41,7 +42,7 @@ pub fn parse_bookmarks_bytes(path: &Path, bytes: &[u8]) -> Result<BookmarkCatalo
     let tape = TextTape::from_slice(bytes)
         .map_err(|error| Error::invalid(path, format!("invalid Clausewitz text: {error}")))?;
     let mut bookmarks = Vec::new();
-    for (key, operator, value) in tape.windows1252_reader().fields() {
+    for (key, operator, value) in tape.eu4_reader().fields() {
         require_equal(path, operator, key.read_str().as_ref())?;
         let id = key.read_str().into_owned();
         let object = value
@@ -69,7 +70,7 @@ pub fn load_bookmarks(content: &ContentStack) -> Result<BookmarkCatalog, Error> 
 fn parse_bookmark(
     path: &Path,
     id: &str,
-    object: jomini::text::ObjectReader<'_, '_, Windows1252Encoding>,
+    object: jomini::text::ObjectReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<Bookmark, Error> {
     let mut name = None;
     let mut desc = None;
@@ -106,10 +107,10 @@ fn parse_bookmark(
 
 fn read_country(
     path: &Path,
-    value: &jomini::text::ValueReader<'_, '_, Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
 ) -> Result<String, Error> {
     if let Ok(text) = value.read_scalar() {
-        return Ok(Windows1252Encoding::decode(text.as_bytes()).into_owned());
+        return Ok(crate::encoding::decode_eu4_text(text.as_bytes()).into_owned());
     }
     let object = value
         .read_object()
@@ -126,7 +127,7 @@ fn read_country(
 
 fn read_text(
     path: &Path,
-    value: &jomini::text::ValueReader<'_, '_, Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
     field: &str,
 ) -> Result<String, Error> {
     if let Ok(text) = value.read_string() {
@@ -134,13 +135,13 @@ fn read_text(
     }
     value
         .read_scalar()
-        .map(|text| Windows1252Encoding::decode(text.as_bytes()).into_owned())
+        .map(|text| crate::encoding::decode_eu4_text(text.as_bytes()).into_owned())
         .map_err(|error| Error::invalid(path, format!("invalid {field}: {error}")))
 }
 
 fn read_u32(
     path: &Path,
-    value: &jomini::text::ValueReader<'_, '_, Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
     field: &str,
 ) -> Result<u32, Error> {
     read_text(path, value, field)?
@@ -150,7 +151,7 @@ fn read_u32(
 
 fn read_bool(
     path: &Path,
-    value: &jomini::text::ValueReader<'_, '_, Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
     field: &str,
 ) -> Result<bool, Error> {
     match read_text(path, value, field)?.as_str() {

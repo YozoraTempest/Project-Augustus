@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use crate::content::{ContentStack, ordered_files};
-use jomini::{TextTape, Windows1252Encoding, text::ObjectReader};
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
+use jomini::{TextTape, text::ObjectReader};
 use std::collections::BTreeMap;
 
-type Block<'a, 'b> = ObjectReader<'a, 'b, Windows1252Encoding>;
+type Block<'a, 'b> = ObjectReader<'a, 'b, Utf8OrWindows1252>;
 
 pub struct MusicTrackRule {
     pub name: String,
@@ -49,7 +50,7 @@ fn blocks(bytes: &[u8], kind: &str, mut visit: impl FnMut(Block<'_, '_>)) {
     let Ok(tape) = TextTape::from_slice(bytes) else {
         return;
     };
-    for (key, _, value) in tape.windows1252_reader().fields() {
+    for (key, _, value) in tape.eu4_reader().fields() {
         if key.read_str() == kind
             && let Ok(block) = value.read_object()
         {

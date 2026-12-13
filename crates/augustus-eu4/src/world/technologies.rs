@@ -2,6 +2,7 @@
 
 //! 开局科技等级与建筑的科技解锁门槛。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::collections::BTreeMap;
 
 use augustus_core::{TechnologyLevel, TechnologyRules};
@@ -90,7 +91,7 @@ fn start_levels(content: &ContentRoot) -> Result<(BTreeMap<String, u32>, Vec<Str
     let file = content.read("common/technology.txt")?;
     let tape = script::parse(&file)?;
     let mut groups = None;
-    for (key, operator, value) in tape.windows1252_reader().fields() {
+    for (key, operator, value) in tape.eu4_reader().fields() {
         if key.read_str() != "groups" {
             continue;
         }
@@ -153,7 +154,7 @@ fn table(
     let mut levels = Vec::new();
     let mut idea_slots = 0;
     let mut colonial_range = 0;
-    for (key, operator, value) in tape.windows1252_reader().fields() {
+    for (key, operator, value) in tape.eu4_reader().fields() {
         if key.read_str() != "technology" {
             continue;
         }
@@ -231,7 +232,7 @@ fn table(
 
 fn whole(
     file: &crate::content::ContentFile,
-    value: &jomini::text::ValueReader<'_, '_, jomini::Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
     field: &str,
 ) -> Result<u32, Error> {
     let scalar = value

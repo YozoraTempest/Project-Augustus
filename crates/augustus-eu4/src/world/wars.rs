@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::Eu4Tape;
 use crate::{Defines, Error, content::ContentRoot, script};
 use augustus_core::{CasusBelli, GameDate, OpeningWarSpec, Province, ProvinceKind};
 use jomini::{TextTape, common::Date};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn goal(tape: &TextTape<'_>, provinces: &BTreeMap<u32, Province>) -> CasusBelli {
-    for (key, _, value) in tape.windows1252_reader().fields() {
+    for (key, _, value) in tape.eu4_reader().fields() {
         if key.read_str() != "war_goal" {
             continue;
         }

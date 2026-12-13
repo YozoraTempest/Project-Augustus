@@ -2,6 +2,7 @@
 
 //! Resolve visible ambient landmarks during opening, leaving mesh uploads to the map view.
 
+use crate::encoding::Eu4Tape;
 use std::collections::BTreeMap;
 
 use super::items::{Object, field, objects, scale, string, vector};
@@ -78,7 +79,7 @@ fn models(stack: &ContentStack) -> Result<BTreeMap<String, ModelDef>, Error> {
         name.contains("ambient_objects")
     })? {
         let tape = script::parse(&file)?;
-        for group in objects(&tape.windows1252_reader(), "objectTypes") {
+        for group in objects(&tape.eu4_reader(), "objectTypes") {
             for mesh in objects(&group, "pdxmesh") {
                 if let (Some(name), Some(path)) = (string(&mesh, "name"), field(&mesh, "file")) {
                     meshes.insert(
@@ -97,7 +98,7 @@ fn models(stack: &ContentStack) -> Result<BTreeMap<String, ModelDef>, Error> {
         name.starts_with("ambient_object_")
     })? {
         let tape = script::parse(&file)?;
-        for entity in objects(&tape.windows1252_reader(), "entity") {
+        for entity in objects(&tape.eu4_reader(), "entity") {
             if let (Some(name), Some(mesh)) = (string(&entity, "name"), string(&entity, "pdxmesh"))
                 && let Some(model) = meshes.get(&mesh)
             {
@@ -124,7 +125,7 @@ fn project_homes(stack: &ContentStack) -> Result<BTreeMap<String, i64>, Error> {
     let mut homes = BTreeMap::new();
     for file in definitions(stack, "common/great_projects", "txt", |_| true)? {
         let tape = script::parse(&file)?;
-        for (name, _, value) in tape.windows1252_reader().fields() {
+        for (name, _, value) in tape.eu4_reader().fields() {
             if let Ok(project) = value.read_object()
                 && let Some(id) = string(&project, "start").and_then(|s| s.parse().ok())
             {
@@ -145,7 +146,7 @@ impl Landmarks {
         let dimensions = map.summary();
         let file = stack.read("map/ambient_object.txt")?;
         let tape = script::parse(&file)?;
-        for group in objects(&tape.windows1252_reader(), "type") {
+        for group in objects(&tape.eu4_reader(), "type") {
             let Some(name) = string(&group, "type") else {
                 continue;
             };

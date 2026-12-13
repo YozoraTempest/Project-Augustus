@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! 按 jomini 的明文磁带读欧陆 gui 和脚本。
-//! `TextTape` 吃 Windows-1252，字段、操作符和重复键都留在磁带上，注释不进结果。
+//! 按字段优先读取 UTF-8，非法序列回退到 Windows-1252。字段、操作符和重复键都留在磁带上，注释不进结果。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::path::Path;
 
 use jomini::{
-    TextToken, Windows1252Encoding,
+    TextToken,
     text::{Operator, ValueReader},
 };
 
@@ -58,7 +59,7 @@ pub(super) fn read_root_fields(
     tape: &jomini::TextTape<'_>,
     context: &mut Context<'_>,
 ) -> Result<Vec<UiField>, Error> {
-    let root = tape.windows1252_reader();
+    let root = tape.eu4_reader();
     let mut fields = Vec::new();
     let mut iter = root.fields();
     // 循环结束后还要读 remainder，所以只借用迭代器。
@@ -90,7 +91,7 @@ pub(super) fn read_root_fields(
 
 fn read_keyed_value(
     key: &str,
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     context: &mut Context<'_>,
 ) -> Result<UiValue, Error> {
     // jomini 的 Windows-1252 解码会删掉反斜杠，路径要在解码前改成 `/`。
@@ -109,7 +110,7 @@ fn read_keyed_value(
             .iter()
             .map(|byte| if *byte == b'\\' { b'/' } else { *byte })
             .collect();
-        let text = Windows1252Encoding::decode(&bytes).replace("//", "/");
+        let text = crate::encoding::decode_eu4_text(&bytes).replace("//", "/");
         return Ok(match value.token() {
             TextToken::Quoted(_) => UiValue::String(text),
             _ => classify_unquoted(&text),
@@ -119,7 +120,7 @@ fn read_keyed_value(
 }
 
 fn read_value_inner(
-    value: &ValueReader<'_, '_, jomini::Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     context: &mut Context<'_>,
     header_is_scalar: bool,
 ) -> Result<UiValue, Error> {
@@ -158,7 +159,7 @@ fn read_value_inner(
 }
 
 fn read_text(
-    value: &ValueReader<'_, '_, jomini::Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     context: &mut Context<'_>,
 ) -> Result<String, Error> {
     value
@@ -167,7 +168,7 @@ fn read_text(
 }
 
 fn read_fields(
-    value: &ValueReader<'_, '_, jomini::Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     context: &mut Context<'_>,
 ) -> Result<Vec<UiField>, Error> {
     let object = value

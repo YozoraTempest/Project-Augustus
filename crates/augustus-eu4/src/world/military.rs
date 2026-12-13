@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::Eu4Tape;
 use augustus_core::{MilitaryRules, Money};
 
 use crate::{Error, content::ContentRoot};
@@ -84,7 +85,7 @@ fn tax_recruitment_time(content: &ContentRoot) -> Result<Money, Error> {
     for path in content.text_files("common/static_modifiers")? {
         let file = content.read(path)?;
         let tape = crate::script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             if key.read_str() != "provincial_tax_income" {
                 continue;
             }

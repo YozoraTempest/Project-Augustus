@@ -2,6 +2,7 @@
 
 //! 按原版权重及当前省份状态预览未指定殖民者时的商品分布。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::ErrorKind,
@@ -9,10 +10,7 @@ use std::{
 };
 
 use augustus_core::{Money, ProvinceKind};
-use jomini::{
-    Windows1252Encoding,
-    text::{ObjectReader, Operator, ValueReader},
-};
+use jomini::text::{ObjectReader, Operator, ValueReader};
 
 use super::{OpeningWorld, prices};
 use crate::{
@@ -22,8 +20,8 @@ use crate::{
     script,
 };
 
-type Object<'a, 'b> = ObjectReader<'a, 'b, Windows1252Encoding>;
-type Value<'a, 'b> = ValueReader<'a, 'b, Windows1252Encoding>;
+type Object<'a, 'b> = ObjectReader<'a, 'b, Utf8OrWindows1252>;
+type Value<'a, 'b> = ValueReader<'a, 'b, Utf8OrWindows1252>;
 type Groups = BTreeMap<String, BTreeSet<u32>>;
 
 #[derive(Debug, Default)]
@@ -44,7 +42,7 @@ impl Catalog {
         }
         let file = content.read("map/default.map")?;
         let tape = script::parse(&file)?;
-        for (key, op, value) in tape.windows1252_reader().fields() {
+        for (key, op, value) in tape.eu4_reader().fields() {
             let groups = match key.read_str().as_ref() {
                 "climate" => &mut catalog.climate,
                 "continent" => &mut catalog.continents,
@@ -132,7 +130,7 @@ fn load_groups(content: &ContentRoot, path: &Path) -> Result<Groups, Error> {
     let file = content.read(path)?;
     let tape = script::parse(&file)?;
     let mut groups = Groups::new();
-    for (key, _, value) in tape.windows1252_reader().fields() {
+    for (key, _, value) in tape.eu4_reader().fields() {
         if value.read_array().is_ok() {
             groups.insert(
                 key.read_string(),
@@ -153,7 +151,7 @@ fn religion_groups(content: &ContentRoot) -> Result<BTreeMap<String, String>, Er
     for path in files {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (group, _, value) in tape.windows1252_reader().fields() {
+        for (group, _, value) in tape.eu4_reader().fields() {
             let Ok(body) = value.read_object() else {
                 continue;
             };

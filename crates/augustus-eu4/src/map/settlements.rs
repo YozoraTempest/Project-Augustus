@@ -2,6 +2,7 @@
 
 //! 原版模型和文化映射；干地位图和城市、港口坐标在地表载入时生成。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use crate::{
     Error,
     content::{ContentRoot, ContentStack},
@@ -9,10 +10,10 @@ use crate::{
     world::OpeningWorld,
 };
 use augustus_core::{ProvinceKind, World};
-use jomini::{Windows1252Encoding, text::ObjectReader};
+use jomini::text::ObjectReader;
 use std::{collections::BTreeMap, path::Path};
 
-type Object<'a, 'b> = ObjectReader<'a, 'b, Windows1252Encoding>;
+type Object<'a, 'b> = ObjectReader<'a, 'b, Utf8OrWindows1252>;
 
 fn field(obj: &Object<'_, '_>, key: &str) -> Option<String> {
     obj.fields()
@@ -84,7 +85,7 @@ impl Settlements {
         for path in content.text_files("common/cultures")? {
             let file = content.read(path)?;
             let tape = script::parse(&file)?;
-            for (_, _, group) in tape.windows1252_reader().fields() {
+            for (_, _, group) in tape.eu4_reader().fields() {
                 let Ok(group) = group.read_object() else {
                     continue;
                 };
@@ -130,10 +131,10 @@ impl Settlements {
             }
         }
         let config = content.read("map/default.map")?;
-        if let Some(name) = field(&script::parse(&config)?.windows1252_reader(), "positions") {
+        if let Some(name) = field(&script::parse(&config)?.eu4_reader(), "positions") {
             let file = content.read(Path::new("map").join(name))?;
             let tape = script::parse(&file)?;
-            for (key, _, v) in tape.windows1252_reader().fields() {
+            for (key, _, v) in tape.eu4_reader().fields() {
                 let Some(hint) = key
                     .read_str()
                     .parse::<usize>()
@@ -239,7 +240,7 @@ fn models(content: &ContentRoot) -> Result<BTreeMap<String, Model>, Error> {
     for stem in ["buildings", "mapitems"] {
         let file = content.read(format!("interface/assets/{stem}.gfx"))?;
         let tape = script::parse(&file)?;
-        for (_, _, types) in tape.windows1252_reader().fields() {
+        for (_, _, types) in tape.eu4_reader().fields() {
             let Ok(types) = types.read_object() else {
                 continue;
             };
@@ -264,7 +265,7 @@ fn models(content: &ContentRoot) -> Result<BTreeMap<String, Model>, Error> {
         }
         let file = content.read(format!("gfx/entities/{stem}.asset"))?;
         let tape = script::parse(&file)?;
-        for (k, _, v) in tape.windows1252_reader().fields() {
+        for (k, _, v) in tape.eu4_reader().fields() {
             if k.read_str() != "entity" {
                 continue;
             }

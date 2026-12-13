@@ -268,7 +268,6 @@ func _text(data: Dictionary) -> RichTextLabel:
 		label.set_meta("ui_stock_text_bar_type", bar_type.to_lower())
 	label.add_theme_font_size_override("normal_font_size", _font_size(_string(data.style.font)))
 	_attach_bitmap_font(label, _string(data.style.font))
-	label.add_theme_color_override("default_color", Color.WHITE)
 	UiRichText.set_source(label, _string(data.style.text), assets, true)
 	if baseline_layout:
 		# 行顶对齐字盒顶，字形再按基线落下。写了居中才在字盒宽度里居中。
@@ -367,6 +366,7 @@ func _set_button_texture_minimum(button: Button, declared: Variant) -> void:
 
 func _checkbox(data: Dictionary) -> CheckButton:
 	var checkbox := CheckButton.new()
+	_attach_bitmap_font(checkbox, _string(data.style.font))
 	checkbox.text = _localise(_string(data.style.text))
 	checkbox.tooltip_text = _localise(_string(data.interaction.tooltip_key))
 	var sprite := _sprite_name(data)
@@ -426,7 +426,6 @@ func _edit_box(data: Dictionary) -> LineEdit:
 	var edit_font := _string(data.style.font)
 	edit.add_theme_font_size_override("font_size", _font_size(edit_font))
 	_attach_bitmap_font(edit, edit_font)
-	edit.add_theme_color_override("font_color", Color.WHITE)
 	var file := _extension_text(data.extensions, "texturefile").replace("\\", "/")
 	if assets != null and not file.is_empty() and not assets._directory.is_empty():
 		var texture := assets.texture_from_path(assets._directory.path_join(file).simplify_path())
@@ -880,9 +879,8 @@ func _font_size(font_name: String) -> int:
 	return clampi(int(digits) if not digits.is_empty() else 17, 12, 28)
 
 func _attach_bitmap_font(control: Control, font_name: String) -> void:
-	if font_name.is_empty() or assets == null:
-		return
-	var bitmap: Variant = assets.font_for(font_name, true)
+	var bitmap: Font = assets.font_for(font_name, true) if assets != null and not font_name.is_empty() else null
+	UiType.apply_font_color(control, bitmap)
 	if bitmap == null:
 		return
 	control.set_meta("eu4_bitmap_font", bitmap)
@@ -1041,7 +1039,7 @@ func apply_responsive_rules(control: Control, logical: Control = null, reattach 
 		control.set_meta("eu4_style_scale", picture_scale)
 		if control is Button or (control is TextureRect and not baseline_layout):
 			control.scale = Vector2.ONE * (picture_scale if picture_scale > 0.0 else 1.0)
-	if previous.style.font != data.style.font and (control is RichTextLabel or control is Button):
+	if previous.style.font != data.style.font and (control is RichTextLabel or control is Button or control is LineEdit):
 		var font_name := _string(data.style.font)
 		var text_control := control is RichTextLabel
 		control.remove_meta("eu4_bitmap_font")
@@ -1049,6 +1047,8 @@ func apply_responsive_rules(control: Control, logical: Control = null, reattach 
 		control.remove_theme_font_override("normal_font" if text_control else "font")
 		control.add_theme_font_size_override("normal_font_size" if text_control else "font_size", _font_size(font_name))
 		_attach_bitmap_font(control, font_name)
+		if text_control and control.has_meta("ui_rich_segments"):
+			UiRichText.render(control, control.get_meta("ui_rich_segments"), assets)
 	if control is Button and previous.style.text != data.style.text and control.text == _localise(_string(previous.style.text)):
 		control.text = _localise(_string(data.style.text))
 	_apply_window_layout(control, data)

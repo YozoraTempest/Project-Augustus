@@ -8,6 +8,7 @@
 //! 步兵和骑兵按兵种组筛选：`unit_type` 与该组相同，没写 `unit_type` 则各组都能用。
 //! 同一兵种有多个时，用历史兵种名单里最后一项已经启用的；名单没有就用该级最后一项 `enable`。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::path::Path;
 
 use augustus_core::{CombatRules, CountryMilitary, Money, UnitCombat, UnitKind, UnitModel};
@@ -302,7 +303,7 @@ fn read_levels(content: &ContentRoot) -> Result<Vec<TechLevel>, Error> {
     let file = content.read("common/technologies/mil.txt")?;
     let tape = script::parse(&file)?;
     let mut levels = Vec::new();
-    for (key, operator, value) in tape.windows1252_reader().fields() {
+    for (key, operator, value) in tape.eu4_reader().fields() {
         if key.read_str() != "technology" {
             continue;
         }
@@ -403,7 +404,7 @@ fn load_units(content: &ContentRoot, names: &[String]) -> Result<Vec<LoadedUnit>
         let mut group = None;
         let mut other_type = false;
         let mut pips = [None; 7];
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let field = key.read_str().to_string();
             let index = match field.as_str() {
                 "type" => {
@@ -528,7 +529,7 @@ fn combat_width(defines: &crate::Defines) -> Result<u32, Error> {
 }
 
 fn decimal(
-    value: &jomini::text::ValueReader<'_, '_, jomini::Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &crate::content::ContentFile,
     field: &str,
 ) -> Result<Money, Error> {

@@ -2,13 +2,14 @@
 
 //! 从地形定义和位图决定每个陆地省份的地形补给。海、湖和荒地不参与。
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
 use augustus_core::{Province, ProvinceKind};
-use jomini::{Windows1252Encoding, text::ValueReader};
+use jomini::text::ValueReader;
 
 use crate::{
     Error,
@@ -157,7 +158,7 @@ fn map_paths(file: &ContentFile) -> Result<MapPaths, Error> {
     let mut rivers = None;
     let mut definition = None;
     let mut trees = None;
-    for (key, operator, value) in tape.windows1252_reader().fields() {
+    for (key, operator, value) in tape.eu4_reader().fields() {
         let name = key.read_str();
         let slot = match name.as_ref() {
             "terrain" => &mut terrain,
@@ -195,7 +196,7 @@ fn parse_tables(file: &ContentFile) -> Result<Tables, Error> {
     let mut categories_object = None;
     let mut terrain_object = None;
     let mut tree_object = None;
-    for (key, operator, value) in tape.windows1252_reader().fields() {
+    for (key, operator, value) in tape.eu4_reader().fields() {
         let name = key.read_str();
         let slot = match name.as_ref() {
             "categories" => &mut categories_object,
@@ -356,7 +357,7 @@ fn parse_tables(file: &ContentFile) -> Result<Tables, Error> {
 }
 
 fn typed_colors(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
     type_field: &str,
 ) -> Result<(String, Vec<u8>), Error> {
@@ -550,7 +551,7 @@ fn tree_mask(tables: &Tables, trees: &IndexedBitmap, width: u32, height: u32) ->
 }
 
 fn whole_number(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
     field: &str,
 ) -> Result<u32, Error> {
@@ -575,7 +576,7 @@ fn whole_number(
 }
 
 fn yes(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
     field: &str,
 ) -> Result<bool, Error> {
@@ -587,7 +588,7 @@ fn yes(
 }
 
 fn color_indices(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
 ) -> Result<Vec<u8>, Error> {
     let array = value
@@ -607,10 +608,10 @@ fn color_indices(
 }
 
 fn province_ids(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
 ) -> Result<Vec<u32>, Error> {
-    let read_one = |value: &ValueReader<'_, '_, Windows1252Encoding>| {
+    let read_one = |value: &ValueReader<'_, '_, Utf8OrWindows1252>| {
         value
             .read_scalar()
             .ok()

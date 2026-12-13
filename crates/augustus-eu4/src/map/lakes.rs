@@ -2,12 +2,13 @@
 
 //! 将原版高原湖泊的三角带水位写入地表高度通道。
 
+use crate::encoding::Eu4Tape;
 /// 将一个湖泊配置文件应用到宽为 width 的 RGBA 地表中，只修改三角带内水域的 A 通道。
 /// 配置的坐标从左下起算，height 单位为高度图单通道值的五分之一。
 pub fn apply_lake_levels(bytes: &[u8], width: usize, surface: &mut [u8]) -> Result<(), String> {
     let h = surface.len() / (4 * width);
     let tape = jomini::TextTape::from_slice(bytes).map_err(|e| e.to_string())?;
-    for (k, _, v) in tape.windows1252_reader().fields() {
+    for (k, _, v) in tape.eu4_reader().fields() {
         if k.read_str() != "lake" {
             continue;
         }

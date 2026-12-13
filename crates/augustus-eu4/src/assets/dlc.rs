@@ -2,13 +2,14 @@
 
 //! EU4 DLC descriptor parser backed by jomini.
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
 };
 
-use jomini::{TextTape, Windows1252Encoding, text::Operator};
+use jomini::{TextTape, text::Operator};
 
 use crate::{Error, content::ContentStack};
 
@@ -33,7 +34,7 @@ pub fn parse_dlc(bytes: &[u8]) -> Result<DlcEntry, Error> {
 pub fn parse_dlc_bytes(path: &Path, bytes: &[u8]) -> Result<DlcEntry, Error> {
     let tape = TextTape::from_slice(bytes)
         .map_err(|error| Error::invalid(path, format!("invalid Clausewitz text: {error}")))?;
-    let fields = tape.windows1252_reader().fields().collect::<Vec<_>>();
+    let fields = tape.eu4_reader().fields().collect::<Vec<_>>();
     if fields.is_empty() {
         return Err(Error::invalid(path, "empty DLC descriptor"));
     }
@@ -96,7 +97,7 @@ fn load_directory(content: &ContentStack, directory: &str) -> Result<DlcCatalog,
 
 pub(super) fn read_text(
     path: &Path,
-    value: &jomini::text::ValueReader<'_, '_, Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
     field: &str,
 ) -> Result<String, Error> {
     if let Ok(text) = value.read_string() {
@@ -104,7 +105,7 @@ pub(super) fn read_text(
     }
     value
         .read_scalar()
-        .map(|text| Windows1252Encoding::decode(text.as_bytes()).into_owned())
+        .map(|text| crate::encoding::decode_eu4_text(text.as_bytes()).into_owned())
         .map_err(|error| Error::invalid(path, format!("invalid {field}: {error}")))
 }
 

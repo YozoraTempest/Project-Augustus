@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::{collections::BTreeMap, path::Path};
 
-use jomini::{
-    Windows1252Encoding,
-    text::{ObjectReader, ValueReader},
-};
+use jomini::text::{ObjectReader, ValueReader};
 
 use crate::{content::ContentStack, script};
 
@@ -13,8 +11,8 @@ const MODELS: &str = "interface/assets/mapitems.gfx";
 const ENTITIES: &str = "gfx/entities/mapitems.asset";
 const ANIMATIONS: &str = "gfx/models/Mapitems/mapitemes_animation.asset";
 
-pub(super) type Object<'a, 'b> = ObjectReader<'a, 'b, Windows1252Encoding>;
-type Value<'a, 'b> = ValueReader<'a, 'b, Windows1252Encoding>;
+pub(super) type Object<'a, 'b> = ObjectReader<'a, 'b, Utf8OrWindows1252>;
+type Value<'a, 'b> = ValueReader<'a, 'b, Utf8OrWindows1252>;
 
 pub struct Model {
     pub mesh: String,
@@ -78,7 +76,7 @@ pub fn frames(content: &ContentStack) -> Vec<Frame> {
     let Ok(tape) = script::parse(&file) else {
         return Vec::new();
     };
-    objects(&tape.windows1252_reader(), "type")
+    objects(&tape.eu4_reader(), "type")
         .filter_map(|group| {
             let entity = string(&group, "type").filter(|name| is_frame(name))?;
             let scale = scale(&group);
@@ -109,7 +107,7 @@ pub fn models(content: &ContentStack) -> BTreeMap<String, Model> {
     let (Ok(entities), Ok(tape)) = (script::parse(&entities), script::parse(&models)) else {
         return BTreeMap::new();
     };
-    let definitions: BTreeMap<_, _> = objects(&tape.windows1252_reader(), "objectTypes")
+    let definitions: BTreeMap<_, _> = objects(&tape.eu4_reader(), "objectTypes")
         .flat_map(|group| objects(&group, "pdxmesh"))
         .filter_map(|mesh| Some((string(&mesh, "name")?, mesh)))
         .collect();
@@ -117,7 +115,7 @@ pub fn models(content: &ContentStack) -> BTreeMap<String, Model> {
     let clips = animations
         .as_ref()
         .and_then(|file| script::parse(file).ok());
-    objects(&entities.windows1252_reader(), "entity")
+    objects(&entities.eu4_reader(), "entity")
         .filter_map(|entity| {
             let name =
                 string(&entity, "name").filter(|name| name == "selection" || is_frame(name))?;
@@ -132,7 +130,7 @@ pub fn models(content: &ContentStack) -> BTreeMap<String, Model> {
                 })
                 .and_then(|clip| string(&clip, "type"))
                 .and_then(|name| {
-                    objects(&clips.as_ref()?.windows1252_reader(), "animation")
+                    objects(&clips.as_ref()?.eu4_reader(), "animation")
                         .find(|obj| string(obj, "name").as_deref() == Some(name.as_str()))
                 })
                 .and_then(|clip| {

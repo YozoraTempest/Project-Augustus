@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::Eu4Tape;
 use std::{collections::BTreeMap, path::Path};
 
 use augustus_core::{Province, ProvinceKind};
@@ -28,7 +29,7 @@ pub(super) fn apply(
     let mut continent = None;
     let mut superregion = None;
     let (mut area, mut region) = ("area.txt".to_owned(), "region.txt".to_owned());
-    for (key, operator, value) in tape.windows1252_reader().fields() {
+    for (key, operator, value) in tape.eu4_reader().fields() {
         let name = key.read_str();
         let kind = match name.as_ref() {
             "sea_starts" => ProvinceKind::Sea,
@@ -77,7 +78,7 @@ pub(super) fn apply(
         let file = content.read(Path::new("map").join(name))?;
         let tape = script::parse(&file)?;
         let bad = |e: jomini::DeserializeError| Error::invalid(&file.path, e.to_string());
-        for (key, _, list) in tape.windows1252_reader().fields() {
+        for (key, _, list) in tape.eu4_reader().fields() {
             for region in list.read_array().map_err(bad)?.values() {
                 attributes
                     .superregions
@@ -88,7 +89,7 @@ pub(super) fn apply(
     if let Some(climate) = climate {
         let file = content.read(Path::new("map").join(climate))?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let name = key.read_str();
             match name.as_ref() {
                 "impassable" => {
@@ -113,7 +114,7 @@ pub(super) fn apply(
     if let Some(continent) = continent {
         let file = content.read(Path::new("map").join(continent))?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let name = key.read_str();
             if name == "island_check_provinces" {
                 script::equal(&file, operator, &name)?;

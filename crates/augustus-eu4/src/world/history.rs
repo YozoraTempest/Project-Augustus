@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{
@@ -9,7 +10,6 @@ use augustus_core::{
 use super::province_chronicle;
 use super::{ColonyHistory, CountryPresentation, DiplomaticTie};
 use jomini::{
-    Windows1252Encoding,
     common::{Date, PdsDate},
     text::ValueReader,
 };
@@ -108,7 +108,7 @@ pub(super) fn apply_countries(
         let mut seats = Vec::new();
         let (mut ruler, mut heir, mut consort) = (None, None, None);
         let dated = script::dated_blocks(&file, &tape)?;
-        for (day, block) in std::iter::once((None, tape.windows1252_reader()))
+        for (day, block) in std::iter::once((None, tape.eu4_reader()))
             .chain(dated.into_iter().map(|(day, block)| (Some(day), block)))
         {
             for (key, operator, value) in block.fields() {
@@ -398,9 +398,8 @@ impl PoliticalTimeline {
             let tape = script::parse(file)?;
             let mut owner = 0;
             let mut controller = None;
-            for (date, block) in
-                std::iter::once((Date::from_ymd(1, 1, 1), tape.windows1252_reader()))
-                    .chain(script::dated_blocks(file, &tape)?)
+            for (date, block) in std::iter::once((Date::from_ymd(1, 1, 1), tape.eu4_reader()))
+                .chain(script::dated_blocks(file, &tape)?)
             {
                 if date > Date::from_ymd(end_date.year(), end_date.month(), end_date.day()) {
                     break;
@@ -787,7 +786,7 @@ pub(super) fn load_advisors(content: &ContentRoot) -> Result<AdvisorBook, Error>
     for path in content.text_files("history/advisors")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             if key.read_str() != "advisor" {
                 continue;
             }
@@ -839,7 +838,7 @@ fn advisor_types(content: &ContentRoot) -> Result<BTreeMap<String, AdvisorPower>
     for path in content.text_files("common/advisortypes")? {
         let file = content.read(path)?;
         let tape = script::parse(&file)?;
-        for (key, operator, value) in tape.windows1252_reader().fields() {
+        for (key, operator, value) in tape.eu4_reader().fields() {
             let name = key.read_str().into_owned();
             script::equal(&file, operator, &name)?;
             let object = value
@@ -911,7 +910,7 @@ fn active_at(slot: Option<HistoricalCourtPerson>, at: Date) -> Option<CourtPerso
 /// 更新宫廷人员；替换人员或声明 `regent` 时返回摄政状态。
 fn apply_court_person(
     file: &ContentFile,
-    value: &jomini::text::ValueReader<'_, '_, jomini::Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
     day: Option<Date>,
     slot: &mut Option<HistoricalCourtPerson>,
 ) -> Result<Option<bool>, Error> {
@@ -1010,7 +1009,7 @@ fn apply_court_person(
 
 fn text_value(
     file: &ContentFile,
-    value: &jomini::text::ValueReader<'_, '_, jomini::Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
     field: &str,
 ) -> Result<String, Error> {
     value
@@ -1020,7 +1019,7 @@ fn text_value(
 
 fn whole(
     file: &ContentFile,
-    value: &jomini::text::ValueReader<'_, '_, jomini::Windows1252Encoding>,
+    value: &jomini::text::ValueReader<'_, '_, Utf8OrWindows1252>,
     field: &str,
 ) -> Result<u32, Error> {
     let scalar = value
@@ -1070,7 +1069,7 @@ fn history_id(file: &ContentFile) -> Result<String, Error> {
 }
 
 fn optional_text(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
 ) -> Result<Option<String>, Error> {
     let text = value
@@ -1080,7 +1079,7 @@ fn optional_text(
 }
 
 fn integer(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
 ) -> Result<i64, Error> {
     value

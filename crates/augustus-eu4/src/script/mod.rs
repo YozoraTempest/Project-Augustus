@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! 复用 jomini 的脚本读取器，只解释当前功能需要的字段。
+use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 mod compiler;
 mod custom_gui;
 mod decisions;
@@ -20,7 +21,7 @@ pub(crate) use compiler::{Compiler, Field, Macros};
 pub use compiler::{ScriptDiagnostic, UnknownContext};
 pub(crate) use event_modifiers::parse_modifier_value;
 use jomini::{
-    TextTape, Windows1252Encoding,
+    TextTape,
     common::Date,
     text::{ObjectReader, Operator, ValueReader},
 };
@@ -111,7 +112,7 @@ pub(crate) fn for_file(
         };
         match parse(&file)
             .map_err(|e| e.to_string())
-            .and_then(|tape| Field::read(tape.windows1252_reader(), 0))
+            .and_then(|tape| Field::read(tape.eu4_reader(), 0))
         {
             Ok(fields) => visit(file.virtual_path, fields, diagnostics),
             Err(message) => diagnostics.push(ScriptDiagnostic::File {
@@ -138,7 +139,7 @@ pub(crate) fn equal(
 }
 
 pub(crate) fn content_path(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
 ) -> Result<String, Error> {
     let scalar = value
@@ -150,11 +151,11 @@ pub(crate) fn content_path(
         .iter()
         .map(|&b| if b == b'\\' { b'/' } else { b })
         .collect();
-    Ok(Windows1252Encoding::decode(&bytes).into_owned())
+    Ok(crate::encoding::decode_eu4_text(&bytes).into_owned())
 }
 
 pub(crate) fn province_list(
-    value: &ValueReader<'_, '_, Windows1252Encoding>,
+    value: &ValueReader<'_, '_, Utf8OrWindows1252>,
     file: &ContentFile,
 ) -> Result<Vec<u32>, Error> {
     let array = value
@@ -181,8 +182,8 @@ pub(crate) fn history_blocks<'data, 'tokens>(
     file: &ContentFile,
     tape: &'tokens TextTape<'data>,
     at: Date,
-) -> Result<Vec<ObjectReader<'data, 'tokens, Windows1252Encoding>>, Error> {
-    let mut blocks = vec![tape.windows1252_reader()];
+) -> Result<Vec<ObjectReader<'data, 'tokens, Utf8OrWindows1252>>, Error> {
+    let mut blocks = vec![tape.eu4_reader()];
     blocks.extend(
         dated_blocks(file, tape)?
             .into_iter()
@@ -196,8 +197,8 @@ pub(crate) fn history_blocks<'data, 'tokens>(
 pub(crate) fn dated_blocks<'data, 'tokens>(
     file: &ContentFile,
     tape: &'tokens TextTape<'data>,
-) -> Result<Vec<(Date, ObjectReader<'data, 'tokens, Windows1252Encoding>)>, Error> {
-    let root = tape.windows1252_reader();
+) -> Result<Vec<(Date, ObjectReader<'data, 'tokens, Utf8OrWindows1252>)>, Error> {
+    let root = tape.eu4_reader();
     let mut dated = Vec::new();
     for (key, operator, value) in root.fields() {
         let name = key.read_str();

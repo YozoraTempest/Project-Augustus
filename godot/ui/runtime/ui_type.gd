@@ -2,6 +2,18 @@
 class_name UiType
 extends RefCounted
 
+static func apply_font_color(control: Control, face: Font) -> void:
+	var key := "default_color" if control is RichTextLabel else "font_color"
+	var style: Dictionary = UiSpec.THEME_TOKENS.get(control.get_meta("ui_theme_token", ""), {})
+	if style.has("color"):
+		control.add_theme_color_override(key, style.color)
+	elif face != null:
+		control.add_theme_color_override(key, face.get_meta("eu4_font_color", Color.WHITE))
+	elif control is RichTextLabel or control is LineEdit:
+		control.add_theme_color_override(key, Color.WHITE)
+	else:
+		control.remove_theme_color_override(key)
+
 static func paint_stock_effect(control: Control, face: Font) -> void:
 	var material: Material = face.get_meta("eu4_text_material", null) if face != null and face.has_meta("eu4_text_material") else null
 	if control.has_meta("eu4_text_material") and control.material == control.get_meta("eu4_text_material"):

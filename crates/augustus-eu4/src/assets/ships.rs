@@ -2,6 +2,7 @@
 
 //! Ships use the same entity, pdxmesh and state graph as land units.
 
+use crate::encoding::Eu4Tape;
 use std::collections::BTreeSet;
 
 use super::soldiers::{SoldierCatalog, SoldierMaterial, SoldierModel};
@@ -40,7 +41,7 @@ impl SoldierCatalog {
             let file = file?;
             let path = file.virtual_path.to_string_lossy().replace('\\', "/");
             let tape = crate::script::parse(&file)?;
-            self.read_animations(&path, &tape.windows1252_reader());
+            self.read_animations(&path, &tape.eu4_reader());
         }
         Ok(())
     }

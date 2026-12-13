@@ -7,7 +7,7 @@ use super::{GfxCatalog, InterfaceColors, Rgb};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RichSegment {
     Plain(String),
-    PushColor(Rgb),
+    PushColor(char, Rgb),
     PopColor,
     InlineIcon {
         source: String,
@@ -42,7 +42,7 @@ pub fn compile_eu4_rich_text(
                 Some(code) => color(code, colors).map(|value| {
                     depth += 1;
                     (
-                        Some(RichSegment::PushColor(value)),
+                        Some(RichSegment::PushColor(code, value)),
                         &tail[code.len_utf8()..],
                     )
                 }),
@@ -170,7 +170,7 @@ pub fn segments_to_bbcode(segments: &[RichSegment]) -> String {
             RichSegment::Plain(text) | RichSegment::ConceptLink { label: text, .. } => {
                 bbcode.push_str(&escape_bbcode_plain(text));
             }
-            RichSegment::PushColor(rgb) => {
+            RichSegment::PushColor(_, rgb) => {
                 let _ = write!(bbcode, "[color={}]", rgb.hex());
             }
             RichSegment::PopColor => bbcode.push_str("[/color]"),
