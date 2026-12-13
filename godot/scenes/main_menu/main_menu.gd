@@ -12,7 +12,7 @@ const START_SPAN := 677.0
 const END_SPAN := 762.0
 const ENTRY_HOLD := 0.55
 const ENTRY_TRAVEL := 1.65
-const ACTIVE_BUTTONS := ["single_player_button", "settings_button", "exit_button"]
+const ACTIVE_BUTTONS := ["single_player_button", "multi_player_button", "settings_button", "exit_button"]
 # 菜单没有声明 effectFile 的按钮采用项目默认的原版通用按钮效果。
 const DEFAULT_BUTTON_EFFECT := "gfx/FX/buttonstate.lua"
 
@@ -35,6 +35,9 @@ func _ready() -> void:
 	if not GameSession.startup_room.is_empty():
 		_open_country_select.call_deferred()
 		return
+	if not GameSession.room_error.is_empty():
+		_show_error(GameSession.room_error)
+		GameSession.room_error = ""
 	_show_menu_map()
 	_dress_from_eu4()
 	resized.connect(_fit_menu)
@@ -48,12 +51,12 @@ func _ready() -> void:
 		UiRuntime.set_window_shown(panel, true)
 
 
-func _start_game() -> void:
+func _start_game(online := false) -> void:
 	if _loading:
 		return
 	if GameSession.has_game() and not GameSession.is_started():
 		_loading = true
-		_open_country_select.call_deferred()
+		_after_prepare.call_deferred(online)
 		return
 	var directory := GameSession.game_directory.strip_edges()
 	if directory.is_empty():
@@ -75,7 +78,21 @@ func _start_game() -> void:
 	if not error.is_empty():
 		_show_error(error)
 		return
-	_open_country_select()
+	_after_prepare(online)
+
+
+func _after_prepare(online: bool) -> void:
+	if not online:
+		_open_country_select()
+		return
+	host.hide()
+	var menu := preload("res://scenes/main_menu/multiplayer_menu.gd").new()
+	menu.entered.connect(_open_country_select)
+	menu.closed.connect(func() -> void:
+		_loading = false
+		host.show()
+		menu.queue_free())
+	add_child(menu)
 
 
 func _open_country_select() -> void:
@@ -118,7 +135,9 @@ func _dress_from_eu4() -> void:
 		return
 	_gui.show_window("mainmenu")
 	_layout = _gui.focus
-	if _layout == null or _gui.view == null:
+	if _layout == null or _layout == _gui or _gui.view == null:
+		_gui.hide()
+		_build_local()
 		return
 	for panel: Control in _layout.get_children():
 		if panel.get_meta("eu4_name", "") == "new_content":
@@ -146,7 +165,7 @@ func _build_local() -> void:
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var buttons := VBoxContainer.new()
 	center.add_child(buttons)
-	for item in [[GameText.label("FE_SINGLE_PLAYER"), _start_game], [GameText.label("FE_OPTIONS"), _open_settings], [GameText.label("FE_EXIT"), _quit_game]]:
+	for item in [[GameText.label("FE_SINGLE_PLAYER"), _start_game], [GameText.label("FE_MULTI_PLAYER"), _start_game.bind(true)], [GameText.label("FE_OPTIONS"), _open_settings], [GameText.label("FE_EXIT"), _quit_game]]:
 		var button := Button.new()
 		button.text = item[0]
 		button.set_meta("eu4_name", ACTIVE_BUTTONS[buttons.get_child_count()])
@@ -260,6 +279,10 @@ func _style_menu(node: Node, social_strip := false) -> void:
 	if node is Button:
 		var button := node as Button
 		var eu4_name := str(button.get_meta("eu4_name", ""))
+		if eu4_name == "multi_player_button":
+			button.pressed.connect(func() -> void:
+				if button.is_visible_in_tree():
+					_start_game(true))
 		if eu4_name == "continue_game_shield":
 			# 此控件是存档盾徽占位，不使用普通按钮的状态材质。
 			button.set_meta("menu_local_visual", true)

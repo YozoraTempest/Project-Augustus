@@ -68,6 +68,9 @@ var ui_feedback := preload("res://ui/runtime/ui_feedback.gd").new()
 signal room_updated(batch: Dictionary)
 var startup_room := {}
 var room_error := ""
+var lobby_state := {}
+var lobby_chat: Array = []
+var lobby_addresses := ""
 var startup_country := ""
 var startup_bookmark := ""
 var startup_date := ""
@@ -158,6 +161,18 @@ func _notification(what: int) -> void:
 
 func open_room(options: Dictionary) -> String:
 	room_error = ""
+	lobby_state = {}
+	lobby_chat = []
+	lobby_addresses = ""
+	if options.get("interactive", false) and options.has("host"):
+		var endpoint := str(options.host)
+		var port := endpoint.get_slice(":", endpoint.count(":"))
+		var ip := endpoint.left(endpoint.rfind(":")).trim_prefix("[").trim_suffix("]")
+		var addresses := PackedStringArray()
+		for local in IP.get_local_addresses():
+			if (ip == local or (ip == "0.0.0.0" and not ":" in local) or (ip == "::" and ":" in local)) and local not in ["0.0.0.0", "::"] and not local.begins_with("fe80:"):
+				addresses.append(("[%s]" % local if ":" in local else local) + ":" + port)
+		lobby_addresses = ", ".join(addresses)
 	stop_debug_ipc()
 	debug_directory = ""
 	if _debug_console != null:
@@ -199,7 +214,16 @@ func _poll_simulation() -> void:
 		world_committed.emit(batch.change)
 	for reply: Dictionary in batch.get("replies", []):
 		_runtime_replied.emit(reply.request_id, reply)
+	if batch.has("room_world"):
+		_refresh_forest_ownership()
+		_restore_date_labels()
+		scenario_finished.emit("")
 	if batch.has("room") or batch.has("network_events") or batch.has("chat") or batch.has("checkpoint_total"):
+		if batch.has("room"):
+			lobby_state = batch.room
+		if batch.has("chat"):
+			lobby_chat.append_array(batch.chat)
+			lobby_chat = lobby_chat.slice(-100)
 		room_updated.emit(batch)
 	for event: Dictionary in batch.get("network_events", []):
 		if event.get("phase") == "Playing":
@@ -400,6 +424,10 @@ func reset_frontend_scenario() -> void:
 
 
 func choose_date(date: String) -> void:
+	if session.is_network_game():
+		if lobby_state.get("peer") == lobby_state.get("host") and not lobby_state.is_empty():
+			session.lobby_action("history", date, "" if custom_date else str(bookmarks[bookmark_index].name))
+		return
 	requested_date = date
 	if scenario_pending():
 		var result := session.preview_scenario(date)
@@ -795,6 +823,9 @@ func _write_debug_file(file_name: String, text: String) -> void:
 
 
 func clear_game() -> void:
+	lobby_state = {}
+	lobby_chat = []
+	lobby_addresses = ""
 	session.return_to_opening()
 	_cancel_runtime_receipts()
 	if _debug_console != null:

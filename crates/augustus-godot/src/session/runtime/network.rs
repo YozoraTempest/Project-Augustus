@@ -12,11 +12,24 @@ use augustus_net::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     net::{SocketAddr, TcpListener, TcpStream},
 };
 
+pub(in crate::session) enum Input {
+    Action(Action),
+    Scenario {
+        save: bool,
+        value: String,
+        bookmark: String,
+    },
+    Launch,
+    Preloaded,
+}
 pub(in crate::session) struct Config {
+    pub inputs: Receiver<Input>,
+    pub interactive: bool,
+    pub name: String,
     pub stack: Option<Arc<augustus_eu4::content::ContentStack>>,
     pub address: SocketAddr,
     pub host: bool,
@@ -33,6 +46,7 @@ pub(in crate::session) struct Config {
 #[derive(Default)]
 pub(in crate::session) struct Notices {
     pub room: Option<Value>,
+    pub preview: Option<OpeningWorld>,
     pub chat: Vec<Value>,
     pub events: Vec<Value>,
     pub progress: Option<(usize, usize)>,
@@ -273,7 +287,10 @@ impl Runtime {
                 io.publish(|n| {
                     if let Err(e) = result {
                         eprintln!("Room ended: {e}");
-                        let code = match e.to_string().as_str() {
+                        let code = match e.to_string().split_whitespace().next().unwrap_or_default()
+                        {
+                            "invalid_nickname" => "net.nickname",
+                            "room_full" => "net.full",
                             "save" => "net.save",
                             "invalid_country" => "net.country",
                             "invalid_password" => "net.password",
@@ -315,12 +332,40 @@ impl Worker<'_> {
         }
     }
     fn room(&self, lobby: &LobbyState, peer: u32) {
+        self.room_with_preview(lobby, peer, None)
+    }
+    fn room_with_preview(&self, lobby: &LobbyState, peer: u32, preview: Option<OpeningWorld>) {
+        let domains: BTreeMap<_, _> = lobby
+            .scenario
+            .content
+            .domains
+            .iter()
+            .map(|(k, v)| (k, format!("{v:016x}")))
+            .collect();
+        let summary = lobby
+            .scenario
+            .content
+            .domains
+            .values()
+            .fold(0u64, |a, v| a.rotate_left(7) ^ v);
         let value = json!({
+            "launchable":lobby.roster().is_ok(),"host":lobby.host,"scenario_rev":lobby.scenario.scenario_rev,
+            "bookmark":lobby.scenario.bookmark,"domains":domains,"checksum":format!("{summary:016x}")[..8].to_owned(),
+            "version":format!("Augustus {} / TCP v{}",env!("CARGO_PKG_VERSION"),TCP_PROTOCOL_VERSION),
             "rev":lobby.rev, "peer":peer, "members":lobby.members, "capacity":lobby.capacity,
             "name":lobby.room_name, "date":lobby.scenario.date.to_string(),
             "source":lobby.scenario.source, "countries":lobby.scenario.countries
         });
-        self.publish(|n| n.room = Some(value))
+        self.publish(|n| {
+            if preview.is_some()
+                || n.room
+                    .as_ref()
+                    .is_some_and(|old| old["scenario_rev"] != lobby.scenario.scenario_rev)
+            {
+                n.preview = preview;
+            }
+            n.room = Some(value)
+        })
     }
     fn chat(&self, last: &mut u64, line: &augustus_net::lobby::ChatLine) {
         if line.chat_id > *last {
@@ -346,7 +391,7 @@ impl Worker<'_> {
             return Err("closed".into());
         }
         let mut simulation = Simulation::new(world.start_date());
-        let source = if config.save.is_empty() {
+        let mut source = if config.save.is_empty() {
             Source::History
         } else {
             super::super::network::restore(&mut config, &mut world, &mut simulation)
@@ -372,12 +417,66 @@ impl Worker<'_> {
                 self.wait(Duration::from_millis(15))?;
                 server.poll(self)?;
                 let room = &mut server.room;
+                if room.started {
+                    break;
+                }
                 if room.authority.is_none() {
                     if launched {
-                        return Err("launch_aborted".into());
+                        if !config.interactive {
+                            return Err("launch_aborted".into());
+                        }
+                        self.aborted();
+                        launched = false;
+                    }
+                    let mut launch = false;
+                    while let Ok(input) = config.inputs.try_recv() {
+                        match input {
+                            Input::Action(action) => {
+                                if room.action(HOST, room.lobby.state.rev, action).is_err() {
+                                    self.publish(|n| n.notice("net.conflict"))
+                                }
+                            }
+                            Input::Scenario {
+                                save,
+                                value,
+                                bookmark,
+                            } => {
+                                let result =
+                                    change_scenario(&mut config, &world, save, value, bookmark);
+                                match result {
+                                    Ok((next, sim, scenario)) => {
+                                        source = scenario.source;
+                                        room.action(
+                                            HOST,
+                                            room.lobby.state.rev,
+                                            Action::SetScenario(Box::new(scenario)),
+                                        )?;
+                                        world = next;
+                                        simulation = sim;
+                                        self.room_with_preview(
+                                            &room.lobby.state,
+                                            HOST,
+                                            Some(world.clone()),
+                                        );
+                                    }
+                                    Err(_) => self.publish(|n| {
+                                        n.notice(if save {
+                                            "net.save"
+                                        } else {
+                                            "session.scenario_load"
+                                        })
+                                    }),
+                                }
+                            }
+                            Input::Launch => launch = true,
+                            Input::Preloaded => {}
+                        }
+                    }
+                    if launch && room.lobby.roster().is_err() {
+                        self.aborted()
                     }
                     if let Ok(roster) = room.lobby.roster()
-                        && roster.len() == config.seats.len()
+                        && (launch || !config.interactive && roster.len() == config.seats.len())
                     {
                         room.launch(
                             world.state().clone(),
@@ -395,7 +494,9 @@ impl Worker<'_> {
             if source == Source::History {
                 server.room.control(HOST, Control::Speed(3))?;
             }
-            server.room.control(HOST, Control::Pause(false))?;
+            if !config.interactive {
+                server.room.control(HOST, Control::Pause(false))?;
+            }
             RuntimeDriver::NetHost(Box::new(server))
         } else {
             RuntimeDriver::NetClient(Box::new(self.join(
@@ -419,6 +520,12 @@ impl Worker<'_> {
             events: EventSink::for_commit(),
             debug_cursor: 0,
             manual_step: false,
+        })
+    }
+    fn aborted(&self) {
+        self.publish(|n| {
+            n.phase("Lobby");
+            n.notice("net.abort")
         })
     }
     fn join(
@@ -451,11 +558,35 @@ impl Worker<'_> {
         )?;
         let (mut peer, mut token, mut chat, mut progress) = (0, [0; 32], 0, (0, 0));
         let mut session: Option<Session> = None;
-        let mut lobby = None;
+        let mut lobby: Option<LobbyState> = None;
+        let mut preloaded = !config.interactive;
+        let mut verified = false;
         let mut acted = None;
+        let mut pending_preview: Option<(u64, OpeningWorld)> = None;
         let mut generation = 0;
         loop {
             self.progress(&mut progress, link.checkpoint_progress());
+            while let Ok(input) = config.inputs.try_recv() {
+                match input {
+                    Input::Action(action) if session.is_none() => {
+                        if let Some(state) = &lobby {
+                            link.send(
+                                ctx,
+                                Message::Lobby {
+                                    rev: state.rev,
+                                    action,
+                                },
+                            )?;
+                        }
+                    }
+                    Input::Preloaded if session.is_some() => preloaded = true,
+                    _ => {}
+                }
+            }
+            if verified && preloaded {
+                link.send(ctx, Message::LaunchAck)?;
+                verified = false;
+            }
             let packet = match link.poll()? {
                 None => {
                     self.wait(Duration::from_millis(20))?;
@@ -472,6 +603,20 @@ impl Worker<'_> {
                 _ => return Err("context".into()),
             };
             match packet.kind {
+                Message::Reject(e)
+                    if peer != 0
+                        && config.interactive
+                        && matches!(
+                            e.code.as_str(),
+                            "occupied"
+                                | "invalid_country"
+                                | "forbidden"
+                                | "chat_limit"
+                                | "launch_locked"
+                        ) =>
+                {
+                    self.publish(|n| n.notice("net.conflict"))
+                }
                 Message::Reject(e) => return Err(e.code.into()),
                 Message::Welcome {
                     peer: id,
@@ -511,7 +656,16 @@ impl Worker<'_> {
                 }
                 _ if packet.context != ctx => return Err("context".into()),
                 Message::LobbyState(state) => {
-                    self.room(&state, peer);
+                    // Publish the loaded map only after the host accepts this revision.
+                    let preview = if state.members.get(&peer).is_some_and(|m| m.loaded) {
+                        pending_preview
+                            .take()
+                            .filter(|(rev, _)| *rev == state.scenario.scenario_rev)
+                            .map(|(_, world)| world)
+                    } else {
+                        None
+                    };
+                    self.room_with_preview(&state, peer, preview);
                     let state = lobby.insert(state);
                     if acted == Some(state.rev) || session.is_some() {
                         continue;
@@ -529,6 +683,9 @@ impl Worker<'_> {
                             *sim = Simulation::new(world.start_date());
                             content = content_fingerprint(world.state())?;
                         }
+                        if config.interactive && scenario.source == Source::History {
+                            pending_preview = Some((scenario.scenario_rev, world.clone()));
+                        }
                         if content != state.scenario.content {
                             return Err("content_mismatch".into());
                         }
@@ -536,6 +693,8 @@ impl Worker<'_> {
                             scenario_rev: state.scenario.scenario_rev,
                             content: content.clone(),
                         }
+                    } else if config.interactive {
+                        continue;
                     } else if !config.spectator && member.country.as_ref() != Some(&config.country)
                     {
                         Action::SelectCountry(config.country.clone())
@@ -557,7 +716,9 @@ impl Worker<'_> {
                     ctx.generation = 0;
                     session = None;
                     acted = None;
-                    self.publish(|n| n.phase("Lobby"))
+                    preloaded = !config.interactive;
+                    verified = false;
+                    self.aborted()
                 }
                 Message::ChatLine(line) => self.chat(&mut chat, &line),
                 Message::Current { through, state, .. } => {
@@ -565,7 +726,7 @@ impl Worker<'_> {
                         .as_mut()
                         .ok_or("missing_launch")?
                         .current(through, &state)?;
-                    link.send(ctx, Message::LaunchAck)?
+                    verified = true
                 }
                 Message::Start => {
                     let session = session.ok_or("missing_launch")?;
@@ -679,6 +840,53 @@ impl Pending {
         }
     }
 }
+fn living(world: &OpeningWorld) -> Vec<String> {
+    world
+        .state()
+        .countries()
+        .keys()
+        .filter(|t| world.state().owned_land_provinces(t).next().is_some())
+        .cloned()
+        .collect()
+}
+fn change_scenario(
+    config: &mut Config,
+    world: &OpeningWorld,
+    save: bool,
+    value: String,
+    bookmark: String,
+) -> NetResult<(OpeningWorld, Simulation, Scenario)> {
+    let mut next = if save {
+        world.clone()
+    } else {
+        OpeningWorld::from_geography(
+            config.stack.as_ref().ok_or("content")?,
+            world.shared_geography(),
+            &value,
+        )?
+    };
+    let mut sim = Simulation::new(next.start_date());
+    let source = if save {
+        config.save = value;
+        super::super::network::restore(config, &mut next, &mut sim)?;
+        Source::CleanSaveV7
+    } else {
+        config.manual = bookmark.is_empty();
+        config.bookmark = bookmark;
+        Source::History
+    };
+    let scenario = Scenario {
+        source,
+        date: sim.clock().date(),
+        bookmark: (!config.bookmark.is_empty()).then(|| config.bookmark.clone()),
+        ai: true,
+        content_hint: config.mods.join(", "),
+        scenario_rev: 0,
+        content: content_fingerprint(next.state())?,
+        countries: living(&next),
+    };
+    Ok((next, sim, scenario))
+}
 impl Server {
     fn new(
         config: &Config,
@@ -688,12 +896,13 @@ impl Server {
         content: StateFingerprint,
         wake: Wake,
     ) -> NetResult<Self> {
-        if config.seats.first() != Some(&config.country)
-            || config.seats.len() > Capacity::default().humans
-            || config.seats.iter().enumerate().any(|(i, t)| {
-                config.seats[..i].contains(t)
-                    || world.state().owned_land_provinces(t).next().is_none()
-            })
+        if !config.interactive
+            && (config.seats.first() != Some(&config.country)
+                || config.seats.len() > Capacity::default().humans
+                || config.seats.iter().enumerate().any(|(i, t)| {
+                    config.seats[..i].contains(t)
+                        || world.state().owned_land_provinces(t).next().is_none()
+                }))
         {
             return Err("invalid_country".into());
         }
@@ -705,20 +914,30 @@ impl Server {
             content_hint: config.mods.join(", "),
             scenario_rev: 1,
             content,
-            countries: config.seats.clone(),
+            countries: if config.interactive {
+                living(world)
+            } else {
+                config.seats.clone()
+            },
         };
         let mut lobby = Lobby::new(
             scenario,
             Capacity::default(),
             config.nick.clone(),
-            "Augustus".into(),
+            if config.name.is_empty() {
+                "Augustus".into()
+            } else {
+                config.name.clone()
+            },
         )?;
-        lobby.apply(
-            HOST,
-            lobby.state.rev,
-            Action::SelectCountry(config.country.clone()),
-            0,
-        )?;
+        if !config.interactive {
+            lobby.apply(
+                HOST,
+                lobby.state.rev,
+                Action::SelectCountry(config.country.clone()),
+                0,
+            )?;
+        }
         let mut room = Room::new(lobby, Mode::Realtime, config.password.clone())?;
         room.wake = wake;
         let listener = TcpListener::bind(config.address)?;

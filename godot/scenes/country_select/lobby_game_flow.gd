@@ -25,6 +25,64 @@ var _loading := false
 var _mode_dialog: UiRuntime
 var _load_banner: UiRuntime
 
+var _online: LobbyMultiplayer
+var _prepared: PackedScene
+var _launch_serial := 0
+
+func _open_lobby() -> bool:
+	if _ui.open(str(_backend.get_game_directory()), "interface/frontend.gui", GameSession.assets) and _ui.find_named("lobby") != null:
+		_ui.show_window("lobby")
+		_view = _ui.view
+		_hide_unused()
+		return true
+	_ui.hide()
+	if not GameSession.lobby_state.is_empty():
+		_ui = UI_RUNTIME.new()
+		add_child(_ui)
+		_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_ui.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_attach_room()
+	return false
+
+
+func _hide_unused() -> void:
+	for hidden in ["ironman_icon", "ironman_label", "save_games", "random_new_world_loading_window", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
+		_view.set_visible(hidden, false)
+
+func _attach_room() -> void:
+	if GameSession.lobby_state.is_empty():
+		return
+	_online = LobbyMultiplayer.new()
+	add_child(_online)
+	_online.attach(self)
+	_online.launch_requested.connect(_preload_room)
+	_online.aborted.connect(_abort_room)
+	_online.started.connect(_load_game_scene.bind(true))
+
+func _abort_room() -> void:
+	_launch_serial += 1
+	_prepared = null
+	_loading = false
+	_lock_lobby(false)
+	_online.refresh()
+
+func _preload_room(hosting: bool) -> void:
+	if _loading:
+		return
+	_loading = true
+	_lock_lobby(true)
+	var serial := _launch_serial
+	var scene := await _wait_scene(ResourceLoader.load_threaded_request(GAME_SCENE, "PackedScene"))
+	if serial != _launch_serial:
+		return
+	if scene == null:
+		_abort_room()
+		_show_save_error(_localise("LOAD_GAME_FAILED"))
+		return
+	_prepared = scene
+	GameSession.session.lobby_action("launch" if hosting else "loaded", "", "")
+
+
 ## 主菜单把已初始化的地图移入尚未挂载的选国场景。
 func adopt_menu_map(menu_map: ProvinceMapView) -> void:
 	map_view = menu_map
@@ -120,6 +178,11 @@ func _choose_mode(ironman: bool) -> void:
 	_view.set_visible("ironman_label", ironman)
 
 func _input(event: InputEvent) -> void:
+	if _online != null and _loading and event.is_action_pressed("ui_cancel"):
+		get_viewport().set_input_as_handled()
+		if not GameSession.is_started():
+			get_tree().change_scene_to_file("res://scenes/main_menu/main_menu.tscn")
+		return
 	if _loading and GameSession.session.is_network_game() and not GameSession.is_started() and event.is_action_pressed("ui_cancel"):
 		get_viewport().set_input_as_handled()
 		GameSession.room_error = tr("AUG_SESSION_ENDED")
@@ -177,7 +240,7 @@ func _load_game_scene(network: bool) -> void:
 			_lock_lobby(false)
 		return
 	_loading = true
-	var scene_request := ResourceLoader.load_threaded_request(GAME_SCENE, "PackedScene")
+	var scene_request := ResourceLoader.load_threaded_request(GAME_SCENE, "PackedScene") if _prepared == null else OK
 	_load_banner.view.set_text("text", _localise("LOAD_INIT"))
 	_fit_lobby()
 	if _mode_dialog != null:
@@ -189,9 +252,9 @@ func _load_game_scene(network: bool) -> void:
 	await get_tree().process_frame
 	if not headless:
 		await RenderingServer.frame_post_draw
-	while scene_request == OK and ResourceLoader.load_threaded_get_status(GAME_SCENE) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
-		await get_tree().process_frame
-	var scene := ResourceLoader.load_threaded_get(GAME_SCENE) as PackedScene if scene_request == OK else null
+	var scene := _prepared
+	if scene == null:
+		scene = await _wait_scene(scene_request)
 	var error := ""
 	if scene == null:
 		if network:
@@ -208,6 +271,12 @@ func _load_game_scene(network: bool) -> void:
 		_show_save_error(error)
 		return
 	GameSession.reveal_game_after_draw(scene, map_view, _load_banner)
+
+
+func _wait_scene(request: Error) -> PackedScene:
+	while request == OK and ResourceLoader.load_threaded_get_status(GAME_SCENE) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		await get_tree().process_frame
+	return ResourceLoader.load_threaded_get(GAME_SCENE) as PackedScene if request == OK else null
 
 
 func _date_parts(value: String) -> Vector3i:
