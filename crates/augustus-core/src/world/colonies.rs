@@ -69,7 +69,7 @@ impl World {
             && !self.colonies.active_colonies.contains_key(&id)
     }
     pub fn colonist_capacity(&self, tag: &str) -> u32 {
-        u32::try_from(self.country_flat(tag, K::Colonists)).unwrap_or_default()
+        u32::try_from(self.country_flat(tag, K::Colonists).trunc()).unwrap_or_default()
     }
     pub fn effective_colonial_range(&self, tag: &str) -> u32 {
         let level = self

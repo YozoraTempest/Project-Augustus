@@ -13,12 +13,8 @@ impl World {
         } else {
             0
         };
-        Some(
-            u32::try_from(
-                Money::from(self.colony_rules.annual_growth) + bonus + Money::from(penalty),
-            )
-            .unwrap_or_default(),
-        )
+        let growth = Money::from(self.colony_rules.annual_growth) + bonus + Money::from(penalty);
+        Some(u32::try_from(growth.trunc()).unwrap_or_default())
     }
     pub fn placement_chance_bp(&self, id: u32) -> Option<u64> {
         let c = self.colonies.active_colonies.get(&id)?;

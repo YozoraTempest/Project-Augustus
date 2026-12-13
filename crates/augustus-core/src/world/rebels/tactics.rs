@@ -209,7 +209,7 @@ impl World {
     fn rebel_step(&self, aid: u32, id: u32) -> Option<u32> {
         let army = &self.armies()[&aid];
         let start = army.province;
-        if self.rebels.factions[&id].kind == super::NATIVE_RAID {
+        if self.rebels.factions[&id].kind == NATIVE_RAID_KIND {
             return None;
         }
         let tag = &self.rebels.factions[&id].owner_country;

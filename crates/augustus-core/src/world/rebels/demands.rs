@@ -54,7 +54,7 @@ impl World {
         }
     }
     pub(super) fn rebel_victory(&mut self, p: u32, id: u32, date: GameDate) {
-        if self.rebels.factions[&id].kind == super::NATIVE_RAID {
+        if self.rebels.factions[&id].kind == NATIVE_RAID_KIND {
             self.dissolve(id, date);
             // A successful raid removes 100 settlers per thousand natives.
             let loss = self.native_population(p).div_ceil(1000) * 100;
@@ -145,7 +145,7 @@ impl World {
             .values()
             .filter(|a| a.province == p)
             .filter_map(|a| self.rebels.army_factions.get(&a.id()).copied())
-            .filter(|id| self.rebels.factions[id].kind == NATIVE_RAID)
+            .filter(|id| self.rebels.factions[id].kind == NATIVE_RAID_KIND)
             .collect();
         for id in raids {
             self.dissolve(id, date);
@@ -324,7 +324,9 @@ impl World {
             }
         }
         for (&id, f) in &self.rebels.factions {
-            if f.kind != NATIVE_RAID && broken.contains(&f.owner_country) && self.rebels.active(id)
+            if f.kind != NATIVE_RAID_KIND
+                && broken.contains(&f.owner_country)
+                && self.rebels.active(id)
             {
                 enforce.push(id);
             }

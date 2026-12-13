@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const REBEL_TAG: &str = "REB";
+pub const NATIVE_RAID_KIND: &str = "native_uprising";
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub enum RebelBehavior {

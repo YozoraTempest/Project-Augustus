@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use augustus_core::{
-    GameDate, Money, REBEL_TAG, REGIMENT_STRENGTH, RebelBehavior, RebelFaction, RebelTypeDef,
+    GameDate, Money, NATIVE_RAID_KIND, REBEL_TAG, REGIMENT_STRENGTH, RebelBehavior, RebelFaction,
+    RebelTypeDef,
 };
 use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
@@ -42,6 +43,11 @@ fn label(opening: &OpeningWorld, f: &RebelFaction, key: &str) -> Option<String> 
 }
 
 fn faction_name(opening: &OpeningWorld, f: &RebelFaction) -> String {
+    if f.kind == NATIVE_RAID_KIND
+        && let Some(name) = english(opening, "NATIVE_UPRISING")
+    {
+        return name.to_owned();
+    }
     label(opening, f, &format!("{}_name", f.kind))
         .or_else(|| label(opening, f, &format!("{}_title", f.kind)))
         .unwrap_or_else(|| english(opening, REBEL_TAG).unwrap_or_default().to_owned())
@@ -91,7 +97,7 @@ pub(crate) fn panel(opening: &OpeningWorld, player: &str, date: GameDate) -> Arr
         .rebels()
         .factions
         .iter()
-        .filter(|(_, f)| f.owner_country == player)
+        .filter(|(_, f)| f.owner_country == player && f.kind != NATIVE_RAID_KIND)
         .map(|(&id, f)| faction(opening, id, f, date))
         .collect()
 }

@@ -9,14 +9,13 @@ use crate::{
 use std::collections::BTreeMap;
 mod demands;
 mod tactics;
-const NATIVE_RAID: &str = "native_uprising";
 
 impl World {
     pub fn with_rebel_rules(mut self, mut rules: RebelRules) -> Self {
         rules.types.insert(
-            NATIVE_RAID.into(),
+            NATIVE_RAID_KIND.into(),
             RebelTypeDef {
-                id: NATIVE_RAID.into(),
+                id: NATIVE_RAID_KIND.into(),
                 behavior: RebelBehavior::Peasant,
                 religion: None,
                 morale_permille: 1000,
@@ -190,7 +189,7 @@ impl World {
             id,
             RebelFaction {
                 owner_country: owner,
-                kind: NATIVE_RAID.into(),
+                kind: NATIVE_RAID_KIND.into(),
                 provinces: [p].into(),
                 ..Default::default()
             },
@@ -210,7 +209,7 @@ impl World {
             .rebel_rules
             .types
             .values()
-            .filter(|d| d.id != NATIVE_RAID)
+            .filter(|d| d.id != NATIVE_RAID_KIND)
             .filter(|d| match d.behavior {
                 Separatist => target.is_some(),
                 Religious => province.religion == d.religion && country.religion != d.religion,
