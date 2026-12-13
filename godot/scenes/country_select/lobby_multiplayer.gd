@@ -6,6 +6,8 @@ signal launch_requested(hosting: bool)
 signal started
 signal aborted
 
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
+
 var _screen: Control
 var _view: UiView
 var _left: UiView
@@ -73,8 +75,14 @@ func _listen() -> void:
 	_screen.map_view.country_picked.connect(_pick)
 	GameSession.room_updated.connect(_updated)
 	_updated({"room": _room, "chat": GameSession.lobby_chat})
-	if _host:
-		_display(_room.name + "  " + GameSession.lobby_addresses)
+
+
+func _chat_lines() -> Array:
+	if not _host:
+		return GameSession.lobby_chat
+	var lines := [{"chat_id": "local_room", "nick": _text("AUG_MP_SESSION"), "text": _room.name + "  " + GameSession.lobby_addresses}]
+	lines.append_array(GameSession.lobby_chat)
+	return lines
 
 
 func _exit_tree() -> void:
@@ -135,10 +143,11 @@ func action(key: String) -> bool:
 			if not _host:
 				_request("observe")
 		"checksum_click_button":
-			var lines := PackedStringArray([_room.version, _room.name, GameSession.lobby_addresses])
+			var lines := PackedStringArray([_room.name, _room.version, _room.checksum])
+			lines.append_array(GameSession.lobby_addresses.split(", ", false))
 			for domain: String in _room.domains:
 				lines.append(domain + "  " + _room.domains[domain])
-			_display("\n".join(lines))
+			StockDialog.open_notice(_screen, _text("CHECKSUM"), "\n".join(lines))
 		"lobby_chat_button":
 			_send(_chat.text)
 		"play_button":
@@ -155,15 +164,6 @@ func action(key: String) -> bool:
 		_:
 			return not _host and key in _screen.DATE_STEPS
 	return true
-
-
-func _display(text: String) -> void:
-	var dialog := AcceptDialog.new()
-	add_child(dialog)
-	dialog.dialog_text = text
-	dialog.confirmed.connect(dialog.queue_free)
-	dialog.canceled.connect(dialog.queue_free)
-	dialog.popup_centered()
 
 
 func refresh() -> void:
@@ -222,7 +222,7 @@ func _updated(batch: Dictionary) -> void:
 	if _fallback != null:
 		_refresh_fallback()
 	elif batch.has("chat"):
-		_bottom.bind_keyed_list("chatlog", _prefix + "lobby_chat_text", GameSession.lobby_chat, "chat_id", _chat_row)
+		_bottom.bind_keyed_list("chatlog", _prefix + "lobby_chat_text", _chat_lines(), "chat_id", _chat_row)
 		var log_box := _bottom.get_control("chatlog") as ScrollContainer
 		log_box.set_deferred("scroll_vertical", int(log_box.get_v_scroll_bar().max_value))
 	for event: Dictionary in batch.get("network_events", []):
@@ -239,7 +239,7 @@ func _updated(batch: Dictionary) -> void:
 				aborted.emit()
 				_screen._return_to_menu.call_deferred()
 			else:
-				_display(event.message)
+				StockDialog.open_notice(_screen, _text("AUG_MP_SESSION"), event.message)
 
 
 func _rows() -> void:
@@ -361,6 +361,6 @@ func _refresh_fallback() -> void:
 		lines.append("%s %s %s" % [member.nick, str(member.country) if member.country != null else member.role, _text("READY" if member.ready else "AUG_MP_WAIT")])
 	_summary.text = "\n".join(lines)
 	lines.clear()
-	for line: Dictionary in GameSession.lobby_chat.slice(-6):
+	for line: Dictionary in _chat_lines().slice(-6):
 		lines.append(line.nick + ": " + line.text)
 	_feed.text = "\n".join(lines)

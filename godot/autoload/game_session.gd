@@ -162,6 +162,33 @@ func _notification(what: int) -> void:
 		_sync_scene_pause()
 
 
+static func _listen_addresses(ip: String, port: String, locals: PackedStringArray) -> String:
+	var ipv6 := ":" in ip
+	var wildcard := ip in ["0.0.0.0", "::"]
+	var preferred := PackedStringArray()
+	var other := PackedStringArray()
+	var candidates := locals if wildcard else PackedStringArray([ip])
+	for local: String in candidates:
+		if (":" in local) != ipv6 or local in ["0.0.0.0", "::"] or local.begins_with("169.254.") or local.to_lower().begins_with("fe80:"):
+			continue
+		if wildcard and (local.begins_with("127.") or local == "::1"):
+			continue
+		var endpoint := ("[%s]" % local if ipv6 else local) + ":" + port
+		if endpoint in preferred or endpoint in other:
+			continue
+		var second := local.get_slice(".", 1).to_int() if not ipv6 else 0
+		if (local.begins_with("192.168.") or local.begins_with("10.")
+				or (local.begins_with("172.") and second >= 16 and second <= 31)
+				or (local.begins_with("100.") and second >= 64 and second <= 127)):
+			preferred.append(endpoint)
+		else:
+			other.append(endpoint)
+	preferred.append_array(other)
+	if wildcard and preferred.is_empty():
+		return ("[::1]:" if ipv6 else "127.0.0.1:") + port
+	return ", ".join(preferred)
+
+
 func open_room(options: Dictionary) -> String:
 	room_error = ""
 	pending_notices.clear()
@@ -173,11 +200,7 @@ func open_room(options: Dictionary) -> String:
 		var endpoint := str(options.host)
 		var port := endpoint.get_slice(":", endpoint.count(":"))
 		var ip := endpoint.left(endpoint.rfind(":")).trim_prefix("[").trim_suffix("]")
-		var addresses := PackedStringArray()
-		for local in IP.get_local_addresses():
-			if (ip == local or (ip == "0.0.0.0" and not ":" in local) or (ip == "::" and ":" in local)) and local not in ["0.0.0.0", "::"] and not local.begins_with("fe80:"):
-				addresses.append(("[%s]" % local if ":" in local else local) + ":" + port)
-		lobby_addresses = ", ".join(addresses)
+		lobby_addresses = _listen_addresses(ip, port, IP.get_local_addresses())
 	stop_debug_ipc()
 	debug_directory = ""
 	if _debug_console != null:
