@@ -4090,6 +4090,47 @@ impl AugustusSession {
             Err(_) => -1,
         }
     }
+
+    #[func]
+    fn get_macrobuilder_catalog(&self) -> VarDictionary {
+        let Some((world, Some(tag))) = self.map_context() else {
+            return VarDictionary::new();
+        };
+        crate::macrobuilder::catalog(
+            world,
+            tag,
+            self.world_date(world),
+            &COUNTRY_DIPLOMATIC_ACTIONS,
+        )
+    }
+
+    #[func]
+    fn get_macrobuilder_rows(
+        &self,
+        tab: GString,
+        subject: GString,
+        sort_by: GString,
+        descending: bool,
+        flags: i64,
+    ) -> VarDictionary {
+        let Some((world, Some(tag))) = self.map_context() else {
+            return VarDictionary::new();
+        };
+        let subject = subject.to_string();
+        let action = COUNTRY_DIPLOMATIC_ACTIONS
+            .iter()
+            .find(|(key, _, _)| key.strip_prefix("can_") == Some(subject.as_str()))
+            .map(|entry| entry.2);
+        crate::macrobuilder::Query {
+            world,
+            tag,
+            date: self.world_date(world),
+            tab: &tab.to_string(),
+            subject: &subject,
+            flags,
+        }
+        .rows(&sort_by.to_string(), descending, action)
+    }
 }
 
 impl AugustusSession {
