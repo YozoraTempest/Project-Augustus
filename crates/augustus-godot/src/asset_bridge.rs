@@ -672,6 +672,7 @@ impl AugustusAssetBridge {
             "positive" => 'G',
             "negative" => 'R',
             "highlight" => 'Y',
+            "neutral" => 'W',
             _ => return text,
         };
         GString::from(&format!("§{code}{text}§!"))

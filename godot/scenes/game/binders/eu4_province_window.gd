@@ -154,7 +154,7 @@ func _apply_resolution(resolution: Vector2) -> void:
 	var has_large := _has_background_pair(LARGE_BACKGROUNDS)
 	var has_compact := _has_background_pair(COMPACT_BACKGROUNDS)
 	# 原版省份首部和建造候选页按同一个高度分界。
-	var large := has_large and (resolution.y > Buildings.SMALL_PICKER_MAX_HEIGHT or not has_compact)
+	var large := has_large and (Buildings.fits_large(view, resolution.y) or not has_compact)
 	_backgrounds = PackedStringArray(LARGE_BACKGROUNDS if large else COMPACT_BACKGROUNDS)
 	_place_marker("top_section_window", "top_section_position_big" if large else ("top_section_position_small" if not has_large else ""))
 	_place_marker("history", "" if large else "top_section_lowres_history_pos")
