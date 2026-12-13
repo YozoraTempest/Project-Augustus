@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+pub mod authority;
 pub mod identity;
+pub mod lobby;
+pub mod pacing;
 pub mod proof;
 pub mod recovery;
+pub mod replica;
+pub mod room;
 pub mod transport;
 pub mod wire;
 

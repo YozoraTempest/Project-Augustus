@@ -18,7 +18,7 @@ pub enum DivergenceKind {
     MissingProof,
 }
 
-#[derive(Debug, Serialize, Deserialize, thiserror::Error)]
+#[derive(Clone, Debug, Serialize, Deserialize, thiserror::Error)]
 #[error("OOS generation={generation} frame={frame} peer={peer} kind={kind:?} domains={domains:?}")]
 pub struct Divergence {
     pub generation: u64,

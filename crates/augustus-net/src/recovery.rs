@@ -4,21 +4,20 @@ use crate::{
     Result,
     identity::{Identity, Reject, validate_peers},
     proof::{Proof, check_state},
-    transport::{Game, Input, LocalReplica, Verification, view},
-    wire::{Response, receive_frame, response, write_message},
+    transport::{Game, LocalReplica, Verification, view},
 };
 use augustus_core::lockstep::{Checkpoint, PeerId, SeatRoster, StateFingerprint};
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, net::TcpStream};
+use std::{collections::VecDeque, sync::Arc};
 
 pub const HISTORY: usize = 256;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RecoveryPoint {
     identity: Identity,
-    room_id: u64,
+    pub(crate) room_id: u64,
     generation: u64,
-    base_frame: u64,
+    pub(crate) base_frame: u64,
     base_state: StateFingerprint,
     seats: SeatRoster,
     checkpoint: Checkpoint,
@@ -37,14 +36,14 @@ impl RecoveryPoint {
         })
     }
 
-    fn restore(
+    pub(crate) fn restore(
         self,
-        opening: &Game,
+        opening: &crate::replica::Opening,
         peer: PeerId,
         verification: Verification,
     ) -> Result<LocalReplica> {
         opening.identity.check(&self.identity)?;
-        if self.generation != opening.host.generation()
+        if self.generation != opening.generation
             || self.checkpoint.generation() != self.generation
             || self.checkpoint.last_frame() != self.base_frame
         {
@@ -89,146 +88,98 @@ impl RecoveryPoint {
 
 pub struct Journal {
     base: RecoveryPoint,
-    pending: Option<RecoveryPoint>,
-    proofs: VecDeque<Proof>,
-    verification: Verification,
+    encoded: Option<Arc<str>>,
+    proofs: VecDeque<(Proof, usize)>,
+    bytes: usize,
+    pub verification: Verification,
 }
-
 impl Journal {
-    pub fn new(game: &Game, verification: Verification) -> Result<Self> {
-        let room_id = getrandom::u64().map_err(|e| e.to_string())?;
+    pub fn new(game: &Game, room: u64, verification: Verification) -> Result<Self> {
         Ok(Self {
-            base: RecoveryPoint::capture(game, room_id, game.identity.opening.clone())?,
-            pending: None,
+            base: RecoveryPoint::capture(game, room, game.identity.opening.clone())?,
+            encoded: None,
             proofs: VecDeque::new(),
+            bytes: 0,
             verification,
         })
     }
-
-    pub fn room_id(&self) -> u64 {
-        self.base.room_id
-    }
-
-    pub fn append(&mut self, game: &Game, proof: &Proof) -> Result<()> {
-        self.proofs.push_back(proof.clone());
-        if self.proofs.len() >= HISTORY {
-            // Roll forward even when a disconnected peer cannot acknowledge.
-            let state = game.host.fingerprint(&game.world, &game.simulation)?;
-            self.base = RecoveryPoint::capture(game, self.room_id(), state)?;
-            self.pending = None;
-            self.proofs.clear();
-        } else if self.pending.is_none() && self.verification.checkpoint(proof.frame) {
-            let state = proof.state.clone().ok_or("missing_checkpoint_proof")?;
-            self.pending = Some(RecoveryPoint::capture(game, self.room_id(), state)?);
-        }
+    fn rotate(&mut self, game: &Game, state: StateFingerprint) -> Result<()> {
+        self.base = RecoveryPoint::capture(game, self.base.room_id, state)?;
+        self.encoded = None;
         Ok(())
     }
-
-    // Keep unacknowledged receipts replayable until the next checkpoint is confirmed.
-    pub fn acknowledge(&mut self, confirmed: u64) {
-        if let Some(next) = self.pending.take_if(|p| p.base_frame <= confirmed) {
-            self.base = next;
-            self.proofs.retain(|p| p.frame > self.base.base_frame);
-        }
-    }
-
-    pub fn send(&self, stream: &mut TcpStream, game: &Game, done: bool) -> Result<()> {
-        let through = game.host.last_frame();
-        write_message(
-            stream,
-            &Response::Checkpoint {
-                point: Box::new(self.base.clone()),
-                through,
-                verification: self.verification,
-            },
-        )?;
-        for (sealed, proof) in game
-            .host
-            .frames_after(self.base.base_frame)?
-            .zip(&self.proofs)
+    pub fn append(&mut self, game: &Game, proof: &Proof) -> Result<()> {
+        let size = serde_json::to_vec(proof)?.len();
+        self.bytes += size;
+        if self.verification.checkpoint(proof.frame)
+            || proof.frame.is_multiple_of(30)
+            || self.bytes > 64 << 20
         {
-            write_message(
-                stream,
-                &Response::Frame {
-                    sealed: sealed.clone(),
-                    proof: proof.clone(),
+            self.rotate(
+                game,
+                match &proof.state {
+                    Some(s) => s.clone(),
+                    None => game.host.fingerprint(&game.world, &game.simulation)?,
                 },
             )?;
         }
-        let state = game.host.fingerprint(&game.world, &game.simulation)?;
-        write_message(stream, &Response::Current { state, done })?;
+        self.proofs.push_back((proof.clone(), size));
+        while self.proofs.len() > HISTORY || self.bytes > 64 << 20 {
+            self.bytes -= self.proofs.pop_front().unwrap().1;
+        }
         Ok(())
     }
-}
-
-pub struct Sync {
-    pub local: LocalReplica,
-    pub done: bool,
-    pub base: u64,
-    pub verified: Vec<Proof>,
-    pub room_id: u64,
-}
-
-pub fn synchronize(
-    stream: &mut TcpStream,
-    opening: &Game,
-    peer: PeerId,
-    room: Option<u64>,
-    confirmed: u64,
-    sent: Option<&(u64, Vec<Input>)>,
-) -> Result<Sync> {
-    let Response::Checkpoint {
-        point,
-        through,
-        verification,
-    } = response(stream)?
-    else {
-        return Err(Reject::new("missing_checkpoint", vec![]).into());
-    };
-    let base = point.base_frame;
-    let room_id = point.room_id;
-    if room.is_some_and(|id| id != room_id)
-        || base > through
-        || through < confirmed
-        || through - base > HISTORY as u64
-    {
-        return Err(Reject::new("invalid_recovery_range", vec![]).into());
+    pub fn proof(&self, n: u64) -> Option<&Proof> {
+        self.proofs.iter().find(|(p, _)| p.frame == n).map(|v| &v.0)
     }
-    // Drain the entire response before requesting another sync on divergence.
-    let mut restored = point.restore(opening, peer, verification);
-    let mut verified = Vec::new();
-    for expected in (base..through).map(|n| n + 1) {
-        let (sealed, proof) = receive_frame(stream, expected)?;
-        restored = restored.and_then(|mut local| {
-            if expected > confirmed {
-                let batch = sent
-                    .filter(|(frame, _)| *frame == expected)
-                    .map_or(&[][..], |(_, batch)| batch.as_slice());
-                local.verify_inputs(&sealed, &proof, batch)?;
-            }
-            local.apply(sealed, &proof)?;
-            if expected > confirmed {
-                verified.push(proof);
-            }
-            Ok(local)
-        });
+    pub fn send(
+        &mut self,
+        game: &Game,
+        link: &crate::transport::Link,
+        context: crate::wire::Context,
+        confirmed: u64,
+        full: bool,
+    ) -> Result<u64> {
+        use crate::wire::Message;
+        let through = game.host.last_frame();
+        let state = if through == self.base.base_frame {
+            self.base.base_state.clone()
+        } else {
+            game.host.fingerprint(&game.world, &game.simulation)?
+        };
+        if full
+            || through.saturating_sub(confirmed) > HISTORY as u64
+            || game.host.frames_after(self.base.base_frame).is_err()
+            || (self.base.base_frame..through).any(|n| self.proof(n + 1).is_none())
+        {
+            self.rotate(game, state.clone())?;
+        }
+        if self.encoded.is_none() {
+            self.encoded = Some(serde_json::to_string(&self.base)?.into())
+        }
+        link.checkpoint(
+            context,
+            self.encoded.clone().unwrap(),
+            self.base.base_frame,
+            through,
+        )?;
+        for sealed in game.host.frames_after(self.base.base_frame)? {
+            link.send(
+                context,
+                Message::Frame {
+                    sealed: sealed.clone(),
+                    proof: self.proof(sealed.number).ok_or("missing_proof")?.clone(),
+                },
+            )?;
+        }
+        link.send(
+            context,
+            Message::Current {
+                through,
+                state,
+                done: self.proof(through).is_some_and(|p| p.done),
+            },
+        )?;
+        Ok(self.base.base_frame)
     }
-    let Response::Current { state, done } = response(stream)? else {
-        return Err(Reject::new("missing_current", vec![]).into());
-    };
-    let local = restored?;
-    check_state(
-        local.replica.generation(),
-        through,
-        peer,
-        &state,
-        &local.fingerprint()?,
-    )?;
-    Ok(Sync {
-        local,
-        done,
-        base,
-        verified,
-        room_id,
-    })
 }
