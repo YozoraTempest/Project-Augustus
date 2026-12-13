@@ -44,6 +44,8 @@ use crate::{mod_stack, tooltip};
 use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
 mod land_combat;
+#[path = "missions.rs"]
+mod missions;
 mod read_models;
 mod runtime;
 mod script_views;
@@ -149,6 +151,8 @@ impl AugustusSession {
     const DIRTY_SCRIPT: i64 = DirtyDomains::SCRIPT.bits() as i64;
     #[constant]
     const DIRTY_TREASURY: i64 = DirtyDomains::TREASURY.bits() as i64;
+    #[constant]
+    const DIRTY_MISSIONS: i64 = DirtyDomains::MISSIONS.bits() as i64;
     #[constant]
     const DIRTY_REBELS: i64 = DirtyDomains::REBELS.bits() as i64;
     #[constant]
@@ -1595,6 +1599,29 @@ impl AugustusSession {
                     self.world_date(world),
                 )
             })
+    }
+
+    #[func]
+    fn get_country_missions(&self) -> VarDictionary {
+        let (Some(opening), Some(player), Some(scripts)) =
+            (&self.world, &self.player_country, self.scripts())
+        else {
+            return VarDictionary::new();
+        };
+        missions::panel(opening, player, self.world_date(opening), &scripts)
+    }
+
+    #[func]
+    fn get_mission_highlight_provinces(&self, mission_id: GString) -> PackedInt64Array {
+        let (Some(opening), Some(player)) = (&self.world, &self.player_country) else {
+            return PackedInt64Array::new();
+        };
+        opening
+            .state()
+            .mission_highlight_provinces(player, &mission_id.to_string(), self.world_date(opening))
+            .into_iter()
+            .map(i64::from)
+            .collect()
     }
 
     #[func]
@@ -5279,6 +5306,10 @@ fn parse_player_command(
             group: text("group")?,
             idea: text("idea")?,
             quoted_cost: id("quoted_cost")?,
+        },
+        "complete_mission" => Command::CompleteMission {
+            country,
+            mission_id: text("mission_id")?,
         },
         "embrace_institution" => Command::EmbraceInstitution {
             country,

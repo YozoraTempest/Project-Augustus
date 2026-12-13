@@ -134,6 +134,7 @@ func _ready() -> void:
 		_diplomacy.capital_requested.connect(map_view.pan_to_province)
 		_diplomacy.shield_hover_changed.connect(map_view.set_diplomacy_hover)
 		_court.origin_requested.connect(map_view.pan_to_province)
+		_court.highlight_provinces_changed.connect(map_view.set_area_highlight)
 		_court.diplomacy_visibility_changed.connect(map_view.set_diplomacy_map_active)
 		_court.minimum_size_changed.connect(_layout_hud)
 	else:
