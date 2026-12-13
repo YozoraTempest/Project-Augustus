@@ -60,6 +60,7 @@ var _show_province_during_siege := false
 var _recruiting_province := 0
 var _shipyard_province := 0
 var _macrobuilder := preload("res://scenes/game/binders/eu4_macrobuilder.gd").new()
+var _ledger := preload("res://scenes/game/binders/eu4_ledger.gd").new()
 var _province_refresh_id := 0
 var _shipyard: Control
 var _fleet_view: Control
@@ -212,6 +213,8 @@ func _ready() -> void:
 	_minimap.setup(directory, map_view)
 	_macrobuilder.setup(directory, map_view, _court)
 	_topbar_binder.macrobuilder_requested.connect(_macrobuilder.toggle)
+	_ledger.setup(directory, self, map_view.pan_to_province, _open_diplomacy)
+	_minimap.ledger_requested.connect(_ledger.toggle)
 	_minimap.bottom_log_toggled.connect(_messages.toggle_bottom_log)
 	_messages.bottom_log_opened_changed.connect(_minimap.set_bottom_log_open)
 	_minimap.menu_requested.connect(_show_in_game_menu)
@@ -260,6 +263,7 @@ func _layout_hud() -> void:
 	var factor := minf(AppSettings.gui_scale, size.x / maxf(1.0, bar + clock))
 	_topbar_binder.layout_hud(size, factor)
 	_macrobuilder.layout(size, factor)
+	_ledger.layout(size, factor)
 	if _court.available:
 		var court_top: float = _court.art_origin.y * factor
 		var court_scale := minf(factor, minf(maxf(1.0, size.y - court_top) / _court.size.y,
@@ -370,6 +374,8 @@ func _set_recruitment(province_id: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if not _blocks_message_popup() and _ledger.handle_key(event):
+		return
 	if not _blocks_message_popup() and _macrobuilder.handle_key(event):
 		get_viewport().set_input_as_handled()
 		return

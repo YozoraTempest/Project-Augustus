@@ -97,8 +97,7 @@ func _show_error(message: String) -> void:
 
 
 func _dress_from_eu4() -> void:
-	for child in host.get_children():
-		child.queue_free()
+	UiListController.retire_rows(host.get_children())
 	_layout = null
 	var directory := GameSession.game_directory.strip_edges()
 	if directory.is_empty():

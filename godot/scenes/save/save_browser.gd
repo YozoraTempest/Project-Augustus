@@ -60,9 +60,7 @@ func _filter_incompatible(show_unsafe: bool) -> void:
 
 func _refresh() -> void:
 	var host := _list.get_node("Items")
-	for child in host.get_children():
-		host.remove_child(child)
-		child.queue_free()
+	UiListController.retire_rows(host.get_children())
 	_rows = ButtonGroup.new()
 	_list.scroll_vertical = 0
 	selected.emit("")

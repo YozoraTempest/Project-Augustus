@@ -154,9 +154,9 @@ static func batches_for(letters: Dictionary, glyphs: Dictionary) -> Array[MultiM
 
 
 func bind_surface() -> void:
-	for stand: Node3D in _stands:
-		if is_instance_valid(stand):
-			stand.free()
+	var stands: Array[Node] = []
+	stands.assign(_stands.filter(is_instance_valid))
+	UiListController.retire_rows(stands)
 	_stands.clear()
 	_active = [{}, {}, {}, {}]
 	_coverage = [Rect2(),Rect2(),Rect2(),Rect2()]
@@ -290,8 +290,9 @@ func _rebuild_level(level: int) -> void:
 	_tiles[level] = tiles
 	_bins[level] = bins
 	for index in [level,level+2]:
-		for node in _active[index].values(): node.free()
-		for node in _parked[index].values(): node.free()
+		var retired: Array[Node] = []
+		retired.assign(_active[index].values() + _parked[index].values())
+		UiListController.retire_rows(retired)
 		_active[index] = {}
 		_parked[index] = {}
 		_waiting[index] = {}

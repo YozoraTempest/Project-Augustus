@@ -2,6 +2,7 @@
 extends Control
 
 signal menu_requested
+signal ledger_requested
 signal bottom_log_toggled
 
 const PANEL := "interface/minimappanel.gui"
@@ -27,7 +28,7 @@ const SURFACES := {
 const ART := ["minimap_bg", "minimap_pic", "minimap_size"]
 const INERT := {
 	"history_button": "M_HISTORY_BUTTON", "menubar_modifiers_button": "MODIFIERS_STRATEGIC_EFFECTS",
-	"ledger_button": "M_LEDGER_BUTTON", "button_goto": "M_GOTO_BUTTON",
+	"button_goto": "M_GOTO_BUTTON",
 	"button_pick_shortcut": "ASSIGN_HOTKEY_TITLE",
 }
 
@@ -64,9 +65,6 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	var document: Dictionary = controls.document.duplicate()
 	var panel: Dictionary = document.templates.minimap_panel.duplicate()
 	panel.children = _panel_buttons(panel.children)
-	if document.templates.has(CATEGORY_ITEM):
-		document.templates = document.templates.duplicate()
-		_add_category_templates(document.templates)
 	document.coordinate_space = "baseline_1080"
 	document.roots = []
 	for node: Dictionary in art.document.roots:
@@ -79,6 +77,9 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	GameSession.ui_font_cache.use_directory(directory)
 	_runtime.open_spec(document, GameSession.ui_font_cache)
 	_view = _runtime.view
+	for source: Dictionary in panel.children:
+		if source.kind == "button" and not source.interaction.tooltip_key:
+			_bind_panel_tip(source.name)
 	var background := _view.get_control("minimap_bg") as TextureRect
 	var world := _view.get_control("minimap_pic") as TextureRect
 	if background == null or background.texture == null or world == null or world.texture == null:
@@ -128,6 +129,7 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	_surface.draw.connect(_draw_outline)
 	visibility_changed.connect(func(): _dragging = false)
 	get_window().focus_exited.connect(func(): _dragging = false)
+	_view.bind_button("ledger_button", func(): ledger_requested.emit())
 	_view.bind_button("menu_button", func(): menu_requested.emit())
 	_view.bind_button("OPENbutton", func(): bottom_log_toggled.emit())
 	_view.bind_button("closebutton", func(): bottom_log_toggled.emit())
@@ -140,6 +142,7 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	for i in MODES.size():
 		var slot := "custom_mapmode_%d" % (i + 1)
 		var mode: String = MODES[i][0]
+		_bind_mode_sprite(_view.get_control(slot) as Button, mode)
 		if not _available(mode):
 			_disable(slot)
 			continue
@@ -208,24 +211,28 @@ func _panel_buttons(children: Array) -> Array:
 			continue
 		if slot == "custom_mapmode_overlay" or source.kind != "button":
 			continue
-		var node := source.duplicate(true)
-		if slot.begins_with("custom_mapmode_"):
-			var mode_index := int(slot.trim_prefix("custom_mapmode_")) - 1
-			if mode_index >= 0 and mode_index < MODES.size():
-				if node.style.sprite == "GFX_mapmode_notselected":
-					node.style.sprite = "GFX_mapmode_" + MODES[mode_index][0]
-				if not node.interaction.tooltip_key:
-					node.interaction.tooltip_key = MODES[mode_index][1]
-		elif slot == "zoom_in" or slot == "zoom_out":
-			node.interaction.tooltip_key = slot.to_upper()
-		elif slot == "menu_button":
-			node.interaction.tooltip_key = "M_MENU_BUTTON"
-		elif slot == "OPENbutton" or slot == "closebutton":
-			node.interaction.tooltip_key = "OPEN_LOG" if slot == "OPENbutton" else "CLOSE_LOG"
-		elif slot.begins_with("category_button_") and not node.interaction.tooltip_key:
-			node.interaction.tooltip_key = "CATEGORY_" + slot.trim_prefix("category_button_").to_upper()
-		buttons.append(node)
+		buttons.append(source)
 	return buttons
+
+
+func _bind_panel_tip(slot: String) -> void:
+	var key := ""
+	if slot.begins_with("custom_mapmode_"):
+		var i := int(slot.trim_prefix("custom_mapmode_")) - 1
+		if i >= 0 and i < MODES.size():
+			key = MODES[i][1]
+	elif slot == "zoom_in" or slot == "zoom_out":
+		key = slot.to_upper()
+	elif slot == "menu_button":
+		key = "M_MENU_BUTTON"
+	elif slot == "ledger_button":
+		key = "M_LEDGER_BUTTON"
+	elif slot == "OPENbutton" or slot == "closebutton":
+		key = "OPEN_LOG" if slot == "OPENbutton" else "CLOSE_LOG"
+	elif slot.begins_with("category_button_"):
+		key = "CATEGORY_" + slot.trim_prefix("category_button_").to_upper()
+	if not key.is_empty():
+		_view.set_tooltip(slot, GameSession.assets.localise_eu4(key))
 
 
 func _disable(slot: String, title := "") -> void:
@@ -242,16 +249,17 @@ func _mark_unavailable(button: Button, title := "") -> void:
 	button.tooltip_text = "\n".join(PackedStringArray([caption, GameText.label("SOCIAL_STATUS_UNAVAILABLE")])).strip_edges()
 
 
-func _add_category_templates(templates: Dictionary) -> void:
-	for group: Array in Categories.MODES.values():
-		for mode: String in group:
-			var row: Dictionary = templates[CATEGORY_ITEM].duplicate(true)
-			for child: Dictionary in row.children:
-				if child.name == "mapmode_button" and child.style.sprite == "GFX_mapmode_notselected":
-					child.style.sprite = "GFX_mapmode_" + mode
-				elif child.name == "name":
-					child.style.text = Categories.title_key(mode)
-			templates[CATEGORY_ITEM + "_" + mode] = row
+func _bind_mode_sprite(button: Button, mode: String) -> void:
+	if button == null or button.get_meta("eu4_sprite", "") != "GFX_mapmode_notselected":
+		return
+	var sprite := "GFX_mapmode_" + mode
+	var info := GameSession.assets.resolve_eu4_sprite(sprite)
+	var sheet := GameSession.ui_font_cache.texture_from_path(str(info.get("absolute_path", "")))
+	if sheet != null:
+		button.set_meta("eu4_sprite", sprite)
+		button.set_meta("eu4_sprite_sheet", sheet)
+		button.set_meta("eu4_sprite_frames", info.frames if info.get("frames") != null else 1)
+		_view.set_control_frame(button, 1)
 
 
 func _setup_categories() -> void:
@@ -280,7 +288,7 @@ func _toggle_category(category: String) -> void:
 	var heading := GameSession.assets.localise_eu4("CATEGORY_" + category.to_upper())
 	_view.set_text_in_any(_category_window, ["category_title"], heading)
 	for mode: String in Categories.MODES[category]:
-		var row := _runtime.instance_template(CATEGORY_ITEM + "_" + mode, host)
+		var row := _runtime.instance_template(CATEGORY_ITEM, host)
 		row.custom_minimum_size.y = row.size.y
 		var button := _view.get_control_in(row, "mapmode_button") as Button
 		var remove := _view.get_control_in(row, "remove_mapmode_button")
@@ -289,6 +297,8 @@ func _toggle_category(category: String) -> void:
 		if button != null:
 			var key := Categories.title_key(mode)
 			button.tooltip_text = GameSession.assets.localise_eu4(key)
+			_view.set_text_in_any(row, ["name"], button.tooltip_text)
+			_bind_mode_sprite(button, mode)
 			if _available(mode):
 				button.pressed.connect(_change_surface.bind(mode))
 				_category_buttons[mode] = button

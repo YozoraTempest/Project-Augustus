@@ -151,7 +151,7 @@ func _refresh() -> void:
 		if "." in price: price = price.rstrip("0").trim_suffix(".")
 		_set_row_text(row, "unit_cost", price + "¤")
 		_set_row_text(row, "unit_buildtime", _loc("DURATION_DAYS").replace("$NUM$", str(offer.days)))
-		var tip := _loc("CONFORM_TO_TEMPLATE_MANPOWER_COST").strip_edges().replace("$VAL|Y$", "§Y%s§!" % offer.manpower_cost)
+		var tip := _loc("CONFORM_TO_TEMPLATE_MANPOWER_COST").strip_edges().replace("$VAL|Y$", GameSession.assets.colorize_text(str(offer.manpower_cost), "highlight"))
 		if not str(offer.get("unit", "")).is_empty():
 			tip = _loc(offer.unit) + "\n" + tip
 		if button.disabled:
@@ -201,8 +201,8 @@ func _fill_queue(items: Array) -> void:
 			tip = _loc(order.unit) + "\n" + tip
 		if order.can_cancel:
 			tip += "\n%s\n%s %s %s" % [_loc("CANCEL_UNIT_PRODUCTION"), _loc("CANCEL_MIL_CON_REFUND"),
-				_loc("CANCEL_MIL_CON_REFUND_CASH").replace("$CASH|+1$", "§G%s§!" % order.refund_cost),
-				_loc("CANCEL_MIL_CON_REFUND_MAN").replace("$MAN|+0$", "§G%d§!" % order.refund_manpower)]
+				_loc("CANCEL_MIL_CON_REFUND_CASH").replace("$CASH|+1$", GameSession.assets.colorize_text(str(order.refund_cost), "positive")),
+				_loc("CANCEL_MIL_CON_REFUND_MAN").replace("$MAN|+0$", GameSession.assets.colorize_text(str(order.refund_manpower), "positive"))]
 		else:
 			tip += "\n" + _loc("MACRO_CANT_CANCEL_BECAUSE_OTHERS")
 		GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)

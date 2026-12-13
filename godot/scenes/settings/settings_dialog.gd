@@ -119,7 +119,7 @@ func _build_stock() -> bool:
 		var page := _gui.find_named("menu_settings_" + tail)
 		var background := _gui.find_named("menu", page) as TextureRect
 		if page == null or background == null or background.texture == null:
-			_gui.free()
+			UiListController.retire_rows([_gui])
 			_gui = null
 			_pages.clear()
 			_backdrops.clear()

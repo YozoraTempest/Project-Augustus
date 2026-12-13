@@ -21,17 +21,16 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 	host.add_child(row)
 	var template := ui.top_level_template("shield")
 	var sprite: String = template.get_meta("eu4_sprite", "GFX_shield_thin") if template != null else "GFX_shield_thin"
-	var offset: Vector2 = ui.positions.get("shield_offset", Vector2(70, 0))
+	var offset: Vector2 = ui.positions.get("shield_offset", Vector2.ZERO)
 	var shortcut := str(flags.assets.localisation_source("SHORTCUT_SHIELD"))
 	var easy := str(flags.assets.localisation_source("BOOKMARK_COUNTRY_EASY"))
 	var next := Vector2.ZERO
 	var extent := Vector2.ZERO
 	for tag: String in countries:
+		if flags.get_flag(directory, tag, sprite) == null:
+			continue
 		var mark := TextureButton.new()
 		var texture := flags.bind_button(mark, directory, tag, sprite)
-		if texture == null:
-			mark.free()
-			continue
 		var light := ui.instance_template("shield_thin_glow", row) as TextureRect if countries[tag] else null
 		if light != null:
 			light.position += next
@@ -71,8 +70,8 @@ static func shields(host: Control, countries: Dictionary, flags: UiFlagCache, ma
 		mark.mouse_entered.connect(map_view.set_country_outline_hover.bind(tag))
 		mark.mouse_exited.connect(map_view.clear_country_outline_hover.bind(tag))
 		mark.tree_exiting.connect(map_view.clear_country_outline_hover.bind(tag))
-		next += offset
-	var anchor: Vector2 = ui.positions.get("shield_position", Vector2(0.0, -extent.y - 10.0))
+		next += offset if ui.positions.has("shield_offset") else Vector2(texture.get_width(), 0)
+	var anchor: Vector2 = ui.positions.get("shield_position", Vector2(0.0, -extent.y))
 	var preset := Control.PRESET_CENTER_BOTTOM if ui.positions.has("shield_position") else Control.PRESET_CENTER_TOP
 	row.set_anchors_preset(preset)
 	# The bookmark strip centers a slot per country, not the combined shield texture bounds.
@@ -98,34 +97,15 @@ static func set_flag(view: UiView, tag: String, directory: String, flags: UiFlag
 	shield.texture = null if tag.is_empty() else flags.get_flag(directory, tag, host.get_meta("eu4_sprite", "GFX_shield_thin"))
 	UiFlagCache.fit_host(host, shield.texture)
 
-static func open_relations(parent: Control, directory: String, cache: UiFontCache) -> UiRuntime:
-	if parent == null:
-		return null
-	var loaded := cache.backend.load_ui_document(directory, "interface/countrydiplomacyview.gui")
-	if not loaded.ok or not loaded.document.templates.has_all([RELATION_ROW, RELATION_SHIELD]):
-		return null
-	var document: Dictionary = loaded.document.duplicate()
-	document.roots = []
-	document.templates = {RELATION_ROW: document.templates[RELATION_ROW], RELATION_SHIELD: document.templates[RELATION_SHIELD]}
-	document.coordinate_space = "baseline_1080"
-	var ui := UiRuntime.new()
-	ui.responsive = true
-	parent.add_child(ui)
-	ui.open_spec(document, cache)
-	var row := ui.top_level_template(RELATION_ROW)
-	var shield := ui.top_level_template(RELATION_SHIELD)
-	if not ui.find_named("box", row) is Container or not ui.find_named("icon", row) is TextureRect \
-			or not ui.find_named("shield", shield) is Button:
-		ui.free()
-		return null
-	return ui
-
-static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory: String, bind_tip: Callable,
-		stock: UiRuntime = null) -> void:
+static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory: String, bind_tip: Callable) -> void:
 	var host := _list_host(view, "diplomatic_listbox")
 	if host == null:
 		return
 	_clear(host)
+	var stock := view.runtime
+	if stock != null and stock.top_level_template(RELATION_ROW) == null:
+		stock.register_templates_from(directory, "interface/countrydiplomacyview.gui", GameSession.assets)
+	var stock_ready := stock != null and stock.top_level_template(RELATION_ROW) != null and stock.top_level_template(RELATION_SHIELD) != null
 	var groups := {}
 	for entry: Dictionary in lines:
 		var key := "%s:%s" % [entry.icon, entry.relation]
@@ -133,28 +113,32 @@ static func diplomacy(view: UiView, lines: Array, flags: UiFlagCache, directory:
 			groups[key] = []
 		groups[key].append(entry)
 	for group: Array in groups.values():
-		if stock != null:
+		if stock_ready:
 			_stock_relation(view, stock, group, flags, directory, bind_tip)
-			continue
-		var first: Dictionary = group[0]
-		var row := Control.new()
-		row.custom_minimum_size.y = 38
-		host.add_child(row)
-		var icon := _icon(_sprite(str(first.icon), flags.assets, directory), Vector2(32, 32))
-		var members := PackedStringArray()
-		for entry: Dictionary in group:
-			members.append(str(entry.name))
-		bind_tip.call(icon, str(first.relation) + "\n" + ", ".join(members))
-		row.add_child(icon)
-		var step := minf(17.0, 128.0 / maxi(1, group.size() - 1))
-		for i in group.size():
-			var entry: Dictionary = group[i]
-			var flag := _icon(flags.get_flag(directory, str(entry.tag), "GFX_shield_small"), Vector2(36, 36))
-			flag.position = Vector2(35.0 + i * step, 1.0)
-			bind_tip.call(flag, str(entry.get("tooltip", "%s: %s" % [entry.relation, entry.name])))
-			flag.mouse_entered.connect(_raise.bind(flag, 1))
-			flag.mouse_exited.connect(_raise.bind(flag, 0))
-			row.add_child(flag)
+		else:
+			_fallback_relation(host, group, flags, directory, bind_tip)
+
+static func _fallback_relation(host: Container, group: Array, flags: UiFlagCache,
+		directory: String, bind_tip: Callable) -> void:
+	var first: Dictionary = group[0]
+	var row := Control.new()
+	row.custom_minimum_size.y = 38
+	host.add_child(row)
+	var icon := _icon(_sprite(str(first.icon), flags.assets), Vector2(32, 32))
+	var members := PackedStringArray()
+	for entry: Dictionary in group:
+		members.append(str(entry.name))
+	bind_tip.call(icon, str(first.relation) + "\n" + ", ".join(members))
+	row.add_child(icon)
+	var step := minf(17.0, 128.0 / maxi(1, group.size() - 1))
+	for i in group.size():
+		var entry: Dictionary = group[i]
+		var flag := _icon(flags.get_flag(directory, str(entry.tag), "GFX_shield_small"), Vector2(36, 36))
+		flag.position = Vector2(35.0 + i * step, 1.0)
+		bind_tip.call(flag, str(entry.get("tooltip", "%s: %s" % [entry.relation, entry.name])))
+		flag.mouse_entered.connect(_raise.bind(flag, 1))
+		flag.mouse_exited.connect(_raise.bind(flag, 0))
+		row.add_child(flag)
 
 static func _stock_relation(view: UiView, ui: UiRuntime, group: Array, flags: UiFlagCache,
 		directory: String, bind_tip: Callable) -> void:
@@ -163,7 +147,7 @@ static func _stock_relation(view: UiView, ui: UiRuntime, group: Array, flags: Ui
 	if row == null:
 		return
 	var icon := ui.find_named("icon", row) as TextureRect
-	icon.texture = _sprite(str(first.icon), flags.assets, directory)
+	icon.texture = _sprite(str(first.icon), flags.assets)
 	UiFlagCache.fit_host(icon, icon.texture)
 	icon.mouse_filter = Control.MOUSE_FILTER_STOP
 	var members := PackedStringArray()
@@ -222,15 +206,15 @@ static func national_ideas(view: UiView, info: Dictionary, directory: String, bi
 		var tip: Dictionary = tips[index] if index < tips.size() else {}
 		var lines := PackedStringArray()
 		if not str(tip.get("name", "")).is_empty():
-			lines.append("§Y%s§!" % tip.name)
+			lines.append(GameSession.assets.colorize_text(tip.name, "highlight"))
 		if not str(tip.get("desc", "")).is_empty():
 			lines.append(str(tip.desc))
 		for effect: Dictionary in tip.get("effect_rows", []):
 			var value := str(effect.value)
 			if value.ends_with("%") and "." not in value:
 				value = value.trim_suffix("%") + ".0%"
-			var color_code := "G" if int(effect.benefit) > 0 else ("R" if int(effect.benefit) < 0 else "W")
-			lines.append("%s: §%s%s§!" % [effect.name, color_code, value])
+			var role := "positive" if int(effect.benefit) > 0 else ("negative" if int(effect.benefit) < 0 else "neutral")
+			lines.append("%s: %s" % [effect.name, GameSession.assets.colorize_text(value, role)])
 		bind_tip.call(slot, "\n".join(lines))
 		slot.mouse_filter = Control.MOUSE_FILTER_STOP if not lines.is_empty() else Control.MOUSE_FILTER_IGNORE
 
@@ -262,14 +246,10 @@ static func _list_host(view: UiView, name: String) -> Container:
 	return host if host != null else control as Container
 
 static func _clear(host: Node) -> void:
-	for child in host.get_children():
-		host.remove_child(child)
-		child.queue_free()
+	UiListController.retire_rows(host.get_children())
 
-static func _sprite(name: String, assets: AugustusAssetBridge, directory: String) -> Texture2D:
+static func _sprite(name: String, assets: AugustusAssetBridge) -> Texture2D:
 	var path := str(assets.resolve_eu4_sprite(name).get("absolute_path", ""))
-	if path.is_empty() and not name.is_empty():
-		path = directory.path_join("gfx/interface").path_join(name.trim_prefix("GFX_") + ".dds")
 	return assets.load_texture(path) if not path.is_empty() else null
 
 static func _icon(texture: Texture2D, size: Vector2) -> TextureRect:

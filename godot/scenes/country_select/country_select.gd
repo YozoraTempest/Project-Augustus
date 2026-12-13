@@ -11,7 +11,6 @@ var _bookmarks: Array = []
 var _flags: UiFlagCache
 var _single: UiView
 var _empty: UiView
-var _relation_templates: UiRuntime
 var _shield_countries := {}
 var _shield_row: Control
 var _preview_cache := {}
@@ -59,7 +58,6 @@ func _build_chrome() -> void:
 	if designer_panel != null:
 		designer_panel.hide()
 	_single = UiView.new(_view.get_control("singleplayer"), null, _ui)
-	_relation_templates = CountrySelectPresentation.open_relations(_single.root, str(_backend.get_game_directory()), _ui.font_cache)
 	_empty = UiView.new(_view.get_control("no_player"), null, _ui)
 	_ui.action_requested.connect(_on_gui_action)
 	for hidden in ["ironman_icon", "ironman_label", "save_games", "random_new_world_loading_window", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
@@ -337,7 +335,7 @@ func _refresh_selection() -> void:
 	_set_first_text(["selected_country_stats", "country_stats"], CountrySelectPresentation.stats(info, _localise))
 	_set_first_text(["selected_country_ideas", "national_ideas"], CountrySelectPresentation.ideas(info, _localise))
 	_set_flag(tag)
-	CountrySelectPresentation.diplomacy(_single, info.get("diplomacy", []), _flags, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip, _relation_templates)
+	CountrySelectPresentation.diplomacy(_single, info.get("diplomacy", []), _flags, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip)
 	CountrySelectPresentation.figures(_single, info, GameSession.ui_tooltip_manager.set_text_tooltip)
 	CountrySelectPresentation.national_ideas(_single, info, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip)
 
@@ -358,7 +356,7 @@ func _clear_country() -> void:
 	_set_first_text(["selected_country_stats", "country_stats"], "")
 	_set_first_text(["selected_country_ideas", "national_ideas"], "")
 	_set_flag("")
-	CountrySelectPresentation.diplomacy(_single, [], _flags, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip, _relation_templates)
+	CountrySelectPresentation.diplomacy(_single, [], _flags, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip)
 	CountrySelectPresentation.figures(_single, {}, GameSession.ui_tooltip_manager.set_text_tooltip)
 	CountrySelectPresentation.national_ideas(_single, {}, str(_backend.get_game_directory()), GameSession.ui_tooltip_manager.set_text_tooltip)
 

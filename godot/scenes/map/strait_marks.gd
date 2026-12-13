@@ -63,9 +63,11 @@ func _instance(parent: Node) -> MeshInstance3D:
 
 
 func clear() -> void:
+	var marks: Array[Node] = []
 	for mark in [_main, _wrap]:
 		if is_instance_valid(mark):
-			mark.queue_free()
+			marks.append(mark)
+	UiListController.retire_rows(marks)
 
 
 func refresh() -> void:
