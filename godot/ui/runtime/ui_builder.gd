@@ -419,6 +419,19 @@ func _scrollbar(data: Dictionary) -> Control:
 		return HSlider.new()
 	return preload("res://ui/runtime/ui_scrollbar.gd").new()
 
+## 背景中自带边框时，编辑框只绘制文字，保留声明的水平内边距。
+static func use_embedded_edit_background(edit: LineEdit) -> void:
+	if edit.has_theme_stylebox_override("normal"):
+		return
+	var style := StyleBoxEmpty.new()
+	var spec: Dictionary = edit.get_meta("ui_declared_layout")
+	var border := _extension_object(spec.extensions, "bordersize")
+	for side in [SIDE_LEFT, SIDE_RIGHT]:
+		style.set_content_margin(side, _axis(border, "x"))
+	for state in ["normal", "focus", "read_only"]:
+		edit.add_theme_stylebox_override(state, style)
+
+
 func _edit_box(data: Dictionary) -> LineEdit:
 	var edit := LineEdit.new()
 	edit.text = _localise(_string(data.style.text))

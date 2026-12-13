@@ -38,7 +38,7 @@ func _reset() -> void:
 	_fallback = null
 
 
-func _window(key: String, source := "interface/frontend.gui") -> UiView:
+func _window(key: String, source := "interface/frontend.gui", frame: UiView = null) -> UiView:
 	var ui := UiRuntime.new()
 	ui.responsive = true
 	_page.add_child(ui)
@@ -47,8 +47,13 @@ func _window(key: String, source := "interface/frontend.gui") -> UiView:
 		return null
 	ui.show_window(key)
 	ui.focus.mouse_filter = MOUSE_FILTER_IGNORE
+	# 原版窗口底图已经画了输入框，只有自带 textureFile 的编辑框另绘皮肤。
+	for edit: LineEdit in ui.focus.find_children("*", "LineEdit", true, false):
+		UiBuilder.use_embedded_edit_background(edit)
+	# fullscreen 的前端覆盖层与浏览器共享缩放，不能用随视口变化的覆盖层尺寸计算缩放。
+	var bounds := frame.root if frame != null else ui.focus
 	var fit := func() -> void:
-		ui.fit_window(size, minf(AppSettings.gui_scale, minf(size.x / ui.focus.size.x, size.y / ui.focus.size.y)))
+		ui.fit_window(size, minf(AppSettings.gui_scale, minf(size.x / bounds.size.x, size.y / bounds.size.y)))
 	resized.connect(fit)
 	ui.tree_exiting.connect(func() -> void: resized.disconnect(fit))
 	fit.call()
@@ -92,12 +97,19 @@ func _choose() -> void:
 		if panel != null:
 			servers = UiView.new(panel)
 			for child in panel.get_children():
-				if child is Control and child.get_meta("eu4_name", "") not in ["host", "background"]:
+				# 筛选输入框的边框画在原版背景上，保留提示及列标题，禁用在线搜索。
+				var key := str(child.get_meta("eu4_name", ""))
+				if child is LineEdit:
+					child.editable = false
+				elif key.begins_with("sort_by_") or key == "filter_tags_search":
+					child.disabled = true
+				elif key not in ["host", "background", "no_servers"]:
 					child.hide()
+			servers.set_text("no_servers", _text("AUG_MP_DIRECT_HINT"))
 		if match_view.has_control("close"):
 			match_view.bind_button("close", closed.emit)
 	_button(match_view, "back", "FE_BACK", closed.emit)
-	var menu := _window("multiplayer_menu")
+	var menu := _window("multiplayer_menu", "interface/frontend.gui", match_view) if match_view != null else null
 	_player = _control(menu, "playername", "LineEdit", "FE_PLAYER") as LineEdit
 	_player.text = _nick if not _nick.is_empty() else _text("FE_PLAYER")
 	if menu != null:
@@ -118,14 +130,18 @@ func _form() -> void:
 	var view := _window("host_window" if _hosting else "connect_window")
 	if _hosting:
 		if view != null:
-			for key in ["tags", "tags_title", "private_title", "private_checkbox"]:
+			for key in ["private_title", "private_checkbox"]:
 				view.set_visible(key, false)
 			view.set_text("desc_title", _text("AUG_MP_LISTEN"))
+			# 直连不发布服务器标签，复用该输入槽确认玩家昵称。
+			view.set_text("tags_title", _text("FE_PLAYER"))
+			var player := view.get_control("tags") as LineEdit
+			player.text = _nick
+			player.text_changed.connect(func(value: String) -> void: _nick = value.strip_edges())
 		_room_name = _control(view, "edit", "LineEdit", "AUG_MP_SERVER") as LineEdit
 		_room_name.text = _options.get("name", _nick)
 	elif view != null:
 		view.set_text("edit_title", _text("AUG_MP_ADDRESS"))
-		view.set_text("info_text", _text("AUG_MP_ADDRESS"))
 	_address = _control(view, "desc" if _hosting else "edit", "LineEdit", "AUG_MP_ADDRESS") as LineEdit
 	_address.text = _options.get("host", "0.0.0.0:47845") if _hosting else _options.get("join", "127.0.0.1:47845")
 	_password = _control(view, "password", "LineEdit", "PASSWORD") as LineEdit

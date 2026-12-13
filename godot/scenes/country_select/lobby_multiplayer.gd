@@ -42,6 +42,11 @@ func attach(screen: Control) -> void:
 		_prefix = "largefonts_"
 	for key in ["players_tab", "country_tab", "checksum_click_button"]:
 		_enable(_right, key)
+	# checksum_click_button 是覆盖在文字上的透明点击区。
+	_right.get_control("checksum_click_button").self_modulate.a = 0.0
+	# 原版的组队操作共用一个位置。直连大厅没有队伍。
+	for key in ["create_team_button", "leave_team_button"]:
+		_right.set_visible(key, false)
 	for key in ["players_tab_title", "country_tab_title"]:
 		_right.set_visible(key, true)
 	for key in ["observe_mode_button", "observe_mode_title"]:
@@ -170,6 +175,7 @@ func refresh() -> void:
 	_right.set_visible("singleplayer", not _players and selected)
 	_right.set_visible("no_player", not _players and not selected)
 	_right.set_visible("multiplayer", _players)
+	_right.set_visible("right_sidepanel", not _players)
 	for tab in ["country_tab", "players_tab"]:
 		var button := _right.get_control(tab) as BaseButton
 		var selected_tab: bool = _players == (tab == "players_tab")
@@ -270,13 +276,19 @@ func _member_row(row: Control, member: Dictionary) -> void:
 		row.text = member.nick
 		_bind_kick(row, member)
 		return
-	_plain(view.get_control("name"), member.nick)
+	var nick := view.get_control("name") as RichTextLabel
+	nick.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_plain(nick, member.nick)
 	CountrySelectPresentation.set_flag(view, member.country if member.country != null else "", GameSession.game_directory, _screen._flags)
 
-	view.set_visible("is_primary_local", local)
-	view.set_visible("out_of_sync_icon", member.status == "Lost")
+	# 盾牌和失联图标共用槽位，合作国家标志只适用于多人共治。
+	var lost: bool = member.status == "Lost"
+	view.set_visible("player_shield", member.country != null and not lost)
+	view.set_visible("is_primary_local", false)
+	view.set_visible("out_of_sync_icon", lost)
+	view.set_visible("status_indicator", member.country == null and not lost)
 	var ready: bool = member.ready or (member.peer == _room.host and member.country != null)
-	view.set_sprite_frame("status_indicator", 2 if ready else 1)
+	view.set_sprite_frame("status_indicator", 1 if ready else 2)
 	var status := _text("READY" if ready else "AUG_MP_WAIT") if member.loaded else _text("LOADING_HISTORY")
 	if not _progress.is_empty() and (_host != local):
 		status = _progress
@@ -285,8 +297,9 @@ func _member_row(row: Control, member: Dictionary) -> void:
 		var kick := view.get_control("button_kick") as BaseButton
 		if kick != null:
 			_bind_kick(kick, member)
-		view.set_disabled("button_ban", true)
-		view.set_disabled("button_co_host", true)
+		view.set_visible("button_ban", false)
+		view.set_visible("button_co_host", false)
+		view.set_visible("button_kick", not local)
 	_screen._block_panels(row)
 
 

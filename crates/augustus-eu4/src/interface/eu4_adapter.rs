@@ -13,6 +13,7 @@ pub fn lower_gui_document(doc: &GuiDocument, relative: &str, source_layer: &str)
         .join("/");
     let coordinate_space = match id.as_str() {
         "interface/frontend.gui"
+        | "interface/matchmaking.gui"
         | "interface/topbar.gui"
         | "interface/colonisationpanel.gui"
         | "interface/load_screen.gui"
