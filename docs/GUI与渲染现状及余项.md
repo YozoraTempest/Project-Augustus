@@ -59,10 +59,9 @@
 
 ## 4. 尚未接入或局部保留的原版余项清单
 
-以下列明**仍未完整接入**或**参数仍为项目内置常量**的项目（已修复的贸易分档、战争总览指针偏移、`msg_filters.gui`、破产/省份/贸易复用 `DefaultConfirm`、决议页、`eu4_event_window.gd` 事件窗、Macrobuilder、Ledger、3D 舰船模型与全场景红线清债已从余项移除）：
+以下列明**仍未完整接入**或**参数仍为项目内置常量**的项目（已修复的贸易分档、战争总览指针偏移、`msg_filters.gui`、破产/省份/贸易复用 `DefaultConfirm`、决议页、`eu4_event_window.gd` 事件窗、Macrobuilder、Ledger、3D 舰船模型、大厅外交关系行模板与全场景红线清债已从余项移除）：
 
 1. **未接入或局部手工的界面声明**：
-   - **大厅外交关系行**：[`country_select_presentation.gd`](../godot/scenes/country_select/country_select_presentation.gd) 仍手写行高 38、图标 32、步长 17，待对照 `frontend.gui/diplomatic_listbox` 确认模板契约。
    - **舰队/海战部分组件**：`unitpanel_card.gui` 的 `embarked_unit`/`naval_units`/`unitstrength_ship` 与 `mapicons.gui` 的 `navy_combat_mapicon` 未接完整；`construction_progress_mapicon`、`fort_mapicon`、`trade_mapicon`、`battle_mapicon` 尚未按根名接入。
    - **低分辨率与局部混合**：`settings_dialog.gd` 新增的 VSync 行部分固定定位（无同名原版行）；[`eu4_minimap.gd`](../godot/scenes/game/binders/eu4_minimap.gd) 已支持 10 种地图模式与 `eu4_minimap_category_modes.gd` 四分类列表，但部分颜色常数仍待与原版配置对齐。
 2. **原版 FX / `defines.lua` 参数**：

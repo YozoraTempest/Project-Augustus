@@ -128,7 +128,7 @@ flowchart LR
    - 支持 `1..N` 人类席位（上限 32）+ 旁观者实时封帧、32 字节重连令牌与原席重连、32 帧背压、2s/10s 心跳、256 KiB 分块检查点恢复（`Checkpoint::restore` 保留探索视野）与 14 域 `StateFingerprint::diff_domains` 失步定位。
 2. **三态模拟驱动与联机权限隔离（PR #116）**：
    - `augustus-godot` 落地 `RuntimeDriver::{Local, NetHost, NetClient}` 三态模拟运行时与异步联机回执，保持 `poll_simulation()` / `world_committed` 单轨刷新。
-   - 落实联机权限隔离：任何人类席位可暂停，仅房主可恢复推进与调速；联机模式下 ESC 菜单不冻结 `tree.paused`；联机局严格禁用 Debug IPC 与 `yesman`；事件弹窗文案完成本地化。
+   - 落实联机权限隔离：任何人类席位可暂停，仅房主可恢复推进与调速；联机模式下 ESC 菜单不冻结 `tree.paused`；联机局严格禁用 Debug IPC 与 `yesman`；联机模式下事件与消息弹窗仅在本地弹出、不触发全房全局暂停（单人局才自动暂停）。
 3. **原版联机大厅与局内管理（PR #117 / #118）**：
    - 接入 `frontend.gui` / `matchmaking.gui` 直连开房与加入、[`country_select.gd`](../godot/scenes/country_select/country_select.gd)（415 行 ≤ 450）+ [`lobby_multiplayer.gd`](../godot/scenes/country_select/lobby_multiplayer.gd) 多人选国大厅与 `Source::CleanSaveV7` 干净 v7 存档开房。
    - 接入 `chat.gui`（[`multiplayer_chat.gd`](../godot/scenes/game/binders/multiplayer_chat.gd)）局内聊天、`menubar.gui` + `ingamelobby.gui`（[`multiplayer_players.gd`](../godot/scenes/game/binders/multiplayer_players.gd)）玩家列表/踢人/原席归还/掉线 AI 接管，以及 `eu3dialog.gui` / `stock_dialog.gd` 14 域 OOS 定位弹窗与重同步。
