@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use std::{
+    cell::OnceCell,
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
 };
@@ -10,6 +11,7 @@ use serde::Serialize;
 use crate::{CasusBelli, Command, GameDate, Money, MonthlyBudget, UnitKind, economy::AnnualBudget};
 
 use crate::EventSink;
+use crate::compute::{BatchSize, per_owner};
 
 use super::World;
 
@@ -337,22 +339,33 @@ impl World {
             .collect();
         // Plan against one monthly state so all countries share the trade ranking.
         // The command re-evaluates its own node after earlier rewards have landed.
-        let mut rewards: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        if date.day() == 1 && !self.mission_catalog.series.is_empty() {
-            let rank = std::cell::OnceCell::new();
-            let mut eval = crate::script::Evaluator::new(self, date, Some(humans));
-            eval.trade_rank = Some(&rank);
-            for tag in budgets.keys().filter(|t| !humans.contains(&t.as_str())) {
-                for n in eval.mission_tree(tag) {
-                    if n.ai && n.status == crate::MissionStatus::Available {
-                        rewards
-                            .entry(tag.clone())
-                            .or_default()
-                            .push(n.mission_id.to_owned());
-                    }
-                }
-            }
-        }
+        let mut rewards = if date.day() == 1 && self.mission_catalog.series.iter().any(|s| s.ai) {
+            let owners: Vec<_> = budgets
+                .keys()
+                .map(String::as_str)
+                .filter(|tag| !humans.contains(tag) && self.is_playable_country(tag))
+                .collect();
+            let rank = std::sync::OnceLock::new();
+            per_owner(
+                &owners,
+                32,
+                BatchSize::Ordinary,
+                |_| 1,
+                |&tag| {
+                    let discovery = OnceCell::new();
+                    let mut eval = crate::script::Evaluator::new(self, date, Some(humans));
+                    eval.trade_rank = Some(&rank);
+                    eval.discovery = Some(&discovery);
+                    let missions = eval.available_ai_missions(tag);
+                    (!missions.is_empty()).then(|| (tag.to_owned(), missions))
+                },
+            )
+            .into_iter()
+            .flatten()
+            .collect::<BTreeMap<_, _>>()
+        } else {
+            BTreeMap::new()
+        };
         let uprisings = self.rebel_threats();
         let mut decisions = Vec::new();
         for (tag, mut budget) in budgets {

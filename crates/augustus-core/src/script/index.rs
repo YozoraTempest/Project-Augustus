@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{MAX_SCOPE_DEPTH, ScopeKind, ScriptCatalog, TriggerExpr};
+use super::{
+    Evaluator, GeographicTarget, MAX_SCOPE_DEPTH, Metric, ScopeContext, ScopeKind, ScopeRef,
+    ScopeTarget, ScriptCatalog, TriBool, TriggerExpr,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Can the expression produce the requested *definite* value? Unknown is
 /// neither true nor false, even under NOT. Dynamic leaves are conservative.
-fn possible(expr: &TriggerExpr, want: bool, depth: u8) -> bool {
+fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) -> bool {
     use TriggerExpr::*;
     if depth > MAX_SCOPE_DEPTH {
         return false;
     }
-    let child = |e, value| possible(e, value, depth + 1);
+    let child = |e, value| possible(e, value, depth + 1, dlcs);
     match expr {
         Unsupported => false,
         Always(value) => *value == want,
+        HasDlc(name) => dlcs.contains(name) == want,
         Not(e) => child(e, !want),
         And(xs) if want => xs.iter().all(|x| child(x, true)),
         And(xs) => xs.iter().any(|x| child(x, false)),
@@ -110,27 +114,24 @@ impl Buckets {
 /// the catalog's serialized representation or save format.
 #[derive(Debug, Default)]
 pub(crate) struct ScriptIndex {
-    pub(super) pulses: Vec<(String, Option<String>)>,
+    pub(super) pulses: Vec<PulsePlan>,
     decisions: Buckets,
 }
 
 impl ScriptIndex {
     pub(crate) fn new(catalog: &ScriptCatalog) -> Self {
         let mut index = Self::default();
-        let mut events = Buckets::default();
+        let dlcs = &catalog.enabled_dlcs;
         for (id, d) in &catalog.events {
-            if d.is_triggered_only || d.mtth.is_none() || !possible(&d.trigger, true, 0) {
+            if d.is_triggered_only || d.mtth.is_none() || !possible(&d.trigger, true, 0, dlcs) {
                 continue;
             }
-            let tag = match d.kind {
-                ScopeKind::Country => required_tag(&d.trigger),
-                ScopeKind::Province => None,
-            };
-            events.insert(id, tag);
+            index
+                .pulses
+                .push(PulsePlan::new(id, d.kind, &d.trigger, dlcs));
         }
-        index.pulses = events.into_pulses();
         for (id, d) in &catalog.decisions {
-            if possible(&d.potential, true, 0) && possible(&d.allow, true, 0) {
+            if possible(&d.potential, true, 0, dlcs) && possible(&d.allow, true, 0, dlcs) {
                 index.decisions.insert(
                     id,
                     required_tag(&d.potential).or_else(|| required_tag(&d.allow)),
@@ -147,27 +148,280 @@ impl ScriptIndex {
     }
 }
 
-impl Buckets {
-    /// Pulse order is event first, then country, with province events interleaved.
-    /// Merge once at catalog load so every country sees the same order as a
-    /// two-way merge of its own bucket and the common bucket.
-    fn into_pulses(self) -> Vec<(String, Option<String>)> {
-        let mut tagged = self
-            .tagged
-            .into_iter()
-            .flat_map(|(tag, ids)| ids.into_iter().map(move |id| (id, tag.clone())))
-            .collect::<BTreeMap<_, _>>()
-            .into_iter()
-            .peekable();
-        let mut common = self.common.into_iter().peekable();
-        std::iter::from_fn(move || {
-            if let Some(id) = common.peek()
-                && tagged.peek().is_none_or(|(next, _)| id < next)
-            {
-                return common.next().map(|id| (id, None));
+/// Bounds the pulse's targets using only requirements on its original root.
+fn restricted_targets<T: Ord>(
+    expr: &TriggerExpr,
+    depth: u8,
+    dlcs: &BTreeSet<String>,
+    target: impl Fn(&TriggerExpr) -> Option<T> + Copy,
+) -> Option<Vec<T>> {
+    if !possible(expr, true, depth, dlcs) {
+        return Some(Vec::new());
+    }
+    match expr {
+        TriggerExpr::And(xs) => xs
+            .iter()
+            .find_map(|x| restricted_targets(x, depth + 1, dlcs, target)),
+        TriggerExpr::Or(xs) => {
+            let mut targets = Vec::new();
+            for x in xs {
+                targets.extend(restricted_targets(x, depth + 1, dlcs, target)?);
             }
-            tagged.next().map(|(id, tag)| (id, Some(tag)))
+            targets.sort_unstable();
+            targets.dedup();
+            Some(targets)
+        }
+        _ => target(expr).map(|x| vec![x]),
+    }
+}
+
+fn only_reads(expr: &TriggerExpr, leaf: fn(&TriggerExpr) -> bool) -> bool {
+    use TriggerExpr::*;
+    match expr {
+        And(xs) | Or(xs) => xs.iter().all(|x| only_reads(x, leaf)),
+        Not(x) => only_reads(x, leaf),
+        TriggerIf { limit, body } => only_reads(limit, leaf) && only_reads(body, leaf),
+        CalcTrueIf { terms, .. } => terms.iter().all(|x| only_reads(x, leaf)),
+        _ => leaf(expr),
+    }
+}
+
+fn scope_free(e: &TriggerExpr) -> bool {
+    use TriggerExpr::*;
+    matches!(
+        e,
+        Unsupported
+            | Always(_)
+            | HasDlc(_)
+            | HasGlobalFlag(_)
+            | HasSavedGlobalEventTarget(_)
+            | IsInstitutionEnabled(_)
+            | Exists(ScopeRef::CountryTag(_) | ScopeRef::ProvinceId(_))
+            | Compare(Metric::Year | Metric::Month, _, _)
+    )
+}
+
+fn owner_local(e: &TriggerExpr) -> bool {
+    use TriggerExpr::*;
+    scope_free(e)
+        || matches!(
+            e,
+            Tag(_)
+                | Ai
+                | HasCountryFlag(_)
+                | HasCountryModifier(_)
+                | IsSubject
+                | SubjectType(_)
+                | HasInstitution(_)
+                | Religion(_)
+                | ReligionGroup(_)
+                | PrimaryCulture(_)
+                | CultureGroup(_)
+                | AcceptedCulture(_)
+                | Government(_)
+                | HasReform(_)
+                | TechnologyGroup(_)
+                | IsAtWar
+                | IsBankrupt
+                | HasIdea(_)
+                | HasIdeaGroup(_)
+                | FullIdeaGroup(_)
+                | MissionCompleted(_)
+        )
+        || matches!(
+            e,
+            Compare(
+                Metric::NumOfRebelControlledProvinces
+                    | Metric::OverextensionPercentage
+                    | Metric::WarExhaustion
+                    | Metric::Stability
+                    | Metric::Adm
+                    | Metric::Dip
+                    | Metric::Mil
+                    | Metric::AdmTech
+                    | Metric::DipTech
+                    | Metric::MilTech,
+                _,
+                _
+            )
+        )
+}
+
+fn cheap_local(e: &TriggerExpr) -> bool {
+    use TriggerExpr::*;
+    scope_free(e)
+        || matches!(
+            e,
+            Tag(_)
+                | ProvinceId(_)
+                | Ai
+                | HasCountryFlag(_)
+                | HasProvinceFlag(_)
+                | HasCountryModifier(_)
+                | HasProvinceModifier(_)
+                | Government(_)
+                | HasReform(_)
+                | TechnologyGroup(_)
+                | Religion(_)
+                | ReligionGroup(_)
+                | PrimaryCulture(_)
+                | Culture(_)
+                | CultureGroup(_)
+                | IsSubject
+                | SubjectType(_)
+                | TradeGoods(_)
+                | HasBuilding(_)
+                | Area(GeographicTarget::Name(_))
+                | Region(GeographicTarget::Name(_))
+                | Superregion(GeographicTarget::Name(_))
+                | Continent(GeographicTarget::Name(_))
+                | Terrain(_)
+                | IsColony
+                | Compare(
+                    Metric::Stability
+                        | Metric::AdmTech
+                        | Metric::DipTech
+                        | Metric::MilTech
+                        | Metric::BaseTax
+                        | Metric::BaseProduction
+                        | Metric::BaseManpower
+                        | Metric::Development,
+                    _,
+                    _
+                )
+        )
+}
+
+/// Order pure Boolean branches in the compiled copy. A cheap tag or year guard
+/// can rule out a branch before it needs to assemble missions or visit provinces.
+fn order_guards(expr: &mut TriggerExpr) {
+    use TriggerExpr::*;
+    match expr {
+        And(terms) | Or(terms) => {
+            for term in terms.iter_mut() {
+                order_guards(term);
+            }
+            terms.sort_by_cached_key(|term| !only_reads(term, cheap_local));
+        }
+        Not(inner) => order_guards(inner),
+        _ => {}
+    }
+}
+
+#[derive(Debug)]
+struct PulseTerm {
+    expr: TriggerExpr,
+    depth: u8,
+    owner_only: bool,
+}
+
+/// Reuses the bounds and trigger plan across pulses; mutable inputs are evaluated at execution.
+#[derive(Debug)]
+pub(super) struct PulsePlan {
+    pub(super) id: String,
+    pub(super) tags: Option<Vec<String>>,
+    pub(super) provinces: Option<Vec<u32>>,
+    global: Vec<PulseTerm>,
+    local: Vec<PulseTerm>,
+}
+
+/// Trigger results shared by the targets of one event until a transaction commits.
+#[derive(Default)]
+pub(super) struct PulseMemo {
+    global: Option<bool>,
+    owners: BTreeMap<usize, BTreeMap<String, bool>>,
+}
+
+impl PulsePlan {
+    fn new(id: &str, kind: ScopeKind, expr: &TriggerExpr, dlcs: &BTreeSet<String>) -> Self {
+        let mut plan = Self {
+            id: id.to_owned(),
+            tags: None,
+            provinces: None,
+            global: Vec::new(),
+            local: Vec::new(),
+        };
+        match kind {
+            ScopeKind::Country => {
+                plan.tags = restricted_targets(expr, 0, dlcs, |e| match e {
+                    TriggerExpr::Tag(t) => Some(t.clone()),
+                    _ => None,
+                })
+            }
+            ScopeKind::Province => {
+                plan.provinces = restricted_targets(expr, 0, dlcs, |e| match e {
+                    TriggerExpr::ProvinceId(p) => Some(*p),
+                    _ => None,
+                })
+            }
+        }
+        fn collect(plan: &mut PulsePlan, expr: &TriggerExpr, kind: ScopeKind, depth: u8) {
+            if let TriggerExpr::And(xs) = expr
+                && depth <= MAX_SCOPE_DEPTH
+            {
+                for x in xs {
+                    collect(plan, x, kind, depth + 1);
+                }
+                return;
+            }
+            let owner_only = kind == ScopeKind::Province
+                && matches!(expr, TriggerExpr::Scope(ScopeRef::Owner, body) if only_reads(body, owner_local));
+            let mut compiled = expr.clone();
+            order_guards(&mut compiled);
+            let term = PulseTerm {
+                expr: compiled,
+                depth,
+                owner_only,
+            };
+            if only_reads(expr, scope_free) {
+                plan.global.push(term);
+            } else {
+                plan.local.push(term);
+            }
+        }
+        collect(&mut plan, expr, kind, 0);
+        // A pulse needs every root AND term to be true, regardless of their order.
+        plan.local.sort_by_cached_key(|term| {
+            if only_reads(&term.expr, cheap_local) {
+                0
+            } else if term.owner_only {
+                1
+            } else {
+                2
+            }
+        });
+        plan
+    }
+
+    pub(super) fn global_passes(&self, eval: Evaluator<'_>, memo: &mut PulseMemo) -> bool {
+        self.global.is_empty()
+            || *memo.global.get_or_insert_with(|| {
+                let unused_root = ScopeContext::new(ScopeTarget::Province(0));
+                self.global.iter().all(|term| {
+                    eval.evaluate(&unused_root, &term.expr, term.depth) == TriBool::True
+                })
+            })
+    }
+
+    pub(super) fn local_passes(
+        &self,
+        eval: Evaluator<'_>,
+        root: &ScopeContext,
+        owner: &str,
+        memo: &mut PulseMemo,
+    ) -> bool {
+        self.local.iter().enumerate().all(|(slot, term)| {
+            let read = || eval.evaluate(root, &term.expr, term.depth) == TriBool::True;
+            if !term.owner_only {
+                return read();
+            }
+            let owners = memo.owners.entry(slot).or_default();
+            if let Some(&cached) = owners.get(owner) {
+                return cached;
+            }
+            let result = read();
+            owners.insert(owner.to_owned(), result);
+            result
         })
-        .collect()
     }
 }

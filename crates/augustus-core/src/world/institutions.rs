@@ -5,7 +5,7 @@ use crate::{
     institution::{InstitutionError as E, *},
     script::{Evaluator, ScopeContext, ScopeTarget},
 };
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 impl World {
     pub fn institutions(&self) -> &InstitutionState {
@@ -129,7 +129,7 @@ impl World {
 
     fn spawn_institutions(&mut self, date: GameDate) {
         let rules = self.institution_rules.clone();
-        let rank = OnceCell::new();
+        let rank = OnceLock::new();
         for def in &rules.definitions {
             let age = i32::from(date.year()) - i32::from(def.historical_start_year);
             if age < 0 || self.institutions.origins.contains_key(&def.id) {
@@ -235,7 +235,7 @@ impl World {
         // All provinces see the same frontier, independent of traversal order.
         let rules = self.institution_rules.clone();
         let mut changes = Vec::new();
-        let rank = OnceCell::new();
+        let rank = OnceLock::new();
         let mut eval = Evaluator::new(self, date, None);
         eval.trade_rank = Some(&rank);
         for def in &rules.definitions {

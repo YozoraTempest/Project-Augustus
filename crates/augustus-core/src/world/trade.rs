@@ -5,6 +5,7 @@ use crate::{
     DirtyDomains, MerchantAssignment, ModifierKey, Money, ProvinceKind, TradeError, TradeGraph,
     TradeProjection,
     compute::{BatchSize, per_owner},
+    trade::TradeNodePower,
 };
 
 use super::World;
@@ -136,7 +137,13 @@ impl World {
             return None;
         }
         // 同一国的备选订单共用当前各节点的产值和贸易力量；下一国仍读取已提交的商人订单。
-        let inputs = self.trade_inputs();
+        let inputs = per_owner(
+            &self.trade_graph.order,
+            32,
+            BatchSize::Ordinary,
+            |id| self.trade_graph.nodes()[id].members.len(),
+            |id| self.trade_input(id),
+        );
         let mut best_income = self.project_trade_income(tag, &inputs, None);
         let incomes = per_owner(
             &options,
@@ -194,17 +201,11 @@ impl World {
 
     pub(crate) fn node_power(&self, province: u32, tag: &str) -> Option<(i64, bool)> {
         let node = self.trade_graph.province_node(province)?;
-        let input = self.trade_input(node);
-        let total: i128 = input.power.values().sum();
-        let power = input.power.get(tag).copied().unwrap_or_default();
-        Some((
-            i64::try_from((power * 1000).checked_div(total)?).ok()?,
-            input
-                .power
-                .iter()
-                .max_by_key(|(_, v)| *v)
-                .is_some_and(|(&t, _)| t == tag),
-        ))
+        self.trade_node_power(node).for_country(tag)
+    }
+
+    pub(crate) fn trade_node_power(&self, node: &str) -> TradeNodePower {
+        TradeNodePower::new(self.trade_input(node).power)
     }
     fn trade_inputs(&self) -> Vec<TradeInput<'_>> {
         self.trade_graph

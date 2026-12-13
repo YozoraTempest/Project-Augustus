@@ -399,7 +399,6 @@ impl World {
             return Vec::new();
         };
         let tag = country.tag();
-        let fog = &self.visibility;
         let providers = sight_providers(&self.diplomacy, tag);
         let territory = territory_sources(
             self.active_provinces
@@ -413,6 +412,71 @@ impl World {
             .values()
             .filter(|army| providers.contains(army.country.as_str()))
             .map(|army| army.province);
+        self.project_visibility(
+            tag,
+            territory.chain(arms).chain(
+                self.fleets()
+                    .values()
+                    .filter(|fleet| providers.contains(fleet.country.as_str()))
+                    .map(|fleet| fleet.province),
+            ),
+        )
+    }
+
+    /// Indexes province and unit sight sources by provider for one immutable script pass.
+    pub(crate) fn sight_sources_by_country(&self) -> BTreeMap<String, Vec<u32>> {
+        let mut sources = BTreeMap::<&str, Vec<u32>>::new();
+        for &id in self.active_provinces.iter() {
+            let province = &self.provinces[&id];
+            if let Some(owner) = province.owner.as_deref() {
+                sources.entry(owner).or_default().push(id);
+            }
+            if province.controller != province.owner
+                && let Some(controller) = province.controller.as_deref()
+            {
+                sources.entry(controller).or_default().push(id);
+            }
+        }
+        for army in self.military.armies.values() {
+            sources
+                .entry(&army.country)
+                .or_default()
+                .push(army.province);
+        }
+        for fleet in self.fleets().values() {
+            sources
+                .entry(&fleet.country)
+                .or_default()
+                .push(fleet.province);
+        }
+        sources
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect()
+    }
+
+    /// Projects a country's own and shared sight using the current script pass's index.
+    pub(crate) fn indexed_visibility(
+        &self,
+        tag: &str,
+        sources: &BTreeMap<String, Vec<u32>>,
+    ) -> Vec<u8> {
+        let providers = sight_providers(&self.diplomacy, tag);
+        self.project_visibility(
+            tag,
+            providers
+                .into_iter()
+                .filter_map(|t| sources.get(t))
+                .flatten()
+                .copied(),
+        )
+    }
+
+    fn project_visibility(&self, tag: &str, sources: impl Iterator<Item = u32>) -> Vec<u8> {
+        let Some(country) = self.country(tag) else {
+            return Vec::new();
+        };
+        let fog = &self.visibility;
         let group = country
             .military
             .as_ref()
@@ -423,12 +487,7 @@ impl World {
             &mut next,
             fog.memory.get(tag),
             fog.map.discoveries_for(tag, group),
-            territory.chain(arms).chain(
-                self.fleets()
-                    .values()
-                    .filter(|fleet| providers.contains(fleet.country.as_str()))
-                    .map(|fleet| fleet.province),
-            ),
+            sources,
         );
         next
     }

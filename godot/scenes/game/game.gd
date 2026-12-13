@@ -66,6 +66,7 @@ var _shipyard: Control
 var _fleet_view: Control
 var _land_combat: LandCombat
 var _peace_pending: Dictionary = {}
+var _army_split_queue: Array[PackedInt64Array] = []
 
 
 ## 用已绘制的选国地图替换场景占位节点；存档载入仍使用场景自带地图。
@@ -418,17 +419,11 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo and event.get_keycode_with_modifiers() == KEY_S:
-		var focus := get_viewport().gui_get_focus_owner()
-		if not (focus is LineEdit or focus is TextEdit or _menu_modal_active() or menu_layer.visible or disband_dialog.visible or peace_dialog.visible or _war_overview.visible):
-			if _army.try_split_selected():
-				get_viewport().set_input_as_handled()
-		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var focus := get_viewport().gui_get_focus_owner()
 		if not (focus is LineEdit or focus is TextEdit or _menu_modal_active() or menu_layer.visible or disband_dialog.visible or peace_dialog.visible or _war_overview.visible):
 			var key: Key = event.get_keycode_with_modifiers()
-			if (_siege.visible and _siege.try_shortcut(key)) or _minimap.try_mode_shortcut(key):
+			if _army.try_split_shortcut(key) or (_siege.visible and _siege.try_shortcut(key)) or _minimap.try_mode_shortcut(key):
 				get_viewport().set_input_as_handled()
 				return
 	if not event.is_action_pressed("ui_cancel") or event.is_echo():
@@ -791,12 +786,28 @@ func _merge_armies(target: int, sources: PackedInt64Array) -> void:
 		map_view.select_army(target)
 
 
-func _split_army(army_id: int, count: int) -> void:
-	var result := await GameSession.split_army(army_id, count)
-	if not result.error.is_empty():
-		_army.show_error(result.error)
+func _split_army(army_ids: PackedInt64Array) -> void:
+	_army_split_queue.append(army_ids)
+	if _army_split_queue.size() > 1:
 		return
-	map_view.select_army(result.army_id)
+	# 每次按键只处理当时选中的部队；原编组仍选中，拆出的新编组不加入选择。
+	while not _army_split_queue.is_empty():
+		var error := ""
+		# 整组先检查，再下达命令。排队的下一次按键重新读取剩余团数。
+		var counts: Dictionary[int, int] = {}
+		for id: int in _army_split_queue.front():
+			var data := backend.get_army_organization_info(id)
+			if not data.get("can_split", false):
+				counts.clear()
+				break
+			counts[id] = (int(data.regiment_count) + 1) >> 1
+		for id: int in counts:
+			var result := await GameSession.split_army(id, counts[id])
+			if not result.error.is_empty():
+				error = result.error
+				break
+		_army_split_queue.pop_front()
+		_army.show_error(error)
 
 
 func _reorganize_army(army_id: int, right_indices: PackedInt32Array, select_right: bool, target_id: int) -> void:

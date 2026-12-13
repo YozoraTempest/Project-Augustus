@@ -81,7 +81,9 @@ impl World {
         Ok(())
     }
 
-    /// 按原有顺序拆出末尾的完整团，保留各团的兵种和实际兵力。
+    /// Moves `count` whole regiments to a new army and returns its ID.
+    /// The source must be stationary, owned by `country`, and keep at least one regiment.
+    /// Allocate by unit category at per-mille precision, then fill remaining slots in type order.
     pub fn split_army(
         &mut self,
         country: &str,
@@ -91,11 +93,34 @@ impl World {
         self.quote_split_army(country, id, count)?;
         let army = self.military.armies.get_mut(&id).expect("core_text");
         let new_id = self.military.next_army_id;
+        let ratio = count * 1_000 / army.regiments.len();
+        let mut totals = [0; crate::UnitKind::ALL.len()];
+        for regiment in &army.regiments {
+            totals[regiment.kind as usize] += 1;
+        }
+        let mut quotas = totals.map(|total| total * ratio / 1_000);
+        let mut remaining = count - quotas.iter().sum::<usize>();
+        for (quota, total) in quotas.iter_mut().zip(totals) {
+            let extra = remaining.min(total - *quota);
+            *quota += extra;
+            remaining -= extra;
+        }
+        let regiments = army
+            .regiments
+            .extract_if(.., |regiment| {
+                let quota = &mut quotas[regiment.kind as usize];
+                if *quota == 0 {
+                    return false;
+                }
+                *quota -= 1;
+                true
+            })
+            .collect();
         let new_army = Army {
             id: new_id,
             country: army.country.clone(),
             province: army.province,
-            regiments: army.regiments.split_off(army.regiments.len() - count),
+            regiments,
             movement: None,
             battle_id: None,
             retreating: false,
