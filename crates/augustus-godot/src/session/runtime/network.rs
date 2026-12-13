@@ -592,9 +592,22 @@ impl Worker<'_> {
         state.pending.flush(self);
         if let RuntimeDriver::NetHost(server) = state.driver {
             drop(server.listener);
+            let mut room = server.room;
             if cancelled {
-                server.room.finish()
+                // A client may still be applying a month tick. Closing immediately can
+                // make its final ACK fail before it consumes Done. Only the retiring
+                // worker waits here, with no listener or connection to the next room.
+                room.done = true;
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !room.finished() && room.waiting.is_empty() && Instant::now() < deadline {
+                    let _ = self.receiver.recv_timeout(Duration::from_millis(20));
+                    self.queued.store(false, Ordering::Release);
+                    if room.poll_peers().is_err() {
+                        break;
+                    }
+                }
             }
+            room.finish()
         }
         result
     }

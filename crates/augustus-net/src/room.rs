@@ -620,10 +620,18 @@ impl Room {
     /// must be nonblocking. Call tick even when more input is available.
     pub fn poll(&mut self, listener: &TcpListener) -> Result<()> {
         self.accept(listener)?;
+        self.poll_peers()
+    }
+
+    /// Also used to drain in-flight acknowledgements after closing the listener.
+    pub fn poll_peers(&mut self) -> Result<()> {
         let ids = self.clients.keys().copied().collect::<Vec<_>>();
         if !ids.is_empty() {
             let mut idle = 0;
-            for _ in 0..64 {
+            for index in 0..64 {
+                if index == 63 {
+                    (self.wake)()
+                }
                 self.cursor = (self.cursor + 1) % ids.len();
                 let id = ids[self.cursor];
                 let Some(c) = self.clients.get(&id) else {
