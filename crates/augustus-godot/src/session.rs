@@ -46,6 +46,7 @@ use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 mod land_combat;
 #[path = "missions.rs"]
 mod missions;
+mod network;
 mod read_models;
 mod runtime;
 mod script_views;
@@ -97,6 +98,7 @@ pub(crate) struct AugustusSession {
     player_country: Option<String>,
     simulation: Option<Simulation>,
     runtime: Option<Runtime>,
+    room: Option<network::RoomHandle>,
     runtime_changes: Option<WorldChangeLog>,
     runtime_receipts: Vec<(i64, Receipt)>,
     runtime_request: i64,
@@ -133,6 +135,7 @@ struct SessionSharedState {
 impl Drop for AugustusSession {
     fn drop(&mut self) {
         // These jobs execute code from the extension and must finish before it unloads.
+        self.room.take();
         self.runtime.take();
         join_job(&mut self.opening);
         join_job(&mut self.scenario);
@@ -184,12 +187,30 @@ impl AugustusSession {
     const DIRTY_ALL: i64 = DirtyDomains::ALL.bits() as i64;
 
     #[func]
+    fn start_network_room(&mut self, options: VarDictionary) -> GString {
+        self.open_room(options)
+    }
+    #[func]
+    fn is_network_game(&self) -> bool {
+        self.room.is_some()
+    }
+    #[func]
+    fn can_manage_time(&self) -> bool {
+        self.room
+            .as_ref()
+            .is_none_or(|r| r.host && self.player_country.is_some())
+    }
+    #[func]
     fn has_started_game(&self) -> bool {
         self.simulation.is_some()
     }
 
     #[func]
     fn set_debug_enabled(&mut self, enabled: bool) {
+        if self.room.is_some() {
+            return;
+        }
+
         if let Some(runtime) = &self.runtime {
             runtime.notify(move |state| state.set_debug_enabled(enabled));
         }
@@ -434,6 +455,10 @@ impl AugustusSession {
 
     #[func]
     fn start_debug_ipc(&mut self, directory: GString) -> GString {
+        if self.room.is_some() {
+            return project_message("net.denied");
+        }
+
         if !self.debug_enabled {
             return "debug.disabled".into();
         }
@@ -488,6 +513,13 @@ impl AugustusSession {
 
     #[func]
     fn dispatch_ipc_core(&mut self, method: GString, params_json: GString) -> GString {
+        if self.room.is_some() {
+            return debug_response(Err(debug_disabled()))
+                .to_string()
+                .as_str()
+                .into();
+        }
+
         let method = method.to_string();
         let result =
             json_args(&params_json.to_string()).and_then(|params| self.ipc_core(&method, params));
@@ -522,6 +554,10 @@ impl AugustusSession {
 
     #[func]
     fn load_map(&mut self, game_dir: GString) -> GString {
+        if self.room.is_some() {
+            return project_message("net.denied");
+        }
+
         if self.opening.is_some() || self.scenario.is_some() {
             return project_message("session.opening_busy");
         }
@@ -546,6 +582,10 @@ impl AugustusSession {
 
     #[func]
     fn begin_opening_with_mods(&mut self, game_dir: GString, mods: PackedStringArray) -> GString {
+        if self.room.is_some() {
+            return project_message("net.denied");
+        }
+
         if self.opening.is_some() || self.scenario.is_some() {
             return project_message("session.opening_busy");
         }
@@ -668,6 +708,9 @@ impl AugustusSession {
 
     #[func]
     fn begin_scenario(&mut self, date: GString) -> GString {
+        if self.room.is_some() {
+            return project_message("net.denied");
+        }
         let Some(world) = &self.world else {
             return project_message("session.map_load");
         };
@@ -808,6 +851,10 @@ impl AugustusSession {
     }
 
     fn write_save(&mut self, path: GString, compress: bool) -> GString {
+        if self.room.is_some() {
+            return project_message("net.denied");
+        }
+
         if self.runtime.is_some() {
             let job = self.save_job(path, compress);
             return self.call_runtime(true, job).map_or_else(
@@ -838,6 +885,10 @@ impl AugustusSession {
 
     #[func]
     fn load_saved_game(&mut self, path: GString) -> GString {
+        if self.room.is_some() {
+            return project_message("net.denied");
+        }
+
         match self.restore_saved_game(Path::new(&path.to_string())) {
             Ok(()) => GString::new(),
             Err(error) => error.as_str().into(),
@@ -857,6 +908,10 @@ impl AugustusSession {
         manual_opening_date: bool,
         opening_bookmark: GString,
     ) -> GString {
+        if self.room.is_some() {
+            return project_message("net.denied");
+        }
+
         if self.simulation.is_some() {
             return project_message("session.selection_already_started");
         }
@@ -1074,6 +1129,10 @@ impl AugustusSession {
     /// 启动正式对局的实时模拟，返回空串或启动错误。直接调用同步接口的工具无需启用它。
     #[func]
     fn start_simulation_runtime(&mut self, suspended: bool) -> GString {
+        if self.room.is_some() {
+            return project_message("net.denied");
+        }
+
         if self.runtime.is_some() {
             return GString::new();
         }
@@ -1112,6 +1171,10 @@ impl AugustusSession {
 
     #[func]
     fn set_simulation_suspended(&self, suspended: bool) {
+        if self.room.is_some() {
+            return;
+        }
+
         if let Some(runtime) = &self.runtime {
             runtime.notify(move |state| state.suspended = suspended);
         }
@@ -1119,15 +1182,24 @@ impl AugustusSession {
 
     #[func]
     fn toggle_runtime_pause(&self) {
-        if let Some(runtime) = &self.runtime {
-            runtime.notify(|state| {
-                state.set_paused(!state.simulation.clock().is_paused());
-            });
+        if let Some(runtime) = &self.runtime
+            && let Some(sim) = &self.simulation
+        {
+            let paused = !sim.clock().is_paused();
+            if self.room.is_none()
+                || self.player_country.is_some() && (paused || self.can_manage_time())
+            {
+                runtime.notify(move |s| s.set_paused(paused))
+            }
         }
     }
 
     #[func]
     fn queue_game_speed(&self, level: i64) -> GString {
+        if !self.can_manage_time() {
+            return project_message("net.denied");
+        }
+
         let Some(speed) = u32::try_from(level).ok().and_then(GameSpeed::from_level) else {
             return project_message("session.invalid_speed");
         };
@@ -1140,11 +1212,17 @@ impl AugustusSession {
 
     #[func]
     fn queue_shift_game_speed(&self, step: i64) {
+        if !self.can_manage_time() {
+            return;
+        }
+
         if let Some(runtime) = &self.runtime {
             runtime.notify(move |state| {
                 let current = i64::from(state.simulation.clock().speed().level());
                 let level = (current + step.signum()).clamp(1, i64::from(GameSpeed::Five.level()));
-                state.set_speed(GameSpeed::from_level(level as u32).unwrap());
+                if let Some(speed) = GameSpeed::from_level(level as u32) {
+                    state.set_speed(speed)
+                }
             });
         }
     }
@@ -1165,6 +1243,9 @@ impl AugustusSession {
             Ok(command) => command,
             Err(error) => return player_bridge_failure(&kind, self.world.as_ref(), error),
         };
+        if self.room.is_some() {
+            return self.network_orders(vec![command], false);
+        }
         self.queue_runtime(false, move |state| {
             Receipt::Command(state.execute(command, &country, true))
         })
@@ -1200,6 +1281,28 @@ impl AugustusSession {
             );
         };
         let armies = armies.to_vec();
+        if self.room.is_some() {
+            let commands = armies
+                .into_iter()
+                .filter_map(|id| u32::try_from(id).ok())
+                .map(|army_id| {
+                    if append {
+                        Command::AppendArmyWaypoint {
+                            country: player.clone(),
+                            army_id,
+                            destination,
+                        }
+                    } else {
+                        Command::MoveArmy {
+                            country: player.clone(),
+                            army_id,
+                            destination,
+                        }
+                    }
+                })
+                .collect();
+            return self.network_orders(commands, true);
+        }
         self.queue_runtime(false, move |state| {
             let mut accepted = false;
             let mut moved_armies = Vec::new();
@@ -1248,6 +1351,10 @@ impl AugustusSession {
 
     #[func]
     fn queue_save_game(&mut self, path: GString, compress: bool) -> VarDictionary {
+        if self.room.as_ref().is_some_and(|r| !r.host) {
+            return network::denied();
+        }
+
         if self.simulation.is_none() {
             return command_response(
                 false,
@@ -1256,12 +1363,19 @@ impl AugustusSession {
                 VarDictionary::new(),
             );
         }
+        if self.room.is_some() {
+            return self.network_save(path, compress);
+        }
         let job = self.save_job(path, compress);
         self.queue_runtime(true, move |state| Receipt::Save(job(state)))
     }
 
     #[func]
     fn queue_debug_ipc(&mut self, method: GString, params_json: GString) -> VarDictionary {
+        if self.room.is_some() {
+            return json_dict(&debug_response(Err(debug_disabled())));
+        }
+
         let method = method.to_string();
         let params = match json_args(&params_json.to_string()) {
             Ok(params) => params,
@@ -1275,11 +1389,9 @@ impl AugustusSession {
     /// 领取最新已提交的读模型和该帧的有序回执；工作线程忙时立刻返回。
     #[func]
     fn poll_simulation(&mut self) -> VarDictionary {
-        if let Some(batch) = self.runtime.as_ref().and_then(Runtime::poll) {
-            self.apply_runtime(batch);
-        }
-        self.collect_synchronous_changes();
         let mut result = VarDictionary::new();
+        self.poll_room(&mut result);
+        self.collect_synchronous_changes();
         let reset = self.ui_read_version.take_reset();
         let clock_changed = std::mem::take(&mut self.runtime_clock_changed) || reset;
         if clock_changed {
@@ -1350,8 +1462,12 @@ impl AugustusSession {
 
     #[func]
     fn set_game_paused(&mut self, paused: bool) {
-        if self.runtime.is_some() {
-            self.call_runtime(false, move |state| state.set_paused(paused));
+        if let Some(runtime) = &self.runtime {
+            if self.room.is_none()
+                || self.player_country.is_some() && (paused || self.can_manage_time())
+            {
+                runtime.notify(move |state| state.set_paused(paused))
+            }
             return;
         }
         if let Some(simulation) = &mut self.simulation
@@ -1364,16 +1480,15 @@ impl AugustusSession {
 
     #[func]
     fn set_game_speed(&mut self, level: i64) -> GString {
+        if !self.can_manage_time() {
+            return project_message("net.denied");
+        }
+
         let Some(speed) = u32::try_from(level).ok().and_then(GameSpeed::from_level) else {
             return project_message("session.invalid_speed");
         };
         if self.runtime.is_some() {
-            return self
-                .call_runtime(false, move |state| state.set_speed(speed))
-                .map_or_else(
-                    || project_message("session.runtime_stopped"),
-                    |_| GString::new(),
-                );
+            return self.queue_game_speed(level);
         }
         let Some(simulation) = &mut self.simulation else {
             return project_message("session.not_started");
@@ -1393,13 +1508,18 @@ impl AugustusSession {
         result.set("control_changed", false);
         let dirty_provinces = PackedInt64Array::new();
         result.set("dirty_provinces", &dirty_provinces);
+        if self.room.is_some() {
+            return result;
+        }
         let Ok(elapsed) = u64::try_from(elapsed_usec) else {
             return result;
         };
         if let Some(runtime) = &self.runtime {
             let previous = self.simulation.as_ref().map(|sim| sim.clock().date());
             if let Some((_, batch)) = runtime.call(false, move |state| {
-                state.advance(Duration::from_micros(elapsed))
+                if let Err(e) = state.advance(Duration::from_micros(elapsed)) {
+                    state.fail(e)
+                }
             }) {
                 if let Some(update) = &batch.update {
                     let ids: PackedInt64Array = update
@@ -2387,6 +2507,10 @@ impl AugustusSession {
     /// 供可见行军部队共享，每帧只读一个浮点值，不重建时钟或军队字典。
     #[func]
     fn movement_day_fraction(&self) -> f64 {
+        if self.room.is_some() {
+            return 0.0;
+        }
+
         let Some(simulation) = &self.simulation else {
             return 0.0;
         };
@@ -4193,6 +4317,7 @@ impl AugustusSession {
     }
 
     fn stop_runtime(&mut self) {
+        self.room.take();
         self.runtime.take();
         self.runtime_changes = None;
         self.map_refresh_usec = 0;
@@ -4211,6 +4336,10 @@ impl AugustusSession {
         exclude_duration: bool,
         action: impl FnOnce(&mut runtime::State) -> T + Send + 'static,
     ) -> Option<T> {
+        if self.room.is_some() {
+            return None;
+        }
+
         let (result, published) = self.runtime.as_ref()?.call(exclude_duration, action)?;
         self.apply_runtime(published);
         Some(result)
@@ -4221,8 +4350,10 @@ impl AugustusSession {
         exclude_duration: bool,
         action: impl FnOnce(&mut runtime::State) -> Receipt + Send + 'static,
     ) -> VarDictionary {
-        self.runtime_request += 1;
-        let id = self.runtime_request;
+        let Some(id) = self.runtime_request.checked_add(1) else {
+            return network::denied();
+        };
+        self.runtime_request = id;
         if self
             .runtime
             .as_ref()
@@ -4284,7 +4415,15 @@ impl AugustusSession {
         } else {
             None
         };
-        if update.player_changed {
+        if update.reset {
+            self.runtime_changes = None;
+            self.country_events = EventSink::default();
+            self.reset_political_palette();
+            self.map_colors_changed = true;
+            self.runtime_control_changed = true;
+            self.runtime_territory_changed = true;
+        }
+        if update.player_changed || update.reset {
             self.country_event_epoch += 1;
             self.army_marker_fp.clear();
             self.ui_read_version.reset();
@@ -4298,6 +4437,10 @@ impl AugustusSession {
         country: String,
         events: bool,
     ) -> runtime::CommandResult {
+        if self.room.is_some() {
+            return Err(("net.denied", project("net.denied", &[])));
+        }
+
         self.call_runtime(false, move |state| state.execute(command, &country, events))
             .unwrap_or_else(|| {
                 Err((
@@ -4347,6 +4490,9 @@ impl AugustusSession {
         kind: Option<&str>,
         args: &Map<String, Value>,
     ) -> DebugResult<Reply> {
+        if self.room.is_some() {
+            return Err(debug_disabled());
+        }
         if self.runtime.is_some() {
             let mut params = Map::new();
             if let Some(line) = line {
@@ -4923,6 +5069,10 @@ fn debug_runtime_mutation(
     method: &str,
     params: &Map<String, Value>,
 ) -> DebugResult<Reply> {
+    if !state.local() {
+        return Err(debug_disabled());
+    }
+
     let previous_date = state.simulation.clock().date();
     let args = Args::new(params, "ipc.invalid_argument");
     let history = Arc::make_mut(state.history.as_mut().ok_or_else(debug_disabled)?);

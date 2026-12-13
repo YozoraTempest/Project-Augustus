@@ -122,29 +122,31 @@ func _present_clock(change: Dictionary) -> void:
 	var clock: Dictionary = GameSession.session.get_clock_summary() if not change.has("is_started") else change
 	var started: bool = clock.is_started
 	var paused: bool = clock.paused
+	var pause_disabled := not started or not GameSession.can_toggle_pause()
+	var speed_disabled := not started or not GameSession.session.can_manage_time()
 	var level := clampi(int(clock.speed), 1, MAX_SPEED)
 	var pause_action := GameSession.assets.localise_eu4("CONTINUE" if paused else "TIMELINE_SPEED_0")
 	if _original:
 		view.set_text("DateText", clock.date)
 		view.set_tooltip("speed_indicator", pause_action)
 		view.set_tooltip("button_pause", pause_action)
-		view.set_disabled("button_pause", not started)
-		view.set_disabled("speed_indicator", not started)
+		view.set_disabled("button_pause", pause_disabled)
+		view.set_disabled("speed_indicator", pause_disabled)
 		view.set_sprite_frame("speed_indicator", level + (MAX_SPEED if paused else 0))
-		view.set_disabled("button_speeddown", not started or level == 1)
-		view.set_disabled("button_speedup", not started or level == MAX_SPEED)
+		view.set_disabled("button_speeddown", speed_disabled or level == 1)
+		view.set_disabled("button_speedup", speed_disabled or level == MAX_SPEED)
 	else:
 		var state := GameSession.assets.localise_eu4("CORE_PAUSED" if paused else "SOCIAL_DSTATUS_PLAYING") if started else ""
 		view.set_text_any(["date", "CurrentDate"], clock.date)
 		view.set_text_any(["speed_state", "TimeState"], state)
 		view.set_button_text_any(["pause", "PauseTime"], pause_action)
-		view.set_disabled_any(["pause", "PauseTime"], not started)
-		view.set_disabled_any(["speed_down", "speed_decrease", "DecreaseSpeed"], not started)
-		view.set_disabled_any(["speed_up", "speed_increase", "IncreaseSpeed"], not started)
+		view.set_disabled_any(["pause", "PauseTime"], pause_disabled)
+		view.set_disabled_any(["speed_down", "speed_decrease", "DecreaseSpeed"], speed_disabled)
+		view.set_disabled_any(["speed_up", "speed_increase", "IncreaseSpeed"], speed_disabled)
 		for speed in range(1, MAX_SPEED + 1):
 			var names: Array[String] = ["speed_%d" % speed, "Speed%d" % speed]
 			view.set_button_text_any(names, "%d ✓" % speed if speed == level else str(speed))
-			view.set_disabled_any(names, not started)
+			view.set_disabled_any(names, speed_disabled)
 
 
 func _input(event: InputEvent) -> void:
@@ -171,7 +173,7 @@ func _input(event: InputEvent) -> void:
 		node = node.get_parent()
 	viewport.set_input_as_handled()
 	if event.pressed and not event.echo:
-		if pause_key:
+		if pause_key and GameSession.can_toggle_pause():
 			GameSession.toggle_pause()
-		else:
+		elif speed_step != 0 and GameSession.session.can_manage_time():
 			GameSession.shift_game_speed(speed_step)

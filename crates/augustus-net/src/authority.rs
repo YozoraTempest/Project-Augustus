@@ -14,6 +14,7 @@ use augustus_core::{
 use std::collections::{BTreeMap, VecDeque};
 pub struct Authority {
     pub game: Game,
+    pub execution: Option<crate::transport::Execution>,
     pub journal: Journal,
     pub(crate) batches: BTreeMap<PeerId, Vec<Input>>,
     pub(crate) controls: Vec<Control>,
@@ -30,6 +31,7 @@ impl Authority {
         Ok(Self {
             game,
             journal,
+            execution: None,
             batches: BTreeMap::new(),
             controls: vec![],
             transfers: VecDeque::new(),
@@ -164,9 +166,10 @@ impl Authority {
             }
             std::mem::take(&mut self.controls)
         };
-        let (frame, proof) =
+        let (frame, proof, execution) =
             self.game
                 .seal(controls, advance, vec![], done, self.journal.verification)?;
+        self.execution = Some(execution);
         self.journal.append(&self.game, &proof)?;
         Ok(Commit {
             frame,

@@ -24,6 +24,9 @@ use crate::{
     save::SaveFile,
 };
 
+pub(super) mod network;
+use network::{Notices, Pending, RuntimeDriver};
+
 pub(super) type CommandFailure = (&'static str, String);
 pub(super) type CommandResult = Result<(CommandOutcome, bool), CommandFailure>;
 
@@ -50,7 +53,9 @@ pub(super) struct State {
     pub history: Option<Arc<SessionEvents>>,
     pub tainted: bool,
     pub suspended: bool,
-    host: Host,
+    driver: RuntimeDriver,
+    pending: Pending,
+    failure: Option<FrameError>,
     events: EventSink,
     debug_cursor: u64,
     pub(super) manual_step: bool,
@@ -76,7 +81,9 @@ impl State {
             history,
             tainted,
             suspended,
-            host,
+            driver: RuntimeDriver::Local(Box::new(host)),
+            pending: Pending::default(),
+            failure: None,
             events: EventSink::for_commit(),
             debug_cursor,
             manual_step: false,
@@ -92,46 +99,57 @@ impl State {
         }
     }
 
-    pub(super) fn advance(&mut self, elapsed: Duration) -> u32 {
+    pub(super) fn fail(&mut self, e: FrameError) {
+        self.failure = Some(e)
+    }
+    pub(super) fn local(&self) -> bool {
+        matches!(self.driver, RuntimeDriver::Local(_))
+    }
+
+    pub(super) fn advance(&mut self, elapsed: Duration) -> Result<u32, FrameError> {
+        let RuntimeDriver::Local(host) = &mut self.driver else {
+            return Err(FrameError::CannotAdvance);
+        };
         self.simulation.accrue_time(elapsed);
         if !Host::day_due(&self.simulation) {
-            return 0;
+            return Ok(0);
         }
-        self.host
-            .seal(
+        Ok(host
+            .seal_local(
                 self.world.state_mut(),
                 &mut self.simulation,
-                Vec::new(),
+                vec![],
                 true,
-                &mut self.events,
-            )
-            .expect("local day due")
+                Some(&mut self.events),
+            )?
             .1
-            .days
+            .days)
     }
 
     pub(super) fn set_paused(&mut self, paused: bool) {
         if self.simulation.clock().is_paused() != paused {
-            self.apply_control(Control::Pause(paused));
+            self.apply_control(Control::Pause(paused))
         }
     }
-
     pub(super) fn set_speed(&mut self, speed: GameSpeed) {
         if self.simulation.clock().speed() != speed {
-            self.apply_control(Control::Speed(speed.level()));
+            self.apply_control(Control::Speed(speed.level()))
         }
     }
-
     fn apply_control(&mut self, control: Control) {
-        self.host
-            .seal(
+        if let RuntimeDriver::Local(host) = &mut self.driver {
+            if let Err(e) = host.seal_local(
                 self.world.state_mut(),
                 &mut self.simulation,
                 vec![control],
                 false,
-                &mut self.events,
-            )
-            .expect("validated local clock control");
+                Some(&mut self.events),
+            ) {
+                self.failure = Some(e)
+            }
+        } else {
+            self.driver.control(control)
+        }
     }
 
     pub(super) fn execute(
@@ -140,7 +158,13 @@ impl State {
         player: &str,
         events: bool,
     ) -> CommandResult {
-        if ViewSeat(Some(1)).country(self.host.seats()) != Some(player) {
+        let RuntimeDriver::Local(host) = &mut self.driver else {
+            return Err(network::denied());
+        };
+        if self.failure.is_some() {
+            return Err(network::denied());
+        }
+        if ViewSeat(Some(1)).country(host.seats()) != Some(player) {
             return Err((
                 "session.not_started",
                 render(&self.world, "FE_NO_COUNTRY_SELECTED", &[])
@@ -148,35 +172,40 @@ impl State {
             ));
         }
         let subject = CommandSubject::from_command(&self.world, &command);
-        let sequence = self.host.sequence(1).unwrap() + 1;
-        self.host
-            .submit(
-                1,
-                Proposal {
-                    generation: self.host.generation(),
-                    seat: 1,
-                    sequence,
-                    command,
-                },
+        let Some(sequence) = host.sequence(1).and_then(|n| n.checked_add(1)) else {
+            self.failure = Some(FrameError::CounterLimit);
+            return Err(network::denied());
+        };
+        host.submit(
+            1,
+            Proposal {
+                generation: host.generation(),
+                seat: 1,
+                sequence,
+                command,
+            },
+        )
+        .map_err(|error| {
+            eprintln!("Rejected local simulation order: {error}");
+            (
+                "session.command_rejected",
+                project("session.command_rejected", &[]),
             )
-            .map_err(|error| {
-                eprintln!("Rejected local simulation order: {error}");
-                (
-                    "session.command_rejected",
-                    project("session.command_rejected", &[]),
-                )
-            })?;
-        let (_, mut outcome) = self
-            .host
+        })?;
+        let receipt = host
             .seal_local(
                 self.world.state_mut(),
                 &mut self.simulation,
-                Vec::new(),
+                vec![],
                 false,
                 events.then_some(&mut self.events),
             )
-            .expect("accepted local input");
-        outcome.receipts.pop().unwrap().result.map_err(|error| {
+            .and_then(|(_, mut outcome)| outcome.receipts.pop().ok_or(FrameError::PendingInput))
+            .map_err(|e| {
+                self.failure = Some(e);
+                network::denied()
+            })?;
+        receipt.result.map_err(|error| {
             (
                 error.error_code(),
                 player_command(&self.world, player, &subject, &error),
@@ -193,7 +222,10 @@ impl State {
         bookmark: String,
         active_mods: Vec<String>,
     ) -> Result<(), String> {
-        let game = self.player.as_deref().map_or_else(
+        if matches!(self.driver, RuntimeDriver::NetClient(_)) {
+            return Err(project("net.denied", &[]));
+        }
+        let game = self.player.as_deref().filter(|_| self.local()).map_or_else(
             || augustus_core::SavedGame::capture_observing(self.world.state(), &self.simulation),
             |player| {
                 augustus_core::SavedGame::capture(self.world.state(), &self.simulation, player)
@@ -235,12 +267,17 @@ impl State {
         received
     }
 
-    fn commit(&mut self, previous_player: Option<String>, at: Instant) -> Update {
+    fn commit(
+        &mut self,
+        previous_player: Option<String>,
+        at: Instant,
+    ) -> Result<Update, FrameError> {
+        if let Some(e) = self.failure.take() {
+            return Err(e);
+        }
         let player_changed = previous_player != self.player;
-        if player_changed {
-            // 单机调试换国开启新的本地世代。联机移交只走 Control::Assign。
-            self.host = new_local_host(&mut self.world, self.player.as_deref())
-                .expect("debug selected an existing country");
+        if player_changed && let RuntimeDriver::Local(host) = &mut self.driver {
+            **host = new_local_host(&mut self.world, self.player.as_deref())?;
         }
         let mut events = Vec::new();
         if let Some(history) = &self.history
@@ -259,7 +296,8 @@ impl State {
         let dirty = self.world.state_mut().take_change_log();
         let world = (player_changed || control_changed || !dirty.domains.is_empty())
             .then(|| self.world.state().clone());
-        Update {
+        Ok(Update {
+            reset: false,
             world,
             simulation: self.simulation.clone(),
             player: self.player.clone(),
@@ -274,11 +312,12 @@ impl State {
             clock_changed: false,
             manual_step: std::mem::take(&mut self.manual_step),
             events,
-        }
+        })
     }
 }
 
 pub(super) struct Update {
+    pub reset: bool,
     pub world: Option<World>,
     pub simulation: Simulation,
     pub player: Option<String>,
@@ -316,6 +355,7 @@ impl Update {
 
 #[derive(Default)]
 pub(super) struct Published {
+    pub notices: Notices,
     pub update: Option<Update>,
     pub receipts: Vec<(i64, Receipt)>,
 }
@@ -324,6 +364,11 @@ impl Published {
     fn commit(&mut self, mut next: Update) -> Option<World> {
         let mut retired = None;
         if let Some(previous) = self.update.take() {
+            if next.reset {
+                self.update = Some(next);
+                return previous.world;
+            }
+            next.reset = previous.reset;
             if next.world.is_none() {
                 next.world = previous.world;
             } else {
@@ -384,13 +429,15 @@ impl Runtime {
     }
 
     fn send(&self, exclude_duration: bool, job: Job) -> bool {
-        self.sender
-            .send(Work {
-                at: Instant::now(),
-                exclude_duration,
-                job,
-            })
-            .is_ok()
+        !self.stop.load(Ordering::Acquire)
+            && self
+                .sender
+                .send(Work {
+                    at: Instant::now(),
+                    exclude_duration,
+                    job,
+                })
+                .is_ok()
     }
 
     pub(super) fn enqueue(
@@ -437,7 +484,7 @@ impl Runtime {
             return None;
         }
         let value = result.recv().ok()?;
-        Some((value, std::mem::take(&mut *self.published.lock().unwrap())))
+        Some((value, std::mem::take(&mut *self.published.lock().ok()?)))
     }
 
     pub(super) fn poll(&self) -> Option<Published> {
@@ -451,9 +498,16 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        self.notify(|_| {});
+        let _ = self.sender.send(Work {
+            at: Instant::now(),
+            exclude_duration: false,
+            job: Box::new(|_| Box::new(|_| {})),
+        });
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            worker.thread().unpark();
+            thread::spawn(move || {
+                let _ = worker.join();
+            });
         }
     }
 }
@@ -508,17 +562,29 @@ fn run(mut state: State, receiver: Receiver<Work>, output: &Mutex<Published>, st
             }
             Some(complete)
         } else {
-            if state.advance(Duration::ZERO) == 0 {
-                continue;
+            match state.advance(Duration::ZERO) {
+                Ok(0) => continue,
+                Ok(_) => {}
+                Err(e) => state.failure = Some(e),
             }
             None
         };
         let after = read_clock(&state);
-        let mut update = state.commit(player, accounted_through);
+        let mut update = match state.commit(player, accounted_through) {
+            Ok(update) => update,
+            Err(error) => {
+                eprintln!("Simulation frozen: {error}");
+                stop.store(true, Ordering::Release);
+                if let Ok(mut batch) = output.lock() {
+                    batch.notices.error("net.frame");
+                }
+                break;
+            }
+        };
         update.date_changed = before.0 != after.0;
         update.clock_changed = before != after;
         let retired = {
-            let mut output = output.lock().unwrap();
+            let Ok(mut output) = output.lock() else { break };
             let retired = output.commit(update);
             if let Some(complete) = complete {
                 complete(&mut output);

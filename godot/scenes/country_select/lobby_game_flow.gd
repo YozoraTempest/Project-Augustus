@@ -31,6 +31,8 @@ func adopt_menu_map(menu_map: ProvinceMapView) -> void:
 	map_view.reparent(self, false)
 
 func _prepare_map() -> void:
+	if not GameSession.startup_room.is_empty():
+		_connect_room.call_deferred()
 	var from_menu := map_view != null
 	if not from_menu:
 		map_view = MAP_SCENE.instantiate()
@@ -118,6 +120,10 @@ func _choose_mode(ironman: bool) -> void:
 	_view.set_visible("ironman_label", ironman)
 
 func _input(event: InputEvent) -> void:
+	if _loading and GameSession.session.is_network_game() and not GameSession.is_started() and event.is_action_pressed("ui_cancel"):
+		get_viewport().set_input_as_handled()
+		GameSession.room_error = tr("AUG_SESSION_ENDED")
+		return
 	if _loading or _mode_dialog == null or not _mode_dialog.visible:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -139,11 +145,36 @@ func _close_mode_dialog() -> void:
 	_lock_lobby(false)
 	(_view.get_control("play_button") as Button).grab_focus()
 
+func _connect_room() -> void:
+	var options := GameSession.startup_room
+	GameSession.startup_room = {}
+	_loading = true
+	_lock_lobby(true)
+	var error := GameSession.open_room(options)
+	while error.is_empty() and not GameSession.is_started():
+		await get_tree().process_frame
+		error = GameSession.room_error
+	_loading = false
+	if not error.is_empty() and not GameSession.is_started():
+		GameSession.clear_game()
+		_lock_lobby(false)
+		_show_save_error(error)
+		return
+	_load_game_scene(true)
+
+
 func _enter_game() -> void:
 	if _loading or _backend == null or _chosen_country.is_empty() or GameSession.scenario_pending():
 		return
+	_load_game_scene(false)
+
+
+func _load_game_scene(network: bool) -> void:
 	_load_banner = _overlay("interface/load_screen.gui", "status")
 	if _load_banner == null:
+		if network:
+			GameSession.clear_game()
+			_lock_lobby(false)
 		return
 	_loading = true
 	var scene_request := ResourceLoader.load_threaded_request(GAME_SCENE, "PackedScene")
@@ -161,9 +192,13 @@ func _enter_game() -> void:
 	while scene_request == OK and ResourceLoader.load_threaded_get_status(GAME_SCENE) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
 		await get_tree().process_frame
 	var scene := ResourceLoader.load_threaded_get(GAME_SCENE) as PackedScene if scene_request == OK else null
+	var error := ""
 	if scene == null:
-		push_error("无法读取游戏场景：" + GAME_SCENE)
-	var error := GameSession.start_game(_chosen_country) if scene != null else _localise("LOAD_GAME_FAILED")
+		if network:
+			GameSession.clear_game()
+		error = _localise("LOAD_GAME_FAILED")
+	elif not network:
+		error = GameSession.start_game(_chosen_country)
 	if not error.is_empty():
 		_load_banner.queue_free()
 		_load_banner = null
