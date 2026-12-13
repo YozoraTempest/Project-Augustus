@@ -92,6 +92,17 @@ func open(directory: String, relative: String, backend: AugustusAssetBridge, sha
 	source_file = relative
 	return true
 
+## 只补登记伴生文档的模板，主文档与先登记的同名声明优先。
+func register_templates_from(directory: String, relative: String, backend: AugustusAssetBridge) -> bool:
+	if directory.is_empty() or backend == null:
+		return false
+	var loaded := backend.load_ui_document(directory, relative)
+	if not loaded.ok:
+		return false
+	_template_specs = _template_specs.duplicate()
+	_template_specs.merge(loaded.document.get("templates", {}), false)
+	return true
+
 func open_spec(spec_doc: Dictionary, shared_cache: UiFontCache = null, branch_name := "") -> bool:
 	if not spec_doc.has("roots") or not spec_doc.has("coordinate_space"):
 		return false

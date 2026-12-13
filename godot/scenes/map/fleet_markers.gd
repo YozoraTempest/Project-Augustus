@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Control
 
-const COUNTER := preload("res://scenes/map/army_counter.gd")
+const NAVY_PARTS := ["unit_panel_bg", "unit_strength", "holder_shield", "connected_to_ship"]
+# 战斗读模型暂不区分攻守方。
+const COMBAT_PARTS := ["unit_panel_bg", "swords"]
 
 var map: ProvinceMapView
 var fleets := {}
 var _markers := {}
-var _layouts: Dictionary
+var _ui := UiRuntime.new()
 var _flags: UiFlagCache
 var _straits := preload("res://scenes/map/strait_marks.gd").new()
 
@@ -15,40 +17,48 @@ func setup(view: ProvinceMapView) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_flags = UiFlagCache.new(GameSession.assets)
 	_straits.setup(view)
-	_reload_layout()
-	get_viewport().size_changed.connect(_reload_layout)
+	_ui.responsive = true
+	_ui.hide()
+	add_child(_ui)
+	_ui.open(GameSession.game_directory, "interface/mapicons.gui", GameSession.assets,
+		GameSession.ui_font_cache, "navy_mapicon")
+	_ui.layout_resolution_changed.connect(_reload_layout)
 	refresh()
 
-func _reload_layout() -> void:
-	var loaded := GameSession.assets.load_ui_document(GameSession.game_directory, "interface/mapicons.gui")
-	_layouts = loaded.document.templates if loaded.ok else {}
-	for badge: Control in _markers.values():
-		badge.hide()
-		badge.queue_free()
+func _reload_layout(_resolution: Vector2) -> void:
+	var retired: Array[Node] = []
+	retired.assign(_markers.values())
+	UiListController.retire_rows(retired)
 	_markers.clear()
 	if map != null: refresh()
 
 func refresh() -> void:
 	_straits.refresh()
+	_sync_fleets(GameSession.backend.get_fleets())
+
+func _sync_fleets(rows: Array) -> void:
 	fleets.clear()
 	var groups := {}
-	for fleet: Dictionary in GameSession.backend.get_fleets():
+	for fleet: Dictionary in rows:
 		fleets[fleet.id] = fleet
-		var key := Vector2i(fleet.province, fleet.get("next", 0))
+		var country := str(fleet.get("country", ""))
+		if country.is_empty():
+			country = GameSession.get_player_country()
+		var key := [fleet.province, fleet.get("next", 0), country]
 		if not groups.has(key): groups[key] = []
 		groups[key].append(fleet)
+	var retired: Array[Node] = []
 	for key in _markers.keys():
 		if not groups.has(key):
-			_markers[key].queue_free()
+			retired.append(_markers[key])
 			_markers.erase(key)
 	for key in groups:
 		var engaged: bool = groups[key].any(func(fleet: Dictionary) -> bool: return fleet.engaged)
 		var badge: Control = _markers.get(key)
 		if badge == null or badge.get_meta("engaged") != engaged:
 			if badge != null:
-				badge.hide()
-				badge.queue_free()
-			badge = _make(key, engaged)
+				retired.append(badge)
+			badge = _make(key[0], key[2], engaged)
 			_markers[key] = badge
 		var ships := 0
 		var tip := PackedStringArray()
@@ -63,16 +73,17 @@ func refresh() -> void:
 		if badge.has_meta("shield_hit"):
 			var shield := badge.get_meta("shield_hit") as BaseButton
 			shield.tooltip_text = button.tooltip_text
-		var ui := badge.get_meta("ui") as UiRuntime if badge.has_meta("ui") else null
+		var base := badge.get_meta("base") as Control if badge.has_meta("base") else null
 		if badge.get_meta("stock_battle", false):
 			continue
-		elif ui != null:
-			ui.view.set_text("unit_strength", str(ships))
+		elif base != null:
+			_ui.view.set_text_in_any(base, ["unit_strength"], str(ships))
 		else:
 			button.text = "⚓ %d" % ships
+	UiListController.retire_rows(retired)
 	update_positions()
 
-func _make(key: Vector2i, engaged: bool) -> Control:
+func _make(province: int, country: String, engaged: bool) -> Control:
 	var holder := Control.new()
 	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	holder.set_meta("engaged", engaged)
@@ -80,53 +91,26 @@ func _make(key: Vector2i, engaged: bool) -> Control:
 	var button: BaseButton
 	var shield_hit: BaseButton
 	var template := "navy_combat_mapicon" if engaged else "navy_mapicon"
-	var definition: Dictionary = _layouts.get(template, {})
-	if not definition.is_empty():
-		var root := definition.duplicate(true)
-		# The backend identifies combat without assigning attacking or defending sides.
-		var parts := ["unit_panel_bg", "swords"] if engaged else ["unit_panel_bg", "unit_strength", "holder_shield", "connected_to_ship"]
-		root.children = root.children.filter(func(child: Dictionary) -> bool:
-			return child.name in parts)
-		var ui := UiRuntime.new()
-		holder.add_child(ui)
-		ui.open_spec({"id": "interface/mapicons.gui", "coordinate_space": "baseline_1080", "source_layer": "base",
-			"templates": {}, "roots": [root]}, GameSession.ui_font_cache)
-		button = ui.view.get_control("unit_panel_bg") as BaseButton
-		var swords := ui.view.get_control("swords") as TextureRect if engaged else null
-		if button != null and button.get_theme_stylebox("normal") is StyleBoxTexture \
-				and (not engaged or swords != null and swords.texture != null):
-			holder.set_meta("ui", ui)
+	var base := _ui.instance_template(template, holder) if _ui.view != null else null
+	if base != null:
+		var parts := COMBAT_PARTS if engaged else NAVY_PARTS
+		for child: Control in base.get_children():
+			if child.get_meta("eu4_name", "") not in parts:
+				child.set_visible(false)
+		button = _ui.view.get_control_in(base, "unit_panel_bg") as BaseButton
+		var swords := _ui.view.get_control_in(base, "swords") as TextureRect if engaged else null
+		var has_art := button != null and button.get_theme_stylebox("normal") is StyleBoxTexture
+		if has_art and (not engaged or swords != null and swords.texture != null):
+			holder.set_meta("base", base)
 			holder.set_meta("stock_battle", engaged)
-			var base := ui.view.get_control(template)
-			# Use the stock counter anchor relative to the projected map point.
-			var resolved := UiBuilder.resolve_node_for_resolution(root, get_viewport_rect().size)
-			var mode: Dictionary = resolved.layout.mode
-			var builder := UiBuilder.new()
-			var extent := COUNTER._axes(mode.size)
-			base.set_anchors_preset(Control.PRESET_TOP_LEFT)
-			base.position = COUNTER._position(mode) - builder._baseline_reference(mode.anchor.to_upper(), extent)
-			base.position -= builder._baseline_reference(builder._extension_text(resolved.extensions, "origo").to_upper(), extent)
-			var shield := ui.view.get_control("holder_shield") as BaseButton
-			if shield != null:
-				shield.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				var sprite := str(shield.get_meta("eu4_sprite"))
-				if GameSession.assets.resolve_eu4_sprite(sprite).has("texture_file_2"):
-					var texture := _flags.get_flag(GameSession.game_directory, GameSession.get_player_country(), sprite)
-					if texture != null:
-						shield.set_meta("eu4_flag_states", true)
-						UiFlagCache.fit_host(shield, texture)
-						var flag := TextureRect.new()
-						flag.texture = texture
-						flag.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-						flag.mouse_filter = Control.MOUSE_FILTER_IGNORE
-						shield.add_child(flag)
-						flag.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-						shield_hit = shield
-				elif shield.get_theme_stylebox("normal") is StyleBoxTexture:
-					shield_hit = shield
+			if not engaged:
+				shield_hit = _ui.view.get_control_in(base, "holder_shield") as BaseButton
+				if shield_hit != null:
+					var sprite := str(shield_hit.get_meta("eu4_sprite"))
+					var flag := _flags.bind_button(shield_hit, GameSession.game_directory, country, sprite)
+					UiFlagCache.fit_host(shield_hit, flag)
 		else:
-			holder.remove_child(ui)
-			ui.queue_free()
+			base.hide()
 			button = null
 	if button == null:
 		button = Button.new()
@@ -134,11 +118,11 @@ func _make(key: Vector2i, engaged: bool) -> Control:
 		button.position.y = -24
 	button.set_meta("fleet_marker", true)
 	holder.set_meta("hit", button)
-	_bind_hit(button, holder, key.x)
+	_bind_hit(button, holder, province)
 	if shield_hit != null:
 		shield_hit.mouse_filter = Control.MOUSE_FILTER_STOP
 		holder.set_meta("shield_hit", shield_hit)
-		_bind_hit(shield_hit, holder, key.x)
+		_bind_hit(shield_hit, holder, province)
 	return holder
 
 func _bind_hit(hit: BaseButton, holder: Control, province: int) -> void:

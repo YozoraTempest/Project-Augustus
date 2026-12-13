@@ -6,8 +6,6 @@ const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
 const SLOT_TEMPLATE := "building_progress_entry"
 const OVERLAY_TEMPLATE := "building_icon_overlay"
 const DEFAULT_ART := "GFX_building_default"
-# EU4 的建造页选择函数按视口高度 > 0x32d 切到大页。
-const SMALL_PICKER_MAX_HEIGHT := 813
 const SLOT_MARKERS := ["building_start", "building_offset", "building_max_per_row"]
 
 signal open_requested
@@ -53,14 +51,20 @@ func _init(ui: UiRuntime, directory: String) -> void:
 		var back := view.get_control_in(picker, "back_button") as Button
 		if back == null: continue
 		back.disabled = false
-		# 两种布局的列表都盖到了退出按钮；把按钮放在前面接收点击。
-		picker.move_child(back, -1)
+		var list := view.get_control_in(picker, "list1") as ScrollContainer
+		if list != null:
+			list.mouse_filter = Control.MOUSE_FILTER_PASS
+			list.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+			# PASS 只向父级传递事件，须从列表命中区域排除同级的返回按钮。
+			if list is UiBuilder.STOCK_LIST:
+				list.clip_above(back)
 		back.pressed.connect(close_requested.emit)
 	_picker = _pickers[0] if _pickers[0] != null else _pickers[1]
 	if _picker != null:
 		_grid = view.mount_template("new_buildings_entry2", "list1", _picker)
 	if _grid != null:
-		_bind_choices(view, _load_overlay_source(directory))
+		_ui.register_templates_from(directory, "interface/macrobuildinterface.gui", GameSession.assets)
+		_bind_choices(view)
 	STOCK_GLOW.linear(ui, _paint_glow, _glow_alpha, 0.3)
 	_queue = view.get_control("construction_progress_window")
 	if _queue != null:
@@ -76,24 +80,12 @@ func _init(ui: UiRuntime, directory: String) -> void:
 	_fit_picker_list()
 	fit_resolution(ui.get_viewport_rect().size.y)
 
-func _load_overlay_source(directory: String) -> UiRuntime:
-	var loaded := GameSession.assets.load_ui_document(directory, "interface/macrobuildinterface.gui")
-	if not loaded.ok or not loaded.document.templates.has(OVERLAY_TEMPLATE):
-		return null
-	var template: Dictionary = loaded.document.templates[OVERLAY_TEMPLATE].duplicate()
-	template.children = template.children.filter(func(child: Dictionary) -> bool: return child.name == "cannot_select")
-	if template.children.is_empty():
-		return null
-	var document: Dictionary = loaded.document.duplicate()
-	document.roots = []
-	document.templates = {OVERLAY_TEMPLATE: template}
-	document.coordinate_space = "baseline_1080"
-	var source := UiRuntime.new()
-	_ui.add_child(source)
-	source.open_spec(document, _ui.font_cache)
-	return source
+static func fits_large(view: UiView, height: float) -> bool:
+	var background := view.get_control_in(view.get_control("select_building_large"), "background")
+	return background != null and background.size.y > 0 and height >= background.size.y * background.scale.y
 
-func _bind_choices(view: UiView, overlay_source: UiRuntime) -> void:
+func _bind_choices(view: UiView) -> void:
+	var has_overlay := _ui.top_level_template(OVERLAY_TEMPLATE) != null
 	for button: Button in _grid.find_children("*", "Button", false, false):
 		var name := str(button.get_meta("eu4_name"))
 		var key := name.trim_prefix("build_")
@@ -102,21 +94,20 @@ func _bind_choices(view: UiView, overlay_source: UiRuntime) -> void:
 		var marker := _icon(button)
 		marker.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 		var cost := view.get_control_in(_grid, key + "_cost") as RichTextLabel
-		var blocked_mask: TextureRect
-		if overlay_source != null:
-			var overlay := view.mount_template(OVERLAY_TEMPLATE, name, button, overlay_source)
+		var layers := {}
+		if has_overlay:
+			var overlay := view.mount_template(OVERLAY_TEMPLATE, name, button)
 			if overlay != null:
 				overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				blocked_mask = view.get_control_in(overlay, "cannot_select") as TextureRect
-				if blocked_mask != null:
-					blocked_mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
-					blocked_mask.hide()
-		_choices[key] = {"button": button, "cost": cost, "marker": marker, "blocked_mask": blocked_mask}
-	# 原版列表可画到名义宽度之外；滚动区域应覆盖网格中最后一列按钮。
+				for layer: Control in overlay.get_children():
+					layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+					layer.set_visible(false)
+					layers[layer.get_meta("eu4_name")] = layer
+		_choices[key] = {"button": button, "cost": cost, "marker": marker, "layers": layers}
 	_grid.resized.connect(_fit_picker_list)
 
 func fit_resolution(height: float) -> void:
-	var selected := _pickers[int(height > SMALL_PICKER_MAX_HEIGHT)]
+	var selected := _pickers[int(fits_large(_ui.view, height))]
 	if _grid == null or selected == null or selected == _picker: return
 	if not _ui.view.move_template(_grid, "list1", selected): return
 	var opened := picker_visible()
@@ -251,19 +242,21 @@ func _show_choices() -> void:
 		button.mouse_default_cursor_shape = Control.CURSOR_ARROW if button.disabled else Control.CURSOR_POINTING_HAND
 		var status := str(option.get("status", "unavailable"))
 		var unaffordable := status == "unaffordable" and button.disabled and key not in _built and key != project_id
-		var blocked_mask: TextureRect = choice.blocked_mask
-		var show_blocked_mask := unaffordable and blocked_mask != null and blocked_mask.texture != null
-		if blocked_mask != null:
-			blocked_mask.visible = show_blocked_mask
+		var layers: Dictionary = choice.layers
+		for layer: String in layers:
+			match layer:
+				"cannot_select", "cannot_afford": layers[layer].set_visible(unaffordable)
+				"already_built", "built_building": layers[layer].set_visible(key in _built)
+				"obsolete": layers[layer].set_visible(status == "obsolete")
+		var mask := layers.get("cannot_select") as TextureRect
+		var show_blocked_mask := unaffordable and mask != null and mask.texture != null
 		# 建筑仍不可点击；原版红色遮罩叠在彩色建筑图上，保留底图和等级。
 		button.set_meta("menu_local_visual", show_blocked_mask)
 		if show_blocked_mask:
 			button.material = null
 		button.queue_redraw()
 		var marker: TextureRect = choice.marker
-		marker.texture = _ui.font_cache.inline_icon("GFX_building_currentlybuilding") if key == project_id else (
-			_ui.font_cache.texture_for("GFX_built_building_icon") if key in _built else (
-			_ui.font_cache.texture_for("GFX_obsolete_building_icon") if status == "obsolete" else null))
+		marker.texture = _ui.font_cache.inline_icon("GFX_building_currentlybuilding") if key == project_id else null
 		if marker.texture:
 			marker.offset_left = -marker.texture.get_width()
 			marker.offset_top = -marker.texture.get_height()
@@ -275,7 +268,7 @@ func _show_choices() -> void:
 		if unaffordable and not show_blocked_mask:
 			value = GameSession.assets.colorize_text(value, "negative")
 		UiRichText.set_source(cost, value, _ui.font_cache)
-		var tip := "§Y%s§!" % _building_name(key)
+		var tip := GameSession.assets.colorize_text(_building_name(key), "highlight")
 		if key == project_id:
 			tip = _project_tip()
 		elif key in _built:
@@ -293,16 +286,14 @@ func _show_choices() -> void:
 func _fit_picker_list() -> void:
 	if _grid == null: return
 	var list := _picker_list()
-	var declared: Vector2 = list.get_meta("eu4_box")
-	var extent := declared
+	var extent: Vector2 = list.get_meta("eu4_box")
 	extent.y = _grid.get_meta("eu4_box").y
 	for item: Control in _grid.get_children():
 		var right_bottom := _grid.position + item.position + item.size * item.scale
 		extent.y = maxf(extent.y, right_bottom.y)
 		if item is Button:
 			extent.x = maxf(extent.x, right_bottom.x)
-	_grid.custom_minimum_size.y = extent.y
-	list.size.x = extent.x
+	_grid.custom_minimum_size = extent
 
 func _slot_clicked(index: int) -> void:
 	if _slots[index].active.visible:
@@ -333,7 +324,9 @@ func _can_cancel() -> bool:
 
 func _cancel_text() -> String:
 	return _loc("CANCEL_BUILDING_PROGRESS").replace("$BUILDING$", str(_project.get("name", ""))).replace("$PROVINCE$", _province_name).replace(
-		"$PERCENTAGE_RETURNED|%1Y$", "§Y%.1f%%§! (§Y%s§!¤)" % [float(_project.refund_permille) / 10.0, _project.refund])
+		"$PERCENTAGE_RETURNED|%1Y$", "%s (%s¤)" % [
+			GameSession.assets.colorize_text("%.1f%%" % (float(_project.refund_permille) / 10.0), "highlight"),
+			GameSession.assets.colorize_text(str(_project.refund), "highlight")])
 
 func _confirm_cancel(notice := "") -> void:
 	if _can_cancel():
@@ -350,25 +343,28 @@ func _confirm(title: String, message: String, command: String, args: Dictionary)
 	var apply := _submit.bind(command, args)
 	_confirmation = StockDialog.open(_ui, title, message, apply, func() -> void: _confirmation = null)
 	if _confirmation == null:
-		var dialog := ConfirmationDialog.new()
-		dialog.title = title
-		dialog.ok_button_text = _loc("OK")
-		dialog.cancel_button_text = _loc("CANCEL")
-		var content := RichTextLabel.new()
-		content.custom_minimum_size.x = 320
-		content.fit_content = true
-		content.scroll_active = false
-		dialog.add_child(content)
-		UiRichText.set_source(content, message, _ui.font_cache)
-		_ui.add_child(dialog)
-		dialog.confirmed.connect(apply)
-		dialog.close_requested.connect(dialog.hide)
-		dialog.visibility_changed.connect(func() -> void:
-			if not dialog.visible:
-				_confirmation = null
-				dialog.queue_free())
-		_confirmation = dialog
-		dialog.popup_centered()
+		_open_fallback_confirmation(title, message, apply)
+
+func _open_fallback_confirmation(title: String, message: String, apply: Callable) -> void:
+	var dialog := ConfirmationDialog.new()
+	dialog.title = title
+	dialog.ok_button_text = _loc("OK")
+	dialog.cancel_button_text = _loc("CANCEL")
+	var content := RichTextLabel.new()
+	content.custom_minimum_size.x = 320
+	content.fit_content = true
+	content.scroll_active = false
+	dialog.add_child(content)
+	UiRichText.set_source(content, message, _ui.font_cache)
+	_ui.add_child(dialog)
+	dialog.confirmed.connect(apply)
+	dialog.close_requested.connect(dialog.hide)
+	dialog.visibility_changed.connect(func() -> void:
+		if not dialog.visible:
+			_confirmation = null
+			dialog.queue_free())
+	_confirmation = dialog
+	dialog.popup_centered()
 
 func _submit(command: String, args: Dictionary) -> void:
 	if _pending or args.province_id != _province_id: return

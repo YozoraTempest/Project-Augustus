@@ -6,6 +6,7 @@ extends ScrollContainer
 @export_storage var bar_offset := Vector2.ZERO
 
 var _bar: ScrollBar
+var _clip_height := INF
 
 
 func _init() -> void:
@@ -26,6 +27,34 @@ func _exit_tree() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE and is_instance_valid(_bar):
 		_bar.queue_free()
+
+
+## 保留声明尺寸，但让底部按钮占用的区域同时退出绘制、命中和滚动页高。
+func clip_above(footer: Control) -> void:
+	var panel := get_theme_stylebox("panel").duplicate() as StyleBox
+	add_theme_stylebox_override("panel", panel)
+	var update := _update_clip.bind(footer, panel, panel.get_content_margin(SIDE_BOTTOM))
+	item_rect_changed.connect(update)
+	footer.item_rect_changed.connect(update)
+	draw.connect(_draw_clip)
+	update.call()
+
+
+func _update_clip(footer: Control, panel: StyleBox, margin: float) -> void:
+	_clip_height = size.y
+	if get_rect().intersects(footer.get_rect()) and footer.position.y > position.y:
+		_clip_height = footer.position.y - position.y
+	panel.set_content_margin(SIDE_BOTTOM, margin + size.y - _clip_height)
+	queue_redraw()
+	_place_bar()
+
+
+func _draw_clip() -> void:
+	RenderingServer.canvas_item_set_custom_rect(get_canvas_item(), true, Rect2(0, 0, size.x, _clip_height))
+
+
+func _has_point(point: Vector2) -> bool:
+	return point.y < _clip_height and Rect2(Vector2.ZERO, size).has_point(point)
 
 
 func _mount_bar() -> void:
@@ -62,7 +91,7 @@ func _place_bar() -> void:
 		_bar.size = Vector2(size.x, minimum.y)
 		_bar.position = position + Vector2(0, size.y) + bar_offset
 	else:
-		_bar.size = Vector2(minimum.x, size.y)
+		_bar.size = Vector2(minimum.x, minf(size.y, _clip_height))
 		_bar.position = position + Vector2(-minimum.x if bar_left else size.x, 0) + bar_offset
 
 

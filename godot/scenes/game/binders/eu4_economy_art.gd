@@ -80,7 +80,7 @@ static func bind_budget_row(view: UiView, row: Control, item: Dictionary, is_new
 	var expenses := row.get_parent().get_parent() == view.get_control("expenses_listbox")
 	var amount := view.get_control_in(row, "value") as RichTextLabel
 	view.set_text_in_any(row, ["name"], _text(item.id))
-	_paint_money(view, amount, item.value, "R" if expenses else "G")
+	_paint_money(view, amount, item.value, "negative" if expenses else "positive")
 	var rate_text := ""
 	if RATE_FIELDS.has(item.id):
 		rate_text = "(%s)" % item.rate if item.rate != null else "–"
@@ -119,12 +119,12 @@ static func _budget_clip_rect(list: ScrollContainer) -> Rect2:
 
 
 static func present_totals(view: UiView, economy: Dictionary) -> void:
-	_paint_money(view, view.get_control("incomes_total"), economy.get("total_income"), "G")
-	_paint_money(view, view.get_control("expenses_total"), economy.get("total_expense"), "R")
+	_paint_money(view, view.get_control("incomes_total"), economy.get("total_income"), "positive")
+	_paint_money(view, view.get_control("expenses_total"), economy.get("total_expense"), "negative")
 	var balance: Variant = economy.get("monthly_balance")
-	_paint_money(view, view.get_control("balance"), balance, "R" if economy.get("balance_negative", false) else "G", true)
+	_paint_money(view, view.get_control("balance"), balance, "negative" if economy.get("balance_negative", false) else "positive", true)
 	var loan: Variant = economy.get("loan_size")
-	view.set_rich_text("take_loan_sum", "—" if loan == null else _template("TAKE_LOAN_SUM", "$SUM|Y$", "§Y%.0f§!" % float(loan)))
+	view.set_rich_text("take_loan_sum", "—" if loan == null else _template("TAKE_LOAN_SUM", "$SUM|Y$", GameSession.assets.colorize_text("%.0f" % float(loan), "highlight")))
 	if view.has_control("title"):
 		view.set_rich_text("title", _template("CV_REPAY_LOAN_TITLE", "$VAL$", str(economy.get("loans_count", 0))))
 
@@ -155,7 +155,7 @@ static func prepare_loan_row(row: Control) -> void:
 
 
 static func present_loan(view: UiView, row: Control, loan: Dictionary) -> void:
-	view.set_text_in_any(row, ["loan_lender"], _template("CV_ECONOMY_LOAN_LENDER", "$LENDER|Y$", "§Y%s§!" % _text("BANK")))
+	view.set_text_in_any(row, ["loan_lender"], _template("CV_ECONOMY_LOAN_LENDER", "$LENDER|Y$", GameSession.assets.colorize_text(_text("BANK"), "highlight")))
 	var amount := _template("CV_ECONOMY_LOAN_AMOUNT_INTEREST", "$AMOUNT$", str(loan.principal))
 	var interest := str(loan.interest_rate_text).trim_suffix("%")
 	view.set_text_in_any(row, ["loan_amount_interest", "principal"], amount.replace("$INTEREST$", interest))
@@ -163,7 +163,7 @@ static func present_loan(view: UiView, row: Control, loan: Dictionary) -> void:
 	var pay := view.get_control_in_any(row, ["pay_button", "repay"])
 	if pay != null:
 		var tooltip := GameSession.assets.localisation_source("CV_ECONOMY_LOAN_REPAY_DESC") if loan.can_repay else \
-			_template("CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", "$VAL|2Y$", "§Y%.2f§!" % float(loan.principal))
+			_template("CV_ECONOMY_LOAN_REPAY_CANT_AFFORD_DESC", "$VAL|2Y$", GameSession.assets.colorize_text("%.2f" % float(loan.principal), "highlight"))
 		GameSession.ui_tooltip_manager.set_text_tooltip(pay, tooltip, "")
 
 
@@ -222,7 +222,7 @@ static func _background_rail_center(frame: Control, rail: Rect2, list: ScrollCon
 	return (frame_to_pixels.affine_inverse() * Vector2(bounds.get_center().x, center)).y
 
 
-static func _paint_money(view: UiView, label: RichTextLabel, value: Variant, nonzero_color: String, signed := false) -> void:
+static func _paint_money(view: UiView, label: RichTextLabel, value: Variant, nonzero_role: String, signed := false) -> void:
 	if value == null:
 		label.remove_theme_color_override("default_color")
 		UiRichText.set_source(label, "—", view.runtime.font_cache)
@@ -230,16 +230,8 @@ static func _paint_money(view: UiView, label: RichTextLabel, value: Variant, non
 	var amount := snappedf(float(value), 0.01)
 	var zero := is_zero_approx(amount)
 	var format := "%+.2f" if signed and not zero else "%.2f"
-	var color_key := "Y" if zero else nonzero_color
-	var font := label.get_theme_font("normal_font")
-	var colors: Dictionary = font.get_meta("eu4_text_colors", {})
-	var palette_color := str(colors.get(color_key, ""))
-	var result := format % amount
-	if palette_color.is_empty():
-		UiRichText.set_source(label, "§%s%s§!" % [color_key, result], view.runtime.font_cache)
-	else:
-		UiRichText.set_source(label, result, view.runtime.font_cache)
-		label.add_theme_color_override("default_color", Color(palette_color))
+	var role := "highlight" if zero else nonzero_role
+	UiRichText.set_source(label, GameSession.assets.colorize_text(format % amount, role), view.runtime.font_cache)
 
 
 static func _text(key: String) -> String:

@@ -582,7 +582,9 @@ func _message_content(message: Dictionary) -> Dictionary:
 						detail = _loc("COURT_PU_IS_LESSER").replace("$SUBJECT$", target).replace("$OVERLORD$", actor)
 					"march":
 						title = _loc("MARCH")
-						detail = _loc("X_IS_SUBJECT_OF_Y").replace("$COUNTRY|Y$", "§Y%s§!" % target).replace("$OVERLORD|Y$", "§Y%s§!" % actor)
+						detail = _loc("X_IS_SUBJECT_OF_Y").replace(
+							"$COUNTRY|Y$", GameSession.assets.colorize_text(target, "highlight")).replace(
+							"$OVERLORD|Y$", GameSession.assets.colorize_text(actor, "highlight"))
 	if title.is_empty() and Delivery.TYPES.has(event.type):
 		title = Delivery.label_for(Delivery.TYPES[event.type])
 	if detail.is_empty():

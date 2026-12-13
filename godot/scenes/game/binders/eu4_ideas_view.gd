@@ -318,7 +318,11 @@ func _bind_effect_slot(prefix: String, suffix: String, effect: Dictionary, activ
 	if slot != null:
 		slot.visible = not effect.is_empty()
 		if not effect.is_empty():
-			_icon(slot, "gfx/interface/ideas_EU4/%s.dds" % effect.key)
+			var texture := GameSession.ui_font_cache.texture_for("GFX_idea_%s" % effect.key)
+			if texture == null:
+				texture = GameSession.ui_font_cache.texture_for("GFX_modifier_%s" % effect.key)
+			if slot is TextureRect:
+				slot.texture = texture
 			_hint(slot, _effect_line(effect) if hint_text.is_empty() else hint_text, active)
 	if value != null:
 		value.visible = not effect.is_empty()
