@@ -56,6 +56,16 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "base_production" => (BaseProduction, 1),
         "base_manpower" => (BaseManpower, 1),
         "development" => (Development, 1),
+        // Tribal development discounting reads the same development metric.
+        "development_discounting_tribal" => (Development, 1),
+        "absolutism" => (Absolutism, 1),
+        "max_absolutism" => (MaxAbsolutism, 1),
+        "splendor" => (Splendor, 1),
+        "num_of_continents" => (NumOfContinents, 1),
+        "num_accepted_cultures" => (NumAcceptedCultures, 1),
+        "vassal" => (NumOfVassals, 1),
+        "land_forcelimit" => (LandForcelimit, 1),
+        "num_of_age_rewards" => (NumOfAgeRewards, 1),
         "has_opinion" => (Opinion(scope(f.text("who")?)?), 1000),
         _ => return None,
     })
@@ -148,6 +158,11 @@ impl Compiler<'_> {
     }
     fn trigger(&mut self, f: &Field) -> Option<T> {
         let k = f.key.as_str();
+        // Age abilities wrap their body in on_age_ability_taken; unwrap it
+        // transparently so the inner conditions stay part of the ability.
+        if k == "on_age_ability_taken" {
+            return Some(self.conditions(f, &["age"], false));
+        }
         if let Some(def) = self.macros.triggers.get(k) {
             return Some(
                 self.expand(f, def, |c, b| c.conditions(b, &[], false))
@@ -212,6 +227,31 @@ impl Compiler<'_> {
                 T::AnyNeighborProvince(Box::new(self.conditions(f, &[], false)))
             }
             "any_subject_country" => T::AnySubjectCountry(Box::new(self.conditions(f, &[], false))),
+            "all_subject_country" => T::AllSubjectCountry(Box::new(self.conditions(
+                f,
+                &["exclude_from_progress"],
+                false,
+            ))),
+            // Content without states maps the state scope onto core provinces.
+            "all_state_province" => T::AllStateProvince(Box::new(self.conditions(
+                f,
+                &["exclude_from_progress"],
+                false,
+            ))),
+            "current_age" => T::CurrentAge(v?.into()),
+            "is_religion_enabled" => T::IsReligionEnabled(v?.into()),
+            "has_any_disaster" => match v? {
+                "yes" | "true" => T::HasAnyDisaster,
+                "no" | "false" => T::Not(Box::new(T::HasAnyDisaster)),
+                _ => return None,
+            },
+            "has_disaster" if matches!(v, Some("yes" | "no" | "true" | "false")) => {
+                boolean(T::HasAnyDisaster)?
+            }
+            "has_disaster" => T::HasDisaster(v?.into()),
+            "is_absolutism_active" => boolean(T::IsAbsolutismActive)?,
+            "in_golden_age" => boolean(T::InGoldenAge)?,
+            "has_had_golden_age" => boolean(T::HasHadGoldenAge)?,
             "has_saved_event_target" => T::HasSavedEventTarget(v?.into()),
             "has_saved_global_event_target" => T::HasSavedGlobalEventTarget(v?.into()),
             "any_owned_province" => T::AnyOwnedProvince(Box::new(self.conditions(f, &[], false))),
@@ -337,6 +377,12 @@ impl Compiler<'_> {
                 value: f.get("value")?.number(1)?,
                 include_subjects: k != "num_of_owned_provinces_with",
                 body: Box::new(self.conditions(f, &["value"], false)),
+            },
+            "has_disaster_progress" => T::HasDisasterProgress {
+                id: f.text("which")?.into(),
+                value_milli: f
+                    .get("value")
+                    .map_or(Some(100_000), |x| x.number::<i32>(1000))?,
             },
             _ if v.is_none() && self.macros.geography.contains_key(k) => T::GeoScope {
                 kind: self.macros.geography[k],

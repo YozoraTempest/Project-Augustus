@@ -57,6 +57,9 @@ pub struct Country {
     /// 开局军事配置。旧档没有该字段时先空着，读入后改用当时的统一配置。
     #[serde(default)]
     pub military: Option<CountryMilitary>,
+    /// Absolutism in thousandths of a point. Absent in older saves.
+    #[serde(default)]
+    pub absolutism_milli: u32,
 }
 
 impl Country {
@@ -100,6 +103,7 @@ impl Country {
             war_exhaustion_milli: 0,
             manpower: None,
             military: None,
+            absolutism_milli: 0,
         }
     }
 

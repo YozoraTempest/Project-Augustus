@@ -5,6 +5,8 @@ use augustus_core::EventKind;
 use std::io::Result;
 
 // Stable wire tags, independent of Rust discriminants and serde names.
+// Fielded variants go through `events`; the empty `AgeTransitionStarted`
+// variant is matched explicitly so no macro has to carry an empty body.
 macro_rules! events {
     ($($id:literal => $kind:ident { $($key:ident),+ }),+) => {
         impl Record for EventKind {
@@ -14,6 +16,7 @@ macro_rules! events {
                         w.bytes.push($id);
                         $(w.field($key)?;)+
                     })+
+                    Self::AgeTransitionStarted => w.bytes.push(26),
                 }
                 Ok(())
             }
@@ -21,6 +24,7 @@ macro_rules! events {
             fn decode(r: &mut Reader) -> Result<Self> {
                 match r.byte()? {
                     $($id => Ok(Self::$kind { $($key: r.field()?),+ }),)+
+                    26 => Ok(Self::AgeTransitionStarted),
                     _ => Err(invalid()),
                 }
             }
@@ -54,5 +58,11 @@ events!(
     22 => LoanTaken { country, loan_id, auto },
     23 => LoanRepaid { country, loan_id },
     24 => BankruptcyDeclared { country, until, forced },
-    25 => StabilityChanged { country, from, to }
+    25 => StabilityChanged { country, from, to },
+    // Age and disaster events. Wire tags are stable across Rust versions.
+    27 => AgeChanged { from, to },
+    28 => AgeAbilityUnlocked { country, ability_id },
+    29 => GoldenAgeStarted { country, until },
+    30 => DisasterStarted { country, disaster_id },
+    31 => DisasterEnded { country, disaster_id }
 );

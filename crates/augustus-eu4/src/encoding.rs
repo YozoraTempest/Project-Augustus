@@ -25,7 +25,7 @@ impl Encoding for Utf8OrWindows1252 {
     }
 }
 
-pub(crate) trait Eu4Tape<'a> {
+pub trait Eu4Tape<'a> {
     fn eu4_reader(&self) -> ObjectReader<'a, '_, Utf8OrWindows1252>;
 }
 

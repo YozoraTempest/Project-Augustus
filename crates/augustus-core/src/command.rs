@@ -344,6 +344,13 @@ pub enum Command {
         target: String,
         provinces: Vec<u32>,
     },
+    UnlockAgeAbility {
+        country: String,
+        ability_id: String,
+    },
+    StartGoldenAge {
+        country: String,
+    },
 }
 
 impl Command {
@@ -402,7 +409,9 @@ impl Command {
             | Self::RepayLoan { country, .. }
             | Self::DeclareBankruptcy { country }
             | Self::JoinCoalition { country, .. }
-            | Self::LeaveCoalition { country, .. } => country,
+            | Self::LeaveCoalition { country, .. }
+            | Self::UnlockAgeAbility { country, .. }
+            | Self::StartGoldenAge { country } => country,
             Self::OfferAlliance { actor, .. }
             | Self::BreakAlliance { actor, .. }
             | Self::RequestMilitaryAccess { actor, .. }
@@ -499,6 +508,8 @@ pub enum CommandError {
     Peace(#[from] PeaceError),
     #[error(transparent)]
     Economy(#[from] EconomyError),
+    #[error(transparent)]
+    Age(#[from] crate::AgeError),
 }
 
 impl From<crate::peace::TreatyError> for CommandError {
@@ -544,6 +555,7 @@ impl CommandError {
             Self::War(error) => error.error_code(),
             Self::Peace(error) => error.error_code(),
             Self::Economy(error) => error.error_code(),
+            Self::Age(error) => error.error_code(),
         }
     }
 }
@@ -1137,6 +1149,17 @@ impl World {
                 self.leave_coalition(country, target, date, sink)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::UnlockAgeAbility {
+                country,
+                ability_id,
+            } => {
+                self.unlock_age_ability(country, ability_id, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StartGoldenAge { country } => {
+                self.start_golden_age(country, date, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::NegotiatePeace {
                 war_id,
                 proposer,
@@ -1226,5 +1249,108 @@ impl World {
                 .map(|_| CommandOutcome::Applied)
                 .map_err(CommandError::from),
         }
+    }
+}
+
+impl World {
+    /// Minimal entry: validates the country and reports the stable age error
+    /// codes. Full splendor, objective and ability execution lands with the
+    /// monthly age settlement work package.
+    pub(crate) fn unlock_age_ability(
+        &mut self,
+        country: String,
+        ability_id: String,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), CommandError> {
+        if self.country(country.as_str()).is_none() {
+            return Err(CommandError::Age(crate::AgeError::UnknownCountry));
+        }
+        let known_in_current_age = {
+            let current = self.ages.current_age.as_str();
+            let rules = &*self.age_rules;
+            rules
+                .definitions
+                .iter()
+                .find(|age| age.id == current)
+                .is_some_and(|age| age.abilities.iter().any(|a| a.id == ability_id))
+        };
+        if !known_in_current_age {
+            let exists_anywhere = self
+                .age_rules
+                .definitions
+                .iter()
+                .flat_map(|age| age.abilities.iter())
+                .any(|a| a.id == ability_id);
+            return Err(if exists_anywhere {
+                CommandError::Age(crate::AgeError::WrongAge)
+            } else {
+                CommandError::Age(crate::AgeError::UnknownAbility)
+            });
+        }
+        let allowed = {
+            let def = self
+                .age_rules
+                .definitions
+                .iter()
+                .find(|age| age.id == self.ages.current_age)
+                .and_then(|age| age.abilities.iter().find(|a| a.id == ability_id))
+                .expect("ability checked above");
+            let evaluator = crate::script::eval::Evaluator::new(self, date, None);
+            evaluator.eval_bool(&crate::script::ScopeContext::country(&country), &def.allow)
+        };
+        if !allowed {
+            return Err(CommandError::Age(crate::AgeError::NotAllowed));
+        }
+        let state = self.ages.countries.entry(country.clone()).or_default();
+        if state.abilities.contains(&ability_id) {
+            return Err(CommandError::Age(crate::AgeError::AlreadyUnlocked));
+        }
+        if state.splendor < self.age_rules.ability_cost {
+            return Err(CommandError::Age(crate::AgeError::InsufficientSplendor));
+        }
+        state.splendor -= self.age_rules.ability_cost;
+        state.abilities.insert(ability_id.clone());
+        self.change_log.country(
+            crate::DirtyDomains::AGES | crate::DirtyDomains::MODIFIERS,
+            &country,
+        );
+        emit(sink, date, || EventKind::AgeAbilityUnlocked {
+            country: country.clone(),
+            ability_id: ability_id.clone(),
+        });
+        Ok(())
+    }
+
+    /// Minimal entry: validates the country and the once-per-age golden age
+    /// gate. The completed objective threshold is enforced by the settlement
+    /// work package that tracks objective completion.
+    pub(crate) fn start_golden_age(
+        &mut self,
+        country: String,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), CommandError> {
+        if self.country(country.as_str()).is_none() {
+            return Err(CommandError::Age(crate::AgeError::UnknownCountry));
+        }
+        let state = self.ages.countries.entry(country.clone()).or_default();
+        if state.has_had_golden_age {
+            return Err(CommandError::Age(crate::AgeError::GoldenAgeUsed));
+        }
+        let until = date
+            .checked_add_months(12 * u32::from(self.age_rules.golden_era_years))
+            .ok_or(CommandError::Age(crate::AgeError::NotAllowed))?;
+        state.has_had_golden_age = true;
+        state.golden_age_until = Some(until);
+        self.change_log.country(
+            crate::DirtyDomains::AGES | crate::DirtyDomains::MODIFIERS,
+            &country,
+        );
+        emit(sink, date, || EventKind::GoldenAgeStarted {
+            country: country.clone(),
+            until,
+        });
+        Ok(())
     }
 }
