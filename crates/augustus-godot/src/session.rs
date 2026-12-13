@@ -4395,6 +4395,10 @@ impl AugustusSession {
         )
     }
 
+    pub(crate) fn map_context(&self) -> Option<(&OpeningWorld, Option<&str>)> {
+        Some((self.world.as_ref()?, self.player_country.as_deref()))
+    }
+
     pub(crate) fn political_palette_texture(&self) -> Option<Gd<ImageTexture>> {
         self.political_palette
             .as_ref()

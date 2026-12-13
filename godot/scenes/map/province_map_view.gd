@@ -81,7 +81,10 @@ var _water_refraction: SubViewport
 var _models: Node3D
 var _sun: DirectionalLight3D
 var graphics_defines: Dictionary = {}
-var surface_terrain := false
+var surface_mode := MapMode.Surface.POLITICAL
+var surface_terrain: bool:
+	get: return surface_mode == MapMode.Surface.TERRAIN
+var _institution_hover := 0
 var _season_day := -1
 var _season_config := {}
 var _season_values := {}
@@ -113,6 +116,12 @@ func _ready() -> void:
 	GameSession.preview_changed.connect(_show_current_preview)
 	GameSession.world_committed.connect(func(change: Dictionary) -> void:
 		if change.get("reset", false): _visibility_reset = true
+		if surface_mode == MapMode.Surface.INSTITUTIONS:
+			if change.get("reset", false):
+				set_map_mode_institution()
+			elif change.domains & (AugustusMapRenderer.DIRTY_INSTITUTIONS | AugustusSession.DIRTY_MAP_CONTROL):
+				_renderer.refresh_institution_palette(change.provinces)
+				_institution_hover = -1
 		if change.date_changed: _update_season())
 	GameSession.scenario_finished.connect(_on_scenario_finished)
 	_names.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -442,7 +451,7 @@ func show_map(backend: AugustusSession, renderer: AugustusMapRenderer) -> void:
 	_names.bind_surface()
 	_sync_player_visibility(true)
 	_show_current_preview()
-	set_surface_terrain(surface_terrain)
+	_apply_surface()
 	army_markers.new_map()
 	refresh_armies()
 	clear_selection()
@@ -496,7 +505,45 @@ func _frame_map_start() -> void:
 
 
 func set_surface_terrain(enabled: bool) -> void:
-	surface_terrain = enabled
+	surface_mode = MapMode.Surface.TERRAIN if enabled else MapMode.Surface.POLITICAL
+	_apply_surface()
+
+
+func set_map_mode_institution(id := "") -> void:
+	_set_institution_palette(_renderer.set_map_mode_institution(id))
+
+
+func cycle_map_institution() -> void:
+	_set_institution_palette(_renderer.cycle_map_institution())
+
+
+func _set_institution_palette(palette: ImageTexture) -> void:
+	surface_mode = MapMode.Surface.INSTITUTIONS if palette != null else MapMode.Surface.POLITICAL
+	_flat_material().set_shader_parameter("institution_palette", palette)
+	_institution_hover = -1
+	_apply_surface()
+
+
+func _update_institution_hover() -> void:
+	var id := 0
+	if get_viewport().gui_get_hovered_control() == self:
+		var pixel := texture_pixel_at(get_local_mouse_position())
+		id = maxi(0, _backend.province_at(pixel))
+	if id == _institution_hover:
+		return
+	_institution_hover = id
+	var info := _renderer.institution_hover(id) if _is_selectable_land(id) else {}
+	var text := ""
+	if not info.is_empty():
+		var assets := GameSession.assets
+		text = "%s · %s  %.3f%%\n%s · %s  %s" % [_backend.get_map_province_name(id),
+			assets.localise_eu4(info.institution), info.progress / 1000.0, info.owner, assets.localise_eu4("EMBRACED"),
+			assets.localise_eu4("YES" if info.embraced else "NO")]
+	GameSession.ui_tooltip_manager.set_text_tooltip(self, text)
+
+
+func _apply_surface() -> void:
+	var enabled := surface_terrain
 	_names.camera_changed()
 	if GameSession.forest != null:
 		GameSession.forest.set_political(not enabled)
@@ -504,6 +551,11 @@ func set_surface_terrain(enabled: bool) -> void:
 		return
 	var show_terrain := enabled and _terrain_available and not _peace_map_active
 	var material := _flat_material()
+	var institutions := surface_mode == MapMode.Surface.INSTITUTIONS and not _peace_map_active
+	material.set_shader_parameter("institutions_active", institutions)
+	if not institutions and _institution_hover != 0:
+		GameSession.ui_tooltip_manager.set_text_tooltip(self, "")
+		_institution_hover = 0
 	material.set_shader_parameter("use_terrain", show_terrain)
 	material.set_shader_parameter("use_water", show_terrain and _water_available)
 
@@ -686,7 +738,7 @@ func set_peace_map_active(active: bool) -> void:
 	if fleet_markers != null:
 		fleet_markers.mouse_behavior_recursive = mouse_behavior
 	_flat_material().set_shader_parameter("peace_map_active", active)
-	set_surface_terrain(surface_terrain)
+	_apply_surface()
 	if active:
 		_peace_camera = Vector3(camera.position.x, camera.position.y, zoom_level)
 	else:
@@ -1365,6 +1417,8 @@ func _notification(what: int) -> void:
 
 
 func _process(delta: float) -> void:
+	if surface_mode == MapMode.Surface.INSTITUTIONS and not _peace_map_active:
+		_update_institution_hover()
 	if fleet_markers != null: fleet_markers.update_positions()
 	if _exploration_pending and _apply_exploration_update(_renderer.poll_exploration_surface()):
 		army_markers.refresh()

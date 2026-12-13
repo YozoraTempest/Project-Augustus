@@ -19,6 +19,9 @@ use crate::{
     session::AugustusSession,
 };
 
+#[path = "institution_map.rs"]
+mod institution_map;
+
 #[path = "political_map.rs"]
 pub(crate) mod political_map;
 
@@ -35,6 +38,7 @@ pub struct AugustusMapRenderer {
     country_border: Option<Gd<ImageTexture>>,
     province_border: Option<Gd<ImageTexture>>,
     exploration: Exploration,
+    institutions: institution_map::InstitutionMap,
 }
 
 #[godot_api]
@@ -43,6 +47,7 @@ impl AugustusMapRenderer {
     fn bind_session(&mut self, session: Gd<AugustusSession>) {
         let textures = session.bind().texture_snapshot();
         self.exploration.bind(session.bind().shared_geography());
+        self.institutions = Default::default();
         self.session = Some(session);
         self.map_texture = textures[0].clone();
         self.terrain_color = textures[1].clone();
@@ -76,6 +81,43 @@ impl AugustusMapRenderer {
         result.set("uploaded", !stats.changed.is_empty());
         result.set("elapsed_usec", elapsed);
         result
+    }
+
+    #[constant]
+    const DIRTY_INSTITUTIONS: i64 = augustus_core::DirtyDomains::INSTITUTIONS.bits() as i64;
+
+    #[func]
+    fn set_map_mode_institution(&mut self, id: GString) -> Option<Gd<ImageTexture>> {
+        let session = self.session.as_ref()?.bind();
+        let (world, player) = session.map_context()?;
+        self.institutions.requested = id.to_string();
+        self.institutions.refresh(world, player, None)
+    }
+
+    #[func]
+    fn cycle_map_institution(&mut self) -> Option<Gd<ImageTexture>> {
+        let session = self.session.as_ref()?.bind();
+        let (world, player) = session.map_context()?;
+        self.institutions.cycle(world.state());
+        self.institutions.refresh(world, player, None)
+    }
+
+    #[func]
+    fn refresh_institution_palette(&mut self, ids: PackedInt64Array) -> Option<Gd<ImageTexture>> {
+        let session = self.session.as_ref()?.bind();
+        let (world, player) = session.map_context()?;
+        self.institutions
+            .refresh(world, player, Some(ids.as_slice()))
+    }
+
+    #[func]
+    fn institution_hover(&self, id: u32) -> VarDictionary {
+        if let Some(session) = &self.session
+            && let Some((world, _)) = session.bind().map_context()
+        {
+            return self.institutions.hover(world, id);
+        }
+        VarDictionary::new()
     }
 
     #[func]

@@ -16,9 +16,14 @@ const MODES := [
 	["terrain", "MAPMODE_TERRAIN"], ["political", "MAPMODE_POLITICAL"],
 	["trade", "MAPMODE_TRADE"], ["areas", "MAPMODE_AREAS"], ["religion", "MAPMODE_RELIGION"],
 	["diplomatic", "MAPMODE_DIPLOMACY"], ["culture", "MAPMODE_CULTURE"],
-	["coalition", "MAPMODE_COALITION"], ["local_autonomy", "MAPMODE_LOCAL_AUTONOMY"],
+	["institutions", "MAPMODE_INSTITUTIONS"], ["local_autonomy", "MAPMODE_LOCAL_AUTONOMY"],
 	["great_projects", "MAPMODE_GREAT_PROJECTS"],
 ]
+const SURFACES := {
+	"terrain": MapMode.Surface.TERRAIN,
+	"political": MapMode.Surface.POLITICAL,
+	"institutions": MapMode.Surface.INSTITUTIONS,
+}
 const ART := ["minimap_bg", "minimap_pic", "minimap_size"]
 const INERT := {
 	"history_button": "M_HISTORY_BUTTON", "menubar_modifiers_button": "MODIFIERS_STRATEGIC_EFFECTS",
@@ -39,6 +44,7 @@ var _visibility_material: ShaderMaterial
 var _outline := Rect2()
 var _dragging := false
 var _active_mode := -1
+var _mode_shortcuts := {}
 var _art_dock: Control
 var _frame: TextureRect
 var _category_window: Control
@@ -128,15 +134,21 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	set_bottom_log_open(false)
 	_view.bind_button("zoom_in", _zoom.bind(ProvinceMapView.ZOOM_STEP))
 	_view.bind_button("zoom_out", _zoom.bind(1.0 / ProvinceMapView.ZOOM_STEP))
-	_view.bind_button("custom_mapmode_1", _change_surface.bind(true))
-	_view.bind_button("custom_mapmode_2", _change_surface.bind(false))
 	for slot: String in INERT:
 		_disable(slot, GameSession.assets.localisation_source(INERT[slot]))
 	_setup_categories()
-	for i in range(2, MODES.size()):
-		_disable("custom_mapmode_%d" % (i + 1))
-	if not _map.can_show_terrain():
-		_disable("custom_mapmode_1")
+	for i in MODES.size():
+		var slot := "custom_mapmode_%d" % (i + 1)
+		var mode: String = MODES[i][0]
+		if not _available(mode):
+			_disable(slot)
+			continue
+		var button := _view.get_control(slot) as Button
+		if button != null:
+			_view.bind_button(slot, _change_surface.bind(mode))
+			var key := OS.find_keycode_from_string(button.get_meta("eu4_shortcut", ""))
+			if key != KEY_NONE:
+				_mode_shortcuts[key] = mode
 	_sync_camera()
 
 
@@ -277,8 +289,8 @@ func _toggle_category(category: String) -> void:
 		if button != null:
 			var key := Categories.title_key(mode)
 			button.tooltip_text = GameSession.assets.localise_eu4(key)
-			if mode == "political" or (mode == "terrain" and _map.can_show_terrain()):
-				button.pressed.connect(_change_surface.bind(mode == "terrain"))
+			if _available(mode):
+				button.pressed.connect(_change_surface.bind(mode))
 				_category_buttons[mode] = button
 			else:
 				_mark_unavailable(button)
@@ -303,7 +315,7 @@ func _input(event: InputEvent) -> void:
 func _sync_category_selection() -> void:
 	for mode: String in _category_buttons:
 		var button: Button = _category_buttons[mode]
-		var frame := int(_map.surface_terrain == (mode == "terrain"))
+		var frame := int(_map.surface_mode == SURFACES[mode])
 		var sheet: Texture2D = button.get_meta("eu4_sprite_sheet", null)
 		var frames: int = button.get_meta("eu4_sprite_frames", 1)
 		if sheet == null or frames < 2:
@@ -313,8 +325,25 @@ func _sync_category_selection() -> void:
 			button.add_theme_stylebox_override(state, style)
 
 
-func _change_surface(terrain: bool) -> void:
-	_map.set_surface_terrain(terrain)
+func _available(mode: String) -> bool:
+	return mode in SURFACES and (mode != "terrain" or _map.can_show_terrain())
+
+
+func try_mode_shortcut(key: Key) -> bool:
+	if not is_visible_in_tree() or not _mode_shortcuts.has(key):
+		return false
+	_change_surface(_mode_shortcuts[key])
+	return true
+
+
+func _change_surface(mode: String) -> void:
+	if mode == "institutions":
+		if _map.surface_mode == MapMode.Surface.INSTITUTIONS:
+			_map.cycle_map_institution()
+		else:
+			_map.set_map_mode_institution()
+	else:
+		_map.set_surface_terrain(mode == "terrain")
 	_sync_camera()
 
 
@@ -332,11 +361,12 @@ func _sync_camera() -> void:
 	if next != _outline:
 		_outline = next
 		_surface.queue_redraw()
-	var mode := 1 if _map.surface_terrain else 2
-	if mode != _active_mode:
-		_view.set_sprite_frame("custom_mapmode_1", 2 if mode == 1 else 1)
-		_view.set_sprite_frame("custom_mapmode_2", 2 if mode == 2 else 1)
-		_active_mode = mode
+	if _map.surface_mode != _active_mode:
+		_active_mode = _map.surface_mode
+		for i in MODES.size():
+			var mode: String = MODES[i][0]
+			if mode in SURFACES:
+				_view.set_sprite_frame("custom_mapmode_%d" % (i + 1), 2 if SURFACES[mode] == _active_mode else 1)
 		_sync_category_selection()
 
 

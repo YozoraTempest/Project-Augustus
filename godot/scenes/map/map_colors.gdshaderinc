@@ -5,6 +5,8 @@
 
 // 编号纹理按原始字节读取；显示颜色使用颜色空间转换。
 uniform sampler2D owner_ids : filter_nearest, repeat_disable;
+uniform bool institutions_active = false;
+uniform sampler2D institution_palette : filter_nearest, repeat_disable;
 uniform bool historical_preview = false;
 uniform sampler2D historical_palette : filter_nearest, repeat_disable;
 uniform sampler2D political_colors : filter_nearest, repeat_disable;
@@ -89,6 +91,10 @@ uint peace_index(sampler2D palette, uint id) {
 }
 
 vec4 political_at(vec2 uv) {
+    if (institutions_active) {
+        uint id = province_at(uv);
+        return texelFetch(institution_palette, ivec2(int(id & 255u), int(id >> 8u)), 0);
+    }
     vec4 ink = historical_preview ? province_entry(uv,1u) : textureLod(political_colors,map_uv(uv),0.);
     if (!peace_map_active || ink.a < .82) return ink;
     uint term = peace_index(peace_term_palette, province_at(uv));
@@ -447,7 +453,7 @@ vec3 political_rgb(vec2 uv, vec2 pigment_uv, vec3 detailed, vec4 lighting, vec2 
         }
     }
     color = light_terrain(color, lighting);
-    if (occupation_mask_ready && historical_preview && country_sample.a == 1.0) {
+    if (!institutions_active && occupation_mask_ready && historical_preview && country_sample.a == 1.0) {
         vec4 occupation = province_entry(pigment_uv,2u);
         if (occupation.a > 0.0) {
             // EU4 在地形光照之后按 occupation.dds 的 alpha 叠色，地图北向与纹理 V 相反。

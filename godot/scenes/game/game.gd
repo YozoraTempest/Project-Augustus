@@ -409,10 +409,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			if _army.try_split_selected():
 				get_viewport().set_input_as_handled()
 		return
-	if event is InputEventKey and event.pressed and not event.echo and _siege.visible:
+	if event is InputEventKey and event.pressed and not event.echo:
 		var focus := get_viewport().gui_get_focus_owner()
 		if not (focus is LineEdit or focus is TextEdit or _menu_modal_active() or menu_layer.visible or disband_dialog.visible or peace_dialog.visible or _war_overview.visible):
-			if _siege.try_shortcut(event.get_keycode_with_modifiers()):
+			var key := event.get_keycode_with_modifiers()
+			if (_siege.visible and _siege.try_shortcut(key)) or _minimap.try_mode_shortcut(key):
 				get_viewport().set_input_as_handled()
 				return
 	if not event.is_action_pressed("ui_cancel") or event.is_echo():

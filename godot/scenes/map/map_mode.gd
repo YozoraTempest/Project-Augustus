@@ -7,3 +7,9 @@ enum Type {
 	COUNTRY,
 	PROVINCE,
 }
+
+enum Surface {
+	TERRAIN,
+	POLITICAL,
+	INSTITUTIONS,
+}
