@@ -191,6 +191,18 @@ impl AugustusSession {
         self.open_room(options)
     }
     #[func]
+    fn lobby_action(&self, key: GString, value: GString, bookmark: GString) -> bool {
+        self.send_lobby(&key.to_string(), value.to_string(), bookmark.to_string())
+    }
+    #[func]
+    fn lobby_text(&self, key: GString) -> GString {
+        self.world
+            .as_ref()
+            .and_then(|world| crate::tooltip::english(world, &key.to_string()))
+            .unwrap_or_default()
+            .into()
+    }
+    #[func]
     fn is_network_game(&self) -> bool {
         self.room.is_some()
     }
@@ -777,6 +789,10 @@ impl AugustusSession {
             }
             Err(_) => return project_message("session.scenario_load"),
         };
+        self.apply_scenario(data, true)
+    }
+
+    fn apply_scenario(&mut self, data: Scenario, cache_old: bool) -> GString {
         if self
             .political_palette
             .as_mut()
@@ -785,7 +801,9 @@ impl AugustusSession {
         {
             return project_message("session.map_display");
         }
-        if let Some(old) = self.world.replace(data.world) {
+        if let Some(old) = self.world.replace(data.world)
+            && cache_old
+        {
             self.recent_openings.push_back(old);
             if self.recent_openings.len() > 3 {
                 self.recent_openings.pop_front();
@@ -4317,7 +4335,10 @@ impl AugustusSession {
     }
 
     fn stop_runtime(&mut self) {
-        self.room.take();
+        if let Some(original) = self.room.take().and_then(|r| r.original) {
+            self.opening_state = None;
+            self.show_room_world(original);
+        }
         self.runtime.take();
         self.runtime_changes = None;
         self.map_refresh_usec = 0;

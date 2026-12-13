@@ -300,3 +300,7 @@ l_english:
  AUGUSTUS_ERROR_NET_DEBUG:0 "Reload a clean opening before joining multiplayer."
  AUGUSTUS_ERROR_NET_LOST:0 "Connection lost. Waiting for reconnection."
  AUGUSTUS_ERROR_NET_OOS:0 "The simulations are out of sync. Waiting for the host."
+ AUGUSTUS_ERROR_NET_NICKNAME:0 "Choose a unique player name of 1 to 24 characters."
+ AUGUSTUS_ERROR_NET_FULL:0 "The room is full."
+ AUGUSTUS_ERROR_NET_CONFLICT:0 "Your request was declined. Check the available seats and try again."
+ AUGUSTUS_ERROR_NET_ABORT:0 "The game could not start. Check the connected players and ready up again."

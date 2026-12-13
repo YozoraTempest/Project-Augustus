@@ -45,12 +45,8 @@ func _build_chrome() -> void:
 	_ui = UI_RUNTIME.new()
 	_ui.responsive = true
 	add_child(_ui)
-	if not _ui.open(str(_backend.get_game_directory()), "interface/frontend.gui", GameSession.assets):
-		_ui.queue_free()
-		_ui = null
+	if not _open_lobby():
 		return
-	_ui.show_window("lobby")
-	_view = _ui.view
 	save_error.title = _localise("MENU_BAR_LOAD_GAME")
 	save_error.ok_button_text = _localise("OK")
 	# 历史开局直接隐藏自建国家工具栏，避免原版收起动画把它画在剧本描述上。
@@ -60,8 +56,6 @@ func _build_chrome() -> void:
 	_single = UiView.new(_view.get_control("singleplayer"), null, _ui)
 	_empty = UiView.new(_view.get_control("no_player"), null, _ui)
 	_ui.action_requested.connect(_on_gui_action)
-	for hidden in ["ironman_icon", "ironman_label", "save_games", "random_new_world_loading_window", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
-		_view.set_visible(hidden, false)
 	# 教程列表和历史剧本共用左侧栏；历史/存档页签不显示教程分支。
 	_view.set_visible("lessons", false)
 	var year := _view.get_control("year") as LineEdit
@@ -81,6 +75,7 @@ func _build_chrome() -> void:
 		builder.enable_stock_text_scroll(description)
 	_fill_start_tabs()
 	_fill_bookmarks()
+	_attach_room()
 	_block_panels(_ui.focus)
 	_mount_save_browser()
 	_ui.z_index = 20
@@ -101,7 +96,7 @@ func _block_panels(node: Node) -> void:
 	if key == "player_shield":
 		(node as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
 		(node as Control).focus_mode = Control.FOCUS_NONE
-	elif node is Button and not key.is_empty() and key not in DATE_STEPS and key not in ["button", "bookmark", "play_button", "back_button", "mapmode_terrain", "mapmode_political", "option_button"]:
+	elif node is Button and (_online == null or not _online.allowed(node)) and not key.is_empty() and key not in DATE_STEPS and key not in ["button", "bookmark", "play_button", "back_button", "mapmode_terrain", "mapmode_political", "option_button"]:
 		node.disabled = true
 		node.focus_mode = Control.FOCUS_NONE
 	for child in node.get_children():
@@ -243,6 +238,8 @@ func _center_bookmark() -> void:
 
 func _on_gui_action(eu4_name: String, _properties: Dictionary) -> void:
 	if _loading or (_mode_dialog != null and _mode_dialog.visible):
+		return
+	if _online != null and _online.action(eu4_name):
 		return
 	if eu4_name in DATE_STEPS:
 		_step_date(DATE_STEPS[eu4_name])
@@ -407,6 +404,9 @@ func _show_saves(shown: bool) -> void:
 	_update_play_button()
 
 func _update_play_button() -> void:
+	if _online != null:
+		_online.refresh()
+		return
 	var pending := GameSession.scenario_pending()
 	_view.set_disabled("play_button", _save_path.is_empty() if _browsing_saves else pending or _chosen_country.is_empty())
 	_view.set_tooltip("play_button", _localise("MENU_BAR_LOAD") if _browsing_saves else (_localise("LOADING_HISTORY") if pending else ""))

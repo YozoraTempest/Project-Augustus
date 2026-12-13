@@ -1,15 +1,54 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::*;
-use runtime::network::{Config, Notices};
+use runtime::network::{Config, Input, Notices};
 use std::io::Read;
 
 pub(super) struct RoomHandle {
     pub host: bool,
+    pub original: Option<OpeningWorld>,
+    actions: std::sync::mpsc::Sender<Input>,
     pub lobby: Option<Runtime>,
     outstanding: BTreeSet<i64>,
 }
 
 impl AugustusSession {
+    pub(super) fn send_lobby(&self, key: &str, value: String, bookmark: String) -> bool {
+        let Some(handle) = &self.room else {
+            return false;
+        };
+        use augustus_net::lobby::Action;
+        let input = match key {
+            "select" => Input::Action(Action::SelectCountry(value)),
+            "observe" => Input::Action(Action::Observe),
+            "chat" => Input::Action(Action::Chat(value)),
+            "ready" => Input::Action(Action::Ready(value == "true")),
+            "kick" if handle.host => match value.parse() {
+                Ok(id) => Input::Action(Action::Kick(id)),
+                Err(_) => return false,
+            },
+            "history" | "save" if handle.host => Input::Scenario {
+                save: key == "save",
+                value,
+                bookmark,
+            },
+            "launch" if handle.host => Input::Launch,
+            "loaded" => Input::Preloaded,
+            _ => return false,
+        };
+        handle.lobby.is_some() && handle.actions.send(input).is_ok()
+    }
+    pub(super) fn show_room_world(&mut self, world: OpeningWorld) {
+        let ids = country_render_ids(&world);
+        let palette = PoliticalPalette::new(&world, &ids);
+        self.apply_scenario(
+            Scenario {
+                world,
+                ids,
+                palette,
+            },
+            false,
+        );
+    }
     pub(super) fn open_room(&mut self, options: VarDictionary) -> GString {
         if self.room.is_some()
             || self.simulation.is_some()
@@ -35,10 +74,14 @@ impl AugustusSession {
         let Ok(address) = arg(if host { "host" } else { "join" }).parse() else {
             return project_message("net.address");
         };
+        let interactive = options.get("interactive").is_some_and(|v| v.booleanize());
+        let (actions, inputs) = std::sync::mpsc::channel();
         let country = arg("country");
         let spectator = options.get("spectator").is_some_and(|v| v.booleanize());
         let save = arg("save");
-        if (host && spectator) || (!host && !save.is_empty()) || (!spectator && country.is_empty())
+        if (host && spectator)
+            || (!host && !save.is_empty())
+            || (!interactive && !spectator && country.is_empty())
         {
             return project_message("net.denied");
         }
@@ -52,6 +95,9 @@ impl AugustusSession {
         };
         let password = arg("password");
         let config = Config {
+            interactive,
+            inputs,
+            name: arg("name"),
             host,
             address,
             country,
@@ -66,6 +112,7 @@ impl AugustusSession {
             stack: self.content_view.as_ref().map(|view| view.stack.clone()),
         };
         let opening = world.clone();
+        let original = interactive.then(|| world.clone());
         self.set_debug_enabled(false);
         self.debug_replies.clear();
         self.reset_debug_timeline();
@@ -74,6 +121,8 @@ impl AugustusSession {
                 self.room = Some(RoomHandle {
                     host,
                     lobby: Some(runtime),
+                    actions,
+                    original,
                     outstanding: BTreeSet::new(),
                 });
                 GString::new()
@@ -98,12 +147,17 @@ impl AugustusSession {
             self.runtime = Some(lobby);
         }
         let Notices {
+            preview,
             room,
             events,
             chat,
             progress,
             selection,
         } = batch.notices;
+        if let Some(world) = preview {
+            self.show_room_world(world);
+            result.set("room_world", true);
+        }
         if let Some(value) = room {
             result.set("room", &json_dict(&value))
         }
