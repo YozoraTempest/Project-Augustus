@@ -896,7 +896,12 @@ impl<'a> Evaluator<'a> {
                 w.rebels
                     .army_factions
                     .values()
-                    .filter(|id| w.rebels.factions[id].owner_country == tag)
+                    .filter(|id| {
+                        w.rebels
+                            .factions
+                            .get(id)
+                            .is_some_and(|f| f.owner_country == tag)
+                    })
                     .count() as i64
             }
             NumOfRebelControlledProvinces => w

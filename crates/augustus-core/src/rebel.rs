@@ -77,7 +77,7 @@ impl Default for RebelRules {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct RebelFaction {
     pub owner_country: String,
     pub kind: String,

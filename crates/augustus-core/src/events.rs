@@ -8,14 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{GameDate, Money, UnitKind};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SimulationEvent {
     pub seq: u64,
     pub date: GameDate,
     pub kind: EventKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventKind {
     DecisionEnacted {
@@ -84,9 +84,9 @@ pub enum EventKind {
         ducats: Money,
         offered: bool,
         conclusion: crate::WarConclusion,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         returned_cores: Vec<(u32, String)>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         annulled_alliances: Vec<String>,
     },
     CoalitionJoined {
@@ -105,9 +105,9 @@ pub enum EventKind {
         ceded: Vec<u32>,
         ducats: Money,
         offered: bool,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         returned_cores: Vec<(u32, String)>,
-        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         annulled_alliances: Vec<String>,
     },
     BattleStarted {

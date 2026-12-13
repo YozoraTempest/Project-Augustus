@@ -366,18 +366,18 @@ pub(crate) fn alliance_key(left: &str, right: &str) -> Pair {
 }
 
 // JSON object keys cannot represent country pairs. Serialize ordered map entries as a list.
-mod pair_entries {
+pub(crate) mod pair_entries {
     use super::*;
     use serde::{Deserializer, Serializer};
 
-    pub(super) fn serialize<S: Serializer, T: Serialize>(
+    pub(crate) fn serialize<S: Serializer, T: Serialize>(
         entries: &BTreeMap<Pair, T>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         serializer.collect_seq(entries)
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
         deserializer: D,
     ) -> Result<BTreeMap<Pair, T>, D::Error> {
         Ok(Vec::<(Pair, T)>::deserialize(deserializer)?

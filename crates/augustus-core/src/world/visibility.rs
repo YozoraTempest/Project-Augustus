@@ -129,7 +129,10 @@ impl FogOfWar {
     }
 }
 
-fn sight_providers<'a>(diplomacy: &'a DiplomacyState, country: &'a str) -> BTreeSet<&'a str> {
+pub(super) fn sight_providers<'a>(
+    diplomacy: &'a DiplomacyState,
+    country: &'a str,
+) -> BTreeSet<&'a str> {
     let mut providers = BTreeSet::from([country]);
     providers.extend(diplomacy.allies_of(country));
     for (subject, tie) in &diplomacy.subjects {
@@ -425,9 +428,25 @@ impl World {
 
     /// Indexes province and unit sight sources by provider for one immutable script pass.
     pub(crate) fn sight_sources_by_country(&self) -> BTreeMap<String, Vec<u32>> {
+        let mut sources = self.territory_by_country();
+        Self::append_unit_sources(&self.military, &self.naval, &mut sources);
+        sources
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect()
+    }
+
+    fn territory_by_country(&self) -> BTreeMap<&str, Vec<u32>> {
+        Self::territory_index(&self.active_provinces, &self.provinces)
+    }
+
+    fn territory_index<'a>(
+        active: &BTreeSet<u32>,
+        provinces: &'a super::SnapshotTable<u32, crate::Province>,
+    ) -> BTreeMap<&'a str, Vec<u32>> {
         let mut sources = BTreeMap::<&str, Vec<u32>>::new();
-        for &id in self.active_provinces.iter() {
-            let province = &self.provinces[&id];
+        for &id in active {
+            let province = &provinces[&id];
             if let Some(owner) = province.owner.as_deref() {
                 sources.entry(owner).or_default().push(id);
             }
@@ -437,22 +456,26 @@ impl World {
                 sources.entry(controller).or_default().push(id);
             }
         }
-        for army in self.military.armies.values() {
+        sources
+    }
+
+    fn append_unit_sources<'a>(
+        military: &'a crate::MilitaryState,
+        naval: &'a crate::naval::NavalState,
+        sources: &mut BTreeMap<&'a str, Vec<u32>>,
+    ) {
+        for army in military.armies.values() {
             sources
                 .entry(&army.country)
                 .or_default()
                 .push(army.province);
         }
-        for fleet in self.fleets().values() {
+        for fleet in naval.fleets.values() {
             sources
                 .entry(&fleet.country)
                 .or_default()
                 .push(fleet.province);
         }
-        sources
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v))
-            .collect()
     }
 
     /// Projects a country's own and shared sight using the current script pass's index.
@@ -505,10 +528,18 @@ impl World {
         };
         let shared = self.diplomacy.allied(left, right) || self.diplomacy.subject_pair(left, right);
         for (provider, recipient) in [(left, right), (right, left)] {
-            if shared == beneficiaries[provider].contains(recipient) {
+            // Only registered recipients have a self edge in a partial roster.
+            if !beneficiaries
+                .get(recipient)
+                .is_some_and(|tags| tags.contains(recipient))
+                || shared
+                    == beneficiaries
+                        .get(provider)
+                        .is_some_and(|tags| tags.contains(recipient))
+            {
                 continue;
             }
-            let recipients = beneficiaries.get_mut(provider).unwrap();
+            let recipients = beneficiaries.entry(provider.to_owned()).or_default();
             if !shared {
                 recipients.remove(recipient);
                 continue;
@@ -690,5 +721,248 @@ impl World {
         }
         self.visibility.memory = memory.into();
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SeatViewKind {
+    Country(String),
+    Observer,
+}
+
+/// One projection per distinct point of view. Peers sharing a view can reuse its bitmap.
+#[derive(Debug, Default)]
+pub struct SeatVisibility {
+    pub states: Arc<[u8]>,
+    pub revision: u64,
+    pub sight_providers: BTreeSet<String>,
+    territory: BTreeSet<u32>,
+    units: BTreeSet<u32>,
+    remembered: usize,
+}
+
+#[derive(Debug)]
+pub struct SightDelta {
+    pub revision: u64,
+    pub changes: Vec<(u32, u8)>,
+    pub discovered: Vec<u32>,
+}
+
+/// Owned by the authority. Only exploration history lives in the simulation.
+#[derive(Debug, Default)]
+pub struct MultiSeatFog {
+    seats: BTreeMap<SeatViewKind, SeatVisibility>,
+}
+
+impl MultiSeatFog {
+    pub fn seats(&self) -> &BTreeMap<SeatViewKind, SeatVisibility> {
+        &self.seats
+    }
+
+    /// Register once per distinct view, before advancing the simulation.
+    pub fn add_seat(&mut self, world: &mut World, view: SeatViewKind) -> bool {
+        if self.seats.contains_key(&view) {
+            return false;
+        }
+        let mut seat = SeatVisibility::default();
+        let mut states =
+            vec![0; world.provinces.keys().next_back().copied().unwrap_or(0) as usize + 1];
+        match &view {
+            SeatViewKind::Observer => {
+                for &id in world.provinces.keys() {
+                    states[id as usize] = 2;
+                }
+            }
+            SeatViewKind::Country(tag) => {
+                let Some(country) = world.countries.get(tag) else {
+                    return false;
+                };
+                let group = country
+                    .military
+                    .as_ref()
+                    .map(|m| m.technology_group.as_str());
+                let fog = &mut world.visibility;
+                fog.memory
+                    .entry(tag.clone())
+                    .or_default()
+                    .extend(fog.map.discoveries_for(tag, group));
+                seat.sight_providers = sight_providers(&world.diplomacy, tag)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                seat.refresh_sources(world);
+                seat.project(&mut world.visibility, tag, &mut states);
+            }
+        }
+        seat.states = states.into();
+        seat.revision = 1;
+        self.seats.insert(view, seat);
+        self.update_roster(world);
+        true
+    }
+
+    pub fn remove_seat(&mut self, world: &mut World, view: &SeatViewKind) -> bool {
+        if self.seats.remove(view).is_none() {
+            return false;
+        }
+        self.update_roster(world);
+        true
+    }
+
+    fn update_roster(&self, world: &mut World) {
+        let mut index = BTreeMap::<String, BTreeSet<String>>::new();
+        for view in self.seats.keys() {
+            if let SeatViewKind::Country(tag) = view {
+                for provider in sight_providers(&world.diplomacy, tag) {
+                    index
+                        .entry(provider.to_owned())
+                        .or_default()
+                        .insert(tag.clone());
+                }
+            }
+        }
+        world.visibility.beneficiaries = (!index.is_empty()).then(|| index.into());
+    }
+
+    /// Pass all control changes since the previous call. An absent key means no
+    /// projection. A present key can have no changes if sight sources overlap.
+    pub fn sync(
+        &mut self,
+        world: &mut World,
+        log: &crate::WorldChangeLog,
+    ) -> BTreeMap<SeatViewKind, SightDelta> {
+        let mut result = BTreeMap::new();
+        if self
+            .seats
+            .keys()
+            .all(|view| matches!(view, SeatViewKind::Observer))
+        {
+            return result;
+        }
+        let mut land = None;
+        let mut units = BTreeMap::new();
+        World::append_unit_sources(&world.military, &world.naval, &mut units);
+        let mut roster_changed = false;
+        for (view, seat) in &mut self.seats {
+            let SeatViewKind::Country(tag) = view else {
+                continue;
+            };
+            let providers = sight_providers(&world.diplomacy, tag);
+            let relation_dirty = !providers
+                .iter()
+                .copied()
+                .eq(seat.sight_providers.iter().map(String::as_str));
+            let mut territory_dirty = relation_dirty;
+            if relation_dirty {
+                roster_changed = true;
+                seat.sight_providers = providers.into_iter().map(str::to_owned).collect();
+                let index = land.get_or_insert_with(|| {
+                    World::territory_index(&world.active_provinces, &world.provinces)
+                });
+                seat.territory = seat.source_provinces(index);
+            } else {
+                for id in &log.map_control_provinces {
+                    let Some(p) = world.provinces.get(id) else {
+                        continue;
+                    };
+                    let lit = [&p.owner, &p.controller]
+                        .into_iter()
+                        .flatten()
+                        .any(|t| seat.sight_providers.contains(t));
+                    territory_dirty |= if lit {
+                        seat.territory.insert(*id)
+                    } else {
+                        seat.territory.remove(id)
+                    };
+                }
+            }
+            let current = seat.source_provinces(&units);
+            let units_dirty = current != seat.units;
+            let discovery_dirty = world.visibility.memory[tag].len() != seat.remembered;
+            if !(units_dirty || territory_dirty || discovery_dirty) {
+                continue;
+            }
+            seat.units = current;
+            let mut next = vec![0; seat.states.len()];
+            seat.project(&mut world.visibility, tag, &mut next);
+            let mut changes = Vec::new();
+            let mut discovered = Vec::new();
+            for (i, (&old, &new)) in seat.states.iter().zip(&next).enumerate() {
+                if old != new {
+                    changes.push((i as u32, new));
+                    if old == 0 {
+                        discovered.push(i as u32);
+                    }
+                }
+            }
+            if !changes.is_empty() {
+                seat.revision += 1;
+                seat.states = next.into();
+            }
+            result.insert(
+                view.clone(),
+                SightDelta {
+                    revision: seat.revision,
+                    changes,
+                    discovered,
+                },
+            );
+        }
+        if roster_changed {
+            self.update_roster(world);
+        }
+        result
+    }
+}
+
+impl SeatVisibility {
+    fn refresh_sources(&mut self, world: &World) {
+        let land = world.territory_by_country();
+        self.territory = self.source_provinces(&land);
+        let mut units = BTreeMap::new();
+        World::append_unit_sources(&world.military, &world.naval, &mut units);
+        self.units = self.source_provinces(&units);
+    }
+
+    fn source_provinces(&self, index: &BTreeMap<&str, Vec<u32>>) -> BTreeSet<u32> {
+        self.sight_providers
+            .iter()
+            .filter_map(|tag| index.get(tag.as_str()))
+            .flatten()
+            .copied()
+            .collect()
+    }
+
+    fn project(&mut self, fog: &mut FogOfWar, tag: &str, next: &mut [u8]) {
+        let new = project_fog(
+            &fog.map,
+            next,
+            fog.memory.get(tag),
+            std::iter::empty(),
+            self.territory.iter().chain(&self.units).copied(),
+        );
+        if !new.is_empty() {
+            fog.memory.get_mut(tag).unwrap().extend(new);
+        }
+        self.remembered = fog.memory[tag].len();
+    }
+}
+
+impl World {
+    pub(super) fn replace_shadow_sight(&mut self, states: Vec<u8>, previous: u64) {
+        let revision = previous + 1;
+        self.visibility = self.visibility.opening_data();
+        self.visibility.revision = revision;
+        self.visibility.states = states.into();
+    }
+
+    pub(super) fn patch_shadow_sight(&mut self, changes: &[(u32, u8)]) {
+        if !changes.is_empty() {
+            let states = Arc::make_mut(&mut self.visibility.states);
+            for &(id, v) in changes {
+                states[id as usize] = v;
+            }
+            self.visibility.revision += 1;
+        }
     }
 }

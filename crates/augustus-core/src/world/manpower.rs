@@ -10,7 +10,7 @@ use super::World;
 
 impl World {
     pub fn country_manpower(&self, tag: &str) -> Option<ManpowerSummary> {
-        let pool = self.country(tag)?.manpower.as_ref().expect("core_text");
+        let pool = self.country(tag)?.manpower.as_ref()?;
         let capacity = self.manpower_capacity(tag);
         Some(ManpowerSummary {
             available: pool.available,

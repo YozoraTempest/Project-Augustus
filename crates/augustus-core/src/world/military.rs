@@ -195,7 +195,7 @@ impl World {
             return Err(RecruitmentError::InsufficientFunds { cost, available });
         }
         let manpower = self.military_rules.manpower_cost(kind);
-        let available = country.manpower.as_ref().expect("core_text").available;
+        let available = country.manpower.as_ref().map_or(0, |pool| pool.available);
         if available < manpower {
             return Err(RecruitmentError::InsufficientManpower {
                 cost: manpower,

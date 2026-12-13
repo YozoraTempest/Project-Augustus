@@ -156,8 +156,8 @@ impl World {
     /// 下一次补员看到的国库：税额按控制者计入，再扣除维护，允许余额为负。
     /// 本月恢复的人力可以当月补进部队。超过上限的储备不再增长。
     fn manpower_before_reinforcement(&self, tag: &str) -> u64 {
-        let summary = self.country_manpower(tag).expect("core_text");
-        summary.available + summary.monthly_recovery
+        self.country_manpower(tag)
+            .map_or(0, |summary| summary.available + summary.monthly_recovery)
     }
 
     fn reinforcement_plan(
