@@ -99,9 +99,9 @@ fn compile_age(c: &mut Compiler<'_>, f: &Field) -> AgeDef {
 pub(crate) fn load(
     stack: &ContentStack,
     defines: &crate::Defines,
+    macros: &super::compiler::Macros,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> Result<AgeRules, crate::Error> {
-    let macros = Default::default();
     let mut definitions = vec![];
     for path in stack.list_files("common/ages", "txt", false)? {
         let file = stack.read(&path)?;
@@ -112,7 +112,7 @@ pub(crate) fn load(
         let mut c = Compiler {
             path: file.virtual_path.clone(),
             diagnostics,
-            macros: &macros,
+            macros,
             calls: vec![],
             depth: 0,
             macro_budget: None,

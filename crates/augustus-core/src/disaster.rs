@@ -9,9 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{GameDate, ModifierKey, ModifierValue, script::TriggerExpr};
 
-/// Seed of the disaster random stream, matching the engine default.
-const DEFAULT_RNG_STATE: u64 = 0xA5A5_1444_8D9B_994B;
-
 /// One additive monthly progress rule of a disaster.
 #[derive(Debug, Clone, Serialize)]
 pub struct DisasterProgressRule {
@@ -54,7 +51,7 @@ pub struct ActiveDisaster {
 }
 
 /// Disaster progress and active disasters per country, plus the disaster RNG.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DisasterState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub progress: BTreeMap<String, BTreeMap<String, u32>>,
@@ -63,21 +60,10 @@ pub struct DisasterState {
     pub rng: RandomStream,
 }
 
-impl Default for DisasterState {
-    fn default() -> Self {
-        Self {
-            progress: BTreeMap::new(),
-            active: BTreeMap::new(),
-            rng: RandomStream::seeded(0x4449_5341_5354_1444),
-        }
-    }
-}
 impl DisasterState {
-    /// True when the disaster state carries nothing to persist.
+    /// True when the disaster state carries nothing to persist: the maps are
+    /// empty and the random stream has not been drawn yet.
     pub fn is_empty(&self) -> bool {
-        self.progress.is_empty()
-            && self.active.is_empty()
-            && self.rng.state() == DEFAULT_RNG_STATE
-            && self.rng.count() == 0
+        self.progress.is_empty() && self.active.is_empty() && self.rng.count() == 0
     }
 }

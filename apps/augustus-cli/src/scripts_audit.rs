@@ -108,6 +108,8 @@ struct AgeSummary {
     objectives: usize,
     abilities: usize,
     disasters: usize,
+    monthly_events: usize,
+    monthly_random_events: usize,
     usher_in_months: u16,
     golden_era_years: u16,
     ability_cost: u32,
@@ -133,6 +135,10 @@ impl Report<'_> {
             self.age_summary.abilities,
             self.age_summary.disasters,
             self.age_summary.current_age
+        );
+        println!(
+            "monthly_events={} monthly_random_events={}",
+            self.age_summary.monthly_events, self.age_summary.monthly_random_events
         );
         println!(
             "defines usher_in_months={} golden_era_years={} ability_cost={} base_max_absolutism={} base_monthly_splendor={} objective_monthly_splendor={} golden_era_modifiers={} absolutism_modifiers={} enabled_religions={}",
@@ -335,6 +341,18 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
             .map(|a| a.abilities.len())
             .sum(),
         disasters: world.disaster_rules().definitions.len(),
+        monthly_events: world
+            .disaster_rules()
+            .definitions
+            .iter()
+            .map(|d| d.monthly_events.len())
+            .sum(),
+        monthly_random_events: world
+            .disaster_rules()
+            .definitions
+            .iter()
+            .map(|d| d.monthly_random_events.len())
+            .sum(),
         usher_in_months: age_rules.usher_in_months,
         golden_era_years: age_rules.golden_era_years,
         ability_cost: age_rules.ability_cost,

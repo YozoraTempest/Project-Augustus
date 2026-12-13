@@ -1322,9 +1322,9 @@ impl World {
         Ok(())
     }
 
-    /// Minimal entry: validates the country and the once-per-age golden age
-    /// gate. The completed objective threshold is enforced by the settlement
-    /// work package that tracks objective completion.
+    /// Minimal entry: validates the country, the once-per-age golden age gate
+    /// and the three completed objectives the vanilla rules require. Objective
+    /// tracking itself lands with the settlement work package.
     pub(crate) fn start_golden_age(
         &mut self,
         country: String,
@@ -1337,6 +1337,9 @@ impl World {
         let state = self.ages.countries.entry(country.clone()).or_default();
         if state.has_had_golden_age {
             return Err(CommandError::Age(crate::AgeError::GoldenAgeUsed));
+        }
+        if state.completed_objectives.len() < 3 {
+            return Err(CommandError::Age(crate::AgeError::InsufficientObjectives));
         }
         let until = date
             .checked_add_months(12 * u32::from(self.age_rules.golden_era_years))

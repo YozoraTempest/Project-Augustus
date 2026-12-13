@@ -623,9 +623,6 @@ impl OpeningWorld {
             }
         }
         let advisors = advisors?;
-        let mut early_diagnostics = vec![];
-        let age_rules = crate::script::ages::load(stack, defines, &mut early_diagnostics)?;
-        let disaster_rules = crate::script::disasters::load(stack, &mut early_diagnostics)?;
         let enabled_religions = ages::enabled_faiths(&religions.rules.faiths, opening_date);
         let technology_military = assign_opening_military(
             &opening_military,
@@ -716,10 +713,16 @@ impl OpeningWorld {
         }
         // 交战状态决定各国开局陆军比例。
         state.spawn_starting_armies();
-        let mut script_diagnostics = early_diagnostics;
+        let mut script_diagnostics = vec![];
         let (mut macros, definitions) =
             crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
         macros.geography = state.script_region_names();
+        // Ages and disasters compile with the full macro and geography tables
+        // so scripted triggers inside them resolve instead of degrading.
+        let age_rules =
+            crate::script::ages::load(stack, defines, &macros, &mut script_diagnostics)?;
+        let disaster_rules =
+            crate::script::disasters::load(stack, &macros, &mut script_diagnostics)?;
         let (missions, mission_diagnostics) = if scripts {
             crate::script::missions::compile(stack, &macros, &mut script_diagnostics)
         } else {

@@ -29,13 +29,6 @@ fn progress_rules(c: &mut Compiler<'_>, f: Option<&Field>) -> Vec<DisasterProgre
 }
 
 fn compile(c: &mut Compiler<'_>, f: &Field) -> DisasterDef {
-    let events = |key: &str| -> Vec<String> {
-        f.get(key)
-            .into_iter()
-            .flat_map(|b| &b.fields)
-            .filter_map(|e| e.value.clone())
-            .collect()
-    };
     let mut monthly_random = vec![];
     if let Some(block) = f.get("on_monthly").and_then(|b| b.get("random_events")) {
         for entry in &block.fields {
@@ -79,7 +72,18 @@ fn compile(c: &mut Compiler<'_>, f: &Field) -> DisasterDef {
         on_progress_effect: f
             .get("on_progress_effect")
             .map_or_else(Vec::new, |e| c.effects(e, &[])),
-        monthly_events: events("on_monthly"),
+        monthly_events: f
+            .get("on_monthly")
+            .and_then(|b| b.get("events"))
+            .map_or_else(Vec::new, |b| {
+                // jomini exposes `events = { id1 id2 }` as a bare array; the
+                // ids land in items, with fields only for keyed entries.
+                b.items
+                    .iter()
+                    .cloned()
+                    .chain(b.fields.iter().filter_map(|e| e.value.clone()))
+                    .collect()
+            }),
         monthly_random_events: monthly_random,
         ended_by_rebel_break: f.yes("ended_by_country_breaking_to_rebels"),
         stability_hit_on_war: f.yes("stability_hit_on_war"),
@@ -89,9 +93,9 @@ fn compile(c: &mut Compiler<'_>, f: &Field) -> DisasterDef {
 /// Reads `common/disasters` in file and declaration order.
 pub(crate) fn load(
     stack: &ContentStack,
+    macros: &super::compiler::Macros,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> Result<DisasterRules, crate::Error> {
-    let macros = Default::default();
     let mut definitions = vec![];
     for path in stack.list_files("common/disasters", "txt", false)? {
         let file = stack.read(&path)?;
@@ -112,7 +116,7 @@ pub(crate) fn load(
         let mut c = Compiler {
             path: file.virtual_path.clone(),
             diagnostics,
-            macros: &macros,
+            macros,
             calls: vec![],
             depth: 0,
             macro_budget: None,

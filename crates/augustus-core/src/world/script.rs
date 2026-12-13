@@ -574,10 +574,14 @@ impl World {
                 if let Some(tag) = c.current.country().map(str::to_owned)
                     && let Some(country) = self.country_mut(&tag)
                 {
-                    country.absolutism_milli = country
-                        .absolutism_milli
-                        .saturating_add_signed(*value)
-                        .min(100_000);
+                    // Content states whole absolutism points; the field is milli.
+                    let milli = i64::from(*value).saturating_mul(1000);
+                    country.absolutism_milli = u32::try_from(
+                        i64::from(country.absolutism_milli)
+                            .saturating_add(milli)
+                            .clamp(0, 100_000),
+                    )
+                    .unwrap_or(0);
                     self.change_log.country(D::AGES | D::MODIFIERS, &tag);
                 }
             }
@@ -612,10 +616,10 @@ impl World {
                 }
             }
             EffectStmt::EnableReligion(id) => {
+                // The faith table is shared static content and never mutated.
                 self.enabled_religions.insert(id.clone());
-                if let Some(faith) = self.religion_rules.faiths.get_mut(id) {
-                    faith.enable_date = Some(date);
-                }
+                self.change_log.mark(D::AGES);
+                let _ = date;
             }
             _ => {}
         }

@@ -41,7 +41,11 @@ impl Compiler<'_> {
                         .unwrap_or_else(|| vec![E::Unsupported]);
                 }
                 match x.key.as_str() {
-                    "hidden_effect" | "custom_tooltip" | "effect" => c.effects(x, &["tooltip"]),
+                    // Age abilities wrap their body in on_age_ability_taken;
+                    // the marker carries no executable content.
+                    "hidden_effect" | "custom_tooltip" | "effect" | "on_age_ability_taken" => {
+                        c.effects(x, &["tooltip"])
+                    }
                     _ => vec![c.effect(x).unwrap_or_else(|| {
                         c.invalid(x);
                         E::Unsupported

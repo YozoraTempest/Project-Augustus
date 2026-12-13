@@ -58,7 +58,7 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "development" => (Development, 1),
         // Tribal development discounting reads the same development metric.
         "development_discounting_tribal" => (Development, 1),
-        "absolutism" => (Absolutism, 1),
+        "absolutism" => (Absolutism, 1000),
         "max_absolutism" => (MaxAbsolutism, 1),
         "splendor" => (Splendor, 1),
         "num_of_continents" => (NumOfContinents, 1),
@@ -158,11 +158,6 @@ impl Compiler<'_> {
     }
     fn trigger(&mut self, f: &Field) -> Option<T> {
         let k = f.key.as_str();
-        // Age abilities wrap their body in on_age_ability_taken; unwrap it
-        // transparently so the inner conditions stay part of the ability.
-        if k == "on_age_ability_taken" {
-            return Some(self.conditions(f, &["age"], false));
-        }
         if let Some(def) = self.macros.triggers.get(k) {
             return Some(
                 self.expand(f, def, |c, b| c.conditions(b, &[], false))

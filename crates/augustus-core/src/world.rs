@@ -544,6 +544,33 @@ impl World {
         &self.enabled_religions
     }
 
+    /// Age and disaster content rules are loaded by the content adapter and
+    /// never persisted; these builders feed the opening assembly chain.
+    pub fn with_age_rules(mut self, rules: crate::AgeRules) -> Self {
+        self.age_rules = rules.into();
+        self
+    }
+
+    pub fn with_ages(mut self, ages: crate::AgeState) -> Self {
+        self.ages = ages;
+        self
+    }
+
+    pub fn with_disaster_rules(mut self, rules: crate::DisasterRules) -> Self {
+        self.disaster_rules = rules.into();
+        self
+    }
+
+    pub fn with_disasters(mut self, disasters: crate::DisasterState) -> Self {
+        self.disasters = disasters;
+        self
+    }
+
+    pub fn with_enabled_religions(mut self, religions: BTreeSet<String>) -> Self {
+        self.enabled_religions = religions;
+        self
+    }
+
     /// 按国家标签顺序借用实体，不建立额外的国家表。
     pub fn country_entries(&self) -> impl Iterator<Item = (&String, &Country)> {
         self.countries.iter()
