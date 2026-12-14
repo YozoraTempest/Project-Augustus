@@ -72,7 +72,7 @@ flowchart LR
 - **轻量化四层公共 CI 与本机实资产护栏**（详情见 [`CONTRIBUTING.md`](../CONTRIBUTING.md#4-提交-pr-前的本地门禁与四层测试基线)）：
   - 公共双平台 CI 顺序运行 `check_architecture.py`、工作区构建/格式/Clippy、`cargo test --workspace --locked`（26 项公开契约测试：`augustus-engine` 10 + 书签解析 3 + 音乐目录 2 + `mini_eu4` CLI 4 + `mini_eu4` 房间权限与隐私 3 + `save_migrations` 4）、`augustus-sample` 自检及 `scripts/godot_ci_check.py`（使用 `tests/fixtures/{mini_eu4,audio}` 执行 `import` / `load check` / `audio check` / `session check` / `ui mechanics check` 5 项校验）；
   - 受信任本机另可通过 `scripts/verify_real_eu4.py --mode quick|full` 运行只读 EU4 实资产护栏（不进公共 CI）。
-  - 保留**独立测试行为逐条审批**与“接口即测试面”原则，不做逐 EU4 面板像素回归、不引入 GUT/GdUnit4 重型插件、不在生产代码加测试专用跳过分支、不搭自托管真机 Runner 或每日定时 cron。
+  - 遵循[《测试规范》](测试规范.md)，建议随代码改动配套高杠杆对外契约测试，在 PR 中逐条写明用途与故障注入红灯结果。坚持“接口即测试面”，不做逐 EU4 面板像素回归、不引入 GUT/GdUnit4 重型插件、不在生产代码加测试专用跳过分支、不搭自托管真机 Runner 或每日定时 cron。
 
 ---
 

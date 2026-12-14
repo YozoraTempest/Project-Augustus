@@ -51,6 +51,7 @@ func _run() -> void:
 		if i == 0:
 			_check_fonts(ui.view)
 			_click(viewport, original.get_center(), 1)
+			_check_template_placement(ui, viewport)
 		elif i == 1:
 			_click(viewport, original.get_center(), 0)
 			_click(viewport, moved.get_center(), 1)
@@ -63,6 +64,33 @@ func _run() -> void:
 	if not failed:
 		print("AUGUSTUS_CI_UI_MECHANICS_CHECK_OK")
 	quit(1 if failed else 0)
+
+
+func _check_template_placement(ui: Control, viewport: SubViewport) -> void:
+	var dialog: Control = ui.find_named("dialog")
+	var button: Control = ui.find_named("action")
+	var slot_a: Control = ui.find_named("slot_a")
+	var slot_b: Control = ui.find_named("slot_b")
+	_check(not ui.view.move_template(button, "slot_b") and button.get_parent() == dialog,
+			"move_template must reject static children")
+	_check(not ui.place_template(button, slot_b) and button.get_parent() == dialog,
+			"place_template must reject static children")
+	button.get_parent().remove_child(button)
+	_check(not ui.place_template(button, slot_b) and button.get_parent() == null,
+			"place_template must reject detached static children")
+	if button.get_parent() == null:
+		dialog.add_child(button)
+
+	var item: Control = ui.view.mount_template("ci_template_item", "slot_a")
+	_check(is_instance_valid(item) and item.get_parent() == slot_a, "Template must mount in slot_a")
+	_check(ui.view.move_template(item, "slot_b") and item.get_parent() == slot_b,
+			"Template must move to slot_b")
+
+	var dock_slot := Control.new()
+	viewport.add_child(dock_slot)
+	_check(ui.place_template(dialog, dock_slot, ui) and ui.is_ancestor_of(dialog),
+			"Root window must dock in place")
+	dock_slot.free()
 
 
 func _expected(x: int, width: int) -> Rect2:
