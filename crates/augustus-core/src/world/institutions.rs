@@ -399,7 +399,10 @@ impl World {
             .unwrap()
             .permille_total;
         let cost = i128::from(self.institution_rules.development_cost)
-            * i128::from(1000 + rate + penalty)
+            * i128::from(
+                (1000 + rate + penalty + self.country_rate(tag, ModifierKey::AllPowerCost))
+                    .max(100),
+            )
             / 1000;
         Ok(cost.clamp(1, u32::MAX.into()) as u32)
     }

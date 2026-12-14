@@ -645,8 +645,16 @@ impl World {
                     paid: quote.cost,
                 })
             }
-            Command::UnlockAgeAbility { .. } | Command::StartGoldenAge { .. } => {
-                Err(crate::AgeError::NotAllowed.into())
+            Command::UnlockAgeAbility {
+                country,
+                ability_id,
+            } => {
+                self.unlock_age_ability(&country, &ability_id, date, humans, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StartGoldenAge { country } => {
+                self.start_golden_age(&country, date, sink)?;
+                Ok(CommandOutcome::Applied)
             }
             Command::EmbraceInstitution {
                 country,

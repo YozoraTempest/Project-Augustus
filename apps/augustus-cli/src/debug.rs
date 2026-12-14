@@ -20,7 +20,17 @@ use serde_json::{Map, Value, json};
 
 pub(crate) fn report_scripts(opening: &OpeningWorld) {
     use augustus_eu4::ScriptDiagnostic::*;
-    let catalog = opening.state().script_catalog();
+    let world = opening.state();
+    let ages = &world.age_rules().definitions;
+    eprintln!(
+        "ages: {} ({} objectives, {} abilities), current: {}, disasters: {}",
+        ages.len(),
+        ages.iter().map(|a| a.objectives.len()).sum::<usize>(),
+        ages.iter().map(|a| a.abilities.len()).sum::<usize>(),
+        world.ages().current_age,
+        world.disaster_rules().definitions.len()
+    );
+    let catalog = world.script_catalog();
     let mut counts = BTreeMap::new();
     for diagnostic in opening.script_diagnostics() {
         let kind = match diagnostic {

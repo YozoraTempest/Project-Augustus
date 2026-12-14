@@ -310,11 +310,17 @@ impl World {
         }
         self.change_log.mark(D::REBELS | D::MODIFIERS);
     }
-    pub(crate) fn settle_rebels(&mut self, date: GameDate, monthly: bool) {
+    pub(crate) fn settle_rebels(
+        &mut self,
+        date: GameDate,
+        monthly: bool,
+        humans: Option<&[&str]>,
+        sink: Option<&mut crate::EventSink>,
+    ) {
         if monthly {
             self.refresh_factions(date);
         }
-        self.advance_demands(date);
+        self.advance_demands(date, humans, sink);
         self.direct_rebels(date);
     }
     fn development(&self, f: &RebelFaction) -> u64 {
@@ -405,7 +411,8 @@ impl World {
             .max(50)
             .min(self.rebel_rules.max_cost.into());
         Some(
-            ((base as i64 * (1000 + self.country_rate(tag, ModifierKey::HarshTreatmentCost))
+            ((base as i64
+                * (1000 + self.power_cost_rate(tag, ModifierKey::HarshTreatmentCost)).max(100)
                 / 1000)
                 .max(self.rebel_rules.min_cost.into())) as u32,
         )
@@ -433,6 +440,7 @@ impl World {
             .spend(MonarchPowerKind::Mil, cost)?;
         f.progress = f.progress.saturating_sub(self.rebel_rules.harsh_reduction);
         f.treated_on = Some(date);
+        self.absolutism_action(tag, crate::AbsolutismAction::HarshTreatment);
         self.change_log.country(D::REBELS | D::MONARCH_PWR, tag);
         Ok(())
     }

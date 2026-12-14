@@ -787,6 +787,72 @@ impl World {
         .day(monthly)
     }
 
+    pub(crate) fn country_effects(
+        &mut self,
+        tag: &str,
+        effects: &[EffectStmt],
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+        prepare: impl FnOnce(&mut World),
+    ) -> Result {
+        if effects.is_empty() {
+            prepare(self);
+            return Ok(());
+        }
+        Runner {
+            world: self,
+            date,
+            humans,
+            sink,
+            remaining: MAX_EFFECT_STEPS,
+            income: IncomeCache::default(),
+            cache: None,
+        }
+        .attempt(|r| {
+            prepare(r.world);
+            r.run(&mut ScopeContext::country(tag), effects, 0)
+        })
+    }
+
+    pub(crate) fn trigger_country_event(
+        &mut self,
+        tag: &str,
+        id: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+    ) {
+        let catalog = self.script_catalog.clone();
+        let Some(def) = catalog.events.get(id) else {
+            return;
+        };
+        if id.is_empty()
+            || self
+                .script_state
+                .pending_events
+                .iter()
+                .any(|p| p.target_country == tag && p.event_id == id)
+            || self
+                .script_state
+                .scheduled_events
+                .iter()
+                .any(|p| p.target_country == tag && p.event_id == id)
+        {
+            return;
+        }
+        let _ = Runner {
+            world: self,
+            date,
+            humans,
+            sink,
+            remaining: MAX_EFFECT_STEPS,
+            income: IncomeCache::default(),
+            cache: None,
+        }
+        .attempt(|r| r.fire(def, tag, None, None, Default::default(), false));
+    }
+
     pub(crate) fn rebel_effects(
         &mut self,
         date: GameDate,

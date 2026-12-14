@@ -114,6 +114,17 @@ impl World {
                 self.change_log.country(D::MONARCH_PWR, tag);
             }
         }
+        if self.is_absolutism_active() {
+            for tag in monthly
+                .keys()
+                .filter(|tag| tag.as_str() != crate::REBEL_TAG)
+            {
+                let gain = self.country_flat(tag, ModifierKey::YearlyAbsolutism)
+                    * Money::from(1000)
+                    / Money::from(12);
+                self.adjust_absolutism(tag, i32::try_from(gain.round()).unwrap_or_default());
+            }
+        }
         for tag in reduced_morale {
             self.clamp_country_army_morale(&tag);
         }
@@ -199,9 +210,12 @@ impl World {
         self.country(tag)?;
         let total = self.non_core_development.get(tag).copied().unwrap_or(0);
         Some(
-            u32::try_from(total.saturating_mul(u64::from(
-                self.politics_rules.overextension_per_dev_permille,
-            )))
+            u32::try_from(
+                u128::from(total)
+                    * u128::from(self.politics_rules.overextension_per_dev_permille)
+                    * self.admin_cost_factor(tag) as u128
+                    / 1000,
+            )
             .unwrap_or(u32::MAX),
         )
     }
@@ -223,10 +237,12 @@ impl World {
             + overextension
             + 2 * disunity * u64::from(self.religion_rules.disunity_stability_permille) / 1_000;
         let numerator = numerator
-            .saturating_add_signed(2 * self.country_rate(tag, ModifierKey::StabilityCostModifier))
-            .max(20);
+            .saturating_add_signed(
+                2 * self.power_cost_rate(tag, ModifierKey::StabilityCostModifier),
+            )
+            .max(200);
         let cost = u128::from(base) * u128::from(numerator) / 2_000;
-        Ok(u32::try_from(cost).unwrap_or(u32::MAX))
+        Ok(u32::try_from(cost.max(1)).unwrap_or(u32::MAX))
     }
 
     pub fn boost_stability(&mut self, tag: &str) -> Result<(), PoliticsError> {
@@ -234,6 +250,7 @@ impl World {
         let country = self.countries.get_mut(tag).expect("known country");
         country.monarch_power.spend(MonarchPowerKind::Adm, cost)?;
         country.stability += 1;
+        self.absolutism_action(tag, crate::AbsolutismAction::Stability);
         Ok(())
     }
 
@@ -262,13 +279,14 @@ impl World {
             .total()
             .expect("active owned province has development");
         let base = Money::from(dev) * Money::from(self.politics_rules.core_adm_per_dev);
-        let modifiers = self
+        let mut modifiers = self
             .province_modifier_breakdown(id, ModifierKey::CoreCreationCost)
             .expect("known province");
-        let cost = modifiers
-            .apply(base, Money::ZERO)
-            .floor()
-            .clamp(Money::ZERO, Money::from(u32::MAX));
+        modifiers.permille_total += self.country_rate(tag, ModifierKey::AllPowerCost);
+        let cost = (modifiers.apply(base, Money::new(1, 1))
+            * Money::new(self.admin_cost_factor(tag), 3))
+        .floor()
+        .clamp(Money::ONE, Money::from(u32::MAX));
         Ok(Coring {
             country: tag.to_owned(),
             task,
@@ -439,6 +457,13 @@ impl World {
         province.local_autonomy_milli = autonomy_after;
         province.autonomy_changed_until = Some(until);
         province.autonomy_action = Some(action);
+        self.absolutism_action(
+            tag,
+            match action {
+                AutonomyAction::Raise => crate::AbsolutismAction::IncreaseAutonomy,
+                AutonomyAction::Lower => crate::AbsolutismAction::DecreaseAutonomy,
+            },
+        );
         Ok(())
     }
 

@@ -130,6 +130,7 @@ impl World {
             return Err(CommandError::RebelAction);
         }
         self.enforce(id, date);
+        self.absolutism_action(tag, crate::AbsolutismAction::AcceptRebelDemands);
         Ok(())
     }
     fn held_by(&self, id: u32) -> Vec<u32> {
@@ -270,7 +271,12 @@ impl World {
         }
         self.dissolve(id, date);
     }
-    pub(super) fn advance_demands(&mut self, date: GameDate) {
+    pub(super) fn advance_demands(
+        &mut self,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        mut sink: Option<&mut crate::EventSink>,
+    ) {
         self.rebels.tolerance_penalty_until.retain(|tag, until| {
             if date < *until {
                 return true;
@@ -342,6 +348,7 @@ impl World {
             let c = self.countries.get_mut(&tag).unwrap();
             c.stability = 0;
             c.war_exhaustion_milli = 0;
+            self.end_disaster_on_break(&tag, date, humans, sink.as_deref_mut());
         }
     }
 }

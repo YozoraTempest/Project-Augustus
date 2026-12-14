@@ -397,8 +397,8 @@ impl World {
             if !transfers.insert(*id) {
                 return Err(TreatyError::InvalidCoreReturn);
             }
-            cost_milli += province.development.total().unwrap_or(0) as i64
-                * RETURN_CORE_COST_PER_DEVELOPMENT_MILLI;
+            cost_milli +=
+                self.core_return_cost_milli(core_holder, province.development.total().unwrap_or(0));
         }
         Ok(PricedExtensions {
             cost_milli,
@@ -578,7 +578,7 @@ impl World {
                     return_cores.push((
                         cost.province,
                         tag.clone(),
-                        cost.development as i64 * RETURN_CORE_COST_PER_DEVELOPMENT_MILLI,
+                        self.core_return_cost_milli(tag, cost.development),
                     ));
                 }
             }
@@ -595,6 +595,13 @@ impl World {
             annul_alliances,
             return_cores,
         })
+    }
+
+    fn core_return_cost_milli(&self, core_holder: &str, development: u64) -> i64 {
+        development as i64
+            * RETURN_CORE_COST_PER_DEVELOPMENT_MILLI
+            * self.admin_cost_factor(core_holder)
+            / 1000
     }
 
     fn core_return_recipient(&self, tag: &str, payer: &str, recipient: &str) -> bool {
@@ -996,6 +1003,7 @@ impl World {
             {
                 cost_milli = cost_milli * 75 / 100;
             }
+            cost_milli = cost_milli * self.admin_cost_factor(offerer) / 1000;
             demands.push(ProvinceCost {
                 province: id,
                 development,
