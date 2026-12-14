@@ -420,12 +420,17 @@ fn ensure_schema_version(found: u32) -> Result<(), SaveCodecError> {
 
 fn migrate_v7_to_v8(mut envelope: Value) -> Value {
     if let Some(game) = envelope["game"].as_object_mut() {
-        game.entry("disasters")
-            .or_insert_with(|| json!(crate::DisasterState::default()));
-        // Dated defaults are resolved after the rules and saved holdings are available.
-        game.entry("ages")
-            .or_insert_with(|| json!(crate::AgeState::default()));
-        game.entry("enabled_religions").or_insert_with(|| json!([]));
+        // Transitional saves may encode absent state as null. Resolve dated defaults
+        // only after the rules and saved holdings are available.
+        if game.get("disasters").is_none_or(Value::is_null) {
+            game.insert("disasters".into(), json!(crate::DisasterState::default()));
+        }
+        if game.get("ages").is_none_or(Value::is_null) {
+            game.insert("ages".into(), json!(crate::AgeState::default()));
+        }
+        if game.get("enabled_religions").is_none_or(Value::is_null) {
+            game.insert("enabled_religions".into(), json!([]));
+        }
         // Country already defaults missing absolutism to zero.
     }
     envelope["schema_version"] = json!(8);

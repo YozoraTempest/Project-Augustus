@@ -501,12 +501,12 @@ impl World {
             restored.initialize_religions(date);
             restored.enabled_religions.extend(script.enabled_religions);
             if restored.ages.current_age.is_empty()
-                && let Some(age) = restored
-                    .age_rules
-                    .definitions
-                    .get(restored.starting_age_index(date).unwrap_or(0))
+                && let Some(index) = restored.starting_age_index(date)
             {
-                restored.ages.current_age.clone_from(&age.id);
+                restored
+                    .ages
+                    .current_age
+                    .clone_from(&restored.age_rules.definitions[index].id);
             }
         } else {
             restored.enabled_religions = script.enabled_religions;

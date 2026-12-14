@@ -226,17 +226,30 @@ fn v7_uses_saved_date_and_holdings_to_restore_ages_and_faiths() {
         .unwrap()
         .remove("absolutism_milli");
     save["game"]["provinces"]["1"]["religion"] = json!("local");
-    let game = restore(&content, save);
-    assert_eq!(game.simulation.clock().date(), later);
-    assert_eq!(game.world.ages().current_age, "noon");
-    assert_eq!(
-        game.world.enabled_religions(),
-        &["old".into(), "sun".into(), "local".into()].into()
-    );
-    let country = game.world.country("AAA").unwrap();
-    assert_eq!(country.capital, Some(1));
-    assert_eq!(country.absolutism_milli, 0);
-    assert!(game.world.disasters().active.is_empty());
+    let mut explicit_nulls = save.clone();
+    for key in ["ages", "enabled_religions", "disasters"] {
+        explicit_nulls["game"][key] = Value::Null;
+    }
+    for legacy in [save, explicit_nulls] {
+        let game = restore(&content, legacy);
+        assert_eq!(game.simulation.clock().date(), later);
+        assert_eq!(game.world.ages().current_age, "noon");
+        assert_eq!(
+            game.world.enabled_religions(),
+            &["old".into(), "sun".into(), "local".into()].into()
+        );
+        let country = game.world.country("AAA").unwrap();
+        assert_eq!(country.capital, Some(1));
+        assert_eq!(country.absolutism_milli, 0);
+        assert!(game.world.disasters().active.is_empty());
+    }
+
+    let mut future_rules = common::age_rules();
+    future_rules.definitions[0].start_year = 1450;
+    let early = template().with_age_rules(future_rules, opening());
+    assert!(early.ages().current_age.is_empty());
+    let restored = restore(&early, historical(&early, 7));
+    assert!(restored.world.ages().current_age.is_empty());
 }
 
 #[test]
