@@ -58,13 +58,6 @@ func _build_chrome() -> void:
 	_ui.action_requested.connect(_on_gui_action)
 	# 教程列表和历史剧本共用左侧栏；历史/存档页签不显示教程分支。
 	_view.set_visible("lessons", false)
-	# 教程页的入口与历史页日期控件重叠，复用左栏闲置槽位。
-	var entry := _view.get_control("open_music_player")
-	var slot_name := "observe_mode_button" if GameSession.lobby_state.is_empty() else "gameoptions_button"
-	var slot := _view.get_control_in(_view.get_control("left"), slot_name)
-	if entry != null and slot != null:
-		slot.hide()
-		_view.move_template(entry, slot_name, slot.get_parent(), slot.get_parent())
 	var year := _view.get_control("year") as LineEdit
 	if year != null:
 		var style := StyleBoxEmpty.new()
@@ -86,7 +79,6 @@ func _build_chrome() -> void:
 	_block_panels(_ui.focus)
 	_mount_save_browser()
 	_ui.z_index = 20
-	_music_player.setup(str(_backend.get_game_directory()), false, _ui.z_index + 1)
 	resized.connect(_fit_lobby)
 	AppSettings.gui_scale_changed.connect(_fit_lobby)
 	_fit_lobby()
@@ -104,7 +96,7 @@ func _block_panels(node: Node) -> void:
 	if key == "player_shield":
 		(node as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE
 		(node as Control).focus_mode = Control.FOCUS_NONE
-	elif node is Button and (_online == null or not _online.allowed(node)) and not key.is_empty() and key not in DATE_STEPS and key not in ["button", "bookmark", "play_button", "back_button", "mapmode_terrain", "mapmode_political", "option_button", "open_music_player"]:
+	elif node is Button and (_online == null or not _online.allowed(node)) and not key.is_empty() and key not in DATE_STEPS and key not in ["button", "bookmark", "play_button", "back_button", "mapmode_terrain", "mapmode_political", "option_button"]:
 		node.disabled = true
 		node.focus_mode = Control.FOCUS_NONE
 	for child in node.get_children():
@@ -260,7 +252,6 @@ func _on_gui_action(eu4_name: String, _properties: Dictionary) -> void:
 					_load_saved_game(_save_path)
 			else:
 				_open_mode_dialog()
-		"open_music_player": _music_player.toggle()
 		"back_button": _return_to_menu()
 		"option_button":
 			var dialog := SETTINGS_SCENE.instantiate()
