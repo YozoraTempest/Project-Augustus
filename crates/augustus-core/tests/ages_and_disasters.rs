@@ -30,17 +30,16 @@ fn realm() -> World {
         }
         p
     };
+    let mut holder = Country::new("CCC");
+    holder.absolutism_milli = 25_000;
+    let mut disputed = land("BBB", 4, true);
+    disputed.cores.insert("CCC".into());
     World::new(
-        [
-            a,
-            Country::new("BBB"),
-            Country::new("CCC"),
-            Country::new(REBEL_TAG),
-        ],
+        [a, Country::new("BBB"), holder, Country::new(REBEL_TAG)],
         [
             (1, land("AAA", 200, true)),
             (2, land("AAA", 10, false)),
-            (3, land("BBB", 4, true)),
+            (3, disputed),
         ]
         .into(),
         [1, 2, 3],
@@ -115,6 +114,9 @@ fn faith_enables_transition_and_golden_age_outlasts_rewards() {
         },
     );
     let mut rules = ages();
+    let opening = GameDate::new(1449, 12, 31).unwrap();
+    rules.definitions[0].start_year = 1450;
+    rules.definitions[1].start_year = 1500;
     rules.definitions[0].abilities[0].effects =
         vec![Effect::AddSplendor(1); script::MAX_EFFECT_STEPS + 1];
     let end = Effect::EndDisaster("storm".into());
@@ -127,21 +129,31 @@ fn faith_enables_transition_and_golden_age_outlasts_rewards() {
         "AAA".into(),
         ActiveDisaster {
             id: "storm".into(),
-            started_on: date(1, 30),
+            started_on: opening,
         },
     );
     let mut w = realm()
         .with_disasters(Default::default(), disasters)
         .with_religion_rules(religions)
-        .with_age_rules(rules, date(1, 30));
-    let mut sim = Simulation::new(date(1, 30));
+        .with_age_rules(rules, opening);
+    let mut sim = Simulation::new(opening);
+    assert!(w.ages().current_age.is_empty());
+    let mut sink = EventSink::for_commit();
+    sim.advance_days_with_events(&mut w, 1, None, Some(&mut sink));
+    assert!(
+        sink.drain()
+            .any(|e| matches!(e.kind,EventKind::AgeChanged{age_id} if age_id=="dawn"))
+    );
+    assert_eq!(w.ages().current_age, "dawn");
+    assert_eq!(w.ages().countries["AAA"].completed_objectives.len(), 3);
+    assert_eq!(w.ages().countries["AAA"].splendor, 0);
+    sim.advance_days(&mut w, 29, None);
     assert!(!w.enabled_religions().contains("sun"));
     sim.advance_days(&mut w, 1, None);
     assert!(w.enabled_religions().contains("sun"));
     sim.advance_days(&mut w, 1, None);
     assert_eq!(w.ages().transition_started_on, Some(date(2, 1)));
     let now = date(2, 1);
-    let mut sink = EventSink::for_commit();
     assert!(
         w.execute_with_events(unlock("low"), now, Some(&mut sink))
             .is_err()
@@ -193,7 +205,7 @@ fn absolutism_changes_coring_and_peace_prices_while_golden_age_reduces_power_and
     rules.base_max_absolutism = 50;
     rules
         .golden_era_modifiers
-        .push((K::YearlyAbsolutism, ModifierValue::Flat(Money::from(12))));
+        .push((K::YearlyAbsolutism, ModifierValue::Flat(Money::from(2))));
     rules.absolutism_modifiers = vec![(K::AdministrativeEfficiency, ModifierValue::Permille(400))];
     rules.golden_era_modifiers.push((
         K::ReducedLibertyDesire,
@@ -227,6 +239,26 @@ fn absolutism_changes_coring_and_peace_prices_while_golden_age_reduces_power_and
     assert_eq!(w.country("AAA").unwrap().absolutism_milli, 0);
     let core = |w: &World| w.quote_coring("AAA", 2, now).unwrap().paid_adm;
     let peace = |w: &World| w.quote_peace("AAA", "BBB", &[3], now).unwrap().cost_milli;
+    let return_price = |w: &World| {
+        let war = w.war_between("AAA", "BBB").unwrap();
+        let sheet = w
+            .peace_negotiation_sheet(war.id(), "AAA", "BBB", false, now)
+            .unwrap();
+        let quote = w
+            .quote_peace_treaty(
+                "AAA",
+                "BBB",
+                PeaceTerms {
+                    return_cores: &[(3, "CCC".into())],
+                    ..Default::default()
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(sheet.return_cores, [(3, "CCC".into(), quote.cost_milli)]);
+        quote.cost_milli
+    };
+    let undiscounted = return_price(&w);
     let initial = (
         core(&w),
         peace(&w),
@@ -238,7 +270,10 @@ fn absolutism_changes_coring_and_peace_prices_while_golden_age_reduces_power_and
     ]
     .into();
     let mut w = w.with_age_rules(rules, now);
+    let discounted = return_price(&w);
+    assert!(discounted < undiscounted);
     w.boost_stability("AAA").unwrap();
+    assert_eq!(return_price(&w), discounted);
     assert_eq!(w.country("AAA").unwrap().absolutism_milli, 50_000);
     assert!(
         core(&w) < initial.0
@@ -254,7 +289,7 @@ fn absolutism_changes_coring_and_peace_prices_while_golden_age_reduces_power_and
     assert!(w.quote_stability("AAA").unwrap() < cost);
     assert!(w.liberty_desire("CCC").unwrap() < desire);
     Simulation::new(now).advance_days(&mut w, 31, None);
-    assert_eq!(w.country("AAA").unwrap().absolutism_milli, 46_000);
+    assert_eq!(w.country("AAA").unwrap().absolutism_milli, 45_167);
     let w = w.with_age_rules(ages(), date(2, 1));
     assert_eq!(rate(&w, K::AdministrativeEfficiency), 0);
 }
@@ -286,7 +321,7 @@ fn crisis() -> DisasterDef {
 
 fn storm_world(def: DisasterDef) -> World {
     let mut catalog = ScriptCatalog::default();
-    for id in ["thunder", "clear", "rain", "delayed"] {
+    for id in ["thunder", "clear", "rain", "delayed", "wind"] {
         catalog.events.insert(
             id.into(),
             EventDef {
@@ -320,7 +355,8 @@ fn storm_world(def: DisasterDef) -> World {
 #[test]
 fn disaster_progress_decays_or_erupts_and_dispatches_monthly_and_end_events() {
     let mut def = crisis();
-    def.monthly_events = vec!["delayed".into()];
+    def.monthly_events = vec!["delayed".into(), "wind".into()];
+    def.on_progress_effect.push(Effect::AddSplendor(3));
     def.on_start_effect.push(Effect::ScheduleEvent {
         kind: ScopeKind::Country,
         id: "delayed".into(),
@@ -332,11 +368,13 @@ fn disaster_progress_decays_or_erupts_and_dispatches_monthly_and_end_events() {
     let mut sim = Simulation::new(date(1, 31));
     sim.advance_days(&mut w, 1, None);
     assert_eq!(w.disasters().progress["AAA"]["storm"], 50_000);
+    assert_eq!(w.ages().countries["AAA"].splendor, 13);
     let mut recovering = w.clone();
     recovering.execute(golden("AAA"), date(2, 1)).unwrap();
     let mut other = Simulation::new(date(2, 1));
     other.advance_days(&mut recovering, 28, None);
     assert_eq!(recovering.disasters().progress["AAA"]["storm"], 25_000);
+    assert_eq!(recovering.ages().countries["AAA"].splendor, 23);
     other.advance_days(&mut recovering, 31, None);
     assert!(recovering.disasters().progress.is_empty() && recovering.disasters().active.is_empty());
     let mut sink = EventSink::for_commit();
@@ -344,7 +382,7 @@ fn disaster_progress_decays_or_erupts_and_dispatches_monthly_and_end_events() {
     assert!(w.disasters().progress.is_empty());
     assert_eq!(w.disasters().active["AAA"].id, "storm");
     assert_eq!(rate(&w, K::Discipline), -20);
-    assert_eq!(w.ages().countries["AAA"].splendor, 27);
+    assert_eq!(w.ages().countries["AAA"].splendor, 30);
     sim.advance_days_with_events(&mut w, 31, None, Some(&mut sink));
     w.execute(golden("AAA"), date(4, 1)).unwrap();
     sim.advance_days_with_events(&mut w, 30, None, Some(&mut sink));
@@ -357,19 +395,53 @@ fn disaster_progress_decays_or_erupts_and_dispatches_monthly_and_end_events() {
             _ => None,
         })
         .collect();
-    assert_eq!(events, ["thunder", "rain", "clear"]);
+    assert_eq!(events, ["thunder", "wind", "rain", "clear"]);
 }
 
 #[test]
 fn peace_ai_prioritizes_stability_and_breaks_reward_ties_in_declaration_order() {
     let run = || {
-        let mut w = storm_world(crisis()).with_politics_rules(PoliticsRules {
-            power_cap: 150,
-            ..Default::default()
-        });
+        let mut rules = ages();
+        rules.definitions[0].abilities[1]
+            .effects
+            .push(Effect::AddAdmPower(-100));
+        let mut w = storm_world(crisis())
+            .with_age_rules(rules, date(1, 31))
+            .with_politics_rules(PoliticsRules {
+                power_cap: 150,
+                ..Default::default()
+            });
         let mut sim = Simulation::new(date(1, 31));
         let host = Host::local(&mut w, 1, None).unwrap();
-        sim.advance_days_observe_with_events(&mut w, 1, None);
+        let day = sim.advance_days_observe_with_events(&mut w, 1, None);
+        let decision = day
+            .peace_decisions
+            .iter()
+            .find(|d| d.country == "AAA")
+            .unwrap();
+        let actions: Vec<_> = decision
+            .actions
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a,
+                    PeaceAiAction::BoostStability
+                        | PeaceAiAction::UnlockAgeAbility { .. }
+                        | PeaceAiAction::StartGoldenAge
+                )
+            })
+            .cloned()
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                PeaceAiAction::BoostStability,
+                PeaceAiAction::UnlockAgeAbility {
+                    ability_id: "winning".into()
+                },
+                PeaceAiAction::StartGoldenAge
+            ]
+        );
         let state = &w.ages().countries["AAA"];
         assert!(state.abilities.contains("winning") && state.abilities.len() == 1);
         assert!(state.golden_age_until.is_some());
@@ -403,6 +475,10 @@ fn rebel_break_ends_only_disasters_that_allow_it() {
                 )
             })
             .into();
+        def.on_start_effect.push(Effect::AddDisasterProgress {
+            id: "storm".into(),
+            value_milli: 500,
+        });
         let mut w = storm_world(def).with_rebel_rules(RebelRules::default());
         let mut rules = w.rebel_rules().clone();
         rules.break_days = 1;
@@ -413,6 +489,7 @@ fn rebel_break_ends_only_disasters_that_allow_it() {
         let mut sim = Simulation::new(date(1, 31));
         sim.advance_days(&mut w, 1, None);
         assert!(w.disasters().active.contains_key("AAA"));
+        assert_eq!(w.disasters().progress["AAA"]["storm"], 500);
         assert_eq!(
             w.province(1).unwrap().controller.as_deref(),
             Some(REBEL_TAG)
@@ -421,6 +498,7 @@ fn rebel_break_ends_only_disasters_that_allow_it() {
         sim.advance_days_with_events(&mut w, 1, None, Some(&mut sink));
         assert_eq!(w.province(1).unwrap().controller.as_deref(), Some("AAA"));
         assert_eq!(w.disasters().active.contains_key("AAA"), !ends);
+        assert_eq!(w.disasters().progress.contains_key("AAA"), !ends);
         assert_eq!(
             sink.query(0, None, None).any(
                 |e| matches!(&e.kind,EventKind::ScriptEventFired{event_id,..} if event_id=="clear")

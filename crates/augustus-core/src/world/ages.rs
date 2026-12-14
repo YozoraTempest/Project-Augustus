@@ -40,49 +40,66 @@ impl World {
         &mut self,
         date: GameDate,
         humans: Option<&[&str]>,
-        sink: Option<&mut EventSink>,
+        mut sink: Option<&mut EventSink>,
     ) {
         let rules = self.age_rules.clone();
-        let Some(mut index) = rules
+        let current = rules
             .definitions
             .iter()
-            .position(|a| a.id == self.ages.current_age)
-        else {
-            return;
+            .position(|a| a.id == self.ages.current_age);
+        let starts = |age: &AgeDef| {
+            Evaluator::new(self, date, humans).eval_bool(&ScopeContext::country(""), &age.can_start)
         };
-        let mut changed = false;
-        if let Some(next) = rules.definitions.get(index + 1) {
-            if let Some(start) = self.ages.transition_started_on {
-                if start
-                    .checked_add_months(rules.usher_in_months.into())
-                    .is_some_and(|d| date >= d)
+        let (age, changed) = if self.ages.current_age.is_empty() {
+            let Some(first) = rules.definitions.first() else {
+                return;
+            };
+            if i32::from(date.year()) < i32::from(first.start_year) || !starts(first) {
+                return;
+            }
+            (first, true)
+        } else if let Some(index) = current {
+            let age = &rules.definitions[index];
+            match (
+                rules.definitions.get(index + 1),
+                self.ages.transition_started_on,
+            ) {
+                (Some(next), Some(start))
+                    if start
+                        .checked_add_months(rules.usher_in_months.into())
+                        .is_some_and(|d| date >= d) =>
                 {
-                    index += 1;
-                    changed = true;
-                    self.ages.current_age.clone_from(&next.id);
-                    self.ages.transition_started_on = None;
                     for (tag, state) in &mut self.ages.countries {
                         state.splendor = 0;
                         state.abilities.clear();
                         state.completed_objectives.clear();
                         self.change_log.country(D::AGES | D::MODIFIERS, tag);
                     }
-                    self.change_log.mark(D::AGES | D::MODIFIERS);
-                    emit(sink, date, || EventKind::AgeChanged {
-                        age_id: next.id.clone(),
-                    });
+                    (next, true)
                 }
-            } else if Evaluator::new(self, date, humans)
-                .eval_bool(&ScopeContext::country(""), &next.can_start)
-            {
-                self.ages.transition_started_on = Some(date);
-                self.change_log.mark(D::AGES);
-                emit(sink, date, || EventKind::AgeTransitionStarted {
-                    age_id: next.id.clone(),
-                });
+                (Some(next), None) if starts(next) => {
+                    self.ages.transition_started_on = Some(date);
+                    self.change_log.mark(D::AGES);
+                    emit(sink.as_deref_mut(), date, || {
+                        EventKind::AgeTransitionStarted {
+                            age_id: next.id.clone(),
+                        }
+                    });
+                    (age, false)
+                }
+                _ => (age, false),
             }
+        } else {
+            return;
+        };
+        if changed {
+            self.ages.current_age.clone_from(&age.id);
+            self.ages.transition_started_on = None;
+            self.change_log.mark(D::AGES | D::MODIFIERS);
+            emit(sink, date, || EventKind::AgeChanged {
+                age_id: age.id.clone(),
+            });
         }
-        let age = &rules.definitions[index];
         let land = self.owned_land.clone();
         for tag in land.keys() {
             let eval = Evaluator::new(self, date, humans);

@@ -30,6 +30,15 @@ impl World {
         }
     }
 
+    fn clear_disaster_progress(&mut self, tag: &str, id: &str) {
+        if let Some(row) = self.disasters.progress.get_mut(tag) {
+            row.remove(id);
+            if row.is_empty() {
+                self.disasters.progress.remove(tag);
+            }
+        }
+    }
+
     fn end_disaster(
         &mut self,
         tag: &str,
@@ -43,6 +52,7 @@ impl World {
         let Some(active) = self.disasters.active.remove(tag) else {
             return;
         };
+        self.clear_disaster_progress(tag, &active.id);
         self.change_log.country(D::DISASTERS | D::MODIFIERS, tag);
         if let Some(id) = event {
             self.trigger_country_event(tag, &id, date, humans, sink.as_deref_mut());
@@ -161,11 +171,7 @@ impl World {
                 }
                 if old != next || stored == Some(0) {
                     if next == 0 {
-                        let progress = self.disasters.progress.get_mut(tag).unwrap();
-                        progress.remove(&def.id);
-                        if progress.is_empty() {
-                            self.disasters.progress.remove(tag);
-                        }
+                        self.clear_disaster_progress(tag, &def.id);
                     } else {
                         self.disasters
                             .progress
@@ -174,6 +180,16 @@ impl World {
                             .insert(def.id.clone(), next);
                     }
                     self.change_log.country(D::DISASTERS, tag);
+                    if next > old && !def.on_progress_effect.is_empty() {
+                        let _ = self.country_effects(
+                            tag,
+                            &def.on_progress_effect,
+                            date,
+                            humans,
+                            sink.as_deref_mut(),
+                            |_| {},
+                        );
+                    }
                 }
             }
         }

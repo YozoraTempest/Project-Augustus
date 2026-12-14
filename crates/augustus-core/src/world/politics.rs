@@ -122,7 +122,7 @@ impl World {
                 let gain = self.country_flat(tag, ModifierKey::YearlyAbsolutism)
                     * Money::from(1000)
                     / Money::from(12);
-                self.adjust_absolutism(tag, i32::try_from(gain.trunc()).unwrap_or_default());
+                self.adjust_absolutism(tag, i32::try_from(gain.round()).unwrap_or_default());
             }
         }
         for tag in reduced_morale {

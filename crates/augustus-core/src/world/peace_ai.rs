@@ -48,6 +48,10 @@ pub enum PeaceAiAction {
         province: u32,
     },
     BoostStability,
+    UnlockAgeAbility {
+        ability_id: String,
+    },
+    StartGoldenAge,
     SetMerchant {
         node: String,
         assignment: Option<crate::MerchantAssignment>,
@@ -203,6 +207,11 @@ impl PeaceAiDecision {
                 level: *level,
                 quoted_cost: *quoted_cost,
             },
+            PeaceAiAction::UnlockAgeAbility { ability_id } => Command::UnlockAgeAbility {
+                country,
+                ability_id: ability_id.clone(),
+            },
+            PeaceAiAction::StartGoldenAge => Command::StartGoldenAge { country },
             PeaceAiAction::BoostStability => Command::BoostStability { country },
             PeaceAiAction::SetMerchant { node, assignment } => Command::SetMerchant {
                 country,
@@ -378,7 +387,6 @@ impl World {
             let count = regiments.get(&tag).copied().unwrap_or(0);
             let mut decision = PeaceAiDecision::new(tag.clone(), date);
             if date.day() == 1 {
-                self.choose_age_rewards(&tag, date, humans, sink.as_deref_mut());
                 let threatened = self.disasters.active.contains_key(&tag)
                     || self
                         .disasters
@@ -393,6 +401,7 @@ impl World {
                 {
                     decision.order(self, PeaceAiAction::BoostStability, sink.as_deref_mut());
                 }
+                self.choose_age_rewards(&mut decision, humans, sink.as_deref_mut());
             }
             for mission_id in rewards.remove(&tag).unwrap_or_default() {
                 decision.order_with_seats(
@@ -531,6 +540,8 @@ impl World {
                             | PeaceAiAction::SelectIdeaGroup { .. }
                             | PeaceAiAction::BuyIdea { .. }
                             | PeaceAiAction::BoostStability
+                            | PeaceAiAction::UnlockAgeAbility { .. }
+                            | PeaceAiAction::StartGoldenAge
                             | PeaceAiAction::StartConstruction { .. }
                             | PeaceAiAction::StartRecruitment { .. }
                             | PeaceAiAction::SelectLandUnit { .. }
@@ -554,18 +565,18 @@ impl World {
 
     fn choose_age_rewards(
         &mut self,
-        tag: &str,
-        date: GameDate,
+        decision: &mut PeaceAiDecision,
         humans: &[&str],
         mut sink: Option<&mut EventSink>,
     ) {
         use crate::script::{Evaluator, ScopeContext};
+        let tag = decision.country.as_str();
         let Some(age) = self.current_age_def() else {
             return;
         };
         let state = self.ages.countries.get(tag);
         if state.map_or(0, |s| s.splendor) >= self.age_rules.ability_cost {
-            let eval = Evaluator::new(self, date, Some(humans));
+            let eval = Evaluator::new(self, decision.date, Some(humans));
             let scope = ScopeContext::country(tag);
             // max_by_key returns the last maximum, so visit declarations backwards.
             let choice = age
@@ -580,10 +591,16 @@ impl World {
                 .filter(|(weight, _)| *weight > 0)
                 .max_by_key(|(weight, _)| *weight)
                 .map(|(_, id)| id.clone());
-            if let Some(id) = choice {
-                let _ = self.unlock_age_ability(tag, &id, date, Some(humans), sink.as_deref_mut());
+            if let Some(ability_id) = choice {
+                decision.order_with_seats(
+                    self,
+                    PeaceAiAction::UnlockAgeAbility { ability_id },
+                    sink.as_deref_mut(),
+                    Some(humans),
+                );
             }
         }
+        let tag = decision.country.as_str();
         if self
             .ages
             .countries
@@ -597,7 +614,7 @@ impl World {
                     .sum::<u64>()
                     >= 200)
         {
-            let _ = self.start_golden_age(tag, date, sink);
+            decision.order(self, PeaceAiAction::StartGoldenAge, sink);
         }
     }
 
