@@ -384,13 +384,27 @@ fn age_and_disaster_updates_preserve_seat_privacy_across_resync() {
         }),
     );
     world.apply_authoritative_patch(base, &update).unwrap();
-    let events = [SimulationEvent {
-        seq: 1,
-        date,
-        kind: EventKind::GoldenAgeStarted {
+    let events = [
+        EventKind::GoldenAgeStarted {
             country: "ENG".into(),
         },
-    }];
+        EventKind::CulturePromoted {
+            country: "ENG".into(),
+            culture: "orchard".into(),
+        },
+        EventKind::CultureDemoted {
+            country: "ENG".into(),
+            culture: "orchard".into(),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, kind)| SimulationEvent {
+        seq: i as u64 + 1,
+        date,
+        kind,
+    })
+    .collect::<Vec<_>>();
     let with_events = || SeatFrame {
         events: &events,
         ..frame(date)
@@ -412,6 +426,7 @@ fn age_and_disaster_updates_preserve_seat_privacy_across_resync() {
     let delta =
         codec::decode_delta(&dict, &codec::encode_delta(&dict, &slow.delta).unwrap()).unwrap();
     assert_eq!(delta.lists.age_transition_started_on, Some(None));
+    assert_eq!(delta.events, events);
     shadow.apply_authoritative_patch(base, &delta).unwrap();
     let check = |w: &augustus_core::World| {
         assert_eq!(w.ages().current_age, "summer");

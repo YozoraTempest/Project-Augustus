@@ -57,9 +57,6 @@ pub(super) fn load(
             _ => {}
         }
     }
-    if coasts.is_empty() {
-        return Ok(rules);
-    }
     let positions = port_positions(content, map)?;
     for (land, waters) in coasts {
         let point = positions
@@ -133,6 +130,11 @@ pub(super) fn load(
             let days = defines.required_u32("NMilitary", &format!("{prefix}_TIME"))?;
             let upkeep: Money =
                 defines.required_money("NEconomy", &format!("{prefix}_MAINT_FACTOR"))?;
+            let trade_power = if fields.contains_key("trade_power") {
+                field_value(&fields, &unit.path, "trade_power")?
+            } else {
+                Money::ZERO
+            };
             let speed = field_value(&fields, &unit.path, "sail_speed")?;
             let hull = field_value::<u32>(&fields, &unit.path, "hull_size")?.max(1);
             let cannons = field_value::<u32>(&fields, &unit.path, "base_cannons")?;
@@ -164,6 +166,7 @@ pub(super) fn load(
                     annual_maintenance: cost * upkeep,
                     hull,
                     cannons,
+                    trade_power,
                 });
         }
     }

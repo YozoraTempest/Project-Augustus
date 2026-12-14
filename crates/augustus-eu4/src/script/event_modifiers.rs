@@ -86,6 +86,14 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "tolerance_heretic" => ToleranceHeretic,
         "administrative_efficiency" => AdministrativeEfficiency,
         "all_power_cost" => AllPowerCost,
+        "num_accepted_cultures" => NumAcceptedCultures,
+        "global_ship_trade_power" => GlobalShipTradePower,
+        "country_admin_power" => CountryAdminPower,
+        "country_diplomatic_power" => CountryDiplomaticPower,
+        "country_military_power" => CountryMilitaryPower,
+        "all_estate_loyalty_equilibrium" => AllEstateLoyaltyEquilibrium,
+        "all_estate_influence_modifier" => AllEstateInfluenceModifier,
+        "liberty_desire_from_subject_development" => LibertyDesireFromSubjectDevelopment,
         "max_absolutism" => MaxAbsolutism,
         "yearly_absolutism" => YearlyAbsolutism,
         "monthly_splendor" => MonthlySplendor,
@@ -120,6 +128,10 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | DiplomaticUpkeep
         | ToleranceOwn
         | ToleranceHeretic
+        | NumAcceptedCultures
+        | CountryAdminPower
+        | CountryDiplomaticPower
+        | CountryMilitaryPower
         | MaxAbsolutism
         | YearlyAbsolutism
         | MonthlySplendor
@@ -143,4 +155,47 @@ pub(super) fn compile(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) 
             values,
         },
     );
+}
+
+impl Compiler<'_> {
+    pub(super) fn estate_bundle(
+        &mut self,
+        f: &Field,
+        key: &str,
+    ) -> augustus_core::EstateModifierBundle {
+        let mut bundle = augustus_core::EstateModifierBundle::default();
+        for entry in f
+            .fields
+            .iter()
+            .filter(|b| b.key == key)
+            .flat_map(|b| &b.fields)
+        {
+            if let Some(pair) = entry
+                .value
+                .as_deref()
+                .and_then(|v| parse_modifier_value(&entry.key, v))
+            {
+                bundle.modifiers.push(pair);
+                continue;
+            }
+            if parse_modifier_key(&entry.key).is_some() {
+                self.invalid(entry);
+                continue;
+            }
+            let (short, map) = if let Some(id) = entry.key.strip_suffix("_loyalty_modifier") {
+                (id, &mut bundle.estate_loyalty_milli)
+            } else if let Some(id) = entry.key.strip_suffix("_influence_modifier") {
+                (id, &mut bundle.estate_influence_milli)
+            } else {
+                self.unknown(entry);
+                continue;
+            };
+            if let Some(delta) = entry.number::<i32>(100000) {
+                *map.entry(format!("estate_{short}")).or_default() += delta;
+            } else {
+                self.invalid(entry);
+            }
+        }
+        bundle
+    }
 }

@@ -125,6 +125,9 @@ impl<'a> Text<'a> {
                 ),
                 ModifierSource::AgeAbility { id }
                 | ModifierSource::Disaster { id }
+                | ModifierSource::EstateStatus { estate_id: id }
+                | ModifierSource::EstatePrivilege { privilege_id: id }
+                | ModifierSource::CrownLand { level_key: id }
                 | ModifierSource::InstitutionPenalty { id }
                 | ModifierSource::Climate { id }
                 | ModifierSource::InstitutionBonus { id }

@@ -404,3 +404,246 @@ fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
     sim.advance_days(&mut world, 31, Some("FRA"));
     assert_eq!(world.disasters().active["FRA"].id, "frost");
 }
+
+#[test]
+fn estate_rules_parse_conditional_and_scaled_modifiers_with_safe_fallback() {
+    use augustus_core::{ConditionalScale, Money, script::TriBool};
+    let opening = opening(
+        &[
+            (
+                "common/estates/orchard.txt",
+                r#"
+estate_growers = {
+ color = { 7 18 29 }
+ trigger = {
+   NOT = { has_government_attribute = disables_estate_growers }
+   NOT = { has_disabled_estate = { estate = estate_growers } }
+   NOT = { has_enabled_estate = { estate = estate_growers } }
+   NOT = { has_unlocked_estate = { estate = estate_growers } }
+ }
+ privileges = { seed_bank }
+ agendas = { plant_rows }
+ land_ownership_modifier = { growers_loyalty_modifier = 0.07 }
+}"#,
+            ),
+            (
+                "common/estate_privileges/orchard.txt",
+                r#"
+seed_bank = {
+ mechanics = { fruit_market }
+ can_select = { NOT = { has_enabled_estate = { estate = estate_missing } } }
+ can_revoke = { NOT = { has_unlocked_estate = { estate = estate_missing } } }
+ benefits = { country_admin_power = 2 }
+ conditional_modifier = {
+  trigger = { NOT = { has_dlc = "Pear Fair" } }
+  modifier = { unknown_fruit = 9 country_military_power = invalid global_ship_trade_power = 0.12 }
+ }
+ influence_scaled_conditional_modifier = {
+  trigger = { has_absolutism_reduction_for_estate_privileges = no }
+  modifier = { growers_influence_modifier = -0.03 }
+ }
+ loyalty_scaled_conditional_modifier = {
+  trigger = { tag = FRA }
+  modifier = { country_diplomatic_power = 3 }
+ }
+ modifier_by_land_ownership = { growers_loyalty_modifier = 0.11 }
+}"#,
+            ),
+            (
+                "common/estate_agendas/orchard.txt",
+                "plant_rows = { max_days_active = 81 task_requirements = { has_estate_privilege = seed_bank } }",
+            ),
+            (
+                "common/scripted_effects/harvest.txt",
+                "offer_rows = { change_estate_land_share = { estate = $target$ share = 7 } }",
+            ),
+            (
+                "common/estate_crown_land/early.txt",
+                "bonus = { key = fall range_from = 1 range_to = 9 } interaction = { key = harvest cooldown_months = 2 }",
+            ),
+            (
+                "common/estate_crown_land/orchard.txt",
+                r#"
+bonus = { key = fall range_from = 9.5 range_to = 41 modifier = { max_absolutism = 3 } }
+interaction = { key = harvest cooldown_months = 19 effect = { offer_rows = { target = all } } }
+"#,
+            ),
+            (
+                "common/static_modifiers/orchard.txt",
+                "accepted_culture_demoted = { local_unrest = 2.5 } base_values = { num_accepted_cultures = 4 }",
+            ),
+        ],
+        "1444.11.11",
+    );
+    let world = opening.state();
+    let r = world.estate_rules();
+    let eval = Evaluator::new(world, opening.start_date(), None);
+    let scope = ScopeContext::country("FRA");
+    let d = &r.definitions[0];
+    assert_eq!(eval.eval_tri(&scope, &d.trigger), TriBool::True);
+    assert_eq!(d.color_rgb, [7, 18, 29]);
+    assert_eq!(d.land_ownership_modifier.estate_loyalty_milli[&d.id], 7000);
+    let p = &r.privileges["seed_bank"];
+    assert_eq!(p.estate_id, d.id);
+    assert!(p.mechanics.contains("fruit_market"));
+    assert_eq!(
+        p.benefits.modifiers,
+        [(
+            ModifierKey::CountryAdminPower,
+            ModifierValue::Flat(Money::from(2))
+        )]
+    );
+    assert_eq!(
+        p.modifier_by_land_ownership.estate_loyalty_milli[&d.id],
+        11000
+    );
+    let m = &p.conditional_modifiers;
+    assert_eq!(m.len(), 3);
+    assert_eq!(m[0].scale, ConditionalScale::None);
+    assert_eq!(eval.eval_tri(&scope, &m[0].trigger), TriBool::Unknown);
+    assert_eq!(
+        m[0].bundle.modifiers,
+        [(
+            ModifierKey::GlobalShipTradePower,
+            ModifierValue::Permille(120)
+        )]
+    );
+    assert_eq!(m[1].scale, ConditionalScale::Influence);
+    assert_eq!(m[1].bundle.estate_influence_milli[&d.id], -3000);
+    assert!(eval.eval_bool(&scope, &m[1].trigger));
+    assert_eq!(m[2].scale, ConditionalScale::Loyalty);
+    assert!(eval.eval_bool(&scope, &m[2].trigger));
+    assert_eq!(r.agendas["plant_rows"].estate_id, d.id);
+    assert_eq!(r.agendas["plant_rows"].max_days_active, 81);
+    assert_eq!(r.crown_land.bonuses.len(), 1);
+    assert_eq!(r.crown_land.interactions.len(), 1);
+    assert_eq!(r.crown_land.bonuses[0].range_from_milli, 9500);
+    assert_eq!(r.crown_land.interactions[0].cooldown_months, 19);
+    assert_eq!(
+        r.crown_land.interactions[0].effect,
+        [EffectStmt::ChangeEstateLandShare {
+            estate: "all".into(),
+            share_milli: 7000
+        }]
+    );
+    assert_eq!(world.culture_rules().demote_local_unrest, Money::new(25, 1));
+    assert_eq!(world.culture_rules().base_max_accepted_cultures, 4);
+    for gate in [&p.can_select, &p.can_revoke] {
+        assert_eq!(eval.eval_tri(&scope, gate), TriBool::Unknown);
+    }
+    assert!(opening.script_diagnostics().iter().any(
+        |d| matches!(d, ScriptDiagnostic::InvalidValue { key, .. } if key == "country_military_power")
+    ));
+    assert!(opening.script_diagnostics().iter().any(
+        |d| matches!(d, ScriptDiagnostic::UnknownStatement { key, .. } if key == "unknown_fruit")
+    ));
+}
+
+#[test]
+fn light_ship_definition_loads_trade_power_from_unit_script() {
+    use augustus_core::Money;
+    let opening = opening(
+        &[
+            (
+                "common/defines/port.lua",
+                r#"
+NDefines.NMilitary.LIGHT_SHIP_COST = 8
+NDefines.NMilitary.LIGHT_SHIP_TIME = 22
+NDefines.NMilitary.HEAVY_SHIP_COST = 13
+NDefines.NMilitary.HEAVY_SHIP_TIME = 38
+NDefines.NMilitary.GALLEY_BONUS_INLAND_SEA = 0.1
+NDefines.NMilitary.MAX_SAILORS = 4
+NDefines.NMilitary.MIN_MONTHLY_SAILORS = 1
+NDefines.NMilitary.SAILOR_MAINTAINANCE = 0.1
+NDefines.NEconomy.LIGHT_SHIP_MAINT_FACTOR = 0.3
+NDefines.NEconomy.HEAVY_SHIP_MAINT_FACTOR = 0.4
+NDefines.NEconomy.NAVAL_TECH_MAINTENANCE_IMPACT = 0.1
+"#,
+            ),
+            (
+                "common/technologies/dip.txt",
+                "technology = { year = 1444 enable = dart enable = boulder }",
+            ),
+            (
+                "common/units/dart.txt",
+                "type = light_ship sail_speed = 4 hull_size = 5 base_cannons = 2 sailors = 9 trade_power = 3.75",
+            ),
+            (
+                "common/units/boulder.txt",
+                "type = heavy_ship sail_speed = 2 hull_size = 10 base_cannons = 7 sailors = 15",
+            ),
+        ],
+        "1444.11.11",
+    );
+    let world = opening.state();
+    assert_eq!(
+        world.ship_definition("dart").unwrap().trade_power,
+        Money::new(375, 2)
+    );
+    assert_eq!(
+        world.ship_definition("boulder").unwrap().trade_power,
+        Money::ZERO
+    );
+}
+
+#[test]
+fn privilege_hooks_move_land_once_and_share_rounding_across_estates() {
+    use augustus_core::{Command, EstateState};
+    let opening = opening(
+        &[
+            (
+                "common/estates/guilds.txt",
+                "estate_a = { privileges = { charter } } estate_b = {} estate_c = {}",
+            ),
+            (
+                "common/estate_privileges/guilds.txt",
+                r#"
+            charter = {
+                on_granted = { change_estate_land_share = { estate = all share = 0.002 } }
+                on_revoked = { change_estate_land_share = { estate = all share = -0.005 } }
+            }
+        "#,
+            ),
+            (
+                "decisions/guilds.txt",
+                r#"
+            country_decisions = {
+                open_guild = { effect = { set_estate_privilege = charter set_estate_privilege = charter } }
+                close_guild = { effect = { remove_estate_privilege = charter remove_estate_privilege = charter } }
+            }
+        "#,
+            ),
+        ],
+        "1444.11.11",
+    );
+    let mut state = EstateState::default();
+    let country = state.countries.entry("FRA".into()).or_default();
+    country.crown_land_milli = 90_000;
+    for (id, share) in [("estate_a", 1000), ("estate_b", 1000), ("estate_c", 8000)] {
+        country.slots.entry(id.into()).or_default().land_share_milli = share;
+    }
+    let mut world = opening
+        .state()
+        .clone()
+        .with_estates(opening.state().estate_rules().clone(), state);
+    let mut enact = |decision: &str| {
+        world
+            .execute(
+                Command::EnactDecision {
+                    country: "FRA".into(),
+                    decision_id: decision.into(),
+                },
+                opening.start_date(),
+            )
+            .unwrap();
+        let country = &world.estates().countries["FRA"];
+        [
+            country.crown_land_milli,
+            country.slots["estate_a"].land_share_milli,
+            country.slots["estate_b"].land_share_milli,
+            country.slots["estate_c"].land_share_milli,
+        ]
+    };
+    assert_eq!(enact("open_guild"), [89_998, 1001, 1001, 8000]);
+    assert_eq!(enact("close_guild"), [90_003, 1000, 1001, 7996]);
+}

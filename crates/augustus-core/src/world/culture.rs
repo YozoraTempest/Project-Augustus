@@ -31,6 +31,18 @@ pub struct CultureConversion {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CultureError {
+    #[error("Not accepted")]
+    NotAccepted,
+    #[error("Not owned")]
+    NotOwned,
+    #[error("Slots full")]
+    SlotsFull,
+    #[error("Insufficient dev")]
+    InsufficientDev,
+    #[error("Is primary")]
+    IsPrimary,
+    #[error("Already accepted")]
+    AlreadyAccepted,
     #[error("Requires an owned land province")]
     Ownership,
     #[error("Province is occupied")]
@@ -56,6 +68,12 @@ pub enum CultureError {
 impl CultureError {
     pub fn error_code(self) -> &'static str {
         match self {
+            Self::NotAccepted => "culture_not_accepted",
+            Self::NotOwned => "culture_not_owned",
+            Self::SlotsFull => "culture_slots_full",
+            Self::InsufficientDev => "culture_insufficient_dev",
+            Self::IsPrimary => "culture_is_primary",
+            Self::AlreadyAccepted => "culture_already_accepted",
             Self::Ownership => "culture_ownership",
             Self::Occupied => "culture_occupied",
             Self::Core => "culture_core",

@@ -358,6 +358,7 @@ impl World {
         self.naval.last_id = new_id;
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
         let split = Fleet {
+            mission: None,
             country: tag.to_owned(),
             province: fleet.province,
             movement: None,
@@ -544,6 +545,7 @@ impl World {
                 self.naval.fleets.insert(
                     order.id,
                     Fleet {
+                        mission: None,
                         country: order.country,
                         province: port,
                         ships: BTreeMap::from([(order.id, order.model)]),

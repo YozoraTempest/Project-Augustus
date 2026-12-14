@@ -547,11 +547,13 @@ impl<'a> Evaluator<'a> {
                     )
                 })
             }
-            _ => self.predicate(c, e).map_or(TriBool::Unknown, Into::into),
+            _ => self
+                .predicate(c, e, depth)
+                .map_or(TriBool::Unknown, Into::into),
         }
     }
 
-    fn predicate(&self, c: &ScopeContext, e: &TriggerExpr) -> Option<bool> {
+    fn predicate(&self, c: &ScopeContext, e: &TriggerExpr, depth: u8) -> Option<bool> {
         use TriggerExpr::*;
         let w = self.world;
         let s = &w.script_state;
@@ -571,7 +573,99 @@ impl<'a> Evaluator<'a> {
                 .and_then(|a| a.primary_culture.as_ref())
                 .or_else(|| province()?.culture.as_ref())
         };
+        let state = || w.estates.countries.get(tag?);
+        let attribute = |name: &str| {
+            Some(
+                w.government_attributes
+                    .get(tag?)
+                    .is_some_and(|set| set.contains(name)),
+            )
+        };
+        let flag = |name: &str| {
+            Some(
+                s.country_flags
+                    .get(tag?)
+                    .is_some_and(|set| set.contains(name)),
+            )
+        };
+
         Some(match e {
+            HasEstate(x) => state().is_some_and(|st| st.slots.contains_key(x)),
+            HasAnyEstates => state().is_some_and(|st| !st.slots.is_empty()),
+            HasEstatePrivilege(x) => {
+                // An undeclared privilege is unknown even under negation.
+                let def = w.estate_rules.privileges.get(x)?;
+                state()
+                    .and_then(|st| st.slots.get(&def.estate_id))
+                    .is_some_and(|slot| slot.privileges.iter().any(|p| p.id == *x))
+            }
+            HasEstateAgenda(x) => state()
+                .and_then(|st| st.active_agenda.as_ref())
+                .is_some_and(|a| x.as_ref().is_none_or(|id| a.agenda_id == *id)),
+            HasEstateAgendaAutoCompletion => flag("auto_complete_estate_agenda_all")?,
+            HasDisabledEstate(x) => w
+                .country_disabled_estates
+                .get(tag?)
+                .is_some_and(|set| set.contains(x)),
+            HasGovernmentAttribute(x) => {
+                let present = attribute(x)?;
+                if let Some(id) = x
+                    .strip_prefix("has_enabled_estate_")
+                    .or_else(|| x.strip_prefix("has_unlocked_estate_"))
+                {
+                    return w
+                        .estate_rules
+                        .definitions
+                        .iter()
+                        .any(|d| d.id == id)
+                        .then_some(present);
+                }
+                if !present
+                    && !w.estate_rules.known_government_attributes.contains(x)
+                    && !matches!(
+                        x.as_str(),
+                        "is_nomad"
+                            | "is_colonial_nation"
+                            | "is_pirate_republic_reform"
+                            | "has_halved_absolutism_reduction_gov"
+                    )
+                    && !x.starts_with("disables_estate_")
+                    && !x.starts_with("enables_estate_")
+                {
+                    return None;
+                }
+                present
+            }
+            HasAbsolutismReductionForEstatePrivileges => {
+                attribute("has_halved_absolutism_reduction_gov")?
+                    || flag("has_halved_absolutism_reduction")?
+            }
+            EstateLoyalty {
+                estate,
+                value_milli,
+            } => {
+                let slots = &state()?.slots;
+                if estate == "all" {
+                    slots
+                        .values()
+                        .all(|s| i64::from(s.loyalty_milli) >= *value_milli)
+                } else {
+                    i64::from(slots.get(estate)?.loyalty_milli) >= *value_milli
+                }
+            }
+            EstateTerritory {
+                estate,
+                value_milli,
+            } => i64::from(state()?.slots.get(estate)?.land_share_milli) >= *value_milli,
+            EstateInfluence {
+                estate,
+                value_milli,
+            } => self.estate_influence(c, estate, depth)? >= *value_milli,
+            NumFreeBuildingSlots(n) => {
+                w.province_building_slot_capacity(id?)?
+                    .saturating_sub(province()?.buildings.len())
+                    >= *n as usize
+            }
             CurrentAge(id) => w.ages.current_age == *id,
             HasDisaster(id) => w.disasters.active.get(tag?).is_some_and(|d| d.id == *id),
             HasAnyDisaster => w.disasters.active.contains_key(tag?),
@@ -602,7 +696,7 @@ impl<'a> Evaluator<'a> {
                 c.event_targets.contains_key(name) || s.global_event_targets.contains_key(name)
             }
             HasSavedGlobalEventTarget(name) => s.global_event_targets.contains_key(name),
-            Compare(m, op, b) => op.matches(self.metric(c, m)?, *b),
+            Compare(m, op, b) => op.matches(self.metric(c, m, depth)?, *b),
             CheckVariable(name, op, rhs) => {
                 op.matches(s.variable(&c.current, name), s.operand(&c.current, rhs))
             }
@@ -668,7 +762,7 @@ impl<'a> Evaluator<'a> {
                     .is_none_or(|a| w.owned_land_provinces(a).next().is_some())
             }),
             Ai => self.is_ai(tag?),
-            HasDlc(x) => w.script_catalog.enabled_dlcs.contains(x),
+            HasDlc(x) => w.script_catalog.enabled_dlcs.contains(x).then_some(true)?,
             HasGlobalFlag(x) => s.global_flags.contains(x),
             HasCountryFlag(x) => s.country_flags.get(tag?).is_some_and(|f| f.contains(x)),
             HasProvinceFlag(x) => s.province_flags.get(&id?).is_some_and(|f| f.contains(x)),
@@ -828,7 +922,51 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    fn metric(&self, c: &ScopeContext, m: &Metric) -> Option<i64> {
+    fn estate_influence(&self, c: &ScopeContext, id: &str, depth: u8) -> Option<i64> {
+        let w = self.world;
+        let tag = c.current.country()?;
+        let rules = w.estate_rules();
+        let def = rules.definitions.iter().find(|d| d.id == id)?;
+        let state = w.estates.countries.get(tag)?;
+        let slot = state.slots.get(id)?;
+        let land = i64::from(slot.land_share_milli) * i64::from(rules.influence_per_dev_permille)
+            / 1000
+            * i64::from(def.influence_from_dev_permille)
+            / 1000;
+        let mut value = i64::from(def.base_influence_milli)
+            + land.min(rules.max_influence_from_dev_milli.into())
+            + 100 * w.country_rate(tag, crate::ModifierKey::AllEstateInfluenceModifier);
+        for m in &def.influence_modifiers {
+            if self.evaluate(c, &m.trigger, depth + 1) == TriBool::True {
+                value += i64::from(m.value_milli);
+            }
+        }
+        for m in &slot.influence_modifiers {
+            if m.expires_on > self.date {
+                value += i64::from(m.value_milli);
+            }
+        }
+        for (owner, other) in &state.slots {
+            for p in &other.privileges {
+                if let Some(d) = rules.privileges.get(&p.id) {
+                    if owner == id {
+                        value += i64::from(d.influence_milli);
+                    }
+                    for bundle in [&d.benefits, &d.penalties] {
+                        value += i64::from(
+                            bundle
+                                .estate_influence_milli
+                                .get(id)
+                                .copied()
+                                .unwrap_or_default(),
+                        );
+                    }
+                }
+            }
+        }
+        Some(value.clamp(0, 100_000))
+    }
+    fn metric(&self, c: &ScopeContext, m: &Metric, depth: u8) -> Option<i64> {
         use Metric::*;
         let w = self.world;
         let t = c.current.country();
@@ -841,6 +979,27 @@ impl<'a> Evaluator<'a> {
             None => Some(w.country_monthly_budget(t?)?.total_income()),
         };
         Some(match m {
+            CrownLandShare => w.estates.countries.get(t?)?.crown_land_milli.into(),
+            NumOfEstatePrivileges(x) => {
+                w.estates.countries.get(t?)?.slots.get(x)?.privileges.len() as i64
+            }
+            EstateLoyaltyMetric(x) => w
+                .estates
+                .countries
+                .get(t?)?
+                .slots
+                .get(x)?
+                .loyalty_milli
+                .into(),
+            EstateTerritoryMetric(x) => w
+                .estates
+                .countries
+                .get(t?)?
+                .slots
+                .get(x)?
+                .land_share_milli
+                .into(),
+            EstateInfluenceMetric(x) => self.estate_influence(c, x, depth)?,
             Absolutism => a()?.absolutism_milli.into(),
             MaxAbsolutism => w.max_absolutism(t?).into(),
             Splendor => w
@@ -915,7 +1074,7 @@ impl<'a> Evaluator<'a> {
                 } else {
                     (NavySize, w.country_naval_force_limit(t?)?)
                 };
-                (self.metric(c, &size)? * 1000).checked_div(i64::try_from(limit).ok()?)?
+                (self.metric(c, &size, depth)? * 1000).checked_div(i64::try_from(limit).ok()?)?
             }
             ArmySize if t.is_none() => return None,
             NavySize if t.is_none() => return None,

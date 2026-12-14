@@ -183,3 +183,13 @@ impl PoliticsError {
         }
     }
 }
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CultureRules {
+    pub promote_cost_dip: u32,
+    pub demote_cost_dip: u32,
+    pub min_dev_to_promote: u32,
+    pub demote_unrest_years: u16,
+    pub demote_local_unrest: crate::Money,
+    pub base_max_accepted_cultures: u32,
+}

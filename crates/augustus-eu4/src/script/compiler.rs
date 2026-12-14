@@ -97,7 +97,13 @@ impl Field {
                 };
                 let key_is_list = matches!(
                     key.as_str(),
-                    "required_missions" | "events" | "monthly_events"
+                    "required_missions"
+                        | "events"
+                        | "monthly_events"
+                        | "privileges"
+                        | "mechanics"
+                        | "agendas"
+                        | "color"
                 );
                 Ok(Self {
                     key,

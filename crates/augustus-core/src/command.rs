@@ -134,6 +134,42 @@ pub enum Command {
         province: u32,
         kind: crate::ShipKind,
     },
+    DemoteCulture {
+        country: String,
+        culture: String,
+    },
+    PromoteCulture {
+        country: String,
+        culture: String,
+    },
+    CancelFleetMission {
+        country: String,
+        fleet_id: u32,
+    },
+    AssignFleetProtectTrade {
+        country: String,
+        fleet_id: u32,
+        node_id: String,
+    },
+    SelectEstateAgenda {
+        country: String,
+        estate_id: String,
+        agenda_id: String,
+    },
+    TriggerCrownLandInteraction {
+        country: String,
+        interaction_id: String,
+    },
+    RevokeEstatePrivilege {
+        country: String,
+        estate_id: String,
+        privilege_id: String,
+    },
+    GrantEstatePrivilege {
+        country: String,
+        estate_id: String,
+        privilege_id: String,
+    },
     MoveFleet {
         country: String,
         fleet: u32,
@@ -385,6 +421,14 @@ impl Command {
             | Self::ChangeAutonomy { country, .. }
             | Self::StartConstruction { country, .. }
             | Self::BuildShip { country, .. }
+            | Self::DemoteCulture { country, .. }
+            | Self::PromoteCulture { country, .. }
+            | Self::CancelFleetMission { country, .. }
+            | Self::AssignFleetProtectTrade { country, .. }
+            | Self::SelectEstateAgenda { country, .. }
+            | Self::TriggerCrownLandInteraction { country, .. }
+            | Self::RevokeEstatePrivilege { country, .. }
+            | Self::GrantEstatePrivilege { country, .. }
             | Self::MoveFleet { country, .. }
             | Self::EmbarkArmy { country, .. }
             | Self::LandArmy { country, .. }
@@ -485,6 +529,10 @@ pub enum CommandError {
     #[error(transparent)]
     Naval(#[from] crate::NavalError),
     #[error(transparent)]
+    Estate(#[from] crate::EstateError),
+    #[error("Command unavailable")]
+    Unavailable,
+    #[error(transparent)]
     Politics(#[from] PoliticsError),
     #[error(transparent)]
     Conversion(#[from] crate::ConversionError),
@@ -541,6 +589,8 @@ impl CommandError {
             Self::Technology(error) => error.error_code(),
             Self::UnitSelection(error) => error.error_code(),
             Self::Naval(error) => error.error_code(),
+            Self::Estate(error) => error.error_code(),
+            Self::Unavailable => "command.unavailable",
             Self::Diplomacy(error) => error.error_code(),
             Self::Age(e) => e.error_code(),
             Self::Institution(e) => e.error_code(),
@@ -789,6 +839,14 @@ impl World {
                 self.start_ship(&country, province, kind, date)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::DemoteCulture { .. }
+            | Command::PromoteCulture { .. }
+            | Command::CancelFleetMission { .. }
+            | Command::AssignFleetProtectTrade { .. }
+            | Command::SelectEstateAgenda { .. }
+            | Command::TriggerCrownLandInteraction { .. }
+            | Command::RevokeEstatePrivilege { .. }
+            | Command::GrantEstatePrivilege { .. } => Err(CommandError::Unavailable),
             Command::MoveFleet {
                 country,
                 fleet,

@@ -30,6 +30,7 @@ pub(crate) struct ScriptRestore {
     pub legacy_ages: bool,
     pub ages: crate::AgeState,
     pub disasters: crate::DisasterState,
+    pub estates: crate::EstateState,
     pub enabled_religions: BTreeSet<String>,
 }
 
@@ -58,6 +59,8 @@ pub struct SavedGame {
     legacy_ages: bool,
     ages: crate::AgeState,
     disasters: crate::DisasterState,
+    #[serde(default)]
+    estates: crate::EstateState,
     enabled_religions: BTreeSet<String>,
 
     #[serde(default, skip_serializing_if = "crate::InstitutionState::is_empty")]
@@ -143,6 +146,7 @@ impl SavedGame {
             legacy_ages: false,
             ages: world.ages.clone(),
             disasters: world.disasters.clone(),
+            estates: world.estates.clone(),
             enabled_religions: world.enabled_religions.clone(),
 
             institutions: world.institutions.clone(),
@@ -191,6 +195,7 @@ impl SavedGame {
                 legacy_ages: self.legacy_ages,
                 ages: self.ages,
                 disasters: self.disasters,
+                estates: self.estates,
                 enabled_religions: self.enabled_religions,
             },
             InstitutionRestore {

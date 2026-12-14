@@ -717,8 +717,16 @@ impl View<'_> {
             AgeAbilityUnlocked { country, .. }
             | GoldenAgeStarted { country, .. }
             | DisasterStarted { country, .. }
+            | CulturePromoted { country, .. }
+            | CultureDemoted { country, .. }
             | DisasterEnded { country, .. } => self.known(country),
-            DecisionEnacted { country, .. }
+            EstatePrivilegeGranted { country, .. }
+            | EstatePrivilegeRevoked { country, .. }
+            | CrownLandInteractionUsed { country, .. }
+            | EstateAgendaStarted { country, .. }
+            | EstateAgendaResolved { country, .. }
+            | FleetMissionChanged { country, .. }
+            | DecisionEnacted { country, .. }
             | ScriptEventFired { country, .. }
             | EventOptionResolved { country, .. }
             | CustomGuiTriggered { country, .. }

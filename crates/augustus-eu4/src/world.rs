@@ -750,6 +750,13 @@ impl OpeningWorld {
                 crate::script::disasters::compile(stack, &macros, &mut script_diagnostics),
                 Default::default(),
             );
+        state = crate::script::estates::attach(
+            state,
+            stack,
+            defines,
+            &macros,
+            &mut script_diagnostics,
+        )?;
         let age_rules =
             crate::script::ages::compile(stack, defines, &macros, &mut script_diagnostics)?;
         let mut opening = Self {

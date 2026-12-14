@@ -60,5 +60,13 @@ events!(
     28 => AgeAbilityUnlocked { country, ability_id },
     29 => GoldenAgeStarted { country },
     30 => DisasterStarted { country, disaster_id },
-    31 => DisasterEnded { country, disaster_id }
+    31 => DisasterEnded { country, disaster_id },
+    32 => EstatePrivilegeGranted { country, estate_id, privilege_id },
+    33 => EstatePrivilegeRevoked { country, estate_id, privilege_id },
+    34 => CrownLandInteractionUsed { country, interaction_id, crown_land_milli },
+    35 => EstateAgendaStarted { country, estate_id, agenda_id },
+    36 => EstateAgendaResolved { country, estate_id, agenda_id, succeeded },
+    37 => FleetMissionChanged { country, fleet_id, node_id },
+    38 => CulturePromoted { country, culture },
+    39 => CultureDemoted { country, culture }
 );
