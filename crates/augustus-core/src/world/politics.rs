@@ -21,7 +21,7 @@ impl World {
     /// 返回国家 `tag` 每月行政、外交、军事点数的净收入，外交包含超出关系槽的扣减。
     /// 收入不计点数池的上下限；国家不存在时返回 `None`。
     pub fn monthly_monarch_power(&self, tag: &str) -> Option<[i64; 3]> {
-        let [adm, dip, mil] = monthly_power_income(self.country(tag)?, &self.politics_rules);
+        let [adm, dip, mil] = self.gross_monarch_power(tag)?;
         Some([
             i64::from(adm),
             i64::from(dip) - i64::from(self.relation_slot_penalty(tag)),
@@ -52,10 +52,25 @@ impl World {
         ))
     }
 
+    fn gross_monarch_power(&self, tag: &str) -> Option<[u32; 3]> {
+        let mut points = monthly_power_income(self.country(tag)?, &self.politics_rules);
+        for (n, k) in points.iter_mut().zip([
+            ModifierKey::CountryAdminPower,
+            ModifierKey::CountryDiplomaticPower,
+            ModifierKey::CountryMilitaryPower,
+        ]) {
+            *n = n.saturating_add_signed(
+                self.country_flat(tag, k)
+                    .trunc()
+                    .try_into()
+                    .unwrap_or_default(),
+            );
+        }
+        Some(points)
+    }
     pub(crate) fn settle_monthly_politics(&mut self) {
         use MonarchPowerKind::{Adm, Dip, Mil};
 
-        let rules = &self.politics_rules;
         let relation_penalties = self
             .diplomacy
             .monthly_relation_slot_penalties(|t| self.relation_slots(t));
@@ -73,6 +88,7 @@ impl World {
                         delta(ModifierKey::GlobalAutonomy),
                         self.political_changes(tag).unwrap(),
                         self.leader_upkeep(tag),
+                        self.gross_monarch_power(tag).unwrap(),
                     ),
                 )
             })
@@ -103,7 +119,7 @@ impl World {
                 self.change_log.country(D::MODIFIERS | D::SCRIPT, tag);
             }
             let prior = country.monarch_power.clone();
-            let [adm, dip, mil] = monthly_power_income(country, rules);
+            let [adm, dip, mil] = monthly[tag].4;
             for (kind, income) in [(Adm, adm), (Dip, dip), (Mil, mil)] {
                 country.monarch_power.gain(kind, income);
             }
@@ -494,6 +510,7 @@ impl World {
                 });
             }
         }
+        self.collect_culture_modifier(id, ModifierKey::LocalUnrest, &mut modifiers);
         self.collect_timed_province_modifiers(id, ModifierKey::LocalUnrest, &mut modifiers);
         if let Some(owner) = &province.owner {
             self.collect_country_modifiers(owner, ModifierKey::GlobalUnrest, &mut modifiers);

@@ -10,6 +10,7 @@ mod construction;
 mod diplomacy;
 mod disasters;
 mod economy;
+mod estates;
 mod ideas;
 mod trade;
 pub use ideas::{
@@ -151,6 +152,8 @@ pub struct World {
     pub(crate) colonies: crate::ColonyState,
     colony_rules: Shared<crate::ColonyRules>,
     pub(crate) missions: crate::MissionState,
+    estate_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
+    pub(crate) modifier_date: Option<crate::GameDate>,
     pub(crate) estates: crate::EstateState,
     pub(crate) estate_rules: Shared<crate::EstateRules>,
     pub(crate) culture_rules: Shared<crate::CultureRules>,
@@ -426,6 +429,8 @@ impl World {
             colony_rules: Default::default(),
             missions: Default::default(),
             mission_catalog: Default::default(),
+            estate_keys: Default::default(),
+            modifier_date: None,
             estates: Default::default(),
             estate_rules: Default::default(),
             culture_rules: Default::default(),
@@ -518,11 +523,26 @@ impl World {
         &self.culture_rules
     }
     pub fn with_estates(mut self, rules: crate::EstateRules, state: crate::EstateState) -> Self {
+        self.estate_keys = Default::default();
         self.estate_rules = rules.into();
         self.estates = state;
+        self.init_estates();
         self
     }
     pub fn with_culture_rules(mut self, rules: crate::CultureRules) -> Self {
+        let id = "accepted_culture_demoted";
+        std::sync::Arc::make_mut(&mut self.script_catalog)
+            .modifiers
+            .insert(
+                id.into(),
+                crate::script::ModifierDef {
+                    id: id.into(),
+                    values: BTreeMap::from([(
+                        ModifierKey::LocalUnrest,
+                        crate::ModifierValue::Flat(rules.demote_local_unrest),
+                    )]),
+                },
+            );
         self.culture_rules = rules.into();
         self
     }
@@ -572,6 +592,7 @@ impl World {
     }
     pub fn with_age_rules(mut self, rules: crate::AgeRules, date: crate::GameDate) -> Self {
         use crate::script::{Evaluator, ScopeContext};
+        self.modifier_date = Some(date);
         self.age_rules = rules.into();
         self.ages = Default::default();
         self.initialize_religions(date);
@@ -668,7 +689,12 @@ impl World {
             .min(900)
     }
     fn power_cost_rate(&self, tag: &str, key: ModifierKey) -> i64 {
-        self.country_rate(tag, key) + self.country_rate(tag, ModifierKey::AllPowerCost)
+        self.country_rate(tag, key)
+            + if key == ModifierKey::AllPowerCost {
+                0
+            } else {
+                self.country_rate(tag, ModifierKey::AllPowerCost)
+            }
     }
     fn country_points(&self, tag: &str, key: ModifierKey, base: u32) -> u32 {
         u32::try_from(
@@ -733,6 +759,9 @@ impl World {
                 value: crate::ModifierValue::Flat(Money::from(-site.growth_penalty())),
             });
         }
+        if key == ModifierKey::LocalManpowerModifier {
+            self.collect_culture_modifier(id, key, &mut modifiers);
+        }
         if key == ModifierKey::LocalTaxModifier {
             let culture = self.culture_tax(id);
             if culture != 0 {
@@ -768,6 +797,7 @@ impl World {
                 self.collect_building_modifiers(&self.provinces[&id], key, modifiers);
             }
         }
+        self.collect_estate_modifiers(tag, key, modifiers);
         self.collect_age_modifiers(tag, key, modifiers);
         self.collect_timed_country_modifiers(tag, key, modifiers);
         self.collect_institution_modifiers(tag, key, modifiers);

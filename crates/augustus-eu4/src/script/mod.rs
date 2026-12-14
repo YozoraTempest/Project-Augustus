@@ -56,6 +56,20 @@ pub(crate) fn compile_with_macros(
             compile(c, f, &mut catalog)
         });
     }
+    declarations(
+        stack,
+        "common/static_modifiers",
+        macros,
+        diagnostics,
+        |c, f| {
+            if matches!(
+                f.key.as_str(),
+                "non_accepted_culture" | "same_culture_group"
+            ) {
+                event_modifiers::compile(c, f, &mut catalog);
+            }
+        },
+    );
     custom_gui::assign_province_scopes(stack, &mut catalog);
     let dlcs = &mut catalog.enabled_dlcs;
     dlcs.extend(

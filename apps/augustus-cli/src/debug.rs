@@ -261,3 +261,64 @@ impl RunningGame {
         self.read(|session| session.legal(scope, values))
     }
 }
+
+pub(crate) fn observe_campaign(
+    mut opening: OpeningWorld,
+    days: u32,
+    tags: &[String],
+) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use augustus_core::{EventKind, EventSink, lockstep::Host};
+    let mut sim = Simulation::new(opening.start_date());
+    let world = opening.state_mut();
+    let host = Host::local(world, 1, None)?;
+    let mut events = EventSink::for_commit();
+    let mut activity = BTreeMap::<String, usize>::new();
+    for day in 0..=days {
+        if day > 0 {
+            sim.advance_days_observe_with_events(world, 1, Some(&mut events));
+            for e in events.drain() {
+                let action = match e.kind {
+                    EventKind::CrownLandInteractionUsed { interaction_id, .. } => interaction_id,
+                    EventKind::EstatePrivilegeGranted { .. } => "grant".into(),
+                    EventKind::EstatePrivilegeRevoked { .. } => "revoke".into(),
+                    EventKind::EstateAgendaStarted { .. } => "agenda".into(),
+                    EventKind::FleetMissionChanged {
+                        node_id: Some(_), ..
+                    } => "protect_trade".into(),
+                    EventKind::CulturePromoted { .. } => "promote".into(),
+                    _ => continue,
+                };
+                *activity.entry(action).or_default() += 1;
+            }
+        }
+        if day == 0 || day == days || day % 365 == 0 {
+            println!("{} day {day} AI {activity:?}", sim.clock().date());
+            for tag in tags {
+                let c = world
+                    .country(tag)
+                    .ok_or_else(|| format!("unknown country {tag}"))?;
+                let state = world.estates().countries.get(tag);
+                let crown = state.map(|s| s.crown_land_milli);
+                let total = state.map(|s| {
+                    s.crown_land_milli + s.slots.values().map(|x| x.land_share_milli).sum::<u32>()
+                });
+                let patrols = world
+                    .fleets()
+                    .values()
+                    .filter(|f| f.country == *tag && f.mission.is_some())
+                    .count();
+                println!(
+                    "{tag} crown={crown:?} total={total:?} estates={} patrols={patrols} cultures={}/{}",
+                    state.map_or(0, |s| s.slots.len()),
+                    c.accepted_cultures.len(),
+                    world.max_accepted_cultures(tag)
+                );
+            }
+        }
+    }
+    println!(
+        "{}",
+        serde_json::to_string(&host.fingerprint(world, &sim)?.domains)?
+    );
+    Ok(())
+}

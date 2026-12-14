@@ -246,6 +246,7 @@ impl World {
         }
         let mut damage = BTreeMap::<(u32, u32), (u32, u32, BTreeSet<u32>)>::new();
         for (&id, enemies) in &opponents {
+            self.clear_protection(id);
             let fleet = &self.fleets()[&id];
             let targets: BTreeMap<_, _> = enemies
                 .iter()

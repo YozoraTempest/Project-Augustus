@@ -162,9 +162,9 @@ pub(crate) fn attach(
         },
     );
     Ok(world
-        .with_estates(rules, Default::default())
         .with_culture_rules(culture)
-        .with_estate_access(attributes, disabled))
+        .with_estate_access(attributes, disabled)
+        .with_estates(rules, Default::default()))
 }
 
 fn number<T: TryFrom<i64> + Default>(f: &Field, key: &str, scale: i64) -> T {

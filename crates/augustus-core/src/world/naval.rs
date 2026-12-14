@@ -8,6 +8,7 @@ use std::{
 use super::World;
 mod combat;
 mod expedition;
+mod protection;
 mod transport;
 use crate::{
     Command, DirtyDomains as D, Fleet, GameDate, Money, NavalError as E, NavalRules,
@@ -194,21 +195,36 @@ impl World {
         {
             return Err(E::Route);
         }
+        let mut path = self.route_to_sea(source, avoid, |sea| sea == to)?;
+        if to != destination {
+            path.push(destination);
+        }
+        Ok(path)
+    }
+
+    // A single search returns the closest safe destination, breaking distance ties by sea ID.
+    fn route_to_sea(
+        &self,
+        source: u32,
+        avoid: &BTreeSet<u32>,
+        destination: impl Fn(u32) -> bool,
+    ) -> Result<Vec<u32>, E> {
+        let from = self.port_sea(source).unwrap_or(source);
+        if !self.naval_rules.sea_edges.contains_key(&from) {
+            return Err(E::Route);
+        }
         let mut pending = BinaryHeap::from([Reverse((0u64, from))]);
         let mut best = BTreeMap::from([(from, 0)]);
         let mut parent = BTreeMap::new();
         while let Some(Reverse((cost, current))) = pending.pop() {
-            if current == to {
-                let mut path = vec![to];
+            if destination(current) && !avoid.contains(&current) {
+                let mut path = vec![current];
                 while *path.last().unwrap() != from {
                     path.push(parent[path.last().unwrap()]);
                 }
                 path.reverse();
                 if from == source {
                     path.remove(0);
-                }
-                if to != destination {
-                    path.push(destination);
                 }
                 return Ok(path);
             }
@@ -297,6 +313,7 @@ impl World {
         date: GameDate,
     ) -> Result<(), E> {
         let voyage = self.quote_voyage(tag, id, destination, date)?;
+        self.clear_protection(id);
         self.start_voyage(id, voyage);
         Ok(())
     }
@@ -324,6 +341,12 @@ impl World {
         let fleet = self.naval.fleets.get_mut(&id).unwrap();
         fleet.ships.extend(other.ships);
         fleet.condition.extend(other.condition);
+        if self.naval.cargo.contains_key(&id) || !self.has_light(id) {
+            self.clear_protection(id);
+        }
+        if other.mission.is_some() || self.fleets()[&id].mission.is_some() {
+            self.change_log.country(D::TRADE, tag);
+        }
         self.change_log.country(D::MILITARY, tag);
         Ok(())
     }
@@ -378,6 +401,11 @@ impl World {
                 .collect(),
         };
         self.naval.fleets.insert(new_id, split);
+        if !self.has_light(id) {
+            self.clear_protection(id);
+        } else if self.fleets()[&id].mission.is_some() {
+            self.change_log.country(D::TRADE, tag);
+        }
         self.change_log.country(D::MILITARY, tag);
         Ok(new_id)
     }
@@ -521,8 +549,14 @@ impl World {
                 voyage.leg = leg;
                 self.naval.fleets.get_mut(&id).unwrap().movement = Some(voyage);
             }
-            self.change_log.country(D::MILITARY, &country);
+            let domains = if self.fleets()[&id].mission.is_some() {
+                D::MILITARY | D::TRADE
+            } else {
+                D::MILITARY
+            };
+            self.change_log.country(domains, &country);
         }
+        self.patrol_trade(date);
         let ports: Vec<_> = self.naval.orders.keys().copied().collect();
         for port in ports {
             let orders = &self.naval.orders[&port];
@@ -565,13 +599,27 @@ impl World {
         if self.naval_rules.ports.is_empty() {
             return;
         }
+        let recalled: Vec<_> = self
+            .fleets()
+            .iter()
+            .filter(|(_, f)| {
+                f.mission.is_some()
+                    && !humans.contains(&f.country.as_str())
+                    && self.wars_of(&f.country).next().is_some()
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in recalled {
+            self.clear_protection(id);
+        }
         self.direct_expeditions(humans, date);
         let mut active = BTreeSet::new();
         let mut sail = Vec::new();
         let mut reserved = BTreeSet::new();
         for (&id, fleet) in self.fleets() {
             active.insert(fleet.country.clone());
-            if humans.contains(&fleet.country.as_str())
+            if fleet.mission.is_some()
+                || humans.contains(&fleet.country.as_str())
                 || self
                     .naval
                     .expeditions

@@ -634,6 +634,7 @@ impl OpeningWorld {
             &mut countries.states,
         )?;
         let mut economy_rules = economy::load(&content, defines)?;
+        let subject_type_sprites = diplomacy::load_subject_types(&content, &mut economy_rules)?;
         economy::load_country_modifiers(
             &mut economy_rules,
             &content,
@@ -750,13 +751,6 @@ impl OpeningWorld {
                 crate::script::disasters::compile(stack, &macros, &mut script_diagnostics),
                 Default::default(),
             );
-        state = crate::script::estates::attach(
-            state,
-            stack,
-            defines,
-            &macros,
-            &mut script_diagnostics,
-        )?;
         let age_rules =
             crate::script::ages::compile(stack, defines, &macros, &mut script_diagnostics)?;
         let mut opening = Self {
@@ -774,7 +768,7 @@ impl OpeningWorld {
             country_presentations,
             government_names,
             religion_icons: religions.icons,
-            subject_type_sprites: diplomacy::subject_type_sprites(&content)?,
+            subject_type_sprites,
             advisors,
             national_ideas,
             technology_groups,
@@ -784,6 +778,13 @@ impl OpeningWorld {
             .state
             .with_colony_rules(rules)
             .with_age_rules(age_rules, opening_date);
+        opening.state = crate::script::estates::attach(
+            opening.state,
+            stack,
+            opening.geography.defines.as_ref(),
+            &macros,
+            &mut opening.script_diagnostics,
+        )?;
         Ok(opening)
     }
 
