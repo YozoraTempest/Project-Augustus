@@ -9,6 +9,15 @@ use augustus_core::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+// Later declarations replace the value without changing its position.
+fn upsert<T>(items: &mut Vec<T>, value: T, key: impl Fn(&T) -> &str) {
+    if let Some(old) = items.iter_mut().find(|old| key(old) == key(&value)) {
+        *old = value;
+    } else {
+        items.push(value);
+    }
+}
+
 pub(crate) fn attach(
     world: World,
     stack: &ContentStack,
@@ -80,12 +89,7 @@ pub(crate) fn attach(
         }
     }
     declarations(stack, "common/estates", macros, diagnostics, |c, f| {
-        let d = definition(c, f);
-        if let Some(old) = rules.definitions.iter_mut().find(|o| o.id == d.id) {
-            *old = d;
-        } else {
-            rules.definitions.push(d);
-        }
+        upsert(&mut rules.definitions, definition(c, f), |d| &d.id);
     });
     declarations(
         stack,
@@ -129,22 +133,30 @@ pub(crate) fn attach(
                 return;
             };
             match f.key.as_str() {
-                "bonus" => rules.crown_land.bonuses.push(CrownLandBonusDef {
-                    key: key.into(),
-                    range_from_milli: number(f, "range_from", 1000),
-                    range_to_milli: number(f, "range_to", 1000),
-                    modifiers: f
-                        .get("modifier")
-                        .map(|b| c.modifiers(b))
-                        .unwrap_or_default(),
-                }),
-                "interaction" => rules.crown_land.interactions.push(CrownLandInteractionDef {
-                    id: key.into(),
-                    cooldown_months: number(f, "cooldown_months", 1),
-                    trigger: c.condition(f, "trigger"),
-                    effect: c.effect_block(f, "effect"),
-                    ai_will_do: c.weight(f.get("ai_will_do")),
-                }),
+                "bonus" => upsert(
+                    &mut rules.crown_land.bonuses,
+                    CrownLandBonusDef {
+                        key: key.into(),
+                        range_from_milli: number(f, "range_from", 1000),
+                        range_to_milli: number(f, "range_to", 1000),
+                        modifiers: f
+                            .get("modifier")
+                            .map(|b| c.modifiers(b))
+                            .unwrap_or_default(),
+                    },
+                    |d| &d.key,
+                ),
+                "interaction" => upsert(
+                    &mut rules.crown_land.interactions,
+                    CrownLandInteractionDef {
+                        id: key.into(),
+                        cooldown_months: number(f, "cooldown_months", 1),
+                        trigger: c.condition(f, "trigger"),
+                        effect: c.effect_block(f, "effect"),
+                        ai_will_do: c.weight(f.get("ai_will_do")),
+                    },
+                    |d| &d.id,
+                ),
                 _ => c.unknown(f),
             }
         },

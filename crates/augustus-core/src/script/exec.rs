@@ -277,7 +277,8 @@ impl Runner<'_> {
                     let Some(tag) = c.current.country() else {
                         continue;
                     };
-                    let Some(def) = self.world.estate_rules.privileges.get(id) else {
+                    let rules = self.world.estate_rules.clone();
+                    let Some(def) = rules.privileges.get(id) else {
                         continue;
                     };
                     let Some(state) = self.world.estates.countries.get_mut(tag) else {
@@ -286,10 +287,13 @@ impl Runner<'_> {
                     let Some(slot) = state.slots.get_mut(&def.estate_id) else {
                         continue;
                     };
-                    if matches!(stmt, SetEstatePrivilege(_)) {
-                        if slot.privileges.iter().any(|p| p.id == *id)
-                            || def.land_share_milli > state.crown_land_milli as i32
-                        {
+                    let grant = matches!(stmt, SetEstatePrivilege(_));
+                    let granted = slot.privileges.iter().any(|p| p.id == *id);
+                    if granted == grant {
+                        continue;
+                    }
+                    let effects = if grant {
+                        if def.land_share_milli > state.crown_land_milli as i32 {
                             continue;
                         }
                         let cooldown_until = if def.cooldown_years == 0 {
@@ -306,25 +310,26 @@ impl Runner<'_> {
                             granted_on: self.date,
                             cooldown_until,
                         });
-                        state.transfer_land(
-                            &self.world.estate_rules,
-                            &def.estate_id,
-                            def.land_share_milli,
-                        );
+                        state.transfer_land(&rules, &def.estate_id, def.land_share_milli);
+                        &def.on_granted
                     } else {
                         slot.privileges.retain(|p| p.id != *id);
-                    }
+                        &def.on_revoked
+                    };
                     self.world
                         .change_log
                         .country(D::ESTATES | D::MODIFIERS, tag);
+                    self.run(c, effects, depth + 1)?;
                 }
                 AddYearsOfEstateLandIncome(years) => {
                     if let Some(tag) = c.current.country()
                         && let Some(state) = self.world.estates.countries.get(tag)
                         && let Some(budget) = self.world.country_monthly_budget(tag)
                     {
-                        let share =
-                            crate::Money::new(i64::from(100_000 - state.crown_land_milli), 5);
+                        let share = crate::Money::new(
+                            i64::from(100_000u32.saturating_sub(state.crown_land_milli)),
+                            5,
+                        );
                         let income = budget.total_income()
                             * crate::Money::new(i64::from(*years) * 12, 3)
                             * share;

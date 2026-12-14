@@ -237,6 +237,7 @@ l_english:
  AUGUSTUS_ERROR_RECRUITMENT_START_GAME:0 "Start a game to recruit regiments."
  AUGUSTUS_ERROR_RECRUITMENT_REFUND_RULES:0 "At or below $PROGRESS$% progress, all ducats are refunded. After that, half are refunded.\nManpower is refunded separately and can exceed the reserve limit."
  AUGUSTUS_ERROR_ORGANIZATION_SPLIT_FAILED:0 "Could not split the army."
+ AUGUSTUS_ERROR_COMMAND_UNAVAILABLE:0 "This command is currently unavailable."
  AUGUSTUS_ERROR_COMMAND_UNKNOWN_KIND:0 "This command is not supported."
  AUGUSTUS_ERROR_COMMAND_INVALID_ARGUMENT:0 "One of the selections for this order is invalid."
  AUGUSTUS_ERROR_COMMAND_INVALID_DESTINATION:0 "Select a valid destination."

@@ -418,6 +418,8 @@ estate_growers = {
  trigger = {
    NOT = { has_government_attribute = disables_estate_growers }
    NOT = { has_disabled_estate = { estate = estate_growers } }
+   NOT = { has_enabled_estate = { estate = estate_growers } }
+   NOT = { has_unlocked_estate = { estate = estate_growers } }
  }
  privileges = { seed_bank }
  agendas = { plant_rows }
@@ -429,10 +431,12 @@ estate_growers = {
                 r#"
 seed_bank = {
  mechanics = { fruit_market }
+ can_select = { NOT = { has_enabled_estate = { estate = estate_missing } } }
+ can_revoke = { NOT = { has_unlocked_estate = { estate = estate_missing } } }
  benefits = { country_admin_power = 2 }
  conditional_modifier = {
   trigger = { NOT = { has_dlc = "Pear Fair" } }
-  modifier = { unknown_fruit = 9 global_ship_trade_power = 0.12 }
+  modifier = { unknown_fruit = 9 country_military_power = invalid global_ship_trade_power = 0.12 }
  }
  influence_scaled_conditional_modifier = {
   trigger = { has_absolutism_reduction_for_estate_privileges = no }
@@ -452,6 +456,10 @@ seed_bank = {
             (
                 "common/scripted_effects/harvest.txt",
                 "offer_rows = { change_estate_land_share = { estate = $target$ share = 7 } }",
+            ),
+            (
+                "common/estate_crown_land/early.txt",
+                "bonus = { key = fall range_from = 1 range_to = 9 } interaction = { key = harvest cooldown_months = 2 }",
             ),
             (
                 "common/estate_crown_land/orchard.txt",
@@ -507,6 +515,8 @@ interaction = { key = harvest cooldown_months = 19 effect = { offer_rows = { tar
     assert!(eval.eval_bool(&scope, &m[2].trigger));
     assert_eq!(r.agendas["plant_rows"].estate_id, d.id);
     assert_eq!(r.agendas["plant_rows"].max_days_active, 81);
+    assert_eq!(r.crown_land.bonuses.len(), 1);
+    assert_eq!(r.crown_land.interactions.len(), 1);
     assert_eq!(r.crown_land.bonuses[0].range_from_milli, 9500);
     assert_eq!(r.crown_land.interactions[0].cooldown_months, 19);
     assert_eq!(
@@ -518,6 +528,15 @@ interaction = { key = harvest cooldown_months = 19 effect = { offer_rows = { tar
     );
     assert_eq!(world.culture_rules().demote_local_unrest, Money::new(25, 1));
     assert_eq!(world.culture_rules().base_max_accepted_cultures, 4);
+    for gate in [&p.can_select, &p.can_revoke] {
+        assert_eq!(eval.eval_tri(&scope, gate), TriBool::Unknown);
+    }
+    assert!(opening.script_diagnostics().iter().any(
+        |d| matches!(d, ScriptDiagnostic::InvalidValue { key, .. } if key == "country_military_power")
+    ));
+    assert!(opening.script_diagnostics().iter().any(
+        |d| matches!(d, ScriptDiagnostic::UnknownStatement { key, .. } if key == "unknown_fruit")
+    ));
 }
 
 #[test]
@@ -565,4 +584,66 @@ NDefines.NEconomy.NAVAL_TECH_MAINTENANCE_IMPACT = 0.1
         world.ship_definition("boulder").unwrap().trade_power,
         Money::ZERO
     );
+}
+
+#[test]
+fn privilege_hooks_move_land_once_and_share_rounding_across_estates() {
+    use augustus_core::{Command, EstateState};
+    let opening = opening(
+        &[
+            (
+                "common/estates/guilds.txt",
+                "estate_a = { privileges = { charter } } estate_b = {} estate_c = {}",
+            ),
+            (
+                "common/estate_privileges/guilds.txt",
+                r#"
+            charter = {
+                on_granted = { change_estate_land_share = { estate = all share = 0.002 } }
+                on_revoked = { change_estate_land_share = { estate = all share = -0.005 } }
+            }
+        "#,
+            ),
+            (
+                "decisions/guilds.txt",
+                r#"
+            country_decisions = {
+                open_guild = { effect = { set_estate_privilege = charter set_estate_privilege = charter } }
+                close_guild = { effect = { remove_estate_privilege = charter remove_estate_privilege = charter } }
+            }
+        "#,
+            ),
+        ],
+        "1444.11.11",
+    );
+    let mut state = EstateState::default();
+    let country = state.countries.entry("FRA".into()).or_default();
+    country.crown_land_milli = 90_000;
+    for (id, share) in [("estate_a", 1000), ("estate_b", 1000), ("estate_c", 8000)] {
+        country.slots.entry(id.into()).or_default().land_share_milli = share;
+    }
+    let mut world = opening
+        .state()
+        .clone()
+        .with_estates(opening.state().estate_rules().clone(), state);
+    let mut enact = |decision: &str| {
+        world
+            .execute(
+                Command::EnactDecision {
+                    country: "FRA".into(),
+                    decision_id: decision.into(),
+                },
+                opening.start_date(),
+            )
+            .unwrap();
+        let country = &world.estates().countries["FRA"];
+        [
+            country.crown_land_milli,
+            country.slots["estate_a"].land_share_milli,
+            country.slots["estate_b"].land_share_milli,
+            country.slots["estate_c"].land_share_milli,
+        ]
+    };
+    assert_eq!(enact("open_guild"), [89_998, 1001, 1001, 8000]);
+    assert_eq!(enact("close_guild"), [90_003, 1000, 1001, 7996]);
 }

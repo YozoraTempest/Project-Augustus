@@ -278,7 +278,7 @@ impl CountryEstateState {
     /// Keep the crown and estate shares conserved, even when the transfer
     /// cannot be divided evenly. BTreeMap order resolves rounding ties.
     pub(crate) fn transfer_land(&mut self, rules: &EstateRules, estate: &str, delta: i32) {
-        let mut eligible = self
+        let eligible = self
             .slots
             .iter_mut()
             .filter(|(id, slot)| {
@@ -302,23 +302,33 @@ impl CountryEstateState {
             let amount = self.crown_land_milli.min(delta as u32);
             let n = eligible.len() as u32;
             self.crown_land_milli -= amount;
-            eligible[0].land_share_milli += amount % n;
-            for slot in eligible {
-                slot.land_share_milli += amount / n;
+            let rem = (amount % n) as usize;
+            for (index, slot) in eligible.into_iter().enumerate() {
+                slot.land_share_milli += amount / n + u32::from(index < rem);
             }
         } else {
-            let mut total = eligible.iter().map(|s| s.land_share_milli).sum::<u32>();
-            let mut left = total.min(delta.unsigned_abs());
-            self.crown_land_milli += left;
-            for slot in eligible.into_iter().rev() {
-                if left == 0 {
-                    break;
-                }
-                let take =
-                    (u64::from(slot.land_share_milli) * u64::from(left) / u64::from(total)) as u32;
-                total -= slot.land_share_milli;
-                slot.land_share_milli -= take;
+            let total = eligible
+                .iter()
+                .map(|s| u64::from(s.land_share_milli))
+                .sum::<u64>();
+            let amount = total.min(u64::from(delta.unsigned_abs()));
+            if amount == 0 {
+                return;
+            }
+            self.crown_land_milli += amount as u32;
+            let mut left = amount;
+            let mut remainders = Vec::with_capacity(eligible.len());
+            for slot in eligible {
+                let numerator = u64::from(slot.land_share_milli) * amount;
+                let take = numerator / total;
+                slot.land_share_milli -= take as u32;
                 left -= take;
+                remainders.push((numerator % total, slot));
+            }
+            // Stable sorting keeps estate ID order for equal remainders.
+            remainders.sort_by_key(|(remainder, _)| std::cmp::Reverse(*remainder));
+            for (_, slot) in remainders.into_iter().take(left as usize) {
+                slot.land_share_milli -= 1;
             }
         }
     }

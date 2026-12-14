@@ -178,6 +178,10 @@ impl Compiler<'_> {
                 bundle.modifiers.push(pair);
                 continue;
             }
+            if parse_modifier_key(&entry.key).is_some() {
+                self.invalid(entry);
+                continue;
+            }
             let (short, map) = if let Some(id) = entry.key.strip_suffix("_loyalty_modifier") {
                 (id, &mut bundle.estate_loyalty_milli)
             } else if let Some(id) = entry.key.strip_suffix("_influence_modifier") {

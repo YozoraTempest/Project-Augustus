@@ -609,6 +609,17 @@ impl<'a> Evaluator<'a> {
                 .is_some_and(|set| set.contains(x)),
             HasGovernmentAttribute(x) => {
                 let present = attribute(x)?;
+                if let Some(id) = x
+                    .strip_prefix("has_enabled_estate_")
+                    .or_else(|| x.strip_prefix("has_unlocked_estate_"))
+                {
+                    return w
+                        .estate_rules
+                        .definitions
+                        .iter()
+                        .any(|d| d.id == id)
+                        .then_some(present);
+                }
                 if !present
                     && !w.estate_rules.known_government_attributes.contains(x)
                     && !matches!(
@@ -618,14 +629,8 @@ impl<'a> Evaluator<'a> {
                             | "is_pirate_republic_reform"
                             | "has_halved_absolutism_reduction_gov"
                     )
-                    && ![
-                        "disables_estate_",
-                        "enables_estate_",
-                        "has_enabled_estate_",
-                        "has_unlocked_estate_",
-                    ]
-                    .iter()
-                    .any(|prefix| x.starts_with(prefix))
+                    && !x.starts_with("disables_estate_")
+                    && !x.starts_with("enables_estate_")
                 {
                     return None;
                 }
