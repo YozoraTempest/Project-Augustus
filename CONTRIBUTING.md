@@ -92,7 +92,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
   - `tests/fixtures/audio/`（~16 KiB）：3 段 FFmpeg 离线原创 1.2s 单声道正弦 `.ogg`（CI 无需 FFmpeg）。
 - **受信任本机 EU4 实资产护栏（仅供本机运行，绝不进公共 CI）**：
   ```bash
-  # 快速护栏（~30s，高风险 PR 合入前推荐）：冷启动进 FRA HUD 恢复暂停后直退（防 #133 回归）+ 原版/Mod 书签与音频抽检
+  # 快速护栏（~30s，高风险 PR 合入前推荐）：冷启动进 FRA HUD 恢复暂停后直退（防止单机退出崩溃与泄漏回归）+ 原版/Mod 书签与音频抽检
   python scripts/verify_real_eu4.py --mode quick --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
 
   # 完整护栏（~127s，发版前必跑）：额外执行 release augustus-server probe --case all（4 项 JSON 全绿、v2 leaks == 0、v5 恢复判定）与 headless-sim 365 天存读档对拍

@@ -1,6 +1,6 @@
 # Project Augustus 架构规范（Architecture Specification）
 
-> **文档状态**：正式基线（同步至 `main` · 含 M0–M4-D 全量玩法、`augustus-engine` 原语抽离、路线 A 服务端权威 TCP v4 联机与独立专用服 `augustus-server`、单轨 UI、FX 隔离、Macrobuilder/Ledger 与 3D 舰船/动态音乐）
+> **文档状态**：正式基线（同步至 `main` · 含全量已合入玩法、`augustus-engine` 原语抽离、服务端权威 TCP v4 联机与独立专用服 `augustus-server`、单轨 UI、FX 隔离、Macrobuilder/Ledger 与 3D 舰船/动态音乐）
 > **适用范围**：`crates/augustus-engine`、`crates/augustus-net`、`crates/augustus-core`、`crates/augustus-eu4`、`crates/augustus-godot`、`apps/augustus-cli`、`apps/augustus-server`、`examples/sample-module`、`godot/`
 
 ---
@@ -14,11 +14,11 @@
 
 ### 1.2 “边界先行，成熟后抽仓”原则
 1. **边界清晰先行**：严禁把 EU4 文件路径、精灵名、`.gdshader` 源码或玩家展示文案反向渗入 `augustus-engine`、`augustus-core` 或通用 UI IR（`augustus-engine/src/ui/ir.rs`）。
-2. **已完成物理抽仓**：M0–M2 维持 4-crate 结构减少重构摩擦，M3-A 抽离独立 `crates/augustus-engine` 与 `examples/sample-module`，M4-C 抽离共享纯 `std::net` 传输层 `crates/augustus-net`，路线 A 新增独立零 `tokio` 专用服务端 `apps/augustus-server`（现共 8 个 workspace 成员）；全部边界由 `scripts/check_architecture.py` 12 类门禁机械守护。
+2. **已完成物理抽仓**：早期维持 4-crate 结构减少重构摩擦，后续依次抽离独立 `crates/augustus-engine` 与 `examples/sample-module`、抽离共享纯 `std::net` 传输层 `crates/augustus-net`，并新增独立零 `tokio` 专用服务端 `apps/augustus-server`（现共 8 个 workspace 成员）；全部边界由 `scripts/check_architecture.py` 12 类门禁机械守护。
 
 ### 1.3 已落地架构决策总览
 
-| 决策域 | `main` 当前落地状态（M4 + 路线 A 服务端权威联机收口基线） |
+| 决策域 | `main` 当前落地状态（含服务端权威联机收口基线） |
 | --- | --- |
 | **引擎与模块** | `crates/augustus-engine` 零 EU4/Godot/`jomini`/`rust_decimal` 依赖（导出 `ModuleDescriptor`、VFS、UI IR、基础时间、`DirtyBits`、`rng::RandomStream`、泛型 `modifier::ModifierAccumulator` 与基于纯 Rust `rayon` 的 `compute` 批处理）；`crates/augustus-net` 为纯 `std::net`（零 `tokio`）服务端权威 TCP v4 传输层（`v4/` + `lobby` + `identity`）；`apps/augustus-server` 为零 `tokio`/零 `rmcp` 独立无头专用服；`augustus-core` 零 `jomini`/EU4/Godot/UI 依赖；`examples/sample-module` 作为第二消费方验证引擎独立性；EU4 数据/规则/`.gui`/脚本/FX/舰船/音乐源解析收归 `augustus-eu4` |
 | **UI 单轨终态** | 全面收口至**单一 `poll_simulation()` / `world_committed` 失效流 + `UiRefreshController` + 有界只读查询（含 `macrobuilder.rs` / `ledger.rs` 与联机非阻塞 `QueryCache`）+ L5 声明式运行时**，支持 `UiRuntime.register_templates_from` 伴生模板只读登记、`augustus/ui_overlays/*.json` 与动态帧 `scripted_gui` 覆盖 |
@@ -28,7 +28,7 @@
 | **Debug 与 AI 协议** | `augustus-core::debug::protocol` 同时服务无头 `mcp`（13 工具，其中 `ui_inspect`/`ui_action` 仅限 `attached` 模式）与 Godot Loopback IPC（`--debug` / `--debug-ipc` 门控，生产默认态零开销） |
 
 ### 1.4 仓库协作流程（GitHub Flow）
-`main` 为唯一受保护主干，所有改动通过目标为 `main` 的 PR 合入，须通过 `Check (ubuntu-latest)` 与 `Check (windows-latest)` 双平台门禁。PR #132–#138 已建立轻量化四层公共 CI 基线（`check_architecture.py`、工作区构建/格式/Clippy、`cargo test --workspace --locked` 26 项公开契约测试、`augustus-sample` 自检及 `scripts/godot_ci_check.py` 5 项 Godot headless 校验；另有本机只读 `scripts/verify_real_eu4.py` 实资产护栏，不进公共 CI）。**新增、恢复或实质改写独立自动化测试行为仍必须由维护者逐条批准**，不做逐 EU4 面板像素回归或引入重型测试插件（详见 [`CONTRIBUTING.md`](../CONTRIBUTING.md#4-提交-pr-前的本地门禁与四层测试基线)）。
+`main` 为唯一受保护主干，所有改动通过目标为 `main` 的 PR 合入，须通过 `Check (ubuntu-latest)` 与 `Check (windows-latest)` 双平台门禁。现行轻量化四层公共 CI 基线包含 `check_architecture.py`、工作区构建/格式/Clippy、`cargo test --workspace --locked` 26 项公开契约测试、`augustus-sample` 自检及 `scripts/godot_ci_check.py` 5 项 Godot headless 校验（另有本机只读 `scripts/verify_real_eu4.py` 实资产护栏，不进公共 CI）。**新增、恢复或实质改写独立自动化测试行为仍必须由维护者逐条批准**，不做逐 EU4 面板像素回归或引入重型测试插件（详见 [`CONTRIBUTING.md`](../CONTRIBUTING.md#4-提交-pr-前的本地门禁与四层测试基线)）。
 
 ---
 
@@ -114,7 +114,7 @@ flowchart TD
 | `examples/sample-module` | 最小非 EU4 示例模块（产出 `augustus-sample`），验证引擎独立性与存档往返 | `augustus-engine`, `serde`, `serde_json`, `tempfile`, `zip` | 同 `crates/augustus-engine` 纯净性禁令 |
 | `godot/` | `UiRefreshController`、L5 声明式运行时（`godot/ui/runtime/`，含 `ui_scripted_overlay.gd`）、薄 Binder（`godot/scenes/game/binders/`）、启动器 Mod 管理器（`mod_manager_dialog.gd`）、调试壳（`godot/scenes/debug/`、`godot/ui/debug/`）、地图视图 | 3 个 GDExtension 桥接类 | 未注册 `FileAccess`、任何 `ZIPReader` 直读、前端规则校验、Binder 深 `/` 路径或循环 `queue_free()`、手写 `1 << N`、裸连 `world_committed`、手写 `§` 解析、`JSON.parse_string`/`Expression`/`eval` |
 
-### 2.3 已落地的引擎与模块边界（M3-A / M4-A 抽离实况）
+### 2.3 已落地的引擎与模块边界（引擎原语抽离实况）
 
 | 类别 | 已迁入 `crates/augustus-engine` 的通用原语 | 保留在 `crates/augustus-core` / `crates/augustus-eu4` |
 | --- | --- | --- |
@@ -138,11 +138,11 @@ flowchart TD
 - **单一真相源与玩家文案口径**：`World` + `Simulation` 由模拟线程独占写权。核心错误枚举仅携带结构化载荷与稳定英文错误码；玩家可见文案统一走「EU4 原版英文词条优先 + 项目英文 `.po`/`.yml`（`command_errors_l_english.yml` / `tooltip_l_english.yml`）回退」，由 `error_text.rs` 渲染，UI 边界不透出开发诊断或硬编码中文。
 - **瞬态 `DirtyDomains`（16 域）与 `EventSink`**：`crates/augustus-core/src/dirty.rs` 基于 `augustus-engine::dirty::DirtyBits` 维护 `CLOCK`、`TREASURY`、`MONARCH_PWR`、`MANPOWER`、`PROVINCE_ECO`、`CONSTRUCTION`、`MILITARY`、`DIPLOMACY`、`MODIFIERS`、`MAP_CONTROL`、`TRADE`、`SCRIPT`、`REBELS`（`1<<12`）、`INSTITUTIONS`（`1<<13`）、`MISSIONS`（`1<<14`）、`COLONIES`（`1<<15`）（共 16 位域，bits `0..15`）。`WorldChangeLog` 为纯瞬态运行状态，绝不入档；`EventSink` 在传入 `None` 时零开销短路，开启调试后以有界环形缓冲按单调 `seq` 记录事件。
 - **`SaveCodec` v7（`crates/augustus-core/src/save.rs`）**：只写入 `SAVE_SCHEMA_VERSION = 7`（`MIN_SUPPORTED_SAVE_SCHEMA_VERSION = 1`）；读取兼容 `v1 → v2 → v3 → v4 → v5 → v6 → v7` 逐级迁移（v5 纳入 `SavedGame.script: ScriptState`；v6 新增 `prestige_milli`、`legitimacy_milli`、`global_event_targets`、`event_targets` 与定点脚本变量；v7 纳入叛军 `rebels`、思潮 `institutions`、任务 `missions` 与殖民 `colonies`，其中 `v1..v6` 缺思潮旧档读入按存档日期回放历史思潮，`v7` 严格不回放），通过 `NamedTempFile` + `sync_all()` + `persist()` 原子落盘。干净存档省略 `debug_tainted`，保持逐字节确定性一致；调试修改命令会传播 `debug_tainted = true`。
-- **M4-B 四大子系统边界**：
+- **大战略纵深四大子系统边界**：
   - **叛军与分离主义**：保留 `"REB"` 伪标签 + `RebelState` 派系映射 + 战术敌对/战斗配置双层抽象，零污染 `WarState`；隔离 `NATIVE_RAID_KIND` 仅地图显 `Native Uprising` 不入叛军面板。
   - **思潮与种田**：`InstitutionState` 与 `TechnologyLevel::expects_institution` 接入发源/月度传播/10% 自治修正发展度拥抱与科技惩罚，思潮地图模式（`institution_map.rs`）以 `I` 键轮换并按色阶渲染。
-  - **任务树**：直接复用 M4-A 同一 `ScriptIndex` / `TriBool` / `EffectStmt` 管线（零第二套求值器）加载 228 份原版 `missions/*.txt`（1,422 分支 / 4,813 任务）。
-  - **母国直属殖民闭环**：`ColonyState`、`colonial_goods.rs`（满 400 人口确定性抽定商品）、`TechnologyLevel::colonial_range`（与理念百分比 `ModifierKey::ColonialRange` 物理隔离）及超上限二次维护费；`eu4_colonial_window.gd` 已清偿全部 6 处 UI 硬编码红线违例，殖民领留待 M5。
+  - **任务树**：直接复用同一 `ScriptIndex` / `TriBool` / `EffectStmt` 管线（零第二套求值器）加载 228 份原版 `missions/*.txt`（1,422 分支 / 4,813 任务）。
+  - **母国直属殖民闭环**：`ColonyState`、`colonial_goods.rs`（满 400 人口确定性抽定商品）、`TechnologyLevel::colonial_range`（与理念百分比 `ModifierKey::ColonialRange` 物理隔离）及超上限二次维护费；`eu4_colonial_window.gd` 已清偿全部 6 处 UI 硬编码红线违例，殖民领留待后续阶段扩展。
 
 ### 3.3 三类 GDExtension 桥接组件（`crates/augustus-godot`）
 

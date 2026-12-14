@@ -1,6 +1,6 @@
 # 核心玩法与数值规则口径（EU4 模块实现边界）
 
-本文记录 `augustus-core` 与 `augustus-eu4` 当前已合入主干的核心玩法规则、数值公式及已知简化边界（M1–M4-B）。所有规则由引擎读取加载的 EU4 内容并在模拟层裁决；UI 仅展示报价与回执。
+本文记录 `augustus-core` 与 `augustus-eu4` 当前已合入主干的核心玩法规则、数值公式及已知简化边界。所有规则由引擎读取加载的 EU4 内容并在模拟层裁决；UI 仅展示报价与回执。
 
 ---
 
@@ -63,7 +63,7 @@
 ### 3.1 理念组与国家理念
 
 - **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v7 只保存已选组顺序与各组购买数量，读档由内容重算修正。
-- **统一修正体系（71 键 `ModifierKey`）**：M4-A 起，`IdeaEffect` 升级支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 经 M4-A（57 键）与 M4-B（新增叛军 2 键、思潮/种田 7 键含 `DevelopmentCost`、殖民 5 键）扩容至 **71 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
+- **统一修正体系（71 键 `ModifierKey`）**：`IdeaEffect` 支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 涵盖基础 57 键与新增的叛军 2 键、思潮/种田 7 键（含 `DevelopmentCost`）、殖民 5 键，共 **71 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
 - **AI 口径**：和平 AI 先为一年内可研究的科技保留预算，再从含已支持效果的组中选组并逐项购买。
 
 ### 3.2 宗教统一度与传教
@@ -84,26 +84,26 @@
 
 ---
 
-## 4. 脚本层、决议、事件与修正口径（M3-C / M4-A）
+## 4. 脚本层、决议、事件与修正口径
 
 - **三值逻辑与步数上限**：[`crates/augustus-core/src/script/`](../crates/augustus-core/src/script/mod.rs) 采用 `TriBool` 三值逻辑求值触发器（`Unsupported` 不等同于 `false`）；执行受限 `EffectStmt` 效果集，单次效果执行受 `MAX_EFFECT_STEPS` 步数上限约束；`DirtyDomains::SCRIPT` 参与 UI 失效。
-- **参数化宏展开与覆盖率审计（M4-A）**：[`Compiler`](../crates/augustus-eu4/src/script/compiler.rs) 支持 `$PARAM$` 替换与 `[[PARAM]]` / `[[!PARAM]]` 条件内联展开，受 `MAX_MACRO_DEPTH = 8` 与 `MAX_MACRO_NODES = 4096` 预算保护；[`augustus scripts-audit`](../apps/augustus-cli/src/scripts_audit.rs) 提供只读分类 Top-N 未知键与 Clean / Partial / Blocked 覆盖率统计。
-- **扩展作用域、分桶剪枝与缓存（M4-A）**：支持 `Overlord`、`EventTarget`、`GlobalEventTarget`、`any/all/every/random_country`、`neighbor`、`subject` 作用域与确定性迭代，`event_targets` 跨延迟事件与存档保留；[`ScriptIndex`](../crates/augustus-core/src/script/index.rs) 执行静态三值剪枝与按 `tag` 分桶，[`income.rs`](../crates/augustus-core/src/script/income.rs) 按次缓存脚本查询中的收入与贸易值，保持存档逐字节一致。
-- **定点脚本变量与动态 `scripted_gui` 帧（M4-A）**：[`ScriptState`](../crates/augustus-core/src/script/state.rs) 维护纯千分位 `i64` 定点变量（`country_variables` / `province_variables`，支持 `set/change/multiply/divide/check_variable`，零浮点、除零 no-op、零值清键）；`CustomGuiDef::frames` 按原版首条命中帧语义求值（默认 `1`）并泛化省份宿主 `.gui` 扫描。
+- **参数化宏展开与覆盖率审计**：[`Compiler`](../crates/augustus-eu4/src/script/compiler.rs) 支持 `$PARAM$` 替换与 `[[PARAM]]` / `[[!PARAM]]` 条件内联展开，受 `MAX_MACRO_DEPTH = 8` 与 `MAX_MACRO_NODES = 4096` 预算保护；[`augustus scripts-audit`](../apps/augustus-cli/src/scripts_audit.rs) 提供只读分类 Top-N 未知键与 Clean / Partial / Blocked 覆盖率统计。
+- **扩展作用域、分桶剪枝与缓存**：支持 `Overlord`、`EventTarget`、`GlobalEventTarget`、`any/all/every/random_country`、`neighbor`、`subject` 作用域与确定性迭代，`event_targets` 跨延迟事件与存档保留；[`ScriptIndex`](../crates/augustus-core/src/script/index.rs) 执行静态三值剪枝与按 `tag` 分桶，[`income.rs`](../crates/augustus-core/src/script/income.rs) 按次缓存脚本查询中的收入与贸易值，保持存档逐字节一致。
+- **定点脚本变量与动态 `scripted_gui` 帧**：[`ScriptState`](../crates/augustus-core/src/script/state.rs) 维护纯千分位 `i64` 定点变量（`country_variables` / `province_variables`，支持 `set/change/multiply/divide/check_variable`，零浮点、除零 no-op、零值清键）；`CustomGuiDef::frames` 按原版首条命中帧语义求值（默认 `1`）并泛化省份宿主 `.gui` 扫描。
 - **MTTH 与事件自动结算**：平均触发时间（MTTH）采用纯整数毫秒基（`MtthSpec.base_days_milli`：`days×1000`、`months×30000`、`years×365000`，`total == 0` 判非法）；事件弹出后若在 `triggered_on + 120 天` 内未响应，默认自动按首选项结算。
 - **独立随机流与限时修正**：脚本层使用独立 `RandomStream`（种子 `0x5343_5249_5054_1444`，原语位于 `augustus_engine::rng`），与战斗/围城随机流隔离；`TimedModifier` 经 `ModifierSource::TimedModifier` 接入分层修正聚合，并在每日日初 `105 TimedModifiers` 节点按日过期清理。
 - **`defines.lua` 动态取数**：由 [`lua_defines.rs`](../crates/augustus-eu4/src/script/lua_defines.rs) 声明式沙盒求值器统一加载并支持 `common/defines/*.lua` 补丁覆写（受 Token、拼接大小与递归深度预算约束）。
 
 ---
 
-## 5. 威望与正统度闭环（M4-A）
+## 5. 威望与正统度闭环
 
 - **威望（`prestige_milli`）**：范围 `[-100_000, 100_000]`，月度衰减合入 `204 Politics` 节点，接入战斗、和谈与原版静态修正来源，消费 `YearlyPrestige` 与 `PrestigeDecay` 修正键并在顶栏展示拆解。
 - **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v7 持久化。
 
 ---
 
-## 6. 叛军与分离主义（M4-B1）
+## 6. 叛军与分离主义
 
 - **双层抽象与派系映射**：保留 `"REB"` 伪标签 + `RebelState` 派系映射 + 战术敌对/战斗配置双层抽象，零污染外交 `WarState`；加载 50 份 `common/rebel_types/*.txt`，收口为 6 大行为抽象（`RebelBehavior`）。
 - **叛乱度、分离主义与镇压**：分离主义（`separatism`）与驻军镇压计入 `province_unrest_breakdown`；支持 `YearsOfNationalism`、`HarshTreatmentCost` 修正键与 `spawn_rebels`/`add_nationalism` 脚本效果。
@@ -111,7 +111,7 @@
 
 ---
 
-## 7. 思潮、种田与思潮地图模式（M4-B2）
+## 7. 思潮、种田与思潮地图模式
 
 - **内容加载与历史回放**：加载 `common/institutions/00_Core.txt`（8 大思潮）；1444 开局按历史回放封建制（376 国 / 1,723 省）。读取 `v1..v6` 缺思潮旧档时按存档日期回放历史思潮，`v7` 存档严格不回放。
 - **发源、传播与拥抱**：每月 `209 Institutions` 节点推进动态发源与相邻/海路月度传播；拥抱门槛按有效（10% 自治修正）发展度比例计算，消费 `GlobalInstitutionSpread`、`LocalInstitutionSpread`、`EmbracementCost` 等修正；和平 AI 自动在财政允许时拥抱思潮。
@@ -120,17 +120,17 @@
 
 ---
 
-## 8. 任务树（M4-B3）
+## 8. 任务树
 
-- **复用脚本管线**：零第二套求值器，直接复用 M4-A 的 `Compiler` / 参数化宏展开 / `TriBool` 三值求值 / `EffectStmt` 执行管线加载原版 228 份 `missions/*.txt`（1,422 分支 / 4,813 任务）。
+- **复用脚本管线**：零第二套求值器，直接复用同一套 `Compiler` / 参数化宏展开 / `TriBool` 三值求值 / `EffectStmt` 执行管线加载原版 228 份 `missions/*.txt`（1,422 分支 / 4,813 任务）。
 - **语义补齐与领奖**：补齐 `map_setup`、`was_tag`、地域名省份集合作用域（Trigger/Effect）、永久宣称/属国控制/计数语句；玩家通过 `CompleteMission` 领奖，和平 AI 在每月检查并领取可完成任务。
 - **界面接入**：接通 `countrymissionsview.gui`（解锁 `tab_missions`、5 列原版网格与 10 项原版箭头子控件、`missionicons_*.gfx` 与 `provinces_to_highlight` 悬停地图高亮）。
 
 ---
 
-## 9. 母国直属殖民闭环（M4-B4，殖民领留待 M5）
+## 9. 母国直属殖民闭环（殖民领留待后续扩展）
 
 - **数据与修正**：加载 `common/natives/00_natives.txt`（7 组原住民）、`00_colonial_regions.txt`（12 殖民区）与气候修正；消费 `Colonists`、`GlobalColonialGrowth`、`ColonialRange`、`ColonistPlacementChance`、`NativeUprisingChance` 5 个殖民修正键（其中 `TechnologyLevel::colonial_range` 基础殖民距离与理念百分比 `ModifierKey::ColonialRange` 物理隔离）。
 - **行程、维护费与成长**：支持 `SendColonist`、`RecallColonist`、`AbandonColony`；`106 ColonistTasks` 推进殖民者行程，`210 Colonies` 推进月度人口增长与殖民者概率增员；超出殖民者上限按 `2 * (1 + k²)` 计算二次维护费并入 `BudgetForecast`/`MonthlyFinances` 与经济页。
 - **商品、起义与成城**：殖民地满 400 人口由 [`colonial_goods.rs`](../crates/augustus-eu4/src/world/colonial_goods.rs) 按殖民区/地形等权重确定性抽定商品；原住民起义复用叛军战斗管线（`NATIVE_RAID_KIND`）；满 1000 人口自动转化为母国直属城市（母国核心/主流文化/国教/对应自治度）；和平 AI 在空余殖民者与距离允许时自动殖民。
-- **界面与清债**：激活 `colonisationpanel.gui` 进度与按钮、顶栏 `icon_settler`/`text_settlers`，并彻底清偿 [`eu4_colonial_window.gd`](../godot/scenes/game/binders/eu4_colonial_window.gd) 全部 6 处 UI 硬编码红线违例。**已知边界**：殖民领（Colonial Nations）留待 M5。
+- **界面与清债**：激活 `colonisationpanel.gui` 进度与按钮、顶栏 `icon_settler`/`text_settlers`，并彻底清偿 [`eu4_colonial_window.gd`](../godot/scenes/game/binders/eu4_colonial_window.gd) 全部 6 处 UI 硬编码红线违例。**已知边界**：殖民领（Colonial Nations）留待后续阶段扩展。

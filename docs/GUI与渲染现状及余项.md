@@ -10,10 +10,10 @@
 - **动态挂载与 `scripted_gui` 覆盖**：页面通过 `view.mount_template(template, slot, window, source)` 与 `view.move_template(instance, slot, window)` 在同一系统窗口内跨画布层、子视口容器与嵌入窗口挂槽，并通过 `UiRuntime.register_templates_from` 进行伴生模板只读登记（不修改已冻结的模板字典）；外置 `augustus/ui_overlays/*.json` 补丁经 [`overlay_patches.rs`](../crates/augustus-eu4/src/interface/overlay_patches.rs) 与 `apply_overlay_patches` 注入，由 `UiRuntime.register_dynamic_overlay` 与 [`ui_scripted_overlay.gd`](../godot/ui/runtime/ui_scripted_overlay.gd) 按作用域挂载到 5 处宿主面板（省份窗、宫廷页、决议页、外交页、国家内政页）。
 - **典型已验收场景**：
   - **分辨率与窗口拖动**：[`eu4_trade_view.gd`](../godot/scenes/game/binders/eu4_trade_view.gd) 使用 `coordinate_space = "baseline_1080"` 与 `layout_resolution.y >= rule.x` 适配高度分档；外交宣战/结盟/侮辱/伪造宣称在多尺寸下随根位置移动；[`eu4_war_overview.gd`](../godot/scenes/game/binders/eu4_war_overview.gd) 读取战分指针与数值偏移及 `moveable` 拖动开关。
-  - **界面联动、事件窗与 M4-B 四件套面板**：战争盾牌按 `menubar.gui` 动画随底部日志开合上移；从主菜单进选国复用已绘制地图，首帧即可点选；省份历史按钮显示截止开局日的记录；单选交战陆军打开 `combat.gui`，战后弹出 `end_of_combat.gui` 战报；小地图四分类按钮打开 `minimappanel.gui` 纵向分类窗；财政破产及省份/贸易报错复用 `eu3dialog.gui` 确认窗；日志齿轮打开 `msg_filters.gui`；[`eu4_decisions_view.gd`](../godot/scenes/game/binders/eu4_decisions_view.gd) 接入决议页；[`eu4_event_window.gd`](../godot/scenes/game/binders/eu4_event_window.gd) 在 PR #87 接入（挂在 `game.gd` 常驻 `EventHost` 锚点，单人自动暂停，监听 `DIRTY_SCRIPT`）。M4-B 已接通稳定页叛军面板（[`eu4_rebels_subview.gd`](../godot/scenes/game/binders/eu4_rebels_subview.gd)）、科技页与省窗思潮抽屉/种田三按钮（[`eu4_country_institutions.gd`](../godot/scenes/game/binders/eu4_country_institutions.gd)、[`eu4_province_institutions.gd`](../godot/scenes/game/binders/eu4_province_institutions.gd)）、原版经济分类思潮地图模式（`I` 键轮换与色阶渲染）、任务树（[`eu4_missions_view.gd`](../godot/scenes/game/binders/eu4_missions_view.gd) 解锁 `tab_missions`，含 5 列原版网格、10 项箭头子控件、`missionicons_*.gfx` 与 `provinces_to_highlight` 悬停高亮）及殖民面板 `colonisationpanel.gui`。
-  - **联机原版窗口链路（M4-C + 路线 A 收口）**：`frontend.gui` / `matchmaking.gui`（PR #120 修复缩放与嵌入底框；直连开房与加入；[`game_session.gd`](../godot/autoload/game_session.gd) 自动过滤 `169.254.x.x` 链路本地地址）、[`country_select.gd`](../godot/scenes/country_select/country_select.gd)（419 行 ≤ 450）+ [`lobby_multiplayer.gd`](../godot/scenes/country_select/lobby_multiplayer.gd)（多人选国大厅、`Source::CleanSaveV7` 干净 v7 存档开房、大厅 `LimitedLedger` 开关、移除原生灰框 `AcceptDialog` 改由大厅聊天栏输出房间地址 + `StockDialog.open_notice` 提示）、`chat.gui`（[`multiplayer_chat.gd`](../godot/scenes/game/binders/multiplayer_chat.gd) 局内聊天）、`menubar.gui` + `ingamelobby.gui`（[`multiplayer_players.gd`](../godot/scenes/game/binders/multiplayer_players.gd) 玩家列表、踢人、原席归还、掉线 AI 接管、旁观者上帝视野切国与自由视角，以及主动重同步；路线 A 已退役旧 14 域 OOS 弹窗）。
-  - **汉化 Mod 解码与字体默认色修复（PR #121）**：[`encoding.rs`](../crates/augustus-eu4/src/encoding.rs) 统一使用 `Utf8OrWindows1252` 解码（剥离 UTF-8 BOM 后优先按 UTF-8 解析，失败回退 Windows-1252，同时兼容原版与汉化 Mod）；[`asset_bridge.rs`](../crates/augustus-godot/src/asset_bridge.rs) 读取 `.gfx` `bitmapfont.color` 默认字体色，修复事件羊皮纸等深色文字场景的字体显色。
-  - **M4-D 高频面板、3D 舰船与动态音频**：
+  - **界面联动、事件窗与纵深面板**：战争盾牌按 `menubar.gui` 动画随底部日志开合上移；从主菜单进选国复用已绘制地图，首帧即可点选；省份历史按钮显示截止开局日的记录；单选交战陆军打开 `combat.gui`，战后弹出 `end_of_combat.gui` 战报；小地图四分类按钮打开 `minimappanel.gui` 纵向分类窗；财政破产及省份/贸易报错复用 `eu3dialog.gui` 确认窗；日志齿轮打开 `msg_filters.gui`；[`eu4_decisions_view.gd`](../godot/scenes/game/binders/eu4_decisions_view.gd) 接入决议页；[`eu4_event_window.gd`](../godot/scenes/game/binders/eu4_event_window.gd) 挂在 `game.gd` 常驻 `EventHost` 锚点，单人自动暂停并监听 `DIRTY_SCRIPT`。现行主干已接通稳定页叛军面板（[`eu4_rebels_subview.gd`](../godot/scenes/game/binders/eu4_rebels_subview.gd)）、科技页与省窗思潮抽屉/种田三按钮（[`eu4_country_institutions.gd`](../godot/scenes/game/binders/eu4_country_institutions.gd)、[`eu4_province_institutions.gd`](../godot/scenes/game/binders/eu4_province_institutions.gd)）、原版经济分类思潮地图模式（`I` 键轮换与色阶渲染）、任务树（[`eu4_missions_view.gd`](../godot/scenes/game/binders/eu4_missions_view.gd) 解锁 `tab_missions`，含 5 列原版网格、10 项箭头子控件、`missionicons_*.gfx` 与 `provinces_to_highlight` 悬停高亮）及殖民面板 `colonisationpanel.gui`。
+  - **联机原版窗口链路**：`frontend.gui` / `matchmaking.gui`（已修复缩放与嵌入底框；直连开房与加入；[`game_session.gd`](../godot/autoload/game_session.gd) 自动过滤 `169.254.x.x` 链路本地地址）、[`country_select.gd`](../godot/scenes/country_select/country_select.gd)（419 行 ≤ 450）+ [`lobby_multiplayer.gd`](../godot/scenes/country_select/lobby_multiplayer.gd)（多人选国大厅、`Source::CleanSaveV7` 干净 v7 存档开房、大厅 `LimitedLedger` 开关、移除原生灰框 `AcceptDialog` 改由大厅聊天栏输出房间地址 + `StockDialog.open_notice` 提示）、`chat.gui`（[`multiplayer_chat.gd`](../godot/scenes/game/binders/multiplayer_chat.gd) 局内聊天）、`menubar.gui` + `ingamelobby.gui`（[`multiplayer_players.gd`](../godot/scenes/game/binders/multiplayer_players.gd) 玩家列表、踢人、原席归还、掉线 AI 接管、旁观者上帝视野切国与自由视角，以及主动重同步；已退役旧 14 域 OOS 弹窗）。
+  - **汉化 Mod 解码与字体默认色修复**：[`encoding.rs`](../crates/augustus-eu4/src/encoding.rs) 统一使用 `Utf8OrWindows1252` 解码（剥离 UTF-8 BOM 后优先按 UTF-8 解析，失败回退 Windows-1252，同时兼容原版与汉化 Mod）；[`asset_bridge.rs`](../crates/augustus-godot/src/asset_bridge.rs) 读取 `.gfx` `bitmapfont.color` 默认字体色，修复事件羊皮纸等深色文字场景的字体显色。
+  - **高频面板、3D 舰船与动态音频**：
     - **Macrobuilder**：`macrobuildinterface_override.gui` + `macrobuildinterface.gui`（[`macrobuilder.rs`](../crates/augustus-godot/src/macrobuilder.rs)、[`eu4_macrobuilder.gd`](../godot/scenes/game/binders/eu4_macrobuilder.gd)），含 8 个生产/内政页（`land`/`navy`/`core`/`missionary`/`autonomy`/`culture`/`building`/`development`）+ 外交页（`diplomacy` 4 子类），支持单趟批量报价与地图点击联动。
     - **Ledger 总账**：`ledger.gui`（[`ledger.rs`](../crates/augustus-godot/src/ledger.rs)、[`eu4_ledger.gd`](../godot/scenes/game/binders/eu4_ledger.gd)），含 5 大章节（`Country`/`Military`/`Economy`/`Trade`/`Relations`）7 页总账与 20 行（`WINDOW_ROWS = 20`）虚拟滚动池。
     - **3D 舰船与动态音频**：[`assets/ships.rs`](../crates/augustus-eu4/src/assets/ships.rs) + [`ship_assets.rs`](../crates/augustus-godot/src/ship_assets.rs) 接入 `gfx/models/ships/*.asset` 3D 舰船模型与航行/海战动画（共享异步读取、分帧构建与点击选中）；[`assets/music.rs`](../crates/augustus-eu4/src/assets/music.rs) 解析 `songs.txt` 战时（`is_at_war`）/殖民（`num_of_colonists`）加权选曲，并补齐高频交互音效。
@@ -21,7 +21,7 @@
 
 ---
 
-## 2. 效果源文件驱动核验（含 PR #71 运行时收口）
+## 2. 效果源文件驱动核验（含运行时统一编译收口）
 
 [`fx.rs`](../crates/augustus-eu4/src/interface/fx.rs)（含 `discovery.rs`/`legacy.rs`/`masked_flag.rs`/`arrows.rs`）负责 EU4 FX 源文加载、Includes 与参数提取；[`crates/augustus-godot/src/fx/`](../crates/augustus-godot/src/fx/mod.rs)（13 个模块，合并 `hlsl_lower.rs`）负责动态 `.gdshader` 发射（另有 29 个静态手写 `.gdshader`/`.gdshaderinc` 位于 `godot/`，如地图水墨、兵牌与按钮状态着色器）；[`fx_shader.gd`](../godot/ui/runtime/fx_shader.gd) 通过 `candidate()` 哨兵 uniform 校验及 headless 回退统一编译（`augustus-eu4` 侧 0 行 `.gdshader` 源码，由 `scripts/check_architecture.py` 机械守护）。
 
@@ -44,7 +44,7 @@
 
 > **CI 自动化边界**：公共 CI 通过 `scripts/godot_ci_check.py`（`ui mechanics check`）自动守护 `Baseline1080`+`origo`+缩放+`Viewport.push_input`、TGA `normal` 纹理热区与 `bitmapfont` 默认色机制；具体 EU4 面板布局不做逐面板像素回归，仍以「修改测试声明检查控件与点击区域跟随」结合实机截图验收。
 
-在 EU4 1.37.5 素材、Godot 4.7.2 Vulkan Forward+、GUI Scale `1.0` 下，以历史工作树基线 `53d2f3c` 为早期像素对照，并配合「移动测试声明看点击区域是否跟随」与 M3 实机专项验证：
+在 EU4 1.37.5 素材、Godot 4.7.2 Vulkan Forward+、GUI Scale `1.0` 下，以历史工作树基线 `53d2f3c` 为早期像素对照，并配合「移动测试声明看点击区域是否跟随」与实机专项验证：
 
 | 场景 / 维度 | 屏幕像素对比与行为表现 | 点击命中与专项验证结论 |
 |---|---|---|
@@ -55,8 +55,8 @@
 | 贸易商人交互（1080 高） | 高度分档 `899/900/1079/1080` 选普通/大/大/超大；改门槛 1040 跟随切换 | 波尔多 `Collect (0 → 0.565)` → 改派香槟 → `Recall` 归零全部鼠标实操通过 |
 | 战争盾牌与底部日志 | 日志关闭时顶部 y=`1000`（1080P）/ `804`（900P 120%），打开时上移至 `890` / `672` | 上移后旧坐标无效、新位置打开战争总览（注：900P 120% 下日志左侧 3 个筛选按钮按原版 −1325 右锚出屏属原版声明行为） |
 | 选国首帧与森林雾色 | 首帧（233/156 ms）即可点省 90；正交相机修正并行视线后，芬兰针叶林 RGB 中位数 `(75,81,85) → (56,63,31)` | 倾斜相机远侧树冠仍保留原版距离雾；南北木框不叠雪；行军箭头子像素亮度 `0.219 → 0.468`；巴黎阴影 96 帧相位漂移 `0.6674 → 0.0026` 纹素 |
-| Mapfont 冷开局与山坡裁切（PR #86） | 修复冷开局 Mapfont 加载失败与回退字形被山坡裁切 | 涉及 `asset_bridge.rs`、`game_session.gd`、`map_ink.gdshader`、`map_names.gd` |
-| 地图局部脏刷新（PR #82） | 256 宽 60 KB 政治调色板 LUT + `refresh_dirty_provinces` 局部更新（消除 5632×2048 44 MB 全图重传） | 实机 EU4 验收单省占领更新 P95 **10 μs**、割让更新 P95 **59 μs**（远低于 `< 2 ms` 预算）；月度 3,500 省自治度衰减触发 **0 次**纹理上传 |
+| Mapfont 冷开局与山坡裁切修复 | 修复冷开局 Mapfont 加载失败与回退字形被山坡裁切 | 涉及 `asset_bridge.rs`、`game_session.gd`、`map_ink.gdshader`、`map_names.gd` |
+| 地图局部脏刷新 | 256 宽 60 KB 政治调色板 LUT + `refresh_dirty_provinces` 局部更新（消除 5632×2048 44 MB 全图重传） | 实机 EU4 验收单省占领更新 P95 **10 μs**、割让更新 P95 **59 μs**（远低于 `< 2 ms` 预算）；月度 3,500 省自治度衰减触发 **0 次**纹理上传 |
 
 ---
 
@@ -70,4 +70,4 @@
 2. **原版 FX / `defines.lua` 参数**：
    - **未接 UI/地图 FX**：财政 `linechart.shader`（`inflation_linechart` 当前显式隐藏）、肖像 `portrait.shader`、书签推荐光晕透明度曲线（原精灵未声明曲线，保留项目动画）、全屏后处理链（`downsample`/`bloom`/`restorescene`）、独立 `sky.shader`、`traderoute.shader`、`particle.shader` 及舰船尾流（注：`strait_marks.gdshader`、`eu4_message_flash.gdshader` 等静态着色器与 3D 舰船模型已在 `godot/` 落地）。
    - 地图光照、小地图单位颜色、冬季强度、省名绘制距离和细节距离已全部经共享 [`lua_defines.rs`](../crates/augustus-eu4/src/script/lua_defines.rs) 动态读取，并支持 `common/defines/*.lua` 补丁覆写。
-3. **尚未按名接入的原版 `.gui` 系统**：HRE、教廷、天朝、阶层、议会、国家宗教/政府改革、`government_mechanics/*` 等留待后续垂直切片按需接入（任务树、殖民面板、Macrobuilder 与 Ledger 已于 M4-B / M4-D 接入）。
+3. **尚未按名接入的原版 `.gui` 系统**：HRE、教廷、天朝、阶层、议会、国家宗教/政府改革、`government_mechanics/*` 等留待后续垂直切片按需接入（任务树、殖民面板、Macrobuilder 与 Ledger 已接入）。
