@@ -15,7 +15,7 @@
 3. **返回省上下文**：普通行军记录最近跨边起点和当前控制区返回省（走进堡垒再退回前沿不丢失外层返程）；启用要塞覆盖原本自由的驻地时，以最近跨边起点作为退路。旧档缺上下文时能从已走路段补上则用之，否则只放行相邻己方控制地或允许进入的覆盖敌堡。
 4. **豁免场景**：对非敌对堡垒无此限制；战斗撤退绕过控制区（仍受原有撤退、外交和地形规则约束）；停战后失去站立权的流亡军保留原有回国通道。
 5. **同源复核**：新路线、途中改道、追加路点与 AI 批量路价共用同一跨边规则。
-6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v7 保存，不保存派生的控制区。
+6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v8 保存，不保存派生的控制区。
 
 ### 1.2 科技研究与陆军型号换装
 
@@ -62,8 +62,8 @@
 
 ### 3.1 理念组与国家理念
 
-- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v7 只保存已选组顺序与各组购买数量，读档由内容重算修正。
-- **统一修正体系（71 键 `ModifierKey`）**：`IdeaEffect` 支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 涵盖基础 57 键与新增的叛军 2 键、思潮/种田 7 键（含 `DevelopmentCost`）、殖民 5 键，共 **71 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
+- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v8 只保存已选组顺序与各组购买数量，读档由内容重算修正。
+- **统一修正体系（77 键 `ModifierKey`）**：`IdeaEffect` 支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 涵盖基础 57 键与后续扩展的叛军、思潮/种田（含 `DevelopmentCost`）、殖民及时代/专制主义（如 `MaxAbsolutism`、`YearlyAbsolutism`）等共 **77 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
 - **AI 口径**：和平 AI 先为一年内可研究的科技保留预算，再从含已支持效果的组中选组并逐项购买。
 
 ### 3.2 宗教统一度与传教
@@ -99,7 +99,7 @@
 ## 5. 威望与正统度闭环
 
 - **威望（`prestige_milli`）**：范围 `[-100_000, 100_000]`，月度衰减合入 `204 Politics` 节点，接入战斗、和谈与原版静态修正来源，消费 `YearlyPrestige` 与 `PrestigeDecay` 修正键并在顶栏展示拆解。
-- **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v7 持久化。
+- **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v8 持久化。
 
 ---
 
@@ -113,7 +113,7 @@
 
 ## 7. 思潮、种田与思潮地图模式
 
-- **内容加载与历史回放**：加载 `common/institutions/00_Core.txt`（8 大思潮）；1444 开局按历史回放封建制（376 国 / 1,723 省）。读取 `v1..v6` 缺思潮旧档时按存档日期回放历史思潮，`v7` 存档严格不回放。
+- **内容加载与历史回放**：加载 `common/institutions/00_Core.txt`（8 大思潮）；1444 开局按历史回放封建制（376 国 / 1,723 省）。读取 `v1..v6` 缺思潮旧档时按存档日期回放历史思潮，`v7` 及以上存档严格不回放。
 - **发源、传播与拥抱**：每月 `209 Institutions` 节点推进动态发源与相邻/海路月度传播；拥抱门槛按有效（10% 自治修正）发展度比例计算，消费 `GlobalInstitutionSpread`、`LocalInstitutionSpread`、`EmbracementCost` 等修正；和平 AI 自动在财政允许时拥抱思潮。
 - **种田与科技惩罚**：支持 `DevelopProvince`（ADM/DIP/MIL 种田，消费 `DevelopmentCost`）同步推进省内未拥有思潮进度；未拥抱预期思潮通过 `TechnologyLevel::expects_institution` 逐年递增科技惩罚。
 - **界面与思潮地图模式**：接通 `countrytechnologyview.gui` 与 `provinceview.gui` 思潮抽屉及种田三按钮；新增原版经济分类思潮地图模式（`I` 键轮换、色阶渲染与小地图切换）。
@@ -134,3 +134,20 @@
 - **行程、维护费与成长**：支持 `SendColonist`、`RecallColonist`、`AbandonColony`；`106 ColonistTasks` 推进殖民者行程，`210 Colonies` 推进月度人口增长与殖民者概率增员；超出殖民者上限按 `2 * (1 + k²)` 计算二次维护费并入 `BudgetForecast`/`MonthlyFinances` 与经济页。
 - **商品、起义与成城**：殖民地满 400 人口由 [`colonial_goods.rs`](../crates/augustus-eu4/src/world/colonial_goods.rs) 按殖民区/地形等权重确定性抽定商品；原住民起义复用叛军战斗管线（`NATIVE_RAID_KIND`）；满 1000 人口自动转化为母国直属城市（母国核心/主流文化/国教/对应自治度）；和平 AI 在空余殖民者与距离允许时自动殖民。
 - **界面与清债**：激活 `colonisationpanel.gui` 进度与按钮、顶栏 `icon_settler`/`text_settlers`，并彻底清偿 [`eu4_colonial_window.gd`](../godot/scenes/game/binders/eu4_colonial_window.gd) 全部 6 处 UI 硬编码红线违例。**已知边界**：殖民领（Colonial Nations）留待后续阶段扩展。
+
+---
+
+## 10. 时代与专制主义
+
+- **时代数据与推进**：数据驱动加载原版 4 个时代、30 条目标、44 项能力与过渡倒计时（`defines.lua`）；每月 `211 Ages` 节点推进辉煌点累计、目标达成追踪、时代过渡与黄金时代到期。宗教改革时代现阶段按 `00_religion.txt` 历史启用日期自动衔接，未来接入教廷后将切换为动态宗教改革欲望驱动。
+- **能力解锁与黄金时代**：支持消耗辉煌点解锁时代能力与开启持续 50 年的黄金时代；和平期 AI 按权重解锁时代能力并择机开启黄金时代。
+- **专制主义闭环**：进入专制时代自动激活专制主义，支持严厉镇压、提升稳定度、降低自治度、强行推进等动作增减专制值，并真实接入行政效率（造核、割省）、全点数花费折扣、纪律与属国自由渴望修正消费。
+- **界面与联机隐私**：完整直绑 `ages_view.gui`（时代面板）与 `countrygovernmentview.gui` 专制主义槽位，顶栏显示真实时代状态（无原版资产时均提供可交互备用界面）。联机按视野公开同步时代能力与黄金时代到期，辉煌点与目标达成仅发给本国席位。
+
+---
+
+## 11. 灾难
+
+- **灾难数据与周期闭环**：完整支持 55 个原版灾难数据解析与月度酝酿、进度增减、爆发、月度随机事件、结束及叛军破国联动闭环（`408 Disasters` 节点）。
+- **原版兼容与安全降级**：原版核心通用与大国经典灾难（如农民战争、内战、内部冲突、法国宗教战争、玫瑰战争、卡斯蒂利亚内战、宫廷与国家等）已原生跑通；依赖尚未实装子系统的专属灾难按三值脚本逻辑（`TriBool`）安全降级。
+- **AI 自救与界面**：AI 在灾难酝酿或爆发且稳定度偏低时优先提稳自救；完整直绑 `countrystabilityview.gui` 灾难子视图（无原版资产时提供可交互备用界面）与顶栏灾难警报。联机按视野公开同步已爆发灾难，酝酿中的灾难进度严格私密，仅发给本国席位。
