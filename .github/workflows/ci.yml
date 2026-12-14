@@ -6,17 +6,85 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event.action != 'closed' }}
 
 env:
   GODOT_VERSION: 4.7.2
   PYTHONUTF8: "1"
 
 jobs:
-  check:
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
     if: >-
       github.event.action != 'closed' ||
       (github.event.pull_request.merged == true && github.ref == 'refs/heads/main')
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - name: Classify changed files
+        id: filter
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api --paginate --slurp "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" > files.json
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          def is_docs_only(path):
+              return (
+                  not path.startswith("tests/") and path.lower().endswith(".md")
+              ) or path in {"LICENSE", "LICENSE.txt", "LICENSE-APACHE", "LICENSE-MIT", ".gitignore"}
+
+          data = json.loads(Path("files.json").read_text(encoding="utf-8"))
+          entries = [item for page in data for item in page]
+          code_files = [
+              path for item in entries
+              for path in (item["filename"], item.get("previous_filename"))
+              if path is not None and not is_docs_only(path)
+          ]
+          # GitHub returns at most 3,000 files per pull request.
+          incomplete = len(entries) == 0 or len(entries) >= 3000
+          code = "true" if incomplete or code_files else "false"
+          print(f"Changed files: {len(entries)}, code={code}")
+          if incomplete:
+              print("Empty or potentially truncated file list, running all checks.")
+          for path in code_files[:5]:
+              print(f"  Code change: {path!r}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"code={code}", file=output)
+          PY
+
+  lint:
+    name: Lint & Guard
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - name: Install the repository toolchain
+        run: rustup show active-toolchain
+      - name: Architecture guard
+        run: python scripts/check_architecture.py
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+  check:
     name: Check (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -33,12 +101,10 @@ jobs:
           python-version: "3.x"
       - name: Install the repository toolchain
         run: rustup show active-toolchain
-      - name: Architecture guard
-        run: python scripts/check_architecture.py
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --workspace --locked
-      - name: Check formatting
-        run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run workspace tests
@@ -95,3 +161,34 @@ jobs:
           PY
       - name: Import Godot project and check scripts and scenes
         run: python scripts/godot_ci_check.py --godot "$GODOT_COMMAND"
+
+  ci-gate:
+    name: CI Gate
+    needs: [changes, lint, check]
+    if: >-
+      always() && (github.event.action != 'closed' ||
+      (github.event.pull_request.merged == true && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify required checks
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          CHECK_RESULT: ${{ needs.check.result }}
+        run: |
+          if [[ "$CHANGES_RESULT" != "success" ]]; then
+            echo "::error::Detect Changes returned $CHANGES_RESULT"
+            exit 1
+          fi
+          if [[ "$CODE_CHANGED" == "false" ]]; then
+            if [[ "$LINT_RESULT" == "skipped" && "$CHECK_RESULT" == "skipped" ]]; then
+              echo "Documentation-only changes. Lint and platform checks skipped."
+              exit 0
+            fi
+          elif [[ "$CODE_CHANGED" == "true" && "$LINT_RESULT" == "success" && "$CHECK_RESULT" == "success" ]]; then
+            echo "Lint and both platform checks passed."
+            exit 0
+          fi
+          echo "::error::Unexpected results: code=$CODE_CHANGED lint=$LINT_RESULT check=$CHECK_RESULT"
+          exit 1
