@@ -49,7 +49,7 @@ func _run() -> void:
 				"Missing or wrong normal texture")
 		button.pressed.connect(func(): clicks += 1)
 		if i == 0:
-			_check_fonts(assets, ui.view)
+			_check_fonts(ui.view)
 			_click(viewport, original.get_center(), 1)
 		elif i == 1:
 			_click(viewport, original.get_center(), 0)
@@ -83,25 +83,22 @@ func _click(viewport: SubViewport, point: Vector2, count: int) -> void:
 	_check(clicks == count, "At %s expected %d clicks, got %d" % [point, count, clicks])
 
 
-func _check_fonts(assets: AugustusAssetBridge, view: RefCounted) -> void:
-	var info := assets.resolve_eu4_sprite("ci_font")
-	_check(info.get("font_color") == DEFAULT_INK, "Unexpected bridge font color: " + str(info))
-	# Exercise the metadata consumed by UiType without requiring a glyph atlas.
-	var face := FontFile.new()
-	face.set_meta("eu4_font_color", info.get("font_color", Color.WHITE))
-	for label: Control in [Label.new(), RichTextLabel.new()]:
-		var key := "default_color" if label is RichTextLabel else "font_color"
-		label.set_meta("eu4_bitmap_font", face)
-		view.set_control_text(label, "default")
-		_check(label.get_theme_color(key) == DEFAULT_INK, key + " default")
-		view.set_control_text(label, "override", Color.RED)
-		_check(label.get_theme_color(key) == Color.RED, key + " override")
-		view.set_control_text(label, "restore")
-		_check(label.get_theme_color(key) == DEFAULT_INK, key + " restore")
-		label.set_meta("ui_theme_token", "text.heading")
-		view.set_control_text(label, "styled")
-		_check(label.get_theme_color(key) == UiSpec.THEME_TOKENS["text.heading"].color, key + " style")
-		label.free()
+func _check_fonts(view: RefCounted) -> void:
+	for name in ["caption", "entry", "heading"]:
+		var control: Control = view.get_control(name)
+		if not (control is LineEdit if name == "entry" else control is RichTextLabel):
+			_check(false, "Missing text control " + name)
+			continue
+		var key := "font_color" if control is LineEdit else "default_color"
+		var ink: Color = UiSpec.THEME_TOKENS["text.heading"].color if name == "heading" else DEFAULT_INK
+		var face := control.get_theme_font("font" if control is LineEdit else "normal_font")
+		_check(face is FontFile and face.has_char(73), name + " bitmap glyph")
+		view.set_text(name, "I")
+		_check(control.get_theme_color(key) == ink, name + " default")
+		view.set_text(name, "I", Color.RED)
+		_check(control.get_theme_color(key) == Color.RED, name + " override")
+		view.set_text(name, "I")
+		_check(control.get_theme_color(key) == ink, name + " restore")
 
 
 func _check(ok: bool, message: String) -> void:

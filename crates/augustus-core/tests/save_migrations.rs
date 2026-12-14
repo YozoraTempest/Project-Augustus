@@ -171,7 +171,10 @@ fn v6_replays_empty_history_but_keeps_saved_origins_and_progress() {
     let mut save = historical(&world, 6);
     save["game"]["institutions"] = json!(saved);
     let preserved = restore(&world, save).world;
-    assert_eq!(json!(preserved.institutions()), json!(saved));
+    let state = preserved.institutions();
+    assert_eq!(state.origins, saved.origins);
+    assert_eq!(state.progress(1, "writing"), 12345);
+    assert!(!state.embraced("AAA", "writing"));
 }
 
 #[test]

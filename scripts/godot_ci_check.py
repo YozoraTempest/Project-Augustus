@@ -108,6 +108,9 @@ def ui_directory(root: Path, x: int, width: int) -> str:
             position = { x = %d y = 64 }
             quadTextureSprite = "GFX_ci_action"
         }
+        instantTextBoxType = { name = "caption" font = "ci_font" maxWidth = 80 maxHeight = 20 }
+        editBoxType = { name = "entry" font = "ci_font" size = { x = 80 y = 20 } }
+        instantTextBoxType = { name = "heading" font = "ci_font" maxWidth = 80 maxHeight = 20 }
     }
 }
 """ % x, encoding="utf-8",
@@ -117,9 +120,30 @@ def ui_directory(root: Path, x: int, width: int) -> str:
     spriteType = { name = "GFX_ci_action" texturefile = "interface/action.tga" }
 }
 bitmapfonts = {
-    bitmapfont = { name = "ci_font" color = 0xff123456 }
+    bitmapfont = { name = "ci_font" path = "interface/ci_font" color = 0xff123456 }
 }
 """, encoding="utf-8",
+    )
+    (interface / "ci_font.fnt").write_text(
+        """info face="CI" size=8
+common lineHeight=8 base=7 scaleW=4 scaleH=8 pages=1
+page id=0 file="ci_font.tga"
+chars count=1
+char id=73 x=0 y=0 width=3 height=7 xoffset=0 yoffset=0 xadvance=4 page=0
+""", encoding="utf-8",
+    )
+    # Top-left origin, white glyph I on transparent BGRA pixels.
+    atlas = struct.pack("<BBB9xHHBB", 0, 0, 2, 4, 8, 32, 0x28)
+    for row in ["1110", *(["0100"] * 5), "1110", "0000"]:
+        atlas += b"".join(bytes((255, 255, 255, 255 * int(pixel))) for pixel in row)
+    (interface / "ci_font.tga").write_bytes(atlas)
+    overlays = directory / "augustus/ui_overlays"
+    overlays.mkdir(parents=True)
+    (overlays / "heading.json").write_text(
+        """{"patches": [{
+    "patch_id": "heading", "target_document": "interface/matchmaking.gui",
+    "target_node_name": "heading", "op": {"override_style": {"theme_token": "text.heading"}}
+}]}""", encoding="utf-8",
     )
     # Uncompressed 24-bit true-color TGA, BGR pixels.
     header = struct.pack("<BBB9xHHBB", 0, 0, 2, width, 16, 24, 0)

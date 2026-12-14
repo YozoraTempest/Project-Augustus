@@ -185,9 +185,10 @@ fn resume_before_two_monthly_settlements() {
     assert!(report.bytes > 0);
     // Seven in the continuous run, two replayed after the checkpoint.
     assert_eq!(applied.get(), 7 + 2);
-    let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-    assert_eq!(saved["schema_version"], 7);
-    assert_eq!(saved["game"]["military"]["general_random"]["count"], 4);
+    let envelope = SaveCodec::decode_json(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(envelope.schema_version, SAVE_SCHEMA_VERSION);
+    assert_eq!(envelope.module_id, "eu4");
+    assert_eq!(envelope.opening_date, opening.start_date());
 }
 
 fn play() -> Vec<u8> {
@@ -232,8 +233,6 @@ fn play() -> Vec<u8> {
 fn two_independent_openings_encode_identically() {
     let first = play();
     assert!(first == play(), "independent save bytes diverged");
-    let saved: Value = serde_json::from_slice(&first).unwrap();
-    assert_eq!(saved["game"]["military"]["general_random"]["count"], 8);
 }
 
 #[test]

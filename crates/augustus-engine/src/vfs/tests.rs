@@ -198,13 +198,10 @@ fn normalizes_case_and_rejects_unsafe_paths_and_corrupt_entries() {
     bytes[offset] ^= 1;
     fs::write(&corrupt, bytes).unwrap();
     let layer = ZipLayer::open(corrupt).unwrap();
-    assert!(
-        layer
-            .read_entry("data/a.txt")
-            .unwrap_err()
-            .to_string()
-            .contains("CRC32")
-    );
+    assert!(matches!(
+        layer.read_entry("data/a.txt"),
+        Err(VfsError::InvalidData { .. })
+    ));
 }
 
 #[test]

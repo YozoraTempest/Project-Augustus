@@ -179,10 +179,13 @@ mod tests {
             "song = { name = peace chance = {
                 modifier = { factor = -2 }
                 modifier = { factor = 5 mod_trigger = yes }
+                modifier = { factor = 2 is_at_war = yes }
             } }",
         ));
         let peace = catalog.iter().find(|track| track.name == "peace").unwrap();
-        assert_eq!(peace.modifiers.len(), 1);
+        assert_eq!(peace.modifiers.len(), 2);
         assert_eq!(peace.modifiers[0].factor_milli, 0);
+        assert_eq!(peace.modifiers[1].factor_milli, 2000);
+        assert_eq!(peace.modifiers[1].is_at_war, Some(true));
     }
 }

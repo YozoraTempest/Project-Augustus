@@ -325,6 +325,7 @@ fn flow(o: &Opening) -> Result<Value> {
 }
 
 fn resume(o: &Opening) -> Result<Value> {
+    const RECOVERY_LIMIT: Duration = Duration::from_secs(2);
     let mut s = Session::new(o, Some("ENG"), false, false)?;
     for _ in 0..25 {
         s.day()?;
@@ -355,6 +356,9 @@ fn resume(o: &Opening) -> Result<Value> {
     });
     let offline_end = s.date();
     while !reconnect.is_finished() {
+        if start.elapsed() >= RECOVERY_LIMIT {
+            return Err("resume client setup timed out".into());
+        }
         s.room.poll()?;
         poll(&mut s.fast)?;
         if s.next.elapsed() >= FAST_DAY {
@@ -364,7 +368,7 @@ fn resume(o: &Opening) -> Result<Value> {
     }
     let mut c = reconnect.join().map_err(|_| "resume thread failed")??;
     let mut bases = 0;
-    while start.elapsed() < Duration::from_secs(2) {
+    while start.elapsed() < RECOVERY_LIMIT {
         s.room.poll()?;
         poll(&mut s.fast)?;
         bases += poll(&mut c)?.baselines;
@@ -389,7 +393,7 @@ fn resume(o: &Opening) -> Result<Value> {
     let CommandResult::Rejected { code, detail } = &receipt.result else {
         return Err("illegal command applied".into());
     };
-    let pass = elapsed <= Duration::from_secs(2)
+    let pass = elapsed <= RECOVERY_LIMIT
         && bases == 1
         && c.peer == Some(peer)
         && receipt.sequence == command

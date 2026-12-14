@@ -79,7 +79,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 - **`cargo test --workspace --locked`（26 项公开契约测试）**：`augustus-engine` 10 项（VFS/时间/存档）+ 书签解析 3 项 + 音乐目录 2 项 + `mini_eu4` CLI 4 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍）+ `mini_eu4` 进程内房间权限/双席位视野与 `LimitedLedger` 隐私 3 项 + `v3`/`v5`/`v6` 存档语义迁移与版本拒收 4 项。
 - **`scripts/godot_ci_check.py`**（严判退出码、180s 超时、错误/泄漏日志及唯一完成标记，预先写入 `extension_list.cfg` 规避冷启动退出崩溃 `godotengine/godot#111645`）顺序执行 5 项校验：
   1. `import`（headless 导入刷新）
-  2. `load check`（加载全部 134 个受版控生产 `.gd` 与 5 个核心 `.tscn`）
+  2. `load check`（加载全部受版控生产 `.gd` 与 5 个核心 `.tscn`）
   3. `audio check`（使用 `tests/fixtures/audio/` 16 KiB 原创 `.ogg` 与 `AudioEffectCapture` 校验能量/静音/回退）
   4. `session check`（基于 `tests/fixtures/mini_eu4/` 校验单进程开局、决议、存读档回退闭环）
   5. `ui mechanics check`（校验 `interface/matchmaking.gui` `Baseline1080`+`origo`+缩放+`Viewport.push_input`、原创 TGA `normal` 纹理热区、`bitmapfont` 非白默认色传播与撤销）

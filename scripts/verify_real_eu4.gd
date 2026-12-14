@@ -10,15 +10,23 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 
+func _wait_for(stage: String, ready: Callable, timeout_ms := 60000) -> bool:
+	var deadline := Time.get_ticks_msec() + timeout_ms
+	while not ready.call():
+		if Time.get_ticks_msec() >= deadline:
+			failure = "Timed out after %d ms waiting for %s" % [timeout_ms, stage]
+			return false
+		await process_frame
+	return true
+
+
 func _run() -> void:
 	game = root.get_node("GameSession")
 	var args := OS.get_cmdline_user_args()
 	var directory := args[0]
 	var mods := args.slice(2)
 	failure = game.session.begin_opening_with_mods(directory, mods)
-	if failure.is_empty():
-		while not game.session.opening_is_prepared():
-			await process_frame
+	if failure.is_empty() and await _wait_for("opening preparation", game.session.opening_is_prepared):
 		failure = game.finish_opening(directory)
 	if failure.is_empty() and game.active_mods != mods:
 		failure = "Unexpected active mods: %s" % str(game.active_mods)
@@ -43,16 +51,15 @@ func _hud() -> void:
 	if change_scene_to_file("res://scenes/country_select/country_select.tscn") != OK:
 		failure = "Cannot load country selection"
 		return
-	await scene_changed
-	await scene_changed
-	var scene := current_scene
-	if scene.scene_file_path != "res://scenes/game/game.tscn":
-		failure = "Unexpected game scene"
+	var in_game := func() -> bool:
+		return current_scene != null and current_scene.scene_file_path == "res://scenes/game/game.tscn"
+	if not await _wait_for("country selection to enter the game scene", in_game):
 		return
-	if not scene.opening_hud_built:
-		await scene.opening_hud_ready
-	while paused != was_paused:
-		await process_frame
+	var scene := current_scene
+	if not await _wait_for("opening HUD", func(): return is_instance_valid(scene) and scene.opening_hud_built):
+		return
+	if not await _wait_for("HUD pause restoration", func(): return paused == was_paused, 10000):
+		return
 	await process_frame
 	if not scene.opening_hud_built or game.get_player_country() != "FRA":
 		failure = "Expected FRA opening HUD"
@@ -77,8 +84,8 @@ func _sample() -> void:
 		game.bookmark_index = index
 		game.custom_date = false
 		game.choose_date(item.date)
-		while game.scenario_pending():
-			await process_frame
+		if not await _wait_for("bookmark " + item.name, func(): return not game.scenario_pending()):
+			return
 		if game.session.get_start_date() != item.date:
 			failure = "Bookmark switch failed: " + item.name
 			return
@@ -101,15 +108,18 @@ func _listen(capture: AudioEffectCapture, menu: bool) -> void:
 	var peak := 0.0
 	while Time.get_ticks_msec() < deadline:
 		await process_frame
-		if feedback._in_game == menu or not feedback._music.playing:
+		if game.is_started() == menu or not feedback.is_playing():
 			continue
-		var track: String = feedback._last_track
+		var track: String = feedback.current_track()
 		if track.is_empty() or (track == "maintheme") != menu:
 			continue
 		capture.clear_buffer()
 		# Discard audio already queued during the transition between tracks.
 		while not capture.can_get_buffer(4096) and Time.get_ticks_msec() < deadline:
 			await process_frame
+		if not capture.can_get_buffer(4096):
+			failure = "Timed out waiting for audio buffer: " + track
+			return
 		capture.get_buffer(4096)
 		while Time.get_ticks_msec() < deadline:
 			await process_frame
@@ -118,4 +128,4 @@ func _listen(capture: AudioEffectCapture, menu: bool) -> void:
 			if peak > 0.001:
 				print(track, " peak=", peak)
 				return
-	failure = "Missing or silent music, menu=%s track=%s" % [menu, feedback._last_track]
+	failure = "Missing or silent music, menu=%s track=%s" % [menu, feedback.current_track()]
