@@ -122,6 +122,8 @@ pub fn catalog(stack: &ContentStack) -> Vec<MusicTrackRule> {
             }
         });
     }
+    // The menu theme is selected directly, outside the in-game song pool.
+    rules.entry("maintheme".to_owned()).or_default();
     rules
         .into_iter()
         .filter_map(|(name, modifiers)| {
@@ -132,4 +134,55 @@ pub fn catalog(stack: &ContentStack) -> Vec<MusicTrackRule> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn tracks(songs: Option<&str>) -> Vec<MusicTrackRule> {
+        let root = tempfile::tempdir().unwrap();
+        let music = root.path().join("music");
+        fs::create_dir(&music).unwrap();
+        fs::write(
+            music.join("music.asset"),
+            r#"music = { name = "maintheme" file = "theme.ogg" }
+               music = { name = "peace" file = "peace.ogg" }
+               music = { name = "event" file = "event.ogg" }"#,
+        )
+        .unwrap();
+        if let Some(songs) = songs {
+            fs::write(music.join("songs.txt"), songs).unwrap();
+        }
+        catalog(&ContentStack::single_base(root.path()))
+    }
+
+    #[test]
+    fn menu_theme_needs_no_song_rule_but_other_tracks_do() {
+        for songs in [None, Some("song = { name = peace }")] {
+            let catalog = tracks(songs);
+            let names: Vec<_> = catalog.iter().map(|track| track.name.as_str()).collect();
+            let mut expected = vec!["maintheme"];
+            if songs.is_some() {
+                expected.push("peace");
+            }
+            assert_eq!(names, expected);
+            assert_eq!(catalog[0].file, "theme.ogg");
+            assert!(catalog[0].modifiers.is_empty());
+        }
+    }
+
+    #[test]
+    fn negative_factors_are_zero_and_unknown_modifiers_are_skipped() {
+        let catalog = tracks(Some(
+            "song = { name = peace chance = {
+                modifier = { factor = -2 }
+                modifier = { factor = 5 mod_trigger = yes }
+            } }",
+        ));
+        let peace = catalog.iter().find(|track| track.name == "peace").unwrap();
+        assert_eq!(peace.modifiers.len(), 1);
+        assert_eq!(peace.modifiers[0].factor_milli, 0);
+    }
 }
