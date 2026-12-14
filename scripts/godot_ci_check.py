@@ -6,8 +6,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENES = [
@@ -64,8 +66,44 @@ def audio_directory(root: Path, corrupt: bool) -> str:
     return directory.as_posix()
 
 
+def ui_directory(root: Path, x: int, width: int) -> str:
+    directory = root / f"ui-{x}-{width}"
+    interface = directory / "interface"
+    interface.mkdir(parents=True)
+    (interface / "matchmaking.gui").write_text(
+        """guiTypes = {
+    windowType = {
+        name = "dialog"
+        orientation = CENTER
+        origo = CENTER
+        size = { x = 400 y = 200 }
+        guiButtonType = {
+            name = "action"
+            position = { x = %d y = 64 }
+            quadTextureSprite = "GFX_ci_action"
+        }
+    }
+}
+""" % x, encoding="utf-8",
+    )
+    (interface / "ci_ui_test.gfx").write_text(
+        """spriteTypes = {
+    spriteType = { name = "GFX_ci_action" texturefile = "interface/action.tga" }
+}
+bitmapfonts = {
+    bitmapfont = { name = "ci_font" color = 0xff123456 }
+}
+""", encoding="utf-8",
+    )
+    # Uncompressed 24-bit true-color TGA, BGR pixels.
+    header = struct.pack("<BBB9xHHBB", 0, 0, 2, width, 16, 24, 0)
+    (interface / "action.tga").write_bytes(header + bytes((48, 128, 224)) * width * 16)
+    return directory.as_posix()
+
+
 def run_step(name, command, env, expected=(), warning=None):
     print(f"Godot {name}...", flush=True)
+    start = time.perf_counter()
     try:
         result = subprocess.run(
             command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -77,6 +115,7 @@ def run_step(name, command, env, expected=(), warning=None):
         output = exc.stdout or b""
         failure = f"timed out after {TIMEOUT}s"
 
+    elapsed = time.perf_counter() - start
     log = ANSI.sub("", output.decode("utf-8", errors="replace"))
     lines = log.splitlines()
     if not failure and FATAL.search(log):
@@ -88,10 +127,10 @@ def run_step(name, command, env, expected=(), warning=None):
             failure = f"expected exactly one '{marker}'"
     if failure:
         print(log, flush=True)
-        raise SystemExit(f"Godot {name} failed: {failure}")
+        raise SystemExit(f"Godot {name} failed after {elapsed:.2f}s: {failure}")
     for marker in expected:
         print(marker)
-    print(f"Godot {name} passed")
+    print(f"Godot {name} passed in {elapsed:.2f}s", flush=True)
 
 
 def main():
@@ -131,6 +170,23 @@ def main():
             ["AUGUSTUS_CI_AUDIO_CHECK_OK"],
             warning="Menu music: maintheme",
         )
+        run_step(
+            "session check",
+            [*command, "--script", "res://tests/ci_session_check.gd", "--",
+             (ROOT / "tests/fixtures/mini_eu4").as_posix(),
+             (Path(directory) / "session.augustus").as_posix()],
+            env,
+            ["AUGUSTUS_CI_SESSION_CHECK_OK"],
+        )
+        with tempfile.TemporaryDirectory(prefix="augustus-ui-") as ui:
+            run_step(
+                "ui mechanics check",
+                [*command, "--script", "res://tests/ci_ui_mechanics_check.gd", "--",
+                 ui_directory(Path(ui), 40, 32), ui_directory(Path(ui), 240, 32),
+                 ui_directory(Path(ui), 240, 64)],
+                env,
+                ["AUGUSTUS_CI_UI_MECHANICS_CHECK_OK"],
+            )
 
 
 if __name__ == "__main__":
