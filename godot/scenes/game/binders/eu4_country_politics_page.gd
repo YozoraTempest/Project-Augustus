@@ -282,7 +282,9 @@ func _present_disaster_summary() -> void:
 	if active is Dictionary:
 		lines.append("%s 100%%" % str(active.get("name", active.get("id", ""))))
 	for candidate: Variant in model.get("candidates", []):
-		if not candidate is Dictionary or int(candidate.get("progress_milli", 0)) <= 0:
+		if not candidate is Dictionary:
+			continue
+		if active is Dictionary and str(candidate.get("id", "")) == str(active.get("id", "")):
 			continue
 		lines.append("%s %.1f%%" % [str(candidate.get("name", candidate.get("id", ""))),
 			float(candidate.progress_milli) / 1000.0])

@@ -48,8 +48,6 @@ func setup(directory: String) -> void:
 	if _view.has_control("golden_age"):
 		_view.bind_button("golden_age", _start_golden_age)
 	close_requested.connect(close)
-	if _original:
-		GameSession.ui_font_cache.use_directory(directory)
 	if _window != null:
 		UiRuntime.set_window_shown(_window, false)
 		_refresh_id = _runtime.watch_refresh(self, _window, _matches, _refresh)
@@ -62,6 +60,7 @@ func _mount_original(source: Dictionary) -> bool:
 	var window: Dictionary = source.templates[ROOT].duplicate(true)
 	document.roots = UiBuilder.direct_markers(source.roots).values() + [window]
 	document.coordinate_space = "baseline_1080"
+	GameSession.ui_font_cache.use_directory(_directory)
 	_runtime.open_spec(document, GameSession.ui_font_cache)
 	_runtime.show_window(ROOT)
 	var view := _runtime.view
@@ -291,14 +290,13 @@ func _bind_ability(row: Control, item: Dictionary, _fresh: bool) -> void:
 	var unlocked := bool(item.get("unlocked", false))
 	var can_unlock := bool(item.get("can_unlock", false))
 	var available := can_unlock and not unlocked and not _pending
+	var texture := _sprite_texture("GFX_" + ability_id)
+	if texture == null:
+		texture = _sprite_texture(ABILITY_FALLBACK)
 	var icon := _view.get_control_in(row, "icon") as TextureRect
-	if icon != null:
-		var texture := _sprite_texture("GFX_" + ability_id)
-		if texture == null:
-			texture = _sprite_texture(ABILITY_FALLBACK)
-		if texture != null:
-			icon.texture = texture
-			Layout.fit_intrinsic_art(icon, texture)
+	if icon != null and texture != null:
+		icon.texture = texture
+		Layout.fit_intrinsic_art(icon, texture)
 	var can_node := _view.get_control_in(row, "can_unlock")
 	if can_node != null:
 		can_node.visible = not unlocked and can_unlock
@@ -307,7 +305,8 @@ func _bind_ability(row: Control, item: Dictionary, _fresh: bool) -> void:
 		cannot_node.visible = not unlocked and not can_unlock
 	var button := _view.get_control_in(row, "button") as BaseButton
 	if button != null:
-		_transparent_button(button)
+		if texture != null:
+			_ability_button_art(button, texture)
 		button.disabled = not available
 		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if available else Control.CURSOR_ARROW
 		var handler := _unlock_from_row.bind(row)
@@ -342,14 +341,23 @@ func _bind_fallback_ability(row: Control, item: Dictionary, _fresh: bool) -> voi
 	if button == null:
 		return
 	var ability_id := str(item.get("id", ""))
+	row.set_meta("ability_id", ability_id)
 	button.text = str(item.get("name", ability_id))
 	var unlocked := bool(item.get("unlocked", false))
 	var available := bool(item.get("can_unlock", false)) and not unlocked and not _pending
 	button.disabled = not available
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if available else Control.CURSOR_ARROW
-	var handler := _unlock_ability.bind(ability_id)
+	var handler := _unlock_from_row.bind(row)
+	var bound: Variant = button.get_meta("age_ability_handler") if button.has_meta("age_ability_handler") else null
 	if not button.pressed.is_connected(handler):
-		_view.bind_button_in_any(button, ["ability_row"], handler)
+		if bound is Callable and button.pressed.is_connected(bound):
+			button.pressed.disconnect(bound)
+		button.pressed.connect(handler)
+		button.set_meta("age_ability_handler", handler)
+		var callbacks: Array = button.get_meta("ui_bound_presses", [])
+		if not callbacks.has(handler):
+			callbacks.append(handler)
+			button.set_meta("ui_bound_presses", callbacks)
 	GameSession.ui_tooltip_manager.set_text_tooltip(button, str(item.get("tooltip", "")))
 
 
@@ -393,11 +401,14 @@ func _dialog_title(kind: String) -> String:
 	return str(_data.get("current_age_name", GameSession.assets.localise_eu4("AGE")))
 
 
-func _transparent_button(button: BaseButton) -> void:
-	var empty := StyleBoxEmpty.new()
+func _ability_button_art(button: BaseButton, texture: Texture2D) -> void:
+	var style := StyleBoxTexture.new()
+	style.texture = texture
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-		button.add_theme_stylebox_override(state, empty)
+		button.add_theme_stylebox_override(state, style)
 	button.flat = false
+	button.size = texture.get_size()
+	button.custom_minimum_size = texture.get_size()
 
 
 func _absolutism_tooltip(politics: Dictionary) -> String:

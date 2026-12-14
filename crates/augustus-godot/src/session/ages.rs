@@ -51,7 +51,7 @@ fn modifier_label(opening: &OpeningWorld, key: ModifierKey) -> String {
 
 fn modifier_text(opening: &OpeningWorld, key: ModifierKey, value: ModifierValue) -> String {
     let amount = match value {
-        ModifierValue::Flat(value) => format!("{value:+.3}"),
+        ModifierValue::Flat(value) => format!("{:+}", value.normalize()),
         ModifierValue::Permille(value) => format!("{:+}%", Money::new(value, 1).normalize()),
     };
     format!("{}: {amount}", modifier_label(opening, key))

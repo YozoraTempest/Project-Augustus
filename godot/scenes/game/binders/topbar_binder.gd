@@ -380,7 +380,9 @@ func _update_country(value: Variant) -> void:
 func _update_age(data: Dictionary) -> void:
 	var current_age := str(data.get("current_age", ""))
 	var index := clampi(int(data.get("age_index", 0)), 0, 4)
-	var key := [current_age, index]
+	var remaining: Variant = data.get("age_remaining_months")
+	var splendor := int(data.get("splendor", 0))
+	var key := [current_age, index, remaining, splendor]
 	if key == _age_key:
 		return
 	_age_key = key
@@ -389,6 +391,7 @@ func _update_age(data: Dictionary) -> void:
 		title = GameSession.assets.localise_eu4(current_age)
 		if title.is_empty():
 			title = current_age
+	var tip := _age_tooltip(title, data)
 	if _stock:
 		for name in ["button_base", "current_age_button", "age_icon", "age_title"]:
 			if view.has_control(name):
@@ -400,12 +403,28 @@ func _update_age(data: Dictionary) -> void:
 		if view.has_control("current_age_button"):
 			var button := view.get_control("current_age_button")
 			button.accessibility_name = title
-			var tip := GameText.label("AGE").replace("$AGE$", title) if not title.is_empty() else ""
 			GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)
 	if view.has_control("open_ages_button"):
 		view.set_button_text("open_ages_button", title if not title.is_empty() else GameText.label("AGE"))
-		GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control("open_ages_button"),
-			GameText.label("AGE").replace("$AGE$", title) if not title.is_empty() else "")
+		GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control("open_ages_button"), tip)
+
+
+func _age_tooltip(title: String, data: Dictionary) -> String:
+	if title.is_empty():
+		return ""
+	var source := GameSession.assets.localisation_source("AGE")
+	if source.is_empty():
+		source = GameText.label("AGE")
+	var tip := source.replace("$AGE$", title)
+	var remaining: Variant = data.get("age_remaining_months")
+	if remaining != null:
+		var ending := GameSession.assets.localisation_source("alert_age_ending_soon_instant")
+		if not ending.is_empty():
+			tip += "\n" + ending.replace("$AGENAME|Y$", title).replace("$MONTH|Y$", str(int(remaining)))
+	var splendor := GameSession.assets.localisation_source("CURR_SPLENDOR_AGE_TT")
+	if not splendor.is_empty():
+		tip += "\n" + splendor.replace("$VAL|Y$", str(int(data.get("splendor", 0))))
+	return tip
 
 
 func _bind_age_button() -> void:
@@ -530,7 +549,8 @@ func _update_alerts(data: Dictionary) -> void:
 		var flag := _alert_items.get(item.id) as Control
 		if flag == null:
 			continue
-		var amount: Variant = data.get(item.path.get_slice(".", 1))
+		var path_key: String = item.path.get_slice(".", 1) if item.path.contains(".") else item.path
+		var amount: Variant = data.get(path_key)
 		var shown := false
 		if item.get("truthy", false):
 			shown = amount != null and bool(amount)
