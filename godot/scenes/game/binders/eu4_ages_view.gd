@@ -88,12 +88,12 @@ func _mount_fallback() -> void:
 			UiSpec.text("fallback_desc"),
 			UiSpec.text("fallback_splendor"),
 			UiSpec.text("golden_status"),
-			UiSpec.button("golden_age", {"text": "START_GOLDEN_AGE"}),
-			UiSpec.text("objectives_label", {"text": "OBJECTIVES"}),
+			UiSpec.button("golden_age", {"text": GameText.label("START_GOLDEN_AGE")}),
+			UiSpec.text("objectives_label", {"text": GameText.label("OBJECTIVES")}),
 			UiSpec.list("objectives", {"min_size": Vector2(440, 160), "item_template": objectives_item}),
 			UiSpec.text("abilities_label", {"text": tr("AUG_AGES_ABILITIES")}),
 			UiSpec.list("abilities", {"min_size": Vector2(440, 140), "item_template": abilities_item}),
-			UiSpec.button("close_button", {"text": "CLOSE"}),
+			UiSpec.button("close_button", {"text": GameText.label("CLOSE")}),
 		]),
 	], {"objective_row": objectives_item, "ability_row": abilities_item}))
 	_view = _runtime.view
@@ -158,6 +158,8 @@ func _refresh(change: Dictionary) -> void:
 	var data: Variant = GameSession.session.get_ages_overview() if GameSession.is_started() else {}
 	if not data is Dictionary or data.is_empty():
 		return
+	if bool(data.get("loading", false)):
+		return
 	_data = data
 	if _original:
 		_present_original(_data)
@@ -189,7 +191,7 @@ func _present_original(data: Dictionary) -> void:
 	_set_visible("icon_absolutism", absolutism_active)
 	if absolutism_active:
 		var politics: Dictionary = GameSession.session.get_country_politics_info(GameSession.get_player_country())
-		_set_tip("icon_absolutism", _absolutism_tooltip(politics))
+		_set_tip("icon_absolutism", str(politics.get("absolutism_tooltip", "")))
 	var religious_conflicts := bool(data.get("religious_conflicts", false))
 	_set_visible("icon_religious", religious_conflicts)
 	if religious_conflicts:
@@ -382,8 +384,7 @@ func _dispatch(kind: String, args: Dictionary) -> void:
 		return
 	_pending = true
 	var epoch := _epoch
-	if _original:
-		_refresh({})
+	_refresh({})
 	var result: Dictionary = await GameSession.dispatch_command(kind, args)
 	if epoch != _epoch:
 		_pending = false
@@ -409,32 +410,6 @@ func _ability_button_art(button: BaseButton, texture: Texture2D) -> void:
 	button.flat = false
 	button.size = texture.get_size()
 	button.custom_minimum_size = texture.get_size()
-
-
-func _absolutism_tooltip(politics: Dictionary) -> String:
-	var active := bool(politics.get("absolutism_active", false))
-	var header_key := "ABSOLUTISM_IMPACT_TT" if active else "ABSOLUTISM_NOT_YET_TOOLTIP"
-	var header := GameSession.assets.localisation_source(header_key)
-	var lines := PackedStringArray([header if not header.is_empty() else GameText.label(header_key)])
-	if active:
-		var value := _absolutism_value(int(politics.get("absolutism_milli", 0)))
-		lines.append("%s: %s / %d" % [GameText.label("LEDGER_GOVERNMENT_ABSOLUTISM"), value,
-			int(politics.get("max_absolutism", 0))])
-		lines.append("%s: %+.1f%%" % [GameText.label("ADMINISTRATIVE_EFFICIENCY"),
-			float(politics.get("administrative_efficiency_permille", 0)) / 10.0])
-		lines.append("%s: %.1f%%" % [GameText.label("MODIFIER_DISCIPLINE"),
-			float(politics.get("discipline_permille", 1000)) / 10.0])
-	else:
-		lines.append(GameText.label("ABSOLUTISM_RULES_OFF"))
-	return "\n".join(lines)
-
-
-static func _absolutism_value(milli: int) -> String:
-	var whole := milli / 1000
-	var remainder := milli % 1000
-	if remainder == 0:
-		return str(whole)
-	return "%.1f" % (float(milli) / 1000.0)
 
 
 func _sprite_texture(sprite: String) -> Texture2D:

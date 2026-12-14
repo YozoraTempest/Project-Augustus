@@ -4,7 +4,7 @@ use super::*;
 use augustus_core::query::{
     ActiveDisasterRow, DisasterCandidate, DisastersOverview, QueryRequest, QueryResponse,
 };
-use augustus_core::script::{Evaluator, ScopeContext, TriBool, TriggerExpr};
+use augustus_core::script::{ScopeContext, TriggerExpr};
 use augustus_core::sync::SeatSyncTarget;
 use augustus_core::{DisasterDef, LedgerPolicy};
 use godot::builtin::vdict;
@@ -203,56 +203,6 @@ fn overview_data(session: &AugustusSession) -> Option<DisastersOverview> {
     Some(data)
 }
 
-// 引擎尚未覆盖部分脚本触发条件时，QueryCache 会把仍可能成立的潜在灾难判为未知并省略。
-// 稳定页只展示潜在灾难及其条件，因此对三态判定未为假且仍含正向国家门槛的灾难补足展示项。
-fn has_positive_country_gate(expr: &TriggerExpr) -> bool {
-    use TriggerExpr::*;
-    match expr {
-        And(parts) | Or(parts) => parts.iter().any(has_positive_country_gate),
-        TriggerIf { limit, body } => {
-            has_positive_country_gate(limit) || has_positive_country_gate(body)
-        }
-        Scope(_, inner)
-        | GeoScope { body: inner, .. }
-        | CountOwned { body: inner, .. }
-        | AnyOwnedProvince(inner)
-        | AllOwnedProvince(inner)
-        | AnyCountry(inner)
-        | AllCountry(inner)
-        | AnyNeighborCountry(inner)
-        | AllNeighborCountry(inner)
-        | AnyNeighborProvince(inner)
-        | AnySubjectCountry(inner)
-        | AllSubjectCountry(inner)
-        | AllStateProvince(inner)
-        | AnyFriendlyCoastBorderProvince(inner)
-        | InstitutionOrigin(_, inner) => has_positive_country_gate(inner),
-        CalcTrueIf { terms, .. } => terms.iter().any(has_positive_country_gate),
-        Unsupported
-        | Always(_)
-        | Not(_)
-        | HasDlc(_)
-        | HasCountryFlag(_)
-        | HasGlobalFlag(_)
-        | HasDisaster(_)
-        | HasAnyDisaster
-        | HasDisasterProgress { .. } => false,
-        _ => true,
-    }
-}
-
-fn lenient_potential(
-    opening: &OpeningWorld,
-    tag: &str,
-    date: GameDate,
-    definition: &DisasterDef,
-) -> bool {
-    let evaluator = Evaluator::new(opening.state(), date, None);
-    let scope = ScopeContext::country(tag);
-    evaluator.eval_tri(&scope, &definition.potential) != TriBool::False
-        && has_positive_country_gate(&definition.potential)
-}
-
 pub(super) fn alert_summary(opening: &OpeningWorld, tag: &str) -> (bool, Option<String>) {
     let world = opening.state();
     let state = world.disasters();
@@ -313,36 +263,6 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
     let scope = ScopeContext::country(tag);
     let definitions = &opening.state().disaster_rules().definitions;
     let definition = |id: &str| definitions.iter().find(|definition| definition.id == id);
-    let active_id = data.active.as_ref().map(|active| active.id.as_str());
-    let mut candidates_data = data.candidates.clone();
-    for definition in definitions {
-        if active_id == Some(definition.id.as_str())
-            || candidates_data
-                .iter()
-                .any(|candidate| candidate.id == definition.id)
-        {
-            continue;
-        }
-        if !lenient_potential(opening, tag, session.world_date(opening), definition) {
-            continue;
-        }
-        let progress_milli = opening
-            .state()
-            .disasters()
-            .progress
-            .get(tag)
-            .and_then(|progress| progress.get(&definition.id))
-            .copied()
-            .unwrap_or_default();
-        candidates_data.push(DisasterCandidate {
-            id: definition.id.clone(),
-            progress_milli,
-            can_start: false,
-            can_stop: false,
-            monthly_milli: 0,
-            contributions: Vec::new(),
-        });
-    }
 
     let active = data.active.as_ref().map(|active| {
         let definition = definition(&active.id);
@@ -371,7 +291,7 @@ pub(super) fn overview(session: &AugustusSession) -> VarDictionary {
     });
 
     let mut candidates = Array::<VarDictionary>::new();
-    for candidate in &candidates_data {
+    for candidate in &data.candidates {
         let definition = definition(&candidate.id);
         let modifiers = definition.map_or(&[][..], |definition| &definition.modifiers);
         let modifier_texts = super::ages::modifier_lines(opening, modifiers);

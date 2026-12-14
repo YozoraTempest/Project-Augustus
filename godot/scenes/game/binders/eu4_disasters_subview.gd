@@ -31,6 +31,8 @@ func _matches(change: Dictionary) -> bool:
 func _refresh(change: Dictionary) -> void:
 	var data: Variant = GameSession.session.get_disasters_overview() if GameSession.is_started() else {}
 	var model: Dictionary = data if data is Dictionary else {}
+	if bool(model.get("loading", false)):
+		return
 	var next: Dictionary = {}
 	var active: Variant = model.get("active")
 	if active is Dictionary:
@@ -66,6 +68,11 @@ func _refresh(change: Dictionary) -> void:
 	_models = next
 	for id: Variant in _rows:
 		_bind_row(_rows[id], next.get(id, {}))
+	var order := next.keys()
+	for index in order.size():
+		var id: Variant = order[index]
+		if _rows.has(id):
+			_box.move_child(_rows[id], index)
 	_box.queue_sort()
 	UiListController.fit_template_overlap(_box, null)
 

@@ -346,25 +346,100 @@ fn age_summary(opening: &OpeningWorld, tag: &str, date: GameDate, summary: &mut 
     );
 }
 
-pub(super) fn absolutism(world: &World, tag: &str, info: &mut VarDictionary) {
+fn absolutism_value_text(milli: u32) -> String {
+    let whole = milli / 1000;
+    let remainder = milli % 1000;
+    if remainder == 0 {
+        whole.to_string()
+    } else {
+        format!("{:.1}", f64::from(milli) / 1000.0)
+    }
+}
+
+fn absolutism_tooltip(
+    opening: &OpeningWorld,
+    active: bool,
+    value_text: &str,
+    max_text: &str,
+    administrative_efficiency: i64,
+    discipline_permille: i64,
+) -> String {
+    let label = |key: &str| crate::tooltip::label(opening, key).to_owned();
+    let header_key = if active {
+        "ABSOLUTISM_IMPACT_TT"
+    } else {
+        "ABSOLUTISM_NOT_YET_TOOLTIP"
+    };
+    let mut lines = vec![label(header_key)];
+    if active {
+        lines.push(format!(
+            "{}: {value_text} / {max_text}",
+            label("LEDGER_GOVERNMENT_ABSOLUTISM")
+        ));
+        lines.push(format!(
+            "{}: {:+.1}%",
+            label("ADMINISTRATIVE_EFFICIENCY"),
+            administrative_efficiency as f64 / 10.0
+        ));
+        lines.push(format!(
+            "{}: {:.1}%",
+            label("MODIFIER_DISCIPLINE"),
+            discipline_permille as f64 / 10.0
+        ));
+    } else {
+        lines.push(label("ABSOLUTISM_RULES_OFF"));
+    }
+    lines.join("\n")
+}
+
+pub(super) fn absolutism(opening: &OpeningWorld, tag: &str, info: &mut VarDictionary) {
+    let world = opening.state();
     let Some(country) = world.country(tag) else {
         return;
     };
+    let active = world.is_absolutism_active();
+    let absolutism_milli = country.absolutism_milli;
+    let max_absolutism = world.max_absolutism(tag);
     let administrative_efficiency = world
         .country_modifier_breakdown(tag, ModifierKey::AdministrativeEfficiency)
         .map_or(0, |breakdown| breakdown.permille_total);
     let discipline = world
         .country_modifier_breakdown(tag, ModifierKey::Discipline)
         .map_or(0, |breakdown| breakdown.permille_total);
-    info.set("absolutism_active", world.is_absolutism_active());
-    info.set("absolutism_milli", i64::from(country.absolutism_milli));
-    info.set("max_absolutism", i64::from(world.max_absolutism(tag)));
+    let discipline_permille = (1000 + discipline).max(0);
+    let value_text = if active {
+        absolutism_value_text(absolutism_milli)
+    } else {
+        "0".to_owned()
+    };
+    let max_text = if active {
+        max_absolutism.to_string()
+    } else {
+        "0".to_owned()
+    };
+    info.set("absolutism_active", active);
+    info.set("absolutism_milli", i64::from(absolutism_milli));
+    info.set("max_absolutism", i64::from(max_absolutism));
     info.set(
         "administrative_efficiency_permille",
         administrative_efficiency,
     );
-    info.set("discipline_permille", 1000 + discipline);
+    info.set("discipline_permille", discipline_permille);
     info.set("discipline_modifier_permille", discipline);
+    info.set("absolutism_text", value_text.as_str());
+    info.set("max_absolutism_text", max_text.as_str());
+    info.set(
+        "absolutism_tooltip",
+        absolutism_tooltip(
+            opening,
+            active,
+            &value_text,
+            &max_text,
+            administrative_efficiency,
+            discipline_permille,
+        )
+        .as_str(),
+    );
 }
 pub(super) fn technology(
     opening: &OpeningWorld,
