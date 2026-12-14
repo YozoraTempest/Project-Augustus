@@ -42,7 +42,7 @@
 仓库采用 **GitHub Flow**，`main` 是唯一受保护主干：
 
 - `main` 禁止强推与删除，所有改动必须通过目标为 `main` 的 Pull Request 合入。
-- 合并前双平台 CI 必检项 `Check (ubuntu-latest)` 与 `Check (windows-latest)` 必须全部通过。
+- PR 合并前必须通过 `CI Gate`，由它统一汇总变更检测、快检和双平台检查结果。
 - PR 合并后 GitHub 自动删除远端特性分支；版本发布由 `v*` Tag 触发。
 
 ```bash
@@ -50,22 +50,22 @@ git fetch origin --prune
 git checkout -b feat/your-topic origin/main   # 或 fix/...、docs/...
 # 小步开发、提交并运行本地门禁
 git push -u origin feat/your-topic
-# 在 GitHub 创建指向 main 的 PR，等待双平台 CI 全绿并评审后合入
+# 在 GitHub 创建指向 main 的 PR，通过 CI Gate 和评审后合入
 ```
 
 ## 4. 提交 PR 前的本地门禁与四层测试基线
 
-### 4.1 公共双平台 CI 门禁（与 `.github/workflows/ci.yml` 对齐）
+### 4.1 公共 CI 门禁（与 `.github/workflows/ci.yml` 对齐）
 
-`Check (ubuntu-latest)` 与 `Check (windows-latest)` 在 PR 更新及合入 `main` 时触发（实测参考墙钟：Ubuntu ~3m17s、Windows ~7m19s），按以下顺序执行：
+PR 创建、更新、重新打开及合入 `main` 时，`Detect Changes` 先识别改动范围。涉及代码时，`Lint & Guard` 快检与 `Check (ubuntu-latest)`、`Check (windows-latest)` 并行执行，三项全部通过后 `CI Gate` 才会通过。纯文档改动自动跳过快检和双平台构建与测试。
 
 ```bash
-# 1. 架构守卫（12 类自动化检查）
+# 1. Lint & Guard：架构守卫与格式检查
 python scripts/check_architecture.py
-
-# 2. Rust 工作区构建、格式、Clippy 与公开契约测试（注意 default-members 仅含 augustus-cli，全量需加 --workspace）
-cargo build --workspace --locked
 cargo fmt --all -- --check
+
+# 2. 双平台 Check：Rust 工作区构建、Clippy 与公开契约测试（注意 default-members 仅含 augustus-cli，全量需加 --workspace）
+cargo build --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo run --locked -p augustus-sample-module --bin augustus-sample
@@ -104,7 +104,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 
 - **逐条审批与“接口即测试面”**：**新增、恢复或实质改写任何独立测试行为，都必须由维护者逐条批准。** 修复非纯排版 Bug 时优先扩充现有测试，并用故障注入或历史故障对照验证确实会红灯。
 - **明确不做什么**：不写逐 EU4 面板像素/坐标布局回归（具体面板改动靠实机截图验收）；不引入 GUT/GdUnit4 等重型测试插件；不在生产代码加测试专用跳过分支；不搭自托管真机 Runner；不开每日定时 cron；暂缓空壳重型工作流。
-- **纯文档改动**：至少执行 `python scripts/check_architecture.py` 与 `git diff --check`。
+- **纯文档改动**：即使 CI 自动跳过构建与测试，本地仍至少执行 `python scripts/check_architecture.py` 与 `git diff --check`。`tests/` 下的 Markdown 文件仍触发完整 CI。
 
 ## 5. 架构红线（CI 自动拦截与评审硬约束）
 
