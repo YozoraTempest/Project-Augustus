@@ -749,11 +749,9 @@ impl OpeningWorld {
             .with_disasters(
                 crate::script::disasters::compile(stack, &macros, &mut script_diagnostics),
                 Default::default(),
-            )
-            .with_age_rules(
-                crate::script::ages::compile(stack, defines, &macros, &mut script_diagnostics)?,
-                opening_date,
             );
+        let age_rules =
+            crate::script::ages::compile(stack, defines, &macros, &mut script_diagnostics)?;
         let mut opening = Self {
             mission_diagnostics,
             script_diagnostics,
@@ -775,7 +773,10 @@ impl OpeningWorld {
             technology_groups,
         };
         let rules = natives::load(&content, &opening)?;
-        opening.state = opening.state.with_colony_rules(rules);
+        opening.state = opening
+            .state
+            .with_colony_rules(rules)
+            .with_age_rules(age_rules, opening_date);
         Ok(opening)
     }
 

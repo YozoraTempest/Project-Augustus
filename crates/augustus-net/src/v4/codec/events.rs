@@ -55,10 +55,10 @@ events!(
     23 => LoanRepaid { country, loan_id },
     24 => BankruptcyDeclared { country, until, forced },
     25 => StabilityChanged { country, from, to },
-26 => AgeTransitionStarted {age_id},
-27 => AgeChanged {age_id},
-28 => AgeAbilityUnlocked {country,ability_id},
-29 => GoldenAgeStarted {country},
-30 => DisasterStarted {country,disaster_id},
-31 => DisasterEnded {country,disaster_id}
+    26 => AgeTransitionStarted { age_id },
+    27 => AgeChanged { age_id },
+    28 => AgeAbilityUnlocked { country, ability_id },
+    29 => GoldenAgeStarted { country },
+    30 => DisasterStarted { country, disaster_id },
+    31 => DisasterEnded { country, disaster_id }
 );

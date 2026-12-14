@@ -836,11 +836,12 @@ impl World {
         let catalog = self.script_catalog.clone();
         // Commands commit only after the entire bounded effect succeeds.
         let mut next = self.clone();
+        let mut staged = EventSink::for_commit();
         let mut r = Runner {
             world: &mut next,
             date,
             humans,
-            sink,
+            sink: sink.is_some().then_some(&mut staged),
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
             cache: None,
@@ -910,6 +911,11 @@ impl World {
             _ => unreachable!(),
         }
         *self = next;
+        if let Some(sink) = sink {
+            for event in staged.drain() {
+                sink.push(event.date, event.kind);
+            }
+        }
         Ok(CommandOutcome::Applied)
     }
 }

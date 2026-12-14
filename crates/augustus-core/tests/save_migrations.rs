@@ -101,14 +101,22 @@ fn v6_replays_empty_history_but_keeps_saved_origins_and_progress() {
             historical_start_year: 1400,
             historical_start_province: Some(1),
             bonus: vec![],
-            history_trigger: TriggerExpr::Always(true),
+            history_trigger: TriggerExpr::And(vec![
+                TriggerExpr::CurrentAge("dawn".into()),
+                TriggerExpr::IsReligionEnabled("light".into()),
+            ]),
             can_start: TriggerExpr::Always(false),
             can_embrace: TriggerExpr::Always(true),
             spread_rules: vec![],
         }],
         ..Default::default()
     };
-    let world = template().with_institution_rules(rules, opening());
+    let mut religions = augustus_core::ReligionRules::default();
+    religions.faiths.insert("light".into(), Default::default());
+    let world = template()
+        .with_religion_rules(religions)
+        .with_age_rules(common::age_rules(), opening())
+        .with_institution_rules(rules, opening());
     let mut save = historical(&world, 6);
     save["game"]["institutions"] = json!({"origins": {}});
     let replayed = restore(&world, save).world;
@@ -152,4 +160,27 @@ fn rejects_unsupported_schema_versions() {
             Err(SaveCodecError::UnsupportedSchemaVersion {found, expected: SAVE_SCHEMA_VERSION}) if found == version
         ));
     }
+}
+
+#[test]
+fn saved_age_requires_a_matching_content_definition() {
+    use augustus_core::{SaveError, SavedGame, Simulation};
+    let content = template().with_age_rules(common::age_rules(), opening());
+    let save = SavedGame::capture(&content, &Simulation::new(opening()), "AAA");
+    assert_eq!(
+        save.clone()
+            .restore(&content)
+            .unwrap()
+            .world
+            .ages()
+            .current_age,
+        "dawn"
+    );
+    let mut renamed = common::age_rules();
+    renamed.definitions[0].id = "night".into();
+    let changed = template().with_age_rules(renamed, opening());
+    assert!(matches!(
+        save.restore(&changed),
+        Err(SaveError::IncompatibleContent)
+    ));
 }

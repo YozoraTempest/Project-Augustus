@@ -2,8 +2,8 @@
 
 mod common;
 use augustus_core::{
-    ActiveDisaster, AgeDef, AgeRules, Country, DiplomacyState, DisasterProgressRule, DisasterState,
-    GameDate, Province, ProvinceKind, SubjectKind, World,
+    ActiveDisaster, Country, DiplomacyState, DisasterProgressRule, DisasterState, GameDate,
+    Province, ProvinceKind, SubjectKind, World,
     script::{Evaluator, Factor, ScopeContext, TriggerExpr as T, WeightSpec},
 };
 
@@ -20,9 +20,12 @@ fn world() -> World {
     let mut other = land.clone();
     other.owner = Some("CCC".into());
     other.controller = other.owner.clone();
+    let mut unused = Province::new(ProvinceKind::Land);
+    unused.religion = Some("shadow".into());
+    land.religion = Some("light".into());
     World::new(
         ["AAA", "BBB", "CCC"].map(Country::new),
-        [(1, land), (2, other)].into(),
+        [(1, land), (2, other), (3, unused)].into(),
         [1, 2],
         [],
         common::military_rules(),
@@ -69,26 +72,21 @@ fn age_and_disaster_triggers_respect_country_and_ownership_scopes() {
             started_on: opening(),
         },
     );
-    let rules = AgeRules {
-        definitions: vec![AgeDef {
-            id: "dawn".into(),
-            start_year: 1400,
-            can_start: T::Always(true),
-            religious_conflicts: false,
-            papacy_factor_permille: 1000,
-            absolutism_actions: Default::default(),
-            objectives: vec![],
-            abilities: vec![],
-        }],
-        ..Default::default()
-    };
     let mut religions = augustus_core::ReligionRules::default();
-    religions.faiths.insert("light".into(), Default::default());
+    for id in ["light", "shadow"] {
+        religions.faiths.insert(
+            id.into(),
+            augustus_core::Faith {
+                enable_date: GameDate::new(1550, 1, 1),
+                ..Default::default()
+            },
+        );
+    }
     let world = world()
         .with_diplomacy(diplomacy)
         .with_religion_rules(religions)
         .with_disasters(Default::default(), disasters)
-        .with_age_rules(rules, opening());
+        .with_age_rules(common::age_rules(), opening());
     let eval = Evaluator::new(&world, opening(), None);
     let scope = ScopeContext::country("AAA");
     let subjects = |tag: &str| T::AllSubjectCountry(Box::new(T::Tag(tag.into())));

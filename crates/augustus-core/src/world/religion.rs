@@ -26,6 +26,7 @@ impl super::World {
             )
             .chain(
                 self.province_entries()
+                    .filter(|(id, _)| self.active_provinces.contains(id))
                     .filter_map(|(_, p)| p.religion.clone()),
             )
             .collect();

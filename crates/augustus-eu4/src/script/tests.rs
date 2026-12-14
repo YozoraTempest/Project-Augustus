@@ -46,7 +46,10 @@ zenith = {
     religious_conflicts = yes
     papacy = 1.25
     absolutism = { harsh_treatment = 3 increase_autonomy_command = -4 }
-    objectives = { orchard = { exclude_from_progress = { tag = FRA } } }
+    objectives = { orchard = {
+        exclude_from_progress = { tag = FRA }
+        any_owned_province = { colonial_region = valley }
+    } }
     abilities = { harvest = {
         modifier = { num_of_age_rewards = 1 rare_fruit = 6 all_power_cost = -0.03 }
         effect = { add_splendor = 9 }
@@ -57,12 +60,20 @@ autumn = { start = 1420 can_start = { always = no } }
 "#,
             ),
             (
+                "common/colonial_regions/valley.txt",
+                "valley = { provinces = { 1 } }",
+            ),
+            (
                 "common/defines/seasons.lua",
                 "NDefines.NGame = { AGE_USHER_IN_TIME = 7 }\nNDefines.NCountry.GOLDEN_ERA_YEARS = 12\nNDefines.NCountry.SPLENDOR_ABILITY_COST = 44",
             ),
             (
                 "common/static_modifiers/season.txt",
                 "base_values = { max_absolutism = 41 monthly_splendor = 3 } num_objectives_fullfilled = { monthly_splendor = 5 }",
+            ),
+            (
+                "common/static_modifiers/winter.txt",
+                "base_values = { global_tax_modifier = 0.1 } num_objectives_fullfilled = { discipline = 0.02 }",
             ),
         ],
         "1444.11.11",
@@ -241,4 +252,88 @@ sky = {
         assert!(faiths.contains("dusk"));
         assert_eq!(faiths.contains("noon"), enabled);
     }
+}
+
+#[test]
+fn static_modifiers_override_only_declared_age_values() {
+    let opening = opening(
+        &[
+            (
+                "common/static_modifiers/a.txt",
+                "base_values = { max_absolutism = 42 monthly_splendor = 3 } num_objectives_fullfilled = { monthly_splendor = 4 }",
+            ),
+            (
+                "common/static_modifiers/b.txt",
+                "base_values = { monthly_splendor = 0 } num_objectives_fullfilled = { monthly_splendor = 0 }",
+            ),
+        ],
+        "1444.11.11",
+    );
+    let rules = opening.state().age_rules();
+    assert_eq!(rules.base_max_absolutism, 42);
+    assert_eq!(rules.base_monthly_splendor, 0);
+    assert_eq!(rules.objective_monthly_splendor, 0);
+}
+
+#[test]
+fn disaster_end_events_publish_only_after_the_decision_commits() {
+    use augustus_core::{
+        ActiveDisaster, Command, CommandError, DisasterState, EventKind, EventSink,
+        script::{MAX_EFFECT_STEPS, ScriptError},
+    };
+    let decisions = format!(
+        "country_decisions = {{
+        overflow = {{ effect = {{ end_disaster = frost {} }} }}
+        thaw = {{ effect = {{ end_disaster = frost }} }}
+    }}",
+        "add_splendor = 1 ".repeat(MAX_EFFECT_STEPS)
+    );
+    let opening = opening(
+        &[
+            ("decisions/thaw.txt", &decisions),
+            ("common/disasters/frost.txt", "frost = { }"),
+        ],
+        "1444.11.11",
+    );
+    let date = opening.start_date();
+    let mut state = DisasterState::default();
+    state.active.insert(
+        "FRA".into(),
+        ActiveDisaster {
+            id: "frost".into(),
+            started_on: date,
+        },
+    );
+    let mut world = opening
+        .state()
+        .clone()
+        .with_disasters(opening.state().disaster_rules().clone(), state);
+    let decision = |id: &str| Command::EnactDecision {
+        country: "FRA".into(),
+        decision_id: id.into(),
+    };
+    let mut sink = EventSink::default();
+    assert_eq!(
+        world.execute_with_events(decision("overflow"), date, Some(&mut sink)),
+        Err(CommandError::Script(ScriptError::StepLimit))
+    );
+    assert!(world.disasters().active.contains_key("FRA"));
+    assert_eq!(sink.latest_seq(), 0);
+    world
+        .execute_with_events(decision("thaw"), date, Some(&mut sink))
+        .unwrap();
+    assert!(!world.disasters().active.contains_key("FRA"));
+    assert_eq!(
+        sink.drain().map(|e| e.kind).collect::<Vec<_>>(),
+        [
+            EventKind::DisasterEnded {
+                country: "FRA".into(),
+                disaster_id: "frost".into()
+            },
+            EventKind::DecisionEnacted {
+                country: "FRA".into(),
+                decision_id: "thaw".into()
+            },
+        ]
+    );
 }

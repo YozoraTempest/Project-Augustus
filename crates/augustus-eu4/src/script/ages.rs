@@ -36,14 +36,18 @@ pub(crate) fn compile(
         macros,
         diagnostics,
         |c, f| {
-            let points = |key| f.get(key).and_then(|v| v.number(1)).unwrap_or_default();
+            let apply_points = |key, target: &mut i32| {
+                if let Some(value) = f.get(key).and_then(|v| v.number(1)) {
+                    *target = value;
+                }
+            };
             match f.key.as_str() {
                 "base_values" => {
-                    rules.base_max_absolutism = points("max_absolutism");
-                    rules.base_monthly_splendor = points("monthly_splendor");
+                    apply_points("max_absolutism", &mut rules.base_max_absolutism);
+                    apply_points("monthly_splendor", &mut rules.base_monthly_splendor);
                 }
                 "num_objectives_fullfilled" => {
-                    rules.objective_monthly_splendor = points("monthly_splendor")
+                    apply_points("monthly_splendor", &mut rules.objective_monthly_splendor);
                 }
                 "in_golden_era" => rules.golden_era_modifiers = c.modifiers(f),
                 "absolutism" => rules.absolutism_modifiers = c.modifiers(f),

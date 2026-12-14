@@ -518,6 +518,7 @@ impl World {
         let max = Money::from(self.age_rules.base_max_absolutism)
             + self.country_flat(tag, ModifierKey::MaxAbsolutism);
         max.clamp(Money::ZERO, Money::from(100))
+            .floor()
             .try_into()
             .unwrap_or_default()
     }
