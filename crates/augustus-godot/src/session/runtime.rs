@@ -507,9 +507,8 @@ impl Drop for Runtime {
         });
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
-            thread::spawn(move || {
-                let _ = worker.join();
-            });
+            // 工作线程析构模拟状态时仍会执行扩展代码，必须在 DLL 卸载前结束。
+            let _ = worker.join();
         }
     }
 }

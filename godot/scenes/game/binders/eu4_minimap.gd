@@ -7,7 +7,6 @@ signal bottom_log_toggled
 
 const PANEL := "interface/minimappanel.gui"
 const FRAME := "interface/menubar.gui"
-const MAP_VISIBILITY := preload("res://scenes/game/binders/eu4_minimap.gdshader")
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
 const Categories := preload("res://scenes/game/binders/eu4_minimap_category_modes.gd")
 const CATEGORY_WINDOW := "mapmode_list_window"
@@ -101,7 +100,8 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	if _runtime.positions.has("minimap_size"):
 		world.size = _runtime.positions.minimap_size
 	_visibility_material = ShaderMaterial.new()
-	_visibility_material.shader = MAP_VISIBILITY
+	# 与消息闪光一样，在主线程加载着色器，避免后台 preload 泄漏。
+	_visibility_material.shader = load("res://scenes/game/binders/eu4_minimap.gdshader")
 	world.material = _visibility_material
 	_map.player_visibility_changed.connect(_sync_visibility)
 	_sync_visibility()

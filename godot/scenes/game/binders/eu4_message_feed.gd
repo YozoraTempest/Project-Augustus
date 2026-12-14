@@ -10,7 +10,6 @@ const GameCalendar := preload("res://scenes/map/map_season.gd")
 const CountryFilters := preload("res://scenes/game/binders/eu4_message_filters.gd")
 const Delivery := preload("res://scenes/game/binders/eu4_message_delivery.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
-const FlashBlend := preload("res://scenes/game/binders/eu4_message_flash.gdshader")
 const SOURCE := "interface/menubar.gui"
 const FILTERS := ["msg_icons_filter_me", "msg_icons_filter_interesting", "msg_icons_filter_other"]
 const FILTER_TOOLTIPS := ["FILTER_ME", "FILTER_INTERESTING", "FILTER_OTHER"]
@@ -52,6 +51,8 @@ var _messages_by_seq: Dictionary[int, Dictionary] = {}
 var _visible_messages: Array[Dictionary] = []
 var _log_entries: Array[Dictionary] = []
 var _enabled := [true, true, false]
+# 在主线程实例化时载入，避免 Godot 4.7.2 后台解析脚本时 preload 着色器泄漏 RefCounted。
+var _flash_blend: Shader = load("res://scenes/game/binders/eu4_message_flash.gdshader")
 var _flash_sheet: Texture2D
 var _flash_frames := 0
 var _flash_fps := 0.0
@@ -336,7 +337,7 @@ func _paint_flashes() -> void:
 			continue
 		if flash.material == null:
 			var blend := ShaderMaterial.new()
-			blend.shader = FlashBlend
+			blend.shader = _flash_blend
 			blend.set_shader_parameter("columns", float(_flash_frames))
 			blend.set_shader_parameter("looping", _flash_looping)
 			flash.material = blend
