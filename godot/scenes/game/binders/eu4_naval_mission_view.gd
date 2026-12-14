@@ -44,6 +44,7 @@ var _pending := false
 var _subscription := 0
 var _fallback_panel: PanelContainer
 var _fallback_title: Label
+var _fallback_cancel: BaseButton
 var _fallback_ui: UiRuntime
 
 
@@ -163,6 +164,7 @@ func _mount_fallback() -> void:
 		UiSpec.panel("naval_mission_fallback", {"gap": 6, "padding": [14, 14, 14, 14], "theme_token": "panel.card"}, [
 			UiSpec.text("fallback_title", {"theme_token": "text.heading"}),
 			UiSpec.list("fallback_nodes", {"min_size": Vector2(440, 240), "item_template": row_template}),
+			UiSpec.button("fallback_cancel", {"text": tr("AUG_NAVAL_MISSION_CANCEL")}),
 			UiSpec.button("fallback_close", {"text": _loc("CLOSE")}),
 		]),
 	], {"naval_trade_fallback_row": row_template}))
@@ -170,6 +172,7 @@ func _mount_fallback() -> void:
 	_window = _view.get_control("naval_mission_fallback")
 	_fallback_panel = _window as PanelContainer
 	_fallback_title = _view.get_control("fallback_title") as Label
+	_fallback_cancel = _view.get_control("fallback_cancel") as BaseButton
 	if _window != null:
 		_window.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_MINSIZE)
 		_window.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -177,6 +180,7 @@ func _mount_fallback() -> void:
 		_window.mouse_filter = Control.MOUSE_FILTER_STOP
 		_window.hide()
 	_view.bind_button("fallback_close", _on_close)
+	_view.bind_button("fallback_cancel", _on_cancel_mission)
 
 
 func _matches(change: Dictionary) -> bool:
@@ -220,8 +224,12 @@ func open(fleet: Dictionary) -> void:
 		GameSession.ui_refresh.request(_subscription)
 	else:
 		var mission: Variant = fleet.get("mission")
+		var active := mission is Dictionary and not (mission as Dictionary).is_empty()
 		if _fallback_title != null:
-			_fallback_title.text = str(mission.get("desc", "")) if mission is Dictionary and not mission.is_empty() else _loc("SELECT_TRADENODE_PATROL")
+			_fallback_title.text = str(mission.get("desc", "")) if active else _loc("SELECT_TRADENODE_PATROL")
+		if _fallback_cancel != null:
+			_fallback_cancel.visible = active
+			_fallback_cancel.disabled = not active
 		_window.show()
 		_load_quotes()
 
@@ -280,12 +288,21 @@ func _hide_bars() -> void:
 
 
 func _mission_entries() -> Array:
+	var has_light := _fleet_has_light()
+	var embarked := _fleet_embarked()
+	var can_start := has_light and not embarked
+	var protect_tip := _loc("SELECT_TRADENODE_PATROL_DESC")
+	if not has_light:
+		protect_tip = tr("AUG_FLEET_HAS_NO_LIGHT_SHIPS")
+	elif embarked:
+		protect_tip = tr("AUG_NAVAL_MISSION_EMBARKED")
 	var entries: Array = [{
 		"id": "protect_trade",
 		"name": _loc("SELECT_TRADENODE_PATROL"),
-		"tooltip": _loc("SELECT_TRADENODE_PATROL_DESC"),
+		"tooltip": protect_tip,
 		"frame": 1,
 		"action": "protect",
+		"enabled": can_start,
 	}]
 	var mission: Variant = _fleet.get("mission")
 	if mission is Dictionary and not mission.is_empty():
@@ -295,6 +312,7 @@ func _mission_entries() -> Array:
 			"tooltip": str(mission.get("desc", "")),
 			"frame": 1,
 			"action": "cancel",
+			"enabled": true,
 		})
 	return entries
 
@@ -316,7 +334,9 @@ func _bind_mission_entry(row: Control, item: Dictionary) -> void:
 			_view.set_control_frame(icon, frame)
 	var button := _view.get_control_in(row, "select_button") as BaseButton
 	if button != null:
-		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		var enabled := bool(item.get("enabled", true))
+		button.disabled = not enabled
+		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if enabled else Control.CURSOR_ARROW
 		var action := str(item.get("action", "protect"))
 		_bind_press(button, _on_mission_action.bind(action))
 	var tip := str(item.get("tooltip", ""))
@@ -330,6 +350,8 @@ func _on_mission_action(action: String) -> void:
 		return
 	if action == "cancel":
 		await _dispatch("cancel_fleet_mission", {"fleet_id": _fleet_id}, true)
+		return
+	if not _fleet_can_start_mission():
 		return
 	_showing_nodes = true
 	if _mission_list != null:
@@ -460,6 +482,30 @@ func _dispatch(kind: String, args: Dictionary, close_on_success: bool) -> void:
 		close()
 	elif is_open():
 		_refresh({})
+
+
+func _on_cancel_mission() -> void:
+	if _pending or _fleet_id <= 0:
+		return
+	await _dispatch("cancel_fleet_mission", {"fleet_id": _fleet_id}, true)
+
+
+func _fleet_has_light() -> bool:
+	var has := bool(_fleet.get("has_light_ships", false))
+	if not _fleet.has("has_light_ships") and _fleet.get("counts") is Array:
+		var counts: Array = _fleet.get("counts")
+		has = not counts.is_empty() and int(counts[0]) > 0
+	return has
+
+
+func _fleet_embarked() -> bool:
+	var cargo: Variant = _fleet.get("cargo", [])
+	return cargo is Array and not (cargo as Array).is_empty()
+
+
+func _fleet_can_start_mission() -> bool:
+	return _fleet_has_light() and not _fleet_embarked() \
+		and not bool(_fleet.get("engaged", false)) and not bool(_fleet.get("retreating", false))
 
 
 func _bind_press(button: BaseButton, handler: Callable) -> void:

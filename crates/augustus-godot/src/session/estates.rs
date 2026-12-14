@@ -38,7 +38,19 @@ fn whole_percent(milli: u32) -> String {
 }
 
 fn signed_percent(milli: i32) -> String {
-    format!("{:+.1}%", f64::from(milli) / 1000.0)
+    if milli % 1000 == 0 {
+        format!("{:+}%", milli / 1000)
+    } else {
+        format!("{:+.1}%", f64::from(milli) / 1000.0)
+    }
+}
+
+fn signed_badge(milli: i32) -> String {
+    if milli % 1000 == 0 {
+        format!("{:+}", milli / 1000)
+    } else {
+        format!("{:+.1}", f64::from(milli) / 1000.0)
+    }
 }
 
 fn money_text(amount: Money) -> String {
@@ -73,12 +85,14 @@ fn modifier_icon(key: ModifierKey) -> &'static str {
         ModifierKey::TradeEfficiency => "GFX_text_trade_efficiency",
         ModifierKey::DevelopmentCost => "GFX_icon_development_cost_modifier",
         ModifierKey::NumAcceptedCultures => "GFX_icon_accepted_cultures",
+        ModifierKey::GlobalShipTradePower => "GFX_ab_venice_ship_trade",
         ModifierKey::GlobalAutonomy => "GFX_text_estate_territory",
-        ModifierKey::AllEstateLoyaltyEquilibrium => "GFX_text_estate_loyalty",
-        ModifierKey::AllEstateInfluenceModifier => "GFX_text_estate_influence",
+        ModifierKey::AllEstateLoyaltyEquilibrium => "GFX_estate_loyalty_L",
+        ModifierKey::AllEstateInfluenceModifier => "GFX_estate_influence_L",
         ModifierKey::CountryAdminPower => "GFX_text_adm",
         ModifierKey::CountryDiplomaticPower => "GFX_text_dip",
         ModifierKey::CountryMilitaryPower => "GFX_text_mil",
+        ModifierKey::LibertyDesireFromSubjectDevelopment => "GFX_liberty_icon",
         ModifierKey::StabilityCostModifier => "GFX_text_stability_cost_modifier",
         ModifierKey::GlobalTradePower | ModifierKey::TradeSteering => "GFX_text_trade_value",
         _ => "",
@@ -347,7 +361,13 @@ fn estate_effects(
             }
         }
     }
-    lines.join("\n")
+    let mut unique: Vec<String> = Vec::new();
+    for line in lines {
+        if !line.trim().is_empty() && !unique.contains(&line) {
+            unique.push(line);
+        }
+    }
+    unique.join("\n")
 }
 
 fn privilege_change_lines(
@@ -389,7 +409,7 @@ fn privilege_change_lines(
             opening,
             "PRIVILEGE_LANDSHARE_CHANGE",
             &[
-                ("$DIR$", if land_share_milli > 0 { "gain" } else { "lose" }),
+                ("$DIR$", if land_share_milli > 0 { "lose" } else { "gain" }),
                 (
                     "$VAL|Y0$",
                     &format!("{:.0}", f64::from(land_share_milli.abs()) / 1000.0),
@@ -507,9 +527,9 @@ fn privilege_entry(
         "influence_milli" => i64::from(view.influence_milli),
         "land_share_milli" => i64::from(view.land_share_milli),
         "max_absolutism" => i64::from(view.max_absolutism),
-        "loyalty_text" => signed_percent(view.loyalty_milli).as_str(),
-        "influence_text" => signed_percent(view.influence_milli).as_str(),
-        "land_share_text" => signed_percent(view.land_share_milli).as_str(),
+        "loyalty_text" => signed_badge(view.loyalty_milli).as_str(),
+        "influence_text" => signed_badge(view.influence_milli).as_str(),
+        "land_share_text" => signed_badge(-view.land_share_milli).as_str(),
         "max_absolutism_text" => format!("{:+}", view.max_absolutism).as_str(),
         "modifier_rows" => &modifier_rows,
         "modifier_rows_display" => &display_modifiers,
@@ -580,9 +600,9 @@ fn granted_privilege_row(
         "icon_sprite" => privilege_icon(&view.icon_id).as_str(),
         "can_revoke" => view.can_revoke,
         "granted_on" => view.granted_on.to_string().as_str(),
-        "loyalty_text" => signed_percent(view.loyalty_milli).as_str(),
-        "influence_text" => signed_percent(view.influence_milli).as_str(),
-        "land_share_text" => signed_percent(view.land_share_milli).as_str(),
+        "loyalty_text" => signed_badge(view.loyalty_milli).as_str(),
+        "influence_text" => signed_badge(view.influence_milli).as_str(),
+        "land_share_text" => signed_badge(-view.land_share_milli).as_str(),
         "max_absolutism_text" => format!("{:+}", view.max_absolutism).as_str(),
         "modifier_rows" => &modifier_rows,
         "modifier_rows_display" => &display_modifiers,
@@ -1163,13 +1183,16 @@ fn culture_acceptance(
         ("primary", 3)
     } else if accepted.contains(culture) {
         ("accepted", 2)
-    } else if primary
-        .is_some_and(|primary| world.culture_group_of(primary) == world.culture_group_of(culture))
-    {
+    } else if same_culture_group(world, primary, culture) {
         ("same_group", 1)
     } else {
         ("other_group", 1)
     }
+}
+
+fn same_culture_group(world: &augustus_core::World, primary: Option<&str>, culture: &str) -> bool {
+    let primary_group = primary.and_then(|primary| world.culture_group_of(primary));
+    primary_group.is_some() && primary_group == world.culture_group_of(culture)
 }
 
 struct CultureRowContext<'a> {
@@ -1238,8 +1261,7 @@ fn culture_row(
             ) {
                 tooltip_lines.push(text.trim_end().to_owned());
             }
-            if world.culture_group_of(primary.unwrap_or_default())
-                == world.culture_group_of(culture)
+            if same_culture_group(world, primary, culture)
                 && let Some(text) = localize(
                     opening,
                     "CULTURE_VIEW_ACCEPTED_IS_BROTHER",

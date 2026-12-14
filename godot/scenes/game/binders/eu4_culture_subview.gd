@@ -116,22 +116,50 @@ func _sorted(items: Array, family: int) -> Array:
 	var key := int(_sort[family])
 	var ascending: bool = _ascending[family]
 	result.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		var left: Variant
-		var right: Variant
+		var cmp := 0
 		match key:
 			1:
-				left = str(a.get("group_name", a.get("acceptance_level", ""))).to_lower()
-				right = str(b.get("group_name", b.get("acceptance_level", ""))).to_lower()
+				cmp = _compare_group_sort(a, b, family)
 			2:
-				left = int(a.get("dev", 0))
-				right = int(b.get("dev", 0))
+				var left := int(a.get("dev", 0))
+				var right := int(b.get("dev", 0))
+				cmp = -1 if left < right else (1 if left > right else 0)
 			_:
-				left = str(a.get("name", a.get("id", ""))).to_lower()
-				right = str(b.get("name", b.get("id", ""))).to_lower()
-		if left == right:
-			return str(a.get("id", "")) < str(b.get("id", ""))
-		return left < right if ascending else right < left)
+				var left := str(a.get("name", a.get("id", ""))).to_lower()
+				var right := str(b.get("name", b.get("id", ""))).to_lower()
+				cmp = -1 if left < right else (1 if left > right else 0)
+		if cmp == 0:
+			var left_id := str(a.get("id", ""))
+			var right_id := str(b.get("id", ""))
+			cmp = -1 if left_id < right_id else (1 if left_id > right_id else 0)
+		if cmp == 0:
+			return false
+		return cmp > 0 if not ascending else cmp < 0)
 	return result
+
+
+func _compare_group_sort(a: Dictionary, b: Dictionary, family: int) -> int:
+	var left_rank := _acceptance_rank(a, family)
+	var right_rank := _acceptance_rank(b, family)
+	if left_rank != right_rank:
+		return -1 if left_rank < right_rank else 1
+	var left_group := str(a.get("group_name", "")).to_lower()
+	var right_group := str(b.get("group_name", "")).to_lower()
+	if left_group != right_group:
+		return -1 if left_group < right_group else 1
+	var left_name := str(a.get("name", a.get("id", ""))).to_lower()
+	var right_name := str(b.get("name", b.get("id", ""))).to_lower()
+	if left_name != right_name:
+		return -1 if left_name < right_name else 1
+	return 0
+
+
+func _acceptance_rank(item: Dictionary, family: int) -> int:
+	if family == 0:
+		if bool(item.get("is_primary", false)):
+			return 0
+		return 1 if str(item.get("acceptance_level", "")) == "accepted" else 2
+	return 0 if str(item.get("acceptance_level", "")) == "same_group" else 1
 
 
 func _bind_original_row(row: Control, item: Dictionary) -> void:
@@ -181,8 +209,15 @@ func _bind_fallback_row(row: Control, item: Dictionary) -> void:
 	var culture_id := str(item.get("id", ""))
 	var accepted := bool(item.get("accepted", false))
 	var primary := bool(item.get("is_primary", false))
-	var action := tr("AUG_CULTURE_DEMOTE") if accepted and not primary else tr("AUG_CULTURE_PROMOTE")
-	button.text = "%s   %s (%s)   %s" % [str(item.get("name", culture_id)), str(item.get("dev_text", "")), str(item.get("share_text", "")), action]
+	var action := ""
+	if accepted and not primary:
+		action = tr("AUG_CULTURE_DEMOTE")
+	elif not accepted:
+		action = tr("AUG_CULTURE_PROMOTE")
+	var label := "%s   %s (%s)" % [str(item.get("name", culture_id)), str(item.get("dev_text", "")), str(item.get("share_text", ""))]
+	if not action.is_empty():
+		label += "   " + action
+	button.text = label
 	button.tooltip_text = str(item.get("tooltip", ""))
 	var available := false
 	if accepted and not primary:

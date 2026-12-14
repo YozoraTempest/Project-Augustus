@@ -40,6 +40,8 @@ var _subunit_list: Control
 var _mission_menu: PopupMenu
 var _mission_info: Dictionary = {}
 var _presented_id := 0
+var _mission_menu_pending := false
+var _mission_poll_elapsed := 0.0
 
 func setup(directory: String) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -50,6 +52,7 @@ func setup(directory: String) -> void:
 	_mission_menu = PopupMenu.new()
 	add_child(_mission_menu)
 	_mission_menu.index_pressed.connect(_choose_mission_node)
+	set_process(false)
 	if not _open_original(directory):
 		_open_fallback()
 	if _mission_view != null:
@@ -160,6 +163,7 @@ func _open_original(directory: String) -> bool:
 	_mission_button = _ui.view.get_control("select_mission_button") as BaseButton
 	_mission_icon = _ui.view.get_control("mission_icon") as TextureRect
 	_mission_desc = _ui.view.get_control("mission_desc")
+	_configure_mission_desc_line()
 	_subunit_list = _ui.view.get_control("subunitlist")
 	if _mission_button != null:
 		_ui.view.bind_button("select_mission_button", _toggle_mission_menu)
@@ -309,37 +313,87 @@ func _present_mission(position_text: String, original := true) -> void:
 	var mission: Variant = _fleet.get("mission")
 	_mission_info = mission if mission is Dictionary else {}
 	var active := not _mission_info.is_empty()
-	var has_light := bool(_fleet.get("has_light_ships", false))
-	if not _fleet.has("has_light_ships") and _fleet.get("counts") is Array:
-		var counts: Array = _fleet.get("counts")
-		has_light = not counts.is_empty() and int(counts[0]) > 0
-	var can_open := has_light and not bool(_fleet.get("engaged", false)) and not bool(_fleet.get("retreating", false))
+	var has_light := _fleet_has_light()
+	var embarked := _fleet_embarked()
+	var engaged := bool(_fleet.get("engaged", false))
+	var retreating := bool(_fleet.get("retreating", false))
+	var can_start := has_light and not embarked and not engaged and not retreating
+	var can_cancel := active and not engaged and not retreating
+	var can_open := can_start or can_cancel
 	if _mission_button != null:
 		_mission_button.disabled = not can_open
 		_mission_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if can_open else Control.CURSOR_ARROW
 		var tip := ""
-		if not has_light:
-			tip = tr("AUG_FLEET_HAS_NO_LIGHT_SHIPS")
-		elif active:
+		if active:
 			tip = str(_mission_info.get("desc", ""))
+			if not has_light:
+				tip += "\n" + tr("AUG_FLEET_HAS_NO_LIGHT_SHIPS")
+			if embarked:
+				tip += "\n" + tr("AUG_NAVAL_MISSION_EMBARKED")
+		elif not has_light:
+			tip = tr("AUG_FLEET_HAS_NO_LIGHT_SHIPS")
+		elif embarked:
+			tip = tr("AUG_NAVAL_MISSION_EMBARKED")
 		else:
 			tip = GameSession.assets.localisation_source("SELECT_TRADENODE_PATROL_DESC")
 		GameSession.ui_tooltip_manager.set_text_tooltip(_mission_button, tip)
 		if _fallback != null:
 			_mission_button.text = tr("AUG_NAVAL_MISSION_CANCEL") if active else tr("AUG_NAVAL_MISSION_PROTECT_TRADE")
-	var desc := position_text
+	var page_desc := position_text
+	var tooltip_desc := position_text
 	if active:
-		desc += "\n" + str(_mission_info.get("desc", ""))
+		var mission_desc := str(_mission_info.get("desc", ""))
+		var node_name := str(_mission_info.get("node_name", ""))
+		page_desc = tr("AUG_NAVAL_MISSION_ACTIVE_LINE").format({"node": node_name}) if not node_name.is_empty() else mission_desc
+		tooltip_desc = position_text + "\n" + mission_desc
 	if original and _ui != null:
-		_ui.view.set_text("mission_desc", desc)
+		_ui.view.set_text("mission_desc", page_desc)
 		if _mission_icon != null:
 			_mission_icon.visible = active
 			if active:
 				_mission_icon.texture = _ui.font_cache.inline_icon(str(_mission_info.get("icon_sprite", "GFX_naval_missions")), int(_mission_info.get("icon_frame", 1)))
 		if _mission_desc != null:
-			GameSession.ui_tooltip_manager.set_text_tooltip(_mission_desc, desc)
+			_configure_mission_desc_line()
+			GameSession.ui_tooltip_manager.set_text_tooltip(_mission_desc, tooltip_desc)
 	if _mission_view != null and _mission_view.is_open() and active:
 		_mission_view.reposition()
+
+
+func _configure_mission_desc_line() -> void:
+	if _mission_desc is RichTextLabel:
+		var text := _mission_desc as RichTextLabel
+		text.autowrap_mode = TextServer.AUTOWRAP_OFF
+		text.clip_contents = true
+	elif _mission_desc is Label:
+		var label := _mission_desc as Label
+		label.autowrap_mode = TextServer.AUTOWRAP_OFF
+		label.clip_text = true
+
+
+func _fleet_has_light() -> bool:
+	var has := bool(_fleet.get("has_light_ships", false))
+	if not _fleet.has("has_light_ships") and _fleet.get("counts") is Array:
+		var counts: Array = _fleet.get("counts")
+		has = not counts.is_empty() and int(counts[0]) > 0
+	return has
+
+
+func _fleet_embarked() -> bool:
+	var cargo: Variant = _fleet.get("cargo", [])
+	return cargo is Array and not (cargo as Array).is_empty()
+
+
+func _fleet_can_start_mission() -> bool:
+	return _fleet_has_light() and not _fleet_embarked() \
+		and not bool(_fleet.get("engaged", false)) and not bool(_fleet.get("retreating", false))
+
+
+func _fleet_mission_block_reason() -> String:
+	if not _fleet_has_light():
+		return "AUG_FLEET_HAS_NO_LIGHT_SHIPS"
+	if _fleet_embarked():
+		return "AUG_NAVAL_MISSION_EMBARKED"
+	return ""
 
 
 func _toggle_mission_menu() -> void:
@@ -355,26 +409,88 @@ func _toggle_mission_menu() -> void:
 		return
 	if _mission_menu == null:
 		return
+	if _mission_menu.visible:
+		_mission_menu.hide()
+		_mission_menu_pending = false
+		set_process(false)
+		return
+	var data: Variant = GameSession.session.get_fleet_trade_mission_quote(int(_fleet.get("id", 0)))
+	_fill_mission_menu(data)
+	_mission_menu.position = _mission_menu_position()
+	_mission_menu.popup()
+	var loading := data is Dictionary and bool(data.get("loading", false))
+	_mission_menu_pending = loading
+	_mission_poll_elapsed = 0.0
+	set_process(loading)
+
+
+func _fill_mission_menu(data: Variant) -> void:
+	if _mission_menu == null:
+		return
 	_mission_menu.clear()
 	var has_mission := not _mission_info.is_empty()
 	if has_mission:
 		_mission_menu.add_item(tr("AUG_NAVAL_MISSION_CANCEL"))
 		_mission_menu.set_item_metadata(0, "")
 		_mission_menu.add_separator()
-	var data: Variant = GameSession.session.get_fleet_trade_mission_quote(int(_fleet.id))
-	if data is Dictionary and not bool(data.get("loading", false)):
-		for node: Dictionary in data.get("nodes", []):
-			var name := str(node.get("name", node.get("node_id", "")))
-			var label := "%s  %s (%s)" % [name, str(node.get("income_text", "")), str(node.get("share_text", ""))]
-			_mission_menu.add_item(label)
-			var index := _mission_menu.item_count - 1
-			_mission_menu.set_item_metadata(index, str(node.get("node_id", "")))
+	if data is Dictionary and bool(data.get("loading", false)):
+		var loading_index := _mission_menu.item_count
+		_mission_menu.add_item(tr("AUG_NAVAL_MISSION_LOADING"))
+		_mission_menu.set_item_disabled(loading_index, true)
+		return
+	var nodes_added := 0
+	if _fleet_can_start_mission():
+		if data is Dictionary:
+			for node: Dictionary in data.get("nodes", []):
+				var name := str(node.get("name", node.get("node_id", "")))
+				var label := "%s  %s (%s)" % [name, str(node.get("income_text", "")), str(node.get("share_text", ""))]
+				_mission_menu.add_item(label)
+				var index := _mission_menu.item_count - 1
+				_mission_menu.set_item_metadata(index, str(node.get("node_id", "")))
+				nodes_added += 1
+	else:
+		var reason := _fleet_mission_block_reason()
+		if not reason.is_empty():
+			var reason_index := _mission_menu.item_count
+			_mission_menu.add_item(tr(reason))
+			_mission_menu.set_item_disabled(reason_index, true)
+			nodes_added += 1
 	if _mission_menu.item_count == 0:
 		_mission_menu.add_item(tr("AUG_NAVAL_MISSION_NO_NODES"))
 		_mission_menu.set_item_metadata(0, "")
 		_mission_menu.set_item_disabled(0, true)
-	_mission_menu.position = Vector2i(_mission_button.global_position + Vector2(_mission_button.size.x, 0))
-	_mission_menu.popup()
+	elif nodes_added == 0 and _fleet_can_start_mission():
+		var empty_index := _mission_menu.item_count
+		_mission_menu.add_item(tr("AUG_NAVAL_MISSION_NO_NODES"))
+		_mission_menu.set_item_metadata(empty_index, "")
+		_mission_menu.set_item_disabled(empty_index, true)
+
+
+func _mission_menu_position() -> Vector2i:
+	if _mission_button == null:
+		return Vector2i.ZERO
+	return Vector2i(_mission_button.global_position + Vector2(_mission_button.size.x, 0))
+
+
+func _process(delta: float) -> void:
+	if _mission_view != null or _mission_menu == null or not _mission_menu.visible:
+		_mission_menu_pending = false
+		set_process(false)
+		return
+	if not _mission_menu_pending:
+		set_process(false)
+		return
+	_mission_poll_elapsed += delta
+	if _mission_poll_elapsed < 0.2:
+		return
+	_mission_poll_elapsed = 0.0
+	var data: Variant = GameSession.session.get_fleet_trade_mission_quote(int(_fleet.get("id", 0)))
+	if data is Dictionary and not bool(data.get("loading", false)):
+		_mission_menu_pending = false
+		set_process(false)
+		_fill_mission_menu(data)
+		_mission_menu.reset_size()
+		_mission_menu.position = _mission_menu_position()
 
 
 func _choose_mission_node(index: int) -> void:

@@ -143,6 +143,7 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 func _install_original() -> void:
 	_view.bind_button("close_button", close_requested.emit)
 	_view.set_tooltip("close_button", _loc("CLOSE"))
+	_configure_agenda_layout()
 	var pie_control := _view.get_control("dev_share_pie_chart")
 	var pie_slot := _view.get_control("dev_share_pie_chart_overlays") as TextureRect
 	if pie_slot != null and pie_slot.texture != null:
@@ -167,6 +168,38 @@ func _install_original() -> void:
 			_pie.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		pie_control.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_view.bind_button("agenda_state", _on_agenda_pressed)
+
+
+func _configure_agenda_layout() -> void:
+	var background := _view.get_control("background") as TextureRect
+	if background == null:
+		return
+	var right_edge := background.get_rect().end.x - 32.0
+	for name: String in ["agenda_title", "agenda_effects"]:
+		var control := _view.get_control(name)
+		if control == null:
+			continue
+		_enable_autowrap(control)
+		var width := minf(control.size.x, maxf(right_edge - control.position.x, 64.0))
+		if name == "agenda_effects":
+			width = maxf(right_edge - control.position.x, 64.0)
+		control.size = Vector2(width, control.size.y)
+		control.custom_minimum_size = Vector2(width, 0.0)
+		control.clip_contents = true
+	var state_button := _view.get_control("agenda_state") as BaseButton
+	if state_button is Button:
+		(state_button as Button).clip_text = true
+
+
+func _enable_autowrap(control: Control) -> void:
+	if control is RichTextLabel:
+		var text := control as RichTextLabel
+		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		text.clip_contents = true
+	elif control is Label:
+		var label := control as Label
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.clip_text = true
 
 
 func _fit_art() -> void:
@@ -357,8 +390,11 @@ func _present_agenda(data: Dictionary) -> void:
 	var title := ""
 	var tip := explanation
 	if not active_dict.is_empty():
-		title = "%s\n%s" % [str(active_dict.get("name", "")), str(active_dict.get("state_text", ""))]
+		title = str(active_dict.get("name", ""))
 		tip = str(active_dict.get("tooltip", ""))
+		var state_text := str(active_dict.get("state_text", ""))
+		if not state_text.is_empty():
+			tip = state_text + ("\n" + tip if not tip.is_empty() else "")
 	elif not pending.is_empty():
 		title = tr("AUG_ESTATES_PENDING_AGENDAS").format({"count": pending.size()})
 		tip = "\n".join(PackedStringArray([explanation, "\n".join(pending.map(func(item: Dictionary) -> String: return str(item.get("name", ""))))]))
@@ -672,43 +708,68 @@ func _opaque_bounds(texture: Texture2D, extent: Vector2) -> Rect2:
 func _build_modal() -> void:
 	_modal_overlay = ColorRect.new()
 	_modal_overlay.name = "EstateModalOverlay"
-	_modal_overlay.color = Color(0.0, 0.0, 0.0, 0.45)
+	_modal_overlay.color = Color(0.0, 0.0, 0.0, 0.56)
 	_modal_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	_modal_overlay.visible = false
-	add_child(_modal_overlay)
+	var host: Node = get_tree().current_scene if is_inside_tree() else null
+	if host == null:
+		host = self
+	host.add_child(_modal_overlay)
 	_modal_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_modal_panel = PanelContainer.new()
 	_modal_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_modal_panel.custom_minimum_size = Vector2(600.0, 0.0)
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color("1c222a")
-	style.border_color = Color("465261")
+	style.bg_color = Color(0.105, 0.125, 0.15, 0.98)
+	style.border_color = Color("9a8252")
 	style.set_border_width_all(2)
-	style.set_content_margin_all(14)
+	style.set_corner_radius_all(4)
+	style.set_content_margin_all(22)
+	style.shadow_color = Color(0.0, 0.0, 0.0, 0.45)
+	style.shadow_size = 8
 	_modal_panel.add_theme_stylebox_override("panel", style)
 	_modal_overlay.add_child(_modal_panel)
 	_modal_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_MINSIZE)
 	_modal_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_modal_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
 	var body := VBoxContainer.new()
-	body.add_theme_constant_override("separation", 8)
+	body.add_theme_constant_override("separation", 12)
 	_modal_panel.add_child(body)
 	_modal_title = Label.new()
-	_modal_title.add_theme_font_size_override("font_size", 20)
+	_modal_title.add_theme_font_size_override("font_size", 22)
 	_modal_title.add_theme_color_override("font_color", Color("f4e7c8"))
+	_modal_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	body.add_child(_modal_title)
-	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size = Vector2(560, 0)
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	body.add_child(scroll)
 	_modal_entries = VBoxContainer.new()
-	_modal_entries.add_theme_constant_override("separation", 4)
+	_modal_entries.add_theme_constant_override("separation", 6)
 	_modal_entries.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(_modal_entries)
+	body.add_child(_modal_entries)
+	var footer := HBoxContainer.new()
+	footer.alignment = BoxContainer.ALIGNMENT_CENTER
+	body.add_child(footer)
 	var close := Button.new()
 	close.text = _loc("CLOSE")
-	close.custom_minimum_size = Vector2(120, 32)
+	close.custom_minimum_size = Vector2(140, 36)
+	close.add_theme_font_size_override("font_size", 18)
+	close.add_theme_color_override("font_color", Color("e8ddc4"))
+	close.add_theme_color_override("font_hover_color", Color("fff4d8"))
+	close.add_theme_stylebox_override("normal", _modal_button_style(Color("252c35"), Color("4b5663")))
+	close.add_theme_stylebox_override("hover", _modal_button_style(Color("343e4a"), Color("8f7a4f")))
+	close.add_theme_stylebox_override("pressed", _modal_button_style(Color("1e252d"), Color("8f7a4f")))
 	close.pressed.connect(_close_modal)
-	body.add_child(close)
+	footer.add_child(close)
+
+
+func _modal_button_style(background: Color, border: Color) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = background
+	style.border_color = border
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(3)
+	style.set_content_margin_all(8)
+	style.content_margin_left = 16
+	style.content_margin_right = 16
+	return style
 
 
 func _show_modal(title: String, entries: Array) -> void:
@@ -722,17 +783,21 @@ func _show_modal(title: String, entries: Array) -> void:
 		var button := Button.new()
 		button.text = str(slot.get("text", ""))
 		button.disabled = not bool(slot.get("enabled", true))
-		button.custom_minimum_size = Vector2(540, 32)
+		button.custom_minimum_size = Vector2(540, 42)
+		button.add_theme_font_size_override("font_size", 18)
+		button.add_theme_color_override("font_color", Color("e8ddc4"))
+		button.add_theme_color_override("font_hover_color", Color("fff4d8"))
+		button.add_theme_color_override("font_disabled_color", Color("8a8578"))
+		button.add_theme_stylebox_override("normal", _modal_button_style(Color("252c35"), Color("4b5663")))
+		button.add_theme_stylebox_override("hover", _modal_button_style(Color("343e4a"), Color("8f7a4f")))
+		button.add_theme_stylebox_override("pressed", _modal_button_style(Color("1e252d"), Color("8f7a4f")))
+		button.add_theme_stylebox_override("disabled", _modal_button_style(Color("1c2228"), Color("3a424c")))
 		button.clip_text = false
 		button.tooltip_text = str(slot.get("tooltip", ""))
 		var callback: Callable = slot.get("callback", Callable())
 		if callback.is_valid():
 			button.pressed.connect(callback)
 		_modal_entries.add_child(button)
-	var height := minf(70.0 + entries.size() * 36.0, 560.0)
-	var scroll := _modal_entries.get_parent() as ScrollContainer
-	if scroll != null:
-		scroll.custom_minimum_size.y = height
 	_modal_overlay.visible = true
 	_modal_overlay.move_to_front()
 	_modal_visible = true
@@ -847,12 +912,23 @@ func _load_privileges(estate_id: String) -> void:
 func _bind_privilege_entry(row: Control, item: Dictionary) -> void:
 	if row == null:
 		return
+	var list := _view.get_control("privileges_listbox") as ScrollContainer
+	var host := list.find_child("Items", true, false) if list != null else null
+	var wrapper := row.get_parent() as Control
+	if wrapper != null and wrapper != host:
+		wrapper.custom_minimum_size = Vector2(wrapper.custom_minimum_size.x, row.size.y)
 	var estate_id := _privileges_estate
 	var view := _privileges_ui.view
 	view.set_text_in_any(row, ["title"], str(item.get("name", item.get("id", ""))))
 	view.set_text_in_any(row, ["modifiers"], str(item.get("modifiers_text", "")))
 	view.set_text_in_any(row, ["effects"], str(item.get("effects_text", "")))
 	view.set_text_in_any(row, ["cooldown"], str(item.get("cooldown_text", "")))
+	for field: String in ["modifiers", "effects"]:
+		var text_control := view.get_control_in(row, field)
+		if text_control is RichTextLabel:
+			(text_control as RichTextLabel).add_theme_constant_override("line_separation", 0)
+		elif text_control is Label:
+			(text_control as Label).add_theme_constant_override("line_spacing", 0)
 	for entry: Array in [
 		["loyalty_entry", "loyalty", "loyalty_text", "loyalty_milli"],
 		["influence_entry", "influence", "influence_text", "influence_milli"],
@@ -983,6 +1059,8 @@ func _close_all() -> void:
 func _exit_tree() -> void:
 	if is_instance_valid(_privileges_overlay):
 		_privileges_overlay.queue_free()
+	if is_instance_valid(_modal_overlay):
+		_modal_overlay.queue_free()
 	_privileges_overlay = null
 	_privileges_ui = null
 	_privileges_window = null

@@ -90,5 +90,14 @@ msgstr "Cancel Protect Trade"
 msgid "AUG_NAVAL_MISSION_NO_NODES"
 msgstr "No reachable trade nodes"
 
+msgid "AUG_NAVAL_MISSION_LOADING"
+msgstr "Loading trade nodes..."
+
+msgid "AUG_NAVAL_MISSION_EMBARKED"
+msgstr "Disembark the embarked army before assigning a trade mission."
+
+msgid "AUG_NAVAL_MISSION_ACTIVE_LINE"
+msgstr "Protecting Trade: {node}"
+
 msgid "AUG_FLEET_HAS_NO_LIGHT_SHIPS"
 msgstr "This fleet has no light ships."
