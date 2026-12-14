@@ -389,9 +389,18 @@ impl View<'_> {
     ) {
         let w = self.world;
         let mut loyalty = i64::from(rules.default_loyalty_milli);
-        let mut loyalty_breakdown = Vec::new();
-        let mut influence = def.map_or(0, |d| i64::from(d.base_influence_milli));
-        let mut influence_breakdown = Vec::new();
+        let mut loyalty_breakdown = vec![EstateBreakdownEntry {
+            desc_key: "estate_base_loyalty".into(),
+            value_milli: i32::try_from(rules.default_loyalty_milli).unwrap_or(i32::MAX),
+            expires_on: None,
+        }];
+        let base_influence = def.map_or(0, |d| i64::from(d.base_influence_milli));
+        let mut influence = base_influence;
+        let mut influence_breakdown = vec![EstateBreakdownEntry {
+            desc_key: "estate_base_influence".into(),
+            value_milli: i32::try_from(base_influence).unwrap_or(i32::MAX),
+            expires_on: None,
+        }];
         let land_scale = i64::from(slot.land_share_milli.min(100_000));
         let land_influence = def.map_or(0, |def| {
             let land = i64::from(slot.land_share_milli)
@@ -402,10 +411,26 @@ impl View<'_> {
             land.min(i64::from(rules.max_influence_from_dev_milli))
         });
         influence += land_influence;
-        influence += 100 * w.country_rate(tag, ModifierKey::AllEstateInfluenceModifier);
+        influence_breakdown.push(EstateBreakdownEntry {
+            desc_key: "estate_land_share".into(),
+            value_milli: i32::try_from(land_influence).unwrap_or(i32::MAX),
+            expires_on: None,
+        });
+        let all_influence = 100 * w.country_rate(tag, ModifierKey::AllEstateInfluenceModifier);
+        influence += all_influence;
+        influence_breakdown.push(EstateBreakdownEntry {
+            desc_key: "all_estate_influence_modifier".into(),
+            value_milli: i32::try_from(all_influence).unwrap_or(i32::MAX),
+            expires_on: None,
+        });
         let equilibrium_modifier =
             100 * w.country_rate(tag, ModifierKey::AllEstateLoyaltyEquilibrium);
         loyalty += equilibrium_modifier;
+        loyalty_breakdown.push(EstateBreakdownEntry {
+            desc_key: "all_estate_loyalty_equilibrium".into(),
+            value_milli: i32::try_from(equilibrium_modifier).unwrap_or(i32::MAX),
+            expires_on: None,
+        });
 
         if let Some(def) = def {
             for m in &def.loyalty_modifiers {
@@ -433,14 +458,26 @@ impl View<'_> {
                 .estate_loyalty_milli
                 .get(estate_id)
             {
-                loyalty += scale_milli(i64::from(*v), land_scale);
+                let scaled = scale_milli(i64::from(*v), land_scale);
+                loyalty += scaled;
+                loyalty_breakdown.push(EstateBreakdownEntry {
+                    desc_key: "estate_land_ownership_modifier".into(),
+                    value_milli: scaled as i32,
+                    expires_on: None,
+                });
             }
             if let Some(v) = def
                 .land_ownership_modifier
                 .estate_influence_milli
                 .get(estate_id)
             {
-                influence += scale_milli(i64::from(*v), land_scale);
+                let scaled = scale_milli(i64::from(*v), land_scale);
+                influence += scaled;
+                influence_breakdown.push(EstateBreakdownEntry {
+                    desc_key: "estate_land_ownership_modifier".into(),
+                    value_milli: scaled as i32,
+                    expires_on: None,
+                });
             }
         }
         for m in &slot.loyalty_modifiers {
@@ -580,9 +617,25 @@ impl View<'_> {
             }
         }
 
+        let loyalty_total = loyalty.clamp(0, 100_000);
+        if loyalty_total != loyalty {
+            loyalty_breakdown.push(EstateBreakdownEntry {
+                desc_key: "estate_loyalty_clamp".into(),
+                value_milli: (loyalty_total - loyalty) as i32,
+                expires_on: None,
+            });
+        }
+        let influence_total = influence.clamp(0, 100_000);
+        if influence_total != influence {
+            influence_breakdown.push(EstateBreakdownEntry {
+                desc_key: "estate_influence_clamp".into(),
+                value_milli: (influence_total - influence) as i32,
+                expires_on: None,
+            });
+        }
         (
-            loyalty.clamp(0, 100_000) as u32,
-            influence.clamp(0, 100_000) as u32,
+            loyalty_total as u32,
+            influence_total as u32,
             loyalty_breakdown,
             influence_breakdown,
         )

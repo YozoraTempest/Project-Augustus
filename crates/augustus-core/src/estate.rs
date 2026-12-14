@@ -208,7 +208,7 @@ pub struct EstateState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub countries: BTreeMap<String, CountryEstateState>,
     /// Authoritative stream, excluded from seat state.
-    pub rng: augustus_engine::rng::RandomStream,
+    pub(crate) rng: augustus_engine::rng::RandomStream,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EstateError {
@@ -331,5 +331,17 @@ impl CountryEstateState {
                 slot.land_share_milli -= 1;
             }
         }
+    }
+}
+
+impl EstateState {
+    /// Read-only diagnostic counter; the authoritative stream itself is never synchronized.
+    pub fn rng_count(&self) -> u64 {
+        self.rng.count()
+    }
+
+    /// Read-only diagnostic seed; the authoritative stream itself is never synchronized.
+    pub fn rng_state(&self) -> u64 {
+        self.rng.state()
     }
 }

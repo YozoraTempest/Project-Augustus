@@ -918,6 +918,7 @@ fn public_estate_map(state: &augustus_core::CountryEstateState) -> BTreeMap<Stri
 fn foreign_estate_loyalty_and_crown_land_are_redacted_over_the_wire() {
     let opening = estates_opening();
     let base = opening.state().clone();
+    let opening_rng_state = opening.state().estates().rng_state();
     let date = opening.start_date();
     let rules = configured_estate_rules(base.estate_rules().clone());
     let state = estate_state_value(
@@ -928,6 +929,7 @@ fn foreign_estate_loyalty_and_crown_land_are_redacted_over_the_wire() {
         9,
     );
     let authority = base.clone().with_estates(rules.clone(), state);
+    assert_ne!(authority.estates().rng_state(), opening_rng_state);
     let sight = authority.visibility_for(Some("FRA"));
     let dict = WireDictionary::new(&base).unwrap();
     let target = SeatSyncTarget::Country("FRA".into());
@@ -962,9 +964,13 @@ fn foreign_estate_loyalty_and_crown_land_are_redacted_over_the_wire() {
         assert_eq!(slot.land_share_milli, 0);
         assert!(slot.influence_modifiers.is_empty());
         assert!(slot.loyalty_modifiers.is_empty());
-        assert!(slot.privileges.iter().all(|p| p.cooldown_until.is_none()));
+        assert!(slot.privileges.iter().all(|p| {
+            p.cooldown_until.is_none()
+                && p.granted_on == GameDate::new(1, 1, 1).expect("valid epoch date")
+        }));
     }
-    assert_eq!(shadow.estates().rng.count(), 0);
+    assert_eq!(shadow.estates().rng_count(), 0);
+    assert_eq!(shadow.estates().rng_state(), opening_rng_state);
 
     // A hot baseline resets stale estate state, including the private rng.
     let mut stale = authority.clone();
@@ -976,7 +982,8 @@ fn foreign_estate_loyalty_and_crown_land_are_redacted_over_the_wire() {
         stale.estates().countries.get("ENG").map(public_estate_map),
         Some(public_estate_map(&authority_eng))
     );
-    assert_eq!(stale.estates().rng.count(), 0);
+    assert_eq!(stale.estates().rng_count(), 0);
+    assert_eq!(stale.estates().rng_state(), opening_rng_state);
 
     let (focus_base, _) = authority.extract_seat_baseline(
         SeatSyncTarget::Observer {
@@ -990,7 +997,8 @@ fn foreign_estate_loyalty_and_crown_land_are_redacted_over_the_wire() {
         .apply_authoritative_baseline(&base, &focus_base)
         .unwrap();
     assert_eq!(focused.estates().countries.get("FRA"), Some(&authority_fra));
-    assert_eq!(focused.estates().rng.count(), 0);
+    assert_eq!(focused.estates().rng_count(), 0);
+    assert_eq!(focused.estates().rng_state(), opening_rng_state);
     let (none_base, _) = authority.extract_seat_baseline(
         SeatSyncTarget::Observer { focus: None },
         &sight,
@@ -1045,7 +1053,8 @@ fn foreign_estate_loyalty_and_crown_land_are_redacted_over_the_wire() {
     assert_eq!(public_estate_map(shadow_eng), public_estate_map(&next_eng));
     assert_eq!(shadow_eng.crown_land_milli, 0);
     assert!(shadow_eng.active_agenda.is_none());
-    assert_eq!(shadow.estates().rng.count(), 0);
+    assert_eq!(shadow.estates().rng_count(), 0);
+    assert_eq!(shadow.estates().rng_state(), opening_rng_state);
 
     let mut hidden = sight.clone();
     let changes = next_authority
@@ -1077,7 +1086,8 @@ fn foreign_estate_loyalty_and_crown_land_are_redacted_over_the_wire() {
         shadow.estates().countries.get("FRA"),
         next_authority.estates().countries.get("FRA")
     );
-    assert_eq!(shadow.estates().rng.count(), 0);
+    assert_eq!(shadow.estates().rng_count(), 0);
+    assert_eq!(shadow.estates().rng_state(), opening_rng_state);
     assert!(shadow.change_log().domains.contains(DirtyDomains::ESTATES));
 
     let QueryResponse::EstatesOverview(overview) = authority.execute_query(
@@ -1122,6 +1132,42 @@ fn foreign_estate_loyalty_and_crown_land_are_redacted_over_the_wire() {
     assert_eq!(growers.tier, EstateTier::Happy);
     assert!(growers.loyalty_equilibrium_milli > 0 && growers.loyalty_equilibrium_milli <= 100_000);
     assert!(growers.influence_milli > 0);
+    let loyalty_sum: i64 = growers
+        .loyalty_breakdown
+        .iter()
+        .map(|entry| i64::from(entry.value_milli))
+        .sum();
+    assert_eq!(loyalty_sum, i64::from(growers.loyalty_equilibrium_milli));
+    let influence_sum: i64 = growers
+        .influence_breakdown
+        .iter()
+        .map(|entry| i64::from(entry.value_milli))
+        .sum();
+    assert_eq!(influence_sum, i64::from(growers.influence_milli));
+    for key in [
+        "estate_base_loyalty",
+        "all_estate_loyalty_equilibrium",
+        "growers_loyalty_desc",
+    ] {
+        assert!(
+            growers
+                .loyalty_breakdown
+                .iter()
+                .any(|entry| entry.desc_key == key)
+        );
+    }
+    for key in [
+        "estate_base_influence",
+        "estate_land_share",
+        "all_estate_influence_modifier",
+    ] {
+        assert!(
+            growers
+                .influence_breakdown
+                .iter()
+                .any(|entry| entry.desc_key == key)
+        );
+    }
     assert!(
         growers
             .loyalty_breakdown
@@ -1210,9 +1256,16 @@ fn foreign_fleet_trade_quote_is_rejected_and_hidden_patrol_is_pruned() {
             },
         ),
         (
+            "mist".to_string(),
+            TradeNode {
+                members: [5].into(),
+                outgoing: Default::default(),
+            },
+        ),
+        (
             "moss".to_string(),
             TradeNode {
-                members: [5, 6].into(),
+                members: [6].into(),
                 outgoing: Default::default(),
             },
         ),
@@ -1233,7 +1286,7 @@ fn foreign_fleet_trade_quote_is_rejected_and_hidden_patrol_is_pruned() {
     };
     let naval = NavalRules {
         ships: BTreeMap::from([("dart".to_string(), ship)]),
-        ports: BTreeMap::from([(1, 6), (2, 6), (4, 6), (5, 6)]),
+        ports: BTreeMap::from([(1, 6), (2, 6), (4, 6), (5, 6), (6, 6)]),
         sea_edges: BTreeMap::from([(6, BTreeMap::new())]),
         ..Default::default()
     };
@@ -1249,11 +1302,13 @@ fn foreign_fleet_trade_quote_is_rejected_and_hidden_patrol_is_pruned() {
     let fra_fleet = base_id + 1;
     let eng_visible = base_id + 2;
     let eng_hidden = base_id + 3;
+    let fra_patrol = base_id + 4;
     {
         let fleets = game["naval"]["fleets"].as_object_mut().unwrap();
         add_fleet(fleets, fra_fleet, "FRA", 1, base_id + 10, None);
         add_fleet(fleets, eng_visible, "ENG", 4, base_id + 11, Some("moss"));
         add_fleet(fleets, eng_hidden, "ENG", 5, base_id + 12, Some("moss"));
+        add_fleet(fleets, fra_patrol, "FRA", 2, base_id + 13, Some("dawn"));
     }
     game["naval"]["last_id"] = json!(base_id + 20);
     let saved: SavedGame = serde_json::from_value(game).unwrap();
@@ -1279,7 +1334,14 @@ fn foreign_fleet_trade_quote_is_rejected_and_hidden_patrol_is_pruned() {
         })
     );
     assert!(!shadow.fleets().contains_key(&eng_hidden));
-    assert_eq!(shadow.estates().rng.count(), 0);
+    assert!(shadow.fleets().contains_key(&fra_patrol));
+    assert_eq!(
+        shadow.fleets()[&fra_patrol].mission,
+        Some(FleetMission::ProtectTrade {
+            node_id: "dawn".into()
+        })
+    );
+    assert_eq!(shadow.estates().rng_count(), 0);
 
     let QueryResponse::FleetTradeMissionQuote(quotes) = authority.execute_query(
         &target,
@@ -1297,11 +1359,53 @@ fn foreign_fleet_trade_quote_is_rejected_and_hidden_patrol_is_pruned() {
         .find(|q| q.node_id == "dawn")
         .expect("sea trade node quote");
     assert!(!quotes.iter().any(|q| q.node_id == "inland"));
+    assert!(!quotes.iter().any(|q| q.node_id == "mist"));
+    assert!(quotes.iter().any(|q| q.node_id == "moss"));
     assert!(!dawn.has_merchant);
     assert!(dawn.current_node_power > Money::ZERO);
     assert!(dawn.fleet_added_power > Money::ZERO);
     assert!(dawn.projected_share_permille > dawn.current_share_permille);
     assert!(dawn.projected_monthly_income_delta > Money::ZERO);
+
+    // Observer seats see the unexplored sea node, proving it is a real sea
+    // node that the FRA seat filtered out by explored visibility.
+    let observer_target = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    let QueryResponse::FleetTradeMissionQuote(observer_quotes) = authority.execute_query(
+        &observer_target,
+        &sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::FleetTradeMissionQuote {
+            fleet_id: fra_fleet,
+        },
+    ) else {
+        panic!("missing observer fleet quote")
+    };
+    assert!(observer_quotes.iter().any(|q| q.node_id == "mist"));
+
+    // A fleet already protecting dawn must not double count when quoted for
+    // dawn, and moving it to moss must remove its dawn contribution.
+    let QueryResponse::FleetTradeMissionQuote(patrol_quotes) = authority.execute_query(
+        &target,
+        &sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::FleetTradeMissionQuote {
+            fleet_id: fra_patrol,
+        },
+    ) else {
+        panic!("missing active patrol quote")
+    };
+    let patrol_dawn = patrol_quotes.iter().find(|q| q.node_id == "dawn").unwrap();
+    assert_eq!(
+        patrol_dawn.projected_share_permille,
+        patrol_dawn.current_share_permille
+    );
+    assert_eq!(patrol_dawn.projected_monthly_income_delta, Money::ZERO);
+    let patrol_moss = patrol_quotes.iter().find(|q| q.node_id == "moss").unwrap();
+    assert!(patrol_moss.projected_monthly_income_delta < Money::ZERO);
 
     let foreign = authority.execute_query(
         &target,

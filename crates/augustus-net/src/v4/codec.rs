@@ -155,6 +155,20 @@ fn read_u32(r: &mut Reader) -> Result<u32> {
     u32::try_from(r.var()?).map_err(|_| invalid())
 }
 
+const MAX_ESTATE_SLOTS: usize = 64;
+const MAX_ESTATE_PRIVILEGES: usize = 32;
+const MAX_ESTATE_TIMED_MODIFIERS: usize = 256;
+const MAX_ESTATE_OFFERS: usize = 32;
+const MAX_ESTATE_COOLDOWNS: usize = 256;
+
+fn bounded_count(r: &mut Reader, max: usize) -> Result<usize> {
+    let count = r.count()?;
+    if count > max {
+        return Err(invalid());
+    }
+    Ok(count)
+}
+
 impl Record for GrantedPrivilege {
     fn encode(&self, w: &mut Writer) -> Result<()> {
         w.name(&self.id);
@@ -294,15 +308,15 @@ impl Record for CountryEstateSlot {
         let loyalty_milli = read_u32(r)?;
         let land_share_milli = read_u32(r)?;
         let mut privileges = Vec::new();
-        for _ in 0..r.count()? {
+        for _ in 0..bounded_count(r, MAX_ESTATE_PRIVILEGES)? {
             privileges.push(GrantedPrivilege::decode(r)?);
         }
         let mut influence_modifiers = Vec::new();
-        for _ in 0..r.count()? {
+        for _ in 0..bounded_count(r, MAX_ESTATE_TIMED_MODIFIERS)? {
             influence_modifiers.push(TimedEstateModifier::decode(r)?);
         }
         let mut loyalty_modifiers = Vec::new();
-        for _ in 0..r.count()? {
+        for _ in 0..bounded_count(r, MAX_ESTATE_TIMED_MODIFIERS)? {
             loyalty_modifiers.push(TimedEstateModifier::decode(r)?);
         }
         Ok(Self {
@@ -345,7 +359,7 @@ impl Record for CountryEstateState {
     fn decode(r: &mut Reader) -> Result<Self> {
         let crown_land_milli = read_u32(r)?;
         let mut slots = BTreeMap::new();
-        for _ in 0..r.count()? {
+        for _ in 0..bounded_count(r, MAX_ESTATE_SLOTS)? {
             let estate_id = r.name()?;
             slots.insert(estate_id, CountryEstateSlot::decode(r)?);
         }
@@ -355,11 +369,11 @@ impl Record for CountryEstateState {
             _ => return Err(invalid()),
         };
         let mut pending_diet_offers = Vec::new();
-        for _ in 0..r.count()? {
+        for _ in 0..bounded_count(r, MAX_ESTATE_OFFERS)? {
             pending_diet_offers.push(DietAgendaOffer::decode(r)?);
         }
         let mut interaction_cooldowns = BTreeMap::new();
-        for _ in 0..r.count()? {
+        for _ in 0..bounded_count(r, MAX_ESTATE_COOLDOWNS)? {
             let id = r.name()?;
             interaction_cooldowns.insert(id, read_date(r)?);
         }

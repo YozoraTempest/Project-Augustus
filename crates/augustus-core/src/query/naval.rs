@@ -95,16 +95,21 @@ fn node_sea_areas(world: &World, node_id: &str) -> BTreeSet<u32> {
     areas
 }
 
-fn trade_inputs(world: &World) -> Vec<NodeInput> {
+fn trade_inputs(world: &World, exclude_fleet: Option<u32>) -> Vec<NodeInput> {
     let graph = world.trade_graph();
     graph
         .order
         .iter()
-        .map(|id| trade_input(world, id))
+        .map(|id| trade_input(world, id, exclude_fleet, None))
         .collect()
 }
 
-fn trade_input(world: &World, id: &str) -> NodeInput {
+fn trade_input(
+    world: &World,
+    id: &str,
+    exclude_fleet: Option<u32>,
+    extra_fleet: Option<&Fleet>,
+) -> NodeInput {
     let graph = world.trade_graph();
     let node = &graph.nodes()[id];
     let sea_areas = node_sea_areas(world, id);
@@ -138,7 +143,10 @@ fn trade_input(world: &World, id: &str) -> NodeInput {
             *power.entry(owner.to_owned()).or_default() += trunc_units(province_power) * 2;
         }
     }
-    for fleet in world.fleets().values() {
+    for (&fleet_id, fleet) in world.fleets() {
+        if Some(fleet_id) == exclude_fleet {
+            continue;
+        }
         let Some(FleetMission::ProtectTrade { node_id }) = &fleet.mission else {
             continue;
         };
@@ -157,6 +165,16 @@ fn trade_input(world: &World, id: &str) -> NodeInput {
             continue;
         }
         *power.entry(fleet.country.clone()).or_default() += trunc_units(added) * 2;
+    }
+    if let Some(fleet) = extra_fleet {
+        let added = fleet_added_money(world, &fleet.country, fleet);
+        if added > Money::ZERO
+            && world.country(&fleet.country).is_some()
+            && !fleet.retreating
+            && !world.naval_battle_at(fleet.province)
+        {
+            *power.entry(fleet.country.clone()).or_default() += trunc_units(added) * 2;
+        }
     }
     for (tag, value) in &mut power {
         *value =
@@ -259,33 +277,36 @@ impl View<'_> {
         let gtp = factor_permille(world, actor, ModifierKey::GlobalTradePower);
         let added_raw = trunc_units(added_base) * 2 * i128::from(gtp) / 1000;
         let display_added = raw_power_to_money(added_raw);
-        let inputs = trade_inputs(world);
+        let inputs = trade_inputs(world, None);
+        let base_inputs = trade_inputs(world, Some(fleet_id));
         let current_income = project_actor_income(world, &inputs, actor);
         let mut quotes = Vec::new();
         let graph = world.trade_graph();
         for (index, node_id) in graph.order.iter().enumerate() {
+            let node = &graph.nodes()[node_id];
+            if !self.viewer.observer() && !node.members.iter().any(|&p| self.explored(p)) {
+                continue;
+            }
             if node_sea_areas(world, node_id).is_empty() {
                 continue;
             }
             let actor_power = inputs[index].power.get(actor).copied().unwrap_or_default();
             let total: i128 = inputs[index].power.values().sum();
-            let projected_actor = actor_power + added_raw;
-            let projected_total = total + added_raw;
             let current_share_permille = if total > 0 {
                 (actor_power * 1000 / total) as i64
             } else {
                 0
             };
+            let projected_node = trade_input(world, node_id, Some(fleet_id), Some(fleet));
+            let projected_actor = projected_node.power.get(actor).copied().unwrap_or_default();
+            let projected_total: i128 = projected_node.power.values().sum();
             let projected_share_permille = if projected_total > 0 {
                 (projected_actor * 1000 / projected_total) as i64
             } else {
                 0
             };
-            let mut projected = inputs.clone();
-            if added_raw != 0 {
-                *projected[index].power.entry(actor.to_owned()).or_default() += added_raw;
-                projected[index].power.retain(|_, value| *value > 0);
-            }
+            let mut projected = base_inputs.clone();
+            projected[index] = projected_node;
             let projected_income = project_actor_income(world, &projected, actor);
             let merchant = world
                 .country(actor)

@@ -2,8 +2,8 @@
 
 use super::*;
 use augustus_core::{
-    Army, CountryEstateState, Fleet, MilitaryState, Money, SAVE_SCHEMA_VERSION, SaveEnvelope,
-    ShipKind, Simulation,
+    Army, CountryEstateState, Fleet, GameDate, MilitaryState, Money, SAVE_SCHEMA_VERSION,
+    SaveEnvelope, ShipKind, Simulation,
     query::{CountryRow, LedgerPage, LedgerPageKind, QueryError, QueryRequest, QueryResponse},
 };
 use augustus_net::lobby::Source;
@@ -48,6 +48,10 @@ fn public_estate_map(state: &CountryEstateState) -> BTreeMap<String, Vec<String>
         .collect()
 }
 
+fn placeholder_granted_on() -> GameDate {
+    GameDate::new(1, 1, 1).expect("valid epoch date")
+}
+
 fn estate_view_is_public_only(state: &CountryEstateState) -> bool {
     state.crown_land_milli == 0
         && state.active_agenda.is_none()
@@ -58,10 +62,10 @@ fn estate_view_is_public_only(state: &CountryEstateState) -> bool {
                 && slot.land_share_milli == 0
                 && slot.influence_modifiers.is_empty()
                 && slot.loyalty_modifiers.is_empty()
-                && slot
-                    .privileges
-                    .iter()
-                    .all(|privilege| privilege.cooldown_until.is_none())
+                && slot.privileges.iter().all(|privilege| {
+                    privilege.cooldown_until.is_none()
+                        && privilege.granted_on == placeholder_granted_on()
+                })
         })
 }
 
@@ -77,7 +81,7 @@ fn known_to_shadow(world: &World, shadow: &World, tag: &str) -> bool {
 }
 
 fn audit_estates(world: &World, shadow: &World, own: &str) -> Result<()> {
-    if shadow.estates().rng.count() != 0 {
+    if shadow.estates().rng_count() != 0 {
         return Err("estate rng leaked".into());
     }
     if shadow.estates().countries.contains_key("MNG") && own != "MNG" {
@@ -166,7 +170,7 @@ fn memory(w: &World) -> Result<()> {
     {
         return Err("scheduled events or random state leaked".into());
     }
-    if w.estates().rng.count() != 0 {
+    if w.estates().rng_count() != 0 {
         return Err("estate rng leaked into shadow".into());
     }
     let fra = w
