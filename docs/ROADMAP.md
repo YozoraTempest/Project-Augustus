@@ -30,7 +30,7 @@ flowchart LR
 
 - **独立通用引擎 `crates/augustus-engine`**：零 EU4 / Godot / `jomini` / `rust_decimal` 依赖，导出 `ModuleDescriptor`、`vfs::{ContentStack, ContentLayer, ZipLayer, ResolvedAsset, MAX_ENTRY_BYTES}`（纯 Rust 线程安全 ZIP VFS 与 `replace_paths` 遮蔽）、`ui::{UiDocument, UiNode, UiOverlayPatch}`、`time`、`dirty::DirtyBits`、`save::SaveCodecError`、`rng::RandomStream`、泛型 `modifier::ModifierAccumulator<K, Scope, Source, F>` 与基于纯 Rust `rayon` 的 `compute`（含 `adaptive` 自适应分包器）。
 - **引擎独立性验证**：[`examples/sample-module`](../examples/sample-module/Cargo.toml) 作为第二消费方仅依赖 `augustus-engine`（接入 `RandomStream`、`ModifierAccumulator` 与 VFS），验证无头推演与存档往返。
-- **架构与红线守卫**：彻底清理早期静态 `.gui` 空壳与孤儿场景，将 `country_select.gd` 控制在 450 行以内；桥接层拆分为 `AugustusSession`、`AugustusMapRenderer` 与 `AugustusAssetBridge`，由 `scripts/check_architecture.py` 12 类门禁机械守护。
+- **架构与红线守卫**：彻底清理早期静态 `.gui` 空壳与孤儿场景，将 `country_select.gd` 控制在 450 行以内；桥接层拆分为 `AugustusSession`、`AugustusMapRenderer` 与 `AugustusAssetBridge`，由 `scripts/check_architecture.py` 13 类门禁机械守护。
 
 ### 2. 大战略模拟与玩法闭环
 

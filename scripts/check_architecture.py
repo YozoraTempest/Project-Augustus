@@ -244,6 +244,8 @@ SCENE_TREE_MUTATIONS = {
     ("godot/scenes/game/binders/eu4_court_view.gd", "setup", "reparent"): 1,
     ("godot/scenes/game/binders/eu4_diplomacy_page.gd", "setup", "reparent"): 1,
     ("godot/scenes/game/binders/eu4_minimap.gd", "setup", "reparent"): 2,
+    ("godot/scenes/game/binders/eu4_recruitment_view.gd", "_mount", "reparent"): 1,
+    ("godot/scenes/game/binders/eu4_shipyard.gd", "_mount_document", "reparent"): 1,
     ("godot/scenes/game/binders/eu4_army_view.gd", "_present_rows", "remove_child"): 1,
     ("godot/scenes/game/binders/eu4_decisions_view.gd", "_bind_row", "remove_child"): 1,
 }
@@ -260,13 +262,16 @@ def check_scene_tree_mutations(errors: list[str]) -> int:
     remaining = SCENE_TREE_MUTATIONS.copy()
     tokens = re.compile(
         r"^(?:(?:static\s+)?func\s+(?P<scope>\w+)|(?=\S))"
-        r"|\.\s*(?P<method>reparent|remove_child)\s*\(", re.MULTILINE
+        r"|(?P<declaration>\bfunc\s+\w+)"
+        r"|\b(?P<method>reparent|remove_child)\s*\(", re.MULTILINE
     )
     for path in files:
         relative = rel(path)
         code = GD_TOKEN_RE.sub(mask_token, read_text(path)).replace("\\\n", " \n")
         scope = ""
         for match in tokens.finditer(code):
+            if match["declaration"]:
+                continue
             method = match["method"]
             if not method:
                 scope = match["scope"] or ""
@@ -276,7 +281,7 @@ def check_scene_tree_mutations(errors: list[str]) -> int:
                 remaining[key] -= 1
                 continue
             number = code.count("\n", 0, match.start()) + 1
-            errors.append(f"{relative}:{number}: rule 13: unregistered .{method}() in {scope or '<global>'}; "
+            errors.append(f"{relative}:{number}: rule 13: unregistered {method}() in {scope or '<global>'}; "
                           "use mount_template or UiListController instead of moving static .gui controls")
     return len(files)
 

@@ -118,7 +118,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 - **禁止 GDScript 直读 EU4 资产**。仅 `LOCAL_FILE_ACCESS` 登记的 6 个作用域可使用 `FileAccess`。`godot/` 禁用 `ZIPReader`，`augustus-godot` 禁用 `ZipReader`，归档读取统一交给 `augustus-engine::vfs`。
 - **`augustus-eu4` 着色器纯净性**：`crates/augustus-eu4/src/` 严禁出现 `.gdshader`/`.gdshaderinc` 或 Godot 着色器语法（`shader_type`、`render_mode`、`uniform sampler2D` 等）；动态 `.gdshader` 发射集中于 `crates/augustus-godot/src/fx/`。
 - **禁止恢复退役文件、符号或孤儿脚本**：严禁恢复 [`scripts/check_architecture.py`](scripts/check_architecture.py) `FORBIDDEN_PATHS`（21 条已退役路径）或 `RETIRED_SYMBOLS`（23 个符号与 4 个退役 UID，扫描范围含 `examples/`）；严禁在 `godot/scenes/` 新增未被场景/脚本引用的孤儿玩法脚本。
-- **场景节点树**：`godot/scenes/` 中的 `.reparent()` 与 `.remove_child()` 按文件、函数和方法冻结现有 7 个文件的 9 处调用，未登记或超出次数即拦截。动态内容使用 `mount_template` 或 `UiListController`。
+- **场景节点树**：`godot/scenes/` 中的 `reparent()` 与 `remove_child()`（含隐式 `self` 调用）按文件、函数和方法冻结现有 9 个文件的 11 处调用，未登记或超出次数即拦截。动态内容使用 `mount_template` 或 `UiListController`。
 - **`country_select.gd` 行数红线**：`godot/scenes/country_select/country_select.gd` 不得超过 **450 行**（当前 417 行）。
 
 ## 6. UI / Binder 单轨编写铁律

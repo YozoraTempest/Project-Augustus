@@ -206,4 +206,4 @@ flowchart TD
 | 10. `country_select limit` | 校验 `godot/scenes/country_select/country_select.gd` 行数 ≤ 450 |
 | 11. `retired symbols` | 扫描 `crates/`、`apps/`、`examples/`、`godot/` 代码及场景资源（含 `.tscn`/`.tres`），拦截 `RETIRED_SYMBOLS`（23 个已退役双轨订阅/推送与旧地图符号）及 4 个退役 UID |
 | 12. `commit rules 11/12` | 拦截 `godot/scenes/game/` 中的 `1 <<` 位掩码手写（规则 11）、`Signal(...)` 形式连接及 `WORLD_LISTENERS` 11 项白名单之外的 `world_committed` 连接（规则 12） |
-| 13. `scene tree rules` | `godot/scenes/` 中的 `.reparent()` 与 `.remove_child()` 按文件、函数和方法冻结现有 7 个文件的 9 处调用，未登记或超出次数即拦截。动态内容使用 `mount_template` 或 `UiListController`。 |
+| 13. `scene tree rules` | `godot/scenes/` 中的 `reparent()` 与 `remove_child()`（含隐式 `self` 调用）按文件、函数和方法冻结现有 9 个文件的 11 处调用，未登记或超出次数即拦截。动态内容使用 `mount_template` 或 `UiListController`。 |
