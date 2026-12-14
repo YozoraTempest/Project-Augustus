@@ -33,8 +33,9 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files" --jq '.[].filename' > files.txt
+          gh api --paginate --slurp "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" > files.json
           python3 - <<'PY'
+          import json
           import os
           from pathlib import Path
 
@@ -43,12 +44,17 @@ jobs:
                   not path.startswith("tests/") and path.lower().endswith(".md")
               ) or path in {"LICENSE", "LICENSE.txt", "LICENSE-APACHE", "LICENSE-MIT", ".gitignore"}
 
-          files = Path("files.txt").read_text(encoding="utf-8").splitlines()
-          code_files = [path for path in files if not is_docs_only(path)]
+          data = json.loads(Path("files.json").read_text(encoding="utf-8"))
+          entries = [item for page in data for item in page]
+          code_files = [
+              path for item in entries
+              for path in (item["filename"], item.get("previous_filename"))
+              if path is not None and not is_docs_only(path)
+          ]
           # GitHub returns at most 3,000 files per pull request.
-          incomplete = not files or len(files) >= 3000
+          incomplete = len(entries) == 0 or len(entries) >= 3000
           code = "true" if incomplete or code_files else "false"
-          print(f"Changed files: {len(files)}, code={code}")
+          print(f"Changed files: {len(entries)}, code={code}")
           if incomplete:
               print("Empty or potentially truncated file list, running all checks.")
           for path in code_files[:5]:
@@ -175,12 +181,12 @@ jobs:
             echo "::error::Detect Changes returned $CHANGES_RESULT"
             exit 1
           fi
-          if [[ "$CODE_CHANGED" != "true" ]]; then
+          if [[ "$CODE_CHANGED" == "false" ]]; then
             if [[ "$LINT_RESULT" == "skipped" && "$CHECK_RESULT" == "skipped" ]]; then
               echo "Documentation-only changes. Lint and platform checks skipped."
               exit 0
             fi
-          elif [[ "$LINT_RESULT" == "success" && "$CHECK_RESULT" == "success" ]]; then
+          elif [[ "$CODE_CHANGED" == "true" && "$LINT_RESULT" == "success" && "$CHECK_RESULT" == "success" ]]; then
             echo "Lint and both platform checks passed."
             exit 0
           fi
