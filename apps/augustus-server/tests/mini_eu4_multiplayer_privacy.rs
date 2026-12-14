@@ -294,7 +294,13 @@ fn seasons() -> OpeningWorld {
                 can_stop = { always = no }
                 progress = { modifier = { factor = 1.5 } modifier = { factor = 2 tag = ENG } }
             }
-            flood = { potential = { tag = FRA } can_end = { tag = ENG } }
+            flood = {
+                potential = { tag = FRA }
+                can_start = { always = yes }
+                can_stop = { always = no }
+                progress = { modifier = { factor = 0.5 } modifier = { factor = -1 } }
+                can_end = { tag = ENG }
+            }
         "#,
         ),
         (
@@ -547,7 +553,17 @@ fn room_overviews_quote_only_the_requesting_country() {
     else {
         panic!("missing host disasters")
     };
-    assert!(fra.candidates.iter().any(|d| d.id == "flood"));
+    let flood = fra.candidates.iter().find(|d| d.id == "flood").unwrap();
+    assert!(flood.can_start && !flood.can_stop);
+    assert_eq!(
+        flood
+            .contributions
+            .iter()
+            .map(|c| c.monthly_milli)
+            .collect::<Vec<_>>(),
+        [500, -1000]
+    );
+    assert_eq!(flood.monthly_milli, 0);
     assert!(
         fra.candidates
             .iter()

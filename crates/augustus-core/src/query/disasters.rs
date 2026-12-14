@@ -96,7 +96,7 @@ impl View<'_> {
                                 });
                             }
                         }
-                        signed(eval.eval_disaster_progress_milli(&scope, rules))
+                        signed(eval.eval_disaster_progress_milli(&scope, rules).max(0))
                     };
                 DisasterCandidate {
                     id: d.id.clone(),

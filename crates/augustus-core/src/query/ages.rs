@@ -113,7 +113,7 @@ impl View<'_> {
             .saturating_mul(completed as i32);
         let modifiers = w
             .country_modifier_breakdown(tag, ModifierKey::MonthlySplendor)
-            .and_then(|m| i32::try_from(m.flat_total.trunc()).ok())
+            .and_then(|m| i32::try_from(m.flat_total.floor()).ok())
             .unwrap_or_default();
         AgesOverview {
             current_age: ages.current_age.clone(),
