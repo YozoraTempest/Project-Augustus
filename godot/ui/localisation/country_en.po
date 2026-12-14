@@ -50,3 +50,6 @@ msgstr "Ambition: {status}"
 
 msgid "AUG_SCORNFUL_INSULT_EFFECT"
 msgstr "{insult}: {opinion} {opinion_change}, {prestige} {prestige_change}"
+
+msgid "AUG_AGES_ABILITIES"
+msgstr "Abilities"

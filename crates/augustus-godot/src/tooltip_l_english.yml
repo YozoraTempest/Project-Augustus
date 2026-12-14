@@ -51,6 +51,8 @@ l_english:
  MODIFIER_ADM_TECH_COST_MODIFIER:0 "Administrative Technology Cost"
  MODIFIER_DIP_TECH_COST_MODIFIER:0 "Diplomatic Technology Cost"
  MODIFIER_MIL_TECH_COST_MODIFIER:0 "Military Technology Cost"
+ MODIFIER_MONTHLY_SPLENDOR:0 "Modifiers"
+ AUG_DISASTER_NO_MONTHLY:0 "No monthly progress"
  nationalism:0 "Separatism"
  friendly_regiments:0 "Rebel Suppression"
  LOCAL_UNREST:0 "Local Unrest"

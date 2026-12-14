@@ -65,6 +65,7 @@ var _recruiting_province := 0
 var _shipyard_province := 0
 var _macrobuilder := preload("res://scenes/game/binders/eu4_macrobuilder.gd").new()
 var _ledger := preload("res://scenes/game/binders/eu4_ledger.gd").new()
+var _ages := preload("res://scenes/game/binders/eu4_ages_view.gd").new()
 var _province_refresh_id := 0
 var _shipyard: Control
 var _fleet_view: Control
@@ -154,8 +155,11 @@ func _ready() -> void:
 	var toggle_diplomacy := Callable()
 	if _court.available and _diplomacy.available:
 		toggle_diplomacy = _toggle_country_page.bind("diplomacy")
+	var toggle_stability := Callable()
+	if _court.available and _court.has_page("stability"):
+		toggle_stability = _toggle_country_page.bind("stability")
 	_topbar_binder.setup(directory, _toggle_economy if _court.available else Callable(),
-		_toggle_court if _court.available else Callable(), toggle_diplomacy)
+		_toggle_court if _court.available else Callable(), toggle_diplomacy, toggle_stability)
 	if not _court.has_page("trade"):
 		var trade := preload("res://scenes/game/binders/eu4_trade_view.gd").new()
 		add_child(trade)
@@ -219,6 +223,10 @@ func _ready() -> void:
 	_macrobuilder.setup(directory, map_view, _court)
 	_topbar_binder.macrobuilder_requested.connect(_macrobuilder.toggle)
 	_ledger.setup(directory, self, map_view.pan_to_province, _open_diplomacy)
+	add_child(_ages)
+	move_child(_ages, menu_layer.get_index())
+	_ages.setup(directory)
+	_topbar_binder.ages_requested.connect(_ages.toggle)
 	_minimap.ledger_requested.connect(_ledger.toggle)
 	_minimap.bottom_log_toggled.connect(_messages.toggle_bottom_log)
 	_messages.bottom_log_opened_changed.connect(_minimap.set_bottom_log_open)
@@ -275,6 +283,7 @@ func _layout_hud() -> void:
 	_topbar_binder.layout_hud(size, factor)
 	_macrobuilder.layout(size, factor)
 	_ledger.layout(size, factor)
+	_ages.layout(size, factor)
 	if _court.available:
 		var court_top: float = _court.art_origin.y * factor
 		var court_scale := minf(factor, minf(maxf(1.0, size.y - court_top) / _court.size.y,
@@ -386,6 +395,9 @@ func _set_recruitment(province_id: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _ages != null and _ages.handle_key(event):
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_action_pressed("ui_cancel") and not menu_layer.visible and _music_player.close():
 		get_viewport().set_input_as_handled()
 		return

@@ -4,8 +4,10 @@ extends Control
 signal close_requested
 
 const Rebels := preload("res://scenes/game/binders/eu4_rebels_subview.gd")
+const Disasters := preload("res://scenes/game/binders/eu4_disasters_subview.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
+const ABSOLUTISM := ["absolutism_icon", "absolutism_value", "max_absolutism_icon", "max_absolutism_value"]
 const SOURCE := {
 	"government": "interface/countrygovernmentview.gui",
 	"stability": "interface/countrystabilityview.gui",
@@ -72,6 +74,10 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 			var rebels := Rebels.new()
 			add_child(rebels)
 			rebels.setup(view, directory)
+		if _original and view.has_control(Disasters.BOX):
+			var disasters := Disasters.new()
+			add_child(disasters)
+			disasters.setup(view, directory)
 		var player := {"scope": "player"}
 		for slot in ["stability_icon", "stability_value"]:
 			if view.has_control(slot):
@@ -96,11 +102,13 @@ func _mount_original(directory: String, source: Dictionary, root_name: String, o
 		return false
 	var keep: Array = FIELDS[_page] + ART[_page] + ["window_title", "close_button"]
 	if _page == "stability":
-		keep.append_array([Rebels.LIST, Rebels.DETAIL, "sub_title"])
+		keep.append_array([Rebels.LIST, Rebels.DETAIL, "sub_title", Disasters.BOX, "disasters", "disaster_icon"])
 		for child: Dictionary in window.children:
 			if UiBuilder.contains_scripted(child):
 				keep.append(child.name)
 	else:
+		if _page == "government":
+			keep.append_array(ABSOLUTISM)
 		window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep or UiBuilder.contains_scripted(child))
 	_markers = UiBuilder.direct_markers(source.roots)
 	var mounted := source.duplicate()
@@ -131,6 +139,10 @@ func _mount_fallback() -> void:
 		rows.append(UiSpec.text(slot))
 	if _page == "stability":
 		rows.append(UiSpec.button("stability_boost", {"text": _loc("BOOST")}))
+		rows.append(UiSpec.text("disaster_summary"))
+	elif _page == "government":
+		for slot: String in ["absolutism_value", "max_absolutism_value"]:
+			rows.append(UiSpec.text(slot))
 	rows.append(UiSpec.button("close_button", {"text": _loc("CLOSE")}))
 	_runtime.open_spec(UiSpec.document("country_" + _page, [UiSpec.column("fallback", {"gap": 6}, rows)]))
 
@@ -164,9 +176,13 @@ func _refresh(change: Dictionary) -> void:
 	if epoch != _epoch:
 		_epoch = epoch
 		_pending = false
-	if _page != "government":
-		_politics = GameSession.session.get_country_politics_info(GameSession.get_player_country())
+	_politics = GameSession.session.get_country_politics_info(GameSession.get_player_country())
+	if _page == "government":
+		_present_absolutism(_politics)
+	else:
 		_present_politics(_politics)
+	if _page == "stability":
+		_present_disaster_summary()
 	if _page != "stability":
 		_refresh_country()
 
@@ -214,6 +230,64 @@ func _present_politics(data: Variant) -> void:
 	if _meters[1] != null:
 		_meters[1].value = maxi(number, 0)
 	view.set_disabled("stability_boost", _pending or not politics.get("can_boost_stability", false))
+
+
+func _present_absolutism(data: Variant) -> void:
+	var politics: Dictionary = data if data is Dictionary else {}
+	var active := bool(politics.get("absolutism_active", false))
+	var value := _absolutism_value(int(politics.get("absolutism_milli", 0))) if active else "0"
+	var max_value := str(int(politics.get("max_absolutism", 0))) if active else "0"
+	if _original:
+		_show_text("absolutism_value", value)
+		_show_text("max_absolutism_value", max_value)
+	else:
+		_show_text("absolutism_value", "%s: %s" % [_loc("LEDGER_GOVERNMENT_ABSOLUTISM"), value])
+		_show_text("max_absolutism_value", "%s: %s" % [_loc("LEDGER_GOVERNMENT_MAX_ABSOLUTISM"), max_value])
+	var tip := _absolutism_tooltip(politics, active, value, max_value)
+	for slot: String in ABSOLUTISM:
+		if view.has_control(slot):
+			GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control(slot), tip)
+
+
+func _absolutism_tooltip(politics: Dictionary, active: bool, value: String, max_value: String) -> String:
+	var header_key := "ABSOLUTISM_IMPACT_TT" if active else "ABSOLUTISM_NOT_YET_TOOLTIP"
+	var header := GameSession.assets.localisation_source(header_key)
+	var lines := PackedStringArray([header if not header.is_empty() else GameText.label(header_key)])
+	if active:
+		lines.append("%s: %s / %s" % [GameText.label("LEDGER_GOVERNMENT_ABSOLUTISM"), value, max_value])
+		lines.append("%s: %+.1f%%" % [GameText.label("ADMINISTRATIVE_EFFICIENCY"),
+			float(politics.get("administrative_efficiency_permille", 0)) / 10.0])
+		lines.append("%s: %.1f%%" % [GameText.label("MODIFIER_DISCIPLINE"),
+			float(politics.get("discipline_permille", 1000)) / 10.0])
+	else:
+		lines.append(GameText.label("ABSOLUTISM_RULES_OFF"))
+	return "\n".join(lines)
+
+
+static func _absolutism_value(milli: int) -> String:
+	var whole := milli / 1000
+	var remainder := milli % 1000
+	if remainder == 0:
+		return str(whole)
+	return "%.1f" % (float(milli) / 1000.0)
+
+
+func _present_disaster_summary() -> void:
+	if _original or not view.has_control("disaster_summary"):
+		return
+	var data: Variant = GameSession.session.get_disasters_overview() if GameSession.is_started() else {}
+	var model: Dictionary = data if data is Dictionary else {}
+	var lines := PackedStringArray()
+	var active: Variant = model.get("active")
+	if active is Dictionary:
+		lines.append("%s 100%%" % str(active.get("name", active.get("id", ""))))
+	for candidate: Variant in model.get("candidates", []):
+		if not candidate is Dictionary or int(candidate.get("progress_milli", 0)) <= 0:
+			continue
+		lines.append("%s %.1f%%" % [str(candidate.get("name", candidate.get("id", ""))),
+			float(candidate.progress_milli) / 1000.0])
+	var summary := "—" if lines.is_empty() else "\n".join(lines)
+	_show_text("disaster_summary", "%s\n%s" % [_loc("DISASTERS"), summary])
 
 
 func _make_meter(slot: String) -> TextureProgressBar:
