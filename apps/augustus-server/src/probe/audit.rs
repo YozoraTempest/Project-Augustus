@@ -168,6 +168,37 @@ fn territory(o: &Opening) -> Result<(Opening, u32, u32)> {
         .ok_or("missing hidden English army")?
         .0;
     game["military"]["armies"][army_id.to_string()]["province"] = json!(167);
+    let age = w
+        .age_rules()
+        .definitions
+        .iter()
+        .find(|a| a.id == w.ages().current_age)
+        .ok_or("missing opening age")?;
+    let objective = &age.objectives.first().ok_or("missing objective")?.id;
+    let ability = &age.abilities.first().ok_or("missing ability")?.id;
+    let disaster = &w
+        .disaster_rules()
+        .definitions
+        .first()
+        .ok_or("missing disaster")?
+        .id;
+    for (tag, points) in [("FRA", 17), ("ENG", 43), ("MNG", 89)] {
+        let state = &mut game["ages"]["countries"][tag];
+        state["splendor"] = json!(points);
+        state["completed_objectives"] = if tag == "FRA" {
+            json!([])
+        } else {
+            json!([objective])
+        };
+        state["has_had_golden_age"] = json!(tag != "FRA");
+        if tag != "FRA" {
+            state["abilities"] = json!([ability]);
+            state["golden_age_until"] = json!(o.scenario.date.checked_add_months(12));
+            game["disasters"]["active"][tag] =
+                json!({"id": disaster, "started_on": o.scenario.date});
+        }
+        game["disasters"]["progress"][tag][disaster.as_str()] = json!(points * 1000);
+    }
     let save = SaveEnvelope {
         schema_version: SAVE_SCHEMA_VERSION,
         module_id: "eu4".into(),
@@ -187,6 +218,83 @@ fn territory(o: &Opening) -> Result<(Opening, u32, u32)> {
         id,
         army_id,
     ))
+}
+
+fn audit_country(
+    world: &World,
+    shadow: &World,
+    own: &str,
+    packets: &[capture::Packet],
+) -> Result<()> {
+    let age = world.ages().countries.get(own).cloned().unwrap_or_default();
+    let progress = world
+        .disasters()
+        .progress
+        .get(own)
+        .cloned()
+        .unwrap_or_default();
+    let known = |tag: &str| {
+        tag == own
+            || world
+                .owned_land_provinces(tag)
+                .any(|id| shadow.player_visibility()[id as usize] > 0)
+    };
+    for packet in packets {
+        let d = &packet.delta;
+        let l = &d.lists;
+        if d.target != SeatSyncTarget::Country(own.into())
+            || l.own_age_splendor.is_some_and(|v| v != age.splendor)
+            || l.own_age_objectives
+                .as_ref()
+                .is_some_and(|v| *v != age.completed_objectives)
+            || l.own_had_golden_age
+                .is_some_and(|v| v != age.has_had_golden_age)
+            || l.own_disaster_progress
+                .as_ref()
+                .is_some_and(|v| *v != progress)
+        {
+            return Err(format!("foreign age or disaster data for {own}").into());
+        }
+        let t = &d.tables;
+        if t.age_abilities
+            .iter()
+            .any(|(k, v)| v.is_some() && !known(k))
+            || t.golden_age_until
+                .iter()
+                .any(|(k, v)| v.is_some() && !known(k))
+            || t.active_disasters
+                .iter()
+                .any(|(k, v)| v.is_some() && !known(k))
+            || d.countries
+                .iter()
+                .any(|(k, v)| v.absolutism_milli.is_some() && !known(k))
+        {
+            return Err(format!("unknown country data for {own}").into());
+        }
+    }
+    if shadow
+        .ages()
+        .countries
+        .get(own)
+        .cloned()
+        .unwrap_or_default()
+        != age
+        || shadow
+            .disasters()
+            .progress
+            .get(own)
+            .cloned()
+            .unwrap_or_default()
+            != progress
+        || shadow.disasters().progress.keys().any(|t| t != own)
+        || shadow.ages().countries.iter().any(|(t, a)| {
+            t != own
+                && (a.splendor != 0 || !a.completed_objectives.is_empty() || a.has_had_golden_age)
+        })
+    {
+        return Err(format!("private state mismatch for {own}").into());
+    }
+    Ok(())
 }
 
 pub fn privacy(o: &Opening) -> Result<Value> {
@@ -227,6 +335,8 @@ pub fn privacy(o: &Opening) -> Result<Value> {
             }
         }
         ledger(&mut s, limited)?;
+        let mut packets = Vec::new();
+        let mut peer_packets = 0;
         for i in 0..=25 {
             if i != 0 {
                 s.day()?;
@@ -234,13 +344,30 @@ pub fn privacy(o: &Opening) -> Result<Value> {
             }
             let shadow = s.fast.shadow().ok_or("no FRA shadow")?;
             memory(shadow)?;
+            let batch = s.trace.packets(&o.world)?;
+            audit_country(s.room.world(), shadow, "FRA", &batch)?;
+            packets.extend(batch);
+            let peer = s
+                .other
+                .as_ref()
+                .and_then(|c| c.shadow())
+                .ok_or("missing peer shadow")?;
+            let batch = s
+                .other_trace
+                .as_ref()
+                .ok_or("missing peer trace")?
+                .packets(&o.world)?;
+            audit_country(s.room.world(), peer, tag, &batch)?;
+            peer_packets += batch.len();
             if shadow.player_visibility()[id as usize] != 0
                 || shadow.province(id).and_then(|p| p.owner.as_deref()) != Some("MNG")
             {
                 return Err("unknown province changed in shadow".into());
             }
         }
-        let packets = s.trace.packets(&o.world)?;
+        if peer_packets < 26 {
+            return Err("incomplete peer capture".into());
+        }
         let mut sight = vec![];
         let mut bases = 0;
         for packet in &packets {

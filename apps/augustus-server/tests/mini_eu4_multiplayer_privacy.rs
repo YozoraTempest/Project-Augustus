@@ -71,8 +71,11 @@ fn broadcast(room: &mut AuthorityRoom, client: &V4Link) {
 }
 
 fn ready_room() -> (AuthorityRoom, V4Link, PeerId) {
-    let opening = OpeningWorld::load(ROOT).unwrap();
-    let first = scenario(&opening, "MINI_OPENING");
+    room_for(&OpeningWorld::load(ROOT).unwrap())
+}
+
+fn room_for(opening: &OpeningWorld) -> (AuthorityRoom, V4Link, PeerId) {
+    let first = scenario(opening, "MINI_OPENING");
     let lobby = Lobby::new(
         first.clone(),
         Capacity::default(),
@@ -253,6 +256,303 @@ fn limited_ledger_redacts_known_foreign_army_only() {
     let (limited, hidden) = rows(&room);
     assert_eq!(limited, own);
     assert!(hidden.flags.known && hidden.stats.is_none());
+}
+
+fn seasons() -> OpeningWorld {
+    use augustus_eu4::content::{ContentLayer, LayerKind, MountSource};
+    let overlay = tempfile::tempdir().unwrap();
+    for (path, text) in [
+        (
+            "common/ages/seasons.txt",
+            r#"
+            spring = {
+                start = 1400
+                absolutism = { stability = 1 }
+                objectives = { orchard = { tag = FRA } garden = { tag = ENG } }
+                abilities = {
+                    sow = { allow = { tag = ENG } modifier = { discipline = 0.01 } }
+                    reap = { allow = { tag = FRA } }
+                }
+            }
+            summer = { start = 1500 }
+        "#,
+        ),
+        (
+            "common/defines/seasons.lua",
+            "NDefines.NCountry.SPLENDOR_ABILITY_COST = 20",
+        ),
+        (
+            "common/static_modifiers/seasons.txt",
+            "base_values = { monthly_splendor = 2 max_absolutism = 60 } num_objectives_fullfilled = { monthly_splendor = 4 }",
+        ),
+        (
+            "common/disasters/seasons.txt",
+            r#"
+            drought = {
+                potential = { always = yes }
+                can_start = { always = yes }
+                can_stop = { always = no }
+                progress = { modifier = { factor = 1.5 } modifier = { factor = 2 tag = ENG } }
+            }
+            flood = { potential = { tag = FRA } can_end = { tag = ENG } }
+        "#,
+        ),
+        (
+            "decisions/seasons.txt",
+            r#"
+            country_decisions = {
+                seed = { effect = { add_splendor = 11 add_disaster_progress = { disaster = drought value = 2.5 } enable_religion = sunlight } }
+                rain = { effect = { add_splendor = 35 add_disaster_progress = { disaster = drought value = 7 } } }
+            }
+        "#,
+        ),
+    ] {
+        let file = overlay.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:seasons".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().to_owned()),
+        replace_paths: vec![],
+    });
+    OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap()
+}
+
+fn enact_seasons(w: &mut augustus_core::World, date: GameDate) {
+    for (country, decision_id) in [("FRA", "seed"), ("ENG", "rain")] {
+        w.execute(
+            Command::EnactDecision {
+                country: country.into(),
+                decision_id: decision_id.into(),
+            },
+            date,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn age_and_disaster_updates_preserve_seat_privacy_across_resync() {
+    use augustus_core::{ActiveDisaster, EventKind, SightDelta, SimulationEvent};
+    use augustus_net::v4::coalesce::CoalescedDelta;
+    let opening = seasons();
+    let base = opening.state();
+    let mut world = base.clone();
+    let date = opening.start_date();
+    let dict = WireDictionary::new(base).unwrap();
+    let target = SeatSyncTarget::Country("FRA".into());
+    let sight = world.visibility_for(Some("FRA"));
+    let (initial, mut cursor) = world.extract_seat_baseline(target.clone(), &sight, frame(date));
+    let mut shadow = base.clone();
+    shadow.apply_authoritative_baseline(base, &initial).unwrap();
+    enact_seasons(&mut world, date);
+
+    // Supply the public changes and English private flag through the patch API.
+    let (_, mut english) =
+        world.extract_seat_baseline(SeatSyncTarget::Country("ENG".into()), &sight, frame(date));
+    let mut update = world.extract_seat_delta(&mut english, frame(date), &Default::default(), None);
+    let until = date.checked_add_months(6).unwrap();
+    update.lists.age_transition_started_on = Some(Some(date));
+    update.lists.own_had_golden_age = Some(true);
+    update
+        .countries
+        .entry("ENG".into())
+        .or_default()
+        .absolutism_milli = Some(32000);
+    update
+        .tables
+        .golden_age_until
+        .insert("ENG".into(), Some(until));
+    update
+        .tables
+        .age_abilities
+        .insert("ENG".into(), Some(["sow".into()].into()));
+    update.tables.active_disasters.insert(
+        "ENG".into(),
+        Some(ActiveDisaster {
+            id: "flood".into(),
+            started_on: date,
+        }),
+    );
+    world.apply_authoritative_patch(base, &update).unwrap();
+    let events = [SimulationEvent {
+        seq: 1,
+        date,
+        kind: EventKind::GoldenAgeStarted {
+            country: "ENG".into(),
+        },
+    }];
+    let with_events = || SeatFrame {
+        events: &events,
+        ..frame(date)
+    };
+    let log = world.take_change_log();
+    let first = world.extract_seat_delta(&mut cursor, with_events(), &log, None);
+    assert_eq!(first.events, events);
+    assert_eq!(first.lists.age_transition_started_on, Some(Some(date)));
+    let mut slow = CoalescedDelta {
+        server_tick: 1,
+        clock: Default::default(),
+        delta: first,
+    };
+    update.lists.age_transition_started_on = Some(None);
+    update.lists.current_age = Some("summer".into());
+    world.apply_authoritative_patch(base, &update).unwrap();
+    let log = world.take_change_log();
+    slow.merge(world.extract_seat_delta(&mut cursor, frame(date), &log, None));
+    let delta =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &slow.delta).unwrap()).unwrap();
+    assert_eq!(delta.lists.age_transition_started_on, Some(None));
+    shadow.apply_authoritative_patch(base, &delta).unwrap();
+    let check = |w: &augustus_core::World| {
+        assert_eq!(w.ages().current_age, "summer");
+        assert!(w.enabled_religions().contains("sunlight"));
+        assert_eq!(w.ages().countries["FRA"].splendor, 11);
+        assert_eq!(
+            w.ages().countries["FRA"].completed_objectives,
+            ["orchard".into()].into()
+        );
+        assert_eq!(w.disasters().progress["FRA"]["drought"], 2500);
+        assert!(!w.disasters().progress.contains_key("ENG"));
+        let eng = &w.ages().countries["ENG"];
+        assert_eq!(eng.splendor, 0);
+        assert!(eng.completed_objectives.is_empty() && !eng.has_had_golden_age);
+        assert_eq!(eng.golden_age_until, Some(until));
+        assert!(eng.abilities.contains("sow"));
+        assert_eq!(w.country("ENG").unwrap().absolutism_milli, 32000);
+        assert_eq!(w.disasters().active["ENG"].id, "flood");
+    };
+    check(&shadow);
+    let (hot, _) = world.extract_seat_baseline(target.clone(), &sight, frame(date));
+    let hot = codec::decode_baseline(&dict, &codec::encode_baseline(&dict, &hot).unwrap()).unwrap();
+    shadow.apply_authoritative_baseline(base, &hot).unwrap();
+    check(&shadow);
+    let mut hidden = sight.clone();
+    let changes = world
+        .owned_land_provinces("ENG")
+        .map(|id| {
+            hidden[id as usize] = 0;
+            (id, 0)
+        })
+        .collect();
+    let loss = SightDelta {
+        revision: 2,
+        changes,
+        discovered: vec![],
+    };
+    let lost =
+        world.extract_seat_delta(&mut cursor, with_events(), &Default::default(), Some(&loss));
+    assert!(lost.forgotten.contains("ENG") && lost.events.is_empty());
+    shadow.apply_authoritative_patch(base, &lost).unwrap();
+    assert!(!shadow.ages().countries.contains_key("ENG"));
+    assert!(!shadow.disasters().active.contains_key("ENG"));
+    assert_eq!(shadow.country("ENG").unwrap().absolutism_milli, 0);
+    let (hidden, _) = world.extract_seat_baseline(target, &hidden, with_events());
+    assert!(hidden.initial.events.is_empty());
+    assert!(!hidden.initial.tables.age_abilities.contains_key("ENG"));
+    assert!(!hidden.initial.tables.golden_age_until.contains_key("ENG"));
+    assert!(!hidden.initial.tables.active_disasters.contains_key("ENG"));
+    assert!(!hidden.initial.countries.contains_key("ENG"));
+    assert_eq!(world.disasters().progress["ENG"]["drought"], 7000);
+}
+
+#[test]
+fn room_overviews_quote_only_the_requesting_country() {
+    use augustus_net::v4::wire::QueryRequestPayload;
+    let mut opening = seasons();
+    let date = opening.start_date();
+    enact_seasons(opening.state_mut(), date);
+    let (mut room, client, _) = room_for(&opening);
+    room.start().unwrap();
+    let mut rpc = |request_id, request: QueryRequest| -> QueryResponse {
+        client
+            .send(Message::QueryRequest(QueryRequestPayload {
+                request_id,
+                payload: serde_json::to_vec(&request).unwrap(),
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            room.poll().unwrap();
+            if let Some(Frame::QueryBlob {
+                request_id: id,
+                data,
+                ..
+            }) = client.poll().unwrap()
+            {
+                assert_eq!(id, request_id);
+                return serde_json::from_slice(&codec::expand(&data, codec::MAX_FRAME).unwrap())
+                    .unwrap();
+            }
+            assert!(Instant::now() < deadline, "missing overview reply");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let QueryResponse::AgesOverview(age) = rpc(1, QueryRequest::AgesOverview) else {
+        panic!("missing age")
+    };
+    assert_eq!(age.current_age, "spring");
+    assert_eq!(age.splendor, 35);
+    assert_eq!(age.monthly_splendor.base, 2);
+    assert_eq!(age.monthly_splendor.objectives, 4);
+    assert_eq!(age.monthly_splendor.modifiers, 0);
+    assert_eq!(age.monthly_splendor.total, 6);
+    assert!(age.absolutism_active && age.max_absolutism == 60);
+    assert_eq!(
+        age.golden_age_error.as_deref(),
+        Some("age.insufficient_objectives")
+    );
+    assert!(
+        age.abilities
+            .iter()
+            .any(|a| a.id == "sow" && a.can_unlock && a.error.is_none() && !a.modifiers.is_empty())
+    );
+    assert!(
+        age.abilities.iter().any(|a| a.id == "reap"
+            && !a.can_unlock
+            && a.error.as_deref() == Some("age.not_allowed"))
+    );
+    let QueryResponse::DisastersOverview(d) = rpc(2, QueryRequest::DisastersOverview) else {
+        panic!("missing disasters")
+    };
+    assert_eq!(d.candidates.len(), 1);
+    let drought = &d.candidates[0];
+    assert_eq!(drought.id, "drought");
+    assert_eq!(drought.progress_milli, 7000);
+    assert!(drought.can_start && !drought.can_stop);
+    assert_eq!(drought.monthly_milli, 3500);
+    assert_eq!(
+        drought
+            .contributions
+            .iter()
+            .map(|c| c.monthly_milli)
+            .collect::<Vec<_>>(),
+        [1500, 2000]
+    );
+    let Some(QueryResponse::AgesOverview(fra)) = room.query_local(&QueryRequest::AgesOverview)
+    else {
+        panic!("missing host age")
+    };
+    assert_eq!(fra.splendor, 11);
+    assert!(
+        fra.abilities
+            .iter()
+            .all(|a| a.error.as_deref() == Some("age.insufficient_splendor"))
+    );
+    let Some(QueryResponse::DisastersOverview(fra)) =
+        room.query_local(&QueryRequest::DisastersOverview)
+    else {
+        panic!("missing host disasters")
+    };
+    assert!(fra.candidates.iter().any(|d| d.id == "flood"));
+    assert!(
+        fra.candidates
+            .iter()
+            .any(|d| d.id == "drought" && d.progress_milli == 2500 && d.monthly_milli == 1500)
+    );
 }
 
 fn frame(date: GameDate) -> SeatFrame<'static> {
