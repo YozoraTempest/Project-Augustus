@@ -24,7 +24,7 @@
 | **UI 单轨终态** | 全面收口至**单一 `poll_simulation()` / `world_committed` 失效流 + `UiRefreshController` + 有界只读查询（含 `macrobuilder.rs` / `ledger.rs` 与联机非阻塞 `QueryCache`）+ L5 声明式运行时**，支持 `UiRuntime.register_templates_from` 伴生模板只读登记、`augustus/ui_overlays/*.json` 与动态帧 `scripted_gui` 覆盖 |
 | **FX 与内容视图** | `augustus-engine::vfs` 落实 `LayerKind::{Base, Dlc, Mod}` 与 `replace_paths` 遮蔽，`augustus-eu4/src/content.rs` 为适配层（`encoding.rs` 统一 `Utf8OrWindows1252` 解码兼容原版与汉化 Mod），会话持有共享 `Arc<ContentStack>`（`ContentView`）；`augustus-eu4` 保留 0 行 `.gdshader`，13 个动态 `.gdshader` 发射器集中于 `crates/augustus-godot/src/fx/`（另有静态手写 `.gdshader`/`.gdshaderinc` 位于 `godot/`） |
 | **玩家本地化口径** | 唯一解析链：EU4 原版英文词条优先，缺失或项目专有文案走项目英文 `.po`/`.yml` 结构化回退（`error_text.rs`）；零玩家可见硬编码中文 |
-| **模拟与存档** | 38 节点编译期日结 DAG + `augustus-engine::compute` 常驻 Rayon 池 + `RuntimeDriver::{Local, NetHost, NetClient}` 三态驱动（`NetHost` 运行权威房间与房主 FoW 裁剪影子视图，`NetClient` 为零模拟瘦客户端）+ `MultiSeatFog` 多席防开图 + `SaveCodec` v8（`v1..v8` 迁移、14 域指纹逐字节确定性一致）；`lockstep.rs` 仅服务于单机 `Local` 驱动、内容指纹校验与离线确定性验证 |
+| **模拟与存档** | 38 节点编译期日结 DAG + `augustus-engine::compute` 常驻 Rayon 池 + `RuntimeDriver::{Local, NetHost, NetClient}` 三态驱动（`NetHost` 运行权威房间与房主 FoW 裁剪影子视图，`NetClient` 为零模拟瘦客户端）+ `MultiSeatFog` 多席防开图 + `SaveCodec` v8（`v1..v8` 迁移、17 域指纹逐字节确定性一致）；`lockstep.rs` 仅服务于单机 `Local` 驱动、内容指纹校验与离线确定性验证 |
 | **Debug 与 AI 协议** | `augustus-core::debug::protocol` 同时服务无头 `mcp`（13 工具，其中 `ui_inspect`/`ui_action` 仅限 `attached` 模式）与 Godot Loopback IPC（`--debug` / `--debug-ipc` 门控，生产默认态零开销） |
 
 ### 1.4 仓库协作流程（GitHub Flow）
