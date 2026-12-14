@@ -658,10 +658,7 @@ impl<'a> Evaluator<'a> {
             EstateInfluence {
                 estate,
                 value_milli,
-            } => {
-                i64::from(w.estate_influence_milli(c.current.country()?, estate, self.date)?)
-                    >= *value_milli
-            }
+            } => i64::from(w.estate_influence_in_scope(estate, self, c)?) >= *value_milli,
             NumFreeBuildingSlots(n) => {
                 w.province_building_slot_capacity(id?)?
                     .saturating_sub(province()?.buildings.len())
@@ -956,7 +953,7 @@ impl<'a> Evaluator<'a> {
                 .get(x)?
                 .land_share_milli
                 .into(),
-            EstateInfluenceMetric(x) => i64::from(w.estate_influence_milli(t?, x, self.date)?),
+            EstateInfluenceMetric(x) => i64::from(w.estate_influence_in_scope(x, self, c)?),
             Absolutism => a()?.absolutism_milli.into(),
             MaxAbsolutism => w.max_absolutism(t?).into(),
             Splendor => w

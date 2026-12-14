@@ -280,6 +280,11 @@ impl World {
             let mut transfer = 0;
             let mut steering = BTreeMap::<&str, i128>::new();
             for (&tag, &power) in &input.power {
+                if income_for.is_none() {
+                    // The allocator doubles all weights to preserve half-power collection.
+                    flow.powers
+                        .insert(tag.to_owned(), money(power) / Money::TWO);
+                }
                 if self.main_trade_node(tag) == Some(id.as_str()) {
                     collectors.insert(tag, power);
                     continue;

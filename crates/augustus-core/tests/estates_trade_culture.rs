@@ -74,8 +74,12 @@ fn charter(id: &str) -> EstatePrivilegeDef {
     }
 }
 fn guilds() -> World {
+    let mut town = guild("town");
+    town.land_ownership_modifier
+        .modifiers
+        .push((K::GlobalTradePower, ModifierValue::Permille(200)));
     let mut rules = EstateRules {
-        definitions: vec![guild("town"), guild("abbey")],
+        definitions: vec![town, guild("abbey")],
         max_concurrent_privileges: 2,
         angry_threshold_milli: 30_000,
         happy_threshold_milli: 60_000,
@@ -130,9 +134,16 @@ fn land(w: &World) -> u32 {
 fn estate_privilege_lifecycle_conserves_crown_land_and_blocks_disloyal_revoke() {
     let mut w = guilds();
     let initial = w.monthly_monarch_power("AAA").unwrap()[0];
+    let trade_bonus = |w: &World| {
+        w.country_modifier_breakdown("AAA", K::GlobalTradePower)
+            .unwrap()
+            .permille_total
+    };
     assert_eq!(land(&w), 30_000);
+    assert_eq!(trade_bonus(&w), 70);
     w.execute(grant("town"), date()).unwrap();
     assert_eq!(land(&w), 20_000);
+    assert_eq!(trade_bonus(&w), 90);
     assert_eq!(w.monthly_monarch_power("AAA").unwrap()[0], initial + 1);
     assert_eq!(
         w.country_modifier_breakdown("AAA", K::MaxAbsolutism)
@@ -242,7 +253,26 @@ fn light_ship_protect_trade_boosts_node_power_and_clears_on_loss() {
     };
     let (light, heavy) = (id(ShipKind::Light), id(ShipKind::Heavy));
     let income = |w: &World| w.trade_projection().income["AAA"];
+    let power = |w: &World, at| {
+        let viewer = sync::SeatSyncTarget::Observer {
+            focus: Some("AAA".into()),
+        };
+        let read = |request| w.execute_query(&viewer, &[], LedgerPolicy::Standard, at, &request);
+        let QueryResponse::TradeOverview(rows) = read(QueryRequest::TradeOverview) else {
+            panic!("missing trade overview")
+        };
+        let QueryResponse::LedgerPage(query::LedgerPage::Trade(ledger)) =
+            read(QueryRequest::LedgerPage {
+                page: LedgerPageKind::Trade,
+            })
+        else {
+            panic!("missing trade ledger")
+        };
+        assert_eq!(ledger[0], rows[0].summary);
+        (rows[0].countries["AAA"].power, ledger[0].leader.clone())
+    };
     let base = income(&w);
+    let original = power(&w, sim.clock().date());
     assert!(matches!(
         w.execute(assign(heavy), sim.clock().date()),
         Err(CommandError::Naval(NavalError::NoLightShips))
@@ -251,6 +281,10 @@ fn light_ship_protect_trade_boosts_node_power_and_clears_on_loss() {
     assert_eq!(income(&w), base);
     sim.advance_days(&mut w, 1, None);
     assert!(income(&w) > base);
+    assert_eq!(
+        power(&w, sim.clock().date()),
+        (original.0 + Money::from(2), Some("AAA".into()))
+    );
     w.execute(
         Command::CancelFleetMission {
             country: "AAA".into(),
@@ -260,6 +294,7 @@ fn light_ship_protect_trade_boosts_node_power_and_clears_on_loss() {
     )
     .unwrap();
     assert_eq!(income(&w), base);
+    assert_eq!(power(&w, sim.clock().date()), original);
 }
 #[test]
 fn culture_promotion_respects_slot_cap_and_removes_tax_penalty() {

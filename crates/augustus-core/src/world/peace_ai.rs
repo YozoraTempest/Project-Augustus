@@ -375,19 +375,20 @@ impl World {
         } else {
             BTreeMap::new()
         };
-        let uprisings = self.rebel_threats();
         let mut decisions = Vec::new();
         for (tag, mut budget) in budgets {
             if humans.contains(&tag.as_str()) || !self.is_playable_country(&tag) {
                 continue;
             }
-            let at_war = self.wars_of(&tag).next().is_some() || uprisings.contains(&tag);
+            if date.day() == 1 {
+                self.manage_estates(&tag, date, humans, sink.as_deref_mut());
+            }
+            let at_war = self.wars_of(&tag).next().is_some() || self.rebel_threats().contains(&tag);
             let limit = limits[&tag];
             let target = limit.saturating_mul(3).div_ceil(5);
             let count = regiments.get(&tag).copied().unwrap_or(0);
             let mut decision = PeaceAiDecision::new(tag.clone(), date);
             if date.day() == 1 {
-                self.manage_estates(&tag, date, humans, sink.as_deref_mut());
                 if !at_war {
                     self.manage_cultures_and_trade(&tag, date, humans, sink.as_deref_mut());
                 }
@@ -1401,7 +1402,7 @@ impl World {
                 .estate_influence_milli(tag, id, date)
                 .unwrap_or_default();
             let eval = Evaluator::new(self, date, Some(humans));
-            let best = def
+            let mut candidates: Vec<_> = def
                 .privileges
                 .iter()
                 .filter_map(|p| rules.privileges.get(p))
@@ -1413,14 +1414,13 @@ impl World {
                         && eval.eval_bool(&scope, &p.is_valid)
                         && eval.eval_bool(&scope, &p.can_select)
                 })
-                .map(|p| {
-                    (
-                        eval.eval_weight_milli(&scope, &p.ai_will_do),
-                        std::cmp::Reverse(&p.id),
-                    )
+                .filter_map(|p| {
+                    let score = eval.eval_weight_milli(&scope, &p.ai_will_do);
+                    (score >= 10_000).then_some((std::cmp::Reverse(score), &p.id))
                 })
-                .max();
-            if let Some((10_000.., std::cmp::Reverse(p))) = best {
+                .collect();
+            candidates.sort_unstable();
+            for (_, p) in candidates {
                 // Land, conditional benefits and on-grant effects can change the final influence.
                 let mut proposed = self.clone();
                 let mut events = EventSink::for_commit();
@@ -1447,6 +1447,7 @@ impl World {
                             out.push(event.date, event.kind);
                         }
                     }
+                    break;
                 }
             }
         }

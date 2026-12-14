@@ -88,6 +88,8 @@ pub enum MerchantAssignment {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TradeFlow {
+    /// Effective node power before splitting collection and steering.
+    pub powers: BTreeMap<String, Money>,
     pub local: Money,
     pub incoming: Money,
     pub outgoing: BTreeMap<String, Money>,

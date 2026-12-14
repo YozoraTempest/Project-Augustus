@@ -774,17 +774,14 @@ impl OpeningWorld {
             technology_groups,
         };
         let rules = natives::load(&content, &opening)?;
-        opening.state = opening
-            .state
-            .with_colony_rules(rules)
-            .with_age_rules(age_rules, opening_date);
         opening.state = crate::script::estates::attach(
-            opening.state,
+            opening.state.with_colony_rules(rules),
             stack,
             opening.geography.defines.as_ref(),
             &macros,
             &mut opening.script_diagnostics,
-        )?;
+        )?
+        .with_age_rules(age_rules, opening_date);
         Ok(opening)
     }
 

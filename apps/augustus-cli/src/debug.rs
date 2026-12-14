@@ -275,7 +275,13 @@ pub(crate) fn observe_campaign(
     let mut activity = BTreeMap::<String, usize>::new();
     for day in 0..=days {
         if day > 0 {
-            sim.advance_days_observe_with_events(world, 1, Some(&mut events));
+            if sim
+                .advance_days_observe_with_events(world, 1, Some(&mut events))
+                .days
+                == 0
+            {
+                break;
+            }
             for e in events.drain() {
                 let action = match e.kind {
                     EventKind::CrownLandInteractionUsed { interaction_id, .. } => interaction_id,

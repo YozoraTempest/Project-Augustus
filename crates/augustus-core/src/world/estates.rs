@@ -30,6 +30,7 @@ impl EstateRules {
                 &d.country_modifier_happy,
                 &d.country_modifier_neutral,
                 &d.country_modifier_angry,
+                &d.land_ownership_modifier,
             ] {
                 include(&b.modifiers);
             }
@@ -89,13 +90,27 @@ impl World {
     }
 
     pub fn estate_influence_milli(&self, tag: &str, id: &str, date: GameDate) -> Option<u32> {
+        self.estate_influence_in_scope(
+            id,
+            &Evaluator::new(self, date, None),
+            &ScopeContext::country(tag),
+        )
+    }
+
+    pub(crate) fn estate_influence_in_scope(
+        &self,
+        id: &str,
+        eval: &Evaluator<'_>,
+        scope: &ScopeContext,
+    ) -> Option<u32> {
+        let tag = scope.current.country()?;
         let slot = std::ptr::from_ref(self.estates.countries.get(tag)?.slots.get(id)?);
         INFLUENCE_STACK.with(|stack| {
             if stack.borrow().contains(&slot) {
                 return None;
             }
             stack.borrow_mut().push(slot);
-            let value = self.estate_metric(tag, id, date, true);
+            let value = self.estate_metric(id, eval, scope, true);
             stack.borrow_mut().pop();
             value
         })
@@ -106,15 +121,25 @@ impl World {
         id: &str,
         date: GameDate,
     ) -> Option<u32> {
-        self.estate_metric(tag, id, date, false)
+        self.estate_metric(
+            id,
+            &Evaluator::new(self, date, None),
+            &ScopeContext::country(tag),
+            false,
+        )
     }
-    fn estate_metric(&self, tag: &str, id: &str, date: GameDate, influence: bool) -> Option<u32> {
+    fn estate_metric(
+        &self,
+        id: &str,
+        eval: &Evaluator<'_>,
+        scope: &ScopeContext,
+        influence: bool,
+    ) -> Option<u32> {
+        let tag = scope.current.country()?;
         let rules = &self.estate_rules;
         let def = rules.definitions.iter().find(|d| d.id == id)?;
         let state = self.estates.countries.get(tag)?;
         let slot = state.slots.get(id)?;
-        let eval = Evaluator::new(self, date, None);
-        let scope = ScopeContext::country(tag);
         let (mut value, static_rules, timed, key) = if influence {
             let land = i64::from(slot.land_share_milli)
                 * i64::from(rules.influence_per_dev_permille)
@@ -138,12 +163,12 @@ impl World {
         };
         value += 100 * self.country_rate(tag, key);
         for m in static_rules {
-            if eval.eval_bool(&scope, &m.trigger) {
+            if eval.eval_bool(scope, &m.trigger) {
                 value += i64::from(m.value_milli)
             }
         }
         for m in timed {
-            if m.expires_on > date {
+            if m.expires_on > eval.date {
                 value += i64::from(m.value_milli)
             }
         }
@@ -172,7 +197,7 @@ impl World {
                     + contribution(&d.penalties, FULL)
                     + contribution(&d.modifier_by_land_ownership, other.land_share_milli);
                 for m in &d.conditional_modifiers {
-                    if contribution(&m.bundle, FULL) != 0 && eval.eval_bool(&scope, &m.trigger) {
+                    if contribution(&m.bundle, FULL) != 0 && eval.eval_bool(scope, &m.trigger) {
                         let scale = match m.scale {
                             ConditionalScale::None => FULL,
                             ConditionalScale::Loyalty => other.loyalty_milli,
@@ -180,7 +205,7 @@ impl World {
                                 if influence && owner == id {
                                     value.clamp(0, 100_000) as u32
                                 } else {
-                                    self.estate_influence_milli(tag, owner, date)
+                                    self.estate_influence_in_scope(owner, eval, scope)
                                         .unwrap_or_default()
                                 }
                             }
@@ -240,6 +265,13 @@ impl World {
             let Some(def) = rules.definitions.iter().find(|d| d.id == *id) else {
                 continue;
             };
+            add(
+                &def.land_ownership_modifier.modifiers,
+                slot.land_share_milli,
+                &|| Source::EstateStatus {
+                    estate_id: id.clone(),
+                },
+            );
             let status = if slot.loyalty_milli >= rules.happy_threshold_milli {
                 &def.country_modifier_happy
             } else if slot.loyalty_milli < rules.angry_threshold_milli {
