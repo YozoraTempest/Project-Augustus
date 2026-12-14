@@ -42,6 +42,8 @@
 
 ## 3. 同场景回归验收基准
 
+> **CI 自动化边界**：公共 CI 通过 `scripts/godot_ci_check.py`（`ui mechanics check`）自动守护 `Baseline1080`+`origo`+缩放+`Viewport.push_input`、TGA `normal` 纹理热区与 `bitmapfont` 默认色机制；具体 EU4 面板布局不做逐面板像素回归，仍以「修改测试声明检查控件与点击区域跟随」结合实机截图验收。
+
 在 EU4 1.37.5 素材、Godot 4.7.2 Vulkan Forward+、GUI Scale `1.0` 下，以历史工作树基线 `53d2f3c` 为早期像素对照，并配合「移动测试声明看点击区域是否跟随」与 M3 实机专项验证：
 
 | 场景 / 维度 | 屏幕像素对比与行为表现 | 点击命中与专项验证结论 |

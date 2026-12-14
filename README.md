@@ -29,6 +29,12 @@ cargo run --release --locked -p augustus-cli -- headless-sim --game-dir "<EU4_DI
 # 独立零 tokio 专用服务端（TCP v4 服务端权威）与内置探针验收
 cargo run --release --locked -p augustus-server -- serve --game-dir "<EU4_DIR>" --bind 0.0.0.0:47845 --name "Augustus Dedicated"
 cargo run --release --locked -p augustus-server -- probe --game-dir "<EU4_DIR>" --case all
+
+# 公共 CI 轻量化四层测试与本机 EU4 实资产护栏（详情见 CONTRIBUTING.md）
+python scripts/check_architecture.py
+cargo test --workspace --locked
+python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
+python scripts/verify_real_eu4.py --mode quick --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
 ```
 
 `headless-sim` 和 Godot 用户参数可用 `--start-date 1618.5.23` 或 `--bookmark USA_NAME` 选择开局（日期与书签互斥），并支持 `--no-scripts` 关闭脚本事件/决议、通过 `--mod`（可重复）与 `--overlays`（JSON 列表）挂载内容覆盖；`ui inspect` / `ui window` 可用于离线 UI 检查。独立专用服务端 [`augustus-server`](apps/augustus-server/src/main.rs) 通过 `--bookmark`（同时接受日期或书签名，默认 `1444.11.11`）、`--save`（仅接受干净 v7 存档，与 `--bookmark` 互斥）、`--mods`/`--mod`（逗号分隔）、`--playset` 与 `--no-scripts` 配置开局内容，支持 `serve`（`--bind` / `--password` / `--admin-password` / `--max-humans` / `--observers` / `--limited-ledger` / `--auto-start-when-ready` / `--autosave-months` 等）与 `probe`（V1–V3 / V5 流控、防开图隐私、带宽与断线重连验收），可与 Godot 多人联机大厅互通（直连 TCP v4 为明文传输，仅适用于可信网络，建议使用房间密码与管理员口令）。MCP（13 个工具，含 `ui_inspect` / `ui_action`）的无头 `session_start` 使用 `start_date` 或 `bookmark`。书签按脚本 ID 或名称匹配，省略时采用当前内容的默认书签，`headless-sim --load-save` 则沿用存档的开局日期。

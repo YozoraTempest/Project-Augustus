@@ -49,7 +49,7 @@ flowchart LR
 | **模拟框架与无头验证** | 编译期日结计划（M2 30 节点，M3 32 节点，M4-B 36 节点）、常驻 Rayon 池（M4-A 迁入 `augustus-engine::compute`）、`lockstep.rs`（`PROTOCOL_VERSION=7` / `RULES_VERSION=6` / `RANDOM_VERSION=1` 服务于单机 `Local` 驱动、内容指纹与离线确定性校验）、`augustus-cli`（`headless-sim` / `scripts-audit` / `mcp` 13 工具）与独立专用服 `augustus-server`（`serve` / `probe`） | 联机已于路线 A 全面切换为服务端权威 TCP v4 增量同步，旧 `augustus-lockstep` CLI 已移除 |
 | **UI 单轨与 FX/L10n 收口（#70/#71）** | 收口至 `poll_simulation()`/`world_committed` + `UiRefreshController` + 有界读模型 + `UiTooltipManager`（淘汰早期双轨订阅与旧桥接层）；会话共享 `ContentView`/`Arc<ContentStack>` 落实 `replace_paths`；13 个动态 `.gdshader` 发射器集中于 `augustus-godot/src/fx/` 并由 `fx_shader.gd` 统一编译（另有 29 个静态手写 `.gdshader`/`.gdshaderinc`）；玩家文案唯一英文/原版回退口径 | 已接与未接原版 `.gui` 清单见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md) |
 
-> **测试与验证注记**：PR #65 清理早期独立回归测试集后，`augustus-engine` 现保留 10 个核心单元测试（`save.rs` / `time.rs` / `vfs/tests.rs`）以验证引擎独立性，其余 crate 无单元测试；`augustus-cli headless-sim` 仍用于离线 20/30 年逐字节确定性核验，GUI 布局改动以「修改测试声明检查控件与点击区域跟随」结合同场景回归矩阵验收。
+> **测试与验证注记**：PR #132–#138 已建立轻量化四层公共 CI 与本机实资产护栏基线（详情见 [`CONTRIBUTING.md`](../CONTRIBUTING.md#4-提交-pr-前的本地门禁与四层测试基线)）：公共 CI 顺序运行 `check_architecture.py`、工作区构建/格式/Clippy、`cargo test --workspace --locked`（26 项公开契约测试：`augustus-engine` 10 + 书签解析 3 + 音乐目录 2 + `mini_eu4` CLI 4 + `mini_eu4` 房间权限与隐私 3 + `save_migrations` 4）、`augustus-sample` 自检及 `scripts/godot_ci_check.py`（使用 `tests/fixtures/{mini_eu4,audio}` 执行 `import` / `load check` / `audio check` / `session check` / `ui mechanics check` 5 项校验）；受信任本机另可通过 `scripts/verify_real_eu4.py --mode quick|full` 运行只读 EU4 实资产护栏（不进公共 CI）。同时保留**独立测试行为逐条审批**与“接口即测试面”原则，不做逐 EU4 面板像素回归、不引入 GUT/GdUnit4 重型插件、不在生产代码加测试专用跳过分支、不搭自托管真机 Runner 或每日定时 cron。
 
 ---
 

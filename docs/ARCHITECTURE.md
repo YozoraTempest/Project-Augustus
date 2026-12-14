@@ -28,7 +28,7 @@
 | **Debug 与 AI 协议** | `augustus-core::debug::protocol` 同时服务无头 `mcp`（13 工具，其中 `ui_inspect`/`ui_action` 仅限 `attached` 模式）与 Godot Loopback IPC（`--debug` / `--debug-ipc` 门控，生产默认态零开销） |
 
 ### 1.4 仓库协作流程（GitHub Flow）
-`main` 为唯一受保护主干，所有改动通过目标为 `main` 的 PR 合入，须通过 `Check (ubuntu-latest)` 与 `Check (windows-latest)` 双平台门禁。PR #65 起，CI 负责构建、Clippy、架构守卫与 Godot headless 导入；**新增、恢复或实质改写独立自动化测试行为必须由维护者逐条批准**。
+`main` 为唯一受保护主干，所有改动通过目标为 `main` 的 PR 合入，须通过 `Check (ubuntu-latest)` 与 `Check (windows-latest)` 双平台门禁。PR #132–#138 已建立轻量化四层公共 CI 基线（`check_architecture.py`、工作区构建/格式/Clippy、`cargo test --workspace --locked` 26 项公开契约测试、`augustus-sample` 自检及 `scripts/godot_ci_check.py` 5 项 Godot headless 校验；另有本机只读 `scripts/verify_real_eu4.py` 实资产护栏，不进公共 CI）。**新增、恢复或实质改写独立自动化测试行为仍必须由维护者逐条批准**，不做逐 EU4 面板像素回归或引入重型测试插件（详见 [`CONTRIBUTING.md`](../CONTRIBUTING.md#4-提交-pr-前的本地门禁与四层测试基线)）。
 
 ---
 

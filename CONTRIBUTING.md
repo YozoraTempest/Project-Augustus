@@ -7,11 +7,14 @@
 | 目录 | 职责边界 |
 | --- | --- |
 | `crates/augustus-engine` | 零 EU4/Godot 依赖的通用引擎原语：纯 Rust 线程安全 ZIP VFS（`ContentStack` / `ContentLayer` / `ZipLayer`）、引擎无关 UI IR（`UiDocument` / `UiNode` / `UiOverlayPatch`）、基础时钟与历法、通用 `DirtyBits`、`SaveCodecError` 与 `ModuleDescriptor`。 |
-| `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、32 节点日结计划、12 位域 `DirtyDomains`、统一 `Command`（62 变体）/ `CommandError`、脚本核（`TriBool` / `EffectStmt` / 独立 `RandomStream`）、`SaveCodec` v5、锁步核心（`PROTOCOL_VERSION=6` / `RULES_VERSION=4`）与 `debug::protocol`。 |
+| `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、36 节点日结计划、16 位域 `DirtyDomains`、统一 `Command`（71 变体）/ `CommandError`、脚本核（`TriBool` / `EffectStmt` / 独立 `RandomStream`）、`SaveCodec` v7、`MultiSeatFog`、离线确定性校验（`PROTOCOL_VERSION=7` / `RULES_VERSION=6`）与 `debug::protocol`。 |
+| `crates/augustus-net` | 纯 `std::net`（零 `tokio`）服务端权威 TCP v4 传输层（`v4/`、`lobby`、`identity`）：二进制增量编码、慢客 `DeltaCoalescer` 合批、32 字节令牌 Hot Resync 与 Query RPC。 |
 | `crates/augustus-eu4` | EU4 游戏内容与适配层：适配 `augustus-engine::vfs`、`.mod` 依赖解析与只读 `launcher-v2.sqlite` Playset、地图/历史/战争/规则/书签/DLC 加载、声明式 `defines.lua` 求值器与 Clausewitz 脚本编译器、`LocalisationCatalog`、DDS/FNT 解码、`.gui`/`.gfx`/FX 源解析与 `augustus/ui_overlays/*.json` 补丁加载（0 行 `.gdshader`）。 |
 | `crates/augustus-godot` | 薄 GDExtension 桥接层：暴露 `AugustusSession`、`AugustusMapRenderer`、`AugustusAssetBridge`，负责有界读模型投影（含 `session/script_views.rs`）、Mod 栈与 DLC 兵模桥接（`mod_stack.rs` / `soldier_dlc.rs`）、`DIRTY_SCRIPT`、FX `.gdshader` 发射（`src/fx/`）与资源缓存。 |
-| `apps/augustus-cli` | 无头 CLI 与调试工具（workspace 默认构建成员）：`map` / `ui`（`inspect` / `window`）/ `headless-sim`（支持 `--start-date` / `--bookmark` / `--no-scripts` / `--mod` / `--overlays`）、`augustus-lockstep` TCP 双端入口与 `mcp` 13 工具调试服务（不依赖进程内 Godot）。 |
+| `apps/augustus-cli` | 无头 CLI 与调试工具（workspace 默认构建成员）：`map` / `ui`（`inspect` / `window`）/ `scripts-audit` / `headless-sim`（支持 `--start-date` / `--bookmark` / `--no-scripts` / `--mod` / `--overlays`）与 `mcp` 13 工具调试服务（不依赖进程内 Godot 与 `augustus-net`）。 |
+| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve`（房间托管与定期干净 v7 自动存档）与 `probe`（TCP v4 流控/防开图/带宽/断线重连验收）。 |
 | `examples/sample-module` | 最小非 EU4 示例模块（仅依赖 `augustus-engine`），用于验证引擎独立性、VFS 与存档往返。 |
+| `tests/fixtures/` | 100% 原创共享测试夹具（位于 `godot/` 导入树之外，不含任何 EU4 版权资产）：`mini_eu4/`（~38 KB 纯模拟微世界）与 `audio/`（~16 KiB 离线原创正弦 `.ogg`）。 |
 | `godot/` | Godot 表现层：单轨声明式 UI 运行时（`godot/ui/runtime/`，含 `ui_scripted_overlay.gd`）、按逻辑 `name` 绑定的薄 Binder（`godot/scenes/game/binders/`，含 `eu4_decisions_view.gd` / `eu4_event_window.gd`）、启动器 Mod 管理器（`mod_manager_dialog.gd`）、2D/3D 地图与局内调试壳。 |
 
 核心规范文档：
@@ -50,28 +53,58 @@ git push -u origin feat/your-topic
 # 在 GitHub 创建指向 main 的 PR，等待双平台 CI 全绿并评审后合入
 ```
 
-## 4. 提交 PR 前的本地门禁清单
+## 4. 提交 PR 前的本地门禁与四层测试基线
 
-以下命令与 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 对齐，请在推送前按改动范围本地验证：
+### 4.1 公共双平台 CI 门禁（与 `.github/workflows/ci.yml` 对齐）
+
+`Check (ubuntu-latest)` 与 `Check (windows-latest)` 在 PR 更新及合入 `main` 时触发（实测参考墙钟：Ubuntu ~3m17s、Windows ~7m19s），按以下顺序执行：
 
 ```bash
 # 1. 架构守卫（12 类自动化检查）
 python scripts/check_architecture.py
 
-# 2. Rust 格式、静态检查和构建（注意 default-members 仅含 augustus-cli，全量需加 --workspace）
+# 2. Rust 工作区构建、格式、Clippy 与公开契约测试（注意 default-members 仅含 augustus-cli，全量需加 --workspace）
+cargo build --workspace --locked
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo build --workspace --locked
+cargo test --workspace --locked
+cargo run --locked -p augustus-sample-module --bin augustus-sample
 
-# 3. Godot 4.7.2 headless 导入（预先登记 extension_list.cfg 以规避冷启动退出崩溃 godotengine/godot#111645）
-mkdir -p godot/.godot
-printf '%s\n' 'res://augustus.gdextension' > godot/.godot/extension_list.cfg
-godot --headless --path godot --editor --import
+# 3. Godot 4.7.2 无头五项校验（需先完成上面 cargo build，隔离临时用户目录，180s 超时）
+python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 ```
 
-> **本地启动前刷新导入缓存**：切分支、`git pull` 或合入包含新增 GDScript `class_name` 的改动后，在启动 Godot 实机前需先执行上述 headless 导入刷新 `godot/.godot/global_script_class_cache.cfg`，避免脚本解析失败或黑屏。
+说明：
+- **`cargo test --workspace --locked`（26 项公开契约测试）**：`augustus-engine` 10 项（VFS/时间/存档）+ 书签解析 3 项 + 音乐目录 2 项 + `mini_eu4` CLI 4 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍）+ `mini_eu4` 进程内房间权限/双席位视野与 `LimitedLedger` 隐私 3 项 + `v3`/`v5`/`v6` 存档语义迁移与版本拒收 4 项。
+- **`scripts/godot_ci_check.py`**（严判退出码、180s 超时、错误/泄漏日志及唯一完成标记，预先写入 `extension_list.cfg` 规避冷启动退出崩溃 `godotengine/godot#111645`）顺序执行 5 项校验：
+  1. `import`（headless 导入刷新）
+  2. `load check`（加载全部 134 个受版控生产 `.gd` 与 5 个核心 `.tscn`）
+  3. `audio check`（使用 `tests/fixtures/audio/` 16 KiB 原创 `.ogg` 与 `AudioEffectCapture` 校验能量/静音/回退）
+  4. `session check`（基于 `tests/fixtures/mini_eu4/` 校验单进程开局、决议、存读档回退闭环）
+  5. `ui mechanics check`（校验 `interface/matchmaking.gui` `Baseline1080`+`origo`+缩放+`Viewport.push_input`、原创 TGA `normal` 纹理热区、`bitmapfont` 非白默认色传播与撤销）
 
-CI 通过仅代表构建、静态检查（架构、格式、Clippy）及 Godot 导入通过，不代表行为经过自动化测试验证。**新增、恢复或实质改写任何独立测试行为，都必须由维护者逐条批准。** 纯文档改动至少执行 `python scripts/check_architecture.py` 与 `git diff --check`。
+> **本地启动前刷新导入缓存**：切分支、`git pull` 或合入包含新增 GDScript `class_name` 的改动后，在启动 Godot 实机前需先执行 `godot --headless --path godot --editor --import`（或跑一遍 `godot_ci_check.py`）刷新 `godot/.godot/global_script_class_cache.cfg`，避免脚本解析失败或黑屏。
+
+### 4.2 原创共享测试夹具与本机 EU4 实资产护栏
+
+- **原创共享夹具（位于 `godot/` 导入树之外，100% 原创无 EU4 版权资产）**：
+  - `tests/fixtures/mini_eu4/`（~38 KB）：2 国 `FRA`/`ENG`、6 陆地省带左右环接与双方腹地盲区、2 书签，仅纯模拟数据（不塞假菜单 `.gui`）。
+  - `tests/fixtures/audio/`（~16 KiB）：3 段 FFmpeg 离线原创 1.2s 单声道正弦 `.ogg`（CI 无需 FFmpeg）。
+- **受信任本机 EU4 实资产护栏（仅供本机运行，绝不进公共 CI）**：
+  ```bash
+  # 快速护栏（~30s，高风险 PR 合入前推荐）：冷启动进 FRA HUD 恢复暂停后直退（防 #133 回归）+ 原版/Mod 书签与音频抽检
+  python scripts/verify_real_eu4.py --mode quick --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
+
+  # 完整护栏（~127s，发版前必跑）：额外执行 release augustus-server probe --case all（4 项 JSON 全绿、v2 leaks == 0、v5 恢复判定）与 headless-sim 365 天存读档对拍
+  python scripts/verify_real_eu4.py --mode full --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
+  ```
+  脚本只读传入游戏目录，隔离临时用户目录与 Godot 副本，支持 `--mods "目录一,目录二"` 与 `--skip-build`；缺少有效游戏目录时打印 `SKIPPED / NOT RUN` 并以退出码 `2` 退出。
+
+### 4.3 测试治理纪律
+
+- **逐条审批与“接口即测试面”**：**新增、恢复或实质改写任何独立测试行为，都必须由维护者逐条批准。** 修复非纯排版 Bug 时优先扩充现有测试，并用故障注入或历史故障对照验证确实会红灯。
+- **明确不做什么**：不写逐 EU4 面板像素/坐标布局回归（具体面板改动靠实机截图验收）；不引入 GUT/GdUnit4 等重型测试插件；不在生产代码加测试专用跳过分支；不搭自托管真机 Runner；不开每日定时 cron；暂缓空壳重型工作流。
+- **纯文档改动**：至少执行 `python scripts/check_architecture.py` 与 `git diff --check`。
 
 ## 5. 架构红线（CI 自动拦截与评审硬约束）
 
