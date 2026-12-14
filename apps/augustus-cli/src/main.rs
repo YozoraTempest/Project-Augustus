@@ -54,6 +54,19 @@ enum Commands {
     },
     /// 统计开局脚本的支持程度、三值求值结果和未识别语句。
     ScriptsAudit(scripts_audit::Args),
+    /// 观察各国自动决策及最终模拟域指纹。
+    Observe {
+        #[arg(long)]
+        game_dir: PathBuf,
+        #[command(flatten)]
+        content: augustus_cli::content_args::ContentArgs,
+        #[arg(long)]
+        days: u32,
+        #[arg(long, value_delimiter = ',')]
+        countries: Vec<String>,
+        #[command(flatten)]
+        opening: OpeningArgs,
+    },
     /// 离线推进 EU4 开局并检查存档续算的一致性。
     HeadlessSim {
         #[arg(long, value_name = "DIR", help = "EU4 游戏安装目录")]
@@ -103,6 +116,22 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }) => mcp::serve(enable_debug, content)?,
         Some(Commands::Ui { command }) => ui::run(command)?,
         Some(Commands::ScriptsAudit(args)) => scripts_audit::run(args)?,
+        Some(Commands::Observe {
+            game_dir,
+            content,
+            days,
+            countries,
+            opening,
+        }) => {
+            let (game, _) = OpeningWorld::load_requested_with_scripts(
+                &content.build_stack(&game_dir)?,
+                opening.start_date.as_deref(),
+                opening.bookmark.as_deref(),
+                None,
+                !opening.no_scripts,
+            )?;
+            debug::observe_campaign(game, days, &countries)?;
+        }
         Some(Commands::HeadlessSim {
             game_dir,
             content,

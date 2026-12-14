@@ -240,6 +240,16 @@ impl World {
                 *power.entry(owner).or_default() += units(local) * 2;
             }
         }
+        for (&fleet_id, f) in self.fleets() {
+            if let Some(crate::FleetMission::ProtectTrade { node_id }) = &f.mission
+                && node_id == id
+                && !f.retreating
+                && !self.fleet_engaged(fleet_id)
+                && self.trade_seas(id).contains(&f.province)
+            {
+                *power.entry(&f.country).or_default() += units(self.protection_power(f)) * 2;
+            }
+        }
         for (tag, n) in &mut power {
             *n = *n * i128::from(self.country_factor(tag, ModifierKey::GlobalTradePower)) / 1000;
         }
@@ -270,6 +280,11 @@ impl World {
             let mut transfer = 0;
             let mut steering = BTreeMap::<&str, i128>::new();
             for (&tag, &power) in &input.power {
+                if income_for.is_none() {
+                    // The allocator doubles all weights to preserve half-power collection.
+                    flow.powers
+                        .insert(tag.to_owned(), money(power) / Money::TWO);
+                }
                 if self.main_trade_node(tag) == Some(id.as_str()) {
                     collectors.insert(tag, power);
                     continue;
@@ -370,4 +385,45 @@ fn split<K: Ord>(amount: i128, weights: BTreeMap<K, i128>) -> Vec<(K, i128)> {
         *value += 1;
     }
     shares
+}
+
+impl World {
+    pub(super) fn best_protection(&self, id: u32) -> Option<String> {
+        let f = &self.fleets()[&id];
+        let tag = f.country.as_str();
+        let mut nodes: std::collections::BTreeSet<_> = self
+            .owned_land_provinces(tag)
+            .filter_map(|p| self.trade_graph.province_node(p))
+            .collect();
+        nodes.extend(self.countries[tag].merchants.keys().map(String::as_str));
+        let mut options = nodes
+            .into_iter()
+            .filter(|n| self.protection_route(f, n).is_ok())
+            .peekable();
+        let first = options.next()?;
+        if options.peek().is_none() {
+            return Some(first.into());
+        }
+        let mut inputs = self.trade_inputs();
+        let extra = units(self.protection_power(f))
+            * 2
+            * i128::from(self.country_factor(tag, ModifierKey::GlobalTradePower))
+            / 1000;
+        let mut best = None;
+        for node in std::iter::once(first).chain(options) {
+            let i = self.trade_graph.order.iter().position(|n| n == node)?;
+            let old = inputs[i].power.get(tag).copied();
+            inputs[i].power.insert(tag, old.unwrap_or_default() + extra);
+            let income = self.project_trade_income(tag, &inputs, None);
+            if let Some(value) = old {
+                inputs[i].power.insert(tag, value);
+            } else {
+                inputs[i].power.remove(tag);
+            }
+            if best.is_none_or(|(v, _)| income > v) {
+                best = Some((income, node))
+            }
+        }
+        best.map(|(_, n)| n.into())
+    }
 }

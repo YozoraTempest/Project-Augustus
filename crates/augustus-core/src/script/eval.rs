@@ -547,13 +547,11 @@ impl<'a> Evaluator<'a> {
                     )
                 })
             }
-            _ => self
-                .predicate(c, e, depth)
-                .map_or(TriBool::Unknown, Into::into),
+            _ => self.predicate(c, e).map_or(TriBool::Unknown, Into::into),
         }
     }
 
-    fn predicate(&self, c: &ScopeContext, e: &TriggerExpr, depth: u8) -> Option<bool> {
+    fn predicate(&self, c: &ScopeContext, e: &TriggerExpr) -> Option<bool> {
         use TriggerExpr::*;
         let w = self.world;
         let s = &w.script_state;
@@ -660,7 +658,7 @@ impl<'a> Evaluator<'a> {
             EstateInfluence {
                 estate,
                 value_milli,
-            } => self.estate_influence(c, estate, depth)? >= *value_milli,
+            } => i64::from(w.estate_influence_in_scope(estate, self, c)?) >= *value_milli,
             NumFreeBuildingSlots(n) => {
                 w.province_building_slot_capacity(id?)?
                     .saturating_sub(province()?.buildings.len())
@@ -696,7 +694,7 @@ impl<'a> Evaluator<'a> {
                 c.event_targets.contains_key(name) || s.global_event_targets.contains_key(name)
             }
             HasSavedGlobalEventTarget(name) => s.global_event_targets.contains_key(name),
-            Compare(m, op, b) => op.matches(self.metric(c, m, depth)?, *b),
+            Compare(m, op, b) => op.matches(self.metric(c, m)?, *b),
             CheckVariable(name, op, rhs) => {
                 op.matches(s.variable(&c.current, name), s.operand(&c.current, rhs))
             }
@@ -922,51 +920,7 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    fn estate_influence(&self, c: &ScopeContext, id: &str, depth: u8) -> Option<i64> {
-        let w = self.world;
-        let tag = c.current.country()?;
-        let rules = w.estate_rules();
-        let def = rules.definitions.iter().find(|d| d.id == id)?;
-        let state = w.estates.countries.get(tag)?;
-        let slot = state.slots.get(id)?;
-        let land = i64::from(slot.land_share_milli) * i64::from(rules.influence_per_dev_permille)
-            / 1000
-            * i64::from(def.influence_from_dev_permille)
-            / 1000;
-        let mut value = i64::from(def.base_influence_milli)
-            + land.min(rules.max_influence_from_dev_milli.into())
-            + 100 * w.country_rate(tag, crate::ModifierKey::AllEstateInfluenceModifier);
-        for m in &def.influence_modifiers {
-            if self.evaluate(c, &m.trigger, depth + 1) == TriBool::True {
-                value += i64::from(m.value_milli);
-            }
-        }
-        for m in &slot.influence_modifiers {
-            if m.expires_on > self.date {
-                value += i64::from(m.value_milli);
-            }
-        }
-        for (owner, other) in &state.slots {
-            for p in &other.privileges {
-                if let Some(d) = rules.privileges.get(&p.id) {
-                    if owner == id {
-                        value += i64::from(d.influence_milli);
-                    }
-                    for bundle in [&d.benefits, &d.penalties] {
-                        value += i64::from(
-                            bundle
-                                .estate_influence_milli
-                                .get(id)
-                                .copied()
-                                .unwrap_or_default(),
-                        );
-                    }
-                }
-            }
-        }
-        Some(value.clamp(0, 100_000))
-    }
-    fn metric(&self, c: &ScopeContext, m: &Metric, depth: u8) -> Option<i64> {
+    fn metric(&self, c: &ScopeContext, m: &Metric) -> Option<i64> {
         use Metric::*;
         let w = self.world;
         let t = c.current.country();
@@ -999,7 +953,7 @@ impl<'a> Evaluator<'a> {
                 .get(x)?
                 .land_share_milli
                 .into(),
-            EstateInfluenceMetric(x) => self.estate_influence(c, x, depth)?,
+            EstateInfluenceMetric(x) => i64::from(w.estate_influence_in_scope(x, self, c)?),
             Absolutism => a()?.absolutism_milli.into(),
             MaxAbsolutism => w.max_absolutism(t?).into(),
             Splendor => w
@@ -1074,7 +1028,7 @@ impl<'a> Evaluator<'a> {
                 } else {
                     (NavySize, w.country_naval_force_limit(t?)?)
                 };
-                (self.metric(c, &size, depth)? * 1000).checked_div(i64::try_from(limit).ok()?)?
+                (self.metric(c, &size)? * 1000).checked_div(i64::try_from(limit).ok()?)?
             }
             ArmySize if t.is_none() => return None,
             NavySize if t.is_none() => return None,

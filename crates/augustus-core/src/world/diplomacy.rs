@@ -888,6 +888,25 @@ impl World {
                 .trunc(),
         )
         .unwrap_or_default();
-        Some((ratio - opinion / 4_000 - reduction).clamp(0, 100) as u8)
+        let dev: i128 = self
+            .owned_land_provinces(subject)
+            .map(|id| i128::from(self.provinces[&id].development.total().unwrap_or_default()))
+            .sum();
+        let kind = self.diplomacy.subject(subject)?.kind;
+        let per_dev = self
+            .economy_rules
+            .liberty_desire_per_development
+            .get(&kind)
+            .copied()
+            .unwrap_or_default();
+        let factor = self.country_factor(
+            overlord,
+            crate::ModifierKey::LibertyDesireFromSubjectDevelopment,
+        );
+        let dev_desire = i128::try_from(
+            (crate::Money::from(dev) * per_dev * crate::Money::new(factor, 3)).trunc(),
+        )
+        .unwrap_or_default();
+        Some((ratio + dev_desire - opinion / 4_000 - reduction).clamp(0, 100) as u8)
     }
 }

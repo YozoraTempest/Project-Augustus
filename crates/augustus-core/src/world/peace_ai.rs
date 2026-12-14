@@ -375,18 +375,23 @@ impl World {
         } else {
             BTreeMap::new()
         };
-        let uprisings = self.rebel_threats();
         let mut decisions = Vec::new();
         for (tag, mut budget) in budgets {
             if humans.contains(&tag.as_str()) || !self.is_playable_country(&tag) {
                 continue;
             }
-            let at_war = self.wars_of(&tag).next().is_some() || uprisings.contains(&tag);
+            if date.day() == 1 {
+                self.manage_estates(&tag, date, humans, sink.as_deref_mut());
+            }
+            let at_war = self.wars_of(&tag).next().is_some() || self.rebel_threats().contains(&tag);
             let limit = limits[&tag];
             let target = limit.saturating_mul(3).div_ceil(5);
             let count = regiments.get(&tag).copied().unwrap_or(0);
             let mut decision = PeaceAiDecision::new(tag.clone(), date);
             if date.day() == 1 {
+                if !at_war {
+                    self.manage_cultures_and_trade(&tag, date, humans, sink.as_deref_mut());
+                }
                 let threatened = self.disasters.active.contains_key(&tag)
                     || self
                         .disasters
@@ -1314,4 +1319,215 @@ fn expenses(budget: &MonthlyBudget) -> Money {
         + budget.fort_maintenance
         + budget.loan_interest
         + budget.colony_maintenance
+}
+
+impl World {
+    fn manage_estates(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        humans: &[&str],
+        mut sink: Option<&mut EventSink>,
+    ) {
+        use crate::script::{Evaluator, ScopeContext};
+        let Some(s) = self.estates.countries.get(tag) else {
+            return;
+        };
+        if s.slots.is_empty() {
+            return;
+        }
+        let ids: Vec<_> = s.slots.keys().cloned().collect();
+        let rules = self.estate_rules.clone();
+        let interaction = |id: &str| Command::TriggerCrownLandInteraction {
+            country: tag.into(),
+            interaction_id: id.into(),
+        };
+        if s.crown_land_milli < 80_000
+            && (s.crown_land_milli < 30_000
+                || s.slots.values().all(|slot| {
+                    slot.exempt(&rules)
+                        || slot.loyalty_milli >= rules.angry_threshold_milli + 20_000
+                }))
+        {
+            let _ = self.execute_with_seats(
+                interaction("seize_land"),
+                date,
+                sink.as_deref_mut(),
+                Some(humans),
+            );
+        }
+        let scope = ScopeContext::country(tag);
+        for id in &ids {
+            let state = &self.estates.countries[tag];
+            let slot = &state.slots[id];
+            if self.is_absolutism_active() {
+                if self.max_absolutism(tag) >= 85 {
+                    break;
+                }
+                let mut choices: Vec<_> = slot
+                    .privileges
+                    .iter()
+                    .filter_map(|p| rules.privileges.get(&p.id))
+                    .filter(|p| p.max_absolutism < 0)
+                    .collect();
+                choices.sort_by_key(|p| (p.max_absolutism, &p.id));
+                for p in choices {
+                    if self
+                        .execute_with_seats(
+                            Command::RevokeEstatePrivilege {
+                                country: tag.into(),
+                                estate_id: id.clone(),
+                                privilege_id: p.id.clone(),
+                            },
+                            date,
+                            sink.as_deref_mut(),
+                            Some(humans),
+                        )
+                        .is_ok()
+                    {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if state.crown_land_milli < 20_000
+                || slot.privileges.len() >= rules.max_concurrent_privileges
+            {
+                continue;
+            }
+            let Some(def) = rules.definitions.iter().find(|d| d.id == *id) else {
+                continue;
+            };
+            let influence = self
+                .estate_influence_milli(tag, id, date)
+                .unwrap_or_default();
+            let eval = Evaluator::new(self, date, Some(humans));
+            let mut candidates: Vec<_> = def
+                .privileges
+                .iter()
+                .filter_map(|p| rules.privileges.get(p))
+                .filter(|p| {
+                    p.estate_id == *id
+                        && !slot.privileges.iter().any(|h| h.id == p.id)
+                        && state.crown_land_milli as i64 - i64::from(p.land_share_milli) >= 15_000
+                        && influence.saturating_add_signed(p.influence_milli) < 90_000
+                        && eval.eval_bool(&scope, &p.is_valid)
+                        && eval.eval_bool(&scope, &p.can_select)
+                })
+                .filter_map(|p| {
+                    let score = eval.eval_weight_milli(&scope, &p.ai_will_do);
+                    (score >= 10_000).then_some((std::cmp::Reverse(score), &p.id))
+                })
+                .collect();
+            candidates.sort_unstable();
+            for (_, p) in candidates {
+                // Land, conditional benefits and on-grant effects can change the final influence.
+                let mut proposed = self.clone();
+                let mut events = EventSink::for_commit();
+                if proposed
+                    .execute_with_seats(
+                        Command::GrantEstatePrivilege {
+                            country: tag.into(),
+                            estate_id: id.clone(),
+                            privilege_id: p.clone(),
+                        },
+                        date,
+                        Some(&mut events),
+                        Some(humans),
+                    )
+                    .is_ok()
+                    && proposed.estates.countries[tag].crown_land_milli >= 15_000
+                    && proposed
+                        .estate_influence_milli(tag, id, date)
+                        .is_some_and(|n| n < 90_000)
+                {
+                    *self = proposed;
+                    if let Some(out) = sink.as_deref_mut() {
+                        for event in events.drain() {
+                            out.push(event.date, event.kind);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        let state = &self.estates.countries[tag];
+        if state.active_agenda.is_none()
+            && state.pending_diet_offers.is_empty()
+            && !state.interaction_cooldowns.contains_key("summon_the_diet")
+            && ids.iter().all(|id| {
+                self.estate_influence_milli(tag, id, date)
+                    .is_some_and(|n| n < 80_000)
+            })
+        {
+            let _ =
+                self.execute_with_seats(interaction("summon_the_diet"), date, sink, Some(humans));
+        }
+    }
+
+    fn manage_cultures_and_trade(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        humans: &[&str],
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let c = &self.countries[tag];
+        if c.accepted_cultures.len() < self.max_accepted_cultures(tag)
+            && c.monarch_power.dip
+                >= self.country_points(
+                    tag,
+                    crate::ModifierKey::AllPowerCost,
+                    self.culture_rules.promote_cost_dip,
+                ) + 100
+            && let Some((culture, _)) = self
+                .cultural_development(tag)
+                .into_iter()
+                .rev()
+                .filter(|(id, dev)| {
+                    Some(*id) != c.primary_culture.as_deref()
+                        && !c.accepted_cultures.contains(*id)
+                        && *dev >= self.culture_rules.min_dev_to_promote.into()
+                })
+                .max_by_key(|(_, dev)| *dev)
+        {
+            let _ = self.execute_with_seats(
+                Command::PromoteCulture {
+                    country: tag.into(),
+                    culture: culture.into(),
+                },
+                date,
+                sink.as_deref_mut(),
+                Some(humans),
+            );
+        }
+        let idle: Vec<_> = self
+            .fleets()
+            .iter()
+            .filter_map(|(&id, f)| {
+                (f.country == tag
+                    && f.mission.is_none()
+                    && f.movement.is_none()
+                    && !f.retreating
+                    && !self.fleet_engaged(id)
+                    && self.embarked_armies(id).next().is_none()
+                    && self.has_light(id))
+                .then_some(id)
+            })
+            .collect();
+        for fleet_id in idle {
+            if let Some(node_id) = self.best_protection(fleet_id) {
+                let _ = self.execute_with_seats(
+                    Command::AssignFleetProtectTrade {
+                        country: tag.into(),
+                        fleet_id,
+                        node_id,
+                    },
+                    date,
+                    sink.as_deref_mut(),
+                    Some(humans),
+                );
+            }
+        }
+    }
 }

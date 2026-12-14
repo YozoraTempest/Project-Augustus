@@ -839,14 +839,51 @@ impl World {
                 self.start_ship(&country, province, kind, date)?;
                 Ok(CommandOutcome::Applied)
             }
-            Command::DemoteCulture { .. }
-            | Command::PromoteCulture { .. }
-            | Command::CancelFleetMission { .. }
-            | Command::AssignFleetProtectTrade { .. }
-            | Command::SelectEstateAgenda { .. }
+            Command::DemoteCulture { country, culture } => {
+                self.change_culture_rank(&country, &culture, false, date)?;
+                emit(sink, date, || EventKind::CultureDemoted {
+                    country,
+                    culture,
+                });
+                Ok(CommandOutcome::Applied)
+            }
+            Command::PromoteCulture { country, culture } => {
+                self.change_culture_rank(&country, &culture, true, date)?;
+                emit(sink, date, || EventKind::CulturePromoted {
+                    country,
+                    culture,
+                });
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelFleetMission { country, fleet_id } => {
+                self.set_protection(&country, fleet_id, None, date)?;
+                emit(sink, date, || EventKind::FleetMissionChanged {
+                    country,
+                    fleet_id,
+                    node_id: None,
+                });
+                Ok(CommandOutcome::Applied)
+            }
+            Command::AssignFleetProtectTrade {
+                country,
+                fleet_id,
+                node_id,
+            } => {
+                self.set_protection(&country, fleet_id, Some(&node_id), date)?;
+                emit(sink, date, || EventKind::FleetMissionChanged {
+                    country,
+                    fleet_id,
+                    node_id: Some(node_id),
+                });
+                Ok(CommandOutcome::Applied)
+            }
+            cmd @ (Command::SelectEstateAgenda { .. }
             | Command::TriggerCrownLandInteraction { .. }
             | Command::RevokeEstatePrivilege { .. }
-            | Command::GrantEstatePrivilege { .. } => Err(CommandError::Unavailable),
+            | Command::GrantEstatePrivilege { .. }) => {
+                self.estate_command(cmd, date, humans, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::MoveFleet {
                 country,
                 fleet,

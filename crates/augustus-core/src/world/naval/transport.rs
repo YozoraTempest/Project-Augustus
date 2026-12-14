@@ -110,6 +110,7 @@ impl World {
 
     pub(crate) fn embark_army(&mut self, tag: &str, fleet: u32, army: u32) -> Result<(), E> {
         self.quote_embark(tag, fleet, army)?;
+        self.clear_protection(fleet);
         let mut unit = self.military.armies.remove(&army).unwrap();
         // An embarked Army has no land province. Its sole location is the carrier.
         unit.province = 0;

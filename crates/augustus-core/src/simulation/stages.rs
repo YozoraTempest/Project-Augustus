@@ -34,6 +34,7 @@ enum System {
     BudgetForecast = 206,
     TributeTerms = 207,
     Sailors = 208,
+    Estates = 212,
     Construction = 301,
     Movement = 302,
     Attrition = 303,
@@ -129,7 +130,8 @@ const SYSTEMS: &[Node] = {
         (MonthlyFinances, &[BudgetForecast, TributeTerms], Monthly),
         (Manpower, &[MonthlyFinances], Monthly),
         (Sailors, &[Manpower], Monthly),
-        (Politics, &[Sailors], Monthly),
+        (Estates, &[Sailors], Monthly),
+        (Politics, &[Estates], Monthly),
         (Institutions, &[Politics], Monthly),
         (Ages, &[Institutions], Monthly),
         (Colonies, &[Ages], Monthly),
@@ -292,6 +294,7 @@ pub(super) fn run_day(
         AiControl::Disabled => None,
         AiControl::Enabled(humans) => Some(humans),
     };
+    world.modifier_date = Some(date);
     let monthly = date.day() == 1;
     let plan = &day_plans()[plan_index(monthly, humans.is_some())];
     let mut war = Vec::new();
@@ -348,6 +351,7 @@ pub(super) fn run_day(
             ),
             Manpower => world.recover_monthly_manpower(),
             Sailors => world.recover_sailors(),
+            Estates => world.settle_estates(date, humans, sink.as_deref_mut()),
             Politics => world.settle_monthly_politics(),
             Institutions => world.settle_institutions(date),
             Debt => {

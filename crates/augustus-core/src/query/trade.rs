@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{LedgerFlags, View, ledger::factor};
-use crate::{MerchantAssignment, ModifierKey, Money, TradeFlow, TradeNode};
+use super::{LedgerFlags, View};
+use crate::{MerchantAssignment, Money, TradeFlow, TradeNode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -101,26 +101,11 @@ impl View<'_> {
                 continue;
             }
             let flow = &projection.nodes[id];
-            // Keep ledger power in full decimal units. The flow simulation
-            // internally scales and rounds power for its allocation algorithm.
-            let mut powers = BTreeMap::<&str, Money>::new();
-            for &province in &node.members {
-                let Some(tag) = s.province(province).and_then(|p| p.owner.as_deref()) else {
-                    continue;
-                };
-                let flat = s
-                    .province_modifier_breakdown(province, ModifierKey::ProvinceTradePowerValue)
-                    .unwrap()
-                    .flat_total;
-                let power = s
-                    .province_modifier_breakdown(province, ModifierKey::ProvinceTradePowerModifier)
-                    .unwrap()
-                    .apply((Money::ONE + flat).max(Money::ZERO), Money::ZERO);
-                *powers.entry(tag).or_default() += power;
-            }
-            for (tag, power) in &mut powers {
-                *power *= factor(s, tag, ModifierKey::GlobalTradePower);
-            }
+            let powers: BTreeMap<_, _> = flow
+                .powers
+                .iter()
+                .map(|(tag, &power)| (tag.as_str(), power))
+                .collect();
             let power: Money = powers.values().copied().sum();
             let leader = powers.iter().max_by_key(|(_, p)| *p).map(|(&tag, _)| tag);
 

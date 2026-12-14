@@ -130,7 +130,7 @@ pub enum Metric {
     Unrest,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerExpr {
     HasEstate(String),
@@ -172,6 +172,7 @@ pub enum TriggerExpr {
         value: usize,
         body: Box<Self>,
     },
+    #[default]
     Unsupported,
     Always(bool),
     And(Vec<Self>),

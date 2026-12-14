@@ -461,3 +461,58 @@ impl World {
         }
     }
 }
+
+impl World {
+    pub(super) fn estate_revolt(&mut self, tag: &str, estate: &str, share: u32, date: GameDate) {
+        let Some(capital) = self.countries[tag]
+            .capital
+            .or_else(|| self.owned_land_provinces(tag).next())
+        else {
+            return;
+        };
+        let cores: Vec<_> = self
+            .owned_land_provinces(tag)
+            .filter(|&p| p != capital && self.provinces[&p].cores.contains(tag))
+            .collect();
+        let p = if cores.is_empty() {
+            capital
+        } else {
+            cores[self.estates.rng.next_bounded(cores.len() as u64) as usize]
+        };
+        let behavior = match estate {
+            "estate_burghers" => RebelBehavior::Particularist,
+            "estate_church" => RebelBehavior::Religious,
+            _ => RebelBehavior::Noble,
+        };
+        let kinds = self.rebel_rules.types.values();
+        let Some(def) = kinds
+            .clone()
+            .find(|d| {
+                d.behavior == behavior
+                    && (d.religion.is_none() || d.religion == self.countries[tag].religion)
+            })
+            .or_else(|| {
+                kinds
+                    .into_iter()
+                    .find(|d| d.behavior == RebelBehavior::Noble)
+            })
+        else {
+            return;
+        };
+        self.spawn_script_rebels(
+            p,
+            RebelFaction {
+                kind: def.id.clone(),
+                ..Default::default()
+            },
+            Money::ONE + Money::new(share.into(), 4),
+            false,
+            date,
+        );
+        self.change_log.province(
+            crate::DirtyDomains::REBELS | crate::DirtyDomains::MILITARY,
+            p,
+            Some(tag),
+        );
+    }
+}

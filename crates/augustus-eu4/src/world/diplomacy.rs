@@ -62,11 +62,13 @@ pub(super) fn peace_cost_cap(defines: &crate::Defines) -> Result<Option<i64>, Er
         .transpose()
 }
 
-/// 读取属国定义中的图标名；没有定义文件的测试内容包保留空表。
-pub(super) fn subject_type_sprites(
+/// Read subject-type declarations in order, including inherited development ratios.
+pub(super) fn load_subject_types(
     content: &ContentRoot,
+    economy: &mut augustus_core::EconomyRules,
 ) -> Result<BTreeMap<String, String>, Error> {
     let mut sprites = BTreeMap::new();
+    let mut ratios = BTreeMap::<String, Money>::new();
     let files = match content.text_files("common/subject_types") {
         Ok(files) => files,
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
@@ -82,10 +84,38 @@ pub(super) fn subject_type_sprites(
                 continue;
             };
             for (key, _, value) in definition.fields() {
-                if key.read_str() == "sprite" {
-                    sprites.insert(kind.read_str().into_owned(), text(&file, &value)?);
+                let name = kind.read_str();
+                match key.read_str().as_ref() {
+                    "sprite" => {
+                        sprites.insert(name.into_owned(), text(&file, &value)?);
+                    }
+                    "copy_from" => {
+                        let ratio = ratios
+                            .get(&text(&file, &value)?)
+                            .copied()
+                            .unwrap_or_default();
+                        ratios.insert(name.into_owned(), ratio);
+                    }
+                    "liberty_desire_development_ratio" => {
+                        let ratio = super::economy::parse_money(
+                            &text(&file, &value)?,
+                            &file.path,
+                            "liberty_desire_development_ratio",
+                        )?;
+                        ratios.insert(name.into_owned(), ratio);
+                    }
+                    _ => {}
                 }
             }
+        }
+    }
+    for (key, kind) in [
+        ("vassal", SubjectKind::Vassal),
+        ("march", SubjectKind::March),
+        ("personal_union", SubjectKind::PersonalUnion),
+    ] {
+        if let Some(&ratio) = ratios.get(key).or_else(|| ratios.get("default")) {
+            economy.liberty_desire_per_development.insert(kind, ratio);
         }
     }
     Ok(sprites)

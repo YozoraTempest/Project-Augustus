@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+use crate::Money;
 use crate::{DirtyDomains as D, GameDate, MonarchPowerKind, TimedTask};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -273,5 +274,125 @@ impl super::World {
             })
             .min()
             .map(|(_, _, id)| id)
+    }
+}
+
+impl super::World {
+    pub(super) fn collect_culture_modifier(
+        &self,
+        id: u32,
+        key: crate::ModifierKey,
+        out: &mut crate::ModifierAccumulator,
+    ) {
+        let name = match self.culture_status(id) {
+            Some(CultureStatus::OtherGroup) => "non_accepted_culture",
+            Some(CultureStatus::SameGroup) => "same_culture_group",
+            _ => return,
+        };
+        if let Some(&value) = self
+            .script_catalog
+            .modifiers
+            .get(name)
+            .and_then(|m| m.values.get(&key))
+        {
+            out.push(crate::ModifierEntry {
+                scope: crate::ModifierScope::Province,
+                source: crate::ModifierSource::CulturalDifference,
+                value,
+            });
+        }
+    }
+    pub fn max_accepted_cultures(&self, tag: &str) -> usize {
+        (Money::from(self.culture_rules.base_max_accepted_cultures)
+            + self
+                .country_flat(tag, crate::ModifierKey::NumAcceptedCultures)
+                .floor())
+        .max(Money::ZERO)
+        .try_into()
+        .unwrap_or_default()
+    }
+    pub(super) fn cultural_development(&self, tag: &str) -> BTreeMap<&str, u64> {
+        let mut totals = BTreeMap::new();
+        for id in self.owned_land_provinces(tag) {
+            let p = &self.provinces[&id];
+            if let Some(c) = p.culture.as_deref()
+                && p.cores.contains(tag)
+            {
+                *totals.entry(c).or_default() += p.development.total().unwrap_or_default();
+            }
+        }
+        totals
+    }
+    pub(crate) fn change_culture_rank(
+        &mut self,
+        tag: &str,
+        culture: &str,
+        promote: bool,
+        date: GameDate,
+    ) -> Result<(), CultureError> {
+        use CultureError as E;
+        let c = self.country(tag).ok_or(E::NotOwned)?;
+        let rules = &self.culture_rules;
+        let (base, expiry) = if promote {
+            if c.primary_culture.as_deref() == Some(culture) {
+                return Err(E::IsPrimary);
+            }
+            if c.accepted_cultures.contains(culture) {
+                return Err(E::AlreadyAccepted);
+            }
+            if c.accepted_cultures.len() >= self.max_accepted_cultures(tag) {
+                return Err(E::SlotsFull);
+            }
+            let dev = self
+                .cultural_development(tag)
+                .get(culture)
+                .copied()
+                .ok_or(E::NotOwned)?;
+            if dev < u64::from(rules.min_dev_to_promote) {
+                return Err(E::InsufficientDev);
+            }
+            (rules.promote_cost_dip, None)
+        } else {
+            if !c.accepted_cultures.contains(culture) {
+                return Err(E::NotAccepted);
+            }
+            (
+                rules.demote_cost_dip,
+                Some(
+                    date.checked_add_months(u32::from(rules.demote_unrest_years) * 12)
+                        .ok_or(E::Date)?,
+                ),
+            )
+        };
+        let cost = self.country_points(tag, crate::ModifierKey::AllPowerCost, base);
+        let c = self.countries.get_mut(tag).unwrap();
+        c.monarch_power
+            .spend(MonarchPowerKind::Dip, cost)
+            .map_err(|_| E::Funds)?;
+        if promote {
+            c.accepted_cultures.insert(culture.into());
+        } else {
+            c.accepted_cultures.remove(culture);
+        }
+        let dirty =
+            D::MONARCH_PWR | D::MODIFIERS | D::PROVINCE_ECO | D::SCRIPT | D::REBELS | D::MANPOWER;
+        self.change_log.country(dirty, tag);
+        for id in self
+            .owned_land_provinces(tag)
+            .filter(|id| self.provinces[id].culture.as_deref() == Some(culture))
+            .collect::<Vec<_>>()
+        {
+            if let Some(end) = expiry {
+                let list = self.script_state.province_modifiers.entry(id).or_default();
+                list.retain(|m| m.id != "accepted_culture_demoted");
+                list.push(crate::script::TimedModifier {
+                    id: "accepted_culture_demoted".into(),
+                    expires_on: Some(end),
+                    hidden: false,
+                });
+            }
+            self.change_log.province(dirty, id, Some(tag));
+        }
+        Ok(())
     }
 }

@@ -37,7 +37,7 @@ pub struct EstateStaticModifierRule {
     pub value_milli: i32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct EstateDef {
     pub id: String,
     pub icon_index: u8,
@@ -55,7 +55,7 @@ pub struct EstateDef {
     pub agendas: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct EstatePrivilegeDef {
     pub id: String,
     pub estate_id: String,
@@ -274,6 +274,16 @@ impl EstateError {
     }
 }
 
+impl CountryEstateSlot {
+    pub(crate) fn exempt(&self, rules: &EstateRules) -> bool {
+        self.privileges.iter().any(|p| {
+            rules
+                .privileges
+                .get(&p.id)
+                .is_some_and(|d| d.mechanics.contains("exempt_from_seize_land"))
+        })
+    }
+}
 impl CountryEstateState {
     /// Keep the crown and estate shares conserved, even when the transfer
     /// cannot be divided evenly. BTreeMap order resolves rounding ties.
@@ -285,13 +295,7 @@ impl CountryEstateState {
                 if estate != "all" {
                     return id.as_str() == estate;
                 }
-                delta >= 0
-                    || !slot.privileges.iter().any(|p| {
-                        rules
-                            .privileges
-                            .get(&p.id)
-                            .is_some_and(|d| d.mechanics.contains("exempt_from_seize_land"))
-                    })
+                delta >= 0 || !slot.exempt(rules)
             })
             .map(|(_, slot)| slot)
             .collect::<Vec<_>>();
@@ -331,5 +335,9 @@ impl CountryEstateState {
                 slot.land_share_milli -= 1;
             }
         }
+        debug_assert_eq!(
+            self.crown_land_milli + self.slots.values().map(|s| s.land_share_milli).sum::<u32>(),
+            100_000
+        );
     }
 }
