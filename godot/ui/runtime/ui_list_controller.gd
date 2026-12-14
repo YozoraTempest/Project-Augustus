@@ -85,6 +85,50 @@ func _init(host: Container, list_mode: Mode = Mode.POOLED, row_template: Control
 		_bottom = _spacer("BottomSpacer")
 		_scroll.get_v_scroll_bar().value_changed.connect(_on_scroll)
 		_scroll.resized.connect(_update_window)
+	if _host.get_parent() is ScrollContainer:
+		_apply_scroll_cross_overhang()
+
+func _apply_scroll_cross_overhang() -> void:
+	var scroll := _host.get_parent() as ScrollContainer
+	if scroll == null:
+		return
+	var horizontal := _host is HBoxContainer
+	var vertical := _host is VBoxContainer
+	var next := Vector2.ZERO
+	if template != null and (horizontal or vertical):
+		var minimum := _min_cross_offset(template, Vector2.ZERO, horizontal)
+		if horizontal:
+			next.y = minf(0.0, minimum)
+		elif vertical:
+			next.x = minf(0.0, minimum)
+	var prev: Vector2 = scroll.get_meta("ui_scroll_cross_overhang", Vector2.ZERO)
+	var delta := next - prev
+	if delta.is_zero_approx():
+		return
+	if not scroll.has_meta("ui_scroll_cross_overhang"):
+		var source := scroll.get_theme_stylebox("panel")
+		var override_panel: StyleBox = source.duplicate() if source != null else StyleBoxEmpty.new()
+		scroll.add_theme_stylebox_override("panel", override_panel)
+	var panel := scroll.get_theme_stylebox("panel")
+	if panel == null:
+		panel = StyleBoxEmpty.new()
+		scroll.add_theme_stylebox_override("panel", panel)
+	if not is_zero_approx(delta.y):
+		panel.set_content_margin(SIDE_TOP, maxf(0.0, panel.get_content_margin(SIDE_TOP) - delta.y))
+	if not is_zero_approx(delta.x):
+		panel.set_content_margin(SIDE_LEFT, maxf(0.0, panel.get_content_margin(SIDE_LEFT) - delta.x))
+	scroll.position += delta
+	scroll.size -= delta
+	scroll.set_meta("ui_scroll_cross_overhang", next)
+
+func _min_cross_offset(node: Control, offset: Vector2, horizontal: bool) -> float:
+	var minimum := offset.y if horizontal else offset.x
+	for child in node.get_children():
+		if child is Control and not child.top_level:
+			var child_control := child as Control
+			minimum = minf(minimum,
+				_min_cross_offset(child_control, offset + child_control.position, horizontal))
+	return minimum
 
 func bind_items(items: Array, key_field: String = "id", row_binder: Callable = Callable()) -> void:
 	var entries := {}

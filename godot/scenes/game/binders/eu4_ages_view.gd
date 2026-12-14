@@ -69,6 +69,10 @@ func _mount_original(source: Dictionary) -> bool:
 		return false
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
 	_runtime.focus.mouse_filter = Control.MOUSE_FILTER_STOP
+	var objectives_list := view.get_control(OBJECTIVES) as ScrollContainer
+	var close_button := view.get_control("close_button") as Control
+	if objectives_list is UiBuilder.STOCK_LIST and close_button != null:
+		objectives_list.clip_above(close_button)
 	for age: String in AGE_WINDOWS:
 		if view.has_control(age):
 			view.set_visible(age, false)
