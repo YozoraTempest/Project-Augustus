@@ -1,0 +1,3 @@
+categories = { meadow = { color = { 80 170 90 } } }
+terrain = { grass = { type = meadow color = { 1 } } }
+tree = { }

@@ -1,0 +1,9 @@
+width = 96
+height = 48
+max_provinces = 7
+definitions = "definition.csv"
+provinces = "provinces.bmp"
+terrain = "terrain.bmp"
+rivers = "rivers.bmp"
+terrain_definition = "terrain.txt"
+tree_definition = "trees.bmp"

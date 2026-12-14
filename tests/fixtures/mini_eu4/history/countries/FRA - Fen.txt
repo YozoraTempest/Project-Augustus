@@ -1,0 +1,2 @@
+capital = 2
+technology_group = belt

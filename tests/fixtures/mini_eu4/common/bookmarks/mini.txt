@@ -1,0 +1,15 @@
+bookmark = {
+    name = MINI_OPENING
+    desc = MINI_OPENING_DESC
+    date = 1444.11.11
+    default = yes
+    country = ENG
+    easy_country = FRA
+}
+bookmark = {
+    name = MINI_SECOND
+    desc = MINI_SECOND_DESC
+    date = 1453.5.29
+    country = FRA
+    easy_country = ENG
+}

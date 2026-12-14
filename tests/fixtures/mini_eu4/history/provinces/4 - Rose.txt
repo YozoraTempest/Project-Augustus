@@ -1,0 +1,7 @@
+owner = ENG
+controller = ENG
+add_core = ENG
+base_tax = 8
+base_production = 6
+base_manpower = 5
+trade_goods = reed

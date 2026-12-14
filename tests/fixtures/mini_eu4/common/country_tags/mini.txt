@@ -1,0 +1,2 @@
+FRA = "countries/Fen.txt"
+ENG = "countries/Ember.txt"
