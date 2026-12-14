@@ -6,22 +6,22 @@
 
 | 目录 | 职责边界 |
 | --- | --- |
-| `crates/augustus-engine` | 零 EU4/Godot 依赖的通用引擎原语：纯 Rust 线程安全 ZIP VFS（`ContentStack` / `ContentLayer` / `ZipLayer`）、引擎无关 UI IR（`UiDocument` / `UiNode` / `UiOverlayPatch`）、基础时钟与历法、通用 `DirtyBits`、`SaveCodecError` 与 `ModuleDescriptor`。 |
-| `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、36 节点日结计划、16 位域 `DirtyDomains`、统一 `Command`（71 变体）/ `CommandError`、脚本核（`TriBool` / `EffectStmt` / 独立 `RandomStream`）、`SaveCodec` v7、`MultiSeatFog`、离线确定性校验（`PROTOCOL_VERSION=7` / `RULES_VERSION=6`）与 `debug::protocol`。 |
-| `crates/augustus-net` | 纯 `std::net`（零 `tokio`）服务端权威 TCP v4 传输层（`v4/`、`lobby`、`identity`）：二进制增量编码、慢客 `DeltaCoalescer` 合批、32 字节令牌 Hot Resync 与 Query RPC。 |
-| `crates/augustus-eu4` | EU4 游戏内容与适配层：适配 `augustus-engine::vfs`、`.mod` 依赖解析与只读 `launcher-v2.sqlite` Playset、地图/历史/战争/规则/书签/DLC 加载、声明式 `defines.lua` 求值器与 Clausewitz 脚本编译器、`LocalisationCatalog`、DDS/FNT 解码、`.gui`/`.gfx`/FX 源解析与 `augustus/ui_overlays/*.json` 补丁加载（0 行 `.gdshader`）。 |
-| `crates/augustus-godot` | 薄 GDExtension 桥接层：暴露 `AugustusSession`、`AugustusMapRenderer`、`AugustusAssetBridge`，负责有界读模型投影（含 `session/script_views.rs`）、Mod 栈与 DLC 兵模桥接（`mod_stack.rs` / `soldier_dlc.rs`）、`DIRTY_SCRIPT`、FX `.gdshader` 发射（`src/fx/`）与资源缓存。 |
-| `apps/augustus-cli` | 无头 CLI 与调试工具（workspace 默认构建成员）：`map` / `ui`（`inspect` / `window`）/ `scripts-audit` / `headless-sim`（支持 `--start-date` / `--bookmark` / `--no-scripts` / `--mod` / `--overlays`）与 `mcp` 13 工具调试服务（不依赖进程内 Godot 与 `augustus-net`）。 |
-| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve`（房间托管与定期干净 v7 自动存档）与 `probe`（TCP v4 流控/防开图/带宽/断线重连验收）。 |
+| `crates/augustus-engine` | 零 EU4/Godot 依赖的通用引擎原语：纯 Rust VFS、引擎无关 UI IR、基础时钟历法、通用脏位与并发计算原语。 |
+| `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、确定性日结、统一命令与错误、脚本核、多席视野与存档编解码。 |
+| `crates/augustus-net` | 纯 `std::net`（零 `tokio`）服务端权威 TCP 传输层：二进制增量同步、慢客合批、断线热重连与按需查询 RPC。 |
+| `crates/augustus-eu4` | EU4 游戏内容与适配层：Mod/Playset 拓扑加载、地图/历史/规则/书签/DLC、脚本编译、`defines.lua`、UI/FX 源解析与音视频/舰船资产适配（0 行 `.gdshader`）。 |
+| `crates/augustus-godot` | 薄 GDExtension 桥接层：提供会话、地图与资产三大桥接实例，负责有界读模型、Mod/DLC 桥接、动态 `.gdshader` 发射与资源缓存。 |
+| `apps/augustus-cli` | 无头 CLI 与调试工具（workspace 默认构建成员）：地图/UI 检查、脚本审计、多年无头推演与 MCP 调试服务（不依赖进程内 Godot 与 `augustus-net`）。 |
+| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve` 房间托管（含定期干净自动存档）与 `probe` 联机验收探针。 |
 | `examples/sample-module` | 最小非 EU4 示例模块（仅依赖 `augustus-engine`），用于验证引擎独立性、VFS 与存档往返。 |
-| `tests/fixtures/` | 100% 原创共享测试夹具（位于 `godot/` 导入树之外，不含任何 EU4 版权资产）：`mini_eu4/`（~38 KB 纯模拟微世界）与 `audio/`（~16 KiB 离线原创正弦 `.ogg`）。 |
-| `godot/` | Godot 表现层：单轨声明式 UI 运行时（`godot/ui/runtime/`，含 `ui_scripted_overlay.gd`）、按逻辑 `name` 绑定的薄 Binder（`godot/scenes/game/binders/`，含 `eu4_decisions_view.gd` / `eu4_event_window.gd`）、启动器 Mod 管理器（`mod_manager_dialog.gd`）、2D/3D 地图与局内调试壳。 |
+| `tests/fixtures/` | 100% 原创共享测试夹具（位于 `godot/` 导入树之外，不含 EU4 版权资产）：纯模拟微世界 `mini_eu4/` 与离线原创正弦音频 `audio/`。 |
+| `godot/` | Godot 表现层：单轨声明式 UI 运行时、按逻辑 `name` 绑定的薄 Binder、启动器 Mod 管理器、2D/3D 地图与局内调试壳。 |
 
 核心规范文档：
 
 - [GUI 布局最高准则（AGENTS.md）](AGENTS.md)：原版 `.gui`/`.gfx` 布局读取、备用界面与控件跟随验证硬约束。
 - [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)：分层边界、单轨 UI/FX/本地化架构、10 条核心铁律与 12 类自动门禁索引。
-- [分阶段路线图（docs/ROADMAP.md）](docs/ROADMAP.md)：M0–M3 已合入能力总览。
+- [分阶段路线图（docs/ROADMAP.md）](docs/ROADMAP.md)：各阶段演进与当前已合入能力总览。
 - [核心玩法与数值规则口径（docs/GAMEPLAY_RULES.md）](docs/GAMEPLAY_RULES.md)：已合入玩法的数值公式与简化边界。
 
 ## 2. 本地开发环境与 EU4 资产边界
