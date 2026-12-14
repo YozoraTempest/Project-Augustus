@@ -3,6 +3,7 @@ extends Node
 
 signal gui_scale_changed
 signal reflections_changed
+signal audio_changed
 
 # 显示偏好和 EU4 安装目录共用 user://settings.cfg，不另建文件。
 # 返回主菜单或重新开局不会清除设置。
@@ -141,6 +142,7 @@ func _apply_audio() -> void:
 				AudioServer.set_bus_send(bus, &"Master")
 		AudioServer.set_bus_volume_linear(bus, float(audio_levels[channel]) / 100.0)
 		AudioServer.set_bus_mute(bus, audio_levels[channel] == 0)
+	audio_changed.emit()
 
 
 func set_eu4_directory(path: String) -> Error:

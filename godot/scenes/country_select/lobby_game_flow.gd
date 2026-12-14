@@ -22,6 +22,8 @@ var _ui: UiRuntime
 var _view: UiView
 var _chosen_country := ""
 var _loading := false
+const MUSIC_PLAYER := preload("res://scenes/music_player.gd")
+@onready var _music_player: MUSIC_PLAYER = $MusicPlayer
 var _mode_dialog: UiRuntime
 var _load_banner: UiRuntime
 
@@ -46,7 +48,7 @@ func _open_lobby() -> bool:
 
 
 func _hide_unused() -> void:
-	for hidden in ["ironman_icon", "ironman_label", "save_games", "random_new_world_loading_window", "multiplayer", "singleplayer", "open_music_player", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
+	for hidden in ["ironman_icon", "ironman_label", "save_games", "random_new_world_loading_window", "multiplayer", "singleplayer", "nation_designer_hint_bg", "nation_designer_hint", "country_tab", "players_tab", "country_tab_title", "players_tab_title", "mapmode_expansion", "mapmode_content", "mapmode_unit", "mapmode_music", "observe_mode_button", "observe_mode_title", "lobby_chat_edit", "largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_edit", "speech_enabled_largefonts_lobby_chat_edit", "speech_enabled_lobby_chat_button", "mic_button", "lobby_chat_button", "chatlog", "enabled_dlc_list_0", "enabled_dlc_list_1"]:
 		_view.set_visible(hidden, false)
 
 func _attach_room() -> void:
@@ -107,6 +109,7 @@ func _prepare_map() -> void:
 func _fit_lobby() -> void:
 	var factor := minf(AppSettings.gui_scale, minf(size.x / 1600.0, size.y / 960.0))
 	_ui.fit_window(size, factor)
+	_music_player.layout(size, factor)
 	for overlay: UiRuntime in [_mode_dialog, _load_banner]:
 		if overlay != null:
 			overlay.fit_window(size, factor)
@@ -148,6 +151,7 @@ func _overlay(source: String, window: String) -> UiRuntime:
 	return overlay
 
 func _open_mode_dialog() -> void:
+	_music_player.close()
 	if _loading or _chosen_country.is_empty() or GameSession.scenario_pending():
 		return
 	if _mode_dialog == null:
@@ -178,6 +182,9 @@ func _choose_mode(ironman: bool) -> void:
 	_view.set_visible("ironman_label", ironman)
 
 func _input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel") and _music_player.close():
+		get_viewport().set_input_as_handled()
+		return
 	if _online != null and _loading and event.is_action_pressed("ui_cancel"):
 		get_viewport().set_input_as_handled()
 		if not GameSession.is_started():
@@ -201,6 +208,7 @@ func _lock_lobby(locked: bool) -> void:
 	_ui.focus_behavior_recursive = Control.FOCUS_BEHAVIOR_DISABLED if locked else Control.FOCUS_BEHAVIOR_INHERITED
 	map_view.process_mode = _ui.process_mode
 	if locked:
+		_music_player.close()
 		GameSession.ui_tooltip_manager.end_hover_within(self)
 
 func _close_mode_dialog() -> void:
