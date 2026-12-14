@@ -85,7 +85,8 @@ python scripts/verify_real_eu4.py --mode quick --game-dir "<EU4_DIR>" --godot "<
 ### 贡献与规范
 
 - [参与贡献指南（CONTRIBUTING.md）](CONTRIBUTING.md)
-- [GUI 布局最高准则（AGENTS.md）](AGENTS.md)
+- [AI 协作与开发最高准则（AGENTS.md）](AGENTS.md)
+- [测试规范（docs/测试规范.md）](docs/测试规范.md)
 - [基本编码规范（docs/基本编码规范.md）](docs/基本编码规范.md)
 - [本地化规范（docs/本地化规范.md）](docs/本地化规范.md)
 

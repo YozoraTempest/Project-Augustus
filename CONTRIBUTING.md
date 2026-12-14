@@ -19,7 +19,8 @@
 
 核心规范文档：
 
-- [GUI 布局最高准则（AGENTS.md）](AGENTS.md)：原版 `.gui`/`.gfx` 布局读取、备用界面与控件跟随验证硬约束。
+- [AI 协作与开发最高准则（AGENTS.md）](AGENTS.md)：协作与开发底线、测试硬约束与按任务文档路由。
+- [测试规范（docs/测试规范.md）](docs/测试规范.md)：五层测试体系、准入矩阵、命名规范与防无效测试反模式。
 - [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)：分层边界、单轨 UI/FX/本地化架构、10 条核心铁律与 12 类自动门禁索引。
 - [分阶段路线图（docs/ROADMAP.md）](docs/ROADMAP.md)：各阶段演进与当前已合入能力总览。
 - [核心玩法与数值规则口径（docs/GAMEPLAY_RULES.md）](docs/GAMEPLAY_RULES.md)：已合入玩法的数值公式与简化边界。
@@ -102,9 +103,11 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 
 ### 4.3 测试治理纪律
 
-- **逐条审批与“接口即测试面”**：**新增、恢复或实质改写任何独立测试行为，都必须由维护者逐条批准。** 修复非纯排版 Bug 时优先扩充现有测试，并用故障注入或历史故障对照验证确实会红灯。
-- **明确不做什么**：不写逐 EU4 面板像素/坐标布局回归（具体面板改动靠实机截图验收）；不引入 GUT/GdUnit4 等重型测试插件；不在生产代码加测试专用跳过分支；不搭自托管真机 Runner；不开每日定时 cron；暂缓空壳重型工作流。
-- **纯文档改动**：即使 CI 自动跳过构建与测试，本地仍至少执行 `python scripts/check_architecture.py` 与 `git diff --check`。`tests/` 下的 Markdown 文件仍触发完整 CI。
+完整规范、准入矩阵、命名规则与防无效测试反模式详见 [**测试规范（docs/测试规范.md）**](docs/测试规范.md)，提交前须遵守以下核心纪律：
+
+- **默认不新增与逐条审批**：未经明确要求或维护者逐条批准，禁止在功能 PR 中顺手新增、恢复或实质改写任何独立测试行为；修 Bug 优先扩充现有场景用例，并用故障注入证明确实会红灯。
+- **接口即测试面与零生产污染**：只测对外公开契约与可观测状态，禁止穿透私有实现、在生产代码加测试跳过分支、引入 GUT/GdUnit4/`mockall` 或编写逐 EU4 面板坐标/文案回归。
+- **纯文档改动**：即使 CI 自动跳过构建与测试，本地仍须执行 `python scripts/check_architecture.py` 与 `git diff --check`。`tests/` 下的 Markdown 文件仍触发完整 CI。
 
 ## 5. 架构红线（CI 自动拦截与评审硬约束）
 
