@@ -165,7 +165,7 @@ fn write_rows<K: Ord + Clone, V: Clone>(to: &mut Map<K, V>, rows: &Rows<K, V>) {
 // Keep extraction, tombstone handling and invalidation paired. In particular,
 // don't touch shared maps at all on an empty patch.
 macro_rules! tables {
-    (@write $world:ident, $rows:expr, ages.$field:ident) => {
+    (@write $world:ident, $rows:expr, ages.$field:ident, $own:expr) => {
         for (tag, value) in $rows {
             if value.is_some() || $world.ages.countries.contains_key(tag) {
                 let age = $world.ages.countries.entry(tag.clone()).or_default();
@@ -179,7 +179,46 @@ macro_rules! tables {
     (@age $age:ident, golden_age_until, $value:ident) => {
         $age.golden_age_until = *$value;
     };
-    (@write $world:ident, $rows:expr, $domain:ident.$field:ident) => {
+    (@write $world:ident, $rows:expr, estates.estate_privileges, $own:expr) => {
+        for (tag, value) in $rows {
+            if Some(tag.as_str()) == $own {
+                continue;
+            }
+            match value {
+                None => {
+                    $world.estates.countries.remove(tag);
+                }
+                Some(slots) => {
+                    $world.estates.countries.insert(
+                        tag.clone(),
+                        crate::CountryEstateState {
+                            slots: slots
+                                .iter()
+                                .map(|(estate_id, ids)| {
+                                    (
+                                        estate_id.clone(),
+                                        crate::CountryEstateSlot {
+                                            privileges: ids
+                                                .iter()
+                                                .map(|id| crate::GrantedPrivilege {
+                                                    id: id.clone(),
+                                                    granted_on: public_granted_on(),
+                                                    cooldown_until: None,
+                                                })
+                                                .collect(),
+                                            ..Default::default()
+                                        },
+                                    )
+                                })
+                                .collect(),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
+    };
+    (@write $world:ident, $rows:expr, $domain:ident.$field:ident, $own:expr) => {
         write_rows(&mut $world.$domain.$field, $rows);
     };
     ($($(#[$attr:meta])* $name:ident: $k:ty, $v:ty => $domain:ident.$field:ident, $bit:ident;)+) => {
@@ -202,14 +241,18 @@ macro_rules! tables {
         }
 
         impl TablePatch {
-            fn write(&self, world: &mut World) {
+            fn write(&self, world: &mut World, own: Option<&str>) {
                 $(if !self.$name.is_empty() {
-                    tables!(@write world, &self.$name, $domain.$field);
+                    tables!(@write world, &self.$name, $domain.$field, own);
                     world.change_log.domains.insert(D::$bit);
                 })+
             }
         }
     }
+}
+
+fn public_granted_on() -> GameDate {
+    GameDate::new(1, 1, 1).expect("valid epoch date")
 }
 
 type Pair = (String, String);
@@ -255,6 +298,8 @@ tables! {
     country_modifiers: String, Vec<TimedModifier> => script_state.country_modifiers, MODIFIERS;
     province_modifiers: u32, Vec<TimedModifier> => script_state.province_modifiers, MODIFIERS;
     global_event_targets: String, ScopeTarget => script_state.global_event_targets, SCRIPT;
+    #[serde(default)]
+    estate_privileges: String, Map<String, Vec<String>> => estates.estate_privileges, ESTATES;
 }
 
 #[derive(Default, Clone)]
@@ -283,6 +328,7 @@ struct Lists {
     own_age_objectives: Set<String>,
     own_had_golden_age: bool,
     own_disaster_progress: Map<String, u32>,
+    own_estates: Option<CountryEstateState>,
 }
 
 fields!(
@@ -312,6 +358,7 @@ fields!(
     own_age_objectives: Set<String>,
     own_had_golden_age: bool,
     own_disaster_progress: Map<String, u32>,
+    own_estates: Option<CountryEstateState>,
 );
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -527,6 +574,21 @@ impl View<'_> {
             }
         }
         t.active_disasters = select(&w.disasters.active, |tag, _| self.known(tag));
+        for (tag, state) in &w.estates.countries {
+            if self.known(tag) {
+                let public = state
+                    .slots
+                    .iter()
+                    .map(|(estate_id, slot)| {
+                        (
+                            estate_id.clone(),
+                            slot.privileges.iter().map(|p| p.id.clone()).collect(),
+                        )
+                    })
+                    .collect();
+                t.estate_privileges.insert(tag.clone(), public);
+            }
+        }
         t.origins = w.institutions.origins.clone();
         t.country_embraced = select(&w.institutions.country_embraced, |tag, _| self.known(tag));
         t.active_colonies = select(&w.colonies.active_colonies, |id, _| self.explored(*id));
@@ -619,6 +681,7 @@ impl View<'_> {
                 .unwrap_or_default(),
             own_had_golden_age: age.is_some_and(|a| a.has_had_golden_age),
             own_disaster_progress: self.private(&w.disasters.progress).unwrap_or_default(),
+            own_estates: self.private(&w.estates.countries),
             alliances: public(&d.alliances),
             military_access: public(&d.military_access),
             historical_friends: public(&d.historical_friends),
@@ -719,10 +782,10 @@ impl View<'_> {
             | DisasterStarted { country, .. }
             | CulturePromoted { country, .. }
             | CultureDemoted { country, .. }
-            | DisasterEnded { country, .. } => self.known(country),
-            EstatePrivilegeGranted { country, .. }
+            | EstatePrivilegeGranted { country, .. }
             | EstatePrivilegeRevoked { country, .. }
-            | CrownLandInteractionUsed { country, .. }
+            | DisasterEnded { country, .. } => self.known(country),
+            CrownLandInteractionUsed { country, .. }
             | EstateAgendaStarted { country, .. }
             | EstateAgendaResolved { country, .. }
             | FleetMissionChanged { country, .. }
@@ -946,6 +1009,7 @@ impl World {
                 list_patch.own_age_objectives = Some(lists.own_age_objectives.clone());
                 list_patch.own_had_golden_age = Some(lists.own_had_golden_age);
                 list_patch.own_disaster_progress = Some(lists.own_disaster_progress.clone());
+                list_patch.own_estates = Some(lists.own_estates.clone());
             }
         }
         let patch = AuthoritativeDelta {
@@ -1088,6 +1152,7 @@ impl World {
         fresh.disasters = Default::default();
         fresh.institutions = Default::default();
         fresh.missions = Default::default();
+        fresh.estates = Default::default();
         fresh.script_state = Default::default();
         for c in fresh.countries.values_mut() {
             prune_country(c);
@@ -1148,9 +1213,13 @@ impl World {
             self.ages.countries.remove(name);
             self.disasters.active.remove(name);
             self.disasters.progress.remove(name);
-            log.domains.insert(D::AGES | D::DISASTERS);
+            self.estates.countries.remove(name);
+            log.domains.insert(D::AGES | D::DISASTERS | D::ESTATES);
             prune_country(country);
-            log.country(D::MODIFIERS | D::DIPLOMACY | D::TRADE | D::MILITARY, name);
+            log.country(
+                D::MODIFIERS | D::DIPLOMACY | D::TRADE | D::MILITARY | D::ESTATES,
+                name,
+            );
         }
         for (name, fields) in &p.countries {
             fields.write(self.countries.get_mut(name).unwrap());
@@ -1309,6 +1378,7 @@ impl World {
                 .chain(t.age_abilities.keys())
                 .chain(t.golden_age_until.keys())
                 .chain(t.active_disasters.keys())
+                .chain(t.estate_privileges.keys())
                 .chain(t.completed.keys())
                 .chain(t.coalitions.keys())
                 .chain(t.claims.keys())
@@ -1321,7 +1391,7 @@ impl World {
         {
             log.domains.insert(D::MODIFIERS);
         }
-        t.write(self);
+        t.write(self, tag);
         if !t.wars.is_empty() {
             self.war_state.reindex();
         }
@@ -1386,6 +1456,17 @@ impl World {
                     .insert(tag.to_owned(), progress.clone());
             }
             self.change_log.country(D::DISASTERS, tag);
+        }
+        if let Some(state) = &lists.own_estates {
+            match state {
+                Some(state) => {
+                    self.estates.countries.insert(tag.to_owned(), state.clone());
+                }
+                None => {
+                    self.estates.countries.remove(tag);
+                }
+            }
+            self.change_log.country(D::ESTATES, tag);
         }
         if let Some(pending) = &lists.pending_events {
             self.script_state.pending_events = pending.iter().map(|p| p.event.clone()).collect();

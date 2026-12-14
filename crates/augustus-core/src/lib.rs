@@ -45,7 +45,11 @@ mod peace;
 mod politics;
 mod province;
 pub mod query;
-pub use query::{LedgerPageKind, LedgerPolicy, QueryRequest, QueryResponse};
+pub use query::{
+    AvailablePrivilegeView, CrownLandInteractionView, EstateAgendaView, EstateBreakdownEntry,
+    EstateSlotOverview, EstateTier, EstatesOverview, GrantedPrivilegeView, LedgerPageKind,
+    LedgerPolicy, ProtectTradeNodeQuote, QueryRequest, QueryResponse,
+};
 pub mod rebel;
 pub use rebel::*;
 mod religion;

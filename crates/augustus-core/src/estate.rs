@@ -341,3 +341,15 @@ impl CountryEstateState {
         );
     }
 }
+
+impl EstateState {
+    /// Read-only diagnostic counter; the authoritative stream itself is never synchronized.
+    pub fn rng_count(&self) -> u64 {
+        self.rng.count()
+    }
+
+    /// Read-only diagnostic seed; the authoritative stream itself is never synchronized.
+    pub fn rng_state(&self) -> u64 {
+        self.rng.state()
+    }
+}
