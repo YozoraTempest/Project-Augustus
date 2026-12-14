@@ -29,6 +29,7 @@ enum System {
     Politics = 204,
     Institutions = 209,
     Colonies = 210,
+    Ages = 211,
     Debt = 205,
     BudgetForecast = 206,
     TributeTerms = 207,
@@ -48,6 +49,7 @@ enum System {
     Conversion = 405,
     ScriptEvents = 406,
     Rebels = 407,
+    Disasters = 408,
     PeaceAi = 501,
     MobilizeAfterPeaceAi = 502,
     WarAi = 503,
@@ -129,7 +131,8 @@ const SYSTEMS: &[Node] = {
         (Sailors, &[Manpower], Monthly),
         (Politics, &[Sailors], Monthly),
         (Institutions, &[Politics], Monthly),
-        (Colonies, &[Institutions], Monthly),
+        (Ages, &[Institutions], Monthly),
+        (Colonies, &[Ages], Monthly),
         (Debt, &[Colonies], Monthly),
         // 本月账本完成后才落地建筑，抵达后的军队参加本月损耗和补员。
         (Construction, &[Debt], Daily),
@@ -147,7 +150,8 @@ const SYSTEMS: &[Node] = {
         (Conversion, &[Coring], Daily),
         (ScriptEvents, &[Conversion], Daily),
         (Rebels, &[ScriptEvents], Daily),
-        (PeaceAi, &[Rebels], MonthlyAi),
+        (Disasters, &[Rebels], Monthly),
+        (PeaceAi, &[Disasters], MonthlyAi),
         (MobilizeAfterPeaceAi, &[PeaceAi], MonthlyAi),
         (WarAi, &[MobilizeAfterPeaceAi], Ai),
         (NavalAi, &[WarAi], Ai),
@@ -324,11 +328,13 @@ pub(super) fn run_day(
             Clock => {
                 world.change_log.mark(DirtyDomains::CLOCK);
                 world.change_log.month_ticked |= monthly;
+                world.advance_age_dates(date);
             }
             MobilizeAtStart => peace = world.mobilize_war_economies(humans.unwrap(), date),
             Bankruptcies => world.expire_bankruptcies(date),
             DiplomatTasks => world.settle_diplomat_tasks(date, sink.as_deref_mut()),
             ColonistTasks => world.settle_colonist_tasks(date),
+            Ages => world.settle_ages(date, humans, sink.as_deref_mut()),
             Colonies => world.settle_colonies(date),
             TimedModifiers => world.expire_script_modifiers(date),
             MonthlyDiplomacy => world.settle_monthly_diplomacy(date, sink.as_deref_mut()),
@@ -371,7 +377,8 @@ pub(super) fn run_day(
                 world.advance_culture_conversions(date);
             }
             ScriptEvents => world.settle_scripts(date, monthly, humans, sink.as_deref_mut()),
-            Rebels => world.settle_rebels(date, monthly),
+            Rebels => world.settle_rebels(date, monthly, humans, sink.as_deref_mut()),
+            Disasters => world.settle_disasters(date, humans, sink.as_deref_mut()),
             PeaceAi => peace.extend(world.direct_peace_ai(
                 humans.unwrap(),
                 date,

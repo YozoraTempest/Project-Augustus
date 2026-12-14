@@ -167,6 +167,11 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             country,
             faction_id: id("faction_id")?,
         },
+        "unlock_age_ability" => Command::UnlockAgeAbility {
+            country,
+            ability_id: text("ability_id")?,
+        },
+        "start_golden_age" => Command::StartGoldenAge { country },
         "boost_stability" => Command::BoostStability { country },
         "start_culture_conversion" => Command::StartCultureConversion {
             country,

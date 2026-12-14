@@ -883,6 +883,11 @@ impl World {
             _ => 100 * subjects / ruler,
         };
         let opinion = i128::from(self.opinion_milli(subject, overlord)?);
-        Some((ratio - opinion / 4_000).clamp(0, 100) as u8)
+        let reduction = i128::try_from(
+            self.country_flat(overlord, crate::ModifierKey::ReducedLibertyDesire)
+                .trunc(),
+        )
+        .unwrap_or_default();
+        Some((ratio - opinion / 4_000 - reduction).clamp(0, 100) as u8)
     }
 }

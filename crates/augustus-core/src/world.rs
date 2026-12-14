@@ -2,11 +2,13 @@
 
 //! 管理国家和省份实体，并解析它们之间的归属关系。
 
+mod ages;
 mod ai;
 mod canonical;
 mod combat;
 mod construction;
 mod diplomacy;
+mod disasters;
 mod economy;
 mod ideas;
 mod trade;
@@ -627,9 +629,20 @@ impl World {
         self.country_modifier_breakdown(tag, key)
             .map_or(Money::ZERO, |m| m.flat_total)
     }
+    fn admin_cost_factor(&self, tag: &str) -> i64 {
+        1000 - self
+            .country_rate(tag, ModifierKey::AdministrativeEfficiency)
+            .min(900)
+    }
+    fn power_cost_rate(&self, tag: &str, key: ModifierKey) -> i64 {
+        self.country_rate(tag, key) + self.country_rate(tag, ModifierKey::AllPowerCost)
+    }
     fn country_points(&self, tag: &str, key: ModifierKey, base: u32) -> u32 {
-        u32::try_from((u64::from(base) * self.country_factor(tag, key) as u64 / 1000).max(1))
-            .unwrap_or(u32::MAX)
+        u32::try_from(
+            (u64::from(base) * (1000 + self.power_cost_rate(tag, key)).max(100) as u64 / 1000)
+                .max(1),
+        )
+        .unwrap_or(u32::MAX)
     }
     /// Returns the contributions for a country, including any global rules for this key.
     pub fn country_modifier_breakdown(
@@ -722,6 +735,7 @@ impl World {
                 self.collect_building_modifiers(&self.provinces[&id], key, modifiers);
             }
         }
+        self.collect_age_modifiers(tag, key, modifiers);
         self.collect_timed_country_modifiers(tag, key, modifiers);
         self.collect_institution_modifiers(tag, key, modifiers);
         self.collect_idea_modifiers(tag, key, modifiers);

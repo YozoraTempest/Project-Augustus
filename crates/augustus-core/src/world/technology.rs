@@ -225,13 +225,18 @@ impl World {
             .permille_total;
         let adjustment = Money::new(
             institution_penalty_permille
+                + self.country_rate(tag, ModifierKey::AllPowerCost)
                 + Self::technology_cost_keys(branch)
                     .into_iter()
                     .map(|key| self.country_rate(tag, key))
                     .sum::<i64>(),
             3,
         );
-        let cost = points((base * (Money::ONE + adjustment) + ahead + time).max(Money::ONE));
+        let cost = points(
+            (base * (Money::ONE + adjustment) + ahead + time)
+                .max(base * Money::new(1, 1))
+                .max(Money::ONE),
+        );
         let available = match branch {
             MonarchPowerKind::Adm => country.monarch_power.adm,
             MonarchPowerKind::Dip => country.monarch_power.dip,

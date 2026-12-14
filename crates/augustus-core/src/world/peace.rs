@@ -996,6 +996,7 @@ impl World {
             {
                 cost_milli = cost_milli * 75 / 100;
             }
+            cost_milli = cost_milli * self.admin_cost_factor(offerer) / 1000;
             demands.push(ProvinceCost {
                 province: id,
                 development,

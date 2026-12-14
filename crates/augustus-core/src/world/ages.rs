@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::{
+    AbsolutismAction, AgeDef, AgeError as E, DirtyDomains as D, EventKind, EventSink, GameDate,
+    ModifierAccumulator, ModifierEntry, ModifierKey, ModifierScope, ModifierSource, ModifierValue,
+    Money, World,
+    events::emit,
+    script::{Evaluator, ScopeContext},
+};
+
+impl World {
+    pub(super) fn current_age_def(&self) -> Option<&AgeDef> {
+        self.age_rules
+            .definitions
+            .iter()
+            .find(|a| a.id == self.ages.current_age)
+    }
+
+    // Apply exact dates before any daily or monthly consumer reads modifiers.
+    pub(crate) fn advance_age_dates(&mut self, date: GameDate) {
+        for (id, faith) in &self.religion_rules.faiths {
+            if faith
+                .enable_date
+                .is_some_and(|d| d == date || (date.day() == 1 && d < date))
+                && !self.enabled_religions.contains(id)
+            {
+                self.enabled_religions.insert(id.clone());
+                self.change_log.mark(D::AGES);
+            }
+        }
+        for (tag, state) in &mut self.ages.countries {
+            if state.golden_age_until.is_some_and(|until| date >= until) {
+                state.golden_age_until = None;
+                self.change_log.country(D::AGES | D::MODIFIERS, tag);
+            }
+        }
+    }
+
+    pub(crate) fn settle_ages(
+        &mut self,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        sink: Option<&mut EventSink>,
+    ) {
+        let rules = self.age_rules.clone();
+        let Some(mut index) = rules
+            .definitions
+            .iter()
+            .position(|a| a.id == self.ages.current_age)
+        else {
+            return;
+        };
+        let mut changed = false;
+        if let Some(next) = rules.definitions.get(index + 1) {
+            if let Some(start) = self.ages.transition_started_on {
+                if start
+                    .checked_add_months(rules.usher_in_months.into())
+                    .is_some_and(|d| date >= d)
+                {
+                    index += 1;
+                    changed = true;
+                    self.ages.current_age.clone_from(&next.id);
+                    self.ages.transition_started_on = None;
+                    for (tag, state) in &mut self.ages.countries {
+                        state.splendor = 0;
+                        state.abilities.clear();
+                        state.completed_objectives.clear();
+                        self.change_log.country(D::AGES | D::MODIFIERS, tag);
+                    }
+                    self.change_log.mark(D::AGES | D::MODIFIERS);
+                    emit(sink, date, || EventKind::AgeChanged {
+                        age_id: next.id.clone(),
+                    });
+                }
+            } else if Evaluator::new(self, date, humans)
+                .eval_bool(&ScopeContext::country(""), &next.can_start)
+            {
+                self.ages.transition_started_on = Some(date);
+                self.change_log.mark(D::AGES);
+                emit(sink, date, || EventKind::AgeTransitionStarted {
+                    age_id: next.id.clone(),
+                });
+            }
+        }
+        let age = &rules.definitions[index];
+        let land = self.owned_land.clone();
+        for tag in land.keys() {
+            let eval = Evaluator::new(self, date, humans);
+            let scope = ScopeContext::country(tag);
+            let objectives: std::collections::BTreeSet<_> = age
+                .objectives
+                .iter()
+                .filter(|o| {
+                    eval.eval_bool(&scope, &o.allow) && eval.eval_bool(&scope, &o.condition)
+                })
+                .map(|o| o.id.clone())
+                .collect();
+            // The first income belongs to the first full month in the new age.
+            let gain = if changed {
+                0
+            } else {
+                let amount = Money::from(rules.base_monthly_splendor)
+                    + Money::from(rules.objective_monthly_splendor)
+                        * Money::from(objectives.len() as u64)
+                    + self.country_flat(tag, ModifierKey::MonthlySplendor);
+                u32::try_from(amount.floor().max(Money::ZERO)).unwrap_or(u32::MAX)
+            };
+            if gain == 0 && objectives.is_empty() && !self.ages.countries.contains_key(tag) {
+                continue;
+            }
+            let state = self.ages.countries.entry(tag.clone()).or_default();
+            let splendor = state.splendor.saturating_add(gain);
+            if state.completed_objectives != objectives || state.splendor != splendor {
+                state.completed_objectives = objectives;
+                state.splendor = splendor;
+                self.change_log.country(D::AGES, tag);
+            }
+        }
+    }
+
+    pub(crate) fn unlock_age_ability(
+        &mut self,
+        tag: &str,
+        id: &str,
+        date: GameDate,
+        humans: Option<&[&str]>,
+        mut sink: Option<&mut EventSink>,
+    ) -> Result<(), E> {
+        self.country(tag).ok_or(E::UnknownCountry)?;
+        let rules = self.age_rules.clone();
+        let ability = rules
+            .definitions
+            .iter()
+            .find(|a| a.id == self.ages.current_age)
+            .and_then(|a| a.abilities.iter().find(|b| b.id == id))
+            .ok_or_else(|| {
+                if rules
+                    .definitions
+                    .iter()
+                    .any(|a| a.abilities.iter().any(|b| b.id == id))
+                {
+                    E::WrongAge
+                } else {
+                    E::UnknownAbility
+                }
+            })?;
+        let state = self.ages.countries.get(tag);
+        if state.is_some_and(|s| s.abilities.contains(id)) {
+            return Err(E::AlreadyUnlocked);
+        }
+        if state.map_or(0, |s| s.splendor) < rules.ability_cost {
+            return Err(E::InsufficientSplendor);
+        }
+        if !Evaluator::new(self, date, humans)
+            .eval_bool(&ScopeContext::country(tag), &ability.allow)
+        {
+            return Err(E::NotAllowed);
+        }
+        self.country_effects(
+            tag,
+            &ability.effects,
+            date,
+            humans,
+            sink.as_deref_mut(),
+            |world| {
+                let state = world.ages.countries.entry(tag.into()).or_default();
+                state.splendor -= rules.ability_cost;
+                state.abilities.insert(id.into());
+            },
+        )
+        .map_err(|_| E::NotAllowed)?;
+        self.change_log.country(D::AGES | D::MODIFIERS, tag);
+        emit(sink, date, || EventKind::AgeAbilityUnlocked {
+            country: tag.into(),
+            ability_id: id.into(),
+        });
+        Ok(())
+    }
+
+    pub(crate) fn start_golden_age(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        sink: Option<&mut EventSink>,
+    ) -> Result<(), E> {
+        self.country(tag).ok_or(E::UnknownCountry)?;
+        let state = self
+            .ages
+            .countries
+            .get_mut(tag)
+            .ok_or(E::InsufficientObjectives)?;
+        if state.has_had_golden_age {
+            return Err(E::GoldenAgeUsed);
+        }
+        if state.completed_objectives.len() < 3 {
+            return Err(E::InsufficientObjectives);
+        }
+        state.has_had_golden_age = true;
+        state.golden_age_until = date
+            .checked_add_months(u32::from(self.age_rules.golden_era_years) * 12)
+            .or_else(|| GameDate::new(i16::MAX, 12, 31))
+            .filter(|end| *end > date);
+        self.change_log.country(D::AGES | D::MODIFIERS, tag);
+        emit(sink, date, || EventKind::GoldenAgeStarted {
+            country: tag.into(),
+        });
+        Ok(())
+    }
+
+    pub(super) fn absolutism_action(&mut self, tag: &str, action: AbsolutismAction) {
+        if let Some(&delta) = self
+            .current_age_def()
+            .and_then(|age| age.absolutism_actions.get(&action))
+        {
+            self.adjust_absolutism(tag, delta.saturating_mul(1000));
+        }
+    }
+
+    pub(super) fn adjust_absolutism(&mut self, tag: &str, delta: i32) {
+        let current = self.countries[tag].absolutism_milli;
+        let next = current
+            .saturating_add_signed(delta)
+            .min(self.max_absolutism(tag) * 1000);
+        if next != current {
+            self.countries.get_mut(tag).unwrap().absolutism_milli = next;
+            self.change_log.country(D::AGES | D::MODIFIERS, tag);
+        }
+    }
+
+    pub(super) fn collect_age_modifiers(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+        out: &mut ModifierAccumulator,
+    ) {
+        let mut add = |values: &[(ModifierKey, ModifierValue)],
+                       scale: u32,
+                       source: &dyn Fn() -> ModifierSource| {
+            for &(k, value) in values {
+                if k != key {
+                    continue;
+                }
+                let value = if scale == 100_000 {
+                    value
+                } else {
+                    match value {
+                        ModifierValue::Flat(v) => {
+                            ModifierValue::Flat(v * Money::from(scale) / Money::from(100_000))
+                        }
+                        ModifierValue::Permille(v) => ModifierValue::Permille(
+                            (i128::from(v) * i128::from(scale) / 100_000) as i64,
+                        ),
+                    }
+                };
+                out.push(ModifierEntry {
+                    scope: ModifierScope::Country,
+                    source: source(),
+                    value,
+                });
+            }
+        };
+        if let Some(state) = self.ages.countries.get(tag) {
+            if state.golden_age_until.is_some() {
+                add(&self.age_rules.golden_era_modifiers, 100_000, &|| {
+                    ModifierSource::GoldenEra
+                });
+            }
+            if !state.abilities.is_empty()
+                && let Some(age) = self.current_age_def()
+            {
+                for a in &age.abilities {
+                    if state.abilities.contains(&a.id) {
+                        add(&a.modifiers, 100_000, &|| ModifierSource::AgeAbility {
+                            id: a.id.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(country) = self.country(tag)
+            && country.absolutism_milli > 0
+            && self.is_absolutism_active()
+        {
+            let scale = country.absolutism_milli;
+            add(&self.age_rules.absolutism_modifiers, scale, &|| {
+                ModifierSource::Absolutism {
+                    permille: scale / 100,
+                }
+            });
+        }
+        if let Some(def) = self.active_disaster_def(tag) {
+            add(&def.modifiers, 100_000, &|| ModifierSource::Disaster {
+                id: def.id.clone(),
+            });
+        }
+    }
+}

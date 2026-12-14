@@ -377,6 +377,23 @@ impl World {
             let target = limit.saturating_mul(3).div_ceil(5);
             let count = regiments.get(&tag).copied().unwrap_or(0);
             let mut decision = PeaceAiDecision::new(tag.clone(), date);
+            if date.day() == 1 {
+                self.choose_age_rewards(&tag, date, humans, sink.as_deref_mut());
+                let threatened = self.disasters.active.contains_key(&tag)
+                    || self
+                        .disasters
+                        .progress
+                        .get(&tag)
+                        .is_some_and(|p| p.values().any(|&v| v >= 50_000));
+                if threatened
+                    && self.countries[&tag].stability < 1
+                    && self
+                        .quote_stability(&tag)
+                        .is_ok_and(|cost| cost <= self.countries[&tag].monarch_power.adm)
+                {
+                    decision.order(self, PeaceAiAction::BoostStability, sink.as_deref_mut());
+                }
+            }
             for mission_id in rewards.remove(&tag).unwrap_or_default() {
                 decision.order_with_seats(
                     self,
@@ -533,6 +550,55 @@ impl World {
             }
         }
         decisions
+    }
+
+    fn choose_age_rewards(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        humans: &[&str],
+        mut sink: Option<&mut EventSink>,
+    ) {
+        use crate::script::{Evaluator, ScopeContext};
+        let Some(age) = self.current_age_def() else {
+            return;
+        };
+        let state = self.ages.countries.get(tag);
+        if state.map_or(0, |s| s.splendor) >= self.age_rules.ability_cost {
+            let eval = Evaluator::new(self, date, Some(humans));
+            let scope = ScopeContext::country(tag);
+            // max_by_key returns the last maximum, so visit declarations backwards.
+            let choice = age
+                .abilities
+                .iter()
+                .rev()
+                .filter(|a| {
+                    !state.is_some_and(|s| s.abilities.contains(&a.id))
+                        && eval.eval_bool(&scope, &a.allow)
+                })
+                .map(|a| (eval.eval_weight_milli(&scope, &a.ai_will_do), &a.id))
+                .filter(|(weight, _)| *weight > 0)
+                .max_by_key(|(weight, _)| *weight)
+                .map(|(_, id)| id.clone());
+            if let Some(id) = choice {
+                let _ = self.unlock_age_ability(tag, &id, date, Some(humans), sink.as_deref_mut());
+            }
+        }
+        if self
+            .ages
+            .countries
+            .get(tag)
+            .is_some_and(|s| !s.has_had_golden_age && s.completed_objectives.len() >= 3)
+            && (self.age_rules.definitions[0].id != self.ages.current_age
+                || self.wars_of(tag).next().is_some()
+                || self
+                    .owned_land_provinces(tag)
+                    .map(|id| self.provinces[&id].development.total().unwrap_or(0))
+                    .sum::<u64>()
+                    >= 200)
+        {
+            let _ = self.start_golden_age(tag, date, sink);
+        }
     }
 
     fn preferred_casus_belli(&self, attacker: &str, defender: &str) -> Option<CasusBelli> {
