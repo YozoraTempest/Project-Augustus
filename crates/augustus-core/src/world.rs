@@ -151,6 +151,11 @@ pub struct World {
     pub(crate) colonies: crate::ColonyState,
     colony_rules: Shared<crate::ColonyRules>,
     pub(crate) missions: crate::MissionState,
+    pub(crate) estates: crate::EstateState,
+    pub(crate) estate_rules: Shared<crate::EstateRules>,
+    pub(crate) culture_rules: Shared<crate::CultureRules>,
+    pub(crate) government_attributes: Shared<BTreeMap<String, BTreeSet<String>>>,
+    pub(crate) country_disabled_estates: Shared<BTreeMap<String, BTreeSet<String>>>,
     pub(crate) ages: crate::AgeState,
     pub(crate) disasters: crate::DisasterState,
     pub(crate) enabled_religions: BTreeSet<String>,
@@ -421,6 +426,11 @@ impl World {
             colony_rules: Default::default(),
             missions: Default::default(),
             mission_catalog: Default::default(),
+            estates: Default::default(),
+            estate_rules: Default::default(),
+            culture_rules: Default::default(),
+            government_attributes: Default::default(),
+            country_disabled_estates: Default::default(),
             ages: Default::default(),
             disasters: Default::default(),
             enabled_religions: Default::default(),
@@ -497,6 +507,33 @@ impl World {
     }
     pub fn age_rules(&self) -> &crate::AgeRules {
         &self.age_rules
+    }
+    pub fn estate_rules(&self) -> &crate::EstateRules {
+        &self.estate_rules
+    }
+    pub fn estates(&self) -> &crate::EstateState {
+        &self.estates
+    }
+    pub fn culture_rules(&self) -> &crate::CultureRules {
+        &self.culture_rules
+    }
+    pub fn with_estates(mut self, rules: crate::EstateRules, state: crate::EstateState) -> Self {
+        self.estate_rules = rules.into();
+        self.estates = state;
+        self
+    }
+    pub fn with_culture_rules(mut self, rules: crate::CultureRules) -> Self {
+        self.culture_rules = rules.into();
+        self
+    }
+    pub fn with_estate_access(
+        mut self,
+        attributes: BTreeMap<String, BTreeSet<String>>,
+        disabled: BTreeMap<String, BTreeSet<String>>,
+    ) -> Self {
+        self.government_attributes = attributes.into();
+        self.country_disabled_estates = disabled.into();
+        self
     }
     pub fn disasters(&self) -> &crate::DisasterState {
         &self.disasters
@@ -614,7 +651,7 @@ impl World {
         self.countries.get(tag)
     }
 
-    fn country_rate(&self, tag: &str, key: ModifierKey) -> i64 {
+    pub(crate) fn country_rate(&self, tag: &str, key: ModifierKey) -> i64 {
         self.country_modifier_breakdown(tag, key)
             .map_or(0, |m| m.permille_total)
     }

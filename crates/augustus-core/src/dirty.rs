@@ -28,6 +28,7 @@ impl DirtyDomains {
     pub const COLONIES: Self = Self(DirtyBits::from_bits(1 << 15));
     pub const AGES: Self = Self(DirtyBits::from_bits(1 << 16));
     pub const DISASTERS: Self = Self(DirtyBits::from_bits(1 << 17));
+    pub const ESTATES: Self = Self(DirtyBits::from_bits(1 << 18));
     pub const ALL: Self = Self(DirtyBits::from_bits(
         Self::CLOCK.bits()
             | Self::TREASURY.bits()
@@ -46,6 +47,7 @@ impl DirtyDomains {
             | Self::MISSIONS.bits()
             | Self::COLONIES.bits()
             | Self::AGES.bits()
+            | Self::ESTATES.bits()
             | Self::DISASTERS.bits(),
     ));
 

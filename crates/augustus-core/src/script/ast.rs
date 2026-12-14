@@ -64,6 +64,11 @@ pub enum VariableOp {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
+    CrownLandShare,
+    NumOfEstatePrivileges(String),
+    EstateLoyaltyMetric(String),
+    EstateInfluenceMetric(String),
+    EstateTerritoryMetric(String),
     Absolutism,
     MaxAbsolutism,
     Splendor,
@@ -128,6 +133,27 @@ pub enum Metric {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerExpr {
+    HasEstate(String),
+    HasAnyEstates,
+    HasEstatePrivilege(String),
+    HasEstateAgenda(Option<String>),
+    HasEstateAgendaAutoCompletion,
+    HasGovernmentAttribute(String),
+    HasDisabledEstate(String),
+    HasAbsolutismReductionForEstatePrivileges,
+    EstateLoyalty {
+        estate: String,
+        value_milli: i64,
+    },
+    EstateInfluence {
+        estate: String,
+        value_milli: i64,
+    },
+    EstateTerritory {
+        estate: String,
+        value_milli: i64,
+    },
+    NumFreeBuildingSlots(u32),
     CurrentAge(String),
     HasDisaster(String),
     HasAnyDisaster,
@@ -293,6 +319,30 @@ pub struct MtthSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectStmt {
+    AddEstateLoyalty {
+        estate: String,
+        value_milli: i32,
+    },
+    AddEstateInfluenceModifier {
+        estate: String,
+        desc_key: String,
+        value_milli: i32,
+        duration_days: u32,
+    },
+    AddEstateLoyaltyModifier {
+        estate: String,
+        desc_key: String,
+        value_milli: i32,
+        duration_days: u32,
+    },
+    ChangeEstateLandShare {
+        estate: String,
+        share_milli: i32,
+    },
+    SetEstatePrivilege(String),
+    RemoveEstatePrivilege(String),
+    AddYearsOfEstateLandIncome(i32),
+    AutoCompleteEstateAgenda,
     /// Signed change in thousandths of a point.
     AddAbsolutism(i32),
     AddSplendor(i32),

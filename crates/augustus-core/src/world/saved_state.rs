@@ -497,6 +497,11 @@ impl World {
         // Historical triggers can read the current age, disasters and enabled faiths.
         restored.ages = script.ages;
         restored.disasters = script.disasters;
+        restored.country_disabled_estates = self.country_disabled_estates.clone();
+        restored.government_attributes = self.government_attributes.clone();
+        restored.culture_rules = self.culture_rules.clone();
+        restored.estate_rules = self.estate_rules.clone();
+        restored.estates = script.estates;
         if script.legacy_ages {
             restored.initialize_religions(date);
             restored.enabled_religions.extend(script.enabled_religions);

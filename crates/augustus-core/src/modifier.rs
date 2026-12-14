@@ -82,6 +82,15 @@ pub enum ModifierKey {
     AllPowerCost,
     MaxAbsolutism,
     YearlyAbsolutism,
+    NumAcceptedCultures,
+    GlobalShipTradePower,
+    CountryAdminPower,
+    CountryDiplomaticPower,
+    CountryMilitaryPower,
+    AllEstateLoyaltyEquilibrium,
+    AllEstateInfluenceModifier,
+    LibertyDesireFromSubjectDevelopment,
+
     MonthlySplendor,
     ReducedLibertyDesire,
 }
@@ -98,6 +107,7 @@ impl ModifierKey {
             self,
             AllPowerCost
                 | GlobalUnrest
+                | LibertyDesireFromSubjectDevelopment
                 | LocalUnrest
                 | NativeUprisingChance
                 | YearsOfNationalism
@@ -144,6 +154,9 @@ pub enum ModifierSource {
     GoldenEra,
     Absolutism { permille: u32 },
     Disaster { id: String },
+    EstateStatus { estate_id: String },
+    EstatePrivilege { privilege_id: String },
+    CrownLand { level_key: String },
     InstitutionBonus { id: String },
     InstitutionPenalty { id: String },
     TimedModifier { id: String },

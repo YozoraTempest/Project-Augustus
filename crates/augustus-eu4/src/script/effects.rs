@@ -64,6 +64,30 @@ impl Compiler<'_> {
         let v = f.value.as_deref();
         let days = |key| f.get(key).map_or(Some(0), |x| x.number(1));
         Some(match k {
+            "add_estate_loyalty" => E::AddEstateLoyalty {
+                estate: f.text("estate")?.into(),
+                value_milli: f.get("loyalty")?.number(1000)?,
+            },
+            "add_estate_influence_modifier" => E::AddEstateInfluenceModifier {
+                estate: f.text("estate")?.into(),
+                desc_key: f.text("desc")?.into(),
+                value_milli: f.get("influence")?.number(1000)?,
+                duration_days: days("duration")?,
+            },
+            "add_estate_loyalty_modifier" => E::AddEstateLoyaltyModifier {
+                estate: f.text("estate")?.into(),
+                desc_key: f.text("desc")?.into(),
+                value_milli: f.get("loyalty")?.number(1000)?,
+                duration_days: days("duration")?,
+            },
+            "change_estate_land_share" => E::ChangeEstateLandShare {
+                estate: f.text("estate")?.into(),
+                share_milli: f.get("share")?.number(1000)?,
+            },
+            "set_estate_privilege" => E::SetEstatePrivilege(v?.into()),
+            "remove_estate_privilege" => E::RemoveEstatePrivilege(v?.into()),
+            "add_years_of_estate_land_income" => E::AddYearsOfEstateLandIncome(f.number(1000)?),
+            "auto_complete_estate_agenda" if v == Some("yes") => E::AutoCompleteEstateAgenda,
             "add_absolutism" => E::AddAbsolutism(f.number(1000)?),
             "add_splendor" => E::AddSplendor(f.number(1)?),
             "add_disaster_progress" => E::AddDisasterProgress {

@@ -35,6 +35,45 @@ pub enum EventKind {
         country: String,
         disaster_id: String,
     },
+    CultureDemoted {
+        country: String,
+        culture: String,
+    },
+    CulturePromoted {
+        country: String,
+        culture: String,
+    },
+    FleetMissionChanged {
+        country: String,
+        fleet_id: u32,
+        node_id: Option<String>,
+    },
+    EstateAgendaResolved {
+        country: String,
+        estate_id: String,
+        agenda_id: String,
+        succeeded: bool,
+    },
+    EstateAgendaStarted {
+        country: String,
+        estate_id: String,
+        agenda_id: String,
+    },
+    CrownLandInteractionUsed {
+        country: String,
+        interaction_id: String,
+        crown_land_milli: u32,
+    },
+    EstatePrivilegeRevoked {
+        country: String,
+        estate_id: String,
+        privilege_id: String,
+    },
+    EstatePrivilegeGranted {
+        country: String,
+        estate_id: String,
+        privilege_id: String,
+    },
     DisasterEnded {
         country: String,
         disaster_id: String,
@@ -193,6 +232,14 @@ pub enum EventType {
     AgeAbilityUnlocked,
     GoldenAgeStarted,
     DisasterStarted,
+    CultureDemoted,
+    CulturePromoted,
+    FleetMissionChanged,
+    EstateAgendaResolved,
+    EstateAgendaStarted,
+    CrownLandInteractionUsed,
+    EstatePrivilegeRevoked,
+    EstatePrivilegeGranted,
     DisasterEnded,
     DecisionEnacted,
     ScriptEventFired,
@@ -230,6 +277,14 @@ impl EventKind {
             Self::AgeAbilityUnlocked { .. } => EventType::AgeAbilityUnlocked,
             Self::GoldenAgeStarted { .. } => EventType::GoldenAgeStarted,
             Self::DisasterStarted { .. } => EventType::DisasterStarted,
+            Self::CultureDemoted { .. } => EventType::CultureDemoted,
+            Self::CulturePromoted { .. } => EventType::CulturePromoted,
+            Self::FleetMissionChanged { .. } => EventType::FleetMissionChanged,
+            Self::EstateAgendaResolved { .. } => EventType::EstateAgendaResolved,
+            Self::EstateAgendaStarted { .. } => EventType::EstateAgendaStarted,
+            Self::CrownLandInteractionUsed { .. } => EventType::CrownLandInteractionUsed,
+            Self::EstatePrivilegeRevoked { .. } => EventType::EstatePrivilegeRevoked,
+            Self::EstatePrivilegeGranted { .. } => EventType::EstatePrivilegeGranted,
             Self::DisasterEnded { .. } => EventType::DisasterEnded,
             Self::DecisionEnacted { .. } => EventType::DecisionEnacted,
             Self::ScriptEventFired { .. } => EventType::ScriptEventFired,
@@ -266,6 +321,14 @@ impl EventKind {
             Self::AgeAbilityUnlocked { country, .. }
             | Self::GoldenAgeStarted { country, .. }
             | Self::DisasterStarted { country, .. }
+            | Self::CultureDemoted { country, .. }
+            | Self::CulturePromoted { country, .. }
+            | Self::FleetMissionChanged { country, .. }
+            | Self::EstateAgendaResolved { country, .. }
+            | Self::EstateAgendaStarted { country, .. }
+            | Self::CrownLandInteractionUsed { country, .. }
+            | Self::EstatePrivilegeRevoked { country, .. }
+            | Self::EstatePrivilegeGranted { country, .. }
             | Self::DisasterEnded { country, .. }
             | Self::DecisionEnacted { country, .. }
             | Self::ScriptEventFired { country, .. }

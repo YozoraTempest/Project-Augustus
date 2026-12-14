@@ -6,7 +6,9 @@ use jomini::text::Operator;
 
 fn metric(f: &Field) -> Option<(Metric, i64)> {
     use Metric::*;
+
     Some(match f.key.as_str() {
+        "crown_land_share" => (CrownLandShare, 1000),
         "current_institution" => (CurrentInstitution, 1),
         "is_year" => (Year, 1),
         "is_month" => (Month, 1),
@@ -204,6 +206,60 @@ impl Compiler<'_> {
         };
         let term = match k {
             "AND" | "and" | "hidden_trigger" => self.conditions(f, &[], false),
+            "has_estate" => T::HasEstate(v?.into()),
+            "has_any_estates" => boolean(T::HasAnyEstates)?,
+            "has_estate_privilege" => T::HasEstatePrivilege(v?.into()),
+            "has_any_active_estate_agenda" | "has_estate_agenda" => match v? {
+                "yes" | "no" => boolean(T::HasEstateAgenda(None))?,
+                id => T::HasEstateAgenda(Some(id.into())),
+            },
+            "has_estate_agenda_auto_completion" => boolean(T::HasEstateAgendaAutoCompletion)?,
+            "has_absolutism_reduction_for_estate_privileges" => {
+                boolean(T::HasAbsolutismReductionForEstatePrivileges)?
+            }
+            "has_government_attribute" => T::HasGovernmentAttribute(v?.into()),
+            "has_disabled_estate" => T::HasDisabledEstate(f.text("estate")?.into()),
+            "has_enabled_estate" | "has_unlocked_estate" => {
+                T::HasGovernmentAttribute(format!("{}_{}", k, f.text("estate")?))
+            }
+            "is_nomad" | "is_colonial_nation" => boolean(T::HasGovernmentAttribute(k.into()))?,
+            "num_free_building_slots" => T::NumFreeBuildingSlots(f.number(1)?),
+            "num_of_estate_privileges" => compare(
+                f.get("value").or_else(|| f.get("privileges"))?,
+                Metric::NumOfEstatePrivileges(f.text("estate")?.into()),
+                1,
+            )?,
+            "estate_loyalty" | "estate_influence" | "estate_territory" => {
+                let estate = f.text("estate")?.to_owned();
+                let x = f.get(k.strip_prefix("estate_")?)?;
+                let value_milli = x.number(1000)?;
+                if comparison(x.op)? == CompareOp::Ge {
+                    match k {
+                        "estate_loyalty" => T::EstateLoyalty {
+                            estate,
+                            value_milli,
+                        },
+                        "estate_influence" => T::EstateInfluence {
+                            estate,
+                            value_milli,
+                        },
+                        _ => T::EstateTerritory {
+                            estate,
+                            value_milli,
+                        },
+                    }
+                } else {
+                    compare(
+                        x,
+                        match k {
+                            "estate_loyalty" => Metric::EstateLoyaltyMetric(estate),
+                            "estate_influence" => Metric::EstateInfluenceMetric(estate),
+                            _ => Metric::EstateTerritoryMetric(estate),
+                        },
+                        1000,
+                    )?
+                }
+            }
             "current_age" => T::CurrentAge(v?.into()),
             "has_disaster" => T::HasDisaster(v?.into()),
             "has_any_disaster" => boolean(T::HasAnyDisaster)?,

@@ -8,6 +8,7 @@ mod custom_gui;
 mod decisions;
 pub(crate) mod disasters;
 mod effects;
+pub(crate) mod estates;
 mod event_modifiers;
 mod events;
 mod institutions;

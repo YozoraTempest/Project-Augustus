@@ -37,6 +37,8 @@ pub struct ShipDefinition {
     pub annual_maintenance: Money,
     pub hull: u32,
     pub cannons: u32,
+    #[serde(default)]
+    pub trade_power: Money,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -58,6 +60,9 @@ pub struct NavalRules {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fleet {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission: Option<FleetMission>,
+
     pub country: String,
     pub province: u32,
     pub ships: BTreeMap<u32, String>,
@@ -201,6 +206,18 @@ pub struct TransportLoad {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum NavalError {
+    #[error("No active mission")]
+    NoActiveMission,
+    #[error("Fleet embarked")]
+    FleetEmbarked,
+    #[error("Fleet in combat")]
+    FleetInCombat,
+    #[error("Trade node inland")]
+    TradeNodeInland,
+    #[error("Unknown trade node")]
+    UnknownTradeNode,
+    #[error("No light ships")]
+    NoLightShips,
     #[error("Unknown country")]
     Country,
     #[error("Select a port")]
@@ -242,6 +259,11 @@ pub enum NavalError {
 impl NavalError {
     pub const fn error_code(&self) -> &'static str {
         match self {
+            Self::FleetEmbarked => "naval.fleet_embarked",
+            Self::FleetInCombat => "naval.fleet_in_combat",
+            Self::TradeNodeInland => "naval.trade_node_inland",
+            Self::UnknownTradeNode => "naval.unknown_trade_node",
+            Self::NoLightShips => "naval.no_light_ships",
             Self::Country => "naval.unknown_country",
             Self::Port => "naval.not_port",
             Self::Control => "naval.not_controlled",
@@ -260,6 +282,13 @@ impl NavalError {
             Self::Capacity { .. } => "naval.transport_capacity",
             Self::Landing => "naval.illegal_landing",
             Self::Limit => "naval.limit",
+            Self::NoActiveMission => "naval.no_active_mission",
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FleetMission {
+    ProtectTrade { node_id: String },
 }
