@@ -58,7 +58,7 @@ flowchart LR
 ### 4. 服务端权威多人联机与独立专用服
 
 - **纯 `std::net` 传输层 `crates/augustus-net`**：零 `tokio` 实现 TCP v4（`TCP_PROTOCOL_VERSION_V4 = 4`）二进制增量同步：`FrameTag` 控制帧 + Deflate 二进制帧（`WireDictionary` + 字段掩码）、Per-Client `DeltaCoalescer` 慢客合批不拖全房、超限/断线 32 字节令牌 Hot Resync（含 `last_event_seq` 256 条环形事件补发）与 `AuthorityRoom` 统一房间引擎。
-- **多席防开图与三态驱动**：[`world/visibility.rs`](../crates/augustus-core/src/world/visibility.rs) `MultiSeatFog` 与 [`world/sync.rs`](../crates/augustus-core/src/world/sync.rs) 按席位/旁观视角隔离基线与增量（时代能力、黄金时代到期与已爆发灾难按视野公开同步，辉煌点、目标达成与酝酿中灾难进度仅发给本国席位）；`RuntimeDriver::{Local, NetHost, NetClient}` 实现房主 FoW 裁剪影子视图（存盘用完整权威 `World`）与零模拟瘦客户端（`lockstep.rs` 仅服务于单机 `Local` 驱动、内容指纹与离线确定性校验）。
+- **多席防开图与三态驱动**：[`world/visibility.rs`](../crates/augustus-core/src/world/visibility.rs) `MultiSeatFog` 与 [`world/sync.rs`](../crates/augustus-core/src/world/sync.rs) 按席位/旁观视角隔离基线与增量（时代能力、黄金时代到期与已爆发灾难按视野公开同步，辉煌点、目标达成与酝酿中灾难进度仅发给本国席位及聚焦该国的旁观者）；`RuntimeDriver::{Local, NetHost, NetClient}` 实现房主 FoW 裁剪影子视图（存盘用完整权威 `World`）与零模拟瘦客户端（`lockstep.rs` 仅服务于单机 `Local` 驱动、内容指纹与离线确定性校验）。
 - **按需 Query RPC 与专用服务端**：`augustus-core/src/query.rs` 支持 `LedgerPolicy::{Standard, Limited}` 竞技总账，`QueryCache`（Stale-While-Revalidate）非阻塞服务总账/外交/和谈/贸易及时代与灾难总览（`AgesOverview` / `DisastersOverview`）查询；[`apps/augustus-server`](../apps/augustus-server/src/main.rs) 为零 `tokio`/零 `rmcp` 独立无头专用服（`serve` 支持房主/管理员口令、自动开局、定期干净 v8 自动存档；`probe` 提供 V1–V3/V5 自动化验收）。
 - **原版联机大厅与局内管理**：接入 `frontend.gui` / `matchmaking.gui`、`country_select.gd` + `lobby_multiplayer.gd`（支持干净 v8 存档开房、`LimitedLedger` 开关、过滤 `169.254.x.x` 链路本地地址）、`chat.gui` 局内聊天、`menubar.gui` + `ingamelobby.gui`（踢人/原席归还/掉线 AI 接管/旁观者上帝视野切国）；联机权限隔离确保任意人类席位可暂停、仅房主/Operator 可恢复与调速，禁用 Debug IPC 与 `yesman`。当前直连 TCP v4 为明文传输，仅限可信网络，建议使用房间密码与管理员口令。
 
