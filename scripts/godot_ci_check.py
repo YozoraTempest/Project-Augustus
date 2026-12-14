@@ -2,6 +2,7 @@
 """Import the project and check production resources with the built GDExtension."""
 
 import argparse
+from collections import Counter
 import os
 from pathlib import Path
 import re
@@ -111,7 +112,10 @@ def ui_directory(root: Path, x: int, width: int) -> str:
         instantTextBoxType = { name = "caption" font = "ci_font" maxWidth = 80 maxHeight = 20 }
         editBoxType = { name = "entry" font = "ci_font" size = { x = 80 y = 20 } }
         instantTextBoxType = { name = "heading" font = "ci_font" maxWidth = 80 maxHeight = 20 }
+        windowType = { name = "slot_a" size = { x = 16 y = 16 } }
+        windowType = { name = "slot_b" size = { x = 16 y = 16 } }
     }
+    windowType = { name = "ci_template_item" size = { x = 8 y = 8 } }
 }
 """ % x, encoding="utf-8",
     )
@@ -151,7 +155,7 @@ char id=73 x=0 y=0 width=3 height=7 xoffset=0 yoffset=0 xadvance=4 page=0
     return directory.as_posix()
 
 
-def run_step(name, command, env, expected=(), warning=None):
+def run_step(name, command, env, expected=(), warning=None, expected_errors=()):
     print(f"Godot {name}...", flush=True)
     start = time.perf_counter()
     try:
@@ -168,7 +172,13 @@ def run_step(name, command, env, expected=(), warning=None):
     elapsed = time.perf_counter() - start
     log = ANSI.sub("", output.decode("utf-8", errors="replace"))
     lines = log.splitlines()
-    if not failure and FATAL.search(log):
+    allowed = Counter(expected_errors)
+    for error, count in allowed.items():
+        actual = lines.count(error)
+        if not failure and actual != count:
+            failure = f"expected {count} occurrence(s) of '{error}', got {actual}"
+    remaining = "\n".join(line for line in lines if line not in allowed)
+    if not failure and FATAL.search(remaining):
         failure = "error in log despite exit code 0"
     if not failure and warning and log.count(f"WARNING: {warning}") != 1:
         failure = f"expected exactly one warning for {warning}"
@@ -228,6 +238,7 @@ def main():
             env,
             ["AUGUSTUS_CI_SESSION_CHECK_OK"],
         )
+        static_place = "ERROR: place_template 禁止搬移静态 .gui 子控件，仅允许动态模板或根窗口就地停靠：action"
         with tempfile.TemporaryDirectory(prefix="augustus-ui-") as ui:
             run_step(
                 "ui mechanics check",
@@ -236,6 +247,11 @@ def main():
                  ui_directory(Path(ui), 240, 64)],
                 env,
                 ["AUGUSTUS_CI_UI_MECHANICS_CHECK_OK"],
+                expected_errors=(
+                    "ERROR: move_template 仅允许移动已挂载的动态模板，禁止搬移静态 .gui 控件：static_move:action",
+                    static_place,
+                    static_place,
+                ),
             )
 
 

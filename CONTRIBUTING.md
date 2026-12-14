@@ -82,7 +82,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
   2. `load check`（加载全部受版控生产 `.gd` 与 5 个核心 `.tscn`）
   3. `audio check`（使用 `tests/fixtures/audio/` 16 KiB 原创 `.ogg` 与 `AudioEffectCapture` 校验能量/静音/回退）
   4. `session check`（基于 `tests/fixtures/mini_eu4/` 校验单进程开局、决议、存读档回退闭环）
-  5. `ui mechanics check`（校验 `interface/matchmaking.gui` `Baseline1080`+`origo`+缩放+`Viewport.push_input`、原创 TGA `normal` 纹理热区、`bitmapfont` 非白默认色传播与撤销）
+  5. `ui mechanics check`（校验 `interface/matchmaking.gui` `Baseline1080`+`origo`+缩放+`Viewport.push_input`、原创 TGA `normal` 纹理热区、`bitmapfont` 非白默认色传播与撤销、动态模板挂载与换槽、顶层窗口就地停靠与静态控件搬移拦截）
 
 > **本地启动前刷新导入缓存**：切分支、`git pull` 或合入包含新增 GDScript `class_name` 的改动后，在启动 Godot 实机前需先执行 `godot --headless --path godot --editor --import`（或跑一遍 `godot_ci_check.py`）刷新 `godot/.godot/global_script_class_cache.cfg`，避免脚本解析失败或黑屏。
 
@@ -105,7 +105,8 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 
 完整规范、准入矩阵、命名规则与防无效测试反模式详见 [**测试规范（docs/测试规范.md）**](docs/测试规范.md)，提交前须遵守以下核心纪律：
 
-- **默认不新增与逐条审批**：未经明确要求或维护者逐条批准，禁止在功能 PR 中顺手新增、恢复或实质改写任何独立测试行为；修 Bug 优先扩充现有场景用例，并用故障注入证明确实会红灯。
+- **随改动配契约测试**：修复 Bug、修改核心模拟、解析或协议边界、存档迁移、联机隐私或引擎通用机制（VFS、通用 UI 与音频运行时）时，建议随改动配套符合准入矩阵的高价值对外契约测试。优先扩充既有场景，必要时按目录与命名规范新增用例。纯具体 EU4 面板布局调整、纯文档或工程配置改动、没有新增可测契约的小修可在 PR 中说明理由，不必新增测试。禁止为凑数编写低价值用例。
+- **逐条说明用途**：新增、恢复或改写的测试须在 PR 中逐条写明用途（验证哪条对外契约、防止什么真实回归）与故障注入红灯结果，由评审按《测试规范》第 9 章的 6 问把关。
 - **接口即测试面与零生产污染**：只测对外公开契约与可观测状态，禁止穿透私有实现、在生产代码加测试跳过分支、引入 GUT/GdUnit4/`mockall` 或编写逐 EU4 面板坐标/文案回归。
 - **纯文档改动**：即使 CI 自动跳过构建与测试，本地仍须执行 `python scripts/check_architecture.py` 与 `git diff --check`。`tests/` 下的 Markdown 文件仍触发完整 CI。
 
@@ -135,5 +136,5 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 ## 7. PR 规范与许可
 
 - **原子化 PR**：一个 PR 只做边界清晰的一件事，不混入无关重构。
-- **清晰的 PR 说明**：必须严格按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 填写范围与本地验证结果。新增、恢复或实质改写自动化测试时，逐条在表中说明用途、审批依据与故障注入红灯结果。可见 UI 改动须核对生效的原版 `.gui` / `.gfx` 层级、槽位与显示条件，并附改动前后的实机截图。
+- **清晰的 PR 说明**：按改动类型选择 [.github/PULL_REQUEST_TEMPLATE/](.github/PULL_REQUEST_TEMPLATE/) 下的专项模板（核心玩法 `core_gameplay.md`、界面渲染 `ui_render.md`、缺陷修复 `bugfix.md`、文档配置 `docs_chore.md`），其他改动使用[默认模板](.github/PULL_REQUEST_TEMPLATE.md)。按所选模板填写范围与本地验证结果。新增、恢复或实质改写自动化测试时，逐条在表中说明用途、对外契约与故障注入红灯结果。可见 UI 改动须核对生效的原版 `.gui` / `.gfx` 层级、槽位与显示条件，并附改动前后的实机截图。
 - **开源许可**：采用 `GPL-3.0-only`（见 [`LICENSE`](LICENSE)），提交 PR 即确认不包含任何受版权保护的第三方游戏资产。
