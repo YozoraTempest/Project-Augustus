@@ -2,7 +2,9 @@ name: Rust
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -10,7 +12,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event.action != 'closed' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GODOT_VERSION: 4.7.2
@@ -20,9 +22,6 @@ jobs:
   changes:
     name: Detect Changes
     runs-on: ubuntu-latest
-    if: >-
-      github.event.action != 'closed' ||
-      (github.event.pull_request.merged == true && github.ref == 'refs/heads/main')
     outputs:
       code: ${{ steps.filter.outputs.code }}
     steps:
@@ -30,10 +29,20 @@ jobs:
         id: filter
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
-          gh api --paginate --slurp "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" > files.json
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            gh api --paginate --slurp "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" > files.json
+          elif [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" == "0000000000000000000000000000000000000000" ]]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          else
+            gh api "repos/${REPO}/compare/${BEFORE_SHA}...${HEAD_SHA}" > files.json
+          fi
           python3 - <<'PY'
           import json
           import os
@@ -45,14 +54,18 @@ jobs:
               ) or path in {"LICENSE", "LICENSE.txt", "LICENSE-APACHE", "LICENSE-MIT", ".gitignore"}
 
           data = json.loads(Path("files.json").read_text(encoding="utf-8"))
-          entries = [item for page in data for item in page]
+          if os.environ["EVENT_NAME"] == "pull_request":
+              entries = [item for page in data for item in page]
+              file_limit = 3000
+          else:
+              entries = data.get("files", [])
+              file_limit = 300
           code_files = [
               path for item in entries
               for path in (item["filename"], item.get("previous_filename"))
               if path is not None and not is_docs_only(path)
           ]
-          # GitHub returns at most 3,000 files per pull request.
-          incomplete = len(entries) == 0 or len(entries) >= 3000
+          incomplete = len(entries) == 0 or len(entries) >= file_limit
           code = "true" if incomplete or code_files else "false"
           print(f"Changed files: {len(entries)}, code={code}")
           if incomplete:
@@ -165,9 +178,7 @@ jobs:
   ci-gate:
     name: CI Gate
     needs: [changes, lint, check]
-    if: >-
-      always() && (github.event.action != 'closed' ||
-      (github.event.pull_request.merged == true && github.ref == 'refs/heads/main'))
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Verify required checks
