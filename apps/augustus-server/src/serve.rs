@@ -135,7 +135,7 @@ pub fn run(opts: Options) -> Result<()> {
                     .filter(|b| !b.is_empty())
                     .unwrap_or(&date);
                 match assets
-                    .load(s.source == Source::CleanSaveV7, selection, !opts.no_ai)
+                    .load(s.source == Source::CleanSave, selection, !opts.no_ai)
                     .and_then(|o| room.install_scenario(o.scenario, &o.world, o.save))
                 {
                     Ok(()) => println!("event=scenario date={}", room.simulation().clock().date()),

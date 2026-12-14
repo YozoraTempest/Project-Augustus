@@ -46,7 +46,7 @@ pub struct Content {
     /// 开局日期或书签名
     #[arg(long, conflicts_with = "save")]
     bookmark: Option<String>,
-    /// 仅接受干净的 EU4 v7 JSON 存档
+    /// 仅接受干净的 当前版本 EU4 JSON 存档
     #[arg(long)]
     save: Option<PathBuf>,
 }
@@ -146,7 +146,7 @@ impl Assets {
                 || e.module_id != "eu4"
                 || selection.active_mods != self.active_mods
             {
-                return Err("expected clean EU4 v7 save with matching mods".into());
+                return Err("expected clean current-schema EU4 save with matching mods".into());
             }
             Some(e)
         } else {
@@ -171,7 +171,7 @@ impl Assets {
         let world = opening.state();
         let scenario = Scenario {
             source: if from_save {
-                Source::CleanSaveV7
+                Source::CleanSave
             } else {
                 Source::History
             },

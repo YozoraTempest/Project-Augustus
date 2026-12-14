@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 7;
+pub const SAVE_SCHEMA_VERSION: u32 = 8;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
@@ -27,6 +27,7 @@ pub struct SaveCodec;
 pub(crate) struct ScriptRestore {
     pub state: crate::script::ScriptState,
     pub missions: crate::MissionState,
+    pub legacy_ages: bool,
     pub ages: crate::AgeState,
     pub disasters: crate::DisasterState,
     pub enabled_religions: BTreeSet<String>,
@@ -53,12 +54,11 @@ pub struct SavedGame {
     missions: crate::MissionState,
     #[serde(default, skip_serializing_if = "crate::ColonyState::is_empty")]
     colonies: crate::ColonyState,
-    #[serde(default)]
-    ages: Option<crate::AgeState>,
-    #[serde(default)]
+    #[serde(skip)]
+    legacy_ages: bool,
+    ages: crate::AgeState,
     disasters: crate::DisasterState,
-    #[serde(default)]
-    enabled_religions: Option<BTreeSet<String>>,
+    enabled_religions: BTreeSet<String>,
 
     #[serde(default, skip_serializing_if = "crate::InstitutionState::is_empty")]
     institutions: crate::InstitutionState,
@@ -140,9 +140,10 @@ impl SavedGame {
             rebels: world.rebels.clone(),
             missions: world.missions.clone(),
             colonies: world.colonies.clone(),
-            ages: Some(world.ages.clone()),
+            legacy_ages: false,
+            ages: world.ages.clone(),
             disasters: world.disasters.clone(),
-            enabled_religions: Some(world.enabled_religions.clone()),
+            enabled_religions: world.enabled_religions.clone(),
 
             institutions: world.institutions.clone(),
             military: world.military().clone(),
@@ -187,11 +188,10 @@ impl SavedGame {
             ScriptRestore {
                 state: self.script,
                 missions: self.missions,
-                ages: self.ages.unwrap_or_else(|| content.ages.clone()),
+                legacy_ages: self.legacy_ages,
+                ages: self.ages,
                 disasters: self.disasters,
-                enabled_religions: self
-                    .enabled_religions
-                    .unwrap_or_else(|| content.enabled_religions.clone()),
+                enabled_religions: self.enabled_religions,
             },
             InstitutionRestore {
                 state: self.institutions,
@@ -257,12 +257,14 @@ impl SaveCodec {
                         4 => migrate_v4_to_v5(value),
                         5 => migrate_v5_to_v6(value),
                         6 => migrate_v6_to_v7(value),
+                        7 => migrate_v7_to_v8(value),
                         _ => unreachable!(),
                     };
                 }
                 value
             },
         )?;
+        envelope.game.legacy_ages = source_version < 8;
         envelope.game.legacy_morale = source_version < 6;
         envelope.game.legacy_institutions =
             source_version < 7 && envelope.game.institutions.origins.is_empty();
@@ -414,6 +416,25 @@ fn ensure_schema_version(found: u32) -> Result<(), SaveCodecError> {
         });
     }
     Ok(())
+}
+
+fn migrate_v7_to_v8(mut envelope: Value) -> Value {
+    if let Some(game) = envelope["game"].as_object_mut() {
+        // Transitional saves may encode absent state as null. Resolve dated defaults
+        // only after the rules and saved holdings are available.
+        if game.get("disasters").is_none_or(Value::is_null) {
+            game.insert("disasters".into(), json!(crate::DisasterState::default()));
+        }
+        if game.get("ages").is_none_or(Value::is_null) {
+            game.insert("ages".into(), json!(crate::AgeState::default()));
+        }
+        if game.get("enabled_religions").is_none_or(Value::is_null) {
+            game.insert("enabled_religions".into(), json!([]));
+        }
+        // Country already defaults missing absolutism to zero.
+    }
+    envelope["schema_version"] = json!(8);
+    envelope
 }
 
 fn migrate_v6_to_v7(mut envelope: Value) -> Value {

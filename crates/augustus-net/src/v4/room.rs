@@ -85,7 +85,7 @@ fn prepare(
     let dict = WireDictionary::new(opening)?;
     match (s.source, save) {
         (Source::History, None) => Ok((opening.clone(), Simulation::new(s.date), dict)),
-        (Source::CleanSaveV7, Some(e))
+        (Source::CleanSave, Some(e))
             if !e.debug_tainted && e.schema_version == SAVE_SCHEMA_VERSION =>
         {
             let r = e.game.restore_with_observer(opening)?;

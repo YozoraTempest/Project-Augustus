@@ -337,3 +337,70 @@ fn disaster_end_events_publish_only_after_the_decision_commits() {
         ]
     );
 }
+
+#[test]
+fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
+    use augustus_core::{
+        DiplomacyState, LedgerPolicy, QueryRequest, QueryResponse, Simulation, SubjectKind, World,
+        sync::SeatSyncTarget,
+    };
+    let scenario = opening(
+        &[
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt religion = sky",
+            ),
+            (
+                "history/countries/ENG - Ember.txt",
+                "capital = 5 technology_group = belt religion = nahuatl",
+            ),
+            (
+                "common/religions/sky.txt",
+                "heavens = { sky = { icon = 1 } nahuatl = { icon = 2 } }",
+            ),
+            (
+                "common/disasters/weather.txt",
+                r#"
+        frost = {
+            potential = { is_free_or_tributary_trigger = yes uses_doom = no is_force_converted = no is_tutorial_active = no }
+            can_start = { always = yes }
+            can_stop = { always = no }
+            can_end = { always = no }
+            progress = { modifier = { factor = 50 } }
+        }
+        eclipse = { potential = { uses_doom = yes } }
+        mist = { potential = { OR = { is_force_converted = yes is_tutorial_active = yes } } }
+        fog = { potential = { NOT = { has_estate_privilege = imaginary } } }
+        "#,
+            ),
+        ],
+        "1444.11.11",
+    );
+    let mut world = scenario.state().clone();
+    let date = scenario.start_date();
+    let candidates = |w: &World, tag: &str| {
+        let QueryResponse::DisastersOverview(rows) = w.execute_query(
+            &SeatSyncTarget::Country(tag.into()),
+            &[],
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::DisastersOverview,
+        ) else {
+            panic!("expected country overview")
+        };
+        rows.candidates
+            .into_iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(candidates(&world, "FRA"), ["frost"]);
+    assert_eq!(candidates(&world, "ENG"), ["eclipse"]);
+    let mut relations = DiplomacyState::default();
+    relations.add_subject("ENG", "FRA", SubjectKind::Vassal);
+    assert!(candidates(&world.clone().with_diplomacy(relations), "FRA").is_empty());
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut world, 20, Some("FRA"));
+    assert_eq!(world.disasters().progress["FRA"]["frost"], 50_000);
+    sim.advance_days(&mut world, 31, Some("FRA"));
+    assert_eq!(world.disasters().active["FRA"].id, "frost");
+}

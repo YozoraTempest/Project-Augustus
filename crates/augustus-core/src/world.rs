@@ -538,12 +538,8 @@ impl World {
         self.age_rules = rules.into();
         self.ages = Default::default();
         self.initialize_religions(date);
-        let eval = Evaluator::new(&self, date, None);
-        let global = ScopeContext::country("");
-        if let Some(age) = self.age_rules.definitions.iter().rev().find(|a| {
-            i32::from(a.start_year) <= i32::from(date.year())
-                && eval.eval_bool(&global, &a.can_start)
-        }) {
+        if let Some(index) = self.starting_age_index(date) {
+            let age = &self.age_rules.definitions[index];
             self.ages.current_age = age.id.clone();
             let eval = Evaluator::new(&self, date, None);
             self.ages.countries = self

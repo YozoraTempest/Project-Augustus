@@ -9,6 +9,15 @@ use crate::{
 };
 
 impl World {
+    pub(super) fn starting_age_index(&self, date: GameDate) -> Option<usize> {
+        let eval = Evaluator::new(self, date, None);
+        let global = ScopeContext::country("");
+        self.age_rules.definitions.iter().rposition(|a| {
+            i32::from(a.start_year) <= i32::from(date.year())
+                && eval.eval_bool(&global, &a.can_start)
+        })
+    }
+
     pub(super) fn current_age_def(&self) -> Option<&AgeDef> {
         self.age_rules
             .definitions
