@@ -240,6 +240,8 @@ impl Compiler<'_> {
             "all_owned_province" => T::AllOwnedProvince(Box::new(self.conditions(f, &[], false))),
             "always"
             | "normal_or_historical_nations"
+            | "is_force_converted"
+            | "is_tutorial_active"
             | "is_playing_custom_nation"
             | "is_former_colonial_nation"
             | "is_random_new_world" => {
@@ -324,6 +326,17 @@ impl Compiler<'_> {
                     rhs,
                 ));
             }
+            // Neither tributaries nor cultural spheres are represented by the subject model.
+            "is_subject_of_type"
+                if matches!(
+                    v,
+                    Some("tributary_state" | "cultural_sphere_of_influence_subject")
+                ) =>
+            {
+                T::Always(false)
+            }
+            "is_free_or_tributary_trigger" => boolean(T::Not(Box::new(T::IsSubject)))?,
+            "uses_doom" => boolean(T::Religion("nahuatl".into()))?,
             "is_subject" => boolean(T::IsSubject)?,
             "is_at_war" => boolean(T::IsAtWar)?,
             "is_bankrupt" => boolean(T::IsBankrupt)?,

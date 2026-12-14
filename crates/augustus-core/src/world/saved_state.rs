@@ -222,6 +222,67 @@ impl World {
         Ok(())
     }
 
+    fn validate_era_state(&self, date: GameDate) -> Result<(), SaveError> {
+        let invalid = SaveError::IncompatibleContent;
+        let age = self.current_age_def();
+        if age.is_none()
+            && (!self.ages.current_age.is_empty() || self.starting_age_index(date).is_some())
+        {
+            return Err(invalid);
+        }
+        if let Some(start) = self.ages.transition_started_on
+            && (start > date
+                || !self
+                    .age_rules
+                    .definitions
+                    .windows(2)
+                    .any(|pair| pair[0].id == self.ages.current_age))
+        {
+            return Err(invalid);
+        }
+        for (tag, state) in &self.ages.countries {
+            if self.country(tag).is_none()
+                || state
+                    .golden_age_until
+                    .is_some_and(|end| end <= date || !state.has_had_golden_age)
+                || state.abilities.iter().any(|id| {
+                    !age.is_some_and(|a| a.abilities.iter().any(|ability| ability.id == *id))
+                })
+                || state
+                    .completed_objectives
+                    .iter()
+                    .any(|id| !age.is_some_and(|a| a.objectives.iter().any(|obj| obj.id == *id)))
+            {
+                return Err(invalid);
+            }
+        }
+        // The effective cap can drop after an award, but the absolute ceiling is fixed.
+        if self
+            .country_entries()
+            .any(|(_, c)| c.absolutism_milli > 100_000)
+            || self
+                .enabled_religions
+                .iter()
+                .any(|id| !self.religion_rules.faiths.contains_key(id))
+        {
+            return Err(invalid);
+        }
+        let known = |id: &str| self.disaster_rules.definitions.iter().any(|d| d.id == id);
+        for (tag, active) in &self.disasters.active {
+            if self.country(tag).is_none() || !known(&active.id) || active.started_on > date {
+                return Err(invalid);
+            }
+        }
+        for (tag, row) in &self.disasters.progress {
+            if self.country(tag).is_none()
+                || row.iter().any(|(id, value)| !known(id) || *value > 100_000)
+            {
+                return Err(invalid);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn restore_state(
         &self,
         mut countries: Vec<Country>,
@@ -230,15 +291,6 @@ impl World {
         script: crate::save::ScriptRestore,
         institutions: crate::save::InstitutionRestore,
     ) -> Result<Self, SaveError> {
-        if !script.ages.current_age.is_empty()
-            && !self
-                .age_rules
-                .definitions
-                .iter()
-                .any(|age| age.id == script.ages.current_age)
-        {
-            return Err(SaveError::IncompatibleContent);
-        }
         let pools: BTreeMap<_, _> = countries
             .iter()
             .map(|country| (country.tag(), country.monarch_power.cap))
@@ -445,7 +497,21 @@ impl World {
         // Historical triggers can read the current age, disasters and enabled faiths.
         restored.ages = script.ages;
         restored.disasters = script.disasters;
-        restored.enabled_religions = script.enabled_religions;
+        if script.legacy_ages {
+            restored.initialize_religions(date);
+            restored.enabled_religions.extend(script.enabled_religions);
+            if restored.ages.current_age.is_empty()
+                && let Some(age) = restored
+                    .age_rules
+                    .definitions
+                    .get(restored.starting_age_index(date).unwrap_or(0))
+            {
+                restored.ages.current_age.clone_from(&age.id);
+            }
+        } else {
+            restored.enabled_religions = script.enabled_religions;
+        }
+        restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
         for (id, men) in garrisons {
             let cap = restored.province_garrison_cap(id);

@@ -892,7 +892,7 @@ fn scenario(
 ) -> NetResult<Scenario> {
     Ok(Scenario {
         source: if save.is_some() {
-            Source::CleanSaveV7
+            Source::CleanSave
         } else {
             Source::History
         },
@@ -994,7 +994,7 @@ impl Server {
             } => {
                 let mut r = self.room.lobby.state.scenario.clone();
                 if save {
-                    r.source = Source::CleanSaveV7;
+                    r.source = Source::CleanSave;
                     r.bookmark = Some(value);
                 } else {
                     r.source = Source::History;
@@ -1014,7 +1014,7 @@ impl Server {
         io: &Worker,
     ) -> NetResult<()> {
         let mut next = world.clone();
-        let save = if r.source == Source::CleanSaveV7 {
+        let save = if r.source == Source::CleanSave {
             config.save = r.bookmark.unwrap_or_default();
             Some(super::super::network::restore(config, &mut next)?)
         } else {
@@ -1118,7 +1118,7 @@ impl Client {
                     .scenario
                     .clone();
                 if save {
-                    r.source = Source::CleanSaveV7;
+                    r.source = Source::CleanSave;
                     r.bookmark = None; // Dedicated servers only load their configured save.
                 } else {
                     r.source = Source::History;

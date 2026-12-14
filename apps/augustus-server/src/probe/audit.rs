@@ -208,7 +208,7 @@ fn territory(o: &Opening) -> Result<(Opening, u32, u32)> {
         game: serde_json::from_value(game)?,
     };
     let mut scenario = o.scenario.clone();
-    scenario.source = Source::CleanSaveV7;
+    scenario.source = Source::CleanSave;
     Ok((
         Opening {
             world: w.clone(),

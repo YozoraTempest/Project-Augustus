@@ -232,7 +232,7 @@ func _updated(batch: Dictionary) -> void:
 				if GameSession.bookmarks[i].name == _room.bookmark:
 					GameSession.bookmark_index = i
 					break
-			GameSession.custom_date = _room.bookmark == null or _room.source == "CleanSaveV7"
+			GameSession.custom_date = _room.bookmark == null or _room.source == "CleanSave"
 			_screen._show_bookmark()
 			_screen._show_date()
 			_screen._refresh_selection()

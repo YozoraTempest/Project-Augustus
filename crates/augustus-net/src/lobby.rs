@@ -24,7 +24,7 @@ pub enum Role {
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Source {
     History,
-    CleanSaveV7,
+    CleanSave,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Scenario {
