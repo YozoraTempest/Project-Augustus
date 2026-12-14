@@ -46,6 +46,8 @@ var _diplomacy: Control
 @onready var _court = $CourtView
 const MultiplayerHud := preload("res://scenes/game/binders/multiplayer_hud.gd")
 var _multiplayer: MultiplayerHud
+const MUSIC_PLAYER := preload("res://scenes/music_player.gd")
+@onready var _music_player: MUSIC_PLAYER = $MusicPlayer
 var _menu_runtime: UiRuntime
 var _menu_art: Control
 var _menu_panel: Control
@@ -230,6 +232,7 @@ func _ready() -> void:
 		add_child(_multiplayer)
 		move_child(_multiplayer, menu_layer.get_index())
 		_multiplayer.setup(_open_save_dialog, _return_to_menu)
+	_music_player.setup(directory, true)
 	_mount_in_game_menu(directory)
 	_land_combat = LandCombat.new()
 	add_child(_land_combat)
@@ -283,6 +286,7 @@ func _layout_hud() -> void:
 	_army.layout_hud(factor)
 	_siege.fit_panel(size, factor)
 	_pause_banner.fit_window(size, factor)
+	_music_player.layout(size, factor)
 
 
 func _layout_right_hud(top_scale: float) -> void:
@@ -382,6 +386,9 @@ func _set_recruitment(province_id: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_cancel") and not menu_layer.visible and _music_player.close():
+		get_viewport().set_input_as_handled()
+		return
 	if _multiplayer and not _menu_modal_active() and not menu_layer.visible and _multiplayer.handle_key(event):
 		return
 	if not _blocks_message_popup() and _ledger.handle_key(event):

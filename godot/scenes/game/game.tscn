@@ -1,5 +1,6 @@
-[gd_scene load_steps=22 format=3]
+[gd_scene load_steps=23 format=3]
 
+[ext_resource type="Script" path="res://scenes/music_player.gd" id="music"]
 [ext_resource type="Script" path="res://scenes/game/game.gd" id="1_script"]
 [ext_resource type="Theme" path="res://ui/main_theme.tres" id="2_theme"]
 [ext_resource type="PackedScene" path="res://scenes/map/province_map_view.tscn" id="3_map"]
@@ -167,6 +168,9 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 mouse_filter = 2
 script = ExtResource("11_peace")
+
+[node name="MusicPlayer" type="Node" parent="."]
+script = ExtResource("music")
 
 [node name="InGameMenu" type="Control" parent="."]
 process_mode = 3

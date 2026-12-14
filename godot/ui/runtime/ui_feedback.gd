@@ -1,6 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends Node
 
+signal playback_changed
+
+var shuffle := true
+var contextual := true
+var _disabled := {}
+var _paused := false
+var _durations := {}
+
 const FX := preload("res://ui/runtime/fx_shader.gd")
 
 const DEFAULT_BUTTON_EFFECT := "gfx/FX/buttonstate.lua"
@@ -26,6 +34,7 @@ var _at_war := false
 var _fade: Tween
 var _last_track := ""
 var _theme_failed := false
+var _menu_theme := true
 var _cues: Dictionary[String, AudioStreamPlayer] = {}
 var _directory := ""
 var _assets: AugustusAssetBridge
@@ -74,9 +83,14 @@ func use_directory(directory: String, assets: AugustusAssetBridge) -> void:
 		voice.queue_free()
 	_cues.clear()
 	_tracks.clear()
+	_disabled.clear()
+	_durations.clear()
+	_paused = false
+	_music.stream_paused = false
 	_sounds.clear()
 	_last_track = ""
 	_theme_failed = false
+	_menu_theme = true
 	if assets == null or directory.is_empty():
 		return
 	_sounds = assets.load_sound_catalog(directory)
@@ -99,10 +113,13 @@ func _refresh_music(_change: Dictionary) -> void:
 	var started := GameSession.is_started()
 	var war := started and not GameSession.session.get_player_wars().is_empty()
 	if started != _in_game:
+		_menu_theme = not started
 		_next_track()
 	elif war != _at_war:
 		_at_war = war
-		if war and _tracks.has(_last_track) and _weight(_tracks[_last_track], war, _colonists()) == 0:
+		if _last_track.is_empty():
+			_next_track()
+		elif contextual and war and _tracks.has(_last_track) and _weight(_tracks[_last_track], war, _colonists()) == 0:
 			_cancel_fade()
 			_fade = create_tween()
 			_fade.tween_property(_music, "volume_db", -60.0, 1.2)
@@ -144,46 +161,148 @@ func _play_track(key: String) -> bool:
 	if song == null:
 		return false
 	song.loop = false
+	_cancel_fade()
 	_music.stream = song
 	_music.play()
+	_music.stream_paused = _paused
 	_last_track = key
+	_durations[key] = song.get_length()
+	playback_changed.emit()
 	return true
 
+func playlist() -> Array[Dictionary]:
+	var items: Array[Dictionary] = []
+	for key: String in _tracks:
+		var enabled := track_enabled(key)
+		var current := key == _last_track
+		var duration := track_duration(key)
+		items.append({"id": key, "enabled": enabled, "current": current, "duration": duration,
+				"_ver": [enabled, current, duration]})
+	return items
+
+
+func track_title(key: String) -> String:
+	if not _tracks.has(key):
+		return ""
+	var title := str(_assets.localise_eu4(key))
+	return str(_tracks[key].file).get_file().get_basename().capitalize() if title.is_empty() or title == key else title
+
+
+func track_duration(key: String) -> float:
+	return _durations.get(key, 0.0)
+
+
+func current_track() -> String:
+	return _last_track
+
+
+func elapsed() -> float:
+	return _music.get_playback_position()
+
+
+func is_playing() -> bool:
+	return not _paused and not _last_track.is_empty()
+
+
+func track_enabled(key: String) -> bool:
+	return _tracks.has(key) and not _disabled.has(key)
+
+
+func toggle_track(key: String) -> void:
+	if _disabled.erase(key):
+		if _last_track.is_empty():
+			_next_track()
+			return
+	else:
+		_disabled[key] = true
+		if key == _last_track:
+			_next_track()
+			return
+	playback_changed.emit()
+
+
+func toggle_pause() -> void:
+	if _last_track.is_empty():
+		_paused = false
+		_next_track()
+		return
+	_paused = not _paused
+	_music.stream_paused = _paused
+	playback_changed.emit()
+
+
+func toggle_shuffle() -> void:
+	shuffle = not shuffle
+	playback_changed.emit()
+
+
+func toggle_context() -> void:
+	contextual = not contextual
+	if not contextual:
+		_cancel_fade()
+	playback_changed.emit()
+
+
+func select_track(key: String) -> void:
+	if not track_enabled(key):
+		return
+	var paused := _paused
+	_paused = false
+	if _play_track(key):
+		_menu_theme = false
+	else:
+		_paused = paused
+
+
+func skip_track(direction := 1) -> void:
+	_menu_theme = false
+	_advance(direction)
+
+
 func _next_track() -> void:
+	_advance(1)
+
+
+func _advance(direction: int) -> void:
 	_cancel_fade()
 	_music.stop()
 	_in_game = GameSession.is_started()
 	_at_war = _in_game and not GameSession.session.get_player_wars().is_empty()
-	if not _in_game:
-		if not _theme_failed:
-			if _play_track("maintheme"):
-				return
-			_theme_failed = true
-			push_warning("Menu music: maintheme is missing or unreadable. Trying a regular track.")
-		_play_weighted(false, 0)
-		return
-	_play_weighted(_at_war, _colonists())
-
-
-func _play_weighted(war: bool, colonists: int) -> void:
+	if _menu_theme and not _in_game and track_enabled("maintheme") and not _theme_failed:
+		if _play_track("maintheme"):
+			return
+		_theme_failed = true
+		push_warning("Menu music: maintheme is unreadable. Trying a regular track.")
+	var colonists := _colonists() if _in_game and contextual else 0
+	var keys := _tracks.keys()
+	var start := keys.find(_last_track)
 	var choices: Array[String] = []
 	var weights := PackedFloat32Array()
-	for key: String in _tracks:
-		if key == _last_track or key == "maintheme":
+	for step in range(1, keys.size() + 1):
+		var key: String = keys[posmod(start + direction * step, keys.size())]
+		if not track_enabled(key) or (key == "maintheme" and (_in_game or _theme_failed)):
 			continue
-		var weight := _weight(_tracks[key], war, colonists)
-		if weight > 0:
+		var weight := _weight(_tracks[key], _at_war, colonists) if contextual else 1.0
+		if weight <= 0:
+			continue
+		if not shuffle or direction < 0:
+			if _play_track(key):
+				return
+		else:
 			choices.append(key)
 			weights.append(weight)
+	# 仅剩当前曲目可播放时才重复。
+	if choices.size() > 1 and choices.back() == _last_track:
+		weights[weights.size() - 1] = 0
 	while not choices.is_empty():
-		var index := _rng.rand_weighted(weights)
+		var index := _rng.rand_weighted(weights) if choices.size() > 1 else 0
 		if _play_track(choices[index]):
 			return
 		choices.remove_at(index)
 		weights.remove_at(index)
-	# A mod may leave only one playable track.
-	if _tracks.has(_last_track) and _last_track != "maintheme" and _weight(_tracks[_last_track], war, colonists) > 0:
-		_play_track(_last_track)
+	_last_track = ""
+	_music.stream = null
+	playback_changed.emit()
 
 
 func _load_wave(key: String) -> AudioStreamWAV:
