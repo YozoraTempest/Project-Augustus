@@ -63,6 +63,32 @@ def audio_directory(root: Path, corrupt: bool) -> str:
         'song = { name = "zero_weight" chance = { modifier = { factor = 0 } } }\n',
         encoding="utf-8",
     )
+    if not corrupt:
+        interface = directory / "interface"
+        interface.mkdir()
+        (interface / "musicplayer.gui").write_text(
+            """guiTypes = {
+    windowType = {
+        name = "musicminicontroller_window"
+        size = { x = 120 y = 40 }
+        guiButtonType = { name = "musicplayer_button" }
+        guiButtonType = { name = "music_pause_button" }
+        guiButtonType = { name = "music_next_button" }
+    }
+    windowType = {
+        name = "musicplayer_window"
+        size = { x = 320 y = 200 }
+        guiButtonType = { name = "play_button" }
+        guiButtonType = { name = "prev_button" }
+        guiButtonType = { name = "next_button" }
+        guiButtonType = { name = "shuffle_button" }
+        guiButtonType = { name = "weights_button" }
+        guiButtonType = { name = "close_button" }
+    }
+}
+""",
+            encoding="utf-8",
+        )
     return directory.as_posix()
 
 
