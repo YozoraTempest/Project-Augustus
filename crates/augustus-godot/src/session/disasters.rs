@@ -94,37 +94,27 @@ fn candidate_tooltip(
     let name = disaster_name(opening, &candidate.id);
     let progress = progress_percent(candidate.progress_milli);
     let change = monthly_percent(candidate.monthly_milli);
-    let reason = if reason_lines.is_empty() {
-        crate::tooltip::english(opening, "AUG_DISASTER_NO_MONTHLY")
-            .unwrap_or("")
-            .to_owned()
-    } else {
-        reason_lines.join("\n")
-    };
-    let mut lines = Vec::new();
-    if let Some(text) = crate::error_text::render(
-        opening,
-        "ALERT_DISASTER_ENTRY",
-        &[
-            ("$NAME$", &name),
-            ("$CURR$", &progress),
-            ("$CHANGE$", &change),
-            ("$REASON$", &reason),
-        ],
-    ) {
-        lines.push(text.trim_end().to_owned());
-    }
+    let mut lines = vec![format!("§Y{name}§!")];
     if let Some(text) =
         crate::error_text::render(opening, "DISASTER_PROGRESS_WHERE", &[("$VAL$", &progress)])
     {
         lines.push(text.trim_end().to_owned());
     }
-    if let Some(text) = crate::error_text::render(
-        opening,
-        "DISASTER_PROGRESS_WHY",
-        &[("$INC$", &change), ("$WHY$", &reason)],
-    ) {
-        lines.push(text.trim_end().to_owned());
+    if candidate.monthly_milli != 0 || !reason_lines.is_empty() {
+        let reason = if reason_lines.is_empty() {
+            crate::tooltip::english(opening, "AUG_DISASTER_NO_MONTHLY")
+                .unwrap_or("")
+                .to_owned()
+        } else {
+            reason_lines.join("\n")
+        };
+        if let Some(text) = crate::error_text::render(
+            opening,
+            "DISASTER_PROGRESS_WHY",
+            &[("$INC$", &change), ("$WHY$", &reason)],
+        ) {
+            lines.push(text.trim_end().to_owned());
+        }
     }
     if !modifier_texts.is_empty() {
         if let Some(text) = crate::error_text::render(opening, "DISASTER_WILL_GIVE", &[]) {

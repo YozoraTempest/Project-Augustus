@@ -188,7 +188,7 @@ impl<'a> Text<'a> {
     }
 }
 
-fn modifier_key(key: ModifierKey) -> Option<&'static str> {
+pub(crate) fn modifier_key(key: ModifierKey) -> Option<&'static str> {
     use ModifierKey::*;
     Some(match key {
         BuildCost => "MODIFIER_BUILD_COST",
@@ -247,6 +247,12 @@ fn modifier_key(key: ModifierKey) -> Option<&'static str> {
         DevelopmentCost => "DEVELOPMENT_COST",
         GlobalTaxModifier => "MODIFIER_GLOBAL_TAX_MODIFIER",
         GlobalManpowerModifier => "MODIFIER_GLOBAL_MANPOWER_MODIFIER",
+        AdministrativeEfficiency => "MODIFIER_ADMINISTRATIVE_EFFICIENCY",
+        AllPowerCost => "MODIFIER_ALL_POWER_COST",
+        MaxAbsolutism => "MODIFIER_MAX_ABSOLUTISM",
+        YearlyAbsolutism => "MODIFIER_YEARLY_ABSOLUTISM",
+        MonthlySplendor => "MODIFIER_MONTHLY_SPLENDOR",
+        ReducedLibertyDesire => "MODIFIER_REDUCED_LIBERTY_DESIRE",
         _ => return None,
     })
 }

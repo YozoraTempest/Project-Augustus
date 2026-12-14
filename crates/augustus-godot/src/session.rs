@@ -1834,7 +1834,7 @@ impl AugustusSession {
         let mut info =
             crate::economy::country_politics_info(world.state(), &tag, self.world_date(world));
         if !info.is_empty() {
-            read_models::absolutism(world.state(), &tag, &mut info);
+            read_models::absolutism(world, &tag, &mut info);
         }
         info
     }

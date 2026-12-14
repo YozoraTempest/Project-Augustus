@@ -48,8 +48,6 @@ func setup(directory: String) -> void:
 	if _view.has_control("golden_age"):
 		_view.bind_button("golden_age", _start_golden_age)
 	close_requested.connect(close)
-	if _original:
-		GameSession.ui_font_cache.use_directory(directory)
 	if _window != null:
 		UiRuntime.set_window_shown(_window, false)
 		_refresh_id = _runtime.watch_refresh(self, _window, _matches, _refresh)
@@ -62,6 +60,7 @@ func _mount_original(source: Dictionary) -> bool:
 	var window: Dictionary = source.templates[ROOT].duplicate(true)
 	document.roots = UiBuilder.direct_markers(source.roots).values() + [window]
 	document.coordinate_space = "baseline_1080"
+	GameSession.ui_font_cache.use_directory(_directory)
 	_runtime.open_spec(document, GameSession.ui_font_cache)
 	_runtime.show_window(ROOT)
 	var view := _runtime.view
@@ -70,6 +69,15 @@ func _mount_original(source: Dictionary) -> bool:
 		return false
 	background.mouse_filter = Control.MOUSE_FILTER_STOP
 	_runtime.focus.mouse_filter = Control.MOUSE_FILTER_STOP
+	var objectives_list := view.get_control(OBJECTIVES) as ScrollContainer
+	var abilities_list := view.get_control(ABILITIES) as ScrollContainer
+	var close_button := view.get_control("close_button") as Control
+	if objectives_list != null:
+		objectives_list.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	if abilities_list != null:
+		abilities_list.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	if objectives_list is UiBuilder.STOCK_LIST and close_button != null:
+		objectives_list.clip_above(close_button)
 	for age: String in AGE_WINDOWS:
 		if view.has_control(age):
 			view.set_visible(age, false)
@@ -89,12 +97,12 @@ func _mount_fallback() -> void:
 			UiSpec.text("fallback_desc"),
 			UiSpec.text("fallback_splendor"),
 			UiSpec.text("golden_status"),
-			UiSpec.button("golden_age", {"text": "START_GOLDEN_AGE"}),
-			UiSpec.text("objectives_label", {"text": "OBJECTIVES"}),
+			UiSpec.button("golden_age", {"text": GameText.label("START_GOLDEN_AGE")}),
+			UiSpec.text("objectives_label", {"text": GameText.label("OBJECTIVES")}),
 			UiSpec.list("objectives", {"min_size": Vector2(440, 160), "item_template": objectives_item}),
 			UiSpec.text("abilities_label", {"text": tr("AUG_AGES_ABILITIES")}),
 			UiSpec.list("abilities", {"min_size": Vector2(440, 140), "item_template": abilities_item}),
-			UiSpec.button("close_button", {"text": "CLOSE"}),
+			UiSpec.button("close_button", {"text": GameText.label("CLOSE")}),
 		]),
 	], {"objective_row": objectives_item, "ability_row": abilities_item}))
 	_view = _runtime.view
@@ -159,6 +167,8 @@ func _refresh(change: Dictionary) -> void:
 	var data: Variant = GameSession.session.get_ages_overview() if GameSession.is_started() else {}
 	if not data is Dictionary or data.is_empty():
 		return
+	if bool(data.get("loading", false)):
+		return
 	_data = data
 	if _original:
 		_present_original(_data)
@@ -190,7 +200,7 @@ func _present_original(data: Dictionary) -> void:
 	_set_visible("icon_absolutism", absolutism_active)
 	if absolutism_active:
 		var politics: Dictionary = GameSession.session.get_country_politics_info(GameSession.get_player_country())
-		_set_tip("icon_absolutism", _absolutism_tooltip(politics))
+		_set_tip("icon_absolutism", str(politics.get("absolutism_tooltip", "")))
 	var religious_conflicts := bool(data.get("religious_conflicts", false))
 	_set_visible("icon_religious", religious_conflicts)
 	if religious_conflicts:
@@ -291,14 +301,13 @@ func _bind_ability(row: Control, item: Dictionary, _fresh: bool) -> void:
 	var unlocked := bool(item.get("unlocked", false))
 	var can_unlock := bool(item.get("can_unlock", false))
 	var available := can_unlock and not unlocked and not _pending
+	var texture := _sprite_texture("GFX_" + ability_id)
+	if texture == null:
+		texture = _sprite_texture(ABILITY_FALLBACK)
 	var icon := _view.get_control_in(row, "icon") as TextureRect
-	if icon != null:
-		var texture := _sprite_texture("GFX_" + ability_id)
-		if texture == null:
-			texture = _sprite_texture(ABILITY_FALLBACK)
-		if texture != null:
-			icon.texture = texture
-			Layout.fit_intrinsic_art(icon, texture)
+	if icon != null and texture != null:
+		icon.texture = texture
+		Layout.fit_intrinsic_art(icon, texture)
 	var can_node := _view.get_control_in(row, "can_unlock")
 	if can_node != null:
 		can_node.visible = not unlocked and can_unlock
@@ -307,7 +316,8 @@ func _bind_ability(row: Control, item: Dictionary, _fresh: bool) -> void:
 		cannot_node.visible = not unlocked and not can_unlock
 	var button := _view.get_control_in(row, "button") as BaseButton
 	if button != null:
-		_transparent_button(button)
+		if texture != null:
+			_ability_button_art(button, texture)
 		button.disabled = not available
 		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if available else Control.CURSOR_ARROW
 		var handler := _unlock_from_row.bind(row)
@@ -342,14 +352,23 @@ func _bind_fallback_ability(row: Control, item: Dictionary, _fresh: bool) -> voi
 	if button == null:
 		return
 	var ability_id := str(item.get("id", ""))
+	row.set_meta("ability_id", ability_id)
 	button.text = str(item.get("name", ability_id))
 	var unlocked := bool(item.get("unlocked", false))
 	var available := bool(item.get("can_unlock", false)) and not unlocked and not _pending
 	button.disabled = not available
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if available else Control.CURSOR_ARROW
-	var handler := _unlock_ability.bind(ability_id)
+	var handler := _unlock_from_row.bind(row)
+	var bound: Variant = button.get_meta("age_ability_handler") if button.has_meta("age_ability_handler") else null
 	if not button.pressed.is_connected(handler):
-		_view.bind_button_in_any(button, ["ability_row"], handler)
+		if bound is Callable and button.pressed.is_connected(bound):
+			button.pressed.disconnect(bound)
+		button.pressed.connect(handler)
+		button.set_meta("age_ability_handler", handler)
+		var callbacks: Array = button.get_meta("ui_bound_presses", [])
+		if not callbacks.has(handler):
+			callbacks.append(handler)
+			button.set_meta("ui_bound_presses", callbacks)
 	GameSession.ui_tooltip_manager.set_text_tooltip(button, str(item.get("tooltip", "")))
 
 
@@ -374,8 +393,7 @@ func _dispatch(kind: String, args: Dictionary) -> void:
 		return
 	_pending = true
 	var epoch := _epoch
-	if _original:
-		_refresh({})
+	_refresh({})
 	var result: Dictionary = await GameSession.dispatch_command(kind, args)
 	if epoch != _epoch:
 		_pending = false
@@ -393,37 +411,14 @@ func _dialog_title(kind: String) -> String:
 	return str(_data.get("current_age_name", GameSession.assets.localise_eu4("AGE")))
 
 
-func _transparent_button(button: BaseButton) -> void:
-	var empty := StyleBoxEmpty.new()
+func _ability_button_art(button: BaseButton, texture: Texture2D) -> void:
+	var style := StyleBoxTexture.new()
+	style.texture = texture
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
-		button.add_theme_stylebox_override(state, empty)
+		button.add_theme_stylebox_override(state, style)
 	button.flat = false
-
-
-func _absolutism_tooltip(politics: Dictionary) -> String:
-	var active := bool(politics.get("absolutism_active", false))
-	var header_key := "ABSOLUTISM_IMPACT_TT" if active else "ABSOLUTISM_NOT_YET_TOOLTIP"
-	var header := GameSession.assets.localisation_source(header_key)
-	var lines := PackedStringArray([header if not header.is_empty() else GameText.label(header_key)])
-	if active:
-		var value := _absolutism_value(int(politics.get("absolutism_milli", 0)))
-		lines.append("%s: %s / %d" % [GameText.label("LEDGER_GOVERNMENT_ABSOLUTISM"), value,
-			int(politics.get("max_absolutism", 0))])
-		lines.append("%s: %+.1f%%" % [GameText.label("ADMINISTRATIVE_EFFICIENCY"),
-			float(politics.get("administrative_efficiency_permille", 0)) / 10.0])
-		lines.append("%s: %.1f%%" % [GameText.label("MODIFIER_DISCIPLINE"),
-			float(politics.get("discipline_permille", 1000)) / 10.0])
-	else:
-		lines.append(GameText.label("ABSOLUTISM_RULES_OFF"))
-	return "\n".join(lines)
-
-
-static func _absolutism_value(milli: int) -> String:
-	var whole := milli / 1000
-	var remainder := milli % 1000
-	if remainder == 0:
-		return str(whole)
-	return "%.1f" % (float(milli) / 1000.0)
+	button.size = texture.get_size()
+	button.custom_minimum_size = texture.get_size()
 
 
 func _sprite_texture(sprite: String) -> Texture2D:

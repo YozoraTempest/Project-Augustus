@@ -33,7 +33,7 @@ func _notification(what: int) -> void:
 func clip_above(footer: Control) -> void:
 	var panel := get_theme_stylebox("panel").duplicate() as StyleBox
 	add_theme_stylebox_override("panel", panel)
-	var update := _update_clip.bind(footer, panel, panel.get_content_margin(SIDE_BOTTOM))
+	var update := _update_clip.bind(footer, panel, panel.get_margin(SIDE_BOTTOM))
 	item_rect_changed.connect(update)
 	footer.item_rect_changed.connect(update)
 	draw.connect(_draw_clip)
@@ -83,6 +83,10 @@ func _queue_place_bar() -> void:
 func _place_bar() -> void:
 	if not is_instance_valid(_bar) or _bar.get_parent() != get_parent():
 		return
+	var scroll_mode := horizontal_scroll_mode if horizontal else vertical_scroll_mode
+	if scroll_mode in [SCROLL_MODE_DISABLED, SCROLL_MODE_SHOW_NEVER]:
+		_bar.hide()
+		return
 	if not is_visible_in_tree():
 		_bar.hide()
 	_bar.set_anchors_preset(PRESET_TOP_LEFT)
@@ -97,6 +101,10 @@ func _place_bar() -> void:
 
 func _sync_bar_visibility() -> void:
 	if not is_instance_valid(_bar):
+		return
+	var scroll_mode := horizontal_scroll_mode if horizontal else vertical_scroll_mode
+	if scroll_mode in [SCROLL_MODE_DISABLED, SCROLL_MODE_SHOW_NEVER]:
+		_bar.hide()
 		return
 	if is_visible_in_tree():
 		queue_sort()

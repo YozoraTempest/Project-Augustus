@@ -22,19 +22,14 @@ fn script_key(key: ModifierKey) -> String {
     key
 }
 
-fn label_key(key: ModifierKey) -> String {
-    match key {
-        ModifierKey::YearlyPrestige => "AUG_YEARLY_PRESTIGE".to_owned(),
-        ModifierKey::PrestigeDecay => "AUG_PRESTIGE_DECAY".to_owned(),
-        ModifierKey::YearlyLegitimacy => "AUG_YEARLY_LEGITIMACY".to_owned(),
-        ModifierKey::MonthlySplendor => "MODIFIER_MONTHLY_SPLENDOR".to_owned(),
-        _ => format!("MODIFIER_{}", script_key(key).to_ascii_uppercase()),
-    }
-}
-
 fn modifier_label(opening: &OpeningWorld, key: ModifierKey) -> String {
-    let label_key = label_key(key);
-    if let Some(label) = crate::tooltip::english(opening, &label_key) {
+    if let Some(label_key) = crate::tooltip::modifier_key(key)
+        && let Some(label) = crate::tooltip::english(opening, label_key)
+    {
+        return label.to_owned();
+    }
+    let fallback_key = format!("MODIFIER_{}", script_key(key).to_ascii_uppercase());
+    if let Some(label) = crate::tooltip::english(opening, &fallback_key) {
         return label.to_owned();
     }
     script_key(key)
@@ -51,7 +46,7 @@ fn modifier_label(opening: &OpeningWorld, key: ModifierKey) -> String {
 
 fn modifier_text(opening: &OpeningWorld, key: ModifierKey, value: ModifierValue) -> String {
     let amount = match value {
-        ModifierValue::Flat(value) => format!("{value:+.3}"),
+        ModifierValue::Flat(value) => format!("{:+}", value.normalize()),
         ModifierValue::Permille(value) => format!("{:+}%", Money::new(value, 1).normalize()),
     };
     format!("{}: {amount}", modifier_label(opening, key))
@@ -134,7 +129,7 @@ fn splendor_tooltip(opening: &OpeningWorld, data: &AgesOverview) -> String {
     let objective_label = crate::tooltip::english(opening, "num_objectives_fullfilled")
         .unwrap_or("Fulfilled Objectives");
     let modifier_label =
-        crate::tooltip::english(opening, "MODIFIER_MONTHLY_SPLENDOR").unwrap_or("Modifiers");
+        crate::tooltip::english(opening, "AUG_SPLENDOR_MODIFIERS").unwrap_or("Modifiers");
     lines.push(format!("  {base_label}: {:+}", data.monthly_splendor.base));
     lines.push(format!(
         "  {objective_label}: {:+}",

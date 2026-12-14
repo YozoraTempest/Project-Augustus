@@ -234,42 +234,18 @@ func _present_politics(data: Variant) -> void:
 
 func _present_absolutism(data: Variant) -> void:
 	var politics: Dictionary = data if data is Dictionary else {}
-	var active := bool(politics.get("absolutism_active", false))
-	var value := _absolutism_value(int(politics.get("absolutism_milli", 0))) if active else "0"
-	var max_value := str(int(politics.get("max_absolutism", 0))) if active else "0"
+	var value := str(politics.get("absolutism_text", "0"))
+	var max_value := str(politics.get("max_absolutism_text", "0"))
 	if _original:
 		_show_text("absolutism_value", value)
 		_show_text("max_absolutism_value", max_value)
 	else:
 		_show_text("absolutism_value", "%s: %s" % [_loc("LEDGER_GOVERNMENT_ABSOLUTISM"), value])
 		_show_text("max_absolutism_value", "%s: %s" % [_loc("LEDGER_GOVERNMENT_MAX_ABSOLUTISM"), max_value])
-	var tip := _absolutism_tooltip(politics, active, value, max_value)
+	var tip := str(politics.get("absolutism_tooltip", ""))
 	for slot: String in ABSOLUTISM:
 		if view.has_control(slot):
 			GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control(slot), tip)
-
-
-func _absolutism_tooltip(politics: Dictionary, active: bool, value: String, max_value: String) -> String:
-	var header_key := "ABSOLUTISM_IMPACT_TT" if active else "ABSOLUTISM_NOT_YET_TOOLTIP"
-	var header := GameSession.assets.localisation_source(header_key)
-	var lines := PackedStringArray([header if not header.is_empty() else GameText.label(header_key)])
-	if active:
-		lines.append("%s: %s / %s" % [GameText.label("LEDGER_GOVERNMENT_ABSOLUTISM"), value, max_value])
-		lines.append("%s: %+.1f%%" % [GameText.label("ADMINISTRATIVE_EFFICIENCY"),
-			float(politics.get("administrative_efficiency_permille", 0)) / 10.0])
-		lines.append("%s: %.1f%%" % [GameText.label("MODIFIER_DISCIPLINE"),
-			float(politics.get("discipline_permille", 1000)) / 10.0])
-	else:
-		lines.append(GameText.label("ABSOLUTISM_RULES_OFF"))
-	return "\n".join(lines)
-
-
-static func _absolutism_value(milli: int) -> String:
-	var whole := milli / 1000
-	var remainder := milli % 1000
-	if remainder == 0:
-		return str(whole)
-	return "%.1f" % (float(milli) / 1000.0)
 
 
 func _present_disaster_summary() -> void:
@@ -277,12 +253,16 @@ func _present_disaster_summary() -> void:
 		return
 	var data: Variant = GameSession.session.get_disasters_overview() if GameSession.is_started() else {}
 	var model: Dictionary = data if data is Dictionary else {}
+	if bool(model.get("loading", false)):
+		return
 	var lines := PackedStringArray()
 	var active: Variant = model.get("active")
 	if active is Dictionary:
 		lines.append("%s 100%%" % str(active.get("name", active.get("id", ""))))
 	for candidate: Variant in model.get("candidates", []):
-		if not candidate is Dictionary or int(candidate.get("progress_milli", 0)) <= 0:
+		if not candidate is Dictionary:
+			continue
+		if active is Dictionary and str(candidate.get("id", "")) == str(active.get("id", "")):
 			continue
 		lines.append("%s %.1f%%" % [str(candidate.get("name", candidate.get("id", ""))),
 			float(candidate.progress_milli) / 1000.0])

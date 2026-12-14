@@ -59,6 +59,8 @@ func _run() -> void:
 		else:
 			_click(viewport, extension, 1)
 			_click(viewport, wider.end + Vector2(3, -6), 0)
+	await _check_scroll_cross_overhang(viewport)
+	await _check_stock_list_hidden_bar(viewport)
 	viewport.free()
 	await process_frame
 	if not failed:
@@ -91,6 +93,215 @@ func _check_template_placement(ui: Control, viewport: SubViewport) -> void:
 	_check(ui.place_template(dialog, dock_slot, ui) and ui.is_ancestor_of(dialog),
 			"Root window must dock in place")
 	dock_slot.free()
+
+
+func _check_scroll_cross_overhang(viewport: SubViewport) -> void:
+	# 延迟加载运行时脚本，避免在自动加载注册前求值全局类依赖。
+	var list_controller := load("res://ui/runtime/ui_list_controller.gd")
+	var horizontal := _make_scroll_case(viewport, Vector2(40, 120), Vector2(300, 160), true,
+		Vector2(16, -7))
+	var scroll: ScrollContainer = horizontal.scroll
+	var host: BoxContainer = horizontal.host
+	var template: Control = horizontal.template
+	var source_panel: StyleBox = horizontal.panel
+	await process_frame
+	var base_position := scroll.position
+	var base_size := scroll.size
+	var base_top := source_panel.get_content_margin(SIDE_TOP)
+	var base_left := source_panel.get_content_margin(SIDE_LEFT)
+	var base_host_origin := scroll.position + host.position
+	var controller = list_controller.new(host, 0, template)
+	controller.bind_items([{"id": 1}], "id", Callable())
+	await process_frame
+	var panel := scroll.get_theme_stylebox("panel")
+	_check(panel != source_panel, "Horizontal overhang must clone the scroll panel stylebox")
+	_check(is_equal_approx(source_panel.get_content_margin(SIDE_TOP), base_top),
+		"Horizontal overhang mutated the shared scroll panel stylebox")
+	_check(scroll.position.is_equal_approx(base_position + Vector2(0, -7)),
+		"Horizontal overhang must extend scroll upward")
+	_check(scroll.size.is_equal_approx(base_size + Vector2(0, 7)),
+		"Horizontal overhang must grow scroll height")
+	_check(is_equal_approx(panel.get_content_margin(SIDE_TOP), base_top + 7.0),
+		"Horizontal overhang must add top content margin")
+	_check((scroll.position + host.position).is_equal_approx(base_host_origin),
+		"Horizontal overhang must keep host visual origin unchanged")
+	var row := host.get_child(0) as Control
+	var visual := row.get_child(0) as Control if row != null else null
+	_check(visual != null and scroll.get_global_rect().grow(0.01).encloses(visual.get_global_rect()),
+		"Horizontal overhang must keep negative cross-axis children inside clip rect")
+	var first_position := scroll.position
+	var first_size := scroll.size
+	var first_top := panel.get_content_margin(SIDE_TOP)
+	controller.dispose()
+	var repeated = list_controller.new(host, 0, template)
+	repeated.bind_items([{"id": 2}], "id", Callable())
+	await process_frame
+	_check(scroll.position.is_equal_approx(first_position)
+		and scroll.size.is_equal_approx(first_size)
+		and is_equal_approx(scroll.get_theme_stylebox("panel").get_content_margin(SIDE_TOP), first_top),
+		"Repeated horizontal overhang binding must be idempotent")
+	repeated.dispose()
+	var neutral := Control.new()
+	neutral.custom_minimum_size = Vector2(50, 50)
+	var neutral_child := Control.new()
+	neutral_child.position = Vector2(4, 3)
+	neutral_child.size = Vector2(40, 40)
+	neutral.add_child(neutral_child)
+	var restored = list_controller.new(host, 0, neutral)
+	restored.bind_items([{"id": 3}], "id", Callable())
+	await process_frame
+	_check(scroll.position.is_equal_approx(base_position)
+		and scroll.size.is_equal_approx(base_size)
+		and is_equal_approx(panel.get_content_margin(SIDE_TOP), base_top)
+		and is_equal_approx(panel.get_content_margin(SIDE_LEFT), base_left),
+		"Removing horizontal overhang must restore scroll geometry and margins")
+	restored.dispose()
+	neutral.free()
+	template.free()
+	scroll.free()
+	await process_frame
+
+	var vertical := _make_scroll_case(viewport, Vector2(380, 120), Vector2(200, 260), false,
+		Vector2(-5, 8))
+	var vscroll: ScrollContainer = vertical.scroll
+	var vhost: BoxContainer = vertical.host
+	var vtemplate: Control = vertical.template
+	var vsource: StyleBox = vertical.panel
+	await process_frame
+	var vbase_position := vscroll.position
+	var vbase_size := vscroll.size
+	var vbase_left := vsource.get_content_margin(SIDE_LEFT)
+	var vbase_origin := vscroll.position + vhost.position
+	var vcontroller = list_controller.new(vhost, 0, vtemplate)
+	vcontroller.bind_items([{"id": 1}], "id", Callable())
+	await process_frame
+	var vpanel := vscroll.get_theme_stylebox("panel")
+	_check(vpanel != vsource and is_equal_approx(vsource.get_content_margin(SIDE_LEFT), vbase_left),
+		"Vertical overhang must clone the scroll panel stylebox")
+	_check(vscroll.position.is_equal_approx(vbase_position + Vector2(-5, 0)),
+		"Vertical overhang must extend scroll left")
+	_check(vscroll.size.is_equal_approx(vbase_size + Vector2(5, 0)),
+		"Vertical overhang must grow scroll width")
+	_check(is_equal_approx(vpanel.get_content_margin(SIDE_LEFT), vbase_left + 5.0),
+		"Vertical overhang must add left content margin")
+	_check((vscroll.position + vhost.position).is_equal_approx(vbase_origin),
+		"Vertical overhang must keep host visual origin unchanged")
+	var vrow := vhost.get_child(0) as Control
+	var vvisual := vrow.get_child(0) as Control if vrow != null else null
+	_check(vvisual != null and vscroll.get_global_rect().grow(0.01).encloses(vvisual.get_global_rect()),
+		"Vertical overhang must keep negative cross-axis children inside clip rect")
+	vcontroller.dispose()
+	vtemplate.free()
+	vscroll.free()
+	await process_frame
+
+	var default_case := _make_scroll_case(viewport, Vector2(40, 320), Vector2(300, 160), true,
+		Vector2(16, -7), false)
+	var dscroll: ScrollContainer = default_case.scroll
+	var dhost: BoxContainer = default_case.host
+	var dtemplate: Control = default_case.template
+	var dsource: StyleBox = default_case.panel
+	await process_frame
+	_check(is_equal_approx(dsource.get_content_margin(SIDE_TOP), -1.0)
+		and is_equal_approx(dsource.get_margin(SIDE_TOP), 0.0),
+		"Default StyleBoxEmpty fixture must expose unset content margin and zero effective margin")
+	var dbase_position := dscroll.position
+	var dbase_size := dscroll.size
+	var dbase_origin := dscroll.position + dhost.position
+	var dcontroller = list_controller.new(dhost, 0, dtemplate)
+	dcontroller.bind_items([{"id": 1}], "id", Callable())
+	await process_frame
+	var dpanel := dscroll.get_theme_stylebox("panel")
+	_check(dpanel != dsource, "Default StyleBoxEmpty overhang must clone the scroll panel stylebox")
+	_check(is_equal_approx(dpanel.get_margin(SIDE_TOP), 7.0),
+		"Default StyleBoxEmpty overhang must use effective top margin (7.0)")
+	_check(dscroll.position.is_equal_approx(dbase_position + Vector2(0, -7))
+		and dscroll.size.is_equal_approx(dbase_size + Vector2(0, 7)),
+		"Default StyleBoxEmpty overhang must extend scroll by the full overhang")
+	_check((dscroll.position + dhost.position).is_equal_approx(dbase_origin),
+		"Default StyleBoxEmpty overhang must keep host visual origin unchanged")
+	var drow := dhost.get_child(0) as Control
+	var dvisual: Control = null
+	if drow != null:
+		dvisual = drow.get_child(0) as Control
+	_check(dvisual != null and dscroll.get_global_rect().grow(0.01).encloses(dvisual.get_global_rect()),
+		"Default StyleBoxEmpty overhang must keep negative cross-axis children inside clip rect")
+	dcontroller.dispose()
+	dtemplate.free()
+	dscroll.free()
+	await process_frame
+
+
+func _make_scroll_case(viewport: SubViewport, origin: Vector2, extent: Vector2, horizontal: bool,
+		overhang: Vector2, with_margins := true) -> Dictionary:
+	var scroll := ScrollContainer.new()
+	scroll.position = origin
+	scroll.size = extent
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var panel := StyleBoxEmpty.new()
+	if with_margins:
+		panel.set_content_margin(SIDE_TOP, 2.0)
+		panel.set_content_margin(SIDE_LEFT, 3.0)
+		panel.set_content_margin(SIDE_BOTTOM, 1.0)
+		panel.set_content_margin(SIDE_RIGHT, 4.0)
+	scroll.add_theme_stylebox_override("panel", panel)
+	viewport.add_child(scroll)
+	var host: BoxContainer = HBoxContainer.new() if horizontal else VBoxContainer.new()
+	host.name = "Items"
+	scroll.add_child(host)
+	var template := Control.new()
+	template.custom_minimum_size = Vector2(50, 50)
+	template.size = Vector2(50, 50)
+	var child := Control.new()
+	child.position = overhang
+	child.size = Vector2(40, 40)
+	template.add_child(child)
+	return {"scroll": scroll, "host": host, "template": template, "panel": panel}
+
+
+func _check_stock_list_hidden_bar(viewport: SubViewport) -> void:
+	var stock_script := load("res://ui/runtime/ui_stock_list.gd")
+	var hidden := _make_stock_case(viewport, stock_script, ScrollContainer.SCROLL_MODE_SHOW_NEVER)
+	await process_frame
+	await process_frame
+	var hidden_bar: VScrollBar = hidden.get_v_scroll_bar()
+	_check(hidden_bar.get_parent() == viewport,
+		"Stock list scrollbar must be mounted externally")
+	_check(not hidden_bar.visible,
+		"Hidden scrollbar mode must keep the externally mounted bar hidden")
+	hidden_bar.show()
+	hidden.item_rect_changed.emit()
+	await process_frame
+	await process_frame
+	_check(not hidden_bar.visible,
+		"Hidden scrollbar mode must keep the bar hidden after a layout update")
+	hidden.free()
+	await process_frame
+	var auto := _make_stock_case(viewport, stock_script, ScrollContainer.SCROLL_MODE_AUTO)
+	await process_frame
+	await process_frame
+	var auto_bar: VScrollBar = auto.get_v_scroll_bar()
+	_check(auto_bar.visible, "Auto scrollbar mode must show an overflowing bar")
+	auto.free()
+	await process_frame
+
+
+func _make_stock_case(viewport: SubViewport, stock_script: Script, mode: int) -> ScrollContainer:
+	var scroll: ScrollContainer = stock_script.new()
+	scroll.position = Vector2(40, 320)
+	scroll.size = Vector2(120, 80)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = mode
+	viewport.add_child(scroll)
+	var content := VBoxContainer.new()
+	content.name = "Items"
+	scroll.add_child(content)
+	for index in 8:
+		var item := Control.new()
+		item.custom_minimum_size = Vector2(40, 30)
+		content.add_child(item)
+	return scroll
 
 
 func _expected(x: int, width: int) -> Rect2:
