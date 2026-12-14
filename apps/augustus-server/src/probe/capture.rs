@@ -7,7 +7,7 @@ use augustus_net::v4::{
     wire::{BaselineChunk, Frame},
 };
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     net::Shutdown,
     sync::{
         Arc,
@@ -47,6 +47,7 @@ pub fn tap(mut upstream: TcpStream, record: bool) -> Result<(TcpStream, Trace)> 
         let _ = server.shutdown(Shutdown::Both);
     });
     thread::spawn(move || {
+        let mut encoded = Vec::new();
         loop {
             // Count the whole server stream, including control and framing.
             let mut input = (&mut upstream).take(u64::MAX);
@@ -54,12 +55,17 @@ pub fn tap(mut upstream: TcpStream, record: bool) -> Result<(TcpStream, Trace)> 
                 break;
             };
             bytes.fetch_add(u64::MAX - input.limit(), Ordering::Relaxed);
-            if f.write(&mut downstream).is_err() {
+            // Publish the frame before the client can observe it and request the trace.
+            encoded.clear();
+            if f.write(&mut encoded).is_err() {
                 break;
             }
             if matches!(f, Frame::StateDelta { .. } | Frame::BaselineChunk(_))
                 && tx.send(f).is_err()
             {
+                break;
+            }
+            if downstream.write_all(&encoded).is_err() {
                 break;
             }
         }

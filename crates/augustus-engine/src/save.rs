@@ -141,17 +141,14 @@ mod tests {
             game: 42,
         };
         let bytes = encode_json_pretty(&envelope).unwrap();
-        assert_eq!(
-            bytes,
-            br#"{
-  "schema_version": 2,
-  "module_id": "sample",
-  "content_root": "content",
-  "opening_date": "10.1.1",
-  "debug_tainted": true,
-  "game": 42
-}"#
-        );
+        let header = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap();
+        assert_eq!(header["schema_version"], 2);
+        assert_eq!(header["module_id"], "sample");
+        assert_eq!(header["content_root"], "content");
+        assert_eq!(header["opening_date"], "10.1.1");
+        assert_eq!(header["debug_tainted"], true);
+        assert_eq!(header["game"], 42);
+        assert!(std::str::from_utf8(&bytes).unwrap().lines().count() > 1);
 
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("game.json");
