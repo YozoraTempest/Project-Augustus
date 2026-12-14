@@ -84,6 +84,12 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "global_missionary_strength" | "local_missionary_strength" => GlobalMissionaryStrength,
         "tolerance_own" => ToleranceOwn,
         "tolerance_heretic" => ToleranceHeretic,
+        "administrative_efficiency" => AdministrativeEfficiency,
+        "all_power_cost" => AllPowerCost,
+        "max_absolutism" => MaxAbsolutism,
+        "yearly_absolutism" => YearlyAbsolutism,
+        "monthly_splendor" => MonthlySplendor,
+        "reduced_liberty_desire" => ReducedLibertyDesire,
         "tolerance_heathen" => ToleranceHeathen,
         _ => return None,
     })
@@ -114,6 +120,10 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | DiplomaticUpkeep
         | ToleranceOwn
         | ToleranceHeretic
+        | MaxAbsolutism
+        | YearlyAbsolutism
+        | MonthlySplendor
+        | ReducedLibertyDesire
         | ToleranceHeathen => ModifierValue::Flat(amount),
         _ => {
             // EU4 interest is expressed in percentage points.
@@ -125,20 +135,7 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
 }
 
 pub(super) fn compile(c: &mut Compiler<'_>, f: &Field, out: &mut ScriptCatalog) {
-    let mut values = std::collections::BTreeMap::new();
-    for x in &f.fields {
-        if let Some((key, value)) = x
-            .value
-            .as_deref()
-            .and_then(|raw| parse_modifier_value(&x.key, raw))
-        {
-            values.insert(key, value);
-        } else if parse_modifier_key(&x.key).is_none() {
-            c.unknown(x)
-        } else {
-            c.invalid(x)
-        }
-    }
+    let values = c.modifiers(f).into_iter().collect();
     out.modifiers.insert(
         f.key.clone(),
         ModifierDef {

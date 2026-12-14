@@ -11,6 +11,26 @@ impl super::World {
         self
     }
 
+    pub(super) fn initialize_religions(&mut self, date: GameDate) {
+        // Unlanded registry entries may carry a future country's historical faith.
+        self.enabled_religions = self
+            .religion_rules
+            .faiths
+            .iter()
+            .filter(|(_, f)| f.enable_date.is_none_or(|d| d <= date))
+            .map(|(id, _)| id.clone())
+            .chain(
+                self.country_entries()
+                    .filter(|(tag, _)| self.owned_land_provinces(tag).next().is_some())
+                    .filter_map(|(_, c)| c.religion.clone()),
+            )
+            .chain(
+                self.province_entries()
+                    .filter_map(|(_, p)| p.religion.clone()),
+            )
+            .collect();
+    }
+
     fn faith_pair(&self, tag: &str, id: u32) -> Option<(&Faith, &Faith, usize)> {
         let state = self.country(tag)?.religion.as_ref()?;
         let local = self.province(id)?.religion.as_ref()?;

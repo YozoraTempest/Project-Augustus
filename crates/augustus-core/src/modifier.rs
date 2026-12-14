@@ -78,6 +78,12 @@ pub enum ModifierKey {
     ToleranceOwn,
     ToleranceHeretic,
     ToleranceHeathen,
+    AdministrativeEfficiency,
+    AllPowerCost,
+    MaxAbsolutism,
+    YearlyAbsolutism,
+    MonthlySplendor,
+    ReducedLibertyDesire,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {
@@ -90,7 +96,8 @@ impl ModifierKey {
         use ModifierKey::*;
         matches!(
             self,
-            GlobalUnrest
+            AllPowerCost
+                | GlobalUnrest
                 | LocalUnrest
                 | NativeUprisingChance
                 | YearsOfNationalism
@@ -133,6 +140,10 @@ pub enum ModifierSource {
     Separatism,
     RebelSuppression,
     Climate { id: String },
+    AgeAbility { id: String },
+    GoldenEra,
+    Absolutism { permille: u32 },
+    Disaster { id: String },
     InstitutionBonus { id: String },
     InstitutionPenalty { id: String },
     TimedModifier { id: String },

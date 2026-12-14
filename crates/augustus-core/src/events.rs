@@ -18,6 +18,27 @@ pub struct SimulationEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventKind {
+    AgeTransitionStarted {
+        age_id: String,
+    },
+    AgeChanged {
+        age_id: String,
+    },
+    AgeAbilityUnlocked {
+        country: String,
+        ability_id: String,
+    },
+    GoldenAgeStarted {
+        country: String,
+    },
+    DisasterStarted {
+        country: String,
+        disaster_id: String,
+    },
+    DisasterEnded {
+        country: String,
+        disaster_id: String,
+    },
     DecisionEnacted {
         country: String,
         decision_id: String,
@@ -167,6 +188,12 @@ pub enum EventKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventType {
+    AgeTransitionStarted,
+    AgeChanged,
+    AgeAbilityUnlocked,
+    GoldenAgeStarted,
+    DisasterStarted,
+    DisasterEnded,
     DecisionEnacted,
     ScriptEventFired,
     EventOptionResolved,
@@ -198,6 +225,12 @@ pub enum EventType {
 impl EventKind {
     pub fn event_type(&self) -> EventType {
         match self {
+            Self::AgeTransitionStarted { .. } => EventType::AgeTransitionStarted,
+            Self::AgeChanged { .. } => EventType::AgeChanged,
+            Self::AgeAbilityUnlocked { .. } => EventType::AgeAbilityUnlocked,
+            Self::GoldenAgeStarted { .. } => EventType::GoldenAgeStarted,
+            Self::DisasterStarted { .. } => EventType::DisasterStarted,
+            Self::DisasterEnded { .. } => EventType::DisasterEnded,
             Self::DecisionEnacted { .. } => EventType::DecisionEnacted,
             Self::ScriptEventFired { .. } => EventType::ScriptEventFired,
             Self::EventOptionResolved { .. } => EventType::EventOptionResolved,
@@ -229,7 +262,12 @@ impl EventKind {
 
     fn involves(&self, tag: &str) -> bool {
         match self {
-            Self::DecisionEnacted { country, .. }
+            Self::AgeTransitionStarted { .. } | Self::AgeChanged { .. } => true,
+            Self::AgeAbilityUnlocked { country, .. }
+            | Self::GoldenAgeStarted { country, .. }
+            | Self::DisasterStarted { country, .. }
+            | Self::DisasterEnded { country, .. }
+            | Self::DecisionEnacted { country, .. }
             | Self::ScriptEventFired { country, .. }
             | Self::EventOptionResolved { country, .. }
             | Self::CustomGuiTriggered { country, .. } => country == tag,

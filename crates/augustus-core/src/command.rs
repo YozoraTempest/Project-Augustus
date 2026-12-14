@@ -12,6 +12,13 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    UnlockAgeAbility {
+        country: String,
+        ability_id: String,
+    },
+    StartGoldenAge {
+        country: String,
+    },
     EmbraceInstitution {
         country: String,
         institution: String,
@@ -360,6 +367,8 @@ impl Command {
             | Self::SelectLandUnit { country, .. }
             | Self::SelectIdeaGroup { country, .. }
             | Self::BuyIdea { country, .. }
+            | Self::UnlockAgeAbility { country, .. }
+            | Self::StartGoldenAge { country }
             | Self::EmbraceInstitution { country, .. }
             | Self::DevelopProvince { country, .. }
             | Self::AdvanceTechnology { country, .. }
@@ -458,6 +467,8 @@ pub enum CommandOutcome {
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
     #[error(transparent)]
+    Age(#[from] crate::AgeError),
+    #[error(transparent)]
     Colony(#[from] crate::ColonyError),
     #[error("rebel faction action unavailable")]
     RebelAction,
@@ -531,6 +542,7 @@ impl CommandError {
             Self::UnitSelection(error) => error.error_code(),
             Self::Naval(error) => error.error_code(),
             Self::Diplomacy(error) => error.error_code(),
+            Self::Age(e) => e.error_code(),
             Self::Institution(e) => e.error_code(),
             Self::Politics(error) => error.error_code(),
             Self::Conversion(error) => error.error_code(),
@@ -632,6 +644,9 @@ impl World {
                     branch: quote.branch,
                     paid: quote.cost,
                 })
+            }
+            Command::UnlockAgeAbility { .. } | Command::StartGoldenAge { .. } => {
+                Err(crate::AgeError::NotAllowed.into())
             }
             Command::EmbraceInstitution {
                 country,

@@ -567,6 +567,7 @@ fn command(world: &OpeningWorld, error: &CommandError) -> String {
         CommandError::Colony(_) => project(code, &[]),
         CommandError::RebelAction => render(world, "AUGUSTUS_ERROR_REBELS_UNAVAILABLE", &[])
             .unwrap_or_else(|| project(code, &[])),
+        CommandError::Age(error) => project(error.error_code(), &[]),
         CommandError::Institution(error) => project(error.error_code(), &[]),
         CommandError::Script(error) => project(error.error_code(), &[]),
         CommandError::Construction(error) => construction(error),

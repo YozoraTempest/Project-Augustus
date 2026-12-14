@@ -11,6 +11,8 @@ pub(crate) const MAX_WAR_EXHAUSTION_MILLI: u16 = 20_000;
 pub struct Country {
     // 标识不可在创建后修改，保持 World 索引与省份归属引用一致。
     tag: String,
+    #[serde(default)]
+    pub absolutism_milli: u32,
     pub capital: Option<u32>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub merchants: std::collections::BTreeMap<String, crate::MerchantAssignment>,
@@ -79,6 +81,7 @@ impl Country {
     pub fn new(tag: impl Into<String>) -> Self {
         Self {
             tag: tag.into(),
+            absolutism_milli: 0,
             capital: None,
             merchants: Default::default(),
             accepted_cultures: Default::default(),

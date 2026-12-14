@@ -200,6 +200,68 @@ impl Runner<'_> {
         for stmt in body {
             self.step()?;
             match stmt {
+                AddAbsolutism(delta) => {
+                    if let Some(tag) = c.current.country()
+                        && self.world.is_absolutism_active()
+                    {
+                        let cap = self.world.max_absolutism(tag) * 1000;
+                        if let Some(country) = self.world.country_mut(tag) {
+                            country.absolutism_milli = country
+                                .absolutism_milli
+                                .saturating_add_signed(*delta)
+                                .min(cap);
+                            self.world.change_log.country(D::AGES | D::MODIFIERS, tag);
+                        }
+                    }
+                }
+                AddSplendor(delta) => {
+                    if let Some(tag) = c.current.country() {
+                        let state = self.world.ages.countries.entry(tag.into()).or_default();
+                        state.splendor = state.splendor.saturating_add_signed(*delta);
+                        self.world.change_log.country(D::AGES, tag);
+                    }
+                }
+                AddDisasterProgress { id, value_milli } => {
+                    if let Some(tag) = c.current.country() {
+                        let progress = self
+                            .world
+                            .disasters
+                            .progress
+                            .entry(tag.into())
+                            .or_default()
+                            .entry(id.clone())
+                            .or_default();
+                        *progress = progress.saturating_add_signed(*value_milli).min(100_000);
+                        self.world.change_log.country(D::DISASTERS, tag);
+                    }
+                }
+                EndDisaster(id) => {
+                    if let Some(tag) = c.current.country()
+                        && self
+                            .world
+                            .disasters
+                            .active
+                            .get(tag)
+                            .is_some_and(|d| d.id == *id)
+                    {
+                        self.world.disasters.active.remove(tag);
+                        if let Some(row) = self.world.disasters.progress.get_mut(tag) {
+                            row.remove(id);
+                        }
+                        self.world
+                            .change_log
+                            .country(D::DISASTERS | D::MODIFIERS, tag);
+                        self.emit(EventKind::DisasterEnded {
+                            country: tag.into(),
+                            disaster_id: id.clone(),
+                        });
+                    }
+                }
+                EnableReligion(id) => {
+                    if self.world.enabled_religions.insert(id.clone()) {
+                        self.world.change_log.mark(D::AGES);
+                    }
+                }
                 CreateColony(n) => {
                     if let Some(id) = c.current.province()
                         && let Some(owner) = c

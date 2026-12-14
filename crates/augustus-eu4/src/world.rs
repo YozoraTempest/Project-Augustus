@@ -745,7 +745,15 @@ impl OpeningWorld {
             .with_mission_catalog(missions)
             .with_script_catalog(catalog)
             .with_initial_country_flags(country_history.flags)
-            .with_institution_rules(institutions, opening_date);
+            .with_institution_rules(institutions, opening_date)
+            .with_disasters(
+                crate::script::disasters::compile(stack, &macros, &mut script_diagnostics),
+                Default::default(),
+            )
+            .with_age_rules(
+                crate::script::ages::compile(stack, defines, &macros, &mut script_diagnostics)?,
+                opening_date,
+            );
         let mut opening = Self {
             mission_diagnostics,
             script_diagnostics,

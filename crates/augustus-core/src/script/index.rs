@@ -35,7 +35,9 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
             }
         }
         GeoScope { body, all, .. } if *all != want => child(body, want),
-        CountOwned { value, body, .. } if want => *value == 0 || child(body, true),
+        NumOfOwnedProvincesWith { value, body } | CountOwned { value, body, .. } if want => {
+            *value == 0 || child(body, true)
+        }
         AnyOwnedProvince(body)
         | AnyCountry(body)
         | AnyNeighborCountry(body)
@@ -46,7 +48,13 @@ fn possible(expr: &TriggerExpr, want: bool, depth: u8, dlcs: &BTreeSet<String>) 
         {
             child(body, true)
         }
-        AllOwnedProvince(body) | AllCountry(body) | AllNeighborCountry(body) if !want => {
+        AllStateProvince(body)
+        | AllSubjectCountry(body)
+        | AllOwnedProvince(body)
+        | AllCountry(body)
+        | AllNeighborCountry(body)
+            if !want =>
+        {
             child(body, false)
         }
         // Empty collections can satisfy all or falsify any. Saved targets

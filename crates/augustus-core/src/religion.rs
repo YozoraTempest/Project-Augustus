@@ -31,6 +31,8 @@ impl Default for ReligionRules {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Faith {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_date: Option<crate::GameDate>,
     pub group: String,
     pub tolerance: [i32; 3],
     pub missionaries: i32,

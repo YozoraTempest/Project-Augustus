@@ -118,7 +118,14 @@ impl<'a> Text<'a> {
                 ModifierSource::Prestige => ("prestige".into(), String::new()),
                 ModifierSource::Legitimacy => ("legitimacy".into(), String::new()),
                 ModifierSource::BaseRule => ("base_values".into(), String::new()),
-                ModifierSource::InstitutionPenalty { id }
+                ModifierSource::GoldenEra => ("in_golden_era".into(), String::new()),
+                ModifierSource::Absolutism { permille } => (
+                    "absolutism".into(),
+                    format!(" {}%", Money::new(i64::from(permille), 1)),
+                ),
+                ModifierSource::AgeAbility { id }
+                | ModifierSource::Disaster { id }
+                | ModifierSource::InstitutionPenalty { id }
                 | ModifierSource::Climate { id }
                 | ModifierSource::InstitutionBonus { id }
                 | ModifierSource::TimedModifier { id }

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod common;
 use augustus_core::{
-    CombatRules, Country, FULL_PROGRESS, GameDate, GameSpeed, InstitutionDef, InstitutionOrigin,
-    InstitutionRules, InstitutionState, ManpowerRules, MilitaryRules, Money, Province,
-    ProvinceKind, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, World,
-    script::TriggerExpr,
+    Country, FULL_PROGRESS, GameDate, GameSpeed, InstitutionDef, InstitutionOrigin,
+    InstitutionRules, InstitutionState, Province, ProvinceKind, RestoredGame, SAVE_SCHEMA_VERSION,
+    SaveCodec, SaveCodecError, World, script::TriggerExpr,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -22,41 +22,7 @@ fn template() -> World {
     province.development.production = Some(1);
     province.development.manpower = Some(1);
     province.controller = province.owner.clone();
-    let rules = MilitaryRules {
-        infantry_cost: Money::ONE,
-        cavalry_cost: Money::ONE,
-        artillery_cost: Money::ONE,
-        infantry_days: 1,
-        cavalry_days: 1,
-        artillery_days: 1,
-        infantry_speed: Money::ONE,
-        cavalry_speed: Money::ONE,
-        artillery_speed: Money::ONE,
-        recruitment_full_refund_progress: Money::ONE,
-        land_maintenance_factor: Money::ZERO,
-        monthly_reinforce: Money::ZERO,
-        extra_land_reinforce_cost: Money::ZERO,
-        supply_base: 1,
-        base_land_forcelimit: Money::ONE,
-        base_naval_forcelimit: Money::ZERO,
-        development_naval_forcelimit: Money::ZERO,
-        naval_forcelimit_extra_cost_factor: Money::ZERO,
-        development_land_forcelimit: Money::ZERO,
-        land_forcelimit_extra_cost_factor: Money::ZERO,
-        goods_land_forcelimit: Default::default(),
-        tax_recruitment_time: Money::ZERO,
-        starting_army_size: Money::ZERO,
-        starting_army_size_at_war: Money::ZERO,
-        manpower: ManpowerRules {
-            base_capacity: 1000,
-            per_development: 0,
-            recovery_months: 12,
-            minimum_monthly: 0,
-            infantry_cost: 1000,
-            cavalry_cost: 1000,
-        },
-        combat: CombatRules::baseline(),
-    };
+    let rules = common::military_rules();
     World::new([country], [(1, province)].into(), [1], [], rules, []).unwrap()
 }
 

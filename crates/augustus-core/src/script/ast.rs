@@ -64,6 +64,14 @@ pub enum VariableOp {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
+    Absolutism,
+    MaxAbsolutism,
+    Splendor,
+    NumOfContinents,
+    NumAcceptedCultures,
+    NumOfVassals,
+    LandForcelimit,
+    NumOfAgeRewards,
     ArmySizePercentage,
     NavySizePercentage,
     NumOfColonists,
@@ -120,6 +128,24 @@ pub enum Metric {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerExpr {
+    CurrentAge(String),
+    HasDisaster(String),
+    HasAnyDisaster,
+    /// Threshold in thousandths of one percentage point.
+    HasDisasterProgress {
+        id: String,
+        value: u32,
+    },
+    IsAbsolutismActive,
+    InGoldenAge,
+    HasHadGoldenAge,
+    IsReligionEnabled(String),
+    AllStateProvince(Box<Self>),
+    AllSubjectCountry(Box<Self>),
+    NumOfOwnedProvincesWith {
+        value: usize,
+        body: Box<Self>,
+    },
     Unsupported,
     Always(bool),
     And(Vec<Self>),
@@ -267,6 +293,15 @@ pub struct MtthSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectStmt {
+    /// Signed change in thousandths of a point.
+    AddAbsolutism(i32),
+    AddSplendor(i32),
+    AddDisasterProgress {
+        id: String,
+        value_milli: i32,
+    },
+    EndDisaster(String),
+    EnableReligion(String),
     CreateColony(u32),
     AddColonysize(i32),
     AddNationalism(i32),
