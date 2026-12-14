@@ -2,7 +2,8 @@
 
 use augustus_core::{
     CommandError, Country, CultureStatus, DiplomatTask, DiplomaticAction, GameDate, Idea,
-    IdeaEffect, IdeaGroup, MonarchPowerKind, Money, MonthlyBudget, TECHNOLOGY_BRANCHES, World,
+    IdeaEffect, IdeaGroup, ModifierKey, MonarchPowerKind, Money, MonthlyBudget,
+    TECHNOLOGY_BRANCHES, World,
 };
 use augustus_eu4::world::OpeningWorld;
 use godot::prelude::*;
@@ -292,7 +293,78 @@ pub(super) fn topbar(
         .count();
     summary.set("diplomats_available", available as i64);
     summary.set("diplomats_total", pool.tasks().len() as i64);
+    age_summary(opening, tag, date, &mut summary);
     summary
+}
+
+fn age_summary(opening: &OpeningWorld, tag: &str, date: GameDate, summary: &mut VarDictionary) {
+    let world = opening.state();
+    let ages = world.ages();
+    let rules = world.age_rules();
+    let current_age = ages.current_age.as_str();
+    let age_index = rules
+        .definitions
+        .iter()
+        .position(|age| age.id == current_age)
+        .map_or(0, |index| (index as i64 + 1).clamp(1, 4));
+    let transition_started = ages.transition_started_on.map(|start| start.to_string());
+    let remaining_months = ages.transition_started_on.map(|start| {
+        let months = (i32::from(date.year()) - i32::from(start.year())) * 12
+            + i32::from(date.month())
+            - i32::from(start.month());
+        i32::from(rules.usher_in_months)
+            .saturating_sub(months.max(0))
+            .max(0) as u16
+    });
+    let age_state = ages.countries.get(tag);
+    let (disaster_alert, disaster_tooltip) = super::disasters::alert_summary(opening, tag);
+    summary.set("current_age", current_age);
+    summary.set("age_index", age_index);
+    crate::info::text(
+        summary,
+        "age_transition_started_on",
+        transition_started.as_deref(),
+    );
+    crate::info::number(
+        summary,
+        "age_remaining_months",
+        remaining_months.map(u64::from),
+    );
+    summary.set(
+        "splendor",
+        i64::from(age_state.map_or(0, |state| state.splendor)),
+    );
+    summary.set(
+        "golden_age_active",
+        age_state.is_some_and(|state| state.golden_age_until.is_some()),
+    );
+    summary.set("disaster_alert", disaster_alert);
+    crate::info::text(
+        summary,
+        "disaster_alert_tooltip",
+        disaster_tooltip.as_deref(),
+    );
+}
+
+pub(super) fn absolutism(world: &World, tag: &str, info: &mut VarDictionary) {
+    let Some(country) = world.country(tag) else {
+        return;
+    };
+    let administrative_efficiency = world
+        .country_modifier_breakdown(tag, ModifierKey::AdministrativeEfficiency)
+        .map_or(0, |breakdown| breakdown.permille_total);
+    let discipline = world
+        .country_modifier_breakdown(tag, ModifierKey::Discipline)
+        .map_or(0, |breakdown| breakdown.permille_total);
+    info.set("absolutism_active", world.is_absolutism_active());
+    info.set("absolutism_milli", i64::from(country.absolutism_milli));
+    info.set("max_absolutism", i64::from(world.max_absolutism(tag)));
+    info.set(
+        "administrative_efficiency_permille",
+        administrative_efficiency,
+    );
+    info.set("discipline_permille", 1000 + discipline);
+    info.set("discipline_modifier_permille", discipline);
 }
 pub(super) fn technology(
     opening: &OpeningWorld,

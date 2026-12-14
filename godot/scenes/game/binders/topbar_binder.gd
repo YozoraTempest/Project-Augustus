@@ -3,6 +3,7 @@ class_name TopbarBinder
 extends Control
 
 signal macrobuilder_requested
+signal ages_requested
 
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
@@ -30,8 +31,6 @@ const CAPTIONS := {"merchants": "MERCHANTS", "missionaries": "MISSIONARIES", "tr
 const BUTTON_CAPTIONS := {"boost_stability": "BOOST", "open_economy": "HEADER_ECONOMY", "open_build_interface_button": "MACRO_ARMY_BUILDER"}
 const ICON_TOOLTIPS := {"icon_manpower": "manpower", "icon_ADM": "adm", "icon_DIP": "dip",
 	"icon_MIL": "mil", "icon_stability": "stability", "icon_prestige": "prestige", "icon_leg": "legitimacy"}
-const AGES := {1400: "age_of_discovery", 1530: "age_of_reformation",
-	1620: "age_of_absolutism", 1710: "age_of_revolutions"}
 const ALERTS := [
 	{"id": "low_stability", "path": "politics.stability", "threshold": 0, "below": true,
 		"frame": 59, "banner": "GFX_alerticon_banner", "tip": "alert_low_stability_instant"},
@@ -39,26 +38,32 @@ const ALERTS := [
 		"sprite": "GFX_alerticons", "frame": 57, "banner": "GFX_alerticon_banner", "tip": "alert_high_overextension_instant"},
 	{"id": "loans", "path": "finances.loans_count", "threshold": 0,
 		"sprite": "GFX_icon_gold", "banner": "GFX_alerticon_banner_low", "tip": "alert_loan_due_instant"},
+	{"id": "disaster", "path": "disaster_alert", "threshold": 0, "truthy": true,
+		"sprite": "GFX_alerticons", "frame": 46, "banner": "GFX_alerticon_banner",
+		"tip": "alert_incoming_disaster_instant"},
 ]
 
 var runtime: UiRuntime
 var view: UiView
 var _toggle_economy: Callable
+var _toggle_stability: Callable
 var _country_key: Array = []
 var _directory: String
 var _flags: UiFlagCache
-var _age_year := -1
+var _age_key: Array = []
 var _alert_items: Dictionary = {}
+var _alert_banners: Dictionary = {}
 var _alert_origin: Vector2
 var _alert_step: Vector2
 var _stock := false
 
 
 func setup(directory: String, toggle_economy: Callable = Callable(), toggle_court: Callable = Callable(),
-		toggle_diplomacy: Callable = Callable()) -> void:
+		toggle_diplomacy: Callable = Callable(), toggle_stability: Callable = Callable()) -> void:
 	if view != null:
 		return
 	_toggle_economy = toggle_economy
+	_toggle_stability = toggle_stability
 	_directory = directory
 	runtime = UiRuntime.new()
 	add_child(runtime)
@@ -94,6 +99,7 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 		for slot: String in BUTTON_CAPTIONS:
 			view.set_button_text(slot, GameSession.assets.localise_eu4(BUTTON_CAPTIONS[slot]))
 		view.bind_button("open_economy", _open_economy)
+	_bind_age_button()
 	view.bind_button("open_build_interface_button", macrobuilder_requested.emit)
 	view.set_tooltip("open_build_interface_button", GameText.label("MACRO_OPEN_INTERFACE_TOOLTIP"))
 	view.bind_button("boost_stability", _boost_stability)
@@ -122,7 +128,7 @@ func _set_tip(slot: String, id: String) -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	const DOMAINS := HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES
+	const DOMAINS := HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS
 	return change.get("date_changed", false) or HudChanges.has_domain(change, DOMAINS)
 
 
@@ -150,6 +156,7 @@ func _refresh(change: Dictionary) -> void:
 	_update_merchants(data.get("merchants"))
 	_update_missionaries(data)
 	_update_sailor_tip(data)
+	_update_age(data)
 	if _stock:
 		_update_colonists(data.get("colonists", {}))
 		var epoch := int(change.epoch) if change.has("epoch") else int(GameSession.session.get_ui_read_version().epoch)
@@ -157,7 +164,6 @@ func _refresh(change: Dictionary) -> void:
 		if key != _country_key:
 			_country_key = key
 			_update_country(key[1])
-		_update_age(data.get("date"))
 		_update_diplomats(data)
 		if view.has_control("text_stability"):
 			_update_stability(data.get("stability"))
@@ -248,6 +254,8 @@ func _setup_fallback(mounted: bool) -> void:
 			if mounted:
 				runtime.diagnostics.missing_control(name)
 			buttons.append(UiSpec.button(name))
+	if not mounted or not runtime.view.has_control("current_age_button"):
+		buttons.append(UiSpec.button("open_ages_button", {"text": GameText.label("AGE")}))
 	if not mounted:
 		_open_slots(runtime, rows, buttons)
 	elif not rows.is_empty() or not buttons.is_empty():
@@ -277,7 +285,7 @@ func _setup_original_art(toggle_court: Callable) -> void:
 			view.set_text("text_" + suffix, "")
 	for name in ["great_power_button",
 			"government_reforms_button", "icon_merchant", "icon_settler", "icon_diplomat",
-			"icon_missionary", "current_age_button", "age_icon"]:
+			"icon_missionary"]:
 		var button := view.get_control(name) as BaseButton
 		if button != null:
 			button.disabled = true
@@ -369,26 +377,79 @@ func _update_country(value: Variant) -> void:
 	runtime.set_named_visible("player_shield_glow", shield.visible and GameSession.is_recommended_opening_country(tag))
 
 
-func _update_age(value: Variant) -> void:
-	var year := ("" if value == null else str(value)).get_slice(".", 0).to_int()
-	var index := 0
-	for start: int in AGES:
-		if year < start:
-			break
-		index += 1
-	if index == _age_year:
+func _update_age(data: Dictionary) -> void:
+	var current_age := str(data.get("current_age", ""))
+	var index := clampi(int(data.get("age_index", 0)), 0, 4)
+	var key := [current_age, index]
+	if key == _age_key:
 		return
-	_age_year = index
+	_age_key = key
 	var title := ""
-	if index > 0:
-		title = GameSession.assets.localise_eu4(AGES.values()[index - 1])
-	for name in ["button_base", "current_age_button", "age_icon", "age_title"]:
-		runtime.set_named_visible(name, not title.is_empty())
-	if view.has_control("age_title"):
-		view.set_text("age_title", title)
-	var icon := view.get_control("age_icon")
-	if icon != null and icon.get_meta("eu4_sprite_sheet", null) != null and index > 0:
-		view.set_sprite_frame("age_icon", index)
+	if not current_age.is_empty():
+		title = GameSession.assets.localise_eu4(current_age)
+		if title.is_empty():
+			title = current_age
+	if _stock:
+		for name in ["button_base", "current_age_button", "age_icon", "age_title"]:
+			if view.has_control(name):
+				runtime.set_named_visible(name, not title.is_empty())
+		if view.has_control("age_title"):
+			view.set_text("age_title", title)
+		if view.has_control("age_icon") and index > 0:
+			view.set_sprite_frame("age_icon", index)
+		if view.has_control("current_age_button"):
+			var button := view.get_control("current_age_button")
+			button.accessibility_name = title
+			var tip := GameText.label("AGE").replace("$AGE$", title) if not title.is_empty() else ""
+			GameSession.ui_tooltip_manager.set_text_tooltip(button, tip)
+	if view.has_control("open_ages_button"):
+		view.set_button_text("open_ages_button", title if not title.is_empty() else GameText.label("AGE"))
+		GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control("open_ages_button"),
+			GameText.label("AGE").replace("$AGE$", title) if not title.is_empty() else "")
+
+
+func _bind_age_button() -> void:
+	if view.has_control("open_ages_button"):
+		view.bind_button("open_ages_button", ages_requested.emit)
+	if not view.has_control("current_age_button"):
+		return
+	var button := view.get_control("current_age_button") as BaseButton
+	if button == null:
+		return
+	button.disabled = false
+	button.focus_mode = Control.FOCUS_ALL
+	button.mouse_filter = Control.MOUSE_FILTER_STOP
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	view.bind_button("current_age_button", ages_requested.emit)
+	var shortcut := _shortcut_from(str(button.get_meta("eu4_shortcut", "")))
+	if shortcut != null:
+		button.shortcut = shortcut
+
+
+func _shortcut_from(raw: String) -> Shortcut:
+	var parts := raw.strip_edges().split("+", true)
+	if parts.is_empty():
+		return null
+	var key := OS.find_keycode_from_string(parts[parts.size() - 1].strip_edges())
+	if key == KEY_NONE:
+		return null
+	var event := InputEventKey.new()
+	event.keycode = key
+	for modifier in parts.slice(0, parts.size() - 1):
+		match modifier.strip_edges().to_lower():
+			"shift":
+				event.shift_pressed = true
+			"ctrl", "control":
+				event.ctrl_pressed = true
+			"alt":
+				event.alt_pressed = true
+			"meta", "cmd", "command":
+				event.meta_pressed = true
+			_:
+				return null
+	var shortcut := Shortcut.new()
+	shortcut.events = [event]
+	return shortcut
 
 
 func _update_stability(value: Variant) -> void:
@@ -439,16 +500,29 @@ func _mount_alert(alerts: UiRuntime, alerts_parent: Control, item: Dictionary) -
 		return
 	flag.name = item.id
 	_button_picture(banner, banner_texture)
-	banner.tooltip_text = GameSession.assets.localisation_source(item.tip)
+	if item.id == "disaster":
+		GameSession.ui_tooltip_manager.set_text_tooltip(banner, GameSession.assets.localisation_source(item.tip))
+	else:
+		banner.tooltip_text = GameSession.assets.localisation_source(item.tip)
 	banner.accessibility_name = GameSession.assets.localise_eu4(item.tip)
-	banner.disabled = item.id != "loans" or not _toggle_economy.is_valid()
+	match item.id:
+		"loans":
+			banner.disabled = not _toggle_economy.is_valid()
+		"disaster":
+			banner.disabled = not _toggle_stability.is_valid()
+		_:
+			banner.disabled = true
 	if not banner.disabled:
 		banner.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		banner.pressed.connect(_open_economy)
+		if item.id == "loans":
+			banner.pressed.connect(_open_economy)
+		elif item.id == "disaster":
+			banner.pressed.connect(_open_stability)
 	if icon.texture == null or icon.size == icon.texture.get_size():
 		icon.size = icon_texture.get_size()
 	icon.texture = icon_texture
 	_alert_items[item.id] = flag
+	_alert_banners[item.id] = banner
 
 func _update_alerts(data: Dictionary) -> void:
 	var position_in_row := _alert_origin
@@ -457,8 +531,20 @@ func _update_alerts(data: Dictionary) -> void:
 		if flag == null:
 			continue
 		var amount: Variant = data.get(item.path.get_slice(".", 1))
-		flag.visible = amount != null and (amount < item.threshold if item.get("below", false) else amount > item.threshold)
+		var shown := false
+		if item.get("truthy", false):
+			shown = amount != null and bool(amount)
+		else:
+			shown = amount != null and (amount < item.threshold if item.get("below", false) else amount > item.threshold)
+		flag.visible = shown
 		if flag.visible:
+			if item.id == "disaster":
+				var tip := str(data.get("disaster_alert_tooltip", ""))
+				if tip.is_empty():
+					tip = GameSession.assets.localisation_source(item.tip)
+				var banner := _alert_banners.get(item.id) as Control
+				if banner != null:
+					GameSession.ui_tooltip_manager.set_text_tooltip(banner, tip)
 			flag.position = position_in_row
 			position_in_row += _alert_step
 
@@ -503,6 +589,11 @@ func _names(name: String) -> Array[String]:
 func _open_economy() -> void:
 	if _toggle_economy.is_valid():
 		_toggle_economy.call()
+
+
+func _open_stability() -> void:
+	if _toggle_stability.is_valid():
+		_toggle_stability.call()
 
 
 func _boost_stability() -> void:

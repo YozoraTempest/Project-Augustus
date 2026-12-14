@@ -43,6 +43,8 @@ use crate::map_renderer::political_map::{
 use crate::{mod_stack, tooltip};
 use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
+mod ages;
+mod disasters;
 mod land_combat;
 #[path = "missions.rs"]
 mod missions;
@@ -191,6 +193,10 @@ impl AugustusSession {
     const DIRTY_CLOCK: i64 = DirtyDomains::CLOCK.bits() as i64;
     #[constant]
     const DIRTY_TRADE: i64 = DirtyDomains::TRADE.bits() as i64;
+    #[constant]
+    const DIRTY_AGES: i64 = DirtyDomains::AGES.bits() as i64;
+    #[constant]
+    const DIRTY_DISASTERS: i64 = DirtyDomains::DISASTERS.bits() as i64;
     #[constant]
     const DIRTY_ALL: i64 = DirtyDomains::ALL.bits() as i64;
 
@@ -1821,15 +1827,42 @@ impl AugustusSession {
 
     #[func]
     fn get_country_politics_info(&self, tag: GString) -> VarDictionary {
-        self.world
-            .as_ref()
-            .map_or_else(VarDictionary::new, |world| {
-                crate::economy::country_politics_info(
-                    world.state(),
-                    &tag.to_string(),
-                    self.world_date(world),
-                )
-            })
+        let Some(world) = &self.world else {
+            return VarDictionary::new();
+        };
+        let tag = tag.to_string();
+        let mut info =
+            crate::economy::country_politics_info(world.state(), &tag, self.world_date(world));
+        if !info.is_empty() {
+            read_models::absolutism(world.state(), &tag, &mut info);
+        }
+        info
+    }
+
+    /// 返回当前时代的辉煌点、目标、能力、黄金时代与专制摘要；联机时经 QueryCache 刷新。
+    #[func]
+    fn get_ages_overview(&self) -> VarDictionary {
+        ages::overview(self)
+    }
+
+    /// 返回本国正在进行与正在酝酿的灾难及进度分项；联机时经 QueryCache 刷新。
+    #[func]
+    fn get_disasters_overview(&self) -> VarDictionary {
+        disasters::overview(self)
+    }
+
+    /// 下发解锁时代能力的命令；回执口径与既有命令提交一致。
+    #[func]
+    fn unlock_age_ability(&mut self, ability_id: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("ability_id", &ability_id);
+        self.queue_player_command("unlock_age_ability".into(), args)
+    }
+
+    /// 开启黄金时代的命令；回执口径与既有命令提交一致。
+    #[func]
+    fn start_golden_age(&mut self) -> VarDictionary {
+        self.queue_player_command("start_golden_age".into(), VarDictionary::new())
     }
 
     #[func]
@@ -5915,6 +5948,11 @@ fn parse_player_command(
             country,
             institution: text("institution")?,
         },
+        "unlock_age_ability" => Command::UnlockAgeAbility {
+            country,
+            ability_id: text("ability_id")?,
+        },
+        "start_golden_age" => Command::StartGoldenAge { country },
         "send_colonist" => Command::SendColonist {
             country,
             province: province()?,

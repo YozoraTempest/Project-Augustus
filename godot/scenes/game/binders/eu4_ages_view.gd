@@ -1,0 +1,459 @@
+# SPDX-License-Identifier: GPL-3.0-only
+extends Control
+
+signal close_requested
+
+const SOURCE := "interface/ages_view.gui"
+const ROOT := "ages_view"
+const OBJECTIVES := "objectives"
+const OBJECTIVE_ENTRY := "age_objectives_entry"
+const ABILITIES := "abilities"
+const ABILITY_ENTRY := "age_ability_entry"
+const AGE_WINDOWS := ["age_of_discovery", "age_of_reformation", "age_of_absolutism", "age_of_revolutions"]
+const ICON_FALLBACK := "GFX_idea_unknown"
+const ABILITY_FALLBACK := "GFX_idea_empty"
+const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
+const Progress := preload("res://ui/runtime/ui_progress.gd")
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
+const DIRTY := AugustusSession.DIRTY_AGES | AugustusSession.DIRTY_MODIFIERS
+
+var _runtime: UiRuntime
+var _view: UiView
+var _window: Control
+var _original := false
+var _directory := ""
+var _pending := false
+var _epoch := -1
+var _data: Dictionary = {}
+var _refresh_id := 0
+
+
+func setup(directory: String) -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_directory = directory
+	_runtime = UiRuntime.new()
+	_runtime.responsive = true
+	add_child(_runtime)
+	var loaded := GameSession.assets.load_ui_document(directory, SOURCE) if not directory.is_empty() else {}
+	if loaded.get("ok", false) and not loaded.document.is_empty():
+		_original = _mount_original(loaded.document)
+	if not _original:
+		_mount_fallback()
+	_view = _runtime.view
+	_window = _runtime.focus if _original else _view.get_control("ages_fallback")
+	if _view.has_control("close_button"):
+		_view.bind_button("close_button", close_requested.emit)
+		_view.set_tooltip("close_button", _loc("CLOSE"))
+	if _view.has_control("golden_age"):
+		_view.bind_button("golden_age", _start_golden_age)
+	close_requested.connect(close)
+	if _original:
+		GameSession.ui_font_cache.use_directory(directory)
+	if _window != null:
+		UiRuntime.set_window_shown(_window, false)
+		_refresh_id = _runtime.watch_refresh(self, _window, _matches, _refresh)
+
+
+func _mount_original(source: Dictionary) -> bool:
+	if not source.get("templates", {}).has_all([ROOT, OBJECTIVE_ENTRY, ABILITY_ENTRY]):
+		return false
+	var document: Dictionary = source.duplicate()
+	var window: Dictionary = source.templates[ROOT].duplicate(true)
+	document.roots = UiBuilder.direct_markers(source.roots).values() + [window]
+	document.coordinate_space = "baseline_1080"
+	_runtime.open_spec(document, GameSession.ui_font_cache)
+	_runtime.show_window(ROOT)
+	var view := _runtime.view
+	var background := view.get_control("background") as TextureRect
+	if background == null or background.texture == null:
+		return false
+	background.mouse_filter = Control.MOUSE_FILTER_STOP
+	_runtime.focus.mouse_filter = Control.MOUSE_FILTER_STOP
+	for age: String in AGE_WINDOWS:
+		if view.has_control(age):
+			view.set_visible(age, false)
+	view.note_read_source("get_ages_overview", ["title", "desc", "splendor", "splendor_icon",
+		"icon_absolutism", "icon_religious", "golden_age", "in_golden_age_banner",
+		"after_golden_age_banner", "in_or_after_golden_age_text", OBJECTIVES, ABILITIES])
+	return true
+
+
+func _mount_fallback() -> void:
+	_runtime.responsive = false
+	var objectives_item := UiSpec.text("objective_row")
+	var abilities_item := UiSpec.button("ability_row", {"text": ""})
+	_runtime.open_spec(UiSpec.document("ages_fallback", [
+		UiSpec.panel("ages_fallback", {"gap": 6, "padding": [16, 16, 16, 16], "theme_token": "panel.card"}, [
+			UiSpec.text("fallback_title", {"theme_token": "text.heading"}),
+			UiSpec.text("fallback_desc"),
+			UiSpec.text("fallback_splendor"),
+			UiSpec.text("golden_status"),
+			UiSpec.button("golden_age", {"text": "START_GOLDEN_AGE"}),
+			UiSpec.text("objectives_label", {"text": "OBJECTIVES"}),
+			UiSpec.list("objectives", {"min_size": Vector2(440, 160), "item_template": objectives_item}),
+			UiSpec.text("abilities_label", {"text": tr("AUG_AGES_ABILITIES")}),
+			UiSpec.list("abilities", {"min_size": Vector2(440, 140), "item_template": abilities_item}),
+			UiSpec.button("close_button", {"text": "CLOSE"}),
+		]),
+	], {"objective_row": objectives_item, "ability_row": abilities_item}))
+	_view = _runtime.view
+	var panel := _view.get_control("ages_fallback")
+	if panel != null:
+		panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_MINSIZE)
+		panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+		panel.mouse_filter = Control.MOUSE_FILTER_STOP
+
+
+func toggle() -> void:
+	if _window == null:
+		return
+	if UiRuntime.is_window_shown(_window):
+		close()
+	else:
+		open()
+
+
+func open() -> void:
+	if _window == null:
+		return
+	UiRuntime.set_window_shown(_window, true)
+	GameSession.ui_refresh.request(_refresh_id)
+	_refresh({})
+
+
+func close() -> void:
+	if _window == null or not UiRuntime.is_window_shown(_window):
+		return
+	UiRuntime.set_window_shown(_window, false)
+	GameSession.ui_tooltip_manager.end_hover_within(self)
+	GameSession.ui_feedback.play_cue("close_window")
+
+
+func handle_key(event: InputEvent) -> bool:
+	if _window == null or not UiRuntime.is_window_shown(_window):
+		return false
+	if event.is_action_pressed("ui_cancel") or (
+			event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE):
+		close()
+		return true
+	return false
+
+
+func layout(extent: Vector2, factor: float) -> void:
+	if _original and _runtime != null:
+		_runtime.fit_window(extent, factor)
+
+
+func _matches(change: Dictionary) -> bool:
+	return change.get("reset", false) or (int(change.get("domains", 0)) & DIRTY) != 0
+
+
+func _refresh(change: Dictionary) -> void:
+	var version: Dictionary = GameSession.session.get_ui_read_version()
+	var epoch := int(change.get("epoch", version.epoch)) if change.has("epoch") else int(version.epoch)
+	if epoch != _epoch:
+		_epoch = epoch
+		_pending = false
+	var data: Variant = GameSession.session.get_ages_overview() if GameSession.is_started() else {}
+	if not data is Dictionary or data.is_empty():
+		return
+	_data = data
+	if _original:
+		_present_original(_data)
+	else:
+		_present_fallback(_data)
+
+
+func _present_original(data: Dictionary) -> void:
+	var current_age := str(data.get("current_age", ""))
+	var title := str(data.get("current_age_name", current_age))
+	for age: String in AGE_WINDOWS:
+		_set_visible(age, age == current_age)
+	_set_text("title", title)
+	_set_text("desc", str(data.get("current_age_desc", "")))
+	_set_text("splendor", str(data.get("splendor", 0)))
+	var monthly := _dictionary(data.get("monthly_splendor"))
+	var splendor_tip := str(monthly.get("tooltip", ""))
+	for slot in ["splendor", "splendor_icon"]:
+		_set_tip(slot, splendor_tip)
+	var picture := _view.get_control("picture") as TextureRect
+	if picture != null and not current_age.is_empty():
+		var texture := _sprite_texture("GFX_" + current_age)
+		if texture == null:
+			texture = _sprite_texture("GFX_event_event_test")
+		if texture != null:
+			picture.texture = texture
+			Layout.fit_intrinsic_art(picture, texture)
+	var absolutism_active := bool(data.get("absolutism_active", false))
+	_set_visible("icon_absolutism", absolutism_active)
+	if absolutism_active:
+		var politics: Dictionary = GameSession.session.get_country_politics_info(GameSession.get_player_country())
+		_set_tip("icon_absolutism", _absolutism_tooltip(politics))
+	var religious_conflicts := bool(data.get("religious_conflicts", false))
+	_set_visible("icon_religious", religious_conflicts)
+	if religious_conflicts:
+		_set_tip("icon_religious", GameSession.assets.localisation_source("AGE_ABSOLUTE_RELIGIOUS_CONFLICTS"))
+	_present_golden_age(data)
+	var objectives: Array = []
+	for objective: Variant in _list(data.get("objectives")):
+		if objective is Dictionary and objective.get("allowed", true):
+			objectives.append(objective)
+	if _view.has_control(OBJECTIVES):
+		_view.bind_keyed_list(OBJECTIVES, OBJECTIVE_ENTRY, objectives, "id", _bind_objective)
+	if _view.has_control(ABILITIES):
+		_view.bind_keyed_list(ABILITIES, ABILITY_ENTRY, _list(data.get("abilities")), "id", _bind_ability)
+
+
+func _present_fallback(data: Dictionary) -> void:
+	var title := str(data.get("current_age_name", data.get("current_age", "")))
+	_set_text("fallback_title", title)
+	_set_text("fallback_desc", str(data.get("current_age_desc", "")))
+	var splendor_text := GameSession.assets.localisation_source("CURR_SPLENDOR_AGE_TT").replace(
+		"$VAL|Y$", str(data.get("splendor", 0)))
+	_set_text("fallback_splendor", splendor_text)
+	_present_golden_age(data)
+	var objectives: Array = []
+	for objective: Variant in _list(data.get("objectives")):
+		if objective is Dictionary and objective.get("allowed", true):
+			objectives.append(objective)
+	if _view.has_control(OBJECTIVES):
+		_view.bind_keyed_list(OBJECTIVES, "objective_row", objectives, "id", _bind_fallback_objective)
+	if _view.has_control(ABILITIES):
+		_view.bind_keyed_list(ABILITIES, "ability_row", _list(data.get("abilities")), "id", _bind_fallback_ability)
+
+
+func _present_golden_age(data: Dictionary) -> void:
+	var until: Variant = data.get("golden_age_until")
+	var in_golden := until != null and not str(until).is_empty()
+	var ended := not in_golden and bool(data.get("has_had_golden_age", false))
+	var can_start := bool(data.get("can_start_golden_age", false)) and not _pending
+	var button := _view.get_control("golden_age") as BaseButton
+	if button != null:
+		UiRuntime.set_window_shown(button, not in_golden and not ended)
+		button.disabled = not can_start
+		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if can_start else Control.CURSOR_ARROW
+		GameSession.ui_tooltip_manager.set_text_tooltip(button, str(data.get("golden_age_tooltip", "")))
+	_set_visible("in_golden_age_banner", in_golden)
+	_set_visible("after_golden_age_banner", ended)
+	var text := ""
+	if in_golden:
+		text = GameSession.assets.localisation_source("IN_GOLDEN_ERA_DESC").replace("$UNTIL$", str(until))
+	elif ended:
+		text = GameSession.assets.localisation_source("ALREADY_GOLDEN_ERA")
+	if _original:
+		_set_visible("in_or_after_golden_age_text", in_golden or ended)
+		_set_text("in_or_after_golden_age_text", text)
+	else:
+		_set_text("golden_status", text)
+
+
+func _bind_objective(row: Control, item: Dictionary, _fresh: bool) -> void:
+	var box: Vector2 = row.get_meta("eu4_box", row.size)
+	row.custom_minimum_size = Vector2(box.x if box.x > 0.0 else row.size.x,
+		box.y if box.y > 0.0 else row.size.y)
+	var icon := _view.get_control_in(row, "icon") as TextureRect
+	if icon != null:
+		var texture := _sprite_texture("GFX_" + str(item.get("id", "")))
+		if texture == null:
+			texture = _sprite_texture(ICON_FALLBACK)
+		if texture != null:
+			icon.texture = texture
+			Layout.fit_intrinsic_art(icon, texture)
+	_view.set_text_in_any(row, ["name"], str(item.get("name", item.get("id", ""))))
+	_view.set_text_in_any(row, ["desc"], str(item.get("desc", "")))
+	var completed := bool(item.get("completed", false))
+	_view.set_text_in_any(row, ["progress_text"], "1/1" if completed else "0/1")
+	var progress := _view.get_control_in(row, "progress") as TextureRect
+	if progress != null:
+		var bar: TextureProgressBar = row.get_meta("objective_bar") if row.has_meta("objective_bar") else null
+		if bar == null or not is_instance_valid(bar):
+			bar = Progress.attach(progress, _view.runtime.font_cache)
+			if bar != null:
+				row.set_meta("objective_bar", bar)
+		if bar != null:
+			bar.max_value = 1
+			bar.value = 1.0 if completed else 0.0
+	var tip := str(item.get("tooltip", ""))
+	for control: Variant in [row, icon, _view.get_control_in(row, "name"), _view.get_control_in(row, "desc"), progress]:
+		if control != null:
+			GameSession.ui_tooltip_manager.set_text_tooltip(control, tip)
+
+
+func _bind_ability(row: Control, item: Dictionary, _fresh: bool) -> void:
+	var ability_id := str(item.get("id", ""))
+	row.set_meta("ability_id", ability_id)
+	var box: Vector2 = row.get_meta("eu4_box", row.size)
+	row.custom_minimum_size = Vector2(box.x if box.x > 0.0 else row.size.x,
+		box.y if box.y > 0.0 else row.size.y)
+	row.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	var unlocked := bool(item.get("unlocked", false))
+	var can_unlock := bool(item.get("can_unlock", false))
+	var available := can_unlock and not unlocked and not _pending
+	var icon := _view.get_control_in(row, "icon") as TextureRect
+	if icon != null:
+		var texture := _sprite_texture("GFX_" + ability_id)
+		if texture == null:
+			texture = _sprite_texture(ABILITY_FALLBACK)
+		if texture != null:
+			icon.texture = texture
+			Layout.fit_intrinsic_art(icon, texture)
+	var can_node := _view.get_control_in(row, "can_unlock")
+	if can_node != null:
+		can_node.visible = not unlocked and can_unlock
+	var cannot_node := _view.get_control_in(row, "cannot_unlock")
+	if cannot_node != null:
+		cannot_node.visible = not unlocked and not can_unlock
+	var button := _view.get_control_in(row, "button") as BaseButton
+	if button != null:
+		_transparent_button(button)
+		button.disabled = not available
+		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if available else Control.CURSOR_ARROW
+		var handler := _unlock_from_row.bind(row)
+		var bound: Variant = button.get_meta("age_ability_handler") if button.has_meta("age_ability_handler") else null
+		if not button.pressed.is_connected(handler):
+			if bound is Callable and button.pressed.is_connected(bound):
+				button.pressed.disconnect(bound)
+			button.pressed.connect(handler)
+			button.set_meta("age_ability_handler", handler)
+			var callbacks: Array = button.get_meta("ui_bound_presses", [])
+			if not callbacks.has(handler):
+				callbacks.append(handler)
+				button.set_meta("ui_bound_presses", callbacks)
+	var tip := str(item.get("tooltip", ""))
+	for control: Variant in [icon, can_node, cannot_node, button]:
+		if control != null:
+			GameSession.ui_tooltip_manager.set_text_tooltip(control, tip)
+
+
+func _bind_fallback_objective(row: Control, item: Dictionary, _fresh: bool) -> void:
+	var completed := bool(item.get("completed", false))
+	var text := "%s  %s" % [str(item.get("name", item.get("id", ""))), "1/1" if completed else "0/1"]
+	if row is RichTextLabel:
+		_view.set_control_text(row, text)
+	else:
+		row.tooltip_text = text
+	GameSession.ui_tooltip_manager.set_text_tooltip(row, str(item.get("tooltip", text)))
+
+
+func _bind_fallback_ability(row: Control, item: Dictionary, _fresh: bool) -> void:
+	var button := row as Button
+	if button == null:
+		return
+	var ability_id := str(item.get("id", ""))
+	button.text = str(item.get("name", ability_id))
+	var unlocked := bool(item.get("unlocked", false))
+	var available := bool(item.get("can_unlock", false)) and not unlocked and not _pending
+	button.disabled = not available
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if available else Control.CURSOR_ARROW
+	var handler := _unlock_ability.bind(ability_id)
+	if not button.pressed.is_connected(handler):
+		_view.bind_button_in_any(button, ["ability_row"], handler)
+	GameSession.ui_tooltip_manager.set_text_tooltip(button, str(item.get("tooltip", "")))
+
+
+func _unlock_from_row(row: Control) -> void:
+	_unlock_ability(str(row.get_meta("ability_id", "")))
+
+
+func _unlock_ability(ability_id: String) -> void:
+	if _pending or ability_id.is_empty():
+		return
+	await _dispatch("unlock_age_ability", {"ability_id": ability_id})
+
+
+func _start_golden_age() -> void:
+	if _pending:
+		return
+	await _dispatch("start_golden_age", {})
+
+
+func _dispatch(kind: String, args: Dictionary) -> void:
+	if _pending:
+		return
+	_pending = true
+	var epoch := _epoch
+	if _original:
+		_refresh({})
+	var result: Dictionary = await GameSession.dispatch_command(kind, args)
+	if epoch != _epoch:
+		_pending = false
+		return
+	_pending = false
+	if not bool(result.get("ok", false)) and UiRuntime.is_window_shown(_window):
+		StockDialog.open_notice(self, _dialog_title(kind), str(result.get("message", "")))
+	if UiRuntime.is_window_shown(_window):
+		_refresh({})
+
+
+func _dialog_title(kind: String) -> String:
+	if kind == "start_golden_age":
+		return GameSession.assets.localise_eu4("GOLDEN_ERA")
+	return str(_data.get("current_age_name", GameSession.assets.localise_eu4("AGE")))
+
+
+func _transparent_button(button: BaseButton) -> void:
+	var empty := StyleBoxEmpty.new()
+	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+		button.add_theme_stylebox_override(state, empty)
+	button.flat = false
+
+
+func _absolutism_tooltip(politics: Dictionary) -> String:
+	var active := bool(politics.get("absolutism_active", false))
+	var header_key := "ABSOLUTISM_IMPACT_TT" if active else "ABSOLUTISM_NOT_YET_TOOLTIP"
+	var header := GameSession.assets.localisation_source(header_key)
+	var lines := PackedStringArray([header if not header.is_empty() else GameText.label(header_key)])
+	if active:
+		var value := _absolutism_value(int(politics.get("absolutism_milli", 0)))
+		lines.append("%s: %s / %d" % [GameText.label("LEDGER_GOVERNMENT_ABSOLUTISM"), value,
+			int(politics.get("max_absolutism", 0))])
+		lines.append("%s: %+.1f%%" % [GameText.label("ADMINISTRATIVE_EFFICIENCY"),
+			float(politics.get("administrative_efficiency_permille", 0)) / 10.0])
+		lines.append("%s: %.1f%%" % [GameText.label("MODIFIER_DISCIPLINE"),
+			float(politics.get("discipline_permille", 1000)) / 10.0])
+	else:
+		lines.append(GameText.label("ABSOLUTISM_RULES_OFF"))
+	return "\n".join(lines)
+
+
+static func _absolutism_value(milli: int) -> String:
+	var whole := milli / 1000
+	var remainder := milli % 1000
+	if remainder == 0:
+		return str(whole)
+	return "%.1f" % (float(milli) / 1000.0)
+
+
+func _sprite_texture(sprite: String) -> Texture2D:
+	if sprite.is_empty():
+		return null
+	return _runtime.font_cache.texture_for(sprite)
+
+
+func _set_text(slot: String, text: String) -> void:
+	if _view.has_control(slot):
+		_view.set_text(slot, text)
+
+
+func _set_visible(slot: String, shown: bool) -> void:
+	if _view.has_control(slot):
+		_view.set_visible(slot, shown)
+
+
+func _set_tip(slot: String, text: String) -> void:
+	if _view.has_control(slot):
+		GameSession.ui_tooltip_manager.set_text_tooltip(_view.get_control(slot), text)
+
+
+static func _dictionary(value: Variant) -> Dictionary:
+	return value if value is Dictionary else {}
+
+
+static func _list(value: Variant) -> Array:
+	return value if value is Array else []
+
+
+static func _loc(key: String) -> String:
+	return GameSession.assets.localise_eu4(key)
