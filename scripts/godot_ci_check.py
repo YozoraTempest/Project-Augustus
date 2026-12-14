@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -40,7 +41,30 @@ def production_scripts() -> list[str]:
     return scripts
 
 
-def run_step(name, command, env, expected=()):
+def audio_directory(root: Path, corrupt: bool) -> str:
+    directory = root / ("corrupt_theme" if corrupt else "no_rule")
+    music = directory / "music"
+    music.mkdir(parents=True)
+    tracks = ("maintheme", "peace_track", "zero_weight")
+    for track in tracks:
+        filename = f"{track}.ogg"
+        if corrupt and track == "maintheme":
+            (music / filename).write_bytes(b"invalid Vorbis data")
+        else:
+            shutil.copyfile(ROOT / "tests/fixtures/audio" / filename, music / filename)
+    (music / "music.asset").write_text(
+        "".join(f'music = {{ name = "{name}" file = "{name}.ogg" }}\n' for name in tracks),
+        encoding="utf-8",
+    )
+    (music / "songs.txt").write_text(
+        'song = { name = "peace_track" chance = { modifier = { factor = 1 } } }\n'
+        'song = { name = "zero_weight" chance = { modifier = { factor = 0 } } }\n',
+        encoding="utf-8",
+    )
+    return directory.as_posix()
+
+
+def run_step(name, command, env, expected=(), warning=None):
     print(f"Godot {name}...", flush=True)
     try:
         result = subprocess.run(
@@ -57,6 +81,8 @@ def run_step(name, command, env, expected=()):
     lines = log.splitlines()
     if not failure and FATAL.search(log):
         failure = "error in log despite exit code 0"
+    if not failure and warning and log.count(f"WARNING: {warning}") != 1:
+        failure = f"expected exactly one warning for {warning}"
     for marker in expected:
         if not failure and lines.count(marker) != 1:
             failure = f"expected exactly one '{marker}'"
@@ -96,6 +122,14 @@ def main():
                 f"Loaded {len(scripts)} scripts and {len(SCENES)} scenes",
                 "AUGUSTUS_CI_LOAD_CHECK_OK",
             ],
+        )
+        run_step(
+            "audio check",
+            [*command, "--script", "res://tests/ci_audio_check.gd", "--",
+             audio_directory(Path(directory), False), audio_directory(Path(directory), True)],
+            env,
+            ["AUGUSTUS_CI_AUDIO_CHECK_OK"],
+            warning="Menu music: maintheme",
         )
 
 

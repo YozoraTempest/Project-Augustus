@@ -137,6 +137,8 @@ func _apply_audio() -> void:
 			AudioServer.add_bus()
 			bus = AudioServer.bus_count - 1
 			AudioServer.set_bus_name(bus, AUDIO_BUSES[channel])
+			if AUDIO_BUSES[channel] != &"Master":
+				AudioServer.set_bus_send(bus, &"Master")
 		AudioServer.set_bus_volume_linear(bus, float(audio_levels[channel]) / 100.0)
 		AudioServer.set_bus_mute(bus, audio_levels[channel] == 0)
 

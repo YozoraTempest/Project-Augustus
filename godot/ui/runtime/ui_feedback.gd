@@ -25,6 +25,7 @@ var _in_game := false
 var _at_war := false
 var _fade: Tween
 var _last_track := ""
+var _theme_failed := false
 var _cues: Dictionary[String, AudioStreamPlayer] = {}
 var _directory := ""
 var _assets: AugustusAssetBridge
@@ -75,6 +76,7 @@ func use_directory(directory: String, assets: AugustusAssetBridge) -> void:
 	_tracks.clear()
 	_sounds.clear()
 	_last_track = ""
+	_theme_failed = false
 	if assets == null or directory.is_empty():
 		return
 	_sounds = assets.load_sound_catalog(directory)
@@ -135,7 +137,10 @@ func _play_track(key: String) -> bool:
 	if not _tracks.has(key):
 		return false
 	var bytes := _assets.read_content_bytes(_directory, "music/" + str(_tracks[key].file))
-	var song := AudioStreamOggVorbis.load_from_buffer(bytes) if not bytes.is_empty() else null
+	# Godot logs an engine error if given a non-Ogg file.
+	if bytes.slice(0, 4) != "OggS".to_ascii_buffer():
+		return false
+	var song := AudioStreamOggVorbis.load_from_buffer(bytes)
 	if song == null:
 		return false
 	song.loop = false
@@ -150,7 +155,12 @@ func _next_track() -> void:
 	_in_game = GameSession.is_started()
 	_at_war = _in_game and not GameSession.session.get_player_wars().is_empty()
 	if not _in_game:
-		_play_track("maintheme")
+		if not _theme_failed:
+			if _play_track("maintheme"):
+				return
+			_theme_failed = true
+			push_warning("Menu music: maintheme is missing or unreadable. Trying a regular track.")
+		_play_weighted(false, 0)
 		return
 	_play_weighted(_at_war, _colonists())
 
