@@ -53,3 +53,51 @@ msgstr "{insult}: {opinion} {opinion_change}, {prestige} {prestige_change}"
 
 msgid "AUG_AGES_ABILITIES"
 msgstr "Abilities"
+
+msgid "AUG_CULTURE_SLOTS_TITLE"
+msgstr "Promoted Culture Slots"
+
+msgid "AUG_CULTURE_PROMOTE"
+msgstr "Promote"
+
+msgid "AUG_CULTURE_DEMOTE"
+msgstr "Demote"
+
+msgid "AUG_CULTURE_NAME_SORT"
+msgstr "Sort by name"
+
+msgid "AUG_CULTURE_GROUP_SORT"
+msgstr "Sort by culture group"
+
+msgid "AUG_CULTURES_DEV_SORT"
+msgstr "Sort by development"
+
+msgid "AUG_ESTATES_PRIVILEGES"
+msgstr "Privileges"
+
+msgid "AUG_ESTATES_DIET_AGENDA"
+msgstr "Choose an Estate Agenda"
+
+msgid "AUG_ESTATES_PENDING_AGENDAS"
+msgstr "{count} available"
+
+msgid "AUG_NAVAL_MISSION_PROTECT_TRADE"
+msgstr "Protect Trade"
+
+msgid "AUG_NAVAL_MISSION_CANCEL"
+msgstr "Cancel Protect Trade"
+
+msgid "AUG_NAVAL_MISSION_NO_NODES"
+msgstr "No reachable trade nodes"
+
+msgid "AUG_NAVAL_MISSION_LOADING"
+msgstr "Loading trade nodes..."
+
+msgid "AUG_NAVAL_MISSION_EMBARKED"
+msgstr "Disembark the embarked army before assigning a trade mission."
+
+msgid "AUG_NAVAL_MISSION_ACTIVE_LINE"
+msgstr "Protecting Trade: {node}"
+
+msgid "AUG_FLEET_HAS_NO_LIGHT_SHIPS"
+msgstr "This fleet has no light ships."

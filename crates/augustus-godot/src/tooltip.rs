@@ -256,6 +256,14 @@ pub(crate) fn modifier_key(key: ModifierKey) -> Option<&'static str> {
         YearlyAbsolutism => "MODIFIER_YEARLY_ABSOLUTISM",
         MonthlySplendor => "MODIFIER_MONTHLY_SPLENDOR",
         ReducedLibertyDesire => "MODIFIER_REDUCED_LIBERTY_DESIRE",
+        NumAcceptedCultures => "MODIFIER_NUM_ACCEPTED_CULTURES",
+        GlobalShipTradePower => "MODIFIER_GLOBAL_SHIP_TRADE_POWER",
+        CountryAdminPower => "MODIFIER_COUNTRY_ADMIN_POWER",
+        CountryDiplomaticPower => "MODIFIER_COUNTRY_DIPLOMATIC_POWER",
+        CountryMilitaryPower => "MODIFIER_COUNTRY_MILITARY_POWER",
+        AllEstateLoyaltyEquilibrium => "MODIFIER_ALL_ESTATE_LOYALTY_EQUILIBRIUM",
+        AllEstateInfluenceModifier => "MODIFIER_ALL_ESTATE_INFLUENCE_MODIFIER",
+        LibertyDesireFromSubjectDevelopment => "MODIFIER_LIBERTY_DESIRE_FROM_SUBJECT_DEVELOPMENT",
         _ => return None,
     })
 }

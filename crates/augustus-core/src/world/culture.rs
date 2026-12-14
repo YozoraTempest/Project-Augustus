@@ -311,7 +311,21 @@ impl super::World {
         .try_into()
         .unwrap_or_default()
     }
-    pub(super) fn cultural_development(&self, tag: &str) -> BTreeMap<&str, u64> {
+    /// Returns the culture group that a culture belongs to.
+    pub fn culture_group_of(&self, culture: &str) -> Option<&str> {
+        self.culture_groups.get(culture).map(String::as_str)
+    }
+    /// Returns the diplomatic power required to promote or demote a culture.
+    pub fn culture_rank_cost_dip(&self, tag: &str, promote: bool) -> Option<u32> {
+        self.country(tag)?;
+        let base = if promote {
+            self.culture_rules.promote_cost_dip
+        } else {
+            self.culture_rules.demote_cost_dip
+        };
+        Some(self.country_points(tag, crate::ModifierKey::AllPowerCost, base))
+    }
+    pub fn cultural_development(&self, tag: &str) -> BTreeMap<&str, u64> {
         let mut totals = BTreeMap::new();
         for id in self.owned_land_provinces(tag) {
             let p = &self.provinces[&id];
