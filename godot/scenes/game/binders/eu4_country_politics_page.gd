@@ -5,6 +5,7 @@ signal close_requested
 
 const Rebels := preload("res://scenes/game/binders/eu4_rebels_subview.gd")
 const Disasters := preload("res://scenes/game/binders/eu4_disasters_subview.gd")
+const Culture := preload("res://scenes/game/binders/eu4_culture_subview.gd")
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const ABSOLUTISM := ["absolutism_icon", "absolutism_value", "max_absolutism_icon", "max_absolutism_value"]
@@ -40,6 +41,7 @@ var _background: TextureRect
 var _background_spec: Dictionary
 var _markers: Dictionary
 var _meters: Array[TextureProgressBar] = []
+var _culture: Node
 
 
 func _init(page: String) -> void:
@@ -61,6 +63,14 @@ func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
 	view = _runtime.view
 	view.bind_button("close_button", close_requested.emit)
 	view.set_tooltip("close_button", _loc("CLOSE"))
+	if _page == "government":
+		_culture = Culture.new()
+		add_child(_culture)
+		if _original and view.has_control("cultures_window") \
+				and _runtime.top_level_template("gov_view_cultureviewitem") != null:
+			_culture.setup(view, directory)
+		elif not _original:
+			_culture.setup_fallback(view)
 	if _original:
 		_runtime.register_dynamic_overlay(_runtime.focus, root_name, func() -> Dictionary: return {"country": GameSession.get_player_country()})
 		_background.resized.connect(_fit_art)
@@ -108,12 +118,17 @@ func _mount_original(directory: String, source: Dictionary, root_name: String, o
 				keep.append(child.name)
 	else:
 		if _page == "government":
-			keep.append_array(ABSOLUTISM)
+			keep.append_array(ABSOLUTISM + ["cultures_window"])
 		window.children = window.children.filter(func(child: Dictionary) -> bool: return child.name in keep or UiBuilder.contains_scripted(child))
 	_markers = UiBuilder.direct_markers(source.roots)
 	var mounted := source.duplicate()
 	mounted.roots = _markers.values() + [window]
-	mounted.templates = source.templates if _page == "stability" else {}
+	if _page == "stability":
+		mounted.templates = source.templates
+	elif _page == "government" and source.templates.has("gov_view_cultureviewitem"):
+		mounted.templates = {"gov_view_cultureviewitem": source.templates.gov_view_cultureviewitem}
+	else:
+		mounted.templates = {}
 	mounted.coordinate_space = "baseline_1080"
 	Layout.shift(window, -origin)
 	GameSession.ui_font_cache.use_directory(directory)
@@ -143,8 +158,12 @@ func _mount_fallback() -> void:
 	elif _page == "government":
 		for slot: String in ["absolutism_value", "max_absolutism_value"]:
 			rows.append(UiSpec.text(slot))
+	var templates := {}
+	if _page == "government":
+		rows.append_array(Culture.fallback_rows())
+		templates = Culture.fallback_templates()
 	rows.append(UiSpec.button("close_button", {"text": _loc("CLOSE")}))
-	_runtime.open_spec(UiSpec.document("country_" + _page, [UiSpec.column("fallback", {"gap": 6}, rows)]))
+	_runtime.open_spec(UiSpec.document("country_" + _page, [UiSpec.column("fallback", {"gap": 6}, rows)], templates))
 
 
 func _fit_art() -> void:

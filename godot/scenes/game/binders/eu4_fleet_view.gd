@@ -10,6 +10,8 @@ const ICONS := [5, 4, 6, 7]
 const NAVY_SLOTS := ["heavy", "light", "galley", "transport"]
 const ROWS := preload("res://scenes/game/binders/eu4_army_rows.gd")
 const REORG := preload("res://scenes/game/binders/eu4_fleet_reorganization.gd")
+const NavalMission := preload("res://scenes/game/binders/eu4_naval_mission_view.gd")
+const WindowMotion := preload("res://ui/runtime/ui_window_motion.gd")
 
 var _ui: UiRuntime
 var _panel: Control
@@ -30,6 +32,14 @@ var _others: Array[int] = []
 var _reorg: REORG
 var _cargo_button: Button
 var _cargo_menu: PopupMenu
+var _mission_view: Control
+var _mission_button: BaseButton
+var _mission_icon: TextureRect
+var _mission_desc: Control
+var _subunit_list: Control
+var _mission_menu: PopupMenu
+var _mission_info: Dictionary = {}
+var _presented_id := 0
 
 func setup(directory: String) -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -37,8 +47,13 @@ func setup(directory: String) -> void:
 	_cargo_menu = PopupMenu.new()
 	add_child(_cargo_menu)
 	_cargo_menu.index_pressed.connect(_choose_cargo)
+	_mission_menu = PopupMenu.new()
+	add_child(_mission_menu)
+	_mission_menu.index_pressed.connect(_choose_mission_node)
 	if not _open_original(directory):
 		_open_fallback()
+	if _mission_view != null:
+		_mission_view.mission_changed.connect(_present_latest)
 	_reorg = REORG.new()
 	add_child(_reorg)
 	_reorg.setup(directory)
@@ -57,6 +72,7 @@ func _open_fallback() -> void:
 	_split_button = _fallback_button(GameText.label("REORGANIZE_UNITS"), _open_reorg)
 	_merge_button = _fallback_button(tr("AUG_MERGE_FLEETS"), _merge)
 	_cycle_button = _fallback_button(tr("AUG_NEXT_FLEET"), _cycle)
+	_mission_button = _fallback_button(tr("AUG_NAVAL_MISSION_PROTECT_TRADE"), _toggle_mission_menu)
 	_embark_button = _fallback_button(tr("AUG_EMBARK_ARMY"), _embark)
 	_land_button = _fallback_button(tr("AUG_DISEMBARK_ARMY"), _land)
 	_fallback_button(GameText.label("CLOSE"), close_requested.emit).set_meta("eu4_clicksound", "close_window")
@@ -84,7 +100,7 @@ func _open_original(directory: String) -> bool:
 	var card := _naval_card(directory)
 	var slot := _child(header, "unitlist")
 	panel.children = panel.children.filter(func(child: Dictionary) -> bool:
-		return child.name in ["regiment_bg", "next_unit_button", "reorganize_units_button", "subunitlist", "nu_top_slots_bg", "mission_desc", "load_capacity", "ship_load_capacity_bg", "detach_unit_button", "attach_unit_button"] \
+		return child.name in ["naval_mission_window_position", "regiment_bg", "next_unit_button", "reorganize_units_button", "subunitlist", "nu_top_slots_bg", "mission_desc", "mission_icon", "select_mission_button", "mission_settings_button", "load_capacity", "ship_load_capacity_bg", "detach_unit_button", "attach_unit_button"] \
 			or (child.name.begins_with("nu_unit_type_")))
 	header.children = header.children.filter(func(child: Dictionary) -> bool:
 		return child.name in ["multiselect_bg", "desc", "mergebutton", "deselect_all"])
@@ -141,6 +157,22 @@ func _open_original(directory: String) -> bool:
 	_embark_button = _ui.view.get_control("attach_unit_button") as BaseButton
 	_ui.view.bind_button("attach_unit_button", _embark)
 	_ui.view.bind_button("detach_unit_button", _land)
+	_mission_button = _ui.view.get_control("select_mission_button") as BaseButton
+	_mission_icon = _ui.view.get_control("mission_icon") as TextureRect
+	_mission_desc = _ui.view.get_control("mission_desc")
+	_subunit_list = _ui.view.get_control("subunitlist")
+	if _mission_button != null:
+		_ui.view.bind_button("select_mission_button", _toggle_mission_menu)
+		_mission_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var settings := _ui.view.get_control("mission_settings_button") as BaseButton
+	if settings != null:
+		settings.disabled = true
+		settings.mouse_default_cursor_shape = Control.CURSOR_ARROW
+		GameSession.ui_tooltip_manager.set_text_tooltip(settings, GameSession.assets.localisation_source("MISSION_SETTINGS_DESC"))
+	_mission_view = NavalMission.new()
+	_ui.add_child(_mission_view)
+	_mission_view.setup(directory, Callable(self, "_mission_dock"))
+	_mission_view.closed.connect(_on_mission_closed)
 	for item: Array in [[_split_button, GameText.label("REORGANIZE_UNITS")],
 			[_merge_button, tr("AUG_MERGE_FLEETS_TIP")], [_cycle_button, tr("AUG_NEXT_FLEET_TIP")]]:
 		if item[0] != null: item[0].tooltip_text = item[1]
@@ -176,9 +208,25 @@ static func _child(parent: Dictionary, name: String) -> Dictionary:
 
 func _fit() -> void:
 	if _ui != null: _ui.fit_window(get_viewport_rect().size, AppSettings.gui_scale, get_viewport_rect().size)
+	if _mission_view != null: _mission_view.reposition()
+
+
+func _mission_dock() -> Vector2:
+	if _ui == null or _panel == null:
+		return Vector2.ZERO
+	var marker: Vector2 = _ui.position_marker("naval_mission_window_position", _panel, Vector2.ZERO)
+	return _panel.position - WindowMotion.current_offset(_panel) + marker
+
+func _on_mission_closed() -> void:
+	if _subunit_list != null:
+		_subunit_list.show()
 
 func present(id: int, fleets: Dictionary) -> void:
 	if _fleet.get("id", 0) != id: _landing = 0
+	if _presented_id != id:
+		_presented_id = id
+		if _mission_view != null and _mission_view.is_open():
+			_mission_view.close()
 	_fleet = fleets.get(id, {})
 	_reorg.refresh(_fleet)
 	_others.clear()
@@ -186,6 +234,8 @@ func present(id: int, fleets: Dictionary) -> void:
 		if _panel != null: UiRuntime.set_window_shown(_panel, false)
 		if _header != null: UiRuntime.set_window_shown(_header, false)
 		if _fallback != null: hide()
+		if _mission_view != null and _mission_view.is_open():
+			_mission_view.close()
 		return
 	show()
 	for key: int in fleets:
@@ -218,7 +268,7 @@ func present(id: int, fleets: Dictionary) -> void:
 		UiRuntime.set_window_shown(_panel, true)
 		UiRuntime.set_window_shown(_header, true)
 		_ui.view.set_text("desc", name if _card != null else name + " · " + str(_fleet.ships.size()))
-		_ui.view.set_text("mission_desc", position_text)
+		_present_mission(position_text)
 		_ui.view.set_text("load_capacity", load)
 		var units := PackedStringArray()
 		for army: Dictionary in _fleet.cargo:
@@ -232,10 +282,16 @@ func present(id: int, fleets: Dictionary) -> void:
 		for index in 4:
 			_ui.view.set_text("nu_unit_type_%d_count" % (index + 1), str(_fleet.counts[KINDS.find(NAVY_SLOTS[index])]))
 	else:
-		_title.text = name + " · " + load + "\n" + position_text
+		_present_mission(position_text, false)
+		var mission_text := position_text
+		if not _mission_info.is_empty():
+			mission_text += "\n" + str(_mission_info.get("desc", ""))
+		_title.text = name + " · " + load + "\n" + mission_text
 	if _ui != null:
 		if _ui.view.has_control("subunitlist"):
 			_ui.view.bind_keyed_list("subunitlist", "ship", _fleet.ships, "id", _bind_ship)
+			if _mission_view != null and _mission_view.is_open() and _subunit_list != null:
+				_subunit_list.hide()
 	else:
 		while _labels.size() < _fleet.ships.size():
 			var label := Label.new()
@@ -247,6 +303,95 @@ func present(id: int, fleets: Dictionary) -> void:
 			if label.visible:
 				label.text = _fleet.ships[index].name
 				label.tooltip_text = _ship_condition(_fleet.ships[index])
+
+
+func _present_mission(position_text: String, original := true) -> void:
+	var mission: Variant = _fleet.get("mission")
+	_mission_info = mission if mission is Dictionary else {}
+	var active := not _mission_info.is_empty()
+	var has_light := bool(_fleet.get("has_light_ships", false))
+	if not _fleet.has("has_light_ships") and _fleet.get("counts") is Array:
+		var counts: Array = _fleet.get("counts")
+		has_light = not counts.is_empty() and int(counts[0]) > 0
+	var can_open := has_light and not bool(_fleet.get("engaged", false)) and not bool(_fleet.get("retreating", false))
+	if _mission_button != null:
+		_mission_button.disabled = not can_open
+		_mission_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if can_open else Control.CURSOR_ARROW
+		var tip := ""
+		if not has_light:
+			tip = tr("AUG_FLEET_HAS_NO_LIGHT_SHIPS")
+		elif active:
+			tip = str(_mission_info.get("desc", ""))
+		else:
+			tip = GameSession.assets.localisation_source("SELECT_TRADENODE_PATROL_DESC")
+		GameSession.ui_tooltip_manager.set_text_tooltip(_mission_button, tip)
+		if _fallback != null:
+			_mission_button.text = tr("AUG_NAVAL_MISSION_CANCEL") if active else tr("AUG_NAVAL_MISSION_PROTECT_TRADE")
+	var desc := position_text
+	if active:
+		desc += "\n" + str(_mission_info.get("desc", ""))
+	if original and _ui != null:
+		_ui.view.set_text("mission_desc", desc)
+		if _mission_icon != null:
+			_mission_icon.visible = active
+			if active:
+				_mission_icon.texture = _ui.font_cache.inline_icon(str(_mission_info.get("icon_sprite", "GFX_naval_missions")), int(_mission_info.get("icon_frame", 1)))
+		if _mission_desc != null:
+			GameSession.ui_tooltip_manager.set_text_tooltip(_mission_desc, desc)
+	if _mission_view != null and _mission_view.is_open() and active:
+		_mission_view.reposition()
+
+
+func _toggle_mission_menu() -> void:
+	if _mission_button != null and _mission_button.disabled:
+		return
+	if _mission_view != null:
+		if _mission_view.is_open():
+			_mission_view.close()
+		else:
+			_mission_view.open(_fleet)
+			if _subunit_list != null:
+				_subunit_list.hide()
+		return
+	if _mission_menu == null:
+		return
+	_mission_menu.clear()
+	var has_mission := not _mission_info.is_empty()
+	if has_mission:
+		_mission_menu.add_item(tr("AUG_NAVAL_MISSION_CANCEL"))
+		_mission_menu.set_item_metadata(0, "")
+		_mission_menu.add_separator()
+	var data: Variant = GameSession.session.get_fleet_trade_mission_quote(int(_fleet.id))
+	if data is Dictionary and not bool(data.get("loading", false)):
+		for node: Dictionary in data.get("nodes", []):
+			var name := str(node.get("name", node.get("node_id", "")))
+			var label := "%s  %s (%s)" % [name, str(node.get("income_text", "")), str(node.get("share_text", ""))]
+			_mission_menu.add_item(label)
+			var index := _mission_menu.item_count - 1
+			_mission_menu.set_item_metadata(index, str(node.get("node_id", "")))
+	if _mission_menu.item_count == 0:
+		_mission_menu.add_item(tr("AUG_NAVAL_MISSION_NO_NODES"))
+		_mission_menu.set_item_metadata(0, "")
+		_mission_menu.set_item_disabled(0, true)
+	_mission_menu.position = Vector2i(_mission_button.global_position + Vector2(_mission_button.size.x, 0))
+	_mission_menu.popup()
+
+
+func _choose_mission_node(index: int) -> void:
+	var node_id := str(_mission_menu.get_item_metadata(index))
+	if node_id.is_empty():
+		if not _mission_info.is_empty():
+			await _fallback_mission_command("cancel_fleet_mission", {"fleet_id": int(_fleet.id)})
+		return
+	await _fallback_mission_command("assign_fleet_protect_trade", {"fleet_id": int(_fleet.id), "node_id": node_id})
+
+
+func _fallback_mission_command(kind: String, args: Dictionary) -> void:
+	var result := await GameSession.dispatch_command(kind, args)
+	if bool(result.get("ok", false)):
+		_present_latest()
+	else:
+		command_failed.emit(str(result.get("message", "")))
 
 func _present_card(load: String, units: PackedStringArray) -> void:
 	var view := _ui.view

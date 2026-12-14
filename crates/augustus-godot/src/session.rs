@@ -45,6 +45,7 @@ use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 
 mod ages;
 mod disasters;
+mod estates;
 mod land_combat;
 #[path = "missions.rs"]
 mod missions;
@@ -197,6 +198,8 @@ impl AugustusSession {
     const DIRTY_AGES: i64 = DirtyDomains::AGES.bits() as i64;
     #[constant]
     const DIRTY_DISASTERS: i64 = DirtyDomains::DISASTERS.bits() as i64;
+    #[constant]
+    const DIRTY_ESTATES: i64 = DirtyDomains::ESTATES.bits() as i64;
     #[constant]
     const DIRTY_ALL: i64 = DirtyDomains::ALL.bits() as i64;
 
@@ -1849,6 +1852,92 @@ impl AugustusSession {
     #[func]
     fn get_disasters_overview(&self) -> VarDictionary {
         disasters::overview(self)
+    }
+
+    /// 返回当前国家的王领、互动、议程与阶级概况；联机时经 QueryCache 刷新。
+    #[func]
+    fn get_estates_overview(&self) -> VarDictionary {
+        estates::overview(self)
+    }
+
+    /// 返回本国主文化、已接受文化、未接受拥有文化及晋升槽位。
+    #[func]
+    fn get_country_culture_info(&self) -> VarDictionary {
+        estates::culture_info(self)
+    }
+
+    /// 返回指定舰队的各贸易节点护航报价；联机时经 QueryCache 刷新。
+    #[func]
+    fn get_fleet_trade_mission_quote(&self, fleet_id: i64) -> VarDictionary {
+        estates::fleet_trade_mission_quote(self, fleet_id)
+    }
+
+    #[func]
+    fn grant_estate_privilege(
+        &mut self,
+        estate_id: GString,
+        privilege_id: GString,
+    ) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("estate_id", &estate_id);
+        args.set("privilege_id", &privilege_id);
+        self.queue_player_command("grant_estate_privilege".into(), args)
+    }
+
+    #[func]
+    fn revoke_estate_privilege(
+        &mut self,
+        estate_id: GString,
+        privilege_id: GString,
+    ) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("estate_id", &estate_id);
+        args.set("privilege_id", &privilege_id);
+        self.queue_player_command("revoke_estate_privilege".into(), args)
+    }
+
+    #[func]
+    fn trigger_crown_land_interaction(&mut self, interaction_id: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("interaction_id", &interaction_id);
+        self.queue_player_command("trigger_crown_land_interaction".into(), args)
+    }
+
+    #[func]
+    fn select_estate_agenda(&mut self, estate_id: GString, agenda_id: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("estate_id", &estate_id);
+        args.set("agenda_id", &agenda_id);
+        self.queue_player_command("select_estate_agenda".into(), args)
+    }
+
+    #[func]
+    fn assign_fleet_protect_trade(&mut self, fleet_id: i64, node_id: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("fleet_id", fleet_id);
+        args.set("node_id", &node_id);
+        self.queue_player_command("assign_fleet_protect_trade".into(), args)
+    }
+
+    #[func]
+    fn cancel_fleet_mission(&mut self, fleet_id: i64) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("fleet_id", fleet_id);
+        self.queue_player_command("cancel_fleet_mission".into(), args)
+    }
+
+    #[func]
+    fn promote_culture(&mut self, culture: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("culture", &culture);
+        self.queue_player_command("promote_culture".into(), args)
+    }
+
+    #[func]
+    fn demote_culture(&mut self, culture: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("culture", &culture);
+        self.queue_player_command("demote_culture".into(), args)
     }
 
     /// 下发解锁时代能力的命令；回执口径与既有命令提交一致。
@@ -4019,7 +4108,9 @@ impl AugustusSession {
         let (Some(world), Some(player)) = (&self.world, &self.player_country) else {
             return Array::new();
         };
-        crate::naval::fleets(world, player, self.world_date(world))
+        let mut rows = crate::naval::fleets(world, player, self.world_date(world));
+        estates::decorate_fleets(world, &mut rows);
+        rows
     }
 
     #[func]
@@ -5953,6 +6044,42 @@ fn parse_player_command(
             ability_id: text("ability_id")?,
         },
         "start_golden_age" => Command::StartGoldenAge { country },
+        "grant_estate_privilege" => Command::GrantEstatePrivilege {
+            country,
+            estate_id: text("estate_id")?,
+            privilege_id: text("privilege_id")?,
+        },
+        "revoke_estate_privilege" => Command::RevokeEstatePrivilege {
+            country,
+            estate_id: text("estate_id")?,
+            privilege_id: text("privilege_id")?,
+        },
+        "trigger_crown_land_interaction" => Command::TriggerCrownLandInteraction {
+            country,
+            interaction_id: text("interaction_id")?,
+        },
+        "select_estate_agenda" => Command::SelectEstateAgenda {
+            country,
+            estate_id: text("estate_id")?,
+            agenda_id: text("agenda_id")?,
+        },
+        "assign_fleet_protect_trade" => Command::AssignFleetProtectTrade {
+            country,
+            fleet_id: id("fleet_id")?,
+            node_id: text("node_id")?,
+        },
+        "cancel_fleet_mission" => Command::CancelFleetMission {
+            country,
+            fleet_id: id("fleet_id")?,
+        },
+        "promote_culture" => Command::PromoteCulture {
+            country,
+            culture: text("culture")?,
+        },
+        "demote_culture" => Command::DemoteCulture {
+            country,
+            culture: text("culture")?,
+        },
         "send_colonist" => Command::SendColonist {
             country,
             province: province()?,

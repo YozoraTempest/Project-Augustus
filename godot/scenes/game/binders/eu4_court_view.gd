@@ -18,10 +18,12 @@ const PoliticsPage := preload("res://scenes/game/binders/eu4_country_politics_pa
 const DecisionsView := preload("res://scenes/game/binders/eu4_decisions_view.gd")
 const MissionsView := preload("res://scenes/game/binders/eu4_missions_view.gd")
 const SubjectsView := preload("res://scenes/game/binders/eu4_subjects_view.gd")
+const EstatesView := preload("res://scenes/game/binders/eu4_estates_view.gd")
 const PAGE_TABS := {"trade": "tab_trade", "court": "tab_court", "diplomacy": "tab_diplomacy", "economy": "tab_economy",
 	"technology": "tab_technology", "military": "tab_military", "ideas": "tab_ideas",
 	"government": "tab_gov", "stability": "tab_stability", "religion": "tab_religion",
-	"missions": "tab_missions", "subjects": "tab_subjects", "decisions": "tab_decisions"}
+	"missions": "tab_missions", "subjects": "tab_subjects", "decisions": "tab_decisions",
+	"estates": "tab_estates"}
 const POWERS := ["adm", "dip", "mil"]
 const TAB_TITLES := {
 	"tab_court": "CATEGORY_COURT", "tab_gov": "HEADER_GOVERNMENT",
@@ -152,6 +154,9 @@ func setup(directory: String, diplomacy_page: Control = null, war_sheet: Control
 	for page: String in ["government", "stability", "religion"]:
 		if _view.has_control(PAGE_TABS[page]):
 			_install_page(page, PoliticsPage.new(page), directory)
+	if _view.has_control("tab_estates"):
+		_install_page("estates", EstatesView.new(), directory)
+		_pages.estates.province_requested.connect(origin_requested.emit)
 	if _view.has_control("tab_missions"):
 		var missions := MissionsView.new()
 		missions.highlight_provinces_changed.connect(highlight_provinces_changed.emit)

@@ -63,6 +63,10 @@ impl AugustusSession {
                 }
                 QueryRequest::AgesOverview => DirtyDomains::AGES,
                 QueryRequest::DisastersOverview => DirtyDomains::DISASTERS,
+                QueryRequest::EstatesOverview => DirtyDomains::ESTATES,
+                QueryRequest::FleetTradeMissionQuote { .. } => {
+                    DirtyDomains::TRADE | DirtyDomains::MILITARY
+                }
                 QueryRequest::TradeOverview => DirtyDomains::TRADE,
                 _ => DirtyDomains::DIPLOMACY,
             };
