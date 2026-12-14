@@ -287,6 +287,7 @@ func instance_template(template_name: String, parent: Node) -> Control:
 
 static func clone_template(template: Control, cache: UiFontCache) -> Control:
 	var instance := template.duplicate(0) as Control
+	instance.set_meta("ui_cloned_template", true)
 	UiRichText.restore_subtree(instance, cache)
 	return instance
 
@@ -356,6 +357,13 @@ func place_template(instance: Control, logical: Control, physical_host: Control 
 	var host := physical_host if physical_host != null else logical
 	if host is ScrollContainer:
 		host = host.get_node_or_null("Items") as Control
+	var dynamic_template := instance.has_meta("ui_template_instance") or instance.has_meta("ui_cloned_template")
+	var docking_root := instance.get_parent() == self and host == self
+	if not dynamic_template and not docking_root:
+		var control_name := str(instance.get_meta("eu4_name", ""))
+		push_error("place_template 禁止搬移静态 .gui 子控件，仅允许动态模板或根窗口就地停靠：%s" % control_name)
+		diagnostics.skipped_binding("static_place:%s" % control_name)
+		return false
 	if host == null or not host.is_inside_tree() or not logical.is_inside_tree() \
 			or instance == host or instance.is_ancestor_of(host):
 		diagnostics.skipped_binding("layout:%s" % instance.get_meta("eu4_name", ""))

@@ -14,7 +14,7 @@
 
 ### 1.2 “边界先行，成熟后抽仓”原则
 1. **边界清晰先行**：严禁把 EU4 文件路径、精灵名、`.gdshader` 源码或玩家展示文案反向渗入 `augustus-engine`、`augustus-core` 或通用 UI IR（`augustus-engine/src/ui/ir.rs`）。
-2. **已完成物理抽仓**：早期维持 4-crate 结构减少重构摩擦，后续依次抽离独立 `crates/augustus-engine` 与 `examples/sample-module`、抽离共享纯 `std::net` 传输层 `crates/augustus-net`，并新增独立零 `tokio` 专用服务端 `apps/augustus-server`（现共 8 个 workspace 成员）；全部边界由 `scripts/check_architecture.py` 12 类门禁机械守护。
+2. **已完成物理抽仓**：早期维持 4-crate 结构减少重构摩擦，后续依次抽离独立 `crates/augustus-engine` 与 `examples/sample-module`、抽离共享纯 `std::net` 传输层 `crates/augustus-net`，并新增独立零 `tokio` 专用服务端 `apps/augustus-server`（现共 8 个 workspace 成员）；全部边界由 `scripts/check_architecture.py` 13 类门禁机械守护。
 
 ### 1.3 已落地架构决策总览
 
@@ -185,12 +185,12 @@ flowchart TD
 4. **Shader、引擎与 IR 边界纯净**：`crates/augustus-eu4/src/` 严禁出现 `.gdshader` 或 Godot 着色器语法；`crates/augustus-engine` 与 `examples/sample-module` 严禁依赖 `augustus-core`/`augustus-eu4`/`augustus-godot`/`godot`/`jomini` 或泄漏 EU4 资源路径、`GuiDocument`/`EU4_*`、`§` 色码及非 `src/ui` UI 成员名与非注释 CJK。
 5. **禁止 God Object 与重复加载**：三大桥接类职责保持分离；`ContentView` 与 `AssetBridge` 按内容视图去重缓存；`country_select.gd` ≤ **450 行**。
 6. **零空壳与零退役回流**：严禁铺设未接规则的空壳面板或孤儿玩法脚本，严禁恢复 `FORBIDDEN_PATHS` 与 `RETIRED_SYMBOLS`。
-7. **松耦合容错绑定**：`godot/scenes/game/binders/` 严禁出现含 `/` 的 `get_node`/`$` 深路径；只按逻辑 `name` 经 `UiView` 操作控件并静默容忍缺失。
+7. **松耦合容错绑定**：`godot/scenes/game/binders/` 严禁出现含 `/` 的 `get_node`/`$` 深路径；只按逻辑 `name` 经 `UiView` 操作控件并静默容忍缺失。`move_template` 仅允许移动已挂载的动态模板实例，`place_template` 仅允许动态模板实例或顶层根窗口在自身运行时内就地停靠。两者均拒绝搬移原版 `.gui` 静态子控件。需求与生效的原版 `.gui` 父子层级、显示条件或槽位归属冲突时，必须立即停工上报维护者确认，禁止私改父节点、隐藏无关控件借位或用外置补丁强加入口。
 8. **增量列表复用**：`godot/scenes/**/*.gd` 严禁在 `for` 循环体内调用 `.free()`/`.queue_free()`；动态列表使用 `UiView.bind_keyed_list` / `UiListController`。
 9. **单轨刷新与统一色码**：禁止在 `godot/scenes/game/` 手写 `1 << N` 位掩码（一律 `AugustusSession.DIRTY_*`）；禁止绕开 `UiRefreshController` 裸连 `world_committed`；禁止在 `godot/scenes/` 出现裸 `§` 色码字面量及前端手写 `§` 解析器、`JSON.parse_string` UI 文档或 `Expression`/`eval`。
 10. **存档与确定性闭环**：新增核心状态须纳入 `SavedGame` 与 `SaveCodec` 迁移并传播 `debug_tainted`，保持 `BTreeMap`、定点 `Money`/`Decimal` 与确定性 `RandomStream` 约束。
 
-### 4.2 `scripts/check_architecture.py` 12 类自动化检查对照
+### 4.2 `scripts/check_architecture.py` 13 类自动化检查对照
 
 | 检查项 | 覆盖范围与核心拦截规则 |
 | --- | --- |
@@ -206,3 +206,4 @@ flowchart TD
 | 10. `country_select limit` | 校验 `godot/scenes/country_select/country_select.gd` 行数 ≤ 450 |
 | 11. `retired symbols` | 扫描 `crates/`、`apps/`、`examples/`、`godot/` 代码及场景资源（含 `.tscn`/`.tres`），拦截 `RETIRED_SYMBOLS`（23 个已退役双轨订阅/推送与旧地图符号）及 4 个退役 UID |
 | 12. `commit rules 11/12` | 拦截 `godot/scenes/game/` 中的 `1 <<` 位掩码手写（规则 11）、`Signal(...)` 形式连接及 `WORLD_LISTENERS` 11 项白名单之外的 `world_committed` 连接（规则 12） |
+| 13. `scene tree rules` | `godot/scenes/` 中的 `.reparent()` 与 `.remove_child()` 按文件、函数和方法冻结现有 7 个文件的 9 处调用，未登记或超出次数即拦截。动态内容使用 `mount_template` 或 `UiListController`。 |
