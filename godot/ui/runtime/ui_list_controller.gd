@@ -114,9 +114,9 @@ func _apply_scroll_cross_overhang() -> void:
 		panel = StyleBoxEmpty.new()
 		scroll.add_theme_stylebox_override("panel", panel)
 	if not is_zero_approx(delta.y):
-		panel.set_content_margin(SIDE_TOP, maxf(0.0, panel.get_content_margin(SIDE_TOP) - delta.y))
+		panel.set_content_margin(SIDE_TOP, maxf(0.0, panel.get_margin(SIDE_TOP) - delta.y))
 	if not is_zero_approx(delta.x):
-		panel.set_content_margin(SIDE_LEFT, maxf(0.0, panel.get_content_margin(SIDE_LEFT) - delta.x))
+		panel.set_content_margin(SIDE_LEFT, maxf(0.0, panel.get_margin(SIDE_LEFT) - delta.x))
 	scroll.position += delta
 	scroll.size -= delta
 	scroll.set_meta("ui_scroll_cross_overhang", next)

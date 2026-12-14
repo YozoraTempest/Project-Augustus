@@ -194,19 +194,56 @@ func _check_scroll_cross_overhang(viewport: SubViewport) -> void:
 	vscroll.free()
 	await process_frame
 
+	var default_case := _make_scroll_case(viewport, Vector2(40, 320), Vector2(300, 160), true,
+		Vector2(16, -7), false)
+	var dscroll: ScrollContainer = default_case.scroll
+	var dhost: BoxContainer = default_case.host
+	var dtemplate: Control = default_case.template
+	var dsource: StyleBox = default_case.panel
+	await process_frame
+	_check(is_equal_approx(dsource.get_content_margin(SIDE_TOP), -1.0)
+		and is_equal_approx(dsource.get_margin(SIDE_TOP), 0.0),
+		"Default StyleBoxEmpty fixture must expose unset content margin and zero effective margin")
+	var dbase_position := dscroll.position
+	var dbase_size := dscroll.size
+	var dbase_origin := dscroll.position + dhost.position
+	var dcontroller = list_controller.new(dhost, 0, dtemplate)
+	dcontroller.bind_items([{"id": 1}], "id", Callable())
+	await process_frame
+	var dpanel := dscroll.get_theme_stylebox("panel")
+	_check(dpanel != dsource, "Default StyleBoxEmpty overhang must clone the scroll panel stylebox")
+	_check(is_equal_approx(dpanel.get_margin(SIDE_TOP), 7.0),
+		"Default StyleBoxEmpty overhang must use effective top margin (7.0)")
+	_check(dscroll.position.is_equal_approx(dbase_position + Vector2(0, -7))
+		and dscroll.size.is_equal_approx(dbase_size + Vector2(0, 7)),
+		"Default StyleBoxEmpty overhang must extend scroll by the full overhang")
+	_check((dscroll.position + dhost.position).is_equal_approx(dbase_origin),
+		"Default StyleBoxEmpty overhang must keep host visual origin unchanged")
+	var drow := dhost.get_child(0) as Control
+	var dvisual: Control = null
+	if drow != null:
+		dvisual = drow.get_child(0) as Control
+	_check(dvisual != null and dscroll.get_global_rect().grow(0.01).encloses(dvisual.get_global_rect()),
+		"Default StyleBoxEmpty overhang must keep negative cross-axis children inside clip rect")
+	dcontroller.dispose()
+	dtemplate.free()
+	dscroll.free()
+	await process_frame
+
 
 func _make_scroll_case(viewport: SubViewport, origin: Vector2, extent: Vector2, horizontal: bool,
-		overhang: Vector2) -> Dictionary:
+		overhang: Vector2, with_margins := true) -> Dictionary:
 	var scroll := ScrollContainer.new()
 	scroll.position = origin
 	scroll.size = extent
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	var panel := StyleBoxEmpty.new()
-	panel.set_content_margin(SIDE_TOP, 2.0)
-	panel.set_content_margin(SIDE_LEFT, 3.0)
-	panel.set_content_margin(SIDE_BOTTOM, 1.0)
-	panel.set_content_margin(SIDE_RIGHT, 4.0)
+	if with_margins:
+		panel.set_content_margin(SIDE_TOP, 2.0)
+		panel.set_content_margin(SIDE_LEFT, 3.0)
+		panel.set_content_margin(SIDE_BOTTOM, 1.0)
+		panel.set_content_margin(SIDE_RIGHT, 4.0)
 	scroll.add_theme_stylebox_override("panel", panel)
 	viewport.add_child(scroll)
 	var host: BoxContainer = HBoxContainer.new() if horizontal else VBoxContainer.new()
