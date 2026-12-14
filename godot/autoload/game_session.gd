@@ -597,11 +597,11 @@ func _set_opening_shields() -> void:
 	_opening_shields.clear()
 	if not is_started() or session.has_manual_opening_date():
 		return
-	var date := session.get_start_date()
+	var stamp := date_stamp(session.get_start_date())
 	var bookmark: String = session.get_opening_bookmark()
 	var dated: Dictionary
 	for item: Dictionary in bookmarks:
-		if str(item.date) != date:
+		if date_stamp(item.date) != stamp:
 			continue
 		if str(item.name) == bookmark or (bookmark.is_empty() and item.get("default", false)):
 			_opening_shields = bookmark_shields(item, false)

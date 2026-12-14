@@ -5,7 +5,11 @@
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::path::Path;
 
-use jomini::{TextTape, text::Operator};
+use jomini::{
+    TextTape,
+    common::{Date, PdsDate},
+    text::Operator,
+};
 
 use crate::{Error, content::ContentStack};
 
@@ -27,10 +31,19 @@ pub struct Bookmark {
 }
 
 impl BookmarkCatalog {
-    pub fn resolve_date(&self, query: &str) -> Option<&Bookmark> {
+    pub fn default_bookmark(&self) -> Option<&Bookmark> {
         self.bookmarks
             .iter()
-            .find(|b| b.id == query || b.name == query)
+            .find(|b| b.default)
+            .or_else(|| self.bookmarks.first())
+    }
+
+    pub fn resolve_date(&self, query: &str) -> Option<&Bookmark> {
+        self.bookmarks.iter().find(|b| b.name == query).or_else(|| {
+            let mut matches = self.bookmarks.iter().filter(|b| b.id == query);
+            let first = matches.next()?;
+            matches.next().is_none().then_some(first)
+        })
     }
 }
 
@@ -85,7 +98,12 @@ fn parse_bookmark(
         match key_name.as_str() {
             "name" => name = Some(read_text(path, &value, "name")?),
             "desc" => desc = Some(read_text(path, &value, "desc")?),
-            "date" => date = Some(read_text(path, &value, "date")?),
+            "date" => {
+                let raw = read_text(path, &value, "date")?;
+                let parsed = Date::parse(&raw)
+                    .map_err(|_| Error::invalid(path, format!("invalid bookmark date: {raw}")))?;
+                date = Some(parsed.game_fmt().to_string());
+            }
             "center" => center = Some(read_u32(path, &value, "center")?),
             "default" => default = read_bool(path, &value, "default")?,
             "country" => countries.push(read_country(path, &value)?),
@@ -166,4 +184,56 @@ fn require_equal(path: &Path, operator: Option<Operator>, field: &str) -> Result
         return Err(Error::invalid(path, format!("{field}: expected '='")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_prefers_first_marked_bookmark_then_first_entry() {
+        let mut catalog = parse_bookmarks(
+            b"
+            bookmark = { name = first date = 1444.11.11 }
+            bookmark = { name = second date = 1444.11.11 default = yes }
+            bookmark = { name = third date = 1492.1.1 default = yes }
+        ",
+        )
+        .unwrap();
+        assert_eq!(catalog.default_bookmark().unwrap().name, "second");
+        catalog.bookmarks.truncate(1);
+        assert_eq!(catalog.default_bookmark().unwrap().name, "first");
+        assert_eq!(BookmarkCatalog::default().default_bookmark(), None);
+    }
+
+    #[test]
+    fn names_take_precedence_and_only_unique_keys_are_aliases() {
+        let catalog = parse_bookmarks(
+            b"
+            shared = { name = first date = 1444.11.11 }
+            bookmark = { name = shared date = 1444.11.11 }
+            bookmark = { name = third date = 1444.11.11 }
+            unique = { name = fourth date = 1492.1.1 }
+        ",
+        )
+        .unwrap();
+        assert_eq!(catalog.resolve_date("shared").unwrap().name, "shared");
+        assert_eq!(catalog.resolve_date("third").unwrap().name, "third");
+        assert_eq!(catalog.resolve_date("unique").unwrap().name, "fourth");
+        assert_eq!(catalog.resolve_date("bookmark"), None);
+    }
+
+    #[test]
+    fn padded_dates_use_the_same_game_format() {
+        let catalog = parse_bookmarks(
+            b"
+            bookmark = { name = padded date = 1450.01.02 }
+            bookmark = { name = plain date = 1450.1.2 }
+        ",
+        )
+        .unwrap();
+        for bookmark in catalog.bookmarks {
+            assert_eq!(bookmark.date, "1450.1.2");
+        }
+    }
 }
