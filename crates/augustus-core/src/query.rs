@@ -5,9 +5,13 @@
 
 mod ages;
 mod disasters;
+mod estates;
+mod naval;
 pub use ages::*;
 pub use disasters::*;
+pub use estates::*;
 mod ledger;
+pub use naval::*;
 mod trade;
 pub use ledger::*;
 pub use trade::*;
@@ -50,6 +54,10 @@ pub enum QueryRequest {
     TradeOverview,
     AgesOverview,
     DisastersOverview,
+    EstatesOverview,
+    FleetTradeMissionQuote {
+        fleet_id: u32,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +91,8 @@ pub enum QueryResponse {
     TradeOverview(Vec<TradeOverviewNode>),
     AgesOverview(AgesOverview),
     DisastersOverview(DisastersOverview),
+    EstatesOverview(EstatesOverview),
+    FleetTradeMissionQuote(Vec<ProtectTradeNodeQuote>),
     Error(QueryError),
 }
 
@@ -214,6 +224,12 @@ impl View<'_> {
             }
             QueryRequest::DisastersOverview => {
                 QueryResponse::DisastersOverview(self.disasters_overview(self.actor()?))
+            }
+            QueryRequest::EstatesOverview => {
+                QueryResponse::EstatesOverview(self.estates_overview(self.actor()?))
+            }
+            QueryRequest::FleetTradeMissionQuote { fleet_id } => {
+                QueryResponse::FleetTradeMissionQuote(self.fleet_trade_mission_quote(*fleet_id)?)
             }
             QueryRequest::TradeOverview => QueryResponse::TradeOverview(self.trade_overview()),
             QueryRequest::DiplomacyTarget { target } => {

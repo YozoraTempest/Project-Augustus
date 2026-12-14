@@ -1,0 +1,625 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use super::*;
+use crate::{
+    ConditionalModifier, ConditionalScale, CountryEstateSlot, CountryEstateState, EstateDef,
+    EstateError, EstateModifierBundle, EstateRules, ModifierKey, ModifierValue,
+    script::{Evaluator, ScopeContext},
+};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EstatesOverview {
+    pub crown_land_milli: u32,
+    pub crown_land_bonus_key: Option<String>,
+    pub crown_land_modifiers: Vec<(ModifierKey, ModifierValue)>,
+    pub interactions: Vec<CrownLandInteractionView>,
+    pub active_agenda: Option<EstateAgendaView>,
+    pub pending_diet_offers: Vec<EstateAgendaView>,
+    pub estates: Vec<EstateSlotOverview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrownLandInteractionView {
+    pub id: String,
+    pub can_trigger: bool,
+    pub error_code: Option<String>,
+    pub cooldown_until: Option<GameDate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EstateAgendaView {
+    pub estate_id: String,
+    pub agenda_id: String,
+    pub target_province: Option<u32>,
+    pub expires_on: Option<GameDate>,
+    pub remaining_days: Option<u32>,
+    pub task_requirements_met: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EstateSlotOverview {
+    pub estate_id: String,
+    pub icon_index: u8,
+    pub color_rgb: [u8; 3],
+    pub loyalty_milli: u32,
+    pub loyalty_equilibrium_milli: u32,
+    pub loyalty_breakdown: Vec<EstateBreakdownEntry>,
+    pub influence_milli: u32,
+    pub influence_breakdown: Vec<EstateBreakdownEntry>,
+    pub land_share_milli: u32,
+    pub tier: EstateTier,
+    pub active_modifiers: Vec<(ModifierKey, ModifierValue)>,
+    pub granted_privileges: Vec<GrantedPrivilegeView>,
+    pub available_privileges: Vec<AvailablePrivilegeView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EstateBreakdownEntry {
+    pub desc_key: String,
+    pub value_milli: i32,
+    pub expires_on: Option<GameDate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantedPrivilegeView {
+    pub id: String,
+    pub icon_id: String,
+    pub granted_on: GameDate,
+    pub cooldown_until: Option<GameDate>,
+    pub loyalty_milli: i32,
+    pub influence_milli: i32,
+    pub land_share_milli: i32,
+    pub max_absolutism: i32,
+    pub modifiers: Vec<(ModifierKey, ModifierValue)>,
+    pub can_revoke: bool,
+    pub error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvailablePrivilegeView {
+    pub id: String,
+    pub icon_id: String,
+    pub cooldown_years: u16,
+    pub loyalty_milli: i32,
+    pub influence_milli: i32,
+    pub land_share_milli: i32,
+    pub max_absolutism: i32,
+    pub modifiers: Vec<(ModifierKey, ModifierValue)>,
+    pub can_select: bool,
+    pub error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstateTier {
+    Happy,
+    Neutral,
+    Angry,
+}
+
+fn scale_milli(value: i64, scale: i64) -> i64 {
+    ((i128::from(value) * i128::from(scale)) / 100_000) as i64
+}
+
+fn scale_modifier(value: ModifierValue, scale: i64) -> ModifierValue {
+    if scale == 100_000 {
+        return value;
+    }
+    match value {
+        ModifierValue::Flat(v) => {
+            ModifierValue::Flat(v * Money::from(scale) / Money::from(100_000))
+        }
+        ModifierValue::Permille(v) => ModifierValue::Permille(scale_milli(v, scale)),
+    }
+}
+
+fn bundle_modifiers(
+    benefits: &EstateModifierBundle,
+    penalties: &EstateModifierBundle,
+) -> Vec<(ModifierKey, ModifierValue)> {
+    benefits
+        .modifiers
+        .iter()
+        .chain(&penalties.modifiers)
+        .copied()
+        .collect()
+}
+
+impl View<'_> {
+    pub(super) fn estates_overview(&self, tag: &str) -> EstatesOverview {
+        let w = self.world;
+        let rules = w.estate_rules();
+        let empty = CountryEstateState::default();
+        let state = w.estates().countries.get(tag).unwrap_or(&empty);
+        let eval = Evaluator::new(w, self.date, None);
+        let scope = ScopeContext::country(tag);
+
+        let crown_land_milli = state.crown_land_milli;
+        let bonus = rules
+            .crown_land
+            .bonuses
+            .iter()
+            .find(|b| {
+                i64::from(crown_land_milli) >= i64::from(b.range_from_milli)
+                    && i64::from(crown_land_milli) < i64::from(b.range_to_milli)
+            })
+            .or_else(|| {
+                rules
+                    .crown_land
+                    .bonuses
+                    .iter()
+                    .rev()
+                    .find(|b| i64::from(crown_land_milli) >= i64::from(b.range_from_milli))
+            });
+        let crown_land_bonus_key = bonus.map(|b| b.key.clone());
+        let crown_land_modifiers = bonus.map(|b| b.modifiers.clone()).unwrap_or_default();
+
+        let interactions = rules
+            .crown_land
+            .interactions
+            .iter()
+            .map(|def| {
+                let cooldown_until = state
+                    .interaction_cooldowns
+                    .get(&def.id)
+                    .copied()
+                    .filter(|&until| until > self.date);
+                let error = if cooldown_until.is_some() {
+                    Some(EstateError::InteractionOnCooldown)
+                } else if !eval.eval_bool(&scope, &def.trigger) {
+                    Some(EstateError::InteractionNotAllowed)
+                } else {
+                    None
+                };
+                CrownLandInteractionView {
+                    id: def.id.clone(),
+                    can_trigger: error.is_none(),
+                    error_code: error.map(|e| e.error_code().to_owned()),
+                    cooldown_until,
+                }
+            })
+            .collect();
+
+        let agenda_view = |estate_id: &str,
+                           agenda_id: &str,
+                           target_province: Option<u32>,
+                           expires_on: Option<GameDate>|
+         -> EstateAgendaView {
+            let task_requirements_met = rules
+                .agendas
+                .get(agenda_id)
+                .is_some_and(|a| eval.eval_bool(&scope, &a.task_requirements));
+            EstateAgendaView {
+                estate_id: estate_id.to_owned(),
+                agenda_id: agenda_id.to_owned(),
+                target_province,
+                expires_on,
+                remaining_days: expires_on.map(|end| self.date.days_until(end).max(0) as u32),
+                task_requirements_met,
+            }
+        };
+        let active_agenda = state.active_agenda.as_ref().map(|a| {
+            agenda_view(
+                &a.estate_id,
+                &a.agenda_id,
+                a.target_province,
+                Some(a.expires_on),
+            )
+        });
+        let pending_diet_offers = state
+            .pending_diet_offers
+            .iter()
+            .map(|o| agenda_view(&o.estate_id, &o.agenda_id, o.target_province, None))
+            .collect();
+
+        let mut estates = Vec::new();
+        let mut seen = BTreeSet::new();
+        for def in &rules.definitions {
+            if let Some(slot) = state.slots.get(&def.id) {
+                seen.insert(def.id.clone());
+                estates.push(self.slot_overview(
+                    tag,
+                    &def.id,
+                    Some(def),
+                    slot,
+                    state,
+                    rules,
+                    &eval,
+                    &scope,
+                ));
+            }
+        }
+        for (estate_id, slot) in &state.slots {
+            if !seen.contains(estate_id) {
+                estates.push(
+                    self.slot_overview(tag, estate_id, None, slot, state, rules, &eval, &scope),
+                );
+            }
+        }
+        EstatesOverview {
+            crown_land_milli,
+            crown_land_bonus_key,
+            crown_land_modifiers,
+            interactions,
+            active_agenda,
+            pending_diet_offers,
+            estates,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn slot_overview(
+        &self,
+        tag: &str,
+        estate_id: &str,
+        def: Option<&EstateDef>,
+        slot: &CountryEstateSlot,
+        state: &CountryEstateState,
+        rules: &EstateRules,
+        eval: &Evaluator,
+        scope: &ScopeContext,
+    ) -> EstateSlotOverview {
+        let (loyalty_equilibrium_milli, influence_milli, loyalty_breakdown, influence_breakdown) =
+            self.estate_values(tag, estate_id, def, slot, state, rules, eval, scope);
+        let loyalty_milli = slot.loyalty_milli.min(100_000);
+        let tier = if loyalty_milli >= rules.happy_threshold_milli {
+            EstateTier::Happy
+        } else if loyalty_milli >= rules.angry_threshold_milli {
+            EstateTier::Neutral
+        } else {
+            EstateTier::Angry
+        };
+        let active_modifiers = def.map_or_else(Vec::new, |def| {
+            let bundle = match tier {
+                EstateTier::Happy => &def.country_modifier_happy,
+                EstateTier::Neutral => &def.country_modifier_neutral,
+                EstateTier::Angry => &def.country_modifier_angry,
+            };
+            let scale = if influence_milli >= rules.influence_levels_milli[2] {
+                100_000
+            } else if influence_milli >= rules.influence_levels_milli[1] {
+                75_000
+            } else if influence_milli >= rules.influence_levels_milli[0] {
+                50_000
+            } else {
+                25_000
+            };
+            bundle
+                .modifiers
+                .iter()
+                .map(|&(key, value)| (key, scale_modifier(value, scale)))
+                .collect()
+        });
+
+        let granted_privileges: Vec<GrantedPrivilegeView> = slot
+            .privileges
+            .iter()
+            .map(|granted| {
+                let def = rules.privileges.get(&granted.id);
+                let error = match def {
+                    None => Some(EstateError::UnknownPrivilege),
+                    Some(def) => {
+                        if granted
+                            .cooldown_until
+                            .is_some_and(|until| until > self.date)
+                        {
+                            Some(EstateError::PrivilegeOnCooldown)
+                        } else if !eval.eval_bool(scope, &def.can_revoke) {
+                            Some(EstateError::CannotRevoke)
+                        } else if loyalty_milli < influence_milli {
+                            Some(EstateError::LoyaltyBelowInfluence)
+                        } else {
+                            None
+                        }
+                    }
+                };
+                GrantedPrivilegeView {
+                    id: granted.id.clone(),
+                    icon_id: def.map(|d| d.icon_id.clone()).unwrap_or_default(),
+                    granted_on: granted.granted_on,
+                    cooldown_until: granted.cooldown_until,
+                    loyalty_milli: def.map_or(0, |d| d.loyalty_milli),
+                    influence_milli: def.map_or(0, |d| d.influence_milli),
+                    land_share_milli: def.map_or(0, |d| d.land_share_milli),
+                    max_absolutism: def.map_or(0, |d| d.max_absolutism),
+                    modifiers: def
+                        .map_or_else(Vec::new, |d| bundle_modifiers(&d.benefits, &d.penalties)),
+                    can_revoke: error.is_none(),
+                    error_code: error.map(|e| e.error_code().to_owned()),
+                }
+            })
+            .collect();
+
+        let mut available_privileges = Vec::new();
+        let mut seen_privileges = BTreeSet::new();
+        let declared = def.map(|d| d.privileges.as_slice()).unwrap_or(&[]);
+        for id in declared {
+            if let Some(p) = rules.privileges.get(id)
+                && seen_privileges.insert(p.id.clone())
+            {
+                available_privileges.push(available_privilege(p, slot, state, rules, eval, scope));
+            }
+        }
+        for p in rules.privileges.values() {
+            if p.estate_id == estate_id && seen_privileges.insert(p.id.clone()) {
+                available_privileges.push(available_privilege(p, slot, state, rules, eval, scope));
+            }
+        }
+
+        let mut seen_grants = BTreeSet::new();
+        let granted_privileges = granted_privileges
+            .into_iter()
+            .filter(|p| seen_grants.insert(p.id.clone()))
+            .collect();
+
+        EstateSlotOverview {
+            estate_id: estate_id.to_owned(),
+            icon_index: def.map_or(0, |d| d.icon_index),
+            color_rgb: def.map_or([0; 3], |d| d.color_rgb),
+            loyalty_milli,
+            loyalty_equilibrium_milli,
+            loyalty_breakdown,
+            influence_milli,
+            influence_breakdown,
+            land_share_milli: slot.land_share_milli.min(100_000),
+            tier,
+            active_modifiers,
+            granted_privileges,
+            available_privileges,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn estate_values(
+        &self,
+        tag: &str,
+        estate_id: &str,
+        def: Option<&EstateDef>,
+        slot: &CountryEstateSlot,
+        state: &CountryEstateState,
+        rules: &EstateRules,
+        eval: &Evaluator,
+        scope: &ScopeContext,
+    ) -> (
+        u32,
+        u32,
+        Vec<EstateBreakdownEntry>,
+        Vec<EstateBreakdownEntry>,
+    ) {
+        let w = self.world;
+        let mut loyalty = i64::from(rules.default_loyalty_milli);
+        let mut loyalty_breakdown = Vec::new();
+        let mut influence = def.map_or(0, |d| i64::from(d.base_influence_milli));
+        let mut influence_breakdown = Vec::new();
+        let land_scale = i64::from(slot.land_share_milli.min(100_000));
+        let land_influence = def.map_or(0, |def| {
+            let land = i64::from(slot.land_share_milli)
+                * i64::from(rules.influence_per_dev_permille)
+                / 1000
+                * i64::from(def.influence_from_dev_permille)
+                / 1000;
+            land.min(i64::from(rules.max_influence_from_dev_milli))
+        });
+        influence += land_influence;
+        influence += 100 * w.country_rate(tag, ModifierKey::AllEstateInfluenceModifier);
+        let equilibrium_modifier =
+            100 * w.country_rate(tag, ModifierKey::AllEstateLoyaltyEquilibrium);
+        loyalty += equilibrium_modifier;
+
+        if let Some(def) = def {
+            for m in &def.loyalty_modifiers {
+                if eval.eval_bool(scope, &m.trigger) {
+                    loyalty += i64::from(m.value_milli);
+                    loyalty_breakdown.push(EstateBreakdownEntry {
+                        desc_key: m.desc_key.clone(),
+                        value_milli: m.value_milli,
+                        expires_on: None,
+                    });
+                }
+            }
+            for m in &def.influence_modifiers {
+                if eval.eval_bool(scope, &m.trigger) {
+                    influence += i64::from(m.value_milli);
+                    influence_breakdown.push(EstateBreakdownEntry {
+                        desc_key: m.desc_key.clone(),
+                        value_milli: m.value_milli,
+                        expires_on: None,
+                    });
+                }
+            }
+            if let Some(v) = def
+                .land_ownership_modifier
+                .estate_loyalty_milli
+                .get(estate_id)
+            {
+                loyalty += scale_milli(i64::from(*v), land_scale);
+            }
+            if let Some(v) = def
+                .land_ownership_modifier
+                .estate_influence_milli
+                .get(estate_id)
+            {
+                influence += scale_milli(i64::from(*v), land_scale);
+            }
+        }
+        for m in &slot.loyalty_modifiers {
+            if m.expires_on > self.date {
+                loyalty += i64::from(m.value_milli);
+                loyalty_breakdown.push(EstateBreakdownEntry {
+                    desc_key: m.desc_key.clone(),
+                    value_milli: m.value_milli,
+                    expires_on: Some(m.expires_on),
+                });
+            }
+        }
+        for m in &slot.influence_modifiers {
+            if m.expires_on > self.date {
+                influence += i64::from(m.value_milli);
+                influence_breakdown.push(EstateBreakdownEntry {
+                    desc_key: m.desc_key.clone(),
+                    value_milli: m.value_milli,
+                    expires_on: Some(m.expires_on),
+                });
+            }
+        }
+
+        let mut conditionals: Vec<(String, &ConditionalModifier)> = Vec::new();
+        for (owner, other) in &state.slots {
+            for granted in &other.privileges {
+                let Some(privilege) = rules.privileges.get(&granted.id) else {
+                    continue;
+                };
+                if owner == estate_id {
+                    loyalty += i64::from(privilege.loyalty_milli);
+                    influence += i64::from(privilege.influence_milli);
+                    if privilege.loyalty_milli != 0 {
+                        loyalty_breakdown.push(EstateBreakdownEntry {
+                            desc_key: privilege.id.clone(),
+                            value_milli: privilege.loyalty_milli,
+                            expires_on: None,
+                        });
+                    }
+                    if privilege.influence_milli != 0 {
+                        influence_breakdown.push(EstateBreakdownEntry {
+                            desc_key: privilege.id.clone(),
+                            value_milli: privilege.influence_milli,
+                            expires_on: None,
+                        });
+                    }
+                }
+                for bundle in [&privilege.benefits, &privilege.penalties] {
+                    if let Some(v) = bundle.estate_loyalty_milli.get(estate_id) {
+                        loyalty += i64::from(*v);
+                        if *v != 0 {
+                            loyalty_breakdown.push(EstateBreakdownEntry {
+                                desc_key: privilege.id.clone(),
+                                value_milli: *v,
+                                expires_on: None,
+                            });
+                        }
+                    }
+                    if let Some(v) = bundle.estate_influence_milli.get(estate_id) {
+                        influence += i64::from(*v);
+                        if *v != 0 {
+                            influence_breakdown.push(EstateBreakdownEntry {
+                                desc_key: privilege.id.clone(),
+                                value_milli: *v,
+                                expires_on: None,
+                            });
+                        }
+                    }
+                }
+                if let Some(v) = privilege
+                    .modifier_by_land_ownership
+                    .estate_loyalty_milli
+                    .get(estate_id)
+                {
+                    let scaled = scale_milli(i64::from(*v), land_scale);
+                    loyalty += scaled;
+                    if scaled != 0 {
+                        loyalty_breakdown.push(EstateBreakdownEntry {
+                            desc_key: privilege.id.clone(),
+                            value_milli: scaled as i32,
+                            expires_on: None,
+                        });
+                    }
+                }
+                if let Some(v) = privilege
+                    .modifier_by_land_ownership
+                    .estate_influence_milli
+                    .get(estate_id)
+                {
+                    let scaled = scale_milli(i64::from(*v), land_scale);
+                    influence += scaled;
+                    if scaled != 0 {
+                        influence_breakdown.push(EstateBreakdownEntry {
+                            desc_key: privilege.id.clone(),
+                            value_milli: scaled as i32,
+                            expires_on: None,
+                        });
+                    }
+                }
+                for conditional in &privilege.conditional_modifiers {
+                    if eval.eval_bool(scope, &conditional.trigger) {
+                        conditionals.push((privilege.id.clone(), conditional));
+                    }
+                }
+            }
+        }
+
+        let provisional_loyalty = loyalty.clamp(0, 100_000);
+        let provisional_influence = influence.clamp(0, 100_000);
+        for (privilege_id, conditional) in conditionals {
+            let scale = match conditional.scale {
+                ConditionalScale::None => 100_000,
+                ConditionalScale::Influence => provisional_influence,
+                ConditionalScale::Loyalty => provisional_loyalty,
+            };
+            if let Some(v) = conditional.bundle.estate_loyalty_milli.get(estate_id) {
+                let scaled = scale_milli(i64::from(*v), scale);
+                loyalty += scaled;
+                if scaled != 0 {
+                    loyalty_breakdown.push(EstateBreakdownEntry {
+                        desc_key: privilege_id.clone(),
+                        value_milli: scaled as i32,
+                        expires_on: None,
+                    });
+                }
+            }
+            if let Some(v) = conditional.bundle.estate_influence_milli.get(estate_id) {
+                let scaled = scale_milli(i64::from(*v), scale);
+                influence += scaled;
+                if scaled != 0 {
+                    influence_breakdown.push(EstateBreakdownEntry {
+                        desc_key: privilege_id,
+                        value_milli: scaled as i32,
+                        expires_on: None,
+                    });
+                }
+            }
+        }
+
+        (
+            loyalty.clamp(0, 100_000) as u32,
+            influence.clamp(0, 100_000) as u32,
+            loyalty_breakdown,
+            influence_breakdown,
+        )
+    }
+}
+
+fn available_privilege(
+    p: &crate::EstatePrivilegeDef,
+    slot: &CountryEstateSlot,
+    state: &CountryEstateState,
+    rules: &EstateRules,
+    eval: &Evaluator,
+    scope: &ScopeContext,
+) -> AvailablePrivilegeView {
+    let error = if slot.privileges.iter().any(|g| g.id == p.id) {
+        Some(EstateError::PrivilegeAlreadyGranted)
+    } else if rules.max_concurrent_privileges > 0
+        && slot.privileges.len() >= rules.max_concurrent_privileges
+    {
+        Some(EstateError::PrivilegeSlotsFull)
+    } else if p.land_share_milli > 0 && state.crown_land_milli < p.land_share_milli.unsigned_abs() {
+        Some(EstateError::InsufficientCrownLand)
+    } else if !eval.eval_bool(scope, &p.is_valid) || !eval.eval_bool(scope, &p.can_select) {
+        Some(EstateError::PrivilegeNotAllowed)
+    } else {
+        None
+    };
+    AvailablePrivilegeView {
+        id: p.id.clone(),
+        icon_id: p.icon_id.clone(),
+        cooldown_years: p.cooldown_years,
+        loyalty_milli: p.loyalty_milli,
+        influence_milli: p.influence_milli,
+        land_share_milli: p.land_share_milli,
+        max_absolutism: p.max_absolutism,
+        modifiers: bundle_modifiers(&p.benefits, &p.penalties),
+        can_select: error.is_none(),
+        error_code: error.map(|e| e.error_code().to_owned()),
+    }
+}

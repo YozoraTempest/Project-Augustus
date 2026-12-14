@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use augustus_core::{
-    Command, GameDate, LedgerPageKind, LedgerPolicy, MultiSeatFog, QueryRequest, QueryResponse,
-    SeatViewKind, Simulation,
+    Command, DirtyDomains, EstateRules, EstateState, EstateTier, FleetMission, GameDate,
+    LedgerPageKind, LedgerPolicy, Money, MultiSeatFog, NavalRules, QueryRequest, QueryResponse,
+    SavedGame, SeatViewKind, ShipDefinition, ShipKind, SightDelta, Simulation, TradeGraph,
+    TradeNode,
     lockstep::{PeerId, content_fingerprint},
-    query::LedgerPage,
+    query::{LedgerPage, QueryError},
     sync::{SeatFrame, SeatSyncTarget},
 };
 use augustus_eu4::{content::ContentStack, world::OpeningWorld};
@@ -17,8 +19,9 @@ use augustus_net::{
         wire::{Control, Frame, Hello, Message},
     },
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     net::{TcpListener, TcpStream},
     thread,
     time::{Duration, Instant},
@@ -690,4 +693,659 @@ fn army_enters_and_leaves_french_sight_over_the_wire() {
             assert!(!fra.armies().contains_key(&id));
         }
     }
+}
+
+fn estates_opening() -> OpeningWorld {
+    use augustus_eu4::content::{ContentLayer, LayerKind, MountSource};
+    let overlay = tempfile::tempdir().unwrap();
+    for (path, text) in [
+        (
+            "common/estates/orchard.txt",
+            r#"
+            estate_growers = {
+                color = { 7 18 29 }
+                icon = 2
+                trigger = { always = yes }
+                privileges = { seed_bank }
+                agendas = { plant_rows }
+                land_ownership_modifier = { growers_loyalty_modifier = 0.07 }
+                loyalty_modifier = {
+                    desc = growers_loyalty_desc
+                    trigger = { always = yes }
+                    loyalty = 5
+                }
+                influence_modifier = {
+                    desc = growers_influence_desc
+                    trigger = { always = yes }
+                    influence = 10
+                }
+            }
+            estate_traders = {
+                color = { 30 40 50 }
+                icon = 3
+                trigger = { always = yes }
+                privileges = { trade_charter harbor_tax }
+                agendas = { run_ledger }
+            }
+        "#,
+        ),
+        (
+            "common/estate_privileges/orchard.txt",
+            r#"
+            seed_bank = {
+                icon = privilege_military_power
+                loyalty = 0.05
+                influence = 0.10
+                land_share = 10
+                max_absolutism = 5
+                cooldown_years = 5
+                is_valid = { always = yes }
+                can_select = { always = yes }
+                can_revoke = { always = yes }
+                benefits = { country_admin_power = 1 growers_loyalty_modifier = 0.02 }
+                penalties = { global_ship_trade_power = 0.1 }
+                modifier_by_land_ownership = { growers_influence_modifier = 0.04 }
+                conditional_modifier = {
+                    trigger = { always = yes }
+                    modifier = { growers_loyalty_modifier = 0.01 }
+                }
+            }
+            trade_charter = {
+                icon = privilege_trade
+                loyalty = 0.10
+                influence = 0.05
+                is_valid = { always = yes }
+                can_select = { always = yes }
+                can_revoke = { always = yes }
+                benefits = { global_trade_power = 0.1 }
+            }
+            harbor_tax = {
+                icon = privilege_harbor
+                loyalty = 0.03
+                influence = 0.04
+                is_valid = { always = yes }
+                can_select = { always = yes }
+                can_revoke = { always = yes }
+                benefits = { global_trade_power = 0.05 }
+            }
+        "#,
+        ),
+        (
+            "common/estate_agendas/orchard.txt",
+            r#"
+            plant_rows = {
+                max_days_active = 7300
+                task_requirements = { has_estate_privilege = seed_bank }
+            }
+            run_ledger = {
+                max_days_active = 1460
+                task_requirements = { always = yes }
+            }
+        "#,
+        ),
+        (
+            "common/estate_crown_land/orchard.txt",
+            r#"
+            bonus = {
+                key = fall
+                range_from = 0
+                range_to = 50
+                modifier = { max_absolutism = -5 }
+            }
+            bonus = {
+                key = peak
+                range_from = 50
+                range_to = 101
+                modifier = { max_absolutism = 1 }
+            }
+            interaction = {
+                key = harvest
+                cooldown_months = 60
+                trigger = { crown_land_share = 10 }
+            }
+        "#,
+        ),
+    ] {
+        let file = overlay.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:estates".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().to_owned()),
+        replace_paths: vec![],
+    });
+    OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap()
+}
+
+fn configured_estate_rules(mut rules: EstateRules) -> EstateRules {
+    rules.default_loyalty_milli = 30_000;
+    rules.happy_threshold_milli = 60_000;
+    rules.angry_threshold_milli = 30_000;
+    rules.influence_levels_milli = [20_000, 40_000, 60_000];
+    rules.influence_per_dev_permille = 500;
+    rules.max_influence_from_dev_milli = 100_000;
+    rules.max_concurrent_privileges = 6;
+    rules.agenda_default_days = 7300;
+    rules
+}
+
+fn estate_country_json(
+    crown: u32,
+    grower_loyalty: u32,
+    trader_loyalty: u32,
+    grant_charter: bool,
+    cooldown: &str,
+) -> Value {
+    let total = 100_000 - crown;
+    let mut slots = serde_json::Map::new();
+    slots.insert(
+        "estate_growers".into(),
+        json!({
+            "loyalty_milli": grower_loyalty,
+            "land_share_milli": total / 2,
+            "privileges": [{
+                "id": "seed_bank",
+                "granted_on": "1444.11.11",
+                "cooldown_until": "1450.11.11",
+            }],
+            "loyalty_modifiers": [{
+                "desc_key": "growers_holiday",
+                "value_milli": 5000,
+                "expires_on": "1445.11.11",
+            }],
+        }),
+    );
+    let trader_privileges = if grant_charter {
+        vec![json!({
+            "id": "trade_charter",
+            "granted_on": "1444.11.11",
+        })]
+    } else {
+        Vec::new()
+    };
+    slots.insert(
+        "estate_traders".into(),
+        json!({
+            "loyalty_milli": trader_loyalty,
+            "land_share_milli": total - total / 2,
+            "privileges": trader_privileges,
+        }),
+    );
+    json!({
+        "crown_land_milli": crown,
+        "slots": Value::Object(slots),
+        "active_agenda": {
+            "estate_id": "estate_growers",
+            "agenda_id": "plant_rows",
+            "started_on": "1444.11.11",
+            "expires_on": "1446.11.11",
+            "target_province": 2,
+        },
+        "pending_diet_offers": [{
+            "estate_id": "estate_traders",
+            "agenda_id": "run_ledger",
+            "target_province": null,
+        }],
+        "interaction_cooldowns": { "harvest": cooldown },
+    })
+}
+
+fn estate_state_value(countries: Value, rng_count: u64) -> EstateState {
+    serde_json::from_value(json!({
+        "countries": countries,
+        "rng": {"state": 123_456_789u64, "count": rng_count},
+    }))
+    .unwrap()
+}
+
+fn public_estate_map(state: &augustus_core::CountryEstateState) -> BTreeMap<String, Vec<String>> {
+    state
+        .slots
+        .iter()
+        .map(|(estate_id, slot)| {
+            (
+                estate_id.clone(),
+                slot.privileges.iter().map(|p| p.id.clone()).collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn foreign_estate_loyalty_and_crown_land_are_redacted_over_the_wire() {
+    let opening = estates_opening();
+    let base = opening.state().clone();
+    let date = opening.start_date();
+    let rules = configured_estate_rules(base.estate_rules().clone());
+    let state = estate_state_value(
+        json!({
+            "FRA": estate_country_json(30_000, 70_000, 45_000, true, "1450.11.11"),
+            "ENG": estate_country_json(40_000, 50_000, 62_000, true, "1451.11.11"),
+        }),
+        9,
+    );
+    let authority = base.clone().with_estates(rules.clone(), state);
+    let sight = authority.visibility_for(Some("FRA"));
+    let dict = WireDictionary::new(&base).unwrap();
+    let target = SeatSyncTarget::Country("FRA".into());
+    let (initial, mut cursor) =
+        authority.extract_seat_baseline(target.clone(), &sight, frame(date));
+    let bytes = codec::encode_baseline(&dict, &initial).unwrap();
+    let decoded = codec::decode_baseline(&dict, &bytes).unwrap();
+    let mut shadow = base.clone();
+    shadow
+        .apply_authoritative_baseline(&base, &decoded)
+        .unwrap();
+
+    let authority_fra = authority.estates().countries["FRA"].clone();
+    let authority_eng = authority.estates().countries["ENG"].clone();
+    assert_eq!(shadow.estates().countries.get("FRA"), Some(&authority_fra));
+    assert!(authority_fra.crown_land_milli > 0 && !authority_fra.slots.is_empty());
+    let shadow_eng = shadow
+        .estates()
+        .countries
+        .get("ENG")
+        .expect("known foreign public privileges");
+    assert_eq!(shadow_eng.crown_land_milli, 0);
+    assert!(shadow_eng.active_agenda.is_none());
+    assert!(shadow_eng.pending_diet_offers.is_empty());
+    assert!(shadow_eng.interaction_cooldowns.is_empty());
+    assert_eq!(
+        public_estate_map(shadow_eng),
+        public_estate_map(&authority_eng)
+    );
+    for slot in shadow_eng.slots.values() {
+        assert_eq!(slot.loyalty_milli, 0);
+        assert_eq!(slot.land_share_milli, 0);
+        assert!(slot.influence_modifiers.is_empty());
+        assert!(slot.loyalty_modifiers.is_empty());
+        assert!(slot.privileges.iter().all(|p| p.cooldown_until.is_none()));
+    }
+    assert_eq!(shadow.estates().rng.count(), 0);
+
+    // A hot baseline resets stale estate state, including the private rng.
+    let mut stale = authority.clone();
+    stale
+        .apply_authoritative_baseline(&authority, &decoded)
+        .unwrap();
+    assert_eq!(stale.estates().countries.get("FRA"), Some(&authority_fra));
+    assert_eq!(
+        stale.estates().countries.get("ENG").map(public_estate_map),
+        Some(public_estate_map(&authority_eng))
+    );
+    assert_eq!(stale.estates().rng.count(), 0);
+
+    let (focus_base, _) = authority.extract_seat_baseline(
+        SeatSyncTarget::Observer {
+            focus: Some("FRA".into()),
+        },
+        &sight,
+        frame(date),
+    );
+    let mut focused = base.clone();
+    focused
+        .apply_authoritative_baseline(&base, &focus_base)
+        .unwrap();
+    assert_eq!(focused.estates().countries.get("FRA"), Some(&authority_fra));
+    assert_eq!(focused.estates().rng.count(), 0);
+    let (none_base, _) = authority.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &sight,
+        frame(date),
+    );
+    let mut unfocused = base.clone();
+    unfocused
+        .apply_authoritative_baseline(&base, &none_base)
+        .unwrap();
+    let unfocused_fra = unfocused
+        .estates()
+        .countries
+        .get("FRA")
+        .expect("observer public FRA privileges");
+    assert_eq!(
+        public_estate_map(unfocused_fra),
+        public_estate_map(&authority_fra)
+    );
+    assert_eq!(unfocused_fra.crown_land_milli, 0);
+    assert!(unfocused_fra.active_agenda.is_none());
+
+    let next = estate_state_value(
+        json!({
+            "FRA": estate_country_json(25_000, 65_000, 40_000, true, "1450.11.11"),
+            "ENG": estate_country_json(40_000, 50_000, 62_000, false, "1451.11.11"),
+        }),
+        12,
+    );
+    let mut next_authority = base.clone().with_estates(rules, next);
+    let log = next_authority.take_change_log();
+    let delta = next_authority.extract_seat_delta(&mut cursor, frame(date), &log, None);
+    assert_eq!(
+        delta.lists.own_estates,
+        Some(Some(next_authority.estates().countries["FRA"].clone()))
+    );
+    assert!(
+        delta
+            .tables
+            .estate_privileges
+            .keys()
+            .any(|tag| tag == "ENG")
+    );
+    let patch = codec::decode_delta(&dict, &codec::encode_delta(&dict, &delta).unwrap()).unwrap();
+    assert_eq!(patch, delta);
+    shadow.apply_authoritative_patch(&base, &patch).unwrap();
+    assert_eq!(
+        shadow.estates().countries.get("FRA"),
+        next_authority.estates().countries.get("FRA")
+    );
+    let next_eng = next_authority.estates().countries["ENG"].clone();
+    let shadow_eng = shadow.estates().countries.get("ENG").unwrap();
+    assert_eq!(public_estate_map(shadow_eng), public_estate_map(&next_eng));
+    assert_eq!(shadow_eng.crown_land_milli, 0);
+    assert!(shadow_eng.active_agenda.is_none());
+    assert_eq!(shadow.estates().rng.count(), 0);
+
+    let mut hidden = sight.clone();
+    let changes = next_authority
+        .owned_land_provinces("ENG")
+        .map(|id| {
+            hidden[id as usize] = 0;
+            (id, 0)
+        })
+        .collect();
+    let loss = SightDelta {
+        revision: 2,
+        changes,
+        discovered: vec![],
+    };
+    let lost = next_authority.extract_seat_delta(
+        &mut cursor,
+        frame(date),
+        &Default::default(),
+        Some(&loss),
+    );
+    assert!(lost.forgotten.contains("ENG"));
+    let mut lost = codec::decode_delta(&dict, &codec::encode_delta(&dict, &lost).unwrap()).unwrap();
+    // Keep the forget notification without the public privilege tombstone so
+    // the explicit forgotten cleanup is exercised on its own.
+    lost.tables.estate_privileges.clear();
+    shadow.apply_authoritative_patch(&base, &lost).unwrap();
+    assert!(!shadow.estates().countries.contains_key("ENG"));
+    assert_eq!(
+        shadow.estates().countries.get("FRA"),
+        next_authority.estates().countries.get("FRA")
+    );
+    assert_eq!(shadow.estates().rng.count(), 0);
+    assert!(shadow.change_log().domains.contains(DirtyDomains::ESTATES));
+
+    let QueryResponse::EstatesOverview(overview) = authority.execute_query(
+        &target,
+        &sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::EstatesOverview,
+    ) else {
+        panic!("missing estates overview")
+    };
+    assert_eq!(overview.crown_land_milli, 30_000);
+    assert_eq!(overview.crown_land_bonus_key.as_deref(), Some("fall"));
+    assert!(!overview.crown_land_modifiers.is_empty());
+    let harvest = overview
+        .interactions
+        .iter()
+        .find(|i| i.id == "harvest")
+        .unwrap();
+    assert!(!harvest.can_trigger);
+    assert_eq!(
+        harvest.error_code.as_deref(),
+        Some("estate.interaction_on_cooldown")
+    );
+    assert_eq!(harvest.cooldown_until, GameDate::new(1450, 11, 11));
+    let active = overview.active_agenda.as_ref().unwrap();
+    assert_eq!(active.agenda_id, "plant_rows");
+    assert!(active.task_requirements_met);
+    assert!(
+        overview
+            .pending_diet_offers
+            .iter()
+            .any(|o| o.agenda_id == "run_ledger")
+    );
+    let growers = overview
+        .estates
+        .iter()
+        .find(|e| e.estate_id == "estate_growers")
+        .unwrap();
+    assert_eq!(growers.loyalty_milli, 70_000);
+    assert_eq!(growers.land_share_milli, 35_000);
+    assert_eq!(growers.tier, EstateTier::Happy);
+    assert!(growers.loyalty_equilibrium_milli > 0 && growers.loyalty_equilibrium_milli <= 100_000);
+    assert!(growers.influence_milli > 0);
+    assert!(
+        growers
+            .loyalty_breakdown
+            .iter()
+            .any(|entry| entry.desc_key == "growers_loyalty_desc" && entry.expires_on.is_none())
+    );
+    assert!(
+        growers
+            .loyalty_breakdown
+            .iter()
+            .any(|entry| entry.desc_key == "growers_holiday" && entry.expires_on.is_some())
+    );
+    let seed_bank = growers
+        .granted_privileges
+        .iter()
+        .find(|p| p.id == "seed_bank")
+        .unwrap();
+    assert!(!seed_bank.can_revoke);
+    assert_eq!(
+        seed_bank.error_code.as_deref(),
+        Some("estate.privilege_on_cooldown")
+    );
+    let available = growers
+        .available_privileges
+        .iter()
+        .find(|p| p.id == "seed_bank")
+        .unwrap();
+    assert!(!available.can_select);
+    assert_eq!(
+        available.error_code.as_deref(),
+        Some("estate.privilege_already_granted")
+    );
+    let traders = overview
+        .estates
+        .iter()
+        .find(|e| e.estate_id == "estate_traders")
+        .unwrap();
+    let harbor = traders
+        .available_privileges
+        .iter()
+        .find(|p| p.id == "harbor_tax")
+        .unwrap();
+    assert!(harbor.can_select && harbor.error_code.is_none());
+    assert!(!harbor.modifiers.is_empty());
+}
+
+fn add_fleet(
+    fleets: &mut serde_json::Map<String, Value>,
+    id: u32,
+    country: &str,
+    province: u32,
+    ship_id: u32,
+    mission: Option<&str>,
+) {
+    let mut ships = serde_json::Map::new();
+    ships.insert(ship_id.to_string(), json!("dart"));
+    fleets.insert(
+        id.to_string(),
+        json!({
+            "country": country,
+            "province": province,
+            "ships": Value::Object(ships),
+            "movement": null,
+            "mission": mission.map(|node| json!({"kind": "protect_trade", "node_id": node})),
+        }),
+    );
+}
+
+#[test]
+fn foreign_fleet_trade_quote_is_rejected_and_hidden_patrol_is_pruned() {
+    let opening = estates_opening();
+    let date = opening.start_date();
+    let nodes = BTreeMap::from([
+        (
+            "dawn".to_string(),
+            TradeNode {
+                members: [1, 2, 4].into(),
+                outgoing: ["moss".to_string()].into(),
+            },
+        ),
+        (
+            "inland".to_string(),
+            TradeNode {
+                members: [3].into(),
+                outgoing: Default::default(),
+            },
+        ),
+        (
+            "moss".to_string(),
+            TradeNode {
+                members: [5, 6].into(),
+                outgoing: Default::default(),
+            },
+        ),
+    ]);
+    let graph = TradeGraph::new(nodes).unwrap();
+    let ship = ShipDefinition {
+        id: "dart".into(),
+        kind: ShipKind::Light,
+        dip_tech: 0,
+        cost: Money::ZERO,
+        days: 1,
+        sailors: 0,
+        speed: Money::ONE,
+        annual_maintenance: Money::ZERO,
+        hull: 1,
+        cannons: 0,
+        trade_power: Money::from(2),
+    };
+    let naval = NavalRules {
+        ships: BTreeMap::from([("dart".to_string(), ship)]),
+        ports: BTreeMap::from([(1, 6), (2, 6), (4, 6), (5, 6)]),
+        sea_edges: BTreeMap::from([(6, BTreeMap::new())]),
+        ..Default::default()
+    };
+    let base = opening
+        .state()
+        .clone()
+        .with_trade_graph(graph)
+        .with_naval_rules(naval);
+    let dict = WireDictionary::new(&base).unwrap();
+    let sim = Simulation::new(date);
+    let mut game = serde_json::to_value(SavedGame::capture_observing(&base, &sim)).unwrap();
+    let base_id = u32::try_from(game["naval"]["last_id"].as_u64().unwrap_or(0)).unwrap_or(0);
+    let fra_fleet = base_id + 1;
+    let eng_visible = base_id + 2;
+    let eng_hidden = base_id + 3;
+    {
+        let fleets = game["naval"]["fleets"].as_object_mut().unwrap();
+        add_fleet(fleets, fra_fleet, "FRA", 1, base_id + 10, None);
+        add_fleet(fleets, eng_visible, "ENG", 4, base_id + 11, Some("moss"));
+        add_fleet(fleets, eng_hidden, "ENG", 5, base_id + 12, Some("moss"));
+    }
+    game["naval"]["last_id"] = json!(base_id + 20);
+    let saved: SavedGame = serde_json::from_value(game).unwrap();
+    let authority = saved.restore_with_observer(&base).unwrap().world;
+    let sight = authority.visibility_for(Some("FRA"));
+    assert!(sight[4] == 2 && sight[5] < 2);
+    let target = SeatSyncTarget::Country("FRA".into());
+    let (initial, _) = authority.extract_seat_baseline(target.clone(), &sight, frame(date));
+    assert!(initial.initial.tables.fleets.contains_key(&fra_fleet));
+    assert!(initial.initial.tables.fleets.contains_key(&eng_visible));
+    assert!(!initial.initial.tables.fleets.contains_key(&eng_hidden));
+    let decoded =
+        codec::decode_baseline(&dict, &codec::encode_baseline(&dict, &initial).unwrap()).unwrap();
+    let mut shadow = base.clone();
+    shadow
+        .apply_authoritative_baseline(&base, &decoded)
+        .unwrap();
+    assert!(shadow.fleets().contains_key(&fra_fleet));
+    assert_eq!(
+        shadow.fleets()[&eng_visible].mission,
+        Some(FleetMission::ProtectTrade {
+            node_id: "moss".into()
+        })
+    );
+    assert!(!shadow.fleets().contains_key(&eng_hidden));
+    assert_eq!(shadow.estates().rng.count(), 0);
+
+    let QueryResponse::FleetTradeMissionQuote(quotes) = authority.execute_query(
+        &target,
+        &sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::FleetTradeMissionQuote {
+            fleet_id: fra_fleet,
+        },
+    ) else {
+        panic!("missing own fleet quote")
+    };
+    let dawn = quotes
+        .iter()
+        .find(|q| q.node_id == "dawn")
+        .expect("sea trade node quote");
+    assert!(!quotes.iter().any(|q| q.node_id == "inland"));
+    assert!(!dawn.has_merchant);
+    assert!(dawn.current_node_power > Money::ZERO);
+    assert!(dawn.fleet_added_power > Money::ZERO);
+    assert!(dawn.projected_share_permille > dawn.current_share_permille);
+    assert!(dawn.projected_monthly_income_delta > Money::ZERO);
+
+    let foreign = authority.execute_query(
+        &target,
+        &sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::FleetTradeMissionQuote {
+            fleet_id: eng_visible,
+        },
+    );
+    assert_eq!(foreign, QueryResponse::Error(QueryError::UnavailableTarget));
+    let missing = authority.execute_query(
+        &target,
+        &sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::FleetTradeMissionQuote { fleet_id: 999_999 },
+    );
+    assert_eq!(missing, QueryResponse::Error(QueryError::UnavailableTarget));
+    let no_focus = authority.execute_query(
+        &SeatSyncTarget::Observer { focus: None },
+        &sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::FleetTradeMissionQuote {
+            fleet_id: fra_fleet,
+        },
+    );
+    assert_eq!(
+        no_focus,
+        QueryResponse::Error(QueryError::UnavailableTarget)
+    );
+    let eng_view = authority.visibility_for(Some("ENG"));
+    let own_foreign_seat = authority.execute_query(
+        &SeatSyncTarget::Country("ENG".into()),
+        &eng_view,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::FleetTradeMissionQuote {
+            fleet_id: eng_visible,
+        },
+    );
+    assert!(matches!(
+        own_foreign_seat,
+        QueryResponse::FleetTradeMissionQuote(_)
+    ));
 }

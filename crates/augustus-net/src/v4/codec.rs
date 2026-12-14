@@ -5,7 +5,11 @@
 mod binary;
 mod events;
 use super::invalid;
-use augustus_core::{GameDate, Money, MonthlyBudget, ShipKind, UnitKind, World, sync::*};
+use augustus_core::{
+    ActiveEstateAgenda, CountryEstateSlot, CountryEstateState, DietAgendaOffer, Fleet,
+    FleetMission, GameDate, GrantedPrivilege, Money, MonthlyBudget, ShipCondition, ShipKind,
+    TimedEstateModifier, TimedTask, UnitKind, Voyage, World, sync::*,
+};
 use binary::{Reader, Writer};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::DeflateEncoder};
 use std::{
@@ -37,6 +41,13 @@ impl WireDictionary {
             extra.extend(age.abilities.iter().map(|a| &a.id));
         }
         extra.extend(w.disaster_rules().definitions.iter().map(|d| &d.id));
+        let estates = w.estate_rules();
+        extra.extend(estates.definitions.iter().map(|d| &d.id));
+        extra.extend(estates.privileges.values().map(|p| &p.id));
+        extra.extend(estates.agendas.values().map(|a| &a.id));
+        extra.extend(estates.crown_land.bonuses.iter().map(|b| &b.key));
+        extra.extend(estates.crown_land.interactions.iter().map(|i| &i.id));
+        extra.extend(w.trade_graph().nodes().keys());
         extra.extend(script.modifiers.keys());
         extra.extend(script.events.keys());
         extra.extend(script.decisions.keys());
@@ -117,6 +128,451 @@ trait Record: Sized {
     fn encode(&self, w: &mut Writer) -> Result<()>;
     fn decode(r: &mut Reader) -> Result<Self>;
 }
+
+fn write_date(w: &mut Writer, date: GameDate) {
+    w.bytes.extend(date.year().to_le_bytes());
+    w.bytes.extend([date.month(), date.day()]);
+}
+
+fn read_date(r: &mut Reader) -> Result<GameDate> {
+    let year = i16::from_le_bytes(r.array()?);
+    let month = r.byte()?;
+    let day = r.byte()?;
+    GameDate::new(year, month, day).ok_or_else(invalid)
+}
+
+fn write_signed(w: &mut Writer, value: i64) {
+    let zigzag = ((value as u64) << 1) ^ ((value >> 63) as u64);
+    w.var(zigzag);
+}
+
+fn read_signed(r: &mut Reader) -> Result<i64> {
+    let zigzag = r.var()?;
+    Ok(((zigzag >> 1) as i64) ^ -((zigzag & 1) as i64))
+}
+
+fn read_u32(r: &mut Reader) -> Result<u32> {
+    u32::try_from(r.var()?).map_err(|_| invalid())
+}
+
+impl Record for GrantedPrivilege {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.name(&self.id);
+        write_date(w, self.granted_on);
+        match self.cooldown_until {
+            Some(until) => {
+                w.bytes.push(1);
+                write_date(w, until);
+            }
+            None => w.bytes.push(0),
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let id = r.name()?;
+        let granted_on = read_date(r)?;
+        let cooldown_until = match r.byte()? {
+            0 => None,
+            1 => Some(read_date(r)?),
+            _ => return Err(invalid()),
+        };
+        Ok(Self {
+            id,
+            granted_on,
+            cooldown_until,
+        })
+    }
+}
+
+impl Record for TimedEstateModifier {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.name(&self.desc_key);
+        write_signed(w, i64::from(self.value_milli));
+        write_date(w, self.expires_on);
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let desc_key = r.name()?;
+        let value_milli = i32::try_from(read_signed(r)?).map_err(|_| invalid())?;
+        let expires_on = read_date(r)?;
+        Ok(Self {
+            desc_key,
+            value_milli,
+            expires_on,
+        })
+    }
+}
+
+impl Record for ActiveEstateAgenda {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.name(&self.estate_id);
+        w.name(&self.agenda_id);
+        write_date(w, self.started_on);
+        write_date(w, self.expires_on);
+        match self.target_province {
+            Some(id) => {
+                w.bytes.push(1);
+                w.var(u64::from(id));
+            }
+            None => w.bytes.push(0),
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let estate_id = r.name()?;
+        let agenda_id = r.name()?;
+        let started_on = read_date(r)?;
+        let expires_on = read_date(r)?;
+        let target_province = match r.byte()? {
+            0 => None,
+            1 => Some(read_u32(r)?),
+            _ => return Err(invalid()),
+        };
+        Ok(Self {
+            estate_id,
+            agenda_id,
+            started_on,
+            expires_on,
+            target_province,
+        })
+    }
+}
+
+impl Record for DietAgendaOffer {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.name(&self.estate_id);
+        w.name(&self.agenda_id);
+        match self.target_province {
+            Some(id) => {
+                w.bytes.push(1);
+                w.var(u64::from(id));
+            }
+            None => w.bytes.push(0),
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let estate_id = r.name()?;
+        let agenda_id = r.name()?;
+        let target_province = match r.byte()? {
+            0 => None,
+            1 => Some(read_u32(r)?),
+            _ => return Err(invalid()),
+        };
+        Ok(Self {
+            estate_id,
+            agenda_id,
+            target_province,
+        })
+    }
+}
+
+impl Record for CountryEstateSlot {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.var(u64::from(self.loyalty_milli));
+        w.var(u64::from(self.land_share_milli));
+        w.var(self.privileges.len() as u64);
+        for privilege in &self.privileges {
+            privilege.encode(w)?;
+        }
+        w.var(self.influence_modifiers.len() as u64);
+        for modifier in &self.influence_modifiers {
+            modifier.encode(w)?;
+        }
+        w.var(self.loyalty_modifiers.len() as u64);
+        for modifier in &self.loyalty_modifiers {
+            modifier.encode(w)?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let loyalty_milli = read_u32(r)?;
+        let land_share_milli = read_u32(r)?;
+        let mut privileges = Vec::new();
+        for _ in 0..r.count()? {
+            privileges.push(GrantedPrivilege::decode(r)?);
+        }
+        let mut influence_modifiers = Vec::new();
+        for _ in 0..r.count()? {
+            influence_modifiers.push(TimedEstateModifier::decode(r)?);
+        }
+        let mut loyalty_modifiers = Vec::new();
+        for _ in 0..r.count()? {
+            loyalty_modifiers.push(TimedEstateModifier::decode(r)?);
+        }
+        Ok(Self {
+            loyalty_milli,
+            land_share_milli,
+            privileges,
+            influence_modifiers,
+            loyalty_modifiers,
+        })
+    }
+}
+
+impl Record for CountryEstateState {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.var(u64::from(self.crown_land_milli));
+        w.var(self.slots.len() as u64);
+        for (estate_id, slot) in &self.slots {
+            w.name(estate_id);
+            slot.encode(w)?;
+        }
+        match &self.active_agenda {
+            Some(agenda) => {
+                w.bytes.push(1);
+                agenda.encode(w)?;
+            }
+            None => w.bytes.push(0),
+        }
+        w.var(self.pending_diet_offers.len() as u64);
+        for offer in &self.pending_diet_offers {
+            offer.encode(w)?;
+        }
+        w.var(self.interaction_cooldowns.len() as u64);
+        for (id, ready) in &self.interaction_cooldowns {
+            w.name(id);
+            write_date(w, *ready);
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let crown_land_milli = read_u32(r)?;
+        let mut slots = BTreeMap::new();
+        for _ in 0..r.count()? {
+            let estate_id = r.name()?;
+            slots.insert(estate_id, CountryEstateSlot::decode(r)?);
+        }
+        let active_agenda = match r.byte()? {
+            0 => None,
+            1 => Some(ActiveEstateAgenda::decode(r)?),
+            _ => return Err(invalid()),
+        };
+        let mut pending_diet_offers = Vec::new();
+        for _ in 0..r.count()? {
+            pending_diet_offers.push(DietAgendaOffer::decode(r)?);
+        }
+        let mut interaction_cooldowns = BTreeMap::new();
+        for _ in 0..r.count()? {
+            let id = r.name()?;
+            interaction_cooldowns.insert(id, read_date(r)?);
+        }
+        Ok(Self {
+            crown_land_milli,
+            slots,
+            active_agenda,
+            pending_diet_offers,
+            interaction_cooldowns,
+        })
+    }
+}
+
+impl Record for FleetMission {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        match self {
+            Self::ProtectTrade { node_id } => {
+                w.bytes.push(0);
+                w.name(node_id);
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        match r.byte()? {
+            0 => Ok(Self::ProtectTrade { node_id: r.name()? }),
+            _ => Err(invalid()),
+        }
+    }
+}
+
+fn write_optional_estate_state(w: &mut Writer, state: &Option<CountryEstateState>) -> Result<()> {
+    match state {
+        Some(state) => {
+            w.bytes.push(1);
+            state.encode(w)
+        }
+        None => {
+            w.bytes.push(0);
+            Ok(())
+        }
+    }
+}
+
+fn read_optional_estate_state(r: &mut Reader) -> Result<Option<CountryEstateState>> {
+    match r.byte()? {
+        0 => Ok(None),
+        1 => Ok(Some(CountryEstateState::decode(r)?)),
+        _ => Err(invalid()),
+    }
+}
+
+fn write_optional_fleet(w: &mut Writer, fleet: &Option<Fleet>) -> Result<()> {
+    match fleet {
+        Some(fleet) => {
+            w.bytes.push(1);
+            fleet.encode(w)
+        }
+        None => {
+            w.bytes.push(0);
+            Ok(())
+        }
+    }
+}
+
+fn read_optional_fleet(r: &mut Reader) -> Result<Option<Fleet>> {
+    match r.byte()? {
+        0 => Ok(None),
+        1 => Ok(Some(Fleet::decode(r)?)),
+        _ => Err(invalid()),
+    }
+}
+
+impl Record for Voyage {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.var(self.path.len() as u64);
+        for &id in &self.path {
+            w.var(u64::from(id));
+        }
+        write_date(w, self.leg.started_on);
+        write_date(w, self.leg.completes_on);
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let mut path = Vec::new();
+        for _ in 0..r.count()? {
+            path.push(read_u32(r)?);
+        }
+        let started_on = read_date(r)?;
+        let completes_on = read_date(r)?;
+        Ok(Self {
+            path,
+            leg: TimedTask {
+                started_on,
+                completes_on,
+            },
+        })
+    }
+}
+
+impl Record for Fleet {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        match &self.mission {
+            Some(mission) => {
+                w.bytes.push(1);
+                mission.encode(w)?;
+            }
+            None => w.bytes.push(0),
+        }
+        w.name(&self.country);
+        w.var(u64::from(self.province));
+        w.var(self.ships.len() as u64);
+        for (&id, model) in &self.ships {
+            w.var(u64::from(id));
+            w.name(model);
+        }
+        match &self.movement {
+            Some(voyage) => {
+                w.bytes.push(1);
+                voyage.encode(w)?;
+            }
+            None => w.bytes.push(0),
+        }
+        w.var(self.condition.len() as u64);
+        for (&id, condition) in &self.condition {
+            w.var(u64::from(id));
+            w.var(u64::from(condition.hull));
+            w.var(u64::from(condition.morale));
+        }
+        w.bytes.push(u8::from(self.retreating));
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let mission = match r.byte()? {
+            0 => None,
+            1 => Some(FleetMission::decode(r)?),
+            _ => return Err(invalid()),
+        };
+        let country = r.name()?;
+        let province = read_u32(r)?;
+        let mut ships = BTreeMap::new();
+        for _ in 0..r.count()? {
+            let id = read_u32(r)?;
+            ships.insert(id, r.name()?);
+        }
+        let movement = match r.byte()? {
+            0 => None,
+            1 => Some(Voyage::decode(r)?),
+            _ => return Err(invalid()),
+        };
+        let mut condition = BTreeMap::new();
+        for _ in 0..r.count()? {
+            let id = read_u32(r)?;
+            let hull = read_u32(r)?;
+            let morale = read_u32(r)?;
+            condition.insert(id, ShipCondition { hull, morale });
+        }
+        let retreating = match r.byte()? {
+            0 => false,
+            1 => true,
+            _ => return Err(invalid()),
+        };
+        Ok(Self {
+            mission,
+            country,
+            province,
+            ships,
+            movement,
+            condition,
+            retreating,
+        })
+    }
+}
+
+macro_rules! field_value_write {
+    (own_estates, $w:expr, $v:expr) => {
+        write_optional_estate_state($w, $v)?
+    };
+    ($key:ident, $w:expr, $v:expr) => {
+        $w.field($v)?
+    };
+}
+
+macro_rules! field_value_read {
+    (own_estates, $r:expr) => {
+        read_optional_estate_state($r)?
+    };
+    ($key:ident, $r:expr) => {
+        $r.field()?
+    };
+}
+
+macro_rules! table_value_write {
+    (fleets, $w:expr, $v:expr) => {
+        write_optional_fleet($w, $v)?
+    };
+    ($key:ident, $w:expr, $v:expr) => {
+        $w.field($v)?
+    };
+}
+
+macro_rules! table_value_read {
+    (fleets, $r:expr) => {
+        read_optional_fleet($r)?
+    };
+    ($key:ident, $r:expr) => {
+        $r.field()?
+    };
+}
+
 // Each mask definition drives both directions and field-wise coalescing.
 // Encode the inner T of Option<T> so a present null still clears a field.
 macro_rules! fields {
@@ -125,7 +581,7 @@ macro_rules! fields {
             fn encode(&self, w: &mut Writer) -> Result<()> {
                 let mask = 0u32 $(| (u32::from(self.$key.is_some()) << $bit))*;
                 w.bytes.extend(mask.to_le_bytes());
-                $(if let Some(v) = &self.$key { w.field(v)?; })*
+                $(if let Some(v) = &self.$key { field_value_write!($key, w, v); })*
                 Ok(())
             }
 
@@ -135,7 +591,7 @@ macro_rules! fields {
                     return Err(invalid());
                 }
                 Ok(Self {
-                    $($key: if mask & (1 << $bit) != 0 { Some(r.field()?) } else { None },)*
+                    $($key: if mask & (1 << $bit) != 0 { Some(field_value_read!($key, r)) } else { None },)*
                 })
             }
         }
@@ -224,7 +680,8 @@ fields!(ListPatch,
     20 => own_age_splendor,
     21 => own_age_objectives,
     22 => own_had_golden_age,
-    23 => own_disaster_progress
+    23 => own_disaster_progress,
+    24 => own_estates
 );
 
 macro_rules! tables {
@@ -235,7 +692,7 @@ macro_rules! tables {
                     w.var(self.$key.len() as u64);
                     for (k,v) in &self.$key {
                         w.field(k)?;
-                        w.field(v)?;
+                        table_value_write!($key, w, v);
                     }
                 )*
                 Ok(())
@@ -244,7 +701,9 @@ macro_rules! tables {
             fn decode(r: &mut Reader) -> Result<Self> {
                 let mut t = Self::default();
                 $(for _ in 0..r.count()? {
-                    t.$key.insert(r.field()?, r.field()?);
+                    let k = r.field()?;
+                    let v = table_value_read!($key, r);
+                    t.$key.insert(k, v);
                 })*
                 Ok(t)
             }
@@ -291,7 +750,8 @@ tables!(
     global_event_targets,
     age_abilities,
     golden_age_until,
-    active_disasters
+    active_disasters,
+    estate_privileges
 );
 
 // Preserve the decimal scale without rounding trade or maintenance. A normal

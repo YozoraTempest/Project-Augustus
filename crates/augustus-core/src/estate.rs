@@ -208,7 +208,7 @@ pub struct EstateState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub countries: BTreeMap<String, CountryEstateState>,
     /// Authoritative stream, excluded from seat state.
-    pub(crate) rng: augustus_engine::rng::RandomStream,
+    pub rng: augustus_engine::rng::RandomStream,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EstateError {
