@@ -39,6 +39,9 @@ pub struct Faith {
     pub maintenance_permille: i32,
     pub unity_permille: i32,
     pub resistance_permille: i32,
+    /// Historical unlock date of a late religion. Older saves and faiths without it are None.
+    #[serde(default)]
+    pub enable_date: Option<crate::GameDate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

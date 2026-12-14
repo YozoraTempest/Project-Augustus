@@ -465,3 +465,42 @@ impl World {
         Ok(restored)
     }
 }
+
+impl World {
+    /// Restores saved age progress. Countries without an entry keep the default.
+    pub(crate) fn restore_ages(&mut self, ages: crate::AgeState) {
+        self.ages = ages;
+    }
+
+    /// Restores saved disaster progress and active disasters.
+    pub(crate) fn restore_disasters(&mut self, disasters: crate::DisasterState) {
+        self.disasters = disasters;
+    }
+
+    /// Restores the unlocked religion list, keeping every faith known to the
+    /// content rules enabled when the save carries no list.
+    pub(crate) fn restore_enabled_religions(
+        &mut self,
+        religions: BTreeSet<String>,
+        content: &World,
+    ) {
+        if religions.is_empty() {
+            self.enabled_religions = content
+                .religion_rules
+                .faiths
+                .keys()
+                .filter(|name| {
+                    content
+                        .religion_rules
+                        .faiths
+                        .get(*name)
+                        .and_then(|f| f.enable_date)
+                        .is_none()
+                })
+                .cloned()
+                .collect();
+        } else {
+            self.enabled_religions = religions;
+        }
+    }
+}

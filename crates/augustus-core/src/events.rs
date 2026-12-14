@@ -162,6 +162,27 @@ pub enum EventKind {
         from: i8,
         to: i8,
     },
+    AgeTransitionStarted,
+    AgeChanged {
+        from: String,
+        to: String,
+    },
+    AgeAbilityUnlocked {
+        country: String,
+        ability_id: String,
+    },
+    GoldenAgeStarted {
+        country: String,
+        until: GameDate,
+    },
+    DisasterStarted {
+        country: String,
+        disaster_id: String,
+    },
+    DisasterEnded {
+        country: String,
+        disaster_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,6 +214,12 @@ pub enum EventType {
     LoanRepaid,
     BankruptcyDeclared,
     StabilityChanged,
+    AgeTransitionStarted,
+    AgeChanged,
+    AgeAbilityUnlocked,
+    GoldenAgeStarted,
+    DisasterStarted,
+    DisasterEnded,
 }
 
 impl EventKind {
@@ -224,6 +251,12 @@ impl EventKind {
             Self::LoanRepaid { .. } => EventType::LoanRepaid,
             Self::BankruptcyDeclared { .. } => EventType::BankruptcyDeclared,
             Self::StabilityChanged { .. } => EventType::StabilityChanged,
+            Self::AgeTransitionStarted { .. } => EventType::AgeTransitionStarted,
+            Self::AgeChanged { .. } => EventType::AgeChanged,
+            Self::AgeAbilityUnlocked { .. } => EventType::AgeAbilityUnlocked,
+            Self::GoldenAgeStarted { .. } => EventType::GoldenAgeStarted,
+            Self::DisasterStarted { .. } => EventType::DisasterStarted,
+            Self::DisasterEnded { .. } => EventType::DisasterEnded,
         }
     }
 
@@ -276,6 +309,12 @@ impl EventKind {
             | Self::LoanRepaid { country, .. }
             | Self::BankruptcyDeclared { country, .. }
             | Self::StabilityChanged { country, .. } => country == tag,
+            Self::AgeTransitionStarted => false,
+            Self::AgeChanged { .. } => false,
+            Self::AgeAbilityUnlocked { country, .. }
+            | Self::GoldenAgeStarted { country, .. }
+            | Self::DisasterStarted { country, .. }
+            | Self::DisasterEnded { country, .. } => country == tag,
         }
     }
 }

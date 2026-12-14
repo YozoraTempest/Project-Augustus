@@ -115,6 +115,14 @@ pub enum Metric {
     Development,
     LocalAutonomy,
     Unrest,
+    Absolutism,
+    MaxAbsolutism,
+    Splendor,
+    NumOfContinents,
+    NumAcceptedCultures,
+    NumOfVassals,
+    LandForcelimit,
+    NumOfAgeRewards,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,6 +239,19 @@ pub enum TriggerExpr {
     Culture(String),
     TradeGoods(String),
     HasBuilding(String),
+    CurrentAge(String),
+    HasDisaster(String),
+    HasAnyDisaster,
+    HasDisasterProgress {
+        id: String,
+        value_milli: i32,
+    },
+    IsAbsolutismActive,
+    InGoldenAge,
+    HasHadGoldenAge,
+    IsReligionEnabled(String),
+    AllStateProvince(Box<Self>),
+    AllSubjectCountry(Box<Self>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +274,32 @@ impl Default for WeightSpec {
             base_milli: 1000,
             modifiers: vec![],
         }
+    }
+}
+
+/// Reusable deterministic multiplicative weight evaluation shared by AI
+/// decisions, age abilities and any other `ai_will_do`-style block.
+impl WeightSpec {
+    /// Returns the weight in thousandths of the base.
+    pub fn weight_milli(&self, condition: impl Fn(&TriggerExpr) -> bool) -> u64 {
+        let mut n = u128::from(self.base_milli);
+        for f in &self.modifiers {
+            if n == 0 {
+                break;
+            }
+            if condition(&f.trigger) {
+                if f.factor_milli == 0 {
+                    return 0;
+                }
+                n = (n.saturating_mul(f.factor_milli.into()) / 1000).max(1);
+            }
+        }
+        n.min(u64::MAX.into()) as u64
+    }
+
+    /// Returns true when the weight is strictly positive.
+    pub fn positive(&self, condition: impl Fn(&TriggerExpr) -> bool) -> bool {
+        self.weight_milli(condition) > 0
     }
 }
 
@@ -393,6 +440,14 @@ pub enum EffectStmt {
         days: u32,
         random: u32,
     },
+    AddAbsolutism(i32),
+    AddSplendor(i32),
+    AddDisasterProgress {
+        id: String,
+        value_milli: i32,
+    },
+    EndDisaster(String),
+    EnableReligion(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

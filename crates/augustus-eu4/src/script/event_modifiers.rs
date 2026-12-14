@@ -9,6 +9,12 @@ use augustus_core::{
 pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
     use ModifierKey::*;
     Some(match key {
+        "administrative_efficiency" => AdministrativeEfficiency,
+        "all_power_cost" => AllPowerCost,
+        "max_absolutism" => MaxAbsolutism,
+        "yearly_absolutism" => YearlyAbsolutism,
+        "monthly_splendor" => MonthlySplendor,
+        "reduced_liberty_desire" => ReducedLibertyDesire,
         "local_tax_modifier" => LocalTaxModifier,
         "global_tax_modifier" => GlobalTaxModifier,
         "local_production_efficiency" => LocalProductionEfficiency,
@@ -114,7 +120,11 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | DiplomaticUpkeep
         | ToleranceOwn
         | ToleranceHeretic
-        | ToleranceHeathen => ModifierValue::Flat(amount),
+        | ToleranceHeathen
+        | MaxAbsolutism
+        | YearlyAbsolutism
+        | MonthlySplendor
+        | ReducedLibertyDesire => ModifierValue::Flat(amount),
         _ => {
             // EU4 interest is expressed in percentage points.
             let scale = if key == "interest" { 10 } else { 1000 };

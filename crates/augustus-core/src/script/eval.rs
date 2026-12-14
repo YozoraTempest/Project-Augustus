@@ -472,6 +472,32 @@ impl<'a> Evaluator<'a> {
                     false,
                 )
             }),
+            // Content without states maps the state scope onto core provinces.
+            AllStateProvince(x) => c.current.country().map_or(TriBool::Unknown, |tag| {
+                combine(
+                    self.world
+                        .owned_land_provinces(tag)
+                        .filter(|&p| {
+                            self.world
+                                .province(p)
+                                .is_some_and(|p| p.cores.contains(tag))
+                        })
+                        .map(|p| nested(ScopeTarget::Province(p), x)),
+                    true,
+                )
+            }),
+            // Content without states maps the subject scope onto every subject.
+            AllSubjectCountry(x) => c.current.country().map_or(TriBool::Unknown, |tag| {
+                combine(
+                    self.world
+                        .diplomacy()
+                        .subjects
+                        .iter()
+                        .filter(|(_, s)| s.overlord == tag)
+                        .map(|(t, _)| nested(ScopeTarget::Country(t.clone()), x)),
+                    true,
+                )
+            }),
             InstitutionOrigin(key, x) => self
                 .world
                 .institutions
@@ -774,6 +800,39 @@ impl<'a> Evaluator<'a> {
             Culture(x) => province()?.culture.as_ref()? == x,
             TradeGoods(x) => province()?.trade_good.as_ref()? == x,
             HasBuilding(x) => province()?.buildings.contains(x),
+            CurrentAge(id) => w.ages.current_age == *id,
+            HasAnyDisaster => tag.is_some_and(|tag| w.disasters.active.contains_key(tag)),
+            HasDisaster(id) => {
+                let tag = tag?;
+                w.disasters.active.get(tag).is_some_and(|a| a.id == *id)
+            }
+            HasDisasterProgress { id, value_milli } => {
+                let tag = tag?;
+                w.disasters
+                    .progress
+                    .get(tag)
+                    .and_then(|p| p.get(id))
+                    .is_some_and(|v| i64::from(*v) >= *value_milli as i64)
+            }
+            IsAbsolutismActive => w
+                .age_rules()
+                .definitions
+                .iter()
+                .any(|age| age.id == w.ages.current_age && !age.absolutism_actions.is_empty()),
+            InGoldenAge => tag.is_some_and(|tag| {
+                w.ages
+                    .countries
+                    .get(tag)
+                    .and_then(|s| s.golden_age_until)
+                    .is_some_and(|until| until > self.date)
+            }),
+            HasHadGoldenAge => tag.is_some_and(|tag| {
+                w.ages
+                    .countries
+                    .get(tag)
+                    .is_some_and(|s| s.has_had_golden_age)
+            }),
+            IsReligionEnabled(x) => w.enabled_religions.contains(x),
             _ => return None,
         })
     }
@@ -909,6 +968,39 @@ impl<'a> Evaluator<'a> {
                 .filter(|id| w.rebels.province_occupiers.contains_key(id))
                 .count() as i64,
             Unrest => milli(w.province_unrest(p?, self.date)?)?,
+            Absolutism => a()?.absolutism_milli.into(),
+            MaxAbsolutism => w.age_rules().base_max_absolutism as i64,
+            Splendor => t
+                .and_then(|tag| w.ages.countries.get(tag))
+                .map_or(0, |s| s.splendor as i64),
+            NumOfContinents => {
+                let tag = t?;
+                w.owned_land_provinces(tag)
+                    .filter_map(|id| w.script_geography.get(&id)?.continent.clone())
+                    .collect::<BTreeSet<_>>()
+                    .len() as i64
+            }
+            NumAcceptedCultures => a()?.accepted_cultures.len() as i64,
+            NumOfVassals => subject_countries(w, t?).count() as i64,
+            LandForcelimit => w.country_land_force_limit(t?)?.try_into().ok()?,
+            NumOfAgeRewards => w
+                .age_rules()
+                .definitions
+                .iter()
+                .find(|age| age.id == w.ages.current_age)
+                .map_or(0, |age| {
+                    age.abilities
+                        .iter()
+                        .filter(|ability| {
+                            t.is_some_and(|tag| {
+                                w.ages
+                                    .countries
+                                    .get(tag)
+                                    .is_some_and(|s| s.abilities.contains(&ability.id))
+                            })
+                        })
+                        .count() as i64
+                }),
         })
     }
 

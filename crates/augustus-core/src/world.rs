@@ -159,6 +159,11 @@ pub struct World {
     war_state: WarState,
     pub(crate) diplomacy: Shared<crate::DiplomacyState>,
     diplomat_travel: Option<Shared<diplomacy::DiplomatTravel>>,
+    pub(crate) age_rules: Shared<crate::AgeRules>,
+    pub(crate) ages: crate::AgeState,
+    pub(crate) disaster_rules: Shared<crate::DisasterRules>,
+    pub(crate) disasters: crate::DisasterState,
+    pub(crate) enabled_religions: BTreeSet<String>,
     // Debug-only runtime toggle. It is intentionally outside SavedGame so saves stay compatible.
     yesman: bool,
     // Debug-only runtime toggle for peace AI diagnostics. It is not serialized.
@@ -423,6 +428,11 @@ impl World {
             war_state: WarState::default(),
             diplomacy: Shared::default(),
             diplomat_travel: None,
+            age_rules: Default::default(),
+            ages: Default::default(),
+            disaster_rules: Default::default(),
+            disasters: Default::default(),
+            enabled_religions: BTreeSet::new(),
             yesman: false,
             ai_trace_enabled: false,
             river_edges: Shared::default(),
@@ -507,6 +517,58 @@ impl World {
     /// 按国家标签顺序借用标签，不复制国家状态。
     pub fn country_tags(&self) -> impl Iterator<Item = &String> {
         self.countries.keys()
+    }
+
+    /// Static age rules loaded from content. Empty without age content.
+    pub fn age_rules(&self) -> &crate::AgeRules {
+        &self.age_rules
+    }
+
+    /// Global age state: current age, transition and per-country progress.
+    pub fn ages(&self) -> &crate::AgeState {
+        &self.ages
+    }
+
+    /// Static disaster rules loaded from content. Empty without disaster content.
+    pub fn disaster_rules(&self) -> &crate::DisasterRules {
+        &self.disaster_rules
+    }
+
+    /// Disaster brewing progress and active disasters per country.
+    pub fn disasters(&self) -> &crate::DisasterState {
+        &self.disasters
+    }
+
+    /// Religions unlocked at or before the current game date.
+    pub fn enabled_religions(&self) -> &BTreeSet<String> {
+        &self.enabled_religions
+    }
+
+    /// Age and disaster content rules are loaded by the content adapter and
+    /// never persisted; these builders feed the opening assembly chain.
+    pub fn with_age_rules(mut self, rules: crate::AgeRules) -> Self {
+        self.age_rules = rules.into();
+        self
+    }
+
+    pub fn with_ages(mut self, ages: crate::AgeState) -> Self {
+        self.ages = ages;
+        self
+    }
+
+    pub fn with_disaster_rules(mut self, rules: crate::DisasterRules) -> Self {
+        self.disaster_rules = rules.into();
+        self
+    }
+
+    pub fn with_disasters(mut self, disasters: crate::DisasterState) -> Self {
+        self.disasters = disasters;
+        self
+    }
+
+    pub fn with_enabled_religions(mut self, religions: BTreeSet<String>) -> Self {
+        self.enabled_religions = religions;
+        self
     }
 
     /// 按国家标签顺序借用实体，不建立额外的国家表。

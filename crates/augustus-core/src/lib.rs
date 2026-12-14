@@ -2,6 +2,7 @@
 
 //! 与内容格式和显示引擎无关的国家、省份、归属和游戏时间状态。
 
+pub mod age;
 mod building;
 mod combat;
 mod command;
@@ -16,8 +17,16 @@ pub use trade::{
     MerchantAssignment, TradeError, TradeFlow, TradeGraph, TradeNode, TradeProjection,
 };
 pub mod colony;
+pub mod disaster;
 pub mod events;
+pub use age::{
+    AbsolutismAction, AgeAbilityDef, AgeDef, AgeError, AgeObjectiveDef, AgeRules, AgeState,
+    CountryAgeState,
+};
 pub use colony::*;
+pub use disaster::{
+    ActiveDisaster, DisasterDef, DisasterProgressRule, DisasterRules, DisasterState,
+};
 pub mod mission;
 pub use mission::*;
 pub mod institution;

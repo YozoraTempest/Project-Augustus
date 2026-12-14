@@ -160,6 +160,13 @@ impl<'a> Text<'a> {
                 ModifierSource::RebelSuppression => ("friendly_regiments".into(), String::new()),
                 ModifierSource::ReligiousIntolerance => ("intolerance".into(), String::new()),
                 ModifierSource::WarStatus => ("IS_ATWAR".into(), String::new()),
+                // Age and disaster modifier sources. Full display lands with
+                // the age and disaster UI work packages.
+                ModifierSource::AgeAbility { id } | ModifierSource::Disaster { id } => {
+                    (id, String::new())
+                }
+                ModifierSource::GoldenEra => ("golden_age".into(), String::new()),
+                ModifierSource::Absolutism { .. } => ("absolutism".into(), String::new()),
             };
             let source = (self.loc)(&source)
                 .or_else(|| PROJECT_ENGLISH.raw(&source))
