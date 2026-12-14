@@ -154,6 +154,7 @@ struct Session {
     fast: ShadowClient,
     other: Option<ShadowClient>,
     trace: capture::Trace,
+    other_trace: Option<capture::Trace>,
     next: Instant,
 }
 impl Session {
@@ -171,9 +172,10 @@ impl Session {
             .transpose()?;
         let mut room = AuthorityRoom::new(lobby, &opening.world, save, RoomOptions::default())?;
         let (mut fast, trace) = join(&mut room, &opening.world, "FRA", record)?;
-        let mut other = second
-            .map(|tag| join(&mut room, &opening.world, tag, false).map(|(c, _)| c))
-            .transpose()?;
+        let (mut other, other_trace) = second
+            .map(|tag| join(&mut room, &opening.world, tag, record))
+            .transpose()?
+            .unzip();
         room.start()?;
         room.set_clock(false, 5)?;
         wait(&mut room, &mut fast, |c, _| {
@@ -195,6 +197,7 @@ impl Session {
             fast,
             other,
             trace,
+            other_trace,
             next: Instant::now(),
         };
         s.sync()?;

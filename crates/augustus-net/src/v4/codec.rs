@@ -29,6 +29,14 @@ impl WireDictionary {
         extra.extend(w.idea_rules().groups.keys());
         extra.extend(w.rebel_rules().types.keys());
         extra.extend(w.mission_catalog().missions.keys());
+        let reserved: Vec<_> = (0..=74).map(|i| format!("C{i:02}")).collect();
+        extra.extend(&reserved);
+        for age in &w.age_rules().definitions {
+            extra.insert(&age.id);
+            extra.extend(age.objectives.iter().map(|o| &o.id));
+            extra.extend(age.abilities.iter().map(|a| &a.id));
+        }
+        extra.extend(w.disaster_rules().definitions.iter().map(|d| &d.id));
         extra.extend(script.modifiers.keys());
         extra.extend(script.events.keys());
         extra.extend(script.decisions.keys());
@@ -182,7 +190,8 @@ fields!(CountryPublicPatch,
     14 => prestige_milli,
     15 => legitimacy_milli,
     16 => war_exhaustion_milli,
-    17 => military
+    17 => military,
+    18 => absolutism_milli
 );
 
 fields!(CountryOwnPatch,
@@ -208,7 +217,14 @@ fields!(ListPatch,
     13 => tolerance_penalty_until,
     14 => country_flags,
     15 => country_variables,
-    16 => enacted_decisions
+    16 => enacted_decisions,
+    17 => current_age,
+    18 => age_transition_started_on,
+    19 => enabled_religions,
+    20 => own_age_splendor,
+    21 => own_age_objectives,
+    22 => own_had_golden_age,
+    23 => own_disaster_progress
 );
 
 macro_rules! tables {
@@ -272,7 +288,10 @@ tables!(
     completed,
     country_modifiers,
     province_modifiers,
-    global_event_targets
+    global_event_targets,
+    age_abilities,
+    golden_age_until,
+    active_disasters
 );
 
 // Preserve the decimal scale without rounding trade or maintenance. A normal

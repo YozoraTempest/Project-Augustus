@@ -123,6 +123,7 @@ fields!(
     legitimacy_milli: u32,
     war_exhaustion_milli: u16,
     military: Option<CountryMilitary>,
+    absolutism_milli: u32,
 );
 
 fields!(
@@ -164,6 +165,23 @@ fn write_rows<K: Ord + Clone, V: Clone>(to: &mut Map<K, V>, rows: &Rows<K, V>) {
 // Keep extraction, tombstone handling and invalidation paired. In particular,
 // don't touch shared maps at all on an empty patch.
 macro_rules! tables {
+    (@write $world:ident, $rows:expr, ages.$field:ident) => {
+        for (tag, value) in $rows {
+            if value.is_some() || $world.ages.countries.contains_key(tag) {
+                let age = $world.ages.countries.entry(tag.clone()).or_default();
+                tables!(@age age, $field, value);
+            }
+        }
+    };
+    (@age $age:ident, abilities, $value:ident) => {
+        $age.abilities = $value.clone().unwrap_or_default();
+    };
+    (@age $age:ident, golden_age_until, $value:ident) => {
+        $age.golden_age_until = *$value;
+    };
+    (@write $world:ident, $rows:expr, $domain:ident.$field:ident) => {
+        write_rows(&mut $world.$domain.$field, $rows);
+    };
     ($($(#[$attr:meta])* $name:ident: $k:ty, $v:ty => $domain:ident.$field:ident, $bit:ident;)+) => {
         #[derive(Default)]
         struct Tables {
@@ -186,7 +204,7 @@ macro_rules! tables {
         impl TablePatch {
             fn write(&self, world: &mut World) {
                 $(if !self.$name.is_empty() {
-                    write_rows(&mut world.$domain.$field, &self.$name);
+                    tables!(@write world, &self.$name, $domain.$field);
                     world.change_log.domains.insert(D::$bit);
                 })+
             }
@@ -196,6 +214,12 @@ macro_rules! tables {
 
 type Pair = (String, String);
 tables! {
+    #[serde(default)]
+    age_abilities: String, Set<String> => ages.abilities, AGES;
+    #[serde(default)]
+    golden_age_until: String, GameDate => ages.golden_age_until, AGES;
+    #[serde(default)]
+    active_disasters: String, ActiveDisaster => disasters.active, DISASTERS;
     armies: u32, VisibleArmy => military.armies, MILITARY;
     generals: u32, Leader => military.generals, MILITARY;
     battles: u32, Battle => military.battles, MILITARY;
@@ -252,6 +276,13 @@ struct Lists {
     country_flags: Option<Set<String>>,
     country_variables: Option<Map<String, i64>>,
     enacted_decisions: Option<Set<String>>,
+    current_age: String,
+    age_transition_started_on: Option<GameDate>,
+    enabled_religions: Set<String>,
+    own_age_splendor: u32,
+    own_age_objectives: Set<String>,
+    own_had_golden_age: bool,
+    own_disaster_progress: Map<String, u32>,
 }
 
 fields!(
@@ -274,6 +305,13 @@ fields!(
     country_flags: Option<Set<String>>,
     country_variables: Option<Map<String, i64>>,
     enacted_decisions: Option<Set<String>>,
+    current_age: String,
+    age_transition_started_on: Option<GameDate>,
+    enabled_religions: Set<String>,
+    own_age_splendor: u32,
+    own_age_objectives: Set<String>,
+    own_had_golden_age: bool,
+    own_disaster_progress: Map<String, u32>,
 );
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -478,6 +516,17 @@ impl View<'_> {
         let mut t = Tables::default();
         self.forces(w, &mut t);
         self.diplomacy(w, &mut t);
+        for (tag, state) in &w.ages.countries {
+            if self.known(tag) {
+                if !state.abilities.is_empty() {
+                    t.age_abilities.insert(tag.clone(), state.abilities.clone());
+                }
+                if let Some(until) = state.golden_age_until {
+                    t.golden_age_until.insert(tag.clone(), until);
+                }
+            }
+        }
+        t.active_disasters = select(&w.disasters.active, |tag, _| self.known(tag));
         t.origins = w.institutions.origins.clone();
         t.country_embraced = select(&w.institutions.country_embraced, |tag, _| self.known(tag));
         t.active_colonies = select(&w.colonies.active_colonies, |id, _| self.explored(*id));
@@ -559,7 +608,17 @@ impl View<'_> {
                 }
             })
             .collect();
+        let age = self.own.and_then(|t| w.ages.countries.get(t));
         Lists {
+            current_age: w.ages.current_age.clone(),
+            age_transition_started_on: w.ages.transition_started_on,
+            enabled_religions: w.enabled_religions.clone(),
+            own_age_splendor: age.map_or(0, |a| a.splendor),
+            own_age_objectives: age
+                .map(|a| a.completed_objectives.clone())
+                .unwrap_or_default(),
+            own_had_golden_age: age.is_some_and(|a| a.has_had_golden_age),
+            own_disaster_progress: self.private(&w.disasters.progress).unwrap_or_default(),
             alliances: public(&d.alliances),
             military_access: public(&d.military_access),
             historical_friends: public(&d.historical_friends),
@@ -658,8 +717,8 @@ impl View<'_> {
             AgeAbilityUnlocked { country, .. }
             | GoldenAgeStarted { country, .. }
             | DisasterStarted { country, .. }
-            | DisasterEnded { country, .. }
-            | DecisionEnacted { country, .. }
+            | DisasterEnded { country, .. } => self.known(country),
+            DecisionEnacted { country, .. }
             | ScriptEventFired { country, .. }
             | EventOptionResolved { country, .. }
             | CustomGuiTriggered { country, .. }
@@ -767,6 +826,14 @@ impl World {
         let project = |id: u32| {
             let v = s.states.get(id as usize).copied().unwrap_or(0);
             if v == 0 {
+                if let Some(owner) = s.provinces.remove(&id).and_then(|p| p.owner)
+                    && let Some(count) = s.ownership.get_mut(&owner)
+                {
+                    *count -= 1;
+                    if *count == 0 {
+                        s.ownership.remove(&owner);
+                    }
+                }
                 return;
             }
             let Some(source) = self.provinces.get(&id) else {
@@ -861,6 +928,18 @@ impl World {
         let tables = view.tables(self);
         let lists = view.lists(self, frame.date, frame.humans);
         let budget = own.and_then(|tag| self.forecast_country_monthly_budget(tag, frame.date));
+        let mut list_patch = ListPatch::between(Some(&s.lists), &lists).unwrap_or_default();
+        if log.is_none() {
+            list_patch.current_age = Some(lists.current_age.clone());
+            list_patch.age_transition_started_on = Some(lists.age_transition_started_on);
+            list_patch.enabled_religions = Some(lists.enabled_religions.clone());
+            if own.is_some() {
+                list_patch.own_age_splendor = Some(lists.own_age_splendor);
+                list_patch.own_age_objectives = Some(lists.own_age_objectives.clone());
+                list_patch.own_had_golden_age = Some(lists.own_had_golden_age);
+                list_patch.own_disaster_progress = Some(lists.own_disaster_progress.clone());
+            }
+        }
         let patch = AuthoritativeDelta {
             target: target.clone(),
             date: frame.date,
@@ -878,7 +957,7 @@ impl World {
                 None
             },
             tables: tables.changes(&s.tables),
-            lists: ListPatch::between(Some(&s.lists), &lists).unwrap_or_default(),
+            lists: list_patch,
             events: frame
                 .events
                 .iter()
@@ -899,20 +978,27 @@ pub struct InvalidPatch;
 
 impl AuthoritativeDelta {
     fn validate(&self, w: &World, len: usize) -> Result<(), InvalidPatch> {
+        let registered =
+            |tag: &String| w.countries.contains_key(tag) || self.countries.contains_key(tag);
         if self
             .target
             .own()
-            .is_some_and(|tag| !w.countries.contains_key(tag))
+            .is_some_and(|tag| !w.countries.contains_key(tag) && !self.countries.contains_key(tag))
             || self
                 .visibility
                 .iter()
                 .any(|&(id, v)| id as usize >= len || v > 2 || !w.provinces.contains_key(&id))
+            || self.bankrupt_until.keys().any(|tag| !registered(tag))
             || self
-                .countries
-                .keys()
-                .chain(self.bankrupt_until.keys())
-                .chain(&self.forgotten)
+                .forgotten
+                .iter()
                 .any(|tag| !w.countries.contains_key(tag))
+            || self.countries.iter().any(|(tag, fields)| {
+                !w.countries.contains_key(tag)
+                    && (tag.is_empty()
+                        || fields.capital.is_none()
+                        || fields.absolutism_milli.is_none())
+            })
         {
             return Err(InvalidPatch);
         }
@@ -920,10 +1006,7 @@ impl AuthoritativeDelta {
             let old = w.provinces.get(id).ok_or(InvalidPatch)?;
             let owner = row.owner.as_ref().unwrap_or(&old.owner);
             let controller = row.controller.as_ref().unwrap_or(&old.controller);
-            if owner
-                .iter()
-                .chain(controller)
-                .any(|tag| !w.countries.contains_key(tag))
+            if owner.iter().chain(controller).any(|tag| !registered(tag))
                 || (owner.is_some()
                     && row
                         .development
@@ -992,13 +1075,15 @@ impl World {
         fresh.diplomacy = Default::default();
         fresh.rebels = Default::default();
         fresh.colonies = Default::default();
-        fresh.ages.countries.clear();
+        fresh.ages = Default::default();
+        fresh.enabled_religions.clear();
         fresh.disasters = Default::default();
         fresh.institutions = Default::default();
         fresh.missions = Default::default();
         fresh.script_state = Default::default();
         for c in fresh.countries.values_mut() {
             prune_country(c);
+            c.absolutism_milli = 0;
         }
         for p in fresh.provinces.values_mut() {
             prune_province(p, false);
@@ -1020,19 +1105,22 @@ impl World {
         patch: &AuthoritativeDelta,
     ) -> Result<(), InvalidPatch> {
         patch.validate(self, self.player_visibility().len())?;
-        if patch
-            .forgotten
-            .iter()
-            .any(|tag| !opening.countries.contains_key(tag))
-        {
-            return Err(InvalidPatch);
-        }
         self.commit_patch(opening, patch, false);
         Ok(())
     }
 
     fn commit_patch(&mut self, opening: &World, p: &AuthoritativeDelta, initial: bool) {
         let tag = p.target.own();
+        // A newly discovered country may have been founded after the bookmark.
+        if p.countries.keys().any(|t| !self.countries.contains_key(t)) {
+            let mut countries = self.countries.as_map().clone();
+            for name in p.countries.keys() {
+                countries
+                    .entry(name.clone())
+                    .or_insert_with(|| Country::new(name));
+            }
+            self.countries = countries.into();
+        }
         self.patch_shadow_sight(&p.visibility);
         let log = &mut self.change_log;
         log.mark(D::CLOCK);
@@ -1043,13 +1131,25 @@ impl World {
         }
         for name in &p.forgotten {
             let country = self.countries.get_mut(name).unwrap();
-            country.clone_from(&opening.countries[name]);
+            if let Some(original) = opening.countries.get(name) {
+                country.clone_from(original);
+            } else {
+                *country = Country::new(name);
+            }
+            country.absolutism_milli = 0;
+            self.ages.countries.remove(name);
+            self.disasters.active.remove(name);
+            self.disasters.progress.remove(name);
+            log.domains.insert(D::AGES | D::DISASTERS);
             prune_country(country);
             log.country(D::MODIFIERS | D::DIPLOMACY | D::TRADE | D::MILITARY, name);
         }
         for (name, fields) in &p.countries {
             fields.write(self.countries.get_mut(name).unwrap());
             log.country(D::MODIFIERS | D::DIPLOMACY, name);
+            if fields.absolutism_milli.is_some() {
+                log.domains.insert(D::AGES);
+            }
             if fields.merchants.is_some() {
                 log.domains.insert(D::TRADE);
             }
@@ -1198,12 +1298,21 @@ impl World {
             t.country_embraced
                 .keys()
                 .chain(t.country_modifiers.keys())
+                .chain(t.age_abilities.keys())
+                .chain(t.golden_age_until.keys())
+                .chain(t.active_disasters.keys())
                 .chain(t.completed.keys())
                 .chain(t.coalitions.keys())
                 .chain(t.claims.keys())
                 .chain(t.permanent_claims.keys())
                 .cloned(),
         );
+        if !t.age_abilities.is_empty()
+            || !t.golden_age_until.is_empty()
+            || !t.active_disasters.is_empty()
+        {
+            log.domains.insert(D::MODIFIERS);
+        }
         t.write(self);
         if !t.wars.is_empty() {
             self.war_state.reindex();
@@ -1239,7 +1348,37 @@ impl World {
         replace!(naval_battles, self.naval.battles, MILITARY);
         replace!(naval_reports, self.naval.battle_reports, MILITARY);
         replace!(global_flags, self.script_state.global_flags, SCRIPT);
+        replace!(current_age, self.ages.current_age, AGES);
+        replace!(
+            age_transition_started_on,
+            self.ages.transition_started_on,
+            AGES
+        );
+        replace!(enabled_religions, self.enabled_religions, SCRIPT);
+        if lists.enabled_religions.is_some() {
+            self.change_log.domains.insert(D::AGES);
+        }
         let Some(tag) = tag else { return };
+        if lists.own_age_splendor.is_some()
+            || lists.own_age_objectives.is_some()
+            || lists.own_had_golden_age.is_some()
+        {
+            let age = self.ages.countries.entry(tag.to_owned()).or_default();
+            replace!(own_age_splendor, age.splendor, AGES);
+            replace!(own_age_objectives, age.completed_objectives, AGES);
+            replace!(own_had_golden_age, age.has_had_golden_age, AGES);
+            self.change_log.country(D::AGES, tag);
+        }
+        if let Some(progress) = &lists.own_disaster_progress {
+            if progress.is_empty() {
+                self.disasters.progress.remove(tag);
+            } else {
+                self.disasters
+                    .progress
+                    .insert(tag.to_owned(), progress.clone());
+            }
+            self.change_log.country(D::DISASTERS, tag);
+        }
         if let Some(pending) = &lists.pending_events {
             self.script_state.pending_events = pending.iter().map(|p| p.event.clone()).collect();
             self.change_log.country(D::SCRIPT, tag);

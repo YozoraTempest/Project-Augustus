@@ -3,6 +3,10 @@
 //! Seat-scoped reads from the authority. The caller supplies the seat, fog and
 //! date from the same revision. None of these is chosen by the requesting peer.
 
+mod ages;
+mod disasters;
+pub use ages::*;
+pub use disasters::*;
 mod ledger;
 mod trade;
 pub use ledger::*;
@@ -44,6 +48,8 @@ pub enum QueryRequest {
         terms: OwnedPeaceTerms,
     },
     TradeOverview,
+    AgesOverview,
+    DisastersOverview,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +81,8 @@ pub enum QueryResponse {
     PeaceSheet(Box<Negotiation>),
     PeaceQuote(Box<TreatyQuote>),
     TradeOverview(Vec<TradeOverviewNode>),
+    AgesOverview(AgesOverview),
+    DisastersOverview(DisastersOverview),
     Error(QueryError),
 }
 
@@ -200,6 +208,12 @@ impl View<'_> {
         Ok(match request {
             QueryRequest::LedgerPage { page } => {
                 QueryResponse::LedgerPage(self.ledger(*page, policy))
+            }
+            QueryRequest::AgesOverview => {
+                QueryResponse::AgesOverview(self.ages_overview(self.actor()?))
+            }
+            QueryRequest::DisastersOverview => {
+                QueryResponse::DisastersOverview(self.disasters_overview(self.actor()?))
             }
             QueryRequest::TradeOverview => QueryResponse::TradeOverview(self.trade_overview()),
             QueryRequest::DiplomacyTarget { target } => {
