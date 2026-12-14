@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "zh-CN"
+reviews:
+  profile: "chill"
+  high_level_summary: true
+  collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!docs/**"
+    - "!*.md"
+    - "!tests/fixtures/**"
+  path_instructions:
+    - path: "godot/scenes/**/*.gd"
+      instructions: |
+        核对生效的 .gui 父子关系与显示条件，指出搬移静态控件、隐藏按钮借位或未登记的 reparent/remove_child。
+        刷新应走 UiRefreshController 和 AugustusSession.DIRTY_*，避免裸连 world_committed 或直读 EU4 资产。
+    - path: "godot/ui/runtime/**/*.gd"
+      instructions: |
+        检查 move_template 是否仅移动已挂载模板，place_template 是否只放行动态实例和根窗口就地停靠。
+        留意列表复用丢失克隆标记、绕开声明布局、引入第二条刷新路径或测试专用跳过分支。
+    - path: "crates/**/*.rs"
+      instructions: |
+        检查 engine/core 是否混入 EU4、Godot 或表现层依赖。关注无序遍历、浮点运算和随机流变化对模拟确定性的影响。
+        核对联机查询的席位视野与隐私，指出未经逐条批准的测试改动或生产代码中的测试跳过分支。
+    - path: "apps/**/*.rs"
+      instructions: |
+        检查服务端按席位过滤视野与私有数据，指出阻塞读写缺少超时或退出路径、应用层复制模拟规则的问题。
+        按 PR 说明核对每项测试改动的用途、审批与故障注入结果，禁止生产代码为测试绕过正常流程。
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "AGENTS.md"
+      - "docs/测试规范.md"
+      - "docs/UI及其他渲染效果接入规范.md"
+      - "docs/ARCHITECTURE.md"
+chat:
+  auto_reply: true

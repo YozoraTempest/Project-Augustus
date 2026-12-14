@@ -21,7 +21,7 @@
 
 - [AI 协作与开发最高准则（AGENTS.md）](AGENTS.md)：协作与开发底线、测试硬约束与按任务文档路由。
 - [测试规范（docs/测试规范.md）](docs/测试规范.md)：五层测试体系、准入矩阵、命名规范与防无效测试反模式。
-- [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)：分层边界、单轨 UI/FX/本地化架构、10 条核心铁律与 12 类自动门禁索引。
+- [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)：分层边界、单轨 UI/FX/本地化架构、10 条核心铁律与 13 类自动门禁索引。
 - [分阶段路线图（docs/ROADMAP.md）](docs/ROADMAP.md)：各阶段演进与当前已合入能力总览。
 - [核心玩法与数值规则口径（docs/GAMEPLAY_RULES.md）](docs/GAMEPLAY_RULES.md)：已合入玩法的数值公式与简化边界。
 
@@ -111,13 +111,14 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 
 ## 5. 架构红线（CI 自动拦截与评审硬约束）
 
-完整 10 条架构铁律与 12 类自动化门禁见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#4-不可突破的架构铁律与自动化门禁索引)。其中以下红线由 [`scripts/check_architecture.py`](scripts/check_architecture.py) 在 CI 中自动拦截：
+完整 10 条架构铁律与 13 类自动化门禁见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#4-不可突破的架构铁律与自动化门禁索引)。其中以下红线由 [`scripts/check_architecture.py`](scripts/check_architecture.py) 在 CI 中自动拦截：
 
 - **`augustus-engine` 与 `sample-module` 纯净性**：严禁依赖 `augustus-core` / `augustus-eu4` / `augustus-godot` / `godot` / `jomini`，严禁出现 EU4 资源路径、`.gui`/`.gfx`/`.dds`/`.tga`/`.fnt` 扩展名、`GuiDocument`/`EU4_*`、`§` 色码，以及非 `src/ui` 路径的 UI 成员名或非注释 CJK。
 - **`augustus-core` 零 UI / EU4 / Godot 污染**：禁止引入面向玩家的中文文案、UI 成员（`tooltip`/`bbcode`/`sprite`/`texture_path`）、EU4 图标/结构字段（`country.rs` 中的 `DiplomaticTie`、`government_reforms`、`icon: String`）或历史兼容位（`save.rs` 中的 `uses_unified_military`）；错误统一使用结构化 `CommandError`。
 - **禁止 GDScript 直读 EU4 资产**。仅 `LOCAL_FILE_ACCESS` 登记的 6 个作用域可使用 `FileAccess`。`godot/` 禁用 `ZIPReader`，`augustus-godot` 禁用 `ZipReader`，归档读取统一交给 `augustus-engine::vfs`。
 - **`augustus-eu4` 着色器纯净性**：`crates/augustus-eu4/src/` 严禁出现 `.gdshader`/`.gdshaderinc` 或 Godot 着色器语法（`shader_type`、`render_mode`、`uniform sampler2D` 等）；动态 `.gdshader` 发射集中于 `crates/augustus-godot/src/fx/`。
 - **禁止恢复退役文件、符号或孤儿脚本**：严禁恢复 [`scripts/check_architecture.py`](scripts/check_architecture.py) `FORBIDDEN_PATHS`（21 条已退役路径）或 `RETIRED_SYMBOLS`（23 个符号与 4 个退役 UID，扫描范围含 `examples/`）；严禁在 `godot/scenes/` 新增未被场景/脚本引用的孤儿玩法脚本。
+- **场景节点树**：`godot/scenes/` 中的 `reparent()` 与 `remove_child()`（含隐式 `self` 调用）按文件、函数和方法冻结现有 9 个文件的 11 处调用，未登记或超出次数即拦截。动态内容使用 `mount_template` 或 `UiListController`。
 - **`country_select.gd` 行数红线**：`godot/scenes/country_select/country_select.gd` 不得超过 **450 行**（当前 417 行）。
 
 ## 6. UI / Binder 单轨编写铁律
@@ -129,9 +130,10 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 3. **带稳定 `key` 的增量列表**：动态列表必须使用 `UiView.bind_keyed_list` / `UiListController` 复用控件池，严禁在 `for` 循环体内调用 `.queue_free()` 全量重建。
 4. **按逻辑 `name` 容错访问 + 统一 Tooltip**：仅经 `UiView` 按逻辑 `name`（含别名数组）操作控件并静默容忍缺失，严禁写含 `/` 的 `get_node` / `$` 深路径；Tooltip 统一接入 `UiTooltipManager`（`get_tooltip`），复杂文案独立纯函数化。
 5. **顶部集中槽位映射 + 唯一本地化与色码链路**：在 Binder 顶部集中声明槽位映射与未实现占位（禁止喂假 `"0"`）；玩家文案一律走 EU4 原版英文词条或项目英文 `.po`/`.yml` 回退，富文本统一由 Rust `compile_rich_text` / `localise_rich_text` + `UiRichText` 解析一次（严禁 GDScript 手工解析 `§` 色码）。
+6. **原版布局与运行时限制**：`move_template` 仅允许移动已挂载的动态模板实例，`place_template` 仅允许动态模板实例或顶层根窗口在自身运行时内就地停靠。两者均拒绝搬移原版 `.gui` 静态子控件。需求与生效的原版 `.gui` 父子层级、显示条件或槽位归属冲突时，必须立即停工上报维护者确认，禁止私改父节点、隐藏无关控件借位或用外置补丁强加入口。
 
 ## 7. PR 规范与许可
 
 - **原子化 PR**：一个 PR 只做边界清晰的一件事，不混入无关重构。
-- **清晰的 PR 说明**：说明变更背景、改动范围、边界影响与本地验证命令及结果。
+- **清晰的 PR 说明**：必须严格按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 填写范围与本地验证结果。新增、恢复或实质改写自动化测试时，逐条在表中说明用途、审批依据与故障注入红灯结果。可见 UI 改动须核对生效的原版 `.gui` / `.gfx` 层级、槽位与显示条件，并附改动前后的实机截图。
 - **开源许可**：采用 `GPL-3.0-only`（见 [`LICENSE`](LICENSE)），提交 PR 即确认不包含任何受版权保护的第三方游戏资产。

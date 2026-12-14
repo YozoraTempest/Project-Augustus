@@ -77,7 +77,7 @@ python scripts/verify_real_eu4.py --mode quick --game-dir "<EU4_DIR>" --godot "<
 | `godot/` | Godot 4.7.2 前端项目：包含单轨声明式 UI 运行时、按逻辑名绑定的业务页面、2D/3D 地图视图与局内调试壳。 |
 | `examples/` | 非 EU4 独立示例模块 `sample-module`，用于验证通用引擎的独立性与存档往返。 |
 | `tests/fixtures/` | 100% 原创共享测试夹具（位于 `godot/` 导入树之外）：纯模拟微世界 `mini_eu4` 与离线原创正弦音频 `audio`。 |
-| `scripts/` | 工程自动化脚本：12 类架构守卫 `check_architecture.py`、CI 无头 Godot 校验 `godot_ci_check.py` 与本机实资产护栏 `verify_real_eu4.py`。 |
+| `scripts/` | 工程自动化脚本：13 类架构守卫 `check_architecture.py`、CI 无头 Godot 校验 `godot_ci_check.py` 与本机实资产护栏 `verify_real_eu4.py`。 |
 | `docs/` | 架构规范、分阶段路线图、玩法数值口径、模拟与联机框架及 UI/渲染接入规范。 |
 
 ## 文档导航

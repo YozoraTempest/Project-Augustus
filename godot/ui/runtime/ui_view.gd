@@ -590,6 +590,11 @@ func mount_overlapping_templates(template_name: String, slot_name: String, count
 ## 现有实例沿用原先负责布局的运行时；传入 source 时由它接管。
 func move_template(instance: Control, slot_name: String, within: Control = null,
 		physical_host: Control = null, source: UiRuntime = null) -> bool:
+	if not is_instance_valid(instance) or not instance.has_meta("ui_template_instance"):
+		var reason := "static_move:%s" % str(instance.get_meta("eu4_name", "")) if is_instance_valid(instance) else "invalid"
+		push_error("move_template 仅允许移动已挂载的动态模板，禁止搬移静态 .gui 控件：%s" % reason)
+		diagnostics.skipped_binding(reason)
+		return false
 	var logical := _unique_slot(slot_name, within)
 	var owner := source if source != null else UiRuntime.placement_owner(instance)
 	if owner == null:
