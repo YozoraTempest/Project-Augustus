@@ -19,7 +19,8 @@
 
 核心规范文档：
 
-- [GUI 布局最高准则（AGENTS.md）](AGENTS.md)：原版 `.gui`/`.gfx` 布局读取、备用界面与控件跟随验证硬约束。
+- [AI 协作与开发最高准则（AGENTS.md）](AGENTS.md)：协作与开发底线、测试硬约束与按任务文档路由。
+- [测试规范（docs/测试规范.md）](docs/测试规范.md)：五层测试体系、准入矩阵、命名规范与防无效测试反模式。
 - [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)：分层边界、单轨 UI/FX/本地化架构、10 条核心铁律与 12 类自动门禁索引。
 - [分阶段路线图（docs/ROADMAP.md）](docs/ROADMAP.md)：各阶段演进与当前已合入能力总览。
 - [核心玩法与数值规则口径（docs/GAMEPLAY_RULES.md）](docs/GAMEPLAY_RULES.md)：已合入玩法的数值公式与简化边界。
