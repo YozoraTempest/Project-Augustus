@@ -666,11 +666,6 @@ impl View<'_> {
             | LoanRepaid { country, .. }
             | BankruptcyDeclared { country, .. }
             | StabilityChanged { country, .. } => self.own(country),
-            AgeTransitionStarted | AgeChanged { .. } => true,
-            AgeAbilityUnlocked { country, .. }
-            | GoldenAgeStarted { country, .. }
-            | DisasterStarted { country, .. }
-            | DisasterEnded { country, .. } => self.own(country),
         }
     }
 }

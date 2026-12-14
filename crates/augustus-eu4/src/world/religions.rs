@@ -176,12 +176,6 @@ fn insert(
         group: group.to_owned(),
         ..Default::default()
     };
-    if let Some((_, _, value)) = object.fields().find(|(key, _, _)| key.read_str() == "date")
-        && let Ok(scalar) = value.read_scalar()
-        && let Some(date) = enable_date(&scalar.to_string())
-    {
-        faith.enable_date = Some(date);
-    }
     if let Some((_, operator, value)) = object
         .fields()
         .find(|(key, _, _)| key.read_str() == "country")
@@ -245,21 +239,4 @@ fn insert(
     }
     religions.rules.faiths.insert(name.to_owned(), faith);
     Ok(())
-}
-
-/// Parses a `YYYY.M.D` historical unlock date into a game date.
-fn enable_date(text: &str) -> Option<augustus_core::GameDate> {
-    let mut parts = text.trim().split('.');
-    let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
-        return None;
-    };
-    if parts.next().is_some() {
-        return None;
-    }
-    let (y, m, d) = (
-        y.parse::<i16>().ok()?,
-        m.parse::<u8>().ok()?,
-        d.parse::<u8>().ok()?,
-    );
-    augustus_core::GameDate::new(y, m, d)
 }

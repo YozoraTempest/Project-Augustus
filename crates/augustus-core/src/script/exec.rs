@@ -428,13 +428,6 @@ impl Runner<'_> {
                     let pos = s.scheduled_events.partition_point(|e| e.fire_on <= fire_on);
                     s.scheduled_events.insert(pos, event);
                 }
-                AddAbsolutism(_)
-                | AddSplendor(_)
-                | AddDisasterProgress { .. }
-                | EndDisaster(_)
-                | EnableReligion(_) => {
-                    self.world.script_age_effect(c, stmt, self.date);
-                }
                 _ => {
                     self.world.script_change(c, stmt, self.date)?;
                     // The next branch can observe this effect's changes.

@@ -2,7 +2,6 @@
 
 //! 将 EU4 的国家定义、地理分类和省份历史组合为固定日期的开局。
 
-mod ages;
 mod buildings;
 mod colonial_goods;
 mod combat;
@@ -623,7 +622,6 @@ impl OpeningWorld {
             }
         }
         let advisors = advisors?;
-        let enabled_religions = ages::enabled_faiths(&religions.rules.faiths, opening_date);
         let technology_military = assign_opening_military(
             &opening_military,
             &tech_tables,
@@ -717,12 +715,6 @@ impl OpeningWorld {
         let (mut macros, definitions) =
             crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
         macros.geography = state.script_region_names();
-        // Ages and disasters compile with the full macro and geography tables
-        // so scripted triggers inside them resolve instead of degrading.
-        let age_rules =
-            crate::script::ages::load(stack, defines, &macros, &mut script_diagnostics)?;
-        let disaster_rules =
-            crate::script::disasters::load(stack, &macros, &mut script_diagnostics)?;
         let (missions, mission_diagnostics) = if scripts {
             crate::script::missions::compile(stack, &macros, &mut script_diagnostics)
         } else {
@@ -751,14 +743,6 @@ impl OpeningWorld {
             .with_script_catalog(catalog)
             .with_initial_country_flags(country_history.flags)
             .with_institution_rules(institutions, opening_date);
-        state = state
-            .with_age_rules(age_rules.clone())
-            .with_disaster_rules(disaster_rules)
-            .with_ages(augustus_core::AgeState {
-                current_age: ages::initial_age(&age_rules.definitions, opening_date),
-                ..Default::default()
-            })
-            .with_enabled_religions(enabled_religions);
         let mut opening = Self {
             mission_diagnostics,
             script_diagnostics,

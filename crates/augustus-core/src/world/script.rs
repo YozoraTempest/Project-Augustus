@@ -564,68 +564,6 @@ fn remove_modifier<K: Ord>(
     removed
 }
 
-/// Minimal effect wiring for the age and disaster commands. Full execution
-/// rules belong to later work packages; unknown targets stay inert.
-impl World {
-    /// Applies one age or disaster effect statement. Called from the script runner.
-    pub(crate) fn script_age_effect(&mut self, c: &ScopeContext, e: &EffectStmt, date: GameDate) {
-        match e {
-            EffectStmt::AddAbsolutism(value) => {
-                if let Some(tag) = c.current.country().map(str::to_owned)
-                    && let Some(country) = self.country_mut(&tag)
-                {
-                    // Content states whole absolutism points; the field is milli.
-                    let milli = i64::from(*value).saturating_mul(1000);
-                    country.absolutism_milli = u32::try_from(
-                        i64::from(country.absolutism_milli)
-                            .saturating_add(milli)
-                            .clamp(0, 100_000),
-                    )
-                    .unwrap_or(0);
-                    self.change_log.country(D::AGES | D::MODIFIERS, &tag);
-                }
-            }
-            EffectStmt::AddSplendor(value) => {
-                if let Some(tag) = c.current.country().map(str::to_owned) {
-                    let state = self.ages.countries.entry(tag.clone()).or_default();
-                    let next = i64::from(state.splendor) + i64::from(*value);
-                    state.splendor =
-                        u32::try_from(next.clamp(0, i64::from(u32::MAX))).unwrap_or(u32::MAX);
-                    self.change_log.country(D::AGES, &tag);
-                }
-            }
-            EffectStmt::AddDisasterProgress { id, value_milli } => {
-                if let Some(tag) = c.current.country().map(str::to_owned) {
-                    let progress = self.disasters.progress.entry(tag.clone()).or_default();
-                    let entry = progress.entry(id.clone()).or_insert(0);
-                    let next = i64::from(*entry) + i64::from(*value_milli);
-                    if next <= 0 {
-                        progress.remove(id);
-                    } else {
-                        *entry = u32::try_from(next.min(100_000)).unwrap_or(100_000);
-                    }
-                    self.change_log.country(D::DISASTERS, &tag);
-                }
-            }
-            EffectStmt::EndDisaster(id) => {
-                if let Some(tag) = c.current.country().map(str::to_owned)
-                    && self.disasters.active.get(&tag).is_some_and(|a| a.id == *id)
-                {
-                    self.disasters.active.remove(&tag);
-                    self.change_log.country(D::DISASTERS | D::MODIFIERS, &tag);
-                }
-            }
-            EffectStmt::EnableReligion(id) => {
-                // The faith table is shared static content and never mutated.
-                self.enabled_religions.insert(id.clone());
-                self.change_log.mark(D::AGES);
-                let _ = date;
-            }
-            _ => {}
-        }
-    }
-}
-
 fn scoped_flag<K: Ord>(flags: &mut BTreeMap<K, BTreeSet<String>>, key: K, id: &str, value: bool) {
     if value {
         flags.entry(key).or_default().insert(id.into());
