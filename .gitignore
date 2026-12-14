@@ -3,6 +3,7 @@
 /local-cache/
 /target/
 /godot/.godot/
+/scripts/__pycache__/
 
 # Previous implementation, maintained as a separate local checkout.
 /demo/

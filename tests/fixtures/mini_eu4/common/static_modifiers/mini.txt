@@ -1,0 +1,3 @@
+base_values = { global_manpower = 12 }
+all_nations = { land_forcelimit = 6 }
+development = { land_forcelimit = 0.1 }

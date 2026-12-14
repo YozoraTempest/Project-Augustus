@@ -1,0 +1,11 @@
+country_decisions = {
+    ratify_charter = {
+        potential = { tag = FRA NOT = { has_country_flag = charter_signed } }
+        allow = { always = yes }
+        effect = {
+            set_country_flag = charter_signed
+            add_treasury = 25
+            add_mil_power = 100
+        }
+    }
+}
