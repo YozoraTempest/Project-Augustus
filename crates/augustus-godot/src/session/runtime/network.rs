@@ -473,6 +473,18 @@ impl Worker<'_> {
         super::super::network::prepare(&mut config, &mut world)?;
         let driver = if config.host {
             let save = if config.save.is_empty() {
+                let catalog = world.bookmark_catalog();
+                let selected = if config.manual {
+                    None
+                } else if config.bookmark.is_empty() {
+                    catalog.default_bookmark()
+                } else {
+                    catalog.resolve_date(&config.bookmark)
+                };
+                config.bookmark = selected
+                    .filter(|b| b.date == world.start_date().to_string())
+                    .map(|b| b.name.clone())
+                    .unwrap_or_default();
                 None
             } else {
                 Some(super::super::network::restore(&mut config, &mut world).map_err(|_| "save")?)

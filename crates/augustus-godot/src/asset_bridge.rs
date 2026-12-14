@@ -1053,23 +1053,24 @@ impl AugustusAssetBridge {
             return Array::new();
         };
         let mut result = Array::new();
-        for bookmark in catalog.bookmarks {
+        let default = catalog.default_bookmark();
+        for bookmark in &catalog.bookmarks {
             let mut item = VarDictionary::new();
             item.set("id", bookmark.id.as_str());
             item.set("name", bookmark.name.as_str());
             item.set("desc", bookmark.desc.as_str());
             item.set("date", bookmark.date.as_str());
-            item.set("default", bookmark.default);
+            item.set("default", Some(bookmark) == default);
             if let Some(center) = bookmark.center {
                 item.set("center", i64::from(center));
             }
             let mut countries = Array::<GString>::new();
-            for country in bookmark.countries {
+            for country in &bookmark.countries {
                 countries.push(country.as_str());
             }
             item.set("countries", &countries);
             let mut easy_countries = Array::<GString>::new();
-            for country in bookmark.easy_countries {
+            for country in &bookmark.easy_countries {
                 easy_countries.push(country.as_str());
             }
             item.set("easy_countries", &easy_countries);

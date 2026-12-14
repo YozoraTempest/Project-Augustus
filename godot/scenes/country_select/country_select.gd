@@ -154,14 +154,15 @@ func _period_for(value: String) -> int:
 
 func _set_initial_period() -> void:
 	var query := GameSession.startup_bookmark
+	var use_default := query.is_empty() and GameSession.startup_date.is_empty()
+	var by_name := _bookmarks.any(func(item: Dictionary) -> bool: return item.name == query)
 	GameSession.custom_date = true
 	GameSession.bookmark_index = -1 if _bookmarks.is_empty() else _period_for(_date)
 	for index in _bookmarks.size():
 		var item: Dictionary = _bookmarks[index]
 		if GameSession.date_stamp(item.date) != GameSession.date_stamp(_date):
 			continue
-		var use_default := query.is_empty() and GameSession.startup_date.is_empty()
-		if (use_default and item.get("default", false)) or query in [item.id, item.name]:
+		if (use_default and item.get("default", false)) or query == (item.name if by_name else item.id):
 			GameSession.bookmark_index = index
 			GameSession.custom_date = false
 			break

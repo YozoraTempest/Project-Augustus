@@ -108,9 +108,7 @@ impl DateBounds {
             other => other?,
         };
         let default = catalog
-            .bookmarks
-            .iter()
-            .find(|b| b.default)
+            .default_bookmark()
             .map(|b| parse(&b.date, Path::new("common/bookmarks")))
             .transpose()?
             .unwrap_or(start)
@@ -161,6 +159,7 @@ pub struct CountryPresentation {
 #[derive(Debug)]
 pub struct ScenarioGeography {
     date_bounds: DateBounds,
+    bookmarks: crate::assets::BookmarkCatalog,
     defines: std::sync::Arc<crate::Defines>,
     province_view: province_view::Catalog,
     colonial_goods: colonial_goods::Catalog,
@@ -337,6 +336,10 @@ impl OpeningWorld {
         self.geography.date_bounds
     }
 
+    pub fn bookmark_catalog(&self) -> &crate::assets::BookmarkCatalog {
+        &self.geography.bookmarks
+    }
+
     pub fn load_requested(
         stack: &ContentStack,
         date: Option<&str>,
@@ -365,16 +368,15 @@ impl OpeningWorld {
                     "start_date and bookmark are mutually exclusive",
                 ));
             }
-            (Some(date), None) => date,
-            (None, Some(query)) => {
-                &catalog
-                    .resolve_date(query)
-                    .ok_or_else(|| {
-                        Error::invalid("common/bookmarks", format!("unknown bookmark: {query}"))
-                    })?
-                    .date
-            }
-            (None, None) => &default,
+            (Some(date), None) => date.to_owned(),
+            (None, Some(query)) => catalog
+                .resolve_date(query)
+                .ok_or_else(|| {
+                    Error::invalid("common/bookmarks", format!("unknown bookmark: {query}"))
+                })?
+                .date
+                .clone(),
+            (None, None) => default,
         };
         let mut map = ProvinceMap::load_cached(stack, cache_dir)?;
         let mut provinces = map
@@ -437,6 +439,7 @@ impl OpeningWorld {
             std::sync::Arc::new(ScenarioGeography {
                 defines,
                 date_bounds,
+                bookmarks: catalog,
                 province_view: province_view::Catalog::load(&content, stack, attributes)?,
                 colonial_goods: colonial_goods::Catalog::load(&content, &map)?,
                 river_edges: std::mem::take(&mut layers.river_edges),
@@ -450,7 +453,7 @@ impl OpeningWorld {
                 land_to_wastelands,
                 country_defs,
             }),
-            date,
+            &date,
             Some(&parsed),
             Some(units),
             scripts,

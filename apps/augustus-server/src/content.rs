@@ -44,8 +44,8 @@ pub struct Content {
     #[arg(long)]
     no_scripts: bool,
     /// 开局日期或书签名
-    #[arg(long, default_value = "1444.11.11", conflicts_with = "save")]
-    bookmark: String,
+    #[arg(long, conflicts_with = "save")]
+    bookmark: Option<String>,
     /// 仅接受干净的 EU4 v7 JSON 存档
     #[arg(long)]
     save: Option<PathBuf>,
@@ -122,7 +122,15 @@ impl Content {
 
 impl Assets {
     pub fn initial(&self, ai: bool) -> Result<Opening> {
-        self.load(self.args.save.is_some(), &self.args.bookmark, ai)
+        if let Some(selection) = &self.args.bookmark {
+            return self.load(false, selection, ai);
+        }
+        if self.args.save.is_some() {
+            return self.load(true, "", ai);
+        }
+        let catalog = augustus_eu4::assets::load_bookmarks(&self.stack)?;
+        let selection = catalog.default_bookmark().map_or("1444.11.11", |b| &b.name);
+        self.load(false, selection, ai)
     }
     pub fn load(&self, from_save: bool, selection: &str, ai: bool) -> Result<Opening> {
         // Never take a filesystem path or a list of playable countries from a peer.
@@ -168,7 +176,9 @@ impl Assets {
                 Source::History
             },
             date: opening.start_date(),
-            bookmark: bookmark.map(str::to_owned),
+            bookmark: bookmark
+                .and_then(|query| opening.bookmark_catalog().resolve_date(query))
+                .map(|b| b.name.clone()),
             ai,
             content_hint: format!(
                 "scripts={} mods={}",

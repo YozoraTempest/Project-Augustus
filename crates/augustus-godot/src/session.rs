@@ -6459,20 +6459,19 @@ impl PreparedOpening {
                 let owners = label_owners(&world, &country_render_ids, &[]);
                 let opening = geo.label_layout(Some(&owners), &current_capitals(&world, &owners));
                 let mut by_date = BTreeMap::new();
-                if let Ok(book) = augustus_eu4::assets::load_bookmarks(content) {
-                    for date in book
-                        .bookmarks
-                        .into_iter()
-                        .map(|b| b.date)
-                        .collect::<BTreeSet<_>>()
-                    {
-                        let Ok((owners, _)) = world.political_preview(&date) else {
-                            continue;
-                        };
-                        let owners = label_owners(&world, &country_render_ids, &owners);
-                        let caps = world.label_capitals(&date, &owners);
-                        by_date.insert(date, geo.label_layout(Some(&owners), &caps));
-                    }
+                for date in world
+                    .bookmark_catalog()
+                    .bookmarks
+                    .iter()
+                    .map(|b| &b.date)
+                    .collect::<BTreeSet<_>>()
+                {
+                    let Ok((owners, _)) = world.political_preview(date) else {
+                        continue;
+                    };
+                    let owners = label_owners(&world, &country_render_ids, &owners);
+                    let caps = world.label_capitals(date, &owners);
+                    by_date.insert(date.clone(), geo.label_layout(Some(&owners), &caps));
                 }
                 (opening, by_date)
             });
