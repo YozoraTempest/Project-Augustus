@@ -6,11 +6,6 @@ use crate::{
 };
 
 impl super::World {
-    /// Faith definitions and religion constants loaded from content.
-    pub fn religion_rules(&self) -> &crate::ReligionRules {
-        &self.religion_rules
-    }
-
     pub fn with_religion_rules(mut self, rules: ReligionRules) -> Self {
         self.religion_rules = rules.into();
         self

@@ -78,12 +78,6 @@ pub enum ModifierKey {
     ToleranceOwn,
     ToleranceHeretic,
     ToleranceHeathen,
-    AdministrativeEfficiency,
-    AllPowerCost,
-    MaxAbsolutism,
-    YearlyAbsolutism,
-    MonthlySplendor,
-    ReducedLibertyDesire,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {
@@ -121,7 +115,6 @@ impl ModifierKey {
                 | WarExhaustion
                 | PrestigeDecay
                 | AeImpact
-                | AllPowerCost
         )
     }
 }
@@ -167,10 +160,6 @@ pub enum ModifierSource {
     Monument { province: u32 },
     PeaceStatus,
     WarStatus,
-    AgeAbility { id: String },
-    GoldenEra,
-    Absolutism { permille: u32 },
-    Disaster { id: String },
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;

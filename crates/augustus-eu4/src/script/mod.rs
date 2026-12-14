@@ -2,11 +2,9 @@
 
 //! 复用 jomini 的脚本读取器，只解释当前功能需要的字段。
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
-pub(crate) mod ages;
 mod compiler;
 mod custom_gui;
 mod decisions;
-pub(crate) mod disasters;
 mod effects;
 mod event_modifiers;
 mod events;

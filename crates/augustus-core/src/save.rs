@@ -60,15 +60,6 @@ pub struct SavedGame {
     diplomacy: DiplomacyState,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     exploration: BTreeMap<String, BTreeSet<u32>>,
-    /// Age progress. Older saves simply do not carry it.
-    #[serde(default, skip_serializing_if = "crate::AgeState::is_empty")]
-    ages: crate::AgeState,
-    /// Disaster progress and active disasters. Older saves simply do not carry it.
-    #[serde(default, skip_serializing_if = "crate::DisasterState::is_empty")]
-    disasters: crate::DisasterState,
-    /// Religions unlocked at the save date. Missing means the content default.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    enabled_religions: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,9 +131,6 @@ impl SavedGame {
             wars: world.clone_wars(),
             diplomacy: world.diplomacy().clone(),
             exploration: world.exploration_memory().clone(),
-            ages: world.ages.clone(),
-            disasters: world.disasters.clone(),
-            enabled_religions: world.enabled_religions.clone(),
         }
     }
 
@@ -190,9 +178,6 @@ impl SavedGame {
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_diplomacy(self.diplomacy, self.clock.date)?;
         world.restore_navy(self.naval, self.clock.date)?;
-        world.restore_ages(self.ages);
-        world.restore_disasters(self.disasters);
-        world.restore_enabled_religions(self.enabled_religions, content);
         let mut military = self.military;
         if self.legacy_morale {
             for army in military.armies.values_mut() {

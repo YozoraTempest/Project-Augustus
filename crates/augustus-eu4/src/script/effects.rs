@@ -41,11 +41,7 @@ impl Compiler<'_> {
                         .unwrap_or_else(|| vec![E::Unsupported]);
                 }
                 match x.key.as_str() {
-                    // Age abilities wrap their body in on_age_ability_taken;
-                    // the marker carries no executable content.
-                    "hidden_effect" | "custom_tooltip" | "effect" | "on_age_ability_taken" => {
-                        c.effects(x, &["tooltip"])
-                    }
+                    "hidden_effect" | "custom_tooltip" | "effect" => c.effects(x, &["tooltip"]),
                     _ => vec![c.effect(x).unwrap_or_else(|| {
                         c.invalid(x);
                         E::Unsupported
@@ -113,14 +109,6 @@ impl Compiler<'_> {
             "add_stability_or_adm_power" => {
                 E::AddStabilityOrAdmPower(if v == Some("yes") { 1 } else { f.number(1)? })
             }
-            "add_absolutism" => E::AddAbsolutism(f.number(1)?),
-            "add_splendor" => E::AddSplendor(f.number(1)?),
-            "add_disaster_progress" => E::AddDisasterProgress {
-                id: f.text("which")?.into(),
-                value_milli: f.get("value").map_or(Some(0), |x| x.number::<i32>(1000))?,
-            },
-            "end_disaster" => E::EndDisaster(f.text("type").or(v)?.into()),
-            "enable_religion" => E::EnableReligion(v?.into()),
             "every_owned_province" => E::EveryOwnedProvince {
                 limit: self.condition(f, "limit"),
                 body: self.effects(f, &["limit"]),

@@ -20,9 +20,6 @@ pub struct Args {
     top: usize,
     #[arg(long)]
     json: bool,
-    /// Opening date override, for example 1550.1.1. Defaults to the bookmark.
-    #[arg(long, value_name = "DATE")]
-    start_date: Option<String>,
 }
 
 #[derive(Default, Serialize)]
@@ -85,7 +82,6 @@ struct Entry<'a> {
 #[derive(Serialize)]
 struct Report<'a> {
     country: &'a str,
-    age_summary: AgeSummary,
     mission_files: usize,
     mission_series: Coverage,
     missions: Coverage,
@@ -100,63 +96,11 @@ struct Report<'a> {
     top: BTreeMap<&'static str, Vec<Entry<'a>>>,
 }
 
-/// Loaded age and disaster content plus opening unlock state.
-#[derive(Serialize)]
-struct AgeSummary {
-    current_age: String,
-    ages: usize,
-    objectives: usize,
-    abilities: usize,
-    disasters: usize,
-    monthly_events: usize,
-    monthly_random_events: usize,
-    usher_in_months: u16,
-    golden_era_years: u16,
-    ability_cost: u32,
-    base_max_absolutism: i32,
-    base_monthly_splendor: i32,
-    objective_monthly_splendor: i32,
-    golden_era_modifiers: Vec<(String, String)>,
-    absolutism_modifiers: Vec<(String, String)>,
-    enabled_religions: usize,
-    faith_dates: Vec<(String, String)>,
-}
-
 impl Report<'_> {
     fn print(&self) {
         println!(
             "country={} modifiers={} custom_gui={}",
             self.country, self.modifiers, self.custom_gui
-        );
-        println!(
-            "ages={} objectives={} abilities={} disasters={} current_age={}",
-            self.age_summary.ages,
-            self.age_summary.objectives,
-            self.age_summary.abilities,
-            self.age_summary.disasters,
-            self.age_summary.current_age
-        );
-        println!(
-            "monthly_events={} monthly_random_events={}",
-            self.age_summary.monthly_events, self.age_summary.monthly_random_events
-        );
-        println!(
-            "defines usher_in_months={} golden_era_years={} ability_cost={} base_max_absolutism={} base_monthly_splendor={} objective_monthly_splendor={} golden_era_modifiers={} absolutism_modifiers={} enabled_religions={}",
-            self.age_summary.usher_in_months,
-            self.age_summary.golden_era_years,
-            self.age_summary.ability_cost,
-            self.age_summary.base_max_absolutism,
-            self.age_summary.base_monthly_splendor,
-            self.age_summary.objective_monthly_splendor,
-            self.age_summary.golden_era_modifiers.len(),
-            self.age_summary.absolutism_modifiers.len(),
-            self.age_summary.enabled_religions
-        );
-        println!(
-            "golden_era_modifiers {:?} absolutism_modifiers {:?} faith_dates {:?}",
-            self.age_summary.golden_era_modifiers,
-            self.age_summary.absolutism_modifiers,
-            self.age_summary.faith_dates
         );
         println!(
             "mission_files={} slots={:?} status={:?}",
@@ -198,8 +142,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         overlays: None,
     };
     let stack = content.build_with_overlays(&args.game_dir, &args.overlays)?;
-    let (opening, _) =
-        OpeningWorld::load_requested(&stack, args.start_date.as_deref(), None, None)?;
+    let (opening, _) = OpeningWorld::load_requested(&stack, None, None, None)?;
     let world = opening.state();
     if world.country(&args.country).is_none() {
         return Err(format!("unknown country {}", args.country).into());
@@ -326,63 +269,7 @@ pub fn run(args: Args) -> Result<(), Box<dyn Error>> {
         *mission_status.entry(key).or_default() += 1;
         *mission_slots.entry(n.slot).or_default() += 1;
     }
-    let age_rules = world.age_rules();
-    let age_summary = AgeSummary {
-        current_age: world.ages().current_age.clone(),
-        ages: age_rules.definitions.len(),
-        objectives: age_rules
-            .definitions
-            .iter()
-            .map(|a| a.objectives.len())
-            .sum(),
-        abilities: age_rules
-            .definitions
-            .iter()
-            .map(|a| a.abilities.len())
-            .sum(),
-        disasters: world.disaster_rules().definitions.len(),
-        monthly_events: world
-            .disaster_rules()
-            .definitions
-            .iter()
-            .map(|d| d.monthly_events.len())
-            .sum(),
-        monthly_random_events: world
-            .disaster_rules()
-            .definitions
-            .iter()
-            .map(|d| d.monthly_random_events.len())
-            .sum(),
-        usher_in_months: age_rules.usher_in_months,
-        golden_era_years: age_rules.golden_era_years,
-        ability_cost: age_rules.ability_cost,
-        base_max_absolutism: age_rules.base_max_absolutism,
-        base_monthly_splendor: age_rules.base_monthly_splendor,
-        objective_monthly_splendor: age_rules.objective_monthly_splendor,
-        golden_era_modifiers: age_rules
-            .golden_era_modifiers
-            .iter()
-            .map(|(k, v)| (format!("{k:?}"), format!("{v:?}")))
-            .collect(),
-        absolutism_modifiers: age_rules
-            .absolutism_modifiers
-            .iter()
-            .map(|(k, v)| (format!("{k:?}"), format!("{v:?}")))
-            .collect(),
-        enabled_religions: world.enabled_religions().len(),
-        faith_dates: world
-            .religion_rules()
-            .faiths
-            .iter()
-            .filter_map(|(name, faith)| {
-                faith
-                    .enable_date
-                    .map(|date| (name.clone(), date.to_string()))
-            })
-            .collect(),
-    };
     let report = Report {
-        age_summary,
         mission_files: missions.files,
         mission_series: measure(&eval, &ctx, missions.series.iter().map(|s| [&s.potential])),
         missions: measure(

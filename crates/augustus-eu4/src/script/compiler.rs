@@ -95,8 +95,7 @@ impl Field {
                     TextToken::UndefinedParameter(_) => FieldKind::IfNotParam(key.clone()),
                     _ => FieldKind::Normal,
                 };
-                // Disaster on_monthly event lists arrive as bare arrays like required missions.
-                let key_is_list = matches!(key.as_str(), "required_missions" | "events");
+                let key_is_list = key == "required_missions";
                 Ok(Self {
                     key,
                     op: op.unwrap_or(Operator::Equal),
