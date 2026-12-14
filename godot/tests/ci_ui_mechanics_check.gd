@@ -60,6 +60,7 @@ func _run() -> void:
 			_click(viewport, extension, 1)
 			_click(viewport, wider.end + Vector2(3, -6), 0)
 	await _check_scroll_cross_overhang(viewport)
+	await _check_stock_list_hidden_bar(viewport)
 	viewport.free()
 	await process_frame
 	if not failed:
@@ -257,6 +258,50 @@ func _make_scroll_case(viewport: SubViewport, origin: Vector2, extent: Vector2, 
 	child.size = Vector2(40, 40)
 	template.add_child(child)
 	return {"scroll": scroll, "host": host, "template": template, "panel": panel}
+
+
+func _check_stock_list_hidden_bar(viewport: SubViewport) -> void:
+	var stock_script := load("res://ui/runtime/ui_stock_list.gd")
+	var hidden := _make_stock_case(viewport, stock_script, ScrollContainer.SCROLL_MODE_SHOW_NEVER)
+	await process_frame
+	await process_frame
+	var hidden_bar: VScrollBar = hidden.get_v_scroll_bar()
+	_check(hidden_bar.get_parent() == viewport,
+		"Stock list scrollbar must be mounted externally")
+	_check(not hidden_bar.visible,
+		"Hidden scrollbar mode must keep the externally mounted bar hidden")
+	hidden_bar.show()
+	hidden.item_rect_changed.emit()
+	await process_frame
+	await process_frame
+	_check(not hidden_bar.visible,
+		"Hidden scrollbar mode must keep the bar hidden after a layout update")
+	hidden.free()
+	await process_frame
+	var auto := _make_stock_case(viewport, stock_script, ScrollContainer.SCROLL_MODE_AUTO)
+	await process_frame
+	await process_frame
+	var auto_bar: VScrollBar = auto.get_v_scroll_bar()
+	_check(auto_bar.visible, "Auto scrollbar mode must show an overflowing bar")
+	auto.free()
+	await process_frame
+
+
+func _make_stock_case(viewport: SubViewport, stock_script: Script, mode: int) -> ScrollContainer:
+	var scroll: ScrollContainer = stock_script.new()
+	scroll.position = Vector2(40, 320)
+	scroll.size = Vector2(120, 80)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = mode
+	viewport.add_child(scroll)
+	var content := VBoxContainer.new()
+	content.name = "Items"
+	scroll.add_child(content)
+	for index in 8:
+		var item := Control.new()
+		item.custom_minimum_size = Vector2(40, 30)
+		content.add_child(item)
+	return scroll
 
 
 func _expected(x: int, width: int) -> Rect2:
