@@ -174,6 +174,21 @@ fn insert(
     }
     let mut faith = augustus_core::Faith {
         group: group.to_owned(),
+        enable_date: object
+            .fields()
+            .find(|(k, _, _)| k.read_str() == "date")
+            .map(|(_, op, v)| {
+                script::equal(file, op, "date")?;
+                let date = v
+                    .read_str()
+                    .ok()
+                    .and_then(|raw| jomini::common::Date::parse(raw.as_ref()).ok())
+                    .ok_or_else(|| {
+                        Error::invalid(&file.path, format!("{name}: invalid religion date"))
+                    })?;
+                super::game_date(date, &file.path)
+            })
+            .transpose()?,
         ..Default::default()
     };
     if let Some((_, operator, value)) = object

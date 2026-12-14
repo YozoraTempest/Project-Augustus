@@ -55,7 +55,15 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "base_tax" => (BaseTax, 1),
         "base_production" => (BaseProduction, 1),
         "base_manpower" => (BaseManpower, 1),
-        "development" => (Development, 1),
+        "development" | "development_discounting_tribal" => (Development, 1),
+        "absolutism" => (Absolutism, 1000),
+        "max_absolutism" => (MaxAbsolutism, 1),
+        "splendor" => (Splendor, 1),
+        "num_of_continents" => (NumOfContinents, 1),
+        "num_accepted_cultures" => (NumAcceptedCultures, 1),
+        "vassal" => (NumOfVassals, 1),
+        "land_forcelimit" => (LandForcelimit, 1),
+        "num_of_age_rewards" => (NumOfAgeRewards, 1),
         "has_opinion" => (Opinion(scope(f.text("who")?)?), 1000),
         _ => return None,
     })
@@ -196,6 +204,20 @@ impl Compiler<'_> {
         };
         let term = match k {
             "AND" | "and" | "hidden_trigger" => self.conditions(f, &[], false),
+            "current_age" => T::CurrentAge(v?.into()),
+            "has_disaster" => T::HasDisaster(v?.into()),
+            "has_any_disaster" => boolean(T::HasAnyDisaster)?,
+            "has_disaster_progress" => T::HasDisasterProgress {
+                id: f.text("disaster")?.into(),
+                value: f.get("value")?.number(1000)?,
+            },
+            "is_absolutism_active" => boolean(T::IsAbsolutismActive)?,
+            "in_golden_age" | "is_in_golden_age" => boolean(T::InGoldenAge)?,
+            "has_had_golden_age" => boolean(T::HasHadGoldenAge)?,
+            "is_religion_enabled" => T::IsReligionEnabled(v?.into()),
+            "all_state_province" => T::AllStateProvince(Box::new(self.conditions(f, &[], false))),
+            "all_subject_country" => T::AllSubjectCountry(Box::new(self.conditions(f, &[], false))),
+            "exclude_from_progress" => self.conditions(f, &[], false),
             "custom_trigger_tooltip" => self.conditions(f, &["tooltip"], false),
             "OR" | "or" => self.conditions(f, &[], true),
             // Each child is excluded (e.g. mutually exclusive technology groups).
@@ -332,10 +354,13 @@ impl Compiler<'_> {
                 amount: f.get("amount")?.number(1)?,
                 terms: self.condition_terms(f, &["amount", "desc"]),
             },
-            "num_of_owned_provinces_with"
-            | "num_of_provinces_owned_or_owned_by_non_sovereign_subjects_with" => T::CountOwned {
+            "num_of_owned_provinces_with" => T::NumOfOwnedProvincesWith {
                 value: f.get("value")?.number(1)?,
-                include_subjects: k != "num_of_owned_provinces_with",
+                body: Box::new(self.conditions(f, &["value"], false)),
+            },
+            "num_of_provinces_owned_or_owned_by_non_sovereign_subjects_with" => T::CountOwned {
+                value: f.get("value")?.number(1)?,
+                include_subjects: true,
                 body: Box::new(self.conditions(f, &["value"], false)),
             },
             _ if v.is_none() && self.macros.geography.contains_key(k) => T::GeoScope {

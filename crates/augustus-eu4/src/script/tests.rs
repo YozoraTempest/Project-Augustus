@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+use crate::{
+    ScriptDiagnostic,
+    content::{ContentLayer, ContentStack, LayerKind, MountSource},
+    world::OpeningWorld,
+};
+use augustus_core::{
+    AbsolutismAction, ModifierKey, ModifierValue,
+    script::{EffectStmt, Evaluator, ScopeContext},
+};
+use std::fs;
+
+fn opening(files: &[(&str, &str)], date: &str) -> OpeningWorld {
+    let overlay = tempfile::tempdir().unwrap();
+    for (relative, text) in files {
+        let file = overlay.path().join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let base = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
+    let mut layers = base.layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:chronicle".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().into()),
+        replace_paths: vec![],
+    });
+    OpeningWorld::load_requested(&ContentStack::from_layers(layers), Some(date), None, None)
+        .unwrap()
+        .0
+}
+
+#[test]
+fn ages_preserve_order_and_valid_rewards_alongside_unknown_modifiers() {
+    let opening = opening(
+        &[
+            (
+                "common/ages/season.txt",
+                r#"
+zenith = {
+    start = 1400
+    religious_conflicts = yes
+    papacy = 1.25
+    absolutism = { harsh_treatment = 3 increase_autonomy_command = -4 }
+    objectives = { orchard = {
+        exclude_from_progress = { tag = FRA }
+        any_owned_province = { colonial_region = valley }
+    } }
+    abilities = { harvest = {
+        modifier = { num_of_age_rewards = 1 rare_fruit = 6 all_power_cost = -0.03 }
+        effect = { add_splendor = 9 }
+        ai_will_do = { factor = 3 modifier = { factor = 2 tag = FRA } }
+    } }
+}
+autumn = { start = 1420 can_start = { always = no } }
+"#,
+            ),
+            (
+                "common/colonial_regions/valley.txt",
+                "valley = { provinces = { 1 } }",
+            ),
+            (
+                "common/defines/seasons.lua",
+                "NDefines.NGame = { AGE_USHER_IN_TIME = 7 }\nNDefines.NCountry.GOLDEN_ERA_YEARS = 12\nNDefines.NCountry.SPLENDOR_ABILITY_COST = 44",
+            ),
+            (
+                "common/static_modifiers/season.txt",
+                "base_values = { max_absolutism = 41 monthly_splendor = 3 } num_objectives_fullfilled = { monthly_splendor = 5 }",
+            ),
+            (
+                "common/static_modifiers/winter.txt",
+                "base_values = { global_tax_modifier = 0.1 } num_objectives_fullfilled = { discipline = 0.02 }",
+            ),
+        ],
+        "1444.11.11",
+    );
+    let world = opening.state();
+    let rules = world.age_rules();
+    assert_eq!(
+        (
+            rules.usher_in_months,
+            rules.golden_era_years,
+            rules.ability_cost
+        ),
+        (7, 12, 44)
+    );
+    assert_eq!(
+        (
+            rules.base_max_absolutism,
+            rules.base_monthly_splendor,
+            rules.objective_monthly_splendor
+        ),
+        (41, 3, 5)
+    );
+    assert_eq!(
+        rules
+            .definitions
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect::<Vec<_>>(),
+        ["zenith", "autumn"]
+    );
+    let age = &rules.definitions[0];
+    assert_eq!(world.ages().current_age, "zenith");
+    assert!(age.religious_conflicts);
+    assert_eq!(world.max_absolutism("FRA"), 41);
+    assert_eq!(age.papacy_factor_permille, 1250);
+    assert_eq!(
+        age.absolutism_actions[&AbsolutismAction::IncreaseAutonomy],
+        -4
+    );
+    assert!(
+        world.ages().countries["FRA"]
+            .completed_objectives
+            .contains("orchard")
+    );
+    let reward = &age.abilities[0];
+    assert_eq!(reward.id, "harvest");
+    assert_eq!(
+        reward.modifiers,
+        [(ModifierKey::AllPowerCost, ModifierValue::Permille(-30))]
+    );
+    assert_eq!(reward.effects, [EffectStmt::AddSplendor(9)]);
+    assert_eq!(
+        Evaluator::new(world, opening.start_date(), None)
+            .eval_weight_milli(&ScopeContext::country("FRA"), &reward.ai_will_do),
+        6000
+    );
+    let unknown = |name: &str| {
+        opening
+            .script_diagnostics()
+            .iter()
+            .any(|d| matches!(d,ScriptDiagnostic::UnknownStatement{key,..} if key==name))
+    };
+    assert!(unknown("rare_fruit"));
+    assert!(!unknown("num_of_age_rewards"));
+}
+
+#[test]
+fn disasters_keep_fractional_progress_and_weighted_empty_events() {
+    let mut opening = opening(
+        &[
+            (
+                "decisions/weather.txt",
+                r#"
+country_decisions = {
+    freeze = {
+        effect = {
+            add_disaster_progress = { disaster = frost value = 2.5 }
+            add_splendor = 7
+            enable_religion = winter
+        }
+    }
+}
+"#,
+            ),
+            (
+                "common/disasters/weather.txt",
+                r#"
+frost = {
+    progress = { modifier = { factor = 1.5 } modifier = { factor = 2 tag = ENG } }
+    down_progress = { modifier = { factor = 0.25 } }
+    can_end = {
+        has_disaster_progress = { disaster = frost value = 2.5 }
+        is_religion_enabled = winter
+        splendor = 7
+    }
+    can_stop = { has_disaster_progress = { disaster = frost value = 2.501 } }
+    on_monthly = { events = { frost.1 } random_events = { 8 = 0 2 = frost.2 2 = frost.3 } }
+    on_start_effect = { add_disaster_progress = { disaster = frost value = 2.5 } }
+}
+"#,
+            ),
+        ],
+        "1444.11.11",
+    );
+    let world = opening.state();
+    let d = &world.disaster_rules().definitions[0];
+    assert_eq!(d.id, "frost");
+    let eval = Evaluator::new(world, opening.start_date(), None);
+    assert_eq!(
+        eval.eval_disaster_progress_milli(&ScopeContext::country("FRA"), &d.progress),
+        1500
+    );
+    assert_eq!(
+        eval.eval_disaster_progress_milli(&ScopeContext::country("ENG"), &d.progress),
+        3500
+    );
+    assert_eq!(d.down_progress[0].monthly_milli, 250);
+    assert_eq!(d.monthly_events, ["frost.1"]);
+    assert_eq!(
+        d.monthly_random_events,
+        [
+            (8, None),
+            (2, Some("frost.2".into())),
+            (2, Some("frost.3".into()))
+        ]
+    );
+    assert_eq!(
+        d.on_start_effect,
+        [EffectStmt::AddDisasterProgress {
+            id: "frost".into(),
+            value_milli: 2500
+        }]
+    );
+    let scope = ScopeContext::country("FRA");
+    assert!(!eval.eval_bool(&scope, &d.can_end));
+    let date = opening.start_date();
+    opening
+        .state_mut()
+        .execute(
+            augustus_core::Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "freeze".into(),
+            },
+            date,
+        )
+        .unwrap();
+    let world = opening.state();
+    let d = &world.disaster_rules().definitions[0];
+    let eval = Evaluator::new(world, date, None);
+    assert!(eval.eval_bool(&scope, &d.can_end));
+    assert!(!eval.eval_bool(&scope, &d.can_stop));
+}
+
+#[test]
+fn dated_religions_unlock_on_time_or_when_already_present() {
+    let files = [
+        (
+            "common/religions/sky.txt",
+            r#"
+sky = {
+    dawn = { icon = 1 }
+    noon = { icon = 2 date = 1517.10.31 }
+    dusk = { icon = 3 date = 1600.1.1 }
+}
+"#,
+        ),
+        (
+            "history/provinces/1 - Dawn.txt",
+            "owner = FRA controller = FRA add_core = FRA religion = dusk base_tax = 8 base_production = 6 base_manpower = 5 trade_goods = reed",
+        ),
+    ];
+    for (date, enabled) in [("1444.11.11", false), ("1520.1.1", true)] {
+        let world = opening(&files, date);
+        let faiths = world.state().enabled_religions();
+        assert!(faiths.contains("dawn"));
+        assert!(faiths.contains("dusk"));
+        assert_eq!(faiths.contains("noon"), enabled);
+    }
+}
+
+#[test]
+fn static_modifiers_override_only_declared_age_values() {
+    let opening = opening(
+        &[
+            (
+                "common/static_modifiers/a.txt",
+                "base_values = { max_absolutism = 42 monthly_splendor = 3 } num_objectives_fullfilled = { monthly_splendor = 4 }",
+            ),
+            (
+                "common/static_modifiers/b.txt",
+                "base_values = { monthly_splendor = 0 } num_objectives_fullfilled = { monthly_splendor = 0 }",
+            ),
+        ],
+        "1444.11.11",
+    );
+    let rules = opening.state().age_rules();
+    assert_eq!(rules.base_max_absolutism, 42);
+    assert_eq!(rules.base_monthly_splendor, 0);
+    assert_eq!(rules.objective_monthly_splendor, 0);
+}
+
+#[test]
+fn disaster_end_events_publish_only_after_the_decision_commits() {
+    use augustus_core::{
+        ActiveDisaster, Command, CommandError, DisasterState, EventKind, EventSink,
+        script::{MAX_EFFECT_STEPS, ScriptError},
+    };
+    let decisions = format!(
+        "country_decisions = {{
+        overflow = {{ effect = {{ end_disaster = frost {} }} }}
+        thaw = {{ effect = {{ end_disaster = frost }} }}
+    }}",
+        "add_splendor = 1 ".repeat(MAX_EFFECT_STEPS)
+    );
+    let opening = opening(
+        &[
+            ("decisions/thaw.txt", &decisions),
+            ("common/disasters/frost.txt", "frost = { }"),
+        ],
+        "1444.11.11",
+    );
+    let date = opening.start_date();
+    let mut state = DisasterState::default();
+    state.active.insert(
+        "FRA".into(),
+        ActiveDisaster {
+            id: "frost".into(),
+            started_on: date,
+        },
+    );
+    let mut world = opening
+        .state()
+        .clone()
+        .with_disasters(opening.state().disaster_rules().clone(), state);
+    let decision = |id: &str| Command::EnactDecision {
+        country: "FRA".into(),
+        decision_id: id.into(),
+    };
+    let mut sink = EventSink::default();
+    assert_eq!(
+        world.execute_with_events(decision("overflow"), date, Some(&mut sink)),
+        Err(CommandError::Script(ScriptError::StepLimit))
+    );
+    assert!(world.disasters().active.contains_key("FRA"));
+    assert_eq!(sink.latest_seq(), 0);
+    world
+        .execute_with_events(decision("thaw"), date, Some(&mut sink))
+        .unwrap();
+    assert!(!world.disasters().active.contains_key("FRA"));
+    assert_eq!(
+        sink.drain().map(|e| e.kind).collect::<Vec<_>>(),
+        [
+            EventKind::DisasterEnded {
+                country: "FRA".into(),
+                disaster_id: "frost".into()
+            },
+            EventKind::DecisionEnacted {
+                country: "FRA".into(),
+                decision_id: "thaw".into()
+            },
+        ]
+    );
+}

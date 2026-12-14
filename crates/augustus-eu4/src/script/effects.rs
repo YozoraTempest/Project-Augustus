@@ -64,6 +64,14 @@ impl Compiler<'_> {
         let v = f.value.as_deref();
         let days = |key| f.get(key).map_or(Some(0), |x| x.number(1));
         Some(match k {
+            "add_absolutism" => E::AddAbsolutism(f.number(1000)?),
+            "add_splendor" => E::AddSplendor(f.number(1)?),
+            "add_disaster_progress" => E::AddDisasterProgress {
+                id: f.text("disaster")?.into(),
+                value_milli: f.get("value")?.number(1000)?,
+            },
+            "end_disaster" => E::EndDisaster(v?.into()),
+            "enable_religion" => E::EnableReligion(v?.into()),
             "create_colony" => E::CreateColony(v?.parse().ok()?),
             "add_colonysize" => E::AddColonysize(f.number(1)?),
             "add_nationalism" => E::AddNationalism(f.number(1)?),

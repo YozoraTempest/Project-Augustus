@@ -654,7 +654,12 @@ impl View<'_> {
                 occupier,
                 previous_controller,
             } => self.visible(*province) || self.involved(occupier, previous_controller),
-            DecisionEnacted { country, .. }
+            AgeTransitionStarted { .. } | AgeChanged { .. } => true,
+            AgeAbilityUnlocked { country, .. }
+            | GoldenAgeStarted { country, .. }
+            | DisasterStarted { country, .. }
+            | DisasterEnded { country, .. }
+            | DecisionEnacted { country, .. }
             | ScriptEventFired { country, .. }
             | EventOptionResolved { country, .. }
             | CustomGuiTriggered { country, .. }
@@ -987,6 +992,8 @@ impl World {
         fresh.diplomacy = Default::default();
         fresh.rebels = Default::default();
         fresh.colonies = Default::default();
+        fresh.ages.countries.clear();
+        fresh.disasters = Default::default();
         fresh.institutions = Default::default();
         fresh.missions = Default::default();
         fresh.script_state = Default::default();

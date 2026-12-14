@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+mod common;
 use augustus_core::{
-    CombatRules, Country, FULL_PROGRESS, GameDate, GameSpeed, InstitutionDef, InstitutionOrigin,
-    InstitutionRules, InstitutionState, ManpowerRules, MilitaryRules, Money, Province,
-    ProvinceKind, RestoredGame, SAVE_SCHEMA_VERSION, SaveCodec, SaveCodecError, World,
-    script::TriggerExpr,
+    Country, FULL_PROGRESS, GameDate, GameSpeed, InstitutionDef, InstitutionOrigin,
+    InstitutionRules, InstitutionState, Province, ProvinceKind, RestoredGame, SAVE_SCHEMA_VERSION,
+    SaveCodec, SaveCodecError, World, script::TriggerExpr,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -22,41 +22,7 @@ fn template() -> World {
     province.development.production = Some(1);
     province.development.manpower = Some(1);
     province.controller = province.owner.clone();
-    let rules = MilitaryRules {
-        infantry_cost: Money::ONE,
-        cavalry_cost: Money::ONE,
-        artillery_cost: Money::ONE,
-        infantry_days: 1,
-        cavalry_days: 1,
-        artillery_days: 1,
-        infantry_speed: Money::ONE,
-        cavalry_speed: Money::ONE,
-        artillery_speed: Money::ONE,
-        recruitment_full_refund_progress: Money::ONE,
-        land_maintenance_factor: Money::ZERO,
-        monthly_reinforce: Money::ZERO,
-        extra_land_reinforce_cost: Money::ZERO,
-        supply_base: 1,
-        base_land_forcelimit: Money::ONE,
-        base_naval_forcelimit: Money::ZERO,
-        development_naval_forcelimit: Money::ZERO,
-        naval_forcelimit_extra_cost_factor: Money::ZERO,
-        development_land_forcelimit: Money::ZERO,
-        land_forcelimit_extra_cost_factor: Money::ZERO,
-        goods_land_forcelimit: Default::default(),
-        tax_recruitment_time: Money::ZERO,
-        starting_army_size: Money::ZERO,
-        starting_army_size_at_war: Money::ZERO,
-        manpower: ManpowerRules {
-            base_capacity: 1000,
-            per_development: 0,
-            recovery_months: 12,
-            minimum_monthly: 0,
-            infantry_cost: 1000,
-            cavalry_cost: 1000,
-        },
-        combat: CombatRules::baseline(),
-    };
+    let rules = common::military_rules();
     World::new([country], [(1, province)].into(), [1], [], rules, []).unwrap()
 }
 
@@ -135,14 +101,22 @@ fn v6_replays_empty_history_but_keeps_saved_origins_and_progress() {
             historical_start_year: 1400,
             historical_start_province: Some(1),
             bonus: vec![],
-            history_trigger: TriggerExpr::Always(true),
+            history_trigger: TriggerExpr::And(vec![
+                TriggerExpr::CurrentAge("dawn".into()),
+                TriggerExpr::IsReligionEnabled("light".into()),
+            ]),
             can_start: TriggerExpr::Always(false),
             can_embrace: TriggerExpr::Always(true),
             spread_rules: vec![],
         }],
         ..Default::default()
     };
-    let world = template().with_institution_rules(rules, opening());
+    let mut religions = augustus_core::ReligionRules::default();
+    religions.faiths.insert("light".into(), Default::default());
+    let world = template()
+        .with_religion_rules(religions)
+        .with_age_rules(common::age_rules(), opening())
+        .with_institution_rules(rules, opening());
     let mut save = historical(&world, 6);
     save["game"]["institutions"] = json!({"origins": {}});
     let replayed = restore(&world, save).world;
@@ -186,4 +160,27 @@ fn rejects_unsupported_schema_versions() {
             Err(SaveCodecError::UnsupportedSchemaVersion {found, expected: SAVE_SCHEMA_VERSION}) if found == version
         ));
     }
+}
+
+#[test]
+fn saved_age_requires_a_matching_content_definition() {
+    use augustus_core::{SaveError, SavedGame, Simulation};
+    let content = template().with_age_rules(common::age_rules(), opening());
+    let save = SavedGame::capture(&content, &Simulation::new(opening()), "AAA");
+    assert_eq!(
+        save.clone()
+            .restore(&content)
+            .unwrap()
+            .world
+            .ages()
+            .current_age,
+        "dawn"
+    );
+    let mut renamed = common::age_rules();
+    renamed.definitions[0].id = "night".into();
+    let changed = template().with_age_rules(renamed, opening());
+    assert!(matches!(
+        save.restore(&changed),
+        Err(SaveError::IncompatibleContent)
+    ));
 }

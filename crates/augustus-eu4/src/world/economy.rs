@@ -202,6 +202,9 @@ pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<Ec
                                     | ModifierKey::ToleranceHeretic
                                     | ModifierKey::ToleranceHeathen
                                     | ModifierKey::GlobalMissionaryStrength
+                                    // Count these bases once, through AgeRules.
+                                    | ModifierKey::MaxAbsolutism
+                                    | ModifierKey::MonthlySplendor
                             )
                         }));
                 } else {

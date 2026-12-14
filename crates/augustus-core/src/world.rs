@@ -149,6 +149,12 @@ pub struct World {
     pub(crate) colonies: crate::ColonyState,
     colony_rules: Shared<crate::ColonyRules>,
     pub(crate) missions: crate::MissionState,
+    pub(crate) ages: crate::AgeState,
+    pub(crate) disasters: crate::DisasterState,
+    pub(crate) enabled_religions: BTreeSet<String>,
+    pub(crate) age_rules: Shared<crate::AgeRules>,
+    pub(crate) disaster_rules: Shared<crate::DisasterRules>,
+
     pub(crate) institutions: crate::InstitutionState,
     institution_rules: Shared<crate::InstitutionRules>,
     idea_rules: Shared<IdeaRules>,
@@ -413,6 +419,12 @@ impl World {
             colony_rules: Default::default(),
             missions: Default::default(),
             mission_catalog: Default::default(),
+            ages: Default::default(),
+            disasters: Default::default(),
+            enabled_religions: Default::default(),
+            age_rules: Default::default(),
+            disaster_rules: Default::default(),
+
             institutions: Default::default(),
             institution_rules: Default::default(),
             idea_rules: Shared::default(),
@@ -475,6 +487,88 @@ impl World {
             .filter(|&(_, region)| region != 0)
             .collect::<BTreeMap<_, _>>()
             .into();
+        self
+    }
+
+    pub fn ages(&self) -> &crate::AgeState {
+        &self.ages
+    }
+    pub fn age_rules(&self) -> &crate::AgeRules {
+        &self.age_rules
+    }
+    pub fn disasters(&self) -> &crate::DisasterState {
+        &self.disasters
+    }
+    pub fn disaster_rules(&self) -> &crate::DisasterRules {
+        &self.disaster_rules
+    }
+    pub fn enabled_religions(&self) -> &BTreeSet<String> {
+        &self.enabled_religions
+    }
+    pub fn is_absolutism_active(&self) -> bool {
+        self.age_rules
+            .definitions
+            .iter()
+            .any(|age| age.id == self.ages.current_age && !age.absolutism_actions.is_empty())
+    }
+    pub fn max_absolutism(&self, tag: &str) -> u32 {
+        if !self.is_absolutism_active() {
+            return 0;
+        }
+        let max = Money::from(self.age_rules.base_max_absolutism)
+            + self.country_flat(tag, ModifierKey::MaxAbsolutism);
+        max.clamp(Money::ZERO, Money::from(100))
+            .floor()
+            .try_into()
+            .unwrap_or_default()
+    }
+    pub fn with_disasters(
+        mut self,
+        rules: crate::DisasterRules,
+        state: crate::DisasterState,
+    ) -> Self {
+        self.disasters = state;
+        self.disaster_rules = rules.into();
+        self
+    }
+    pub fn with_age_rules(mut self, rules: crate::AgeRules, date: crate::GameDate) -> Self {
+        use crate::script::{Evaluator, ScopeContext};
+        self.age_rules = rules.into();
+        self.ages = Default::default();
+        self.initialize_religions(date);
+        let eval = Evaluator::new(&self, date, None);
+        let global = ScopeContext::country("");
+        if let Some(age) = self.age_rules.definitions.iter().rev().find(|a| {
+            i32::from(a.start_year) <= i32::from(date.year())
+                && eval.eval_bool(&global, &a.can_start)
+        }) {
+            self.ages.current_age = age.id.clone();
+            let eval = Evaluator::new(&self, date, None);
+            self.ages.countries = self
+                .country_tags()
+                .filter(|t| self.owned_land_provinces(t).next().is_some())
+                .filter_map(|tag| {
+                    let scope = ScopeContext::country(tag);
+                    let completed_objectives: BTreeSet<_> = age
+                        .objectives
+                        .iter()
+                        .filter(|o| {
+                            eval.eval_bool(&scope, &o.allow) && eval.eval_bool(&scope, &o.condition)
+                        })
+                        .map(|o| o.id.clone())
+                        .collect();
+                    (!completed_objectives.is_empty()).then(|| {
+                        (
+                            tag.clone(),
+                            crate::CountryAgeState {
+                                completed_objectives,
+                                ..Default::default()
+                            },
+                        )
+                    })
+                })
+                .collect();
+        }
         self
     }
 

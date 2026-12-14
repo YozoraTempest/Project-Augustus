@@ -134,6 +134,10 @@ impl TriggerExpr {
                 all: false,
                 ..
             }
+            | NumOfOwnedProvincesWith {
+                body: x,
+                value: 1..,
+            }
             | CountOwned {
                 body: x,
                 value: 1..,
@@ -151,6 +155,8 @@ impl TriggerExpr {
                 body: x, all: true, ..
             }
             | AllCountry(x)
+            | AllSubjectCountry(x)
+            | AllStateProvince(x)
             | AllOwnedProvince(x)
             | AllNeighborCountry(x) => {
                 x.support_for(want)
@@ -466,12 +472,14 @@ impl<'a> Evaluator<'a> {
                     )
                 })
             }
-            AnySubjectCountry(x) => c.current.country().map_or(TriBool::Unknown, |tag| {
-                combine(
-                    subject_countries(self.world, tag).map(|t| nested(t, x)),
-                    false,
-                )
-            }),
+            AnySubjectCountry(x) | AllSubjectCountry(x) => {
+                c.current.country().map_or(TriBool::Unknown, |tag| {
+                    combine(
+                        subject_countries(self.world, tag).map(|t| nested(t, x)),
+                        matches!(e, AllSubjectCountry(_)),
+                    )
+                })
+            }
             InstitutionOrigin(key, x) => self
                 .world
                 .institutions
@@ -512,13 +520,30 @@ impl<'a> Evaluator<'a> {
                     false,
                 )
             }),
-            AnyOwnedProvince(x) | AllOwnedProvince(x) => {
+            NumOfOwnedProvincesWith { value, body } => {
+                c.current.country().map_or(TriBool::Unknown, |tag| {
+                    at_least(
+                        *value,
+                        self.world
+                            .owned_land_provinces(tag)
+                            .map(|p| nested(ScopeTarget::Province(p), body)),
+                    )
+                })
+            }
+            AnyOwnedProvince(x) | AllStateProvince(x) | AllOwnedProvince(x) => {
                 c.current.country().map_or(TriBool::Unknown, |tag| {
                     combine(
                         self.world
                             .owned_land_provinces(tag)
+                            .filter(|id| {
+                                !matches!(e, AllStateProvince(_))
+                                    || self
+                                        .world
+                                        .province(*id)
+                                        .is_some_and(|p| p.cores.contains(tag))
+                            })
                             .map(|id| nested(ScopeTarget::Province(id), x)),
-                        matches!(e, AllOwnedProvince(_)),
+                        !matches!(e, AnyOwnedProvince(_)),
                     )
                 })
             }
@@ -547,6 +572,31 @@ impl<'a> Evaluator<'a> {
                 .or_else(|| province()?.culture.as_ref())
         };
         Some(match e {
+            CurrentAge(id) => w.ages.current_age == *id,
+            HasDisaster(id) => w.disasters.active.get(tag?).is_some_and(|d| d.id == *id),
+            HasAnyDisaster => w.disasters.active.contains_key(tag?),
+            HasDisasterProgress { id, value } => {
+                w.disasters
+                    .progress
+                    .get(tag?)
+                    .and_then(|p| p.get(id))
+                    .copied()
+                    .unwrap_or_default()
+                    >= *value
+            }
+            IsAbsolutismActive => w.is_absolutism_active(),
+            InGoldenAge => w
+                .ages
+                .countries
+                .get(tag?)
+                .and_then(|state| state.golden_age_until)
+                .is_some_and(|end| self.date < end),
+            HasHadGoldenAge => w
+                .ages
+                .countries
+                .get(tag?)
+                .is_some_and(|state| state.has_had_golden_age),
+            IsReligionEnabled(id) => w.enabled_religions.contains(id),
             Always(v) => *v,
             HasSavedEventTarget(name) => {
                 c.event_targets.contains_key(name) || s.global_event_targets.contains_key(name)
@@ -791,6 +841,33 @@ impl<'a> Evaluator<'a> {
             None => Some(w.country_monthly_budget(t?)?.total_income()),
         };
         Some(match m {
+            Absolutism => a()?.absolutism_milli.into(),
+            MaxAbsolutism => w.max_absolutism(t?).into(),
+            Splendor => w
+                .ages
+                .countries
+                .get(t?)
+                .map_or(0, |s| i64::from(s.splendor)),
+            NumOfAgeRewards => w
+                .ages
+                .countries
+                .get(t?)
+                .map_or(0, |s| s.abilities.len() as i64),
+            NumOfContinents => w
+                .owned_land_provinces(t?)
+                .filter_map(|id| w.script_geography.get(&id)?.continent.as_ref())
+                .collect::<BTreeSet<_>>()
+                .len() as i64,
+            NumAcceptedCultures => a()?.accepted_cultures.len() as i64,
+            NumOfVassals => {
+                let tag = t?;
+                w.diplomacy()
+                    .subjects
+                    .values()
+                    .filter(|s| s.overlord == tag && s.kind == crate::SubjectKind::Vassal)
+                    .count() as i64
+            }
+            LandForcelimit => w.country_land_force_limit(t?)?.try_into().ok()?,
             CurrentInstitution => w
                 .institution_rules()
                 .definitions
@@ -928,6 +1005,16 @@ impl<'a> Evaluator<'a> {
         n.min(u64::MAX.into()) as u64
     }
 
+    pub fn eval_disaster_progress_milli(
+        &self,
+        c: &ScopeContext,
+        rules: &[crate::DisasterProgressRule],
+    ) -> i32 {
+        rules
+            .iter()
+            .filter(|rule| self.eval_bool(c, &rule.trigger))
+            .fold(0i32, |sum, rule| sum.saturating_add(rule.monthly_milli))
+    }
     pub fn eval_weight_milli(&self, c: &ScopeContext, w: &WeightSpec) -> u64 {
         self.scaled(c, w.base_milli, &w.modifiers)
     }

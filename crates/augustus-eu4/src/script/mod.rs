@@ -2,15 +2,19 @@
 
 //! 复用 jomini 的脚本读取器，只解释当前功能需要的字段。
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
+pub(crate) mod ages;
 mod compiler;
 mod custom_gui;
 mod decisions;
+pub(crate) mod disasters;
 mod effects;
 mod event_modifiers;
 mod events;
 mod institutions;
 pub mod lua_defines;
 pub(crate) mod missions;
+#[cfg(test)]
+mod tests;
 mod triggers;
 use crate::{
     Error,
@@ -47,19 +51,9 @@ pub(crate) fn compile_with_macros(
         ("events", events::compile),
         ("common/custom_gui", custom_gui::compile),
     ] {
-        for_file(stack, dir, diagnostics, |path, fields, diagnostics| {
-            let mut c = Compiler {
-                path,
-                diagnostics,
-                macros,
-                calls: vec![],
-                depth: 0,
-                macro_budget: None,
-            };
-            for field in fields {
-                compile(&mut c, &field, &mut catalog)
-            }
-        })
+        declarations(stack, dir, macros, diagnostics, |c, f| {
+            compile(c, f, &mut catalog)
+        });
     }
     custom_gui::assign_province_scopes(stack, &mut catalog);
     let dlcs = &mut catalog.enabled_dlcs;
@@ -93,6 +87,59 @@ pub(crate) fn compile_with_macros(
     catalog
 }
 
+fn declarations(
+    stack: &ContentStack,
+    dir: &str,
+    macros: &Macros,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+    mut visit: impl FnMut(&mut Compiler<'_>, &Field),
+) {
+    for_file(stack, dir, diagnostics, |path, fields, diagnostics| {
+        let mut c = Compiler {
+            path,
+            diagnostics,
+            macros,
+            calls: vec![],
+            depth: 0,
+            macro_budget: None,
+        };
+        for field in fields {
+            visit(&mut c, &field);
+        }
+    });
+}
+
+impl Compiler<'_> {
+    fn modifiers(
+        &mut self,
+        block: &Field,
+    ) -> Vec<(augustus_core::ModifierKey, augustus_core::ModifierValue)> {
+        block
+            .fields
+            .iter()
+            .filter_map(|f| {
+                if f.key == "num_of_age_rewards" {
+                    return None;
+                }
+                let parsed = f
+                    .value
+                    .as_deref()
+                    .and_then(|raw| parse_modifier_value(&f.key, raw));
+                if parsed.is_none() {
+                    if event_modifiers::parse_modifier_key(&f.key).is_some() {
+                        self.invalid(f);
+                    } else {
+                        self.unknown(f);
+                    }
+                }
+                parsed
+            })
+            .collect()
+    }
+    fn effect_block(&mut self, f: &Field, key: &str) -> Vec<augustus_core::script::EffectStmt> {
+        f.get(key).map(|b| self.effects(b, &[])).unwrap_or_default()
+    }
+}
 pub(crate) fn for_file(
     stack: &ContentStack,
     dir: &str,

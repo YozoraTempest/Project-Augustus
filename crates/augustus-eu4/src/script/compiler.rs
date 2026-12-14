@@ -95,7 +95,10 @@ impl Field {
                     TextToken::UndefinedParameter(_) => FieldKind::IfNotParam(key.clone()),
                     _ => FieldKind::Normal,
                 };
-                let key_is_list = key == "required_missions";
+                let key_is_list = matches!(
+                    key.as_str(),
+                    "required_missions" | "events" | "monthly_events"
+                );
                 Ok(Self {
                     key,
                     op: op.unwrap_or(Operator::Equal),

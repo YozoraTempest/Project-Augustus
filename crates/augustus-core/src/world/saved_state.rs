@@ -227,10 +227,18 @@ impl World {
         mut countries: Vec<Country>,
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
-        script: crate::script::ScriptState,
-        missions: crate::MissionState,
+        script: crate::save::ScriptRestore,
         institutions: crate::save::InstitutionRestore,
     ) -> Result<Self, SaveError> {
+        if !script.ages.current_age.is_empty()
+            && !self
+                .age_rules
+                .definitions
+                .iter()
+                .any(|age| age.id == script.ages.current_age)
+        {
+            return Err(SaveError::IncompatibleContent);
+        }
         let pools: BTreeMap<_, _> = countries
             .iter()
             .map(|country| (country.tag(), country.monarch_power.cap))
@@ -403,7 +411,7 @@ impl World {
         restored.rebel_rules = self.rebel_rules.clone();
         restored.script_catalog = self.script_catalog.clone();
         restored.script_index = self.script_index.clone();
-        restored.restore_script_state(script, date)?;
+        restored.restore_script_state(script.state, date)?;
         restored.naval_rules = self.naval_rules.clone();
         restored.river_edges = self.river_edges.clone();
         restored.script_regions = self.script_regions.clone();
@@ -419,7 +427,7 @@ impl World {
         restored.technology_rules = self.technology_rules.clone();
         restored.construction_rules = self.construction_rules.clone();
         restored.idea_rules = self.idea_rules.clone();
-        if missions.completed.iter().any(|(tag, ids)| {
+        if script.missions.completed.iter().any(|(tag, ids)| {
             tag == crate::REBEL_TAG
                 || self.country(tag).is_none()
                 || ids
@@ -429,9 +437,15 @@ impl World {
             return Err(SaveError::InvalidScript);
         }
         restored.mission_catalog = self.mission_catalog.clone();
-        restored.missions = missions;
+        restored.missions = script.missions;
         restored.colony_rules = self.colony_rules.clone();
+        restored.age_rules = self.age_rules.clone();
+        restored.disaster_rules = self.disaster_rules.clone();
         restored.institution_rules = self.institution_rules.clone();
+        // Historical triggers can read the current age, disasters and enabled faiths.
+        restored.ages = script.ages;
+        restored.disasters = script.disasters;
+        restored.enabled_religions = script.enabled_religions;
         restored.restore_institutions(institutions, date)?;
         for (id, men) in garrisons {
             let cap = restored.province_garrison_cap(id);

@@ -24,6 +24,14 @@ pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
 
 pub struct SaveCodec;
 
+pub(crate) struct ScriptRestore {
+    pub state: crate::script::ScriptState,
+    pub missions: crate::MissionState,
+    pub ages: crate::AgeState,
+    pub disasters: crate::DisasterState,
+    pub enabled_religions: BTreeSet<String>,
+}
+
 pub(crate) struct InstitutionRestore {
     pub state: crate::InstitutionState,
     pub replay_history: bool,
@@ -45,6 +53,13 @@ pub struct SavedGame {
     missions: crate::MissionState,
     #[serde(default, skip_serializing_if = "crate::ColonyState::is_empty")]
     colonies: crate::ColonyState,
+    #[serde(default)]
+    ages: Option<crate::AgeState>,
+    #[serde(default)]
+    disasters: crate::DisasterState,
+    #[serde(default)]
+    enabled_religions: Option<BTreeSet<String>>,
+
     #[serde(default, skip_serializing_if = "crate::InstitutionState::is_empty")]
     institutions: crate::InstitutionState,
     player_country: String,
@@ -125,6 +140,10 @@ impl SavedGame {
             rebels: world.rebels.clone(),
             missions: world.missions.clone(),
             colonies: world.colonies.clone(),
+            ages: Some(world.ages.clone()),
+            disasters: world.disasters.clone(),
+            enabled_religions: Some(world.enabled_religions.clone()),
+
             institutions: world.institutions.clone(),
             military: world.military().clone(),
             naval: (*world.naval).clone(),
@@ -165,16 +184,23 @@ impl SavedGame {
             self.countries,
             self.provinces,
             self.clock.date,
-            self.script,
-            self.missions,
+            ScriptRestore {
+                state: self.script,
+                missions: self.missions,
+                ages: self.ages.unwrap_or_else(|| content.ages.clone()),
+                disasters: self.disasters,
+                enabled_religions: self
+                    .enabled_religions
+                    .unwrap_or_else(|| content.enabled_religions.clone()),
+            },
             InstitutionRestore {
                 state: self.institutions,
                 replay_history: self.legacy_institutions,
             },
         )?;
-        // 军队路线校验依赖已恢复的战争关系和通行权。
         world.restore_colonies(self.colonies, self.clock.date)?;
         world.rebels = self.rebels;
+        // 军队路线校验依赖已恢复的战争关系和通行权。
         world.restore_wars(self.wars, self.clock.date)?;
         world.restore_diplomacy(self.diplomacy, self.clock.date)?;
         world.restore_navy(self.naval, self.clock.date)?;
