@@ -41,6 +41,10 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+      - name: Run sample module self-check
+        run: cargo run --locked -p augustus-sample-module --bin augustus-sample
       - name: Cache Godot
         uses: actions/cache@v6
         with:
@@ -89,10 +93,5 @@ jobs:
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
               environment.write(f"GODOT_COMMAND={executable.as_posix()}\n")
           PY
-      - name: Import Godot project
-        run: |
-          # Godot 4.7 在冷启动 headless 导入里第一次发现 GDExtension 时，
-          # 会在退出阶段崩溃（godotengine/godot#111645）。预先登记扩展，让它在启动时加载。
-          mkdir -p godot/.godot
-          printf '%s\n' 'res://augustus.gdextension' > godot/.godot/extension_list.cfg
-          "$GODOT_COMMAND" --headless --path godot --editor --import
+      - name: Import Godot project and check scripts and scenes
+        run: python scripts/godot_ci_check.py --godot "$GODOT_COMMAND"
