@@ -215,8 +215,19 @@ impl World {
             .collect()
     }
     fn trade_input(&self, id: &str) -> TradeInput<'_> {
+        self.trade_input_with_candidate(id, None)
+    }
+
+    fn trade_input_with_candidate<'a>(
+        &'a self,
+        id: &str,
+        candidate: Option<(u32, &'a crate::Fleet)>,
+    ) -> TradeInput<'a> {
         let (local, mut power) = self.trade_node_province_inputs(id);
         for (&fleet_id, f) in self.fleets() {
+            if Some(fleet_id) == candidate.map(|(fleet_id, _)| fleet_id) {
+                continue;
+            }
             if let Some(crate::FleetMission::ProtectTrade { node_id }) = &f.mission
                 && node_id == id
                 && !f.retreating
@@ -225,6 +236,9 @@ impl World {
             {
                 *power.entry(&f.country).or_default() += units(self.protection_power(f)) * 2;
             }
+        }
+        if let Some((_, fleet)) = candidate {
+            *power.entry(&fleet.country).or_default() += units(self.protection_power(fleet)) * 2;
         }
         self.apply_node_trade_power_factors(&mut power);
         TradeInput {
@@ -314,34 +328,6 @@ impl World {
             }
         }
         power.retain(|_, value| *value > 0);
-    }
-
-    fn protection_power_weight_deltas<'a>(
-        &'a self,
-        fleet: &'a crate::Fleet,
-    ) -> Vec<(&'a str, i128)> {
-        let raw = units(self.protection_power(fleet)) * 2;
-        let effective = raw
-            * i128::from(self.country_factor(&fleet.country, ModifierKey::GlobalTradePower))
-            / 1000;
-        if effective <= 0 {
-            return Vec::new();
-        }
-        let transfer_permille = self.colony_trade_transfer_permille();
-        if transfer_permille > 0
-            && let Some(tie) = self.diplomacy.subject(&fleet.country)
-            && tie.kind == crate::SubjectKind::Colony
-        {
-            let moved = effective * transfer_permille / 1_000;
-            if moved > 0 {
-                let mut deltas = vec![(tie.overlord.as_str(), moved)];
-                if effective > moved {
-                    deltas.push((fleet.country.as_str(), effective - moved));
-                }
-                return deltas;
-            }
-        }
-        vec![(fleet.country.as_str(), effective)]
     }
 
     fn project_trade(
@@ -489,24 +475,13 @@ impl World {
             return Some(first.into());
         }
         let mut inputs = self.trade_inputs();
-        let deltas = self.protection_power_weight_deltas(f);
         let mut best = None;
         for node in std::iter::once(first).chain(options) {
             let i = self.trade_graph.order.iter().position(|n| n == node)?;
-            let mut previous = Vec::with_capacity(deltas.len());
-            for &(key, delta) in &deltas {
-                let old = inputs[i].power.get(key).copied();
-                inputs[i].power.insert(key, old.unwrap_or_default() + delta);
-                previous.push((key, old));
-            }
+            let candidate = self.trade_input_with_candidate(node, Some((id, f)));
+            let previous = std::mem::replace(&mut inputs[i], candidate);
             let income = self.project_trade_income(tag, &inputs, None);
-            for (key, old) in previous {
-                if let Some(value) = old {
-                    inputs[i].power.insert(key, value);
-                } else {
-                    inputs[i].power.remove(key);
-                }
-            }
+            inputs[i] = previous;
             if best.is_none_or(|(v, _)| income > v) {
                 best = Some((income, node))
             }

@@ -8,10 +8,10 @@ use augustus_core::{
     AnnexationCancelReason, Command, CommandError, Country, CountryMilitary, DiplomacyError,
     DiplomacyRules, DiplomacyState, DiplomatTask, DynamicCountryKind, EconomyRules, EventKind,
     EventSink, Faith, FleetMission, GameDate, InstitutionDef, InstitutionRules, LandConnection,
-    LedgerPolicy, ModifierKey as K, ModifierSource, ModifierValue, Money, NavalRules,
-    OpinionModifier, OpinionModifierKind, PeaceAiAction, PoliticsRules, Province, ProvinceKind,
-    QueryRequest, QueryResponse, REBEL_TAG, ReligionRules, ShipDefinition, ShipKind, Simulation,
-    SubjectKind, TradeGraph, TradeNode, UnitKind, World,
+    LedgerPolicy, MerchantAssignment, ModifierKey as K, ModifierSource, ModifierValue, Money,
+    NavalRules, OpinionModifier, OpinionModifierKind, PeaceAiAction, PoliticsRules, Province,
+    ProvinceKind, QueryRequest, QueryResponse, REBEL_TAG, ReligionRules, ShipDefinition, ShipKind,
+    Simulation, SubjectKind, TradeGraph, TradeNode, UnitKind, World,
     colony::{ColonialNameRule, ColonialRegionDef, ColonyRules},
     script::TriggerExpr as T,
     sync::SeatSyncTarget,
@@ -19,6 +19,24 @@ use augustus_core::{
 
 fn day(year: i16, month: u8, day: u8) -> GameDate {
     GameDate::new(year, month, day).unwrap()
+}
+
+fn apply_debug(
+    world: &mut World,
+    simulation: &mut Simulation,
+    command: augustus_core::debug::DebugCommand,
+) {
+    let mut player = None;
+    let mut tainted = false;
+    let mut context = augustus_core::debug::DebugContext::when_enabled(
+        true,
+        world,
+        simulation,
+        &mut player,
+        &mut tainted,
+    )
+    .unwrap();
+    augustus_core::debug::execute_debug(&mut context, command).unwrap();
 }
 
 fn land(owner: &str, development: (u32, u32, u32), core: bool) -> Province {
@@ -298,6 +316,70 @@ fn parallel_annexation_ai_world() -> World {
     .unwrap()
     .with_diplomacy(diplomacy)
     .with_economy_rules(economy)
+}
+
+fn fleet_protection_ai_world() -> World {
+    let mut overlord = Country::new("AAA");
+    overlord.capital = Some(1);
+    overlord.primary_culture = Some("home".to_owned());
+    overlord.religion = Some("catholic".to_owned());
+    let mut colony = Country::new("C00");
+    colony.capital = Some(10);
+    colony.primary_culture = Some("home".to_owned());
+    colony.religion = Some("catholic".to_owned());
+    colony.mercantilism_milli = 25_000;
+    colony.dip_tech = Some(1);
+    let mut diplomacy = DiplomacyState::default();
+    diplomacy.add_subject_since("AAA", "C00", SubjectKind::Colony, Some(day(1490, 1, 1)));
+    let mut naval = NavalRules {
+        ports: [(10, 20), (12, 20)].into(),
+        sea_edges: [(20, Default::default())].into(),
+        sailors_per_development: 1,
+        ..Default::default()
+    };
+    let mut ship = light_ship();
+    ship.trade_power = Money::new(1_500, 3);
+    naval.ships.insert("light".into(), ship);
+    let trade_graph = TradeGraph::new(BTreeMap::from([
+        (
+            "alpha".to_owned(),
+            TradeNode {
+                members: BTreeSet::from([1, 10]),
+                outgoing: BTreeSet::new(),
+            },
+        ),
+        (
+            "beta".to_owned(),
+            TradeNode {
+                members: BTreeSet::from([2, 12]),
+                outgoing: BTreeSet::new(),
+            },
+        ),
+    ]))
+    .unwrap();
+    let provinces: BTreeMap<u32, Province> = [
+        (1, land("AAA", (1, 0, 1), false)),
+        (2, land("AAA", (1, 0, 1), false)),
+        (10, land("C00", (1, 80, 1), false)),
+        (12, land("C00", (1, 160, 1), false)),
+    ]
+    .into();
+    World::new(
+        [overlord, colony, Country::new(REBEL_TAG)],
+        provinces,
+        [1, 2, 10, 12],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_diplomacy(diplomacy)
+    .with_colony_rules(ColonyRules {
+        subject_nation_modifiers: vec![(K::GlobalTradePower, ModifierValue::Permille(331))],
+        ..Default::default()
+    })
+    .with_naval_rules(naval)
+    .with_trade_graph(trade_graph)
 }
 
 #[test]
@@ -812,6 +894,146 @@ fn diplomatic_annexation_pauses_above_liberty_cap_and_inherits_with_penalty() {
         "{:?}",
         parallel_advance.peace_decisions
     );
+
+    // 外交官归期使用实际首都旅行时间，而不是固定 15 天。
+    let travel_positions = BTreeMap::from([(1, [10, 10]), (2, [40, 10]), (4, [60, 10])]);
+    let mut travel = annexation_world((2, 2, 2), established, valid_opinion, 5)
+        .with_diplomat_travel(
+            100,
+            travel_positions,
+            std::num::NonZeroU32::new(1_000).unwrap(),
+        );
+    travel
+        .execute(
+            Command::SendImproveRelations {
+                actor: "CCC".into(),
+                target: "BBB".into(),
+            },
+            start,
+        )
+        .unwrap();
+    travel
+        .execute(
+            Command::StartAnnexation {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            start,
+        )
+        .unwrap();
+    let mut travel_sim = Simulation::new(start);
+    travel_sim.advance_days(&mut travel, 90, None);
+    assert_eq!(travel_sim.clock().date(), day(1500, 4, 1));
+    assert!(travel.diplomacy().subject("BBB").is_none());
+    assert!(
+        travel
+            .diplomacy()
+            .diplomat_pool("AAA")
+            .tasks()
+            .iter()
+            .any(|task| matches!(
+                task,
+                DiplomatTask::Returning { arrives_on } if *arrives_on == day(1500, 5, 1)
+            ))
+    );
+    assert!(
+        travel
+            .diplomacy()
+            .diplomat_pool("CCC")
+            .tasks()
+            .iter()
+            .any(|task| matches!(
+                task,
+                DiplomatTask::Returning { arrives_on } if *arrives_on == day(1500, 4, 21)
+            ))
+    );
+
+    // 未付满且 DIP 为 0 的吞并仍应暂停等待。
+    let mut unpaid = annexation_world((2, 2, 2), established, valid_opinion, 5);
+    unpaid
+        .execute(
+            Command::StartAnnexation {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            start,
+        )
+        .unwrap();
+    let mut unpaid_sim = Simulation::new(start);
+    apply_debug(
+        &mut unpaid,
+        &mut unpaid_sim,
+        augustus_core::debug::DebugCommand::AddPower {
+            country: Some("AAA".into()),
+            kind: augustus_core::debug::PowerKind::Dip,
+            amount: -999,
+        },
+    );
+    assert_eq!(unpaid.country("AAA").unwrap().monarch_power.dip, 0);
+    let mut unpaid_events = EventSink::for_commit();
+    unpaid_sim.advance_days_with_events(&mut unpaid, 31, None, Some(&mut unpaid_events));
+    assert_eq!(unpaid_sim.clock().date(), day(1500, 2, 1));
+    assert!(unpaid.diplomacy().annexations()["BBB"].paused);
+    assert_eq!(
+        unpaid.diplomacy().annexations()["BBB"].progress_dip_milli,
+        0
+    );
+    assert!(
+        !unpaid_events
+            .drain()
+            .any(|event| matches!(event.kind, EventKind::AnnexationCompleted { .. }))
+    );
+
+    // 已付满且不再需要 DIP 时，宗主 DIP 为 0 也必须完成。
+    let mut paid = annexation_world((2, 2, 2), established, valid_opinion, 5);
+    paid.execute(
+        Command::StartAnnexation {
+            actor: "AAA".into(),
+            target: "BBB".into(),
+        },
+        start,
+    )
+    .unwrap();
+    let mut paid_sim = Simulation::new(start);
+    paid_sim.advance_days(&mut paid, 59, None);
+    assert_eq!(paid_sim.clock().date(), day(1500, 3, 1));
+    assert_eq!(
+        paid.diplomacy().annexations()["BBB"].progress_dip_milli,
+        24_000
+    );
+    apply_debug(
+        &mut paid,
+        &mut paid_sim,
+        augustus_core::debug::DebugCommand::OwnProvince {
+            province: 3,
+            country: Some("CCC".into()),
+            with_core: false,
+        },
+    );
+    apply_debug(
+        &mut paid,
+        &mut paid_sim,
+        augustus_core::debug::DebugCommand::AddPower {
+            country: Some("AAA".into()),
+            kind: augustus_core::debug::PowerKind::Dip,
+            amount: -999,
+        },
+    );
+    assert_eq!(paid.country("AAA").unwrap().monarch_power.dip, 0);
+    let mut paid_events = EventSink::for_commit();
+    paid_sim.advance_days_with_events(&mut paid, 31, None, Some(&mut paid_events));
+    assert_eq!(paid_sim.clock().date(), day(1500, 4, 1));
+    assert!(paid.diplomacy().subject("BBB").is_none());
+    assert!(paid_events.drain().any(|event| matches!(
+        event.kind,
+        EventKind::AnnexationCompleted {
+            ref overlord,
+            ref subject,
+            provinces: 2,
+        } if overlord == "AAA" && subject == "BBB"
+    )));
+    assert_eq!(paid.province(2).unwrap().owner.as_deref(), Some("AAA"));
+    assert_eq!(paid.province(5).unwrap().owner.as_deref(), Some("AAA"));
 }
 
 fn colonial_region() -> ColonialRegionDef {
@@ -882,6 +1104,14 @@ fn colonial_military() -> augustus_core::MilitaryRules {
 }
 
 fn colonial_world(capital: u32) -> World {
+    colonial_world_inner(capital, false)
+}
+
+fn colonial_due_recruitment_world() -> World {
+    colonial_world_inner(1, true)
+}
+
+fn colonial_world_inner(capital: u32, fifth_cored: bool) -> World {
     let mut overlord = Country::new("AAA");
     overlord.capital = Some(capital);
     overlord.primary_culture = Some("aaa_culture".to_owned());
@@ -915,7 +1145,7 @@ fn colonial_world(capital: u32) -> World {
             province
         }),
         (13, land("AAA", (1, 0, 0), true)),
-        (14, land("AAA", (2, 2, 1), false)),
+        (14, land("AAA", (2, 2, 1), fifth_cored)),
         (15, land("AAA", (1, 1, 1), false)),
         (16, land("AAA", (1, 1, 1), false)),
         (17, land("AAA", (1, 1, 1), false)),
@@ -1378,4 +1608,174 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
     assert!(blocked.country("C00").is_none());
     assert!(blocked.diplomacy().subject("C00").is_none());
     assert!(formation_reporter(&blocked).is_empty());
+
+    // Colonies 阶段划转前先交付当日到期招募，再取消并退款其余活跃订单，不触发 panic。
+    let mut due = colonial_due_recruitment_world();
+    let mut due_sim = Simulation::new(start);
+    due_sim.advance_days(&mut due, 30, None);
+    assert_eq!(due_sim.clock().date(), day(1500, 1, 31));
+    let initial_manpower = due.country_manpower("AAA").unwrap().available;
+    for _ in 0..2 {
+        due.execute(
+            Command::StartRecruitment {
+                country: "AAA".into(),
+                province: 11,
+                kind: UnitKind::Infantry,
+            },
+            day(1500, 1, 31),
+        )
+        .unwrap();
+    }
+    assert_eq!(due.recruitment_queue(11).len(), 2);
+    assert_eq!(due.recruitment_queue(11)[0].completes_on, day(1500, 2, 1));
+    assert_eq!(
+        due.country_manpower("AAA").unwrap().available,
+        initial_manpower - 2
+    );
+    let mut due_events = EventSink::for_commit();
+    due_sim.advance_days_with_events(&mut due, 1, None, Some(&mut due_events));
+    assert_eq!(due_sim.clock().date(), day(1500, 2, 1));
+    let events: Vec<_> = due_events.drain().collect();
+    let recruitment_event = events.iter().position(|event| {
+        matches!(
+            event.kind,
+            EventKind::RecruitmentCompleted {
+                ref country,
+                province: 11,
+                kind: UnitKind::Infantry,
+            } if country == "AAA"
+        )
+    });
+    let formation_event = events.iter().position(|event| {
+        matches!(
+            event.kind,
+            EventKind::ColonialNationFormed {
+                ref colony,
+                provinces: 5,
+                ..
+            } if colony == "C00"
+        )
+    });
+    assert!(recruitment_event.is_some(), "{events:?}");
+    assert!(formation_event.is_some(), "{events:?}");
+    assert!(recruitment_event.unwrap() < formation_event.unwrap());
+    assert!(due.recruitment_queue(11).is_empty());
+    let c00_armies: Vec<_> = due
+        .armies()
+        .values()
+        .filter(|army| army.country == "C00")
+        .collect();
+    assert_eq!(c00_armies.len(), 1);
+    assert_eq!(c00_armies[0].province, 11);
+    assert_eq!(c00_armies[0].regiments.len(), 1);
+    assert!(!due.armies().values().any(|army| army.country == "AAA"));
+
+    // 对照：只下当日到期的一单，不触发取消退款；双单世界的余额应恰好多 1 点人力。
+    let mut control = colonial_due_recruitment_world();
+    let mut control_sim = Simulation::new(start);
+    control_sim.advance_days(&mut control, 30, None);
+    control
+        .execute(
+            Command::StartRecruitment {
+                country: "AAA".into(),
+                province: 11,
+                kind: UnitKind::Infantry,
+            },
+            day(1500, 1, 31),
+        )
+        .unwrap();
+    control_sim.advance_days(&mut control, 1, None);
+    assert_eq!(control_sim.clock().date(), day(1500, 2, 1));
+    assert_eq!(
+        due.country_manpower("AAA").unwrap().available,
+        control.country_manpower("AAA").unwrap().available + 1
+    );
+
+    // 殖民领与多国混合权重下，best_protection 的节点选择须与正式投影/舰队报价一致。
+    let trade_start = day(1500, 1, 31);
+    let mut trade_ai = fleet_protection_ai_world();
+    trade_ai
+        .execute(
+            Command::BuildShip {
+                country: "C00".into(),
+                province: 10,
+                kind: ShipKind::Light,
+            },
+            trade_start,
+        )
+        .unwrap();
+    trade_ai
+        .execute(
+            Command::SetMerchant {
+                country: "C00".into(),
+                node: "beta".into(),
+                assignment: Some(MerchantAssignment::Collect),
+            },
+            trade_start,
+        )
+        .unwrap();
+    let mut trade_ai_sim = Simulation::new(trade_start);
+    trade_ai_sim.advance_days_observe_with_events(&mut trade_ai, 1, None);
+    assert_eq!(trade_ai_sim.clock().date(), day(1500, 2, 1));
+    let trade_fleet = trade_ai
+        .fleets()
+        .iter()
+        .find(|(_, fleet)| fleet.country == "C00")
+        .map(|(&id, _)| id)
+        .expect("colony fleet");
+    let mut quote_world = trade_ai.clone();
+    quote_world
+        .execute(
+            Command::CancelFleetMission {
+                country: "C00".into(),
+                fleet_id: trade_fleet,
+            },
+            day(1500, 2, 1),
+        )
+        .unwrap();
+    let idle_income = quote_world
+        .trade_projection()
+        .income
+        .get("C00")
+        .copied()
+        .unwrap_or_default();
+    let trade_quote = quote_world.execute_query(
+        &SeatSyncTarget::Country("C00".into()),
+        &[255u8; 32],
+        LedgerPolicy::Standard,
+        day(1500, 2, 1),
+        &QueryRequest::FleetTradeMissionQuote {
+            fleet_id: trade_fleet,
+        },
+    );
+    let QueryResponse::FleetTradeMissionQuote(quotes) = trade_quote else {
+        panic!("expected fleet trade quote, got {trade_quote:?}");
+    };
+    let best_quote = quotes
+        .iter()
+        .max_by(|left, right| {
+            left.projected_monthly_income_delta
+                .cmp(&right.projected_monthly_income_delta)
+        })
+        .expect("trade quote");
+    assert_eq!(best_quote.node_id, "beta");
+    assert!(
+        quotes
+            .iter()
+            .find(|quote| quote.node_id == "alpha")
+            .unwrap()
+            .projected_monthly_income_delta
+            < best_quote.projected_monthly_income_delta
+    );
+    assert!(matches!(
+        &trade_ai.fleets()[&trade_fleet].mission,
+        Some(FleetMission::ProtectTrade { node_id }) if node_id == "beta"
+    ));
+    trade_ai_sim.advance_days(&mut trade_ai, 1, None);
+    assert_eq!(trade_ai_sim.clock().date(), day(1500, 2, 2));
+    let actual_income = trade_ai.trade_projection().income["C00"];
+    assert_eq!(
+        actual_income,
+        idle_income + best_quote.projected_monthly_income_delta
+    );
 }

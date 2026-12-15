@@ -164,7 +164,10 @@ impl World {
         else {
             return;
         };
-        let arrives_on = date.checked_add_days(DIPLOMAT_RETURN_DAYS).unwrap_or(date);
+        let fallback = date.checked_add_days(DIPLOMAT_RETURN_DAYS).unwrap_or(date);
+        let arrives_on = self
+            .diplomat_return_date(overlord, subject, date)
+            .unwrap_or(fallback);
         self.diplomacy
             .diplomats
             .entry(overlord.to_owned())
@@ -214,30 +217,23 @@ impl World {
                 continue;
             }
             let total_dip_milli = self.annexation_total_dip_milli(&overlord, &subject);
-            let mut paused = self.wars_of(&overlord).next().is_some()
+            let mut hard_paused = self.wars_of(&overlord).next().is_some()
                 || self.wars_of(&subject).next().is_some()
                 || self.military.armies.values().any(|army| {
                     (army.country == overlord || army.country == subject)
                         && army.battle_id().is_some()
                 })
                 || self.liberty_desire(&subject).unwrap_or(100) >= liberty_threshold;
-            if !paused
+            if !hard_paused
                 && let Some(capital) = self.country(&subject).and_then(|country| country.capital)
             {
                 let controlled = self
                     .province(capital)
                     .and_then(|province| province.controller.as_deref())
                     == Some(subject.as_str());
-                paused = !controlled;
+                hard_paused = !controlled;
             }
-            if !paused
-                && self
-                    .country(&overlord)
-                    .is_none_or(|country| country.monarch_power.dip == 0)
-            {
-                paused = true;
-            }
-            if paused {
+            if hard_paused {
                 if let Some(entry) = self.diplomacy.annexations.get_mut(&subject) {
                     entry.total_dip_milli = total_dip_milli;
                     entry.paused = true;
@@ -463,6 +459,19 @@ impl World {
             }
             self.change_log.army(D::MILITARY, id, overlord);
         }
+        let fallback_arrivals = date.checked_add_days(DIPLOMAT_RETURN_DAYS).unwrap_or(date);
+        let arrival_dates: std::collections::BTreeMap<String, GameDate> = self
+            .diplomacy
+            .diplomats
+            .keys()
+            .map(|owner| {
+                (
+                    owner.clone(),
+                    self.diplomat_return_date(owner, subject, date)
+                        .unwrap_or(fallback_arrivals),
+                )
+            })
+            .collect();
         let diplomacy = &mut *self.diplomacy;
         diplomacy.subjects.remove(subject);
         diplomacy
@@ -490,7 +499,6 @@ impl World {
             .coalitions
             .retain(|_, members| !members.is_empty());
         diplomacy.coalitions.remove(subject);
-        let arrivals = date.checked_add_days(DIPLOMAT_RETURN_DAYS).unwrap_or(date);
         let mut touched_diplomats = Vec::new();
         for (owner, pool) in &mut diplomacy.diplomats {
             if owner == subject {
@@ -502,6 +510,10 @@ impl World {
                     DiplomatTask::ImprovingRelations { target } if target == subject
                 );
                 if targets_subject {
+                    let arrivals = arrival_dates
+                        .get(owner)
+                        .copied()
+                        .unwrap_or(fallback_arrivals);
                     pool.assign(
                         slot,
                         DiplomatTask::Returning {

@@ -61,7 +61,13 @@ impl World {
                 continue;
             }
             if let Some(colony) = self.existing_colony_in_region(overlord, &region_id) {
-                self.transfer_provinces_to_colony(overlord, &colony, &provinces, date);
+                self.transfer_provinces_to_colony(
+                    overlord,
+                    &colony,
+                    &provinces,
+                    date,
+                    sink.as_deref_mut(),
+                );
                 continue;
             }
             if provinces.len() <= self.colony_rules.max_crown_colonies {
@@ -198,7 +204,7 @@ impl World {
         region: &ColonialRegionDef,
         provinces: &[u32],
         date: GameDate,
-        sink: Option<&mut EventSink>,
+        mut sink: Option<&mut EventSink>,
     ) {
         let Some(overlord_country) = self.country(overlord).cloned() else {
             return;
@@ -258,7 +264,7 @@ impl World {
         }
         self.diplomacy
             .add_subject_since(overlord, tag, SubjectKind::Colony, Some(date));
-        self.transfer_provinces_to_colony(overlord, tag, provinces, date);
+        self.transfer_provinces_to_colony(overlord, tag, provinces, date, sink.as_deref_mut());
         let mut memory = self.exploration_memory().clone();
         let mut explored = memory.get(overlord).cloned().unwrap_or_default();
         explored.extend(
@@ -305,6 +311,7 @@ impl World {
         colony: &str,
         provinces: &[u32],
         date: GameDate,
+        mut sink: Option<&mut EventSink>,
     ) {
         let domains = D::COLONIES
             | D::MAP_CONTROL
@@ -322,6 +329,7 @@ impl World {
                 continue;
             }
             let controller = province.controller.clone();
+            self.complete_province_recruitments(id, date, sink.as_deref_mut());
             if controller.as_deref().is_none_or(|tag| tag == overlord) {
                 self.set_province_controller(id, colony);
             }
