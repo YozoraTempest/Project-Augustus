@@ -7,8 +7,8 @@ mod events;
 use super::invalid;
 use augustus_core::{
     ActiveEstateAgenda, CountryEstateSlot, CountryEstateState, DietAgendaOffer, Fleet,
-    FleetMission, GameDate, GrantedPrivilege, Money, MonthlyBudget, ShipCondition, ShipKind,
-    TimedEstateModifier, TimedTask, UnitKind, Voyage, World, sync::*,
+    FleetMission, GameDate, GrantedPrivilege, HreReformTrack, Money, MonthlyBudget, ShipCondition,
+    ShipKind, TimedEstateModifier, TimedTask, UnitKind, Voyage, World, sync::*,
 };
 use binary::{Reader, Writer};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::DeflateEncoder};
@@ -52,6 +52,12 @@ impl WireDictionary {
         extra.extend(script.events.keys());
         extra.extend(script.decisions.keys());
         extra.extend(w.institution_rules().definitions.iter().map(|d| &d.id));
+        let hre = w.hre_rules();
+        extra.extend(hre.nodlc_reforms.iter().map(|d| &d.id));
+        extra.extend(hre.emperor_reforms.iter().map(|d| &d.id));
+        let papacy = w.papacy_rules();
+        extra.extend(papacy.actions.iter().map(|a| &a.id));
+        extra.extend(papacy.golden_bulls.iter().map(|b| &b.id));
         for (_, p) in w.province_entries() {
             extra.extend(
                 [&p.culture, &p.religion, &p.trade_good]
@@ -160,6 +166,7 @@ const MAX_ESTATE_PRIVILEGES: usize = 32;
 const MAX_ESTATE_TIMED_MODIFIERS: usize = 256;
 const MAX_ESTATE_OFFERS: usize = 32;
 const MAX_ESTATE_COOLDOWNS: usize = 256;
+const MAX_SYNC_COLLECTION: usize = 4096;
 
 fn bounded_count(r: &mut Reader, max: usize) -> Result<usize> {
     let count = r.count()?;
@@ -167,6 +174,262 @@ fn bounded_count(r: &mut Reader, max: usize) -> Result<usize> {
         return Err(invalid());
     }
     Ok(count)
+}
+
+fn write_bool(w: &mut Writer, value: bool) {
+    w.bytes.push(u8::from(value));
+}
+
+fn read_bool(r: &mut Reader) -> Result<bool> {
+    match r.byte()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(invalid()),
+    }
+}
+
+fn write_optional_name(w: &mut Writer, value: &Option<String>) {
+    match value {
+        Some(name) => {
+            write_bool(w, true);
+            w.name(name);
+        }
+        None => write_bool(w, false),
+    }
+}
+
+fn read_optional_name(r: &mut Reader) -> Result<Option<String>> {
+    Ok(if read_bool(r)? { Some(r.name()?) } else { None })
+}
+
+fn write_optional_date(w: &mut Writer, value: Option<GameDate>) {
+    match value {
+        Some(date) => {
+            write_bool(w, true);
+            write_date(w, date);
+        }
+        None => write_bool(w, false),
+    }
+}
+
+fn read_optional_date(r: &mut Reader) -> Result<Option<GameDate>> {
+    Ok(if read_bool(r)? {
+        Some(read_date(r)?)
+    } else {
+        None
+    })
+}
+
+impl Record for OwnPapacySync {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.var(u64::from(self.influence_milli));
+        write_optional_date(w, self.bought_indulgence_until);
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            influence_milli: read_u32(r)?,
+            bought_indulgence_until: read_optional_date(r)?,
+        })
+    }
+}
+
+impl Record for HreSyncState {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        write_bool(w, self.dissolved);
+        write_optional_name(w, &self.emperor);
+        write_signed(w, i64::from(self.authority_milli));
+        w.bytes.push(match self.reform_track {
+            HreReformTrack::Standard => 0,
+            HreReformTrack::Emperor => 1,
+        });
+        w.var(self.enacted_reforms.len() as u64);
+        for reform in &self.enacted_reforms {
+            w.name(reform);
+        }
+        w.var(self.electors.len() as u64);
+        for tag in &self.electors {
+            w.name(tag);
+        }
+        w.var(self.elector_votes.len() as u64);
+        for (elector, candidate) in &self.elector_votes {
+            w.name(elector);
+            w.name(candidate);
+        }
+        w.var(self.vote_cooldowns.len() as u64);
+        for (tag, until) in &self.vote_cooldowns {
+            w.name(tag);
+            write_date(w, *until);
+        }
+        w.var(self.free_cities.len() as u64);
+        for tag in &self.free_cities {
+            w.name(tag);
+        }
+        w.name(&self.dominant_religion);
+        write_bool(w, self.religion_locked);
+        write_bool(w, self.religion_treaty);
+        write_bool(w, self.internal_peace);
+        write_bool(w, self.inheritable);
+        w.var(self.catholic_league.len() as u64);
+        for tag in &self.catholic_league {
+            w.name(tag);
+        }
+        w.var(self.protestant_league.len() as u64);
+        for tag in &self.protestant_league {
+            w.name(tag);
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let dissolved = read_bool(r)?;
+        let emperor = read_optional_name(r)?;
+        let authority_milli = i32::try_from(read_signed(r)?).map_err(|_| invalid())?;
+        let reform_track = match r.byte()? {
+            0 => HreReformTrack::Standard,
+            1 => HreReformTrack::Emperor,
+            _ => return Err(invalid()),
+        };
+        let mut enacted_reforms = Vec::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            enacted_reforms.push(r.name()?);
+        }
+        let mut electors = BTreeSet::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            electors.insert(r.name()?);
+        }
+        let mut elector_votes = BTreeMap::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            elector_votes.insert(r.name()?, r.name()?);
+        }
+        let mut vote_cooldowns = BTreeMap::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            vote_cooldowns.insert(r.name()?, read_date(r)?);
+        }
+        let mut free_cities = BTreeSet::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            free_cities.insert(r.name()?);
+        }
+        let dominant_religion = r.name()?;
+        let religion_locked = read_bool(r)?;
+        let religion_treaty = read_bool(r)?;
+        let internal_peace = read_bool(r)?;
+        let inheritable = read_bool(r)?;
+        let mut catholic_league = BTreeSet::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            catholic_league.insert(r.name()?);
+        }
+        let mut protestant_league = BTreeSet::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            protestant_league.insert(r.name()?);
+        }
+        Ok(Self {
+            dissolved,
+            emperor,
+            authority_milli,
+            reform_track,
+            enacted_reforms,
+            electors,
+            elector_votes,
+            vote_cooldowns,
+            free_cities,
+            dominant_religion,
+            religion_locked,
+            religion_treaty,
+            internal_peace,
+            inheritable,
+            catholic_league,
+            protestant_league,
+        })
+    }
+}
+
+impl Record for PapacySyncState {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.name(&self.papal_tag);
+        write_optional_name(w, &self.controller);
+        amount(w, self.curia_treasury);
+        w.var(u64::from(self.reform_desire_milli));
+        w.var(u64::from(self.reform_desire_scale_permille));
+        write_optional_date(w, self.protestant_enabled_on);
+        write_optional_name(w, &self.active_golden_bull);
+        write_optional_name(w, &self.crusade_target);
+        write_optional_date(w, self.crusade_until);
+        w.var(self.excommunicated.len() as u64);
+        for (tag, until) in &self.excommunicated {
+            w.name(tag);
+            write_date(w, *until);
+        }
+        w.var(self.cardinal_provinces.len() as u64);
+        for &id in &self.cardinal_provinces {
+            w.var(u64::from(id));
+        }
+        w.var(self.reformation_centers.len() as u64);
+        for (&id, religion) in &self.reformation_centers {
+            w.var(u64::from(id));
+            w.name(religion);
+        }
+        w.var(self.invested_by_country.len() as u64);
+        for (tag, invested) in &self.invested_by_country {
+            w.name(tag);
+            w.var(u64::from(*invested));
+        }
+        write_bool(w, self.own.is_some());
+        if let Some(own) = &self.own {
+            own.encode(w)?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let papal_tag = r.name()?;
+        let controller = read_optional_name(r)?;
+        let curia_treasury = read_amount(r)?;
+        let reform_desire_milli = read_u32(r)?;
+        let reform_desire_scale_permille = read_u32(r)?;
+        let protestant_enabled_on = read_optional_date(r)?;
+        let active_golden_bull = read_optional_name(r)?;
+        let crusade_target = read_optional_name(r)?;
+        let crusade_until = read_optional_date(r)?;
+        let mut excommunicated = BTreeMap::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            excommunicated.insert(r.name()?, read_date(r)?);
+        }
+        let mut cardinal_provinces = BTreeSet::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            cardinal_provinces.insert(read_u32(r)?);
+        }
+        let mut reformation_centers = BTreeMap::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            reformation_centers.insert(read_u32(r)?, r.name()?);
+        }
+        let mut invested_by_country = BTreeMap::new();
+        for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+            invested_by_country.insert(r.name()?, read_u32(r)?);
+        }
+        let own = if read_bool(r)? {
+            Some(OwnPapacySync::decode(r)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            papal_tag,
+            controller,
+            curia_treasury,
+            reform_desire_milli,
+            reform_desire_scale_permille,
+            protestant_enabled_on,
+            active_golden_bull,
+            crusade_target,
+            crusade_until,
+            excommunicated,
+            cardinal_provinces,
+            reformation_centers,
+            invested_by_country,
+            own,
+        })
+    }
 }
 
 impl Record for GrantedPrivilege {
@@ -555,6 +818,12 @@ macro_rules! field_value_write {
     (own_estates, $w:expr, $v:expr) => {
         write_optional_estate_state($w, $v)?
     };
+    (hre_state, $w:expr, $v:expr) => {
+        $v.encode($w)?
+    };
+    (papacy_state, $w:expr, $v:expr) => {
+        $v.encode($w)?
+    };
     ($key:ident, $w:expr, $v:expr) => {
         $w.field($v)?
     };
@@ -563,6 +832,12 @@ macro_rules! field_value_write {
 macro_rules! field_value_read {
     (own_estates, $r:expr) => {
         read_optional_estate_state($r)?
+    };
+    (hre_state, $r:expr) => {
+        HreSyncState::decode($r)?
+    };
+    (papacy_state, $r:expr) => {
+        PapacySyncState::decode($r)?
     };
     ($key:ident, $r:expr) => {
         $r.field()?
@@ -639,7 +914,8 @@ fields!(ProvinceSyncPatch,
     17 => culture_conversion,
     18 => local_autonomy_milli,
     19 => autonomy_changed_until,
-    20 => autonomy_action
+    20 => autonomy_action,
+    21 => hre
 );
 
 fields!(CountryPublicPatch,
@@ -661,7 +937,8 @@ fields!(CountryPublicPatch,
     15 => legitimacy_milli,
     16 => war_exhaustion_milli,
     17 => military,
-    18 => absolutism_milli
+    18 => absolutism_milli,
+    19 => mercantilism_milli
 );
 
 fields!(CountryOwnPatch,
@@ -695,7 +972,9 @@ fields!(ListPatch,
     21 => own_age_objectives,
     22 => own_had_golden_age,
     23 => own_disaster_progress,
-    24 => own_estates
+    24 => own_estates,
+    25 => hre_state,
+    26 => papacy_state
 );
 
 macro_rules! tables {
