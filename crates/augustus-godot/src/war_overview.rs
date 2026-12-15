@@ -200,6 +200,27 @@ fn war_labels(
     Option<u32>,
 ) {
     match cb {
+        CasusBelli::ImperialBan { province } => (
+            "imperial_ban",
+            "cb_imperial_ban",
+            "take_province_ban",
+            "BAN_WAR_NAME",
+            Some(province),
+        ),
+        CasusBelli::Excommunication => (
+            "excommunication",
+            "cb_excommunication",
+            "take_province_excommunication",
+            "EXCOM_WAR_NAME",
+            None,
+        ),
+        CasusBelli::Crusade => (
+            "crusade",
+            "cb_crusade",
+            "superiority_crusade",
+            "CRUSADE_WAR_NAME",
+            None,
+        ),
         CasusBelli::NoCb => (
             "no_cb",
             "STABHIT_FROM_NO_CB",

@@ -192,10 +192,14 @@ impl World {
         definition: &BuildingDefinition,
         date: GameDate,
     ) -> Option<(Money, GameDate)> {
-        let cost = self
-            .province_modifier_breakdown(id, crate::ModifierKey::BuildCost)?
-            .apply(definition.cost, Money::ZERO)
-            .trunc_with_scale(3);
+        let global = self.province_modifier_breakdown(id, crate::ModifierKey::BuildCost)?;
+        let local = self.province_modifier_breakdown(id, crate::ModifierKey::LocalBuildCost)?;
+        let cost = ModifierBreakdown::rate(
+            global.flat_total + local.flat_total,
+            global.permille_total + local.permille_total,
+        )
+        .apply(definition.cost, Money::ZERO)
+        .trunc_with_scale(3);
         let end = date.checked_add_months(definition.months)?;
         let days = self
             .province_modifier_breakdown(id, crate::ModifierKey::BuildTime)?

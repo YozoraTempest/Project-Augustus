@@ -154,6 +154,11 @@ pub struct World {
     pub(crate) missions: crate::MissionState,
     estate_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
     pub(crate) modifier_date: Option<crate::GameDate>,
+    pub(crate) hre: crate::HreState,
+    pub(crate) hre_rules: Shared<crate::HreRules>,
+    pub(crate) papacy: crate::PapacyState,
+    pub(crate) papacy_rules: Shared<crate::PapacyRules>,
+    pub(crate) monarch_rng: augustus_engine::rng::RandomStream,
     pub(crate) estates: crate::EstateState,
     pub(crate) estate_rules: Shared<crate::EstateRules>,
     pub(crate) culture_rules: Shared<crate::CultureRules>,
@@ -431,6 +436,11 @@ impl World {
             mission_catalog: Default::default(),
             estate_keys: Default::default(),
             modifier_date: None,
+            hre: Default::default(),
+            papacy: Default::default(),
+            hre_rules: Default::default(),
+            papacy_rules: Default::default(),
+            monarch_rng: augustus_engine::rng::RandomStream::seeded(0x4d4f_4e41_5243_4859),
             estates: Default::default(),
             estate_rules: Default::default(),
             culture_rules: Default::default(),
@@ -513,6 +523,35 @@ impl World {
     pub fn age_rules(&self) -> &crate::AgeRules {
         &self.age_rules
     }
+    pub fn hre(&self) -> &crate::HreState {
+        &self.hre
+    }
+    pub fn hre_rules(&self) -> &crate::HreRules {
+        &self.hre_rules
+    }
+    pub fn papacy(&self) -> &crate::PapacyState {
+        &self.papacy
+    }
+    pub fn papacy_rules(&self) -> &crate::PapacyRules {
+        &self.papacy_rules
+    }
+    pub fn monarch_rng_count(&self) -> u64 {
+        self.monarch_rng.count()
+    }
+    pub fn with_hre(mut self, rules: crate::HreRules, state: crate::HreState) -> Self {
+        self.hre_rules = rules.into();
+        self.hre = state;
+        self
+    }
+    pub fn with_papacy(mut self, rules: crate::PapacyRules, state: crate::PapacyState) -> Self {
+        self.papacy_rules = rules.into();
+        self.papacy = state;
+        self
+    }
+    pub(crate) fn papacy_factor_permille(&self) -> i64 {
+        self.current_age_def()
+            .map_or(1000, |a| i64::from(a.papacy_factor_permille))
+    }
     pub fn estate_rules(&self) -> &crate::EstateRules {
         &self.estate_rules
     }
@@ -561,6 +600,10 @@ impl World {
     pub fn disaster_rules(&self) -> &crate::DisasterRules {
         &self.disaster_rules
     }
+    pub(crate) fn religion_enable_date(&self, faith: &str) -> Option<crate::GameDate> {
+        self.religion_rules.faiths.get(faith)?.enable_date
+    }
+
     pub fn enabled_religions(&self) -> &BTreeSet<String> {
         &self.enabled_religions
     }
@@ -676,10 +719,10 @@ impl World {
         self.country_modifier_breakdown(tag, key)
             .map_or(0, |m| m.permille_total)
     }
-    fn country_factor(&self, tag: &str, key: ModifierKey) -> i64 {
+    pub(crate) fn country_factor(&self, tag: &str, key: ModifierKey) -> i64 {
         (1000 + self.country_rate(tag, key)).max(0)
     }
-    fn country_flat(&self, tag: &str, key: ModifierKey) -> Money {
+    pub(crate) fn country_flat(&self, tag: &str, key: ModifierKey) -> Money {
         self.country_modifier_breakdown(tag, key)
             .map_or(Money::ZERO, |m| m.flat_total)
     }
@@ -852,6 +895,20 @@ impl World {
         self.country(self.province(id)?.owner.as_deref()?)
     }
 
+    pub(crate) fn set_in_empire(&mut self, id: u32, join: bool) {
+        if let Some(p) = self.provinces.get_mut(&id)
+            && p.kind == crate::ProvinceKind::Land
+            && p.hre != join
+        {
+            p.hre = join;
+            self.change_log.province(
+                DirtyDomains::HRE | DirtyDomains::MAP_CONTROL | DirtyDomains::MODIFIERS,
+                id,
+                p.owner.as_deref(),
+            );
+            self.change_log.map_control_provinces.insert(id);
+        }
+    }
     fn set_province_controller(&mut self, id: u32, controller: &str) {
         let province = self.provinces.get_mut(&id).unwrap();
         self.rebels.besiegers.remove(&id);

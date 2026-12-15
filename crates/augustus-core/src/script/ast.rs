@@ -13,6 +13,7 @@ pub enum ScopeKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeRef {
+    Emperor,
     Root,
     From,
     Prev,
@@ -60,10 +61,24 @@ pub enum VariableOp {
 }
 
 /// Money, years, prestige, legitimacy, war score, exhaustion, autonomy, opinion and unrest use thousandths.
-/// Ratios use permille, manpower uses men, months start at zero. Other values are whole.
+/// ImperialInfluence and PapalInfluence use thousandths of a point, CuriaTreasury
+/// thousandths of a ducat, and InvestedPapalInfluence whole points.
+/// Mercantilism and ReformDesire use thousandths of a percentage point:
+/// 1 mercantilism = 1_000, while 0.05 reform desire = 5_000 (5%).
+/// Other ratios use permille, manpower uses men, months start at zero. Other values are whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
+    HreSize,
+    ImperialInfluence,
+    NumOfFreeCities,
+    NumOfElectors,
+    PapalInfluence,
+    InvestedPapalInfluence,
+    ReformDesire,
+    CuriaTreasury,
+    Mercantilism,
+    NumOfCardinals,
     CrownLandShare,
     NumOfEstatePrivileges(String),
     EstateLoyaltyMetric(String),
@@ -133,6 +148,19 @@ pub enum Metric {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerExpr {
+    IsEmperor,
+    IsElector,
+    IsPartOfHre,
+    IsFreeCity,
+    HreReligionLocked,
+    HreReligionTreaty,
+    IsPapalController,
+    IsExcommunicated,
+    HreReligion(String),
+    InLeague(String),
+    HreReformPassed(String),
+    HasGoldenBull(String),
+    AnyElector(Box<Self>),
     HasEstate(String),
     HasAnyEstates,
     HasEstatePrivilege(String),
@@ -320,6 +348,24 @@ pub struct MtthSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectStmt {
+    AddImperialInfluence(i32),
+    AddPapalInfluence(i32),
+    AddReformDesire(i32),
+    AddReformDesireScale(i32),
+    AddCuriaTreasury(i32),
+    AddMercantilism(i32),
+    SetInEmpire(bool),
+    Elector(bool),
+    SetHreReligionTreaty(bool),
+    ImperialBanAllowed(bool),
+    InternalHreCb(bool),
+    HreInheritable(bool),
+    EnableImperialRealmWar(bool),
+    AddReformCenter(String),
+    EveryElector {
+        limit: TriggerExpr,
+        body: Vec<Self>,
+    },
     AddEstateLoyalty {
         estate: String,
         value_milli: i32,

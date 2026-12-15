@@ -424,6 +424,7 @@ pub(super) fn scope(s: &str) -> Option<ScopeRef> {
         "ROOT" | "root" => Root,
         "FROM" | "from" => From,
         "PREV" | "prev" => Prev,
+        "emperor" | "EMPEROR" => Emperor,
         "overlord" => Overlord,
         "owner" => Owner,
         "controller" => Controller,

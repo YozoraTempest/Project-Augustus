@@ -776,6 +776,29 @@ impl View<'_> {
                 occupier,
                 previous_controller,
             } => self.visible(*province) || self.involved(occupier, previous_controller),
+            MonarchDied { country, .. } | HreMembershipChanged { country, .. } => {
+                self.known(country)
+            }
+            PapalActionUsed { country, .. } => self.own(country),
+            ElectorateChanged { target, .. }
+            | FreeCityChanged { target, .. }
+            | ExcommunicationChanged { target, .. } => self.known(target),
+            EmperorElected {
+                previous,
+                emperor: tag,
+            }
+            | CuriaControllerChanged {
+                previous,
+                controller: tag,
+            } => self.known(tag) && previous.as_deref().is_none_or(|p| self.known(p)),
+            ImperialReformEnacted { emperor: tag, .. }
+            | HreDismantled { dismantler: tag }
+            | GoldenBullPicked {
+                controller: tag, ..
+            } => self.known(tag),
+            ReformationStarted {
+                origin_province, ..
+            } => self.explored(*origin_province),
             AgeTransitionStarted { .. } | AgeChanged { .. } => true,
             AgeAbilityUnlocked { country, .. }
             | GoldenAgeStarted { country, .. }

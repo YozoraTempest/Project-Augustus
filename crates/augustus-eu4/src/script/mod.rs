@@ -11,9 +11,11 @@ mod effects;
 pub(crate) mod estates;
 mod event_modifiers;
 mod events;
+pub(crate) mod hre;
 mod institutions;
 pub mod lua_defines;
 pub(crate) mod missions;
+pub(crate) mod papacy;
 #[cfg(test)]
 mod tests;
 mod triggers;
@@ -34,7 +36,8 @@ use jomini::{
 pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<ScriptDiagnostic>) {
     let mut diagnostics = vec![];
     let (macros, _) = load_macros_and_institutions(stack, &mut diagnostics);
-    let catalog = compile_with_macros(stack, &macros, &mut diagnostics);
+    let mut catalog = compile_with_macros(stack, &macros, &mut diagnostics);
+    catalog.enabled_dlcs = enabled_dlcs(stack, &mut diagnostics);
     (catalog, diagnostics)
 }
 pub(crate) fn compile_with_macros(
@@ -71,7 +74,14 @@ pub(crate) fn compile_with_macros(
         },
     );
     custom_gui::assign_province_scopes(stack, &mut catalog);
-    let dlcs = &mut catalog.enabled_dlcs;
+    catalog
+}
+
+pub(crate) fn enabled_dlcs(
+    stack: &ContentStack,
+    diagnostics: &mut Vec<ScriptDiagnostic>,
+) -> std::collections::BTreeSet<String> {
+    let mut dlcs = std::collections::BTreeSet::new();
     dlcs.extend(
         stack
             .layers()
@@ -99,10 +109,28 @@ pub(crate) fn compile_with_macros(
             }
         }
     }
-    catalog
+    dlcs
 }
 
-fn declarations(
+fn scaled_define<T: TryFrom<i64>>(
+    defines: &crate::Defines,
+    section: &str,
+    key: &str,
+    scale: i64,
+) -> Result<T, Error> {
+    let n = defines.money(section, key)?.unwrap_or_default();
+    n.checked_mul(scale.into())
+        .and_then(|x| i64::try_from(x.round()).ok())
+        .and_then(|x| T::try_from(x).ok())
+        .ok_or_else(|| {
+            Error::invalid(
+                defines.source_path(section, key),
+                format!("{key} outside supported range"),
+            )
+        })
+}
+
+pub(crate) fn declarations(
     stack: &ContentStack,
     dir: &str,
     macros: &Macros,
@@ -125,7 +153,7 @@ fn declarations(
 }
 
 impl Compiler<'_> {
-    fn modifiers(
+    pub(crate) fn modifiers(
         &mut self,
         block: &Field,
     ) -> Vec<(augustus_core::ModifierKey, augustus_core::ModifierValue)> {

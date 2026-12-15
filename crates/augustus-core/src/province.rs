@@ -16,6 +16,8 @@ pub enum ProvinceKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Province {
+    #[serde(default)]
+    pub hre: bool,
     pub kind: ProvinceKind,
     /// 保存国家标签，通过 World::province_owner 查询对应实体；无主省份为 None。
     pub owner: Option<String>,
@@ -127,6 +129,7 @@ impl SiegeRoll {
 impl Province {
     pub fn new(kind: ProvinceKind) -> Self {
         Self {
+            hre: false,
             kind,
             owner: None,
             controller: None,

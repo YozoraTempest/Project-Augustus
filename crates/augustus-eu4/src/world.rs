@@ -13,6 +13,7 @@ mod geography;
 mod government_names;
 mod great_projects;
 mod history;
+mod hre_history;
 mod ideas;
 mod institutions;
 mod manpower;
@@ -575,6 +576,20 @@ impl OpeningWorld {
             .filter_map(|p| p.owner.clone())
             .filter(|tag| countries.states.contains_key(tag))
             .collect();
+        let mut emperor_history = BTreeMap::new();
+        let mut hre = hre_history::opening(
+            &content,
+            opening_date,
+            &mut emperor_history,
+            country_history.electors,
+            &country_presentations,
+            &landed,
+        )?;
+        if hre.dissolved {
+            for province in provinces.values_mut() {
+                province.hre = false;
+            }
+        }
         let mut truces = Vec::new();
         let mut diplomacy = diplomacy::apply(
             &content,
@@ -715,20 +730,44 @@ impl OpeningWorld {
         }
         // 交战状态决定各国开局陆军比例。
         state.spawn_starting_armies();
+
         let mut script_diagnostics = vec![];
         let (mut macros, definitions) =
             crate::script::load_macros_and_institutions(stack, &mut script_diagnostics);
         macros.geography = state.script_region_names();
+        let mut hre_rules =
+            crate::script::hre::compile(stack, defines, &macros, &mut script_diagnostics)?;
+        let mut papacy_rules =
+            crate::script::papacy::compile(stack, defines, &macros, &mut script_diagnostics)?;
+        religions::load_imperial_and_papal_rules(
+            stack,
+            &macros,
+            &mut script_diagnostics,
+            &mut hre_rules,
+            &mut papacy_rules,
+        );
+        hre_rules.emperor_history = emperor_history;
+        if !hre.dissolved {
+            hre.dominant_religion
+                .clone_from(&hre_rules.default_dominant_religion);
+            hre.heretic_religion
+                .clone_from(&hre_rules.default_heretic_religion);
+        }
+        let dlcs = crate::script::enabled_dlcs(stack, &mut script_diagnostics);
+        if dlcs.contains("Emperor") {
+            hre.reform_track = augustus_core::HreReformTrack::Emperor;
+        }
         let (missions, mission_diagnostics) = if scripts {
             crate::script::missions::compile(stack, &macros, &mut script_diagnostics)
         } else {
             Default::default()
         };
-        let catalog = if scripts {
+        let mut catalog = if scripts {
             crate::script::compile_with_macros(stack, &macros, &mut script_diagnostics)
         } else {
             Default::default()
         };
+        catalog.enabled_dlcs = dlcs;
         let institutions = institutions::load(
             defines,
             definitions,
@@ -743,6 +782,7 @@ impl OpeningWorld {
                 &macros,
                 &mut script_diagnostics,
             )?)
+            .with_hre(hre_rules, hre)
             .with_mission_catalog(missions)
             .with_script_catalog(catalog)
             .with_initial_country_flags(country_history.flags)
@@ -781,7 +821,8 @@ impl OpeningWorld {
             &macros,
             &mut opening.script_diagnostics,
         )?
-        .with_age_rules(age_rules, opening_date);
+        .with_age_rules(age_rules, opening_date)
+        .with_opening_papacy(papacy_rules, opening_date);
         Ok(opening)
     }
 
@@ -874,6 +915,9 @@ impl OpeningWorld {
         &self.state
     }
 
+    pub fn into_world(self) -> World {
+        self.state
+    }
     pub fn state_mut(&mut self) -> &mut World {
         &mut self.state
     }

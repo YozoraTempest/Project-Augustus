@@ -397,10 +397,17 @@ impl World {
         // Each ten-point band adds another three percentage points per increment.
         let bands = dev / 10;
         let penalty = 30 * (bands * (dev % 10 + 1) + 5 * bands * (bands - 1));
-        let rate = self
-            .province_modifier_breakdown(id, ModifierKey::DevelopmentCost)
-            .unwrap()
-            .permille_total;
+        let rate: i64 = [
+            ModifierKey::DevelopmentCost,
+            ModifierKey::LocalDevelopmentCost,
+        ]
+        .into_iter()
+        .map(|key| {
+            self.province_modifier_breakdown(id, key)
+                .unwrap()
+                .permille_total
+        })
+        .sum();
         let cost = i128::from(self.institution_rules.development_cost)
             * i128::from(
                 (1000 + rate + penalty + self.country_rate(tag, ModifierKey::AllPowerCost))

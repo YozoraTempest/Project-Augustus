@@ -7,6 +7,19 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierKey {
+    ImperialAuthority,
+    ImperialAuthorityValue,
+    PapalInfluence,
+    CuriaPowersCost,
+    CuriaTreasuryContribution,
+    GlobalHereticMissionaryStrength,
+    ImproveRelationModifier,
+    GlobalTaxIncome,
+    GlobalManpower,
+    Diplomats,
+    InflationReduction,
+    LocalDevelopmentCost,
+    LocalBuildCost,
     GlobalInstitutionSpread,
     LocalInstitutionSpread,
     EmbracementCost,
@@ -106,6 +119,9 @@ impl ModifierKey {
         matches!(
             self,
             AllPowerCost
+                | CuriaPowersCost
+                | LocalDevelopmentCost
+                | LocalBuildCost
                 | GlobalUnrest
                 | LibertyDesireFromSubjectDevelopment
                 | LocalUnrest
@@ -147,6 +163,12 @@ pub enum ModifierScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
+    HreStatus { role: String },
+    HreReform { reform_id: String },
+    CuriaController,
+    GoldenBull { bull_id: String },
+    BoughtIndulgence,
+    Excommunicated,
     Separatism,
     RebelSuppression,
     Climate { id: String },

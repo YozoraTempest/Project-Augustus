@@ -3,9 +3,7 @@
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::collections::{BTreeMap, BTreeSet};
 
-use augustus_core::{
-    BuildingDefinition, Country, CourtPerson, GameDate, MAX_AUTONOMY_MILLI, Money, Province,
-};
+use augustus_core::{BuildingDefinition, Country, CourtPerson, GameDate, Money, Province};
 
 use super::province_chronicle;
 use super::{ColonyHistory, CountryPresentation, DiplomaticTie};
@@ -23,6 +21,7 @@ use crate::{
 pub(super) type CapitalHistory = BTreeMap<String, Vec<Vec<(Option<Date>, u32)>>>;
 
 pub(super) struct CountryHistory {
+    pub electors: BTreeSet<String>,
     pub capitals: CapitalHistory,
     pub conflicts: BTreeSet<String>,
     /// 开局日期及之前最后一次写出的科技组和兵种组。没有历史文件的国家不在这里。
@@ -75,6 +74,7 @@ pub(super) fn apply_countries(
         // 特殊国家和自制内容可以没有国家历史，未提供的属性保留 None。
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             return Ok(CountryHistory {
+                electors: Default::default(),
                 capitals: Default::default(),
                 conflicts: BTreeSet::new(),
                 groups: BTreeMap::new(),
@@ -84,6 +84,7 @@ pub(super) fn apply_countries(
         }
         Err(error) => return Err(error),
     };
+    let mut electors = BTreeSet::new();
     let mut capitals = CapitalHistory::new();
     let mut loaded = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
@@ -100,6 +101,8 @@ pub(super) fn apply_countries(
             )
         })?;
         let mut country = Country::new(&tag);
+        let default_mercantilism = country.mercantilism_milli;
+        let mut elector = false;
         let mut presentation = CountryPresentation::default();
         let mut technology_group = None;
         let mut unit_type = None;
@@ -174,6 +177,9 @@ pub(super) fn apply_countries(
                         | "government"
                         | "government_rank"
                         | "add_prestige"
+                        | "elector"
+                        | "mercantilism"
+                        | "government_reform"
                         | "add_government_reform"
                         | "remove_government_reform"
                         | "remove_historical_friend"
@@ -230,7 +236,14 @@ pub(super) fn apply_countries(
                                 tie.label != label || Some(&tie.other) != text.as_ref()
                             });
                         }
-                        "add_government_reform" => {
+                        "elector" => elector = text.as_deref() == Some("yes"),
+                        "mercantilism" => {
+                            if let Some(text) = text {
+                                country.mercantilism_milli =
+                                    parse_percent_milli(&file, "mercantilism", &text)?;
+                            }
+                        }
+                        "government_reform" | "add_government_reform" => {
                             if let Some(reform) = text {
                                 presentation.government_reforms.push(reform);
                             }
@@ -274,6 +287,10 @@ pub(super) fn apply_countries(
             unit_type,
         };
         if loaded.insert(tag.clone()) {
+            if elector {
+                electors.insert(tag.clone());
+            }
+            target.mercantilism_milli = country.mercantilism_milli;
             target.capital = country.capital;
             target.prestige_milli = country.prestige_milli;
             target.primary_culture = country.primary_culture;
@@ -297,6 +314,14 @@ pub(super) fn apply_countries(
                 ));
             }
             // 原版 SOF 存在两份不同历史；仅保留所有候选一致的字段，不猜测加载优先级。
+            if electors.contains(&tag) != elector {
+                electors.remove(&tag);
+                conflicts.insert(tag.clone());
+            }
+            if target.mercantilism_milli != country.mercantilism_milli {
+                target.mercantilism_milli = default_mercantilism;
+                conflicts.insert(tag.clone());
+            }
             if target.capital != country.capital {
                 target.capital = None;
                 conflicts.insert(tag.clone());
@@ -344,6 +369,7 @@ pub(super) fn apply_countries(
         countries.get_mut(tag).expect("loaded country").monarch = None;
     }
     Ok(CountryHistory {
+        electors,
         capitals,
         conflicts,
         groups,
@@ -580,6 +606,10 @@ fn replay_province_history(
         for (key, operator, value) in block.fields() {
             let name = key.read_str();
             match name.as_ref() {
+                "hre" => {
+                    script::equal(file, operator, &name)?;
+                    province.hre = optional_text(&value, file)?.as_deref() == Some("yes");
+                }
                 "owner" | "controller" => {
                     script::equal(file, operator, &name)?;
                     let tag = optional_text(&value, file)?;
@@ -695,7 +725,8 @@ fn replay_province_history(
                     let text = value
                         .read_string()
                         .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-                    province.local_autonomy_milli = parse_local_autonomy(file, &text)?;
+                    province.local_autonomy_milli =
+                        parse_percent_milli(file, "local_autonomy", &text)?;
                 }
                 "capital" | "culture" | "religion" | "trade_goods" => {
                     script::equal(file, operator, &name)?;
@@ -763,19 +794,18 @@ fn replay_province_history(
     Ok((discoveries, colony, center))
 }
 
-fn parse_local_autonomy(file: &ContentFile, text: &str) -> Result<u32, Error> {
+fn parse_percent_milli(file: &ContentFile, key: &str, text: &str) -> Result<u32, Error> {
     let milli = text
         .parse::<Money>()
         .ok()
         .filter(|value| (Money::ZERO..=Money::from(100)).contains(value))
         .map(|percent| percent * Money::from(1_000))
         .filter(|milli| milli.fract().is_zero())
-        .and_then(|milli| u32::try_from(milli).ok())
-        .filter(|&milli| milli <= MAX_AUTONOMY_MILLI);
+        .and_then(|milli| u32::try_from(milli).ok());
     milli.ok_or_else(|| {
         Error::invalid(
             &file.path,
-            "local_autonomy must be in 0..=100 with at most three decimal places",
+            format!("{key} must be in 0..=100 with at most three decimal places"),
         )
     })
 }

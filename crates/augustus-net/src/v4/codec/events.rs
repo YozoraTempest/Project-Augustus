@@ -68,5 +68,17 @@ events!(
     36 => EstateAgendaResolved { country, estate_id, agenda_id, succeeded },
     37 => FleetMissionChanged { country, fleet_id, node_id },
     38 => CulturePromoted { country, culture },
-    39 => CultureDemoted { country, culture }
+    39 => CultureDemoted { country, culture },
+    40 => MonarchDied { country, old_ruler, new_ruler },
+    41 => EmperorElected { previous, emperor },
+    42 => ImperialReformEnacted { emperor, reform_id },
+    43 => HreMembershipChanged { country, joined },
+    44 => HreDismantled { dismantler },
+    45 => ElectorateChanged { target, granted },
+    46 => FreeCityChanged { target, granted },
+    47 => CuriaControllerChanged { previous, controller },
+    48 => PapalActionUsed { country, action_id },
+    49 => GoldenBullPicked { controller, bull_id },
+    50 => ExcommunicationChanged { target, excommunicated },
+    51 => ReformationStarted { religion, origin_province }
 );

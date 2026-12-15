@@ -255,3 +255,58 @@ fn insert(
     religions.rules.faiths.insert(name.to_owned(), faith);
     Ok(())
 }
+
+pub(super) fn load_imperial_and_papal_rules(
+    stack: &crate::content::ContentStack,
+    macros: &script::Macros,
+    diagnostics: &mut Vec<script::ScriptDiagnostic>,
+    hre: &mut augustus_core::HreRules,
+    papacy: &mut augustus_core::PapacyRules,
+) {
+    script::declarations(
+        stack,
+        "common/religions",
+        macros,
+        diagnostics,
+        |c, group| {
+            for faith in std::iter::once(group).chain(&group.fields) {
+                if faith.yes("hre_religion") {
+                    hre.default_dominant_religion = faith.key.clone();
+                }
+                if faith.yes("hre_heretic_religion") {
+                    hre.default_heretic_religion = faith.key.clone();
+                }
+                if let Some(block) = faith.get("papacy") {
+                    papacy.religion = faith.key.clone();
+                    script::papacy::actions(c, block, papacy);
+                }
+            }
+        },
+    );
+    script::declarations(
+        stack,
+        "common/static_modifiers",
+        macros,
+        diagnostics,
+        |c, f| match f.key.as_str() {
+            "emperor"
+            | "states_in_hre"
+            | "free_cities_in_hre"
+            | "free_city_in_hre"
+            | "member_in_hre"
+            | "occupied_imperial"
+            | "emperor_revoked_reform" => {
+                hre.static_modifiers.insert(f.key.clone(), c.modifiers(f));
+            }
+            "curia_controller" => papacy.curia_controller_modifiers = c.modifiers(f),
+            "bought_indulgence" => papacy.bought_indulgence_modifiers = c.modifiers(f),
+            "cardinals_spread_institution" => {
+                papacy.cardinals_institution_growth = f
+                    .get("institution_growth")
+                    .and_then(|v| v.number(1))
+                    .unwrap_or_default()
+            }
+            _ => (),
+        },
+    );
+}

@@ -42,6 +42,12 @@ pub(crate) struct InstitutionRestore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
+    #[serde(default)]
+    hre: crate::HreState,
+    #[serde(default)]
+    papacy: crate::PapacyState,
+    #[serde(default)]
+    monarch_rng: augustus_engine::rng::RandomStream,
     // The new cap depends on content and can only be applied at restore time.
     #[serde(skip)]
     legacy_morale: bool,
@@ -150,6 +156,9 @@ impl SavedGame {
             ages: world.ages.clone(),
             disasters: world.disasters.clone(),
             estates: world.estates.clone(),
+            hre: world.hre.clone(),
+            papacy: world.papacy.clone(),
+            monarch_rng: world.monarch_rng.clone(),
             enabled_religions: world.enabled_religions.clone(),
 
             institutions: world.institutions.clone(),
@@ -207,6 +216,11 @@ impl SavedGame {
                 replay_history: self.legacy_institutions,
             },
         )?;
+        world.hre_rules = content.hre_rules.clone();
+        world.papacy_rules = content.papacy_rules.clone();
+        world.hre = self.hre;
+        world.papacy = self.papacy;
+        world.monarch_rng = self.monarch_rng;
         world.restore_colonies(self.colonies, self.clock.date)?;
         world.rebels = self.rebels;
         // 军队路线校验依赖已恢复的战争关系和通行权。

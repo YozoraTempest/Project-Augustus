@@ -9,6 +9,19 @@ use augustus_core::{
 pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
     use ModifierKey::*;
     Some(match key {
+        "imperial_authority" => ImperialAuthority,
+        "imperial_authority_value" => ImperialAuthorityValue,
+        "papal_influence" => PapalInfluence,
+        "curia_powers_cost" => CuriaPowersCost,
+        "curia_treasury_contribution" => CuriaTreasuryContribution,
+        "global_heretic_missionary_strength" => GlobalHereticMissionaryStrength,
+        "improve_relation_modifier" => ImproveRelationModifier,
+        "global_tax_income" => GlobalTaxIncome,
+        "global_manpower" => GlobalManpower,
+        "diplomats" => Diplomats,
+        "inflation_reduction" => InflationReduction,
+        "local_development_cost" => LocalDevelopmentCost,
+        "local_build_cost" => LocalBuildCost,
         "local_tax_modifier" => LocalTaxModifier,
         "global_tax_modifier" => GlobalTaxModifier,
         "local_production_efficiency" => LocalProductionEfficiency,
@@ -35,7 +48,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "core_creation" => CoreCreationCost,
         "garrison_size" | "garrison_size_modifier" => GarrisonSizeModifier,
         "land_forcelimit" | "land_forcelimit_flat" => LandForcelimitFlat,
-        "build_cost" | "local_build_cost" => BuildCost,
+        "build_cost" => BuildCost,
         "build_time" | "local_build_time" => BuildTime,
         "global_trade_goods_size_modifier"
         | "trade_goods_size_modifier"
@@ -109,6 +122,12 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
     let amount = raw.parse::<Money>().ok()?;
     let value = match kind {
         Colonists
+        | ImperialAuthorityValue
+        | PapalInfluence
+        | GlobalTaxIncome
+        | GlobalManpower
+        | Diplomats
+        | InflationReduction
         | GlobalColonialGrowth
         | YearsOfNationalism
         | FreeLeaderPool

@@ -12,6 +12,74 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
+    CastImperialVote {
+        country: String,
+        candidate: String,
+    },
+    EnactImperialReform {
+        country: String,
+        reform_id: String,
+    },
+    JoinHre {
+        country: String,
+    },
+    LeaveHre {
+        country: String,
+    },
+    SetProvinceInHre {
+        country: String,
+        province: u32,
+        join: bool,
+    },
+    AddAllProvincesToHre {
+        country: String,
+    },
+    DismantleHre {
+        country: String,
+    },
+    GrantElectorate {
+        country: String,
+        target: String,
+    },
+    RevokeElectorate {
+        country: String,
+        target: String,
+    },
+    GrantFreeCity {
+        country: String,
+        target: String,
+    },
+    RevokeFreeCity {
+        country: String,
+        target: String,
+    },
+    InvestPapalInfluence {
+        country: String,
+    },
+    TriggerPapalAction {
+        country: String,
+        action_id: String,
+    },
+    BuyIndulgence {
+        country: String,
+    },
+    PickGoldenBull {
+        country: String,
+        bull_id: String,
+    },
+    ExcommunicateRuler {
+        country: String,
+        target: String,
+    },
+    LiftExcommunication {
+        country: String,
+        target: String,
+    },
+    CallCrusade {
+        country: String,
+        target: String,
+    },
+
     UnlockAgeAbility {
         country: String,
         ability_id: String,
@@ -421,6 +489,24 @@ impl Command {
             | Self::ChangeAutonomy { country, .. }
             | Self::StartConstruction { country, .. }
             | Self::BuildShip { country, .. }
+            | Self::CastImperialVote { country, .. }
+            | Self::EnactImperialReform { country, .. }
+            | Self::JoinHre { country, .. }
+            | Self::LeaveHre { country, .. }
+            | Self::SetProvinceInHre { country, .. }
+            | Self::AddAllProvincesToHre { country, .. }
+            | Self::DismantleHre { country, .. }
+            | Self::GrantElectorate { country, .. }
+            | Self::RevokeElectorate { country, .. }
+            | Self::GrantFreeCity { country, .. }
+            | Self::RevokeFreeCity { country, .. }
+            | Self::InvestPapalInfluence { country, .. }
+            | Self::TriggerPapalAction { country, .. }
+            | Self::BuyIndulgence { country, .. }
+            | Self::PickGoldenBull { country, .. }
+            | Self::ExcommunicateRuler { country, .. }
+            | Self::LiftExcommunication { country, .. }
+            | Self::CallCrusade { country, .. }
             | Self::DemoteCulture { country, .. }
             | Self::PromoteCulture { country, .. }
             | Self::CancelFleetMission { country, .. }
@@ -529,6 +615,10 @@ pub enum CommandError {
     #[error(transparent)]
     Naval(#[from] crate::NavalError),
     #[error(transparent)]
+    Hre(#[from] crate::HreError),
+    #[error(transparent)]
+    Papacy(#[from] crate::PapacyError),
+    #[error(transparent)]
     Estate(#[from] crate::EstateError),
     #[error("Command unavailable")]
     Unavailable,
@@ -589,6 +679,8 @@ impl CommandError {
             Self::Technology(error) => error.error_code(),
             Self::UnitSelection(error) => error.error_code(),
             Self::Naval(error) => error.error_code(),
+            Self::Hre(e) => e.error_code(),
+            Self::Papacy(e) => e.error_code(),
             Self::Estate(error) => error.error_code(),
             Self::Unavailable => "command.unavailable",
             Self::Diplomacy(error) => error.error_code(),
@@ -839,6 +931,24 @@ impl World {
                 self.start_ship(&country, province, kind, date)?;
                 Ok(CommandOutcome::Applied)
             }
+            Command::CastImperialVote { .. }
+            | Command::EnactImperialReform { .. }
+            | Command::JoinHre { .. }
+            | Command::LeaveHre { .. }
+            | Command::SetProvinceInHre { .. }
+            | Command::AddAllProvincesToHre { .. }
+            | Command::DismantleHre { .. }
+            | Command::GrantElectorate { .. }
+            | Command::RevokeElectorate { .. }
+            | Command::GrantFreeCity { .. }
+            | Command::RevokeFreeCity { .. }
+            | Command::InvestPapalInfluence { .. }
+            | Command::TriggerPapalAction { .. }
+            | Command::BuyIndulgence { .. }
+            | Command::PickGoldenBull { .. }
+            | Command::ExcommunicateRuler { .. }
+            | Command::LiftExcommunication { .. }
+            | Command::CallCrusade { .. } => Err(CommandError::Unavailable),
             Command::DemoteCulture { country, culture } => {
                 self.change_culture_rank(&country, &culture, false, date)?;
                 emit(sink, date, || EventKind::CultureDemoted {
