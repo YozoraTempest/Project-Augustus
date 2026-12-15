@@ -6,9 +6,10 @@ mod binary;
 mod events;
 use super::invalid;
 use augustus_core::{
-    ActiveEstateAgenda, CountryEstateSlot, CountryEstateState, DietAgendaOffer, Fleet,
-    FleetMission, GameDate, GrantedPrivilege, HreReformTrack, Money, MonthlyBudget, ShipCondition,
-    ShipKind, TimedEstateModifier, TimedTask, UnitKind, Voyage, World, sync::*,
+    ActiveEstateAgenda, AnnexationProgress, CountryEstateSlot, CountryEstateState, DietAgendaOffer,
+    DynamicCountryKind, DynamicCountryMeta, Fleet, FleetMission, GameDate, GrantedPrivilege,
+    HreReformTrack, Money, MonthlyBudget, ShipCondition, ShipKind, TimedEstateModifier, TimedTask,
+    UnitKind, Voyage, World, sync::*,
 };
 use binary::{Reader, Writer};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::DeflateEncoder};
@@ -35,6 +36,10 @@ impl WireDictionary {
         extra.extend(w.mission_catalog().missions.keys());
         let reserved: Vec<_> = (0..=74).map(|i| format!("C{i:02}")).collect();
         extra.extend(&reserved);
+        for region in w.colony_rules().region_defs.values() {
+            extra.insert(&region.id);
+            extra.extend(region.names.iter().map(|rule| &rule.name_key));
+        }
         for age in &w.age_rules().definitions {
             extra.insert(&age.id);
             extra.extend(age.objectives.iter().map(|o| &o.id));
@@ -814,7 +819,68 @@ impl Record for Fleet {
     }
 }
 
+impl Record for DynamicCountryMeta {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        let DynamicCountryKind::ColonialNation = self.kind;
+        w.name(&self.parent_tag);
+        w.name(&self.colonial_region);
+        w.bytes.extend(self.color_rgb);
+        w.name(&self.name_key);
+        write_date(w, self.founded_on);
+        Ok(())
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            kind: DynamicCountryKind::ColonialNation,
+            parent_tag: r.name()?,
+            colonial_region: r.name()?,
+            color_rgb: r.array()?,
+            name_key: r.name()?,
+            founded_on: read_date(r)?,
+        })
+    }
+}
+
+impl Record for AnnexationProgress {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        w.name(&self.overlord);
+        write_date(w, self.started_on);
+        w.var(self.progress_dip_milli.into());
+        w.var(self.total_dip_milli.into());
+        write_bool(w, self.paused);
+        Ok(())
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            overlord: r.name()?,
+            started_on: read_date(r)?,
+            progress_dip_milli: read_u32(r)?,
+            total_dip_milli: read_u32(r)?,
+            paused: read_bool(r)?,
+        })
+    }
+}
+
+fn write_tagged<T: Record>(w: &mut Writer, entries: &BTreeMap<String, T>) -> Result<()> {
+    w.var(entries.len() as u64);
+    for (tag, value) in entries {
+        w.name(tag);
+        value.encode(w)?;
+    }
+    Ok(())
+}
+fn read_tagged<T: Record>(r: &mut Reader) -> Result<BTreeMap<String, T>> {
+    (0..bounded_count(r, MAX_SYNC_COLLECTION)?)
+        .map(|_| Ok((r.name()?, T::decode(r)?)))
+        .collect()
+}
 macro_rules! field_value_write {
+    (dynamic_countries,$w:expr,$v:expr) => {
+        write_tagged($w, $v)?
+    };
+    (own_annexations,$w:expr,$v:expr) => {
+        write_tagged($w, $v)?
+    };
     (own_estates, $w:expr, $v:expr) => {
         write_optional_estate_state($w, $v)?
     };
@@ -830,6 +896,12 @@ macro_rules! field_value_write {
 }
 
 macro_rules! field_value_read {
+    (dynamic_countries,$r:expr) => {
+        read_tagged($r)?
+    };
+    (own_annexations,$r:expr) => {
+        read_tagged($r)?
+    };
     (own_estates, $r:expr) => {
         read_optional_estate_state($r)?
     };
@@ -974,7 +1046,9 @@ fields!(ListPatch,
     23 => own_disaster_progress,
     24 => own_estates,
     25 => hre_state,
-    26 => papacy_state
+    26 => papacy_state,
+    27 => dynamic_countries,
+    28 => own_annexations
 );
 
 macro_rules! tables {
@@ -1136,6 +1210,10 @@ fn shared_record<K: Eq + std::hash::Hash + Clone, P: Record + Clone + Eq>(
     Ok(())
 }
 
+// Keep the original v4 field order on ordinary ticks. When a dynamic
+// registry is present the complete list block precedes referencing rows.
+const EARLY_LISTS: u8 = 1 << 3;
+
 impl Record for AuthoritativeDelta {
     fn encode(&self, w: &mut Writer) -> Result<()> {
         match &self.target {
@@ -1155,12 +1233,20 @@ impl Record for AuthoritativeDelta {
             self.date.day(),
             self.month_ticked as u8
                 | ((self.own.is_some() as u8) << 1)
-                | ((self.budget.is_some() as u8) << 2),
+                | ((self.budget.is_some() as u8) << 2)
+                | if self.lists.dynamic_countries.is_some() {
+                    EARLY_LISTS
+                } else {
+                    0
+                },
         ]);
         w.short(self.visibility.len())?;
         for &(id, state) in &self.visibility {
             w.short(id as usize)?;
             w.bytes.push(state);
+        }
+        if self.lists.dynamic_countries.is_some() {
+            self.lists.encode(w)?;
         }
         w.short(self.provinces.len())?;
         for (&id, p) in &self.provinces {
@@ -1186,7 +1272,9 @@ impl Record for AuthoritativeDelta {
             b.encode(w)?;
         }
         self.tables.encode(w)?;
-        self.lists.encode(w)?;
+        if self.lists.dynamic_countries.is_none() {
+            self.lists.encode(w)?;
+        }
         w.var(self.events.len() as u64);
         for event in &self.events {
             w.var(event.seq);
@@ -1212,6 +1300,9 @@ impl Record for AuthoritativeDelta {
         for _ in 0..r.short()? {
             visibility.push((r.short()?.into(), r.byte()?));
         }
+        let early = (flags & EARLY_LISTS != 0)
+            .then(|| ListPatch::decode(r))
+            .transpose()?;
         let mut provinces = BTreeMap::new();
         for _ in 0..r.short()? {
             provinces.insert(r.short()?.into(), ProvinceSyncPatch::decode(r)?);
@@ -1241,7 +1332,17 @@ impl Record for AuthoritativeDelta {
                 .then(|| MonthlyBudget::decode(r))
                 .transpose()?,
             tables: TablePatch::decode(r)?,
-            lists: ListPatch::decode(r)?,
+            lists: match early {
+                Some(lists) if lists.dynamic_countries.is_some() => lists,
+                Some(_) => return Err(invalid()),
+                None => {
+                    let lists = ListPatch::decode(r)?;
+                    if lists.dynamic_countries.is_some() {
+                        return Err(invalid());
+                    }
+                    lists
+                }
+            },
             events: (0..r.count()?)
                 .map(|_| {
                     Ok(SyncEvent {
@@ -1253,7 +1354,7 @@ impl Record for AuthoritativeDelta {
                 })
                 .collect::<Result<_>>()?,
         };
-        if !r.bytes.is_empty() || flags > 7 {
+        if !r.bytes.is_empty() || flags & !(7 | EARLY_LISTS) != 0 {
             return Err(invalid());
         }
         Ok(delta)

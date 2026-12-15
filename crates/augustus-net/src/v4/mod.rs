@@ -8,6 +8,8 @@ pub mod coalesce;
 pub mod codec;
 pub mod link;
 pub mod room;
+pub mod transport;
+pub use transport::StreamTransport;
 pub mod wire;
 pub use client::ShadowClient;
 pub use link::V4Link;

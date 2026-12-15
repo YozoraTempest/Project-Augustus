@@ -377,6 +377,8 @@ struct Lists {
     own_estates: Option<CountryEstateState>,
     hre_state: HreSyncState,
     papacy_state: PapacySyncState,
+    dynamic_countries: Map<String, DynamicCountryMeta>,
+    own_annexations: Map<String, AnnexationProgress>,
 }
 
 fields!(
@@ -409,6 +411,8 @@ fields!(
     own_estates: Option<CountryEstateState>,
     hre_state: HreSyncState,
     papacy_state: PapacySyncState,
+    dynamic_countries: Map<String, DynamicCountryMeta>,
+    own_annexations: Map<String, AnnexationProgress>,
 );
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -722,6 +726,17 @@ impl View<'_> {
             .collect();
         let age = self.own.and_then(|t| w.ages.countries.get(t));
         Lists {
+            dynamic_countries: w
+                .country_entries()
+                .filter_map(|(tag, c)| {
+                    let meta = c.dynamic_meta.as_ref()?;
+                    (self.known(tag) || self.shares(&meta.parent_tag))
+                        .then(|| (tag.clone(), meta.clone()))
+                })
+                .collect(),
+            own_annexations: select(&d.annexations, |subject, p| {
+                self.shares(&p.overlord) || self.own(subject)
+            }),
             current_age: w.ages.current_age.clone(),
             age_transition_started_on: w.ages.transition_started_on,
             enabled_religions: w.enabled_religions.clone(),
@@ -891,7 +906,7 @@ impl View<'_> {
             } => self.pair(overlord, subject),
             ColonialNationFormed {
                 overlord, colony, ..
-            } => self.known(colony) || self.shares(overlord),
+            } => self.pair(overlord, colony),
             SubjectChanged {
                 overlord, subject, ..
             } => self.pair(overlord, subject),
@@ -1240,8 +1255,32 @@ pub struct InvalidPatch;
 
 impl AuthoritativeDelta {
     fn validate(&self, w: &World, len: usize) -> Result<(), InvalidPatch> {
-        let registered =
-            |tag: &String| w.countries.contains_key(tag) || self.countries.contains_key(tag);
+        let dynamic = self.lists.dynamic_countries.as_ref();
+        if let Some(entries) = dynamic {
+            for (tag, meta) in entries {
+                if !is_valid_dynamic_colonial_tag(tag, w.colony_rules().max_colonial_nations)
+                    || meta.parent_tag == *tag
+                    || !w.countries.contains_key(&meta.parent_tag)
+                    || meta.name_key.trim().is_empty()
+                    || meta.colonial_region.trim().is_empty()
+                    || meta.founded_on > self.date
+                    || (!w.colony_rules().region_defs.is_empty()
+                        && !w
+                            .colony_rules()
+                            .region_defs
+                            .contains_key(&meta.colonial_region))
+                    || w.country(tag)
+                        .is_some_and(|c| c.dynamic_meta.as_ref() != Some(meta))
+                {
+                    return Err(InvalidPatch);
+                }
+            }
+        }
+        let registered = |tag: &String| {
+            w.countries.contains_key(tag)
+                || self.countries.contains_key(tag)
+                || dynamic.is_some_and(|m| m.contains_key(tag))
+        };
         if self
             .target
             .own()
@@ -1257,7 +1296,7 @@ impl AuthoritativeDelta {
                 .any(|tag| !w.countries.contains_key(tag))
             || self.countries.iter().any(|(tag, fields)| {
                 !w.countries.contains_key(tag)
-                    && (tag.is_empty()
+                    && (!dynamic.is_some_and(|m| m.contains_key(tag))
                         || fields.capital.is_none()
                         || fields.absolutism_milli.is_none())
             })
@@ -1377,15 +1416,14 @@ impl World {
 
     fn commit_patch(&mut self, opening: &World, p: &AuthoritativeDelta, initial: bool) {
         let tag = p.target.own();
-        // A newly discovered country may have been founded after the bookmark.
-        if p.countries.keys().any(|t| !self.countries.contains_key(t)) {
-            let mut countries = self.countries.as_map().clone();
-            for name in p.countries.keys() {
-                countries
-                    .entry(name.clone())
-                    .or_insert_with(|| Country::new(name));
+        if let Some(entries) = &p.lists.dynamic_countries {
+            for (name, meta) in entries {
+                if !self.countries.contains_key(name) {
+                    self.countries
+                        .insert(name.clone(), Country::new_dynamic(name, meta.clone()));
+                    self.change_log.country(D::DYNAMIC_COUNTRIES, name);
+                }
             }
-            self.countries = countries.into();
         }
         self.patch_shadow_sight(&p.visibility);
         let log = &mut self.change_log;
@@ -1397,7 +1435,23 @@ impl World {
         }
         for name in &p.forgotten {
             let country = self.countries.get_mut(name).unwrap();
-            if let Some(original) = opening.countries.get(name) {
+            if let Some(meta) = country.dynamic_meta.take() {
+                *country = Country::new_dynamic(name, meta);
+                self.script_state.country_modifiers.remove(name);
+                self.military.armies.retain(|id, army| {
+                    if &army.country != name {
+                        return true;
+                    }
+                    log.armies.insert(*id);
+                    false
+                });
+                self.naval.fleets.retain(|_, fleet| &fleet.country != name);
+                self.naval.cargo.retain(|_, armies| {
+                    armies.retain(|_, army| &army.country != name);
+                    !armies.is_empty()
+                });
+                log.domains.insert(D::DYNAMIC_COUNTRIES);
+            } else if let Some(original) = opening.countries.get(name) {
                 country.clone_from(original);
             } else {
                 *country = Country::new(name);
@@ -1612,6 +1666,7 @@ impl World {
                 }
             };
         }
+        replace!(own_annexations, self.diplomacy.annexations, DIPLOMACY);
         replace!(alliances, self.diplomacy.alliances, DIPLOMACY);
         replace!(military_access, self.diplomacy.military_access, DIPLOMACY);
         replace!(

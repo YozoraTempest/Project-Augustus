@@ -109,10 +109,28 @@ impl ClientSyncQueue {
         link: &V4Link,
         shared: Option<&mut codec::PublicTickDelta>,
     ) -> Result<bool> {
+        // Discovery and loss in the same unsent batch can leave a province
+        // referring to a tag the receiver has never registered. Restart the
+        // view instead of forwarding stale metadata or an orphaned tombstone.
         if let Some(p) = &mut self.pending {
+            let reset = p
+                .delta
+                .lists
+                .dynamic_countries
+                .as_ref()
+                .is_some_and(|prior| {
+                    delta
+                        .lists
+                        .dynamic_countries
+                        .as_ref()
+                        .is_some_and(|next| prior.keys().any(|tag| !next.contains_key(tag)))
+                });
             p.server_tick = tick;
             p.clock = clock;
-            p.merge(delta)
+            p.merge(delta);
+            if reset {
+                return Ok(true);
+            }
         } else {
             self.pending = Some(CoalescedDelta {
                 server_tick: tick,
