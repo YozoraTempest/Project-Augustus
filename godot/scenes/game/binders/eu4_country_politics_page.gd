@@ -180,10 +180,10 @@ func _fit_art() -> void:
 			var point := UiBuilder.marker_position(marker, resolution)
 			if resolution.y < point.x:
 				continue
-			art = _runtime.font_cache.texture_for(base + "_" + band)
-			if art != null:
-				band_extension = point.y
-				break
+			# 布局扩展跟随命中的分辨率标记；底图纹理缺失时继续按档位回退到普通底图。
+			band_extension = maxf(band_extension, point.y)
+			if art == null:
+				art = _runtime.font_cache.texture_for(base + "_" + band)
 		if art == null:
 			art = _runtime.font_cache.texture_for(base)
 		if art != null and art != _background.texture:

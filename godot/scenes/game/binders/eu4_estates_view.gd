@@ -418,12 +418,19 @@ func _modifier_icon_art(texture: Texture2D, box: Vector2, height: float) -> Text
 		maxi(roundi(bounds.size.y), 1),
 	)
 	var trimmed := image.get_region(region)
-	var target := Vector2i(int(box.x), inner)
+	var box_size := Vector2i(int(box.x), int(box.y))
+	var source := Vector2(region.size)
+	var factor := minf(float(box_size.x) / source.x, float(inner) / source.y)
+	var target := Vector2i(
+		clampi(roundi(source.x * factor), 1, box_size.x),
+		clampi(roundi(source.y * factor), 1, box_size.y),
+	)
 	trimmed.resize(target.x, target.y, Image.INTERPOLATE_BILINEAR)
 	trimmed.convert(Image.FORMAT_RGBA8)
-	var canvas := Image.create(int(box.x), int(box.y), false, Image.FORMAT_RGBA8)
+	var canvas := Image.create(box_size.x, box_size.y, false, Image.FORMAT_RGBA8)
 	canvas.fill(Color(0.0, 0.0, 0.0, 0.0))
-	canvas.blit_rect(trimmed, Rect2i(Vector2i.ZERO, target), Vector2i(0, (int(box.y) - inner) / 2))
+	var offset := Vector2i((box_size.x - target.x) / 2, (box_size.y - target.y) / 2)
+	canvas.blit_rect(trimmed, Rect2i(Vector2i.ZERO, target), offset)
 	var art := ImageTexture.create_from_image(canvas)
 	_modifier_icon_cache[key] = art
 	return art

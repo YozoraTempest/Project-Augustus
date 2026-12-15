@@ -387,13 +387,16 @@ func _bind_node(row: Control, item: Dictionary) -> void:
 	var node_id := str(item.get("node_id", ""))
 	var goto := _view.get_control_in(row, "goto_tradenode_button") as BaseButton
 	if goto != null:
-		goto.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		_bind_press(goto, _assign_node.bind(node_id))
+		# 原版该按钮覆盖整行仅作行背景/地图导航；当前没有低风险的地图定位入口，保留外观但禁用点击。
+		goto.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		goto.mouse_default_cursor_shape = Control.CURSOR_ARROW
+		goto.focus_mode = Control.FOCUS_NONE
 	var send := _view.get_control_in(row, "send_merchant") as BaseButton
 	if send != null:
 		send.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		_bind_press(send, _assign_node.bind(node_id))
-	for control: Variant in [row, goto, send, trader, indicator, _view.get_control_in(row, "location"), _view.get_control_in(row, "current_power")]:
+	# 不把 goto 交给提示管理器：其注册悬停会把 MOUSE_FILTER_IGNORE 改为 PASS，行与其余列仍共享同一条提示。
+	for control: Variant in [row, send, trader, indicator, _view.get_control_in(row, "location"), _view.get_control_in(row, "current_power")]:
 		if control != null:
 			GameSession.ui_tooltip_manager.set_text_tooltip(control, tip)
 

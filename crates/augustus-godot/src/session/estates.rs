@@ -502,11 +502,15 @@ fn privilege_entry(
         )
     };
     let effects_text = if effects.is_empty() {
-        localized_or(
-            opening,
-            "ESTATE_PRIVILEGE_NO_EFFECTS",
-            "§YEffects:§!\nHas no effects upon being granted.",
-        )
+        if privilege.is_some_and(|def| def.on_granted.is_empty()) {
+            localized_or(
+                opening,
+                "ESTATE_PRIVILEGE_NO_EFFECTS",
+                "§YEffects:§!\nHas no effects upon being granted.",
+            )
+        } else {
+            String::new()
+        }
     } else {
         format!(
             "{}{}",
