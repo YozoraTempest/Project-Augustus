@@ -191,6 +191,8 @@ impl SessionRead<'_> {
                 ("recall_diplomat", A::RecallDiplomat),
                 ("demand_vassalization", A::DemandVassalization),
                 ("release_subject", A::ReleaseSubject),
+                ("start_annexation", A::StartAnnexation),
+                ("cancel_annexation", A::CancelAnnexation),
                 ("send_insult", A::SendInsult),
                 ("send_scornful_insult", A::SendScornfulInsult),
             ] {

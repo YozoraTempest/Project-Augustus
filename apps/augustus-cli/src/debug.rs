@@ -13,7 +13,8 @@ use augustus_core::debug::protocol::{
     SessionEvents, SessionRead, debug_failure, state_reports as report,
 };
 use augustus_core::{
-    EventType, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, World,
+    EventType, SAVE_SCHEMA_VERSION, SaveCodec, SaveEnvelope, SavedGame, Simulation, SubjectKind,
+    World,
 };
 use augustus_eu4::world::OpeningWorld;
 use serde_json::{Map, Value, json};
@@ -252,7 +253,13 @@ impl RunningGame {
     }
 
     pub fn observe(&self) -> Value {
-        self.read(|session| session.observe())
+        let mut observed = self.read(|session| session.observe());
+        if let Some(object) = observed.as_object_mut() {
+            for (key, value) in diplomacy_observation(&self.world) {
+                object.insert(key, value);
+            }
+        }
+        observed
     }
     pub fn query(&self, kind: &str, values: &Map<String, Value>) -> Result {
         self.read(|session| session.query(kind, values))
@@ -260,6 +267,62 @@ impl RunningGame {
     pub fn legal(&self, scope: &str, values: &Map<String, Value>) -> Result {
         self.read(|session| session.legal(scope, values))
     }
+}
+
+fn diplomacy_observation(world: &World) -> Vec<(String, Value)> {
+    let annexations: Vec<_> = world
+        .diplomacy()
+        .annexations()
+        .iter()
+        .map(|(subject, progress)| {
+            json!({
+                "subject": subject,
+                "overlord": progress.overlord,
+                "started_on": progress.started_on.to_string(),
+                "progress_dip_milli": progress.progress_dip_milli,
+                "total_dip_milli": progress.total_dip_milli,
+                "paused": progress.paused,
+            })
+        })
+        .collect();
+    let annexed_subject_penalties: Vec<_> = world
+        .diplomacy()
+        .annexed_subject_penalties()
+        .iter()
+        .map(|(overlord, until)| json!({"overlord": overlord, "until": until.to_string()}))
+        .collect();
+    let colonial_nations: Vec<_> = world
+        .country_entries()
+        .filter_map(|(tag, country)| {
+            let meta = country.dynamic_meta.as_ref()?;
+            let subject = world.diplomacy().subject(tag).map(|tie| {
+                json!({
+                    "overlord": tie.overlord,
+                    "kind": tie.kind,
+                    "established_on": tie.established_on.map(|date| date.to_string()),
+                })
+            });
+            Some(json!({
+                "tag": tag,
+                "parent_tag": meta.parent_tag,
+                "region": meta.colonial_region,
+                "name_key": meta.name_key,
+                "color_rgb": meta.color_rgb,
+                "capital": country.capital,
+                "founded_on": meta.founded_on.to_string(),
+                "provinces": world.owned_land_provinces(tag).count(),
+                "subject": subject,
+            }))
+        })
+        .collect();
+    vec![
+        ("annexations".into(), json!(annexations)),
+        (
+            "annexed_subject_penalties".into(),
+            json!(annexed_subject_penalties),
+        ),
+        ("colonial_nations".into(), json!(colonial_nations)),
+    ]
 }
 
 pub(crate) fn observe_campaign(
@@ -299,6 +362,10 @@ pub(crate) fn observe_campaign(
                     } => "excommunicate".into(),
                     EventKind::ImperialReformEnacted { reform_id, .. } => reform_id,
                     EventKind::CulturePromoted { .. } => "promote".into(),
+                    EventKind::AnnexationStarted { .. } => "annexation_started".into(),
+                    EventKind::AnnexationCancelled { .. } => "annexation_cancelled".into(),
+                    EventKind::AnnexationCompleted { .. } => "annexation_completed".into(),
+                    EventKind::ColonialNationFormed { .. } => "colonial_nation_formed".into(),
                     _ => continue,
                 };
                 *activity.entry(action).or_default() += 1;
@@ -350,8 +417,32 @@ pub(crate) fn observe_campaign(
                     .values()
                     .filter(|f| f.country == *tag && f.mission.is_some())
                     .count();
+                let annexing: Vec<_> = world
+                    .diplomacy()
+                    .annexations()
+                    .iter()
+                    .filter(|(_, progress)| progress.overlord == *tag)
+                    .map(|(subject, progress)| {
+                        format!(
+                            "{subject}:{}/{}{}",
+                            progress.progress_dip_milli,
+                            progress.total_dip_milli,
+                            if progress.paused { ":paused" } else { "" }
+                        )
+                    })
+                    .collect();
+                let colonies: Vec<_> = world
+                    .country_tags()
+                    .filter(|subject| {
+                        world.diplomacy().subject(subject).is_some_and(|tie| {
+                            tie.overlord == *tag && tie.kind == SubjectKind::Colony
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                let penalty_until = world.diplomacy().annexed_subject_penalties().get(tag);
                 println!(
-                    "{tag} crown={crown:?} total={total:?} estates={} patrols={patrols} cultures={}/{}",
+                    "{tag} crown={crown:?} total={total:?} estates={} patrols={patrols} cultures={}/{} annexing={annexing:?} colonies={colonies:?} penalty_until={penalty_until:?}",
                     state.map_or(0, |s| s.slots.len()),
                     c.accepted_cultures.len(),
                     world.max_accepted_cultures(tag)

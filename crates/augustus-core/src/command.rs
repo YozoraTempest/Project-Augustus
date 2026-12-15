@@ -359,6 +359,14 @@ pub enum Command {
         actor: String,
         target: String,
     },
+    StartAnnexation {
+        actor: String,
+        target: String,
+    },
+    CancelAnnexation {
+        actor: String,
+        target: String,
+    },
     SendInsult {
         actor: String,
         target: String,
@@ -550,6 +558,8 @@ impl Command {
             | Self::RecallDiplomat { actor, .. }
             | Self::DemandVassalization { actor, .. }
             | Self::ReleaseSubject { actor, .. }
+            | Self::StartAnnexation { actor, .. }
+            | Self::CancelAnnexation { actor, .. }
             | Self::SendInsult { actor, .. }
             | Self::SendScornfulInsult { actor, .. } => actor,
             Self::DeclareWar { attacker, .. }
@@ -1249,6 +1259,26 @@ impl World {
                     actor,
                     target,
                     DiplomaticAction::ReleaseSubject,
+                    date,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::StartAnnexation { actor, target } => {
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::StartAnnexation,
+                    date,
+                    sink,
+                )?;
+                Ok(CommandOutcome::Applied)
+            }
+            Command::CancelAnnexation { actor, target } => {
+                self.apply_diplomatic_action(
+                    actor,
+                    target,
+                    DiplomaticAction::CancelAnnexation,
                     date,
                     sink,
                 )?;

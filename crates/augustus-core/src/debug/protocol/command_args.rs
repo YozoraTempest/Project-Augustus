@@ -369,6 +369,14 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
             actor: country,
             target: text("target")?,
         },
+        "start_annexation" => Command::StartAnnexation {
+            actor: country,
+            target: text("target")?,
+        },
+        "cancel_annexation" => Command::CancelAnnexation {
+            actor: country,
+            target: text("target")?,
+        },
         "fabricate_claim" => Command::FabricateClaim {
             country,
             target: text("target")?,

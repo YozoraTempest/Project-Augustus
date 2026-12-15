@@ -513,12 +513,19 @@ impl Runner<'_> {
                             .or_else(|| c.root.owner(self.world))
                             .map(str::to_owned)
                     {
-                        self.world.create_colony(&owner, id, *n, self.date);
+                        self.world.create_colony(
+                            &owner,
+                            id,
+                            *n,
+                            self.date,
+                            self.sink.as_deref_mut(),
+                        );
                     }
                 }
                 AddColonysize(n) => {
                     if let Some(id) = c.current.province() {
-                        self.world.change_colony_size(id, *n, self.date);
+                        self.world
+                            .change_colony_size(id, *n, self.date, self.sink.as_deref_mut());
                     }
                 }
                 AddNationalism(years) => {

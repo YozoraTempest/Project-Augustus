@@ -16,9 +16,9 @@ pub struct ProtectTradeNodeQuote {
 }
 
 #[derive(Clone)]
-struct NodeInput {
+struct NodeInput<'a> {
     local: i128,
-    power: BTreeMap<String, i128>,
+    power: BTreeMap<&'a str, i128>,
 }
 
 fn trunc_units(value: Money) -> i128 {
@@ -56,7 +56,7 @@ fn factor_permille(world: &World, tag: &str, key: ModifierKey) -> i64 {
     .max(0)
 }
 
-fn trade_inputs(world: &World, exclude_fleet: Option<u32>) -> Vec<NodeInput> {
+fn trade_inputs<'a>(world: &'a World, exclude_fleet: Option<u32>) -> Vec<NodeInput<'a>> {
     let graph = world.trade_graph();
     graph
         .order
@@ -65,45 +65,14 @@ fn trade_inputs(world: &World, exclude_fleet: Option<u32>) -> Vec<NodeInput> {
         .collect()
 }
 
-fn trade_input(
-    world: &World,
+fn trade_input<'a>(
+    world: &'a World,
     id: &str,
     exclude_fleet: Option<u32>,
-    extra_fleet: Option<&Fleet>,
-) -> NodeInput {
-    let graph = world.trade_graph();
-    let node = &graph.nodes()[id];
+    extra_fleet: Option<&'a Fleet>,
+) -> NodeInput<'a> {
     let sea_areas = world.trade_seas(id);
-    let mut local = Money::ZERO;
-    let mut power = BTreeMap::<String, i128>::new();
-    for &province_id in &node.members {
-        if !world.is_active_land(province_id) {
-            continue;
-        }
-        let Some(province) = world.province(province_id) else {
-            continue;
-        };
-        if let Some((_, value)) = world.province_goods_output(province_id) {
-            local += value.max(Money::ZERO);
-        }
-        if let Some(owner) = province.owner.as_deref() {
-            let Some(value) = world
-                .province_modifier_breakdown(province_id, ModifierKey::ProvinceTradePowerValue)
-            else {
-                continue;
-            };
-            let Some(modifier) = world
-                .province_modifier_breakdown(province_id, ModifierKey::ProvinceTradePowerModifier)
-            else {
-                continue;
-            };
-            let province_power = modifier.apply(
-                (Money::ONE + value.flat_total).max(Money::ZERO),
-                Money::ZERO,
-            );
-            *power.entry(owner.to_owned()).or_default() += trunc_units(province_power) * 2;
-        }
-    }
+    let (local, mut power) = world.trade_node_province_inputs(id);
     for (&fleet_id, fleet) in world.fleets() {
         if Some(fleet_id) == exclude_fleet {
             continue;
@@ -125,7 +94,7 @@ fn trade_input(
         if added <= Money::ZERO {
             continue;
         }
-        *power.entry(fleet.country.clone()).or_default() += trunc_units(added) * 2;
+        *power.entry(fleet.country.as_str()).or_default() += trunc_units(added) * 2;
     }
     if let Some(fleet) = extra_fleet {
         let added = world.protection_power(fleet);
@@ -134,21 +103,17 @@ fn trade_input(
             && !fleet.retreating
             && !world.naval_battle_at(fleet.province)
         {
-            *power.entry(fleet.country.clone()).or_default() += trunc_units(added) * 2;
+            *power.entry(fleet.country.as_str()).or_default() += trunc_units(added) * 2;
         }
     }
-    for (tag, value) in &mut power {
-        *value =
-            *value * i128::from(factor_permille(world, tag, ModifierKey::GlobalTradePower)) / 1000;
-    }
-    power.retain(|_, value| *value > 0);
+    world.apply_node_trade_power_factors(&mut power);
     NodeInput {
         local: trunc_units(local / Money::from(12)),
         power,
     }
 }
 
-fn project_actor_income(world: &World, inputs: &[NodeInput], actor: &str) -> Money {
+fn project_actor_income(world: &World, inputs: &[NodeInput<'_>], actor: &str) -> Money {
     let graph = world.trade_graph();
     let efficiency = world.country_modifier_breakdown(actor, ModifierKey::TradeEfficiency);
     let mut incoming = BTreeMap::<String, i128>::new();
@@ -157,12 +122,12 @@ fn project_actor_income(world: &World, inputs: &[NodeInput], actor: &str) -> Mon
         let node = &graph.nodes()[id];
         let input = &inputs[index];
         let available = input.local + incoming.get(id).copied().unwrap_or_default();
-        let mut collectors = BTreeMap::<String, i128>::new();
+        let mut collectors = BTreeMap::<&str, i128>::new();
         let mut transfer = 0i128;
         let mut steering = BTreeMap::<&str, i128>::new();
-        for (tag, &power) in &input.power {
+        for (&tag, &power) in &input.power {
             if world.main_trade_node(tag) == Some(id.as_str()) {
-                collectors.insert(tag.clone(), power);
+                collectors.insert(tag, power);
                 continue;
             }
             let assignment = world
@@ -170,7 +135,7 @@ fn project_actor_income(world: &World, inputs: &[NodeInput], actor: &str) -> Mon
                 .and_then(|country| country.merchants.get(id));
             match assignment {
                 Some(MerchantAssignment::Collect) => {
-                    collectors.insert(tag.clone(), power / 2);
+                    collectors.insert(tag, power / 2);
                     transfer += power / 2;
                 }
                 Some(MerchantAssignment::Steer { target }) if node.outgoing.contains(target) => {
@@ -190,7 +155,7 @@ fn project_actor_income(world: &World, inputs: &[NodeInput], actor: &str) -> Mon
         }
         let mut weights = BTreeMap::<Option<&str>, i128>::new();
         for (tag, weight) in &collectors {
-            weights.insert(Some(tag.as_str()), *weight);
+            weights.insert(Some(*tag), *weight);
         }
         if transfer > 0 {
             weights.insert(None, transfer);

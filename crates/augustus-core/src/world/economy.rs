@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 
 use crate::{
     Army, EconomyError, GameDate, ModifierAccumulator, ModifierBreakdown, ModifierEntry,
-    ModifierKey, ModifierScope, ModifierSource, Money, MonthlyBudget, Province, ProvinceKind,
+    ModifierKey, ModifierScope, ModifierSource, ModifierValue, Money, MonthlyBudget, Province,
+    ProvinceKind, SubjectKind,
     compute::{BatchSize, ordered, per_owner},
     economy::AnnualBudget,
 };
@@ -153,6 +154,7 @@ impl World {
         modifiers: &mut ModifierAccumulator,
     ) {
         self.collect_technology_modifiers(tag, key, modifiers);
+        self.collect_colony_modifiers(tag, key, modifiers);
         if let Some(&value) = self.economy_rules.base_modifiers.get(&key) {
             modifiers.push(ModifierEntry {
                 scope: ModifierScope::Global,
@@ -168,6 +170,78 @@ impl World {
                     value: *value,
                 });
             }
+        }
+    }
+
+    fn collect_colony_modifiers(
+        &self,
+        tag: &str,
+        key: ModifierKey,
+        modifiers: &mut ModifierAccumulator,
+    ) {
+        if self
+            .colony_rules
+            .subject_nation_modifiers
+            .iter()
+            .any(|(modifier_key, _)| *modifier_key == key)
+            && let Some(tie) = self.diplomacy.subject(tag)
+        {
+            for &(modifier_key, value) in &self.colony_rules.subject_nation_modifiers {
+                if modifier_key == key {
+                    modifiers.push(ModifierEntry {
+                        scope: ModifierScope::Country,
+                        source: ModifierSource::SubjectStatus { kind: tie.kind },
+                        value,
+                    });
+                }
+            }
+        }
+        let limit = self.colony_rules.large_colonial_nation_limit;
+        if limit > 0
+            && self
+                .colony_rules
+                .large_colonial_modifiers
+                .iter()
+                .any(|(modifier_key, _)| *modifier_key == key)
+        {
+            for (colony, tie) in &self.diplomacy.subjects {
+                if tie.overlord != tag || tie.kind != SubjectKind::Colony {
+                    continue;
+                }
+                let cities = self
+                    .owned_land
+                    .get(colony)
+                    .into_iter()
+                    .flatten()
+                    .filter(|&&id| self.is_city(id))
+                    .count();
+                if cities < limit {
+                    continue;
+                }
+                for &(modifier_key, value) in &self.colony_rules.large_colonial_modifiers {
+                    if modifier_key == key {
+                        modifiers.push(ModifierEntry {
+                            scope: ModifierScope::Country,
+                            source: ModifierSource::LargeColonialNation {
+                                colony_tag: colony.clone(),
+                            },
+                            value,
+                        });
+                    }
+                }
+            }
+        }
+        if key == ModifierKey::DiplomaticReputation
+            && let Some(&until) = self.diplomacy.annexed_subject_penalties.get(tag)
+            && self.modifier_date.is_none_or(|date| date < until)
+        {
+            modifiers.push(ModifierEntry {
+                scope: ModifierScope::Country,
+                source: ModifierSource::AnnexedSubjects,
+                value: ModifierValue::Flat(Money::from(
+                    self.diplomacy_rules.annexed_dip_rep_penalty,
+                )),
+            });
         }
     }
 
@@ -238,6 +312,20 @@ impl World {
                 budget.vassal_fee = budget.tax * rate;
             }
             if overlord == tag {
+                budget.vassal_income += subject_tax(subject) * rate;
+            }
+        }
+        for (subject, tie) in &self.diplomacy.subjects {
+            if tie.kind != SubjectKind::Colony {
+                continue;
+            }
+            let Some(rate) = self.colony_tariff_rate(&tie.overlord) else {
+                continue;
+            };
+            if subject == tag {
+                budget.vassal_fee += budget.tax * rate;
+            }
+            if tie.overlord == tag {
                 budget.vassal_income += subject_tax(subject) * rate;
             }
         }
@@ -472,14 +560,23 @@ impl World {
 
     /// 根据军力、关系与宗主修正确定缴纳贡金的对象和比例，按附庸标签返回。
     pub(crate) fn prepare_tribute_terms(&self) -> Vec<(String, String, Money)> {
-        self.vassal_tribute_links(None)
+        let mut terms: Vec<_> = self
+            .vassal_tribute_links(None)
             .map(|(subject, overlord)| {
                 let rate = self
                     .vassal_tribute_rate(overlord)
                     .expect("registered overlord");
                 (subject.to_owned(), overlord.to_owned(), rate)
             })
-            .collect()
+            .collect();
+        terms.extend(self.diplomacy.subjects.iter().filter_map(|(subject, tie)| {
+            if tie.kind != SubjectKind::Colony {
+                return None;
+            }
+            let rate = self.colony_tariff_rate(&tie.overlord)?;
+            Some((subject.clone(), tie.overlord.clone(), rate))
+        }));
+        terms
     }
 
     /// 按日期结算各国账本，再以已入账的实际税额计算贡金，保留结算余量的影响。

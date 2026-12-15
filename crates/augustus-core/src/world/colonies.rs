@@ -7,6 +7,7 @@ use crate::{
 };
 use pathfinding::prelude::{bfs, dijkstra_all};
 use std::collections::BTreeMap;
+mod colonial_nations;
 mod growth;
 
 impl World {
@@ -291,7 +292,11 @@ impl World {
         self.change_log.province(D::COLONIES, id, Some(tag));
         Ok(())
     }
-    pub(crate) fn settle_colonist_tasks(&mut self, date: GameDate) {
+    pub(crate) fn settle_colonist_tasks(
+        &mut self,
+        date: GameDate,
+        mut sink: Option<&mut crate::events::EventSink>,
+    ) {
         for (tag, tasks) in std::mem::take(&mut self.colonies.colonists) {
             for task in tasks {
                 let task = match task {
@@ -309,6 +314,7 @@ impl World {
                             target,
                             self.colony_rules.initial_population,
                             date,
+                            sink.as_deref_mut(),
                         );
                         self.change_log.province(D::COLONIES, target, Some(&tag));
                         if self.colonies.owned(&tag, target) {
@@ -340,7 +346,14 @@ impl World {
             Some(tag),
         );
     }
-    pub(crate) fn create_colony(&mut self, tag: &str, id: u32, population: u32, date: GameDate) {
+    pub(crate) fn create_colony(
+        &mut self,
+        tag: &str,
+        id: u32,
+        population: u32,
+        date: GameDate,
+        sink: Option<&mut crate::events::EventSink>,
+    ) {
         if !self.is_active_land(id)
             || self.provinces[&id].owner.is_some()
             || self.provinces[&id].development.total().is_none()
@@ -363,7 +376,7 @@ impl World {
             },
         );
         self.colony_changed(tag, id);
-        self.change_colony_size(id, 0, date);
+        self.change_colony_size(id, 0, date, sink);
     }
     pub(crate) fn abandon_colony(&mut self, tag: &str, id: u32, date: GameDate) -> Result<(), E> {
         if !self.colonies.owned(tag, id) {

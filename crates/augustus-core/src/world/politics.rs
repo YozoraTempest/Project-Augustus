@@ -457,9 +457,11 @@ impl World {
                 })
             })
             .collect();
+        let mut completed_countries = std::collections::BTreeSet::new();
         for id in completed {
             let province = self.provinces.get_mut(&id).expect("known province");
             let project = province.coring.take().expect("completed project");
+            completed_countries.insert(project.country.clone());
             let development = province
                 .development
                 .total()
@@ -478,6 +480,9 @@ impl World {
                 Some(&project.country),
             );
             province.cores.insert(project.country);
+        }
+        for tag in completed_countries {
+            self.check_and_form_colonial_nation(&tag, date, sink.as_deref_mut());
         }
     }
 

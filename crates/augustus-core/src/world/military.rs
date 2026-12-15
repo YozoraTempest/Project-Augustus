@@ -261,37 +261,47 @@ impl World {
     ) {
         let provinces: Vec<_> = self.military.recruitments.keys().copied().collect();
         for province in provinces {
-            // 一次跨过多个完成日时，同一省份按队列顺序逐单交付。
-            while self
-                .recruitment_queue(province)
-                .first()
-                .is_some_and(|order| order.completes_on <= date)
+            self.complete_province_recruitments(province, date, sink.as_deref_mut());
+        }
+    }
+
+    /// 只交付指定省份已到期的招募订单，沿用正常交付路径与事件。
+    pub(crate) fn complete_province_recruitments(
+        &mut self,
+        province: u32,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        // 一次跨过多个完成日时，同一省份按队列顺序逐单交付。
+        while self
+            .recruitment_queue(province)
+            .first()
+            .is_some_and(|order| order.completes_on <= date)
+        {
+            let order = self
+                .military
+                .recruitments
+                .get_mut(&province)
+                .expect("core_text")
+                .remove(0);
+            if self
+                .military
+                .recruitments
+                .get(&province)
+                .is_some_and(Vec::is_empty)
             {
-                let order = self
-                    .military
-                    .recruitments
-                    .get_mut(&province)
-                    .expect("core_text")
-                    .remove(0);
-                if self
-                    .military
-                    .recruitments
-                    .get(&province)
-                    .is_some_and(Vec::is_empty)
-                {
-                    self.military.recruitments.remove(&province);
-                }
-                emit(sink.as_deref_mut(), date, || {
-                    EventKind::RecruitmentCompleted {
-                        country: order.country.clone(),
-                        province,
-                        kind: order.kind,
-                    }
-                });
-                self.change_log
-                    .province(D::MILITARY | D::TREASURY, province, Some(&order.country));
-                self.add_recruited_regiment(province, order);
+                self.military.recruitments.remove(&province);
             }
+            emit(sink.as_deref_mut(), date, || {
+                EventKind::RecruitmentCompleted {
+                    country: order.country.clone(),
+                    province,
+                    kind: order.kind,
+                }
+            });
+            self.change_log
+                .province(D::MILITARY | D::TREASURY, province, Some(&order.country));
+            self.add_recruited_regiment(province, order);
         }
     }
 
