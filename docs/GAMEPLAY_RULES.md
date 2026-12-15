@@ -182,7 +182,7 @@
 
 ## 14. 教廷与动态宗教改革欲望
 
-- **教廷控制与影响力投资**：每月 `214 Papacy` 节点推进教廷影响力累计与枢机主教省份维护；天主教国家可消耗影响力投资教廷席位争夺控制者（`InvestPapalInfluence`），或购买赦罪券（`BuyIndulgence`）及触发 7 项教廷互动（`TriggerPapalAction`）。
+- **教廷控制与影响力投资**：每月 `214 Papacy` 节点推进教廷影响力累计与枢机主教省份维护；天主教国家可消耗影响力投资教廷席位争夺控制者（`InvestPapalInfluence`），或购买赦罪券（`BuyIndulgence`）及触发 9 项教廷互动（按条件过滤，`TriggerPapalAction`）。
 - **教廷控制者特权**：教廷控制者可颁布黄金诏书（`PickGoldenBull`）、对异教/异端发起十字军（`CallCrusade`）及对天主教国家施加或解除绝罚（`ExcommunicateRuler` / `LiftExcommunication`）。
 - **动态宗教改革欲望与宗教改革时代**：累计全球宗教改革欲望（`reform_desire_milli` / `reform_desire_scale_permille`），达标后自动启用新教与改革宗并生成改革中心（`reformation_centers`）向周边省份传播宗教，同步驱动时代系统由大发现时代过渡至宗教改革时代。
 - **界面与联机隐私**：前端直绑 `papacy.gui` 与 `menubar` 浮条入口（`f_button_1`），无原版资产时提供 `UiSpec` 备用界面；联机中绝罚对象与他国教廷投资额按已知国过滤，枢机省份与改革中心按已探索省份过滤，自身教廷影响力与赦罪券到期仅对本国席位及聚焦该国的旁观者可见。
