@@ -555,3 +555,192 @@ fn rejects_corrupt_v9_estate_land_sum_and_invalid_fleet_mission() {
         .unwrap() = json!("heavy");
     assert!(matches!(load(&heavy), Err(SaveError::InvalidNaval)));
 }
+
+fn imperial_content() -> World {
+    use augustus_core::{
+        CourtPerson, Faith, GoldenBullDef, HreReformDef, HreRules, HreState, PapacyRules,
+        ReligionRules, script::ProvinceGeography,
+    };
+    let mut country = Country::new("AAA");
+    country.capital = Some(1);
+    country.religion = Some("catholic".into());
+    country.monarch = Some(CourtPerson {
+        name: "Rex".into(),
+        adm: 3,
+        dip: 3,
+        mil: 3,
+        dynasty: None,
+        birth_date: GameDate::new(1420, 1, 1),
+        female: false,
+    });
+    let mut province = template().province(1).unwrap().clone();
+    province.hre = true;
+    province.religion = country.religion.clone();
+    let mut religions = ReligionRules::default();
+    religions.faiths.insert("catholic".into(), Faith::default());
+    religions.faiths.insert(
+        "protestant".into(),
+        Faith {
+            enable_date: GameDate::new(1517, 10, 31),
+            ..Default::default()
+        },
+    );
+    let rules = HreRules {
+        nodlc_reforms: vec![
+            HreReformDef {
+                id: "left".into(),
+                disabled_by: Some("right".into()),
+                ..Default::default()
+            },
+            HreReformDef {
+                id: "right".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let hre = HreState {
+        emperor: Some("AAA".into()),
+        electors: ["AAA".into()].into(),
+        ..Default::default()
+    };
+    let curia = PapacyRules {
+        papal_tag: "AAA".into(),
+        religion: "catholic".into(),
+        min_cardinals: 1,
+        max_cardinals: 1,
+        max_cardinals_per_country: 1,
+        max_papal_influence_milli: 200_000,
+        golden_bulls: vec![GoldenBullDef {
+            id: "charter".into(),
+            potential: TriggerExpr::Always(true),
+            trigger: TriggerExpr::Always(true),
+            modifiers: vec![],
+            mechanics: Default::default(),
+            ai_will_do: Default::default(),
+        }],
+        ..Default::default()
+    };
+    World::new(
+        [country],
+        [(1, province)].into(),
+        [1],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_script_geography(
+        [(
+            1,
+            ProvinceGeography {
+                continent: Some("europe".into()),
+                ..Default::default()
+            },
+        )]
+        .into(),
+    )
+    .with_religion_rules(religions)
+    .with_hre(rules, hre)
+    .with_opening_papacy(curia, opening())
+}
+
+fn imperial_save(content: &World) -> (World, augustus_core::Simulation, Value) {
+    use augustus_core::{SaveEnvelope, SavedGame, Simulation};
+    let mut sim = Simulation::new(opening());
+    let mut world = content.clone();
+    sim.advance_days(&mut world, 40, Some("AAA"));
+    let mut hre = world.hre().clone();
+    hre.enacted_reforms.push("left".into());
+    hre.elector_votes.insert("AAA".into(), "AAA".into());
+    let mut papacy = world.papacy().clone();
+    papacy.active_golden_bull = Some("charter".into());
+    papacy.reform_desire_milli = 42_000;
+    papacy
+        .countries
+        .entry("AAA".into())
+        .or_default()
+        .influence_milli = content.papacy_rules().max_papal_influence_milli;
+    world = world
+        .with_hre(content.hre_rules().clone(), hre)
+        .with_papacy(content.papacy_rules().clone(), papacy);
+    assert!(world.papacy().cardinal_provinces.contains(&1));
+    let envelope = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        debug_tainted: false,
+        opening_date: opening(),
+        game: SavedGame::capture(&world, &sim, "AAA"),
+    };
+    (
+        world,
+        sim,
+        serde_json::from_slice(&SaveCodec::encode_json(&envelope).unwrap()).unwrap(),
+    )
+}
+
+#[test]
+fn v9_save_migrates_to_v10_and_restores_hre_and_papacy_deterministically() {
+    use augustus_core::lockstep::Host;
+    let content = imperial_content();
+    let (mut world, mut sim, save) = imperial_save(&content);
+    let mut legacy = save.clone();
+    legacy["schema_version"] = json!(9);
+    let transitional = restore(&content, legacy.clone()).world;
+    assert_eq!(transitional.hre(), world.hre());
+    assert_eq!(transitional.papacy().reform_desire_milli, 42_000);
+    legacy["game"]["clock"]["date"] = json!(GameDate::new(1520, 1, 1).unwrap());
+    legacy["game"]["enabled_religions"] = json!(["protestant"]);
+    for null in [false, true] {
+        for key in ["hre", "papacy", "monarch_rng"] {
+            if null {
+                legacy["game"][key] = Value::Null;
+            } else {
+                legacy["game"].as_object_mut().unwrap().remove(key);
+            }
+        }
+        let old = restore(&content, legacy.clone()).world;
+        assert_eq!(old.hre().emperor.as_deref(), Some("AAA"));
+        assert!(old.hre().electors.contains("AAA"));
+        assert_eq!(old.papacy().controller.as_deref(), Some("AAA"));
+        assert!(old.papacy().cardinal_provinces.contains(&1));
+        assert_eq!(old.papacy().reform_desire_milli, 100_000);
+        assert_eq!(
+            old.papacy().protestant_enabled_on,
+            GameDate::new(1517, 10, 31)
+        );
+    }
+    let mut resumed = restore(&content, save);
+    let host = Host::local(&mut world, 1, Some("AAA")).unwrap();
+    for days in [0, 365] {
+        sim.advance_days(&mut world, days, Some("AAA"));
+        resumed
+            .simulation
+            .advance_days(&mut resumed.world, days, Some("AAA"));
+        assert_eq!(
+            host.fingerprint(&world, &sim).unwrap(),
+            host.fingerprint(&resumed.world, &resumed.simulation)
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn rejects_corrupt_v10_hre_mutual_reforms_and_overflowing_papal_influence() {
+    let content = imperial_content();
+    let (_, _, save) = imperial_save(&content);
+    restore(&content, save.clone());
+    let mut conflict = save.clone();
+    conflict["game"]["hre"]["enacted_reforms"] = json!(["left", "right"]);
+    let mut overflow = save;
+    overflow["game"]["papacy"]["countries"]["AAA"]["influence_milli"] =
+        json!(content.papacy_rules().max_papal_influence_milli + 1);
+    for (reason, bad) in [
+        ("conflicting reforms", conflict),
+        ("influence overflow", overflow),
+    ] {
+        let envelope = SaveCodec::decode_json(&serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(envelope.game.restore(&content).is_err(), "{reason}");
+    }
+}

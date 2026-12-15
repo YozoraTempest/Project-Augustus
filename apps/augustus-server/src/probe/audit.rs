@@ -717,13 +717,15 @@ fn inject_hre_and_papacy(
     if w.province(hidden_id).is_some_and(|province| province.hre) {
         return Err("hidden hre fixture province must start outside the empire".into());
     }
+    // The monthly office review retains France's vote only if its capital is imperial.
     let visible_fra = w
-        .owned_land_provinces("FRA")
-        .find(|&id| {
+        .country("FRA")
+        .and_then(|country| country.capital)
+        .filter(|&id| {
             sight.get(id as usize).copied().unwrap_or(0) > 0
                 && !w.province(id).is_some_and(|province| province.hre)
         })
-        .ok_or("missing visible non-imperial French province")?;
+        .ok_or("missing visible non-imperial French capital")?;
     game["provinces"][visible_fra.to_string()]["hre"] = json!(true);
     game["provinces"][hidden_id.to_string()]["hre"] = json!(true);
 

@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 9;
+pub const SAVE_SCHEMA_VERSION: u32 = 10;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
@@ -27,6 +27,8 @@ pub struct SaveCodec;
 pub(crate) struct ScriptRestore {
     pub state: crate::script::ScriptState,
     pub missions: crate::MissionState,
+    pub hre: Option<crate::HreState>,
+    pub papacy: Option<crate::PapacyState>,
     pub legacy_ages: bool,
     pub legacy_estates: bool,
     pub ages: crate::AgeState,
@@ -42,12 +44,11 @@ pub(crate) struct InstitutionRestore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedGame {
-    #[serde(default)]
-    hre: crate::HreState,
-    #[serde(default)]
-    papacy: crate::PapacyState,
-    #[serde(default)]
-    monarch_rng: augustus_engine::rng::RandomStream,
+    #[serde(skip)]
+    legacy_hre_papacy: bool,
+    hre: Option<crate::HreState>,
+    papacy: Option<crate::PapacyState>,
+    monarch_rng: Option<augustus_engine::rng::RandomStream>,
     // The new cap depends on content and can only be applied at restore time.
     #[serde(skip)]
     legacy_morale: bool,
@@ -132,6 +133,7 @@ impl SavedGame {
         let clock = simulation.clock();
         let (countries, provinces) = world.capture_entities();
         Self {
+            legacy_hre_papacy: false,
             legacy_morale: false,
             legacy_institutions: false,
             player_country: player_country.to_owned(),
@@ -156,9 +158,9 @@ impl SavedGame {
             ages: world.ages.clone(),
             disasters: world.disasters.clone(),
             estates: world.estates.clone(),
-            hre: world.hre.clone(),
-            papacy: world.papacy.clone(),
-            monarch_rng: world.monarch_rng.clone(),
+            hre: Some(world.hre.clone()),
+            papacy: Some(world.papacy.clone()),
+            monarch_rng: Some(world.monarch_rng.clone()),
             enabled_religions: world.enabled_religions.clone(),
 
             institutions: world.institutions.clone(),
@@ -197,12 +199,19 @@ impl SavedGame {
                     && self.clock.opening_date <= self.clock.date
             })
             .ok_or(SaveError::InvalidClock)?;
+        if !self.legacy_hre_papacy
+            && (self.hre.is_none() || self.papacy.is_none() || self.monarch_rng.is_none())
+        {
+            return Err(SaveError::InvalidScript);
+        }
         let mut world = content.restore_state(
             self.countries,
             self.provinces,
             self.clock.date,
             ScriptRestore {
                 state: self.script,
+                hre: self.hre,
+                papacy: self.papacy,
                 missions: self.missions,
                 legacy_ages: self.legacy_ages,
                 legacy_estates: self.legacy_estates,
@@ -216,11 +225,9 @@ impl SavedGame {
                 replay_history: self.legacy_institutions,
             },
         )?;
-        world.hre_rules = content.hre_rules.clone();
-        world.papacy_rules = content.papacy_rules.clone();
-        world.hre = self.hre;
-        world.papacy = self.papacy;
-        world.monarch_rng = self.monarch_rng;
+        if let Some(rng) = self.monarch_rng {
+            world.monarch_rng = rng;
+        }
         world.restore_colonies(self.colonies, self.clock.date)?;
         world.rebels = self.rebels;
         // 军队路线校验依赖已恢复的战争关系和通行权。
@@ -282,12 +289,14 @@ impl SaveCodec {
                         6 => migrate_v6_to_v7(value),
                         7 => migrate_v7_to_v8(value),
                         8 => migrate_v8_to_v9(value),
+                        9 => migrate_v9_to_v10(value),
                         _ => unreachable!(),
                     };
                 }
                 value
             },
         )?;
+        envelope.game.legacy_hre_papacy = source_version < 10;
         envelope.game.legacy_estates = source_version < 9;
         envelope.game.legacy_ages = source_version < 8;
         envelope.game.legacy_morale = source_version < 6;
@@ -441,6 +450,13 @@ fn ensure_schema_version(found: u32) -> Result<(), SaveCodecError> {
         });
     }
     Ok(())
+}
+
+fn migrate_v9_to_v10(mut envelope: Value) -> Value {
+    // Missing and explicit null both decode as None. Only restore has the opening
+    // history and saved holdings needed to fill these fields without losing state.
+    envelope["schema_version"] = json!(10);
+    envelope
 }
 
 fn migrate_v8_to_v9(mut envelope: Value) -> Value {
