@@ -15,7 +15,7 @@
 3. **返回省上下文**：普通行军记录最近跨边起点和当前控制区返回省（走进堡垒再退回前沿不丢失外层返程）；启用要塞覆盖原本自由的驻地时，以最近跨边起点作为退路。旧档缺上下文时能从已走路段补上则用之，否则只放行相邻己方控制地或允许进入的覆盖敌堡。
 4. **豁免场景**：对非敌对堡垒无此限制；战斗撤退绕过控制区（仍受原有撤退、外交和地形规则约束）；停战后失去站立权的流亡军保留原有回国通道。
 5. **同源复核**：新路线、途中改道、追加路点与 AI 批量路价共用同一跨边规则。
-6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v9 保存，不保存派生的控制区。
+6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v10 保存，不保存派生的控制区。
 
 ### 1.2 科技研究与陆军型号换装
 
@@ -68,8 +68,8 @@
 
 ### 3.1 理念组与国家理念
 
-- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v9 只保存已选组顺序与各组购买数量，读档由内容重算修正。
-- **统一修正体系（85 键 `ModifierKey`）**：`IdeaEffect` 支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 涵盖基础 57 键与后续扩展的叛军、思潮/种田（含 `DevelopmentCost`）、殖民、时代/专制主义（如 `MaxAbsolutism`、`YearlyAbsolutism`）及阶级/文化/护航（如 `NumAcceptedCultures`、`GlobalShipTradePower`、`AllEstateLoyaltyEquilibrium`、`AllEstateInfluenceModifier`）等共 **85 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
+- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v10 只保存已选组顺序与各组购买数量，读档由内容重算修正。
+- **统一修正体系（98 键 `ModifierKey`）**：`IdeaEffect` 支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 涵盖基础 57 键与后续扩展的叛军、思潮/种田（含 `DevelopmentCost`）、殖民、时代/专制主义（如 `MaxAbsolutism`、`YearlyAbsolutism`）、阶级/文化/护航（如 `NumAcceptedCultures`、`GlobalShipTradePower`、`AllEstateLoyaltyEquilibrium`、`AllEstateInfluenceModifier`）及神罗/教廷（如 `ImperialAuthority`、`ImperialAuthorityValue`、`PapalInfluence`）等共 **98 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
 - **AI 口径**：和平 AI 先为一年内可研究的科技保留预算，再从含已支持效果的组中选组并逐项购买。
 
 ### 3.2 宗教统一度与传教
@@ -106,7 +106,7 @@
 ## 5. 威望与正统度闭环
 
 - **威望（`prestige_milli`）**：范围 `[-100_000, 100_000]`，月度衰减合入 `204 Politics` 节点，接入战斗、和谈与原版静态修正来源，消费 `YearlyPrestige` 与 `PrestigeDecay` 修正键并在顶栏展示拆解。
-- **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v9 持久化。
+- **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v10 持久化。
 
 ---
 
@@ -146,7 +146,7 @@
 
 ## 10. 时代与专制主义
 
-- **时代数据与推进**：数据驱动加载原版 4 个时代、30 条目标、44 项能力与过渡倒计时（`defines.lua`）；每月 `211 Ages` 节点推进辉煌点累计、目标达成追踪、时代过渡与黄金时代到期。宗教改革时代现阶段按 `00_religion.txt` 历史启用日期自动衔接，未来接入教廷后将切换为动态宗教改革欲望驱动。
+- **时代数据与推进**：数据驱动加载原版 4 个时代、30 条目标、44 项能力与过渡倒计时（`defines.lua`）；每月 `211 Ages` 节点推进辉煌点累计、目标达成追踪、时代过渡与黄金时代到期。宗教改革时代已切换为教廷动态宗教改革欲望（`reform_desire`）驱动衔接。
 - **能力解锁与黄金时代**：支持消耗辉煌点解锁时代能力与开启持续 50 年的黄金时代；和平期 AI 按权重解锁时代能力并择机开启黄金时代。
 - **专制主义闭环**：进入专制时代自动激活专制主义，支持严厉镇压、提升稳定度、降低自治度、强行推进等动作增减专制值，并真实接入行政效率（造核、割省）、全点数花费折扣、纪律与属国自由渴望修正消费。
 - **界面与联机隐私**：完整直绑 `ages_view.gui`（时代面板）与 `countrygovernmentview.gui` 专制主义槽位，顶栏显示真实时代状态（无原版资产时均提供可交互备用界面）。联机按视野公开同步时代能力与黄金时代到期，辉煌点与目标达成仅发给本国席位及聚焦该国的旁观者。
@@ -168,3 +168,21 @@
 - **特权槽位与授/撤规则**：每个阶级最多可授予 **6 项**特权（`GrantEstatePrivilege`）；特权可提供修正、改变忠诚度均衡、影响力与最大专制主义上限；撤回特权（`RevokeEstatePrivilege`）要求该阶级当前忠诚度 **≥ 影响力**。
 - **王领互动与议会闭环**：提供「出售王领」「召开议会」「收回土地」3 项王领互动，各自独立维护 **60 个月**冷却期；低忠诚度下收回土地会触发阶级叛军起义；召开议会生成议程提案，选定议程（`SelectEstateAgenda`）后追踪目标达成与过期结算，完成议程发放对应奖励与忠诚度加成。
 - **AI 与界面/联机隐私**：和平期 AI 自动管理王领互动、议程选择与特权授撤；前端直绑 `countryestatesview.gui` 与 `estate_privileges.gui`（无原版资产时提供可交互备用界面）。联机仅本国席位及聚焦该国的旁观者可见完整王领、忠诚度、影响力、议程与冷却明细，已知外国仅公开已授予的阶级特权。
+
+---
+
+## 13. 神圣罗马帝国（HRE）
+
+- **选举与皇帝传承**：维护选帝侯集合、选帝侯投票（`CastImperialVote`）与投票冷却期；君主死亡时按选帝侯得票重新选举皇帝，支持世袭制锁定（`inheritable`）与帝国解散（`DismantleHre`）。
+- **帝国权威与双轨改革**：每月 `213 Hre` 节点结算帝国权威（`authority_milli`）增减（含自由市、选帝侯、内部和平、异端成员与 `ImperialAuthority` 修正等因子），支持颁布主线与分歧线双轨帝国改革（`EnactImperialReform`）。
+- **成员、选侯与宗教同盟**：支持国家加入/退出帝国（`JoinHre` / `LeaveHre`）、省份加入/移出帝国（`SetProvinceInHre` / `AddAllProvincesToHre`）、皇帝授/撤选帝侯（`GrantElectorate` / `RevokeElectorate`）、自由市维护，以及宗教同盟（天主教同盟/新教同盟）与官方信仰/宗教和约状态。
+- **界面与联机隐私**：前端直绑 `hre.gui`、`hre_vote.gui`、`menubar` 浮条入口（`f_button_2`）与 `provinceview` 帝国省份按钮（`hre_button`），无原版资产时提供 `UiSpec` 备用界面；联机按已知国过滤选帝侯、投票、自由市与宗教同盟成员，选帝侯投票冷却仅对本国席位及聚焦该国的旁观者可见。
+
+---
+
+## 14. 教廷与动态宗教改革欲望
+
+- **教廷控制与影响力投资**：每月 `214 Papacy` 节点推进教廷影响力累计与枢机主教省份维护；天主教国家可消耗影响力投资教廷席位争夺控制者（`InvestPapalInfluence`），或购买赦罪券（`BuyIndulgence`）及触发 7 项教廷互动（`TriggerPapalAction`）。
+- **教廷控制者特权**：教廷控制者可颁布黄金诏书（`PickGoldenBull`）、对异教/异端发起十字军（`CallCrusade`）及对天主教国家施加或解除绝罚（`ExcommunicateRuler` / `LiftExcommunication`）。
+- **动态宗教改革欲望与宗教改革时代**：累计全球宗教改革欲望（`reform_desire_milli` / `reform_desire_scale_permille`），达标后自动启用新教与改革宗并生成改革中心（`reformation_centers`）向周边省份传播宗教，同步驱动时代系统由大发现时代过渡至宗教改革时代。
+- **界面与联机隐私**：前端直绑 `papacy.gui` 与 `menubar` 浮条入口（`f_button_1`），无原版资产时提供 `UiSpec` 备用界面；联机中绝罚对象与他国教廷投资额按已知国过滤，枢机省份与改革中心按已探索省份过滤，自身教廷影响力与赦罪券到期仅对本国席位及聚焦该国的旁观者可见。
