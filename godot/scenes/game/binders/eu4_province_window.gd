@@ -20,7 +20,7 @@ signal area_highlight_changed(members: PackedInt64Array)
 const CONTENT := {
 	"provinceview": "provinceview_bg provinceview_foreign_bg provinceview_bg_large provinceview_foreign_bg_large trade_icon military_icon province_terrain top_section_window province_window state_window buildings_window history_window institution_icon institutions_window",
 	"top_section_window": "province_tab_button states_tab_button province_banner_foreign province_banner provincename capitalname area_name region_name move_capital move_trade_port have_capital history close_button",
-	"province_window": "tax_base_increase_button tax_base_exploit_button tax_base_value prod_base_increase_button prod_base_exploit_button prod_base_value mp_base_increase_button mp_base_exploit_button mp_base_value development_icon development_value tax tax_value production production_value total total_value religion_title religion bad_religion_icon religion_button religion_icon claims_title add_core_button abandon_core_button claim_province_button cores_box progress_bar_window unrest_title unrest_value local_autonomy_title local_autonomy_value inc_autonomy_button dec_autonomy_button culture_title change_culture_button culture build_landunit_button build_merc_button build_navy_button occupied_by transfer_occupation_button occupied_by_shield sailor sailor_value manpower manpower_value supply supply_value warscore_icon warscore_value no_building_fort maintenance_icon fort_maintenance_checkbox defensiveness_icon garrison_value building_fort fort_number tradepower tradepower_value tradevalue tradevalue_value goodsproduced goodsproduced_value resource_icon resource_price_value resource_price_gold queue_window foreign_province_window buildings_button tradegoods_province_window",
+	"province_window": "tax_base_increase_button tax_base_exploit_button tax_base_value prod_base_increase_button prod_base_exploit_button prod_base_value mp_base_increase_button mp_base_exploit_button mp_base_value development_icon development_value tax tax_value production production_value total total_value religion_title religion bad_religion_icon religion_button religion_icon claims_title add_core_button abandon_core_button claim_province_button cores_box progress_bar_window unrest_title unrest_value local_autonomy_title local_autonomy_value inc_autonomy_button dec_autonomy_button culture_title change_culture_button culture build_landunit_button build_merc_button build_navy_button occupied_by transfer_occupation_button occupied_by_shield sailor sailor_value manpower manpower_value supply supply_value warscore_icon warscore_value no_building_fort maintenance_icon fort_maintenance_checkbox defensiveness_icon garrison_value building_fort fort_number tradepower tradepower_value tradevalue tradevalue_value goodsproduced goodsproduced_value resource_icon resource_price_value resource_price_gold queue_window foreign_province_window buildings_button tradegoods_province_window hre_button",
 	"progress_bar_window": "mutually_progress_frame mutually_progress mutually_progress_icon mutually_cancel",
 	"state_window": "states_view_bg state_name income_label income_value governing_capacity_label governing_capacity_value prosperity_progress_frame prosperity edict_overlay edict_icon current_edict view_edicts_button is_state concentrate_development centralize_state abandon_state core_all stateviews_listbox sort_state_core sort_state_devastation sort_state_province_name sort_state_shield sort_state_development sort_state_religion sort_state_province_culture sort_state_unrest sort_state_fort provinces_listbox",
 	"state_province_entry": "core_status name name_overlay owner development religion culture sp_unrest fort_level sp_devastation",
@@ -66,6 +66,7 @@ var _available_backgrounds := PackedStringArray()
 var _marker_offsets: Dictionary[Control, Vector2] = {}
 var _sort_column := "development"
 var _descending := true
+var _action := Callable()
 const AREA_COLUMNS := {
 	"sort_state_core": "player_core",
 	"sort_state_province_name": "name", "sort_state_shield": "owner", "sort_state_development": "development",
@@ -230,6 +231,7 @@ func _branch(spec: Dictionary) -> Dictionary:
 	return node
 
 func connect_controls(close: Callable, action: Callable) -> void:
+	_action = action
 	for button: BaseButton in ui.focus.find_children("*", "BaseButton", true, false):
 		button.disabled = true
 		button.focus_mode = Control.FOCUS_NONE
@@ -239,7 +241,7 @@ func connect_controls(close: Callable, action: Callable) -> void:
 		if key != KEY_NONE:
 			if not _shortcuts.has(key): _shortcuts[key] = []
 			_shortcuts[key].append(button)
-	for key in ["add_core_button","mutually_cancel","inc_autonomy_button","dec_autonomy_button","fort_maintenance_checkbox"]:
+	for key in ["add_core_button","mutually_cancel","inc_autonomy_button","dec_autonomy_button","fort_maintenance_checkbox","hre_button"]:
 		view.set_disabled(key, false)
 	if view.has_control("institutions_window"):
 		institutions = Institutions.new(view, _toggle_institutions, action)
@@ -265,6 +267,7 @@ func connect_controls(close: Callable, action: Callable) -> void:
 	_connect("build_landunit_button", func() -> void: recruitment_requested.emit(int(_current.id)))
 	_connect("building_close_button", _show_buildings.bind(false))
 	_connect("buildings_button", _show_buildings.bind(true))
+	_connect("hre_button", _toggle_hre)
 	GameSession.ui_tooltip_manager.set_text_tooltip(view.get_control("buildings_button"), str(GameSession.assets.localisation_source("LEDGER_BUILDINGS")))
 	_connect("resource_icon", func() -> void:
 		_close_institutions()
@@ -449,6 +452,7 @@ func present(p: Dictionary, military_level: Variant, reset: bool) -> void:
 	for key in ["fort_number","garrison_value","maintenance_icon","defensiveness_icon"]:
 		view.set_visible(key, fort)
 	view.set_visible("no_building_fort", not fort)
+	_present_hre(p)
 	var decor := [p.id, owner, p.get("controller"), foreign, p.get("cores", []), p.get("claims", []), p.get("building_keys", []), p.get("great_projects", []), fort, p.get("religion_icon"), p.get("trade_good_frame")]
 	if not reset and _last_decor == decor:
 		return
@@ -487,6 +491,39 @@ func _present_occupation(controller_name: String) -> void:
 	view.set_text("occupied_by", _occupation_caption.replace("$WHO$", controller_name) if occupied else "")
 	for key in ["occupied_by", "transfer_occupation_button", "occupied_by_shield"]:
 		view.set_visible(key, occupied)
+
+
+func _present_hre(p: Dictionary) -> void:
+	if not view.has_control("hre_button"):
+		return
+	var land: bool = p.get("kind") == "land"
+	var owner: Variant = p.get("owner")
+	var available: bool = land and owner != null and not str(owner).is_empty()
+	view.set_visible("hre_button", available)
+	if not available:
+		return
+	var frame := 1
+	if bool(p.get("hre", false)):
+		frame = 2
+	elif bool(p.get("can_toggle_hre", false)):
+		frame = 3
+	if bool(p.get("hre_is_emperor", false)):
+		frame = 4
+	var button := view.get_control("hre_button")
+	if button != null and button.has_meta("eu4_sprite_sheet"):
+		view.set_control_frame(button, frame)
+	var enabled := bool(p.get("can_toggle_hre", false))
+	view.set_disabled("hre_button", not enabled)
+	if button != null:
+		GameSession.ui_tooltip_manager.set_text_tooltip(button, str(p.get("hre_tooltip", "")))
+
+
+func _toggle_hre() -> void:
+	if _current.is_empty() or not bool(_current.get("can_toggle_hre", false)):
+		return
+	if not _action.is_valid():
+		return
+	_action.call("set_province_in_hre", {"join": not bool(_current.get("hre", false))})
 
 
 func show_coring(completes: Variant, progress: Variant) -> void:

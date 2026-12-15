@@ -278,3 +278,114 @@ msgstr "Permanent"
 
 msgid "AUG_EVENT_GOTO"
 msgstr "Go to province"
+
+msgid "AUG_HUD_HRE"
+msgstr "Holy Roman Empire"
+
+msgid "AUG_HUD_PAPACY"
+msgstr "Papacy"
+
+msgid "AUG_HRE_TITLE"
+msgstr "Holy Roman Empire"
+
+msgid "AUG_HRE_FALLBACK_EMPEROR"
+msgstr "Emperor: {name}"
+
+msgid "AUG_HRE_FALLBACK_AUTHORITY"
+msgstr "Imperial Authority: {value} ({growth}/month)"
+
+msgid "AUG_HRE_FALLBACK_RELIGION"
+msgstr "Dominant Faith: {religion}"
+
+msgid "AUG_HRE_FALLBACK_MEMBERS"
+msgstr "{members} members, {free} free cities"
+
+msgid "AUG_HRE_FALLBACK_MEMBERS_SUMMARY"
+msgstr "Free cities: {count}"
+
+msgid "AUG_HRE_ELECTORS"
+msgstr "Electors"
+
+msgid "AUG_HRE_REFORMS"
+msgstr "Reforms"
+
+msgid "AUG_HRE_FREE_CITIES"
+msgstr "Free Cities"
+
+msgid "AUG_HRE_MEMBER_STAT"
+msgstr "{num} Princes"
+
+msgid "AUG_HRE_VOTE"
+msgstr "Cast Vote"
+
+msgid "AUG_HRE_JOIN"
+msgstr "Join HRE"
+
+msgid "AUG_HRE_LEAVE"
+msgstr "Leave HRE"
+
+msgid "AUG_HRE_ADD_ALL"
+msgstr "Add All Provinces"
+
+msgid "AUG_HRE_DISMANTLE_ACTION"
+msgstr "Dismantle HRE"
+
+msgid "AUG_HRE_ENACTED"
+msgstr "Enacted"
+
+msgid "AUG_PAPACY_CATHOLIC_ONLY"
+msgstr "Only Catholic countries may use the Papacy."
+
+msgid "AUG_PAPACY_TITLE"
+msgstr "The Holy See"
+
+msgid "AUG_PAPACY_CLOSE"
+msgstr "Close"
+
+msgid "AUG_PAPACY_INVEST"
+msgstr "Invest Papal Influence"
+
+msgid "AUG_PAPACY_INDULGENCE"
+msgstr "Buy Indulgence"
+
+msgid "AUG_PAPACY_ACTIONS"
+msgstr "Papal Actions"
+
+msgid "AUG_PAPACY_CARDINALS"
+msgstr "Active Cardinals"
+
+msgid "AUG_PAPACY_GOLDEN_BULLS"
+msgstr "Golden Bulls"
+
+msgid "AUG_PAPACY_GOLDEN_BULLS_SUMMARY"
+msgstr "Golden Bulls — active: {active}"
+
+msgid "AUG_PAPACY_PICK_BULL"
+msgstr "Pick a Golden Bull"
+
+msgid "AUG_PAPACY_UNAVAILABLE"
+msgstr "This feature is not available yet."
+
+msgid "AUG_PAPACY_CHANCE_TOOLTIP"
+msgstr "Chance to become Curia Controller: {chance} (invested: {invested})"
+
+msgid "AUG_PAPACY_INVEST_TOOLTIP"
+msgstr "Invest papal influence to support your candidacy (cost: {cost})"
+
+msgid "AUG_PAPACY_INDULGENCE_TOOLTIP"
+msgstr "Buy an indulgence for {cost}"
+
+msgid "AUG_PAPACY_FALLBACK_CONTROLLER"
+msgstr "Curia Controller: {controller}"
+
+msgid "AUG_PAPACY_FALLBACK_INFLUENCE"
+msgstr "Papal Influence: {value} ({growth}/month), invested: {invested}"
+
+msgid "AUG_PAPACY_FALLBACK_CHANCE"
+msgstr "Chance to become Curia Controller: {chance}"
+
+msgid "AUG_PAPACY_FALLBACK_TREASURY"
+msgstr "Curia Treasury: {treasury} ({tithe}/month)"
+
+msgid "AUG_PAPACY_FALLBACK_REFORM_DESIRE"
+msgstr "Reform Desire: {value}"

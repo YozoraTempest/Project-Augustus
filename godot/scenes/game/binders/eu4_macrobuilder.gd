@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+signal hre_requested
+signal papacy_requested
+
 const ROOT := "macro_build_interface"
 const Recruitment := preload("res://scenes/game/binders/eu4_recruitment_view.gd")
 const Shipyard := preload("res://scenes/game/binders/eu4_shipyard.gd")
@@ -62,6 +65,8 @@ var _content := ""
 var _units := {}
 var _grid: Control
 var _fallback: VBoxContainer
+var _papal_button: Button
+var _papal_fallback: Button
 
 
 func setup(directory: String, map: ProvinceMapView, court: Control) -> void:
@@ -89,6 +94,7 @@ func setup(directory: String, map: ProvinceMapView, court: Control) -> void:
 		_setup_fallback()
 	_window.hide()
 	_refresh_id = _ui.watch_refresh(_ui, _window, _matches, _refresh, 100)
+	_sync_papal_buttons()
 	_map.macrobuilder_province_clicked.connect(_map_click)
 	_court.visibility_changed.connect(_court_changed)
 
@@ -98,9 +104,16 @@ func _bind_window() -> void:
 	for key in ["states_button", "exploit_button", "recruit_mercs_button", "land_templates_button",
 			"hire_mercenary_company_window", "land_template_header", "navy_template_header",
 			"states_tab_states", "states_tab_edicts", "states_tab_trade_companies",
-			"states_header", "exploit_header", "papal_button", "hre_button", "great_power_button",
+			"states_header", "exploit_header", "great_power_button",
 			"dynastic_button", "improve_relations_window", "select_culture_window"]:
 		_view.set_visible(key, false)
+	if _view.has_control("hre_button"):
+		_view.set_disabled("hre_button", false)
+		_view.bind_button("hre_button", func() -> void: hre_requested.emit())
+		_view.set_tooltip("hre_button", GameText.label("AUG_HUD_HRE"))
+	if _view.has_control("papal_button"):
+		_papal_button = _view.get_control("papal_button") as Button
+		_view.bind_button("papal_button", func() -> void: papacy_requested.emit())
 	for tab: String in TABS:
 		var button: String = TABS[tab][0] + "_button"
 		_view.bind_button(button, _switch.bind(tab))
@@ -144,6 +157,7 @@ func toggle() -> void:
 	else:
 		_court.set_shown(false)
 		_map.clear_selection()
+		_sync_papal_buttons()
 		UiRuntime.set_window_shown(_window, true)
 		GameSession.ui_refresh.request(_refresh_id)
 
@@ -214,6 +228,8 @@ func _sort_by(key: String) -> void:
 
 
 func _matches(change: Dictionary) -> bool:
+	if (int(change.get("domains", 0)) & (AugustusSession.DIRTY_PAPACY | AugustusSession.DIRTY_SCRIPT)) != 0:
+		return true
 	var mask := ECONOMY | AugustusSession.DIRTY_MONARCH_PWR | AugustusSession.DIRTY_REBELS
 	match _tab:
 		"land", "navy": mask = MILITARY
@@ -224,6 +240,7 @@ func _matches(change: Dictionary) -> bool:
 
 
 func _refresh(_change: Dictionary) -> void:
+	_sync_papal_buttons()
 	var units := _tab in ["land", "navy"]
 	var grid := _tab == "building" and _subject.is_empty()
 	if units or grid or (_tab == "culture" and (_change.get("reset", false) or _catalog.is_empty())):
@@ -600,6 +617,8 @@ func _setup_fallback() -> void:
 	for tab: String in TABS:
 		_add_button(tabs, GameText.label(TABS[tab][1]), _switch.bind(tab))
 	_add_button(tabs, GameText.label("CLOSE"), close)
+	_add_button(tabs, GameText.label("AUG_HUD_HRE"), func() -> void: hre_requested.emit())
+	_papal_fallback = _add_button(tabs, GameText.label("AUG_HUD_PAPACY"), func() -> void: papacy_requested.emit())
 	var scroll := ScrollContainer.new()
 	box.add_child(scroll)
 	_fallback = VBoxContainer.new()
@@ -609,11 +628,32 @@ func _setup_fallback() -> void:
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 
 
-func _add_button(host: Control, title: String, callback: Callable) -> void:
+func _add_button(host: Control, title: String, callback: Callable) -> Button:
 	var button := Button.new()
 	button.text = title
 	button.pressed.connect(callback, CONNECT_DEFERRED)
 	host.add_child(button)
+	return button
+
+
+func _is_catholic() -> bool:
+	if not GameSession.is_started():
+		return false
+	var info: Dictionary = GameSession.session.get_country_info(GameSession.get_player_country())
+	return str(info.get("religion_key", "")) == "catholic"
+
+
+func _sync_papal_buttons() -> void:
+	var catholic := _is_catholic()
+	var tip := GameText.label("AUG_HUD_PAPACY") if catholic else GameText.label("AUG_PAPACY_CATHOLIC_ONLY")
+	for button: Button in [_papal_button, _papal_fallback]:
+		if button == null or not is_instance_valid(button):
+			continue
+		button.disabled = not catholic
+		button.mouse_default_cursor_shape = (
+			Control.CURSOR_POINTING_HAND if catholic else Control.CURSOR_ARROW
+		)
+		button.tooltip_text = tip
 
 
 func _fallback_rows(rows: Array) -> void:
