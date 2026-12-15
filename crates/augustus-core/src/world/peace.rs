@@ -1386,7 +1386,7 @@ impl World {
             transferred.into_keys().collect(),
         );
         if changed {
-            self.refresh_imperial_offices(date, sink);
+            self.refresh_imperial_offices(date, sink.as_deref_mut());
         }
         self.settle_armies_after_peace(affected_armies, date);
         for attacker in &attackers {
@@ -1396,6 +1396,10 @@ impl World {
         }
         for tag in participants {
             self.change_log.country(D::DIPLOMACY | D::MODIFIERS, tag);
+        }
+        let owners: Vec<String> = new_owners.iter().map(|tag| (*tag).to_owned()).collect();
+        for tag in owners {
+            self.check_and_form_colonial_nation(&tag, date, sink.as_deref_mut());
         }
         scope.separate.map(|side| {
             if side == WarSide::Attacker {

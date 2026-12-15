@@ -435,10 +435,15 @@ impl DiplomacyState {
                     (right.as_str(), left.as_str()),
                 ]
             })
-            .chain(self.subjects.iter().flat_map(|(subject, tie)| {
-                let pair = (subject.as_str(), tie.overlord.as_str());
-                [pair, (pair.1, pair.0)]
-            }))
+            .chain(
+                self.subjects
+                    .iter()
+                    .filter(|(_, tie)| tie.kind != SubjectKind::Colony)
+                    .flat_map(|(subject, tie)| {
+                        let pair = (subject.as_str(), tie.overlord.as_str());
+                        [pair, (pair.1, pair.0)]
+                    }),
+            )
             .chain(
                 self.military_access
                     .iter()

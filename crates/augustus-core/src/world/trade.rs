@@ -257,6 +257,31 @@ impl World {
                 *power.entry(&f.country).or_default() += units(self.protection_power(f)) * 2;
             }
         }
+        let transfer_permille = i128::from(
+            self.diplomacy_rules
+                .colony_trade_transfer_permille
+                .min(1_000),
+        );
+        let colonies: Vec<(&str, &str)> = self
+            .diplomacy
+            .subjects
+            .iter()
+            .filter(|(_, tie)| tie.kind == crate::SubjectKind::Colony)
+            .map(|(subject, tie)| (subject.as_str(), tie.overlord.as_str()))
+            .collect();
+        for (colony, overlord) in colonies {
+            let Some(&power_value) = power.get(colony) else {
+                continue;
+            };
+            let moved = power_value * transfer_permille / 1_000;
+            if moved <= 0 {
+                continue;
+            }
+            *power.entry(overlord).or_default() += moved;
+            if let Some(remaining) = power.get_mut(colony) {
+                *remaining -= moved;
+            }
+        }
         for (tag, n) in &mut power {
             *n = *n * i128::from(self.country_factor(tag, ModifierKey::GlobalTradePower)) / 1000;
         }

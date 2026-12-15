@@ -340,9 +340,9 @@ pub(super) fn run_day(
             MobilizeAtStart => peace = world.mobilize_war_economies(humans.unwrap(), date),
             Bankruptcies => world.expire_bankruptcies(date),
             DiplomatTasks => world.settle_diplomat_tasks(date, sink.as_deref_mut()),
-            ColonistTasks => world.settle_colonist_tasks(date),
+            ColonistTasks => world.settle_colonist_tasks(date, sink.as_deref_mut()),
             Ages => world.settle_ages(date, humans, sink.as_deref_mut()),
-            Colonies => world.settle_colonies(date),
+            Colonies => world.settle_colonies(date, sink.as_deref_mut()),
             TimedModifiers => world.expire_script_modifiers(date),
             MonthlyDiplomacy => world.settle_monthly_diplomacy(date, sink.as_deref_mut()),
             BudgetForecast | TributeTerms => {

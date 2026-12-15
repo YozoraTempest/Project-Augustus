@@ -3,14 +3,16 @@
 use std::collections::BTreeMap;
 
 use crate::diplomacy::{
-    AE_YEARLY_DECAY_MILLI, AcceptanceFactor, AcceptanceReason, COALITION_JOIN_AE_MILLI,
-    COALITION_LEAVE_AE_MILLI, COALITION_MIN_MEMBERS, DIPLOMAT_RETURN_DAYS, DiplomacyError,
-    DiplomacyState, DiplomatTask, DiplomaticAction, DiplomaticQuote, IMPROVE_DECAY_MILLI,
-    IMPROVE_LIMIT_MILLI, IMPROVE_MONTHLY_MILLI, MAX_AE_MILLI, OpinionModifier, OpinionModifierKind,
-    SubjectKind, alliance_key,
+    AE_YEARLY_DECAY_MILLI, AcceptanceFactor, AcceptanceReason, AnnexationCancelReason,
+    AnnexationProgress, COALITION_JOIN_AE_MILLI, COALITION_LEAVE_AE_MILLI, COALITION_MIN_MEMBERS,
+    DIPLOMAT_RETURN_DAYS, DiplomacyError, DiplomacyState, DiplomatTask, DiplomaticAction,
+    DiplomaticQuote, IMPROVE_DECAY_MILLI, IMPROVE_LIMIT_MILLI, IMPROVE_MONTHLY_MILLI, MAX_AE_MILLI,
+    OpinionModifier, OpinionModifierKind, SubjectKind, alliance_key,
 };
 use crate::events::{EventKind, EventSink, emit};
-use crate::{DirtyDomains as D, GameDate, World};
+use crate::{DirtyDomains as D, GameDate, Money, World};
+
+mod annexation;
 
 #[derive(Debug, Clone)]
 pub(super) struct DiplomatTravel {
@@ -150,6 +152,14 @@ impl World {
                 )
             + 50_000 * i64::from(self.diplomacy.allied(observer, target))
             + 50_000 * i64::from(self.diplomacy.subject_pair(observer, target))
+            + 100_000
+                * i64::from(
+                    self.diplomacy.subject(observer).is_some_and(|tie| {
+                        tie.kind == SubjectKind::Colony && tie.overlord == target
+                    }) || self.diplomacy.subject(target).is_some_and(|tie| {
+                        tie.kind == SubjectKind::Colony && tie.overlord == observer
+                    }),
+                )
             - 200_000 * i64::from(self.at_war(observer, target))
             + 25_000 * i64::from(self.diplomacy.historical_friends.contains(&pair))
             - 25_000 * i64::from(self.diplomacy.historical_rivals.contains(&pair));
@@ -295,9 +305,12 @@ impl World {
             DiplomatTask::FabricatingClaim { target_country, .. } => target_country == target,
             _ => false,
         });
+        let annexation_slot = match action {
+            A::StartAnnexation => Some(self.quote_start_annexation(actor, target, date)?),
+            A::CancelAnnexation => Some(self.quote_cancel_annexation(actor, target)?),
+            _ => None,
+        };
         match action {
-            A::StartAnnexation => return Err(E::SubjectNotAnnexable),
-            A::CancelAnnexation => return Err(E::NotAnnexing),
             A::SendInsult | A::SendScornfulInsult => {
                 if let Some(until) = self.diplomacy.insult_cb_until(target, actor)
                     && date < until
@@ -333,22 +346,31 @@ impl World {
             }
             _ => {}
         }
-        let slot = if action == A::RecallDiplomat {
+        let slot = if let Some(slot) = annexation_slot {
+            slot
+        } else if action == A::RecallDiplomat {
             recalling.ok_or(E::NotImproving)?
         } else {
             pool.available_slot(date, self.diplomat_capacity(actor))
                 .ok_or(E::NoDiplomat)?
         };
-        let task = if action == A::SendImproveRelations {
-            DiplomatTask::ImprovingRelations {
+        let task = match action {
+            A::SendImproveRelations => DiplomatTask::ImprovingRelations {
                 target: target.to_owned(),
-            }
-        } else {
-            DiplomatTask::Returning {
+            },
+            A::StartAnnexation => DiplomatTask::AnnexingSubject {
+                subject: target.to_owned(),
+            },
+            A::CancelAnnexation => DiplomatTask::Returning {
+                arrives_on: date
+                    .checked_add_days(DIPLOMAT_RETURN_DAYS)
+                    .ok_or(E::ReturnDateOutOfRange)?,
+            },
+            _ => DiplomatTask::Returning {
                 arrives_on: self
                     .diplomat_return_date(actor, target, date)
                     .ok_or(E::ReturnDateOutOfRange)?,
-            }
+            },
         };
         use AcceptanceFactor as F;
         let mut reasons = Vec::new();
@@ -460,8 +482,33 @@ impl World {
             .assign(slot, task);
         self.change_log.country(D::DIPLOMACY, &actor);
         let domains = match action {
-            A::StartAnnexation | A::CancelAnnexation => {
-                unreachable!("rejected by diplomatic quote")
+            A::StartAnnexation => {
+                let total_dip_milli = self.annexation_total_dip_milli(&actor, &target);
+                self.diplomacy.annexations.insert(
+                    target.clone(),
+                    AnnexationProgress {
+                        overlord: actor.clone(),
+                        started_on: date,
+                        progress_dip_milli: 0,
+                        total_dip_milli,
+                        paused: false,
+                    },
+                );
+                emit(sink, date, || EventKind::AnnexationStarted {
+                    overlord: actor.clone(),
+                    subject: target.clone(),
+                    total_dip_milli,
+                });
+                D::DIPLOMACY | D::MONARCH_PWR
+            }
+            A::CancelAnnexation => {
+                self.diplomacy.annexations.remove(&target);
+                emit(sink, date, || EventKind::AnnexationCancelled {
+                    overlord: actor.clone(),
+                    subject: target.clone(),
+                    reason: AnnexationCancelReason::Manual,
+                });
+                D::DIPLOMACY
             }
             A::OfferAlliance => {
                 self.diplomacy.add_alliance(&actor, &target);
@@ -830,6 +877,21 @@ impl World {
             self.leave_coalition(country, target, date, sink.as_deref_mut())
                 .expect("departing coalition member");
         }
+        self.settle_monthly_annexations(date, sink);
+    }
+
+    /// 返回殖民领向宗主上缴关税的比例，包含宗主国关税修正。
+    pub fn colony_tariff_rate(&self, overlord: &str) -> Option<Money> {
+        self.country(overlord)?;
+        let base = Money::new(
+            i64::from(self.diplomacy_rules.colony_base_tariff_permille),
+            3,
+        );
+        let factor = Money::new(
+            self.country_factor(overlord, crate::ModifierKey::GlobalTariffs),
+            3,
+        );
+        Some((base * factor).clamp(Money::ZERO, Money::ONE))
     }
 
     fn relative_army_score(&self, actor: &str, target: &str) -> i32 {

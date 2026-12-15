@@ -39,7 +39,11 @@ impl World {
                 .clamp(0, 10000) as u64,
         )
     }
-    pub(crate) fn settle_colonies(&mut self, date: GameDate) {
+    pub(crate) fn settle_colonies(
+        &mut self,
+        date: GameDate,
+        mut sink: Option<&mut crate::events::EventSink>,
+    ) {
         for id in self
             .colonies
             .active_colonies
@@ -53,8 +57,12 @@ impl World {
             if chance > 0 && self.colonies.rng.next_bounded(10000) < chance {
                 gain += 25;
             }
-            self.change_colony_size(id, gain as i32, date);
+            self.change_colony_size(id, gain as i32, date, sink.as_deref_mut());
             self.check_uprising(id, date);
+        }
+        let tags: Vec<String> = self.country_tags().cloned().collect();
+        for tag in tags {
+            self.check_and_form_colonial_nation(&tag, date, sink.as_deref_mut());
         }
     }
     fn reveal_good(&mut self, id: u32) {
@@ -80,7 +88,13 @@ impl World {
             roll -= u64::from(*w);
         }
     }
-    pub(crate) fn change_colony_size(&mut self, id: u32, delta: i32, date: GameDate) {
+    pub(crate) fn change_colony_size(
+        &mut self,
+        id: u32,
+        delta: i32,
+        date: GameDate,
+        sink: Option<&mut crate::events::EventSink>,
+    ) {
         let Some(c) = self.colonies.active_colonies.get_mut(&id) else {
             return;
         };
@@ -113,6 +127,7 @@ impl World {
         p.cores.insert(owner.clone());
         p.local_autonomy_milli = autonomy;
         self.colony_changed(&owner, id);
+        self.check_and_form_colonial_nation(&owner, date, sink);
     }
     pub fn native_population(&self, id: u32) -> u32 {
         self.colonies

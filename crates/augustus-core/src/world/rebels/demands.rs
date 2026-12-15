@@ -58,7 +58,7 @@ impl World {
             self.dissolve(id, date);
             // A successful raid removes 100 settlers per thousand natives.
             let loss = self.native_population(p).div_ceil(1000) * 100;
-            self.change_colony_size(p, -(loss as i32), date);
+            self.change_colony_size(p, -(loss as i32), date, None);
             return;
         }
         if self.rebels.province_occupiers.get(&p) == Some(&id) {
