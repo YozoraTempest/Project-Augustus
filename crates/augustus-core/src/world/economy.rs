@@ -287,8 +287,15 @@ impl World {
             )
     }
 
+    fn initial_annual_budget(&self, tag: &str) -> AnnualBudget {
+        AnnualBudget {
+            tax: self.country_flat(tag, ModifierKey::GlobalTaxIncome),
+            ..Default::default()
+        }
+    }
+
     pub(super) fn country_annual_budget(&self, tag: &str) -> AnnualBudget {
-        let mut budget = AnnualBudget::default();
+        let mut budget = self.initial_annual_budget(tag);
         let tax = self.country_tax_modifier(tag);
         let production = self.production_modifier(tag);
         for id in &self.active_provinces {
@@ -308,7 +315,6 @@ impl World {
         budget.naval_maintenance = self.annual_naval_maintenance(tag);
         budget.base_maintenance = upkeep.base_annual;
         budget.excess_maintenance = upkeep.excess_annual;
-        budget.tax += self.country_flat(tag, crate::ModifierKey::GlobalTaxIncome);
         budget.loan_interest = self.country_annual_interest(tag);
     }
 
@@ -331,7 +337,7 @@ impl World {
             size,
             |(_, sources)| sources.estimated_cost(),
             |(tag, sources)| {
-                let mut budget = AnnualBudget::default();
+                let mut budget = self.initial_annual_budget(tag);
                 let tax = self.country_tax_modifier(tag);
                 let production = self.production_modifier(tag);
                 for &id in &sources.income_provinces {

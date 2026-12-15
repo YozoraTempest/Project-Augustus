@@ -193,11 +193,14 @@ impl World {
         if self.papacy.reform_desire_milli >= 100_000 && self.papacy.protestant_enabled_on.is_none()
         {
             self.papacy.protestant_enabled_on = Some(date);
+        }
+        if self.papacy.protestant_enabled_on.is_some() {
             let faith = self.reformation_faith().to_owned();
             self.start_reformation(&faith, date, sink.as_deref_mut());
         }
         if self.papacy.protestant_enabled_on.is_some_and(|d| {
-            self.papacy.reform_desire_milli >= 120_000
+            self.enabled_religions.contains("reformed")
+                || self.papacy.reform_desire_milli >= 120_000
                 || d.checked_add_months(180).is_some_and(|until| date >= until)
         }) {
             self.start_reformation("reformed", date, sink);
@@ -219,10 +222,12 @@ impl World {
         }
     }
     fn start_reformation(&mut self, faith: &str, date: GameDate, sink: Option<&mut EventSink>) {
-        if !self.enabled_religions.insert(faith.into()) {
+        if self.enabled_religions.insert(faith.into()) {
+            self.change_log.mark(D::AGES | D::PAPACY);
+        }
+        if self.papacy.reformation_centers.values().any(|f| f == faith) {
             return;
         }
-        self.change_log.mark(D::AGES | D::PAPACY);
         let pool = self.curia_provinces(true).collect();
         if let Some(id) = self.papal_draw(pool) {
             self.convert_by_center(id, faith);
@@ -297,8 +302,12 @@ impl World {
                 continue;
             }
             let next = self.land_routes.get(&id).and_then(|n| {
-                n.keys().copied().find(|p| {
-                    self.provinces[p].religion.as_ref() == Some(&self.papacy_rules.religion)
+                n.iter().find_map(|(&p, &distance)| {
+                    (Money::from(distance)
+                        <= self.papacy_rules.max_religious_center_spread_distance
+                        && self.provinces[&p].religion.as_ref()
+                            == Some(&self.papacy_rules.religion))
+                    .then_some(p)
                 })
             });
             if let Some(p) = next {
@@ -554,6 +563,9 @@ use crate::{
 impl World {
     pub(super) fn collect_papal_modifiers(&self, t: &str, key: K, out: &mut ModifierAccumulator) {
         let r = &self.papacy_rules;
+        if r.papal_tag.is_empty() {
+            return;
+        }
         let keys = self.papal_keys.get_or_init(|| {
             [
                 &r.curia_controller_modifiers,

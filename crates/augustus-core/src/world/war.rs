@@ -857,7 +857,7 @@ impl World {
                 country,
                 side,
                 role,
-                leader: caller.to_owned(),
+                leader: self.war_state.active[&war_id].leader(side).to_owned(),
                 opposing_leader: self.war_state.active[&war_id]
                     .leader(side.opposite())
                     .to_owned(),

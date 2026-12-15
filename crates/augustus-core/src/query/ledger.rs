@@ -92,7 +92,7 @@ pub struct EconomyStats {
     pub net: Money,
     pub treasury: Money,
     pub loans: u32,
-    /// Absent until the simulation models inflation.
+    /// Current inflation, including changes since the last settlement.
     pub inflation: Option<Money>,
 }
 
@@ -521,13 +521,8 @@ fn economy(tag: &str, s: &World, p: &ProvinceRollup, f: &Forces, trade: Money) -
         let cost = p.fort
             + s.colony_maintenance(tag)
             + ((f.army + extra) * ratio + naval_upkeep + interest) / Money::from(12);
-        (
-            p.tax + p.production + trade,
-            p.tax,
-            p.production,
-            trade,
-            cost,
-        )
+        let tax = p.tax + s.country_flat(tag, ModifierKey::GlobalTaxIncome) / Money::from(12);
+        (tax + p.production + trade, tax, p.production, trade, cost)
     };
     EconomyStats {
         income,
@@ -538,6 +533,6 @@ fn economy(tag: &str, s: &World, p: &ProvinceRollup, f: &Forces, trade: Money) -
         net: income - expense,
         treasury: finances.treasury(),
         loans: finances.loans().len() as u32,
-        inflation: None,
+        inflation: Some(finances.inflation),
     }
 }

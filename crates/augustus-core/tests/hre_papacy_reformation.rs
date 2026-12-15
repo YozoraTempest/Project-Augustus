@@ -16,6 +16,9 @@ fn realm(ia: i32, occupied: &[u32]) -> World {
     for (id, t) in [(1, "AAA"), (2, "BBB"), (3, "CCC"), (4, "OUT"), (5, "PAP")] {
         let mut c = Country::new(t);
         c.capital = Some(id);
+        if t == "AAA" {
+            c.finances.inflation = Money::new(25, 1);
+        }
         c.religion = Some("catholic".into());
         if matches!(t, "AAA" | "PAP") {
             c.monarch = Some(CourtPerson {
@@ -39,7 +42,7 @@ fn realm(ia: i32, occupied: &[u32]) -> World {
         p.owner = Some(t.into());
         p.controller = Some(if occupied.contains(&id) { "OUT" } else { t }.into());
         p.religion = c.religion.clone();
-        p.development.tax = Some(10);
+        p.development.tax = Some(if t == "OUT" { 11 } else { 10 });
         p.development.production = Some(1);
         p.development.manpower = Some(1);
         p.cores.insert(t.into());
@@ -47,6 +50,12 @@ fn realm(ia: i32, occupied: &[u32]) -> World {
         land.insert(id, p);
     }
     let mut rules = HreRules {
+        desired_electors: 2,
+        min_num_electors_for_remove_electorate: 1,
+        max_free_cities: 1,
+        max_provinces_free_city: 1,
+        grant_electorate_influence: Money::new(15, 1),
+        grant_freecity_influence: Money::from(2),
         reform_cost_milli: 50_000,
         reform_ia_acceptance: 1,
         ..Default::default()
@@ -72,9 +81,27 @@ fn realm(ia: i32, occupied: &[u32]) -> World {
         authority_milli: ia,
         ..Default::default()
     };
-    World::new(countries, land, 1..=5, [], common::military_rules(), [])
-        .unwrap()
-        .with_hre(rules, h)
+    World::new(
+        countries,
+        land,
+        1..=5,
+        [],
+        common::military_rules(),
+        [
+            LandConnection {
+                from: 4,
+                to: 1,
+                distance: 11,
+            },
+            LandConnection {
+                from: 4,
+                to: 2,
+                distance: 10,
+            },
+        ],
+    )
+    .unwrap()
+    .with_hre(rules, h)
 }
 fn reform(t: &str, id: &str) -> Command {
     Command::EnactImperialReform {
@@ -246,4 +273,139 @@ fn reform_desire_enables_protestant_dynamically_and_scales_papal_influence_by_ag
     let before = influence(&w);
     sim.advance_days(&mut w, 30, None);
     assert_eq!(influence(&w) - before, first / 2);
+}
+
+#[test]
+fn imperial_offices_reward_grants_and_preserve_the_last_elector() {
+    let mut w = realm(0, &[]);
+    let now = date(1444, 11, 11);
+    w.execute(
+        Command::GrantElectorate {
+            country: "AAA".into(),
+            target: "BBB".into(),
+        },
+        now,
+    )
+    .unwrap();
+    assert_eq!(w.hre().authority_milli, 1500);
+    let revoke = |t: &str| Command::RevokeElectorate {
+        country: "AAA".into(),
+        target: t.into(),
+    };
+    w.execute(revoke("BBB"), now).unwrap();
+    assert!(matches!(
+        w.execute(revoke("CCC"), now),
+        Err(CommandError::Hre(HreError::NotElector))
+    ));
+    assert!(w.hre().electors.contains("CCC"));
+    w.execute(
+        Command::GrantFreeCity {
+            country: "AAA".into(),
+            target: "BBB".into(),
+        },
+        now,
+    )
+    .unwrap();
+    assert_eq!(w.hre().authority_milli, 3500);
+}
+
+#[test]
+fn restored_imperial_and_curia_income_reaches_the_opening_ledger_and_settlement() {
+    let now = date(1444, 11, 30);
+    let rules = PapacyRules {
+        papal_tag: "PAP".into(),
+        religion: "catholic".into(),
+        curia_controller_modifiers: vec![(
+            ModifierKey::GlobalTaxIncome,
+            ModifierValue::Flat(Money::from(2)),
+        )],
+        ..Default::default()
+    };
+    let mut state = PapacyState::default();
+    state.papal_tag = "PAP".into();
+    state.controller = Some("AAA".into());
+    let content = realm(100_000, &[]).with_papacy(rules, state);
+    let mut w = content.clone();
+    w.execute(reform("AAA", "peace"), now).unwrap();
+    let restored = SavedGame::capture(&w, &Simulation::new(now), "AAA")
+        .restore(&content)
+        .unwrap();
+    let mut w = restored.world;
+    let mut sim = restored.simulation;
+    let ledger = |world: &World, date| {
+        let viewer = sync::SeatSyncTarget::Observer {
+            focus: Some("AAA".into()),
+        };
+        let QueryResponse::LedgerPage(query::LedgerPage::Economy(rows)) = world.execute_query(
+            &viewer,
+            &[],
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::LedgerPage {
+                page: LedgerPageKind::Economy,
+            },
+        ) else {
+            panic!("missing economy ledger")
+        };
+        rows.into_iter()
+            .find(|r| r.tag == "AAA")
+            .unwrap()
+            .stats
+            .unwrap()
+    };
+    let base = w.province_monthly_tax(1).unwrap();
+    assert_eq!(
+        w.country_modifier_breakdown("AAA", ModifierKey::GlobalTaxIncome)
+            .unwrap()
+            .flat_total,
+        Money::from(12)
+    );
+    let forecast = ledger(&w, now);
+    assert_eq!(forecast.inflation, Some(Money::new(25, 1)));
+    assert_eq!(forecast.tax, base + Money::ONE);
+    assert_eq!(
+        forecast.income,
+        forecast.tax + forecast.production + forecast.trade
+    );
+    assert_eq!(w.country_monthly_budget("AAA").unwrap().tax, forecast.tax);
+    sim.advance_days(&mut w, 1, None);
+    assert_eq!(ledger(&w, sim.clock().date()).tax, forecast.tax.round_dp(3));
+}
+
+#[test]
+fn reformation_retries_empty_origin_pool_and_spreads_only_within_range() {
+    let rules = PapacyRules {
+        papal_tag: "PAP".into(),
+        religion: "catholic".into(),
+        min_cardinal_dev: 13,
+        max_religious_center_spread_distance: Money::TEN,
+        ..Default::default()
+    };
+    let mut state = PapacyState::default();
+    state.papal_tag = "PAP".into();
+    state.controller = Some("PAP".into());
+    state.reform_desire_milli = 100_000;
+    let mut w = realm(0, &[]).with_papacy(rules, state);
+    let mut sim = Simulation::new(date(1450, 1, 31));
+    sim.advance_days(&mut w, 1, None);
+    assert!(w.enabled_religions().contains("protestant"));
+    assert!(w.papacy().reformation_centers.is_empty());
+    w.execute(
+        Command::JoinHre {
+            country: "OUT".into(),
+        },
+        sim.clock().date(),
+    )
+    .unwrap();
+    sim.advance_days(&mut w, 28, None);
+    assert_eq!(
+        w.papacy().reformation_centers.get(&4).map(String::as_str),
+        Some("protestant")
+    );
+    sim.advance_days(&mut w, 31, None);
+    assert_eq!(w.province(1).unwrap().religion.as_deref(), Some("catholic"));
+    assert_eq!(
+        w.province(2).unwrap().religion.as_deref(),
+        Some("protestant")
+    );
 }

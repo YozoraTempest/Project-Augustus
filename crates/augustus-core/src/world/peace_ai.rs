@@ -1737,7 +1737,9 @@ impl World {
                     .filter(|p| {
                         self.catholic(p)
                             && (self.diplomacy.historical_rival(t, p) || self.at_war(t, p))
-                            && self.opinion_milli(t, p) < Some(0)
+                            && self
+                                .opinion_milli(&self.papacy_rules.papal_tag, p)
+                                .is_some_and(|opinion| opinion < 0)
                     })
                     .cloned()
                     .collect();

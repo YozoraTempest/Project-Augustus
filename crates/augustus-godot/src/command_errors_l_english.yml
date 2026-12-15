@@ -231,6 +231,7 @@ l_english:
  AUGUSTUS_ERROR_TRADE_INVALID_EDGE:0 "Choose a node downstream from the merchant's trade node."
 
  AUGUSTUS_ERROR_WAR_UNKNOWN_COUNTRY:0 "No country selected."
+ AUGUSTUS_ERROR_WAR_IMPERIAL_INTERNAL_PEACE:0 "Imperial Peace forbids war between members of the Holy Roman Empire."
  AUGUSTUS_ERROR_WAR_SELF_TARGET:0 "You cannot declare war on your own country."
  AUGUSTUS_ERROR_WAR_ALREADY_AT_WAR:0 "You are already at war with this country."
  AUGUSTUS_ERROR_WAR_LIMIT:0 "You cannot start any more wars."

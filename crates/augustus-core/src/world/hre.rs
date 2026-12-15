@@ -120,6 +120,15 @@ impl World {
     }
     fn prune_offices(&mut self) {
         let members: BTreeSet<_> = self.hre_members().into_iter().map(str::to_owned).collect();
+        let office_counts = |h: &crate::HreState| {
+            (
+                h.electors.len(),
+                h.elector_votes.len(),
+                h.vote_cooldowns.len(),
+                h.free_cities.len(),
+            )
+        };
+        let before = office_counts(&self.hre);
         self.hre.electors.retain(|t| members.contains(t));
         self.hre
             .elector_votes
@@ -132,7 +141,9 @@ impl World {
                 && self.owned_land[t].len() <= self.hre_rules.max_provinces_free_city
                 && self.diplomacy.subject(t).is_none()
         });
-        self.change_log.mark(D::HRE | D::MODIFIERS | D::DIPLOMACY);
+        if office_counts(&self.hre) != before {
+            self.change_log.mark(D::HRE | D::MODIFIERS | D::DIPLOMACY);
+        }
     }
     pub(crate) fn settle_hre(&mut self, date: GameDate, sink: Option<&mut EventSink>) {
         self.refresh_imperial_offices(date, sink);
@@ -264,7 +275,19 @@ impl World {
                 }
                 let r = &self.hre_rules;
                 let cost = match (city, grant) {
-                    (_, true) => 0,
+                    (_, true) => {
+                        let reward = if city {
+                            r.grant_freecity_influence
+                        } else {
+                            r.grant_electorate_influence
+                        };
+                        -i32::try_from(
+                            (reward * Money::from(1000))
+                                .round()
+                                .clamp(Money::from(-100_000), Money::from(100_000)),
+                        )
+                        .unwrap()
+                    }
                     (true, false) => r.remove_free_city_ia_cost_milli.abs(),
                     (false, false) => r.remove_elector_ia_cost_milli.abs(),
                 };
@@ -304,7 +327,7 @@ impl World {
                         }
                     } else {
                         if self.hre.electors.len()
-                            < r.min_num_electors_for_remove_electorate as usize
+                            <= r.min_num_electors_for_remove_electorate as usize
                             || !self.hre.electors.remove(target)
                         {
                             return Err(E::NotElector);
@@ -455,6 +478,10 @@ impl World {
         key: ModifierKey,
         out: &mut ModifierAccumulator,
     ) {
+        let h = &self.hre;
+        if h.dissolved || h.emperor.is_none() {
+            return;
+        }
         let keys = self.imperial_keys.get_or_init(|| {
             self.hre_rules
                 .static_modifiers
@@ -472,11 +499,7 @@ impl World {
                 .map(|x| x.0)
                 .collect()
         });
-        if !keys.contains(&key) {
-            return;
-        }
-        let h = &self.hre;
-        if h.dissolved || h.emperor.is_none() || !self.is_hre_member(t) {
+        if !keys.contains(&key) || !self.is_hre_member(t) {
             return;
         }
         let emperor = h.emperor.as_deref() == Some(t);

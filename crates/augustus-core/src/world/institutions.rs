@@ -222,7 +222,7 @@ impl World {
             + if self.papacy.cardinal_provinces.contains(&id)
                 && self.bull_mechanic("cardinals_spread_institution")
             {
-                i128::from(self.papacy_rules.cardinals_institution_growth)
+                i128::from(self.papacy_rules.cardinals_institution_growth) * 1000
             } else {
                 0
             };

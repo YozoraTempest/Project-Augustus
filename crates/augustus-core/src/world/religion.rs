@@ -178,7 +178,7 @@ impl super::World {
             .unwrap()
             .permille_total
             + if kind == 1 {
-                self.country_factor(tag, crate::ModifierKey::GlobalHereticMissionaryStrength) - 1000
+                self.country_rate(tag, crate::ModifierKey::GlobalHereticMissionaryStrength)
             } else {
                 0
             }

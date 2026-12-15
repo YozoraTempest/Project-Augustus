@@ -1181,8 +1181,8 @@ impl World {
                 self.diplomacy.subjects.remove(&old);
                 countries.insert(old);
             }
-            self.transfer_province(id, tag, date);
             self.set_province_core(id, tag, true);
+            self.transfer_province(id, tag, date);
             self.cancel_uncontrolled_recruitment(id, tag, date);
         }
         self.finish_territorial_transfer(countries.iter().map(String::as_str), ids);
