@@ -1135,9 +1135,13 @@ impl OpeningWorld {
             let parent = self
                 .loaded_text(&meta.parent_tag)
                 .unwrap_or(&meta.parent_tag);
+            let adjective = self
+                .loaded_text(&format!("{}_ADJ", meta.parent_tag))
+                .filter(|text| !text.is_empty())
+                .unwrap_or(parent);
             return template
                 .replace("[Root.GetName]", parent)
-                .replace("[Root.GetAdjective]", parent);
+                .replace("[Root.GetAdjective]", adjective);
         }
         key.to_owned()
     }

@@ -137,7 +137,9 @@ impl SubjectKind {
             "vassal" => Some(Self::Vassal),
             "march" => Some(Self::March),
             "personal_union" => Some(Self::PersonalUnion),
-            "colony" => Some(Self::Colony),
+            "colony" | "crown_colony" | "private_enterprise" | "self_governing_colony" => {
+                Some(Self::Colony)
+            }
             _ => None,
         }
     }

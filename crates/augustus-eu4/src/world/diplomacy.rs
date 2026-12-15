@@ -233,9 +233,6 @@ pub(super) fn apply(
                 "march" => Some(SubjectKind::March),
                 "union" => Some(SubjectKind::PersonalUnion),
                 "dependency" => subject_type.as_deref().and_then(|name| match name {
-                    "crown_colony" | "private_enterprise" | "self_governing_colony" => {
-                        Some(SubjectKind::Colony)
-                    }
                     "appanage" | "daimyo_vassal" | "client_vassal" => Some(SubjectKind::Vassal),
                     _ => SubjectKind::from_script_name(name),
                 }),

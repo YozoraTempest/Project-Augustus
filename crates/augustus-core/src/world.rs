@@ -734,7 +734,7 @@ impl World {
     }
 
     /// 注册尚未分配领土的动态国家，不覆盖已有国家。
-    pub fn insert_dynamic_country(&mut self, country: Country) -> bool {
+    pub fn insert_dynamic_country(&mut self, mut country: Country) -> bool {
         let tag = country.tag().to_owned();
         if country.dynamic_meta.is_none()
             || !crate::is_valid_dynamic_colonial_tag(&tag, self.colony_rules.max_colonial_nations)
@@ -742,6 +742,7 @@ impl World {
         {
             return false;
         }
+        country.manpower = Some(crate::ManpowerPool::full(self.manpower_capacity(&tag)));
         self.countries.insert(tag.clone(), country);
         self.change_log
             .country(crate::DirtyDomains::DYNAMIC_COUNTRIES, &tag);
