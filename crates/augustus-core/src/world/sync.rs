@@ -776,9 +776,10 @@ impl View<'_> {
                 occupier,
                 previous_controller,
             } => self.visible(*province) || self.involved(occupier, previous_controller),
-            MonarchDied { country, .. }
-            | HreMembershipChanged { country, .. }
-            | PapalActionUsed { country, .. } => self.known(country),
+            MonarchDied { country, .. } | HreMembershipChanged { country, .. } => {
+                self.known(country)
+            }
+            PapalActionUsed { country, .. } => self.own(country),
             ElectorateChanged { target, .. }
             | FreeCityChanged { target, .. }
             | ExcommunicationChanged { target, .. } => self.known(target),

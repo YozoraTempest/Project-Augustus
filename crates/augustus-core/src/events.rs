@@ -396,12 +396,25 @@ impl EventKind {
             Self::ElectorateChanged { target, .. }
             | Self::FreeCityChanged { target, .. }
             | Self::ExcommunicationChanged { target, .. } => target == tag,
-            Self::EmperorElected { .. }
-            | Self::ImperialReformEnacted { .. }
-            | Self::HreDismantled { .. }
-            | Self::CuriaControllerChanged { .. }
-            | Self::GoldenBullPicked { .. }
-            | Self::ReformationStarted { .. }
+            Self::EmperorElected {
+                previous,
+                emperor: current,
+            }
+            | Self::CuriaControllerChanged {
+                previous,
+                controller: current,
+            } => current == tag || previous.as_deref() == Some(tag),
+            Self::ImperialReformEnacted {
+                emperor: country, ..
+            }
+            | Self::HreDismantled {
+                dismantler: country,
+            }
+            | Self::GoldenBullPicked {
+                controller: country,
+                ..
+            } => country == tag,
+            Self::ReformationStarted { .. }
             | Self::AgeTransitionStarted { .. }
             | Self::AgeChanged { .. } => true,
             Self::AgeAbilityUnlocked { country, .. }

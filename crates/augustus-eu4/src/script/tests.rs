@@ -679,11 +679,19 @@ fn hre_and_papacy_rules_parse_reforms_actions_and_golden_bulls() {
             ),
             (
                 "common/religions/chapel.txt",
-                "circle = { dawn = { icon = 1 hre_religion = yes papacy = { papal_tag = ENG blessing = { cost = 13 effect = { add_mercantilism = 2 } } } } }",
+                "circle = { dawn = { icon = 1 hre_religion = yes papacy = { papal_tag = ENG election_cost = 6 seat_of_papacy = 5 blessing = { cost = 13 effect = { add_mercantilism = 2 } } grant = { cost = 7 effect = { add_prestige = 1 } } } } }",
             ),
             (
+                "common/religions/patch.txt",
+                "circle = { dawn = { papacy = {
+                    grant = { cost = 9 }
+                    council = { cost = 4 effect = { add_stability = 1 } }
+                } } }",
+            ),
+            ("map/area.txt", "orchard = { 1 2 }"),
+            (
                 "common/golden_bulls/accord.txt",
-                "peace = { mechanics = { concord } modifier = { curia_powers_cost = -0.25 } }",
+                "peace = { trigger = { orchard = { owned_by = FRA } } mechanics = { concord } modifier = { curia_powers_cost = -0.25 } }",
             ),
         ],
         "1444.11.11",
@@ -704,8 +712,22 @@ fn hre_and_papacy_rules_parse_reforms_actions_and_golden_bulls() {
     assert_eq!(elm.disabled_by.as_deref(), Some("fir"));
     assert_eq!(elm.max_electors_bonus, 2);
     let p = world.papacy_rules();
-    assert_eq!(p.actions[0].id, "blessing");
-    assert_eq!(p.actions[0].influence_cost, 13);
+    assert_eq!(p.papal_tag, "ENG");
+    assert_eq!((p.election_cost, p.seat_of_papacy), (6, 5));
+    assert_eq!(
+        p.actions
+            .iter()
+            .map(|a| (a.id.as_str(), a.influence_cost))
+            .collect::<Vec<_>>(),
+        [("blessing", 13), ("grant", 9), ("council", 4)]
+    );
+    assert!(!p.actions[1].effect.is_empty());
+    let date = augustus_core::GameDate::new(1444, 11, 11).unwrap();
+    assert!(
+        Evaluator::new(&world, date, None)
+            .eval_bool(&ScopeContext::country("FRA"), &p.golden_bulls[0].trigger)
+    );
+
     assert!(p.golden_bulls[0].mechanics.contains("concord"));
     assert_eq!(
         p.golden_bulls[0].modifiers,
@@ -781,5 +803,246 @@ fn hre_and_papacy_script_triggers_evaluate_and_mutate_empire_state() {
             .change_log()
             .domains
             .contains(DirtyDomains::HRE | DirtyDomains::PAPACY | DirtyDomains::MAP_CONTROL)
+    );
+}
+
+#[test]
+fn province_cost_modifiers_discount_only_the_target_province() {
+    use augustus_core::{Command, DevelopmentKind, Money};
+    let opening = opening(
+        &[
+            (
+                "common/buildings/workshop.txt",
+                "loft = { cost = 100 time = 3 }",
+            ),
+            (
+                "common/event_modifiers/builder.txt",
+                "builder = { local_build_cost = -0.25 local_development_cost = -0.20 }",
+            ),
+            (
+                "decisions/builder.txt",
+                "country_decisions = {
+            hire = { effect = { 1 = { add_province_modifier = { name = builder duration = 90 } } } }
+        }",
+            ),
+        ],
+        "1444.11.11",
+    );
+    let date = opening.start_date();
+    let mut world = opening.into_world();
+    let quote = |w: &augustus_core::World, id| {
+        let def = &w.building_definitions()["loft"];
+        (
+            w.construction_terms(id, def, date).unwrap().0,
+            w.quote_develop_province("FRA", id, DevelopmentKind::Tax)
+                .unwrap(),
+        )
+    };
+    let before = quote(&world, 1);
+    assert_eq!(quote(&world, 2), before);
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "hire".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(quote(&world, 2), before);
+    assert_eq!(quote(&world, 1), (Money::from(75), 55));
+}
+
+#[test]
+fn dated_country_history_excludes_disputed_electors_and_future_trade_changes() {
+    let a = "capital = 5 technology_group = belt elector = yes";
+    let b = "capital = 5 technology_group = belt elector = no";
+    for (first, second) in [(a, b), (b, a)] {
+        let opening = opening(
+            &[
+                ("history/countries/ENG - Ember.txt", first),
+                ("history/countries/ENG - River.txt", second),
+                (
+                    "history/countries/FRA - Fen.txt",
+                    "capital = 2 technology_group = belt elector = yes
+                     mercantilism = 12 1444.11.11 = { mercantilism = 23.5 }
+                     1445.1.1 = { mercantilism = 40 }",
+                ),
+            ],
+            "1444.11.11",
+        );
+        let w = opening.state();
+        assert_eq!(w.country("FRA").unwrap().mercantilism_milli, 23_500);
+        assert!(opening.country_history_has_conflicts("ENG"));
+        assert_eq!(w.hre().electors, ["FRA".to_owned()].into());
+        assert_eq!(w.country("ENG").unwrap().mercantilism_milli, 10_000);
+    }
+}
+
+#[test]
+fn emperor_track_and_reformation_date_survive_script_free_loading() {
+    use augustus_core::{GameDate, HreReformTrack};
+    let overlay = tempfile::tempdir().unwrap();
+    fs::create_dir_all(overlay.path().join("common/religions")).unwrap();
+    fs::write(
+        overlay.path().join("common/religions/sun.txt"),
+        "sun = {
+        dawn = { icon = 1 papacy = { papal_tag = ENG } }
+        noon = { icon = 2 date = 1502.2.1 hre_heretic_religion = yes }
+    }",
+    )
+    .unwrap();
+    let base = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ));
+    let mut layers = base.layers().to_vec();
+    layers.push(ContentLayer {
+        id: "Emperor".into(),
+        kind: LayerKind::Dlc,
+        source: MountSource::Directory(overlay.path().into()),
+        replace_paths: vec![],
+    });
+    let stack = ContentStack::from_layers(layers);
+    for scripts in [false, true] {
+        let (opening, _) = OpeningWorld::load_requested_with_scripts(
+            &stack,
+            Some("1520.1.1"),
+            None,
+            None,
+            scripts,
+        )
+        .unwrap();
+        let w = opening.state();
+        assert_eq!(w.hre().reform_track, HreReformTrack::Emperor);
+        assert_eq!(w.papacy().protestant_enabled_on, GameDate::new(1502, 2, 1));
+    }
+}
+
+#[test]
+fn papal_actions_stay_private_when_other_countries_know_the_controller() {
+    use augustus_core::{
+        EventKind, EventSink,
+        sync::{SeatFrame, SeatSyncTarget},
+    };
+    let opening = opening(&[], "1444.11.11");
+    let world = opening.state();
+    let date = opening.start_date();
+    let mut sink = EventSink::default();
+    sink.push(
+        date,
+        EventKind::CuriaControllerChanged {
+            previous: Some("FRA".into()),
+            controller: "ENG".into(),
+        },
+    );
+    sink.push(
+        date,
+        EventKind::PapalActionUsed {
+            country: "ENG".into(),
+            action_id: "grant".into(),
+        },
+    );
+    let events: Vec<_> = sink.query(0, None, None).cloned().collect();
+    let projected = |tag: &str| {
+        world
+            .extract_seat_baseline(
+                SeatSyncTarget::Country(tag.into()),
+                &world.visibility_for(Some(tag)),
+                SeatFrame {
+                    date,
+                    humans: &["FRA", "ENG"],
+                    events: &events,
+                },
+            )
+            .0
+            .initial
+            .events
+    };
+    assert_eq!(projected("ENG"), events);
+    assert_eq!(projected("FRA"), events[..1]);
+    assert_eq!(sink.query(0, Some("FRA"), None).count(), 1);
+    assert_eq!(sink.query(0, Some("ENG"), None).count(), 2);
+    assert_eq!(sink.query(0, Some("AAA"), None).count(), 0);
+}
+
+#[test]
+fn imperial_authority_floor_keeps_missing_elector_penalties() {
+    use augustus_core::{Command, monthly_imperial_authority_milli};
+    let opening = opening(
+        &[
+            ("history/diplomacy/hre.txt", "1444.1.1 = { emperor = FRA }"),
+            (
+                "common/event_modifiers/debate.txt",
+                "debate = { imperial_authority = -1.5 }",
+            ),
+            (
+                "decisions/debate.txt",
+                "country_decisions = {
+            dispute = { effect = { add_country_modifier = { name = debate duration = 30 } } }
+        }",
+            ),
+        ],
+        "1444.11.11",
+    );
+    let date = opening.start_date();
+    let mut rules = opening.state().hre_rules().clone();
+    rules.desired_electors = 1;
+    rules.ia_lack_elector_milli = -25;
+    rules.ia_internal_peace_milli = 100;
+    let state = opening.state().hre().clone();
+    let mut world = opening.into_world().with_hre(rules, state);
+    assert_eq!(monthly_imperial_authority_milli(&world).0, 75);
+    world
+        .execute(
+            Command::EnactDecision {
+                country: "FRA".into(),
+                decision_id: "dispute".into(),
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(monthly_imperial_authority_milli(&world).0, -25);
+}
+
+#[test]
+fn imperial_and_papal_state_changes_are_distinct_from_rule_changes() {
+    use augustus_core::{
+        Simulation,
+        lockstep::{Host, content_fingerprint},
+    };
+    let opening = opening(&[], "1444.11.11");
+    let simulation = Simulation::new(opening.start_date());
+    let mut world = opening.into_world();
+    let host = Host::local(&mut world, 1, Some("FRA")).unwrap();
+    let state = host.fingerprint(&world, &simulation).unwrap();
+    let content = content_fingerprint(&world).unwrap();
+
+    let mut hre = world.hre().clone();
+    let mut papacy = world.papacy().clone();
+    hre.authority_milli += 1;
+    papacy.reform_desire_milli += 1;
+    let changed = world
+        .clone()
+        .with_hre(world.hre_rules().clone(), hre)
+        .with_papacy(world.papacy_rules().clone(), papacy);
+    assert_eq!(content, content_fingerprint(&changed).unwrap());
+    assert_eq!(
+        state.diff_domains(&host.fingerprint(&changed, &simulation).unwrap()),
+        ["hre", "papacy"]
+    );
+
+    let mut reforms = world.hre_rules().clone();
+    let mut curia = world.papacy_rules().clone();
+    reforms.desired_electors += 1;
+    curia.election_cost += 1;
+    let changed = world
+        .clone()
+        .with_hre(reforms, world.hre().clone())
+        .with_papacy(curia, world.papacy().clone());
+    assert_eq!(state, host.fingerprint(&changed, &simulation).unwrap());
+    assert_eq!(
+        content.diff_domains(&content_fingerprint(&changed).unwrap()),
+        ["hre_rules", "papacy_rules"]
     );
 }

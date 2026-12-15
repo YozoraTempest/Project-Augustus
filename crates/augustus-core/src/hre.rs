@@ -397,7 +397,8 @@ pub fn monthly_imperial_authority_milli(w: &World) -> ScoreBreakdown {
     let positive: i64 = parts.iter().map(|p| i64::from(p.1.max(0))).sum();
     parts.push((
         "imperial_authority",
-        (positive * w.country_rate(emperor, ModifierKey::ImperialAuthority) / 1000) as i32,
+        (positive * (w.country_factor(emperor, ModifierKey::ImperialAuthority) - 1000) / 1000)
+            as i32,
     ));
     parts.push((
         "imperial_authority_value",

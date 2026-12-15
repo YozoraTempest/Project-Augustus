@@ -327,7 +327,11 @@ impl World {
             .contains(&self.hre_rules.default_heretic_religion)
         {
             state.reform_desire_milli = 100_000;
-            state.protestant_enabled_on = Some(date);
+            state.protestant_enabled_on = Some(
+                self.religion_enable_date(&self.hre_rules.default_heretic_religion)
+                    .filter(|&enabled| enabled <= date)
+                    .unwrap_or(date),
+            );
         }
         for (tag, c) in self.country_entries() {
             if c.religion.as_ref() == Some(&rules.religion)

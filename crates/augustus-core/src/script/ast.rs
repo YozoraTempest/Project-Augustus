@@ -61,7 +61,11 @@ pub enum VariableOp {
 }
 
 /// Money, years, prestige, legitimacy, war score, exhaustion, autonomy, opinion and unrest use thousandths.
-/// Ratios use permille, manpower uses men, months start at zero. Other values are whole.
+/// ImperialInfluence and PapalInfluence use thousandths of a point, CuriaTreasury
+/// thousandths of a ducat, and InvestedPapalInfluence whole points.
+/// Mercantilism and ReformDesire use thousandths of a percentage point:
+/// 1 mercantilism = 1_000, while 0.05 reform desire = 5_000 (5%).
+/// Other ratios use permille, manpower uses men, months start at zero. Other values are whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {

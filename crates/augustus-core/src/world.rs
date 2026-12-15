@@ -600,6 +600,10 @@ impl World {
     pub fn disaster_rules(&self) -> &crate::DisasterRules {
         &self.disaster_rules
     }
+    pub(crate) fn religion_enable_date(&self, faith: &str) -> Option<crate::GameDate> {
+        self.religion_rules.faiths.get(faith)?.enable_date
+    }
+
     pub fn enabled_religions(&self) -> &BTreeSet<String> {
         &self.enabled_religions
     }
@@ -715,7 +719,7 @@ impl World {
         self.country_modifier_breakdown(tag, key)
             .map_or(0, |m| m.permille_total)
     }
-    fn country_factor(&self, tag: &str, key: ModifierKey) -> i64 {
+    pub(crate) fn country_factor(&self, tag: &str, key: ModifierKey) -> i64 {
         (1000 + self.country_rate(tag, key)).max(0)
     }
     pub(crate) fn country_flat(&self, tag: &str, key: ModifierKey) -> Money {

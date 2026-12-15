@@ -2,13 +2,13 @@
 
 use super::{CountryPresentation, game_date};
 use crate::{Error, content::ContentRoot, script};
-use augustus_core::{GameDate, HreRules, HreState};
+use augustus_core::{GameDate, HreState};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn opening(
     content: &ContentRoot,
     at: GameDate,
-    rules: &mut HreRules,
+    history: &mut BTreeMap<GameDate, String>,
     mut electors: BTreeSet<String>,
     countries: &BTreeMap<String, CountryPresentation>,
     landed: &BTreeSet<String>,
@@ -23,9 +23,7 @@ pub(super) fn opening(
                         let tag = v
                             .read_string()
                             .map_err(|e| Error::invalid(&file.path, e.to_string()))?;
-                        rules
-                            .emperor_history
-                            .insert(game_date(day, &file.path)?, tag);
+                        history.insert(game_date(day, &file.path)?, tag);
                     }
                 }
             }
@@ -33,11 +31,7 @@ pub(super) fn opening(
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => (),
         Err(err) => return Err(err),
     }
-    let emperor = rules
-        .emperor_history
-        .range(..=at)
-        .next_back()
-        .map(|(_, t)| t.clone());
+    let emperor = history.range(..=at).next_back().map(|(_, t)| t.clone());
     if emperor.as_deref() == Some("---") {
         return Ok(HreState {
             dissolved: true,
@@ -56,8 +50,6 @@ pub(super) fn opening(
         emperor,
         electors,
         free_cities,
-        dominant_religion: rules.default_dominant_religion.clone(),
-        heretic_religion: rules.default_heretic_religion.clone(),
         ..Default::default()
     })
 }

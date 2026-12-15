@@ -184,35 +184,62 @@ pub(crate) fn compile(
 }
 
 pub(crate) fn actions(c: &mut super::Compiler<'_>, papacy: &super::Field, rules: &mut PapacyRules) {
-    rules.papal_tag = papacy.text("papal_tag").unwrap_or_default().into();
-    let number = |key| {
-        papacy
-            .get(key)
-            .and_then(|v| v.number(1))
-            .unwrap_or_default()
-    };
-    rules.election_cost = number("election_cost");
-    rules.seat_of_papacy = number("seat_of_papacy");
-    rules.actions.clear();
+    if let Some(tag) = papacy.text("papal_tag") {
+        rules.papal_tag = tag.into();
+    }
+    for (key, slot) in [
+        ("election_cost", &mut rules.election_cost),
+        ("seat_of_papacy", &mut rules.seat_of_papacy),
+    ] {
+        if let Some(field) = papacy.get(key) {
+            if let Some(n) = field.number(1) {
+                *slot = n;
+            } else {
+                c.invalid(field);
+            }
+        }
+    }
     for f in &papacy.fields {
-        if f.get("effect").is_none() {
+        let existing = rules.actions.iter_mut().find(|a| a.id == f.key);
+        if existing.is_none() && f.get("effect").is_none() {
             continue;
         }
-        let cost = |key| f.get(key).map_or(Some(0), |v| v.number(1));
-        let (Some(influence_cost), Some(curia_treasury_cost)) =
-            (cost("cost"), cost("curia_treasury_cost"))
-        else {
+        let cost = |key, default| f.get(key).map_or(Some(default), |v| v.number(1));
+        let (Some(influence_cost), Some(curia_treasury_cost)) = (
+            cost("cost", existing.as_ref().map_or(0, |a| a.influence_cost)),
+            cost(
+                "curia_treasury_cost",
+                existing.as_ref().map_or(0, |a| a.curia_treasury_cost),
+            ),
+        ) else {
             c.invalid(f);
             continue;
         };
-        rules.actions.push(augustus_core::PapalActionDef {
-            id: f.key.clone(),
-            influence_cost,
-            curia_treasury_cost,
-            potential: c.condition(f, "potential"),
-            allow: c.condition(f, "allow"),
-            effect: c.effect_block(f, "effect"),
-            ai_will_do: c.weight(f.get("ai_will_do")),
-        });
+        if let Some(action) = existing {
+            action.influence_cost = influence_cost;
+            action.curia_treasury_cost = curia_treasury_cost;
+            if f.get("potential").is_some() {
+                action.potential = c.condition(f, "potential");
+            }
+            if f.get("allow").is_some() {
+                action.allow = c.condition(f, "allow");
+            }
+            if f.get("effect").is_some() {
+                action.effect = c.effect_block(f, "effect");
+            }
+            if let Some(weight) = f.get("ai_will_do") {
+                action.ai_will_do = c.weight(Some(weight));
+            }
+        } else {
+            rules.actions.push(augustus_core::PapalActionDef {
+                id: f.key.clone(),
+                influence_cost,
+                curia_treasury_cost,
+                potential: c.condition(f, "potential"),
+                allow: c.condition(f, "allow"),
+                effect: c.effect_block(f, "effect"),
+                ai_will_do: c.weight(f.get("ai_will_do")),
+            });
+        }
     }
 }
