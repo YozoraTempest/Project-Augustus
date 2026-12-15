@@ -735,7 +735,7 @@ impl View<'_> {
                 })
                 .collect(),
             own_annexations: select(&d.annexations, |subject, p| {
-                self.shares(&p.overlord) || self.own(subject)
+                self.observer || self.involved(&p.overlord, subject)
             }),
             current_age: w.ages.current_age.clone(),
             age_transition_started_on: w.ages.transition_started_on,
@@ -900,7 +900,7 @@ impl View<'_> {
             }
             | AnnexationCancelled {
                 overlord, subject, ..
-            } => self.shares(overlord) || self.own(subject),
+            } => self.observer || self.involved(overlord, subject),
             AnnexationCompleted {
                 overlord, subject, ..
             } => self.pair(overlord, subject),
@@ -1438,18 +1438,6 @@ impl World {
             if let Some(meta) = country.dynamic_meta.take() {
                 *country = Country::new_dynamic(name, meta);
                 self.script_state.country_modifiers.remove(name);
-                self.military.armies.retain(|id, army| {
-                    if &army.country != name {
-                        return true;
-                    }
-                    log.armies.insert(*id);
-                    false
-                });
-                self.naval.fleets.retain(|_, fleet| &fleet.country != name);
-                self.naval.cargo.retain(|_, armies| {
-                    armies.retain(|_, army| &army.country != name);
-                    !armies.is_empty()
-                });
                 log.domains.insert(D::DYNAMIC_COUNTRIES);
             } else if let Some(original) = opening.countries.get(name) {
                 country.clone_from(original);

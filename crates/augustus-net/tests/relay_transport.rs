@@ -6,9 +6,9 @@ use augustus_net::{
     lobby::{Action, Capacity, Lobby, Role, Scenario, Source, Status},
     relay::{self, ConnectEndpoint, RelayHost, RelayServer},
     v4::{
-        AuthorityRoom, ShadowClient, V4Link,
+        AuthorityRoom, ShadowClient, StreamTransport, V4Link,
         client::Poll,
-        wire::{CommandResult, Hello},
+        wire::{CommandResult, Frame, Hello, Message},
     },
 };
 use std::{
@@ -44,12 +44,7 @@ fn wait(
     }
 }
 
-fn connect(
-    host: &RelayHost,
-    ca: Option<&Path>,
-    room: &mut AuthorityRoom,
-    world: &World,
-) -> ShadowClient {
+fn pair(host: &RelayHost, ca: Option<&Path>) -> (StreamTransport, StreamTransport) {
     let endpoint = host
         .join_uri()
         .to_ascii_lowercase()
@@ -59,12 +54,20 @@ fn connect(
     let start = Instant::now();
     loop {
         if let Some(s) = host.try_accept().unwrap() {
-            room.attach(V4Link::new(s, true).unwrap());
-            break;
+            return (stream, s);
         }
         assert!(start.elapsed() < Duration::from_secs(5));
         thread::sleep(Duration::from_millis(2));
     }
+}
+fn connect(
+    host: &RelayHost,
+    ca: Option<&Path>,
+    room: &mut AuthorityRoom,
+    world: &World,
+) -> ShadowClient {
+    let (stream, peer) = pair(host, ca);
+    room.attach(V4Link::new(peer, true).unwrap());
     ShadowClient::new(world.clone(), V4Link::new(stream, false).unwrap()).unwrap()
 }
 
@@ -188,10 +191,22 @@ fn relay_plain_and_tls_roundtrip_multi_client_commands_and_resume() {
         );
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let server =
-            thread::spawn(move || RelayServer::new(Default::default(), config).run(listener, flag));
+        let server = thread::spawn(move || {
+            RelayServer::new(
+                relay::RelayLimits {
+                    max_rooms_per_source: 1,
+                    ..Default::default()
+                },
+                config,
+            )
+            .run(listener, flag)
+        });
         let host = RelayHost::register(url.parse().unwrap(), ca).unwrap();
         assert_eq!(host.code().len(), 6);
+        assert!(
+            RelayHost::register(url.parse().unwrap(), ca).is_err(),
+            "room quota"
+        );
         let wrong = if host.code() == "AAAAAA" {
             "BBBBBB"
         } else {
@@ -205,8 +220,59 @@ fn relay_plain_and_tls_roundtrip_multi_client_commands_and_resume() {
                 .is_err()
         );
         play(&host, ca);
-        drop(host);
+        if tls {
+            // A stalled consumer must not stop the other direction or heartbeats.
+            use std::io::Write;
+            let (stream, mut peer) = pair(&host, ca);
+            let link = V4Link::new(stream, false).unwrap();
+            for tick in 1..=160 {
+                Frame::from(Message::DeltaAck(tick))
+                    .write(&mut peer)
+                    .unwrap();
+            }
+            peer.flush().unwrap();
+            assert!(
+                matches!(Frame::read(&mut peer).unwrap(),Frame::Control(m) if matches!(*m, Message::Ping(_)))
+            );
+            link.send(Message::SyncAck(1)).unwrap();
+            assert!(
+                matches!(Frame::read(&mut peer).unwrap(),Frame::Control(m) if matches!(*m, Message::SyncAck(1)))
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut expected = 1;
+            while expected <= 160 {
+                if let Some(f) = link.poll().unwrap() {
+                    assert!(
+                        matches!(f,Frame::Control(m) if matches!(*m,Message::DeltaAck(n) if n==expected))
+                    );
+                    expected += 1;
+                } else {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                assert!(Instant::now() < deadline);
+            }
+        }
+
+        // Shutdown must end both the still-live control channel and a
+        // paired connection without waiting for their idle deadlines.
+        let _live_pair = pair(&host, ca);
         stop.store(true, Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !server.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "relay did not stop with a live pair"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
         server.join().unwrap().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while host.try_accept().is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "host control survived relay shutdown"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }

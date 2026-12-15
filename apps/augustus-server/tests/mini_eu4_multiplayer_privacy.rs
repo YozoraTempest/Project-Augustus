@@ -2638,6 +2638,18 @@ fn foreign_annexations_and_unexplored_dynamic_nations_are_redacted() {
                 },
             );
     }
+    // This unit remains visible even when the last known C00 province is lost.
+    let army = setup
+        .initial
+        .tables
+        .armies
+        .values_mut()
+        .flatten()
+        .next()
+        .unwrap();
+    army.country = "C00".into();
+    army.province = 2;
+    let army_id = army.id();
     let mut authority = base.clone();
     authority
         .apply_authoritative_baseline(base, &setup)
@@ -2659,6 +2671,23 @@ fn foreign_annexations_and_unexplored_dynamic_nations_are_redacted() {
             .unwrap()
             .contains_key("C01")
     );
+    let mut diplomacy = authority.diplomacy().clone();
+    diplomacy.add_alliance("FRA", "ENG");
+    let allied = authority.clone().with_diplomacy(diplomacy);
+    for (seat, expected) in [
+        (target.clone(), vec!["C00"]),
+        (SeatSyncTarget::Country("ENG".into()), vec!["C01"]),
+        (SeatSyncTarget::Country("C00".into()), vec!["C00"]),
+        (SeatSyncTarget::Observer { focus: None }, vec!["C00", "C01"]),
+    ] {
+        let (view, _) = allied.extract_seat_baseline(seat.clone(), &sight, frame(date));
+        let projected = view.initial.lists.own_annexations.unwrap();
+        assert_eq!(
+            projected.keys().map(String::as_str).collect::<Vec<_>>(),
+            expected,
+            "seat {seat:?}"
+        );
+    }
     let (start, mut cursor) = base.extract_seat_baseline(target, &sight, frame(date));
     let mut shadow = base.clone();
     shadow.apply_authoritative_baseline(base, &start).unwrap();
@@ -2718,6 +2747,9 @@ fn foreign_annexations_and_unexplored_dynamic_nations_are_redacted() {
         delta.events.iter().map(|e| &e.kind).collect::<Vec<_>>(),
         [&events[0], &events[3], &events[4]]
     );
+    let incremental = delta.lists.own_annexations.as_ref().unwrap();
+    assert_eq!(incremental["C00"], progress["C00"]);
+    assert!(!incremental.contains_key("C01"));
     let mut missing = delta.clone();
     missing.lists.dynamic_countries = None;
     assert!(shadow.apply_authoritative_patch(base, &missing).is_err());
@@ -2741,7 +2773,22 @@ fn foreign_annexations_and_unexplored_dynamic_nations_are_redacted() {
     };
     let lost =
         authority.extract_seat_delta(&mut cursor, frame(date), &Default::default(), Some(&loss));
+    assert_eq!(shadow.armies()[&army_id].country, "C00");
     shadow.apply_authoritative_patch(base, &lost).unwrap();
+    assert_eq!(shadow.armies()[&army_id].province, 2);
+    let hide_unit = SightDelta {
+        revision: 3,
+        changes: vec![(2, 0)],
+        discovered: vec![],
+    };
+    let hidden = authority.extract_seat_delta(
+        &mut cursor,
+        frame(date),
+        &Default::default(),
+        Some(&hide_unit),
+    );
+    shadow.apply_authoritative_patch(base, &hidden).unwrap();
+    assert!(!shadow.armies().contains_key(&army_id));
     let stub = shadow.country("C00").unwrap();
     assert_eq!(stub.dynamic_meta.as_ref(), Some(meta));
     assert_eq!(stub.capital, None);
@@ -2751,4 +2798,39 @@ fn foreign_annexations_and_unexplored_dynamic_nations_are_redacted() {
     assert_eq!(restored.dynamic_meta.as_ref(), Some(meta));
     assert!(shadow.country("C01").is_none());
     assert_eq!(shadow.diplomacy().annexations(), progress);
+
+    // A backlogged batch may lose a tag after sending it or before its first delivery.
+    use augustus_net::v4::coalesce::ClientSyncQueue;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _receiver = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let link = V4Link::new(listener.accept().unwrap().0, true).unwrap();
+    for registered in [true, false] {
+        let mut queue = ClientSyncQueue::default();
+        let clock = Default::default();
+        if registered {
+            assert!(
+                !queue
+                    .push(1, clock, delta.clone(), &dict, &link, None)
+                    .unwrap()
+            );
+            assert!(
+                !queue
+                    .push(2, clock, hidden.clone(), &dict, &link, None)
+                    .unwrap()
+            );
+        } else {
+            queue.begin(2, None);
+        }
+        assert!(
+            !queue
+                .push(3, clock, delta.clone(), &dict, &link, None)
+                .unwrap()
+        );
+        assert_eq!(
+            queue
+                .push(4, clock, lost.clone(), &dict, &link, None)
+                .unwrap(),
+            !registered
+        );
+    }
 }

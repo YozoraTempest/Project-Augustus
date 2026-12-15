@@ -6,7 +6,7 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use std::{
     collections::HashMap,
     io::{self, Read, Write},
-    net::{Shutdown, TcpListener, TcpStream},
+    net::{IpAddr, Shutdown, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -17,8 +17,11 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
+/// Limits for a single listener. Source quotas count simultaneous rooms
+/// per client IP (including hosts sharing the same NAT address).
 pub struct RelayLimits {
     pub max_rooms: usize,
+    pub max_rooms_per_source: usize,
     pub max_peers_per_room: usize,
     pub pending_timeout: Duration,
     pub idle_timeout: Duration,
@@ -27,6 +30,7 @@ impl Default for RelayLimits {
     fn default() -> Self {
         Self {
             max_rooms: 128,
+            max_rooms_per_source: 8,
             max_peers_per_room: 32,
             pending_timeout: Duration::from_secs(10),
             idle_timeout: Duration::from_secs(3600),
@@ -34,17 +38,18 @@ impl Default for RelayLimits {
     }
 }
 struct Room {
+    source: IpAddr,
     secret: [u8; 32],
     notify: mpsc::SyncSender<u64>,
     peers: HashMap<u64, Peer>,
 }
 struct Peer {
     pending: Option<mpsc::SyncSender<StreamTransport>>,
-    socket: TcpStream,
+    closed: Arc<AtomicBool>,
 }
 impl Drop for Peer {
     fn drop(&mut self) {
-        let _ = self.socket.shutdown(Shutdown::Both);
+        self.closed.store(true, Ordering::Relaxed);
     }
 }
 pub struct RelayServer {
@@ -62,30 +67,43 @@ impl RelayServer {
     }
     pub fn run(self, listener: TcpListener, stop: Arc<AtomicBool>) -> io::Result<()> {
         listener.set_nonblocking(true)?;
-        let server = Arc::new(self);
-        // Registration limits only take effect after a handshake. Bound
-        // concurrent unauthenticated readers separately from active rooms.
+        let server = &self;
         let handshakes = Arc::new(());
-        while !stop.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((s, _)) => {
-                    if Arc::strong_count(&handshakes) > 128 {
-                        continue;
+        thread::scope(|scope| {
+            let mut workers: Vec<(TcpStream, thread::ScopedJoinHandle<io::Result<()>>)> =
+                Vec::new();
+            let result = (|| {
+                while !stop.load(Ordering::Relaxed) {
+                    workers.retain(|(_, worker)| !worker.is_finished());
+                    match listener.accept() {
+                        Ok((s, _)) => {
+                            // Bound unauthenticated readers separately from active rooms.
+                            if Arc::strong_count(&handshakes) > 128 {
+                                continue;
+                            }
+                            let permit = handshakes.clone();
+                            let socket = s.try_clone()?;
+                            let worker = thread::Builder::new()
+                                .name("relay-peer".into())
+                                .spawn_scoped(scope, move || server.handle(s, permit))?;
+                            workers.push((socket, worker));
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(e) => return Err(e),
                     }
-                    let permit = handshakes.clone();
-                    let server = server.clone();
-                    thread::Builder::new()
-                        .name("relay-peer".into())
-                        .spawn(move || server.handle(s, permit))?;
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5))
-                }
-                Err(e) => return Err(e),
+                Ok(())
+            })();
+            // Interrupt handshakes and control reads, release pending joins
+            // and forwarding pairs, then let the scope join every handler.
+            for (socket, _) in &workers {
+                let _ = socket.shutdown(Shutdown::Both);
             }
-        }
-        server.rooms.lock().unwrap().clear();
-        Ok(())
+            server.rooms.lock().unwrap().clear();
+            result
+        })
     }
     fn handle(&self, s: TcpStream, permit: Arc<()>) -> io::Result<()> {
         s.set_nonblocking(false)?;
@@ -130,10 +148,14 @@ impl RelayServer {
         }
     }
     fn register(&self, mut s: StreamTransport, secret: [u8; 32]) -> io::Result<()> {
+        let source = s.socket().peer_addr()?.ip().to_canonical();
         let (notify, rx) = mpsc::sync_channel(self.limits.max_peers_per_room);
         let code = {
             let mut rooms = self.rooms.lock().unwrap();
-            if rooms.len() >= self.limits.max_rooms {
+            if rooms.len() >= self.limits.max_rooms
+                || rooms.values().filter(|room| room.source == source).count()
+                    >= self.limits.max_rooms_per_source
+            {
                 return Err(invalid());
             }
             let code = loop {
@@ -151,6 +173,7 @@ impl RelayServer {
             rooms.insert(
                 code.clone(),
                 Room {
+                    source,
                     secret,
                     notify,
                     peers: HashMap::new(),
@@ -179,6 +202,7 @@ impl RelayServer {
     fn join(&self, mut client: StreamTransport, code: String) -> io::Result<()> {
         let conn_id = getrandom::u64().map_err(|e| io::Error::other(e.to_string()))?;
         let (tx, rx) = mpsc::sync_channel(1);
+        let closed = Arc::new(AtomicBool::new(false));
         {
             let mut rooms = self.rooms.lock().unwrap();
             let room = rooms.get_mut(&code).ok_or_else(invalid)?;
@@ -187,13 +211,12 @@ impl RelayServer {
             {
                 return Err(invalid());
             }
-            let socket = client.socket().try_clone()?;
             room.notify.try_send(conn_id).map_err(|_| invalid())?;
             room.peers.insert(
                 conn_id,
                 Peer {
                     pending: Some(tx),
-                    socket,
+                    closed: closed.clone(),
                 },
             );
         }
@@ -203,7 +226,7 @@ impl RelayServer {
                 .map_err(|_| invalid())?;
             Packet::Paired { conn_id }.send(&mut host)?;
             Packet::Paired { conn_id }.send(&mut client)?;
-            forward(host, client, self.limits.idle_timeout)
+            forward(host, client, self.limits.idle_timeout, &closed)
         })();
         if let Some(room) = self.rooms.lock().unwrap().get_mut(&code) {
             room.peers.remove(&conn_id);
@@ -228,7 +251,9 @@ impl Pipe {
             }
             _ => return Err(invalid()),
         };
-        socket.set_read_timeout(Some(timeout))?;
+        // On Windows a shutdown on a cloned socket may leave an already
+        // blocking recv asleep until its read deadline.
+        socket.set_read_timeout(Some(timeout.min(Duration::from_millis(250))))?;
         socket.set_write_timeout(Some(timeout.min(Duration::from_secs(10))))?;
         Ok(Self { socket, tls })
     }
@@ -248,9 +273,10 @@ impl Pipe {
         }
         Ok(())
     }
-    fn copy_to(&self, to: &Self) -> io::Result<()> {
+    fn copy_to(&self, to: &Self, idle: Duration, closed: &AtomicBool) -> io::Result<()> {
         let mut buf = [0; 16384];
-        loop {
+        let mut last = Instant::now();
+        while !closed.load(Ordering::Relaxed) {
             if let Some(tls) = &self.tls {
                 let result = tls.lock().unwrap().reader().read(&mut buf);
                 match result {
@@ -263,7 +289,18 @@ impl Pipe {
                     Err(e) => return Err(e),
                 }
             }
-            let n = (&self.socket).read(&mut buf)?;
+            let n = match (&self.socket).read(&mut buf) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) && last.elapsed() < idle =>
+                {
+                    continue;
+                }
+                result => result?,
+            };
+            last = Instant::now();
             if n == 0 {
                 return Ok(());
             }
@@ -281,22 +318,29 @@ impl Pipe {
                 to.write(&buf[..n])?;
             }
         }
+        Ok(())
     }
-    fn pump(&self, to: &Self) {
-        let _ = self.copy_to(to);
+    fn pump(&self, to: &Self, idle: Duration, closed: &AtomicBool) {
+        let _ = self.copy_to(to, idle, closed);
+        closed.store(true, Ordering::Relaxed);
         for end in [self, to] {
             let _ = end.socket.shutdown(Shutdown::Both);
         }
     }
 }
-fn forward(a: StreamTransport, b: StreamTransport, idle: Duration) -> io::Result<()> {
+fn forward(
+    a: StreamTransport,
+    b: StreamTransport,
+    idle: Duration,
+    closed: &AtomicBool,
+) -> io::Result<()> {
     let a = Pipe::new(a, idle)?;
     let b = Pipe::new(b, idle)?;
     thread::scope(|scope| {
         thread::Builder::new()
             .name("relay-reverse".into())
-            .spawn_scoped(scope, || b.pump(&a))?;
-        a.pump(&b);
+            .spawn_scoped(scope, || b.pump(&a, idle, closed))?;
+        a.pump(&b, idle, closed);
         Ok(())
     })
 }

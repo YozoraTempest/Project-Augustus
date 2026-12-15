@@ -71,15 +71,29 @@ impl RelayHost {
                     }
                 };
                 let mut last = Instant::now();
+                let mut pending = None;
                 loop {
                     if last.elapsed() >= KEEPALIVE {
                         Packet::Keepalive.send(&mut stream)?;
                         last = Instant::now();
                     }
+                    // Backpressure before accepting another peer. The control
+                    // socket remains writable for keepalives during a stall.
+                    if let Some(peer) = pending.take() {
+                        match tx.try_send(peer) {
+                            Ok(()) => {}
+                            Err(mpsc::TrySendError::Disconnected(_)) => return Ok(()),
+                            Err(mpsc::TrySendError::Full(peer)) => {
+                                pending = Some(peer);
+                                thread::sleep(Duration::from_millis(10));
+                                continue;
+                            }
+                        }
+                    }
                     match control(&mut stream, Duration::from_secs(1))? {
                         Some(Packet::IncomingClient { conn_id }) => {
                             if let Ok(peer) = accept(conn_id) {
-                                let _ = tx.try_send(peer);
+                                pending = Some(peer);
                             }
                         }
                         Some(_) => return Err(invalid()),

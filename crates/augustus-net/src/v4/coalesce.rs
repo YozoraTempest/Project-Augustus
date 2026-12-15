@@ -7,7 +7,7 @@ use super::{
 };
 use augustus_core::sync::{AuthoritativeDelta, SyncEvent};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::Result,
 };
 
@@ -56,6 +56,9 @@ impl CoalescedDelta {
 #[derive(Default)]
 pub struct ClientSyncQueue {
     pending: Option<CoalescedDelta>,
+    // TCP delivers queued frames in order. Forgotten countries keep their
+    // registered stubs until a new baseline replaces the entire view.
+    registered: BTreeSet<String>,
     queued_ticks: u32,
     // Exact outstanding ticks prevent duplicate or stale ACKs opening the window.
     outstanding: VecDeque<u64>,
@@ -85,6 +88,7 @@ impl ClientSyncQueue {
         }
     }
     pub fn begin(&mut self, tick: u64, resume: Option<u64>) -> Vec<SyncEvent> {
+        self.registered.clear();
         self.sync_tick = Some(tick);
         self.outstanding.clear();
         self.queued_ticks = 0;
@@ -99,6 +103,22 @@ impl ClientSyncQueue {
         }
         pending.map(|p| p.delta.events).unwrap_or_default()
     }
+    pub(crate) fn begin_baseline(
+        &mut self,
+        tick: u64,
+        resume: Option<u64>,
+        initial: &mut AuthoritativeDelta,
+    ) {
+        initial.events = self.begin(tick, resume);
+        self.register(initial);
+    }
+
+    fn register(&mut self, delta: &AuthoritativeDelta) {
+        if let Some(entries) = &delta.lists.dynamic_countries {
+            self.registered.extend(entries.keys().cloned());
+        }
+    }
+
     /// Returns true when the room must replace pending state with a fresh baseline.
     pub fn push(
         &mut self,
@@ -118,12 +138,11 @@ impl ClientSyncQueue {
                 .lists
                 .dynamic_countries
                 .as_ref()
-                .is_some_and(|prior| {
-                    delta
-                        .lists
-                        .dynamic_countries
-                        .as_ref()
-                        .is_some_and(|next| prior.keys().any(|tag| !next.contains_key(tag)))
+                .zip(delta.lists.dynamic_countries.as_ref())
+                .is_some_and(|(prior, next)| {
+                    prior
+                        .keys()
+                        .any(|tag| !self.registered.contains(tag) && !next.contains_key(tag))
                 });
             p.server_tick = tick;
             p.clock = clock;
@@ -187,6 +206,7 @@ impl ClientSyncQueue {
                 clock: p.clock,
                 data,
             })?;
+            self.register(&p.delta);
             self.outstanding.push_back(p.server_tick);
             self.queued_ticks = 0;
         }

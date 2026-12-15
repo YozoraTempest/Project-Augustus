@@ -9,7 +9,8 @@ use std::{fs::File, io::BufReader, net::TcpListener, path::PathBuf, time::Durati
 
 #[derive(Args)]
 pub struct Options {
-    #[arg(long, default_value = "0.0.0.0:17780")]
+    /// 默认仅本机可用。显式指定 0.0.0.0:17780 可对外监听，公网请配置 TLS。
+    #[arg(long, default_value = "127.0.0.1:17780")]
     bind: String,
     #[arg(long, requires = "tls_key")]
     tls_cert: Option<PathBuf>,
@@ -17,6 +18,9 @@ pub struct Options {
     tls_key: Option<PathBuf>,
     #[arg(long, default_value_t = 128)]
     max_rooms: usize,
+    /// 同一来源 IP 同时注册的房间数上限，共用公网地址的主机共享配额。
+    #[arg(long, default_value_t = RelayLimits::default().max_rooms_per_source)]
+    max_rooms_per_source: usize,
     #[arg(long, default_value_t = 32)]
     max_peers_per_room: usize,
     #[arg(long, default_value_t = 10)]
@@ -36,6 +40,7 @@ pub fn run(opts: Options) -> Result<()> {
     };
     let limits = RelayLimits {
         max_rooms: opts.max_rooms,
+        max_rooms_per_source: opts.max_rooms_per_source,
         max_peers_per_room: opts.max_peers_per_room,
         pending_timeout: Duration::from_secs(opts.pending_timeout),
         idle_timeout: Duration::from_secs(opts.idle_timeout),

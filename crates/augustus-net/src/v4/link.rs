@@ -8,7 +8,7 @@ use std::{
     net::{Shutdown, TcpStream},
     sync::{
         Arc,
-        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError},
     },
     thread,
     time::{Duration, Instant},
@@ -83,7 +83,7 @@ impl V4Link {
         let (tx, out) = mpsc::sync_channel(64);
         let (input, rx) = mpsc::sync_channel(128);
         let StreamTransport::Plain(s) = stream else {
-            s.set_read_timeout(Some(Duration::from_millis(5)))?;
+            s.set_read_timeout(Some(TLS_POLL))?;
             let handle = s.try_clone()?;
             thread::Builder::new()
                 .name("v4-tls-io".into())
@@ -194,7 +194,25 @@ struct TlsIo {
     ping: Instant,
     seq: u64,
 }
+const TLS_POLL: Duration = Duration::from_millis(5);
+
 impl TlsIo {
+    fn write_pending(&mut self) -> io::Result<bool> {
+        if self.ping.elapsed() >= HEARTBEAT {
+            self.seq += 1;
+            Frame::from(Message::Ping(self.seq)).write(&mut self.stream)?;
+            self.ping = Instant::now();
+        }
+        while let Ok(item) = self.out.try_recv() {
+            if !send_out(&mut self.stream, item)? {
+                self.stream.flush()?;
+                return Ok(false);
+            }
+        }
+        self.stream.flush()?;
+        Ok(true)
+    }
+
     fn run(&mut self, server: bool, input: SyncSender<Frame>, wake: &Wake) -> io::Result<()> {
         loop {
             let f = Frame::read(&mut *self)?;
@@ -212,8 +230,23 @@ impl TlsIo {
                 return Err(super::invalid());
             }
             let done = matches!(&f,Frame::Control(m) if matches!(**m,Message::Done));
-            if input.send(f).is_err() {
-                return Ok(());
+            let mut pending = f;
+            loop {
+                match input.try_send(pending) {
+                    Ok(()) => break,
+                    Err(TrySendError::Disconnected(_)) => return Ok(()),
+                    Err(TrySendError::Full(frame)) => {
+                        // Keep one undelivered frame. The caller sets the read
+                        // pace, but the reverse direction must keep moving.
+                        pending = frame;
+                        if !self.write_pending()? {
+                            return Ok(());
+                        }
+                        thread::sleep(TLS_POLL);
+                        // A local read pause is not remote inactivity.
+                        self.last_read = Instant::now();
+                    }
+                }
             }
             wake();
             if done {
@@ -228,18 +261,9 @@ impl Read for TlsIo {
             if self.last_read.elapsed() >= TIMEOUT {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            if self.ping.elapsed() >= HEARTBEAT {
-                self.seq += 1;
-                Frame::from(Message::Ping(self.seq)).write(&mut self.stream)?;
-                self.ping = Instant::now();
+            if !self.write_pending()? {
+                return Ok(0);
             }
-            while let Ok(item) = self.out.try_recv() {
-                if !send_out(&mut self.stream, item)? {
-                    self.stream.flush()?;
-                    return Ok(0);
-                }
-            }
-            self.stream.flush()?;
             match self.stream.read(buf) {
                 Err(e)
                     if matches!(
