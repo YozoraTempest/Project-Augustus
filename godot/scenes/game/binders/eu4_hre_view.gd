@@ -403,8 +403,9 @@ func _bind_reform(row: Control, item: Dictionary, _fresh: bool) -> void:
 		var texture := _sprite_texture(str(item.get("icon", "")))
 		if texture != null:
 			_apply_button_art(button, texture)
-		button.disabled = _pending
-		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not _pending else Control.CURSOR_ARROW
+		var enabled := bool(item.get("can_enact", false)) and not _pending
+		button.disabled = not enabled
+		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if enabled else Control.CURSOR_ARROW
 		_bind_press(button, _enact_from_row.bind(row))
 	var frame := _view.get_control_in(row, "reform_selected_frame")
 	if frame != null:
@@ -584,7 +585,9 @@ func _bind_fallback_reform(row: Control, item: Dictionary, _fresh: bool) -> void
 	row.set_meta("reform_id", reform_id)
 	var status := tr("AUG_HRE_ENACTED") if bool(item.get("enacted", false)) else str(item.get("votes_text", ""))
 	button.text = "%s  [%s]" % [str(item.get("name", reform_id)), status]
-	button.disabled = _pending
+	var enabled := bool(item.get("can_enact", false)) and not _pending
+	button.disabled = not enabled
+	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if enabled else Control.CURSOR_ARROW
 	GameSession.ui_tooltip_manager.set_text_tooltip(button, str(item.get("tooltip", "")))
 	_bind_press(button, _enact_from_row.bind(row))
 

@@ -8,7 +8,8 @@ const ROOT := "papacy_window"
 const GOLDEN_WINDOW := "golden_bulls_window"
 const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const DIRTY := AugustusSession.DIRTY_PAPACY | AugustusSession.DIRTY_AGES \
-	| AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_TREASURY
+	| AugustusSession.DIRTY_MODIFIERS | AugustusSession.DIRTY_TREASURY \
+	| AugustusSession.DIRTY_DIPLOMACY
 const CARDINAL_LIST := "active_cardinal_list"
 const CARDINAL_ENTRY := "cardinal_window"
 const ACTION_ENTRY := "papacy_action"
@@ -508,8 +509,7 @@ func _present_fallback(data: Dictionary) -> void:
 			tip += "\n" + error
 		GameSession.ui_tooltip_manager.set_text_tooltip(indulgence, tip)
 	var actions: Array = []
-	var fallback_actions: Variant = data.get("all_actions", data.get("actions", []))
-	for action: Variant in fallback_actions:
+	for action: Variant in data.get("actions", []):
 		if action is Dictionary:
 			actions.append(action)
 	if _view.has_control("fallback_actions"):

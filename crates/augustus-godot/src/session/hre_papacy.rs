@@ -4,7 +4,7 @@ use super::*;
 use augustus_core::query::{
     HreOverview, HreScoreEntry, PapacyOverview, QueryRequest, QueryResponse,
 };
-use augustus_core::script::{Evaluator, ScopeContext};
+use augustus_core::script::{Evaluator, ScopeContext, TriggerExpr};
 use augustus_core::sync::SeatSyncTarget;
 use augustus_core::{GameDate, HreReformBranch, HreReformTrack, LedgerPolicy};
 use godot::builtin::vdict;
@@ -204,6 +204,7 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
         return VarDictionary::new();
     };
     let world = opening.state();
+    let visibility = world.player_visibility();
 
     let authority_label = loc(opening, "HRE_IMPERIALAUTHORITY");
     let monthly_label = loc_or(
@@ -235,8 +236,9 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
         let elector_name = name_of(opening, &elector.elector);
         let display_vote: Option<String> = elector.vote.clone().or_else(|| {
             (!elector.is_own)
-                .then(|| best_vote_candidate(world, &data, &elector.elector))
+                .then(|| best_vote_candidate(world, &data, &elector.elector, date))
                 .flatten()
+                .filter(|candidate| known_country(world, tag, visibility, candidate))
         });
         let mut lines = vec![format!("§Y{elector_name}§!")];
         if let Some(vote) = &display_vote {
@@ -407,12 +409,15 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
         .find(|elector| elector.elector == tag)
         .and_then(|elector| elector.vote.clone());
     let mut vote_candidates = Array::<VarDictionary>::new();
-    for member in &data.members {
-        if !eligible_emperor(world, &data, &member.tag) {
+    for candidate_tag in world.country_tags() {
+        let candidate = candidate_tag.as_str();
+        if !known_country(world, tag, visibility, candidate)
+            || !eligible_emperor(world, &data, candidate, date)
+        {
             continue;
         }
-        let (score, parts) = augustus_core::elector_vote_score(world, tag, &member.tag);
-        let member_name = name_of(opening, &member.tag);
+        let (score, parts) = augustus_core::elector_vote_score(world, tag, candidate);
+        let member_name = name_of(opening, candidate);
         let mut lines = vec![format!("§Y{member_name}§!")];
         lines.push(format!(
             "{}: {:+}",
@@ -423,15 +428,15 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
             lines.push(format!("  {}: {:+}", hre_score_label(opening, key), value));
         }
         let mut row = vdict! {
-            "id" => member.tag.as_str(),
-            "tag" => member.tag.as_str(),
+            "id" => candidate,
+            "tag" => candidate,
             "name" => member_name.as_str(),
             "score" => i64::from(score),
             "score_text" => format!("{:+}", score).as_str(),
-            "voted" => current_vote.as_deref() == Some(member.tag.as_str()),
+            "voted" => current_vote.as_deref() == Some(candidate),
             "tooltip" => lines.join("\n").as_str(),
         };
-        row.set("is_player", member.tag == tag);
+        row.set("is_player", candidate == tag);
         vote_candidates.push(&row);
     }
 
@@ -504,7 +509,14 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
     }
     let religion_tooltip = religion_lines.join("\n");
 
-    let join_error = error_text(data.join_error_code.as_deref());
+    let mut join_error_code = data.join_error_code.clone();
+    if join_error_code.is_none()
+        && (world.diplomacy().subject(tag).is_some() || !eligible_emperor(world, &data, tag, date))
+    {
+        join_error_code = Some("hre.cannot_join".to_owned());
+    }
+    let can_join = join_error_code.is_none();
+    let join_error = error_text(join_error_code.as_deref());
     let leave_error = error_text(data.leave_error_code.as_deref());
     let dismantle_error = error_text(data.dismantle_error_code.as_deref());
     let add_all_error = error_text(data.add_all_provinces_error_code.as_deref());
@@ -564,8 +576,8 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
         "reforms" => &reforms,
         "free_cities" => &free_cities,
         "members" => &members,
-        "can_join" => data.can_join,
-        "join_error_code" => data.join_error_code.as_deref().unwrap_or(""),
+        "can_join" => can_join,
+        "join_error_code" => join_error_code.as_deref().unwrap_or(""),
         "join_error_text" => join_error.as_str(),
         "can_leave" => data.can_leave,
         "leave_error_code" => data.leave_error_code.as_deref().unwrap_or(""),
@@ -663,12 +675,15 @@ pub(super) fn overview_papacy(session: &AugustusSession) -> VarDictionary {
     let scope = ScopeContext::country(tag);
     let action_rules = &world.papacy_rules().actions;
     let mut actions = Array::<VarDictionary>::new();
-    let mut all_actions = Array::<VarDictionary>::new();
+    let mut action_slots = 0usize;
     for (index, action) in data.actions.iter().enumerate() {
         let potential_met = action_rules
             .iter()
             .find(|rule| rule.id == action.id)
             .is_none_or(|rule| eval.eval_bool(&scope, &rule.potential));
+        if !potential_met || action_slots >= 8 {
+            continue;
+        }
         let action_name = loc(opening, &action.id);
         let action_desc = crate::tooltip::english(opening, &format!("{}_desc", action.id))
             .unwrap_or("")
@@ -739,10 +754,8 @@ pub(super) fn overview_papacy(session: &AugustusSession) -> VarDictionary {
             "error_text",
             (!failure.is_empty()).then_some(failure.as_str()),
         );
-        all_actions.push(&row);
-        if potential_met {
-            actions.push(&row);
-        }
+        actions.push(&row);
+        action_slots += 1;
     }
 
     let active_bull = data.active_golden_bull.clone();
@@ -989,7 +1002,6 @@ pub(super) fn overview_papacy(session: &AugustusSession) -> VarDictionary {
         "buy_indulgence_error_text" => indulgence_error.as_str(),
         "cardinals" => &cardinals,
         "actions" => &actions,
-        "all_actions" => &all_actions,
         "golden_bulls" => &golden_bulls,
     };
     match data.crusade_until {
@@ -1032,7 +1044,7 @@ pub(super) fn province_hre(
             && !is_member
             && (capital != Some(id)
                 || world.diplomacy().subject(tag).is_some()
-                || !eligible_emperor(world, &overview, tag)))
+                || !eligible_emperor(world, &overview, tag, date)))
     {
         Some("hre.cannot_join")
     } else if !owns {
@@ -1092,7 +1104,12 @@ fn request_hre_raw(world: &augustus_core::World, tag: &str, date: GameDate) -> O
     }
 }
 
-fn eligible_emperor(world: &augustus_core::World, overview: &HreOverview, tag: &str) -> bool {
+fn eligible_emperor(
+    world: &augustus_core::World,
+    overview: &HreOverview,
+    tag: &str,
+    date: GameDate,
+) -> bool {
     let Some(religion) = world
         .country(tag)
         .and_then(|country| country.religion.as_deref())
@@ -1100,11 +1117,23 @@ fn eligible_emperor(world: &augustus_core::World, overview: &HreOverview, tag: &
         return false;
     };
     let papal_tag = world.papacy_rules().papal_tag.as_str();
+    let christian_treaty = overview.religion_treaty
+        && Evaluator::new(world, date, None).eval_bool(
+            &ScopeContext::country(tag),
+            &TriggerExpr::ReligionGroup("christian".to_owned()),
+        );
     world.owned_land_provinces(tag).next().is_some()
         && tag != papal_tag
         && !overview.free_cities.iter().any(|city| city == tag)
         && world.diplomacy().subject(tag).is_none()
-        && (religion == overview.dominant_religion || overview.religion_treaty)
+        && (religion == overview.dominant_religion || christian_treaty)
+}
+
+fn known_country(world: &augustus_core::World, player: &str, visibility: &[u8], tag: &str) -> bool {
+    tag == player
+        || world
+            .owned_land_provinces(tag)
+            .any(|id| visibility.get(id as usize).is_some_and(|&value| value > 0))
 }
 
 /// 开局 AI 选帝侯尚未落票时，按运行时同一评分规则展示其当前倾向目标。
@@ -1112,10 +1141,11 @@ fn best_vote_candidate(
     world: &augustus_core::World,
     overview: &HreOverview,
     elector: &str,
+    date: GameDate,
 ) -> Option<String> {
     world
         .country_tags()
-        .filter(|tag| eligible_emperor(world, overview, tag.as_str()))
+        .filter(|tag| eligible_emperor(world, overview, tag.as_str(), date))
         .map(|tag| {
             (
                 Reverse(augustus_core::elector_vote_score(world, elector, tag).0),
