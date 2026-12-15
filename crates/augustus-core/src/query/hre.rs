@@ -171,8 +171,13 @@ impl View<'_> {
         let electors = hre
             .electors
             .iter()
+            .filter(|elector| self.known(elector))
             .map(|elector| {
-                let vote = hre.elector_votes.get(elector).cloned();
+                let vote = hre
+                    .elector_votes
+                    .get(elector)
+                    .filter(|candidate| self.known(candidate))
+                    .cloned();
                 let vote_score = vote
                     .as_deref()
                     .map(|candidate| score_view(w, elector, candidate));
@@ -226,6 +231,7 @@ impl View<'_> {
         let members = w
             .hre_members()
             .into_iter()
+            .filter(|member| self.known(member))
             .map(|member| HreMemberView {
                 tag: member.to_owned(),
                 is_emperor: hre.emperor.as_deref() == Some(member),
@@ -284,7 +290,12 @@ impl View<'_> {
             own_vote_cooldown_until: hre.vote_cooldowns.get(tag).copied(),
             electors,
             reforms,
-            free_cities: hre.free_cities.iter().cloned().collect(),
+            free_cities: hre
+                .free_cities
+                .iter()
+                .filter(|tag| self.known(tag))
+                .cloned()
+                .collect(),
             members,
             can_join: join_error.is_none(),
             join_error_code: join_error.map(|error| error.error_code().to_owned()),

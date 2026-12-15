@@ -538,6 +538,9 @@ impl World {
     pub fn monarch_rng_count(&self) -> u64 {
         self.monarch_rng.count()
     }
+    pub fn monarch_rng_state(&self) -> u64 {
+        self.monarch_rng.state()
+    }
     pub fn with_hre(mut self, rules: crate::HreRules, state: crate::HreState) -> Self {
         self.hre_rules = rules.into();
         self.hre = state;

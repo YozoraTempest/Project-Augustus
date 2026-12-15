@@ -3,7 +3,7 @@
 use super::*;
 use augustus_core::{
     Army, CountryEstateState, CountryPapacySlot, Fleet, GameDate, HreState, MilitaryState, Money,
-    PapacyState, SAVE_SCHEMA_VERSION, SaveEnvelope, ShipKind, Simulation,
+    PapacyState, RandomStream, SAVE_SCHEMA_VERSION, SaveEnvelope, ShipKind, Simulation,
     query::{CountryRow, LedgerPage, LedgerPageKind, QueryError, QueryRequest, QueryResponse},
 };
 use augustus_net::lobby::Source;
@@ -83,21 +83,52 @@ fn known_to_shadow(world: &World, shadow: &World, tag: &str) -> bool {
 fn audit_hre(world: &World, shadow: &World, own: &str) -> Result<()> {
     let expected = world.hre();
     let got = shadow.hre();
+    let known = |tag: &str| tag == own || known_to_shadow(world, shadow, tag);
+    let electors: BTreeSet<String> = expected
+        .electors
+        .iter()
+        .filter(|tag| known(tag))
+        .cloned()
+        .collect();
+    let elector_votes: BTreeMap<String, String> = expected
+        .elector_votes
+        .iter()
+        .filter(|(elector, candidate)| known(elector) && known(candidate))
+        .map(|(elector, candidate)| (elector.clone(), candidate.clone()))
+        .collect();
+    let free_cities: BTreeSet<String> = expected
+        .free_cities
+        .iter()
+        .filter(|tag| known(tag))
+        .cloned()
+        .collect();
+    let catholic_league: BTreeSet<String> = expected
+        .catholic_league
+        .iter()
+        .filter(|tag| known(tag))
+        .cloned()
+        .collect();
+    let protestant_league: BTreeSet<String> = expected
+        .protestant_league
+        .iter()
+        .filter(|tag| known(tag))
+        .cloned()
+        .collect();
     if got.dissolved != expected.dissolved
         || got.emperor != expected.emperor
         || got.authority_milli != expected.authority_milli
         || got.reform_track != expected.reform_track
         || got.enacted_reforms != expected.enacted_reforms
-        || got.electors != expected.electors
-        || got.elector_votes != expected.elector_votes
-        || got.free_cities != expected.free_cities
+        || got.electors != electors
+        || got.elector_votes != elector_votes
+        || got.free_cities != free_cities
         || got.dominant_religion != expected.dominant_religion
         || got.religion_locked != expected.religion_locked
         || got.religion_treaty != expected.religion_treaty
         || got.internal_peace != expected.internal_peace
         || got.inheritable != expected.inheritable
-        || got.catholic_league != expected.catholic_league
-        || got.protestant_league != expected.protestant_league
+        || got.catholic_league != catholic_league
+        || got.protestant_league != protestant_league
     {
         return Err(format!("HRE public state mismatch for {own}").into());
     }
@@ -111,10 +142,11 @@ fn audit_hre(world: &World, shadow: &World, own: &str) -> Result<()> {
 }
 
 fn audit_papacy(world: &World, shadow: &World, own: &str) -> Result<()> {
-    if shadow.papacy().rng_count() != 0 {
+    let default_rng_state = RandomStream::default().state();
+    if shadow.papacy().rng_count() != 0 || shadow.papacy().rng_state() != default_rng_state {
         return Err(format!("papacy rng leaked into {own} shadow").into());
     }
-    if shadow.monarch_rng_count() != 0 {
+    if shadow.monarch_rng_count() != 0 || shadow.monarch_rng_state() != default_rng_state {
         return Err(format!("monarch rng leaked into {own} shadow").into());
     }
     let expected = world.papacy();
@@ -123,6 +155,7 @@ fn audit_papacy(world: &World, shadow: &World, own: &str) -> Result<()> {
         || got.controller != expected.controller
         || got.curia_treasury != expected.curia_treasury
         || got.reform_desire_milli != expected.reform_desire_milli
+        || got.reform_desire_scale_permille != expected.reform_desire_scale_permille
         || got.protestant_enabled_on != expected.protestant_enabled_on
         || got.active_golden_bull != expected.active_golden_bull
         || got.crusade_target != expected.crusade_target
@@ -209,13 +242,7 @@ fn audit_papacy(world: &World, shadow: &World, own: &str) -> Result<()> {
         .cardinal_provinces
         .iter()
         .copied()
-        .filter(|&id| {
-            explored(id)
-                || world
-                    .province(id)
-                    .and_then(|province| province.owner.as_deref())
-                    .is_some_and(|tag| known_to_shadow(world, shadow, tag))
-        })
+        .filter(|&id| explored(id))
         .collect();
     if got.cardinal_provinces != expected_cardinals {
         return Err(format!("papacy cardinal visibility mismatch for {own}").into());
@@ -355,10 +382,11 @@ fn memory(w: &World) -> Result<()> {
     if w.estates().rng_count() != 0 {
         return Err("estate rng leaked into shadow".into());
     }
-    if w.papacy().rng_count() != 0 {
+    let default_rng_state = RandomStream::default().state();
+    if w.papacy().rng_count() != 0 || w.papacy().rng_state() != default_rng_state {
         return Err("papacy rng leaked into shadow".into());
     }
-    if w.monarch_rng_count() != 0 {
+    if w.monarch_rng_count() != 0 || w.monarch_rng_state() != default_rng_state {
         return Err("monarch rng leaked into shadow".into());
     }
     let fra_papacy = w
@@ -947,26 +975,29 @@ fn audit_country(
         {
             return Err(format!("unknown country data for {own}").into());
         }
-        if l.hre_state
-            .as_ref()
-            .is_some_and(|state| state.vote_cooldowns.keys().any(|tag| tag != own))
+        if let Some(state) = &l.hre_state
+            && (state.vote_cooldowns.keys().any(|tag| tag != own)
+                || state.electors.iter().any(|tag| !known(tag))
+                || state
+                    .elector_votes
+                    .iter()
+                    .any(|(elector, candidate)| !known(elector) || !known(candidate))
+                || state.free_cities.iter().any(|tag| !known(tag))
+                || state.catholic_league.iter().any(|tag| !known(tag))
+                || state.protestant_league.iter().any(|tag| !known(tag)))
         {
-            return Err(format!("foreign vote cooldown packet for {own}").into());
+            return Err(format!("HRE visibility leak packet for {own}").into());
         }
         if let Some(state) = &l.papacy_state
             && (state.excommunicated.keys().any(|tag| !known(tag))
                 || state.invested_by_country.keys().any(|tag| !known(tag))
                 || state.cardinal_provinces.iter().any(|&id| {
-                    !(shadow
+                    shadow
                         .player_visibility()
                         .get(id as usize)
                         .copied()
                         .unwrap_or(0)
-                        > 0
-                        || world
-                            .province(id)
-                            .and_then(|province| province.owner.as_deref())
-                            .is_some_and(known))
+                        == 0
                 })
                 || state.reformation_centers.keys().any(|&id| {
                     shadow

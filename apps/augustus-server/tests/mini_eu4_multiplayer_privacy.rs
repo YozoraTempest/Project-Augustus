@@ -3,9 +3,9 @@
 use augustus_core::{
     Command, CountryPapacySlot, DirtyDomains, EstateRules, EstateState, EstateTier, EventKind,
     FleetMission, GameDate, HreReformTrack, HreState, LedgerPageKind, LedgerPolicy, Money,
-    MultiSeatFog, NavalRules, PapacyState, QueryRequest, QueryResponse, SavedGame, SeatViewKind,
-    ShipDefinition, ShipKind, SightDelta, Simulation, SimulationEvent, TradeGraph, TradeNode,
-    World, WorldChangeLog,
+    MultiSeatFog, NavalRules, PapacyState, QueryRequest, QueryResponse, RandomStream, SavedGame,
+    SeatViewKind, ShipDefinition, ShipKind, SightDelta, Simulation, SimulationEvent, TradeGraph,
+    TradeNode, World, WorldChangeLog,
     lockstep::{PeerId, content_fingerprint},
     query::{LedgerPage, QueryError},
     sync::{SeatFrame, SeatSyncTarget},
@@ -22,7 +22,7 @@ use augustus_net::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     net::{TcpListener, TcpStream},
     thread,
     time::{Duration, Instant},
@@ -1674,6 +1674,13 @@ fn restored_world(
             .unwrap();
         country["mercantilism_milli"] = json!(milli);
     }
+    let fra = game["countries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|country| country["tag"] == "FRA")
+        .unwrap();
+    fra["finances"]["treasury"] = serde_json::to_value(Money::from(100_000)).unwrap();
     game["papacy"]["rng"] = json!({"state": 123_456_789u64, "count": rng_counts.0});
     game["monarch_rng"] = json!({"state": 987_654_321u64, "count": rng_counts.1});
     let saved: SavedGame = serde_json::from_value(game).unwrap();
@@ -1686,22 +1693,23 @@ fn hre_fixture(date: GameDate) -> HreState {
         authority_milli: 30_000,
         reform_track: HreReformTrack::Standard,
         enacted_reforms: vec!["oak".into()],
-        electors: ["FRA".to_owned(), "ENG".to_owned()].into(),
+        electors: ["FRA".to_owned(), "ENG".to_owned(), "MNG".to_owned()].into(),
         elector_votes: BTreeMap::from([
-            ("FRA".to_owned(), "ENG".to_owned()),
+            ("FRA".to_owned(), "MNG".to_owned()),
             ("ENG".to_owned(), "FRA".to_owned()),
+            ("MNG".to_owned(), "MNG".to_owned()),
         ]),
         vote_cooldowns: BTreeMap::from([
             ("FRA".to_owned(), date.checked_add_days(60).unwrap_or(date)),
             ("ENG".to_owned(), date.checked_add_days(90).unwrap_or(date)),
         ]),
-        free_cities: ["ENG".to_owned()].into(),
+        free_cities: ["ENG".to_owned(), "MNG".to_owned()].into(),
         dominant_religion: "catholic".into(),
         heretic_religion: "protestant".into(),
         religion_locked: true,
         internal_peace: true,
-        catholic_league: ["FRA".to_owned()].into(),
-        protestant_league: ["ENG".to_owned()].into(),
+        catholic_league: ["FRA".to_owned(), "MNG".to_owned()].into(),
+        protestant_league: ["ENG".to_owned(), "MNG".to_owned()].into(),
         ..Default::default()
     }
 }
@@ -1712,8 +1720,9 @@ fn papacy_fixture(date: GameDate) -> PapacyState {
     papacy.controller = Some("FRA".into());
     papacy.curia_treasury = Money::from(500);
     papacy.reform_desire_milli = 20_000;
+    papacy.reform_desire_scale_permille = 750;
     papacy.active_golden_bull = Some("peace".into());
-    papacy.cardinal_provinces = [2, 6].into();
+    papacy.cardinal_provinces = [2, 5, 6].into();
     papacy.countries = BTreeMap::from([
         (
             "FRA".into(),
@@ -1741,8 +1750,11 @@ fn papacy_fixture(date: GameDate) -> PapacyState {
         ),
     ]);
     papacy.excommunicated = BTreeMap::from([("ENG".into(), date), ("MNG".into(), date)]);
-    papacy.reformation_centers =
-        BTreeMap::from([(2, "protestant".into()), (6, "protestant".into())]);
+    papacy.reformation_centers = BTreeMap::from([
+        (2, "protestant".into()),
+        (5, "protestant".into()),
+        (6, "protestant".into()),
+    ]);
     papacy
 }
 
@@ -1757,18 +1769,30 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
         date,
         hre_fixture(date),
         papacy_fixture(date),
-        &[(2, true), (6, true)],
+        &[(2, true), (5, true), (6, true)],
         &[("FRA", 25_000)],
         (19, 23),
     );
     assert_eq!(authority.papacy().rng_count(), 19);
+    assert_eq!(authority.papacy().rng_state(), 123_456_789);
     assert_eq!(authority.monarch_rng_count(), 23);
-    assert!(authority.province(2).unwrap().hre && authority.province(6).unwrap().hre);
+    assert_eq!(authority.monarch_rng_state(), 987_654_321);
+    assert_eq!(authority.papacy().reform_desire_scale_permille, 750);
+    assert_eq!(
+        authority.country("FRA").unwrap().finances.treasury(),
+        Money::from(100_000)
+    );
+    assert!(
+        authority.province(2).unwrap().hre
+            && authority.province(5).unwrap().hre
+            && authority.province(6).unwrap().hre
+    );
     let dict = WireDictionary::new(&base).unwrap();
 
     let visible = |sight: &[u8], id: u32| sight.get(id as usize).copied().unwrap_or(0) > 0;
     let mut fra_sight = vec![2u8; 7];
     fra_sight[0] = 0;
+    fra_sight[5] = 0;
     fra_sight[6] = 0;
     let eng_sight = fra_sight.clone();
     let mut mng_sight = vec![0u8; 7];
@@ -1779,6 +1803,53 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
         ("ENG", eng_sight.as_slice()),
         ("MNG", mng_sight.as_slice()),
     ] {
+        let known_tags: BTreeSet<&str> = if seat == "MNG" {
+            ["MNG"].into()
+        } else {
+            ["ENG", "FRA"].into()
+        };
+        let known = |tag: &str| known_tags.contains(tag) || tag == seat;
+        let expected_electors: BTreeSet<String> = authority
+            .hre()
+            .electors
+            .iter()
+            .filter(|tag| known(tag))
+            .cloned()
+            .collect();
+        let expected_votes: BTreeMap<String, String> = authority
+            .hre()
+            .elector_votes
+            .iter()
+            .filter(|(elector, candidate)| known(elector) && known(candidate))
+            .map(|(elector, candidate)| (elector.clone(), candidate.clone()))
+            .collect();
+        let expected_free_cities: BTreeSet<String> = authority
+            .hre()
+            .free_cities
+            .iter()
+            .filter(|tag| known(tag))
+            .cloned()
+            .collect();
+        let expected_catholic: BTreeSet<String> = authority
+            .hre()
+            .catholic_league
+            .iter()
+            .filter(|tag| known(tag))
+            .cloned()
+            .collect();
+        let expected_protestant: BTreeSet<String> = authority
+            .hre()
+            .protestant_league
+            .iter()
+            .filter(|tag| known(tag))
+            .cloned()
+            .collect();
+        let expected_members: BTreeSet<String> = authority
+            .hre_members()
+            .into_iter()
+            .filter(|tag| known(tag))
+            .map(str::to_owned)
+            .collect();
         let target = SeatSyncTarget::Country(seat.into());
         let (baseline, mut cursor) =
             authority.extract_seat_baseline(target.clone(), sight, frame(date));
@@ -1791,6 +1862,8 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
             .unwrap();
         assert_eq!(shadow.papacy().rng_count(), 0);
         assert_eq!(shadow.monarch_rng_count(), 0);
+        assert_eq!(shadow.papacy().rng_state(), RandomStream::default().state());
+        assert_eq!(shadow.monarch_rng_state(), RandomStream::default().state());
         let own_slot = authority.papacy().countries.get(seat).unwrap();
         let shadow_own = shadow.papacy().countries.get(seat).unwrap();
         assert_eq!(shadow_own, own_slot);
@@ -1809,24 +1882,42 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
             assert!(!shadow.papacy().excommunicated.contains_key("MNG"));
             assert_eq!(shadow.papacy().excommunicated.get("ENG"), Some(&date));
         }
-        let expected_hre = HreState {
-            vote_cooldowns: authority
-                .hre()
-                .vote_cooldowns
-                .get(seat)
-                .map(|until| (seat.to_owned(), *until))
-                .into_iter()
-                .collect(),
-            ..authority.hre().clone()
-        };
-        assert_eq!(shadow.hre().emperor, expected_hre.emperor);
-        assert_eq!(shadow.hre().authority_milli, expected_hre.authority_milli);
-        assert_eq!(shadow.hre().electors, expected_hre.electors);
-        assert_eq!(shadow.hre().elector_votes, expected_hre.elector_votes);
-        assert_eq!(shadow.hre().vote_cooldowns, expected_hre.vote_cooldowns);
-        assert_eq!(shadow.hre().enacted_reforms, expected_hre.enacted_reforms);
-        assert_eq!(shadow.hre().free_cities, expected_hre.free_cities);
+        let expected_cooldowns: BTreeMap<String, GameDate> = authority
+            .hre()
+            .vote_cooldowns
+            .get(seat)
+            .map(|until| (seat.to_owned(), *until))
+            .into_iter()
+            .collect();
+        assert_eq!(shadow.hre().emperor, authority.hre().emperor);
+        assert_eq!(
+            shadow.hre().authority_milli,
+            authority.hre().authority_milli
+        );
+        assert_eq!(shadow.hre().electors, expected_electors);
+        assert_eq!(shadow.hre().elector_votes, expected_votes);
+        assert_eq!(shadow.hre().vote_cooldowns, expected_cooldowns);
+        assert_eq!(
+            shadow.hre().enacted_reforms,
+            authority.hre().enacted_reforms
+        );
+        assert_eq!(shadow.hre().free_cities, expected_free_cities);
+        assert_eq!(shadow.hre().catholic_league, expected_catholic);
+        assert_eq!(shadow.hre().protestant_league, expected_protestant);
         assert!(shadow.hre().vote_cooldowns.keys().all(|tag| tag == seat));
+        if seat != "MNG" {
+            assert!(!shadow.hre().electors.contains("MNG"));
+            assert!(!shadow.hre().free_cities.contains("MNG"));
+            assert!(
+                !shadow
+                    .hre()
+                    .elector_votes
+                    .values()
+                    .any(|candidate| candidate == "MNG")
+            );
+            assert!(!shadow.hre().catholic_league.contains("MNG"));
+            assert!(!shadow.hre().protestant_league.contains("MNG"));
+        }
         if visible(sight, 2) {
             assert!(shadow.province(2).unwrap().hre);
         }
@@ -1837,6 +1928,11 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
         }
         let initial = &decoded.initial;
         let hre_state = initial.lists.hre_state.as_ref().unwrap();
+        assert_eq!(hre_state.electors, expected_electors);
+        assert_eq!(hre_state.elector_votes, expected_votes);
+        assert_eq!(hre_state.free_cities, expected_free_cities);
+        assert_eq!(hre_state.catholic_league, expected_catholic);
+        assert_eq!(hre_state.protestant_league, expected_protestant);
         assert_eq!(
             hre_state.vote_cooldowns.keys().cloned().collect::<Vec<_>>(),
             authority
@@ -1847,6 +1943,8 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
                 .unwrap_or_default()
         );
         let papacy_state = initial.lists.papacy_state.as_ref().unwrap();
+        assert_eq!(papacy_state.reform_desire_scale_permille, 750);
+        assert_eq!(shadow.papacy().reform_desire_scale_permille, 750);
         assert_eq!(
             papacy_state.own.as_ref().unwrap().influence_milli,
             own_slot.influence_milli
@@ -1888,6 +1986,56 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
                 BTreeMap::from([(2, "protestant".to_owned())])
             );
         }
+        let QueryResponse::HreOverview(scoped_hre) = authority.execute_query(
+            &target,
+            sight,
+            LedgerPolicy::Standard,
+            date,
+            &QueryRequest::HreOverview,
+        ) else {
+            panic!("missing hre overview")
+        };
+        assert_eq!(
+            scoped_hre
+                .electors
+                .iter()
+                .map(|elector| elector.elector.clone())
+                .collect::<BTreeSet<_>>(),
+            expected_electors
+        );
+        assert_eq!(
+            scoped_hre
+                .members
+                .iter()
+                .map(|member| member.tag.clone())
+                .collect::<BTreeSet<_>>(),
+            expected_members
+        );
+        assert_eq!(
+            scoped_hre
+                .free_cities
+                .iter()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            expected_free_cities
+        );
+        let scoped_votes: BTreeMap<String, String> = scoped_hre
+            .electors
+            .iter()
+            .filter_map(|elector| {
+                elector
+                    .vote
+                    .clone()
+                    .map(|candidate| (elector.elector.clone(), candidate))
+            })
+            .collect();
+        assert_eq!(scoped_votes, expected_votes);
+        for elector in &scoped_hre.electors {
+            assert_eq!(elector.vote.is_some(), elector.vote_score.is_some());
+            if let Some(candidate) = &elector.vote {
+                assert!(known(candidate));
+            }
+        }
         if seat == "FRA" {
             let QueryResponse::PapacyOverview(overview) = authority.execute_query(
                 &target,
@@ -1906,6 +2054,12 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
             assert_eq!(overview.invest_cost, 10_000);
             assert!(overview.can_invest);
             assert!(!overview.own_influence_breakdown.is_empty());
+            assert!(!overview.can_buy_indulgence);
+            assert_eq!(
+                overview.buy_indulgence_error_code.as_deref(),
+                Some("papacy.action_not_allowed")
+            );
+            assert!(overview.monthly_tithe > Money::ZERO);
             assert_eq!(overview.actions.len(), 3);
             assert_eq!(overview.golden_bulls.len(), 2);
             assert!(
@@ -1926,15 +2080,7 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
             let serialized = serde_json::to_string(&overview).unwrap();
             assert!(serialized.contains("111111"));
             assert!(!serialized.contains("77777") && !serialized.contains("55555"));
-            let QueryResponse::HreOverview(hre_overview) = authority.execute_query(
-                &target,
-                sight,
-                LedgerPolicy::Standard,
-                date,
-                &QueryRequest::HreOverview,
-            ) else {
-                panic!("missing hre overview")
-            };
+            let hre_overview = &scoped_hre;
             assert_eq!(hre_overview.emperor.as_deref(), Some("FRA"));
             assert_eq!(hre_overview.authority_milli, 30_000);
             assert_eq!(
@@ -1953,6 +2099,7 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
                 own.vote_cooldown_until,
                 Some(date.checked_add_days(60).unwrap())
             );
+            assert!(own.vote.is_none() && own.vote_score.is_none());
             let own_score = own.own_score.as_ref().unwrap();
             assert_eq!(
                 own_score.score,
@@ -1968,6 +2115,8 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
                 .find(|elector| elector.elector == "ENG")
                 .unwrap();
             assert!(!foreign.is_own && foreign.vote_cooldown_until.is_none());
+            assert_eq!(foreign.vote.as_deref(), Some("FRA"));
+            assert!(foreign.vote_score.is_some());
             assert!(
                 hre_overview
                     .reforms
@@ -1982,6 +2131,24 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
                     .members
                     .iter()
                     .any(|member| member.tag == "FRA" && member.is_emperor)
+            );
+            assert!(
+                hre_overview
+                    .members
+                    .iter()
+                    .any(|member| member.tag == "ENG")
+            );
+            assert!(
+                !hre_overview
+                    .members
+                    .iter()
+                    .any(|member| member.tag == "MNG")
+            );
+            assert!(
+                !hre_overview
+                    .electors
+                    .iter()
+                    .any(|elector| elector.elector == "MNG")
             );
             assert_eq!(hre_overview.free_cities, ["ENG".to_owned()]);
             assert!(!hre_overview.can_dismantle && hre_overview.dismantle_error_code.is_some());
@@ -2025,6 +2192,110 @@ fn foreign_papal_influence_and_unexplored_hre_provinces_are_redacted_over_wire()
             assert!(shadow.change_log().domains.contains(DirtyDomains::PAPACY));
         }
     }
+
+    let observer = SeatSyncTarget::Observer {
+        focus: Some("FRA".into()),
+    };
+    let (observer_base, _) =
+        authority.extract_seat_baseline(observer.clone(), &fra_sight, frame(date));
+    let observer_hre_state = observer_base.initial.lists.hre_state.as_ref().unwrap();
+    assert!(
+        observer_hre_state.electors.contains("MNG")
+            && observer_hre_state.free_cities.contains("MNG")
+            && observer_hre_state
+                .elector_votes
+                .get("FRA")
+                .map(String::as_str)
+                == Some("MNG")
+    );
+    let observer_papacy_state = observer_base.initial.lists.papacy_state.as_ref().unwrap();
+    assert_eq!(observer_papacy_state.cardinal_provinces, [2].into());
+    let QueryResponse::HreOverview(observer_hre) = authority.execute_query(
+        &observer,
+        &fra_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::HreOverview,
+    ) else {
+        panic!("missing observer hre overview")
+    };
+    assert!(
+        observer_hre
+            .electors
+            .iter()
+            .any(|elector| elector.elector == "MNG")
+    );
+    assert!(
+        observer_hre
+            .members
+            .iter()
+            .any(|member| member.tag == "MNG")
+    );
+    assert!(observer_hre.free_cities.contains(&"MNG".to_owned()));
+    assert_eq!(
+        observer_hre
+            .electors
+            .iter()
+            .find(|elector| elector.elector == "FRA")
+            .and_then(|elector| elector.vote.as_deref()),
+        Some("MNG")
+    );
+    let QueryResponse::PapacyOverview(observer_papacy) = authority.execute_query(
+        &observer,
+        &fra_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::PapacyOverview,
+    ) else {
+        panic!("missing observer papacy overview")
+    };
+    let fra_target = SeatSyncTarget::Country("FRA".into());
+    let QueryResponse::PapacyOverview(fra_overview) = authority.execute_query(
+        &fra_target,
+        &fra_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::PapacyOverview,
+    ) else {
+        panic!("missing FRA papacy overview")
+    };
+    assert!(
+        observer_papacy
+            .cardinals
+            .iter()
+            .any(|cardinal| cardinal.country == "MNG")
+    );
+    assert!(observer_papacy.monthly_tithe > fra_overview.monthly_tithe);
+    assert!(fra_overview.monthly_tithe > Money::ZERO);
+    assert!(!fra_overview.can_buy_indulgence);
+
+    let mut expired_papacy = papacy_fixture(date);
+    expired_papacy
+        .countries
+        .get_mut("FRA")
+        .unwrap()
+        .bought_indulgence_until = None;
+    let open_authority = restored_world(
+        &base,
+        date,
+        hre_fixture(date),
+        expired_papacy,
+        &[(2, true), (5, true), (6, true)],
+        &[("FRA", 25_000)],
+        (19, 23),
+    );
+    let QueryResponse::PapacyOverview(open_overview) = open_authority.execute_query(
+        &fra_target,
+        &fra_sight,
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::PapacyOverview,
+    ) else {
+        panic!("missing open indulgence overview")
+    };
+    assert!(open_overview.buy_indulgence_cost > Money::ZERO);
+    assert!(open_overview.can_buy_indulgence);
+    assert!(open_overview.buy_indulgence_error_code.is_none());
 }
 
 #[test]
@@ -2052,6 +2323,7 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
     hre2.internal_peace = true;
     let mut papacy2 = papacy1.clone();
     papacy2.reform_desire_milli = 30_000;
+    papacy2.reform_desire_scale_permille = 1250;
     papacy2.active_golden_bull = Some("concord".into());
     papacy2.countries.get_mut("FRA").unwrap().influence_milli = 120_000;
     let first = restored_world(
@@ -2171,6 +2443,7 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
     );
     let papacy_state = decoded.lists.papacy_state.as_ref().unwrap();
     assert_eq!(papacy_state.reform_desire_milli, 30_000);
+    assert_eq!(papacy_state.reform_desire_scale_permille, 1250);
     assert_eq!(papacy_state.active_golden_bull.as_deref(), Some("concord"));
     assert_eq!(papacy_state.own.as_ref().unwrap().influence_milli, 120_000);
     assert_eq!(
@@ -2188,9 +2461,13 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
             .and_then(|patch| patch.mercantilism_milli),
         Some(30_000)
     );
+    shadow.take_change_log();
     shadow.apply_authoritative_patch(&base, &decoded).unwrap();
     assert_eq!(shadow.papacy().rng_count(), 0);
+    assert_eq!(shadow.papacy().rng_state(), RandomStream::default().state());
     assert_eq!(shadow.monarch_rng_count(), 0);
+    assert_eq!(shadow.monarch_rng_state(), RandomStream::default().state());
+    assert_eq!(shadow.papacy().reform_desire_scale_permille, 1250);
     assert_eq!(shadow.papacy().countries["FRA"].influence_milli, 120_000);
     assert_eq!(shadow.papacy().countries["ENG"].influence_milli, 0);
     assert!(
@@ -2215,6 +2492,11 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
             .collect::<Vec<_>>(),
         ["FRA".to_owned()]
     );
+    let domains = shadow.change_log().domains;
+    assert!(
+        domains.contains(DirtyDomains::HRE | DirtyDomains::MAP_CONTROL | DirtyDomains::MODIFIERS)
+    );
+    assert!(domains.contains(DirtyDomains::TRADE | DirtyDomains::PROVINCE_ECO));
 
     let minimal = AuthoritativeDelta {
         target,

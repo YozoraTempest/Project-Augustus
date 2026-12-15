@@ -75,6 +75,7 @@ pub use combat::{
 };
 pub use country::{Country, CourtPerson};
 
+pub use augustus_engine::rng::RandomStream;
 pub use augustus_engine::time::{GameClock, GameDate, GameSpeed};
 pub use command::{Command, CommandError, CommandOutcome};
 pub use diplomacy::{

@@ -289,6 +289,7 @@ pub struct PapacySyncState {
     pub controller: Option<String>,
     pub curia_treasury: Money,
     pub reform_desire_milli: u32,
+    pub reform_desire_scale_permille: u32,
     pub protestant_enabled_on: Option<GameDate>,
     pub active_golden_bull: Option<String>,
     pub crusade_target: Option<String>,
@@ -778,8 +779,18 @@ impl View<'_> {
             authority_milli: h.authority_milli,
             reform_track: h.reform_track,
             enacted_reforms: h.enacted_reforms.clone(),
-            electors: h.electors.clone(),
-            elector_votes: h.elector_votes.clone(),
+            electors: h
+                .electors
+                .iter()
+                .filter(|tag| self.known(tag))
+                .cloned()
+                .collect(),
+            elector_votes: h
+                .elector_votes
+                .iter()
+                .filter(|(elector, candidate)| self.known(elector) && self.known(candidate))
+                .map(|(elector, candidate)| (elector.clone(), candidate.clone()))
+                .collect(),
             vote_cooldowns: self
                 .own
                 .and_then(|tag| {
@@ -789,14 +800,29 @@ impl View<'_> {
                 })
                 .into_iter()
                 .collect(),
-            free_cities: h.free_cities.clone(),
+            free_cities: h
+                .free_cities
+                .iter()
+                .filter(|tag| self.known(tag))
+                .cloned()
+                .collect(),
             dominant_religion: h.dominant_religion.clone(),
             religion_locked: h.religion_locked,
             religion_treaty: h.religion_treaty,
             internal_peace: h.internal_peace,
             inheritable: h.inheritable,
-            catholic_league: h.catholic_league.clone(),
-            protestant_league: h.protestant_league.clone(),
+            catholic_league: h
+                .catholic_league
+                .iter()
+                .filter(|tag| self.known(tag))
+                .cloned()
+                .collect(),
+            protestant_league: h
+                .protestant_league
+                .iter()
+                .filter(|tag| self.known(tag))
+                .cloned()
+                .collect(),
         }
     }
 
@@ -807,6 +833,7 @@ impl View<'_> {
             controller: p.controller.clone(),
             curia_treasury: p.curia_treasury,
             reform_desire_milli: p.reform_desire_milli,
+            reform_desire_scale_permille: p.reform_desire_scale_permille,
             protestant_enabled_on: p.protestant_enabled_on,
             active_golden_bull: p.active_golden_bull.clone(),
             crusade_target: p.crusade_target.clone(),
@@ -821,12 +848,7 @@ impl View<'_> {
                 .cardinal_provinces
                 .iter()
                 .copied()
-                .filter(|&id| {
-                    self.explored(id)
-                        || w.province(id)
-                            .and_then(|province| province.owner.as_deref())
-                            .is_some_and(|tag| self.known(tag))
-                })
+                .filter(|&id| self.explored(id))
                 .collect(),
             reformation_centers: p
                 .reformation_centers
@@ -1384,16 +1406,20 @@ impl World {
         }
         for (name, fields) in &p.countries {
             fields.write(self.countries.get_mut(name).unwrap());
-            log.country(D::MODIFIERS | D::DIPLOMACY, name);
+            let mut domains = D::MODIFIERS | D::DIPLOMACY;
             if fields.absolutism_milli.is_some() {
-                log.domains.insert(D::AGES);
+                domains.insert(D::AGES);
             }
             if fields.merchants.is_some() {
-                log.domains.insert(D::TRADE);
+                domains.insert(D::TRADE);
             }
             if fields.military.is_some() {
-                log.domains.insert(D::MILITARY);
+                domains.insert(D::MILITARY);
             }
+            if fields.mercantilism_milli.is_some() {
+                domains.insert(D::TRADE | D::PROVINCE_ECO);
+            }
+            log.country(domains, name);
         }
         for (name, until) in &p.bankrupt_until {
             self.countries
@@ -1448,6 +1474,9 @@ impl World {
                 );
             }
             let mut domains = D::PROVINCE_ECO;
+            if row.hre.is_some() {
+                domains.insert(D::HRE | D::MAP_CONTROL | D::MODIFIERS);
+            }
             if row.construction.is_some() || row.buildings.is_some() {
                 domains.insert(D::CONSTRUCTION);
             }
@@ -1623,6 +1652,7 @@ impl World {
             papacy.controller.clone_from(&state.controller);
             papacy.curia_treasury = state.curia_treasury;
             papacy.reform_desire_milli = state.reform_desire_milli;
+            papacy.reform_desire_scale_permille = state.reform_desire_scale_permille;
             papacy.protestant_enabled_on = state.protestant_enabled_on;
             papacy
                 .active_golden_bull

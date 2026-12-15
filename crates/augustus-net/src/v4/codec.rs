@@ -351,6 +351,7 @@ impl Record for PapacySyncState {
         write_optional_name(w, &self.controller);
         amount(w, self.curia_treasury);
         w.var(u64::from(self.reform_desire_milli));
+        w.var(u64::from(self.reform_desire_scale_permille));
         write_optional_date(w, self.protestant_enabled_on);
         write_optional_name(w, &self.active_golden_bull);
         write_optional_name(w, &self.crusade_target);
@@ -386,6 +387,7 @@ impl Record for PapacySyncState {
         let controller = read_optional_name(r)?;
         let curia_treasury = read_amount(r)?;
         let reform_desire_milli = read_u32(r)?;
+        let reform_desire_scale_permille = read_u32(r)?;
         let protestant_enabled_on = read_optional_date(r)?;
         let active_golden_bull = read_optional_name(r)?;
         let crusade_target = read_optional_name(r)?;
@@ -416,6 +418,7 @@ impl Record for PapacySyncState {
             controller,
             curia_treasury,
             reform_desire_milli,
+            reform_desire_scale_permille,
             protestant_enabled_on,
             active_golden_bull,
             crusade_target,

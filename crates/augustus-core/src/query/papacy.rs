@@ -82,6 +82,9 @@ impl View<'_> {
         let slot = papacy.countries.get(tag);
         let own_influence_milli = slot.map_or(0, |slot| slot.influence_milli);
         let own_invested = slot.map_or(0, |slot| slot.invested_influence);
+        let own_indulgence_active = slot
+            .and_then(|slot| slot.bought_indulgence_until)
+            .is_some_and(|until| until > self.date);
         let (own_monthly_influence_milli, influence_parts) = monthly_papal_influence_milli(w, tag);
         let own_influence_breakdown = influence_parts
             .into_iter()
@@ -95,6 +98,7 @@ impl View<'_> {
         let mut monthly_tithe = Money::ZERO;
         for (country_tag, country) in w.country_entries() {
             if country_tag == rules.papal_tag.as_str()
+                || !self.known(country_tag)
                 || country.religion.as_deref() != Some(rules.religion.as_str())
             {
                 continue;
@@ -135,6 +139,8 @@ impl View<'_> {
         }
         let buy_indulgence_error = if !own_is_catholic {
             Some(PapacyError::NotCatholic)
+        } else if own_indulgence_active {
+            Some(PapacyError::ActionNotAllowed)
         } else if w
             .country(tag)
             .is_none_or(|country| country.finances.treasury() < buy_indulgence_cost)
