@@ -235,7 +235,7 @@ impl World {
             }
             if hard_paused {
                 if let Some(entry) = self.diplomacy.annexations.get_mut(&subject) {
-                    entry.total_dip_milli = total_dip_milli;
+                    entry.total_dip_milli = total_dip_milli.max(entry.progress_dip_milli);
                     entry.paused = true;
                 }
                 self.change_log.country(D::DIPLOMACY, &overlord);
@@ -377,6 +377,7 @@ impl World {
             province.local_autonomy_milli = province
                 .local_autonomy_milli
                 .max(rules.autonomy_at_diplo_annex_milli);
+            self.sync_province_fort(id);
             self.change_log.province(domains, id, Some(overlord));
             self.change_log.map_control_provinces.insert(id);
             self.change_log.map_ownership_changed = true;

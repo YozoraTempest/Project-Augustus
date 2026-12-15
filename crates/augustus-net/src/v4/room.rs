@@ -248,10 +248,13 @@ impl AuthorityRoom {
                 token,
                 last_event_seq,
                 content: client,
-            } if self.started()
-                && versions == Versions::default()
-                && content.diff_domains(&client).is_empty() =>
-            {
+            } if self.started() => {
+                if versions != Versions::default() {
+                    return Err("version_mismatch".into());
+                }
+                if !content.diff_domains(&client).is_empty() {
+                    return Err("content_mismatch".into());
+                }
                 let (&id, _) = self
                     .peers
                     .iter()

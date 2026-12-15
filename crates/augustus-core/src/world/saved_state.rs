@@ -93,7 +93,46 @@ impl World {
         Ok(())
     }
 
-    pub(crate) fn restore_diplomacy(
+    fn restore_annexations(
+        &self,
+        diplomacy: &DiplomacyState,
+        date: GameDate,
+        assignments: &BTreeMap<&str, &str>,
+    ) -> Result<(), SaveError> {
+        let rules = self.diplomacy_rules();
+        let latest_expiry = date.checked_add_months(u32::from(rules.annexed_penalty_years) * 12);
+        if assignments.len() != diplomacy.annexations.len()
+            || diplomacy
+                .annexed_subject_penalties
+                .iter()
+                .any(|(tag, &until)| {
+                    self.country(tag).is_none() || latest_expiry.is_some_and(|limit| until > limit)
+                })
+        {
+            return Err(SaveError::InvalidWar);
+        }
+        // Subject links and diplomat owners have already been checked against the restored world.
+        for (subject, progress) in &diplomacy.annexations {
+            if diplomacy.subject(subject).is_none_or(|tie| {
+                tie.kind != crate::SubjectKind::Vassal
+                    || tie.overlord != progress.overlord
+                    || tie.established_on.is_some_and(|since| {
+                        since
+                            .checked_add_months(u32::from(rules.min_subject_years) * 12)
+                            .is_none_or(|ready| progress.started_on < ready)
+                    })
+            }) || assignments.get(subject.as_str()).copied() != Some(progress.overlord.as_str())
+                || progress.started_on > date
+                || progress.total_dip_milli < 1_000
+                || progress.progress_dip_milli > progress.total_dip_milli
+            {
+                return Err(SaveError::InvalidWar);
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_diplomacy(
         &mut self,
         diplomacy: DiplomacyState,
         date: GameDate,
@@ -158,6 +197,7 @@ impl World {
                 }
             }
         }
+        let mut assignments = BTreeMap::new();
         for (tag, pool) in &diplomacy.diplomats {
             if !countries(tag) {
                 return Err(SaveError::InvalidWar);
@@ -166,8 +206,12 @@ impl World {
                 match task {
                     DiplomatTask::Idle => {}
                     DiplomatTask::Returning { .. } => {}
-                    DiplomatTask::AnnexingSubject { subject: target }
-                    | DiplomatTask::ImprovingRelations { target } => {
+                    DiplomatTask::AnnexingSubject { subject } => {
+                        if assignments.insert(subject.as_str(), tag.as_str()).is_some() {
+                            return Err(SaveError::InvalidWar);
+                        }
+                    }
+                    DiplomatTask::ImprovingRelations { target } => {
                         if target == tag || !countries(target) {
                             return Err(SaveError::InvalidWar);
                         }
@@ -190,6 +234,7 @@ impl World {
                 }
             }
         }
+        self.restore_annexations(&diplomacy, date, &assignments)?;
         for (country, ids) in &diplomacy.permanent_claims {
             if !diplomacy
                 .claims(country)
@@ -494,6 +539,7 @@ impl World {
         mut provinces: BTreeMap<u32, Province>,
         date: GameDate,
         script: crate::save::ScriptRestore,
+        diplomacy: crate::save::DiplomacyRestore,
         institutions: crate::save::InstitutionRestore,
     ) -> Result<Self, SaveError> {
         let pools: BTreeMap<_, _> = countries
@@ -501,10 +547,10 @@ impl World {
             .map(|country| (country.tag(), country.monarch_power.cap))
             .collect();
         if pools.len() != countries.len()
-            || !pools
+            || self
+                .countries
                 .keys()
-                .copied()
-                .eq(self.countries.keys().map(String::as_str))
+                .any(|tag| !pools.contains_key(tag.as_str()))
             || !provinces.keys().eq(self.provinces.keys())
             || provinces
                 .iter()
@@ -513,6 +559,24 @@ impl World {
             return Err(SaveError::IncompatibleContent);
         }
         for country in &countries {
+            let tag = country.tag();
+            if !self.countries.contains_key(tag) {
+                let rules = self.colony_rules();
+                if !crate::is_valid_dynamic_colonial_tag(tag, rules.max_colonial_nations)
+                    || country.dynamic_meta.as_ref().is_none_or(|meta| {
+                        meta.name_key.trim().is_empty()
+                            || !rules.region_defs.contains_key(&meta.colonial_region)
+                            || meta.parent_tag == tag
+                            || !pools.contains_key(meta.parent_tag.as_str())
+                            || meta.founded_on > date
+                    })
+                    || country.capital.is_some_and(|id| !self.is_active_land(id))
+                {
+                    return Err(SaveError::IncompatibleContent);
+                }
+            } else if country.dynamic_meta.is_some() {
+                return Err(SaveError::IncompatibleContent);
+            }
             if country.prestige_milli.unsigned_abs() > 100_000 || country.legitimacy_milli > 100_000
             {
                 return Err(SaveError::IncompatibleContent);
@@ -671,6 +735,10 @@ impl World {
         restored.rebel_rules = self.rebel_rules.clone();
         restored.script_catalog = self.script_catalog.clone();
         restored.script_index = self.script_index.clone();
+        restored.diplomacy_rules = diplomacy
+            .rules
+            .map_or_else(|| self.diplomacy_rules.clone(), Into::into);
+        restored.restore_diplomacy(diplomacy.state, date)?;
         restored.restore_script_state(script.state, date)?;
         restored.naval_rules = self.naval_rules.clone();
         restored.river_edges = self.river_edges.clone();
@@ -689,7 +757,7 @@ impl World {
         restored.idea_rules = self.idea_rules.clone();
         if script.missions.completed.iter().any(|(tag, ids)| {
             tag == crate::REBEL_TAG
-                || self.country(tag).is_none()
+                || restored.country(tag).is_none()
                 || ids
                     .iter()
                     .any(|id| !self.mission_catalog.missions.contains_key(id))
