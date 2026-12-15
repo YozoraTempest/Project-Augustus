@@ -808,6 +808,28 @@ impl<'a> Evaluator<'a> {
                 .province_modifiers
                 .get(&id?)
                 .is_some_and(|v| v.iter().any(|m| m.id == *x)),
+            IsSubjectOfType(name) => {
+                let kind = crate::SubjectKind::from_script_name(name)?;
+                w.diplomacy().subject(tag?).is_some_and(|s| s.kind == kind)
+            }
+            IsColonialNation => {
+                country()?.dynamic_meta.is_some()
+                    || w.diplomacy()
+                        .subject(tag?)
+                        .is_some_and(|s| s.kind == crate::SubjectKind::Colony)
+            }
+            IsColonialNationOf(_) | HasColonialParent => {
+                let parent = w
+                    .diplomacy()
+                    .subject(tag?)
+                    .filter(|s| s.kind == crate::SubjectKind::Colony);
+                if let IsColonialNationOf(r) = e {
+                    let target = other(r)?;
+                    parent.is_some_and(|s| s.overlord == target)
+                } else {
+                    parent.is_some()
+                }
+            }
             SubjectType(kind) => w.diplomacy().subject(tag?).is_some_and(|s| s.kind == *kind),
             SubjectOf(r, kind) => {
                 let target = other(r)?;
@@ -948,7 +970,12 @@ impl<'a> Evaluator<'a> {
             IsCity => w.is_city(id?),
             IsEmpty => province()?.kind == ProvinceKind::Land && province()?.owner.is_none(),
             IsColony => w.colonies().active_colonies.contains_key(&id?),
-            ColonialRegion(region) => w.colony_rules().regions.get(&id?) == Some(region),
+            ColonialRegion(region) => {
+                w.colony_rules()
+                    .regions
+                    .get(&c.current.geographic_province(w)?)
+                    == Some(region)
+            }
             Culture(x) => province()?.culture.as_ref()? == x,
             TradeGoods(x) => province()?.trade_good.as_ref()? == x,
             HasBuilding(x) => province()?.buildings.contains(x),

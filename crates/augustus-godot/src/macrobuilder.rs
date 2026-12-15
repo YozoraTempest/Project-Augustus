@@ -40,7 +40,9 @@ fn diplomacy_categories(actions: &[(&str, &str, DiplomaticAction)]) -> VarDictio
             OfferAlliance | BreakAlliance | RequestMilitaryAccess | CancelMilitaryAccess => {
                 &mut alliances
             }
-            DemandVassalization | ReleaseSubject => &mut influence,
+            DemandVassalization | ReleaseSubject | StartAnnexation | CancelAnnexation => {
+                &mut influence
+            }
         };
         group.push(&GString::from(key.trim_start_matches("can_")));
     }

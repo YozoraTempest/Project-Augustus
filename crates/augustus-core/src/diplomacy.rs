@@ -55,6 +55,9 @@ pub enum DiplomatTask {
     Returning {
         arrives_on: GameDate,
     },
+    AnnexingSubject {
+        subject: String,
+    },
     ImprovingRelations {
         target: String,
     },
@@ -125,12 +128,89 @@ pub enum SubjectKind {
     Vassal,
     March,
     PersonalUnion,
+    Colony,
+}
+
+impl SubjectKind {
+    pub fn from_script_name(name: &str) -> Option<Self> {
+        match name {
+            "vassal" => Some(Self::Vassal),
+            "march" => Some(Self::March),
+            "personal_union" => Some(Self::PersonalUnion),
+            "colony" | "crown_colony" | "private_enterprise" | "self_governing_colony" => {
+                Some(Self::Colony)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubjectRelation {
     pub overlord: String,
     pub kind: SubjectKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub established_on: Option<GameDate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnnexationProgress {
+    pub overlord: String,
+    pub started_on: GameDate,
+    pub progress_dip_milli: u32,
+    pub total_dip_milli: u32,
+    #[serde(default)]
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnexationCancelReason {
+    Manual,
+    SubjectLost,
+    SubjectKindChanged,
+}
+
+/// 前四项由内容声明覆盖。其余为引擎默认值，可随规则集调整。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiplomacyRules {
+    pub diploannex_liberty_threshold: u8,
+    pub autonomy_at_diplo_annex_milli: u32,
+    pub min_subject_years: u16,
+    pub annex_prestige_milli: i32,
+    pub annex_min_opinion: i32,
+    pub annex_dip_per_dev: u32,
+    pub annex_min_cost_permille: i32,
+    pub annex_base_monthly_dip: i32,
+    pub annex_same_religion_bonus: i32,
+    pub annex_same_culture_group_bonus: i32,
+    pub annexed_dip_rep_penalty: i32,
+    pub annexed_penalty_years: u16,
+    pub colony_base_tariff_permille: u32,
+    pub colony_trade_transfer_permille: u32,
+}
+
+impl Default for DiplomacyRules {
+    fn default() -> Self {
+        Self {
+            diploannex_liberty_threshold: 50,
+            autonomy_at_diplo_annex_milli: 60_000,
+            min_subject_years: 10,
+            annex_prestige_milli: 5_000,
+            // 好感以点计，费用以每发展度外交点计，折扣后至少支付原价的一成。
+            annex_min_opinion: 190,
+            annex_dip_per_dev: 8,
+            annex_min_cost_permille: 100,
+            annex_base_monthly_dip: 2,
+            annex_same_religion_bonus: 1,
+            annex_same_culture_group_bonus: 1,
+            annexed_dip_rep_penalty: -3,
+            annexed_penalty_years: 10,
+            colony_base_tariff_permille: 100,
+            colony_trade_transfer_permille: 500,
+        }
+    }
 }
 
 type Pair = (String, String);
@@ -138,6 +218,11 @@ type Pair = (String, String);
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DiplomacyState {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) annexations: BTreeMap<String, AnnexationProgress>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) annexed_subject_penalties: BTreeMap<String, GameDate>,
+
     pub(crate) alliances: BTreeSet<Pair>,
     #[serde(with = "pair_entries", skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) alliance_cooldowns: BTreeMap<Pair, GameDate>,
@@ -161,6 +246,16 @@ pub struct DiplomacyState {
 }
 
 impl DiplomacyState {
+    /// 按被吞并国查找进行中的吞并。
+    pub fn annexations(&self) -> &BTreeMap<String, AnnexationProgress> {
+        &self.annexations
+    }
+
+    /// 按宗主国查找外交声誉惩罚的到期日。
+    pub fn annexed_subject_penalties(&self) -> &BTreeMap<String, GameDate> {
+        &self.annexed_subject_penalties
+    }
+
     pub fn coalition_members(&self, target: &str) -> Option<&BTreeSet<String>> {
         self.coalitions.get(target)
     }
@@ -259,6 +354,16 @@ impl DiplomacyState {
     }
 
     pub fn add_subject(&mut self, overlord: &str, subject: &str, kind: SubjectKind) {
+        self.add_subject_since(overlord, subject, kind, None);
+    }
+
+    pub fn add_subject_since(
+        &mut self,
+        overlord: &str,
+        subject: &str,
+        kind: SubjectKind,
+        established_on: Option<GameDate>,
+    ) {
         if overlord == subject || self.subject_group_contains(overlord, subject) {
             return;
         }
@@ -266,6 +371,7 @@ impl DiplomacyState {
             subject.to_owned(),
             SubjectRelation {
                 overlord: overlord.to_owned(),
+                established_on,
                 kind,
             },
         );
@@ -406,6 +512,8 @@ pub enum DiplomaticAction {
     ReleaseSubject,
     SendInsult,
     SendScornfulInsult,
+    StartAnnexation,
+    CancelAnnexation,
 }
 
 impl DiplomaticAction {
@@ -448,6 +556,23 @@ pub struct DiplomaticQuote<Code = &'static str> {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiplomacyError {
+    #[error("subject not annexable")]
+    SubjectNotAnnexable,
+    #[error("subject too young")]
+    SubjectTooYoung,
+    #[error("opinion too low")]
+    OpinionTooLow,
+    #[error("liberty desire too high")]
+    LibertyDesireTooHigh,
+    #[error("at war")]
+    AtWar,
+    #[error("already annexing")]
+    AlreadyAnnexing,
+    #[error("not annexing")]
+    NotAnnexing,
+    #[error("no free diplomat")]
+    NoFreeDiplomat,
+
     #[error(transparent)]
     Treaty(crate::peace::TreatyError),
     #[error(transparent)]
@@ -501,6 +626,14 @@ pub enum DiplomacyError {
 impl DiplomacyError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::SubjectNotAnnexable => "diplomacy.subject_not_annexable",
+            Self::SubjectTooYoung => "diplomacy.subject_too_young",
+            Self::OpinionTooLow => "diplomacy.opinion_too_low",
+            Self::LibertyDesireTooHigh => "diplomacy.liberty_desire_too_high",
+            Self::AtWar => "diplomacy.at_war",
+            Self::AlreadyAnnexing => "diplomacy.already_annexing",
+            Self::NotAnnexing => "diplomacy.not_annexing",
+            Self::NoFreeDiplomat => "diplomacy.no_free_diplomat",
             Self::WarAction(error) => error.error_code(),
             Self::Treaty(error) => error.error_code(),
             Self::UnknownCountry => "diplomacy_unknown_country",

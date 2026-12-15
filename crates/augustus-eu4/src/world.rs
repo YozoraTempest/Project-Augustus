@@ -4,6 +4,7 @@
 
 mod buildings;
 mod colonial_goods;
+mod colonies;
 mod combat;
 mod countries;
 mod diplomacy;
@@ -684,6 +685,7 @@ impl OpeningWorld {
         .with_culture_groups(geography.province_view.cultures.clone())
         .with_construction_rules(construction_rules)
         .with_diplomacy(diplomacy)
+        .with_diplomacy_rules(diplomacy::rules(defines)?)
         .with_opening_wars(wars, truces)
         .with_province_regions(map.regions.province_regions())
         .with_script_geography(
@@ -813,7 +815,13 @@ impl OpeningWorld {
             national_ideas,
             technology_groups,
         };
-        let rules = natives::load(&content, &opening)?;
+        let mut rules = natives::load(&content, &opening)?;
+        colonies::configure(
+            &mut rules,
+            &opening.geography,
+            &macros,
+            &mut opening.script_diagnostics,
+        )?;
         opening.state = crate::script::estates::attach(
             opening.state.with_colony_rules(rules),
             stack,
@@ -1115,11 +1123,27 @@ impl OpeningWorld {
     }
 
     pub fn display_name(&self, key: &str) -> String {
-        self.geography
-            .names
-            .get(key)
-            .cloned()
-            .unwrap_or_else(|| key.to_owned())
+        if let Some(name) = self.loaded_text(key) {
+            return name.to_owned();
+        }
+        if let Some(meta) = self
+            .state
+            .country(key)
+            .and_then(|c| c.dynamic_meta.as_ref())
+            && let Some(template) = self.loaded_text(&meta.name_key)
+        {
+            let parent = self
+                .loaded_text(&meta.parent_tag)
+                .unwrap_or(&meta.parent_tag);
+            let adjective = self
+                .loaded_text(&format!("{}_ADJ", meta.parent_tag))
+                .filter(|text| !text.is_empty())
+                .unwrap_or(parent);
+            return template
+                .replace("[Root.GetName]", parent)
+                .replace("[Root.GetAdjective]", adjective);
+        }
+        key.to_owned()
     }
 
     /// 已载入的英文界面文本。没有这个键就空着，不退回键名本身。
@@ -1175,7 +1199,13 @@ impl OpeningWorld {
     }
 
     pub fn country_color(&self, tag: &str) -> Option<[u8; 3]> {
-        self.country_colors.get(tag).copied()
+        self.country_colors.get(tag).copied().or_else(|| {
+            self.state
+                .country(tag)?
+                .dynamic_meta
+                .as_ref()
+                .map(|meta| meta.color_rgb)
+        })
     }
 
     pub fn country_history_has_conflicts(&self, tag: &str) -> bool {

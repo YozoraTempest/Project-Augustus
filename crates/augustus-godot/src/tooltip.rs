@@ -115,6 +115,11 @@ impl<'a> Text<'a> {
         }
         for entry in breakdown.entries {
             let (source, level) = match entry.source {
+                ModifierSource::AnnexedSubjects => ("annexers_legacy".into(), String::new()),
+                ModifierSource::LargeColonialNation { .. } => {
+                    ("large_colonial_nation".into(), String::new())
+                }
+                ModifierSource::SubjectStatus { .. } => ("subject_nation".into(), String::new()),
                 ModifierSource::Prestige => ("prestige".into(), String::new()),
                 ModifierSource::Legitimacy => ("legitimacy".into(), String::new()),
                 ModifierSource::BaseRule => ("base_values".into(), String::new()),
@@ -429,6 +434,7 @@ fn diplomacy_tooltip(
                 })
             {
                 let key = match subject.kind {
+                    SubjectKind::Colony => "colony_title",
                     SubjectKind::Vassal => "is_vassal",
                     SubjectKind::March => "march_title",
                     SubjectKind::PersonalUnion => "in_union",
@@ -523,6 +529,9 @@ fn diplomacy_tooltip(
                     DiplomatTask::Returning { arrives_on } => {
                         let date = diplomatic_date(&text, *arrives_on);
                         text.add("AUGUSTUS_DIPLOMAT_RETURNING", &[("$DATE$", &date)]);
+                    }
+                    DiplomatTask::AnnexingSubject { subject } => {
+                        text.add("OUT_IS_ANNEXING", &[("$COUNTRY$", &name(subject))])
                     }
                     DiplomatTask::ImprovingRelations { target } => {
                         text.add("IMPROVING_RELATIONS_WE", &[("$LIST$", &name(target))]);

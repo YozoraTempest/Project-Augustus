@@ -80,5 +80,9 @@ events!(
     48 => PapalActionUsed { country, action_id },
     49 => GoldenBullPicked { controller, bull_id },
     50 => ExcommunicationChanged { target, excommunicated },
-    51 => ReformationStarted { religion, origin_province }
+    51 => ReformationStarted { religion, origin_province },
+    52 => AnnexationStarted { overlord, subject, total_dip_milli },
+    53 => AnnexationCancelled { overlord, subject, reason },
+    54 => AnnexationCompleted { overlord, subject, provinces },
+    55 => ColonialNationFormed { overlord, colony, region, capital, provinces }
 );

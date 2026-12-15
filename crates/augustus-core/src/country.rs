@@ -5,6 +5,35 @@
 use crate::{CountryFinances, CountryMilitary, GameDate, ManpowerPool, MonarchPowerPool};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DynamicCountryKind {
+    ColonialNation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DynamicCountryMeta {
+    pub kind: DynamicCountryKind,
+    pub parent_tag: String,
+    pub colonial_region: String,
+    pub color_rgb: [u8; 3],
+    pub name_key: String,
+    pub founded_on: crate::GameDate,
+}
+
+pub fn is_valid_dynamic_colonial_tag(tag: &str, max_nations: usize) -> bool {
+    let bytes = tag.as_bytes();
+    if bytes.len() != 3
+        || bytes[0] != b'C'
+        || !bytes[1].is_ascii_digit()
+        || !bytes[2].is_ascii_digit()
+    {
+        return false;
+    }
+    let idx = ((bytes[1] - b'0') as usize) * 10 + (bytes[2] - b'0') as usize;
+    idx < max_nations.min(100)
+}
+
 pub(crate) const MAX_WAR_EXHAUSTION_MILLI: u16 = 20_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +90,8 @@ pub struct Country {
     /// 开局军事配置。旧档没有该字段时先空着，读入后改用当时的统一配置。
     #[serde(default)]
     pub military: Option<CountryMilitary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_meta: Option<DynamicCountryMeta>,
 }
 
 fn default_mercantilism_milli() -> u32 {
@@ -109,6 +140,14 @@ impl Country {
             war_exhaustion_milli: 0,
             manpower: None,
             military: None,
+            dynamic_meta: None,
+        }
+    }
+
+    pub fn new_dynamic(tag: impl Into<String>, meta: DynamicCountryMeta) -> Self {
+        Self {
+            dynamic_meta: Some(meta),
+            ..Self::new(tag)
         }
     }
 

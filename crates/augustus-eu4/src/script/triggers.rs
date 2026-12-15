@@ -232,7 +232,7 @@ impl Compiler<'_> {
             "has_enabled_estate" | "has_unlocked_estate" => {
                 T::HasGovernmentAttribute(format!("{}_{}", k, f.text("estate")?))
             }
-            "is_nomad" | "is_colonial_nation" => boolean(T::HasGovernmentAttribute(k.into()))?,
+            "is_nomad" => boolean(T::HasGovernmentAttribute(k.into()))?,
             "num_free_building_slots" => T::NumFreeBuildingSlots(f.number(1)?),
             "num_of_estate_privileges" => compare(
                 f.get("value").or_else(|| f.get("privileges"))?,
@@ -383,13 +383,14 @@ impl Compiler<'_> {
             "is_lesser_in_union" => {
                 boolean(T::SubjectType(augustus_core::SubjectKind::PersonalUnion))?
             }
-            "is_subject_of_type" if matches!(v, Some("vassal" | "march" | "personal_union")) => {
-                use augustus_core::SubjectKind::*;
-                T::SubjectType(match v? {
-                    "vassal" => Vassal,
-                    "march" => March,
-                    _ => PersonalUnion,
-                })
+            "is_colonial_nation" => boolean(T::IsColonialNation)?,
+            "is_colonial_nation_of" => T::IsColonialNationOf(scope(v?)?),
+            "has_colonial_parent" => boolean(T::HasColonialParent)?,
+            "is_subject_of_type"
+                if v.and_then(augustus_core::SubjectKind::from_script_name)
+                    .is_some() =>
+            {
+                T::IsSubjectOfType(v?.into())
             }
             "is_subject_of" => T::SubjectOf(scope(v?)?, None),
             "vassal_of" => T::SubjectOf(scope(v?)?, Some(augustus_core::SubjectKind::Vassal)),

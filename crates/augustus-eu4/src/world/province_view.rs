@@ -19,6 +19,9 @@ pub(super) struct Catalog {
     pub cultures: BTreeMap<String, String>,
     pub geography: super::geography::Attributes,
     pub colonial_regions: BTreeMap<u32, String>,
+    pub colonial_declarations: Vec<(String, super::colonies::Region)>,
+    pub colonial_modifiers:
+        BTreeMap<String, Vec<(augustus_core::ModifierKey, augustus_core::ModifierValue)>>,
     pub modifier_pictures: BTreeMap<String, String>,
     names: BTreeMap<String, BTreeMap<u32, String>>,
     reforms: BTreeMap<String, [Option<bool>; 2]>,
@@ -35,25 +38,7 @@ impl Catalog {
             geography,
             ..Self::default()
         };
-        for path in content.text_files("common/colonial_regions")? {
-            let file = content.read(path)?;
-            let tape = script::parse(&file)?;
-            for (key, _, value) in tape.eu4_reader().fields() {
-                let name = key.read_str();
-                for (field, op, members) in value
-                    .read_object()
-                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?
-                    .fields()
-                {
-                    if field.read_str() == "provinces" {
-                        script::equal(&file, op, "provinces")?;
-                        for id in script::province_list(&members, &file)? {
-                            catalog.colonial_regions.insert(id, name.to_string());
-                        }
-                    }
-                }
-            }
-        }
+        super::colonies::load_regions(content, &mut catalog)?;
         for folder in ["common/static_modifiers", "common/event_modifiers"] {
             for path in content.text_files(folder)? {
                 let file = content.read(path)?;
@@ -63,6 +48,20 @@ impl Catalog {
                         continue;
                     };
                     let key = key.read_str().into_owned();
+                    if folder == "common/static_modifiers"
+                        && matches!(key.as_str(), "large_colonial_nation" | "subject_nation")
+                    {
+                        let modifiers = body
+                            .fields()
+                            .filter_map(|(name, _, val)| {
+                                script::parse_modifier_value(
+                                    &name.read_str(),
+                                    &val.read_str().ok()?,
+                                )
+                            })
+                            .collect();
+                        catalog.colonial_modifiers.insert(key.clone(), modifiers);
+                    }
                     if let Some(picture) = body.fields().find_map(|(field, _, val)| {
                         (field.read_str() == "picture")
                             .then(|| val.read_string().ok())

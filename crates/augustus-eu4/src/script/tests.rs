@@ -369,6 +369,11 @@ fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
             progress = { modifier = { factor = 50 } }
         }
         eclipse = { potential = { uses_doom = yes } }
+        revolt = { potential = {
+            is_subject_of_type = crown_colony
+            is_subject_of_type = private_enterprise
+            is_subject_of_type = self_governing_colony
+        } }
         mist = { potential = { OR = { is_force_converted = yes is_tutorial_active = yes } } }
         fog = { potential = { NOT = { has_estate_privilege = imaginary } } }
         "#,
@@ -398,6 +403,12 @@ fn disaster_candidates_follow_subject_and_faith_rules_before_eruption() {
     let mut relations = DiplomacyState::default();
     relations.add_subject("ENG", "FRA", SubjectKind::Vassal);
     assert!(candidates(&world.clone().with_diplomacy(relations), "FRA").is_empty());
+    let mut colonies = DiplomacyState::default();
+    colonies.add_subject("ENG", "FRA", SubjectKind::Colony);
+    assert_eq!(
+        candidates(&world.clone().with_diplomacy(colonies), "FRA"),
+        ["revolt"]
+    );
     let mut sim = Simulation::new(date);
     sim.advance_days(&mut world, 20, Some("FRA"));
     assert_eq!(world.disasters().progress["FRA"]["frost"], 50_000);
@@ -1006,7 +1017,7 @@ fn imperial_authority_floor_keeps_missing_elector_penalties() {
 }
 
 #[test]
-fn imperial_and_papal_state_changes_are_distinct_from_rule_changes() {
+fn political_state_changes_are_distinct_from_rule_changes() {
     use augustus_core::{
         Simulation,
         lockstep::{Host, content_fingerprint},
@@ -1034,15 +1045,134 @@ fn imperial_and_papal_state_changes_are_distinct_from_rule_changes() {
 
     let mut reforms = world.hre_rules().clone();
     let mut curia = world.papacy_rules().clone();
+    let mut diplomacy = world.diplomacy_rules().clone();
+    diplomacy.annex_dip_per_dev += 1;
     reforms.desired_electors += 1;
     curia.election_cost += 1;
     let changed = world
         .clone()
+        .with_diplomacy_rules(diplomacy)
         .with_hre(reforms, world.hre().clone())
         .with_papacy(curia, world.papacy().clone());
     assert_eq!(state, host.fingerprint(&changed, &simulation).unwrap());
     assert_eq!(
         content.diff_domains(&content_fingerprint(&changed).unwrap()),
-        ["hre_rules", "papacy_rules"]
+        ["diplomacy_rules", "hre_rules", "papacy_rules"]
+    );
+}
+
+#[test]
+fn colonial_regions_parse_optional_fields_and_skip_rnw_placeholders() {
+    let scenario = opening(
+        &[(
+            "common/colonial_regions/archipelago.txt",
+            r#"
+    coast = {
+        color = { 43 90 101 }
+        provinces = { 2 1 }
+        tax_income = 3
+        native_size = 8
+        native_ferocity = 4
+        native_hostileness = 2
+        trade_goods = { clay = 6 ink = 1 }
+        culture = { reed = 7 }
+        religion = { dawn = 2 }
+        names = { trigger = { tag = FRA } name = "reed_delta" }
+        names = { name = "open_delta" }
+    }
+    isle = { color = { 3 4 5 } provinces = { 3 } names = { name = "isle_name" } }
+    uncharted = { color = { 71 72 73 } names = { name = "unseen" } }
+    "#,
+        )],
+        "1444.11.11",
+    );
+    let world = scenario.state();
+    let regions = &world.colony_rules().region_defs;
+    let coast = &regions["coast"];
+    assert_eq!(coast.color_rgb, [43, 90, 101]);
+    assert_eq!(coast.provinces, [2, 1]);
+    assert_eq!(
+        (
+            coast.tax_income,
+            coast.native_size,
+            coast.native_ferocity,
+            coast.native_hostileness
+        ),
+        (Some(3), Some(8), Some(4), Some(2))
+    );
+    assert_eq!(coast.trade_goods, [("clay".into(), 6), ("ink".into(), 1)]);
+    assert_eq!(coast.cultures, [("reed".into(), 7)]);
+    assert_eq!(coast.religions, [("dawn".into(), 2)]);
+    let [conditional, default] = coast.names.as_slice() else {
+        panic!("expected two naming rules")
+    };
+    assert_eq!(conditional.name_key, "reed_delta");
+    let trigger = conditional.trigger.as_ref().unwrap();
+    let eval = Evaluator::new(world, scenario.start_date(), None);
+    assert!(eval.eval_bool(&ScopeContext::country("FRA"), trigger));
+    assert!(!eval.eval_bool(&ScopeContext::country("ENG"), trigger));
+    assert_eq!(default.name_key, "open_delta");
+    assert!(default.trigger.is_none());
+
+    let isle = &regions["isle"];
+    assert_eq!(isle.color_rgb, [3, 4, 5]);
+    assert_eq!(isle.provinces, [3]);
+    assert_eq!(isle.names[0].name_key, "isle_name");
+    assert_eq!(
+        (
+            isle.tax_income,
+            isle.native_size,
+            isle.native_ferocity,
+            isle.native_hostileness
+        ),
+        (None, None, None, None)
+    );
+    assert!(isle.trade_goods.is_empty() && isle.cultures.is_empty() && isle.religions.is_empty());
+    assert!(!regions.contains_key("uncharted"));
+}
+
+#[test]
+fn dynamic_country_color_and_name_template_resolve_without_static_entries() {
+    use augustus_core::{Country, DynamicCountryKind, DynamicCountryMeta};
+    let mut scenario = opening(
+        &[(
+            "localisation/islands_l_english.yml",
+            "l_english:\n FRA_ADJ:0 \"Fennish\"\n isle_title:0 \"New [Root.GetName] ([Root.GetAdjective])\"\n",
+        )],
+        "1444.11.11",
+    );
+    assert_eq!(scenario.country_color("C00"), None);
+    assert_eq!(scenario.display_name("C00"), "C00");
+    let meta = DynamicCountryMeta {
+        kind: DynamicCountryKind::ColonialNation,
+        parent_tag: "FRA".into(),
+        colonial_region: "isle".into(),
+        color_rgb: [19, 103, 47],
+        name_key: "isle_title".into(),
+        founded_on: scenario.start_date(),
+    };
+    let colony = Country::new_dynamic("C00", meta.clone());
+    assert!(scenario.state_mut().insert_dynamic_country(colony));
+    let mut sim = augustus_core::Simulation::new(scenario.start_date());
+    sim.advance_days(scenario.state_mut(), 20, Some("FRA"));
+    let pool = scenario.state().country_manpower("C00").unwrap();
+    assert_eq!((pool.available, pool.capacity), (0, 0));
+    assert_eq!(scenario.country_color("FRA"), Some([60, 120, 200]));
+    assert_eq!(scenario.display_name("FRA"), "Fen Republic");
+    assert_eq!(scenario.country_color("C00"), Some([19, 103, 47]));
+    assert_eq!(scenario.display_name("C00"), "New Fen Republic (Fennish)");
+    assert_eq!(scenario.country_color("C01"), None);
+    assert_eq!(scenario.display_name("C01"), "C01");
+    let other = Country::new_dynamic(
+        "C01",
+        DynamicCountryMeta {
+            parent_tag: "ENG".into(),
+            ..meta
+        },
+    );
+    assert!(scenario.state_mut().insert_dynamic_country(other));
+    assert_eq!(
+        scenario.display_name("C01"),
+        "New Ember Guild (Ember Guild)"
     );
 }

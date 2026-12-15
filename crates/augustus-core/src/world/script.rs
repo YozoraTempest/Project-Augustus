@@ -200,7 +200,7 @@ impl World {
                     self.change_log.country(D::SCRIPT | D::MILITARY, tag);
                 }
             }
-            Alliance(r, _) | AddTruce(r) | CreateVassal(r) => {
+            Alliance(r, _) | AddTruce(r) | CreateVassal(r) | CreateSubject { target: r, .. } => {
                 if let (Some(t), Some(ScopeTarget::Country(other))) =
                     (c.current.country(), c.resolve(self, r))
                     && t != other
@@ -344,15 +344,19 @@ impl World {
                 self.diplomacy.alliance_cooldowns.remove(&key);
                 self.diplomacy.add_alliance(t, other);
             }
-            CreateVassal(_) => {
+            CreateVassal(_) | CreateSubject { .. } => {
+                let kind = if let CreateSubject { kind, .. } = e {
+                    *kind
+                } else {
+                    crate::SubjectKind::Vassal
+                };
                 if self.diplomacy.subject(other).is_some()
                     || self.diplomacy.subject_group_contains(t, other)
                 {
                     return;
                 }
                 self.diplomacy.alliances.remove(&key);
-                self.diplomacy
-                    .add_subject(t, other, crate::SubjectKind::Vassal);
+                self.diplomacy.add_subject_since(t, other, kind, Some(date));
             }
             AddTruce(_) => {
                 if let Some(until) = crate::peace::truce_expiry(date, 0)

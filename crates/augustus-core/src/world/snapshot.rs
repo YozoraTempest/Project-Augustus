@@ -91,7 +91,7 @@ type PageIterMut<'a, V> = FlatMap<
     fn(&'a mut Arc<[V]>) -> slice::IterMut<'a, V>,
 >;
 
-/// 开局固定键的省份/国家表。版本共享索引和数据页，写入只复制涉及的页。
+/// 按键排序的省份/国家表。版本共享索引和数据页，写入只复制涉及的页。
 #[derive(Debug, Clone)]
 pub(super) struct SnapshotTable<K, V> {
     index: Arc<BTreeMap<K, usize>>,
@@ -161,6 +161,14 @@ impl<K: Ord + Clone, V: Clone> SnapshotTable<K, V> {
         self.map.take();
         let pages = Arc::make_mut(&mut self.pages);
         Some(&mut Arc::make_mut(&mut pages[offset / PAGE_SIZE])[offset % PAGE_SIZE])
+    }
+
+    /// 新键会改变排序偏移，重建页表并丢弃旧映射。常规更新仍走 get_mut。
+    pub(super) fn insert(&mut self, key: K, value: V) {
+        let mut entries: BTreeMap<_, _> =
+            self.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        entries.insert(key, value);
+        *self = entries.into();
     }
 
     pub(super) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {

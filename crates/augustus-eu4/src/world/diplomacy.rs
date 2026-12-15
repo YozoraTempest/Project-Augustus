@@ -30,6 +30,40 @@ const NAMED_RELATIONS: &[&str] = &[
     "dependency",
 ];
 
+pub(super) fn rules(defines: &crate::Defines) -> Result<augustus_core::DiplomacyRules, Error> {
+    use script::scaled_define_or;
+    let mut rules = augustus_core::DiplomacyRules::default();
+    rules.diploannex_liberty_threshold = scaled_define_or(
+        defines,
+        "NDiplomacy",
+        "DIPLOANNEX_LIBERTY_THRESHOLD",
+        1,
+        rules.diploannex_liberty_threshold,
+    )?;
+    rules.autonomy_at_diplo_annex_milli = scaled_define_or(
+        defines,
+        "NEconomy",
+        "AUTONOMY_AT_DIPLO_ANNEX",
+        1000,
+        rules.autonomy_at_diplo_annex_milli,
+    )?;
+    rules.min_subject_years = scaled_define_or(
+        defines,
+        "NDiplomacy",
+        "INTEGRATE_VASSAL_MIN_YEARS",
+        1,
+        rules.min_subject_years,
+    )?;
+    rules.annex_prestige_milli = scaled_define_or(
+        defines,
+        "NCountry",
+        "ANNEX_OR_INTEGRATE_PRESTIGE",
+        1000,
+        rules.annex_prestige_milli,
+    )?;
+    Ok(rules)
+}
+
 pub(super) fn diplomat_speed(defines: &crate::Defines) -> Result<Option<NonZeroU32>, Error> {
     defines
         .money("NDiplomacy", "DIPLOMAT_SPEED")?
@@ -112,6 +146,7 @@ pub(super) fn load_subject_types(
     for (key, kind) in [
         ("vassal", SubjectKind::Vassal),
         ("march", SubjectKind::March),
+        ("colony", SubjectKind::Colony),
         ("personal_union", SubjectKind::PersonalUnion),
     ] {
         if let Some(&ratio) = ratios.get(key).or_else(|| ratios.get("default")) {
@@ -193,18 +228,20 @@ pub(super) fn apply(
             if first == second || !landed.contains(&first) || !landed.contains(&second) {
                 continue;
             }
-            let vassal = matches!(
-                subject_type.as_deref(),
-                Some(
-                    "appanage"
-                        | "colony"
-                        | "daimyo_vassal"
-                        | "client_vassal"
-                        | "crown_colony"
-                        | "private_enterprise"
-                        | "self_governing_colony"
-                )
-            );
+            let subject_kind = match kind.as_str() {
+                "vassal" => Some(SubjectKind::Vassal),
+                "march" => Some(SubjectKind::March),
+                "union" => Some(SubjectKind::PersonalUnion),
+                "dependency" => subject_type.as_deref().and_then(|name| match name {
+                    "appanage" | "daimyo_vassal" | "client_vassal" => Some(SubjectKind::Vassal),
+                    _ => SubjectKind::from_script_name(name),
+                }),
+                _ => None,
+            };
+            if let Some(subject) = subject_kind {
+                let established_on = start.map(|d| super::game_date(d, &file.path)).transpose()?;
+                diplomacy.add_subject_since(&first, &second, subject, established_on);
+            }
             match kind.as_str() {
                 "military_access" => diplomacy.grant_military_access(&first, &second),
                 "truce" => {
@@ -214,18 +251,13 @@ pub(super) fn apply(
                     continue;
                 }
                 "alliance" => diplomacy.add_alliance(&first, &second),
-                "vassal" | "dependency" if kind == "vassal" || vassal => {
-                    diplomacy.add_subject(&first, &second, SubjectKind::Vassal);
-                }
-                "march" => diplomacy.add_subject(&first, &second, SubjectKind::March),
-                "union" => diplomacy.add_subject(&first, &second, SubjectKind::PersonalUnion),
                 "historical_friend" => diplomacy.add_historical_friend(&first, &second),
                 "historical_rival" => diplomacy.add_historical_rival(&first, &second),
                 _ => {}
             }
             let (first_label, second_label) = labels(&kind, subject_type.as_deref());
             let (first_icon, second_icon) = icons(&kind, subject_type.as_deref());
-            let presentation_only_subject = kind == "dependency" && !vassal;
+            let presentation_only_subject = kind == "dependency" && subject_kind.is_none();
             let allied_or_subject = matches!(
                 kind.as_str(),
                 "alliance" | "vassal" | "march" | "union" | "dependency"

@@ -220,6 +220,9 @@ fn owner_local(e: &TriggerExpr) -> bool {
                 | HasCountryModifier(_)
                 | IsSubject
                 | SubjectType(_)
+                | IsSubjectOfType(_)
+                | IsColonialNation
+                | HasColonialParent
                 | HasInstitution(_)
                 | Religion(_)
                 | ReligionGroup(_)

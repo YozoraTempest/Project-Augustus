@@ -91,6 +91,7 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "prestige" => YearlyPrestige,
         "legitimacy" => YearlyLegitimacy,
         "prestige_decay" => PrestigeDecay,
+        "diplomatic_annexation_cost" => DiplomaticAnnexationCost,
         "diplomatic_reputation" => DiplomaticReputation,
         "diplomatic_upkeep" => DiplomaticUpkeep,
         "ae_impact" => AeImpact,

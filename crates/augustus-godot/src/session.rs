@@ -2301,6 +2301,7 @@ impl AugustusSession {
                 let kind = match tie.kind {
                     augustus_core::SubjectKind::Vassal => "vassal",
                     augustus_core::SubjectKind::March => "march",
+                    augustus_core::SubjectKind::Colony => "colony",
                     augustus_core::SubjectKind::PersonalUnion => "personal_union",
                 };
                 row.set("tag", other.as_str());

@@ -100,7 +100,7 @@ impl World {
         Some(u64::try_from(contribution).unwrap_or(u64::MAX))
     }
 
-    fn manpower_capacity(&self, tag: &str) -> u64 {
+    pub(super) fn manpower_capacity(&self, tag: &str) -> u64 {
         let mut land = self.owned_land_provinces(tag).peekable();
         if land.peek().is_none() {
             return 0;

@@ -296,6 +296,8 @@ impl World {
             _ => false,
         });
         match action {
+            A::StartAnnexation => return Err(E::SubjectNotAnnexable),
+            A::CancelAnnexation => return Err(E::NotAnnexing),
             A::SendInsult | A::SendScornfulInsult => {
                 if let Some(until) = self.diplomacy.insult_cb_until(target, actor)
                     && date < until
@@ -458,6 +460,9 @@ impl World {
             .assign(slot, task);
         self.change_log.country(D::DIPLOMACY, &actor);
         let domains = match action {
+            A::StartAnnexation | A::CancelAnnexation => {
+                unreachable!("rejected by diplomatic quote")
+            }
             A::OfferAlliance => {
                 self.diplomacy.add_alliance(&actor, &target);
                 self.sync_shared_sight(&actor, &target);

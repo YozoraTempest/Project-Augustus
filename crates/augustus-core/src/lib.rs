@@ -73,15 +73,18 @@ pub use combat::{
     Battle, BattleOutcome, BattleReport, CombatRules, CountryMilitary, RETREAT_LOCK_DAYS,
     UNSET_MORALE, UnitCombat, UnitModel, UnitPips,
 };
-pub use country::{Country, CourtPerson};
+pub use country::{
+    Country, CourtPerson, DynamicCountryKind, DynamicCountryMeta, is_valid_dynamic_colonial_tag,
+};
 
 pub use augustus_engine::rng::RandomStream;
 pub use augustus_engine::time::{GameClock, GameDate, GameSpeed};
 pub use command::{Command, CommandError, CommandOutcome};
 pub use diplomacy::{
-    AcceptanceFactor, AcceptanceReason, BASE_DIPLOMATS, BASE_RELATION_SLOTS, DIPLOMAT_RETURN_DAYS,
-    DiplomacyError, DiplomacyState, DiplomatPool, DiplomatTask, DiplomaticAction, DiplomaticQuote,
-    OpinionModifier, OpinionModifierKind, SubjectKind, SubjectRelation,
+    AcceptanceFactor, AcceptanceReason, AnnexationCancelReason, AnnexationProgress, BASE_DIPLOMATS,
+    BASE_RELATION_SLOTS, DIPLOMAT_RETURN_DAYS, DiplomacyError, DiplomacyRules, DiplomacyState,
+    DiplomatPool, DiplomatTask, DiplomaticAction, DiplomaticQuote, OpinionModifier,
+    OpinionModifierKind, SubjectKind, SubjectRelation,
 };
 pub use dirty::{DirtyDomains, WorldChangeLog};
 pub use economy::{CountryFinances, MonthlyBudget, MonthlySettlement};

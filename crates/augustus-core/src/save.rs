@@ -85,6 +85,8 @@ pub struct SavedGame {
     wars: WarState,
     #[serde(default)]
     diplomacy: DiplomacyState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diplomacy_rules: Option<crate::DiplomacyRules>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     exploration: BTreeMap<String, BTreeSet<u32>>,
 }
@@ -168,6 +170,7 @@ impl SavedGame {
             naval: (*world.naval).clone(),
             wars: world.clone_wars(),
             diplomacy: world.diplomacy().clone(),
+            diplomacy_rules: Some(world.diplomacy_rules().clone()),
             exploration: world.exploration_memory().clone(),
         }
     }
@@ -225,6 +228,10 @@ impl SavedGame {
                 replay_history: self.legacy_institutions,
             },
         )?;
+        world = world.with_diplomacy_rules(
+            self.diplomacy_rules
+                .unwrap_or_else(|| content.diplomacy_rules().clone()),
+        );
         if let Some(rng) = self.monarch_rng {
             world.monarch_rng = rng;
         }

@@ -97,7 +97,35 @@ impl ColonySite {
     }
 }
 #[derive(Debug, Clone, Serialize)]
+pub struct ColonialNameRule {
+    pub trigger: Option<crate::script::TriggerExpr>,
+    pub name_key: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ColonialRegionDef {
+    pub id: String,
+    pub color_rgb: [u8; 3],
+    pub provinces: Vec<u32>,
+    pub names: Vec<ColonialNameRule>,
+    pub tax_income: Option<i32>,
+    pub native_size: Option<u32>,
+    pub native_ferocity: Option<u32>,
+    pub native_hostileness: Option<u32>,
+    pub trade_goods: Vec<(String, u32)>,
+    pub cultures: Vec<(String, u32)>,
+    pub religions: Vec<(String, u32)>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct ColonyRules {
+    pub region_defs: BTreeMap<String, ColonialRegionDef>,
+    pub max_colonial_nations: usize,
+    pub max_crown_colonies: usize,
+    pub large_colonial_nation_limit: usize,
+    pub large_colonial_modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
+    pub subject_nation_modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
+
     pub initial_population: u32,
     pub annual_growth: u32,
     pub travel_milli: u32,
@@ -112,6 +140,12 @@ pub struct ColonyRules {
 impl Default for ColonyRules {
     fn default() -> Self {
         Self {
+            region_defs: BTreeMap::new(),
+            max_colonial_nations: 75,
+            max_crown_colonies: 4,
+            large_colonial_nation_limit: 10,
+            large_colonial_modifiers: Vec::new(),
+            subject_nation_modifiers: Vec::new(),
             initial_population: 10,
             annual_growth: 25,
             travel_milli: 300,

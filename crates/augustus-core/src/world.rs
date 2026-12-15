@@ -152,6 +152,7 @@ pub struct World {
     trade_graph: Shared<crate::TradeGraph>,
     pub(crate) mission_catalog: std::sync::Arc<crate::MissionCatalog>,
     pub(crate) colonies: crate::ColonyState,
+    diplomacy_rules: Shared<crate::DiplomacyRules>,
     colony_rules: Shared<crate::ColonyRules>,
     pub(crate) missions: crate::MissionState,
     imperial_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
@@ -435,6 +436,7 @@ impl World {
             economy_rules: EconomyRules::default(),
             trade_graph: Default::default(),
             colonies: Default::default(),
+            diplomacy_rules: Default::default(),
             colony_rules: Default::default(),
             missions: Default::default(),
             mission_catalog: Default::default(),
@@ -720,6 +722,31 @@ impl World {
 
     pub(crate) fn country_mut(&mut self, tag: &str) -> Option<&mut Country> {
         self.countries.get_mut(tag)
+    }
+
+    pub fn diplomacy_rules(&self) -> &crate::DiplomacyRules {
+        &self.diplomacy_rules
+    }
+
+    pub fn with_diplomacy_rules(mut self, rules: crate::DiplomacyRules) -> Self {
+        self.diplomacy_rules = rules.into();
+        self
+    }
+
+    /// 注册尚未分配领土的动态国家，不覆盖已有国家。
+    pub fn insert_dynamic_country(&mut self, mut country: Country) -> bool {
+        let tag = country.tag().to_owned();
+        if country.dynamic_meta.is_none()
+            || !crate::is_valid_dynamic_colonial_tag(&tag, self.colony_rules.max_colonial_nations)
+            || self.countries.contains_key(&tag)
+        {
+            return false;
+        }
+        country.manpower = Some(crate::ManpowerPool::full(self.manpower_capacity(&tag)));
+        self.countries.insert(tag.clone(), country);
+        self.change_log
+            .country(crate::DirtyDomains::DYNAMIC_COUNTRIES, &tag);
+        true
     }
 
     pub fn country(&self, tag: &str) -> Option<&Country> {
