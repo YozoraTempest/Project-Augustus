@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 8;
+pub const SAVE_SCHEMA_VERSION: u32 = 9;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
@@ -28,6 +28,7 @@ pub(crate) struct ScriptRestore {
     pub state: crate::script::ScriptState,
     pub missions: crate::MissionState,
     pub legacy_ages: bool,
+    pub legacy_estates: bool,
     pub ages: crate::AgeState,
     pub disasters: crate::DisasterState,
     pub estates: crate::EstateState,
@@ -59,7 +60,8 @@ pub struct SavedGame {
     legacy_ages: bool,
     ages: crate::AgeState,
     disasters: crate::DisasterState,
-    #[serde(default)]
+    #[serde(skip)]
+    legacy_estates: bool,
     estates: crate::EstateState,
     enabled_religions: BTreeSet<String>,
 
@@ -144,6 +146,7 @@ impl SavedGame {
             missions: world.missions.clone(),
             colonies: world.colonies.clone(),
             legacy_ages: false,
+            legacy_estates: false,
             ages: world.ages.clone(),
             disasters: world.disasters.clone(),
             estates: world.estates.clone(),
@@ -193,6 +196,7 @@ impl SavedGame {
                 state: self.script,
                 missions: self.missions,
                 legacy_ages: self.legacy_ages,
+                legacy_estates: self.legacy_estates,
                 ages: self.ages,
                 disasters: self.disasters,
                 estates: self.estates,
@@ -263,12 +267,14 @@ impl SaveCodec {
                         5 => migrate_v5_to_v6(value),
                         6 => migrate_v6_to_v7(value),
                         7 => migrate_v7_to_v8(value),
+                        8 => migrate_v8_to_v9(value),
                         _ => unreachable!(),
                     };
                 }
                 value
             },
         )?;
+        envelope.game.legacy_estates = source_version < 9;
         envelope.game.legacy_ages = source_version < 8;
         envelope.game.legacy_morale = source_version < 6;
         envelope.game.legacy_institutions =
@@ -421,6 +427,16 @@ fn ensure_schema_version(found: u32) -> Result<(), SaveCodecError> {
         });
     }
     Ok(())
+}
+
+fn migrate_v8_to_v9(mut envelope: Value) -> Value {
+    if let Some(game) = envelope["game"].as_object_mut()
+        && game.get("estates").is_none_or(Value::is_null)
+    {
+        game.insert("estates".into(), json!(crate::EstateState::default()));
+    }
+    envelope["schema_version"] = json!(9);
+    envelope
 }
 
 fn migrate_v7_to_v8(mut envelope: Value) -> Value {

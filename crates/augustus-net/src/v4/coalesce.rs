@@ -122,13 +122,16 @@ impl ClientSyncQueue {
         }
         self.queued_ticks += 1;
         let d = &self.pending.as_ref().unwrap().delta;
-        if self.queued_ticks > 120 || d.events.len() > 512 {
+        // A single monthly settlement can produce hundreds of small public events.
+        // Bound encoding work first, then budget the whole batch by wire size.
+        if self.queued_ticks > 120 || d.events.len() > 4096 {
             return Ok(true);
         }
-        if self.resyncing() || self.in_flight() >= 2 {
-            return Ok(codec::raw_delta(dict, d, shared)?.len() > 256 << 10);
+        let raw = codec::raw_delta(dict, d, shared)?;
+        if raw.len() > 256 << 10 {
+            return Ok(true);
         }
-        self.flush(dict, link, shared)?;
+        self.flush(dict, link, Some(raw))?;
         Ok(false)
     }
     pub fn ack(
@@ -152,18 +155,15 @@ impl ClientSyncQueue {
         self.flush(dict, link, None)?;
         Ok(true)
     }
-    fn flush(
-        &mut self,
-        dict: &WireDictionary,
-        link: &V4Link,
-        shared: Option<&mut codec::PublicTickDelta>,
-    ) -> Result<()> {
+    fn flush(&mut self, dict: &WireDictionary, link: &V4Link, raw: Option<Vec<u8>>) -> Result<()> {
         if !self.resyncing()
             && self.in_flight() < 2
             && let Some(p) = self.pending.take()
         {
-            let data =
-                codec::compress(&codec::raw_delta(dict, &p.delta, shared)?, codec::MAX_FRAME)?;
+            let data = match raw {
+                Some(bytes) => codec::compress(&bytes, codec::MAX_FRAME)?,
+                None => codec::encode_delta(dict, &p.delta)?,
+            };
             link.send(Frame::StateDelta {
                 server_tick: p.server_tick,
                 clock: p.clock,

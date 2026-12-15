@@ -362,3 +362,196 @@ fn saved_realm_rejects_excess_absolutism_and_unknown_disasters() {
         Err(SaveError::IncompatibleContent)
     ));
 }
+
+#[path = "common/coast.rs"]
+mod coast;
+
+fn coastal_content() -> World {
+    use augustus_core::{EstateAgendaDef, EstateDef, EstatePrivilegeDef, EstateRules};
+    let mut rules = EstateRules {
+        definitions: vec![EstateDef {
+            id: "guild".into(),
+            trigger: TriggerExpr::Always(true),
+            privileges: vec!["charter".into()],
+            agendas: vec!["port".into()],
+            ..Default::default()
+        }],
+        max_concurrent_privileges: 2,
+        ..Default::default()
+    };
+    rules.crown_land.min_distributed_crownland_milli = 30_000;
+    rules.privileges.insert(
+        "charter".into(),
+        EstatePrivilegeDef {
+            id: "charter".into(),
+            benefits: augustus_core::EstateModifierBundle {
+                modifiers: vec![(
+                    augustus_core::ModifierKey::CountryAdminPower,
+                    augustus_core::ModifierValue::Flat(augustus_core::Money::ONE),
+                )],
+                ..Default::default()
+            },
+            estate_id: "guild".into(),
+            is_valid: TriggerExpr::Always(true),
+            can_select: TriggerExpr::Always(true),
+            ..Default::default()
+        },
+    );
+    rules.agendas.insert(
+        "port".into(),
+        EstateAgendaDef {
+            id: "port".into(),
+            estate_id: "guild".into(),
+            max_days_active: 90,
+            can_select: TriggerExpr::Always(true),
+            selection_weight: Default::default(),
+            pre_effect: vec![],
+            immediate_effect: vec![],
+            task_requirements: TriggerExpr::Always(false),
+            fail_if: TriggerExpr::Always(false),
+            invalid_trigger: TriggerExpr::Always(false),
+            task_completed_effect: vec![],
+            failing_effect: vec![],
+            on_invalid: vec![],
+        },
+    );
+    coast::cultures(coast::maritime(coast::realm())).with_estates(rules, Default::default())
+}
+
+fn coastal_save(content: &World) -> (World, augustus_core::Simulation, Value) {
+    use augustus_core::{
+        ActiveEstateAgenda, Command, SaveEnvelope, SavedGame, ShipKind, Simulation,
+    };
+    let date = coast::date();
+    let mut state = content.estates().clone();
+    state.countries.get_mut("AAA").unwrap().active_agenda = Some(ActiveEstateAgenda {
+        estate_id: "guild".into(),
+        agenda_id: "port".into(),
+        started_on: date,
+        expires_on: date.checked_add_days(90).unwrap(),
+        target_province: None,
+    });
+    let mut world = content
+        .clone()
+        .with_estates(content.estate_rules().clone(), state);
+    for command in [
+        Command::GrantEstatePrivilege {
+            country: "AAA".into(),
+            estate_id: "guild".into(),
+            privilege_id: "charter".into(),
+        },
+        Command::PromoteCulture {
+            country: "AAA".into(),
+            culture: "coast".into(),
+        },
+        Command::BuildShip {
+            country: "AAA".into(),
+            province: 1,
+            kind: ShipKind::Light,
+        },
+    ] {
+        world.execute(command, date).unwrap();
+    }
+    let mut sim = Simulation::new(date);
+    sim.advance_days(&mut world, 1, Some("AAA"));
+    let fleet_id = *world.fleets().keys().next().unwrap();
+    world
+        .execute(
+            Command::AssignFleetProtectTrade {
+                country: "AAA".into(),
+                fleet_id,
+                node_id: "bay".into(),
+            },
+            sim.clock().date(),
+        )
+        .unwrap();
+    let envelope = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        debug_tainted: false,
+        opening_date: date,
+        game: SavedGame::capture(&world, &sim, "AAA"),
+    };
+    let save = serde_json::from_slice(&SaveCodec::encode_json(&envelope).unwrap()).unwrap();
+    (world, sim, save)
+}
+
+#[test]
+fn v8_save_migrates_to_v9_and_initializes_conserved_estates() {
+    use augustus_core::lockstep::Host;
+    let content = coastal_content();
+    let (mut world, mut sim, save) = coastal_save(&content);
+    let mut legacy = save.clone();
+    legacy["schema_version"] = json!(8);
+    legacy["game"].as_object_mut().unwrap().remove("estates");
+    let mut null = legacy.clone();
+    null["game"]["estates"] = Value::Null;
+    for old in [legacy, null] {
+        let restored = restore(&content, old).world;
+        for tag in content
+            .country_tags()
+            .filter(|tag| content.is_playable_country(tag))
+        {
+            let state = &restored.estates().countries[tag];
+            assert!(state.slots.contains_key("guild"));
+            assert_eq!(
+                state.crown_land_milli
+                    + state
+                        .slots
+                        .values()
+                        .map(|s| s.land_share_milli)
+                        .sum::<u32>(),
+                100_000
+            );
+        }
+    }
+    let mut resumed = restore(&content, save);
+    assert_eq!(
+        resumed.world.monthly_monarch_power("AAA"),
+        world.monthly_monarch_power("AAA")
+    );
+    let host = Host::local(&mut world, 1, Some("AAA")).unwrap();
+    for days in [0, 365] {
+        sim.advance_days(&mut world, days, Some("AAA"));
+        resumed
+            .simulation
+            .advance_days(&mut resumed.world, days, Some("AAA"));
+        assert_eq!(
+            host.fingerprint(&world, &sim).unwrap(),
+            host.fingerprint(&resumed.world, &resumed.simulation)
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn rejects_corrupt_v9_estate_land_sum_and_invalid_fleet_mission() {
+    use augustus_core::SaveError;
+    let content = coastal_content();
+    let (_, _, save) = coastal_save(&content);
+    let load = |value: &Value| {
+        SaveCodec::decode_json(&serde_json::to_vec(value).unwrap())
+            .unwrap()
+            .game
+            .restore(&content)
+    };
+    assert!(load(&save).is_ok());
+    let mut land = save.clone();
+    land["game"]["estates"]["countries"]["AAA"]["crown_land_milli"] = json!(29_999);
+    assert!(matches!(load(&land), Err(SaveError::InvalidScript)));
+    let mut heavy = save;
+    let fleet = heavy["game"]["naval"]["fleets"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap();
+    *fleet["ships"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .next()
+        .unwrap() = json!("heavy");
+    assert!(matches!(load(&heavy), Err(SaveError::InvalidNaval)));
+}

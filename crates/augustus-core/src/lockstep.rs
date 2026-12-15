@@ -15,8 +15,8 @@ use crate::{
 pub(crate) mod fingerprint;
 pub use fingerprint::{StateFingerprint, content_fingerprint};
 
-pub const PROTOCOL_VERSION: u32 = 8;
-pub const RULES_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 9;
+pub const RULES_VERSION: u32 = 8;
 pub const RANDOM_VERSION: u32 = 1;
 pub type SeatId = u32;
 pub type PeerId = u32;

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::*;
-use crate::{Fleet, FleetMission, MerchantAssignment, ModifierKey, ProvinceKind, ShipKind};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::{Fleet, FleetMission, MerchantAssignment, ModifierKey};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtectTradeNodeQuote {
@@ -56,45 +56,6 @@ fn factor_permille(world: &World, tag: &str, key: ModifierKey) -> i64 {
     .max(0)
 }
 
-fn ship_trade_power(world: &World, fleet: &Fleet) -> Money {
-    fleet
-        .ships
-        .values()
-        .filter_map(|model| world.ship_definition(model))
-        .filter(|ship| ship.kind == ShipKind::Light)
-        .map(|ship| ship.trade_power)
-        .sum()
-}
-
-fn fleet_added_money(world: &World, country: &str, fleet: &Fleet) -> Money {
-    let base = ship_trade_power(world, fleet);
-    if base <= Money::ZERO {
-        return Money::ZERO;
-    }
-    let factor = world
-        .country_modifier_breakdown(country, ModifierKey::GlobalShipTradePower)
-        .map_or(Money::ONE, |b| b.factor_with_floor(Money::new(1, 1)));
-    base * factor
-}
-
-fn node_sea_areas(world: &World, node_id: &str) -> BTreeSet<u32> {
-    let mut areas = BTreeSet::new();
-    let Some(node) = world.trade_graph().nodes().get(node_id) else {
-        return areas;
-    };
-    for &id in &node.members {
-        let Some(province) = world.province(id) else {
-            continue;
-        };
-        if province.kind == ProvinceKind::Sea {
-            areas.insert(id);
-        } else if let Some(sea) = world.port_sea(id) {
-            areas.insert(sea);
-        }
-    }
-    areas
-}
-
 fn trade_inputs(world: &World, exclude_fleet: Option<u32>) -> Vec<NodeInput> {
     let graph = world.trade_graph();
     graph
@@ -112,7 +73,7 @@ fn trade_input(
 ) -> NodeInput {
     let graph = world.trade_graph();
     let node = &graph.nodes()[id];
-    let sea_areas = node_sea_areas(world, id);
+    let sea_areas = world.trade_seas(id);
     let mut local = Money::ZERO;
     let mut power = BTreeMap::<String, i128>::new();
     for &province_id in &node.members {
@@ -160,14 +121,14 @@ fn trade_input(
         if !sea_areas.contains(&location) {
             continue;
         }
-        let added = fleet_added_money(world, &fleet.country, fleet);
+        let added = world.protection_power(fleet);
         if added <= Money::ZERO {
             continue;
         }
         *power.entry(fleet.country.clone()).or_default() += trunc_units(added) * 2;
     }
     if let Some(fleet) = extra_fleet {
-        let added = fleet_added_money(world, &fleet.country, fleet);
+        let added = world.protection_power(fleet);
         if added > Money::ZERO
             && world.country(&fleet.country).is_some()
             && !fleet.retreating
@@ -273,7 +234,7 @@ impl View<'_> {
             .get(&fleet_id)
             .filter(|fleet| fleet.country == actor)
             .ok_or(QueryError::UnavailableTarget)?;
-        let added_base = fleet_added_money(world, actor, fleet);
+        let added_base = world.protection_power(fleet);
         let gtp = factor_permille(world, actor, ModifierKey::GlobalTradePower);
         let added_raw = trunc_units(added_base) * 2 * i128::from(gtp) / 1000;
         let display_added = raw_power_to_money(added_raw);
@@ -287,7 +248,7 @@ impl View<'_> {
             if !self.viewer.observer() && !node.members.iter().any(|&p| self.explored(p)) {
                 continue;
             }
-            if node_sea_areas(world, node_id).is_empty() {
+            if world.trade_seas(node_id).is_empty() {
                 continue;
             }
             let actor_power = inputs[index].power.get(actor).copied().unwrap_or_default();
