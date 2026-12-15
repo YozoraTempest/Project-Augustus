@@ -81,6 +81,7 @@ var _privileges_estate := ""
 var _pie: PieChart
 var _fallback_buttons: Dictionary = {}
 var _marker_cache: Dictionary = {}
+var _modifier_icon_cache: Dictionary = {}
 
 
 func setup(directory: String, origin: Vector2 = Vector2.ZERO) -> void:
@@ -122,9 +123,9 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 	Layout.shift(window, -origin)
 	var document: Dictionary = source.duplicate()
 	document.roots = markers.values() + [window]
-	document.templates = source.templates
-	document.coordinate_space = "baseline_1080"
 	GameSession.ui_font_cache.use_directory(_directory)
+	document.templates = _estate_templates(source.templates)
+	document.coordinate_space = "baseline_1080"
 	_runtime.open_spec(document, GameSession.ui_font_cache)
 	_runtime.show_window(ROOT)
 	var view := _runtime.view
@@ -138,6 +139,28 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 	if list != null:
 		list.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	return true
+
+
+func _estate_templates(source: Dictionary) -> Dictionary:
+	# 原版卡片占用高度由背景图实际底边决定；把行模板外框收到背景底边，避免列表步距多留约 60px 空隙。
+	var templates: Dictionary = source.duplicate(true)
+	var item: Dictionary = templates.get(ESTATE_ITEM, {})
+	var entry := Layout.child(item, "estate_entry")
+	if item.is_empty() or entry.is_empty():
+		return templates
+	var sprite := str(entry.get("style", {}).get("sprite", ""))
+	var texture := GameSession.ui_font_cache.texture_for(sprite) if not sprite.is_empty() else null
+	if texture == null:
+		return templates
+	var scale_value := float(entry.get("style", {}).get("scale", 1.0)) if entry.get("style", {}).get("scale") != null else 1.0
+	var art_bottom := Layout.shown(entry).y + float(texture.get_height()) * maxf(scale_value, 0.0)
+	var mode: Dictionary = item.get("layout", {}).get("mode", {})
+	var declared: Variant = mode.get("size")
+	if not declared is Dictionary or art_bottom <= 0.0:
+		return templates
+	declared["y"] = art_bottom
+	mode["size"] = declared
+	return templates
 
 
 func _install_original() -> void:
@@ -339,6 +362,14 @@ func _present_crown_land(data: Dictionary) -> void:
 			})
 		_pie.set_slices(slices)
 	var display: Array = _list(data.get("crown_land_modifier_display"))
+	# 换用的修正图标原生分辨率与透明边各不相同，按声明槽距收进图框并居中，避免小图标远离数值或上下两行相叠。
+	var slot_pitch := 18.0
+	var first_icon := _view.get_control("crown_land_modifier_icon_1")
+	var second_icon := _view.get_control("crown_land_modifier_icon_2")
+	if first_icon != null and second_icon != null:
+		var measured := absf(second_icon.position.y - first_icon.position.y)
+		if measured > 0.0:
+			slot_pitch = measured
 	for slot in 4:
 		var index := slot + 1
 		var icon := _view.get_control("crown_land_modifier_icon_%d" % index) as TextureRect
@@ -349,7 +380,7 @@ func _present_crown_land(data: Dictionary) -> void:
 			if shown:
 				texture = _texture_for(str(display[slot].get("icon", "")))
 			icon.visible = texture != null
-			icon.texture = texture
+			icon.texture = _modifier_icon_art(texture, icon.size, maxf(roundf(slot_pitch) - 2.0, 1.0)) if texture != null else null
 			if shown:
 				GameSession.ui_tooltip_manager.set_text_tooltip(icon, str(display[slot].get("text", "")))
 		if desc != null:
@@ -363,6 +394,46 @@ func _present_crown_land(data: Dictionary) -> void:
 			var desc := _view.get_control("crown_land_modifier_desc_%d" % (slot + 1))
 			if desc != null and desc.visible:
 				GameSession.ui_tooltip_manager.set_text_tooltip(desc, crown_tip)
+
+
+func _modifier_icon_art(texture: Texture2D, box: Vector2, height: float) -> Texture2D:
+	if texture == null or box.x <= 0.0 or box.y <= 0.0:
+		return texture
+	var inner := roundi(clampf(height, 1.0, box.y))
+	var key := [texture.get_instance_id(), int(box.x), int(box.y), inner]
+	if _modifier_icon_cache.has(key):
+		return _modifier_icon_cache[key]
+	var bounds := _opaque_bounds(texture, Vector2(texture.get_width(), texture.get_height()))
+	if bounds.size.x < 1.0 or bounds.size.y < 1.0:
+		return texture
+	var image := texture.get_image()
+	if image == null or image.is_empty():
+		return texture
+	if image.is_compressed():
+		image.decompress()
+	var region := Rect2i(
+		roundi(bounds.position.x),
+		roundi(bounds.position.y),
+		maxi(roundi(bounds.size.x), 1),
+		maxi(roundi(bounds.size.y), 1),
+	)
+	var trimmed := image.get_region(region)
+	var box_size := Vector2i(int(box.x), int(box.y))
+	var source := Vector2(region.size)
+	var factor := minf(float(box_size.x) / source.x, float(inner) / source.y)
+	var target := Vector2i(
+		clampi(roundi(source.x * factor), 1, box_size.x),
+		clampi(roundi(source.y * factor), 1, box_size.y),
+	)
+	trimmed.resize(target.x, target.y, Image.INTERPOLATE_BILINEAR)
+	trimmed.convert(Image.FORMAT_RGBA8)
+	var canvas := Image.create(box_size.x, box_size.y, false, Image.FORMAT_RGBA8)
+	canvas.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var offset := Vector2i((box_size.x - target.x) / 2, (box_size.y - target.y) / 2)
+	canvas.blit_rect(trimmed, Rect2i(Vector2i.ZERO, target), offset)
+	var art := ImageTexture.create_from_image(canvas)
+	_modifier_icon_cache[key] = art
+	return art
 
 
 func _present_interactions(data: Dictionary) -> void:
@@ -912,13 +983,15 @@ func _load_privileges(estate_id: String) -> void:
 func _bind_privilege_entry(row: Control, item: Dictionary) -> void:
 	if row == null:
 		return
-	var list := _view.get_control("privileges_listbox") as ScrollContainer
+	var view := _privileges_ui.view
+	var list := view.get_control("privileges_listbox") as ScrollContainer
 	var host := list.find_child("Items", true, false) if list != null else null
 	var wrapper := row.get_parent() as Control
-	if wrapper != null and wrapper != host:
-		wrapper.custom_minimum_size = Vector2(wrapper.custom_minimum_size.x, row.size.y)
+	if list != null and wrapper != null and (host == null or wrapper != host):
+		var box: Vector2 = row.get_meta("eu4_box", row.size)
+		var height := box.y if box.y > 0.0 else row.size.y
+		row.custom_minimum_size = Vector2(row.custom_minimum_size.x, height)
 	var estate_id := _privileges_estate
-	var view := _privileges_ui.view
 	view.set_text_in_any(row, ["title"], str(item.get("name", item.get("id", ""))))
 	view.set_text_in_any(row, ["modifiers"], str(item.get("modifiers_text", "")))
 	view.set_text_in_any(row, ["effects"], str(item.get("effects_text", "")))
@@ -927,6 +1000,7 @@ func _bind_privilege_entry(row: Control, item: Dictionary) -> void:
 		var text_control := view.get_control_in(row, field)
 		if text_control is RichTextLabel:
 			(text_control as RichTextLabel).add_theme_constant_override("line_separation", 0)
+			(text_control as RichTextLabel).clip_contents = false
 		elif text_control is Label:
 			(text_control as Label).add_theme_constant_override("line_spacing", 0)
 	for entry: Array in [
