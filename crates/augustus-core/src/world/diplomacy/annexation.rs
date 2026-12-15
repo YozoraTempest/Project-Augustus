@@ -235,7 +235,7 @@ impl World {
             }
             if hard_paused {
                 if let Some(entry) = self.diplomacy.annexations.get_mut(&subject) {
-                    entry.total_dip_milli = total_dip_milli;
+                    entry.total_dip_milli = total_dip_milli.max(entry.progress_dip_milli);
                     entry.paused = true;
                 }
                 self.change_log.country(D::DIPLOMACY, &overlord);

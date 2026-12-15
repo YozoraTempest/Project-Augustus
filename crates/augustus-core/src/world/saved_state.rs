@@ -99,18 +99,28 @@ impl World {
         date: GameDate,
         assignments: &BTreeMap<&str, &str>,
     ) -> Result<(), SaveError> {
+        let rules = self.diplomacy_rules();
+        let latest_expiry = date.checked_add_months(u32::from(rules.annexed_penalty_years) * 12);
         if assignments.len() != diplomacy.annexations.len()
             || diplomacy
                 .annexed_subject_penalties
-                .keys()
-                .any(|tag| self.country(tag).is_none())
+                .iter()
+                .any(|(tag, &until)| {
+                    self.country(tag).is_none() || latest_expiry.is_some_and(|limit| until > limit)
+                })
         {
             return Err(SaveError::InvalidWar);
         }
         // Subject links and diplomat owners have already been checked against the restored world.
         for (subject, progress) in &diplomacy.annexations {
             if diplomacy.subject(subject).is_none_or(|tie| {
-                tie.kind != crate::SubjectKind::Vassal || tie.overlord != progress.overlord
+                tie.kind != crate::SubjectKind::Vassal
+                    || tie.overlord != progress.overlord
+                    || tie.established_on.is_some_and(|since| {
+                        since
+                            .checked_add_months(u32::from(rules.min_subject_years) * 12)
+                            .is_none_or(|ready| progress.started_on < ready)
+                    })
             }) || assignments.get(subject.as_str()).copied() != Some(progress.overlord.as_str())
                 || progress.started_on > date
                 || progress.total_dip_milli < 1_000
@@ -554,7 +564,8 @@ impl World {
                 let rules = self.colony_rules();
                 if !crate::is_valid_dynamic_colonial_tag(tag, rules.max_colonial_nations)
                     || country.dynamic_meta.as_ref().is_none_or(|meta| {
-                        !rules.region_defs.contains_key(&meta.colonial_region)
+                        meta.name_key.trim().is_empty()
+                            || !rules.region_defs.contains_key(&meta.colonial_region)
                             || meta.parent_tag == tag
                             || !pools.contains_key(meta.parent_tag.as_str())
                             || meta.founded_on > date

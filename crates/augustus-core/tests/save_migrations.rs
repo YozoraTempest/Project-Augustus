@@ -903,6 +903,49 @@ fn v10_save_migrates_to_v11_and_roundtrips_dynamic_colony_and_annexation() {
 }
 
 #[test]
+fn paused_annexation_retains_paid_progress_across_save_after_cost_drops() {
+    use augustus_core::debug::{DebugCommand, DebugContext, execute_debug};
+    let (mut world, mut sim) = colonial_campaign();
+    let paid = world.diplomacy().annexations()["BBB"].progress_dip_milli;
+    assert!(paid > 1_000);
+    let mut player = Some("AAA".to_owned());
+    let mut tainted = false;
+    let mut context =
+        DebugContext::when_enabled(true, &mut world, &mut sim, &mut player, &mut tainted).unwrap();
+    execute_debug(
+        &mut context,
+        DebugCommand::AddCore {
+            province: 2,
+            country: Some("AAA".into()),
+        },
+    )
+    .unwrap();
+    let mut rules = world.diplomacy_rules().clone();
+    rules.diploannex_liberty_threshold = 0;
+    world = world.with_diplomacy_rules(rules);
+    sim.advance_days(&mut world, 31, None);
+    let paused = &world.diplomacy().annexations()["BBB"];
+    assert!(paused.paused);
+    assert!(paused.progress_dip_milli <= paused.total_dip_milli);
+    let mut resumed = restore(&colonial_realm(false), campaign_save(&world, &sim));
+    assert_eq!(
+        resumed.world.diplomacy().annexations()["BBB"].progress_dip_milli,
+        paid
+    );
+    assert_eq!(resumed.world.diplomacy(), world.diplomacy());
+    let mut rules = resumed.world.diplomacy_rules().clone();
+    rules.diploannex_liberty_threshold = 101;
+    resumed.world = resumed.world.with_diplomacy_rules(rules);
+    resumed
+        .simulation
+        .advance_days(&mut resumed.world, 31, None);
+    assert_eq!(
+        resumed.world.province(2).unwrap().owner.as_deref(),
+        Some("AAA")
+    );
+}
+
+#[test]
 fn rejects_corrupt_v11_dynamic_tag_and_orphan_annexation() {
     let content = colonial_realm(false);
     let (world, sim) = colonial_campaign();
@@ -923,6 +966,7 @@ fn rejects_corrupt_v11_dynamic_tag_and_orphan_annexation() {
     for (field, value) in [
         ("dynamic_meta", Value::Null),
         ("capital", json!(999)),
+        ("name_key", json!(" ")),
         ("parent_tag", json!("ZZZ")),
         ("colonial_region", json!("missing")),
         ("founded_on", future.clone()),
@@ -960,6 +1004,14 @@ fn rejects_corrupt_v11_dynamic_tag_and_orphan_annexation() {
         ("annexations", json!({})),
         ("subjects", json!({"BBB":{"overlord":"AAA","kind":"march"}})),
         ("annexed_subject_penalties", json!({"ZZZ":opening()})),
+        (
+            "annexed_subject_penalties",
+            json!({"AAA":GameDate::new(1500,1,1).unwrap()}),
+        ),
+        (
+            "subjects",
+            json!({"BBB":{"overlord":"AAA","kind":"vassal","established_on":opening()}}),
+        ),
     ] {
         let mut bad = save.clone();
         bad["game"]["diplomacy"][field] = value;
