@@ -23,6 +23,7 @@ use crate::{
 pub(super) type CapitalHistory = BTreeMap<String, Vec<Vec<(Option<Date>, u32)>>>;
 
 pub(super) struct CountryHistory {
+    pub electors: BTreeSet<String>,
     pub capitals: CapitalHistory,
     pub conflicts: BTreeSet<String>,
     /// 开局日期及之前最后一次写出的科技组和兵种组。没有历史文件的国家不在这里。
@@ -75,6 +76,7 @@ pub(super) fn apply_countries(
         // 特殊国家和自制内容可以没有国家历史，未提供的属性保留 None。
         Err(Error::Read { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
             return Ok(CountryHistory {
+                electors: Default::default(),
                 capitals: Default::default(),
                 conflicts: BTreeSet::new(),
                 groups: BTreeMap::new(),
@@ -84,6 +86,7 @@ pub(super) fn apply_countries(
         }
         Err(error) => return Err(error),
     };
+    let mut electors = BTreeSet::new();
     let mut capitals = CapitalHistory::new();
     let mut loaded = BTreeSet::new();
     let mut conflicts = BTreeSet::new();
@@ -174,6 +177,8 @@ pub(super) fn apply_countries(
                         | "government"
                         | "government_rank"
                         | "add_prestige"
+                        | "elector"
+                        | "government_reform"
                         | "add_government_reform"
                         | "remove_government_reform"
                         | "remove_historical_friend"
@@ -230,7 +235,14 @@ pub(super) fn apply_countries(
                                 tie.label != label || Some(&tie.other) != text.as_ref()
                             });
                         }
-                        "add_government_reform" => {
+                        "elector" => {
+                            if text.as_deref() == Some("yes") {
+                                electors.insert(tag.clone());
+                            } else {
+                                electors.remove(&tag);
+                            }
+                        }
+                        "government_reform" | "add_government_reform" => {
                             if let Some(reform) = text {
                                 presentation.government_reforms.push(reform);
                             }
@@ -344,6 +356,7 @@ pub(super) fn apply_countries(
         countries.get_mut(tag).expect("loaded country").monarch = None;
     }
     Ok(CountryHistory {
+        electors,
         capitals,
         conflicts,
         groups,
@@ -580,6 +593,10 @@ fn replay_province_history(
         for (key, operator, value) in block.fields() {
             let name = key.read_str();
             match name.as_ref() {
+                "hre" => {
+                    script::equal(file, operator, &name)?;
+                    province.hre = optional_text(&value, file)?.as_deref() == Some("yes");
+                }
                 "owner" | "controller" => {
                     script::equal(file, operator, &name)?;
                     let tag = optional_text(&value, file)?;

@@ -647,3 +647,139 @@ fn privilege_hooks_move_land_once_and_share_rounding_across_estates() {
     assert_eq!(enact("open_guild"), [89_998, 1001, 1001, 8000]);
     assert_eq!(enact("close_guild"), [90_003, 1000, 1001, 7996]);
 }
+
+#[test]
+fn hre_and_papacy_rules_parse_reforms_actions_and_golden_bulls() {
+    let world = opening(
+        &[
+            (
+                "history/diplomacy/hre.txt",
+                "1400.1.1 = { emperor = ENG } 1444.11.11 = { emperor = FRA } 1445.1.1 = { emperor = --- }",
+            ),
+            (
+                "history/countries/FRA - Fen.txt",
+                "capital = 2 technology_group = belt 1444.11.11 = { elector = yes }",
+            ),
+            (
+                "history/countries/ENG - Ember.txt",
+                "capital = 5 technology_group = belt add_government_reform = free_city 1500.1.1 = { elector = yes }",
+            ),
+            (
+                "history/provinces/2 - Lark.txt",
+                "owner = FRA controller = FRA base_tax = 3 base_production = 1 base_manpower = 2 trade_goods = reed hre = yes 1500.1.1 = { hre = no }",
+            ),
+            (
+                "common/imperial_reforms/charters.txt",
+                "oak = { empire = hre gui_container = nodlc }
+                 elm = { empire = hre gui_container = left_branch required_reform = seed disabled_by = fir emperor = { max_electors = 2 } }",
+            ),
+            (
+                "common/imperial_reforms/other.txt",
+                "pine = { empire = celestial_empire gui_container = nodlc }",
+            ),
+            (
+                "common/religions/chapel.txt",
+                "circle = { dawn = { icon = 1 hre_religion = yes papacy = { papal_tag = ENG blessing = { cost = 13 effect = { add_mercantilism = 2 } } } } }",
+            ),
+            (
+                "common/golden_bulls/accord.txt",
+                "peace = { mechanics = { concord } modifier = { curia_powers_cost = -0.25 } }",
+            ),
+        ],
+        "1444.11.11",
+    ).into_world();
+    let h = world.hre();
+    assert_eq!(h.emperor.as_deref(), Some("FRA"));
+    assert_eq!(h.electors, ["FRA".to_owned()].into());
+    assert!(h.free_cities.contains("ENG"));
+    assert!(world.province(2).unwrap().hre);
+    assert_eq!(h.dominant_religion, "dawn");
+    let rules = world.hre_rules();
+    assert_eq!(rules.nodlc_reforms.len(), 1);
+    assert_eq!(rules.nodlc_reforms[0].id, "oak");
+    let [elm] = rules.emperor_reforms.as_slice() else {
+        panic!("expected one branch reform")
+    };
+    assert_eq!(elm.required_reform.as_deref(), Some("seed"));
+    assert_eq!(elm.disabled_by.as_deref(), Some("fir"));
+    assert_eq!(elm.max_electors_bonus, 2);
+    let p = world.papacy_rules();
+    assert_eq!(p.actions[0].id, "blessing");
+    assert_eq!(p.actions[0].influence_cost, 13);
+    assert!(p.golden_bulls[0].mechanics.contains("concord"));
+    assert_eq!(
+        p.golden_bulls[0].modifiers,
+        [(ModifierKey::CuriaPowersCost, ModifierValue::Permille(-250))]
+    );
+}
+
+#[test]
+fn hre_and_papacy_script_triggers_evaluate_and_mutate_empire_state() {
+    use augustus_core::{
+        Command, CommandError, DirtyDomains,
+        script::{MAX_EFFECT_STEPS, ScriptError, TriBool},
+    };
+    let decisions = format!(
+        "country_decisions = {{
+            concord = {{
+                potential = {{ is_emperor = yes ENG = {{ is_papal_controller = yes }} }}
+                effect = {{ add_imperial_influence = 12 set_in_empire = yes add_reform_desire = 0.05 }}
+            }}
+            result = {{
+                allow = {{
+                    is_part_of_hre = yes
+                    2 = {{ is_part_of_hre = yes }}
+                    imperial_influence = 12
+                    reform_desire = 0.05
+                }}
+            }}
+            uncertain = {{ allow = {{ NOT = {{ has_dlc = unknown_expansion }} }} }}
+            overflow = {{
+                effect = {{ add_imperial_influence = 9 set_in_empire = yes add_reform_desire = 0.01 {} }}
+            }}
+        }}",
+        "add_splendor = 1 ".repeat(MAX_EFFECT_STEPS)
+    );
+    let opening = opening(
+        &[
+            ("history/diplomacy/hre.txt", "1444.1.1 = { emperor = FRA }"),
+            (
+                "common/religions/chapel.txt",
+                "circle = { dawn = { icon = 1 papacy = { papal_tag = ENG } } }",
+            ),
+            ("decisions/accord.txt", &decisions),
+        ],
+        "1444.11.11",
+    );
+    let date = opening.start_date();
+    let mut world = opening.into_world();
+    let enact = |id: &str| Command::EnactDecision {
+        country: "FRA".into(),
+        decision_id: id.into(),
+    };
+    let scope = ScopeContext::country("FRA");
+    let eval = |w: &augustus_core::World, id: &str| {
+        Evaluator::new(w, date, None).eval_tri(&scope, &w.script_catalog().decisions[id].allow)
+    };
+    assert_eq!(eval(&world, "uncertain"), TriBool::Unknown);
+    assert_eq!(eval(&world, "result"), TriBool::False);
+    assert_eq!(
+        world.execute(enact("overflow"), date),
+        Err(CommandError::Script(ScriptError::StepLimit))
+    );
+    assert_eq!(world.hre().authority_milli, 0);
+    assert_eq!(world.papacy().reform_desire_milli, 0);
+    assert!(!world.province(2).unwrap().hre);
+    world.take_change_log();
+    world.execute(enact("concord"), date).unwrap();
+    assert_eq!(world.hre().authority_milli, 12_000);
+    assert_eq!(world.papacy().reform_desire_milli, 5_000);
+    assert!(world.province(2).unwrap().hre);
+    assert_eq!(eval(&world, "result"), TriBool::True);
+    assert!(
+        world
+            .change_log()
+            .domains
+            .contains(DirtyDomains::HRE | DirtyDomains::PAPACY | DirtyDomains::MAP_CONTROL)
+    );
+}

@@ -123,7 +123,13 @@ impl<'a> Text<'a> {
                     "absolutism".into(),
                     format!(" {}%", Money::new(i64::from(permille), 1)),
                 ),
-                ModifierSource::AgeAbility { id }
+                ModifierSource::CuriaController => ("curia_controller".into(), String::new()),
+                ModifierSource::BoughtIndulgence => ("bought_indulgence".into(), String::new()),
+                ModifierSource::Excommunicated => ("excommunication".into(), String::new()),
+                ModifierSource::HreStatus { role: id }
+                | ModifierSource::GoldenBull { bull_id: id }
+                | ModifierSource::HreReform { reform_id: id }
+                | ModifierSource::AgeAbility { id }
                 | ModifierSource::Disaster { id }
                 | ModifierSource::EstateStatus { estate_id: id }
                 | ModifierSource::EstatePrivilege { privilege_id: id }

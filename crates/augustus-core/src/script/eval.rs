@@ -143,6 +143,7 @@ impl TriggerExpr {
                 value: 1..,
                 ..
             }
+            | AnyElector(x)
             | AnyCountry(x)
             | AnyOwnedProvince(x)
             | AnyNeighborCountry(x)
@@ -189,7 +190,7 @@ impl ScopeTarget {
         }
     }
 
-    fn geographic_province(&self, w: &World) -> Option<u32> {
+    pub(super) fn geographic_province(&self, w: &World) -> Option<u32> {
         match self {
             Self::Province(id) => Some(*id),
             Self::Country(tag) => w.country(tag)?.capital,
@@ -242,6 +243,7 @@ impl ScopeContext {
     pub fn resolve(&self, w: &World, r: &ScopeRef) -> Option<ScopeTarget> {
         use ScopeRef::*;
         let t = match r {
+            Emperor => ScopeTarget::Country(w.hre.emperor.clone()?),
             Root => self.root.clone(),
             From => self.from.clone(),
             Prev => self.prev.clone()?,
@@ -460,6 +462,14 @@ impl<'a> Evaluator<'a> {
             Scope(r, x) => c
                 .resolve(self.world, r)
                 .map_or(TriBool::Unknown, |t| nested(t, x)),
+            AnyElector(x) => combine(
+                self.world
+                    .hre
+                    .electors
+                    .iter()
+                    .map(|t| nested(ScopeTarget::Country(t.clone()), x)),
+                false,
+            ),
             AnyCountry(x) | AllCountry(x) => combine(
                 active_countries(self.world).map(|t| nested(t, x)),
                 matches!(e, AllCountry(_)),
@@ -676,6 +686,32 @@ impl<'a> Evaluator<'a> {
                     .unwrap_or_default()
                     >= *value
             }
+            IsEmperor => w.hre.emperor.as_deref() == Some(tag?),
+            IsElector => w.hre.electors.contains(tag?),
+            IsPartOfHre => {
+                if let Some(t) = tag {
+                    w.is_hre_member(t)
+                } else {
+                    province()?.hre && !w.hre.dissolved
+                }
+            }
+            IsFreeCity => w.hre.free_cities.contains(tag?),
+            HreReligion(r) => w.hre.dominant_religion == *r,
+            InLeague(r) => {
+                if r == &w.hre_rules.default_dominant_religion {
+                    w.hre.catholic_league.contains(tag?)
+                } else if r == &w.hre_rules.default_heretic_religion {
+                    w.hre.protestant_league.contains(tag?)
+                } else {
+                    return None;
+                }
+            }
+            HreReligionLocked => w.hre.religion_locked,
+            HreReligionTreaty => w.hre.religion_treaty,
+            HreReformPassed(r) => w.hre.enacted_reforms.contains(r),
+            IsPapalController => w.papacy.controller.as_deref() == Some(tag?),
+            IsExcommunicated => w.papacy.excommunicated.contains_key(tag?),
+            HasGoldenBull(b) => w.papacy.active_golden_bull.as_ref() == Some(b),
             IsAbsolutismActive => w.is_absolutism_active(),
             InGoldenAge => w
                 .ages
@@ -954,6 +990,24 @@ impl<'a> Evaluator<'a> {
                 .land_share_milli
                 .into(),
             EstateInfluenceMetric(x) => i64::from(w.estate_influence_in_scope(x, self, c)?),
+            HreSize => w.hre_members().len() as i64,
+            ImperialInfluence => w.hre.authority_milli.into(),
+            NumOfFreeCities => w.hre.free_cities.len() as i64,
+            NumOfElectors => w.hre.electors.len() as i64,
+            PapalInfluence => w
+                .papacy
+                .countries
+                .get(t?)
+                .map_or(0, |s| s.influence_milli.into()),
+            InvestedPapalInfluence => w
+                .papacy
+                .countries
+                .get(t?)
+                .map_or(0, |s| s.invested_influence.into()),
+            ReformDesire => w.papacy.reform_desire_milli.into(),
+            CuriaTreasury => milli(w.papacy.curia_treasury)?,
+            Mercantilism => a()?.mercantilism_milli.into(),
+            NumOfCardinals => w.cardinal_count(t?) as i64,
             Absolutism => a()?.absolutism_milli.into(),
             MaxAbsolutism => w.max_absolutism(t?).into(),
             Splendor => w

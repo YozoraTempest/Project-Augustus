@@ -18,6 +18,55 @@ pub struct SimulationEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventKind {
+    MonarchDied {
+        country: String,
+        old_ruler: String,
+        new_ruler: String,
+    },
+    EmperorElected {
+        previous: Option<String>,
+        emperor: String,
+    },
+    ImperialReformEnacted {
+        emperor: String,
+        reform_id: String,
+    },
+    HreMembershipChanged {
+        country: String,
+        joined: bool,
+    },
+    HreDismantled {
+        dismantler: String,
+    },
+    ElectorateChanged {
+        target: String,
+        granted: bool,
+    },
+    FreeCityChanged {
+        target: String,
+        granted: bool,
+    },
+    CuriaControllerChanged {
+        previous: Option<String>,
+        controller: String,
+    },
+    PapalActionUsed {
+        country: String,
+        action_id: String,
+    },
+    GoldenBullPicked {
+        controller: String,
+        bull_id: String,
+    },
+    ExcommunicationChanged {
+        target: String,
+        excommunicated: bool,
+    },
+    ReformationStarted {
+        religion: String,
+        origin_province: u32,
+    },
+
     AgeTransitionStarted {
         age_id: String,
     },
@@ -227,6 +276,18 @@ pub enum EventKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventType {
+    MonarchDied,
+    EmperorElected,
+    ImperialReformEnacted,
+    HreMembershipChanged,
+    HreDismantled,
+    ElectorateChanged,
+    FreeCityChanged,
+    CuriaControllerChanged,
+    PapalActionUsed,
+    GoldenBullPicked,
+    ExcommunicationChanged,
+    ReformationStarted,
     AgeTransitionStarted,
     AgeChanged,
     AgeAbilityUnlocked,
@@ -277,6 +338,18 @@ impl EventKind {
             Self::AgeAbilityUnlocked { .. } => EventType::AgeAbilityUnlocked,
             Self::GoldenAgeStarted { .. } => EventType::GoldenAgeStarted,
             Self::DisasterStarted { .. } => EventType::DisasterStarted,
+            Self::MonarchDied { .. } => EventType::MonarchDied,
+            Self::EmperorElected { .. } => EventType::EmperorElected,
+            Self::ImperialReformEnacted { .. } => EventType::ImperialReformEnacted,
+            Self::HreMembershipChanged { .. } => EventType::HreMembershipChanged,
+            Self::HreDismantled { .. } => EventType::HreDismantled,
+            Self::ElectorateChanged { .. } => EventType::ElectorateChanged,
+            Self::FreeCityChanged { .. } => EventType::FreeCityChanged,
+            Self::CuriaControllerChanged { .. } => EventType::CuriaControllerChanged,
+            Self::PapalActionUsed { .. } => EventType::PapalActionUsed,
+            Self::GoldenBullPicked { .. } => EventType::GoldenBullPicked,
+            Self::ExcommunicationChanged { .. } => EventType::ExcommunicationChanged,
+            Self::ReformationStarted { .. } => EventType::ReformationStarted,
             Self::CultureDemoted { .. } => EventType::CultureDemoted,
             Self::CulturePromoted { .. } => EventType::CulturePromoted,
             Self::FleetMissionChanged { .. } => EventType::FleetMissionChanged,
@@ -317,7 +390,20 @@ impl EventKind {
 
     fn involves(&self, tag: &str) -> bool {
         match self {
-            Self::AgeTransitionStarted { .. } | Self::AgeChanged { .. } => true,
+            Self::MonarchDied { country, .. }
+            | Self::HreMembershipChanged { country, .. }
+            | Self::PapalActionUsed { country, .. } => country == tag,
+            Self::ElectorateChanged { target, .. }
+            | Self::FreeCityChanged { target, .. }
+            | Self::ExcommunicationChanged { target, .. } => target == tag,
+            Self::EmperorElected { .. }
+            | Self::ImperialReformEnacted { .. }
+            | Self::HreDismantled { .. }
+            | Self::CuriaControllerChanged { .. }
+            | Self::GoldenBullPicked { .. }
+            | Self::ReformationStarted { .. }
+            | Self::AgeTransitionStarted { .. }
+            | Self::AgeChanged { .. } => true,
             Self::AgeAbilityUnlocked { country, .. }
             | Self::GoldenAgeStarted { country, .. }
             | Self::DisasterStarted { country, .. }

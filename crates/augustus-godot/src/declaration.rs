@@ -54,6 +54,9 @@ pub(crate) fn preview(
     let mut goals: Array<VarDictionary> = Array::new();
     for candidate in state.available_casus_belli(player, target) {
         let (kind, province) = match candidate {
+            CasusBelli::ImperialBan { province } => ("imperial_ban", province),
+            CasusBelli::Excommunication => ("excommunication", 0),
+            CasusBelli::Crusade => ("crusade", 0),
             CasusBelli::NoCb => ("no_cb", 0),
             CasusBelli::Conquest { province } => ("conquest", province),
             CasusBelli::Reconquest { province } => ("reconquest", province),

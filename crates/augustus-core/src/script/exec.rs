@@ -346,6 +346,102 @@ impl Runner<'_> {
                         self.date,
                     )?;
                 }
+
+                AddImperialInfluence(delta) => {
+                    let h = &mut self.world.hre;
+                    h.authority_milli = h.authority_milli.saturating_add(*delta).clamp(0, 100_000);
+                    self.world.change_log.mark(D::HRE);
+                }
+                SetInEmpire(join) => {
+                    if let Some(id) = c.current.geographic_province(self.world) {
+                        self.world.set_in_empire(id, *join);
+                    }
+                }
+                Elector(grant) => {
+                    if let Some(tag) = c.current.country() {
+                        let h = &mut self.world.hre;
+                        if *grant {
+                            h.electors.insert(tag.into());
+                        } else {
+                            h.electors.remove(tag);
+                            h.elector_votes.remove(tag);
+                            h.vote_cooldowns.remove(tag);
+                        }
+                        self.world.change_log.country(D::HRE | D::MODIFIERS, tag);
+                    }
+                }
+                SetHreReligionTreaty(_)
+                | ImperialBanAllowed(_)
+                | InternalHreCb(_)
+                | HreInheritable(_)
+                | EnableImperialRealmWar(_) => {
+                    let h = &mut self.world.hre;
+                    match stmt {
+                        SetHreReligionTreaty(v) => h.religion_treaty = *v,
+                        ImperialBanAllowed(v) => h.imperial_ban_allowed = *v,
+                        InternalHreCb(v) => h.internal_peace = !*v,
+                        HreInheritable(v) => h.inheritable = *v,
+                        EnableImperialRealmWar(v) => h.realm_war_enabled = *v,
+                        _ => unreachable!(),
+                    }
+                    self.world.change_log.mark(D::HRE | D::DIPLOMACY);
+                }
+                AddPapalInfluence(delta) => {
+                    if let Some(tag) = c.current.country() {
+                        let slot = self.world.papacy.countries.entry(tag.into()).or_default();
+                        slot.influence_milli = slot
+                            .influence_milli
+                            .saturating_add_signed(*delta)
+                            .min(self.world.papacy_rules.max_papal_influence_milli);
+                        self.world.change_log.country(D::PAPACY, tag);
+                    }
+                }
+                AddMercantilism(delta) => {
+                    if let Some(tag) = c.current.country()
+                        && let Some(country) = self.world.country_mut(tag)
+                    {
+                        country.mercantilism_milli = country
+                            .mercantilism_milli
+                            .saturating_add_signed(*delta)
+                            .min(100_000);
+                        self.world
+                            .change_log
+                            .country(D::TRADE | D::PROVINCE_ECO, tag);
+                    }
+                }
+                AddReformDesire(delta) => {
+                    let p = &mut self.world.papacy;
+                    p.reform_desire_milli = p.reform_desire_milli.saturating_add_signed(*delta);
+                    self.world.change_log.mark(D::PAPACY);
+                }
+                AddReformDesireScale(delta) => {
+                    let p = &mut self.world.papacy;
+                    p.reform_desire_scale_permille =
+                        p.reform_desire_scale_permille.saturating_add_signed(*delta);
+                    self.world.change_log.mark(D::PAPACY);
+                }
+                AddCuriaTreasury(delta) => {
+                    let p = &mut self.world.papacy;
+                    p.curia_treasury =
+                        (p.curia_treasury + crate::Money::from(*delta)).max(crate::Money::ZERO);
+                    self.world.change_log.mark(D::PAPACY);
+                }
+                AddReformCenter(religion) => {
+                    if let Some(id) = c.current.geographic_province(self.world) {
+                        self.world
+                            .papacy
+                            .reformation_centers
+                            .insert(id, religion.clone());
+                        self.world.change_log.province(
+                            D::PAPACY | D::MAP_CONTROL,
+                            id,
+                            self.world
+                                .province(id)
+                                .and_then(|p| p.owner.clone())
+                                .as_deref(),
+                        );
+                    }
+                }
                 AddAbsolutism(delta) => {
                     if let Some(tag) = c.current.country()
                         && self.world.is_absolutism_active()
@@ -525,6 +621,7 @@ impl Runner<'_> {
                 | GeoEffect { limit, body, .. }
                 | EveryOwnedProvince { limit, body }
                 | RandomOwnedProvince { limit, body }
+                | EveryElector { limit, body }
                 | EveryCountry { limit, body }
                 | RandomCountry { limit, body }
                 | EveryNeighborCountry { limit, body }
@@ -540,6 +637,13 @@ impl Runner<'_> {
                             .iter()
                             .copied()
                             .map(ScopeTarget::Province)
+                            .collect(),
+                        EveryElector { .. } => w
+                            .hre
+                            .electors
+                            .iter()
+                            .cloned()
+                            .map(ScopeTarget::Country)
                             .collect(),
                         EveryCountry { .. } | RandomCountry { .. } => active_countries(w).collect(),
                         EveryNeighborProvince { .. } => {

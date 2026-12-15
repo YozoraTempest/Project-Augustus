@@ -84,6 +84,11 @@ impl BattleScore {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CasusBelli {
+    ImperialBan {
+        province: u32,
+    },
+    Excommunication,
+    Crusade,
     #[default]
     NoCb,
     Conquest {

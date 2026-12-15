@@ -13,6 +13,8 @@ pub struct Country {
     tag: String,
     #[serde(default)]
     pub absolutism_milli: u32,
+    #[serde(default = "default_mercantilism_milli")]
+    pub mercantilism_milli: u32,
     pub capital: Option<u32>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub merchants: std::collections::BTreeMap<String, crate::MerchantAssignment>,
@@ -61,6 +63,9 @@ pub struct Country {
     pub military: Option<CountryMilitary>,
 }
 
+fn default_mercantilism_milli() -> u32 {
+    10_000
+}
 impl Country {
     pub fn prestige(&self) -> i8 {
         (self.prestige_milli / 1000) as i8
@@ -82,6 +87,7 @@ impl Country {
         Self {
             tag: tag.into(),
             absolutism_milli: 0,
+            mercantilism_milli: default_mercantilism_milli(),
             capital: None,
             merchants: Default::default(),
             accepted_cultures: Default::default(),

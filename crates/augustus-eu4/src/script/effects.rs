@@ -62,6 +62,11 @@ impl Compiler<'_> {
     fn effect(&mut self, f: &Field) -> Option<E> {
         let k = f.key.as_str();
         let v = f.value.as_deref();
+        let flag = || match v? {
+            "yes" | "true" => Some(true),
+            "no" | "false" => Some(false),
+            _ => None,
+        };
         let days = |key| f.get(key).map_or(Some(0), |x| x.number(1));
         Some(match k {
             "add_estate_loyalty" => E::AddEstateLoyalty {
@@ -88,6 +93,24 @@ impl Compiler<'_> {
             "remove_estate_privilege" => E::RemoveEstatePrivilege(v?.into()),
             "add_years_of_estate_land_income" => E::AddYearsOfEstateLandIncome(f.number(1000)?),
             "auto_complete_estate_agenda" if v == Some("yes") => E::AutoCompleteEstateAgenda,
+            "add_imperial_influence" => E::AddImperialInfluence(f.number(1000)?),
+            "add_papal_influence" => E::AddPapalInfluence(f.number(1000)?),
+            "add_reform_desire" => E::AddReformDesire(f.number(100000)?),
+            "add_reform_desire_scale" => E::AddReformDesireScale(f.number(1000)?),
+            "add_curia_treasury" => E::AddCuriaTreasury(f.number(1)?),
+            "add_mercantilism" => E::AddMercantilism(f.number(1000)?),
+            "set_in_empire" => E::SetInEmpire(flag()?),
+            "elector" => E::Elector(flag()?),
+            "set_hre_religion_treaty" => E::SetHreReligionTreaty(flag()?),
+            "imperial_ban_allowed" => E::ImperialBanAllowed(flag()?),
+            "internal_hre_cb" => E::InternalHreCb(flag()?),
+            "hre_inheritable" => E::HreInheritable(flag()?),
+            "enable_imperial_realm_war" => E::EnableImperialRealmWar(flag()?),
+            "add_reform_center" => E::AddReformCenter(v?.into()),
+            "every_elector" => E::EveryElector {
+                limit: self.condition(f, "limit"),
+                body: self.effects(f, &["limit"]),
+            },
             "add_absolutism" => E::AddAbsolutism(f.number(1000)?),
             "add_splendor" => E::AddSplendor(f.number(1)?),
             "add_disaster_progress" => E::AddDisasterProgress {
