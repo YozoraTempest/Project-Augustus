@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: GPL-3.0-only
+extends Control
+
+signal accepted(uri: String)
+
+const DIALOG := "relay_dialog"
+
+var _runtime: UiRuntime
+var _view: UiView
+var _address: LineEdit
+var _code: LineEdit
+var _tls: BaseButton
+var _preview: RichTextLabel
+var _hosting := false
+
+
+func _ready() -> void:
+	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	visible = false
+	var shade := ColorRect.new()
+	shade.color = Color(0.02, 0.03, 0.04, 0.62)
+	shade.mouse_filter = Control.MOUSE_FILTER_STOP
+	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	add_child(shade)
+	_runtime = UiRuntime.new()
+	add_child(_runtime)
+	_runtime.open_spec(UiSpec.document("relay_helper", [
+		UiSpec.panel(DIALOG, {"gap": 8, "padding": [16, 16, 16, 16], "theme_token": "panel.card"}, [
+			UiSpec.text("relay_title", {"text": "RELAY", "theme_token": "text.heading"}),
+			UiSpec.text("relay_address_label", {"text": _text("AUG_MP_ADDRESS"), "theme_token": "text.muted"}),
+			UiSpec.edit_box("relay_address", {"min_size": Vector2(360, 30)}),
+			UiSpec.text("relay_code_label", {"text": "CODE", "theme_token": "text.muted"}),
+			UiSpec.edit_box("relay_code", {"min_size": Vector2(160, 30)}),
+			UiSpec.checkbox("relay_tls", {"text": "TLS"}),
+			UiSpec.text("relay_preview", {"min_size": Vector2(360, 48), "theme_token": "text.muted"}),
+			UiSpec.row("relay_buttons", {"gap": 8}, [
+				UiSpec.button("relay_copy", {"text": "⧉"}),
+				UiSpec.button("relay_cancel", {"text": _text("CANCEL")}),
+				UiSpec.button("relay_accept", {"text": _text("OK")}),
+			]),
+		]),
+	]), GameSession.ui_font_cache)
+	_view = _runtime.view
+	_address = _view.get_control("relay_address") as LineEdit
+	_code = _view.get_control("relay_code") as LineEdit
+	_tls = _view.get_control("relay_tls") as BaseButton
+	_preview = _view.get_control("relay_preview") as RichTextLabel
+	var panel := _view.get_control(DIALOG)
+	panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER, Control.PRESET_MODE_MINSIZE)
+	panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_address.placeholder_text = "host:port"
+	_code.max_length = 6
+	_code.text_changed.connect(func(_value: String) -> void: _refresh())
+	_address.text_changed.connect(func(_value: String) -> void: _refresh())
+	_tls.toggled.connect(func(_on: bool) -> void: _refresh())
+	_view.bind_button("relay_cancel", dismiss)
+	_view.bind_button("relay_copy", _copy)
+	_view.bind_button("relay_accept", _accept)
+	set_process_unhandled_key_input(true)
+	_refresh()
+
+
+func popup(hosting: bool, initial := "") -> void:
+	_hosting = hosting
+	_tls.set_pressed_no_signal(true)
+	_address.text = ""
+	_code.text = ""
+	var value := initial.strip_edges()
+	if "://" in value:
+		var scheme := value.get_slice("://", 0).to_lower()
+		var rest := value.get_slice("://", 1)
+		_tls.set_pressed_no_signal(scheme == "relays")
+		_address.text = rest.get_slice("/", 0)
+		_code.text = rest.get_slice("/", 1) if "/" in rest else ""
+	else:
+		_address.text = value
+	visible = true
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	_refresh()
+	_address.grab_focus()
+
+
+func dismiss() -> void:
+	visible = false
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+
+func is_open() -> bool:
+	return visible
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if visible and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+		dismiss()
+		get_viewport().set_input_as_handled()
+
+
+func _refresh() -> void:
+	if _preview == null:
+		return
+	_view.set_text("relay_title", "RELAY HOST" if _hosting else "RELAY JOIN")
+	_view.set_text("relay_preview", _uri())
+	_view.set_disabled("relay_accept", not _valid())
+
+
+func _uri() -> String:
+	var address := _address.text.strip_edges()
+	if address.is_empty():
+		return ""
+	if "://" in address:
+		address = address.get_slice("://", 1)
+	address = address.trim_prefix("/").trim_suffix("/")
+	var scheme := "relays" if _tls.button_pressed else "relay"
+	var code := _code.text.strip_edges().to_upper()
+	return "%s://%s%s" % [scheme, address, "/" + code if not code.is_empty() else ""]
+
+
+func _valid() -> bool:
+	var address := _address.text.strip_edges()
+	if not ":" in address or address.ends_with(":"):
+		return false
+	var code := _code.text.strip_edges()
+	if not code.is_empty() and code.length() != 6:
+		return false
+	return true
+
+
+func _copy() -> void:
+	if _valid():
+		DisplayServer.clipboard_set(_uri())
+
+
+func _accept() -> void:
+	if not _valid():
+		return
+	accepted.emit(_uri())
+	dismiss()
+
+
+func _text(key: String) -> String:
+	return GameSession.assets.localise_eu4(key) if GameSession.assets != null else key

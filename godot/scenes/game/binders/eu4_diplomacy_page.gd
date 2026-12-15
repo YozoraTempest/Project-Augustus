@@ -32,9 +32,13 @@ const STATS := {
 }
 const MILITARY_STATS := ["land_forcelimit", "naval_forcelimit", "manpower"]
 const GROUPS := ["alliance", "influence", "relation", "dynasty", "covert", "economy", "access", "favors", "great_powers"]
+const ANNEX_ROW := "ANNEXVASSAL"
+const CANCEL_ANNEX_ROW := "CANCELANNEX"
+const ANNEX_TITLE := "ANNEXTITLE"
+const CANCEL_ANNEX_TITLE := "CANCEL_ANNEXTITLE"
 const GROUP_ROWS := {
 	"alliance": ["ALLIANCETITLE", "OFFERSUPPORTINDEPENDENCETITLE", "FORMJOINCOALITIONTITLE", "OFFERCONDOTTIERITITLE"],
-	"influence": ["ENFORCEPEACETITLE", "CONVERT_TRIBUTARY_TO_VASSAL_DIPLO_ACTION", "CURRYFAVORSTITLE", "ASKFORTRIBUTARYTITLE", "THREATENWARTITLE"],
+	"influence": ["ENFORCEPEACETITLE", "CONVERT_TRIBUTARY_TO_VASSAL_DIPLO_ACTION", "CURRYFAVORSTITLE", "ASKFORTRIBUTARYTITLE", "THREATENWARTITLE", ANNEX_ROW, CANCEL_ANNEX_ROW],
 	"relation": ["IMPROVERELATIONTITLE", "INSULTTITLE"],
 	"dynasty": ["RMTITLE", "CLAIMTITLE"],
 	"covert": ["BUILDSPYNETWORKTITLE", "COUNTERESPIONAGETITLE", "FABRICATECLAIMTITLE", "JUSTIFY_TRADE_CONFLICTTITLE", "STEALMAPTITLE", "SUPPORTREBELSTITLE", "SABOTAGETITLE", "SOWDISCONTENTTITLE", "AGITATEFORLIBERTYTITLE", "INFILTRATETITLE", "CORRUPTOFFICIALSTITLE", "SLANDERMERCHANTSTITLE", "SABOTAGERECRUITMENTTITLE"],
@@ -79,6 +83,7 @@ const ACTION_DESCRIPTIONS := {
 	"REDUCE_OPINIONTITLE": "WE_REDUCED_OPINION_FAVOR_SETUP",
 	"TAKEONDEBTTITLE": "TAKEONDEBTDESC2", "INFLUENCENATIONTITLE": "INFLUENCENATIONDESC2",
 	"INTERVENEINWARTITLE": "INTERVENE_LONG_DESC", "BREAKALLIANCETITLE": "BREAKALLIANCEDESC2",
+	ANNEX_TITLE: "ANNEXDESC", CANCEL_ANNEX_TITLE: "CANCEL_ANNEXDESC",
 }
 const RELATIONS := {
 	"wars": ["GFX_diplomacy_war", "ATWARWITH"],
@@ -103,6 +108,7 @@ const MILITARY := AugustusSession.DIRTY_MILITARY
 const DIPLOMACY := AugustusSession.DIRTY_DIPLOMACY
 const MODIFIERS := AugustusSession.DIRTY_MODIFIERS
 const MAP_CONTROL := AugustusSession.DIRTY_MAP_CONTROL
+const DYNAMIC_COUNTRIES := AugustusSession.DIRTY_DYNAMIC_COUNTRIES
 
 var available := false
 var tag := ""
@@ -137,6 +143,7 @@ var _subtab := 0
 var _last_rows: Array = []
 var _last_relations: Array = []
 var _pending_refresh := 0
+var _annex_pending := false
 var _has_heir_age := false
 
 
@@ -342,7 +349,7 @@ func _matches_commit(change: Dictionary) -> bool:
 
 func _on_world_committed(change: Dictionary) -> void:
 	var domains := int(change.get("domains", 0))
-	if change.get("reset", false) or change.get("month_ticked", false) or domains & (DIPLOMACY | MAP_CONTROL):
+	if change.get("reset", false) or change.get("month_ticked", false) or domains & (DIPLOMACY | MAP_CONTROL | DYNAMIC_COUNTRIES):
 		_opinions.invalidate()
 	_refresh(REFRESH_ALL)
 
@@ -643,7 +650,7 @@ func _render_right() -> void:
 	var shown := {}
 	if foreign and _subtab == 0:
 		for group: String in GROUPS:
-			var keys: Array = GROUP_ROWS[group].filter(func(key: String) -> bool: return ActionVisibility.is_shown(key, visibility))
+			var keys: Array = GROUP_ROWS[group].filter(func(key: String) -> bool: return _row_shown(key, visibility))
 			if not keys.is_empty():
 				shown[group] = keys
 	var actions := {}
@@ -656,6 +663,11 @@ func _render_right() -> void:
 			actions.INSULTTITLE = _action_state("send_insult", "INSULTTITLE")
 		if _expanded.has("access"):
 			actions.MILACCTITLE = _choice("has_military_access", ["request_military_access", "MILACCTITLE"], ["cancel_military_access", "CANCELMILACCTITLE"])
+		if _expanded.has("influence"):
+			if _annex().get("active", false):
+				actions[CANCEL_ANNEX_ROW] = _annex_state("cancel_annexation", CANCEL_ANNEX_TITLE)
+			elif _annex().get("vassal", false):
+				actions[ANNEX_ROW] = _annex_state("start_annexation", ANNEX_TITLE)
 	var claim_targets: Array = _relation.get("claim_targets", []) if _expanded.has("covert") else []
 	var claim_hint := ""
 	var can_claim := bool(_relation.get("can_fabricate_claim", false))
@@ -693,6 +705,10 @@ func _render_right() -> void:
 		for key: String in shown[group]:
 			if key == "FABRICATECLAIMTITLE":
 				_present_claim_actions(claim_targets, claim_hint)
+			elif key == ANNEX_ROW or key == CANCEL_ANNEX_ROW:
+				var action: Array = actions[key]
+				_action_row(ACTION, action[1], "", _dispatch_annex.bind(action[0]), action[2],
+					action[4] if not action[2] else _annex_hint(), 0, action[5])
 			elif actions.has(key):
 				var action: Array = actions[key]
 				_action_row(ACTION, action[1], "", _open_action.bind(action[0], action[1], []), action[2],
@@ -742,8 +758,111 @@ func _action_reason(code: String) -> String:
 	return ""
 
 
+func _annex() -> Dictionary:
+	return _relation.get("annex", {})
+
+
+func _row_shown(key: String, visibility: Dictionary) -> bool:
+	if key == ANNEX_ROW:
+		return _annex().get("vassal", false) and not _annex().get("active", false)
+	if key == CANCEL_ANNEX_ROW:
+		return _annex().get("vassal", false) and _annex().get("active", false)
+	return ActionVisibility.is_shown(key, visibility)
+
+
+func _annex_state(action: String, title: String) -> Array:
+	var annex := _annex()
+	var quote: Dictionary = _quotes.get(action, {})
+	if quote.is_empty():
+		quote = {
+			"allowed": bool(_relation.get("can_" + action, false)),
+			"error_code": str(_relation.get(action + "_code", "")),
+		}
+	quote = quote.duplicate()
+	quote["annex"] = annex
+	var code := str(quote.get("error_code", ""))
+	return [action, title, bool(quote.get("allowed", false)), code,
+		_annex_reason(code, annex), quote]
+
+
+func _annex_hint() -> String:
+	var annex := _annex()
+	return _annex_reason(str(annex.get("start_error" if not annex.get("active", false) else "cancel_error", "")), annex)
+
+
+func _annex_reason(code: String, annex: Dictionary) -> String:
+	match code:
+		"diplomacy.subject_too_young":
+			return _format("ANNEXINVALID", {"YEARS": int(annex.get("min_years", 10))})
+		"diplomacy.opinion_too_low":
+			return _text("ANNEX_TOO_LOW")
+		"diplomacy.liberty_desire_too_high":
+			return _format("NO_ANNEX_PROGRESS_LIBERTY", {
+				"LIMIT": int(annex.get("liberty_threshold", 50)),
+				"AMOUNT": int(annex.get("liberty", 0)),
+			})
+		"diplomacy.at_war":
+			return _text("NO_ANNEX_PROGRESS_AT_WAR")
+		"diplomacy.no_free_diplomat":
+			return _text("NODIPLOMATS")
+		"diplomacy.already_annexing":
+			return _text("ANNEX_IN_PROGRESS")
+		"diplomacy.not_annexing":
+			return _text("ANNEX_NOT_IN_PROGRESS")
+		"diplomacy.subject_not_annexable":
+			return _text("CANNOT_ANNEX")
+	return ""
+
+
+func _annex_details(annex: Dictionary) -> String:
+	var lines := PackedStringArray()
+	if annex.get("active", false):
+		lines.append(_format("ANNEX_INPROGRESS3", {
+			"PROGRESS|1": "%.1f" % float(annex.get("progress_percent", 0.0)),
+			"VAL|G": "%.1f" % float(annex.get("progress_dip", 0.0)),
+			"COST|Y": "%.1f" % float(annex.get("total_dip", 0.0)),
+			"DATE|Y": str(annex.get("completes_on", "…")),
+			"DRAIN": "%.1f" % float(annex.get("monthly_dip", 0.0)),
+		}))
+		match str(annex.get("pause_reason", "")):
+			"war": lines.append(_text("NO_ANNEX_PROGRESS_AT_WAR"))
+			"capital": lines.append(_text("NO_ANNEX_PROGRESS_WHILE_CAPITAL_TAKEN"))
+			"liberty":
+				lines.append(_format("NO_ANNEX_PROGRESS_LIBERTY", {
+					"LIMIT": int(annex.get("liberty_threshold", 50)),
+					"AMOUNT": int(annex.get("liberty", 0)),
+				}))
+			"dip": lines.append(_format("NO_ANNEX_PROGRESS_LACK_DIP", {
+				"COST": "%.1f" % float(annex.get("monthly_dip", 0.0)),
+			}))
+			"battle": lines.append(_text("NO_ANNEX_PROGRESS_AT_WAR"))
+	else:
+		lines.append(_format("ANNEXTOTALAMOUNT", {
+			"COST": "%.1f" % float(annex.get("total_dip", 0.0)),
+		}))
+		lines.append(_format("ANNEX_NATION_ESTIMATED_DONE2", {
+			"DATE|Y": str(annex.get("completes_on", "…")),
+			"VAL|Y": "%.1f" % float(annex.get("monthly_dip", 0.0)),
+		}))
+	return "\n".join(lines)
+
+
+func _dispatch_annex(action: String) -> void:
+	if _annex_pending:
+		return
+	_annex_pending = true
+	_notice.hide()
+	var result: Dictionary = await GameSession.dispatch_command(action, {"target": tag})
+	_annex_pending = false
+	if not result.get("ok", false):
+		show_action_error(str(result.get("message", "")))
+	_refresh(REFRESH_ALL)
+
+
 func _action_details(quote: Dictionary) -> String:
 	if quote.get("loading", false): return "…"
+	if quote.has("annex"):
+		return _annex_details(quote.annex)
 	if quote.has("aggressive_expansion"):
 		return _format("AGGRESSIVE_EXPANSION_OPINION", {"FROM": _name(GameSession.get_player_country()),
 			"TO": _name(tag), "VAL|+": "%+d" % -int(quote.aggressive_expansion)})

@@ -4,12 +4,17 @@ extends Control
 signal close_requested
 
 const Layout := preload("res://scenes/game/binders/eu4_diplomatic_layout.gd")
+const StockDialog := preload("res://scenes/save/stock_dialog.gd")
 const SOURCE := "interface/countrysubjectsview.gui"
 const WINDOW := "countrysubjectview"
 const ROW := "subject_item"
 const LIST := "subjects_listbox"
 const DETAIL := "selected_subject_window"
 const SUMMARY := "country_subjects_info"
+const INTERACTION_WINDOW := "subject_interaction_window"
+const INTERACTION_LIST := "subject_interaction_list"
+const INTERACTION_ENTRY := "subject_interaction_entry"
+const INTERACTION_ITEM := "subject_interaction_item"
 const ART := ["subjectspanel_bg_bottom", "subject_overlay_bg"]
 const SORT := {
 	"sort_subjects_button": ["kind", "SUBJECT_SORT_TYPE"],
@@ -22,7 +27,8 @@ const SORT := {
 const DIRTY := (
 	AugustusSession.DIRTY_PROVINCE_ECO | AugustusSession.DIRTY_MILITARY |
 	AugustusSession.DIRTY_DIPLOMACY | AugustusSession.DIRTY_MODIFIERS |
-	AugustusSession.DIRTY_MAP_CONTROL
+	AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_DYNAMIC_COUNTRIES |
+	AugustusSession.DIRTY_COLONIES
 )
 
 var view: UiView
@@ -37,6 +43,9 @@ var _ascending := true
 var _overlord := false
 var _selected := ""
 var _detail_shortcut := KEY_NONE
+var _interaction_open := false
+var _interaction_tag := ""
+var _interaction_rows: Array = []
 
 
 func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
@@ -84,7 +93,7 @@ func _input(event: InputEvent) -> void:
 
 func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 	var templates: Dictionary = source.get("templates", {})
-	if not templates.has_all([WINDOW, ROW]):
+	if not templates.has_all([WINDOW, ROW, INTERACTION_ENTRY, "subject_interaction_item"]):
 		return false
 	_window = templates[WINDOW].duplicate(true)
 	var row: Dictionary = templates[ROW].duplicate(true)
@@ -102,15 +111,22 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 	if not _keep(detail, ["subject_actions_blank_bg", "close_button", "subject_name", "flag",
 		"subject_type", "development_icon", "development", "manpower_icon", "manpower",
 		"treasury_icon", "treasury", "income_label", "income", "expenses_label", "expenses",
-		"balance_label", "balance"]):
+		"balance_label", "balance", "list"]):
+		return false
+	var interaction := Layout.child(_window, INTERACTION_WINDOW)
+	if not _keep(interaction, ["background", "description", INTERACTION_LIST, "back_button"]):
 		return false
 	detail.layout.visible = false
 	_keep(_window, ART + SORT.keys() + ["subjectspanel_bg_top", "window_title", "close_button",
-		LIST, SUMMARY, DETAIL, "liberty_desire_icon", "liberty_desire_value"])
+		LIST, SUMMARY, DETAIL, INTERACTION_WINDOW, "liberty_desire_icon", "liberty_desire_value"])
 	Layout.shift(_window, -origin)
 	var mounted := source.duplicate()
 	mounted.roots = UiBuilder.direct_markers(source.roots).values() + [_window]
-	mounted.templates = {ROW: row}
+	mounted.templates = {
+		ROW: row,
+		INTERACTION_ENTRY: templates[INTERACTION_ENTRY],
+		"subject_interaction_item": templates["subject_interaction_item"],
+	}
 	mounted.coordinate_space = "baseline_1080"
 	GameSession.ui_font_cache.use_directory(_directory)
 	_runtime.open_spec(mounted, GameSession.ui_font_cache)
@@ -124,6 +140,9 @@ func _mount_original(source: Dictionary, origin: Vector2) -> bool:
 	if details_bg != null and details_bg.texture != null:
 		details_bg.set_script(Layout.ArtHit)
 		details_bg.mouse_filter = Control.MOUSE_FILTER_STOP
+	_runtime.view.set_visible(INTERACTION_WINDOW, false)
+	_runtime.view.bind_button_in_any(
+		_runtime.view.get_control(INTERACTION_WINDOW), ["back_button"], _close_interactions)
 	return true
 
 
@@ -135,12 +154,21 @@ static func _keep(spec: Dictionary, names: Array) -> bool:
 
 
 func _mount_fallback() -> void:
+	var row := UiSpec.button("fallback_subject", {"text": ""})
 	_runtime.open_spec(UiSpec.document("subjects", [UiSpec.panel("fallback", {"gap": 6}, [
 		UiSpec.text("window_title", {"text": _loc("HEADER_SUBJECTS")}),
-		UiSpec.text("subject_lines"),
+		UiSpec.list("fallback_subjects", {"min_size": Vector2(520, 220), "item_template": row}),
+		UiSpec.text("fallback_detail", {"min_size": Vector2(520, 48)}),
+		UiSpec.row("fallback_actions", {"gap": 6}, [
+			UiSpec.button("fallback_annex", {"text": _loc("ANNEXTITLE")}),
+			UiSpec.button("fallback_cancel", {"text": _loc("CANCEL_ANNEXTITLE")}),
+		]),
 		UiSpec.button("toggle_overlord", {"text": _loc("SHOW_OVERLORD")}),
 		UiSpec.button("close_button", {"text": _loc("CLOSE")}),
-	])]))
+	])], {"fallback_subject": row}))
+	view = _runtime.view
+	view.bind_button("fallback_annex", _dispatch_annex.bind("start_annexation"))
+	view.bind_button("fallback_cancel", _dispatch_annex.bind("cancel_annexation"))
 
 
 func _fit_art() -> void:
@@ -182,6 +210,7 @@ func _committed(change: Dictionary) -> void:
 	if change.reset:
 		_overlord = false
 		_selected = ""
+		_close_interactions()
 	if change.reset or change.month_ticked or (int(change.domains) & DIRTY) != 0:
 		_refresh()
 
@@ -209,8 +238,36 @@ func _render() -> void:
 	rows.sort_custom(_ordered)
 	if not _original:
 		view.set_button_text("toggle_overlord", toggle_caption)
-		view.set_text("subject_lines", "\n".join(rows.map(func(row: Dictionary) -> String:
-			return "%s · %s · %s" % [row.name, _kind_label(row), _opinion(row)])))
+		var fallback_rows: Array[Dictionary] = []
+		for row: Dictionary in rows:
+			fallback_rows.append({
+				"tag": row.tag,
+				"text": ("◆ " if row.kind == "colony" else "") + row.name + " · " + _kind_label(row),
+				"tooltip": _subject_tooltip(row),
+			})
+		view.bind_keyed_list("fallback_subjects", "fallback_subject", fallback_rows, "tag", _bind_fallback_row)
+		if _interaction_tag.is_empty() or not _data.get("subject_details", {}).has(_interaction_tag):
+			_interaction_tag = _selected
+		var item: Dictionary = _data.get("subject_details", {}).get(_interaction_tag, {})
+		var annex: Dictionary = item.get("annex", {})
+		if item.is_empty():
+			view.set_text("fallback_detail", "")
+			view.set_disabled("fallback_annex", true)
+			view.set_disabled("fallback_cancel", true)
+		else:
+			var lines := PackedStringArray([item.name, _kind_label(item), _opinion(item)])
+			if item.has("colonial_region_name"):
+				lines.append(str(item.colonial_region_name))
+			if item.has("tariff"):
+				lines.append(_format("TARRIFFS_EFFICIENCY") + ": " + _money(item.tariff))
+			if annex.get("active", false):
+				lines.append_array(_annex_lines(annex))
+				var pause := _annex_pause_text(annex)
+				if not pause.is_empty():
+					lines.append(pause)
+			view.set_text("fallback_detail", "\n".join(lines))
+			view.set_disabled("fallback_annex", bool(annex.get("active", false)) or not bool(annex.get("can_start", false)))
+			view.set_disabled("fallback_cancel", not bool(annex.get("active", false)) or not bool(annex.get("can_cancel", false)))
 		size = view.get_control("fallback").get_combined_minimum_size()
 		return
 	for button: String in ["sort_income_button", "sort_liberty_desire_button"]:
@@ -228,7 +285,10 @@ func _render() -> void:
 	view.bind_keyed_list(LIST, ROW, rows, "tag", _bind_row)
 	if not _selected.is_empty() and not rows.any(func(row: Dictionary) -> bool: return row.tag == _selected):
 		_selected = ""
-	_show_detail()
+	if _interaction_open:
+		_show_interactions()
+	else:
+		_show_detail()
 
 
 func _toggle_overlord() -> void:
@@ -265,22 +325,54 @@ func _bind_row(row: Control, item: Dictionary, _is_new: bool) -> void:
 	view.set_text_in_any(row, ["relation"], _opinion(item))
 	view.set_text_in_any(row, ["liberty_value"], "%d%%" % item.liberty if item.has("liberty") else "")
 	view.set_text_in_any(row, ["armysize"], str(item.regiments))
-	view.set_text_in_any(row, ["income"], _money(item.get("income")))
+	var income: Variant = item.get("tariff", item.get("income"))
+	view.set_text_in_any(row, ["income"], _money(income))
+	if item.has("dynamic"):
+		_flags.register_dynamic_country(str(item.tag), str(item.parent_tag), item.get("color", Color.WHITE))
 	_set_flag(row, item)
 	_set_kind(row, "subject_type_icon", item)
 	var hit := view.get_control_in(row, "interactions_dropdown_button") as BaseButton
 	if hit != null:
 		hit.tooltip_text = "%s · %s" % [item.name, _kind_label(item)]
-		view.bind_button_in_any(row, ["interactions_dropdown_button"], _select.bind(item.tag))
+		view.bind_button_in_any(row, ["interactions_dropdown_button"], _open_interactions.bind(item.tag))
+	if not row.has_meta("subject_row_bound"):
+		row.mouse_filter = Control.MOUSE_FILTER_STOP
+		row.gui_input.connect(_on_row_input.bind(row))
+		row.set_meta("subject_row_bound", true)
+	row.set_meta("subject_tag", item.tag)
+	row.tooltip_text = _subject_tooltip(item)
+
+
+func _on_row_input(event: InputEvent, row: Control) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		_select(str(row.get_meta("subject_tag", "")))
+		get_viewport().set_input_as_handled()
+
+
+func _subject_tooltip(item: Dictionary) -> String:
+	var lines := PackedStringArray([item.name])
+	if item.has("colonial_region_name"):
+		lines.append(str(item.colonial_region_name))
+	if item.has("tariff"):
+		lines.append(_format("TARRIFFS_EFFICIENCY") + ": " + _money(item.tariff))
+	return "\n".join(lines)
 
 
 func _select(tag: String) -> void:
 	_selected = "" if tag == _selected else tag
+	if _interaction_open:
+		_close_interactions()
 	_show_detail()
 
 
 func _show_detail() -> void:
+	if not _original:
+		_render()
+		return
 	var panel := view.get_control(DETAIL)
+	if _interaction_open:
+		panel.visible = false
+		return
 	panel.visible = not _selected.is_empty()
 	if panel.visible:
 		var item: Dictionary = _data.subject_details[_selected]
@@ -296,7 +388,222 @@ func _show_detail() -> void:
 		view.set_text_in_any(panel, ["balance"], _money(budget.get("monthly_balance")))
 		_set_flag(panel, item)
 		_set_kind(panel, "subject_type", item)
+		_bind_annex_detail(panel, item)
 	_fit_art()
+
+
+func _bind_annex_detail(panel: Control, item: Dictionary) -> void:
+	var annex: Dictionary = item.get("annex", {})
+	var lines: Array[Dictionary] = []
+	var index := 0
+	if item.get("kind", "") == "colony":
+		if item.has("colonial_region_name"):
+			lines.append({
+				"id": index,
+				"text": str(item.colonial_region_name),
+				"tooltip": str(item.colonial_region_name),
+			})
+			index += 1
+		if item.has("tariff"):
+			lines.append({
+				"id": index,
+				"text": _format("TARRIFFS_EFFICIENCY") + ": " + _money(item.tariff),
+				"tooltip": _format("TARRIFFS_EFFICIENCY") + ": " + _money(item.tariff),
+			})
+			index += 1
+	if annex.get("active", false):
+		var tooltip := "\n".join(_annex_lines(annex))
+		var pause := _annex_pause_text(annex)
+		if not pause.is_empty():
+			tooltip += "\n" + pause
+		for line: String in _annex_short_lines(annex):
+			lines.append({"id": index, "text": line, "tooltip": tooltip})
+			index += 1
+	view.bind_keyed_list("list", INTERACTION_ITEM, lines, "id", _bind_detail_line, panel)
+
+
+func _bind_detail_line(row: Control, item: Dictionary, _is_new: bool) -> void:
+	view.set_text_in_any(row, ["name"], item.text)
+	row.tooltip_text = str(item.get("tooltip", ""))
+	var declared: Vector2 = row.get_meta("eu4_box", Vector2.ZERO)
+	var minimum := row.custom_minimum_size
+	minimum.y = maxf(minimum.y, declared.y)
+	if minimum.y <= 0.0:
+		var button := view.get_control_in(row, "interact_button") as Control
+		if button != null:
+			minimum.y = button.get_combined_minimum_size().y
+	row.custom_minimum_size = minimum
+	var flag := view.get_control_in(row, "subject_flag")
+	if flag != null:
+		flag.visible = false
+
+
+func _annex_short_lines(annex: Dictionary) -> PackedStringArray:
+	var lines := PackedStringArray([
+		"%.0f%%  %.1f/%.1f" % [
+			float(annex.get("progress_percent", 0.0)),
+			float(annex.get("progress_dip", 0.0)),
+			float(annex.get("total_dip", 0.0)),
+		],
+		"%.1f/mo" % float(annex.get("monthly_dip", 0.0)),
+		"%s %s" % [_text("DONE"), str(annex.get("completes_on", "…"))],
+	])
+	var pause := _annex_pause_short(annex)
+	if not pause.is_empty():
+		lines.append(pause)
+	return lines
+
+
+func _annex_pause_short(annex: Dictionary) -> String:
+	match str(annex.get("pause_reason", "")):
+		"war", "battle":
+			return _text("at_war")
+		"capital":
+			return _text("PW_CAPITAL")
+		"liberty":
+			return "%s %d/%d" % [
+				_text("liberty_desire"),
+				int(annex.get("liberty", 0)),
+				int(annex.get("liberty_threshold", 50)),
+			]
+		"dip":
+			return _text("DIP")
+	return ""
+
+
+func _annex_lines(annex: Dictionary) -> PackedStringArray:
+	var text := _format("ANNEX_INPROGRESS3", {
+		"PROGRESS|1": "%.1f" % float(annex.get("progress_percent", 0.0)),
+		"VAL|G": "%.1f" % float(annex.get("progress_dip", 0.0)),
+		"COST|Y": "%.1f" % float(annex.get("total_dip", 0.0)),
+		"DATE|Y": str(annex.get("completes_on", "…")),
+		"DRAIN": "%.1f" % float(annex.get("monthly_dip", 0.0)),
+	})
+	var lines := PackedStringArray()
+	for line in text.split("\n", false):
+		if not line.strip_edges().is_empty():
+			lines.append(line.strip_edges())
+	return lines
+
+
+func _annex_pause_text(annex: Dictionary) -> String:
+	match str(annex.get("pause_reason", "")):
+		"war", "battle":
+			return _text("NO_ANNEX_PROGRESS_AT_WAR")
+		"capital":
+			return _text("NO_ANNEX_PROGRESS_WHILE_CAPITAL_TAKEN")
+		"liberty":
+			return _format("NO_ANNEX_PROGRESS_LIBERTY", {
+				"LIMIT": int(annex.get("liberty_threshold", 50)),
+				"AMOUNT": int(annex.get("liberty", 0)),
+			})
+		"dip":
+			return _format("NO_ANNEX_PROGRESS_LACK_DIP", {
+				"COST": "%.1f" % float(annex.get("monthly_dip", 0.0)),
+			})
+	return ""
+
+
+func _open_interactions(tag: String) -> void:
+	var detail: Dictionary = _data.get("subject_details", {}).get(tag, {})
+	var annex: Dictionary = detail.get("annex", {})
+	if annex.is_empty():
+		_select(tag)
+		return
+	_selected = tag
+	_interaction_tag = tag
+	_interaction_open = true
+	_show_detail()
+	view.set_visible(DETAIL, false)
+	_show_interactions()
+
+
+func _close_interactions() -> void:
+	if not _interaction_open:
+		return
+	_interaction_open = false
+	_interaction_tag = ""
+	if _original:
+		view.set_visible(INTERACTION_WINDOW, false)
+	_show_detail()
+	_fit_art()
+
+
+func _show_interactions() -> void:
+	var detail: Dictionary = _data.get("subject_details", {}).get(_interaction_tag, {})
+	var annex: Dictionary = detail.get("annex", {})
+	var rows: Array[Dictionary] = []
+	if annex.get("active", false):
+		rows.append({
+			"id": "cancel", "title": "CANCEL_ANNEXTITLE", "action": "cancel_annexation",
+			"enabled": bool(annex.get("can_cancel", false)), "annex": annex,
+		})
+	elif annex.get("vassal", false):
+		rows.append({
+			"id": "start", "title": "ANNEXTITLE", "action": "start_annexation",
+			"enabled": bool(annex.get("can_start", false)), "annex": annex,
+		})
+	if rows.is_empty():
+		_close_interactions()
+		return
+	var window := view.get_control(INTERACTION_WINDOW)
+	UiRuntime.set_window_shown(window, true)
+	window.mouse_filter = Control.MOUSE_FILTER_STOP
+	view.bind_keyed_list(INTERACTION_LIST, INTERACTION_ENTRY, rows, "id", _bind_interaction_row, window)
+
+
+func _bind_interaction_row(row: Control, item: Dictionary, _is_new: bool) -> void:
+	view.set_text_in_any(row, ["name"], _text(item.title))
+	var flag := view.get_control_in(row, "subject_flag") as TextureRect
+	if flag != null:
+		flag.texture = _flags.get_flag(_directory, _interaction_tag, flag.get_meta("eu4_sprite", ""))
+		Layout.fit_intrinsic_art(flag, flag.texture)
+		flag.visible = flag.texture != null
+	row.tooltip_text = _text(item.title) + "\n" + _format("ANNEXTOTALAMOUNT", {
+		"COST": "%.1f" % float(item.annex.get("total_dip", 0.0)),
+	})
+	if not row.has_meta("interaction_bound"):
+		row.mouse_filter = Control.MOUSE_FILTER_STOP
+		row.gui_input.connect(_on_interaction_input.bind(row))
+		row.set_meta("interaction_bound", true)
+	row.set_meta("interaction_action", item.action)
+	row.set_meta("interaction_enabled", item.enabled)
+	row.modulate = Color.WHITE if item.enabled else Color(0.6, 0.6, 0.6)
+
+
+func _bind_fallback_row(row: Control, item: Dictionary, _is_new: bool) -> void:
+	var button := row as Button
+	if button == null:
+		return
+	button.text = str(item.text)
+	button.tooltip_text = str(item.tooltip)
+	if not button.has_meta("fallback_bound"):
+		button.pressed.connect(func() -> void:
+			_interaction_tag = str(button.get_meta("fallback_tag", ""))
+			_selected = _interaction_tag
+			_render())
+		button.set_meta("fallback_bound", true)
+	button.set_meta("fallback_tag", item.tag)
+
+
+func _on_interaction_input(event: InputEvent, row: Control) -> void:
+	if not (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT):
+		return
+	if not bool(row.get_meta("interaction_enabled", false)):
+		return
+	_dispatch_annex(str(row.get_meta("interaction_action", "")))
+	get_viewport().set_input_as_handled()
+
+
+func _dispatch_annex(action: String) -> void:
+	var target := _interaction_tag if not _interaction_tag.is_empty() else _selected
+	if action.is_empty() or target.is_empty():
+		return
+	var result: Dictionary = await GameSession.dispatch_command(action, {"target": target})
+	if not result.get("ok", false):
+		StockDialog.open_notice(self, _text("ANNEXTITLE"), str(result.get("message", "")))
+	_interaction_tag = target
+	_refresh()
 
 
 func _set_flag(host: Control, item: Dictionary) -> void:
@@ -330,4 +637,17 @@ static func _opinion(item: Dictionary) -> String:
 
 
 static func _loc(key: String) -> String:
-	return GameSession.assets.localise_eu4(key)
+	var text := GameSession.assets.localise_eu4(key)
+	return text if not text.is_empty() else key
+
+
+func _text(key: String) -> String:
+	var text := GameSession.assets.localisation_source(key)
+	return text if not text.is_empty() else key
+
+
+func _format(key: String, values := {}) -> String:
+	var message := _text(key)
+	for field: String in values:
+		message = message.replace("$" + field + "$", str(values[field]))
+	return message

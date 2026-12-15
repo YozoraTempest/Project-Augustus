@@ -726,7 +726,10 @@ pub(crate) fn one_marker(
 ) -> VarDictionary {
     let mut marker = army_info(world, army, date, player);
     soldiers.marker_fields(&mut marker, world, army);
-    let [r, g, b] = world.country_color(&army.country).expect("军队国家已注册");
+    // 动态殖民领可能没有内容颜色条目；军队标记使用地图默认底色。
+    let [r, g, b] = world
+        .country_color(&army.country)
+        .unwrap_or([170, 164, 145]);
     marker.set(
         "color",
         Color::from_rgb(

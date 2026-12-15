@@ -5,9 +5,16 @@ extends RefCounted
 var assets: AugustusAssetBridge
 var _cache := {}
 var _layers := {}
+var _dynamic := {}
 
 func _init(asset_bridge: AugustusAssetBridge) -> void:
 	assets = asset_bridge
+
+## 动态殖民领没有 `gfx/flags/<tag>.tga`；登记母国与配色供盾旗缓存合成。
+func register_dynamic_country(tag: String, parent_tag: String, color: Color) -> void:
+	if tag.is_empty():
+		return
+	_dynamic[tag] = {"parent": parent_tag, "color": color}
 
 ## 盾旗是按国家合成的纹理；GUI 未指定的尺寸轴跟随实际旗框。
 static func fit_host(host: Control, flag: Texture2D) -> void:
@@ -107,13 +114,56 @@ func get_banner(root: String, tag: String) -> Texture2D:
 	if texture == null:
 		texture = assets.load_texture(stem + ".dds")
 	if texture == null:
-		return null
+		var meta := _dynamic_meta(tag)
+		if meta.is_empty():
+			return null
+		var composed := _compose_colonial_banner(root, tag, meta)
+		if composed == null:
+			return null
+		_cache[key] = composed
+		return composed
 	var flag := texture.get_image()
 	# The attribute bit of EU4's 16-bit RLE flag is not its transparency mask.
 	flag.convert(Image.FORMAT_RGB8)
 	var banner := ImageTexture.create_from_image(flag)
 	_cache[key] = banner
 	return banner
+
+func _dynamic_meta(tag: String) -> Dictionary:
+	if _dynamic.has(tag):
+		return _dynamic[tag]
+	if tag.is_empty() or GameSession.session == null:
+		return {}
+	var info: Dictionary = GameSession.session.get_dynamic_country_flag(tag)
+	if info.is_empty():
+		return {}
+	var meta := {
+		"parent": str(info.get("parent", "")),
+		"color": info.get("color", Color(0.66, 0.64, 0.57)),
+	}
+	_dynamic[tag] = meta
+	return meta
+
+## 经典 EU4 殖民领半拼旗：左半母国旗面，右半殖民领颜色；无母国旗则整面纯色。
+func _compose_colonial_banner(root: String, tag: String, meta: Dictionary) -> Texture2D:
+	var color: Color = meta.get("color", Color(0.66, 0.64, 0.57))
+	var parent := str(meta.get("parent", ""))
+	var image: Image
+	if not parent.is_empty() and parent != tag:
+		var source := get_banner(root, parent)
+		if source != null:
+			image = source.get_image()
+			if image.is_compressed():
+				image.decompress()
+			image.convert(Image.FORMAT_RGBA8)
+			var half := image.get_width() / 2
+			for y in image.get_height():
+				for x in range(half, image.get_width()):
+					image.set_pixel(x, y, color)
+	if image == null:
+		image = Image.create(128, 128, false, Image.FORMAT_RGBA8)
+		image.fill(color)
+	return ImageTexture.create_from_image(image)
 
 func _shield_layers(root: String, sprite: String) -> Array:
 	var key := [root, sprite]

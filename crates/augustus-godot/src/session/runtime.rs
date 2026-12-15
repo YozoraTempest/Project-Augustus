@@ -172,6 +172,12 @@ impl State {
             ));
         }
         let subject = CommandSubject::from_command(&self.world, &command);
+        let annexation_target = match &command {
+            Command::StartAnnexation { target, .. } | Command::CancelAnnexation { target, .. } => {
+                Some(target.clone())
+            }
+            _ => None,
+        };
         let Some(sequence) = host.sequence(1).and_then(|n| n.checked_add(1)) else {
             self.failure = Some(FrameError::CounterLimit);
             return Err(network::denied());
@@ -206,10 +212,11 @@ impl State {
                 network::denied()
             })?;
         receipt.result.map_err(|error| {
-            (
-                error.error_code().into(),
-                player_command(&self.world, player, &subject, &error),
-            )
+            let message = annexation_target
+                .as_deref()
+                .and_then(|target| super::annexation_failure(&self.world, target, &error))
+                .unwrap_or_else(|| player_command(&self.world, player, &subject, &error));
+            (error.error_code().into(), message)
         })
     }
 

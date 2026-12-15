@@ -10,6 +10,7 @@ use augustus_core::{
 use augustus_net::{
     Result as NetResult,
     lobby::{Action, Capacity, HOST, HostKind, Lobby, Role, Scenario, Source, Status},
+    relay::{ConnectEndpoint, RelayHost},
     v4::{
         AuthorityRoom, ShadowClient, V4Link,
         link::Wake,
@@ -22,7 +23,8 @@ use augustus_net::{
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::TcpListener,
+    path::Path,
 };
 
 pub(in crate::session) enum Input {
@@ -40,7 +42,8 @@ pub(in crate::session) struct Config {
     pub interactive: bool,
     pub name: String,
     pub stack: Option<Arc<augustus_eu4::content::ContentStack>>,
-    pub address: SocketAddr,
+    pub endpoint: ConnectEndpoint,
+    pub tls_ca: Option<std::path::PathBuf>,
     pub host: bool,
     pub nick: String,
     pub admin_password: String,
@@ -56,6 +59,7 @@ pub(in crate::session) struct Config {
 #[derive(Default)]
 pub(in crate::session) struct Notices {
     pub room: Option<Value>,
+    pub relay: Option<Value>,
     pub preview: Option<OpeningWorld>,
     pub chat: Vec<Value>,
     pub events: Vec<Value>,
@@ -88,7 +92,9 @@ struct SaveWriter {
 pub(super) struct Server {
     writer: Option<SaveWriter>,
     room: AuthorityRoom,
-    listener: TcpListener,
+    listener: Option<TcpListener>,
+    relay: Option<RelayHost>,
+    relay_info: Option<(String, String)>,
     shadow: World,
     generation: u64,
     sequence: u64,
@@ -103,7 +109,8 @@ impl Drop for Server {
     }
 }
 pub(super) struct Client {
-    address: SocketAddr,
+    endpoint: ConnectEndpoint,
+    tls_ca: Option<std::path::PathBuf>,
     remote: ShadowClient,
     scenario_rev: Option<u64>,
     awaiting_room: bool,
@@ -462,11 +469,16 @@ impl Worker<'_> {
         Ok(work)
     }
 
-    fn connect(&self, address: SocketAddr, opening: &OpeningWorld) -> NetResult<ShadowClient> {
-        let socket = TcpStream::connect_timeout(&address, Duration::from_secs(3))?;
+    fn connect(
+        &self,
+        endpoint: &ConnectEndpoint,
+        tls_ca: Option<&Path>,
+        opening: &OpeningWorld,
+    ) -> NetResult<ShadowClient> {
+        let stream = endpoint.connect(tls_ca)?;
         Ok(ShadowClient::new(
             opening.state().clone(),
-            V4Link::with_wake(socket, false, self.wake.clone())?,
+            V4Link::with_wake(stream, false, self.wake.clone())?,
         )?)
     }
     fn run(&self, mut config: Config, mut world: OpeningWorld) -> NetResult<()> {
@@ -490,11 +502,21 @@ impl Worker<'_> {
                 Some(super::super::network::restore(&mut config, &mut world).map_err(|_| "save")?)
             };
             let server = Server::new(&config, &world, save)?;
+            if let Some((code, uri)) = server.relay_info() {
+                let value = json!({"code": code, "uri": uri});
+                self.publish(|n| n.relay = Some(value));
+            }
             self.room(&server.state(), HOST, Some(world.clone()));
-            println!("host-ready {}", config.address);
+            println!(
+                "host-ready {}",
+                server.relay_info().map_or_else(
+                    || endpoint_label(&config.endpoint),
+                    |(code, _)| code.to_owned()
+                )
+            );
             RuntimeDriver::NetHost(Box::new(server))
         } else {
-            let remote = self.connect(config.address, &world)?;
+            let remote = self.connect(&config.endpoint, config.tls_ca.as_deref(), &world)?;
             let content = content_fingerprint(world.state())?;
             remote.hello(Hello {
                 versions: Versions::default(),
@@ -509,15 +531,21 @@ impl Worker<'_> {
                     .then(|| config.admin_password.clone()),
                 content: content.clone(),
             })?;
-            RuntimeDriver::NetClient(Box::new(Client {
-                address: config.address,
+            let client = Client {
+                endpoint: config.endpoint.clone(),
+                tls_ca: config.tls_ca.clone(),
                 remote,
                 resume: None,
                 scenario_rev: None,
                 awaiting_room: false,
                 content,
                 progress: Default::default(),
-            }))
+            };
+            if let Some((code, uri)) = client.relay_info() {
+                let value = json!({"code": code, "uri": uri});
+                self.publish(|n| n.relay = Some(value));
+            }
+            RuntimeDriver::NetClient(Box::new(client))
         };
         let simulation = Simulation::new(world.start_date());
         let mut state = State {
@@ -644,9 +672,18 @@ impl Worker<'_> {
     ) -> NetResult<Option<NetworkFrame>> {
         let mut reset = false;
         let mut events = vec![];
-        while let Ok((stream, _)) = h.listener.accept() {
-            if let Ok(link) = V4Link::with_wake(stream, true, self.wake.clone()) {
-                h.room.attach(link)
+        if let Some(listener) = &h.listener {
+            while let Ok((stream, _)) = listener.accept() {
+                if let Ok(link) = V4Link::with_wake(stream, true, self.wake.clone()) {
+                    h.room.attach(link)
+                }
+            }
+        }
+        if let Some(relay) = &h.relay {
+            while let Some(stream) = relay.try_accept()? {
+                if let Ok(link) = V4Link::with_wake(stream, true, self.wake.clone()) {
+                    h.room.attach(link)
+                }
             }
         }
         h.room.poll()?;
@@ -885,6 +922,13 @@ fn living(world: &OpeningWorld) -> Vec<String> {
         .collect()
 }
 
+fn endpoint_label(endpoint: &ConnectEndpoint) -> String {
+    match endpoint {
+        ConnectEndpoint::Direct { host, port } => format!("{host}:{port}"),
+        ConnectEndpoint::Relay { host, port, .. } => format!("relay://{host}:{port}"),
+    }
+}
+
 fn scenario(
     config: &Config,
     world: &OpeningWorld,
@@ -951,11 +995,23 @@ impl Server {
                 ..Default::default()
             },
         )?;
-        let listener = TcpListener::bind(config.address)?;
-        listener.set_nonblocking(true)?;
+        let (listener, relay, relay_info) = match &config.endpoint {
+            ConnectEndpoint::Direct { host, port } => {
+                let listener = TcpListener::bind((host.as_str(), *port))?;
+                listener.set_nonblocking(true)?;
+                (Some(listener), None, None)
+            }
+            ConnectEndpoint::Relay { .. } => {
+                let relay = RelayHost::register(config.endpoint.clone(), config.tls_ca.as_deref())?;
+                let info = (relay.code().to_owned(), relay.join_uri().to_owned());
+                (None, Some(relay), Some(info))
+            }
+        };
         Ok(Self {
             room,
             listener,
+            relay,
+            relay_info,
             writer: None,
             shadow: world.state().clone(),
             sequence: 0,
@@ -972,6 +1028,9 @@ impl Server {
             operator: l.operator,
             limited_ledger: l.limited_ledger,
         }
+    }
+    fn relay_info(&self) -> Option<&(String, String)> {
+        self.relay_info.as_ref()
     }
     fn input(
         &mut self,
@@ -1141,7 +1200,7 @@ impl Client {
                 return Err("closed".into());
             }
             thread::park_timeout(Duration::from_millis(150));
-            if let Ok(mut client) = io.connect(self.address, opening)
+            if let Ok(mut client) = io.connect(&self.endpoint, self.tls_ca.as_deref(), opening)
                 && client.resume(token, seq).is_ok()
             {
                 self.remote = client;
@@ -1150,6 +1209,29 @@ impl Client {
             }
         }
         Err("disconnected".into())
+    }
+    fn relay_info(&self) -> Option<(String, String)> {
+        let ConnectEndpoint::Relay {
+            host,
+            port,
+            code: Some(code),
+            tls,
+        } = &self.endpoint
+        else {
+            return None;
+        };
+        let host = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.clone()
+        };
+        Some((
+            code.clone(),
+            format!(
+                "relay{}://{host}:{port}/{code}",
+                if *tls { "s" } else { "" }
+            ),
+        ))
     }
 }
 impl RuntimeDriver {
