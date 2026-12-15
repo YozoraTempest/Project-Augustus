@@ -30,6 +30,50 @@ const DIRTY := (
 	AugustusSession.DIRTY_MAP_CONTROL | AugustusSession.DIRTY_DYNAMIC_COUNTRIES |
 	AugustusSession.DIRTY_COLONIES
 )
+const FALLBACK_TEXT := {
+	"HEADER_SUBJECTS": "Subjects",
+	"ANNEXTITLE": "Annex Vassal",
+	"CANCEL_ANNEXTITLE": "Cancel Annexation",
+	"SHOW_OVERLORD": "Show Overlord",
+	"SHOW_SUBJECTS": "Show Subjects",
+	"CLOSE": "Close",
+	"TARRIFFS_EFFICIENCY": "Tariff Efficiency",
+	"DONE": "Done",
+	"at_war": "At War",
+	"PW_CAPITAL": "Capital",
+	"liberty_desire": "Liberty Desire",
+	"DIP": "Diplomatic",
+	"DEFAULT_OVERLORD": "Overlord",
+	"vassal_title": "Vassal",
+	"colony_title": "Colony",
+	"march_title": "March",
+	"personal_union_title": "Personal Union",
+	"client_state_title": "Client State",
+	"tributary_title": "Tributary",
+	"vassal_overlord_title": "Vassal",
+	"colony_overlord_title": "Colony",
+	"march_overlord_title": "March",
+	"personal_union_overlord_title": "Personal Union",
+	"client_state_overlord_title": "Client State",
+	"tributary_overlord_title": "Tributary",
+	"SUBJECT_SORT_TYPE": "Sort by type",
+	"SUBJECT_SORT_NAME": "Sort by name",
+	"SUBJECT_SORT_OPINION": "Sort by opinion",
+	"SUBJECT_SORT_INCOME": "Sort by income",
+	"SUBJECT_SORT_BREAK": "Sort by liberty desire",
+	"SUBJECT_SORT_ARMY": "Sort by army size",
+	"ANNEX_INPROGRESS3": "Annexation progress $PROGRESS|1$% ($VAL|G$/$COST|Y$), estimated to be done $DATE|Y$.\nUses $DRAIN$ DIP each month.",
+	"AUG_ANNEX_PROGRESS_NO_DATE": "Annexation progress $PROGRESS|1$% ($VAL|G$/$COST|Y$).\nUses $DRAIN$ DIP each month.",
+	"NO_ANNEX_PROGRESS_AT_WAR": "Both countries need to be at peace for an annexation to progress.",
+	"NO_ANNEX_PROGRESS_WHILE_CAPITAL_TAKEN": "Annexation will not progress while they don't control their capital.",
+	"NO_ANNEX_PROGRESS_LIBERTY": "They must have less than $LIMIT$ Liberty desire for annexation to progress, but currently have $AMOUNT$.",
+	"NO_ANNEX_PROGRESS_LACK_DIP": "Needs at least $COST$ DIP to progress.",
+	"AUG_ANNEX_PAUSED_NO_DIP_SHORT": "No DIP",
+	"AUG_ANNEX_PAUSED_NO_RATE_SHORT": "No progress",
+	"AUG_ANNEX_PAUSED_NO_RATE": "No diplomatic power can be spent each month, so annexation cannot progress.",
+	"ANNEXTOTALAMOUNT": "The annexation is estimated to cost a total of $COST$ DIP.",
+	"ANNEX_NATION_ESTIMATED_DONE2": "Annexation is estimated to be done $DATE|Y$, and will cost $VAL|Y$ DIP per month, unless conditions change.",
+}
 
 var view: UiView
 var _runtime: UiRuntime
@@ -46,6 +90,7 @@ var _detail_shortcut := KEY_NONE
 var _interaction_open := false
 var _interaction_tag := ""
 var _interaction_rows: Array = []
+var _annex_pending := false
 
 
 func setup(directory: String, origin: Vector2, source: Dictionary = {}) -> void:
@@ -210,7 +255,11 @@ func _committed(change: Dictionary) -> void:
 	if change.reset:
 		_overlord = false
 		_selected = ""
-		_close_interactions()
+		_interaction_tag = ""
+		if _interaction_open:
+			_close_interactions()
+		elif _original and view != null:
+			view.set_visible(INTERACTION_WINDOW, false)
 	if change.reset or change.month_ticked or (int(change.domains) & DIRTY) != 0:
 		_refresh()
 
@@ -236,6 +285,15 @@ func _render() -> void:
 	for tag: String in _data.get("overlords" if _overlord else "subjects", PackedStringArray()):
 		rows.append(details[tag])
 	rows.sort_custom(_ordered)
+	if not _selected.is_empty() and not rows.any(func(row: Dictionary) -> bool: return row.tag == _selected):
+		_selected = ""
+	if not _original:
+		if _interaction_tag.is_empty() or not rows.any(func(row: Dictionary) -> bool: return row.tag == _interaction_tag):
+			_interaction_tag = _selected if not _selected.is_empty() else ""
+	elif _interaction_open and not rows.any(func(row: Dictionary) -> bool: return row.tag == _interaction_tag):
+		_interaction_open = false
+		_interaction_tag = ""
+		view.set_visible(INTERACTION_WINDOW, false)
 	if not _original:
 		view.set_button_text("toggle_overlord", toggle_caption)
 		var fallback_rows: Array[Dictionary] = []
@@ -246,8 +304,6 @@ func _render() -> void:
 				"tooltip": _subject_tooltip(row),
 			})
 		view.bind_keyed_list("fallback_subjects", "fallback_subject", fallback_rows, "tag", _bind_fallback_row)
-		if _interaction_tag.is_empty() or not _data.get("subject_details", {}).has(_interaction_tag):
-			_interaction_tag = _selected
 		var item: Dictionary = _data.get("subject_details", {}).get(_interaction_tag, {})
 		var annex: Dictionary = item.get("annex", {})
 		if item.is_empty():
@@ -266,8 +322,10 @@ func _render() -> void:
 				if not pause.is_empty():
 					lines.append(pause)
 			view.set_text("fallback_detail", "\n".join(lines))
-			view.set_disabled("fallback_annex", bool(annex.get("active", false)) or not bool(annex.get("can_start", false)))
-			view.set_disabled("fallback_cancel", not bool(annex.get("active", false)) or not bool(annex.get("can_cancel", false)))
+			view.set_disabled("fallback_annex", _annex_pending
+				or bool(annex.get("active", false)) or not bool(annex.get("can_start", false)))
+			view.set_disabled("fallback_cancel", _annex_pending
+				or not bool(annex.get("active", false)) or not bool(annex.get("can_cancel", false)))
 		size = view.get_control("fallback").get_combined_minimum_size()
 		return
 	for button: String in ["sort_income_button", "sort_liberty_desire_button"]:
@@ -283,8 +341,6 @@ func _render() -> void:
 	view.set_text("vassal_income_value", _money(_data.get("vassal_income")))
 	view.set_text("total_subjects_income", _money(_data.get("vassal_income")))
 	view.bind_keyed_list(LIST, ROW, rows, "tag", _bind_row)
-	if not _selected.is_empty() and not rows.any(func(row: Dictionary) -> bool: return row.tag == _selected):
-		_selected = ""
 	if _interaction_open:
 		_show_interactions()
 	else:
@@ -292,6 +348,9 @@ func _render() -> void:
 
 
 func _toggle_overlord() -> void:
+	_interaction_tag = ""
+	if _interaction_open:
+		_close_interactions()
 	_overlord = not _overlord
 	_selected = ""
 	if _overlord and _sort in ["income", "liberty"]:
@@ -446,8 +505,10 @@ func _annex_short_lines(annex: Dictionary) -> PackedStringArray:
 			float(annex.get("total_dip", 0.0)),
 		],
 		"%.1f/mo" % float(annex.get("monthly_dip", 0.0)),
-		"%s %s" % [_text("DONE"), str(annex.get("completes_on", "…"))],
 	])
+	var completes := str(annex.get("completes_on", "")).strip_edges()
+	if not completes.is_empty():
+		lines.append("%s %s" % [_text("DONE"), completes])
 	var pause := _annex_pause_short(annex)
 	if not pause.is_empty():
 		lines.append(pause)
@@ -467,18 +528,26 @@ func _annex_pause_short(annex: Dictionary) -> String:
 				int(annex.get("liberty_threshold", 50)),
 			]
 		"dip":
-			return _text("DIP")
+			return _text("AUG_ANNEX_PAUSED_NO_DIP_SHORT")
+		"rate":
+			return _text("AUG_ANNEX_PAUSED_NO_RATE_SHORT")
 	return ""
 
 
 func _annex_lines(annex: Dictionary) -> PackedStringArray:
-	var text := _format("ANNEX_INPROGRESS3", {
+	var values := {
 		"PROGRESS|1": "%.1f" % float(annex.get("progress_percent", 0.0)),
 		"VAL|G": "%.1f" % float(annex.get("progress_dip", 0.0)),
 		"COST|Y": "%.1f" % float(annex.get("total_dip", 0.0)),
-		"DATE|Y": str(annex.get("completes_on", "…")),
 		"DRAIN": "%.1f" % float(annex.get("monthly_dip", 0.0)),
-	})
+	}
+	var completes := str(annex.get("completes_on", "")).strip_edges()
+	var text := ""
+	if completes.is_empty():
+		text = _format("AUG_ANNEX_PROGRESS_NO_DATE", values)
+	else:
+		values["DATE|Y"] = completes
+		text = _format("ANNEX_INPROGRESS3", values)
 	var lines := PackedStringArray()
 	for line in text.split("\n", false):
 		if not line.strip_edges().is_empty():
@@ -497,6 +566,8 @@ func _annex_pause_text(annex: Dictionary) -> String:
 				"LIMIT": int(annex.get("liberty_threshold", 50)),
 				"AMOUNT": int(annex.get("liberty", 0)),
 			})
+		"rate":
+			return _text("AUG_ANNEX_PAUSED_NO_RATE")
 		"dip":
 			return _format("NO_ANNEX_PROGRESS_LACK_DIP", {
 				"COST": "%.1f" % float(annex.get("monthly_dip", 0.0)),
@@ -536,12 +607,12 @@ func _show_interactions() -> void:
 	if annex.get("active", false):
 		rows.append({
 			"id": "cancel", "title": "CANCEL_ANNEXTITLE", "action": "cancel_annexation",
-			"enabled": bool(annex.get("can_cancel", false)), "annex": annex,
+			"enabled": not _annex_pending and bool(annex.get("can_cancel", false)), "annex": annex,
 		})
 	elif annex.get("vassal", false):
 		rows.append({
 			"id": "start", "title": "ANNEXTITLE", "action": "start_annexation",
-			"enabled": bool(annex.get("can_start", false)), "annex": annex,
+			"enabled": not _annex_pending and bool(annex.get("can_start", false)), "annex": annex,
 		})
 	if rows.is_empty():
 		_close_interactions()
@@ -589,6 +660,8 @@ func _bind_fallback_row(row: Control, item: Dictionary, _is_new: bool) -> void:
 func _on_interaction_input(event: InputEvent, row: Control) -> void:
 	if not (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT):
 		return
+	if _annex_pending:
+		return
 	if not bool(row.get_meta("interaction_enabled", false)):
 		return
 	_dispatch_annex(str(row.get_meta("interaction_action", "")))
@@ -596,14 +669,27 @@ func _on_interaction_input(event: InputEvent, row: Control) -> void:
 
 
 func _dispatch_annex(action: String) -> void:
+	if _annex_pending:
+		return
 	var target := _interaction_tag if not _interaction_tag.is_empty() else _selected
 	if action.is_empty() or target.is_empty():
 		return
+	_set_annex_pending(true)
 	var result: Dictionary = await GameSession.dispatch_command(action, {"target": target})
+	_set_annex_pending(false)
 	if not result.get("ok", false):
 		StockDialog.open_notice(self, _text("ANNEXTITLE"), str(result.get("message", "")))
 	_interaction_tag = target
 	_refresh()
+
+
+func _set_annex_pending(pending: bool) -> void:
+	_annex_pending = pending
+	if not _original:
+		if view != null:
+			_render()
+	elif _interaction_open:
+		_show_interactions()
 
 
 func _set_flag(host: Control, item: Dictionary) -> void:
@@ -637,13 +723,13 @@ static func _opinion(item: Dictionary) -> String:
 
 
 static func _loc(key: String) -> String:
-	var text := GameSession.assets.localise_eu4(key)
-	return text if not text.is_empty() else key
+	var text := "" if GameSession.assets == null else GameSession.assets.localise_eu4(key)
+	return text if not text.is_empty() else str(FALLBACK_TEXT.get(key, key))
 
 
 func _text(key: String) -> String:
-	var text := GameSession.assets.localisation_source(key)
-	return text if not text.is_empty() else key
+	var text := "" if GameSession.assets == null else GameSession.assets.localisation_source(key)
+	return text if not text.is_empty() else str(FALLBACK_TEXT.get(key, key))
 
 
 func _format(key: String, values := {}) -> String:

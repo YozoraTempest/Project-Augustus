@@ -2942,6 +2942,8 @@ impl AugustusSession {
                 .max()
                 .map_or(1, |id| id as usize + 1)
         ];
+        // 海面动态国名行使用保留区域 0（见 append_dynamic_country_labels），始终可见。
+        known[0] = 255;
         for &id in world.map().mapped_province_ids() {
             if sight.get(id as usize).is_some_and(|&value| value != 0)
                 && let Some(owner) = state.province_owner(id)
@@ -4356,8 +4358,12 @@ impl AugustusSession {
             if let Some(id) = id
                 && let Some(name) = names.get(&id)
             {
-                row.set("text", name.as_str());
-                filled.insert(id);
+                if row_spine_adequate(&row, name) {
+                    row.set("text", name.as_str());
+                    filled.insert(id);
+                    kept.push(&row);
+                }
+                continue;
             }
             kept.push(&row);
         }
@@ -4384,67 +4390,136 @@ impl AugustusSession {
                 continue;
             }
             let capital = [cx as f32 + 0.5, cy as f32 + 0.5];
-            let mut anchors = vec![capital];
-            anchors.extend(
-                world
-                    .state()
-                    .owned_land_provinces(tag)
-                    .filter_map(|province| world.map().province_anchor(province))
-                    .map(|[x, y]| [x as f32 + 0.5, y as f32 + 0.5]),
-            );
             let width = world.map().summary().width as usize;
-            let mut best = (0.0_f32, capital, capital);
-            for (index, &left) in anchors.iter().enumerate() {
-                for &right in anchors.iter().skip(index + 1) {
-                    let dx = right[0] - left[0];
-                    let dy = right[1] - left[1];
-                    let distance = (dx * dx + dy * dy).sqrt();
-                    if distance < 24.0 {
-                        continue;
-                    }
-                    let mut land = 0;
-                    for step in 0..16 {
-                        let t = (step as f32 + 0.5) / 16.0;
-                        let x = (left[0] + dx * t) as isize;
-                        let y = (left[1] + dy * t) as isize;
-                        if x < 0 || y < 0 || y as usize >= world.map().summary().height as usize {
-                            continue;
+            let map_height = world.map().summary().height as usize;
+            let owned: BTreeSet<u32> = world.state().owned_land_provinces(tag).collect();
+            let province_ids = world.map().province_ids();
+            let owned_pixel = |x: usize, y: usize| -> bool {
+                let Some(pid) = province_ids.get(y * width + x).copied() else {
+                    return false;
+                };
+                owned.contains(&pid)
+                    && self.ink_owners.get(pid as usize).copied() == Some(render_id)
+            };
+            // 小型岛国/殖民领的本土陆地放不下完整国名时，在首都附近海面合成
+            // 一条完整本地化国名。海面利用保留区域 0 贴地（该区域在已知国家表
+            // 中恒为可见），不改变原版按陆地拟合的字形逻辑。
+            let label_height = 20.0_f32;
+            let label_length = (name.chars().count() as f32 * 14.0 + 12.0).clamp(48.0, 260.0);
+            let sea_pixel = |x: usize, y: usize| -> bool {
+                let Some(pid) = province_ids.get(y * width + x).copied() else {
+                    return false;
+                };
+                self.ink_owners.get(pid as usize).copied() == Some(0)
+                    && world.map().ink_region(x, y, &self.ink_owners) == 0
+            };
+            let mut best_sea: Option<(f32, usize, usize, usize)> = None;
+            if width > 0 && map_height > 0 && !self.ink_owners.is_empty() {
+                let margin_x = label_length + 72.0_f32;
+                let margin_y = 150.0_f32;
+                let x0 = (cx as f32 - margin_x).max(0.0) as usize;
+                let x1 = ((cx as f32 + margin_x).min(width as f32 - 1.0)).max(0.0) as usize;
+                let y0 = (cy as f32 - margin_y).max(0.0) as usize;
+                let y1 = ((cy as f32 + margin_y).min(map_height as f32 - 1.0)).max(0.0) as usize;
+                for y in y0..=y1 {
+                    let mut x = x0;
+                    while x <= x1 {
+                        if sea_pixel(x, y) {
+                            let start = x;
+                            while x <= x1 && sea_pixel(x, y) {
+                                x += 1;
+                            }
+                            let length = x - start;
+                            if length as f32 >= label_length {
+                                let middle = start + length / 2;
+                                let mut up = y;
+                                while up > 0 && sea_pixel(middle, up - 1) {
+                                    up -= 1;
+                                }
+                                let mut down = y;
+                                while down + 1 < map_height && sea_pixel(middle, down + 1) {
+                                    down += 1;
+                                }
+                                if (down - up + 1) as f32 >= label_height * 1.15 {
+                                    let center = start as f32 + length as f32 * 0.5;
+                                    let distance = ((center - cx as f32).powi(2)
+                                        + (y as f32 - cy as f32).powi(2))
+                                    .sqrt();
+                                    if best_sea.is_none_or(|(best, ..)| distance < best) {
+                                        best_sea = Some((distance, length, y, start));
+                                    }
+                                }
+                            }
+                        } else {
+                            x += 1;
                         }
-                        if world
-                            .map()
-                            .ink_region(x as usize % width, y as usize, &self.ink_owners)
-                            == render_id
-                        {
-                            land += 1;
-                        }
-                    }
-                    if land < 8 {
-                        continue;
-                    }
-                    let score = (land as f32 / 16.0) * distance.min(180.0);
-                    if score > best.0 {
-                        best = (score, left, right);
                     }
                 }
             }
-            let height = 20.0_f32;
-            let (start, end) = if best.0 > 0.0 {
-                let (left, right) = (best.1, best.2);
+            let mut fallback_run: Option<(usize, usize, usize)> = None;
+            if best_sea.is_none()
+                && width > 0
+                && map_height > 0
+                && !owned.is_empty()
+                && !self.ink_owners.is_empty()
+            {
+                let margin = 180.0_f32;
+                let x0 = (cx as f32 - margin).max(0.0) as usize;
+                let x1 = ((cx as f32 + margin).min(width as f32 - 1.0)).max(0.0) as usize;
+                let y0 = (cy as f32 - margin).max(0.0) as usize;
+                let y1 = ((cy as f32 + margin).min(map_height as f32 - 1.0)).max(0.0) as usize;
+                for y in y0..=y1 {
+                    let mut x = x0;
+                    while x <= x1 {
+                        if owned_pixel(x, y) {
+                            let start = x;
+                            while x <= x1 && owned_pixel(x, y) {
+                                x += 1;
+                            }
+                            let length = x - start;
+                            if length >= 8 && fallback_run.is_none_or(|(best, _, _)| length > best)
+                            {
+                                fallback_run = Some((length, y, start));
+                            }
+                        } else {
+                            x += 1;
+                        }
+                    }
+                }
+            }
+            let (start, end, height, row_id) = if let Some((_, length, y, x_start)) = best_sea {
+                let y_center = y as f32 + 0.5;
                 (
-                    [
-                        left[0] + (right[0] - left[0]) * 0.08,
-                        left[1] + (right[1] - left[1]) * 0.08,
-                    ],
-                    [
-                        left[0] + (right[0] - left[0]) * 0.92,
-                        left[1] + (right[1] - left[1]) * 0.92,
-                    ],
+                    [x_start as f32 + 1.0, y_center],
+                    [(x_start + length - 1) as f32 + 0.5, y_center],
+                    label_height,
+                    0_i64,
+                )
+            } else if let Some((length, y, x_start)) = fallback_run {
+                let middle = x_start + length / 2;
+                let mut up = y;
+                while up > 0 && owned_pixel(middle, up - 1) {
+                    up -= 1;
+                }
+                let mut down = y;
+                while down + 1 < map_height && owned_pixel(middle, down + 1) {
+                    down += 1;
+                }
+                let thickness = (down - up + 1) as f32;
+                let y_center = y as f32 + 0.5;
+                (
+                    [x_start as f32 + 1.0, y_center],
+                    [(x_start + length - 1) as f32 + 0.5, y_center],
+                    (thickness * 0.72).clamp(7.0, 20.0),
+                    i64::from(render_id),
                 )
             } else {
-                let half = (name.chars().count() as f32 * 1.6).clamp(8.0, 45.0);
+                let half = (name.chars().count() as f32 * 3.0).clamp(10.0, 60.0);
                 (
                     [capital[0] - half, capital[1]],
                     [capital[0] + half, capital[1]],
+                    12.0,
+                    i64::from(render_id),
                 )
             };
             let mut spine = PackedVector2Array::new();
@@ -4453,7 +4528,7 @@ impl AugustusSession {
             let mut row = VarDictionary::new();
             row.set("text", name);
             row.set("group", 0_i64);
-            row.set("id", i64::from(render_id));
+            row.set("id", row_id);
             row.set("height", height);
             row.set("spine", &spine);
             row.set(
@@ -5677,6 +5752,7 @@ impl AugustusSession {
         if !added.is_empty() {
             // 成国时新首都/省份可能没有进入 map-control 集合；按新国家领土
             // 主动重画 LUT，保证政治地图在下一帧就是殖民领配色。
+            self.runtime_territory_changed = true;
             self.refresh_palette_provinces(added);
         }
         let (ids, ownership) = change.take_map_control_changes();
@@ -6460,8 +6536,11 @@ pub(super) fn annexation_failure(
         DiplomacyError::AlreadyAnnexing => {
             crate::error_text::render(world, "ANNEX_IN_PROGRESS", &[])
         }
-        DiplomacyError::NotAnnexing | DiplomacyError::SubjectNotAnnexable => {
+        DiplomacyError::NotAnnexing => {
             crate::error_text::render(world, "ANNEX_NOT_IN_PROGRESS", &[])
+        }
+        DiplomacyError::SubjectNotAnnexable => {
+            crate::error_text::render(world, "CANNOT_ANNEX", &[])
         }
         _ => None,
     }
@@ -7302,6 +7381,29 @@ impl PreparedOpening {
             selection_border_source,
         }
     }
+}
+
+fn row_spine_adequate(row: &VarDictionary, name: &str) -> bool {
+    let Some(spine) = row
+        .get("spine")
+        .and_then(|value| value.try_to::<PackedVector2Array>().ok())
+    else {
+        return false;
+    };
+    let points = spine.as_slice();
+    if points.len() < 2 {
+        return false;
+    }
+    let length: f32 = points
+        .windows(2)
+        .map(|pair| pair[0].distance_to(pair[1]))
+        .sum();
+    let height = row
+        .get("height")
+        .and_then(|value| value.try_to::<f64>().ok())
+        .unwrap_or_default() as f32;
+    let required = (name.chars().count() as f32 * 4.0).max(24.0);
+    height >= 8.0 && length >= required
 }
 
 fn letter_rows(layout: &augustus_eu4::map::InkLayout) -> Array<VarDictionary> {

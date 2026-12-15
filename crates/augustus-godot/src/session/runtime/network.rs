@@ -923,9 +923,16 @@ fn living(world: &OpeningWorld) -> Vec<String> {
 }
 
 fn endpoint_label(endpoint: &ConnectEndpoint) -> String {
+    let host_port = |host: &str, port: u16| {
+        if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        }
+    };
     match endpoint {
-        ConnectEndpoint::Direct { host, port } => format!("{host}:{port}"),
-        ConnectEndpoint::Relay { host, port, .. } => format!("relay://{host}:{port}"),
+        ConnectEndpoint::Direct { host, port } => host_port(host, *port),
+        ConnectEndpoint::Relay { host, port, .. } => format!("relay://{}", host_port(host, *port)),
     }
 }
 

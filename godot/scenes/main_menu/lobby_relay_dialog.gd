@@ -4,6 +4,12 @@ extends Control
 signal accepted(uri: String)
 
 const DIALOG := "relay_dialog"
+const CODE_ALPHABET := "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+const FALLBACK_TEXT := {
+	"AUG_MP_ADDRESS": "Relay address",
+	"CANCEL": "Cancel",
+	"OK": "OK",
+}
 
 var _runtime: UiRuntime
 var _view: UiView
@@ -65,6 +71,7 @@ func _ready() -> void:
 
 func popup(hosting: bool, initial := "") -> void:
 	_hosting = hosting
+	_code.editable = not hosting
 	_tls.set_pressed_no_signal(true)
 	_address.text = ""
 	_code.text = ""
@@ -74,7 +81,8 @@ func popup(hosting: bool, initial := "") -> void:
 		var rest := value.get_slice("://", 1)
 		_tls.set_pressed_no_signal(scheme == "relays")
 		_address.text = rest.get_slice("/", 0)
-		_code.text = rest.get_slice("/", 1) if "/" in rest else ""
+		if not hosting and "/" in rest:
+			_code.text = rest.get_slice("/", 1)
 	else:
 		_address.text = value
 	visible = true
@@ -102,6 +110,8 @@ func _refresh() -> void:
 	if _preview == null:
 		return
 	_view.set_text("relay_title", "RELAY HOST" if _hosting else "RELAY JOIN")
+	_view.set_visible("relay_code_label", not _hosting)
+	_view.set_visible("relay_code", not _hosting)
 	_view.set_text("relay_preview", _uri())
 	_view.set_disabled("relay_accept", not _valid())
 
@@ -114,18 +124,54 @@ func _uri() -> String:
 		address = address.get_slice("://", 1)
 	address = address.trim_prefix("/").trim_suffix("/")
 	var scheme := "relays" if _tls.button_pressed else "relay"
-	var code := _code.text.strip_edges().to_upper()
+	var code := "" if _hosting else _code.text.strip_edges().to_upper()
 	return "%s://%s%s" % [scheme, address, "/" + code if not code.is_empty() else ""]
 
 
 func _valid() -> bool:
-	var address := _address.text.strip_edges()
-	if not ":" in address or address.ends_with(":"):
+	if _parse_address().is_empty():
 		return false
-	var code := _code.text.strip_edges()
-	if not code.is_empty() and code.length() != 6:
+	if _hosting:
+		return _code.text.strip_edges().is_empty()
+	var code := _code.text.strip_edges().to_upper()
+	if code.length() != 6:
 		return false
+	for index in code.length():
+		if CODE_ALPHABET.find(code[index]) < 0:
+			return false
 	return true
+
+
+func _parse_address() -> Dictionary:
+	var address := _address.text.strip_edges()
+	if "://" in address:
+		var scheme := address.get_slice("://", 0).to_lower()
+		if scheme != "relay" and scheme != "relays":
+			return {}
+		if (scheme == "relays") != _tls.button_pressed:
+			return {}
+		address = address.get_slice("://", 1)
+	if address.is_empty() or "/" in address or address.contains(" ") or address.contains("\t"):
+		return {}
+	var split := address.rfind(":")
+	if split <= 0 or split >= address.length() - 1:
+		return {}
+	var host := address.substr(0, split)
+	var port_text := address.substr(split + 1)
+	if not port_text.is_valid_int() or port_text.begins_with("+") or port_text.begins_with("-"):
+		return {}
+	var port := port_text.to_int()
+	if port < 1 or port > 65535:
+		return {}
+	if host.begins_with("["):
+		if not host.ends_with("]"):
+			return {}
+		var ipv6 := host.substr(1, host.length() - 2)
+		if not ":" in ipv6 or not ipv6.is_valid_ip_address():
+			return {}
+	elif host.contains(":") or host.contains("[") or host.contains("]") or host.contains(" "):
+		return {}
+	return {"host": host, "port": port}
 
 
 func _copy() -> void:
@@ -141,4 +187,5 @@ func _accept() -> void:
 
 
 func _text(key: String) -> String:
-	return GameSession.assets.localise_eu4(key) if GameSession.assets != null else key
+	var value := GameSession.assets.localise_eu4(key) if GameSession.assets != null else ""
+	return value if not value.is_empty() else str(FALLBACK_TEXT.get(key, key))

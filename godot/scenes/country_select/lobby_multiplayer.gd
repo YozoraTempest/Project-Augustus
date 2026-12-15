@@ -189,7 +189,8 @@ func _open_checksum() -> void:
 	dialog.custom_action.connect(func(action: StringName) -> void:
 		if str(action) == "copy_code":
 			DisplayServer.clipboard_set(GameSession.lobby_code)
-			dialog.hide())
+			dialog.hide()
+			dialog.queue_free())
 	dialog.confirmed.connect(dialog.queue_free)
 	dialog.canceled.connect(dialog.queue_free)
 	_screen.add_child(dialog)

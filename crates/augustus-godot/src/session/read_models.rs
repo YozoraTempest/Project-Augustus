@@ -207,6 +207,9 @@ fn annexation_pause_reason(world: &World, overlord: &str, subject: &str) -> &'st
     {
         return "dip";
     }
+    if annexation_monthly_rate(world, overlord, subject) == 0 {
+        return "rate";
+    }
     ""
 }
 

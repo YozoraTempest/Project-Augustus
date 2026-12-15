@@ -817,33 +817,49 @@ func _annex_reason(code: String, annex: Dictionary) -> String:
 func _annex_details(annex: Dictionary) -> String:
 	var lines := PackedStringArray()
 	if annex.get("active", false):
-		lines.append(_format("ANNEX_INPROGRESS3", {
+		var completes := str(annex.get("completes_on", "")).strip_edges()
+		var values := {
 			"PROGRESS|1": "%.1f" % float(annex.get("progress_percent", 0.0)),
 			"VAL|G": "%.1f" % float(annex.get("progress_dip", 0.0)),
 			"COST|Y": "%.1f" % float(annex.get("total_dip", 0.0)),
-			"DATE|Y": str(annex.get("completes_on", "…")),
 			"DRAIN": "%.1f" % float(annex.get("monthly_dip", 0.0)),
-		}))
+		}
+		if completes.is_empty():
+			lines.append(_format_or("AUG_ANNEX_PROGRESS_NO_DATE", values,
+				"Annexation progress $PROGRESS|1$% ($VAL|G$/$COST|Y$).\nUses $DRAIN$ DIP each month."))
+		else:
+			values["DATE|Y"] = completes
+			lines.append(_format_or("ANNEX_INPROGRESS3", values,
+				"Annexation progress $PROGRESS|1$% ($VAL|G$/$COST|Y$), estimated to be done $DATE|Y$.\nUses $DRAIN$ DIP each month."))
 		match str(annex.get("pause_reason", "")):
-			"war": lines.append(_text("NO_ANNEX_PROGRESS_AT_WAR"))
-			"capital": lines.append(_text("NO_ANNEX_PROGRESS_WHILE_CAPITAL_TAKEN"))
+			"war", "battle":
+				lines.append(_text_or("NO_ANNEX_PROGRESS_AT_WAR",
+					"Both countries need to be at peace for an annexation to progress."))
+			"capital":
+				lines.append(_text_or("NO_ANNEX_PROGRESS_WHILE_CAPITAL_TAKEN",
+					"Annexation will not progress while they don't control their capital."))
 			"liberty":
-				lines.append(_format("NO_ANNEX_PROGRESS_LIBERTY", {
+				lines.append(_format_or("NO_ANNEX_PROGRESS_LIBERTY", {
 					"LIMIT": int(annex.get("liberty_threshold", 50)),
 					"AMOUNT": int(annex.get("liberty", 0)),
-				}))
-			"dip": lines.append(_format("NO_ANNEX_PROGRESS_LACK_DIP", {
-				"COST": "%.1f" % float(annex.get("monthly_dip", 0.0)),
-			}))
-			"battle": lines.append(_text("NO_ANNEX_PROGRESS_AT_WAR"))
+				}, "They must have less than $LIMIT$ Liberty desire for annexation to progress, but currently have $AMOUNT$."))
+			"dip":
+				lines.append(_format_or("NO_ANNEX_PROGRESS_LACK_DIP", {
+					"COST": "%.1f" % float(annex.get("monthly_dip", 0.0)),
+				}, "Needs at least $COST$ DIP to progress."))
+			"rate":
+				lines.append(_text_or("AUG_ANNEX_PAUSED_NO_RATE",
+					"No diplomatic power can be spent each month, so annexation cannot progress."))
 	else:
-		lines.append(_format("ANNEXTOTALAMOUNT", {
+		lines.append(_format_or("ANNEXTOTALAMOUNT", {
 			"COST": "%.1f" % float(annex.get("total_dip", 0.0)),
-		}))
-		lines.append(_format("ANNEX_NATION_ESTIMATED_DONE2", {
-			"DATE|Y": str(annex.get("completes_on", "…")),
-			"VAL|Y": "%.1f" % float(annex.get("monthly_dip", 0.0)),
-		}))
+		}, "The annexation is estimated to cost a total of $COST$ DIP."))
+		var done_date := str(annex.get("completes_on", "")).strip_edges()
+		if not done_date.is_empty():
+			lines.append(_format_or("ANNEX_NATION_ESTIMATED_DONE2", {
+				"DATE|Y": done_date,
+				"VAL|Y": "%.1f" % float(annex.get("monthly_dip", 0.0)),
+			}, "Annexation is estimated to be done $DATE|Y$, and will cost $VAL|Y$ DIP per month, unless conditions change."))
 	return "\n".join(lines)
 
 
@@ -1050,6 +1066,18 @@ func _text(key: String) -> String:
 
 func _format(key: String, values: Dictionary) -> String:
 	var message := _text(key)
+	for field: String in values:
+		message = message.replace("$" + field + "$", str(values[field]))
+	return message
+
+
+func _text_or(key: String, fallback: String) -> String:
+	var message := _text(key)
+	return message if not message.is_empty() else fallback
+
+
+func _format_or(key: String, values: Dictionary, fallback: String) -> String:
+	var message := _text_or(key, fallback)
 	for field: String in values:
 		message = message.replace("$" + field + "$", str(values[field]))
 	return message

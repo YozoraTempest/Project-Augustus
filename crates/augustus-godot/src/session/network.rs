@@ -120,7 +120,7 @@ impl AugustusSession {
             path if path.is_empty() => None,
             path => Some(PathBuf::from(path)),
         };
-        if matches!(&endpoint, ConnectEndpoint::Direct { .. }) && tls_ca.is_some() {
+        if tls_ca.is_some() && !matches!(&endpoint, ConnectEndpoint::Relay { tls: true, .. }) {
             return project_message("net.address");
         }
         match (&endpoint, host) {
