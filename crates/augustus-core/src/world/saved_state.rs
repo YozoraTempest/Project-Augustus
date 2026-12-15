@@ -222,6 +222,78 @@ impl World {
         Ok(())
     }
 
+    fn restore_estates(
+        &mut self,
+        state: crate::EstateState,
+        legacy: bool,
+    ) -> Result<(), SaveError> {
+        if legacy && state.countries.is_empty() {
+            self.estates = state;
+            self.init_estates();
+            return Ok(());
+        }
+        let rules = &self.estate_rules;
+        for (tag, country) in &state.countries {
+            let mut land = u64::from(country.crown_land_milli);
+            if self.country(tag).is_none() || land > 100_000 {
+                return Err(SaveError::InvalidScript);
+            }
+            for (id, slot) in &country.slots {
+                let def = rules
+                    .definitions
+                    .iter()
+                    .find(|d| d.id == *id)
+                    .ok_or(SaveError::InvalidScript)?;
+                land += u64::from(slot.land_share_milli);
+                let mut granted = BTreeSet::new();
+                if slot.loyalty_milli > 100_000
+                    || slot.privileges.len() > rules.max_concurrent_privileges
+                    || slot.privileges.iter().any(|p| {
+                        !granted.insert(&p.id)
+                            || !def.privileges.contains(&p.id)
+                            || rules
+                                .privileges
+                                .get(&p.id)
+                                .is_none_or(|p| p.estate_id != *id)
+                    })
+                {
+                    return Err(SaveError::InvalidScript);
+                }
+            }
+            if land != 100_000 {
+                return Err(SaveError::InvalidScript);
+            }
+            let valid_agenda = |estate: &str, agenda: &String| {
+                country.slots.contains_key(estate)
+                    && rules
+                        .agendas
+                        .get(agenda)
+                        .is_some_and(|a| a.estate_id == estate)
+                    && rules
+                        .definitions
+                        .iter()
+                        .any(|d| d.id == estate && d.agendas.contains(agenda))
+            };
+            if country
+                .active_agenda
+                .as_ref()
+                .is_some_and(|a| !valid_agenda(&a.estate_id, &a.agenda_id))
+                || country
+                    .pending_diet_offers
+                    .iter()
+                    .any(|a| !valid_agenda(&a.estate_id, &a.agenda_id))
+                || country
+                    .interaction_cooldowns
+                    .keys()
+                    .any(|id| !rules.crown_land.interactions.iter().any(|i| i.id == *id))
+            {
+                return Err(SaveError::InvalidScript);
+            }
+        }
+        self.estates = state;
+        Ok(())
+    }
+
     fn validate_era_state(&self, date: GameDate) -> Result<(), SaveError> {
         let invalid = SaveError::IncompatibleContent;
         let age = self.current_age_def();
@@ -501,7 +573,8 @@ impl World {
         restored.government_attributes = self.government_attributes.clone();
         restored.culture_rules = self.culture_rules.clone();
         restored.estate_rules = self.estate_rules.clone();
-        restored.estates = script.estates;
+        // Construction can prime the modifier index before content rules are attached.
+        restored.estate_keys = self.estate_keys.clone();
         if script.legacy_ages {
             restored.initialize_religions(date);
             restored.enabled_religions.extend(script.enabled_religions);
@@ -516,6 +589,8 @@ impl World {
         } else {
             restored.enabled_religions = script.enabled_religions;
         }
+        restored.modifier_date = Some(date);
+        restored.restore_estates(script.estates, script.legacy_estates)?;
         restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
         for (id, men) in garrisons {

@@ -4,12 +4,15 @@ use crate::{FleetMission::ProtectTrade, ModifierKey};
 
 impl World {
     pub(in crate::world) fn has_light(&self, id: u32) -> bool {
-        self.fleets()[&id].ships.values().any(|m| {
+        self.fleet_has_light(&self.fleets()[&id])
+    }
+    pub(super) fn fleet_has_light(&self, fleet: &Fleet) -> bool {
+        fleet.ships.values().any(|m| {
             self.ship_definition(m)
                 .is_some_and(|s| s.kind == ShipKind::Light)
         })
     }
-    pub(in crate::world) fn protection_power(&self, f: &Fleet) -> Money {
+    pub(crate) fn protection_power(&self, f: &Fleet) -> Money {
         let ships = f
             .ships
             .values()
@@ -21,7 +24,7 @@ impl World {
             .unwrap()
             .apply(ships, Money::new(1, 1))
     }
-    pub(in crate::world) fn trade_seas(&self, node: &str) -> BTreeSet<u32> {
+    pub(crate) fn trade_seas(&self, node: &str) -> BTreeSet<u32> {
         self.trade_graph.nodes()[node]
             .members
             .iter()

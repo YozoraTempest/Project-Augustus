@@ -776,6 +776,15 @@ impl World {
             {
                 return Err(crate::SaveError::InvalidNaval);
             }
+            if let Some(crate::FleetMission::ProtectTrade { node_id }) = &fleet.mission
+                && (fleet.retreating
+                    || state.cargo.contains_key(&id)
+                    || !self.fleet_has_light(fleet)
+                    || !self.trade_graph.nodes().contains_key(node_id)
+                    || self.trade_seas(node_id).is_empty())
+            {
+                return Err(crate::SaveError::InvalidNaval);
+            }
             if let Some(voyage) = &fleet.movement
                 && (voyage.path.is_empty()
                     || voyage.leg.started_on > date

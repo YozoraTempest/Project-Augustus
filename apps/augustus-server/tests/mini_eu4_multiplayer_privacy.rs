@@ -1453,3 +1453,77 @@ fn foreign_fleet_trade_quote_is_rejected_and_hidden_patrol_is_pruned() {
         QueryResponse::FleetTradeMissionQuote(_)
     ));
 }
+
+#[test]
+fn estate_event_burst_reaches_fast_and_backlogged_seats_without_resync() {
+    use augustus_core::{EventKind, SimulationEvent};
+    use augustus_net::v4::coalesce::ClientSyncQueue;
+    let opening = OpeningWorld::load(ROOT).unwrap();
+    let world = opening.state();
+    let date = opening.start_date();
+    let dict = WireDictionary::new(world).unwrap();
+    let (_, mut cursor) = world.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &world.visibility_for(Some("FRA")),
+        frame(date),
+    );
+    let mut burst = world.extract_seat_delta(&mut cursor, frame(date), &Default::default(), None);
+    burst.events = (1..=620)
+        .map(|seq| SimulationEvent {
+            date,
+            seq,
+            kind: EventKind::EstatePrivilegeGranted {
+                country: "FRA".into(),
+                estate_id: "guild".into(),
+                privilege_id: format!("charter_{seq}"),
+            },
+        })
+        .collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = V4Link::new(
+        TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+        false,
+    )
+    .unwrap();
+    let server = V4Link::new(listener.accept().unwrap().0, true).unwrap();
+    let clock = augustus_net::v4::wire::ClockState {
+        paused: false,
+        speed: 5,
+    };
+    for backlogged in [false, true] {
+        let mut queue = ClientSyncQueue::default();
+        if backlogged {
+            queue.begin(1, None);
+            let prior =
+                world.extract_seat_delta(&mut cursor, frame(date), &Default::default(), None);
+            assert!(!queue.push(2, clock, prior, &dict, &server, None).unwrap());
+        }
+        assert!(
+            !queue
+                .push(3, clock, burst.clone(), &dict, &server, None)
+                .unwrap()
+        );
+        if backlogged {
+            assert!(queue.ack(1, true, &dict, &server).unwrap());
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(Frame::StateDelta { data, .. }) = client.poll().unwrap() {
+                assert_eq!(
+                    codec::decode_delta(&dict, &data).unwrap().events,
+                    burst.events
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing event burst");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    for event in &mut burst.events {
+        if let EventKind::EstatePrivilegeGranted { privilege_id, .. } = &mut event.kind {
+            privilege_id.push_str(&"x".repeat(512));
+        }
+    }
+    let mut queue = ClientSyncQueue::default();
+    assert!(queue.push(4, clock, burst, &dict, &server, None).unwrap());
+}
