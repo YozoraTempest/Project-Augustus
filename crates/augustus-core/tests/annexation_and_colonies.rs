@@ -5,13 +5,16 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{
-    AnnexationCancelReason, Command, CommandError, Country, DiplomacyError, DiplomacyState,
-    DiplomatTask, DynamicCountryKind, EconomyRules, EventKind, EventSink, GameDate, InstitutionDef,
-    InstitutionRules, LandConnection, ModifierKey as K, ModifierSource, ModifierValue, Money,
-    NavalRules, OpinionModifier, OpinionModifierKind, PoliticsRules, Province, ProvinceKind,
-    REBEL_TAG, ShipDefinition, ShipKind, Simulation, SubjectKind, TradeGraph, TradeNode, World,
+    AnnexationCancelReason, Command, CommandError, Country, CountryMilitary, DiplomacyError,
+    DiplomacyRules, DiplomacyState, DiplomatTask, DynamicCountryKind, EconomyRules, EventKind,
+    EventSink, Faith, FleetMission, GameDate, InstitutionDef, InstitutionRules, LandConnection,
+    LedgerPolicy, ModifierKey as K, ModifierSource, ModifierValue, Money, NavalRules,
+    OpinionModifier, OpinionModifierKind, PeaceAiAction, PoliticsRules, Province, ProvinceKind,
+    QueryRequest, QueryResponse, REBEL_TAG, ReligionRules, ShipDefinition, ShipKind, Simulation,
+    SubjectKind, TradeGraph, TradeNode, UnitKind, World,
     colony::{ColonialNameRule, ColonialRegionDef, ColonyRules},
     script::TriggerExpr as T,
+    sync::SeatSyncTarget,
 };
 
 fn day(year: i16, month: u8, day: u8) -> GameDate {
@@ -33,6 +36,22 @@ fn land(owner: &str, development: (u32, u32, u32), core: bool) -> Province {
     province
 }
 
+fn light_ship() -> ShipDefinition {
+    ShipDefinition {
+        id: "light".into(),
+        kind: ShipKind::Light,
+        dip_tech: 1,
+        cost: Money::ZERO,
+        days: 1,
+        sailors: 0,
+        speed: Money::ONE,
+        annual_maintenance: Money::ZERO,
+        hull: 10,
+        cannons: 1,
+        trade_power: Money::from(2),
+    }
+}
+
 fn annexation_world(
     politics: (u32, u32, u32),
     established_on: GameDate,
@@ -44,10 +63,16 @@ fn annexation_world(
     overlord.primary_culture = Some("home".to_owned());
     overlord.religion = Some("catholic".to_owned());
     overlord.monarch_power.dip = 60;
+    overlord.dip_tech = Some(1);
     let mut vassal = Country::new("BBB");
     vassal.capital = Some(2);
     vassal.primary_culture = Some("home".to_owned());
     vassal.religion = Some("catholic".to_owned());
+    vassal.dip_tech = Some(1);
+    let mut third = Country::new("CCC");
+    third.capital = Some(4);
+    third.primary_culture = Some("home".to_owned());
+    third.religion = Some("catholic".to_owned());
     let mut diplomacy = DiplomacyState::default();
     diplomacy.add_subject_since("AAA", "BBB", SubjectKind::Vassal, Some(established_on));
     if opinion_milli > 0 {
@@ -91,18 +116,56 @@ fn annexation_world(
                 ModifierSource::BaseRule,
                 ModifierValue::Flat(Money::from(4)),
             ),
+            (
+                K::AllPowerCost,
+                ModifierSource::BaseRule,
+                ModifierValue::Permille(-250),
+            ),
+            (
+                K::ReducedLibertyDesire,
+                ModifierSource::BaseRule,
+                ModifierValue::Flat(Money::from(10)),
+            ),
         ],
     );
+    let mut cored_by_overlord = land("BBB", (1, 1, 1), true);
+    cored_by_overlord.cores.insert("AAA".to_owned());
+    let mut naval = NavalRules {
+        ports: [(1, 20), (2, 20), (3, 21)].into(),
+        sea_edges: [(20, Default::default()), (21, Default::default())].into(),
+        sailors_per_development: 1,
+        ..Default::default()
+    };
+    naval.ships.insert("light".into(), light_ship());
+    let trade_graph = TradeGraph::new(BTreeMap::from([
+        (
+            "north".to_owned(),
+            TradeNode {
+                members: BTreeSet::from([1, 2]),
+                outgoing: BTreeSet::new(),
+            },
+        ),
+        (
+            "south".to_owned(),
+            TradeNode {
+                members: BTreeSet::from([3]),
+                outgoing: BTreeSet::new(),
+            },
+        ),
+    ]))
+    .unwrap();
     let provinces: BTreeMap<u32, Province> = [
         (1, land("AAA", politics, true)),
         (2, land("BBB", (2, 2, 2), true)),
         (3, land("BBB", (2, 2, 2), true)),
+        (4, land("CCC", (1, 1, 1), true)),
+        (5, cored_by_overlord),
     ]
     .into();
     let mut world = World::new(
-        [overlord, vassal, Country::new(REBEL_TAG)],
+        [overlord, vassal, third, Country::new(REBEL_TAG)],
         provinces,
-        [1, 2, 3],
+        [1, 2, 3, 4, 5],
         [],
         military,
         [],
@@ -110,12 +173,131 @@ fn annexation_world(
     .unwrap()
     .with_diplomacy(diplomacy)
     .with_economy_rules(economy)
+    .with_naval_rules(naval)
+    .with_trade_graph(trade_graph)
     .with_politics_rules(PoliticsRules {
         autonomy_peace_decay_milli: 0,
         ..Default::default()
     });
     world.spawn_starting_armies();
     world
+}
+
+fn single_diplomat_ai_world() -> World {
+    let mut overlord = Country::new("AAA");
+    overlord.capital = Some(1);
+    overlord.primary_culture = Some("home".to_owned());
+    overlord.religion = Some("catholic".to_owned());
+    overlord.monarch_power.dip = 999;
+    let mut vassal = Country::new("BBB");
+    vassal.capital = Some(2);
+    vassal.primary_culture = Some("home".to_owned());
+    vassal.religion = Some("catholic".to_owned());
+    let mut diplomacy = DiplomacyState::default();
+    diplomacy.add_subject_since("AAA", "BBB", SubjectKind::Vassal, Some(day(1480, 1, 1)));
+    diplomacy.add_historical_friend("BBB", "AAA");
+    diplomacy.add_opinion_modifier(
+        "BBB",
+        "AAA",
+        OpinionModifier {
+            kind: OpinionModifierKind::ImprovedRelations,
+            value_milli: 80_000,
+            yearly_decay_milli: 0,
+            max_abs_milli: 200_000,
+        },
+    );
+    let mut economy = EconomyRules::default();
+    economy
+        .base_modifiers
+        .insert(K::Diplomats, ModifierValue::Flat(Money::ONE));
+    economy.opening_modifiers.insert(
+        "AAA".to_owned(),
+        vec![
+            (
+                K::LandForcelimitFlat,
+                ModifierSource::BaseRule,
+                ModifierValue::Flat(Money::from(4)),
+            ),
+            (
+                K::ReducedLibertyDesire,
+                ModifierSource::BaseRule,
+                ModifierValue::Flat(Money::from(80)),
+            ),
+        ],
+    );
+    let provinces: BTreeMap<u32, Province> = [
+        (1, land("AAA", (2, 2, 2), true)),
+        (2, land("BBB", (1, 1, 1), true)),
+    ]
+    .into();
+    World::new(
+        [
+            overlord,
+            vassal,
+            Country::new("CCC"),
+            Country::new(REBEL_TAG),
+        ],
+        provinces,
+        [1, 2],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_diplomacy(diplomacy)
+    .with_economy_rules(economy)
+}
+
+fn parallel_annexation_ai_world() -> World {
+    let mut overlord = Country::new("AAA");
+    overlord.capital = Some(1);
+    overlord.primary_culture = Some("home".to_owned());
+    overlord.religion = Some("catholic".to_owned());
+    overlord.monarch_power.dip = 999;
+    let mut first = Country::new("BBB");
+    first.capital = Some(2);
+    first.primary_culture = Some("home".to_owned());
+    first.religion = Some("catholic".to_owned());
+    let mut second = Country::new("CCC");
+    second.capital = Some(3);
+    second.primary_culture = Some("home".to_owned());
+    second.religion = Some("catholic".to_owned());
+    let mut diplomacy = DiplomacyState::default();
+    diplomacy.add_subject_since("AAA", "BBB", SubjectKind::Vassal, Some(day(1485, 1, 1)));
+    diplomacy.add_subject_since("AAA", "CCC", SubjectKind::Vassal, Some(day(1485, 1, 1)));
+    for (subject, value_milli) in [("BBB", 115_000), ("CCC", 120_000)] {
+        diplomacy.add_opinion_modifier(
+            subject,
+            "AAA",
+            OpinionModifier {
+                kind: OpinionModifierKind::ImprovedRelations,
+                value_milli,
+                yearly_decay_milli: 0,
+                max_abs_milli: 200_000,
+            },
+        );
+    }
+    let mut economy = EconomyRules::default();
+    economy
+        .liberty_desire_per_development
+        .insert(SubjectKind::Vassal, Money::from(9));
+    let provinces: BTreeMap<u32, Province> = [
+        (1, land("AAA", (2, 2, 2), true)),
+        (2, land("BBB", (4, 3, 3), true)),
+        (3, land("CCC", (1, 1, 1), true)),
+    ]
+    .into();
+    World::new(
+        [overlord, first, second, Country::new(REBEL_TAG)],
+        provinces,
+        [1, 2, 3],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_diplomacy(diplomacy)
+    .with_economy_rules(economy)
 }
 
 #[test]
@@ -148,7 +330,7 @@ fn diplomatic_annexation_pauses_above_liberty_cap_and_inherits_with_penalty() {
         Err(CommandError::Diplomacy(DiplomacyError::OpinionTooLow))
     ));
 
-    let mut high_liberty = annexation_world((2, 2, 2), established, valid_opinion, 7);
+    let mut high_liberty = annexation_world((2, 2, 2), established, valid_opinion, 6);
     assert!(high_liberty.liberty_desire("BBB").unwrap() >= 50);
     assert!(matches!(
         high_liberty.execute(
@@ -173,8 +355,8 @@ fn diplomatic_annexation_pauses_above_liberty_cap_and_inherits_with_penalty() {
         Err(CommandError::Diplomacy(DiplomacyError::NotAnnexing))
     ));
 
-    let mut world = annexation_world((2, 2, 2), established, valid_opinion, 6);
-    assert_eq!(world.liberty_desire("BBB"), Some(45));
+    let mut world = annexation_world((2, 2, 2), established, valid_opinion, 5);
+    assert_eq!(world.liberty_desire("BBB"), Some(38));
     assert_eq!(world.opinion_milli("BBB", "AAA"), Some(190_000));
     let before_penalty = world
         .country_modifier_breakdown("AAA", K::DiplomaticReputation)
@@ -203,14 +385,14 @@ fn diplomatic_annexation_pauses_above_liberty_cap_and_inherits_with_penalty() {
         EventKind::AnnexationStarted {
             ref overlord,
             ref subject,
-            total_dip_milli: 38_400,
+            total_dip_milli: 28_800,
         } if overlord == "AAA" && subject == "BBB"
     )));
     let progress = world.diplomacy().annexations()["BBB"].clone();
     assert_eq!(progress.overlord, "AAA");
     assert_eq!(progress.started_on, start);
     assert_eq!(progress.progress_dip_milli, 0);
-    assert_eq!(progress.total_dip_milli, 38_400);
+    assert_eq!(progress.total_dip_milli, 28_800);
     assert!(!progress.paused);
     assert!(
         world.diplomacy().diplomat_pool("AAA").tasks().iter().any(
@@ -287,11 +469,126 @@ fn diplomatic_annexation_pauses_above_liberty_cap_and_inherits_with_penalty() {
     );
 
     let mut completed_world = world;
+    completed_world
+        .execute(
+            Command::SendImproveRelations {
+                actor: "BBB".into(),
+                target: "AAA".into(),
+            },
+            start,
+        )
+        .unwrap();
+    assert!(
+        completed_world
+            .diplomacy()
+            .diplomat_pool("BBB")
+            .tasks()
+            .iter()
+            .any(|task| matches!(
+                task,
+                DiplomatTask::ImprovingRelations { target } if target == "AAA"
+            ))
+    );
+    for (country, province) in [("AAA", 1u32), ("BBB", 2), ("BBB", 3)] {
+        completed_world
+            .execute(
+                Command::BuildShip {
+                    country: country.into(),
+                    province,
+                    kind: ShipKind::Light,
+                },
+                start,
+            )
+            .unwrap();
+    }
     let mut completed_sim = Simulation::new(start);
+    completed_sim.advance_days(&mut completed_world, 1, None);
+    let fleet_date = day(1500, 1, 2);
+    assert_eq!(completed_sim.clock().date(), fleet_date);
+    let fleet_id = |world: &World, country: &str, province: u32| -> u32 {
+        world
+            .fleets()
+            .iter()
+            .find(|(_, fleet)| fleet.country == country && fleet.province == province)
+            .map(|(&id, _)| id)
+            .unwrap_or_else(|| panic!("missing {country} fleet at {province}"))
+    };
+    let aaa_fleet = fleet_id(&completed_world, "AAA", 1);
+    let bbb_conflict_fleet = fleet_id(&completed_world, "BBB", 2);
+    let bbb_survivor_fleet = fleet_id(&completed_world, "BBB", 3);
+    for (country, id, node) in [
+        ("AAA", aaa_fleet, "north"),
+        ("BBB", bbb_conflict_fleet, "north"),
+        ("BBB", bbb_survivor_fleet, "south"),
+    ] {
+        completed_world
+            .execute(
+                Command::AssignFleetProtectTrade {
+                    country: country.into(),
+                    fleet_id: id,
+                    node_id: node.into(),
+                },
+                fleet_date,
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        &completed_world.fleets()[&aaa_fleet].mission,
+        Some(FleetMission::ProtectTrade { node_id }) if node_id == "north"
+    ));
+    assert!(matches!(
+        &completed_world.fleets()[&bbb_conflict_fleet].mission,
+        Some(FleetMission::ProtectTrade { node_id }) if node_id == "north"
+    ));
+    assert!(matches!(
+        &completed_world.fleets()[&bbb_survivor_fleet].mission,
+        Some(FleetMission::ProtectTrade { node_id }) if node_id == "south"
+    ));
+
+    completed_sim.advance_days(&mut completed_world, 58, None);
+    assert_eq!(completed_sim.clock().date(), day(1500, 3, 1));
+    let before_war = completed_world.diplomacy().annexations()["BBB"].clone();
+    assert_eq!(before_war.progress_dip_milli, 24_000);
+    assert!(!before_war.paused);
+
+    completed_world
+        .execute(
+            Command::DeclareWar {
+                attacker: "CCC".into(),
+                defender: "AAA".into(),
+            },
+            day(1500, 3, 1),
+        )
+        .unwrap();
+    assert!(completed_world.at_war("CCC", "AAA"));
+    let mut war_events = EventSink::for_commit();
+    completed_sim.advance_days_with_events(&mut completed_world, 31, None, Some(&mut war_events));
+    assert_eq!(completed_sim.clock().date(), day(1500, 4, 1));
+    let at_war = completed_world.diplomacy().annexations()["BBB"].clone();
+    assert!(at_war.paused);
+    assert_eq!(at_war.progress_dip_milli, 24_000);
+    assert!(
+        !war_events
+            .drain()
+            .any(|event| matches!(event.kind, EventKind::AnnexationCompleted { .. }))
+    );
+
+    completed_world
+        .execute(
+            Command::MakePeace {
+                proposer: "CCC".into(),
+                target: "AAA".into(),
+                provinces: Vec::new(),
+            },
+            day(1500, 4, 1),
+        )
+        .unwrap();
+    assert!(!completed_world.at_war("CCC", "AAA"));
+
     let mut completion_events = EventSink::for_commit();
     completed_sim.advance_days_with_events(
         &mut completed_world,
-        120,
+        30,
         None,
         Some(&mut completion_events),
     );
@@ -303,12 +600,12 @@ fn diplomatic_annexation_pauses_above_liberty_cap_and_inherits_with_penalty() {
         EventKind::AnnexationCompleted {
             ref overlord,
             ref subject,
-            provinces: 2,
+            provinces: 3,
         } if overlord == "AAA" && subject == "BBB"
     )));
     assert!(completed_world.diplomacy().annexations().is_empty());
     assert!(completed_world.diplomacy().subject("BBB").is_none());
-    for id in [2u32, 3u32] {
+    for id in [2u32, 3, 5] {
         let province = completed_world.province(id).unwrap();
         assert_eq!(province.owner.as_deref(), Some("AAA"));
         assert_eq!(province.controller.as_deref(), Some("AAA"));
@@ -361,6 +658,160 @@ fn diplomatic_annexation_pauses_above_liberty_cap_and_inherits_with_penalty() {
                 DiplomatTask::Returning { arrives_on } if *arrives_on == day(1500, 5, 16)
             ))
     );
+    assert_eq!(
+        completed_world
+            .fleets()
+            .values()
+            .filter(|f| f.country == "BBB")
+            .count(),
+        0
+    );
+    assert_eq!(
+        completed_world
+            .fleets()
+            .values()
+            .filter(|f| f.country == "AAA")
+            .count(),
+        3
+    );
+    let conflict = &completed_world.fleets()[&bbb_conflict_fleet];
+    assert_eq!(conflict.country, "AAA");
+    assert!(conflict.mission.is_none());
+    assert!(conflict.movement.is_none());
+    let survivor = &completed_world.fleets()[&bbb_survivor_fleet];
+    assert_eq!(survivor.country, "AAA");
+    assert!(matches!(
+        &survivor.mission,
+        Some(FleetMission::ProtectTrade { node_id }) if node_id == "south"
+    ));
+    let own_fleet = &completed_world.fleets()[&aaa_fleet];
+    assert_eq!(own_fleet.country, "AAA");
+    assert!(matches!(
+        &own_fleet.mission,
+        Some(FleetMission::ProtectTrade { node_id }) if node_id == "north"
+    ));
+    assert!(
+        completed_world
+            .diplomacy()
+            .diplomat_pool("BBB")
+            .tasks()
+            .iter()
+            .all(|task| matches!(task, DiplomatTask::Idle))
+    );
+    assert!(
+        completed_world
+            .diplomacy()
+            .opinion_modifiers("AAA", "BBB")
+            .is_empty()
+    );
+    assert!(
+        completed_world
+            .diplomacy()
+            .opinion_modifiers("BBB", "AAA")
+            .is_empty()
+    );
+
+    completed_sim.advance_days(&mut completed_world, 31, None);
+    assert_eq!(completed_sim.clock().date(), day(1500, 6, 1));
+    assert!(completed_world.diplomacy().subject("BBB").is_none());
+    assert!(
+        completed_world
+            .diplomacy()
+            .diplomat_pool("BBB")
+            .tasks()
+            .iter()
+            .all(|task| matches!(task, DiplomatTask::Idle))
+    );
+    assert!(
+        completed_world
+            .diplomacy()
+            .opinion_modifiers("AAA", "BBB")
+            .is_empty()
+    );
+    assert!(
+        completed_world
+            .diplomacy()
+            .opinion_modifiers("BBB", "AAA")
+            .is_empty()
+    );
+
+    // AI 改善关系占满唯一外交官后，达到吞并门槛时必须召回并最终发起吞并。
+    let mut single = single_diplomat_ai_world();
+    assert_eq!(single.diplomat_capacity("AAA"), 1);
+    assert_eq!(single.opinion_milli("BBB", "AAA"), Some(180_000));
+    single
+        .execute(
+            Command::SendImproveRelations {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            start,
+        )
+        .unwrap();
+    let mut single_sim = Simulation::new(start);
+    let single_advance = single_sim.advance_days_observe_with_events(&mut single, 1000, None);
+    let single_actions: Vec<_> = single_advance
+        .peace_decisions
+        .iter()
+        .filter(|decision| decision.country == "AAA")
+        .flat_map(|decision| decision.actions.iter())
+        .cloned()
+        .collect();
+    let recall = single_actions.iter().position(
+        |action| matches!(action, PeaceAiAction::RecallDiplomat { target } if target == "BBB"),
+    );
+    let start_annex = single_actions.iter().position(
+        |action| matches!(action, PeaceAiAction::StartAnnexation { target } if target == "BBB"),
+    );
+    assert!(recall.is_some(), "{single_actions:?}");
+    assert!(start_annex.is_some(), "{single_actions:?}");
+    assert!(recall.unwrap() < start_annex.unwrap());
+    assert!(single.diplomacy().subject("BBB").is_none());
+
+    // 已暂停的吞并不得阻塞另一满条件附庸在有额外槽位时并行发起吞并。
+    let mut parallel = parallel_annexation_ai_world();
+    assert!(parallel.liberty_desire("BBB").unwrap() < 50);
+    parallel
+        .execute(
+            Command::StartAnnexation {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            start,
+        )
+        .unwrap();
+    parallel
+        .execute(
+            Command::SendInsult {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            start,
+        )
+        .unwrap();
+    let mut parallel_sim = Simulation::new(start);
+    let parallel_advance = parallel_sim.advance_days_observe_with_events(&mut parallel, 31, None);
+    assert_eq!(parallel_sim.clock().date(), day(1500, 2, 1));
+    let paused_annexation = parallel.diplomacy().annexations()["BBB"].clone();
+    assert!(paused_annexation.paused);
+    assert_eq!(paused_annexation.progress_dip_milli, 0);
+    let second = parallel
+        .diplomacy()
+        .annexations()
+        .get("CCC")
+        .expect("paused annexation must not block another vassal");
+    assert_eq!(second.overlord, "AAA");
+    assert!(!second.paused);
+    assert!(
+        parallel_advance.peace_decisions.iter().any(|decision| {
+            decision.country == "AAA"
+                && decision.actions.iter().any(|action| {
+                    matches!(action, PeaceAiAction::StartAnnexation { target } if target == "CCC")
+                })
+        }),
+        "{:?}",
+        parallel_advance.peace_decisions
+    );
 }
 
 fn colonial_region() -> ColonialRegionDef {
@@ -412,6 +863,7 @@ fn colonial_rules() -> ColonyRules {
         ],
         subject_nation_modifiers: vec![
             (K::GlobalTaxIncome, ModifierValue::Flat(Money::from(-6))),
+            (K::GlobalTradePower, ModifierValue::Permille(500)),
             (K::LandForcelimitFlat, ModifierValue::Flat(Money::from(-3))),
             (K::NavalForcelimitFlat, ModifierValue::Flat(Money::from(-6))),
         ],
@@ -424,6 +876,8 @@ fn colonial_military() -> augustus_core::MilitaryRules {
     military.infantry_cost = Money::ZERO;
     military.cavalry_cost = Money::ZERO;
     military.artillery_cost = Money::ZERO;
+    military.manpower.infantry_cost = 1;
+    military.manpower.cavalry_cost = 1;
     military
 }
 
@@ -437,12 +891,29 @@ fn colonial_world(capital: u32) -> World {
     overlord.mil_tech = Some(4);
     overlord.monarch_power.adm = 500;
     overlord.monarch_power.dip = 500;
+    let mut military_config = CountryMilitary::from_shared(&common::military_rules().combat);
+    military_config.unit_group = "western".into();
+    military_config.technology_group = "western".into();
+    military_config.level = 4;
+    military_config.infantry_unit = "western_infantry".into();
+    military_config.cavalry_unit = "western_cavalry".into();
+    military_config.artillery_unit = "western_artillery".into();
+    military_config.artillery = Some(military_config.infantry.clone());
+    overlord.military = Some(military_config);
     let start = day(1500, 1, 1);
     let provinces: BTreeMap<u32, Province> = [
         (1, land("AAA", (2, 2, 1), true)),
         (10, land("AAA", (1, 1, 1), true)),
-        (11, land("AAA", (3, 3, 3), true)),
-        (12, land("AAA", (3, 3, 3), true)),
+        (11, {
+            let mut province = land("AAA", (3, 3, 3), true);
+            province.culture = Some("other_culture".into());
+            province
+        }),
+        (12, {
+            let mut province = land("AAA", (3, 3, 3), true);
+            province.religion = Some("sunni".into());
+            province
+        }),
         (13, land("AAA", (1, 0, 0), true)),
         (14, land("AAA", (2, 2, 1), false)),
         (15, land("AAA", (1, 1, 1), false)),
@@ -481,30 +952,39 @@ fn colonial_world(capital: u32) -> World {
         sailors_per_development: 1,
         ..Default::default()
     };
-    naval.ships.insert(
-        "light".into(),
-        ShipDefinition {
-            id: "light".into(),
-            kind: ShipKind::Light,
-            dip_tech: 1,
-            cost: Money::ZERO,
-            days: 1,
-            sailors: 0,
-            speed: Money::ONE,
-            annual_maintenance: Money::ZERO,
-            hull: 10,
-            cannons: 1,
-            trade_power: Money::from(2),
-        },
-    );
+    naval.ships.insert("light".into(), light_ship());
     let trade_graph = TradeGraph::new(BTreeMap::from([(
         "bay".to_owned(),
         TradeNode {
-            members: (10..=14).collect(),
+            members: BTreeSet::from([1, 10, 11, 12, 13, 14]),
             outgoing: BTreeSet::new(),
         },
     )]))
     .unwrap();
+    let mut religion = ReligionRules {
+        base_strength_permille: 1500,
+        ..Default::default()
+    };
+    religion.faiths.insert(
+        "catholic".into(),
+        Faith {
+            group: "christian".into(),
+            missionaries: 1,
+            ..Default::default()
+        },
+    );
+    religion.faiths.insert(
+        "sunni".into(),
+        Faith {
+            group: "muslim".into(),
+            maintenance_permille: -1000,
+            ..Default::default()
+        },
+    );
+    let culture_groups = BTreeMap::from([
+        ("aaa_culture".to_owned(), "g1".to_owned()),
+        ("other_culture".to_owned(), "g2".to_owned()),
+    ]);
     let mut institutions = InstitutionRules::default();
     institutions.definitions.push(InstitutionDef {
         id: "feudalism".into(),
@@ -560,6 +1040,8 @@ fn colonial_world(capital: u32) -> World {
     .unwrap()
     .with_colony_rules(colonial_rules())
     .with_economy_rules(economy)
+    .with_religion_rules(religion)
+    .with_culture_groups(culture_groups)
     .with_politics_rules(politics)
     .with_naval_rules(naval)
     .with_trade_graph(trade_graph)
@@ -610,6 +1092,16 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
             start,
         )
         .unwrap();
+    world
+        .execute(
+            Command::StartCultureConversion {
+                country: "AAA".into(),
+                province: 11,
+            },
+            start,
+        )
+        .unwrap();
+    assert!(world.province(11).unwrap().culture_conversion.is_some());
     let mut simulation = Simulation::new(start);
     simulation.advance_days(&mut world, 14, None);
     assert_eq!(simulation.clock().date(), day(1500, 1, 15));
@@ -641,8 +1133,33 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
     assert!(formation_reporter(&world).is_empty());
     assert!(world.country("C00").is_none());
     assert!(world.diplomacy().subject("C00").is_none());
+    world
+        .execute(
+            Command::StartConversion {
+                country: "AAA".into(),
+                province: 12,
+            },
+            day(1500, 2, 1),
+        )
+        .unwrap();
+    assert!(world.province(12).unwrap().conversion.is_some());
 
-    simulation.advance_days(&mut world, 14, None);
+    simulation.advance_days(&mut world, 13, None);
+    assert_eq!(simulation.clock().date(), day(1500, 2, 14));
+    for _ in 0..2 {
+        world
+            .execute(
+                Command::StartRecruitment {
+                    country: "AAA".into(),
+                    province: 12,
+                    kind: UnitKind::Infantry,
+                },
+                day(1500, 2, 14),
+            )
+            .unwrap();
+    }
+    assert_eq!(world.recruitment_queue(12).len(), 2);
+    simulation.advance_days(&mut world, 1, None);
     assert_eq!(simulation.clock().date(), day(1500, 2, 15));
     let colony = world.country("C00").expect("fifth city founds C00");
     let meta = colony.dynamic_meta.as_ref().expect("dynamic metadata");
@@ -658,6 +1175,12 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
     assert_eq!(
         (colony.adm_tech, colony.dip_tech, colony.mil_tech),
         (Some(2), Some(3), Some(4))
+    );
+    assert_eq!(colony.military, world.country("AAA").unwrap().military);
+    assert!(
+        world
+            .quote_recruitment("C00", 11, UnitKind::Artillery, day(1500, 2, 15))
+            .is_ok()
     );
     assert!(colony.monarch.is_some());
     assert_eq!(colony.finances.treasury(), Money::from(50));
@@ -692,6 +1215,9 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
             .values()
             .any(|fleet| fleet.country == "C00" && fleet.province == 10)
     );
+    assert!(world.province(11).unwrap().culture_conversion.is_none());
+    assert!(world.province(12).unwrap().conversion.is_none());
+    assert!(world.recruitment_queue(12).is_empty());
     assert!(
         world
             .fleets()
@@ -736,10 +1262,47 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
         colony_budget.vassal_fee,
         colony_budget.tax * Money::new(90, 3)
     );
-    let trade = world.trade_projection();
-    let powers = &trade.nodes["bay"].powers;
-    assert_eq!(powers["AAA"], powers["C00"]);
-    assert!(powers["AAA"] > Money::ZERO);
+    let formation_trade = world.trade_projection();
+    let formation_powers = &formation_trade.nodes["bay"].powers;
+    let formation_aaa = formation_powers["AAA"];
+    let formation_c00 = formation_powers["C00"];
+    let formation_baseline = world.clone().with_diplomacy_rules(DiplomacyRules {
+        colony_trade_transfer_permille: 0,
+        ..world.diplomacy_rules().clone()
+    });
+    let formation_baseline_trade = formation_baseline.trade_projection();
+    let formation_baseline_powers = &formation_baseline_trade.nodes["bay"].powers;
+    assert_eq!(formation_c00, formation_baseline_powers["C00"] / Money::TWO);
+    assert_eq!(
+        formation_aaa,
+        formation_baseline_powers["AAA"] + formation_baseline_powers["C00"] / Money::TWO
+    );
+    assert!(formation_aaa > formation_c00);
+    assert!(formation_c00 > Money::ZERO);
+    let c00_fleet = world
+        .fleets()
+        .iter()
+        .find(|(_, fleet)| fleet.country == "C00" && fleet.province == 10)
+        .map(|(&id, _)| id)
+        .expect("transferred fleet");
+    let response = world.execute_query(
+        &SeatSyncTarget::Country("C00".into()),
+        &world.visibility_for(Some("C00")),
+        LedgerPolicy::Standard,
+        day(1500, 2, 15),
+        &QueryRequest::FleetTradeMissionQuote {
+            fleet_id: c00_fleet,
+        },
+    );
+    let QueryResponse::FleetTradeMissionQuote(quotes) = response else {
+        panic!("expected fleet trade quote, got {response:?}");
+    };
+    let bay_quote = quotes
+        .iter()
+        .find(|quote| quote.node_id == "bay")
+        .expect("bay quote");
+    assert_eq!(bay_quote.current_node_power, formation_c00);
+    assert!(bay_quote.projected_share_permille > bay_quote.current_share_permille);
 
     let coring_dates = [
         (15u32, 28u32, day(1500, 3, 15)),
@@ -790,6 +1353,22 @@ fn colonial_nation_forms_on_fifth_city_and_absorbs_subsequent_colonies() {
     assert_eq!(world.merchant_capacity("AAA"), Some(3));
     let large_trade = world.trade_projection();
     let large_powers = &large_trade.nodes["bay"].powers;
+    let large_baseline = world.clone().with_diplomacy_rules(DiplomacyRules {
+        colony_trade_transfer_permille: 0,
+        ..world.diplomacy_rules().clone()
+    });
+    let large_baseline_trade = large_baseline.trade_projection();
+    let large_baseline_powers = &large_baseline_trade.nodes["bay"].powers;
+    assert_eq!(
+        large_powers["C00"],
+        large_baseline_powers["C00"] / Money::TWO
+    );
+    assert_eq!(
+        large_powers["AAA"],
+        large_baseline_powers["AAA"] + large_baseline_powers["C00"] / Money::TWO
+    );
+    assert_eq!(large_powers["C00"], formation_c00);
+    assert!(large_powers["AAA"] > formation_aaa);
     assert!(large_powers["AAA"] > large_powers["C00"]);
 
     let mut blocked = colonial_world(10);

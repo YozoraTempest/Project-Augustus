@@ -115,6 +115,9 @@ pub enum PeaceAiAction {
     StartAnnexation {
         target: String,
     },
+    RecallDiplomat {
+        target: String,
+    },
     FabricateClaim {
         target: String,
         province: u32,
@@ -265,6 +268,10 @@ impl PeaceAiDecision {
                 target: target.clone(),
             },
             PeaceAiAction::StartAnnexation { target } => Command::StartAnnexation {
+                actor: country,
+                target: target.clone(),
+            },
+            PeaceAiAction::RecallDiplomat { target } => Command::RecallDiplomat {
                 actor: country,
                 target: target.clone(),
             },
@@ -765,6 +772,107 @@ impl World {
             .filter(|(_, tie)| tie.overlord == tag && tie.kind == crate::SubjectKind::Vassal)
             .map(|(subject, _)| subject.clone())
             .collect();
+        let penalty_active = self
+            .diplomacy
+            .annexed_subject_penalties
+            .get(&tag)
+            .is_some_and(|&until| date < until);
+        let can_start_annexation_base = self.wars_of(&tag).next().is_none()
+            && !penalty_active
+            && self
+                .country(&tag)
+                .is_some_and(|country| country.monarch_power.dip >= 200);
+        if can_start_annexation_base {
+            let mut remaining = vassals.clone();
+            loop {
+                let candidate = remaining
+                    .iter()
+                    .filter_map(|vassal| {
+                        let quote = self.quote_diplomatic_action(
+                            &tag,
+                            vassal,
+                            crate::DiplomaticAction::StartAnnexation,
+                            date,
+                        );
+                        (quote.allowed && quote.accepted).then(|| {
+                            (
+                                self.liberty_desire(vassal).unwrap_or(u8::MAX),
+                                vassal.clone(),
+                            )
+                        })
+                    })
+                    .min();
+                let Some((_, target)) = candidate else {
+                    break;
+                };
+                decision.order(
+                    self,
+                    PeaceAiAction::StartAnnexation {
+                        target: target.clone(),
+                    },
+                    sink.as_deref_mut(),
+                );
+                let started = matches!(
+                    decision.actions.last(),
+                    Some(PeaceAiAction::StartAnnexation { target: started }) if *started == target
+                );
+                remaining.retain(|vassal| vassal != &target);
+                if !started {
+                    continue;
+                }
+                let improving = self
+                    .diplomacy
+                    .diplomat_pool(&tag)
+                    .tasks()
+                    .iter()
+                    .any(|task| {
+                        matches!(
+                            task,
+                            crate::DiplomatTask::ImprovingRelations { target: assigned }
+                                if assigned == &target
+                        )
+                    });
+                if improving {
+                    decision.order(
+                        self,
+                        PeaceAiAction::RecallDiplomat { target },
+                        sink.as_deref_mut(),
+                    );
+                }
+            }
+            let blocked: Vec<String> = vassals
+                .iter()
+                .filter(|vassal| {
+                    self.annexation_start_error(&tag, vassal, date).is_ok()
+                        && !self.diplomacy.annexations.contains_key(*vassal)
+                })
+                .cloned()
+                .collect();
+            if !blocked.is_empty() {
+                let pool = self.diplomacy.diplomat_pool(&tag);
+                let mut improving_targets: Vec<String> = pool
+                    .tasks()
+                    .iter()
+                    .filter_map(|task| match task {
+                        crate::DiplomatTask::ImprovingRelations { target } => Some(target.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                improving_targets.sort();
+                let recall_target = improving_targets
+                    .iter()
+                    .find(|target| blocked.contains(target))
+                    .cloned()
+                    .or_else(|| improving_targets.first().cloned());
+                if let Some(target) = recall_target {
+                    decision.order(
+                        self,
+                        PeaceAiAction::RecallDiplomat { target },
+                        sink.as_deref_mut(),
+                    );
+                }
+            }
+        }
         let mut mature_targets: Vec<(i32, String)> = vassals
             .iter()
             .filter_map(|vassal| {
@@ -799,53 +907,6 @@ impl World {
                     sink.as_deref_mut(),
                 );
                 break;
-            }
-        }
-        let penalty_active = self
-            .diplomacy
-            .annexed_subject_penalties
-            .get(&tag)
-            .is_some_and(|&until| date < until);
-        let already_annexing = self
-            .diplomacy
-            .annexations
-            .values()
-            .any(|progress| progress.overlord == tag);
-        let can_start_annexation = self.wars_of(&tag).next().is_none()
-            && !penalty_active
-            && !already_annexing
-            && self
-                .country(&tag)
-                .is_some_and(|country| country.monarch_power.dip >= 200)
-            && self
-                .diplomacy
-                .diplomat_pool(&tag)
-                .available_slot(date, self.diplomat_capacity(&tag))
-                .is_some();
-        if can_start_annexation {
-            let candidate = vassals
-                .iter()
-                .filter_map(|vassal| {
-                    let quote = self.quote_diplomatic_action(
-                        &tag,
-                        vassal,
-                        crate::DiplomaticAction::StartAnnexation,
-                        date,
-                    );
-                    (quote.allowed && quote.accepted).then(|| {
-                        (
-                            self.liberty_desire(vassal).unwrap_or(u8::MAX),
-                            vassal.clone(),
-                        )
-                    })
-                })
-                .min();
-            if let Some((_, target)) = candidate {
-                decision.order(
-                    self,
-                    PeaceAiAction::StartAnnexation { target },
-                    sink.as_deref_mut(),
-                );
             }
         }
         let neighbors: BTreeSet<String> = self

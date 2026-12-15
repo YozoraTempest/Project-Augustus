@@ -9,13 +9,13 @@ use crate::events::{EventKind, EventSink, emit};
 use crate::{DirtyDomains as D, FleetMission, GameDate, ModifierKey, World};
 
 impl World {
-    /// 验证发起吞并的全部前置条件，并返回可用的外交官槽位。
-    pub(crate) fn quote_start_annexation(
+    /// 验证发起吞并的全部前置条件（不考虑外交官槽位）。
+    pub(crate) fn annexation_start_error(
         &self,
         actor: &str,
         target: &str,
         date: GameDate,
-    ) -> Result<usize, E> {
+    ) -> Result<(), E> {
         let relation = self
             .diplomacy
             .subject(target)
@@ -46,6 +46,17 @@ impl World {
         if self.wars_of(actor).next().is_some() || self.wars_of(target).next().is_some() {
             return Err(E::AtWar);
         }
+        Ok(())
+    }
+
+    /// 验证发起吞并的全部前置条件，并返回可用的外交官槽位。
+    pub(crate) fn quote_start_annexation(
+        &self,
+        actor: &str,
+        target: &str,
+        date: GameDate,
+    ) -> Result<usize, E> {
+        self.annexation_start_error(actor, target, date)?;
         let pool = self.diplomacy.diplomat_pool(actor);
         pool.available_slot(date, self.diplomat_capacity(actor))
             .ok_or(E::NoFreeDiplomat)
@@ -75,7 +86,12 @@ impl World {
         let rules = &*self.diplomacy_rules;
         let development: u64 = self
             .owned_land_provinces(subject)
-            .filter_map(|id| self.province(id)?.development.total())
+            .filter_map(|id| {
+                let province = self.province(id)?;
+                (!province.cores.contains(overlord))
+                    .then(|| province.development.total())
+                    .flatten()
+            })
             .sum();
         let annex_cost_factor =
             (1000 + self.country_rate(overlord, ModifierKey::DiplomaticAnnexationCost)).max(100);
@@ -83,9 +99,12 @@ impl World {
             - self
                 .country_rate(overlord, ModifierKey::AdministrativeEfficiency)
                 .clamp(0, 900);
-        let combined_permille = ((annex_cost_factor * admin_eff_factor) / 1000)
-            .max(i64::from(rules.annex_min_cost_permille))
-            .max(0);
+        let all_power_cost_factor =
+            (1000 + self.country_rate(overlord, ModifierKey::AllPowerCost)).max(100);
+        let combined_permille =
+            ((annex_cost_factor * admin_eff_factor / 1000) * all_power_cost_factor / 1000)
+                .max(i64::from(rules.annex_min_cost_permille))
+                .max(0);
         let total = development
             .saturating_mul(u64::from(rules.annex_dip_per_dev))
             .saturating_mul(u64::try_from(combined_permille).unwrap_or(0))
@@ -195,11 +214,13 @@ impl World {
                 continue;
             }
             let total_dip_milli = self.annexation_total_dip_milli(&overlord, &subject);
-            if progress.progress_dip_milli >= total_dip_milli {
-                self.complete_annexation(&overlord, &subject, date, sink.as_deref_mut());
-                continue;
-            }
-            let mut paused = self.liberty_desire(&subject).unwrap_or(100) >= liberty_threshold;
+            let mut paused = self.wars_of(&overlord).next().is_some()
+                || self.wars_of(&subject).next().is_some()
+                || self.military.armies.values().any(|army| {
+                    (army.country == overlord || army.country == subject)
+                        && army.battle_id().is_some()
+                })
+                || self.liberty_desire(&subject).unwrap_or(100) >= liberty_threshold;
             if !paused
                 && let Some(capital) = self.country(&subject).and_then(|country| country.capital)
             {
@@ -223,6 +244,10 @@ impl World {
                 }
                 self.change_log.country(D::DIPLOMACY, &overlord);
                 self.change_log.country(D::DIPLOMACY, &subject);
+                continue;
+            }
+            if progress.progress_dip_milli >= total_dip_milli {
+                self.complete_annexation(&overlord, &subject, date, sink.as_deref_mut());
                 continue;
             }
             let rate = self.annexation_monthly_rate_dip(&overlord, &subject);
@@ -465,6 +490,32 @@ impl World {
             .coalitions
             .retain(|_, members| !members.is_empty());
         diplomacy.coalitions.remove(subject);
+        let arrivals = date.checked_add_days(DIPLOMAT_RETURN_DAYS).unwrap_or(date);
+        let mut touched_diplomats = Vec::new();
+        for (owner, pool) in &mut diplomacy.diplomats {
+            if owner == subject {
+                continue;
+            }
+            for slot in 0..pool.tasks().len() {
+                let targets_subject = matches!(
+                    &pool.tasks()[slot],
+                    DiplomatTask::ImprovingRelations { target } if target == subject
+                );
+                if targets_subject {
+                    pool.assign(
+                        slot,
+                        DiplomatTask::Returning {
+                            arrives_on: arrivals,
+                        },
+                    );
+                    touched_diplomats.push(owner.clone());
+                }
+            }
+        }
+        diplomacy.diplomats.remove(subject);
+        for owner in touched_diplomats {
+            self.change_log.country(D::DIPLOMACY, &owner);
+        }
         self.sync_shared_sight(overlord, subject);
         if let Some(country) = self.country_mut(overlord) {
             country.add_prestige_milli(rules.annex_prestige_milli);

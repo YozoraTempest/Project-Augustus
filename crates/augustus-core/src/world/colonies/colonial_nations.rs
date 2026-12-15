@@ -61,7 +61,7 @@ impl World {
                 continue;
             }
             if let Some(colony) = self.existing_colony_in_region(overlord, &region_id) {
-                self.transfer_provinces_to_colony(overlord, &colony, &provinces);
+                self.transfer_provinces_to_colony(overlord, &colony, &provinces, date);
                 continue;
             }
             if provinces.len() <= self.colony_rules.max_crown_colonies {
@@ -239,6 +239,7 @@ impl World {
         country.adm_tech = overlord_country.adm_tech;
         country.dip_tech = overlord_country.dip_tech;
         country.mil_tech = overlord_country.mil_tech;
+        country.military = overlord_country.military.clone();
         country.monarch = Some(governor(overlord, tag, date));
         country.finances.refund(Money::from(50));
         if !self.insert_dynamic_country(country) {
@@ -257,7 +258,7 @@ impl World {
         }
         self.diplomacy
             .add_subject_since(overlord, tag, SubjectKind::Colony, Some(date));
-        self.transfer_provinces_to_colony(overlord, tag, provinces);
+        self.transfer_provinces_to_colony(overlord, tag, provinces, date);
         let mut memory = self.exploration_memory().clone();
         let mut explored = memory.get(overlord).cloned().unwrap_or_default();
         explored.extend(
@@ -298,7 +299,13 @@ impl World {
         });
     }
 
-    fn transfer_provinces_to_colony(&mut self, overlord: &str, colony: &str, provinces: &[u32]) {
+    fn transfer_provinces_to_colony(
+        &mut self,
+        overlord: &str,
+        colony: &str,
+        provinces: &[u32],
+        date: GameDate,
+    ) {
         let domains = D::COLONIES
             | D::MAP_CONTROL
             | D::MILITARY
@@ -318,6 +325,22 @@ impl World {
             if controller.as_deref().is_none_or(|tag| tag == overlord) {
                 self.set_province_controller(id, colony);
             }
+            let culture_project = self
+                .provinces
+                .get(&id)
+                .and_then(|province| province.culture_conversion.as_ref())
+                .is_some_and(|project| project.country == overlord);
+            if culture_project {
+                self.clear_culture_conversion(id, overlord);
+            }
+            let conversion = self
+                .provinces
+                .get(&id)
+                .and_then(|province| province.conversion.as_ref())
+                .is_some_and(|project| project.country == overlord);
+            if conversion {
+                self.clear_conversion(id, overlord);
+            }
             let province = self.provinces.get_mut(&id).expect("known province");
             province.owner = Some(colony.to_owned());
             province.cores.insert(colony.to_owned());
@@ -326,6 +349,7 @@ impl World {
             self.change_log.province(domains, id, Some(colony));
             self.change_log.map_control_provinces.insert(id);
             self.change_log.map_ownership_changed = true;
+            self.cancel_uncontrolled_recruitment(id, colony, date);
             moved.push(id);
         }
         if moved.is_empty() {

@@ -179,7 +179,13 @@ impl World {
         key: ModifierKey,
         modifiers: &mut ModifierAccumulator,
     ) {
-        if let Some(tie) = self.diplomacy.subject(tag) {
+        if self
+            .colony_rules
+            .subject_nation_modifiers
+            .iter()
+            .any(|(modifier_key, _)| *modifier_key == key)
+            && let Some(tie) = self.diplomacy.subject(tag)
+        {
             for &(modifier_key, value) in &self.colony_rules.subject_nation_modifiers {
                 if modifier_key == key {
                     modifiers.push(ModifierEntry {
@@ -191,7 +197,13 @@ impl World {
             }
         }
         let limit = self.colony_rules.large_colonial_nation_limit;
-        if limit > 0 {
+        if limit > 0
+            && self
+                .colony_rules
+                .large_colonial_modifiers
+                .iter()
+                .any(|(modifier_key, _)| *modifier_key == key)
+        {
             for (colony, tie) in &self.diplomacy.subjects {
                 if tie.overlord != tag || tie.kind != SubjectKind::Colony {
                     continue;
