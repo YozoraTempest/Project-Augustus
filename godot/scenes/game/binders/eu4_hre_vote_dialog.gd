@@ -36,6 +36,10 @@ func setup(directory: String) -> void:
 	_view = _runtime.view
 	_window = _runtime.focus if _original else _view.get_control("hre_vote_fallback")
 	_flags = UiFlagCache.new(GameSession.assets)
+	var relation_list := _view.get_control(LIST)
+	var cancel := _view.get_control("cancel")
+	if relation_list is UiBuilder.STOCK_LIST and cancel != null:
+		relation_list.clip_above(cancel)
 	if _view.has_control("cancel"):
 		_view.bind_button("cancel", close)
 	if _view.has_control("sortby_nation_button"):

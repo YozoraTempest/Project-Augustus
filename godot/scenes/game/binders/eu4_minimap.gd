@@ -77,7 +77,7 @@ func setup(directory: String, map: ProvinceMapView) -> void:
 	document.roots.append(panel)
 	var floating: Dictionary = _find_node(art.document, "floating_buttons")
 	if not floating.is_empty():
-		document.roots.append(floating.duplicate(true))
+		document.roots.append(_floating_root(floating))
 	_runtime = UiRuntime.new()
 	_runtime.responsive = true
 	add_child(_runtime)
@@ -189,6 +189,27 @@ func _setup_floating_buttons() -> void:
 			_view.set_visible(slot, false)
 	GameSession.ui_refresh.register(self, [self], _matches_hud, _refresh_hud)
 	_refresh_hud({})
+
+
+## floating_buttons 在原版 menubar.gui 中是 nested fullscreen 窗口，内部控件用 LOWER_RIGHT
+## 负偏移贴右下角；改为右下角原点停靠，并按数字声明偏移预留底边安全距，避免数字与底图贴底裁切。
+func _floating_root(source: Dictionary) -> Dictionary:
+	var spec: Dictionary = source.duplicate(true)
+	var number: Dictionary = _find_named(spec, "floating_number_1")
+	var inset := 0.0
+	var number_mode: Variant = number.get("layout", {}).get("mode", {})
+	if number_mode is Dictionary:
+		var declared: Variant = number_mode.get("position")
+		if declared is Dictionary:
+			inset = maxf(0.0, -float(declared.get("y", 0.0)))
+	var mode: Dictionary = spec.get("layout", {}).get("mode", {}).duplicate(true)
+	mode["fullscreen"] = false
+	mode["anchor"] = "LOWER_RIGHT"
+	var position := {"x": 0.0, "y": -inset}
+	mode["position"] = position
+	mode["show_position"] = position.duplicate()
+	spec["layout"]["mode"] = mode
+	return spec
 
 
 func _find_node(document: Dictionary, node_name: String) -> Dictionary:

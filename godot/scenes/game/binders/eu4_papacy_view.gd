@@ -598,6 +598,7 @@ func _toggle_golden_bulls() -> void:
 	if _view == null or not _view.has_control(GOLDEN_WINDOW):
 		return
 	_golden_open = not _golden_open
+	GameSession.ui_tooltip_manager.end_hover_within(self)
 	var golden := _view.get_control(GOLDEN_WINDOW)
 	if _golden_open and _view.has_control(BULL_LIST):
 		_view.get_control(BULL_LIST).show()

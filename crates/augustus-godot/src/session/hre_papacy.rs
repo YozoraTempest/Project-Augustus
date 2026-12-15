@@ -8,6 +8,7 @@ use augustus_core::script::{Evaluator, ScopeContext};
 use augustus_core::sync::SeatSyncTarget;
 use augustus_core::{GameDate, HreReformBranch, HreReformTrack, LedgerPolicy};
 use godot::builtin::vdict;
+use std::cmp::Reverse;
 
 fn loc(opening: &OpeningWorld, key: &str) -> String {
     crate::tooltip::english(opening, key)
@@ -232,8 +233,13 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
     let mut electors = Array::<VarDictionary>::new();
     for elector in &data.electors {
         let elector_name = name_of(opening, &elector.elector);
+        let display_vote: Option<String> = elector.vote.clone().or_else(|| {
+            (!elector.is_own)
+                .then(|| best_vote_candidate(world, &data, &elector.elector))
+                .flatten()
+        });
         let mut lines = vec![format!("§Y{elector_name}§!")];
-        if let Some(vote) = &elector.vote {
+        if let Some(vote) = &display_vote {
             lines.push(format!(
                 "{}: {}",
                 loc_or(opening, "AUG_HRE_VOTE_TARGET", "Vote"),
@@ -247,6 +253,16 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
                 score.score
             ));
             breakdown_lines(opening, &mut lines, &score.breakdown, false);
+        } else if let Some(vote) = &display_vote {
+            let (score, parts) = augustus_core::elector_vote_score(world, &elector.elector, vote);
+            lines.push(format!(
+                "{}: {:+}",
+                loc_or(opening, "AUG_HRE_VOTE_SCORE", "Vote score"),
+                score
+            ));
+            for (key, value) in &parts {
+                lines.push(format!("  {}: {:+}", hre_score_label(opening, key), value));
+            }
         }
         if let Some(own) = &elector.own_score {
             lines.push(format!(
@@ -272,8 +288,8 @@ pub(super) fn overview_hre(session: &AugustusSession) -> VarDictionary {
             "id" => elector.elector.as_str(),
             "elector" => elector.elector.as_str(),
             "name" => elector_name.as_str(),
-            "vote" => elector.vote.as_deref().unwrap_or(""),
-            "vote_name" => elector.vote.as_deref().map(|t| name_of(opening, t)).unwrap_or_default().as_str(),
+            "vote" => display_vote.as_deref().unwrap_or(""),
+            "vote_name" => display_vote.as_deref().map(|t| name_of(opening, t)).unwrap_or_default().as_str(),
             "score" => i64::from(elector.vote_score.as_ref().map_or(0, |score| score.score)),
             "relation_text" => relation_text.as_str(),
             "is_own" => elector.is_own,
@@ -1089,4 +1105,23 @@ fn eligible_emperor(world: &augustus_core::World, overview: &HreOverview, tag: &
         && !overview.free_cities.iter().any(|city| city == tag)
         && world.diplomacy().subject(tag).is_none()
         && (religion == overview.dominant_religion || overview.religion_treaty)
+}
+
+/// 开局 AI 选帝侯尚未落票时，按运行时同一评分规则展示其当前倾向目标。
+fn best_vote_candidate(
+    world: &augustus_core::World,
+    overview: &HreOverview,
+    elector: &str,
+) -> Option<String> {
+    world
+        .country_tags()
+        .filter(|tag| eligible_emperor(world, overview, tag.as_str()))
+        .map(|tag| {
+            (
+                Reverse(augustus_core::elector_vote_score(world, elector, tag).0),
+                tag.as_str().to_owned(),
+            )
+        })
+        .min()
+        .map(|(_, tag)| tag)
 }
