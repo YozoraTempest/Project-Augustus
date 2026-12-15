@@ -6,12 +6,16 @@
 mod ages;
 mod disasters;
 mod estates;
+mod hre;
 mod naval;
+mod papacy;
 pub use ages::*;
 pub use disasters::*;
 pub use estates::*;
+pub use hre::*;
 mod ledger;
 pub use naval::*;
+pub use papacy::*;
 mod trade;
 pub use ledger::*;
 pub use trade::*;
@@ -55,6 +59,8 @@ pub enum QueryRequest {
     AgesOverview,
     DisastersOverview,
     EstatesOverview,
+    HreOverview,
+    PapacyOverview,
     FleetTradeMissionQuote {
         fleet_id: u32,
     },
@@ -92,6 +98,8 @@ pub enum QueryResponse {
     AgesOverview(AgesOverview),
     DisastersOverview(DisastersOverview),
     EstatesOverview(EstatesOverview),
+    HreOverview(HreOverview),
+    PapacyOverview(PapacyOverview),
     FleetTradeMissionQuote(Vec<ProtectTradeNodeQuote>),
     Error(QueryError),
 }
@@ -227,6 +235,12 @@ impl View<'_> {
             }
             QueryRequest::EstatesOverview => {
                 QueryResponse::EstatesOverview(self.estates_overview(self.actor()?))
+            }
+            QueryRequest::HreOverview => {
+                QueryResponse::HreOverview(self.hre_overview(self.actor()?))
+            }
+            QueryRequest::PapacyOverview => {
+                QueryResponse::PapacyOverview(self.papacy_overview(self.actor()?))
             }
             QueryRequest::FleetTradeMissionQuote { fleet_id } => {
                 QueryResponse::FleetTradeMissionQuote(self.fleet_trade_mission_quote(*fleet_id)?)

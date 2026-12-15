@@ -2,12 +2,12 @@
 
 use super::*;
 use augustus_core::{
-    Army, CountryEstateState, Fleet, GameDate, MilitaryState, Money, SAVE_SCHEMA_VERSION,
-    SaveEnvelope, ShipKind, Simulation,
+    Army, CountryEstateState, CountryPapacySlot, Fleet, GameDate, HreState, MilitaryState, Money,
+    PapacyState, SAVE_SCHEMA_VERSION, SaveEnvelope, ShipKind, Simulation,
     query::{CountryRow, LedgerPage, LedgerPageKind, QueryError, QueryRequest, QueryResponse},
 };
 use augustus_net::lobby::Source;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn forces<'a>(
     sight: &[u8],
@@ -78,6 +78,188 @@ fn known_to_shadow(world: &World, shadow: &World, tag: &str) -> bool {
             .unwrap_or(0)
             > 0
     })
+}
+
+fn audit_hre(world: &World, shadow: &World, own: &str) -> Result<()> {
+    let expected = world.hre();
+    let got = shadow.hre();
+    if got.dissolved != expected.dissolved
+        || got.emperor != expected.emperor
+        || got.authority_milli != expected.authority_milli
+        || got.reform_track != expected.reform_track
+        || got.enacted_reforms != expected.enacted_reforms
+        || got.electors != expected.electors
+        || got.elector_votes != expected.elector_votes
+        || got.free_cities != expected.free_cities
+        || got.dominant_religion != expected.dominant_religion
+        || got.religion_locked != expected.religion_locked
+        || got.religion_treaty != expected.religion_treaty
+        || got.internal_peace != expected.internal_peace
+        || got.inheritable != expected.inheritable
+        || got.catholic_league != expected.catholic_league
+        || got.protestant_league != expected.protestant_league
+    {
+        return Err(format!("HRE public state mismatch for {own}").into());
+    }
+    if got.vote_cooldowns.get(own).copied() != expected.vote_cooldowns.get(own).copied() {
+        return Err(format!("own vote cooldown mismatch for {own}").into());
+    }
+    if got.vote_cooldowns.keys().any(|tag| tag != own) {
+        return Err(format!("foreign vote cooldown leaked for {own}").into());
+    }
+    Ok(())
+}
+
+fn audit_papacy(world: &World, shadow: &World, own: &str) -> Result<()> {
+    if shadow.papacy().rng_count() != 0 {
+        return Err(format!("papacy rng leaked into {own} shadow").into());
+    }
+    if shadow.monarch_rng_count() != 0 {
+        return Err(format!("monarch rng leaked into {own} shadow").into());
+    }
+    let expected = world.papacy();
+    let got = shadow.papacy();
+    if got.papal_tag != expected.papal_tag
+        || got.controller != expected.controller
+        || got.curia_treasury != expected.curia_treasury
+        || got.reform_desire_milli != expected.reform_desire_milli
+        || got.protestant_enabled_on != expected.protestant_enabled_on
+        || got.active_golden_bull != expected.active_golden_bull
+        || got.crusade_target != expected.crusade_target
+        || got.crusade_until != expected.crusade_until
+    {
+        return Err(format!("papacy public state mismatch for {own}").into());
+    }
+    match (expected.countries.get(own), got.countries.get(own)) {
+        (Some(expected), Some(got)) => {
+            if got.invested_influence != expected.invested_influence
+                || got.influence_milli != expected.influence_milli
+                || got.bought_indulgence_until != expected.bought_indulgence_until
+            {
+                return Err(format!("own papacy state mismatch for {own}").into());
+            }
+        }
+        (None, None) => {}
+        (None, Some(got))
+            if got.invested_influence == 0
+                && got.influence_milli == 0
+                && got.bought_indulgence_until.is_none() => {}
+        _ => return Err(format!("own papacy slot mismatch for {own}").into()),
+    }
+    for (tag, slot) in &got.countries {
+        if tag == own {
+            continue;
+        }
+        if slot.influence_milli != 0 || slot.bought_indulgence_until.is_some() {
+            return Err(format!("foreign papal private state leaked to {own}: {tag}").into());
+        }
+        let Some(expected_slot) = expected.countries.get(tag) else {
+            return Err(format!("unknown papal slot leaked to {own}: {tag}").into());
+        };
+        if !known_to_shadow(world, shadow, tag) {
+            return Err(format!("unknown country papal state leaked to {own}: {tag}").into());
+        }
+        if slot.invested_influence != expected_slot.invested_influence {
+            return Err(format!("foreign invested influence mismatch for {own}: {tag}").into());
+        }
+    }
+    for (tag, expected_slot) in &expected.countries {
+        if tag == own {
+            continue;
+        }
+        let known = known_to_shadow(world, shadow, tag);
+        let present = got.countries.get(tag);
+        if known && expected_slot.invested_influence > 0 {
+            let Some(slot) = present else {
+                return Err(
+                    format!("known foreign invested state missing for {own}: {tag}").into(),
+                );
+            };
+            if slot.invested_influence != expected_slot.invested_influence {
+                return Err(format!("known foreign invested mismatch for {own}: {tag}").into());
+            }
+        } else if present.is_some() {
+            return Err(format!("hidden or uninvested foreign papal slot leaked: {tag}").into());
+        }
+    }
+    if own != "MNG"
+        && !known_to_shadow(world, shadow, "MNG")
+        && (got.excommunicated.contains_key("MNG") || got.countries.contains_key("MNG"))
+    {
+        return Err(format!("Ming papal state leaked into {own} shadow").into());
+    }
+    let expected_excommunicated: BTreeMap<_, _> = expected
+        .excommunicated
+        .iter()
+        .filter(|(tag, _)| tag.as_str() == own || known_to_shadow(world, shadow, tag))
+        .map(|(tag, until)| (tag.clone(), *until))
+        .collect();
+    if got.excommunicated != expected_excommunicated {
+        return Err(format!("papacy excommunication visibility mismatch for {own}").into());
+    }
+    let explored = |id: u32| {
+        shadow
+            .player_visibility()
+            .get(id as usize)
+            .copied()
+            .unwrap_or(0)
+            > 0
+    };
+    let expected_cardinals: BTreeSet<u32> = expected
+        .cardinal_provinces
+        .iter()
+        .copied()
+        .filter(|&id| {
+            explored(id)
+                || world
+                    .province(id)
+                    .and_then(|province| province.owner.as_deref())
+                    .is_some_and(|tag| known_to_shadow(world, shadow, tag))
+        })
+        .collect();
+    if got.cardinal_provinces != expected_cardinals {
+        return Err(format!("papacy cardinal visibility mismatch for {own}").into());
+    }
+    let expected_centers: BTreeMap<u32, String> = expected
+        .reformation_centers
+        .iter()
+        .filter(|(id, _)| explored(**id))
+        .map(|(id, religion)| (*id, religion.clone()))
+        .collect();
+    if got.reformation_centers != expected_centers {
+        return Err(format!("reformation center visibility mismatch for {own}").into());
+    }
+    Ok(())
+}
+
+fn audit_hre_provinces(world: &World, shadow: &World, own: &str, hidden_hre: u32) -> Result<()> {
+    let hidden_sight = shadow
+        .player_visibility()
+        .get(hidden_hre as usize)
+        .copied()
+        .unwrap_or(0);
+    if hidden_sight == 0
+        && shadow
+            .province(hidden_hre)
+            .is_some_and(|province| province.hre)
+    {
+        return Err(format!("unexplored province hre leaked to {own}: {hidden_hre}").into());
+    }
+    for (&id, expected) in world.province_entries() {
+        let sight = shadow
+            .player_visibility()
+            .get(id as usize)
+            .copied()
+            .unwrap_or(0);
+        if sight == 0 {
+            continue;
+        }
+        let got = shadow.province(id).ok_or("missing province in shadow")?;
+        if got.hre != expected.hre {
+            return Err(format!("explored province hre mismatch for {own}: {id}").into());
+        }
+    }
+    Ok(())
 }
 
 fn audit_estates(world: &World, shadow: &World, own: &str) -> Result<()> {
@@ -173,6 +355,34 @@ fn memory(w: &World) -> Result<()> {
     if w.estates().rng_count() != 0 {
         return Err("estate rng leaked into shadow".into());
     }
+    if w.papacy().rng_count() != 0 {
+        return Err("papacy rng leaked into shadow".into());
+    }
+    if w.monarch_rng_count() != 0 {
+        return Err("monarch rng leaked into shadow".into());
+    }
+    let fra_papacy = w
+        .papacy()
+        .countries
+        .get("FRA")
+        .ok_or("missing own papal slot for FRA")?;
+    if fra_papacy.influence_milli == 0 || fra_papacy.bought_indulgence_until.is_none() {
+        return Err("own papal private state redacted for FRA".into());
+    }
+    for (tag, slot) in &w.papacy().countries {
+        if tag != "FRA" && (slot.influence_milli != 0 || slot.bought_indulgence_until.is_some()) {
+            return Err(format!("foreign papal private state leaked: {tag}").into());
+        }
+    }
+    if w.papacy().countries.contains_key("MNG") || w.papacy().excommunicated.contains_key("MNG") {
+        return Err("Ming papal state leaked into FRA shadow".into());
+    }
+    if !w.hre().vote_cooldowns.contains_key("FRA") {
+        return Err("own vote cooldown redacted for FRA".into());
+    }
+    if w.hre().vote_cooldowns.keys().any(|tag| tag != "FRA") {
+        return Err("foreign vote cooldown leaked into FRA shadow".into());
+    }
     let fra = w
         .estates()
         .countries
@@ -250,6 +460,7 @@ struct FleetFixture {
     eng_hidden: u32,
     eng_visible: u32,
     fra: u32,
+    hre_hidden: u32,
 }
 
 struct Territory {
@@ -463,7 +674,126 @@ fn inject_fleets(
         eng_hidden,
         eng_visible,
         fra,
+        hre_hidden: 0,
     })
+}
+
+fn inject_hre_and_papacy(
+    o: &Opening,
+    game: &mut Value,
+    hidden_id: u32,
+    sight: &[u8],
+) -> Result<()> {
+    let w = &o.world;
+    let date = o.scenario.date;
+    if w.province(hidden_id).is_some_and(|province| province.hre) {
+        return Err("hidden hre fixture province must start outside the empire".into());
+    }
+    let visible_fra = w
+        .owned_land_provinces("FRA")
+        .find(|&id| {
+            sight.get(id as usize).copied().unwrap_or(0) > 0
+                && !w.province(id).is_some_and(|province| province.hre)
+        })
+        .ok_or("missing visible non-imperial French province")?;
+    game["provinces"][visible_fra.to_string()]["hre"] = json!(true);
+    game["provinces"][hidden_id.to_string()]["hre"] = json!(true);
+
+    let mut hre: HreState = w.hre().clone();
+    hre.dissolved = false;
+    hre.emperor = Some("HAB".into());
+    hre.authority_milli = 42_500;
+    hre.electors = [
+        "BOH", "BRA", "FRA", "HAB", "KOL", "MAI", "PAL", "SAX", "TRI",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    hre.elector_votes = [
+        ("BOH", "FRA"),
+        ("BRA", "HAB"),
+        ("FRA", "HAB"),
+        ("HAB", "HAB"),
+        ("KOL", "FRA"),
+        ("MAI", "HAB"),
+        ("PAL", "HAB"),
+        ("SAX", "HAB"),
+        ("TRI", "HAB"),
+    ]
+    .into_iter()
+    .map(|(elector, candidate)| (elector.to_owned(), candidate.to_owned()))
+    .collect();
+    hre.vote_cooldowns = BTreeMap::from([
+        ("FRA".to_owned(), date.checked_add_days(30).unwrap_or(date)),
+        ("HAB".to_owned(), date.checked_add_days(90).unwrap_or(date)),
+    ]);
+    hre.free_cities = ["ULM", "HSA"].into_iter().map(str::to_owned).collect();
+    hre.enacted_reforms = w
+        .hre_rules()
+        .nodlc_reforms
+        .first()
+        .map(|reform| vec![reform.id.clone()])
+        .unwrap_or_default();
+    if hre.dominant_religion.is_empty() {
+        hre.dominant_religion = w.hre_rules().default_dominant_religion.clone();
+    }
+    if hre.dominant_religion.is_empty() {
+        hre.dominant_religion = "catholic".into();
+    }
+    hre.religion_locked = true;
+    hre.religion_treaty = false;
+    hre.internal_peace = true;
+    hre.inheritable = false;
+    hre.catholic_league = ["FRA", "HAB"].into_iter().map(str::to_owned).collect();
+    hre.protestant_league = ["ENG"].into_iter().map(str::to_owned).collect();
+
+    let mut papacy: PapacyState = w.papacy().clone();
+    papacy.papal_tag = if w.papacy_rules().papal_tag.is_empty() {
+        "PAP".into()
+    } else {
+        w.papacy_rules().papal_tag.clone()
+    };
+    papacy.controller = Some("PAP".into());
+    papacy.curia_treasury = Money::from(987);
+    papacy.reform_desire_milli = 12_345;
+    papacy.protestant_enabled_on = Some(date);
+    papacy.active_golden_bull = w
+        .papacy_rules()
+        .golden_bulls
+        .first()
+        .map(|bull| bull.id.clone());
+    papacy.crusade_target = Some("MNG".into());
+    papacy.crusade_until = date.checked_add_months(24);
+    let slot = |influence_milli, invested_influence, months| CountryPapacySlot {
+        influence_milli,
+        invested_influence,
+        bought_indulgence_until: Some(date.checked_add_months(months).unwrap_or(date)),
+    };
+    papacy.countries = BTreeMap::from([
+        ("FRA".into(), slot(111_000, 20, 12)),
+        ("HAB".into(), slot(87_000, 30, 24)),
+        ("PAP".into(), slot(99_000, 40, 36)),
+        ("ENG".into(), slot(65_000, 10, 18)),
+        ("MNG".into(), slot(43_000, 50, 48)),
+    ]);
+    papacy.excommunicated = BTreeMap::from([("HAB".into(), date), ("MNG".into(), date)]);
+    papacy.cardinal_provinces = [visible_fra, hidden_id].into_iter().collect();
+    let reformation_religion = if w.hre_rules().default_heretic_religion.is_empty() {
+        "protestant".to_owned()
+    } else {
+        w.hre_rules().default_heretic_religion.clone()
+    };
+    papacy.reformation_centers = BTreeMap::from([
+        (visible_fra, reformation_religion.clone()),
+        (hidden_id, reformation_religion),
+    ]);
+
+    game["hre"] = serde_json::to_value(&hre)?;
+    let mut papacy_value = serde_json::to_value(&papacy)?;
+    papacy_value["rng"] = json!({"state": 0x5EED_1444_0000_0011u64, "count": 19});
+    game["papacy"] = papacy_value;
+    game["monarch_rng"] = json!({"state": 0x5EED_1444_0000_0023u64, "count": 23});
+    Ok(())
 }
 
 fn territory(o: &Opening) -> Result<Territory> {
@@ -478,7 +808,9 @@ fn territory(o: &Opening) -> Result<Territory> {
         &Simulation::new(o.scenario.date),
     ))?;
     inject_estates(o, &mut game)?;
-    let fleets = inject_fleets(o, &mut game, id, &sight)?;
+    let mut fleets = inject_fleets(o, &mut game, id, &sight)?;
+    inject_hre_and_papacy(o, &mut game, id, &sight)?;
+    fleets.hre_hidden = id;
     let army_id = *w
         .armies()
         .iter()
@@ -615,6 +947,38 @@ fn audit_country(
         {
             return Err(format!("unknown country data for {own}").into());
         }
+        if l.hre_state
+            .as_ref()
+            .is_some_and(|state| state.vote_cooldowns.keys().any(|tag| tag != own))
+        {
+            return Err(format!("foreign vote cooldown packet for {own}").into());
+        }
+        if let Some(state) = &l.papacy_state
+            && (state.excommunicated.keys().any(|tag| !known(tag))
+                || state.invested_by_country.keys().any(|tag| !known(tag))
+                || state.cardinal_provinces.iter().any(|&id| {
+                    !(shadow
+                        .player_visibility()
+                        .get(id as usize)
+                        .copied()
+                        .unwrap_or(0)
+                        > 0
+                        || world
+                            .province(id)
+                            .and_then(|province| province.owner.as_deref())
+                            .is_some_and(known))
+                })
+                || state.reformation_centers.keys().any(|&id| {
+                    shadow
+                        .player_visibility()
+                        .get(id as usize)
+                        .copied()
+                        .unwrap_or(0)
+                        == 0
+                }))
+        {
+            return Err(format!("papacy visibility leak packet for {own}").into());
+        }
     }
     if shadow
         .ages()
@@ -639,6 +1003,9 @@ fn audit_country(
         return Err(format!("private state mismatch for {own}").into());
     }
     audit_estates(world, shadow, own)?;
+    audit_hre(world, shadow, own)?;
+    audit_papacy(world, shadow, own)?;
+    audit_hre_provinces(world, shadow, own, fleets.hre_hidden)?;
     match own {
         "FRA" => {
             if !shadow.fleets().contains_key(&fleets.fra) {
