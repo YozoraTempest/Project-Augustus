@@ -2942,8 +2942,6 @@ impl AugustusSession {
                 .max()
                 .map_or(1, |id| id as usize + 1)
         ];
-        // 海面动态国名行使用保留区域 0（见 append_dynamic_country_labels），始终可见。
-        known[0] = 255;
         for &id in world.map().mapped_province_ids() {
             if sight.get(id as usize).is_some_and(|&value| value != 0)
                 && let Some(owner) = state.province_owner(id)
@@ -4244,7 +4242,11 @@ impl AugustusSession {
         };
         let map = world.map();
         let width = map.summary().width as usize;
-        let (regions, target) = if group != 0 {
+        let (regions, target) = if group < 0 {
+            // 动态国名海面合成行用负 group 作为拟合哨兵：拟合目标固定为无主/海面
+            // 区域 0，可见性仍由调用方传入的 id（动态国家渲染编号）决定。
+            (&self.ink_owners, 0_i64)
+        } else if group != 0 {
             (&self.ink_groups, group)
         } else {
             (&self.ink_owners, id)
@@ -4402,8 +4404,8 @@ impl AugustusSession {
                     && self.ink_owners.get(pid as usize).copied() == Some(render_id)
             };
             // 小型岛国/殖民领的本土陆地放不下完整国名时，在首都附近海面合成
-            // 一条完整本地化国名。海面利用保留区域 0 贴地（该区域在已知国家表
-            // 中恒为可见），不改变原版按陆地拟合的字形逻辑。
+            // 一条完整本地化国名；负 group 哨兵只让 fit_ink 按海面拟合，
+            // 行 id 仍是动态国家渲染编号，战争迷雾可见性照常按该编号查询。
             let label_height = 20.0_f32;
             let label_length = (name.chars().count() as f32 * 14.0 + 12.0).clamp(48.0, 260.0);
             let sea_pixel = |x: usize, y: usize| -> bool {
@@ -4487,13 +4489,13 @@ impl AugustusSession {
                     }
                 }
             }
-            let (start, end, height, row_id) = if let Some((_, length, y, x_start)) = best_sea {
+            let (start, end, height, row_group) = if let Some((_, length, y, x_start)) = best_sea {
                 let y_center = y as f32 + 0.5;
                 (
                     [x_start as f32 + 1.0, y_center],
                     [(x_start + length - 1) as f32 + 0.5, y_center],
                     label_height,
-                    0_i64,
+                    -(i64::from(render_id) + 1),
                 )
             } else if let Some((length, y, x_start)) = fallback_run {
                 let middle = x_start + length / 2;
@@ -4511,7 +4513,7 @@ impl AugustusSession {
                     [x_start as f32 + 1.0, y_center],
                     [(x_start + length - 1) as f32 + 0.5, y_center],
                     (thickness * 0.72).clamp(7.0, 20.0),
-                    i64::from(render_id),
+                    0_i64,
                 )
             } else {
                 let half = (name.chars().count() as f32 * 3.0).clamp(10.0, 60.0);
@@ -4519,7 +4521,7 @@ impl AugustusSession {
                     [capital[0] - half, capital[1]],
                     [capital[0] + half, capital[1]],
                     12.0,
-                    i64::from(render_id),
+                    0_i64,
                 )
             };
             let mut spine = PackedVector2Array::new();
@@ -4527,8 +4529,8 @@ impl AugustusSession {
             spine.push(Vector2::new(end[0], end[1]));
             let mut row = VarDictionary::new();
             row.set("text", name);
-            row.set("group", 0_i64);
-            row.set("id", row_id);
+            row.set("group", row_group);
+            row.set("id", i64::from(render_id));
             row.set("height", height);
             row.set("spine", &spine);
             row.set(

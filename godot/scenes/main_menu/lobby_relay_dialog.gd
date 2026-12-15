@@ -167,11 +167,58 @@ func _parse_address() -> Dictionary:
 		if not host.ends_with("]"):
 			return {}
 		var ipv6 := host.substr(1, host.length() - 2)
-		if not ":" in ipv6 or not ipv6.is_valid_ip_address():
+		if not ":" in ipv6 or "%" in ipv6 or not ipv6.is_valid_ip_address():
 			return {}
-	elif host.contains(":") or host.contains("[") or host.contains("]") or host.contains(" "):
+	elif not _valid_hostname(host):
 		return {}
 	return {"host": host, "port": port}
+
+
+func _valid_hostname(host: String) -> bool:
+	if host.is_empty() or host.length() > 253:
+		return false
+	var name := host
+	if name.ends_with("."):
+		name = name.left(name.length() - 1)
+		if name.is_empty():
+			return false
+	var labels := name.split(".", true)
+	if labels.is_empty():
+		return false
+	for label: String in labels:
+		if label.is_empty() or label.length() > 63:
+			return false
+		if label.begins_with("-") or label.ends_with("-"):
+			return false
+		for index in label.length():
+			var code := label.unicode_at(index)
+			var alpha_numeric := (code >= 48 and code <= 57) \
+				or (code >= 65 and code <= 90) or (code >= 97 and code <= 122)
+			if not alpha_numeric and code != 45:
+				return false
+	if _numeric_final_label(labels[labels.size() - 1]) and not host.is_valid_ip_address():
+		return false
+	return true
+
+
+func _numeric_final_label(label: String) -> bool:
+	var all_digits := true
+	for index in label.length():
+		var code := label.unicode_at(index)
+		if code < 48 or code > 57:
+			all_digits = false
+			break
+	if all_digits:
+		return true
+	if label.length() < 2 or label[0] != "0" or (label[1] != "x" and label[1] != "X"):
+		return false
+	for index in range(2, label.length()):
+		var code := label.unicode_at(index)
+		var is_hex := (code >= 48 and code <= 57) \
+			or (code >= 65 and code <= 70) or (code >= 97 and code <= 102)
+		if not is_hex:
+			return false
+	return true
 
 
 func _copy() -> void:
