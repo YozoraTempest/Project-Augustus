@@ -684,7 +684,8 @@ fn imperial_save(content: &World) -> (World, augustus_core::Simulation, Value) {
 fn v9_save_migrates_to_v10_and_restores_hre_and_papacy_deterministically() {
     use augustus_core::lockstep::Host;
     let content = imperial_content();
-    let (mut world, mut sim, save) = imperial_save(&content);
+    let (mut world, mut sim, mut save) = imperial_save(&content);
+    save["schema_version"] = json!(10);
     let mut legacy = save.clone();
     legacy["schema_version"] = json!(9);
     let transitional = restore(&content, legacy.clone());
@@ -733,7 +734,8 @@ fn v9_save_migrates_to_v10_and_restores_hre_and_papacy_deterministically() {
 #[test]
 fn rejects_corrupt_v10_hre_mutual_reforms_and_overflowing_papal_influence() {
     let content = imperial_content();
-    let (_, _, save) = imperial_save(&content);
+    let (_, _, mut save) = imperial_save(&content);
+    save["schema_version"] = json!(10);
     restore(&content, save.clone());
     let mut dissolved = save.clone();
     dissolved["game"]["hre"] = json!({"dissolved": true});
@@ -752,5 +754,215 @@ fn rejects_corrupt_v10_hre_mutual_reforms_and_overflowing_papal_influence() {
     ] {
         let envelope = SaveCodec::decode_json(&serde_json::to_vec(&bad).unwrap()).unwrap();
         assert!(envelope.game.restore(&content).is_err(), "{reason}");
+    }
+}
+
+fn colonial_realm(founded: bool) -> World {
+    use augustus_core::{
+        DiplomacyState, DynamicCountryKind, DynamicCountryMeta, SubjectKind,
+        colony::{ColonialRegionDef, ColonyRules},
+    };
+    let region = ColonialRegionDef {
+        id: "islands".into(),
+        color_rgb: [5, 10, 20],
+        provinces: vec![3],
+        names: vec![],
+        tax_income: None,
+        native_size: None,
+        native_ferocity: None,
+        native_hostileness: None,
+        trade_goods: vec![],
+        cultures: vec![],
+        religions: vec![],
+    };
+    let mut countries = vec![Country::new("AAA"), Country::new("BBB")];
+    countries[0].monarch_power.dip = 100;
+    let mut diplomacy = DiplomacyState::default();
+    diplomacy.add_subject("AAA", "BBB", SubjectKind::Vassal);
+    if founded {
+        countries.push(Country::new_dynamic(
+            "C00",
+            DynamicCountryMeta {
+                kind: DynamicCountryKind::ColonialNation,
+                parent_tag: "AAA".into(),
+                colonial_region: region.id.clone(),
+                color_rgb: region.color_rgb,
+                name_key: "islands_name".into(),
+                founded_on: opening(),
+            },
+        ));
+        diplomacy.add_subject_since("AAA", "C00", SubjectKind::Colony, Some(opening()));
+    }
+    let mut provinces = std::collections::BTreeMap::new();
+    for (id, country) in (1..).zip(&mut countries) {
+        country.capital = Some(id);
+        let mut province = Province::new(ProvinceKind::Land);
+        province.owner = Some(country.tag().into());
+        province.controller = province.owner.clone();
+        province.development.tax = Some(5);
+        province.development.production = Some(1);
+        province.development.manpower = Some(1);
+        provinces.insert(id, province);
+    }
+    provinces
+        .entry(3)
+        .or_insert_with(|| Province::new(ProvinceKind::Land));
+    World::new(
+        countries,
+        provinces,
+        [1, 2, 3],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_colony_rules(ColonyRules {
+        regions: [(3, region.id.clone())].into(),
+        region_defs: [(region.id.clone(), region)].into(),
+        ..Default::default()
+    })
+    .with_diplomacy(diplomacy)
+}
+
+fn campaign_save(world: &World, sim: &augustus_core::Simulation) -> Value {
+    use augustus_core::{SaveEnvelope, SavedGame};
+    let envelope = SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        debug_tainted: false,
+        opening_date: opening(),
+        game: SavedGame::capture(world, sim, "AAA"),
+    };
+    serde_json::from_slice(&SaveCodec::encode_json(&envelope).unwrap()).unwrap()
+}
+
+fn colonial_campaign() -> (World, augustus_core::Simulation) {
+    use augustus_core::{Command, DiplomacyRules, Simulation};
+    let mut world = colonial_realm(true).with_diplomacy_rules(DiplomacyRules {
+        annex_min_opinion: -200,
+        diploannex_liberty_threshold: 101,
+        ..Default::default()
+    });
+    world
+        .execute(
+            Command::StartAnnexation {
+                actor: "AAA".into(),
+                target: "BBB".into(),
+            },
+            opening(),
+        )
+        .unwrap();
+    let mut sim = Simulation::new(opening());
+    sim.advance_days(&mut world, 30, Some("AAA"));
+    assert!(world.diplomacy().annexations()["BBB"].progress_dip_milli > 0);
+    (world, sim)
+}
+
+#[test]
+fn v10_save_migrates_to_v11_and_roundtrips_dynamic_colony_and_annexation() {
+    use augustus_core::{Simulation, lockstep::Host};
+    let early = template();
+    for version in 1..=5 {
+        let old = restore(&early, historical(&early, version));
+        assert_eq!(old.world.country("AAA").unwrap().prestige_milli, -7_000);
+    }
+
+    let content = colonial_realm(false);
+    let mut legacy = campaign_save(&content, &Simulation::new(opening()));
+    legacy["schema_version"] = json!(10);
+    legacy["game"]
+        .as_object_mut()
+        .unwrap()
+        .remove("diplomacy_rules");
+    let old = restore(&content, legacy);
+    assert_eq!(old.world.diplomacy(), content.diplomacy());
+    assert_eq!(old.world.country("AAA").unwrap().monarch_power.dip, 100);
+    assert!(old.world.country("AAA").unwrap().dynamic_meta.is_none());
+
+    let (mut world, mut sim) = colonial_campaign();
+    let host = Host::local(&mut world, 1, Some("AAA")).unwrap();
+    let mut resumed = restore(&content, campaign_save(&world, &sim));
+    assert_eq!(
+        resumed.world.province(3).unwrap().owner.as_deref(),
+        Some("C00")
+    );
+    assert_eq!(resumed.world.diplomacy_rules().annex_min_opinion, -200);
+    for days in [0, 365] {
+        sim.advance_days(&mut world, days, Some("AAA"));
+        resumed
+            .simulation
+            .advance_days(&mut resumed.world, days, Some("AAA"));
+        assert_eq!(world.diplomacy(), resumed.world.diplomacy());
+        assert_eq!(
+            host.fingerprint(&world, &sim).unwrap(),
+            host.fingerprint(&resumed.world, &resumed.simulation)
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn rejects_corrupt_v11_dynamic_tag_and_orphan_annexation() {
+    let content = colonial_realm(false);
+    let (world, sim) = colonial_campaign();
+    let save = campaign_save(&world, &sim);
+    restore(&content, save.clone());
+    let reject = |bad: Value, reason: &str| {
+        let envelope = SaveCodec::decode_json(&serde_json::to_vec(&bad).unwrap()).unwrap();
+        assert!(envelope.game.restore(&content).is_err(), "{reason}");
+    };
+    let future = json!(GameDate::new(1500, 1, 1).unwrap());
+    let encoded = serde_json::to_string(&save).unwrap();
+    let renamed = |tag| serde_json::from_str(&encoded.replace("C00", tag)).unwrap();
+    restore(&content, renamed("C74"));
+    for tag in ["X99", "C75"] {
+        // Keep ownership and diplomatic references consistent with the forged tag.
+        reject(renamed(tag), tag);
+    }
+    for (field, value) in [
+        ("dynamic_meta", Value::Null),
+        ("capital", json!(999)),
+        ("parent_tag", json!("ZZZ")),
+        ("colonial_region", json!("missing")),
+        ("founded_on", future.clone()),
+    ] {
+        let mut bad = save.clone();
+        let colony = bad["game"]["countries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|c| c["tag"] == "C00")
+            .unwrap();
+        if matches!(field, "dynamic_meta" | "capital") {
+            colony[field] = value;
+        } else {
+            colony["dynamic_meta"][field] = value;
+        }
+        reject(bad, field);
+    }
+    for (field, value) in [
+        ("overlord", json!("C00")),
+        ("started_on", future),
+        ("total_dip_milli", json!(999)),
+        ("progress_dip_milli", json!(u32::MAX)),
+    ] {
+        let mut bad = save.clone();
+        bad["game"]["diplomacy"]["annexations"]["BBB"][field] = value;
+        reject(bad, field);
+    }
+    let task = json!(augustus_core::DiplomatTask::AnnexingSubject {
+        subject: "BBB".into()
+    });
+    for (field, value) in [
+        ("diplomats", json!({})),
+        ("diplomats", json!({"AAA":{"tasks":[task,task]}})),
+        ("annexations", json!({})),
+        ("subjects", json!({"BBB":{"overlord":"AAA","kind":"march"}})),
+        ("annexed_subject_penalties", json!({"ZZZ":opening()})),
+    ] {
+        let mut bad = save.clone();
+        bad["game"]["diplomacy"][field] = value;
+        reject(bad, field);
     }
 }

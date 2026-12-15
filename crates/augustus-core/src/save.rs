@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 10;
+pub const SAVE_SCHEMA_VERSION: u32 = 11;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
 
 pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
@@ -35,6 +35,11 @@ pub(crate) struct ScriptRestore {
     pub disasters: crate::DisasterState,
     pub estates: crate::EstateState,
     pub enabled_religions: BTreeSet<String>,
+}
+
+pub(crate) struct DiplomacyRestore {
+    pub state: DiplomacyState,
+    pub rules: Option<crate::DiplomacyRules>,
 }
 
 pub(crate) struct InstitutionRestore {
@@ -223,15 +228,15 @@ impl SavedGame {
                 estates: self.estates,
                 enabled_religions: self.enabled_religions,
             },
+            DiplomacyRestore {
+                state: self.diplomacy,
+                rules: self.diplomacy_rules,
+            },
             InstitutionRestore {
                 state: self.institutions,
                 replay_history: self.legacy_institutions,
             },
         )?;
-        world = world.with_diplomacy_rules(
-            self.diplomacy_rules
-                .unwrap_or_else(|| content.diplomacy_rules().clone()),
-        );
         if let Some(rng) = self.monarch_rng {
             world.monarch_rng = rng;
         }
@@ -239,7 +244,6 @@ impl SavedGame {
         world.rebels = self.rebels;
         // 军队路线校验依赖已恢复的战争关系和通行权。
         world.restore_wars(self.wars, self.clock.date)?;
-        world.restore_diplomacy(self.diplomacy, self.clock.date)?;
         world.restore_navy(self.naval, self.clock.date)?;
         let mut military = self.military;
         if self.legacy_morale {
@@ -297,6 +301,7 @@ impl SaveCodec {
                         7 => migrate_v7_to_v8(value),
                         8 => migrate_v8_to_v9(value),
                         9 => migrate_v9_to_v10(value),
+                        10 => migrate_v10_to_v11(value),
                         _ => unreachable!(),
                     };
                 }
@@ -457,6 +462,12 @@ fn ensure_schema_version(found: u32) -> Result<(), SaveCodecError> {
         });
     }
     Ok(())
+}
+
+fn migrate_v10_to_v11(mut envelope: Value) -> Value {
+    // Serde defaults fill missing colony and annexation fields without overwriting saved state.
+    envelope["schema_version"] = json!(11);
+    envelope
 }
 
 fn migrate_v9_to_v10(mut envelope: Value) -> Value {
