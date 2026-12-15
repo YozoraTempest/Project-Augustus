@@ -114,7 +114,12 @@ impl World {
         let adjusted = self
             .country_modifier_breakdown(tag, crate::ModifierKey::GlobalManpowerModifier)
             .unwrap()
-            .apply(Money::from(total), Money::ZERO);
+            .apply(
+                Money::from(total)
+                    + self.country_flat(tag, crate::ModifierKey::GlobalManpower)
+                        * Money::from(1000),
+                Money::ZERO,
+            );
         u64::try_from(adjusted.max(Money::ZERO).floor()).unwrap_or(u64::MAX)
     }
 

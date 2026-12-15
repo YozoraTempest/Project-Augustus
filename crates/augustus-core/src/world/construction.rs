@@ -196,7 +196,12 @@ impl World {
         let local = self.province_modifier_breakdown(id, crate::ModifierKey::LocalBuildCost)?;
         let cost = ModifierBreakdown::rate(
             global.flat_total + local.flat_total,
-            global.permille_total + local.permille_total,
+            global.permille_total
+                + local.permille_total
+                + self
+                    .province_owner(id)
+                    .and_then(|c| i64::try_from((c.finances.inflation * Money::TEN).round()).ok())
+                    .unwrap_or_default(),
         )
         .apply(definition.cost, Money::ZERO)
         .trunc_with_scale(3);

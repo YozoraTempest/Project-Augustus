@@ -321,6 +321,7 @@ impl World {
         opening: GameDate,
         mut sink: Option<&mut EventSink>,
     ) -> Vec<PeaceAiDecision> {
+        self.direct_imperial_and_curia_ai(humans, date, sink.as_deref_mut());
         let limits = self.land_force_limits();
         let budgets = self.annual_budgets(&limits);
         // Each country has a single recurring assessment month, giving it a twelve-month cooldown.
@@ -635,7 +636,17 @@ impl World {
                     .find(|cb| matches!(cb, CasusBelli::Conquest { .. }))
                     .copied()
             })
-            .or_else(|| available.into_iter().find(|cb| *cb == CasusBelli::NoCb))
+            .or_else(|| {
+                available.into_iter().find(|cb| {
+                    matches!(
+                        cb,
+                        CasusBelli::ImperialBan { .. }
+                            | CasusBelli::Excommunication
+                            | CasusBelli::Crusade
+                            | CasusBelli::NoCb
+                    )
+                })
+            })
     }
 
     fn declare_war_with_allies(
@@ -1286,6 +1297,9 @@ impl World {
                     .map(|root| u128::from(self.group_power(root, armies)))
                     .sum();
                 let mut defensive_roots = vec![enemy.to_owned()];
+                if let Some(e) = self.imperial_defender(tag, enemy, cb) {
+                    defensive_roots.push(e.into());
+                }
                 defensive_roots.extend(
                     self.countries
                         .keys()
@@ -1529,5 +1543,275 @@ impl World {
                 );
             }
         }
+    }
+}
+
+impl World {
+    fn direct_imperial_and_curia_ai(
+        &mut self,
+        humans: &[&str],
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        if self.hre.emperor.is_none() && self.papacy_rules.papal_tag.is_empty() {
+            return;
+        }
+        let tags: Vec<_> = self
+            .country_tags()
+            .filter(|t| !humans.contains(&t.as_str()) && self.is_playable_country(t))
+            .cloned()
+            .collect();
+        for t in tags {
+            if let Some(e) = self.hre.emperor.clone().filter(|_| !self.hre.dissolved) {
+                let country = t.clone();
+                if self.hre.electors.contains(&t)
+                    && self.hre.vote_cooldowns.get(&t).is_none_or(|&d| d <= date)
+                    && let Some(candidate) = self.best_vote(&t)
+                    && self.hre.elector_votes.get(&t) != Some(&candidate)
+                {
+                    let _ = self.imperial_order(
+                        Command::CastImperialVote {
+                            country: country.clone(),
+                            candidate,
+                        },
+                        date,
+                        Some(humans),
+                        sink.as_deref_mut(),
+                    );
+                }
+                if t == e {
+                    self.direct_emperor_ai(&t, date, humans, sink.as_deref_mut());
+                } else if !self.is_hre_member(&t)
+                    && self.opinion_milli(&t, &e).is_some_and(|v| v >= 100_000)
+                {
+                    let dev = |tag: &str| {
+                        self.owned_land_provinces(tag)
+                            .filter_map(|id| self.provinces[&id].development.total())
+                            .sum::<u64>()
+                    };
+                    let size = dev(&t);
+                    if size <= 100
+                        && self
+                            .owned_land_provinces(&t)
+                            .flat_map(|id| self.foreign_neighbors(id, &t))
+                            .any(|n| n != e && dev(n) > size * 2 && !self.diplomacy.allied(n, &t))
+                    {
+                        let _ = self.imperial_order(
+                            Command::JoinHre { country },
+                            date,
+                            Some(humans),
+                            sink.as_deref_mut(),
+                        );
+                    }
+                }
+            }
+            if self.catholic(&t) {
+                self.direct_curia_ai(&t, date, humans, sink.as_deref_mut());
+            }
+        }
+    }
+    fn direct_emperor_ai(
+        &mut self,
+        t: &str,
+        date: GameDate,
+        humans: &[&str],
+        mut sink: Option<&mut EventSink>,
+    ) {
+        if self.hre.authority_milli >= self.hre_rules.reform_cost_milli {
+            let reforms: Vec<_> = self
+                .imperial_reforms()
+                .iter()
+                .filter(|r| !self.hre.enacted_reforms.contains(&r.id))
+                .map(|r| r.id.clone())
+                .collect();
+            for reform_id in reforms {
+                if self
+                    .imperial_order(
+                        Command::EnactImperialReform {
+                            country: t.into(),
+                            reform_id,
+                        },
+                        date,
+                        Some(humans),
+                        sink.as_deref_mut(),
+                    )
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+        }
+        for city in [false, true] {
+            let n = if city {
+                self.hre.free_cities.len()
+            } else {
+                self.hre.electors.len()
+            };
+            if n >= self.office_limit(city) {
+                continue;
+            }
+            let mut candidates: Vec<_> = self
+                .hre_members()
+                .into_iter()
+                .filter(|&p| {
+                    p != t && !self.hre.free_cities.contains(p) && !self.hre.electors.contains(p)
+                })
+                .map(|p| (Reverse(self.opinion_milli(p, t)), p.to_owned()))
+                .collect();
+            candidates.sort();
+            for (_, target) in candidates {
+                let country = t.into();
+                let cmd = if city {
+                    Command::GrantFreeCity { country, target }
+                } else {
+                    Command::GrantElectorate { country, target }
+                };
+                if self
+                    .imperial_order(cmd, date, Some(humans), sink.as_deref_mut())
+                    .is_ok()
+                {
+                    break;
+                }
+            }
+        }
+    }
+    fn direct_curia_ai(
+        &mut self,
+        t: &str,
+        date: GameDate,
+        humans: &[&str],
+        mut sink: Option<&mut EventSink>,
+    ) {
+        use crate::script::{Evaluator, ScopeContext};
+        let scope = ScopeContext::country(t);
+        let country = t.to_owned();
+        let mut order = |w: &mut World, cmd| {
+            w.papal_order(cmd, date, Some(humans), sink.as_deref_mut())
+                .is_ok()
+        };
+        if self.papacy.controller.as_deref() == Some(t) {
+            if self.papacy.active_golden_bull.is_none()
+                && self.papacy.curia_treasury >= self.papacy_rules.pick_golden_bull_cost
+            {
+                let eval = Evaluator::new(self, date, Some(humans));
+                let mut bulls: Vec<_> = self
+                    .papacy_rules
+                    .golden_bulls
+                    .iter()
+                    .map(|b| {
+                        (
+                            Reverse(eval.eval_weight_milli(&scope, &b.ai_will_do)),
+                            b.id.clone(),
+                        )
+                    })
+                    .collect();
+                bulls.sort();
+                for (_, bull_id) in bulls {
+                    if order(
+                        self,
+                        Command::PickGoldenBull {
+                            country: country.clone(),
+                            bull_id,
+                        },
+                    ) {
+                        break;
+                    }
+                }
+            }
+            if t == self.papacy_rules.papal_tag && self.papacy.reform_desire_milli >= 65_000 {
+                order(
+                    self,
+                    Command::TriggerPapalAction {
+                        country: country.clone(),
+                        action_id: "investigate_heresy".into(),
+                    },
+                );
+            }
+            if self
+                .papacy
+                .excommunicate_cooldown_until
+                .is_none_or(|d| date >= d)
+            {
+                let rivals: Vec<_> = self
+                    .country_tags()
+                    .filter(|p| {
+                        self.catholic(p)
+                            && (self.diplomacy.historical_rival(t, p) || self.at_war(t, p))
+                            && self.opinion_milli(t, p) < Some(0)
+                    })
+                    .cloned()
+                    .collect();
+                for target in rivals {
+                    if order(
+                        self,
+                        Command::ExcommunicateRuler {
+                            country: country.clone(),
+                            target,
+                        },
+                    ) {
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(s) = self.papacy.countries.get(t) else {
+            return;
+        };
+        if t == self.papacy_rules.papal_tag {
+            return;
+        }
+        if s.influence_milli < 50_000 {
+            if s.invested_influence == 0
+                && s.influence_milli >= self.influence_price(t, self.papacy_rules.invest_step)
+                && self.cardinal_count(t) > 0
+            {
+                order(self, Command::InvestPapalInfluence { country });
+            }
+            return;
+        }
+        let eval = Evaluator::new(self, date, Some(humans));
+        let mut choices: Vec<_> = self
+            .papacy_rules
+            .actions
+            .iter()
+            .filter(|a| a.influence_cost > 0)
+            .map(|a| {
+                let priority = a.id == "local_saint"
+                    && s.influence_milli >= 100_000
+                    && self.countries[t].stability < 1;
+                (
+                    Reverse(priority),
+                    Reverse(eval.eval_weight_milli(&scope, &a.ai_will_do)),
+                    a.id.clone(),
+                )
+            })
+            .collect();
+        choices.sort();
+        if s.invested_influence == 0
+            && self.cardinal_count(t) > 0
+            && !choices.first().is_some_and(|v| v.0.0)
+            && order(
+                self,
+                Command::InvestPapalInfluence {
+                    country: country.clone(),
+                },
+            )
+        {
+            return;
+        }
+        for (Reverse(priority), Reverse(weight), action_id) in choices {
+            if (priority || weight > 0)
+                && order(
+                    self,
+                    Command::TriggerPapalAction {
+                        country: country.clone(),
+                        action_id,
+                    },
+                )
+            {
+                return;
+            }
+        }
+        order(self, Command::InvestPapalInfluence { country });
     }
 }

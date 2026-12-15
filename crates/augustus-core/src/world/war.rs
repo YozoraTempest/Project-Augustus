@@ -216,6 +216,25 @@ impl World {
         if self.diplomacy.insult_cb_until(attacker, defender).is_some() {
             result.push(CasusBelli::Insult);
         }
+        if !self.hre.dissolved
+            && self.hre.imperial_ban_allowed
+            && self.hre.emperor.as_deref() == Some(attacker)
+            && !self.is_hre_member(defender)
+        {
+            result.extend(
+                self.owned_land_provinces(defender)
+                    .filter(|id| self.provinces[id].hre)
+                    .map(|province| CasusBelli::ImperialBan { province }),
+            );
+        }
+        if self.catholic(attacker) {
+            if self.papacy.excommunicated.contains_key(defender) {
+                result.push(CasusBelli::Excommunication);
+            }
+            if self.papacy.crusade_target.as_deref() == Some(defender) {
+                result.push(CasusBelli::Crusade);
+            }
+        }
         result.push(CasusBelli::NoCb);
         result
     }
@@ -268,6 +287,9 @@ impl World {
         }
         if attacker == defender {
             return Err(WarError::SelfTarget.into());
+        }
+        if self.hre.internal_peace && self.is_hre_member(attacker) && self.is_hre_member(defender) {
+            return Err(WarError::ImperialInternalPeace.into());
         }
         if self.diplomacy.subject(attacker).is_some() {
             return Err(WarActionError::SubjectRestricted);
@@ -381,7 +403,7 @@ impl World {
         let slot = self
             .diplomacy
             .diplomat_pool(attacker)
-            .available_slot(date)
+            .available_slot(date, self.diplomat_capacity(attacker))
             .ok_or(DiplomacyError::NoDiplomat)?;
         let arrives_on = self
             .diplomat_return_date(attacker, defender, date)
@@ -402,6 +424,26 @@ impl World {
         Ok(self.plan_declaration(attacker, defender, cb, call_allies, date, true)?)
     }
 
+    pub(super) fn imperial_defender(
+        &self,
+        attacker: &str,
+        defender: &str,
+        cb: CasusBelli,
+    ) -> Option<&str> {
+        let e = self.hre.emperor.as_deref()?;
+        (self.is_hre_member(defender)
+            && (cb == CasusBelli::NoCb
+                || !self.is_hre_member(attacker)
+                || self.hre.free_cities.contains(defender))
+            && e != attacker
+            && e != defender
+            && self.is_hre_member(e)
+            && !self.at_war(e, defender)
+            && !self.at_war(e, attacker)
+            && !self.war_allies(e, attacker)
+            && !self.diplomacy.allied(e, attacker))
+        .then_some(e)
+    }
     fn plan_declaration(
         &self,
         attacker: &str,
@@ -446,6 +488,17 @@ impl World {
         if cb == CasusBelli::Coalition {
             let members = self.diplomacy.coalition_members(defender).unwrap();
             self.call_coalition(&mut war, WarSide::Attacker, members, date);
+        }
+        if let Some(e) = self.imperial_defender(attacker, defender, cb)
+            && war.side_of(e).is_none()
+        {
+            let group = self.participant_group(e, WarRole::CoBelligerent, date);
+            if self
+                .check_participants(&war, WarSide::Defender, &group, date, false)
+                .is_ok()
+            {
+                war.participants_mut(WarSide::Defender).extend(group);
+            }
         }
         let mut refusals = Vec::new();
         for ally in self.diplomacy.allies_of(defender) {
@@ -730,7 +783,12 @@ impl World {
     ) -> Result<DiplomaticQuote, WarActionError> {
         let side = war
             .side_of(caller)
-            .filter(|&side| war.leader(side) == caller)
+            .filter(|&side| {
+                war.leader(side) == caller
+                    || (side == WarSide::Defender
+                        && self.hre.emperor.as_deref() == Some(caller)
+                        && war.participants(side)[caller].role == WarRole::CoBelligerent)
+            })
             .ok_or(WarActionError::NotWarLeader)?;
         if war.involves(ally) {
             return Err(WarActionError::AlreadyParticipating);

@@ -931,7 +931,7 @@ impl World {
                 self.start_ship(&country, province, kind, date)?;
                 Ok(CommandOutcome::Applied)
             }
-            Command::CastImperialVote { .. }
+            cmd @ (Command::CastImperialVote { .. }
             | Command::EnactImperialReform { .. }
             | Command::JoinHre { .. }
             | Command::LeaveHre { .. }
@@ -941,14 +941,20 @@ impl World {
             | Command::GrantElectorate { .. }
             | Command::RevokeElectorate { .. }
             | Command::GrantFreeCity { .. }
-            | Command::RevokeFreeCity { .. }
-            | Command::InvestPapalInfluence { .. }
+            | Command::RevokeFreeCity { .. }) => {
+                self.imperial_order(cmd, date, humans, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
+            cmd @ (Command::InvestPapalInfluence { .. }
             | Command::TriggerPapalAction { .. }
             | Command::BuyIndulgence { .. }
             | Command::PickGoldenBull { .. }
             | Command::ExcommunicateRuler { .. }
             | Command::LiftExcommunication { .. }
-            | Command::CallCrusade { .. } => Err(CommandError::Unavailable),
+            | Command::CallCrusade { .. }) => {
+                self.papal_order(cmd, date, humans, sink)?;
+                Ok(CommandOutcome::Applied)
+            }
             Command::DemoteCulture { country, culture } => {
                 self.change_culture_rank(&country, &culture, false, date)?;
                 emit(sink, date, || EventKind::CultureDemoted {

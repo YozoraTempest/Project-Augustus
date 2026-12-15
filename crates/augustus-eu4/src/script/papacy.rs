@@ -11,6 +11,7 @@ pub(crate) fn compile(
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> Result<PapacyRules, Error> {
     let mut rules = PapacyRules {
+        great_power_count: scaled_define(defines, "NDiplomacy", "NUM_OF_GREAT_POWERS", 1)?,
         amount_of_active_cardinals: defines
             .u32("NDiplomacy", "AMOUNT_OF_ACTIVE_CARDINALS")?
             .unwrap_or_default(),
@@ -175,7 +176,9 @@ pub(crate) fn compile(
         macros,
         diagnostics,
         |c, f| {
-            if f.key == "excommunication" {
+            if f.key == "crusader" {
+                rules.crusader_modifiers = c.modifiers(f);
+            } else if f.key == "excommunication" {
                 rules.excommunicated_modifiers = c.modifiers(f);
             }
         },

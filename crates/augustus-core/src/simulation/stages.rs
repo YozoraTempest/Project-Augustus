@@ -35,6 +35,8 @@ enum System {
     TributeTerms = 207,
     Sailors = 208,
     Estates = 212,
+    Hre = 213,
+    Papacy = 214,
     Construction = 301,
     Movement = 302,
     Attrition = 303,
@@ -132,7 +134,9 @@ const SYSTEMS: &[Node] = {
         (Sailors, &[Manpower], Monthly),
         (Estates, &[Sailors], Monthly),
         (Politics, &[Estates], Monthly),
-        (Institutions, &[Politics], Monthly),
+        (Hre, &[Politics], Monthly),
+        (Papacy, &[Hre], Monthly),
+        (Institutions, &[Papacy], Monthly),
         (Ages, &[Institutions], Monthly),
         (Colonies, &[Ages], Monthly),
         (Debt, &[Colonies], Monthly),
@@ -352,7 +356,12 @@ pub(super) fn run_day(
             Manpower => world.recover_monthly_manpower(),
             Sailors => world.recover_sailors(),
             Estates => world.settle_estates(date, humans, sink.as_deref_mut()),
-            Politics => world.settle_monthly_politics(),
+            Politics => {
+                world.settle_monthly_politics();
+                world.settle_monthly_monarch_mortality(date, sink.as_deref_mut());
+            }
+            Hre => world.settle_hre(date, sink.as_deref_mut()),
+            Papacy => world.settle_papacy(date, sink.as_deref_mut()),
             Institutions => world.settle_institutions(date),
             Debt => {
                 for (tag, budget) in budgets.take().expect("monthly budget forecast") {

@@ -25,6 +25,21 @@ impl World {
         self
     }
 
+    pub fn diplomat_capacity(&self, tag: &str) -> usize {
+        let base = if self
+            .economy_rules
+            .base_modifiers
+            .contains_key(&crate::ModifierKey::Diplomats)
+        {
+            0
+        } else {
+            crate::BASE_DIPLOMATS
+        };
+        usize::try_from(
+            crate::Money::from(base) + self.country_flat(tag, crate::ModifierKey::Diplomats),
+        )
+        .unwrap_or_default()
+    }
     pub fn relation_slots(&self, tag: &str) -> usize {
         let slots = self.country_flat(tag, crate::ModifierKey::DiplomaticUpkeep);
         let base = if self
@@ -129,6 +144,10 @@ impl World {
         };
         let pair = (observer.to_owned(), target.to_owned());
         let static_milli = religion
+            - 50_000
+                * i64::from(
+                    self.papacy.excommunicated.contains_key(target) && self.catholic(observer),
+                )
             + 50_000 * i64::from(self.diplomacy.allied(observer, target))
             + 50_000 * i64::from(self.diplomacy.subject_pair(observer, target))
             - 200_000 * i64::from(self.at_war(observer, target))
@@ -315,7 +334,8 @@ impl World {
         let slot = if action == A::RecallDiplomat {
             recalling.ok_or(E::NotImproving)?
         } else {
-            pool.available_slot(date).ok_or(E::NoDiplomat)?
+            pool.available_slot(date, self.diplomat_capacity(actor))
+                .ok_or(E::NoDiplomat)?
         };
         let task = if action == A::SendImproveRelations {
             DiplomatTask::ImprovingRelations {
@@ -572,7 +592,9 @@ impl World {
         }) {
             return Err(E::DuplicateClaim);
         }
-        let slot = pool.available_slot(date).ok_or(E::NoDiplomat)?;
+        let slot = pool
+            .available_slot(date, self.diplomat_capacity(country))
+            .ok_or(E::NoDiplomat)?;
         let completes_on = date.checked_add_days(180).ok_or(E::ReturnDateOutOfRange)?;
         Ok((slot, completes_on))
     }
@@ -736,6 +758,19 @@ impl World {
                     !modifiers.is_empty()
                 });
         }
+        let rates: BTreeMap<_, _> = self
+            .diplomacy
+            .diplomats
+            .keys()
+            .map(|t| {
+                (
+                    t.clone(),
+                    (i64::from(IMPROVE_MONTHLY_MILLI)
+                        * self.country_factor(t, crate::ModifierKey::ImproveRelationModifier)
+                        / 1000) as i32,
+                )
+            })
+            .collect();
         let diplomacy = &mut *self.diplomacy;
         for (actor, pool) in &diplomacy.diplomats {
             if actor == crate::REBEL_TAG {
@@ -754,7 +789,7 @@ impl World {
                         let prior = modifier.value_milli;
                         modifier.value_milli = modifier
                             .value_milli
-                            .saturating_add(IMPROVE_MONTHLY_MILLI)
+                            .saturating_add(rates[actor])
                             .min(IMPROVE_LIMIT_MILLI);
                         if modifier.value_milli == prior {
                             continue;
@@ -762,7 +797,7 @@ impl World {
                     } else {
                         modifiers.push(OpinionModifier {
                             kind: OpinionModifierKind::ImprovedRelations,
-                            value_milli: IMPROVE_MONTHLY_MILLI,
+                            value_milli: rates[actor].min(IMPROVE_LIMIT_MILLI),
                             yearly_decay_milli: IMPROVE_DECAY_MILLI as u32,
                             max_abs_milli: IMPROVE_LIMIT_MILLI as u32,
                         });

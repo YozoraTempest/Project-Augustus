@@ -218,6 +218,14 @@ impl World {
             .filter(|rule| eval.eval_bool(&scope, &rule.trigger))
             .map(|rule| i128::from(rule.factor) * if rule.scale { i128::from(dev) } else { 1 })
             .sum();
+        let rate = rate
+            + if self.papacy.cardinal_provinces.contains(&id)
+                && self.bull_mechanic("cardinals_spread_institution")
+            {
+                i128::from(self.papacy_rules.cardinals_institution_growth)
+            } else {
+                0
+            };
         if rate <= 0 {
             return 0;
         }

@@ -308,6 +308,7 @@ impl World {
         budget.naval_maintenance = self.annual_naval_maintenance(tag);
         budget.base_maintenance = upkeep.base_annual;
         budget.excess_maintenance = upkeep.excess_annual;
+        budget.tax += self.country_flat(tag, crate::ModifierKey::GlobalTaxIncome);
         budget.loan_interest = self.country_annual_interest(tag);
     }
 
@@ -432,7 +433,9 @@ impl World {
                         limit,
                         fielded,
                         queued: sources.queued,
-                        monthly_tax: annual_tax / monthly,
+                        monthly_tax: (annual_tax
+                            + self.country_flat(tag, crate::ModifierKey::GlobalTaxIncome))
+                            / monthly,
                         monthly_maintenance: upkeep.total_annual() / monthly,
                     },
                 )
@@ -485,11 +488,24 @@ impl World {
     }
 
     fn settle_country_budgets(&mut self, date: GameDate, budgets: &BTreeMap<String, AnnualBudget>) {
+        let reductions: BTreeMap<_, _> = self
+            .country_entries()
+            .filter(|(_, c)| c.finances.inflation > Money::ZERO)
+            .map(|(t, _)| {
+                (
+                    t.clone(),
+                    self.country_flat(t, crate::ModifierKey::InflationReduction) / Money::from(12),
+                )
+            })
+            .collect();
         ordered(&mut self.countries, |(tag, country)| {
             if tag == crate::REBEL_TAG {
                 return;
             }
             country.finances.settle(budgets[tag], date);
+            if let Some(rate) = reductions.get(tag) {
+                country.finances.inflation = (country.finances.inflation - *rate).max(Money::ZERO);
+            }
             self.change_log.country(D::TREASURY, tag);
         });
     }

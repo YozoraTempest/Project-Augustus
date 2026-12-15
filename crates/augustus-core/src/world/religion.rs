@@ -177,6 +177,11 @@ impl super::World {
             .province_modifier_breakdown(id, crate::ModifierKey::GlobalMissionaryStrength)
             .unwrap()
             .permille_total
+            + if kind == 1 {
+                self.country_factor(tag, crate::ModifierKey::GlobalHereticMissionaryStrength) - 1000
+            } else {
+                0
+            }
             + i64::from(faith.other_strength_permille[kind - 1])
             - i64::from(local.resistance_permille)
             - dev as i64 * i64::from(self.religion_rules.strength_penalty_per_dev);
@@ -267,6 +272,7 @@ impl super::World {
                     country, target, ..
                 } = project.clone();
                 self.provinces.get_mut(&id).unwrap().religion = Some(target);
+                self.maintain_cardinals(false);
                 self.clear_conversion(id, &country);
             }
         }

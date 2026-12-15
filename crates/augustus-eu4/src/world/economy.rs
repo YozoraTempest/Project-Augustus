@@ -108,6 +108,9 @@ fn reform_modifiers(content: &ContentRoot) -> Result<BTreeMap<String, ModifierVa
 
 pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<EconomyRules, Error> {
     let mut rules = EconomyRules {
+        inflation_per_loan: defines
+            .money("NEconomy", "INFLATION_FROM_LOAN")?
+            .unwrap_or_default(),
         trade_good_prices: prices::load(content)?,
         ..EconomyRules::default()
     };
