@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 extends RefCounted
 
+signal hre_requested
+signal papacy_requested
+
 const ROOT := "macro_build_interface"
 const Recruitment := preload("res://scenes/game/binders/eu4_recruitment_view.gd")
 const Shipyard := preload("res://scenes/game/binders/eu4_shipyard.gd")
@@ -98,9 +101,21 @@ func _bind_window() -> void:
 	for key in ["states_button", "exploit_button", "recruit_mercs_button", "land_templates_button",
 			"hire_mercenary_company_window", "land_template_header", "navy_template_header",
 			"states_tab_states", "states_tab_edicts", "states_tab_trade_companies",
-			"states_header", "exploit_header", "papal_button", "hre_button", "great_power_button",
+			"states_header", "exploit_header", "great_power_button",
 			"dynastic_button", "improve_relations_window", "select_culture_window"]:
 		_view.set_visible(key, false)
+	if _view.has_control("hre_button"):
+		_view.set_disabled("hre_button", false)
+		_view.bind_button("hre_button", func() -> void: hre_requested.emit())
+		_view.set_tooltip("hre_button", GameText.label("AUG_HUD_HRE"))
+	if _view.has_control("papal_button"):
+		_view.set_disabled("papal_button", false)
+		_view.bind_button("papal_button", func() -> void: papacy_requested.emit())
+		if _is_catholic():
+			_view.set_tooltip("papal_button", GameText.label("AUG_HUD_PAPACY"))
+		else:
+			_view.set_disabled("papal_button", true)
+			_view.set_tooltip("papal_button", GameText.label("AUG_PAPACY_CATHOLIC_ONLY"))
 	for tab: String in TABS:
 		var button: String = TABS[tab][0] + "_button"
 		_view.bind_button(button, _switch.bind(tab))
@@ -600,6 +615,8 @@ func _setup_fallback() -> void:
 	for tab: String in TABS:
 		_add_button(tabs, GameText.label(TABS[tab][1]), _switch.bind(tab))
 	_add_button(tabs, GameText.label("CLOSE"), close)
+	_add_button(tabs, GameText.label("AUG_HUD_HRE"), func() -> void: hre_requested.emit())
+	_add_button(tabs, GameText.label("AUG_HUD_PAPACY"), func() -> void: papacy_requested.emit())
 	var scroll := ScrollContainer.new()
 	box.add_child(scroll)
 	_fallback = VBoxContainer.new()
@@ -614,6 +631,13 @@ func _add_button(host: Control, title: String, callback: Callable) -> void:
 	button.text = title
 	button.pressed.connect(callback, CONNECT_DEFERRED)
 	host.add_child(button)
+
+
+func _is_catholic() -> bool:
+	if not GameSession.is_started():
+		return false
+	var info: Dictionary = GameSession.session.get_country_info(GameSession.get_player_country())
+	return str(info.get("religion_key", "")) == "catholic"
 
 
 func _fallback_rows(rows: Array) -> void:

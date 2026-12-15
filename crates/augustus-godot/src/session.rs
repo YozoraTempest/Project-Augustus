@@ -22,7 +22,8 @@ use augustus_core::debug::{
 };
 use augustus_core::{
     AutonomyAction, Command, CommandOutcome, ConstructionRefund, DiplomatTask, DirtyDomains,
-    EventKind, EventSink, EventType, GameDate, GameSpeed, SavedGame, Simulation, WorldChangeLog,
+    EventKind, EventSink, EventType, GameDate, GameSpeed, ModifierKey, SavedGame, Simulation,
+    WorldChangeLog,
 };
 use augustus_eu4::{
     content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
@@ -46,6 +47,7 @@ use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 mod ages;
 mod disasters;
 mod estates;
+mod hre_papacy;
 mod land_combat;
 #[path = "missions.rs"]
 mod missions;
@@ -200,6 +202,10 @@ impl AugustusSession {
     const DIRTY_DISASTERS: i64 = DirtyDomains::DISASTERS.bits() as i64;
     #[constant]
     const DIRTY_ESTATES: i64 = DirtyDomains::ESTATES.bits() as i64;
+    #[constant]
+    const DIRTY_HRE: i64 = DirtyDomains::HRE.bits() as i64;
+    #[constant]
+    const DIRTY_PAPACY: i64 = DirtyDomains::PAPACY.bits() as i64;
     #[constant]
     const DIRTY_ALL: i64 = DirtyDomains::ALL.bits() as i64;
 
@@ -1803,7 +1809,9 @@ impl AugustusSession {
         let date = self.world_date(world);
         self.budget(world, tag, date)
             .map_or_else(VarDictionary::new, |budget| {
-                read_models::topbar(world, tag, date, &budget)
+                let mut summary = read_models::topbar(world, tag, date, &budget);
+                apply_diplomat_capacity(&mut summary, world.state(), tag, date);
+                summary
             })
     }
 
@@ -1860,6 +1868,18 @@ impl AugustusSession {
         estates::overview(self)
     }
 
+    /// 返回神圣罗马帝国皇帝、选帝侯、改革与成员概况；联机时经 QueryCache 刷新。
+    #[func]
+    fn get_hre_overview(&self) -> VarDictionary {
+        hre_papacy::overview_hre(self)
+    }
+
+    /// 返回教廷控制者、教皇点数、枢机、互动与黄金诏书概况；联机时经 QueryCache 刷新。
+    #[func]
+    fn get_papacy_overview(&self) -> VarDictionary {
+        hre_papacy::overview_papacy(self)
+    }
+
     /// 返回本国主文化、已接受文化、未接受拥有文化及晋升槽位。
     #[func]
     fn get_country_culture_info(&self) -> VarDictionary {
@@ -1909,6 +1929,121 @@ impl AugustusSession {
         args.set("estate_id", &estate_id);
         args.set("agenda_id", &agenda_id);
         self.queue_player_command("select_estate_agenda".into(), args)
+    }
+
+    #[func]
+    fn cast_imperial_vote(&mut self, candidate: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("candidate", &candidate);
+        self.queue_player_command("cast_imperial_vote".into(), args)
+    }
+
+    #[func]
+    fn enact_imperial_reform(&mut self, reform_id: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("reform_id", &reform_id);
+        self.queue_player_command("enact_imperial_reform".into(), args)
+    }
+
+    #[func]
+    fn join_hre(&mut self) -> VarDictionary {
+        self.queue_player_command("join_hre".into(), VarDictionary::new())
+    }
+
+    #[func]
+    fn leave_hre(&mut self) -> VarDictionary {
+        self.queue_player_command("leave_hre".into(), VarDictionary::new())
+    }
+
+    #[func]
+    fn set_province_in_hre(&mut self, province_id: i64, join: bool) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("province_id", province_id);
+        args.set("join", join);
+        self.queue_player_command("set_province_in_hre".into(), args)
+    }
+
+    #[func]
+    fn add_all_provinces_to_hre(&mut self) -> VarDictionary {
+        self.queue_player_command("add_all_provinces_to_hre".into(), VarDictionary::new())
+    }
+
+    #[func]
+    fn dismantle_hre(&mut self) -> VarDictionary {
+        self.queue_player_command("dismantle_hre".into(), VarDictionary::new())
+    }
+
+    #[func]
+    fn grant_electorate(&mut self, target: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("target", &target);
+        self.queue_player_command("grant_electorate".into(), args)
+    }
+
+    #[func]
+    fn revoke_electorate(&mut self, target: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("target", &target);
+        self.queue_player_command("revoke_electorate".into(), args)
+    }
+
+    #[func]
+    fn grant_free_city(&mut self, target: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("target", &target);
+        self.queue_player_command("grant_free_city".into(), args)
+    }
+
+    #[func]
+    fn revoke_free_city(&mut self, target: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("target", &target);
+        self.queue_player_command("revoke_free_city".into(), args)
+    }
+
+    #[func]
+    fn invest_papal_influence(&mut self) -> VarDictionary {
+        self.queue_player_command("invest_papal_influence".into(), VarDictionary::new())
+    }
+
+    #[func]
+    fn trigger_papal_action(&mut self, action_id: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("action_id", &action_id);
+        self.queue_player_command("trigger_papal_action".into(), args)
+    }
+
+    #[func]
+    fn buy_indulgence(&mut self) -> VarDictionary {
+        self.queue_player_command("buy_indulgence".into(), VarDictionary::new())
+    }
+
+    #[func]
+    fn pick_golden_bull(&mut self, bull_id: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("bull_id", &bull_id);
+        self.queue_player_command("pick_golden_bull".into(), args)
+    }
+
+    #[func]
+    fn excommunicate_ruler(&mut self, target: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("target", &target);
+        self.queue_player_command("excommunicate_ruler".into(), args)
+    }
+
+    #[func]
+    fn lift_excommunication(&mut self, target: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("target", &target);
+        self.queue_player_command("lift_excommunication".into(), args)
+    }
+
+    #[func]
+    fn call_crusade(&mut self, target: GString) -> VarDictionary {
+        let mut args = VarDictionary::new();
+        args.set("target", &target);
+        self.queue_player_command("call_crusade".into(), args)
     }
 
     #[func]
@@ -2002,7 +2137,31 @@ impl AugustusSession {
         ) else {
             return VarDictionary::new();
         };
-        crate::institutions::province(opening, tag, id, self.world_date(opening))
+        let mut panel = crate::institutions::province(opening, tag, id, self.world_date(opening));
+        let local = opening
+            .state()
+            .province_modifier_breakdown(id, ModifierKey::LocalDevelopmentCost)
+            .unwrap_or_default();
+        let local_tip = crate::tooltip::details(opening, local, "MODIFIER_LOCAL_DEVELOPMENT_COST");
+        if !local_tip.is_empty() {
+            for field in ["tax", "production", "manpower"] {
+                if let Some(value) = panel.get(field) {
+                    let mut button: VarDictionary = value.to();
+                    let existing = button
+                        .get("tooltip")
+                        .map(|tooltip| tooltip.to::<GString>().to_string())
+                        .unwrap_or_default();
+                    let combined = if existing.is_empty() {
+                        local_tip.clone()
+                    } else {
+                        format!("{existing}\n{local_tip}")
+                    };
+                    button.set("tooltip", combined.as_str());
+                    panel.set(field, &button);
+                }
+            }
+        }
+        panel
     }
 
     #[func]
@@ -2380,6 +2539,15 @@ impl AugustusSession {
                         date,
                         claims && self.room.is_none(),
                     );
+                    let (available, total) = diplomat_availability(world, player, date);
+                    relation.set("diplomats_available", available as i64);
+                    relation.set("diplomats_total", total as i64);
+                    if claims && self.room.is_none() {
+                        let has_targets = relation
+                            .get("claim_targets")
+                            .is_some_and(|targets| !targets.to::<VarArray>().is_empty());
+                        relation.set("can_fabricate_claim", has_targets && available > 0);
+                    }
                     if self.room.is_some() {
                         let reply = self.query(QueryRequest::DiplomacyTarget {
                             target: other.clone(),
@@ -4164,6 +4332,7 @@ impl AugustusSession {
         let player = self.player_country.as_deref();
         let mut info = crate::info::province_info(world, id, player, date);
         read_models::province_projects(&mut info, world, id, player, date);
+        hre_papacy::province_hre(&mut info, world, id, player, date);
         info
     }
 
@@ -6063,6 +6232,64 @@ fn parse_player_command(
             estate_id: text("estate_id")?,
             agenda_id: text("agenda_id")?,
         },
+        "cast_imperial_vote" => Command::CastImperialVote {
+            country,
+            candidate: text("candidate")?,
+        },
+        "enact_imperial_reform" => Command::EnactImperialReform {
+            country,
+            reform_id: text("reform_id")?,
+        },
+        "join_hre" => Command::JoinHre { country },
+        "leave_hre" => Command::LeaveHre { country },
+        "set_province_in_hre" => Command::SetProvinceInHre {
+            country,
+            province: province()?,
+            join: match get("join") {
+                Some(DispatchArg::Bool(value)) => value,
+                _ => return Err(InvalidArgument("join")),
+            },
+        },
+        "add_all_provinces_to_hre" => Command::AddAllProvincesToHre { country },
+        "dismantle_hre" => Command::DismantleHre { country },
+        "grant_electorate" => Command::GrantElectorate {
+            country,
+            target: text("target")?,
+        },
+        "revoke_electorate" => Command::RevokeElectorate {
+            country,
+            target: text("target")?,
+        },
+        "grant_free_city" => Command::GrantFreeCity {
+            country,
+            target: text("target")?,
+        },
+        "revoke_free_city" => Command::RevokeFreeCity {
+            country,
+            target: text("target")?,
+        },
+        "invest_papal_influence" => Command::InvestPapalInfluence { country },
+        "trigger_papal_action" => Command::TriggerPapalAction {
+            country,
+            action_id: text("action_id")?,
+        },
+        "buy_indulgence" => Command::BuyIndulgence { country },
+        "pick_golden_bull" => Command::PickGoldenBull {
+            country,
+            bull_id: text("bull_id")?,
+        },
+        "excommunicate_ruler" => Command::ExcommunicateRuler {
+            country,
+            target: text("target")?,
+        },
+        "lift_excommunication" => Command::LiftExcommunication {
+            country,
+            target: text("target")?,
+        },
+        "call_crusade" => Command::CallCrusade {
+            country,
+            target: text("target")?,
+        },
         "assign_fleet_protect_trade" => Command::AssignFleetProtectTrade {
             country,
             fleet_id: id("fleet_id")?,
@@ -6481,6 +6708,38 @@ fn parse_return_core(term: &str) -> Option<(u32, String)> {
     let (province, tag) = term.split_once('|')?;
     let province = province.parse().ok()?;
     (!tag.trim().is_empty()).then(|| (province, tag.to_owned()))
+}
+
+/// 可用外交官包含尚未派出任务的空闲容量，总数取基础容量与现有任务数的较大者。
+fn diplomat_availability(
+    world: &augustus_core::World,
+    tag: &str,
+    date: GameDate,
+) -> (usize, usize) {
+    let pool = world.diplomacy().diplomat_pool(tag);
+    let capacity = world.diplomat_capacity(tag);
+    let idle = pool
+        .tasks()
+        .iter()
+        .take(capacity)
+        .filter(|task| {
+            matches!(task, DiplomatTask::Idle)
+                || matches!(task, DiplomatTask::Returning { arrives_on } if *arrives_on <= date)
+        })
+        .count();
+    let available = idle + capacity.saturating_sub(pool.tasks().len());
+    (available, capacity.max(pool.tasks().len()))
+}
+
+fn apply_diplomat_capacity(
+    summary: &mut VarDictionary,
+    world: &augustus_core::World,
+    tag: &str,
+    date: GameDate,
+) {
+    let (available, total) = diplomat_availability(world, tag, date);
+    summary.set("diplomats_available", available as i64);
+    summary.set("diplomats_total", total as i64);
 }
 
 fn province_ids(values: &PackedInt64Array) -> Option<Vec<u32>> {

@@ -66,6 +66,8 @@ var _shipyard_province := 0
 var _macrobuilder := preload("res://scenes/game/binders/eu4_macrobuilder.gd").new()
 var _ledger := preload("res://scenes/game/binders/eu4_ledger.gd").new()
 var _ages := preload("res://scenes/game/binders/eu4_ages_view.gd").new()
+var _hre := preload("res://scenes/game/binders/eu4_hre_view.gd").new()
+var _papacy := preload("res://scenes/game/binders/eu4_papacy_view.gd").new()
 var _province_refresh_id := 0
 var _shipyard: Control
 var _fleet_view: Control
@@ -227,12 +229,23 @@ func _ready() -> void:
 	move_child(_ages, menu_layer.get_index())
 	_ages.setup(directory)
 	_topbar_binder.ages_requested.connect(_ages.toggle)
+	add_child(_hre)
+	move_child(_hre, menu_layer.get_index())
+	_hre.setup(directory)
+	add_child(_papacy)
+	move_child(_papacy, menu_layer.get_index())
+	_papacy.setup(directory)
+	_macrobuilder.hre_requested.connect(_toggle_hre)
+	_macrobuilder.papacy_requested.connect(_toggle_papacy)
+	_minimap.hre_requested.connect(_toggle_hre)
+	_minimap.papacy_requested.connect(_toggle_papacy)
 	_minimap.ledger_requested.connect(_ledger.toggle)
 	_minimap.bottom_log_toggled.connect(_messages.toggle_bottom_log)
 	_messages.bottom_log_opened_changed.connect(_minimap.set_bottom_log_open)
 	_minimap.menu_requested.connect(_show_in_game_menu)
 	if not _minimap.visible:
 		ProvinceMapView.add_surface_modes(controls, directory, map_view)
+		_add_fallback_hud_buttons(controls)
 	if staged:
 		await get_tree().process_frame
 	if backend.is_network_game():
@@ -284,6 +297,8 @@ func _layout_hud() -> void:
 	_macrobuilder.layout(size, factor)
 	_ledger.layout(size, factor)
 	_ages.layout(size, factor)
+	_hre.layout(size, factor)
+	_papacy.layout(size, factor)
 	if _court.available:
 		var court_top: float = _court.art_origin.y * factor
 		var court_scale := minf(factor, minf(maxf(1.0, size.y - court_top) / _court.size.y,
@@ -319,6 +334,33 @@ func _layout_right_hud(top_scale: float) -> void:
 
 func _toggle_court() -> void:
 	_toggle_country_page("court")
+
+
+func _add_fallback_hud_buttons(controls: Control) -> void:
+	var hre_button := Button.new()
+	hre_button.text = GameText.label("AUG_HUD_HRE")
+	hre_button.pressed.connect(_toggle_hre)
+	controls.add_child(hre_button)
+	var papacy_button := Button.new()
+	papacy_button.text = GameText.label("AUG_HUD_PAPACY")
+	papacy_button.pressed.connect(_toggle_papacy)
+	controls.add_child(papacy_button)
+
+
+func _toggle_hre() -> void:
+	if _hre == null:
+		return
+	if not _hre.is_open():
+		_papacy.close()
+	_hre.toggle()
+
+
+func _toggle_papacy() -> void:
+	if _papacy == null:
+		return
+	if not _papacy.is_open():
+		_hre.close()
+	_papacy.toggle()
 
 
 func _toggle_economy() -> void:
@@ -395,6 +437,12 @@ func _set_recruitment(province_id: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _hre != null and _hre.handle_key(event):
+		get_viewport().set_input_as_handled()
+		return
+	if _papacy != null and _papacy.handle_key(event):
+		get_viewport().set_input_as_handled()
+		return
 	if _ages != null and _ages.handle_key(event):
 		get_viewport().set_input_as_handled()
 		return
@@ -451,7 +499,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		var focus := get_viewport().gui_get_focus_owner()
 		if not (focus is LineEdit or focus is TextEdit or _menu_modal_active() or menu_layer.visible or disband_dialog.visible or peace_dialog.visible or _war_overview.visible):
 			var key: Key = event.get_keycode_with_modifiers()
-			if _army.try_split_shortcut(key) or (_siege.visible and _siege.try_shortcut(key)) or _minimap.try_mode_shortcut(key):
+			if _army.try_split_shortcut(key) or (_siege.visible and _siege.try_shortcut(key)) \
+					or _minimap.try_mode_shortcut(key) or _hre.try_shortcut(key) or _papacy.try_shortcut(key):
 				get_viewport().set_input_as_handled()
 				return
 	if not event.is_action_pressed("ui_cancel") or event.is_echo():
