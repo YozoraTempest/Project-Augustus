@@ -943,6 +943,15 @@ fn paused_annexation_retains_paid_progress_across_save_after_cost_drops() {
         resumed.world.province(2).unwrap().owner.as_deref(),
         Some("AAA")
     );
+    let completed = restore(
+        &colonial_realm(false),
+        campaign_save(&resumed.world, &resumed.simulation),
+    );
+    assert_eq!(completed.world.province_garrison(2), None);
+    assert_eq!(
+        completed.world.diplomacy().annexed_subject_penalties()["AAA"],
+        resumed.world.diplomacy().annexed_subject_penalties()["AAA"]
+    );
 }
 
 #[test]

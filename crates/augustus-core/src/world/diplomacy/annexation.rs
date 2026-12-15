@@ -377,6 +377,7 @@ impl World {
             province.local_autonomy_milli = province
                 .local_autonomy_milli
                 .max(rules.autonomy_at_diplo_annex_milli);
+            self.sync_province_fort(id);
             self.change_log.province(domains, id, Some(overlord));
             self.change_log.map_control_provinces.insert(id);
             self.change_log.map_ownership_changed = true;
