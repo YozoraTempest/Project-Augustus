@@ -83,7 +83,10 @@ func _listen() -> void:
 func _chat_lines() -> Array:
 	if _room.peer != _room.host:
 		return GameSession.lobby_chat
-	var lines := [{"chat_id": "local_room", "nick": _text("AUG_MP_SESSION"), "text": _room.name + "  " + GameSession.lobby_addresses}]
+	var address := GameSession.lobby_addresses
+	if not GameSession.lobby_code.is_empty() and not GameSession.lobby_code in address:
+		address = GameSession.lobby_code + "  " + address
+	var lines := [{"chat_id": "local_room", "nick": _text("AUG_MP_SESSION"), "text": _room.name + "  " + address}]
 	lines.append_array(GameSession.lobby_chat)
 	return lines
 
@@ -149,11 +152,7 @@ func action(key: String) -> bool:
 			if not _host:
 				_request("observe")
 		"checksum_click_button":
-			var lines := PackedStringArray([_room.name, _room.version])
-			lines.append_array(GameSession.lobby_addresses.split(", ", false))
-			for domain: String in _room.domains:
-				lines.append(domain + "  " + _room.domains[domain])
-			StockDialog.open_notice(_screen, _text("CHECKSUM") + _room.checksum, "\n".join(lines))
+			_open_checksum()
 		"lobby_chat_button":
 			_send(_chat.text)
 		"play_button":
@@ -170,6 +169,32 @@ func action(key: String) -> bool:
 		_:
 			return not _host and key in _screen.DATE_STEPS
 	return true
+
+
+func _open_checksum() -> void:
+	var lines := PackedStringArray([_room.name, _room.version])
+	lines.append_array(GameSession.lobby_addresses.split(", ", false))
+	if not GameSession.lobby_code.is_empty():
+		lines.append("CODE  " + GameSession.lobby_code)
+	for domain: String in _room.domains:
+		lines.append(domain + "  " + _room.domains[domain])
+	if GameSession.lobby_code.is_empty():
+		StockDialog.open_notice(_screen, _text("CHECKSUM") + _room.checksum, "\n".join(lines))
+		return
+	var dialog := AcceptDialog.new()
+	dialog.title = _text("CHECKSUM") + _room.checksum
+	dialog.dialog_text = "\n".join(lines)
+	var copy := dialog.add_button("⧉", true, "copy_code")
+	copy.tooltip_text = GameSession.lobby_code
+	dialog.custom_action.connect(func(action: StringName) -> void:
+		if str(action) == "copy_code":
+			DisplayServer.clipboard_set(GameSession.lobby_code)
+			dialog.hide()
+			dialog.queue_free())
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	_screen.add_child(dialog)
+	dialog.popup_centered()
 
 
 func refresh() -> void:

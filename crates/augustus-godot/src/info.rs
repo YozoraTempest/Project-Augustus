@@ -427,7 +427,8 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
         "history_conflicts",
         world.country_history_has_conflicts(tag),
     );
-    let [r, g, b] = world.country_color(tag).expect("注册国家具有地图颜色");
+    // 动态殖民领在内容表中没有颜色条目，使用地图默认底色而不是中断预览。
+    let [r, g, b] = world.country_color(tag).unwrap_or([170, 164, 145]);
     info.set(
         "color",
         Color::from_rgb(

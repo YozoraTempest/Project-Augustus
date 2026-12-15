@@ -74,6 +74,7 @@ var room_error := ""
 var lobby_state := {}
 var lobby_chat: Array = []
 var lobby_addresses := ""
+var lobby_code := ""
 var startup_country := ""
 var startup_bookmark := ""
 var startup_date := ""
@@ -119,7 +120,7 @@ func _ready() -> void:
 		startup_bookmark = arguments[index + 1]
 	session.set_requested_opening(startup_date, startup_bookmark)
 	if "--host" in arguments or "--join" in arguments:
-		for key: String in ["host", "join", "nick", "country", "seats", "password", "admin_password", "save", "bookmark", "start-date"]:
+		for key: String in ["host", "join", "nick", "country", "seats", "password", "admin_password", "save", "bookmark", "start-date", "tls-ca"]:
 			index = arguments.find("--" + key)
 			if index >= 0 and index + 1 < arguments.size():
 				startup_room[key] = arguments[index + 1]
@@ -196,11 +197,18 @@ func open_room(options: Dictionary) -> String:
 	lobby_state = {}
 	lobby_chat = []
 	lobby_addresses = ""
+	lobby_code = ""
 	if options.get("interactive", false) and options.has("host"):
 		var endpoint := str(options.host)
-		var port := endpoint.get_slice(":", endpoint.count(":"))
-		var ip := endpoint.left(endpoint.rfind(":")).trim_prefix("[").trim_suffix("]")
-		lobby_addresses = _listen_addresses(ip, port, IP.get_local_addresses())
+		if "://" in endpoint:
+			lobby_addresses = endpoint
+		else:
+			var port := endpoint.get_slice(":", endpoint.count(":"))
+			var ip := endpoint.left(endpoint.rfind(":")).trim_prefix("[").trim_suffix("]")
+			lobby_addresses = _listen_addresses(ip, port, IP.get_local_addresses())
+	elif options.has("join") and "://" in str(options.join):
+		lobby_addresses = str(options.join)
+		lobby_code = relay_code(lobby_addresses)
 	stop_debug_ipc()
 	debug_directory = ""
 	if _debug_console != null:
@@ -209,6 +217,14 @@ func open_room(options: Dictionary) -> String:
 	if options.has("save"):
 		options.save = ProjectSettings.globalize_path(options.save)
 	return session.start_network_room(options)
+
+
+## 中继分享串末尾的 6 位房间码；直连地址返回空串。
+static func relay_code(uri: String) -> String:
+	if not "://" in uri:
+		return ""
+	var code := uri.substr(uri.rfind("/") + 1)
+	return code if code.length() == 6 else ""
 
 
 func is_observer() -> bool:
@@ -259,6 +275,12 @@ func _poll_simulation() -> void:
 		_refresh_forest_ownership()
 		_restore_date_labels()
 		scenario_finished.emit("")
+	if batch.has("relay"):
+		var relay: Dictionary = batch.relay
+		lobby_code = str(relay.get("code", lobby_code))
+		var uri := str(relay.get("uri", ""))
+		if not uri.is_empty():
+			lobby_addresses = (lobby_code + "  " if not lobby_code.is_empty() else "") + uri
 	if batch.has("room") or batch.has("network_events") or batch.has("chat") or batch.has("checkpoint_total"):
 		if batch.has("room"):
 			lobby_state = batch.room
@@ -868,6 +890,7 @@ func clear_game() -> void:
 	lobby_state = {}
 	lobby_chat = []
 	lobby_addresses = ""
+	lobby_code = ""
 	session.return_to_opening()
 	_cancel_runtime_receipts()
 	if _debug_console != null:

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::*;
+use augustus_net::relay::ConnectEndpoint;
 use runtime::network::{Config, Input, Notices};
-use std::io::Read;
+use std::{io::Read, path::PathBuf};
 
 pub(super) struct RoomHandle {
     pub host: bool,
@@ -107,9 +108,28 @@ impl AugustusSession {
                 .unwrap_or_default()
         };
         let host = !arg("host").is_empty();
-        let Ok(address) = arg(if host { "host" } else { "join" }).parse() else {
+        let raw = arg(if host { "host" } else { "join" });
+        let Ok(endpoint) = raw.parse::<ConnectEndpoint>() else {
             return project_message("net.address");
         };
+        let tls_ca_path = match arg("tls_ca") {
+            path if path.is_empty() => arg("tls-ca"),
+            path => path,
+        };
+        let tls_ca = match tls_ca_path {
+            path if path.is_empty() => None,
+            path => Some(PathBuf::from(path)),
+        };
+        if tls_ca.is_some() && !matches!(&endpoint, ConnectEndpoint::Relay { tls: true, .. }) {
+            return project_message("net.address");
+        }
+        match (&endpoint, host) {
+            (ConnectEndpoint::Relay { code: Some(_), .. }, true)
+            | (ConnectEndpoint::Relay { code: None, .. }, false) => {
+                return project_message("net.address");
+            }
+            _ => {}
+        }
         let interactive = options.get("interactive").is_some_and(|v| v.booleanize());
         let (actions, inputs) = std::sync::mpsc::channel();
         let country = arg("country");
@@ -136,7 +156,8 @@ impl AugustusSession {
             inputs,
             name: arg("name"),
             host,
-            address,
+            endpoint,
+            tls_ca,
             country,
             nick: arg("nick"),
             password: (!password.is_empty()).then_some(password),
@@ -190,6 +211,7 @@ impl AugustusSession {
         let Notices {
             preview,
             room,
+            relay,
             events,
             chat,
             progress,
@@ -205,6 +227,9 @@ impl AugustusSession {
                 handle.observer = value["members"][value["peer"].to_string()]["role"] == "Observer";
             }
             result.set("room", &json_dict(&value))
+        }
+        if let Some(value) = relay {
+            result.set("relay", &json_dict(&value))
         }
         if let Some(handle) = &mut self.room {
             batch

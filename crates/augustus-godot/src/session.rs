@@ -203,6 +203,8 @@ impl AugustusSession {
     #[constant]
     const DIRTY_ESTATES: i64 = DirtyDomains::ESTATES.bits() as i64;
     #[constant]
+    const DIRTY_DYNAMIC_COUNTRIES: i64 = DirtyDomains::DYNAMIC_COUNTRIES.bits() as i64;
+    #[constant]
     const DIRTY_HRE: i64 = DirtyDomains::HRE.bits() as i64;
     #[constant]
     const DIRTY_PAPACY: i64 = DirtyDomains::PAPACY.bits() as i64;
@@ -2307,6 +2309,21 @@ impl AugustusSession {
                 row.set("tag", other.as_str());
                 row.set("name", world.display_name(other).as_str());
                 row.set("kind", kind);
+                if let Some(meta) = state
+                    .country(other)
+                    .and_then(|country| country.dynamic_meta.as_ref())
+                {
+                    row.set("dynamic", true);
+                    row.set("parent_tag", meta.parent_tag.as_str());
+                    let [r, g, b] = meta.color_rgb;
+                    row.set("color", Color::from_rgba8(r, g, b, 255));
+                    row.set("colonial_region", meta.colonial_region.as_str());
+                    row.set(
+                        "colonial_region_name",
+                        world.display_name(&meta.colonial_region).as_str(),
+                    );
+                    row.set("founded_on", meta.founded_on.to_string().as_str());
+                }
                 if let Some(sprite) = world.subject_type_sprite(kind) {
                     row.set("kind_sprite", sprite);
                 }
@@ -2335,6 +2352,21 @@ impl AugustusSession {
                             .budget(world, other, date)
                             .map(|budget| budget.vassal_fee);
                         crate::info::money(&mut row, "income", fee);
+                        row.set(
+                            "annex",
+                            &read_models::subject_annexation(world, &tag, other, date),
+                        );
+                    } else if tie.kind == augustus_core::SubjectKind::Colony
+                        && let Some(rate) = state.colony_tariff_rate(&tag)
+                        && let Some(tax) = state
+                            .country(other)
+                            .and_then(|country| country.finances.last_settlement())
+                            .map(|settlement| settlement.tax)
+                            .or_else(|| {
+                                state.country_monthly_budget(other).map(|budget| budget.tax)
+                            })
+                    {
+                        crate::info::money(&mut row, "tariff", Some(tax * rate));
                     }
                 }
                 subject_details.set(other.as_str(), &row);
@@ -2409,6 +2441,36 @@ impl AugustusSession {
                         if let Some(code) = a.quote.error_code.as_deref() {
                             view.set(error, code);
                         }
+                    }
+                }
+                // 网络查询的公开动作集不含吞并/取消吞并；这两项只依赖本国
+                // 影子世界中的属国关系与私有吞并进度，可以直接本地报价。
+                for (allowed, error, kind) in
+                    COUNTRY_DIPLOMATIC_ACTIONS.iter().filter(|(_, _, kind)| {
+                        matches!(
+                            kind,
+                            augustus_core::DiplomaticAction::StartAnnexation
+                                | augustus_core::DiplomaticAction::CancelAnnexation
+                        )
+                    })
+                {
+                    if d.actions.iter().any(|a| a.action == *kind) {
+                        continue;
+                    }
+                    let quote = player
+                        .map(|player| state.quote_diplomatic_action(player, &tag, *kind, date));
+                    view.set(*allowed, quote.as_ref().is_some_and(|quote| quote.allowed));
+                    let command = allowed.trim_start_matches("can_");
+                    view.set(
+                        format!("{command}_accepted").as_str(),
+                        quote.as_ref().is_some_and(|quote| quote.accepted),
+                    );
+                    view.set(
+                        format!("{command}_needs_acceptance").as_str(),
+                        kind.needs_acceptance(),
+                    );
+                    if let Some(code) = quote.and_then(|quote| quote.error_code) {
+                        view.set(*error, code);
                     }
                 }
                 view.set("has_coalition", d.has_coalition);
@@ -2540,6 +2602,10 @@ impl AugustusSession {
                         date,
                         claims && self.room.is_none(),
                     );
+                    relation.set(
+                        "annex",
+                        &read_models::subject_annexation(opening, player, &other, date),
+                    );
                     let (available, total) = diplomat_availability(world, player, date);
                     relation.set("diplomats_available", available as i64);
                     relation.set("diplomats_total", total as i64);
@@ -2622,6 +2688,23 @@ impl AugustusSession {
                             } else {
                                 "request_military_access"
                             }],
+                            "influence" => {
+                                let annex =
+                                    read_models::subject_annexation(opening, player, &other, date);
+                                if annex
+                                    .get("active")
+                                    .is_some_and(|active| active.to::<bool>())
+                                {
+                                    vec!["cancel_annexation"]
+                                } else if annex
+                                    .get("vassal")
+                                    .is_some_and(|vassal| vassal.to::<bool>())
+                                {
+                                    vec!["start_annexation"]
+                                } else {
+                                    Vec::new()
+                                }
+                            }
                             _ => continue,
                         };
                         for action in actions {
@@ -2741,6 +2824,12 @@ impl AugustusSession {
                 Ok(command) => command,
                 Err(error) => return player_bridge_failure(&kind, Some(world), error),
             };
+        let annexation_target = match &command {
+            Command::StartAnnexation { target, .. } | Command::CancelAnnexation { target, .. } => {
+                Some(target.clone())
+            }
+            _ => None,
+        };
         if self.runtime.is_some() {
             let country = country.clone();
             return runtime_command_response(
@@ -2762,12 +2851,11 @@ impl AugustusSession {
         ) {
             Ok(outcome) => outcome,
             Err(error) => {
-                return command_response(
-                    false,
-                    error.error_code(),
-                    &player_command(world, country, &subject, &error),
-                    VarDictionary::new(),
-                );
+                let message = annexation_target
+                    .as_deref()
+                    .and_then(|target| annexation_failure(world, target, &error))
+                    .unwrap_or_else(|| player_command(world, country, &subject, &error));
+                return command_response(false, error.error_code(), &message, VarDictionary::new());
             }
         };
         if world.state_mut().take_control_changed() {
@@ -2845,7 +2933,15 @@ impl AugustusSession {
         if sight.is_empty() {
             return PackedByteArray::new();
         }
-        let mut known = vec![0; self.country_render_ids.len() + 1];
+        // 动态国家的渲染编号是追加分配的，可能大于国家总数；按最大编号开表。
+        let mut known = vec![
+            0;
+            self.country_render_ids
+                .values()
+                .copied()
+                .max()
+                .map_or(1, |id| id as usize + 1)
+        ];
         for &id in world.map().mapped_province_ids() {
             if sight.get(id as usize).is_some_and(|&value| value != 0)
                 && let Some(owner) = state.province_owner(id)
@@ -4146,7 +4242,11 @@ impl AugustusSession {
         };
         let map = world.map();
         let width = map.summary().width as usize;
-        let (regions, target) = if group != 0 {
+        let (regions, target) = if group < 0 {
+            // 动态国名海面合成行用负 group 作为拟合哨兵：拟合目标固定为无主/海面
+            // 区域 0，可见性仍由调用方传入的 id（动态国家渲染编号）决定。
+            (&self.ink_owners, 0_i64)
+        } else if group != 0 {
             (&self.ink_groups, group)
         } else {
             (&self.ink_owners, id)
@@ -4178,6 +4278,9 @@ impl AugustusSession {
         if self.lettering.is_some() {
             return;
         }
+        if countries {
+            self.ensure_dynamic_country_render_ids();
+        }
         let Some(world) = &self.world else {
             return;
         };
@@ -4191,7 +4294,7 @@ impl AugustusSession {
         };
         let capitals = owners.as_ref().map_or_else(BTreeMap::new, |owners| {
             if self.preview_date.is_empty() {
-                current_capitals(world, owners)
+                current_capitals(world, &self.country_render_ids, owners)
             } else {
                 world.label_capitals(&self.preview_date, owners)
             }
@@ -4223,9 +4326,224 @@ impl AugustusSession {
             rows = letter_rows(&layout);
             if countries {
                 self.ink_groups = layout.groups;
+                self.append_dynamic_country_labels(&mut rows);
             }
         }
         rows
+    }
+
+    /// 地图排字只认识读图时的静态国家时间线；动态殖民领的渲染编号不在其中，
+    /// 因此按其首都位置补一行国名。分组号使用 0，让贴地时直接查归属表。
+    fn append_dynamic_country_labels(&self, rows: &mut Array<VarDictionary>) {
+        let Some(world) = &self.world else {
+            return;
+        };
+        let names: BTreeMap<i64, String> = world
+            .state()
+            .country_entries()
+            .filter_map(|(tag, country)| {
+                country.dynamic_meta.as_ref()?;
+                let render_id = *self.country_render_ids.get(tag)?;
+                let name = world.display_name(tag);
+                let name = name.trim();
+                (!name.is_empty() && name != tag).then(|| (i64::from(render_id), name.to_owned()))
+            })
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let mut filled = BTreeSet::new();
+        let mut kept = Array::<VarDictionary>::new();
+        for row in rows.iter_shared() {
+            let mut row = row;
+            let id = row.get("id").and_then(|id| id.try_to::<i64>().ok());
+            if let Some(id) = id
+                && let Some(name) = names.get(&id)
+            {
+                if row_spine_adequate(&row, name) {
+                    row.set("text", name.as_str());
+                    filled.insert(id);
+                    kept.push(&row);
+                }
+                continue;
+            }
+            kept.push(&row);
+        }
+        *rows = kept;
+        for (tag, country) in world.state().country_entries() {
+            if country.dynamic_meta.is_none() {
+                continue;
+            }
+            let Some(&render_id) = self.country_render_ids.get(tag) else {
+                continue;
+            };
+            if filled.contains(&i64::from(render_id)) {
+                continue;
+            }
+            let Some([cx, cy]) = country
+                .capital
+                .and_then(|capital| world.map().province_anchor(capital))
+            else {
+                continue;
+            };
+            let name = world.display_name(tag);
+            let name = name.trim();
+            if name.is_empty() || name == tag {
+                continue;
+            }
+            let capital = [cx as f32 + 0.5, cy as f32 + 0.5];
+            let width = world.map().summary().width as usize;
+            let map_height = world.map().summary().height as usize;
+            let owned: BTreeSet<u32> = world.state().owned_land_provinces(tag).collect();
+            let province_ids = world.map().province_ids();
+            let owned_pixel = |x: usize, y: usize| -> bool {
+                let Some(pid) = province_ids.get(y * width + x).copied() else {
+                    return false;
+                };
+                owned.contains(&pid)
+                    && self.ink_owners.get(pid as usize).copied() == Some(render_id)
+            };
+            // 小型岛国/殖民领的本土陆地放不下完整国名时，在首都附近海面合成
+            // 一条完整本地化国名；负 group 哨兵只让 fit_ink 按海面拟合，
+            // 行 id 仍是动态国家渲染编号，战争迷雾可见性照常按该编号查询。
+            let label_height = 20.0_f32;
+            let label_length = (name.chars().count() as f32 * 14.0 + 12.0).clamp(48.0, 260.0);
+            let sea_pixel = |x: usize, y: usize| -> bool {
+                let Some(pid) = province_ids.get(y * width + x).copied() else {
+                    return false;
+                };
+                self.ink_owners.get(pid as usize).copied() == Some(0)
+                    && world.map().ink_region(x, y, &self.ink_owners) == 0
+            };
+            let mut best_sea: Option<(f32, usize, usize, usize)> = None;
+            if width > 0 && map_height > 0 && !self.ink_owners.is_empty() {
+                let margin_x = label_length + 72.0_f32;
+                let margin_y = 150.0_f32;
+                let x0 = (cx as f32 - margin_x).max(0.0) as usize;
+                let x1 = ((cx as f32 + margin_x).min(width as f32 - 1.0)).max(0.0) as usize;
+                let y0 = (cy as f32 - margin_y).max(0.0) as usize;
+                let y1 = ((cy as f32 + margin_y).min(map_height as f32 - 1.0)).max(0.0) as usize;
+                for y in y0..=y1 {
+                    let mut x = x0;
+                    while x <= x1 {
+                        if sea_pixel(x, y) {
+                            let start = x;
+                            while x <= x1 && sea_pixel(x, y) {
+                                x += 1;
+                            }
+                            let length = x - start;
+                            if length as f32 >= label_length {
+                                let middle = start + length / 2;
+                                let mut up = y;
+                                while up > 0 && sea_pixel(middle, up - 1) {
+                                    up -= 1;
+                                }
+                                let mut down = y;
+                                while down + 1 < map_height && sea_pixel(middle, down + 1) {
+                                    down += 1;
+                                }
+                                if (down - up + 1) as f32 >= label_height * 1.15 {
+                                    let center = start as f32 + length as f32 * 0.5;
+                                    let distance = ((center - cx as f32).powi(2)
+                                        + (y as f32 - cy as f32).powi(2))
+                                    .sqrt();
+                                    if best_sea.is_none_or(|(best, ..)| distance < best) {
+                                        best_sea = Some((distance, length, y, start));
+                                    }
+                                }
+                            }
+                        } else {
+                            x += 1;
+                        }
+                    }
+                }
+            }
+            let mut fallback_run: Option<(usize, usize, usize)> = None;
+            if best_sea.is_none()
+                && width > 0
+                && map_height > 0
+                && !owned.is_empty()
+                && !self.ink_owners.is_empty()
+            {
+                let margin = 180.0_f32;
+                let x0 = (cx as f32 - margin).max(0.0) as usize;
+                let x1 = ((cx as f32 + margin).min(width as f32 - 1.0)).max(0.0) as usize;
+                let y0 = (cy as f32 - margin).max(0.0) as usize;
+                let y1 = ((cy as f32 + margin).min(map_height as f32 - 1.0)).max(0.0) as usize;
+                for y in y0..=y1 {
+                    let mut x = x0;
+                    while x <= x1 {
+                        if owned_pixel(x, y) {
+                            let start = x;
+                            while x <= x1 && owned_pixel(x, y) {
+                                x += 1;
+                            }
+                            let length = x - start;
+                            if length >= 8 && fallback_run.is_none_or(|(best, _, _)| length > best)
+                            {
+                                fallback_run = Some((length, y, start));
+                            }
+                        } else {
+                            x += 1;
+                        }
+                    }
+                }
+            }
+            let (start, end, height, row_group) = if let Some((_, length, y, x_start)) = best_sea {
+                let y_center = y as f32 + 0.5;
+                (
+                    [x_start as f32 + 1.0, y_center],
+                    [(x_start + length - 1) as f32 + 0.5, y_center],
+                    label_height,
+                    -(i64::from(render_id) + 1),
+                )
+            } else if let Some((length, y, x_start)) = fallback_run {
+                let middle = x_start + length / 2;
+                let mut up = y;
+                while up > 0 && owned_pixel(middle, up - 1) {
+                    up -= 1;
+                }
+                let mut down = y;
+                while down + 1 < map_height && owned_pixel(middle, down + 1) {
+                    down += 1;
+                }
+                let thickness = (down - up + 1) as f32;
+                let y_center = y as f32 + 0.5;
+                (
+                    [x_start as f32 + 1.0, y_center],
+                    [(x_start + length - 1) as f32 + 0.5, y_center],
+                    (thickness * 0.72).clamp(7.0, 20.0),
+                    0_i64,
+                )
+            } else {
+                let half = (name.chars().count() as f32 * 3.0).clamp(10.0, 60.0);
+                (
+                    [capital[0] - half, capital[1]],
+                    [capital[0] + half, capital[1]],
+                    12.0,
+                    0_i64,
+                )
+            };
+            let mut spine = PackedVector2Array::new();
+            spine.push(Vector2::new(start[0], start[1]));
+            spine.push(Vector2::new(end[0], end[1]));
+            let mut row = VarDictionary::new();
+            row.set("text", name);
+            row.set("group", row_group);
+            row.set("id", i64::from(render_id));
+            row.set("height", height);
+            row.set("spine", &spine);
+            row.set(
+                "bounds",
+                Vector4::new(
+                    start[0].min(end[0]) - 2.0,
+                    start[1].min(end[1]) - height - 2.0,
+                    start[0].max(end[0]) + 2.0,
+                    start[1].max(end[1]) + 2.0,
+                ),
+            );
+            rows.push(&row);
+        }
     }
 
     #[func]
@@ -4363,6 +4681,26 @@ impl AugustusSession {
             .as_ref()
             .map(|world| crate::info::country_preview(world, &tag.to_string()))
             .unwrap_or_default()
+    }
+
+    /// 动态殖民领没有 `gfx/flags/<tag>.tga`，盾旗缓存按此元数据合成半拼旗。
+    #[func]
+    fn get_dynamic_country_flag(&self, tag: GString) -> VarDictionary {
+        let Some(world) = &self.world else {
+            return VarDictionary::new();
+        };
+        let Some(meta) = world
+            .state()
+            .country(&tag.to_string())
+            .and_then(|country| country.dynamic_meta.as_ref())
+        else {
+            return VarDictionary::new();
+        };
+        let [r, g, b] = meta.color_rgb;
+        vdict! {
+            "parent" => meta.parent_tag.as_str(),
+            "color" => Color::from_rgba8(r, g, b, 255),
+        }
     }
 
     /// 用选中的省份编号查同地区成员。州页打开时才取数，无效编号返回空数组。
@@ -4915,7 +5253,15 @@ impl AugustusSession {
         target: &str,
         kind: augustus_core::DiplomaticAction,
     ) -> Option<augustus_core::DiplomaticQuote<String>> {
-        if self.room.is_some() {
+        // 吞并/取消吞并只依赖本国影子世界中的属国关系与私有进度；
+        // 公开查询动作集没有这两项，网络局也直接在本国读模型上报价。
+        if self.room.is_some()
+            && !matches!(
+                kind,
+                augustus_core::DiplomaticAction::StartAnnexation
+                    | augustus_core::DiplomaticAction::CancelAnnexation
+            )
+        {
             let data = self.query(QueryRequest::DiplomacyTarget {
                 target: target.into(),
             })?;
@@ -5051,6 +5397,9 @@ impl AugustusSession {
         self.runtime_suspended = update.suspended;
         if let (Some(world), Some(next)) = (&mut self.world, update.world.take()) {
             *world.state_mut() = next;
+        }
+        if update.reset {
+            self.ensure_dynamic_country_render_ids();
         }
         if update.reset {
             self.country_events = EventSink::default();
@@ -5401,6 +5750,13 @@ impl AugustusSession {
         if change.domains.is_empty() {
             return;
         }
+        let added = self.ensure_dynamic_country_render_ids();
+        if !added.is_empty() {
+            // 成国时新首都/省份可能没有进入 map-control 集合；按新国家领土
+            // 主动重画 LUT，保证政治地图在下一帧就是殖民领配色。
+            self.runtime_territory_changed = true;
+            self.refresh_palette_provinces(added);
+        }
         let (ids, ownership) = change.take_map_control_changes();
         self.consume_map_changes(&ids, ownership);
         runtime::merge_dirty(
@@ -5664,6 +6020,7 @@ impl AugustusSession {
     }
 
     fn refresh_map_colors(&mut self) -> BTreeSet<u32> {
+        self.ensure_dynamic_country_render_ids();
         let (ids, ownership) = self
             .world
             .as_mut()
@@ -5683,15 +6040,54 @@ impl AugustusSession {
         self.runtime_territory_changed |= ownership && result.ownership_changed;
     }
 
+    /// 运行时出现新动态国家时按 `max_id + 1` 追加渲染编号，不重排旧编号。
+    /// 返回新国家当前拥有的陆地省份，供调用方立即刷新这些省份的 LUT 槽位。
+    fn ensure_dynamic_country_render_ids(&mut self) -> BTreeSet<u32> {
+        let Some(world) = &self.world else {
+            return BTreeSet::new();
+        };
+        let missing: Vec<String> = world
+            .state()
+            .countries()
+            .keys()
+            .filter(|tag| !self.country_render_ids.contains_key(tag.as_str()))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut provinces = BTreeSet::new();
+        for tag in &missing {
+            provinces.extend(world.state().owned_land_provinces(tag));
+        }
+        let mut next = self
+            .country_render_ids
+            .values()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        for tag in missing {
+            self.country_render_ids.insert(tag, next);
+            next = next.saturating_add(1);
+        }
+        provinces
+    }
+
     pub(crate) fn refresh_palette_provinces(
         &mut self,
         ids: impl IntoIterator<Item = u32>,
     ) -> PaletteRefreshResult {
+        let added = self.ensure_dynamic_country_render_ids();
         let (Some(cache), Some(world)) = (&mut self.political_palette, &self.world) else {
             return PaletteRefreshResult::default();
         };
         let start = Instant::now();
-        let result = cache.refresh(world, &self.country_render_ids, ids);
+        let result = cache.refresh(
+            world,
+            &self.country_render_ids,
+            ids.into_iter().chain(added),
+        );
         self.map_colors_changed |= !result.changed.is_empty();
         for &id in &result.fill_mask_changed {
             // Two flips before the next poll cancel each other.
@@ -6106,6 +6502,52 @@ fn dispatch_arg(value: Variant) -> DispatchArg {
 
 // Keep the command schema usable without a Godot process. The bridge only reads the fields used
 // by the selected command, and the active country always comes from the session.
+pub(super) fn annexation_failure(
+    world: &OpeningWorld,
+    target: &str,
+    error: &augustus_core::CommandError,
+) -> Option<String> {
+    use augustus_core::DiplomacyError;
+    let augustus_core::CommandError::Diplomacy(error) = error else {
+        return None;
+    };
+    let rules = world.state().diplomacy_rules();
+    match error {
+        DiplomacyError::SubjectTooYoung => {
+            let years = rules.min_subject_years.to_string();
+            crate::error_text::render(world, "ANNEXINVALID", &[("$YEARS$", years.as_str())])
+        }
+        DiplomacyError::OpinionTooLow => crate::error_text::render(world, "ANNEX_TOO_LOW", &[]),
+        DiplomacyError::LibertyDesireTooHigh => {
+            let limit = rules.diploannex_liberty_threshold.to_string();
+            let amount = world
+                .state()
+                .liberty_desire(target)
+                .unwrap_or_default()
+                .to_string();
+            crate::error_text::render(
+                world,
+                "NO_ANNEX_PROGRESS_LIBERTY",
+                &[("$LIMIT$", limit.as_str()), ("$AMOUNT$", amount.as_str())],
+            )
+        }
+        DiplomacyError::AtWar => crate::error_text::render(world, "NO_ANNEX_PROGRESS_AT_WAR", &[]),
+        DiplomacyError::NoFreeDiplomat | DiplomacyError::NoDiplomat => {
+            crate::error_text::render(world, "NODIPLOMATS", &[])
+        }
+        DiplomacyError::AlreadyAnnexing => {
+            crate::error_text::render(world, "ANNEX_IN_PROGRESS", &[])
+        }
+        DiplomacyError::NotAnnexing => {
+            crate::error_text::render(world, "ANNEX_NOT_IN_PROGRESS", &[])
+        }
+        DiplomacyError::SubjectNotAnnexable => {
+            crate::error_text::render(world, "CANNOT_ANNEX", &[])
+        }
+        _ => None,
+    }
+}
+
 fn parse_player_command(
     kind: &str,
     country: &str,
@@ -6627,6 +7069,14 @@ fn parse_player_command(
             actor: country,
             target: text("target")?,
         },
+        "start_annexation" => Command::StartAnnexation {
+            actor: country,
+            target: text("target")?,
+        },
+        "cancel_annexation" => Command::CancelAnnexation {
+            actor: country,
+            target: text("target")?,
+        },
         "call_to_arms" => Command::CallToArms {
             war_id: id("war_id")?,
             caller: country,
@@ -6882,7 +7332,10 @@ impl PreparedOpening {
             let names = scope.spawn(|| {
                 let geo = world.shared_geography();
                 let owners = label_owners(&world, &country_render_ids, &[]);
-                let opening = geo.label_layout(Some(&owners), &current_capitals(&world, &owners));
+                let opening = geo.label_layout(
+                    Some(&owners),
+                    &current_capitals(&world, &country_render_ids, &owners),
+                );
                 let mut by_date = BTreeMap::new();
                 for date in world
                     .bookmark_catalog()
@@ -6930,6 +7383,29 @@ impl PreparedOpening {
             selection_border_source,
         }
     }
+}
+
+fn row_spine_adequate(row: &VarDictionary, name: &str) -> bool {
+    let Some(spine) = row
+        .get("spine")
+        .and_then(|value| value.try_to::<PackedVector2Array>().ok())
+    else {
+        return false;
+    };
+    let points = spine.as_slice();
+    if points.len() < 2 {
+        return false;
+    }
+    let length: f32 = points
+        .windows(2)
+        .map(|pair| pair[0].distance_to(pair[1]))
+        .sum();
+    let height = row
+        .get("height")
+        .and_then(|value| value.try_to::<f64>().ok())
+        .unwrap_or_default() as f32;
+    let required = (name.chars().count() as f32 * 4.0).max(24.0);
+    height >= 8.0 && length >= required
 }
 
 fn letter_rows(layout: &augustus_eu4::map::InkLayout) -> Array<VarDictionary> {
@@ -6987,14 +7463,20 @@ fn label_owners(world: &OpeningWorld, ids: &BTreeMap<String, u32>, preview: &[u3
     owners
 }
 
-fn current_capitals(world: &OpeningWorld, owners: &[u32]) -> BTreeMap<u32, u32> {
+fn current_capitals(
+    world: &OpeningWorld,
+    ids: &BTreeMap<String, u32>,
+    owners: &[u32],
+) -> BTreeMap<u32, u32> {
     world
         .state()
         .country_entries()
         .filter_map(|(tag, c)| {
             let p = c.capital?;
-            let n = *owners.get(p as usize)?;
-            (n != 0 && world.historical_tag(n) == tag).then_some((n, p))
+            // 动态殖民领不在静态时间线里，不能用历史标签反查；
+            // 直接通过本局的渲染编号表确认首都仍属于该国。
+            let n = *ids.get(tag)?;
+            (n != 0 && owners.get(p as usize) == Some(&n)).then_some((n, p))
         })
         .collect()
 }

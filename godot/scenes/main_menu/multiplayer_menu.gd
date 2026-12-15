@@ -4,6 +4,8 @@ extends Control
 signal entered
 signal closed
 
+const RelayDialog := preload("res://scenes/main_menu/lobby_relay_dialog.gd")
+
 var _page: Control
 var _fallback: VBoxContainer
 var _nick := ""
@@ -16,12 +18,39 @@ var _room_name: LineEdit
 var _password: LineEdit
 var _status: Control
 var _attempt := 0
+var _relay: Control
 
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_relay = RelayDialog.new()
+	add_child(_relay)
+	_relay.z_index = 100
+	_relay.connect("accepted", _apply_relay_uri)
+	set_process_unhandled_key_input(true)
 	GameSession.room_updated.connect(_updated)
 	_choose()
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F2:
+		_open_relay()
+		get_viewport().set_input_as_handled()
+
+
+func _open_relay() -> void:
+	if _address == null:
+		_open(false)
+	if _address == null or _relay == null:
+		return
+	_relay.call("popup", _hosting, _address.text)
+
+
+func _apply_relay_uri(uri: String) -> void:
+	if _address == null:
+		_open(false)
+	if _address != null:
+		_address.text = uri
 
 
 func _text(key: String) -> String:
@@ -142,6 +171,7 @@ func _form() -> void:
 		_room_name.text = _options.get("name", _nick)
 	elif view != null:
 		view.set_text("edit_title", _text("AUG_MP_ADDRESS"))
+		view.set_text("info_text", "%s: ip:port | relay://host:port[/CODE] | relays://host:port[/CODE]" % _text("AUG_MP_ADDRESS"))
 	_address = _control(view, "desc" if _hosting else "edit", "LineEdit", "AUG_MP_ADDRESS") as LineEdit
 	_address.text = _options.get("host", "0.0.0.0:47845") if _hosting else _options.get("join", "127.0.0.1:47845")
 	_password = _control(view, "password", "LineEdit", "PASSWORD") as LineEdit

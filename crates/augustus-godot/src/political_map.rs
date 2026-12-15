@@ -193,10 +193,11 @@ fn wasteland_entry(
 ) -> [u8; PALETTE_STRIDE] {
     let mut entry = province_entry(world, countries, id);
     if let Some(tag) = tag {
-        entry[..4].copy_from_slice(&countries[tag].to_le_bytes());
-        if let Some(rgb) = world.country_color(tag) {
-            entry[4..7].copy_from_slice(&rgb);
-        }
+        // 动态国家可能尚未进入本帧的渲染编号表；未知标签保持无效归属，
+        // 颜色退回地图默认底色，避免刷新过程中出现越界。
+        let owner = countries.get(tag).copied().unwrap_or(0);
+        entry[..4].copy_from_slice(&owner.to_le_bytes());
+        entry[4..7].copy_from_slice(&world.country_color(tag).unwrap_or([170, 164, 145]));
     }
     entry
 }
@@ -209,7 +210,8 @@ fn province_entry(
     let owner = world
         .state()
         .province_owner(id)
-        .map_or(0, |country| countries[country.tag()]);
+        .and_then(|country| countries.get(country.tag()).copied())
+        .unwrap_or(0);
     let [o0, o1, o2, o3] = owner.to_le_bytes();
     let [[r, g, b, a], [cr, cg, cb, ca]] = world.province_colors(id);
     [o0, o1, o2, o3, r, g, b, a, cr, cg, cb, ca]

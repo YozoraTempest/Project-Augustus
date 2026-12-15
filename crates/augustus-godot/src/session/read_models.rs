@@ -2,7 +2,7 @@
 
 use augustus_core::{
     CommandError, Country, CultureStatus, DiplomatTask, DiplomaticAction, GameDate, Idea,
-    IdeaEffect, IdeaGroup, ModifierKey, MonarchPowerKind, Money, MonthlyBudget,
+    IdeaEffect, IdeaGroup, ModifierKey, MonarchPowerKind, Money, MonthlyBudget, SubjectKind,
     TECHNOLOGY_BRANCHES, World,
 };
 use augustus_eu4::world::OpeningWorld;
@@ -109,6 +109,200 @@ pub(super) fn player_target(
         relation.set("claim_targets", &targets);
     }
     relation
+}
+
+fn modifier_rate(world: &World, tag: &str, key: ModifierKey) -> i64 {
+    world
+        .country_modifier_breakdown(tag, key)
+        .map_or(0, |value| value.permille_total)
+}
+
+/// 外交吞并总耗。核心的同名助手是 crate 私有，这里只用公开规则与修正重建读取值。
+fn annexation_total_dip_milli(world: &World, overlord: &str, subject: &str) -> u32 {
+    let rules = world.diplomacy_rules();
+    let development: u64 = world
+        .owned_land_provinces(subject)
+        .filter_map(|id| {
+            let province = world.province(id)?;
+            (!province.cores.contains(overlord))
+                .then(|| province.development.total())
+                .flatten()
+        })
+        .sum();
+    let annex_cost =
+        (1000 + modifier_rate(world, overlord, ModifierKey::DiplomaticAnnexationCost)).max(100);
+    let administration =
+        1000 - modifier_rate(world, overlord, ModifierKey::AdministrativeEfficiency).clamp(0, 900);
+    let all_power = (1000 + modifier_rate(world, overlord, ModifierKey::AllPowerCost)).max(100);
+    let combined = ((annex_cost * administration / 1000) * all_power / 1000)
+        .max(i64::from(rules.annex_min_cost_permille))
+        .max(0);
+    let total = development
+        .saturating_mul(u64::from(rules.annex_dip_per_dev))
+        .saturating_mul(u64::try_from(combined).unwrap_or(0))
+        .max(1000);
+    u32::try_from(total).unwrap_or(u32::MAX)
+}
+
+fn annexation_monthly_rate(world: &World, overlord: &str, subject: &str) -> u32 {
+    let rules = world.diplomacy_rules();
+    let reputation = i32::try_from(
+        world
+            .country_modifier_breakdown(overlord, ModifierKey::DiplomaticReputation)
+            .map_or(Money::ZERO, |value| value.flat_total.floor()),
+    )
+    .unwrap_or_default();
+    let same_religion = world
+        .country(overlord)
+        .zip(world.country(subject))
+        .is_some_and(|(left, right)| left.religion.is_some() && left.religion == right.religion);
+    let same_culture = world
+        .country(overlord)
+        .and_then(|country| country.primary_culture.as_deref())
+        .zip(
+            world
+                .country(subject)
+                .and_then(|country| country.primary_culture.as_deref()),
+        )
+        .is_some_and(|(left, right)| {
+            left == right
+                || world
+                    .culture_group_of(left)
+                    .is_some_and(|group| world.culture_group_of(right) == Some(group))
+        });
+    u32::try_from(
+        (rules.annex_base_monthly_dip
+            + reputation
+            + i32::from(same_religion) * rules.annex_same_religion_bonus
+            + i32::from(same_culture) * rules.annex_same_culture_group_bonus)
+            .max(0),
+    )
+    .unwrap_or(u32::MAX)
+}
+
+fn annexation_pause_reason(world: &World, overlord: &str, subject: &str) -> &'static str {
+    let rules = world.diplomacy_rules();
+    if world.wars_of(overlord).next().is_some() || world.wars_of(subject).next().is_some() {
+        return "war";
+    }
+    if world.armies().values().any(|army| {
+        (army.country == overlord || army.country == subject) && army.battle_id().is_some()
+    }) {
+        return "battle";
+    }
+    if world.liberty_desire(subject).unwrap_or(100) >= rules.diploannex_liberty_threshold {
+        return "liberty";
+    }
+    if let Some(capital) = world.country(subject).and_then(|country| country.capital)
+        && world
+            .province(capital)
+            .and_then(|province| province.controller.as_deref())
+            != Some(subject)
+    {
+        return "capital";
+    }
+    if world
+        .country(overlord)
+        .is_some_and(|country| country.monarch_power.dip == 0)
+    {
+        return "dip";
+    }
+    if annexation_monthly_rate(world, overlord, subject) == 0 {
+        return "rate";
+    }
+    ""
+}
+
+/// 属国行/外交页共用的吞并读模型。只在公开读模型上计算，不写入世界状态。
+pub(super) fn subject_annexation(
+    opening: &OpeningWorld,
+    overlord: &str,
+    subject: &str,
+    date: GameDate,
+) -> VarDictionary {
+    let world = opening.state();
+    let mut info = VarDictionary::new();
+    let Some(tie) = world.diplomacy().subject(subject) else {
+        return info;
+    };
+    if tie.overlord != overlord {
+        return info;
+    }
+    let vassal = tie.kind == SubjectKind::Vassal;
+    info.set("vassal", vassal);
+    let progress = world.diplomacy().annexations().get(subject);
+    info.set("active", progress.is_some());
+    let total = progress.map_or_else(
+        || annexation_total_dip_milli(world, overlord, subject),
+        |value| value.total_dip_milli,
+    );
+    let paid = progress.map_or(0, |value| value.progress_dip_milli);
+    let monthly = annexation_monthly_rate(world, overlord, subject);
+    info.set("total_dip", f64::from(total) / 1000.0);
+    info.set("progress_dip", f64::from(paid) / 1000.0);
+    info.set(
+        "progress_percent",
+        if total == 0 {
+            0.0
+        } else {
+            (f64::from(paid) * 100.0 / f64::from(total)).min(100.0)
+        },
+    );
+    info.set("monthly_dip", f64::from(monthly));
+    if let Some(since) = tie.established_on {
+        info.set("established_on", since.to_string().as_str());
+    }
+    if let Some(opinion) = world.opinion_milli(subject, overlord) {
+        info.set("opinion", i64::from(opinion / 1000));
+    }
+    if let Some(desire) = world.liberty_desire(subject) {
+        info.set("liberty", i64::from(desire));
+    }
+    if let Some(value) = progress {
+        info.set("started_on", value.started_on.to_string().as_str());
+        info.set("paused", value.paused);
+        if value.paused {
+            info.set(
+                "pause_reason",
+                annexation_pause_reason(world, overlord, subject),
+            );
+        }
+        if !value.paused && monthly > 0 && paid < total {
+            let months = (total - paid).div_ceil(1000).div_ceil(monthly);
+            if let Some(done) = date.checked_add_months(months) {
+                info.set("completes_on", done.to_string().as_str());
+            }
+        }
+    } else {
+        info.set("paused", false);
+    }
+    info.set(
+        "liberty_threshold",
+        i64::from(world.diplomacy_rules().diploannex_liberty_threshold),
+    );
+    info.set(
+        "min_years",
+        i64::from(world.diplomacy_rules().min_subject_years),
+    );
+    if vassal {
+        let start = world.quote_diplomatic_action(
+            overlord,
+            subject,
+            DiplomaticAction::StartAnnexation,
+            date,
+        );
+        info.set("can_start", start.allowed);
+        info.set("start_error", start.error_code.unwrap_or(""));
+        let cancel = world.quote_diplomatic_action(
+            overlord,
+            subject,
+            DiplomaticAction::CancelAnnexation,
+            date,
+        );
+        info.set("can_cancel", cancel.allowed);
+        info.set("cancel_error", cancel.error_code.unwrap_or(""));
+    }
+    info
 }
 
 pub(super) fn province_projects(
@@ -596,7 +790,7 @@ pub(super) fn ideas(world: &World, country: &Country) -> VarDictionary {
     panel
 }
 
-pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 10] = [
+pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 12] = [
     (
         "can_offer_alliance",
         "offer_alliance_code",
@@ -636,6 +830,16 @@ pub(super) const COUNTRY_DIPLOMATIC_ACTIONS: [(&str, &str, DiplomaticAction); 10
         "can_release_subject",
         "release_subject_code",
         DiplomaticAction::ReleaseSubject,
+    ),
+    (
+        "can_start_annexation",
+        "start_annexation_code",
+        DiplomaticAction::StartAnnexation,
+    ),
+    (
+        "can_cancel_annexation",
+        "cancel_annexation_code",
+        DiplomaticAction::CancelAnnexation,
     ),
     (
         "can_send_insult",
