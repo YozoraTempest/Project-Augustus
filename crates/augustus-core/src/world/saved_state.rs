@@ -355,6 +355,138 @@ impl World {
         Ok(())
     }
 
+    fn restore_hre(
+        &mut self,
+        content: &World,
+        saved: Option<crate::HreState>,
+        date: GameDate,
+    ) -> Result<(), SaveError> {
+        self.hre_rules = content.hre_rules.clone();
+        // The index includes enacted reforms, which can differ from the opening.
+        self.imperial_keys = Default::default();
+        self.hre = if let Some(state) = saved {
+            state
+        } else {
+            let mut state = content.hre.clone();
+            if let Some((_, emperor)) = self.hre_rules.emperor_history.range(..=date).next_back() {
+                if emperor == "---" {
+                    state = crate::HreState {
+                        dissolved: true,
+                        ..Default::default()
+                    };
+                    for province in self.provinces.values_mut() {
+                        province.hre = false;
+                    }
+                } else if self.country(emperor).is_some() {
+                    state.emperor = Some(emperor.clone());
+                }
+            }
+            let landed = |tag: &String| self.owned_land_provinces(tag).next().is_some();
+            state.electors.retain(landed);
+            state.free_cities.retain(landed);
+            state
+        };
+        let h = &self.hre;
+        if !(0..=100_000).contains(&h.authority_milli)
+            || (h.dissolved
+                && (h.emperor.is_some()
+                    || !h.electors.is_empty()
+                    || !h.free_cities.is_empty()
+                    || !h.elector_votes.is_empty()
+                    || !h.enacted_reforms.is_empty()
+                    || !h.vote_cooldowns.is_empty()
+                    || !h.catholic_league.is_empty()
+                    || !h.protestant_league.is_empty()
+                    || h.authority_milli != 0
+                    || h.leagues_enabled
+                    || h.religion_locked
+                    || h.religion_treaty
+                    || h.internal_peace
+                    || h.inheritable
+                    || h.realm_war_enabled
+                    || h.imperial_ban_allowed
+                    || self.provinces.values().any(|p| p.hre)))
+            || h.emperor
+                .iter()
+                .chain(&h.electors)
+                .chain(&h.free_cities)
+                .chain(h.elector_votes.keys())
+                .chain(h.elector_votes.values())
+                .chain(h.vote_cooldowns.keys())
+                .chain(&h.catholic_league)
+                .chain(&h.protestant_league)
+                .any(|tag| self.country(tag).is_none())
+        {
+            return Err(SaveError::InvalidScript);
+        }
+        let mut passed = BTreeSet::new();
+        for id in &h.enacted_reforms {
+            let reform = self
+                .imperial_reforms()
+                .iter()
+                .find(|r| &r.id == id)
+                .ok_or(SaveError::InvalidScript)?;
+            if reform
+                .required_reform
+                .as_ref()
+                .is_some_and(|prior| !passed.contains(prior))
+                || reform
+                    .disabled_by
+                    .as_ref()
+                    .is_some_and(|other| h.enacted_reforms.contains(other))
+                || !passed.insert(id)
+            {
+                return Err(SaveError::InvalidScript);
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_papacy(
+        mut self,
+        content: &World,
+        saved: Option<crate::PapacyState>,
+        date: GameDate,
+    ) -> Result<Self, SaveError> {
+        let Some(state) = saved else {
+            return Ok(self.with_opening_papacy(content.papacy_rules().clone(), date));
+        };
+        self.papacy_rules = content.papacy_rules.clone();
+        self.papal_keys = Default::default();
+        if state
+            .controller
+            .iter()
+            .chain(&state.crusade_target)
+            .chain(state.excommunicated.keys())
+            .chain(state.countries.keys())
+            .any(|tag| self.country(tag).is_none())
+            || state
+                .countries
+                .values()
+                .any(|slot| slot.influence_milli > self.papacy_rules.max_papal_influence_milli)
+            || state
+                .cardinal_provinces
+                .iter()
+                .chain(state.reformation_centers.keys())
+                .any(|id| self.province(*id).is_none())
+            || state
+                .reformation_centers
+                .values()
+                .any(|faith| !self.religion_rules.faiths.contains_key(faith))
+            || state.active_golden_bull.as_ref().is_some_and(|id| {
+                !self
+                    .papacy_rules
+                    .golden_bulls
+                    .iter()
+                    .any(|bull| &bull.id == id)
+            })
+        {
+            return Err(SaveError::InvalidScript);
+        }
+        self.papacy = state;
+        Ok(self)
+    }
+
     pub(crate) fn restore_state(
         &self,
         mut countries: Vec<Country>,
@@ -491,6 +623,9 @@ impl World {
                 return Err(WorldError::InvalidCultureConversion(*id).into());
             }
             // 地形是地图内容。旧档没有该字段，也不能让存档里的副本覆盖当前内容。
+            if script.hre.is_none() {
+                province.hre = self.provinces[id].hre;
+            }
             province.terrain_supply = self.provinces[id].terrain_supply;
             province.terrain_defence = self.provinces[id].terrain_defence;
             province.terrain_building_slots = self.provinces[id].terrain_building_slots;
@@ -590,6 +725,8 @@ impl World {
             restored.enabled_religions = script.enabled_religions;
         }
         restored.modifier_date = Some(date);
+        restored.restore_hre(self, script.hre, date)?;
+        restored = restored.restore_papacy(self, script.papacy, date)?;
         restored.restore_estates(script.estates, script.legacy_estates)?;
         restored.validate_era_state(date)?;
         restored.restore_institutions(institutions, date)?;
