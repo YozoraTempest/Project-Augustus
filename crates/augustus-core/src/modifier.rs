@@ -84,6 +84,7 @@ pub enum ModifierKey {
     YearlyPrestige,
     PrestigeDecay,
     YearlyLegitimacy,
+    DiplomaticAnnexationCost,
     DiplomaticReputation,
     DiplomaticUpkeep,
     AeImpact,
@@ -119,6 +120,7 @@ impl ModifierKey {
         matches!(
             self,
             AllPowerCost
+                | DiplomaticAnnexationCost
                 | CuriaPowersCost
                 | LocalDevelopmentCost
                 | LocalBuildCost
@@ -163,6 +165,9 @@ pub enum ModifierScope {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModifierSource {
+    AnnexedSubjects,
+    LargeColonialNation { colony_tag: String },
+    SubjectStatus { kind: crate::SubjectKind },
     HreStatus { role: String },
     HreReform { reform_id: String },
     CuriaController,

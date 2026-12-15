@@ -31,6 +31,7 @@ impl DirtyDomains {
     pub const ESTATES: Self = Self(DirtyBits::from_bits(1 << 18));
     pub const HRE: Self = Self(DirtyBits::from_bits(1 << 19));
     pub const PAPACY: Self = Self(DirtyBits::from_bits(1 << 20));
+    pub const DYNAMIC_COUNTRIES: Self = Self(DirtyBits::from_bits(1 << 21));
     pub const ALL: Self = Self(DirtyBits::from_bits(
         Self::CLOCK.bits()
             | Self::TREASURY.bits()
@@ -52,6 +53,7 @@ impl DirtyDomains {
             | Self::ESTATES.bits()
             | Self::HRE.bits()
             | Self::PAPACY.bits()
+            | Self::DYNAMIC_COUNTRIES.bits()
             | Self::DISASTERS.bits(),
     ));
 

@@ -166,7 +166,8 @@ impl World {
                 match task {
                     DiplomatTask::Idle => {}
                     DiplomatTask::Returning { .. } => {}
-                    DiplomatTask::ImprovingRelations { target } => {
+                    DiplomatTask::AnnexingSubject { subject: target }
+                    | DiplomatTask::ImprovingRelations { target } => {
                         if target == tag || !countries(target) {
                             return Err(SaveError::InvalidWar);
                         }

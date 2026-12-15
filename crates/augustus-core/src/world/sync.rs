@@ -880,6 +880,18 @@ impl View<'_> {
             }
             MilitaryAccessGranted { grantee, grantor }
             | MilitaryAccessCanceled { grantee, grantor } => self.pair(grantee, grantor),
+            AnnexationStarted {
+                overlord, subject, ..
+            }
+            | AnnexationCancelled {
+                overlord, subject, ..
+            } => self.shares(overlord) || self.own(subject),
+            AnnexationCompleted {
+                overlord, subject, ..
+            } => self.pair(overlord, subject),
+            ColonialNationFormed {
+                overlord, colony, ..
+            } => self.known(colony) || self.shares(overlord),
             SubjectChanged {
                 overlord, subject, ..
             } => self.pair(overlord, subject),

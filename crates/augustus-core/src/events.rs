@@ -163,6 +163,28 @@ pub enum EventKind {
         grantee: String,
         grantor: String,
     },
+    AnnexationStarted {
+        overlord: String,
+        subject: String,
+        total_dip_milli: u32,
+    },
+    AnnexationCancelled {
+        overlord: String,
+        subject: String,
+        reason: crate::AnnexationCancelReason,
+    },
+    AnnexationCompleted {
+        overlord: String,
+        subject: String,
+        provinces: u32,
+    },
+    ColonialNationFormed {
+        overlord: String,
+        colony: String,
+        region: String,
+        capital: u32,
+        provinces: u32,
+    },
     SubjectChanged {
         overlord: String,
         subject: String,
@@ -310,6 +332,10 @@ pub enum EventType {
     AllianceBroken,
     MilitaryAccessGranted,
     MilitaryAccessCanceled,
+    AnnexationStarted,
+    AnnexationCancelled,
+    AnnexationCompleted,
+    ColonialNationFormed,
     SubjectChanged,
     WarDeclared,
     WarJoined,
@@ -367,6 +393,10 @@ impl EventKind {
             Self::AllianceBroken { .. } => EventType::AllianceBroken,
             Self::MilitaryAccessGranted { .. } => EventType::MilitaryAccessGranted,
             Self::MilitaryAccessCanceled { .. } => EventType::MilitaryAccessCanceled,
+            Self::AnnexationStarted { .. } => EventType::AnnexationStarted,
+            Self::AnnexationCancelled { .. } => EventType::AnnexationCancelled,
+            Self::AnnexationCompleted { .. } => EventType::AnnexationCompleted,
+            Self::ColonialNationFormed { .. } => EventType::ColonialNationFormed,
             Self::SubjectChanged { .. } => EventType::SubjectChanged,
             Self::WarDeclared { .. } => EventType::WarDeclared,
             Self::WarJoined { .. } => EventType::WarJoined,
@@ -441,7 +471,21 @@ impl EventKind {
             Self::CoalitionJoined { country, target } | Self::CoalitionLeft { country, target } => {
                 tag == country || tag == target
             }
-            Self::SubjectChanged {
+            Self::AnnexationStarted {
+                overlord, subject, ..
+            }
+            | Self::AnnexationCancelled {
+                overlord, subject, ..
+            }
+            | Self::AnnexationCompleted {
+                overlord, subject, ..
+            }
+            | Self::ColonialNationFormed {
+                overlord,
+                colony: subject,
+                ..
+            }
+            | Self::SubjectChanged {
                 overlord, subject, ..
             } => tag == overlord || tag == subject,
             Self::WarJoined { country, .. } | Self::ClaimFabricated { country, .. } => {

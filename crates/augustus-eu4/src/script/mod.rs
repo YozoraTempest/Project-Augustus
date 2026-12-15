@@ -112,13 +112,25 @@ pub(crate) fn enabled_dlcs(
     dlcs
 }
 
-fn scaled_define<T: TryFrom<i64>>(
+fn scaled_define<T: TryFrom<i64> + Default>(
     defines: &crate::Defines,
     section: &str,
     key: &str,
     scale: i64,
 ) -> Result<T, Error> {
-    let n = defines.money(section, key)?.unwrap_or_default();
+    scaled_define_or(defines, section, key, scale, T::default())
+}
+
+pub(crate) fn scaled_define_or<T: TryFrom<i64>>(
+    defines: &crate::Defines,
+    section: &str,
+    key: &str,
+    scale: i64,
+    default: T,
+) -> Result<T, Error> {
+    let Some(n) = defines.money(section, key)? else {
+        return Ok(default);
+    };
     n.checked_mul(scale.into())
         .and_then(|x| i64::try_from(x.round()).ok())
         .and_then(|x| T::try_from(x).ok())

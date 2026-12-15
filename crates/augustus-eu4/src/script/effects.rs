@@ -216,6 +216,10 @@ impl Compiler<'_> {
             "add_years_of_income" => E::AddYearsOfIncome(f.number(1000)?),
             "add_war_exhaustion" => E::AddWarExhaustion(f.number(1000)?),
             "create_alliance" | "break_alliance" => E::Alliance(scope(v?)?, k == "create_alliance"),
+            "create_subject" => E::CreateSubject {
+                kind: augustus_core::SubjectKind::from_script_name(f.text("subject_type")?)?,
+                target: scope(f.text("subject").or_else(|| f.text("who"))?)?,
+            },
             "create_vassal" => E::CreateVassal(scope(v?)?),
             "add_truce_with" => E::AddTruce(scope(v?)?),
             "add_sailors" => E::AddSailors(f.number(1)?),
