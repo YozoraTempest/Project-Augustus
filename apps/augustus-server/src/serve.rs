@@ -4,6 +4,7 @@ use crate::{FAST_DAY, content::Content};
 use augustus_net::{
     Result,
     lobby::{Capacity, Lobby, Role, Source, Status},
+    relay::{ConnectEndpoint, RelayHost},
     v4::{
         AuthorityRoom, V4Link,
         room::{LocalUpdate, RoomOptions},
@@ -13,7 +14,7 @@ use clap::Args;
 use std::{
     collections::BTreeSet,
     fs, io,
-    net::{SocketAddr, TcpListener},
+    net::TcpListener,
     path::PathBuf,
     sync::mpsc,
     thread,
@@ -25,7 +26,12 @@ pub struct Options {
     #[command(flatten)]
     content: Content,
     #[arg(long, default_value = "0.0.0.0:47845")]
-    bind: SocketAddr,
+    bind: String,
+    /// relay://host:port 或 relays://host:port
+    #[arg(long, conflicts_with = "bind")]
+    relay: Option<ConnectEndpoint>,
+    #[arg(long, requires = "relay")]
+    tls_ca: Option<PathBuf>,
     #[arg(long, default_value = "Augustus Dedicated")]
     name: String,
     #[arg(long)]
@@ -69,6 +75,11 @@ fn shutdown() -> mpsc::Receiver<()> {
     rx
 }
 
+enum Incoming {
+    Direct(TcpListener),
+    Relay(RelayHost),
+}
+
 pub fn run(opts: Options) -> Result<()> {
     if opts.min_humans == 0 || opts.min_humans > opts.max_humans {
         return Err("invalid human capacity".into());
@@ -98,14 +109,21 @@ pub fn run(opts: Options) -> Result<()> {
     if opts.autosave_months > 0 {
         fs::create_dir_all(&opts.save_dir)?;
     }
-    let listener = TcpListener::bind(opts.bind)?;
-    listener.set_nonblocking(true)?;
-    println!(
-        "event=listening address={} room={:?} date={}",
-        listener.local_addr()?,
-        room.lobby.state.room_name,
-        room.simulation().clock().date()
-    );
+    let listener = if let Some(endpoint) = opts.relay {
+        let host = RelayHost::register(endpoint, opts.tls_ca.as_deref())?;
+        println!("relay-room {} {}", host.code(), host.join_uri());
+        Incoming::Relay(host)
+    } else {
+        let listener = TcpListener::bind(opts.bind)?;
+        listener.set_nonblocking(true)?;
+        println!(
+            "event=listening address={} room={:?} date={}",
+            listener.local_addr()?,
+            room.lobby.state.room_name,
+            room.simulation().clock().date()
+        );
+        Incoming::Direct(listener)
+    };
     let quit = shutdown();
     let mut connected = BTreeSet::new();
     let mut rev = 0;
@@ -113,13 +131,20 @@ pub fn run(opts: Options) -> Result<()> {
     let mut months = 0;
     while quit.try_recv().is_err() {
         for _ in 0..16 {
-            match listener.accept() {
-                Ok((socket, _)) => match V4Link::new(socket, true) {
-                    Ok(link) => room.attach(link),
-                    Err(e) => eprintln!("event=connection_failed error={e:?}"),
+            let stream = match &listener {
+                Incoming::Relay(host) => host.try_accept()?,
+                Incoming::Direct(listener) => match listener.accept() {
+                    Ok((socket, _)) => Some(socket.into()),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
+                    Err(e) => return Err(e.into()),
                 },
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(e.into()),
+            };
+            let Some(stream) = stream else {
+                break;
+            };
+            match V4Link::new(stream, true) {
+                Ok(link) => room.attach(link),
+                Err(e) => eprintln!("event=connection_failed error={e:?}"),
             }
         }
         let running = room.started();

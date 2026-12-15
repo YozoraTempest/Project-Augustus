@@ -364,7 +364,7 @@ impl AuthorityRoom {
         let c = self.clock();
         let p = self.peers.get_mut(&id).ok_or("unknown_peer")?;
         p.stream = Some(Stream { target, snapshot });
-        b.initial.events = p.queue.begin(tick, resume);
+        p.queue.begin_baseline(tick, resume, &mut b.initial);
         if id == HOST {
             self.local.push_back(LocalUpdate::Baseline(Box::new(b)))
         } else if let Some(link) = &p.link {

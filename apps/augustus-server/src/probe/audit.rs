@@ -1101,6 +1101,7 @@ fn query_rpc(s: &mut Session, request_id: u64, request: &QueryRequest) -> Result
 }
 
 pub fn privacy(o: &Opening) -> Result<Value> {
+    let dynamic_hot = dynamic_privacy(o)?;
     let territory = territory(o)?;
     let id = territory.hidden_id;
     let army_id = territory.army_id;
@@ -1251,6 +1252,151 @@ pub fn privacy(o: &Opening) -> Result<Value> {
     }
     Ok(json!({
         "pass":true, "frames":counts, "hidden_transfer":id, "ledger_pages":6,
-        "hidden_ming_fleet":true, "english_waypoints_trimmed":true, "leaks":0
+        "dynamic_hot_bytes":dynamic_hot,"hidden_ming_fleet":true, "english_waypoints_trimmed":true, "leaks":0
     }))
+}
+
+// Use the public replication contract to stage both sides of a discovery
+// without requiring a particular campaign or modifying the bookmark.
+fn dynamic_privacy(o: &Opening) -> Result<usize> {
+    use augustus_core::{
+        AnnexationProgress, DynamicCountryKind, DynamicCountryMeta, SubjectKind, SubjectRelation,
+    };
+    use augustus_net::v4::codec::{self, WireDictionary};
+    let base = &o.world;
+    let date = o.scenario.date;
+    let frame = || SeatFrame {
+        date,
+        humans: &["FRA"],
+        events: &[],
+    };
+    let mut sight = base.visibility_for(Some("FRA"));
+    let (_, mut cursor) =
+        base.extract_seat_baseline(SeatSyncTarget::Observer { focus: None }, &sight, frame());
+    let mut patch = base.extract_seat_delta(&mut cursor, frame(), &Default::default(), None);
+    let regions = &base.colony_rules().region_defs;
+    let caribbean = regions
+        .get("colonial_the_carribean")
+        .ok_or("missing Caribbean")?;
+    let other = regions
+        .values()
+        .find(|r| r.id != caribbean.id && r.provinces.iter().any(|&id| sight[id as usize] == 0))
+        .ok_or("no hidden region")?;
+    let mut hidden = None;
+    for (tag, parent, region) in [("C00", "CAS", caribbean), ("C01", "MNG", other)] {
+        let id = *region
+            .provinces
+            .iter()
+            .find(|&&id| {
+                base.province(id)
+                    .is_some_and(|p| p.development.total().is_some())
+                    && (tag == "C00" || sight[id as usize] == 0)
+            })
+            .ok_or("missing colonial land")?;
+        if tag == "C00" {
+            sight[id as usize] = 1;
+        } else {
+            hidden = Some(id);
+        }
+        let province = patch.provinces.entry(id).or_default();
+        province.owner = Some(Some(tag.into()));
+        province.controller = province.owner.clone();
+        let country = patch.countries.entry(tag.into()).or_default();
+        country.capital = Some(Some(id));
+        country.absolutism_milli = Some(0);
+        patch
+            .lists
+            .dynamic_countries
+            .get_or_insert_default()
+            .insert(
+                tag.into(),
+                DynamicCountryMeta {
+                    kind: DynamicCountryKind::ColonialNation,
+                    parent_tag: parent.into(),
+                    colonial_region: region.id.clone(),
+                    color_rgb: region.color_rgb,
+                    name_key: region
+                        .names
+                        .last()
+                        .ok_or("missing colony name")?
+                        .name_key
+                        .clone(),
+                    founded_on: date,
+                },
+            );
+        patch.tables.subjects.insert(
+            tag.into(),
+            Some(SubjectRelation {
+                overlord: parent.into(),
+                kind: SubjectKind::Colony,
+                established_on: Some(date),
+            }),
+        );
+    }
+    for (subject, overlord) in [("ORL", "FRA"), ("SER", "TUR")] {
+        patch.tables.subjects.insert(
+            subject.into(),
+            Some(SubjectRelation {
+                overlord: overlord.into(),
+                kind: SubjectKind::Vassal,
+                established_on: Some(date),
+            }),
+        );
+        patch.lists.own_annexations.get_or_insert_default().insert(
+            subject.into(),
+            AnnexationProgress {
+                overlord: overlord.into(),
+                started_on: date,
+                progress_dip_milli: 1000,
+                total_dip_milli: 50000,
+                paused: false,
+            },
+        );
+    }
+    let mut world = base.clone();
+    world
+        .apply_authoritative_patch(base, &patch)
+        .map_err(|_| "invalid dynamic setup")?;
+    let dict = WireDictionary::new(base)?;
+    let (hot, _) =
+        world.extract_seat_baseline(SeatSyncTarget::Country("FRA".into()), &sight, frame());
+    let wire = codec::encode_baseline(&dict, &hot)?;
+    let decoded = codec::decode_baseline(&dict, &wire)?;
+    let d = &decoded.initial;
+    let progress = d
+        .lists
+        .own_annexations
+        .as_ref()
+        .ok_or("missing annexation")?;
+    let colonies = d
+        .lists
+        .dynamic_countries
+        .as_ref()
+        .ok_or("missing colonies")?;
+    if !d.countries.contains_key("TUR")
+        || progress.len() != 1
+        || progress.get("ORL") != world.diplomacy().annexations().get("ORL")
+        || !colonies.contains_key("C00")
+        || colonies.contains_key("C01")
+        || d.countries.contains_key("C01")
+        || d.provinces
+            .contains_key(&hidden.ok_or("missing hidden province")?)
+        || wire.len() > 250000
+    {
+        return Err(format!(
+            "dynamic visibility or bandwidth failed ({} bytes)",
+            wire.len()
+        )
+        .into());
+    }
+    let mut shadow = base.clone();
+    shadow
+        .apply_authoritative_baseline(base, &decoded)
+        .map_err(|_| "bad dynamic baseline")?;
+    if shadow.country("C00").and_then(|c| c.dynamic_meta.as_ref()) != colonies.get("C00")
+        || shadow.country("C01").is_some()
+    {
+        return Err("dynamic shadow mismatch".into());
+    }
+    Ok(wire.len())
 }

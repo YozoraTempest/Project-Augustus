@@ -2585,3 +2585,252 @@ fn hre_and_papacy_sync_deltas_roundtrip_and_coalesce_within_two_list_bits() {
         assert_eq!(raw[offset], 40 + index as u8);
     }
 }
+
+#[test]
+fn foreign_annexations_and_unexplored_dynamic_nations_are_redacted() {
+    use augustus_core::{AnnexationProgress, DynamicCountryKind, DynamicCountryMeta};
+    let opening = OpeningWorld::load(ROOT).unwrap();
+    let base = opening.state();
+    let date = opening.start_date();
+    let dict = WireDictionary::new(base).unwrap();
+    let mut sight = vec![2; *base.provinces().keys().next_back().unwrap() as usize + 1];
+    let (mut setup, _) = base.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &sight,
+        frame(date),
+    );
+    for (tag, id, overlord) in [("C00", 5, "FRA"), ("C01", 6, "ENG")] {
+        let p = setup.initial.provinces.get_mut(&id).unwrap();
+        p.owner = Some(Some(tag.into()));
+        p.controller = p.owner.clone();
+        let c = setup.initial.countries.entry(tag.into()).or_default();
+        c.capital = Some(Some(id));
+        c.absolutism_milli = Some(0);
+        setup
+            .initial
+            .lists
+            .dynamic_countries
+            .get_or_insert_default()
+            .insert(
+                tag.into(),
+                DynamicCountryMeta {
+                    kind: DynamicCountryKind::ColonialNation,
+                    parent_tag: "ENG".into(),
+                    colonial_region: format!("region_{tag}"),
+                    color_rgb: [1, 2, 3],
+                    name_key: format!("name_{tag}"),
+                    founded_on: date,
+                },
+            );
+        setup
+            .initial
+            .lists
+            .own_annexations
+            .get_or_insert_default()
+            .insert(
+                tag.into(),
+                AnnexationProgress {
+                    overlord: overlord.into(),
+                    started_on: date,
+                    progress_dip_milli: 1200,
+                    total_dip_milli: 5000,
+                    paused: false,
+                },
+            );
+    }
+    // This unit remains visible even when the last known C00 province is lost.
+    let army = setup
+        .initial
+        .tables
+        .armies
+        .values_mut()
+        .flatten()
+        .next()
+        .unwrap();
+    army.country = "C00".into();
+    army.province = 2;
+    let army_id = army.id();
+    let mut authority = base.clone();
+    authority
+        .apply_authoritative_baseline(base, &setup)
+        .unwrap();
+    sight[6] = 0;
+    let target = SeatSyncTarget::Country("FRA".into());
+    let (hot, _) = authority.extract_seat_baseline(target.clone(), &sight, frame(date));
+    let hot = codec::decode_baseline(&dict, &codec::encode_baseline(&dict, &hot).unwrap()).unwrap();
+    assert!(hot.initial.countries.contains_key("ENG"));
+    let progress = hot.initial.lists.own_annexations.as_ref().unwrap();
+    assert_eq!(progress["C00"].progress_dip_milli, 1200);
+    assert!(!progress.contains_key("C01"));
+    assert!(!hot.initial.provinces.contains_key(&6));
+    assert!(
+        !hot.initial
+            .lists
+            .dynamic_countries
+            .as_ref()
+            .unwrap()
+            .contains_key("C01")
+    );
+    let mut diplomacy = authority.diplomacy().clone();
+    diplomacy.add_alliance("FRA", "ENG");
+    let allied = authority.clone().with_diplomacy(diplomacy);
+    for (seat, expected) in [
+        (target.clone(), vec!["C00"]),
+        (SeatSyncTarget::Country("ENG".into()), vec!["C01"]),
+        (SeatSyncTarget::Country("C00".into()), vec!["C00"]),
+        (SeatSyncTarget::Observer { focus: None }, vec!["C00", "C01"]),
+    ] {
+        let (view, _) = allied.extract_seat_baseline(seat.clone(), &sight, frame(date));
+        let projected = view.initial.lists.own_annexations.unwrap();
+        assert_eq!(
+            projected.keys().map(String::as_str).collect::<Vec<_>>(),
+            expected,
+            "seat {seat:?}"
+        );
+    }
+    let (start, mut cursor) = base.extract_seat_baseline(target, &sight, frame(date));
+    let mut shadow = base.clone();
+    shadow.apply_authoritative_baseline(base, &start).unwrap();
+    let log = WorldChangeLog {
+        month_ticked: true,
+        ..Default::default()
+    };
+    let events = [
+        EventKind::AnnexationStarted {
+            overlord: "FRA".into(),
+            subject: "C00".into(),
+            total_dip_milli: 5000,
+        },
+        EventKind::AnnexationStarted {
+            overlord: "ENG".into(),
+            subject: "C01".into(),
+            total_dip_milli: 5000,
+        },
+        EventKind::AnnexationCancelled {
+            overlord: "ENG".into(),
+            subject: "C01".into(),
+            reason: augustus_core::AnnexationCancelReason::Manual,
+        },
+        EventKind::AnnexationCompleted {
+            overlord: "ENG".into(),
+            subject: "C01".into(),
+            provinces: 1,
+        },
+        EventKind::ColonialNationFormed {
+            overlord: "ENG".into(),
+            colony: "C01".into(),
+            region: "region_C01".into(),
+            capital: 6,
+            provinces: 1,
+        },
+    ];
+    let history: Vec<_> = events
+        .iter()
+        .enumerate()
+        .map(|(i, kind)| SimulationEvent {
+            date,
+            seq: i as u64 + 1,
+            kind: kind.clone(),
+        })
+        .collect();
+    let delta = authority.extract_seat_delta(
+        &mut cursor,
+        SeatFrame {
+            events: &history,
+            ..frame(date)
+        },
+        &log,
+        None,
+    );
+    let delta = codec::decode_delta(&dict, &codec::encode_delta(&dict, &delta).unwrap()).unwrap();
+    assert_eq!(
+        delta.events.iter().map(|e| &e.kind).collect::<Vec<_>>(),
+        [&events[0], &events[3], &events[4]]
+    );
+    let incremental = delta.lists.own_annexations.as_ref().unwrap();
+    assert_eq!(incremental["C00"], progress["C00"]);
+    assert!(!incremental.contains_key("C01"));
+    let mut missing = delta.clone();
+    missing.lists.dynamic_countries = None;
+    assert!(shadow.apply_authoritative_patch(base, &missing).is_err());
+    assert!(shadow.country("C00").is_none());
+    shadow.apply_authoritative_patch(base, &delta).unwrap();
+    let meta = authority
+        .country("C00")
+        .unwrap()
+        .dynamic_meta
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        shadow.country("C00").unwrap().dynamic_meta.as_ref(),
+        Some(meta)
+    );
+    assert_eq!(shadow.province_owner(5).unwrap().tag(), "C00");
+    let loss = SightDelta {
+        revision: 2,
+        changes: vec![(5, 0)],
+        discovered: vec![],
+    };
+    let lost =
+        authority.extract_seat_delta(&mut cursor, frame(date), &Default::default(), Some(&loss));
+    assert_eq!(shadow.armies()[&army_id].country, "C00");
+    shadow.apply_authoritative_patch(base, &lost).unwrap();
+    assert_eq!(shadow.armies()[&army_id].province, 2);
+    let hide_unit = SightDelta {
+        revision: 3,
+        changes: vec![(2, 0)],
+        discovered: vec![],
+    };
+    let hidden = authority.extract_seat_delta(
+        &mut cursor,
+        frame(date),
+        &Default::default(),
+        Some(&hide_unit),
+    );
+    shadow.apply_authoritative_patch(base, &hidden).unwrap();
+    assert!(!shadow.armies().contains_key(&army_id));
+    let stub = shadow.country("C00").unwrap();
+    assert_eq!(stub.dynamic_meta.as_ref(), Some(meta));
+    assert_eq!(stub.capital, None);
+    shadow.apply_authoritative_baseline(base, &hot).unwrap();
+    let restored = shadow.country("C00").unwrap();
+    assert_eq!(restored.capital, Some(5));
+    assert_eq!(restored.dynamic_meta.as_ref(), Some(meta));
+    assert!(shadow.country("C01").is_none());
+    assert_eq!(shadow.diplomacy().annexations(), progress);
+
+    // A backlogged batch may lose a tag after sending it or before its first delivery.
+    use augustus_net::v4::coalesce::ClientSyncQueue;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _receiver = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let link = V4Link::new(listener.accept().unwrap().0, true).unwrap();
+    for registered in [true, false] {
+        let mut queue = ClientSyncQueue::default();
+        let clock = Default::default();
+        if registered {
+            assert!(
+                !queue
+                    .push(1, clock, delta.clone(), &dict, &link, None)
+                    .unwrap()
+            );
+            assert!(
+                !queue
+                    .push(2, clock, hidden.clone(), &dict, &link, None)
+                    .unwrap()
+            );
+        } else {
+            queue.begin(2, None);
+        }
+        assert!(
+            !queue
+                .push(3, clock, delta.clone(), &dict, &link, None)
+                .unwrap()
+        );
+        assert_eq!(
+            queue
+                .push(4, clock, lost.clone(), &dict, &link, None)
+                .unwrap(),
+            !registered
+        );
+    }
+}

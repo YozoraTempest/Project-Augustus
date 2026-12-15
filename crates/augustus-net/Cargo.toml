@@ -15,3 +15,12 @@ getrandom = "0.4.3"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+webpki-roots.workspace = true
+subtle = "2"
+
+[dev-dependencies]
+rcgen = "0.13"
+augustus-eu4 = { path = "../augustus-eu4" }
+tempfile.workspace = true
