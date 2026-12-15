@@ -488,6 +488,32 @@ fn privilege_entry(
             String::new()
         })
         .unwrap_or_default();
+    let modifiers_text = if modifier_texts.is_empty() {
+        localized_or(
+            opening,
+            "ESTATE_PRIVILEGE_NO_MODIFIERS",
+            "§YModifiers:§!\nHas no further modifiers.",
+        )
+    } else {
+        format!(
+            "{}{}",
+            localized_or(opening, "PRIVILEGE_MODIFIERS_SHORT", "§YModifiers:§!\n"),
+            modifier_texts.join("\n")
+        )
+    };
+    let effects_text = if effects.is_empty() {
+        localized_or(
+            opening,
+            "ESTATE_PRIVILEGE_NO_EFFECTS",
+            "§YEffects:§!\nHas no effects upon being granted.",
+        )
+    } else {
+        format!(
+            "{}{}",
+            localized_or(opening, "PRIVILEGE_EFFECT_SHORT", "§YEffect:§!\n"),
+            effects
+        )
+    };
 
     let cooldown_text = if view.cooldown_years > 0 {
         localize(
@@ -533,8 +559,8 @@ fn privilege_entry(
         "max_absolutism_text" => format!("{:+}", view.max_absolutism).as_str(),
         "modifier_rows" => &modifier_rows,
         "modifier_rows_display" => &display_modifiers,
-        "modifiers_text" => modifier_texts.join("\n").as_str(),
-        "effects_text" => effects.as_str(),
+        "modifiers_text" => modifiers_text.as_str(),
+        "effects_text" => effects_text.as_str(),
         "tooltip" => tooltip_lines.join("\n").as_str(),
     };
     crate::info::text(&mut row, "error_code", view.error_code.as_deref());
@@ -1486,7 +1512,15 @@ pub(super) fn culture_info(session: &AugustusSession) -> VarDictionary {
             promote_cost,
         ));
     }
-    let slots_text = format!("{used} / {max_slots}");
+    let slots_text = localize(
+        opening,
+        "ACCEPTED_CULTURES_COUNT",
+        &[
+            ("$CURR$", &used.to_string()),
+            ("$MAX$", &max_slots.to_string()),
+        ],
+    )
+    .unwrap_or_else(|| format!("{used} / {max_slots}"));
     let free = max_slots.saturating_sub(used);
     let mut slots_tooltip = Vec::new();
     if let Some(text) = localize(

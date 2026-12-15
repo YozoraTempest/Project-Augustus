@@ -163,6 +163,11 @@ func _open_original(directory: String) -> bool:
 	_mission_button = _ui.view.get_control("select_mission_button") as BaseButton
 	_mission_icon = _ui.view.get_control("mission_icon") as TextureRect
 	_mission_desc = _ui.view.get_control("mission_desc")
+	for index in NAVY_SLOTS.size():
+		var slot_name := "nu_unit_type_%d" % (index + 1)
+		var frame := int(ICONS[KINDS.find(NAVY_SLOTS[index])])
+		if _ui.view.has_control(slot_name):
+			_ui.view.set_sprite_frame(slot_name, frame)
 	_configure_mission_desc_line()
 	_subunit_list = _ui.view.get_control("subunitlist")
 	if _mission_button != null:
@@ -350,8 +355,6 @@ func _present_mission(position_text: String, original := true) -> void:
 		_ui.view.set_text("mission_desc", page_desc)
 		if _mission_icon != null:
 			_mission_icon.visible = active
-			if active:
-				_mission_icon.texture = _ui.font_cache.inline_icon(str(_mission_info.get("icon_sprite", "GFX_naval_missions")), int(_mission_info.get("icon_frame", 1)))
 		if _mission_desc != null:
 			_configure_mission_desc_line()
 			GameSession.ui_tooltip_manager.set_text_tooltip(_mission_desc, tooltip_desc)

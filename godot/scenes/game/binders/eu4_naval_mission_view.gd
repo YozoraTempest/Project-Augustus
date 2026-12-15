@@ -5,9 +5,10 @@ signal closed
 signal mission_changed
 
 const SOURCE := "interface/navalmissions.gui"
+const NODE_SOURCE := "interface/unitpanel_sub.gui"
 const ROOT := "navalmissions"
 const MISSION_ENTRY := "select_mission_entry"
-const NODE_TEMPLATE := "naval_trade_node_row"
+const NODE_TEMPLATE := "tradenode_entry"
 const SORTS := {
 	"sort_name": 0,
 	"sort_trader": 1,
@@ -64,10 +65,14 @@ func _mount_original(directory: String) -> bool:
 	var loaded := GameSession.assets.load_ui_document(directory, SOURCE)
 	if not loaded.ok or not loaded.document.templates.has_all([ROOT, MISSION_ENTRY]):
 		return false
+	var sub := GameSession.assets.load_ui_document(directory, NODE_SOURCE)
+	if not sub.ok or not sub.document.templates.has(NODE_TEMPLATE):
+		return false
 	var window: Dictionary = loaded.document.templates[ROOT].duplicate(true)
 	var document: Dictionary = loaded.document.duplicate()
 	document.roots = UiBuilder.direct_markers(loaded.document.roots).values() + [window]
-	document.templates = loaded.document.templates
+	document.templates = loaded.document.templates.duplicate(true)
+	document.templates[NODE_TEMPLATE] = sub.document.templates[NODE_TEMPLATE].duplicate(true)
 	document.coordinate_space = "baseline_1080"
 	_ui = UiRuntime.new()
 	_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -99,59 +104,9 @@ func _mount_original(directory: String) -> bool:
 			_view.bind_button(slot, _on_sort.bind(int(SORTS[slot])))
 			var tip: Array = SORT_TIPS[slot]
 			_view.set_tooltip(slot, _loc(tip[0]) if not _loc(tip[0]).is_empty() else str(tip[1]))
-	_make_node_template()
 	_original = true
 	UiRuntime.set_window_shown(_window, false)
 	return true
-
-
-func _make_node_template() -> void:
-	var width := 305.0
-	if _trade_list != null:
-		var declared: Variant = _trade_list.get_meta("eu4_box", null)
-		if declared is Vector2 and declared.x > 0.0:
-			width = declared.x
-		else:
-			width = maxf(_trade_list.size.x, 200.0)
-	var template := Button.new()
-	template.name = NODE_TEMPLATE
-	template.set_meta("eu4_name", NODE_TEMPLATE)
-	template.custom_minimum_size = Vector2(width, 56)
-	template.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	template.focus_mode = Control.FOCUS_NONE
-	template.flat = false
-	template.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var normal := StyleBoxFlat.new()
-	normal.bg_color = Color(0, 0, 0, 0)
-	var hover := StyleBoxFlat.new()
-	hover.bg_color = Color(1, 1, 1, 0.08)
-	var pressed := StyleBoxFlat.new()
-	pressed.bg_color = Color(1, 1, 1, 0.15)
-	for state: String in ["normal", "hover", "pressed", "disabled", "focus"]:
-		var style: StyleBox = normal
-		if state == "hover" or state == "focus":
-			style = hover
-		elif state == "pressed":
-			style = pressed
-		template.add_theme_stylebox_override(state, style)
-	for spec: Array in [["node_title", 14, 3.0, 21.0], ["node_stats", 11, 21.0, 38.0], ["node_income", 11, 38.0, 55.0]]:
-		var label := Label.new()
-		label.name = spec[0]
-		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		label.add_theme_font_size_override("font_size", int(spec[1]))
-		label.add_theme_color_override("font_color", Color("e6dcc3"))
-		label.clip_text = true
-		label.anchor_left = 0.0
-		label.anchor_right = 1.0
-		label.anchor_top = 0.0
-		label.anchor_bottom = 0.0
-		label.offset_left = 6.0
-		label.offset_right = -6.0
-		label.offset_top = float(spec[2])
-		label.offset_bottom = float(spec[3])
-		template.add_child(label)
-	_ui.add_child(template)
-	template.hide()
 
 
 func _mount_fallback() -> void:
@@ -412,25 +367,35 @@ func _present_nodes() -> void:
 func _bind_node(row: Control, item: Dictionary) -> void:
 	if row == null:
 		return
-	var title := row.find_child("node_title", true, false) as Label
-	var stats := row.find_child("node_stats", true, false) as Label
-	var income := row.find_child("node_income", true, false) as Label
-	var name := str(item.get("name", item.get("node_id", "")))
-	var merchant := str(item.get("merchant_text", ""))
-	if not merchant.is_empty():
-		name = "%s · %s" % [name, merchant]
-	if title != null:
-		title.text = name
-	if stats != null:
-		stats.text = "%s · %s" % [str(item.get("power_text", "")), str(item.get("share_text", ""))]
-	if income != null:
-		income.text = str(item.get("income_text", ""))
-		income.add_theme_color_override("font_color", Color(str(item.get("projected_monthly_income_delta_color", "#ffffff"))))
+	var box: Vector2 = row.get_meta("eu4_box", row.size)
+	row.custom_minimum_size = Vector2(0.0, box.y if box.y > 0.0 else row.size.y)
+	_view.set_text_in_any(row, ["location"], str(item.get("name", item.get("node_id", ""))))
+	_view.set_text_in_any(row, ["current_power"], str(item.get("current_node_power_text", "")))
+	var trader := _view.get_control_in(row, "trader_mission") as TextureRect
+	if trader != null:
+		_view.set_control_frame(trader, 2 if bool(item.get("has_merchant", false)) else 1)
+	var indicator := _view.get_control_in(row, "income_indicator") as TextureRect
+	if indicator != null:
+		var sign_text := str(item.get("projected_monthly_income_delta_sign", "neutral"))
+		var frame := 1
+		if sign_text == "positive":
+			frame = 2
+		elif sign_text == "negative":
+			frame = 3
+		_view.set_control_frame(indicator, frame)
 	var tip := str(item.get("tooltip", ""))
-	for control: Variant in [row, title, stats, income]:
+	var node_id := str(item.get("node_id", ""))
+	var goto := _view.get_control_in(row, "goto_tradenode_button") as BaseButton
+	if goto != null:
+		goto.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		_bind_press(goto, _assign_node.bind(node_id))
+	var send := _view.get_control_in(row, "send_merchant") as BaseButton
+	if send != null:
+		send.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		_bind_press(send, _assign_node.bind(node_id))
+	for control: Variant in [row, goto, send, trader, indicator, _view.get_control_in(row, "location"), _view.get_control_in(row, "current_power")]:
 		if control != null:
 			GameSession.ui_tooltip_manager.set_text_tooltip(control, tip)
-	_bind_press(row as BaseButton, _assign_node.bind(str(item.get("node_id", ""))))
 
 
 func _present_fallback_nodes() -> void:

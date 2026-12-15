@@ -26,6 +26,8 @@ var _pending := false
 var _sort := [0, 0]
 var _ascending := [true, true]
 var _subscription := 0
+var _band_extension := -1.0
+var _declared_layouts: Dictionary = {}
 
 
 static func fallback_rows() -> Array:
@@ -74,7 +76,40 @@ func _install() -> void:
 		_view.set_text("culture_slots_title", tr("AUG_CULTURE_SLOTS_TITLE"))
 	if _view.has_control("monarch_cultures"):
 		pass
+	_capture_declared_layouts()
 	_subscription = GameSession.ui_refresh.register(self, [_view.root], _matches, _refresh)
+
+
+func _capture_declared_layouts() -> void:
+	_declared_layouts.clear()
+	for list_name: String in [ACCEPTED, NON_ACCEPTED]:
+		var list := _view.get_control(list_name) as ScrollContainer
+		if list == null:
+			continue
+		var box: Vector2 = list.get_meta("eu4_box", Vector2.ZERO)
+		_declared_layouts[list_name] = box if box.x > 0.0 and box.y > 0.0 else list.size
+	var slots := _view.get_control(SLOTS)
+	if slots != null:
+		_declared_layouts[SLOTS] = slots.position
+
+
+## 原版在高分辨率档按 gov_view_scaling_*_min_inc 的 y 值增高文化列表并下移槽位计数。
+func apply_band(extension: float) -> void:
+	if _fallback or _declared_layouts.is_empty() or is_equal_approx(extension, _band_extension):
+		return
+	_band_extension = extension
+	for list_name: String in [ACCEPTED, NON_ACCEPTED]:
+		var list := _view.get_control(list_name) as ScrollContainer
+		if list == null:
+			continue
+		var base: Vector2 = _declared_layouts[list_name]
+		var target := Vector2(base.x, base.y + extension)
+		list.size = target
+		list.custom_minimum_size = target
+	var slots := _view.get_control(SLOTS)
+	if slots != null:
+		var base_pos: Vector2 = _declared_layouts[SLOTS]
+		slots.position = Vector2(base_pos.x, base_pos.y + extension)
 
 
 func _matches(change: Dictionary) -> bool:

@@ -168,21 +168,30 @@ func _mount_fallback() -> void:
 
 func _fit_art() -> void:
 	# 原版用文档位置标记选择普通、大、超大底图；显式分辨率规则由运行时处理。
+	var resolution := get_viewport_rect().size
+	var band_extension := 0.0
 	if BANDS.has(_page) and _background_spec.layout.responsive_rules.is_empty():
-		var resolution := get_viewport_rect().size
 		var base: String = _background_spec.style.sprite
 		var art: Texture2D
 		for band: String in ["huge", "large"]:
 			var marker: Dictionary = _markers.get(BANDS[_page] + band + "_min_inc", {})
-			if not marker.is_empty() and resolution.y >= UiBuilder.marker_position(marker, resolution).x:
-				art = _runtime.font_cache.texture_for(base + "_" + band)
-				if art != null:
-					break
+			if marker.is_empty():
+				continue
+			var point := UiBuilder.marker_position(marker, resolution)
+			if resolution.y < point.x:
+				continue
+			art = _runtime.font_cache.texture_for(base + "_" + band)
+			if art != null:
+				band_extension = point.y
+				break
 		if art == null:
 			art = _runtime.font_cache.texture_for(base)
 		if art != null and art != _background.texture:
 			_background.texture = art
 			Layout.fit_intrinsic_art(_background, art)
+	if _page == "government" and _culture != null:
+		# 原版高分辨率底图的 gov_view_scaling_*_min_inc 同时抬高文化列表并下移槽位计数。
+		_culture.apply_band(band_extension)
 	size = (_runtime.focus.position + _background.get_rect().end).max(_background.size)
 
 
