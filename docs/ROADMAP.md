@@ -10,12 +10,12 @@
 ```mermaid
 flowchart LR
     Engine["通用引擎底座\naugustus-engine · VFS / UI IR\n并发计算 · 独立示例模块"]
-    Sim["核心大战略模拟\n38 节点日结 · 77 键修正与 73 命令\n外交 / 海陆战 / 科技宗教贸易"]
+    Sim["核心大战略模拟\n39 节点日结 · 85 键修正与 81 命令\n外交 / 海陆战 / 阶级 / 文化与护航"]
     ModScript["Mod 与脚本生态\n.mod 拓扑 / defines.lua\nClausewitz 脚本 / scripted_gui"]
     Depth["大战略纵深闭环\n叛军 / 思潮种田 / 任务树 / 殖民\n时代与专制 · 灾难 / 多书签回放"]
     Net["服务端权威联机\nTCP v4 增量同步 / 慢客合批\nMultiSeatFog / augustus-server"]
     QoL["QoL 与视听表现\nMacrobuilder / Ledger 总账\n3D 舰船模型 / 动态音乐"]
-    Future["高阶扩展规划\n阶级与特权 / 轻舰与文化晋升\nHRE 与教廷 / 外交吞并与殖民领\n公网轻量中继与房间码"]
+    Future["高阶扩展规划\nHRE 与教廷 / 外交吞并与殖民领\n公网轻量中继与房间码"]
 
     Engine --> Sim --> ModScript --> Depth --> Future
     ModScript -.-> Net --> Future
@@ -39,14 +39,15 @@ flowchart LR
 | **内政经济与核心状态** | 分层 `Modifier` 聚合与来源追溯、ADM/DIP/MIL 君主点数、稳定度（`−3..=+3`）、过扩与造核、省份自治度、商品生产收入、要塞封存维护、陆军维护滑条、贷款/利息/破产、威望与正统度闭环（`prestige_milli`/`legitimacy_milli`）及和平期 AI | — |
 | **多边外交与战争** | 方向性好感、外交官与冷却、盟约、通行权、属国、CB、多方战争与领导权、独立媾和、AE 与包围网；外交页、宣战/盟友预览、战争总览与指定战争和谈 UI；和平外交 AI 与战时 AI | 不将已挂载控件等同于覆盖原版全部外交条款与特殊事件 |
 | **立体陆战与海陆联动** | 将领招募与委任、地形与渡河惩罚、炮兵后排作战与围城加成、6 条规则要塞 ZOC、4 类舰船造舰与水手池、海战与海峡封锁、运兵与登陆、海陆联动远征 AI；相关 Godot 面板与地图兵牌/海峡线 | 不覆盖原版全部海陆国策、随机脱离、海军学说、战利船、沿海经济封锁或自动运输 |
-| **科技、理念、宗教文化与贸易** | 三系科技升级与解锁、陆军型号选择与战斗中延迟换装、理念组与国家理念（77 键 `ModifierKey` 统一解析、`IdeaEffect` 支持 `Flat` + `Permille`）、宗教统一度与传教、文化税收三档与转文化、贸易节点拓扑/收税/引导与商人 AI | 科技暂不计邻国折扣；理念不含政策/弃组/动态触发；传教费用为线性近似；文化未接文化联盟/晋升；贸易不含轻舰/贸易公司/迁港/旅程时间 |
+| **科技、理念、宗教文化与贸易** | 三系科技升级与解锁、陆军型号选择与战斗中延迟换装、理念组与国家理念（85 键 `ModifierKey` 统一解析、`IdeaEffect` 支持 `Flat` + `Permille`）、宗教统一度与传教、文化税收三档/转文化与文化晋升/降级（发展度门槛、接受文化槽位上限与 5 年降级叛乱惩罚）、贸易节点拓扑/收税/引导、轻舰护航贸易巡航及商人 AI | 科技暂不计邻国折扣；理念不含政策/弃组/动态触发；传教费用为线性近似；文化未接文化联盟；贸易不含贸易公司/迁港/旅程时间 |
 | **叛军与分离主义** | 保留 `"REB"` 伪标签 + `RebelState` 派系映射 + 战术敌对/战斗配置双层抽象（零污染 `WarState`），加载 50 份 `common/rebel_types/*.txt`；落地分离主义（`separatism`）、驻军镇压、剿叛 AI、`countrystabilityview.gui` 叛军面板与地图兵牌（隔离 `NATIVE_RAID_KIND` 仅地图显 `Native Uprising`） | — |
 | **思潮与种田** | 加载 `common/institutions/00_Core.txt`（8 大思潮）、开局历史回放 1444 封建制（376 国 / 1,723 省）、动态发源与月度传播、10% 自治修正发展度拥抱门槛、`TechnologyLevel::expects_institution` 科技惩罚、`DevelopProvince` 种田推思潮、和平 AI 拥抱及思潮地图模式（`I` 键轮换） | — |
 | **任务树** | 复用同一 `ScriptIndex` / `TriBool` / `EffectStmt` 管线加载原版 228 份 `missions/*.txt`（1,422 分支 / 4,813 任务），支持 `map_setup`、`was_tag`、地域名省份集合作用域、永久宣称/属国控制/计数语句、`countrymissionsview.gui` 5 列网格与地图悬停高亮及和平 AI 月度领奖 | — |
 | **母国直属殖民** | 加载 `common/natives/00_natives.txt`（7 组）、`00_colonial_regions.txt`（12 区）与气候修正；实现殖民者行程/派遣/召回/放弃、超上限二次维护费（`2*(1+k²)`）、满 400 人口 [`colonial_goods.rs`](../crates/augustus-eu4/src/world/colonial_goods.rs) 确定性抽定商品、原住民起义、满 1000 成城转化、`TechnologyLevel::colonial_range`（与理念百分比隔离）、`colonisationpanel.gui` 面板与和平 AI 殖民 | 殖民领（Colonial Nations）留待后续扩展 |
 | **时代与专制主义** | 数据驱动加载原版 4 个时代、30 条目标、44 项能力与过渡倒计时（`defines.lua`）；支持月度辉煌点累计、目标达成追踪、解锁时代能力、开启 50 年黄金时代（宗教改革时代现按 `00_religion.txt` 历史启用日期自动衔接）；进入专制时代自动激活专制主义，镇压/升稳/降自治/强行推进等动作增减专制值并真实接入行政效率（造核、割省）、全点数花费折扣、纪律与属国自由渴望修正；和平期 AI 按权重解锁能力并择机开启黄金时代 | 教廷接入后宗教改革时代将切换为动态宗教改革欲望驱动 |
 | **灾难** | 完整支持 55 个原版灾难数据解析与月度酝酿/进度增减/爆发/月度随机事件/结束及叛军破国联动闭环；原版核心通用与大国经典灾难（农民战争、内战、内部冲突、法国宗教战争、玫瑰战争、卡斯蒂利亚内战、宫廷与国家等）已原生跑通；AI 在灾难酝酿/爆发且稳定度偏低时优先提稳自救 | 依赖尚未实装子系统的专属灾难按三值脚本逻辑安全降级 |
-| **日结、存档与确定性** | 38 节点编译期日结 DAG、18 位域 `DirtyDomains`（bits 0..17，含 `AGES`/`DISASTERS`）、73 变体 `Command`、`SaveCodec` v8（`v1..v8` 链式迁移，旧档按日期补全时代与已启用宗教，`v1..v6` 缺思潮旧档按存档日期回放历史思潮，`v7` 及以上严格不回放）、`PROTOCOL_VERSION = 8` / `RULES_VERSION = 7` / `RANDOM_VERSION = 1`；1444→1454 十年默认脚本四件套第 5 年存读档续算与直跑终档 17 域指纹 100% 逐字节一致 | — |
+| **阶级、王领与特权** | 数据驱动加载原版阶级定义、特权与议程（涵盖三大通用阶级及可扩展阶级）；实现 30% 开局王领与 100% 土地守恒、忠诚度均衡与月度回归、影响力与三档加成、最多 6 槽特权授/撤（撤回须忠诚 >= 影响力）、卖地/开议会/收地 3 项 60 个月冷却互动与议程闭环、和平期 AI 自动管理及联机隐私隔离 | 专属阶层灾难与极少数跨子系统特权按脚本三值逻辑安全降级 |
+| **日结、存档与确定性** | 39 节点编译期日结 DAG、19 位域 `DirtyDomains`（bits 0..18，含 `AGES`/`DISASTERS`/`ESTATES`）、81 变体 `Command`、`SaveCodec` v9（`v1..v9` 链式迁移，旧档按日期补全时代与已启用宗教，缺思潮旧档按存档日期回放历史思潮、`v7` 及以上严格不回放，`v1..v8` 缺阶级旧档读入时按当前开局规则初始化守恒阶级与王领份额、`v9` 及以上直接校验并恢复）、`PROTOCOL_VERSION = 9` / `RULES_VERSION = 8` / `RANDOM_VERSION = 1`；1444→1454 十年默认脚本四件套第 5 年存读档续算与直跑终档 18 域指纹 100% 逐字节一致 | — |
 
 ### 3. Mod 生态与 Clausewitz 脚本
 
@@ -59,13 +60,13 @@ flowchart LR
 
 - **纯 `std::net` 传输层 `crates/augustus-net`**：零 `tokio` 实现 TCP v4（`TCP_PROTOCOL_VERSION_V4 = 4`）二进制增量同步：`FrameTag` 控制帧 + Deflate 二进制帧（`WireDictionary` + 字段掩码）、Per-Client `DeltaCoalescer` 慢客合批不拖全房、超限/断线 32 字节令牌 Hot Resync（含 `last_event_seq` 256 条环形事件补发）与 `AuthorityRoom` 统一房间引擎。
 - **多席防开图与三态驱动**：[`world/visibility.rs`](../crates/augustus-core/src/world/visibility.rs) `MultiSeatFog` 与 [`world/sync.rs`](../crates/augustus-core/src/world/sync.rs) 按席位/旁观视角隔离基线与增量（时代能力、黄金时代到期与已爆发灾难按视野公开同步，辉煌点、目标达成与酝酿中灾难进度仅发给本国席位及聚焦该国的旁观者）；`RuntimeDriver::{Local, NetHost, NetClient}` 实现房主 FoW 裁剪影子视图（存盘用完整权威 `World`）与零模拟瘦客户端（`lockstep.rs` 仅服务于单机 `Local` 驱动、内容指纹与离线确定性校验）。
-- **按需 Query RPC 与专用服务端**：`augustus-core/src/query.rs` 支持 `LedgerPolicy::{Standard, Limited}` 竞技总账，`QueryCache`（Stale-While-Revalidate）非阻塞服务总账/外交/和谈/贸易及时代与灾难总览（`AgesOverview` / `DisastersOverview`）查询；[`apps/augustus-server`](../apps/augustus-server/src/main.rs) 为零 `tokio`/零 `rmcp` 独立无头专用服（`serve` 支持房主/管理员口令、自动开局、定期干净 v8 自动存档；`probe` 提供 V1–V3/V5 自动化验收）。
-- **原版联机大厅与局内管理**：接入 `frontend.gui` / `matchmaking.gui`、`country_select.gd` + `lobby_multiplayer.gd`（支持干净 v8 存档开房、`LimitedLedger` 开关、过滤 `169.254.x.x` 链路本地地址）、`chat.gui` 局内聊天、`menubar.gui` + `ingamelobby.gui`（踢人/原席归还/掉线 AI 接管/旁观者上帝视野切国）；联机权限隔离确保任意人类席位可暂停、仅房主/Operator 可恢复与调速，禁用 Debug IPC 与 `yesman`。当前直连 TCP v4 为明文传输，仅限可信网络，建议使用房间密码与管理员口令。
+- **按需 Query RPC 与专用服务端**：`augustus-core/src/query.rs` 支持 `LedgerPolicy::{Standard, Limited}` 竞技总账，`QueryCache`（Stale-While-Revalidate）非阻塞服务总账/外交/和谈/贸易及时代、灾难、阶级总览（`AgesOverview` / `DisastersOverview` / `EstatesOverview`）与轻舰护航报价（`FleetTradeMissionQuote`）查询；[`apps/augustus-server`](../apps/augustus-server/src/main.rs) 为零 `tokio`/零 `rmcp` 独立无头专用服（`serve` 支持房主/管理员口令、自动开局、定期干净 v9 自动存档；`probe` 提供 V1–V3/V5 自动化验收）。
+- **原版联机大厅与局内管理**：接入 `frontend.gui` / `matchmaking.gui`、`country_select.gd` + `lobby_multiplayer.gd`（支持干净 v9 存档开房、`LimitedLedger` 开关、过滤 `169.254.x.x` 链路本地地址）、`chat.gui` 局内聊天、`menubar.gui` + `ingamelobby.gui`（踢人/原席归还/掉线 AI 接管/旁观者上帝视野切国）；联机权限隔离确保任意人类席位可暂停、仅房主/Operator 可恢复与调速，禁用 Debug IPC 与 `yesman`。当前直连 TCP v4 为明文传输，仅限可信网络，建议使用房间密码与管理员口令。
 
 ### 5. 原版 UI、视听表现与地图渲染
 
 - **单轨 UI 与 `scripted_gui`**：全面收口至 `poll_simulation()` / `world_committed` + `UiRefreshController` + 有界只读查询 + `UiTooltipManager` + L5 声明式运行时；支持 `UiRuntime.register_templates_from` 伴生模板只读登记、`augustus/ui_overlays/*.json` 外置补丁与动态帧 `CustomGuiDef::frames` 挂接 5 处宿主面板；`eu4_decisions_view.gd`、`eu4_event_window.gd`（单人自动暂停）及全场景 GUI 红线均已清零；读取 `.gfx` `bitmapfont.color` 默认字体色，修复事件羊皮纸等深色文字显色。
-- **高频 QoL 面板与视听**：接入原版 Macrobuilder（`macrobuildinterface_override.gui` + `macrobuildinterface.gui`，8 个生产/内政页 + 外交 4 子类与地图点击联动）、Ledger 总账（`ledger.gui` 5 大章节 7 页 + 20 行虚拟滚动池）、时代面板（`ages_view.gui`）、稳定页灾难子视图（`countrystabilityview.gui`）与政府页专制主义槽位（`countrygovernmentview.gui`，无原版资产时均提供可交互备用界面，顶栏显示真实时代状态与灾难警报）、3D 舰船模型与航行/海战动画（`assets/ships.rs` / `ship_assets.rs`）及 `songs.txt` 战时/殖民加权动态选曲（`assets/music.rs`）与高频音效。
+- **高频 QoL 面板与视听**：接入原版 Macrobuilder（`macrobuildinterface_override.gui` + `macrobuildinterface.gui`，8 个生产/内政页 + 外交 4 子类与地图点击联动）、Ledger 总账（`ledger.gui` 5 大章节 7 页 + 20 行虚拟滚动池）、时代面板（`ages_view.gui`）、稳定页灾难子视图（`countrystabilityview.gui`）、政府页专制主义与文化晋升区（`countrygovernmentview.gui`）、阶级主页与特权弹窗（`countryestatesview.gui` + `estate_privileges.gui`）、舰队护航按钮与贸易节点选单（`unitpanel_main.gui` + `navalmissions.gui`，无原版资产时均提供可交互备用界面，顶栏显示真实时代状态与灾难警报）、3D 舰船模型与航行/海战动画（`assets/ships.rs` / `ship_assets.rs`）及 `songs.txt` 战时/殖民加权动态选曲（`assets/music.rs`）与高频音效。
 - **FX 隔离与地图局部脏刷新**：13 个动态 `.gdshader` 发射器集中于 `augustus-godot/src/fx/` 并由 `fx_shader.gd` 统一编译（`augustus-eu4` 保留 0 行 `.gdshader`，另有 29 个静态手写着色器位于 `godot/`）；`AugustusMapRenderer::refresh_dirty_provinces` 与 256 宽 60 KB 政治调色板 LUT 实现局部脏刷新（实机 EU4 验收单省占领 P95 10 μs、割让 P95 59 μs，月度自治度衰减触发 0 次纹理上传），并修复冷开局 Mapfont 加载与山坡裁切。已接与未接原版 `.gui` 清单见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md)。
 
 ### 6. 无头工具链与四层测试体系
@@ -82,7 +83,7 @@ flowchart LR
 
 以下能力按功能域列为后续演进方向，均尚未合入主干：
 
-- **高阶大战略机制扩展**：阶级（Estates）/ 王领与特权、轻舰护航与文化晋升、神圣罗马帝国（HRE）与教廷机制、外交吞并、殖民领（Colonial Nations）与动态国家形成，以及国家宗教/政府改革与专属机制。
+- **高阶大战略机制扩展**：神圣罗马帝国（HRE）与教廷机制、动态殖民领（Colonial Nations）与外交吞并、动态国家形成，以及国家宗教/政府改革与专属机制。
 - **UI 与视听细节补完**：原版音乐播放器窗口、部分海战/地图图标组件（`unitpanel_card.gui`/`mapicons.gui` 细分项）及少数保留为项目常数的界面/后处理着色器项（详见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md#4-尚未接入或局部保留的原版余项清单)）。
 - **公网联机体验**：公网轻量中继（含房间码与可选 TLS）及 NAT 穿透优化，在保持局域网/可信网络直连零门槛的同时改善跨网联机体验。
 - **架构演进前瞻**：关于早期模拟并行度与联机演进讨论的历史提案，参见 [模拟并行与联机架构革新方案](./模拟并行与联机架构革新方案.md)（现行框架以 [模拟与联机框架](./模拟与联机框架.md) 为准）。
