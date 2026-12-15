@@ -24,7 +24,7 @@
 | **UI 单轨终态** | 全面收口至**单一 `poll_simulation()` / `world_committed` 失效流 + `UiRefreshController` + 有界只读查询（含 `macrobuilder.rs` / `ledger.rs` 与联机非阻塞 `QueryCache`）+ L5 声明式运行时**，支持 `UiRuntime.register_templates_from` 伴生模板只读登记、`augustus/ui_overlays/*.json` 与动态帧 `scripted_gui` 覆盖 |
 | **FX 与内容视图** | `augustus-engine::vfs` 落实 `LayerKind::{Base, Dlc, Mod}` 与 `replace_paths` 遮蔽，`augustus-eu4/src/content.rs` 为适配层（`encoding.rs` 统一 `Utf8OrWindows1252` 解码兼容原版与汉化 Mod），会话持有共享 `Arc<ContentStack>`（`ContentView`）；`augustus-eu4` 保留 0 行 `.gdshader`，13 个动态 `.gdshader` 发射器集中于 `crates/augustus-godot/src/fx/`（另有静态手写 `.gdshader`/`.gdshaderinc` 位于 `godot/`） |
 | **玩家本地化口径** | 唯一解析链：EU4 原版英文词条优先，缺失或项目专有文案走项目英文 `.po`/`.yml` 结构化回退（`error_text.rs`）；零玩家可见硬编码中文 |
-| **模拟与存档** | 39 节点编译期日结 DAG + `augustus-engine::compute` 常驻 Rayon 池 + `RuntimeDriver::{Local, NetHost, NetClient}` 三态驱动（`NetHost` 运行权威房间与房主 FoW 裁剪影子视图，`NetClient` 为零模拟瘦客户端）+ `MultiSeatFog` 多席防开图 + `SaveCodec` v9（`v1..v9` 迁移、18 域指纹逐字节确定性一致）；`lockstep.rs`（`PROTOCOL_VERSION = 9` / `RULES_VERSION = 8`）仅服务于单机 `Local` 驱动、内容指纹校验与离线确定性验证 |
+| **模拟与存档** | 41 节点编译期日结 DAG + `augustus-engine::compute` 常驻 Rayon 池 + `RuntimeDriver::{Local, NetHost, NetClient}` 三态驱动（`NetHost` 运行权威房间与房主 FoW 裁剪影子视图，`NetClient` 为零模拟瘦客户端）+ `MultiSeatFog` 多席防开图 + `SaveCodec` v10（`v1..v10` 迁移、21 域指纹逐字节确定性一致）；`lockstep.rs`（`PROTOCOL_VERSION = 10` / `RULES_VERSION = 9`）仅服务于单机 `Local` 驱动、内容指纹校验与离线确定性验证 |
 | **Debug 与 AI 协议** | `augustus-core::debug::protocol` 同时服务无头 `mcp`（13 工具，其中 `ui_inspect`/`ui_action` 仅限 `attached` 模式）与 Godot Loopback IPC（`--debug` / `--debug-ipc` 门控，生产默认态零开销） |
 
 ### 1.4 仓库协作流程（GitHub Flow）
@@ -56,12 +56,12 @@ flowchart TD
     end
 
     subgraph CoreLayer["大战略模拟核心 · crates/augustus-core"]
-        World["World 单一真相源\n(DirtyDomains 19 域 / WorldChangeLog)"]
+        World["World 单一真相源\n(DirtyDomains 21 域 / WorldChangeLog)"]
         SyncAndFog["world/visibility.rs (MultiSeatFog)\nworld/sync.rs (席位基线/增量/修补) / query.rs (LedgerPolicy)"]
-        CommandBus["Command (81 变体) / CommandError & EventSink"]
-        SimKernel["39 节点 Simulation / lockstep (仅 Local/指纹/离线校验)"]
+        CommandBus["Command (99 变体) / CommandError & EventSink"]
+        SimKernel["41 节点 Simulation / lockstep (仅 Local/指纹/离线校验)"]
         ScriptKernel["script (TriBool / ScriptIndex / EffectStmt / TimedModifier / 定点变量 / EventTarget)"]
-        SaveCodec["SaveCodec v9 (v1..v9 迁移 / debug_tainted)"]
+        SaveCodec["SaveCodec v10 (v1..v10 迁移 / debug_tainted)"]
         DebugProto["debug & debug::protocol"]
     end
 
@@ -105,12 +105,12 @@ flowchart TD
 | 层 / 目录 | 核心职责 | 允许直接依赖 | 严禁出现 |
 | --- | --- | --- | --- |
 | `crates/augustus-engine` | 通用 VFS（纯 Rust ZIP / `replace_paths`）、引擎无关 UI IR（`UiDocument`/`UiNode`/`UiOverlayPatch`）、基础时钟历法、`DirtyBits`、`SaveCodecError`、`ModuleDescriptor`、`rng::RandomStream`、泛型 `modifier::ModifierAccumulator`、`compute` 并行批处理与自适应分包器 | `crc32fast`, `flate2`, `rayon`, `serde`, `serde_json`, `tempfile`, `thiserror`, `zip`（纯 Rust 基础库） | `augustus-core`/`augustus-eu4`/`augustus-godot`/`godot`/`jomini`/`rust_decimal`、EU4 资源路径与扩展名、`GuiDocument`/`EU4_*`、`§`、非 `src/ui` UI 成员名与非注释 CJK |
-| `crates/augustus-core` | 纯规则状态机、39 节点确定性日结、85 键 `ModifierKey`、统一 `Command`（81 变体）/结构化错误、19 域 `DirtyDomains`/`WorldChangeLog`、`MultiSeatFog` 多席视野、`world/sync.rs` 席位基线/增量/修补、`query.rs` 按需只读查询聚合（含 `LedgerPolicy`、`AgesOverview`、`DisastersOverview`、`EstatesOverview`、`FleetTradeMissionQuote`）、脚本核（`TriBool`/`ScriptIndex`/`EffectStmt`/定点变量/`EventTarget`）、叛军/思潮/任务树/母国殖民/时代专制/灾难/阶级王领/轻舰护航与文化晋升子系统、零开销 `EventSink`、`SaveCodec` v9、`lockstep.rs`（`PROTOCOL_VERSION = 9` / `RULES_VERSION = 8`，仅单机 `Local` 驱动、内容指纹与离线确定性校验）、`debug::protocol` | `augustus-engine`, `pathfinding`, `rayon`, `rust_decimal`, `serde`, `serde_json`, `thiserror`（零 `jomini`、零 `tempfile`） | EU4 文件路径/精灵名、UI 成员（`tooltip`/`bbcode`/`sprite`/`texture_path`）、非注释 CJK 文案、Godot 类型 |
+| `crates/augustus-core` | 纯规则状态机、41 节点确定性日结、98 键 `ModifierKey`、统一 `Command`（99 变体）/结构化错误、52 变体 `EventKind`、21 域 `DirtyDomains`/`WorldChangeLog`、`MultiSeatFog` 多席视野、`world/sync.rs` 席位基线/增量/修补、`query.rs` 按需只读查询聚合（含 `LedgerPolicy`、`AgesOverview`、`DisastersOverview`、`EstatesOverview`、`HreOverview`、`PapacyOverview`、`FleetTradeMissionQuote`）、脚本核（`TriBool`/`ScriptIndex`/`EffectStmt`/定点变量/`EventTarget`）、叛军/思潮/任务树/母国殖民/时代专制/灾难/阶级王领/神罗/教廷/轻舰护航与文化晋升子系统、零开销 `EventSink`、`SaveCodec` v10、`lockstep.rs`（`PROTOCOL_VERSION = 10` / `RULES_VERSION = 9`，仅单机 `Local` 驱动、内容指纹与离线确定性校验）、`debug::protocol` | `augustus-engine`, `pathfinding`, `rayon`, `rust_decimal`, `serde`, `serde_json`, `thiserror`（零 `jomini`、零 `tempfile`） | EU4 文件路径/精灵名、UI 成员（`tooltip`/`bbcode`/`sprite`/`texture_path`）、非注释 CJK 文案、Godot 类型 |
 | `crates/augustus-net` | 纯 `std::net`（零 `tokio`）TCP v4 权威传输与房间引擎：`v4/{wire, link, codec, coalesce, room, client}`、`lobby`、`identity`，含 Deflate 分块基线/增量、慢客 `DeltaCoalescer` 合批、32 字节令牌 Hot Resync 与 Query RPC | `augustus-core`, `flate2`, `getrandom`, `serde`, `serde_json`, `thiserror` | `tokio`/异步运行时、Godot 类型、UI 逻辑 |
 | `crates/augustus-eu4` | 适配 `augustus-engine::vfs`、`encoding.rs` 统一 `Utf8OrWindows1252` 解码、`.mod` 拓扑排序与只读 `launcher-v2.sqlite` Playset、地图/多书签历史/战争/规则/DLC 加载、`lua_defines`、Clausewitz 脚本编译器（参数化宏展开/统一修正解析/`CustomGuiDef::frames`）、`LocalisationCatalog`、DDS/BMFont 解码、`.gui`/`.gfx` 适配（`eu4_adapter.rs`）、`overlay_patches.rs`、FX 源解析（`interface/fx/`）、`RichSegment` 编译、舰船模型（`assets/ships.rs`）与 `songs.txt` 音乐（`assets/music.rs`） | `augustus-engine`, `augustus-core`, `csv`, `image`, `jomini`, `rusqlite`, `serde`, `serde_json`, `thiserror`, `tempfile` | Godot 类型、`mock.rs` 假 `"0"`、任何 `.gdshader`/Godot shader 语法 |
 | `crates/augustus-godot` | 类型转换、资源缓存、`ContentView` 会话共享、`RuntimeDriver::{Local, NetHost, NetClient}` 三态驱动（`NetClient` 零模拟只应用权威补丁）、`session/query_cache.rs` 非阻塞 `QueryCache`、有界单趟读模型（`session/script_views.rs`、`macrobuilder.rs`、`ledger.rs`）、`mod_stack.rs`/`soldier_dlc.rs`/`ship_assets.rs`、`fx/`（13 模块 `.gdshader` 发射）、`error_text.rs`、`DebugIpcServer` | `augustus-engine`, `augustus-core`, `augustus-net`, `augustus-eu4`, `godot` | 规则运算、存档版本迁移逻辑、重复的 DDS/文本解析、`ZipReader` |
 | `apps/augustus-cli` | `map`/`ui`（`inspect`/`window`）/`scripts-audit`（只读脚本覆盖率与未知键审计）/`headless-sim` 离线验证（`--mod`/`--overlays`/`--start-date`/`--bookmark`/`--no-scripts`）/`mcp` 13 工具（已移除 `augustus-lockstep` 与 `augustus-net` 依赖） | `augustus-core`, `augustus-eu4`, `base64`, `clap`, `rmcp`, `tokio`, `serde`, `serde_json`, `tempfile` | 进程内嵌入 Godot 运行时、`augustus-net` |
-| `apps/augustus-server` | 零 `tokio` / 零 `rmcp` 独立无头专用服务端：`serve`（`HostKind::Dedicated`、Room Operator、自动开局/定期干净 v9 自动存档、内置查询处理）与 `probe`（V1–V3 / V5 验收套件） | `augustus-core`, `augustus-net`, `augustus-eu4`, `clap`, `serde`, `serde_json`, `tempfile` | `tokio`、`rmcp`、Godot 类型 |
+| `apps/augustus-server` | 零 `tokio` / 零 `rmcp` 独立无头专用服务端：`serve`（`HostKind::Dedicated`、Room Operator、自动开局/定期干净 v10 自动存档、内置查询处理）与 `probe`（V1–V3 / V5 验收套件） | `augustus-core`, `augustus-net`, `augustus-eu4`, `clap`, `serde`, `serde_json`, `tempfile` | `tokio`、`rmcp`、Godot 类型 |
 | `examples/sample-module` | 最小非 EU4 示例模块（产出 `augustus-sample`），验证引擎独立性与存档往返 | `augustus-engine`, `serde`, `serde_json`, `tempfile`, `zip` | 同 `crates/augustus-engine` 纯净性禁令 |
 | `godot/` | `UiRefreshController`、L5 声明式运行时（`godot/ui/runtime/`，含 `ui_scripted_overlay.gd`）、薄 Binder（`godot/scenes/game/binders/`）、启动器 Mod 管理器（`mod_manager_dialog.gd`）、调试壳（`godot/scenes/debug/`、`godot/ui/debug/`）、地图视图 | 3 个 GDExtension 桥接类 | 未注册 `FileAccess`、任何 `ZIPReader` 直读、前端规则校验、Binder 深 `/` 路径或循环 `queue_free()`、手写 `1 << N`、裸连 `world_committed`、手写 `§` 解析、`JSON.parse_string`/`Expression`/`eval` |
 
@@ -119,7 +119,7 @@ flowchart TD
 | 类别 | 已迁入 `crates/augustus-engine` 的通用原语 | 保留在 `crates/augustus-core` / `crates/augustus-eu4` |
 | --- | --- | --- |
 | 内容与 Mod | `vfs::{ContentStack, ContentLayer, ContentSource, ZipLayer, ResolvedAsset, LayerKind, MAX_ENTRY_BYTES}`、路径安全校验 | EU4 安装校验、`content.rs` 适配层、`assets/{mods,playset}.rs`、`.mod`/DLC/`default.map`/Clausewitz 历史回放、`lua_defines.rs` |
-| 模拟与观测 | `ModuleDescriptor`、`time` 基础历法、`dirty::DirtyBits`、`save::SaveCodecError`、`rng::RandomStream`、泛型 `modifier::{ModifierValue, ModifierEntry, ModifierAccumulator, ModifierBreakdown}`（零 `rust_decimal`）、`compute::{BatchSize, map_batch, per_owner, propose_then_resolve, ordered, adaptive}`（纯 Rust `rayon`） | `augustus-core`（`World`/39 节点 `Simulation` DAG 与 `Lockstep` 暂缓抽离、`ModifierKey` 85 变体、`Command` 81 变体/`DirtyDomains` 19 域/`SaveCodec` v9/脚本核）与 `augustus-eu4` 规则装配 |
+| 模拟与观测 | `ModuleDescriptor`、`time` 基础历法、`dirty::DirtyBits`、`save::SaveCodecError`、`rng::RandomStream`、泛型 `modifier::{ModifierValue, ModifierEntry, ModifierAccumulator, ModifierBreakdown}`（零 `rust_decimal`）、`compute::{BatchSize, map_batch, per_owner, propose_then_resolve, ordered, adaptive}`（纯 Rust `rayon`） | `augustus-core`（`World`/41 节点 `Simulation` DAG 与 `Lockstep` 暂缓抽离、`ModifierKey` 98 变体、`Command` 99 变体/`EventKind` 52 变体/`DirtyDomains` 21 域/`SaveCodec` v10/脚本核）与 `augustus-eu4` 规则装配 |
 | UI 与资产 | 通用 UI IR（`ui::ir::{UiDocument, UiNode, UiOverlayPatch, apply_overlay_patches}`、`ui::value::UiValue` 7 变体） | `.gui`/`.gfx` 适配（`eu4_adapter.rs`）、`overlay_patches.rs`、DDS/BMFont、`rich_text.rs`、`.yml` 本地化、`interface/fx/*` |
 | 地图渲染 | —（未迁入引擎） | `augustus-eu4` 地图资产解析与 `augustus-godot` `AugustusMapRenderer`（256 宽 LUT + `refresh_dirty_provinces`） |
 
@@ -133,11 +133,11 @@ flowchart TD
 - **会话共享视图**：`AugustusSession` 在预开局（`opening_content_view`）与正式会话持有共享不可变 `ContentView`（`Arc<ContentStack>`）；`AssetBridge::for_content` 与 `content_identity` 按内容视图代号建键缓存纹理、UI 文档与材质程序，消除单层/单根旁路。
 - **地图、兵模、3D 舰船与音乐资产**：地图模型、`SoldierAssets`（`assets/soldiers.rs`）与 3D 舰船模型（`assets/ships.rs`、`ship_assets.rs`）开局时按挂载顺序解析并保留 `layer_id`；`AugustusAssetBridge` 异步读取模型与动画（`asset_bridge/async_reader.rs`），Godot 工作线程在内存中解码，主线程提交网格；`assets/music.rs` 解析 `songs.txt` 战时/殖民权重供播放器动态选曲。DDS 纹理由 Rust 按内容视图、来源层和虚拟路径缓存。
 
-### 3.2 `World` 单一真相源、`Command` 与 `SaveCodec` v9（`crates/augustus-core`）
+### 3.2 `World` 单一真相源、`Command` 与 `SaveCodec` v10（`crates/augustus-core`）
 
 - **单一真相源与玩家文案口径**：`World` + `Simulation` 由模拟线程独占写权。核心错误枚举仅携带结构化载荷与稳定英文错误码；玩家可见文案统一走「EU4 原版英文词条优先 + 项目英文 `.po`/`.yml`（`command_errors_l_english.yml` / `tooltip_l_english.yml`）回退」，由 `error_text.rs` 渲染，UI 边界不透出开发诊断或硬编码中文。
-- **瞬态 `DirtyDomains`（19 域）与 `EventSink`**：`crates/augustus-core/src/dirty.rs` 基于 `augustus-engine::dirty::DirtyBits` 维护 `CLOCK`、`TREASURY`、`MONARCH_PWR`、`MANPOWER`、`PROVINCE_ECO`、`CONSTRUCTION`、`MILITARY`、`DIPLOMACY`、`MODIFIERS`、`MAP_CONTROL`、`TRADE`、`SCRIPT`、`REBELS`（`1<<12`）、`INSTITUTIONS`（`1<<13`）、`MISSIONS`（`1<<14`）、`COLONIES`（`1<<15`）、`AGES`（`1<<16`）、`DISASTERS`（`1<<17`）、`ESTATES`（`1<<18`）（共 19 位域，bits `0..18`）。`WorldChangeLog` 为纯瞬态运行状态，绝不入档；`EventSink` 在传入 `None` 时零开销短路，开启调试后以有界环形缓冲按单调 `seq` 记录事件。
-- **`SaveCodec` v9（`crates/augustus-core/src/save.rs`）**：只写入 `SAVE_SCHEMA_VERSION = 9`（`MIN_SUPPORTED_SAVE_SCHEMA_VERSION = 1`）；读取兼容 `v1 → v2 → v3 → v4 → v5 → v6 → v7 → v8 → v9` 逐级迁移（v5 纳入 `SavedGame.script: ScriptState`；v6 新增 `prestige_milli`、`legitimacy_milli`、`global_event_targets`、`event_targets` 与定点脚本变量；v7 纳入叛军 `rebels`、思潮 `institutions`、任务 `missions` 与殖民 `colonies`；v8 纳入时代 `ages`、灾难 `disasters` 与已启用宗教 `enabled_religions`；v9 纳入阶级 `estates` 状态，旧档按存档日期补全时代与已启用宗教，缺思潮旧档读入按存档日期回放历史思潮、`v7` 及以上严格不回放，`v1..v8` 缺阶级旧档读入时按当前开局规则初始化守恒阶级与王领份额、`v9` 及以上直接校验并恢复），通过 `NamedTempFile` + `sync_all()` + `persist()` 原子落盘。干净存档省略 `debug_tainted`，保持逐字节确定性一致（18 域 `StateFingerprint`）；调试修改命令会传播 `debug_tainted = true`。
+- **瞬态 `DirtyDomains`（21 域）与 `EventSink`**：`crates/augustus-core/src/dirty.rs` 基于 `augustus-engine::dirty::DirtyBits` 维护 `CLOCK`、`TREASURY`、`MONARCH_PWR`、`MANPOWER`、`PROVINCE_ECO`、`CONSTRUCTION`、`MILITARY`、`DIPLOMACY`、`MODIFIERS`、`MAP_CONTROL`、`TRADE`、`SCRIPT`、`REBELS`（`1<<12`）、`INSTITUTIONS`（`1<<13`）、`MISSIONS`（`1<<14`）、`COLONIES`（`1<<15`）、`AGES`（`1<<16`）、`DISASTERS`（`1<<17`）、`ESTATES`（`1<<18`）、`HRE`（`1<<19`）、`PAPACY`（`1<<20`）（共 21 位域，bits `0..20`）。`WorldChangeLog` 为纯瞬态运行状态，绝不入档；`EventSink` 在传入 `None` 时零开销短路，开启调试后以有界环形缓冲按单调 `seq` 记录事件。
+- **`SaveCodec` v10（`crates/augustus-core/src/save.rs`）**：只写入 `SAVE_SCHEMA_VERSION = 10`（`MIN_SUPPORTED_SAVE_SCHEMA_VERSION = 1`）；读取兼容 `v1 → v2 → v3 → v4 → v5 → v6 → v7 → v8 → v9 → v10` 逐级迁移（v5 纳入 `SavedGame.script: ScriptState`；v6 新增 `prestige_milli`、`legitimacy_milli`、`global_event_targets`、`event_targets` 与定点脚本变量；v7 纳入叛军 `rebels`、思潮 `institutions`、任务 `missions` 与殖民 `colonies`；v8 纳入时代 `ages`、灾难 `disasters` 与已启用宗教 `enabled_religions`；v9 纳入阶级 `estates` 状态；v10 纳入神罗 `hre`、教廷 `papacy` 与君主随机流 `monarch_rng`，旧档按存档日期补全时代与已启用宗教，缺思潮旧档读入按存档日期回放历史思潮、`v7` 及以上严格不回放，`v1..v8` 缺阶级旧档读入时按当前开局规则初始化守恒阶级与王领份额、`v1..v9` 缺神罗/教廷/君主随机流旧档由开局历史与已保存领土回填、`v10` 及以上直接校验并恢复），通过 `NamedTempFile` + `sync_all()` + `persist()` 原子落盘。干净存档省略 `debug_tainted`，保持逐字节确定性一致（21 域 `StateFingerprint`）；调试修改命令会传播 `debug_tainted = true`。
 - **大战略纵深子系统边界**：
   - **叛军与分离主义**：保留 `"REB"` 伪标签 + `RebelState` 派系映射 + 战术敌对/战斗配置双层抽象，零污染 `WarState`；隔离 `NATIVE_RAID_KIND` 仅地图显 `Native Uprising` 不入叛军面板。
   - **思潮与种田**：`InstitutionState` 与 `TechnologyLevel::expects_institution` 接入发源/月度传播/10% 自治修正发展度拥抱与科技惩罚，思潮地图模式（`institution_map.rs`）以 `I` 键轮换并按色阶渲染。
@@ -146,6 +146,8 @@ flowchart TD
   - **时代与专制主义**：`AgeState` 驱动 4 个时代、30 条目标、44 项能力、50 年黄金时代与专制主义（行政效率/全点数折扣/纪律/属国自由渴望）；时代能力、黄金时代到期按视野公开同步，辉煌点与目标达成仅发给本国席位及聚焦该国的旁观者。
   - **灾难**：`DisasterState` 驱动 55 个原版灾难月度酝酿/爆发/月度事件/结束与叛军破国联动（依赖未实装子系统的专属灾难按三值脚本逻辑安全降级）；已爆发灾难按视野公开同步，酝酿进度仅发给本国席位及聚焦该国的旁观者。
   - **阶级、王领与特权**：`EstateState` 驱动王领 30% 开局与 100% 土地守恒、忠诚均衡与月度回归、影响力与三档加成、最多 6 槽特权授/撤、60 个月冷却互动与议程闭环及和平 AI 管理；联机中仅本国席位及聚焦该国的旁观者可见完整王领/忠诚/影响/议程/冷却，已知外国仅公开已授予特权，前端通过 `EstatesOverview`（`get_estates_overview`）按需查询。
+  - **神圣罗马帝国（HRE）**：`HreState` 驱动皇帝选举（选帝侯投票、投票冷却与君主死亡换届重选）、帝国权威月度增减、双轨帝国改革颁布、加入/退出帝国、省份入/出帝国、授/撤选帝侯、自由市、宗教同盟与帝国解散，前端通过 `HreOverview`（`get_hre_overview`）按需查询；联机中帝国全局状态（皇帝、权威、已颁布改革、官方信仰、宗教锁/和约、世袭与解散）公开同步，选帝侯、投票、自由市与宗教同盟成员按已知国过滤，选帝侯投票冷却仅发给本国席位及聚焦该国的旁观者。
+  - **教廷与动态宗教改革欲望**：`PapacyState` 驱动教廷控制者争夺、教廷国库、9 项教廷互动（按条件过滤）与赦罪券、黄金诏书、十字军/绝罚、枢机主教省份与动态宗教改革欲望（`reform_desire`）及新教/改革宗启用与改革中心传播（驱动宗教改革时代自动衔接），前端通过 `PapacyOverview`（`get_papacy_overview`）按需查询；联机中教廷控制者、教廷国库、改革欲望、当前黄金诏书与十字军目标公开同步，绝罚对象与他国教廷投资额按已知国过滤，枢机省与改革中心按已探索省份过滤，自身教廷影响力与赦罪券到期仅发给本国席位及聚焦该国的旁观者。
   - **轻舰护航与文化晋升**：`NavalState` 支持轻舰护航贸易巡航（`AssignFleetProtectTrade` / `CancelFleetMission`）与 `FleetTradeMissionQuote` 报价校验（校验舰队归属与已探索节点，护航舰队按视野裁剪）；`PromoteCulture` / `DemoteCulture` 支持基于发展度门槛与接受文化槽位上限的晋升/降级及 5 年降级叛乱惩罚。
 
 ### 3.3 三类 GDExtension 桥接组件（`crates/augustus-godot`）

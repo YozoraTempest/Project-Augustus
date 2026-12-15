@@ -7,7 +7,7 @@ Project Augustus 是基于 **Rust + Godot 4** 构建的开源通用大战略游�
 ## 核心特性
 
 - **通用引擎与 EU4 模块解耦**：纯 Rust 虚拟文件系统支持基础游戏、DLC 与 `.mod` 拓扑叠加，兼容原版编码与 UTF-8 汉化 Mod，同时通过独立示例模块验证引擎与具体规则解耦。
-- **确定性大战略模拟内核**：覆盖多书签历史开局、内政经济与威望正统、阶级/王领/特权与议会、多边外交与联盟战争、立体陆战与海陆联动、轻舰护航贸易、科技/理念/宗教/文化晋升与降级、叛军与分离主义、思潮与种田、任务树、母国直属殖民、时代与专制主义、灾难及 Clausewitz 脚本执行，支持跨版本存档迁移与多年离线确定性对拍。
+- **确定性大战略模拟内核**：覆盖多书签历史开局、内政经济与威望正统、阶级/王领/特权与议会、多边外交与联盟战争、立体陆战与海陆联动、轻舰护航贸易、科技/理念/宗教/文化晋升与降级、叛军与分离主义、思潮与种田、任务树、母国直属殖民、时代与专制主义、灾难、神圣罗马帝国与教廷（含动态宗教改革欲望）及 Clausewitz 脚本执行，支持跨版本存档迁移与多年离线确定性对拍。
 - **服务端权威多人联机与独立专用服**：基于纯标准库 TCP 增量同步实现房间托管与瘦客户端驱动，支持慢客合批不拖全房、断线热重连、多席战争迷雾防开图、竞技总账、旁观切国、掉线 AI 接管与干净存档开房。
 - **原版 UI 驱动与视听表现**：单轨声明式运行时直接读取原版 `.gui`/`.gfx` 与着色器效果，支持动态覆盖、Macrobuilder 与总账面板、3D 兵模与舰船动画、条件加权动态音乐及交互音效。
 - **无头工具链与自动化验证**：提供离线推演 CLI、无头专用服探针与 MCP 调试接口，配套轻量化双平台公共 CI 门禁与本机只读 EU4 实资产护栏。
@@ -52,7 +52,7 @@ cargo run --release --locked -p augustus-server -- probe --game-dir "<EU4_DIR>" 
 | --- | --- | --- |
 | `headless-sim` / Godot | `--start-date` / `--bookmark` | 指定开局日期（如 `1618.5.23`）或书签名，二者互斥；省略时采用当前内容默认书签，`--load-save` 沿用存档日期。 |
 | `headless-sim` / Godot | `--no-scripts` / `--mod` / `--overlays` | 关闭脚本事件决议、挂载 Mod 目录或加载外置 UI 覆盖补丁（`augustus-cli` 另含 `ui inspect`/`window` 与 13 项 MCP 工具）。 |
-| [`augustus-server`](apps/augustus-server/src/main.rs) | `--bookmark` / `--save` | `--bookmark` 同时接受日期或书签名；省略时选用当前内容默认书签（仅空目录回退 `1444.11.11`），显式传日期则作手动开局。`--save` 仅接受干净 v9 存档且与 `--bookmark` 互斥。 |
+| [`augustus-server`](apps/augustus-server/src/main.rs) | `--bookmark` / `--save` | `--bookmark` 同时接受日期或书签名；省略时选用当前内容默认书签（仅空目录回退 `1444.11.11`），显式传日期则作手动开局。`--save` 仅接受干净 v10 存档且与 `--bookmark` 互斥。 |
 | `augustus-server serve` | `--mods` / `--playset` / `--no-scripts` | 通过逗号分隔 Mod 或读取 Paradox Playset 配置内容栈；另支持 `--bind`、`--password`、`--admin-password`、`--max-humans`、`--observers`、`--limited-ledger`、`--auto-start-when-ready`、`--autosave-months`。 |
 
 > **书签与联机安全提示**：书签按名称优先匹配，顶层脚本 ID 仅在目录内唯一时作别名（重复顶层键会被拒绝）。专用服与 Godot 联机大厅之间的直连 TCP 为明文传输，仅适用于可信网络，建议设置房间密码与管理员口令。
