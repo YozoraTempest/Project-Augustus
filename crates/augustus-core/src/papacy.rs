@@ -27,6 +27,7 @@ pub struct GoldenBullDef {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PapacyRules {
+    pub great_power_count: usize,
     pub amount_of_active_cardinals: u32,
     pub amount_of_future_cardinals: u32,
     pub max_religious_center_spread_distance: crate::Money,
@@ -73,6 +74,7 @@ pub struct PapacyRules {
     pub golden_bulls: Vec<GoldenBullDef>,
     pub curia_controller_modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
     pub bought_indulgence_modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
+    pub crusader_modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
     pub excommunicated_modifiers: Vec<(crate::ModifierKey, crate::ModifierValue)>,
     pub cardinals_institution_growth: i32,
 }
@@ -310,6 +312,15 @@ pub fn monthly_reform_desire_milli(w: &World) -> i32 {
 }
 
 impl World {
+    pub(crate) fn reformation_faith(&self) -> &str {
+        let faith = &self.hre_rules.default_heretic_religion;
+        if faith.is_empty() {
+            "protestant"
+        } else {
+            faith
+        }
+    }
+
     /// 按省份发展度加权、不放回抽取初始枢机席位。
     pub fn with_opening_papacy(self, rules: PapacyRules, date: crate::GameDate) -> Self {
         let mut state = PapacyState {
@@ -322,13 +333,10 @@ impl World {
         if self.owned_land_provinces(&rules.papal_tag).next().is_some() {
             state.controller = Some(rules.papal_tag.clone());
         }
-        if self
-            .enabled_religions()
-            .contains(&self.hre_rules.default_heretic_religion)
-        {
+        if self.enabled_religions().contains(self.reformation_faith()) {
             state.reform_desire_milli = 100_000;
             state.protestant_enabled_on = Some(
-                self.religion_enable_date(&self.hre_rules.default_heretic_religion)
+                self.religion_enable_date(self.reformation_faith())
                     .filter(|&enabled| enabled <= date)
                     .unwrap_or(date),
             );

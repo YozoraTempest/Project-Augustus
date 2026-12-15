@@ -94,6 +94,7 @@ impl World {
                     self.clear_conversion(p, &owner);
                 }
                 self.provinces.get_mut(&p).unwrap().religion = faith;
+                self.maintain_cardinals(false);
             }
             Particularist
                 if !matches!(f.kind.as_str(), "particularist_rebels" | "anti_tax_rebels")
@@ -220,6 +221,7 @@ impl World {
                 };
                 if total(true) * 2 >= total(false) {
                     self.countries.get_mut(tag).unwrap().religion = f.religion;
+                    self.country_religion_changed(tag);
                 } else {
                     self.countries
                         .get_mut(tag)

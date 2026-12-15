@@ -288,7 +288,7 @@ impl World {
         let slot = self
             .diplomacy
             .diplomat_pool(offerer)
-            .available_slot(date)
+            .available_slot(date, self.diplomat_capacity(offerer))
             .ok_or(TreatyError::NoDiplomat)?;
         let arrives_on = self
             .diplomat_return_date(offerer, target, date)
@@ -1174,6 +1174,19 @@ impl World {
         );
     }
 
+    pub(super) fn unify_princes(&mut self, tag: &str, ids: BTreeSet<u32>, date: GameDate) {
+        let mut countries = BTreeSet::from([tag.to_owned()]);
+        for &id in &ids {
+            if let Some(old) = self.provinces[&id].owner.clone() {
+                self.diplomacy.subjects.remove(&old);
+                countries.insert(old);
+            }
+            self.set_province_core(id, tag, true);
+            self.transfer_province(id, tag, date);
+            self.cancel_uncontrolled_recruitment(id, tag, date);
+        }
+        self.finish_territorial_transfer(countries.iter().map(String::as_str), ids);
+    }
     fn transfer_province(&mut self, id: u32, recipient: &str, date: GameDate) {
         if let Some(colony) = self.colonies.active_colonies.get_mut(&id)
             && colony.owner != recipient
@@ -1227,6 +1240,7 @@ impl World {
     ) {
         if !changed_forts.is_empty() {
             self.reindex_owned_land();
+            self.maintain_cardinals(false);
         }
         for tag in countries.clone() {
             changed_forts.extend(self.ensure_owned_capital(tag));
@@ -1246,7 +1260,7 @@ impl World {
         transferred: BTreeMap<u32, &str>,
         date: GameDate,
         until: GameDate,
-        sink: Option<&mut EventSink>,
+        mut sink: Option<&mut EventSink>,
     ) -> Option<BTreeSet<String>> {
         let war = &self.war_state.active[&scope.war_id];
         let separate_party = scope.separate_party(war, offerer, target);
@@ -1279,7 +1293,7 @@ impl World {
         } else {
             self.war_state.remove(scope.war_id);
         }
-        self.reconcile_peace_battles(bound, date, sink);
+        self.reconcile_peace_battles(bound, date, sink.as_deref_mut());
         let mut controllers = Vec::new();
         let participants: BTreeSet<_> = attackers
             .iter()
@@ -1366,10 +1380,14 @@ impl World {
             .into_iter()
             .chain(transferred.values().copied())
             .collect();
+        let changed = !transferred.is_empty();
         self.finish_territorial_transfer(
             new_owners.iter().copied(),
             transferred.into_keys().collect(),
         );
+        if changed {
+            self.refresh_imperial_offices(date, sink);
+        }
         self.settle_armies_after_peace(affected_armies, date);
         for attacker in &attackers {
             for defender in &defenders {

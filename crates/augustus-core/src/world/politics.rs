@@ -14,6 +14,65 @@ use crate::events::{EventKind, EventSink, emit};
 use super::World;
 
 impl World {
+    pub(crate) fn settle_monthly_monarch_mortality(
+        &mut self,
+        date: GameDate,
+        mut sink: Option<&mut EventSink>,
+    ) {
+        let tags: Vec<_> = self
+            .country_tags()
+            .filter(|t| {
+                self.owned_land_provinces(t).next().is_some()
+                    && self.countries[*t].monarch.is_some()
+            })
+            .cloned()
+            .collect();
+        for tag in tags {
+            let c = self.countries.get_mut(&tag).unwrap();
+            let old = c.monarch.as_ref().unwrap();
+            let odds = match old.age_at(date).unwrap_or(40) {
+                0..30 => 1,
+                30..50 => 2,
+                50..60 => 5,
+                60..70 => 12,
+                70..80 => 25,
+                80..100 => 50,
+                _ => 1200,
+            };
+            if self.monarch_rng.next_bounded(1200) >= odds {
+                continue;
+            }
+            let birth = GameDate::new(date.year().saturating_sub(25), date.month(), 1);
+            let mut next = c.heir.take().unwrap_or_else(|| {
+                let mut skill = || self.monarch_rng.next_bounded(6) as u32 + 1;
+                crate::CourtPerson {
+                    name: format!("{tag} {}", date.year()),
+                    adm: skill(),
+                    dip: skill(),
+                    mil: skill(),
+                    dynasty: old.dynasty.clone(),
+                    birth_date: birth,
+                    female: false,
+                }
+            });
+            next.birth_date = next.birth_date.or(birth);
+            emit(sink.as_deref_mut(), date, || EventKind::MonarchDied {
+                country: tag.clone(),
+                old_ruler: old.name.clone(),
+                new_ruler: next.name.clone(),
+            });
+            c.monarch = Some(next);
+            self.change_log.country(D::MODIFIERS | D::MONARCH_PWR, &tag);
+            self.lift_excommunication(&tag, date, sink.as_deref_mut());
+            if !self.hre.dissolved && self.hre.emperor.as_ref() == Some(&tag) {
+                self.hold_imperial_election(date, sink.as_deref_mut());
+            }
+            if tag == self.papacy_rules.papal_tag {
+                self.hold_curia_election(date, sink.as_deref_mut());
+            }
+        }
+    }
+
     pub fn politics_rules(&self) -> &PoliticsRules {
         &self.politics_rules
     }

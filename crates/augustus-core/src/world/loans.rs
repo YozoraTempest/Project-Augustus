@@ -12,6 +12,7 @@ use crate::events::{EventKind, EventSink, emit};
 use super::World;
 
 struct CreditTerms {
+    inflation: Money,
     principal: Money,
     interest_permille: u32,
     max_loans: u32,
@@ -42,6 +43,7 @@ impl CreditTerms {
             issued_on: date,
             due_on,
         });
+        finances.inflation += self.inflation;
         finances.refund(self.principal);
         Ok(id)
     }
@@ -134,6 +136,7 @@ impl World {
                 .expect("loan limit is in range")
         };
         CreditTerms {
+            inflation: self.economy_rules.inflation_per_loan,
             principal,
             interest_permille,
             max_loans,

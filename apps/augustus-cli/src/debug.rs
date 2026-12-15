@@ -291,6 +291,13 @@ pub(crate) fn observe_campaign(
                     EventKind::FleetMissionChanged {
                         node_id: Some(_), ..
                     } => "protect_trade".into(),
+                    EventKind::PapalActionUsed { action_id, .. } => action_id,
+                    EventKind::GoldenBullPicked { bull_id, .. } => bull_id,
+                    EventKind::ExcommunicationChanged {
+                        excommunicated: true,
+                        ..
+                    } => "excommunicate".into(),
+                    EventKind::ImperialReformEnacted { reform_id, .. } => reform_id,
                     EventKind::CulturePromoted { .. } => "promote".into(),
                     _ => continue,
                 };
@@ -299,6 +306,36 @@ pub(crate) fn observe_campaign(
         }
         if day == 0 || day == days || day % 365 == 0 {
             println!("{} day {day} AI {activity:?}", sim.clock().date());
+            let h = world.hre();
+            let p = world.papacy();
+            println!(
+                "HRE emperor={:?} authority_milli={} electors={:?} votes={:?} reforms={:?}",
+                h.emperor, h.authority_milli, h.electors, h.elector_votes, h.enacted_reforms
+            );
+            println!(
+                "Papacy controller={:?} treasury={} desire_milli={} cardinals={} bull={:?} max_influence_milli={} foreign_investment={}",
+                p.controller,
+                p.curia_treasury,
+                p.reform_desire_milli,
+                p.cardinal_provinces.len(),
+                p.active_golden_bull,
+                p.countries
+                    .values()
+                    .map(|s| s.influence_milli)
+                    .max()
+                    .unwrap_or_default(),
+                p.countries
+                    .iter()
+                    .filter(|(t, _)| *t != &p.papal_tag)
+                    .map(|(_, s)| u64::from(s.invested_influence))
+                    .sum::<u64>()
+            );
+            if day < days {
+                println!(
+                    "{}",
+                    serde_json::to_string(&host.fingerprint(world, &sim)?.domains)?
+                );
+            }
             for tag in tags {
                 let c = world
                     .country(tag)

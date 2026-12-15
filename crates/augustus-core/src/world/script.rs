@@ -460,6 +460,9 @@ impl World {
             }
             _ => return,
         };
+        if matches!(e, ChangeReligion(_)) {
+            self.country_religion_changed(t);
+        }
         if matches!(e,AddPrestige(n) if *n<0) {
             self.clamp_country_army_morale(t);
         }
@@ -518,6 +521,7 @@ impl World {
                 p.religion = Some(x.clone());
                 p.conversion = None;
                 self.conversions.remove(&id);
+                self.maintain_cardinals(false);
             }
             ChangeCulture(x) => {
                 p.culture = Some(x.clone());

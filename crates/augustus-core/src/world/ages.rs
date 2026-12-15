@@ -27,7 +27,13 @@ impl World {
 
     // Apply exact dates before any daily or monthly consumer reads modifiers.
     pub(crate) fn advance_age_dates(&mut self, date: GameDate) {
+        self.expire_papal_actions(date);
         for (id, faith) in &self.religion_rules.faiths {
+            if !self.papacy_rules.papal_tag.is_empty()
+                && (id == self.reformation_faith() || id == "reformed")
+            {
+                continue;
+            }
             if faith
                 .enable_date
                 .is_some_and(|d| d == date || (date.day() == 1 && d < date))

@@ -533,6 +533,8 @@ pub struct DeclarationCost {
 
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum WarError {
+    #[error("imperial internal peace")]
+    ImperialInternalPeace,
     #[error("unknown country")]
     UnknownCountry,
     #[error("attacker and defender must differ")]
@@ -548,6 +550,7 @@ pub enum WarError {
 impl WarError {
     pub fn error_code(&self) -> &'static str {
         match self {
+            Self::ImperialInternalPeace => "war.imperial_internal_peace",
             Self::UnknownCountry => "war.unknown_country",
             Self::SelfTarget => "war.self_target",
             Self::AlreadyAtWar => "war.already_at_war",

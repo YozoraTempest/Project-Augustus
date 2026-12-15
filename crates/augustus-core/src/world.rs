@@ -11,7 +11,9 @@ mod diplomacy;
 mod disasters;
 mod economy;
 mod estates;
+mod hre;
 mod ideas;
+mod papacy;
 mod trade;
 pub use ideas::{
     Idea, IdeaEffect, IdeaError, IdeaGroup, IdeaGroupProgress, IdeaQuote, IdeaRules,
@@ -152,6 +154,8 @@ pub struct World {
     pub(crate) colonies: crate::ColonyState,
     colony_rules: Shared<crate::ColonyRules>,
     pub(crate) missions: crate::MissionState,
+    imperial_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
+    papal_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
     estate_keys: Shared<std::sync::OnceLock<BTreeSet<ModifierKey>>>,
     pub(crate) modifier_date: Option<crate::GameDate>,
     pub(crate) hre: crate::HreState,
@@ -434,6 +438,8 @@ impl World {
             colony_rules: Default::default(),
             missions: Default::default(),
             mission_catalog: Default::default(),
+            imperial_keys: Default::default(),
+            papal_keys: Default::default(),
             estate_keys: Default::default(),
             modifier_date: None,
             hre: Default::default(),
@@ -539,11 +545,13 @@ impl World {
         self.monarch_rng.count()
     }
     pub fn with_hre(mut self, rules: crate::HreRules, state: crate::HreState) -> Self {
+        self.imperial_keys = Default::default();
         self.hre_rules = rules.into();
         self.hre = state;
         self
     }
     pub fn with_papacy(mut self, rules: crate::PapacyRules, state: crate::PapacyState) -> Self {
+        self.papal_keys = Default::default();
         self.papacy_rules = rules.into();
         self.papacy = state;
         self
@@ -789,6 +797,21 @@ impl World {
         if let Some(tag) = country {
             self.collect_country_modifiers(tag, key, &mut modifiers);
         }
+        if province.hre && !self.hre.dissolved {
+            for r in self.enacted() {
+                for &(k, value) in &r.province_modifiers {
+                    if k == key {
+                        modifiers.push(crate::ModifierEntry {
+                            scope: crate::ModifierScope::Province,
+                            source: crate::ModifierSource::HreReform {
+                                reform_id: r.id.clone(),
+                            },
+                            value,
+                        });
+                    }
+                }
+            }
+        }
         self.collect_timed_province_modifiers(id, key, &mut modifiers);
         if key == ModifierKey::GlobalColonialGrowth
             && let Some(site) = self.colony_rules.sites.get(&id)
@@ -840,6 +863,8 @@ impl World {
                 self.collect_building_modifiers(&self.provinces[&id], key, modifiers);
             }
         }
+        self.collect_imperial_modifiers(tag, key, modifiers);
+        self.collect_papal_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);
         self.collect_age_modifiers(tag, key, modifiers);
         self.collect_timed_country_modifiers(tag, key, modifiers);

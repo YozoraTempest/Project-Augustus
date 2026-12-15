@@ -237,7 +237,14 @@ impl World {
                     .province_modifier_breakdown(id, ModifierKey::ProvinceTradePowerModifier)
                     .unwrap()
                     .apply((Money::ONE + flat).max(Money::ZERO), Money::ZERO);
-                *power.entry(owner).or_default() += units(local) * 2;
+                *power.entry(owner).or_default() += units(
+                    local
+                        * (Money::ONE
+                            + Money::new(
+                                i64::from(self.countries[owner].mercantilism_milli) * 2,
+                                5,
+                            )),
+                ) * 2;
             }
         }
         for (&fleet_id, f) in self.fleets() {

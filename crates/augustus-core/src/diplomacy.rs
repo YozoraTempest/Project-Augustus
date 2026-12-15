@@ -68,13 +68,13 @@ pub enum DiplomatTask {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiplomatPool {
-    tasks: [DiplomatTask; BASE_DIPLOMATS],
+    tasks: Vec<DiplomatTask>,
 }
 
 impl Default for DiplomatPool {
     fn default() -> Self {
         Self {
-            tasks: [DiplomatTask::Idle, DiplomatTask::Idle],
+            tasks: vec![DiplomatTask::Idle; BASE_DIPLOMATS],
         }
     }
 }
@@ -84,16 +84,24 @@ impl DiplomatPool {
         &self.tasks
     }
 
-    pub(crate) fn available_slot(&self, date: GameDate) -> Option<usize> {
-        self.tasks.iter().position(|task| match task {
-            DiplomatTask::Idle => true,
-            DiplomatTask::Returning { arrives_on } => *arrives_on <= date,
-            _ => false,
-        })
+    pub(crate) fn available_slot(&self, date: GameDate, limit: usize) -> Option<usize> {
+        self.tasks
+            .iter()
+            .take(limit)
+            .position(|task| match task {
+                DiplomatTask::Idle => true,
+                DiplomatTask::Returning { arrives_on } => *arrives_on <= date,
+                _ => false,
+            })
+            .or_else(|| (self.tasks.len() < limit).then_some(self.tasks.len()))
     }
 
     pub(crate) fn assign(&mut self, index: usize, task: DiplomatTask) {
-        self.tasks[index] = task;
+        if index == self.tasks.len() {
+            self.tasks.push(task);
+        } else {
+            self.tasks[index] = task;
+        }
     }
 
     pub(crate) fn finish_tasks(
