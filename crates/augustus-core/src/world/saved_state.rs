@@ -393,6 +393,18 @@ impl World {
                     || !h.electors.is_empty()
                     || !h.free_cities.is_empty()
                     || !h.elector_votes.is_empty()
+                    || !h.enacted_reforms.is_empty()
+                    || !h.vote_cooldowns.is_empty()
+                    || !h.catholic_league.is_empty()
+                    || !h.protestant_league.is_empty()
+                    || h.authority_milli != 0
+                    || h.leagues_enabled
+                    || h.religion_locked
+                    || h.religion_treaty
+                    || h.internal_peace
+                    || h.inheritable
+                    || h.realm_war_enabled
+                    || h.imperial_ban_allowed
                     || self.provinces.values().any(|p| p.hre)))
             || h.emperor
                 .iter()

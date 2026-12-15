@@ -687,9 +687,9 @@ fn v9_save_migrates_to_v10_and_restores_hre_and_papacy_deterministically() {
     let (mut world, mut sim, save) = imperial_save(&content);
     let mut legacy = save.clone();
     legacy["schema_version"] = json!(9);
-    let transitional = restore(&content, legacy.clone()).world;
-    assert_eq!(transitional.hre(), world.hre());
-    assert_eq!(transitional.papacy().reform_desire_milli, 42_000);
+    let transitional = restore(&content, legacy.clone());
+    assert_eq!(transitional.world.hre(), world.hre());
+    assert_eq!(transitional.world.papacy().reform_desire_milli, 42_000);
     legacy["game"]["clock"]["date"] = json!(GameDate::new(1520, 1, 1).unwrap());
     legacy["game"]["enabled_religions"] = json!(["protestant"]);
     for null in [false, true] {
@@ -711,18 +711,22 @@ fn v9_save_migrates_to_v10_and_restores_hre_and_papacy_deterministically() {
             GameDate::new(1517, 10, 31)
         );
     }
-    let mut resumed = restore(&content, save);
+    let mut continuations = [("v9", transitional), ("v10", restore(&content, save))];
     let host = Host::local(&mut world, 1, Some("AAA")).unwrap();
     for days in [0, 365] {
         sim.advance_days(&mut world, days, Some("AAA"));
-        resumed
-            .simulation
-            .advance_days(&mut resumed.world, days, Some("AAA"));
-        assert_eq!(
-            host.fingerprint(&world, &sim).unwrap(),
-            host.fingerprint(&resumed.world, &resumed.simulation)
-                .unwrap()
-        );
+        let expected = host.fingerprint(&world, &sim).unwrap();
+        for (version, resumed) in &mut continuations {
+            resumed
+                .simulation
+                .advance_days(&mut resumed.world, days, Some("AAA"));
+            assert_eq!(
+                expected,
+                host.fingerprint(&resumed.world, &resumed.simulation)
+                    .unwrap(),
+                "{version} after {days} days"
+            );
+        }
     }
 }
 
@@ -731,12 +735,18 @@ fn rejects_corrupt_v10_hre_mutual_reforms_and_overflowing_papal_influence() {
     let content = imperial_content();
     let (_, _, save) = imperial_save(&content);
     restore(&content, save.clone());
+    let mut dissolved = save.clone();
+    dissolved["game"]["hre"] = json!({"dissolved": true});
+    dissolved["game"]["provinces"]["1"]["hre"] = json!(false);
+    restore(&content, dissolved.clone());
+    dissolved["game"]["hre"]["enacted_reforms"] = json!(["left"]);
     let mut conflict = save.clone();
     conflict["game"]["hre"]["enacted_reforms"] = json!(["left", "right"]);
     let mut overflow = save;
     overflow["game"]["papacy"]["countries"]["AAA"]["influence_milli"] =
         json!(content.papacy_rules().max_papal_influence_milli + 1);
     for (reason, bad) in [
+        ("reform after dissolution", dissolved),
         ("conflicting reforms", conflict),
         ("influence overflow", overflow),
     ] {
