@@ -76,7 +76,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 ```
 
 说明：
-- **`cargo test --workspace --locked`（84 项公开契约测试）**：`augustus-engine` 10 项（VFS 5、时间 3、存档 2，含封套原子写与受支持版本迁移机制）+ `augustus-eu4` 24 项（书签解析 3、音乐目录 2、脚本与规则解析 19）+ `augustus-core` 集成测试 34 项（时代与灾难 5、殖民领与外交吞并 2、阶级贸易文化 4、神罗教廷与宗教改革 6、存档迁移/版本拒收/非法动态国家与吞并状态拒收 15、脚本 2，覆盖 `v3`/`v5`/`v6`/`v7`/`v8`/`v9`/`v10→v11` 语义迁移并验证 `v1..v11` 迁移链）+ `mini_eu4` CLI 4 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍）+ `augustus-net` 中继传输 1 项（明文与 TLS 多客端命令及断线恢复）+ `mini_eu4` 进程内房间权限/双席位视野与隐私 11 项（含 `LimitedLedger`、动态殖民领与吞并进度遮挡）。
+- **`cargo test --workspace --locked`（87 项公开契约测试）**：`augustus-engine` 10 项（VFS 5、时间 3、存档 2，含封套原子写与受支持版本迁移机制）+ `augustus-eu4` 25 项（书签解析 3、音乐目录 2、脚本与规则解析 20，含殖民领四年脉冲与关税事件链）+ `augustus-core` 集成测试 35 项（时代与灾难 5、殖民领独立战争与外交吞并 3、阶级贸易文化 4、神罗教廷与宗教改革 6、存档迁移/版本拒收/非法动态国家与吞并状态拒收 15、脚本 2，覆盖 `v3`/`v5`/`v6`/`v7`/`v8`/`v9`/`v10→v11` 语义迁移并验证 `v1..v11` 迁移链；版本常量保持存档 v11、锁步协议 11、规则 10 与 TCP 协议 4，当前新增的守都分、关税/独立倾向偏置与旗标日期等字段均带 serde 默认以兼容旧 v11 存档）+ `augustus-godot` 错误文案渲染 1 项（殖民领独立和约与战时外交的玩家文案）+ `mini_eu4` CLI 4 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍）+ `augustus-net` 中继传输 1 项（明文与 TLS 多客端命令及断线恢复）+ `mini_eu4` 进程内房间权限/双席位视野与隐私 11 项（含 `LimitedLedger`、动态殖民领与吞并进度遮挡）。
 - **`scripts/godot_ci_check.py`**（严判退出码、180s 超时、错误/泄漏日志及唯一完成标记，预先写入 `extension_list.cfg` 规避冷启动退出崩溃 `godotengine/godot#111645`）顺序执行 5 项校验：
   1. `import`（headless 导入刷新）
   2. `load check`（加载全部受版控生产 `.gd` 与 5 个核心 `.tscn`）
