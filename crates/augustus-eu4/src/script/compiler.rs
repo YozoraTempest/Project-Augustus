@@ -105,6 +105,12 @@ impl Field {
                         | "mechanics"
                         | "agendas"
                         | "color"
+                        | "reforms"
+                        | "exclusive_reforms"
+                        | "government_abilities"
+                        | "legacy_government"
+                        | "factions"
+                        | "disallowed_trade_goods"
                 );
                 Ok(Self {
                     key,

@@ -11,6 +11,7 @@ mod effects;
 pub(crate) mod estates;
 mod event_modifiers;
 mod events;
+pub(crate) mod governments;
 pub(crate) mod hre;
 mod institutions;
 pub mod lua_defines;
@@ -36,8 +37,7 @@ use jomini::{
 pub fn compile_script_catalog(stack: &ContentStack) -> (ScriptCatalog, Vec<ScriptDiagnostic>) {
     let mut diagnostics = vec![];
     let (macros, _) = load_macros_and_institutions(stack, &mut diagnostics);
-    let mut catalog = compile_with_macros(stack, &macros, &mut diagnostics);
-    catalog.enabled_dlcs = enabled_dlcs(stack, &mut diagnostics);
+    let catalog = compile_with_macros(stack, &macros, &mut diagnostics);
     (catalog, diagnostics)
 }
 pub(crate) fn compile_with_macros(
@@ -45,6 +45,7 @@ pub(crate) fn compile_with_macros(
     macros: &Macros,
     diagnostics: &mut Vec<ScriptDiagnostic>,
 ) -> ScriptCatalog {
+    let dlcs = enabled_dlcs(stack, diagnostics);
     let mut catalog = ScriptCatalog::default();
     for (dir, compile) in [
         (
@@ -74,6 +75,11 @@ pub(crate) fn compile_with_macros(
             }
         },
     );
+    let (government_rules, government_report) =
+        governments::compile(stack, macros, &dlcs, diagnostics);
+    catalog.government_rules = government_rules;
+    catalog.government_report = government_report;
+    catalog.enabled_dlcs = dlcs;
     custom_gui::assign_province_scopes(stack, &mut catalog);
     catalog
 }
@@ -170,27 +176,35 @@ impl Compiler<'_> {
         &mut self,
         block: &Field,
     ) -> Vec<(augustus_core::ModifierKey, augustus_core::ModifierValue)> {
-        block
-            .fields
-            .iter()
-            .filter_map(|f| {
-                if f.key == "num_of_age_rewards" {
-                    return None;
-                }
-                let parsed = f
-                    .value
-                    .as_deref()
-                    .and_then(|raw| parse_modifier_value(&f.key, raw));
-                if parsed.is_none() {
-                    if event_modifiers::parse_modifier_key(&f.key).is_some() {
-                        self.invalid(f);
-                    } else {
-                        self.unknown(f);
-                    }
-                }
-                parsed
-            })
-            .collect()
+        self.modifiers_with_unsupported(block).0
+    }
+    pub(crate) fn modifiers_with_unsupported(
+        &mut self,
+        block: &Field,
+    ) -> (
+        Vec<(augustus_core::ModifierKey, augustus_core::ModifierValue)>,
+        Vec<String>,
+    ) {
+        let mut parsed = Vec::new();
+        let mut unsupported = Vec::new();
+        for f in &block.fields {
+            if f.key == "num_of_age_rewards" {
+                continue;
+            }
+            let value = f
+                .value
+                .as_deref()
+                .and_then(|raw| parse_modifier_value(&f.key, raw));
+            if let Some(value) = value {
+                parsed.push(value);
+            } else if event_modifiers::parse_modifier_key(&f.key).is_some() {
+                self.invalid(f);
+            } else {
+                self.unknown(f);
+                unsupported.push(f.key.clone());
+            }
+        }
+        (parsed, unsupported)
     }
     fn effect_block(&mut self, f: &Field, key: &str) -> Vec<augustus_core::script::EffectStmt> {
         f.get(key).map(|b| self.effects(b, &[])).unwrap_or_default()

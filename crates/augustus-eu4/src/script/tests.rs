@@ -1242,3 +1242,675 @@ fn subject_pulse_applies_tariffs_once_and_returns_to_the_originating_colony() {
         assert_eq!(world.tariff_permille("FRA"), None);
     }
 }
+
+fn declaration_catalog(
+    files: &[(&str, &str)],
+    dlcs: &[&str],
+) -> (augustus_core::script::ScriptCatalog, Vec<ScriptDiagnostic>) {
+    let overlay = tempfile::tempdir().unwrap();
+    for (relative, text) in files {
+        let file = overlay.path().join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let mut layers = ContentStack::single_base(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini_eu4"
+    ))
+    .layers()
+    .to_vec();
+    layers.push(ContentLayer {
+        id: "mod:declarations".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().into()),
+        replace_paths: vec![],
+    });
+    for dlc in dlcs {
+        let dir = overlay.path().join("dlc_layers").join(dlc);
+        fs::create_dir_all(&dir).unwrap();
+        layers.push(ContentLayer {
+            id: (*dlc).into(),
+            kind: LayerKind::Dlc,
+            source: MountSource::Directory(dir),
+            replace_paths: vec![],
+        });
+    }
+    crate::compile_script_catalog(&ContentStack::from_layers(layers))
+}
+
+const DECLARATION_GOVERNMENTS: &str = r#"
+monarchy = {
+    reform_levels = {
+        crown = { reforms = { alpha_reform beta_reform legacy_alpha } }
+        council = { reforms = { gamma_reform delta_reform } }
+    }
+    basic_reform = crown_mechanic
+    legacy_government = { legacy_alpha legacy_beta }
+    exclusive_reforms = { alpha_reform beta_reform }
+    exclusive_reforms = { gamma_reform delta_reform }
+    color = { 12 34 56 }
+}
+republic = {
+    reform_levels = {
+        senate = { reforms = { alpha_reform gamma_reform } }
+        charter = { reforms = { beta_reform } }
+    }
+    basic_reform = senate_mechanic
+    legacy_government = { legacy_beta }
+    exclusive_reforms = { alpha_reform gamma_reform }
+}
+tribal = {
+    reform_levels = { camp = { reforms = { alpha_reform } } }
+    basic_reform = camp_mechanic
+}
+native = {
+    reform_levels = { hearth = { reforms = { legacy_alpha } } }
+    basic_reform = hearth_mechanic
+}
+theocracy = {
+    reform_levels = { altar = { reforms = { beta_reform legacy_alpha } } }
+    basic_reform = altar_mechanic
+    exclusive_reforms = { beta_reform legacy_alpha }
+}
+pre_dharma_mapping = {
+    legacy_alpha = { government = monarchy legacy_government = legacy_alpha }
+    legacy_beta = { government = republic legacy_government = legacy_beta }
+}
+"#;
+
+const DECLARATION_DEFAULTS: &str = r#"
+defaults_reform = {
+    allow_normal_conversion = yes
+    valid_for_new_country = yes
+    fixed_rank = 0
+    has_parliament = no
+    revolutionary = no
+    nomad = no
+    lock_level_when_selected = no
+    custom_attributes = { default_attr = yes }
+}
+"#;
+
+const DECLARATION_MECHANICS: &str = r#"
+crown_mechanic = { basic_reform = yes monarchy = yes custom_attributes = { crown_attr = yes } }
+senate_mechanic = { basic_reform = yes republic = yes }
+camp_mechanic = { basic_reform = yes tribal = yes }
+hearth_mechanic = { basic_reform = yes native_mechanic = yes }
+altar_mechanic = { basic_reform = yes papacy = yes }
+"#;
+
+const DECLARATION_REFORMS: &str = r#"
+legacy_alpha = { icon = legacy_alpha legacy_government = yes modifiers = { max_absolutism = 5 } }
+legacy_beta = { icon = legacy_beta legacy_government = yes }
+alpha_reform = {
+    icon = "alpha_icon"
+    allow_normal_conversion = no
+    legacy_equivalent = legacy_alpha
+    fixed_rank = 3
+    lock_level_when_selected = yes
+    potential = { has_reform = alpha_reform }
+    trigger = { NOT = { has_dlc = "Winter" } }
+    modifiers = {
+        max_absolutism = 10
+        reform_progress_growth = 0.15
+        monthly_reform_progress_modifier = 0.05
+        monthly_reform_progress = 1.5
+        monthly_reform_progress_building = 0.25
+        unsupported_metric = 3
+    }
+    custom_attributes = { shared_attr = yes keep_attr = yes }
+    government_abilities = { drill_mechanic }
+    conditional = {
+        allow = { has_dlc = "Summer" }
+        custom_attributes = { shared_attr = no }
+        has_parliament = yes
+        government_abilities = { senate_mechanic }
+        states_general_mechanic = { statists = { global_unrest = -1 } }
+    }
+    conditional = {
+        allow = { NOT = { has_dlc = "Winter" } }
+        custom_attributes = { winter_off = yes }
+    }
+    conditional = {
+        allow = { OR = { has_dlc = "Summer" has_dlc = "Spring" } }
+        custom_attributes = { either_dlc = yes }
+    }
+    conditional = {
+        allow = { or = { has_dlc = "Summer" has_dlc = "Autumn" } }
+        custom_attributes = { lowercase_or = yes }
+    }
+    conditional = {
+        allow = { has_reform = beta_reform }
+        custom_attributes = { runtime_gate_attr = yes }
+    }
+    conditional = {
+        allow = { unknown_condition = yes }
+        custom_attributes = { unknown_gate_attr = yes }
+    }
+    effect = { add_stability = 1 }
+    removed_effect = { add_stability = -1 }
+    post_removed_effect = { add_prestige = 1 }
+    ai = { factor = 2 modifier = { factor = 0.5 NOT = { tag = FRA } } }
+}
+beta_reform = {
+    icon = beta_icon
+    allow_convert = no
+    valid_for_nation_designer = no
+    nation_designer_cost = -10
+    nation_designer_trigger = { religion = catholic }
+    duration = 4
+    factions_frame = 9
+    factions = { guilds_council merchants_council }
+    government_abilities = { levy_mechanic }
+    conditional = {
+        allow = { has_dlc = "Summer" }
+        has_parliament = yes
+        can_use_trade_post = yes
+    }
+}
+gamma_reform = {
+    icon = gamma_old
+    allow_normal_conversion = yes
+    custom_attributes = { stale_attr = yes }
+    modifiers = { max_absolutism = 1 }
+}
+delta_reform = { icon = delta_icon }
+blocked_reform = {
+    icon = blocked_icon
+    enable = yes
+    allow = { always = yes }
+}
+"#;
+
+const DECLARATION_OVERRIDE: &str = r#"
+gamma_reform = {
+    icon = gamma_new
+    modifiers = { max_absolutism = 7 }
+}
+"#;
+
+const DECLARATION_RANKS: &str = r#"
+2 = { diplomats = 2 governing_capacity = 123 }
+3 = { diplomats = 2 governing_capacity = 456 max_absolutism = 5 free_leader_pool = 1 }
+"#;
+
+const DECLARATION_FILES: [(&str, &str); 6] = [
+    ("common/governments/01_orders.txt", DECLARATION_GOVERNMENTS),
+    (
+        "common/government_reforms/01_defaults.txt",
+        DECLARATION_DEFAULTS,
+    ),
+    (
+        "common/government_reforms/02_mechanics.txt",
+        DECLARATION_MECHANICS,
+    ),
+    (
+        "common/government_reforms/03_reforms.txt",
+        DECLARATION_REFORMS,
+    ),
+    (
+        "common/government_reforms/04_override.txt",
+        DECLARATION_OVERRIDE,
+    ),
+    (
+        "common/government_ranks/00_government_ranks.txt",
+        DECLARATION_RANKS,
+    ),
+];
+
+#[test]
+fn government_declarations_preserve_arrays_groups_and_dlc_overrides() {
+    use augustus_core::{ConditionalGate, ModifierKey, ModifierValue, Money, script::EffectStmt};
+    let (catalog, diagnostics) = declaration_catalog(&DECLARATION_FILES, &[]);
+    let rules = &catalog.government_rules;
+    let report = &catalog.government_report;
+    assert_eq!(rules.governments.len(), 5);
+    assert_eq!(rules.reforms.len(), 13);
+    assert_eq!(report.declarations, 14);
+    assert!(report.issues.is_empty());
+    assert_eq!(rules.pre_dharma_mapping.len(), 2);
+    let known_attributes = rules.known_custom_attributes();
+    assert!(known_attributes.contains("shared_attr"));
+    assert!(known_attributes.contains("unknown_gate_attr"));
+    assert!(!known_attributes.contains("stale_attr"));
+    assert_eq!(
+        rules.pre_dharma_mapping["legacy_beta"].government,
+        "republic"
+    );
+    assert_eq!(
+        rules.pre_dharma_mapping["legacy_beta"].legacy_government,
+        "legacy_beta"
+    );
+
+    let monarchy = rules.government("monarchy").unwrap();
+    assert_eq!(monarchy.basic_reform.as_deref(), Some("crown_mechanic"));
+    assert_eq!(
+        monarchy
+            .tiers
+            .iter()
+            .map(|tier| (tier.name.as_str(), tier.reforms.len()))
+            .collect::<Vec<_>>(),
+        [("crown", 3), ("council", 2)]
+    );
+    assert_eq!(
+        monarchy.tiers[0].reforms,
+        ["alpha_reform", "beta_reform", "legacy_alpha"]
+    );
+    assert_eq!(
+        monarchy.exclusive_groups,
+        [
+            vec!["alpha_reform".to_owned(), "beta_reform".to_owned()],
+            vec!["gamma_reform".to_owned(), "delta_reform".to_owned()],
+        ]
+    );
+    assert_eq!(monarchy.legacy_reforms, ["legacy_alpha", "legacy_beta"]);
+    assert_eq!(monarchy.color_rgb, Some([12, 34, 56]));
+    assert_eq!(monarchy.tier_of_reform("alpha_reform"), Some(0));
+    assert_eq!(monarchy.tier_of_reform("gamma_reform"), Some(1));
+    assert_eq!(rules.government("theocracy").unwrap().tiers.len(), 1);
+    assert_eq!(
+        rules
+            .governments
+            .values()
+            .map(|government| government.tiers.len())
+            .sum::<usize>(),
+        7
+    );
+    assert_eq!(
+        rules
+            .governments
+            .values()
+            .flat_map(|government| government.tiers.iter())
+            .map(|tier| tier.reforms.len())
+            .sum::<usize>(),
+        12
+    );
+
+    assert_eq!(
+        rules.rank_modifiers(2),
+        [(ModifierKey::Diplomats, ModifierValue::Flat(Money::from(2))),]
+    );
+    assert_eq!(
+        rules.rank(3).unwrap().unsupported_modifiers,
+        ["governing_capacity"]
+    );
+    assert_eq!(
+        rules.rank_modifiers(3),
+        [
+            (ModifierKey::Diplomats, ModifierValue::Flat(Money::from(2))),
+            (
+                ModifierKey::MaxAbsolutism,
+                ModifierValue::Flat(Money::from(5))
+            ),
+            (
+                ModifierKey::FreeLeaderPool,
+                ModifierValue::Flat(Money::from(1))
+            ),
+        ]
+    );
+
+    let defaults = rules.reform("defaults_reform").unwrap();
+    assert_eq!(defaults.permits.allow_normal_conversion, Some(true));
+    assert_eq!(defaults.flags.has_parliament, Some(false));
+    assert_eq!(defaults.fixed_rank, Some(0));
+    assert_eq!(defaults.lock_level_when_selected, Some(false));
+
+    let alpha = rules.reform("alpha_reform").unwrap();
+    assert_eq!(alpha.icon.as_deref(), Some("alpha_icon"));
+    assert_eq!(alpha.permits.allow_normal_conversion, Some(false));
+    assert_eq!(alpha.permits.allow_convert, None);
+    assert_eq!(alpha.lock_level_when_selected, Some(true));
+    assert_eq!(alpha.fixed_rank, Some(3));
+    assert_eq!(alpha.legacy_equivalent.as_deref(), Some("legacy_alpha"));
+    assert!(rules.reform("legacy_alpha").unwrap().is_legacy_government());
+    assert!(rules.reform("crown_mechanic").unwrap().is_basic_reform());
+    assert_eq!(
+        alpha.modifiers,
+        [
+            (
+                ModifierKey::MaxAbsolutism,
+                ModifierValue::Flat(Money::from(10))
+            ),
+            (
+                ModifierKey::ReformProgressGrowth,
+                ModifierValue::Permille(150)
+            ),
+            (
+                ModifierKey::MonthlyReformProgressModifier,
+                ModifierValue::Permille(50)
+            ),
+            (
+                ModifierKey::MonthlyReformProgress,
+                ModifierValue::Flat(Money::new(15, 1))
+            ),
+            (
+                ModifierKey::MonthlyReformProgressBuilding,
+                ModifierValue::Flat(Money::new(25, 2))
+            ),
+        ]
+    );
+    assert_eq!(alpha.unsupported_modifiers, ["unsupported_metric"]);
+    assert_eq!(alpha.effect, [EffectStmt::AddStability(1)]);
+    assert_eq!(alpha.removed_effect, [EffectStmt::AddStability(-1)]);
+    assert_eq!(alpha.post_removed_effect, [EffectStmt::AddPrestige(1000)]);
+    assert_eq!(alpha.ai.base_milli, 2000);
+    assert_eq!(alpha.ai.modifiers.len(), 1);
+
+    let beta = rules.reform("beta_reform").unwrap();
+    assert_eq!(beta.permits.allow_convert, Some(false));
+    assert_eq!(beta.permits.valid_for_nation_designer, Some(false));
+    assert_eq!(beta.permits.nation_designer_cost, Some(-10));
+    assert!(beta.permits.nation_designer_trigger.is_some());
+    assert_eq!(beta.duration, Some(4));
+    assert_eq!(beta.factions_frame, Some(9));
+    assert_eq!(beta.factions, ["guilds_council", "merchants_council"]);
+    assert_eq!(beta.government_abilities, ["levy_mechanic"]);
+
+    assert_eq!(
+        alpha
+            .conditionals
+            .iter()
+            .map(|conditional| conditional.gate)
+            .collect::<Vec<_>>(),
+        [
+            ConditionalGate::Dlc(false),
+            ConditionalGate::Dlc(true),
+            ConditionalGate::Dlc(false),
+            ConditionalGate::Dlc(false),
+            ConditionalGate::Runtime,
+            ConditionalGate::Unknown,
+        ]
+    );
+    assert_eq!(
+        alpha.effective_custom_attributes(),
+        [
+            ("keep_attr".to_owned(), true),
+            ("shared_attr".to_owned(), true),
+            ("winter_off".to_owned(), true),
+        ]
+        .into()
+    );
+    assert_eq!(alpha.effective_flags().has_parliament, None);
+    assert_eq!(
+        alpha.effective_government_abilities(),
+        ["drill_mechanic".to_owned()].into()
+    );
+    assert!(!alpha.effective_states_general_mechanic());
+    assert_eq!(
+        rules
+            .resolve_flags(Some("crown_mechanic"), &["alpha_reform"])
+            .has_parliament,
+        Some(false)
+    );
+    assert_eq!(
+        rules
+            .resolve_custom_attributes(Some("crown_mechanic"), &["alpha_reform"])
+            .get("default_attr"),
+        Some(&true)
+    );
+    assert_eq!(
+        rules
+            .resolve_custom_attributes(Some("crown_mechanic"), &["alpha_reform"])
+            .get("crown_attr"),
+        Some(&true)
+    );
+
+    let (summer, _) = declaration_catalog(&DECLARATION_FILES, &["Summer"]);
+    let summer_rules = &summer.government_rules;
+    let summer_alpha = summer_rules.reform("alpha_reform").unwrap();
+    assert_eq!(
+        summer_alpha
+            .conditionals
+            .iter()
+            .map(|conditional| conditional.gate)
+            .collect::<Vec<_>>(),
+        [
+            ConditionalGate::Dlc(true),
+            ConditionalGate::Dlc(true),
+            ConditionalGate::Dlc(true),
+            ConditionalGate::Dlc(true),
+            ConditionalGate::Runtime,
+            ConditionalGate::Unknown,
+        ]
+    );
+    assert_eq!(
+        summer_alpha.effective_custom_attributes(),
+        [
+            ("either_dlc".to_owned(), true),
+            ("keep_attr".to_owned(), true),
+            ("lowercase_or".to_owned(), true),
+            ("shared_attr".to_owned(), false),
+            ("winter_off".to_owned(), true),
+        ]
+        .into()
+    );
+    assert_eq!(summer_alpha.effective_flags().has_parliament, Some(true));
+    assert_eq!(
+        summer_alpha.effective_government_abilities(),
+        ["drill_mechanic".to_owned(), "senate_mechanic".to_owned()].into()
+    );
+    assert!(summer_alpha.effective_states_general_mechanic());
+    assert_eq!(
+        summer_rules
+            .resolve_flags(Some("crown_mechanic"), &["alpha_reform"])
+            .has_parliament,
+        Some(true)
+    );
+    assert_eq!(
+        summer_rules
+            .resolve_custom_attributes(Some("crown_mechanic"), &["alpha_reform"])
+            .get("shared_attr"),
+        Some(&false)
+    );
+    let summer_beta = summer_rules.reform("beta_reform").unwrap();
+    assert_eq!(summer_beta.effective_flags().has_parliament, Some(true));
+    assert_eq!(summer_beta.effective_flags().can_use_trade_post, Some(true));
+
+    let (winter, _) = declaration_catalog(&DECLARATION_FILES, &["Winter"]);
+    let winter_alpha = winter.government_rules.reform("alpha_reform").unwrap();
+    assert_eq!(
+        winter_alpha
+            .conditionals
+            .iter()
+            .map(|conditional| conditional.gate)
+            .collect::<Vec<_>>(),
+        [
+            ConditionalGate::Dlc(false),
+            ConditionalGate::Dlc(false),
+            ConditionalGate::Dlc(false),
+            ConditionalGate::Dlc(false),
+            ConditionalGate::Runtime,
+            ConditionalGate::Unknown,
+        ]
+    );
+    assert_eq!(
+        winter
+            .government_rules
+            .resolve_flags(Some("crown_mechanic"), &["alpha_reform"])
+            .has_parliament,
+        Some(false)
+    );
+    assert_eq!(
+        winter_alpha
+            .effective_custom_attributes()
+            .get("shared_attr"),
+        Some(&true)
+    );
+    assert_eq!(
+        winter_alpha.effective_custom_attributes().get("winter_off"),
+        None
+    );
+    assert_eq!(
+        winter
+            .government_rules
+            .reform("beta_reform")
+            .unwrap()
+            .effective_flags()
+            .has_parliament,
+        None
+    );
+
+    let blocked = rules.reform("blocked_reform").unwrap();
+    assert_eq!(blocked.unsupported_keys, ["enable", "allow"]);
+    for key in ["enable", "allow"] {
+        assert!(diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic,
+                ScriptDiagnostic::UnknownStatement { path, key: found, .. }
+                    if found == key && path.ends_with("03_reforms.txt")
+            )
+        }));
+    }
+    assert!(diagnostics.iter().any(|diagnostic| {
+        matches!(
+            diagnostic,
+            ScriptDiagnostic::UnknownStatement { key, .. } if key == "unknown_condition"
+        )
+    }));
+}
+
+#[test]
+fn duplicate_reform_declaration_replaces_the_whole_previous_definition() {
+    use augustus_core::Money;
+    let (catalog, _) = declaration_catalog(&DECLARATION_FILES, &[]);
+    let rules = &catalog.government_rules;
+    let report = &catalog.government_report;
+    assert_eq!(report.declarations, 14);
+    assert_eq!(rules.reforms.len(), 13);
+    let [duplicate] = report.duplicate_declarations.as_slice() else {
+        panic!("expected one duplicate declaration");
+    };
+    assert_eq!(duplicate.id, "gamma_reform");
+    assert!(duplicate.previous.path.ends_with("03_reforms.txt"));
+    assert!(duplicate.replacement.path.ends_with("04_override.txt"));
+    assert!(duplicate.previous.ordinal < duplicate.replacement.ordinal);
+    assert_eq!(duplicate.replacement.ordinal, report.declarations);
+    assert_eq!(report.reform_sources["gamma_reform"], duplicate.replacement);
+
+    let gamma = rules.reform("gamma_reform").unwrap();
+    assert_eq!(gamma.icon.as_deref(), Some("gamma_new"));
+    assert_eq!(gamma.permits.allow_normal_conversion, None);
+    assert!(gamma.custom_attributes.is_empty());
+    assert_eq!(
+        gamma.modifiers,
+        [(
+            ModifierKey::MaxAbsolutism,
+            ModifierValue::Flat(Money::from(7))
+        )]
+    );
+}
+
+#[test]
+fn government_assembly_report_locates_missing_references_and_tier_ambiguity() {
+    use augustus_core::GovernmentAssemblyIssue;
+    let (catalog, diagnostics) = declaration_catalog(
+        &[
+            (
+                "common/governments/01_broken.txt",
+                r#"
+monarchy = {
+    reform_levels = {
+        first = { reforms = { dup_reform missing_reform } }
+        second = { reforms = { dup_reform } }
+    }
+    basic_reform = missing_base
+    legacy_government = { missing_legacy }
+    exclusive_reforms = { missing_exclusive }
+}
+empty_government = { }
+pre_dharma_mapping = {
+    broken = { government = monarchy }
+    lost = { government = nowhere legacy_government = missing_reform }
+}
+"#,
+            ),
+            (
+                "common/government_reforms/01_dup.txt",
+                "dup_reform = { icon = dup legacy_equivalent = missing_target }",
+            ),
+            (
+                "common/government_ranks/00_ranks.txt",
+                "not_a_rank = { diplomats = 1 }",
+            ),
+        ],
+        &[],
+    );
+    let rules = &catalog.government_rules;
+    let report = &catalog.government_report;
+    let has_issue =
+        |expected: GovernmentAssemblyIssue| report.issues.iter().any(|issue| issue == &expected);
+    assert!(has_issue(GovernmentAssemblyIssue::MissingBaseReform {
+        government: "empty_government".into(),
+    }));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::MissingBaseReformReference {
+            government: "monarchy".into(),
+            reform_id: "missing_base".into(),
+        }
+    ));
+    assert!(has_issue(GovernmentAssemblyIssue::MissingReformLevels {
+        government: "empty_government".into(),
+    }));
+    assert!(has_issue(GovernmentAssemblyIssue::AmbiguousReformTier {
+        government: "monarchy".into(),
+        reform_id: "dup_reform".into(),
+        tiers: vec![0, 1],
+    }));
+    assert!(has_issue(GovernmentAssemblyIssue::MissingReformReference {
+        government: "monarchy".into(),
+        tier: "first".into(),
+        reform_id: "missing_reform".into(),
+    }));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::MissingLegacyReformReference {
+            government: "monarchy".into(),
+            reform_id: "missing_legacy".into(),
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::MissingExclusiveReformReference {
+            government: "monarchy".into(),
+            reform_id: "missing_exclusive".into(),
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::MissingLegacyEquivalentReference {
+            reform_id: "dup_reform".into(),
+            target: "missing_target".into(),
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::InvalidPreDharmaMapping {
+            legacy_id: "broken".into(),
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::MissingPreDharmaGovernment {
+            legacy_id: "lost".into(),
+            government: "nowhere".into(),
+        }
+    ));
+    assert!(has_issue(
+        GovernmentAssemblyIssue::MissingPreDharmaLegacyReference {
+            legacy_id: "lost".into(),
+            reform_id: "missing_reform".into(),
+        }
+    ));
+    assert!(has_issue(GovernmentAssemblyIssue::InvalidRank {
+        rank: "not_a_rank".into(),
+    }));
+    assert_eq!(rules.governments.len(), 2);
+    assert!(rules.reforms.contains_key("dup_reform"));
+    let monarchy = rules.government("monarchy").unwrap();
+    assert!(monarchy.is_ambiguous("dup_reform"));
+    assert_eq!(monarchy.tier_of_reform("dup_reform"), None);
+    assert_eq!(monarchy.tier_of_reform("missing_reform"), Some(0));
+    assert!(!rules.pre_dharma_mapping.contains_key("broken"));
+    assert!(rules.pre_dharma_mapping.contains_key("lost"));
+    assert!(diagnostics.iter().any(|diagnostic| {
+        matches!(
+            diagnostic,
+            ScriptDiagnostic::InvalidValue { key, .. } if key == "not_a_rank"
+        )
+    }));
+}

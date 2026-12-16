@@ -181,6 +181,7 @@ impl<'a> Text<'a> {
                 ModifierSource::RebelSuppression => ("friendly_regiments".into(), String::new()),
                 ModifierSource::ReligiousIntolerance => ("intolerance".into(), String::new()),
                 ModifierSource::WarStatus => ("IS_ATWAR".into(), String::new()),
+                ModifierSource::GovernmentRank { rank } => ("GOV_RANK".into(), format!(" {rank}")),
             };
             let source = (self.loc)(&source)
                 .or_else(|| PROJECT_ENGLISH.raw(&source))
@@ -288,6 +289,10 @@ pub(crate) fn modifier_key(key: ModifierKey) -> Option<&'static str> {
         InflationReduction => "MODIFIER_INFLATION_REDUCTION",
         LocalDevelopmentCost => "MODIFIER_LOCAL_DEVELOPMENT_COST",
         LocalBuildCost => "MODIFIER_LOCAL_BUILD_COST",
+        ReformProgressGrowth => "MODIFIER_REFORM_PROGRESS_GROWTH",
+        MonthlyReformProgressModifier => "MODIFIER_MONTHLY_REFORM_PROGRESS_MODIFIER",
+        MonthlyReformProgress => "MODIFIER_MONTHLY_REFORM_PROGRESS",
+        MonthlyReformProgressBuilding => "MODIFIER_MONTHLY_REFORM_PROGRESS_BUILDING",
         _ => return None,
     })
 }

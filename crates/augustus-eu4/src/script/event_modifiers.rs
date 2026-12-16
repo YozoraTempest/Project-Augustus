@@ -113,6 +113,10 @@ pub(crate) fn parse_modifier_key(key: &str) -> Option<ModifierKey> {
         "monthly_splendor" => MonthlySplendor,
         "reduced_liberty_desire" => ReducedLibertyDesire,
         "tolerance_heathen" => ToleranceHeathen,
+        "reform_progress_growth" => ReformProgressGrowth,
+        "monthly_reform_progress_modifier" => MonthlyReformProgressModifier,
+        "monthly_reform_progress" => MonthlyReformProgress,
+        "monthly_reform_progress_building" => MonthlyReformProgressBuilding,
         _ => return None,
     })
 }
@@ -156,6 +160,8 @@ pub(crate) fn parse_modifier_value(key: &str, raw: &str) -> Option<(ModifierKey,
         | YearlyAbsolutism
         | MonthlySplendor
         | ReducedLibertyDesire
+        | MonthlyReformProgress
+        | MonthlyReformProgressBuilding
         | ToleranceHeathen => ModifierValue::Flat(amount),
         _ => {
             // EU4 interest is expressed in percentage points.

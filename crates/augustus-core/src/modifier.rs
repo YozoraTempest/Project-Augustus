@@ -107,6 +107,11 @@ pub enum ModifierKey {
 
     MonthlySplendor,
     ReducedLibertyDesire,
+
+    ReformProgressGrowth,
+    MonthlyReformProgressModifier,
+    MonthlyReformProgress,
+    MonthlyReformProgressBuilding,
 }
 impl ModifierKey {
     pub(crate) fn is_political_rate(self) -> bool {
@@ -211,6 +216,7 @@ pub enum ModifierSource {
     Monument { province: u32 },
     PeaceStatus,
     WarStatus,
+    GovernmentRank { rank: u8 },
 }
 
 pub type ModifierValue = modifier::ModifierValue<Money>;
