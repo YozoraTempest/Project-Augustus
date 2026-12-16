@@ -57,6 +57,20 @@ impl WireDictionary {
         extra.extend(script.events.keys());
         extra.extend(script.decisions.keys());
         extra.extend(w.institution_rules().definitions.iter().map(|d| &d.id));
+        let governments = w.government_rules();
+        extra.extend(governments.governments.keys());
+        for government in governments.governments.values() {
+            extra.extend(government.tiers.iter().map(|tier| &tier.name));
+            extra.extend(government.legacy_reforms.iter());
+        }
+        extra.extend(governments.reforms.keys());
+        extra.extend(governments.pre_dharma_mapping.keys());
+        extra.extend(
+            governments
+                .pre_dharma_mapping
+                .values()
+                .map(|mapping| &mapping.legacy_government),
+        );
         let hre = w.hre_rules();
         extra.extend(hre.nodlc_reforms.iter().map(|d| &d.id));
         extra.extend(hre.emperor_reforms.iter().map(|d| &d.id));

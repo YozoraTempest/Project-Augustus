@@ -35,6 +35,11 @@ fn realm(mut country: Country) -> World {
 // Only reuse the unchanged entity fields. Build the historical envelope and clock directly.
 fn historical(world: &World, version: u32) -> Value {
     let mut country = json!(world.country("AAA").unwrap());
+    if version < SAVE_SCHEMA_VERSION {
+        let fields = country.as_object_mut().unwrap();
+        fields.remove("government");
+        fields.remove("reform_progress_milli");
+    }
     if version < 6 {
         let fields = country.as_object_mut().unwrap();
         fields.remove("prestige_milli");
@@ -1025,5 +1030,951 @@ fn rejects_corrupt_v11_dynamic_tag_and_orphan_annexation() {
         let mut bad = save.clone();
         bad["game"]["diplomacy"][field] = value;
         reject(bad, field);
+    }
+}
+
+mod government_persistence {
+    use super::*;
+    use augustus_core::{
+        Command, GovernmentDef, GovernmentHistory, GovernmentProgressRules, GovernmentPublic,
+        GovernmentRankDef, GovernmentRules, ModifierKey as K, ModifierValue, Money, ReformDef,
+        ReformPermits, ReformTier, SaveEnvelope, SaveError, SavedGame, Simulation, lockstep::Host,
+        script::TriggerExpr as T,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn reform(id: &str) -> ReformDef {
+        ReformDef {
+            id: id.to_owned(),
+            icon: None,
+            flags: Default::default(),
+            permits: ReformPermits::default(),
+            lock_level_when_selected: None,
+            fixed_rank: None,
+            legacy_equivalent: None,
+            potential: T::Always(true),
+            trigger: T::Always(true),
+            conditionals: Vec::new(),
+            effect: Vec::new(),
+            removed_effect: Vec::new(),
+            post_removed_effect: Vec::new(),
+            modifiers: Vec::new(),
+            unsupported_modifiers: Vec::new(),
+            ai: Default::default(),
+            custom_attributes: Vec::new(),
+            government_abilities: Vec::new(),
+            states_general_mechanic: false,
+            factions: Vec::new(),
+            factions_frame: None,
+            disallowed_trade_goods: Vec::new(),
+            duration: None,
+            trade_city_reform: None,
+            replacement_on_independence_war: None,
+            different_religion_acceptance: None,
+            different_religion_group_acceptance: None,
+            start_territory_to_estates_milli: None,
+            min_autonomy: None,
+            unsupported_keys: Vec::new(),
+        }
+    }
+
+    fn rules() -> GovernmentRules {
+        let mut rules = GovernmentRules::default();
+        let mut defaults = reform("defaults_reform");
+        defaults.permits.allow_normal_conversion = Some(true);
+        defaults.lock_level_when_selected = Some(false);
+        defaults.fixed_rank = Some(0);
+        rules.reforms.insert(defaults.id.clone(), defaults);
+        rules.default_reform = Some("defaults_reform".into());
+
+        let mut base = reform("crown_mechanic");
+        base.flags.basic_reform = Some(true);
+        base.flags.monarchy = Some(true);
+        base.fixed_rank = Some(0);
+        rules.reforms.insert(base.id.clone(), base);
+
+        let mut alpha = reform("alpha_reform");
+        alpha.icon = Some("alpha".into());
+        alpha.fixed_rank = Some(2);
+        alpha.modifiers = vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(-5)))];
+        rules.reforms.insert(alpha.id.clone(), alpha);
+
+        let mut beta = reform("beta_reform");
+        beta.icon = Some("beta".into());
+        beta.fixed_rank = Some(2);
+        beta.modifiers = vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(-6)))];
+        rules.reforms.insert(beta.id.clone(), beta);
+
+        let mut crown_alt = reform("crown_alt");
+        crown_alt.icon = Some("crown_alt".into());
+        rules.reforms.insert(crown_alt.id.clone(), crown_alt);
+
+        let mut gamma = reform("gamma_reform");
+        gamma.icon = Some("gamma".into());
+        gamma.modifiers = vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(-2)))];
+        rules.reforms.insert(gamma.id.clone(), gamma);
+
+        let mut delta = reform("delta_reform");
+        delta.icon = Some("delta".into());
+        rules.reforms.insert(delta.id.clone(), delta);
+
+        let mut colonial = reform("colonial_reform");
+        colonial.icon = Some("colonial".into());
+        colonial.potential = T::IsColonialNation;
+        rules.reforms.insert(colonial.id.clone(), colonial);
+
+        let mut legacy = reform("legacy_a");
+        legacy.flags.legacy_government = Some(true);
+        rules.reforms.insert(legacy.id.clone(), legacy);
+
+        let mut hidden = reform("hidden_reform");
+        hidden.potential = T::Always(false);
+        hidden.trigger = T::Always(false);
+        rules.reforms.insert(hidden.id.clone(), hidden);
+
+        let mut republic_base = reform("republic_base_reform");
+        republic_base.flags.basic_reform = Some(true);
+        rules
+            .reforms
+            .insert(republic_base.id.clone(), republic_base);
+
+        let mut republic = reform("republic_reform");
+        republic.icon = Some("republic".into());
+        rules.reforms.insert(republic.id.clone(), republic);
+
+        rules.governments.insert(
+            "monarchy".into(),
+            GovernmentDef {
+                id: "monarchy".into(),
+                basic_reform: Some("crown_mechanic".into()),
+                tiers: vec![
+                    ReformTier {
+                        name: "crown".into(),
+                        reforms: vec![
+                            "alpha_reform".into(),
+                            "beta_reform".into(),
+                            "crown_alt".into(),
+                            "colonial_reform".into(),
+                        ],
+                    },
+                    ReformTier {
+                        name: "council".into(),
+                        reforms: vec!["gamma_reform".into(), "delta_reform".into()],
+                    },
+                ],
+                exclusive_groups: vec![vec!["alpha_reform".into(), "beta_reform".into()]],
+                legacy_reforms: vec!["legacy_a".into()],
+                reform_tiers: [
+                    ("alpha_reform", 0),
+                    ("beta_reform", 0),
+                    ("crown_alt", 0),
+                    ("colonial_reform", 0),
+                    ("gamma_reform", 1),
+                    ("delta_reform", 1),
+                ]
+                .into_iter()
+                .map(|(id, tier)| (id.to_owned(), tier))
+                .collect(),
+                ambiguous_reforms: BTreeSet::new(),
+                color_rgb: Some([12, 34, 56]),
+            },
+        );
+        rules.governments.insert(
+            "republic".into(),
+            GovernmentDef {
+                id: "republic".into(),
+                basic_reform: Some("republic_base_reform".into()),
+                tiers: vec![ReformTier {
+                    name: "senate".into(),
+                    reforms: vec!["republic_reform".into()],
+                }],
+                exclusive_groups: Vec::new(),
+                legacy_reforms: Vec::new(),
+                reform_tiers: [("republic_reform".to_owned(), 0)].into_iter().collect(),
+                ambiguous_reforms: BTreeSet::new(),
+                color_rgb: None,
+            },
+        );
+        for rank in [2, 3] {
+            rules.ranks.insert(
+                rank,
+                GovernmentRankDef {
+                    rank,
+                    modifiers: vec![(
+                        K::MaxAbsolutism,
+                        ModifierValue::Flat(Money::from(i32::from(rank) - 1)),
+                    )],
+                    unsupported_modifiers: Vec::new(),
+                },
+            );
+        }
+        rules.pre_dharma_mapping.insert(
+            "old_monarchy".into(),
+            augustus_core::government::PreDharmaMapping {
+                government: "monarchy".into(),
+                legacy_government: "legacy_a".into(),
+            },
+        );
+        rules
+    }
+
+    fn owned_province(owner: &str) -> Province {
+        let mut province = Province::new(ProvinceKind::Land);
+        province.owner = Some(owner.into());
+        province.controller = Some(owner.into());
+        province.cores.insert(owner.into());
+        province.development.tax = Some(3);
+        province.development.production = Some(2);
+        province.development.manpower = Some(1);
+        province.local_autonomy_milli = 0;
+        province
+    }
+
+    fn history(opened: &[&str], ever: &[&str], unlocked: &[&str]) -> GovernmentHistory {
+        GovernmentHistory {
+            ever: ever.iter().map(|id| (*id).to_owned()).collect(),
+            unlocked: unlocked.iter().map(|id| (*id).to_owned()).collect(),
+            opened: opened.iter().map(|id| (*id).to_owned()).collect(),
+            remainder: 0,
+        }
+    }
+
+    fn government_realm_with(aaa_rank: u8, progress: i64, remainder: i64) -> World {
+        let mut aaa = Country::new("AAA");
+        aaa.capital = Some(1);
+        aaa.monarch_power.adm = 500;
+        aaa.reform_progress_milli = progress;
+        aaa.government = Some(GovernmentPublic {
+            kind: "monarchy".into(),
+            base_rank: aaa_rank,
+            slots: vec![Some("alpha_reform".into()), Some("gamma_reform".into())],
+            legacy: None,
+        });
+        let mut bbb = Country::new("BBB");
+        bbb.capital = Some(2);
+        bbb.monarch_power.adm = 500;
+        bbb.government = Some(GovernmentPublic {
+            kind: "monarchy".into(),
+            base_rank: 2,
+            slots: vec![Some("beta_reform".into()), None],
+            legacy: None,
+        });
+        let mut no_government = Country::new("NOG");
+        no_government.capital = Some(3);
+        no_government.monarch_power.adm = 500;
+        let mut aaa_history = history(
+            &["crown", "council"],
+            &[
+                "crown_mechanic",
+                "alpha_reform",
+                "beta_reform",
+                "gamma_reform",
+                "republic_reform",
+                "hidden_reform",
+            ],
+            &["beta_reform", "republic_reform", "hidden_reform"],
+        );
+        aaa_history.remainder = remainder;
+        let histories = BTreeMap::from([
+            ("AAA".to_owned(), aaa_history),
+            (
+                "BBB".to_owned(),
+                history(&["crown"], &["crown_mechanic", "beta_reform"], &[]),
+            ),
+        ]);
+        World::new(
+            [aaa, bbb, no_government],
+            [
+                (1, owned_province("AAA")),
+                (2, owned_province("BBB")),
+                (3, owned_province("NOG")),
+            ]
+            .into(),
+            [1, 2, 3],
+            [],
+            common::military_rules(),
+            [],
+        )
+        .unwrap()
+        .with_government_rules(rules())
+        .with_government_history(histories)
+        .with_government_progress_rules(GovernmentProgressRules::default())
+    }
+
+    fn government_realm() -> World {
+        government_realm_with(2, 0, 0)
+    }
+
+    fn progressed() -> (World, World, Simulation, Value) {
+        let opening_world = government_realm();
+        let mut world = opening_world.clone();
+        let mut simulation = Simulation::new(opening());
+        simulation.advance_days(&mut world, 40, None);
+        assert!(world.country("AAA").unwrap().reform_progress_milli > 0);
+        assert!(world.government_history("AAA").unwrap().remainder > 0);
+        let save = captured_save(&world, &simulation, Some("AAA"));
+        (opening_world, world, simulation, save)
+    }
+
+    fn captured_save(world: &World, simulation: &Simulation, player: Option<&str>) -> Value {
+        let game = player.map_or_else(
+            || SavedGame::capture_observing(world, simulation),
+            |tag| SavedGame::capture(world, simulation, tag),
+        );
+        let bytes = SaveCodec::encode_json(&SaveEnvelope {
+            schema_version: SAVE_SCHEMA_VERSION,
+            module_id: "test".into(),
+            content_root: "test".into(),
+            debug_tainted: false,
+            opening_date: opening(),
+            game,
+        })
+        .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn previous_schema_without_government(mut save: Value) -> Value {
+        save["schema_version"] = json!(SAVE_SCHEMA_VERSION - 1);
+        if let Some(game) = save["game"].as_object_mut() {
+            game.remove("government_history");
+            if let Some(countries) = game.get_mut("countries").and_then(Value::as_array_mut) {
+                for country in countries.iter_mut().filter_map(Value::as_object_mut) {
+                    country.remove("government");
+                    country.remove("reform_progress_milli");
+                }
+            }
+        }
+        save
+    }
+
+    fn decode_save(value: &Value) -> Result<SaveEnvelope, SaveCodecError> {
+        SaveCodec::decode_json(&serde_json::to_vec(value).unwrap())
+    }
+
+    fn country_value(save: &Value, tag: &str) -> Value {
+        save["game"]["countries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|country| country["tag"] == tag)
+            .unwrap()
+            .clone()
+    }
+
+    fn replace_country(save: &mut Value, tag: &str, country: Value) {
+        *save["game"]["countries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|entry| entry["tag"] == tag)
+            .unwrap() = country;
+    }
+
+    fn resave(world: &World, simulation: &Simulation, opening_world: &World) -> RestoredGame {
+        let save = captured_save(world, simulation, Some("AAA"));
+        decode_save(&save)
+            .unwrap()
+            .game
+            .restore(opening_world)
+            .unwrap()
+    }
+
+    #[test]
+    fn legacy_save_rebuilds_opening_government_and_reencodes_after_restore() {
+        let (opening_world, _, _, save) = progressed();
+        let legacy = previous_schema_without_government(save);
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        let envelope = SaveCodec::decode_json(&bytes).unwrap();
+        assert!(matches!(
+            SaveCodec::encode_json(&envelope),
+            Err(SaveCodecError::Encode(_))
+        ));
+        let mut restored = envelope.game.restore(&opening_world).unwrap();
+        assert_eq!(
+            restored.world.government("AAA"),
+            opening_world.government("AAA")
+        );
+        assert_eq!(
+            restored.world.government_history("AAA"),
+            opening_world.government_history("AAA")
+        );
+        assert_eq!(
+            restored.world.country("AAA").unwrap().reform_progress_milli,
+            0
+        );
+        assert_eq!(
+            restored.world.government_history("AAA").unwrap().remainder,
+            0
+        );
+        let history = restored.world.government_history("AAA").unwrap();
+        assert!(history.ever.contains("beta_reform"));
+        assert!(history.unlocked.contains("republic_reform"));
+        assert_eq!(restored.world.government_invariant_violations(), Vec::new());
+
+        restored
+            .world
+            .execute(
+                Command::BoostStability {
+                    country: "AAA".into(),
+                },
+                restored.simulation.clock().date(),
+            )
+            .unwrap();
+        assert_eq!(restored.world.country("AAA").unwrap().stability, 1);
+        let again = resave(&restored.world, &restored.simulation, &opening_world);
+        assert_eq!(again.world.country("AAA").unwrap().stability, 1);
+        assert_eq!(
+            again.world.government_history("AAA"),
+            restored.world.government_history("AAA")
+        );
+        assert_eq!(
+            again.world.government("AAA"),
+            restored.world.government("AAA")
+        );
+    }
+
+    #[test]
+    fn new_save_preserves_government_state_and_rejects_invalid_shapes() {
+        let (opening_world, world, _, save) = progressed();
+        let restored = decode_save(&save)
+            .unwrap()
+            .game
+            .restore(&opening_world)
+            .unwrap();
+        assert_eq!(restored.world.government("AAA"), world.government("AAA"));
+        assert_eq!(restored.world.government("BBB"), world.government("BBB"));
+        assert_eq!(
+            restored.world.country("AAA").unwrap().reform_progress_milli,
+            world.country("AAA").unwrap().reform_progress_milli
+        );
+        assert_eq!(
+            restored.world.government_history("AAA"),
+            world.government_history("AAA")
+        );
+        assert_eq!(
+            restored.world.country("BBB").unwrap().reform_progress_milli,
+            world.country("BBB").unwrap().reform_progress_milli
+        );
+        assert_eq!(
+            restored.world.country("NOG").unwrap().reform_progress_milli,
+            0
+        );
+        assert!(restored.world.government("NOG").is_none());
+        let history = restored.world.government_history("AAA").unwrap();
+        assert!(history.ever.contains("beta_reform"));
+        assert!(history.unlocked.contains("republic_reform"));
+
+        let observer = SavedGame::capture_observing(&restored.world, &restored.simulation);
+        let observed = observer.restore_with_observer(&opening_world).unwrap();
+        assert!(observed.player_country.is_empty());
+        assert_eq!(
+            observed.world.government_history("AAA"),
+            restored.world.government_history("AAA")
+        );
+        assert_eq!(
+            observed.world.country("AAA").unwrap().reform_progress_milli,
+            restored.world.country("AAA").unwrap().reform_progress_milli
+        );
+
+        let mut bad = save.clone();
+        let mut aaa = country_value(&bad, "AAA");
+        aaa.as_object_mut().unwrap().remove("government");
+        replace_country(&mut bad, "AAA", aaa);
+        assert!(decode_save(&bad).is_err());
+        let mut bad = save.clone();
+        let mut aaa = country_value(&bad, "AAA");
+        aaa.as_object_mut().unwrap().remove("reform_progress_milli");
+        replace_country(&mut bad, "AAA", aaa);
+        assert!(decode_save(&bad).is_err());
+        let mut bad = save.clone();
+        bad["game"]
+            .as_object_mut()
+            .unwrap()
+            .remove("government_history");
+        assert!(decode_save(&bad).is_err());
+        for (reason, key) in [
+            ("base_rank", "base_rank"),
+            ("slots", "slots"),
+            ("legacy", "legacy"),
+        ] {
+            let mut bad = save.clone();
+            let mut aaa = country_value(&bad, "AAA");
+            aaa["government"].as_object_mut().unwrap().remove(key);
+            replace_country(&mut bad, "AAA", aaa);
+            assert!(decode_save(&bad).is_err(), "missing government {reason}");
+        }
+        for (reason, key) in [
+            ("ever", "ever"),
+            ("unlocked", "unlocked"),
+            ("opened", "opened"),
+            ("remainder", "remainder"),
+        ] {
+            let mut bad = save.clone();
+            bad["game"]["government_history"]["AAA"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert!(decode_save(&bad).is_err(), "missing history {reason}");
+        }
+
+        for (reason, mutate) in [
+            (
+                "wrong tier ownership",
+                Box::new(|save: &mut Value| {
+                    let mut aaa = country_value(save, "AAA");
+                    aaa["government"]["slots"][0] = json!("gamma_reform");
+                    replace_country(save, "AAA", aaa);
+                }) as Box<dyn Fn(&mut Value)>,
+            ),
+            (
+                "orphan history row",
+                Box::new(|save: &mut Value| {
+                    save["game"]["government_history"]["GHOST"] = json!({
+                        "ever": [], "unlocked": [], "opened": [], "remainder": 0
+                    });
+                }),
+            ),
+            (
+                "missing history row",
+                Box::new(|save: &mut Value| {
+                    save["game"]["government_history"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("AAA");
+                }),
+            ),
+            (
+                "history row without government",
+                Box::new(|save: &mut Value| {
+                    save["game"]["government_history"]["NOG"] = json!({
+                        "ever": [], "unlocked": [], "opened": [], "remainder": 0
+                    });
+                }),
+            ),
+            (
+                "progress without government",
+                Box::new(|save: &mut Value| {
+                    let mut nog = country_value(save, "NOG");
+                    nog["reform_progress_milli"] = json!(1);
+                    replace_country(save, "NOG", nog);
+                }),
+            ),
+            (
+                "negative progress",
+                Box::new(|save: &mut Value| {
+                    let mut aaa = country_value(save, "AAA");
+                    aaa["reform_progress_milli"] = json!(-1);
+                    replace_country(save, "AAA", aaa);
+                }),
+            ),
+            (
+                "invalid remainder",
+                Box::new(|save: &mut Value| {
+                    save["game"]["government_history"]["AAA"]["remainder"] = json!(12_000);
+                }),
+            ),
+            (
+                "unknown government",
+                Box::new(|save: &mut Value| {
+                    let mut aaa = country_value(save, "AAA");
+                    aaa["government"]["kind"] = json!("unknown");
+                    replace_country(save, "AAA", aaa);
+                }),
+            ),
+            (
+                "slot count mismatch",
+                Box::new(|save: &mut Value| {
+                    let mut aaa = country_value(save, "AAA");
+                    aaa["government"]["slots"] = json!(["alpha_reform"]);
+                    replace_country(save, "AAA", aaa);
+                }),
+            ),
+            (
+                "invalid base rank",
+                Box::new(|save: &mut Value| {
+                    let mut aaa = country_value(save, "AAA");
+                    aaa["government"]["base_rank"] = json!(7);
+                    replace_country(save, "AAA", aaa);
+                }),
+            ),
+            (
+                "unknown ever reform",
+                Box::new(|save: &mut Value| {
+                    save["game"]["government_history"]["AAA"]["ever"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("not_declared"));
+                }),
+            ),
+            (
+                "unknown unlocked reform",
+                Box::new(|save: &mut Value| {
+                    save["game"]["government_history"]["AAA"]["unlocked"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("not_declared"));
+                }),
+            ),
+            (
+                "unknown opened tier",
+                Box::new(|save: &mut Value| {
+                    save["game"]["government_history"]["AAA"]["opened"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("not_a_tier"));
+                }),
+            ),
+            (
+                "current reform not in ever",
+                Box::new(|save: &mut Value| {
+                    save["game"]["government_history"]["AAA"]["ever"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|id| id.as_str() != Some("alpha_reform"));
+                }),
+            ),
+            (
+                "opened tier missing for current slot",
+                Box::new(|save: &mut Value| {
+                    save["game"]["government_history"]["AAA"]["opened"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|tier| tier.as_str() != Some("council"));
+                }),
+            ),
+            (
+                "legacy conflicting with first slot",
+                Box::new(|save: &mut Value| {
+                    let mut aaa = country_value(save, "AAA");
+                    aaa["government"]["legacy"] = json!("legacy_a");
+                    replace_country(save, "AAA", aaa);
+                }),
+            ),
+            (
+                "legacy not in ever",
+                Box::new(|save: &mut Value| {
+                    let mut aaa = country_value(save, "AAA");
+                    aaa["government"]["slots"][0] = Value::Null;
+                    aaa["government"]["legacy"] = json!("legacy_a");
+                    replace_country(save, "AAA", aaa);
+                }),
+            ),
+        ] {
+            let mut bad = save.clone();
+            mutate(&mut bad);
+            assert!(decode_save(&bad).is_ok(), "{reason} should decode");
+            assert!(
+                matches!(
+                    decode_save(&bad).unwrap().game.restore(&opening_world),
+                    Err(SaveError::InvalidGovernment)
+                ),
+                "{reason}"
+            );
+        }
+
+        for (reason, mutate) in [
+            (
+                "conflicting government",
+                Box::new(|save: &mut Value| {
+                    let mut aaa = country_value(save, "AAA");
+                    aaa["government"] = json!({
+                        "kind": "monarchy", "base_rank": 2,
+                        "slots": ["alpha_reform", "gamma_reform"], "legacy": null
+                    });
+                    replace_country(save, "AAA", aaa);
+                }) as Box<dyn Fn(&mut Value)>,
+            ),
+            (
+                "conflicting progress",
+                Box::new(|save: &mut Value| {
+                    let mut aaa = country_value(save, "AAA");
+                    aaa["reform_progress_milli"] = json!(1500);
+                    replace_country(save, "AAA", aaa);
+                }),
+            ),
+            (
+                "conflicting history",
+                Box::new(|save: &mut Value| {
+                    save["game"]["government_history"]["AAA"] = json!({
+                        "ever": ["crown_mechanic"], "unlocked": [], "opened": ["crown"], "remainder": 0
+                    });
+                }),
+            ),
+        ] {
+            let mut old = save.clone();
+            old["schema_version"] = json!(SAVE_SCHEMA_VERSION - 1);
+            mutate(&mut old);
+            assert!(decode_save(&old).is_err(), "{reason} must be rejected");
+        }
+
+        let mut forged_legacy = save.clone();
+        forged_legacy["game"]["legacy_government"] = json!(true);
+        let mut aaa = country_value(&forged_legacy, "AAA");
+        aaa["government"]["kind"] = json!("unknown");
+        replace_country(&mut forged_legacy, "AAA", aaa);
+        assert!(matches!(
+            decode_save(&forged_legacy)
+                .unwrap()
+                .game
+                .restore(&opening_world),
+            Err(SaveError::InvalidGovernment)
+        ));
+
+        let (_, _, _, fresh_save) = progressed();
+        let mut old = previous_schema_without_government(fresh_save);
+        old["game"]["legacy_government"] = json!(false);
+        let rebuilt = decode_save(&old)
+            .unwrap()
+            .game
+            .restore(&opening_world)
+            .unwrap();
+        assert_eq!(
+            rebuilt.world.government("AAA"),
+            opening_world.government("AAA")
+        );
+        assert_eq!(
+            rebuilt.world.government_history("AAA"),
+            opening_world.government_history("AAA")
+        );
+    }
+
+    #[test]
+    fn new_save_accepts_event_granted_facts_while_rejecting_bad_tier_and_orphans() {
+        let (opening_world, _, _, save) = progressed();
+        let restore = |value: &Value| {
+            decode_save(value)
+                .unwrap()
+                .game
+                .restore(&opening_world)
+                .unwrap()
+        };
+        let valid = restore(&save);
+        assert_eq!(valid.world.government_invariant_violations(), Vec::new());
+
+        let mut other_government_ever = save.clone();
+        other_government_ever["game"]["government_history"]["AAA"]["ever"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("republic_reform"));
+        assert_eq!(
+            restore(&other_government_ever)
+                .world
+                .government_history("AAA"),
+            valid.world.government_history("AAA")
+        );
+
+        let mut hidden_but_unlocked = save.clone();
+        hidden_but_unlocked["game"]["government_history"]["AAA"]["unlocked"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("hidden_reform"));
+        assert!(
+            restore(&hidden_but_unlocked)
+                .world
+                .government_history("AAA")
+                .unwrap()
+                .unlocked
+                .contains("hidden_reform")
+        );
+
+        let mut wrong_slot = save.clone();
+        let mut aaa = country_value(&wrong_slot, "AAA");
+        aaa["government"]["slots"][0] = json!("gamma_reform");
+        replace_country(&mut wrong_slot, "AAA", aaa);
+        assert!(matches!(
+            decode_save(&wrong_slot)
+                .unwrap()
+                .game
+                .restore(&opening_world),
+            Err(SaveError::InvalidGovernment)
+        ));
+
+        let mut orphan = save.clone();
+        orphan["game"]["government_history"]["GHOST"] = json!({
+            "ever": [], "unlocked": [], "opened": [], "remainder": 0
+        });
+        assert!(matches!(
+            decode_save(&orphan).unwrap().game.restore(&opening_world),
+            Err(SaveError::InvalidGovernment)
+        ));
+    }
+
+    #[test]
+    fn legacy_dynamic_colony_government_rebuilds_and_strictly_roundtrips() {
+        let opening_world = colonial_realm(false).with_government_rules(rules());
+        let legacy_world = colonial_realm(true).with_government_rules(rules());
+        let simulation = Simulation::new(opening());
+        let save = captured_save(&legacy_world, &simulation, Some("AAA"));
+        let legacy = previous_schema_without_government(save);
+        let restored = decode_save(&legacy)
+            .unwrap()
+            .game
+            .restore(&opening_world)
+            .unwrap();
+        let colony = restored.world.government("C00").unwrap().clone();
+        assert_eq!(colony.kind, "monarchy");
+        assert_eq!(
+            colony.slots.first(),
+            Some(&Some("colonial_reform".to_owned()))
+        );
+        assert_eq!(
+            restored.world.country("C00").unwrap().reform_progress_milli,
+            0
+        );
+        let history = restored.world.government_history("C00").unwrap();
+        assert!(history.ever.contains("colonial_reform"));
+        assert!(history.ever.contains("crown_mechanic"));
+        assert_eq!(history.remainder, 0);
+        assert!(restored.world.government("AAA").is_none());
+        assert_eq!(restored.world.government_invariant_violations(), Vec::new());
+
+        let strict = resave(&restored.world, &restored.simulation, &opening_world);
+        assert_eq!(strict.world.government("C00"), Some(&colony));
+        assert_eq!(
+            strict.world.government_history("C00"),
+            restored.world.government_history("C00")
+        );
+        assert!(strict.world.government("AAA").is_none());
+    }
+
+    #[test]
+    fn legacy_schema_chain_restores_and_reencodes_through_previous_versions() {
+        let template_world = template();
+        let opening_world = government_realm();
+        for version in 1..SAVE_SCHEMA_VERSION {
+            let (content, save) = if version <= 7 {
+                (template_world.clone(), historical(&template_world, version))
+            } else {
+                let (_, _, _, progressed_save) = progressed();
+                let mut old = previous_schema_without_government(progressed_save);
+                old["schema_version"] = json!(version);
+                (opening_world.clone(), old)
+            };
+            let restored = restore(&content, save);
+            let resaved = resave(&restored.world, &restored.simulation, &content);
+            assert_eq!(
+                resaved.world.country("AAA").unwrap().stability,
+                restored.world.country("AAA").unwrap().stability,
+                "version {version}"
+            );
+            assert_eq!(
+                resaved.world.government_history("AAA"),
+                restored.world.government_history("AAA"),
+                "version {version}"
+            );
+        }
+    }
+
+    #[test]
+    fn government_state_and_content_changes_use_distinct_fingerprint_domains() {
+        let world = government_realm();
+        let simulation = Simulation::new(opening());
+        let mut host_world = world.clone();
+        let host = Host::local(&mut host_world, 1, Some("AAA")).unwrap();
+        let state = host.fingerprint(&world, &simulation).unwrap();
+        let content = augustus_core::lockstep::content_fingerprint(&world).unwrap();
+
+        let mut display_rules = rules();
+        let alpha = display_rules.reforms.get_mut("alpha_reform").unwrap();
+        alpha.icon = Some("other_alpha".into());
+        alpha.unsupported_keys.push("diagnostic".into());
+        display_rules
+            .governments
+            .get_mut("monarchy")
+            .unwrap()
+            .color_rgb = Some([9, 8, 7]);
+        let display_changed = world.clone().with_government_rules(display_rules);
+        assert_eq!(
+            content,
+            augustus_core::lockstep::content_fingerprint(&display_changed).unwrap()
+        );
+
+        let mut gate_rules = rules();
+        gate_rules
+            .reforms
+            .get_mut("alpha_reform")
+            .unwrap()
+            .potential = T::Always(false);
+        let gate_changed = world.clone().with_government_rules(gate_rules);
+        assert_eq!(
+            content.diff_domains(
+                &augustus_core::lockstep::content_fingerprint(&gate_changed).unwrap()
+            ),
+            ["government_rules"]
+        );
+
+        let mut modifier_rules = rules();
+        modifier_rules
+            .reforms
+            .get_mut("alpha_reform")
+            .unwrap()
+            .modifiers = vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(-1)))];
+        let modifier_changed = world.clone().with_government_rules(modifier_rules);
+        assert_eq!(
+            content.diff_domains(
+                &augustus_core::lockstep::content_fingerprint(&modifier_changed).unwrap()
+            ),
+            ["government_rules"]
+        );
+
+        let mut rank_rules = rules();
+        rank_rules.ranks.get_mut(&2).unwrap().modifiers =
+            vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(9)))];
+        let rank_changed = world.clone().with_government_rules(rank_rules);
+        assert_eq!(
+            content.diff_domains(
+                &augustus_core::lockstep::content_fingerprint(&rank_changed).unwrap()
+            ),
+            ["government_rules"]
+        );
+
+        let mut progress_rules = *world.government_progress_rules();
+        progress_rules.base_cost_milli += 1;
+        let cost_changed = world.clone().with_government_progress_rules(progress_rules);
+        assert_eq!(
+            content.diff_domains(
+                &augustus_core::lockstep::content_fingerprint(&cost_changed).unwrap()
+            ),
+            ["government_progress_rules"]
+        );
+
+        let progress_world = government_realm_with(2, 1, 0);
+        assert_eq!(
+            state.diff_domains(&host.fingerprint(&progress_world, &simulation).unwrap()),
+            ["countries"]
+        );
+        let remainder_world = government_realm_with(2, 0, 1);
+        assert_eq!(
+            state.diff_domains(&host.fingerprint(&remainder_world, &simulation).unwrap()),
+            ["government_history"]
+        );
+        let rank_world = government_realm_with(3, 0, 0);
+        assert_eq!(
+            state.diff_domains(&host.fingerprint(&rank_world, &simulation).unwrap()),
+            ["countries"]
+        );
+    }
+
+    #[test]
+    fn legacy_per_tag_institution_government_maps_do_not_enter_content_fingerprint() {
+        let base = government_realm();
+        let mut first_rules = InstitutionRules::default();
+        first_rules
+            .governments
+            .insert("AAA".into(), "monarchy".into());
+        let first = base
+            .clone()
+            .with_institution_rules(first_rules.clone(), opening());
+        first_rules
+            .governments
+            .insert("AAA".into(), "republic".into());
+        first_rules
+            .reforms
+            .insert("AAA".into(), vec!["alpha_reform".into()]);
+        let second = base.clone().with_institution_rules(first_rules, opening());
+        assert_eq!(
+            augustus_core::lockstep::content_fingerprint(&first).unwrap(),
+            augustus_core::lockstep::content_fingerprint(&second).unwrap()
+        );
     }
 }
