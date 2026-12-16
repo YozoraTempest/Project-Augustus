@@ -416,6 +416,21 @@ fn siege_panel(
     Some(panel)
 }
 
+fn government_type_frame(kind: Option<&str>) -> (u8, &'static str) {
+    match kind {
+        Some(kind) => {
+            match augustus_eu4::interface::eu4_adapter::government_type_icon_frame(kind) {
+                Some(frame) => (
+                    frame,
+                    augustus_eu4::interface::eu4_adapter::government_type_icon_frame_source(kind),
+                ),
+                None => (1, "default"),
+            }
+        }
+        None => (1, "default"),
+    }
+}
+
 pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary {
     let mut info = VarDictionary::new();
     let Some(country) = world.state().country(tag) else {
@@ -483,33 +498,85 @@ pub(crate) fn country_preview(world: &OpeningWorld, tag: &str) -> VarDictionary 
         }
         text(&mut info, "tech_group_name", world.loaded_text(group));
     }
+    let state = world.state();
     let presentation = world.country_presentation(tag);
-    if let Some(presentation) = presentation {
-        text(
-            &mut info,
-            "government_key",
-            presentation.government.as_deref(),
-        );
-        let reforms: Array<GString> = presentation
-            .government_reforms
-            .iter()
-            .map(|reform| GString::from(reform.as_str()))
+    if let Some(government) = state.government(tag) {
+        text(&mut info, "government_key", Some(government.kind.as_str()));
+        let reforms: Array<GString> = government
+            .selected_reforms()
+            .into_iter()
+            .map(GString::from)
             .collect();
         info.set("government_reforms", &reforms);
-    }
-    let government_name = presentation.and_then(|presentation| {
-        presentation
-            .government_reforms
+        let type_key = format!("{}_name", government.kind);
+        let type_name = world.loaded_text(&type_key);
+        let selected_name = government
+            .selected_reforms()
             .first()
-            .and_then(|reform| world.loaded_text(reform))
-            .or_else(|| {
-                presentation
-                    .government
-                    .as_deref()
-                    .and_then(|kind| world.loaded_text(&format!("{kind}_name")))
-            })
-    });
-    text(&mut info, "government_name", government_name);
+            .and_then(|reform| world.loaded_text(reform));
+        let government_name = selected_name.or(type_name);
+        text(&mut info, "government_name", government_name);
+        text(&mut info, "government_type_name", type_name);
+        let effective_rank = state
+            .effective_rank(tag)
+            .unwrap_or_else(|| government.base_rank.max(1));
+        number(
+            &mut info,
+            "government_rank",
+            Some(u64::from(effective_rank)),
+        );
+        number(
+            &mut info,
+            "government_tier_count",
+            Some(government.tier_count() as u64),
+        );
+        let reform_level = state
+            .reform_level(tag)
+            .unwrap_or_else(|| government.reform_level());
+        number(
+            &mut info,
+            "government_reform_level",
+            Some(reform_level as u64),
+        );
+        if let Some(country) = state.country(tag) {
+            number(
+                &mut info,
+                "government_reform_progress_milli",
+                u64::try_from(country.reform_progress_milli.max(0)).ok(),
+            );
+        }
+        let (frame, source) = government_type_frame(Some(&government.kind));
+        info.set("government_type_icon_frame", i64::from(frame));
+        text(&mut info, "government_type_icon_frame_source", Some(source));
+    } else {
+        if let Some(presentation) = presentation {
+            text(
+                &mut info,
+                "government_key",
+                presentation.government.as_deref(),
+            );
+            let reforms: Array<GString> = presentation
+                .government_reforms
+                .iter()
+                .map(|reform| GString::from(reform.as_str()))
+                .collect();
+            info.set("government_reforms", &reforms);
+            let government_name = presentation
+                .government_reforms
+                .first()
+                .and_then(|reform| world.loaded_text(reform))
+                .or_else(|| {
+                    presentation
+                        .government
+                        .as_deref()
+                        .and_then(|kind| world.loaded_text(&format!("{kind}_name")))
+                });
+            text(&mut info, "government_name", government_name);
+            let (frame, source) = government_type_frame(presentation.government.as_deref());
+            info.set("government_type_icon_frame", i64::from(frame));
+            text(&mut info, "government_type_icon_frame_source", Some(source));
+        }
+    }
     text(&mut info, "country_rank_name", world.country_rank_name(tag));
     if let Some(ruler) = &country.monarch {
         info.set("ruler_name", ruler.name.as_str());

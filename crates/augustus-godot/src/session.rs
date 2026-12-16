@@ -47,6 +47,7 @@ use read_models::COUNTRY_DIPLOMATIC_ACTIONS;
 mod ages;
 mod disasters;
 mod estates;
+mod government;
 mod hre_papacy;
 mod land_combat;
 #[path = "missions.rs"]
@@ -205,6 +206,8 @@ impl AugustusSession {
     const DIRTY_DISASTERS: i64 = DirtyDomains::DISASTERS.bits() as i64;
     #[constant]
     const DIRTY_ESTATES: i64 = DirtyDomains::ESTATES.bits() as i64;
+    #[constant]
+    const DIRTY_GOVERNMENT: i64 = DirtyDomains::GOVERNMENT.bits() as i64;
     #[constant]
     const DIRTY_DYNAMIC_COUNTRIES: i64 = DirtyDomains::DYNAMIC_COUNTRIES.bits() as i64;
     #[constant]
@@ -1876,6 +1879,18 @@ impl AugustusSession {
         info
     }
 
+    /// 返回本国政府改革总览、层级和可见候选；联机经 QueryCache 按需刷新。
+    #[func]
+    fn get_government_overview(&self) -> VarDictionary {
+        government::overview(self)
+    }
+
+    /// 返回本国政府轻量摘要；联机经 QueryCache 刷新。
+    #[func]
+    fn get_government_summary(&self) -> VarDictionary {
+        government::summary(self)
+    }
+
     /// 返回当前时代的辉煌点、目标、能力、黄金时代与专制摘要；联机时经 QueryCache 刷新。
     #[func]
     fn get_ages_overview(&self) -> VarDictionary {
@@ -1969,6 +1984,12 @@ impl AugustusSession {
         let mut args = VarDictionary::new();
         args.set("reform_id", &reform_id);
         self.queue_player_command("enact_imperial_reform".into(), args)
+    }
+
+    /// 提交本国政府改革采用/替换；参数与调试协议 `enact_government_reform` 一致。
+    #[func]
+    fn enact_government_reform(&mut self, args: VarDictionary) -> VarDictionary {
+        self.queue_player_command("enact_government_reform".into(), args)
     }
 
     #[func]
@@ -6935,6 +6956,25 @@ fn parse_player_command(
             country,
             reform_id: text("reform_id")?,
         },
+        "enact_government_reform" => {
+            let optional_text = |name: &'static str| match lookup(name) {
+                None => Ok(None),
+                Some(DispatchArg::Text(value)) if !value.trim().is_empty() => Ok(Some(value)),
+                _ => Err(InvalidArgument(name)),
+            };
+            let expected_cost_milli = match lookup("expected_cost_milli") {
+                None => None,
+                Some(DispatchArg::Integer(value)) if value >= 0 => Some(value),
+                _ => return Err(InvalidArgument("expected_cost_milli")),
+            };
+            Command::EnactGovernmentReform {
+                country,
+                reform_id: text("reform_id")?,
+                expected_government: optional_text("expected_government")?,
+                expected_current: optional_text("expected_current")?,
+                expected_cost_milli,
+            }
+        }
         "join_hre" => Command::JoinHre { country },
         "leave_hre" => Command::LeaveHre { country },
         "set_province_in_hre" => Command::SetProvinceInHre {

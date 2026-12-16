@@ -399,14 +399,7 @@ fn build(
                 let label =
                     |key: Option<&str>| key.map_or_else(String::new, |k| world.display_name(k));
                 r.text = vec![
-                    (
-                        "government",
-                        label(
-                            world
-                                .country_presentation(tag)
-                                .and_then(|v| v.government.as_deref()),
-                        ),
-                    ),
+                    ("government", government_label(world, tag)),
                     ("religion", label(c.religion.as_deref())),
                 ];
                 r.numbers = vec![
@@ -680,6 +673,19 @@ pub(crate) fn page_kind(key: &str) -> Option<LedgerPageKind> {
         _ => return None,
     })
 }
+fn government_label(world: &OpeningWorld, tag: &str) -> String {
+    if let Some(government) = world.state().government(tag) {
+        let key = format!("{}_name", government.kind);
+        return world
+            .loaded_text(&key)
+            .map_or_else(|| government.kind.clone(), str::to_owned);
+    }
+    world
+        .country_presentation(tag)
+        .and_then(|value| value.government.as_deref())
+        .map_or_else(String::new, |kind| world.display_name(kind))
+}
+
 fn remote(world: &OpeningWorld, page: &LedgerPage, revision: u64) -> Page {
     fn flags(f: LedgerFlags) -> i64 {
         i64::from(f.known) + 2 * i64::from(f.neighbor) + 4 * i64::from(f.at_war)
@@ -830,14 +836,7 @@ fn remote(world: &OpeningWorld, page: &LedgerPage, revision: u64) -> Page {
                 let a = &x.stats;
                 let label = |k: Option<&str>| k.map_or_else(String::new, |k| world.display_name(k));
                 r.text = vec![
-                    (
-                        "government",
-                        label(
-                            world
-                                .country_presentation(&x.tag)
-                                .and_then(|v| v.government.as_deref()),
-                        ),
-                    ),
+                    ("government", government_label(world, &x.tag)),
                     ("religion", label(a.religion.as_deref())),
                 ];
                 r.numbers = vec![

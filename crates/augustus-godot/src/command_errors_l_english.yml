@@ -418,4 +418,7 @@ l_english:
  AUGUSTUS_ERROR_GOVERNMENT_OVERFLOW:0 "The government progress or cost exceeds the supported range."
  AUGUSTUS_ERROR_GOVERNMENT_INVALID_REMAINDER:0 "The stored government progress remainder is invalid."
  AUGUSTUS_ERROR_GOVERNMENT_NO_LAND:0 "This country owns no land for monthly government progress."
- AUGUSTUS_ERROR_GOVERNMENT_INSUFFICIENT_PROGRESS:0 "You do not have enough reform progress."
+AUGUSTUS_ERROR_GOVERNMENT_INSUFFICIENT_PROGRESS:0 "You do not have enough reform progress."
+AUGUSTUS_ERROR_GOVERNMENT_COLONIAL_GOVERNMENT_AMBIGUOUS:0 "More than one colonial government type matches this country."
+AUGUSTUS_ERROR_GOVERNMENT_COLONIAL_GOVERNMENT_MISSING:0 "No colonial government type matches this country."
+AUGUSTUS_ERROR_GOVERNMENT_POTENTIAL_UNKNOWN:0 "This reform's availability cannot be confirmed."

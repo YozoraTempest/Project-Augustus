@@ -4,9 +4,37 @@
 
 use super::{model::*, value};
 
+/// 从原版 `interface/countrytechnologyview.gui` 等声明推导的五帧政体类型图标帧号。
+///
+/// 原版声明可直接证明三项：`tech_gov_monarchy` 为 frame 5（438–443 行）、
+/// `tech_gov_republic` 为 frame 4（470–475 行）、`tech_gov_tribal` 为 frame 2（502–507 行）。
+/// 原版未给 `native` 与 `theocracy` 写帧号；`country_governments_rebels_view_govcat_big.dds`
+/// 的 5 帧中，第 3 帧是主教冠冕（`startup_screen.gui` 政府页眉也使用 frame 3），第 2 帧是羽饰头冠
+/// 且已由 `tech_gov_tribal` 指向 frame 2，剩余第 1 帧为毛皮兜帽/兽皮，
+/// 故按互补帧定位为 `theocracy = 3`、`native = 1`。这两项属于美术互补推导，列为实机校准项。
+pub fn government_type_icon_frame(kind: &str) -> Option<u8> {
+    match kind {
+        "monarchy" => Some(5),
+        "republic" => Some(4),
+        "theocracy" => Some(3),
+        "tribal" => Some(2),
+        "native" => Some(1),
+        _ => None,
+    }
+}
+
+/// 返回帧号依据；`countrytechnologyview.gui` 为声明直证，`art-complementary` 为美术互补推导。
+pub fn government_type_icon_frame_source(kind: &str) -> &'static str {
+    match kind {
+        "monarchy" | "republic" | "tribal" => "countrytechnologyview.gui",
+        "theocracy" | "native" => "art-complementary",
+        _ => "default",
+    }
+}
+
 pub fn lower_gui_document(doc: &GuiDocument, relative: &str, source_layer: &str) -> UiDocument {
+    let relative = relative.replace('\\', "/");
     let id = relative
-        .replace('\\', "/")
         .split('/')
         .filter(|part| !part.is_empty() && *part != ".")
         .collect::<Vec<_>>()
@@ -21,7 +49,11 @@ pub fn lower_gui_document(doc: &GuiDocument, relative: &str, source_layer: &str)
         | "interface/startgamedialog.gui" => UiCoordSpace::Baseline1080,
         _ => UiCoordSpace::ViewportAnchored,
     };
-    let roots: Vec<_> = doc.roots.iter().map(lower_node).collect();
+    let roots: Vec<_> = doc
+        .roots
+        .iter()
+        .map(|node| lower_node(node, &relative))
+        .collect();
     let mut templates = std::collections::BTreeMap::new();
     for node in &roots {
         if matches!(node.kind, UiWidgetKind::Window | UiWidgetKind::Container)
@@ -43,7 +75,7 @@ pub fn lower_gui_document(doc: &GuiDocument, relative: &str, source_layer: &str)
     }
 }
 
-fn lower_node(source: &GuiNode) -> UiNode {
+fn lower_node(source: &GuiNode, relative: &str) -> UiNode {
     let kind = match source.kind {
         GuiNodeKind::Window => UiWidgetKind::Window,
         GuiNodeKind::ContainerWindow => UiWidgetKind::Container,
@@ -162,9 +194,39 @@ fn lower_node(source: &GuiNode) -> UiNode {
         tooltip_ref: None,
     };
     node.extensions.clone_from(&source.properties);
+    if relative.eq_ignore_ascii_case("interface/countryreformview.gui")
+        && node.kind == UiWidgetKind::List
+    {
+        normalize_reform_row_list(&mut node);
+    }
     bind_scripted(&mut node);
-    node.children = source.children.iter().map(lower_node).collect();
+    node.children = source
+        .children
+        .iter()
+        .map(|child| lower_node(child, relative))
+        .collect();
     node
+}
+
+/// 原版改革窗的每行列表框以 `horizontal = 2` 声明单行横向排布；用户界面绑定每次只向
+/// 每行挂最多 `number_of_reforms_per_row.x` 项，因此按横向列表交给公共运行时排布，
+/// 不修改声明坐标、模板尺寸或静态节点。
+fn normalize_reform_row_list(node: &mut UiNode) {
+    for field in &mut node.extensions {
+        if !field.key.eq_ignore_ascii_case("horizontal") {
+            continue;
+        }
+        let is_two = match &field.value {
+            UiValue::Integer(2) => true,
+            UiValue::Decimal(value) | UiValue::Atom(value) | UiValue::String(value) => {
+                value.trim().parse::<i64>().ok() == Some(2)
+            }
+            _ => false,
+        };
+        if is_two {
+            field.value = UiValue::Bool(true);
+        }
+    }
 }
 
 fn button_field(
@@ -268,4 +330,67 @@ fn axes(value: &UiValue) -> Option<UiAxes> {
             .or_else(|| property(fields, "height"))
             .and_then(UiScalar::from_value),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interface::parse_gui_bytes;
+    use std::path::Path;
+
+    fn lowered(relative: &str, source: &str) -> UiDocument {
+        let document = parse_gui_bytes(Path::new(relative), source.as_bytes())
+            .expect("synthetic GUI fixture parses");
+        lower_gui_document(&document, relative, "test")
+    }
+
+    fn horizontal_value(node: &UiNode) -> Option<&UiValue> {
+        node.extensions
+            .iter()
+            .find(|field| field.key.eq_ignore_ascii_case("horizontal"))
+            .map(|field| &field.value)
+    }
+
+    #[test]
+    fn countryreform_numeric_horizontal_lowers_to_runtime_horizontal_list() {
+        let lowered = lowered(
+            "interface\\countryreformview.gui",
+            r#"
+windowType = {
+    name = "root"
+    listboxType = {
+        name = "reform_level_1"
+        size = { x = 500 y = 500 }
+        horizontal = 2
+    }
+}
+"#,
+        );
+        let list = &lowered.roots[0].children[0];
+        assert_eq!(list.name.as_deref(), Some("reform_level_1"));
+        assert_eq!(horizontal_value(list), Some(&UiValue::Bool(true)));
+    }
+
+    #[test]
+    fn numeric_horizontal_outside_reform_document_and_other_numbers_stay_declared() {
+        let fixture = r#"
+windowType = {
+    name = "root"
+    listboxType = {
+        name = "reform_level_1"
+        horizontal = 2
+    }
+    listboxType = {
+        name = "reform_level_2"
+        horizontal = 0
+    }
+}
+"#;
+        let elsewhere = lowered("interface/other.gui", fixture);
+        let list = &elsewhere.roots[0].children[0];
+        assert_eq!(horizontal_value(list), Some(&UiValue::Integer(2)));
+        let reform = lowered("interface/countryreformview.gui", fixture);
+        let zero = &reform.roots[0].children[1];
+        assert_eq!(horizontal_value(zero), Some(&UiValue::Integer(0)));
+    }
 }

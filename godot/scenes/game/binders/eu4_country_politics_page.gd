@@ -15,7 +15,7 @@ const SOURCE := {
 	"religion": "interface/countryreligionview.gui",
 }
 const FIELDS := {
-	"government": ["government_name", "monarch_cultures"],
+	"government": ["government_type_icon", "government_name", "monarch_cultures"],
 	"stability": ["stability_value", "overex_progress_value"],
 	"religion": ["current_religion_name", "secondary_religion_name", "religiousunity_value"],
 }
@@ -151,7 +151,8 @@ func _mount_original(directory: String, source: Dictionary, root_name: String, o
 func _mount_fallback() -> void:
 	var rows: Array = [UiSpec.text("window_title", {"text": _loc(TITLE[_page])})]
 	for slot: String in FIELDS[_page]:
-		rows.append(UiSpec.text(slot))
+		if slot != "government_type_icon":
+			rows.append(UiSpec.text(slot))
 	if _page == "stability":
 		rows.append(UiSpec.button("stability_boost", {"text": _loc("BOOST")}))
 		rows.append(UiSpec.text("disaster_summary"))
@@ -222,8 +223,11 @@ func _refresh_country() -> void:
 	if _page == "government":
 		var rank := _text(country.get("country_rank_name"))
 		var reform := _text(country.get("government_name"))
+		var type_name := _text(country.get("government_type_name"))
 		_show_text("government_name", reform if not reform.is_empty() else rank)
 		_tooltip("government_name", rank)
+		_show_icon("government_type_icon", clampi(int(country.get("government_type_icon_frame", 1)), 1, 5))
+		_tooltip("government_type_icon", _join_lines([type_name, rank]))
 		_show_text("monarch_cultures", _text(country.get("primary_culture")))
 	else:
 		var religion := _text(country.get("religion"))
@@ -366,6 +370,15 @@ func _percent(value: Variant, caption: String) -> String:
 
 static func _text(value: Variant) -> String:
 	return "" if value == null else str(value)
+
+
+static func _join_lines(lines: Array) -> String:
+	var parts: Array[String] = []
+	for line: Variant in lines:
+		var value := "" if line == null else str(line)
+		if not value.strip_edges().is_empty():
+			parts.append(value)
+	return "\n".join(parts)
 
 
 static func _loc(key: String) -> String:
