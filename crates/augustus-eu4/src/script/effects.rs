@@ -6,6 +6,49 @@ use augustus_core::{
     script::{EffectStmt as E, ScopeKind, WeightSpec},
 };
 
+fn scalar_arg(f: &Field) -> Option<&str> {
+    if !f.fields.is_empty() {
+        return None;
+    }
+    f.value.as_deref().filter(|value| !value.is_empty())
+}
+
+fn progress_delta(f: &Field) -> Option<i64> {
+    if !f.fields.is_empty() {
+        return None;
+    }
+    let value = f.value.as_deref()?.trim().parse::<Money>().ok()?;
+    let scaled = value.checked_mul(Money::from(1000))?;
+    if scaled != scaled.trunc() {
+        return None;
+    }
+    i64::try_from(scaled).ok()
+}
+
+fn unlock_arg(f: &Field) -> Option<String> {
+    if f.value.is_some() || f.fields.len() != 1 {
+        return None;
+    }
+    let child = &f.fields[0];
+    (child.key == "government_reform")
+        .then(|| scalar_arg(child))
+        .flatten()
+        .map(str::to_owned)
+}
+
+/// 与政府改制配套、但尚未实现的已知动作；在事件执行路径中与政府写入同现即拒绝。
+fn government_companion_key(key: &str) -> bool {
+    matches!(
+        key,
+        "lose_reforms"
+            | "adopt_reform_progress"
+            | "set_government_rank"
+            | "add_government_power"
+            | "set_government_power"
+    ) || key.starts_with("add_government_power")
+        || key.ends_with("_government_power")
+}
+
 impl Compiler<'_> {
     pub fn effects(&mut self, f: &Field, skip: &[&str]) -> Vec<E> {
         let mut result = vec![];
@@ -41,7 +84,7 @@ impl Compiler<'_> {
                         .unwrap_or_else(|| vec![E::Unsupported]);
                 }
                 match x.key.as_str() {
-                    "tooltip" => vec![],
+                    "tooltip" | "log" => vec![],
                     "hidden_effect" | "custom_tooltip" | "effect" => c.effects(x, &["tooltip"]),
                     _ => vec![c.effect(x).unwrap_or_else(|| {
                         c.invalid(x);
@@ -241,6 +284,41 @@ impl Compiler<'_> {
             }
             "add_manpower" => E::AddManpower(f.number(1000)?),
             "add_yearly_manpower" => E::AddYearlyManpower(f.number(1000)?),
+            "add_government_reform" => match scalar_arg(f) {
+                Some(id) => E::AddGovernmentReform(id.to_owned()),
+                None => {
+                    self.invalid(f);
+                    E::InvalidGovernmentEffect(k.to_owned())
+                }
+            },
+            "remove_government_reform" => match scalar_arg(f) {
+                Some(id) => E::RemoveGovernmentReform(id.to_owned()),
+                None => {
+                    self.invalid(f);
+                    E::InvalidGovernmentEffect(k.to_owned())
+                }
+            },
+            "change_government" => match scalar_arg(f) {
+                Some(kind) => E::ChangeGovernment(kind.to_owned()),
+                None => {
+                    self.invalid(f);
+                    E::InvalidGovernmentEffect(k.to_owned())
+                }
+            },
+            "change_government_reform_progress" => match progress_delta(f) {
+                Some(delta) => E::ChangeGovernmentReformProgress(delta),
+                None => {
+                    self.invalid(f);
+                    E::InvalidGovernmentEffect(k.to_owned())
+                }
+            },
+            "unlock_government_reform" => match unlock_arg(f) {
+                Some(id) => E::UnlockGovernmentReform(id),
+                None => {
+                    self.invalid(f);
+                    E::InvalidGovernmentEffect(k.to_owned())
+                }
+            },
             "add_local_autonomy" => E::AddLocalAutonomy(f.number(1000)?),
             "add_adm_power" => E::AddAdmPower(f.number(1)?),
             "add_dip_power" => E::AddDipPower(f.number(1)?),
@@ -318,7 +396,11 @@ impl Compiler<'_> {
             _ if v.is_none() && scope(k).is_some() => E::Scope(scope(k)?, self.effects(f, &[])),
             _ => {
                 self.unknown_in(f, UnknownContext::Effect);
-                E::Unsupported
+                if government_companion_key(k) {
+                    E::UnsupportedGovernment(k.to_owned())
+                } else {
+                    E::UnsupportedNamed(k.to_owned())
+                }
             }
         })
     }

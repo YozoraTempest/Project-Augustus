@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::compiler::{Compiler, Field, UnknownContext, scope};
+use augustus_core::Money;
 use augustus_core::script::{CompareOp, Metric, TriggerExpr as T};
 use jomini::text::Operator;
 
@@ -78,8 +79,40 @@ fn metric(f: &Field) -> Option<(Metric, i64)> {
         "land_forcelimit" => (LandForcelimit, 1),
         "num_of_age_rewards" => (NumOfAgeRewards, 1),
         "has_opinion" => (Opinion(scope(f.text("who")?)?), 1000),
+        "government_reform_progress" => (GovernmentReformProgress, 1000),
+        "government_rank" => (GovernmentRank, 1),
+        "reform_level" => (ReformLevel, 1),
         _ => return None,
     })
+}
+
+fn scalar_id(f: &Field) -> Option<&str> {
+    if !f.fields.is_empty() {
+        return None;
+    }
+    f.value.as_deref().filter(|id| !id.is_empty())
+}
+
+fn strict_whole(f: &Field) -> Option<i64> {
+    if !f.fields.is_empty() {
+        return None;
+    }
+    let value = f.value.as_deref()?.parse::<Money>().ok()?;
+    if value < Money::ZERO || value != value.trunc() {
+        return None;
+    }
+    i64::try_from(value.trunc()).ok()
+}
+
+fn unlocked_reform(f: &Field) -> Option<String> {
+    if f.value.is_some() || f.fields.len() != 1 {
+        return None;
+    }
+    let child = &f.fields[0];
+    (child.key == "government_reform")
+        .then(|| scalar_id(child))
+        .flatten()
+        .map(str::to_owned)
 }
 
 fn compare(f: &Field, m: Metric, scale: i64) -> Option<T> {
@@ -183,6 +216,17 @@ impl Compiler<'_> {
             return compare(f, Metric::InstitutionProgress(k.into()), 1000);
         }
         if let Some((m, scale)) = metric(f) {
+            if matches!(m, Metric::GovernmentRank | Metric::ReformLevel) {
+                let Some(op) = comparison(f.op) else {
+                    self.invalid(f);
+                    return Some(T::Unsupported);
+                };
+                let Some(value) = strict_whole(f) else {
+                    self.invalid(f);
+                    return Some(T::Unsupported);
+                };
+                return Some(T::Compare(m, op, value));
+            }
             return compare(
                 if k == "trade_share" {
                     f.get("share")?
@@ -228,7 +272,15 @@ impl Compiler<'_> {
             "has_absolutism_reduction_for_estate_privileges" => {
                 boolean(T::HasAbsolutismReductionForEstatePrivileges)?
             }
-            "has_government_attribute" => T::HasGovernmentAttribute(v?.into()),
+            "has_government_attribute" | "has_government_attribute_short_desc"
+                if scalar_id(f).is_some() =>
+            {
+                T::HasGovernmentAttribute(scalar_id(f)?.into())
+            }
+            "has_government_attribute" | "has_government_attribute_short_desc" => {
+                self.invalid(f);
+                T::Unsupported
+            }
             "has_disabled_estate" => T::HasDisabledEstate(f.text("estate")?.into()),
             "has_enabled_estate" | "has_unlocked_estate" => {
                 T::HasGovernmentAttribute(format!("{}_{}", k, f.text("estate")?))
@@ -336,7 +388,41 @@ impl Compiler<'_> {
             "is_institution_enabled" => T::IsInstitutionEnabled(v?.into()),
             "technology_group" => T::TechnologyGroup(v?.into()),
             "government" => T::Government(v?.into()),
-            "has_reform" => T::HasReform(v?.into()),
+            "has_reform" if scalar_id(f).is_some() => T::HasReform(scalar_id(f)?.into()),
+            "has_reform" => {
+                self.invalid(f);
+                T::Unsupported
+            }
+            "have_had_reform" if scalar_id(f).is_some() => T::HaveHadReform(scalar_id(f)?.into()),
+            "have_had_reform" => {
+                self.invalid(f);
+                T::Unsupported
+            }
+            "has_reform_on_level" => {
+                match strict_whole(f).and_then(|value| u32::try_from(value).ok()) {
+                    Some(level) => T::HasReformOnLevel(level),
+                    None => {
+                        self.invalid(f);
+                        T::Unsupported
+                    }
+                }
+            }
+            "has_government_mechanic" if scalar_id(f).is_some() => {
+                T::HasGovernmentMechanic(scalar_id(f)?.into())
+            }
+            "has_government_mechanic" => {
+                self.invalid(f);
+                T::Unsupported
+            }
+            "has_unlocked_government_reform" => match unlocked_reform(f) {
+                Some(id) => T::HasUnlockedGovernmentReform(id),
+                None => {
+                    self.invalid(f);
+                    T::Unsupported
+                }
+            },
+            "is_revolutionary" => boolean(T::IsRevolutionary)?,
+            "has_parliament" => boolean(T::HasParliament)?,
             "is_island" => boolean(T::IsIsland)?,
             "is_state" => boolean(T::IsState)?,
             "highest_value_trade_node" => boolean(T::HighestValueTradeNode)?,

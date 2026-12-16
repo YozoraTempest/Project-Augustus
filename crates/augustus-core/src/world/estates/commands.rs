@@ -355,3 +355,123 @@ impl World {
         }
     }
 }
+
+/// 一次政府变更后的阶级资格台账；`effects` 为失去资格时需按原规则执行的失效效果。
+#[derive(Debug, Default)]
+pub(crate) struct EstateTransitionPlan {
+    pub gained: Vec<String>,
+    pub lost: Vec<String>,
+    pub effects: Vec<(String, crate::script::EffectStmt)>,
+}
+
+impl World {
+    fn estate_totals_conserved(&self, tag: &str) -> bool {
+        let Some(state) = self.estates.countries.get(tag) else {
+            return true;
+        };
+        let total = state
+            .slots
+            .values()
+            .fold(u64::from(state.crown_land_milli), |sum, slot| {
+                sum + u64::from(slot.land_share_milli)
+            });
+        total == u64::from(FULL)
+    }
+
+    /// 以 `probe` 的政府状态评估阶级资格差集；不修改任何状态，供报价与脚本预检使用。
+    pub(crate) fn estate_transition_plan(
+        &self,
+        probe: &World,
+        tag: &str,
+        date: GameDate,
+    ) -> Result<EstateTransitionPlan, crate::GovernmentReformBlock> {
+        use crate::GovernmentReformBlock as Block;
+        let mut plan = EstateTransitionPlan::default();
+        let Some(state) = self.estates.countries.get(tag) else {
+            return Ok(plan);
+        };
+        if self.estate_rules.definitions.is_empty() {
+            return Ok(plan);
+        }
+        if !self.estate_totals_conserved(tag) {
+            return Err(Block::EstateLandTransferUnsupported);
+        }
+        let eval = Evaluator::new(probe, date, None);
+        let scope = ScopeContext::country(tag);
+        for def in &self.estate_rules.definitions {
+            if def.id == "estate_special" {
+                continue;
+            }
+            let present = state.slots.contains_key(&def.id);
+            let eligible = match eval.eval_tri(&scope, &def.trigger) {
+                TriBool::True => true,
+                TriBool::False => false,
+                TriBool::Unknown => present,
+            };
+            if eligible && !present {
+                plan.gained.push(def.id.clone());
+            } else if !eligible && present {
+                let slot = &state.slots[&def.id];
+                if state
+                    .active_agenda
+                    .as_ref()
+                    .is_some_and(|agenda| agenda.estate_id == def.id)
+                {
+                    return Err(Block::EstateAgendaActive);
+                }
+                for held in &slot.privileges {
+                    let Some(privilege) = self.estate_rules.privileges.get(&held.id) else {
+                        return Err(Block::EstatePrivilegeUnsupported);
+                    };
+                    if !privilege.on_revoked.is_empty()
+                        || !self
+                            .government_rules()
+                            .effects_supported(&privilege.on_invalid)
+                    {
+                        return Err(Block::EstatePrivilegeUnsupported);
+                    }
+                    for effect in &privilege.on_invalid {
+                        plan.effects.push((def.id.clone(), effect.clone()));
+                    }
+                }
+                plan.lost.push(def.id.clone());
+            }
+        }
+        Ok(plan)
+    }
+
+    /// 政府事务提交前按最新世界状态收敛阶级资格；失去资格的不可安全处置状态使事务失败。
+    pub(crate) fn reconcile_estates_after_government(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+    ) -> Result<EstateTransitionPlan, crate::GovernmentReformBlock> {
+        let plan = self.estate_transition_plan(self, tag, date)?;
+        if plan.gained.is_empty() && plan.lost.is_empty() {
+            return Ok(plan);
+        }
+        let Some(state) = self.estates.countries.get_mut(tag) else {
+            return Ok(plan);
+        };
+        for id in &plan.gained {
+            state
+                .slots
+                .entry(id.clone())
+                .or_insert_with(|| CountryEstateSlot {
+                    loyalty_milli: 50_000,
+                    ..Default::default()
+                });
+        }
+        for id in &plan.lost {
+            if let Some(slot) = state.slots.remove(id) {
+                state.crown_land_milli =
+                    state.crown_land_milli.saturating_add(slot.land_share_milli);
+            }
+            state
+                .pending_diet_offers
+                .retain(|offer| offer.estate_id != *id);
+        }
+        self.change_log.country(D::ESTATES | D::MODIFIERS, tag);
+        Ok(plan)
+    }
+}

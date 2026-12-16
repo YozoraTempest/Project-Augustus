@@ -84,6 +84,9 @@ struct Runner<'a> {
     income: IncomeCache,
     cache: Option<EvaluationCache>,
     sink: Option<&'a mut EventSink>,
+    government_removal_stack: Vec<String>,
+    government_action_executed: bool,
+    unsupported_government_action: bool,
 }
 
 impl Runner<'_> {
@@ -116,6 +119,9 @@ impl Runner<'_> {
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
             cache: None,
+            government_removal_stack: Vec::new(),
+            government_action_executed: false,
+            unsupported_government_action: false,
         };
         action(&mut runner)?;
         *self.world = next;
@@ -135,6 +141,323 @@ impl Runner<'_> {
             .checked_sub(1)
             .ok_or(ScriptError::StepLimit)?;
         Ok(())
+    }
+
+    fn clear_script_caches(&mut self) {
+        self.income = IncomeCache::default();
+        if let Some(cache) = &mut self.cache {
+            *cache = EvaluationCache::default();
+        }
+    }
+
+    fn ensure_no_unsupported_companion(&self) -> Result {
+        if self.unsupported_government_action {
+            return Err(ScriptError::from(crate::GovernmentError::from(
+                crate::GovernmentReformBlock::CompanionUnsupported,
+            )));
+        }
+        Ok(())
+    }
+
+    fn reconcile_estates(&mut self, c: &mut ScopeContext, tag: &str, depth: u8) -> Result {
+        let plan = self
+            .world
+            .reconcile_estates_after_government(tag, self.date)
+            .map_err(ScriptError::from)?;
+        self.clear_script_caches();
+        for (_, effect) in &plan.effects {
+            self.run(c, std::slice::from_ref(effect), depth + 1)?;
+            self.clear_script_caches();
+        }
+        Ok(())
+    }
+
+    fn finish_government_transaction(
+        &mut self,
+        c: &mut ScopeContext,
+        tag: &str,
+        depth: u8,
+    ) -> Result {
+        self.reconcile_estates(c, tag, depth)?;
+        self.world.converge_government_absolutism(tag);
+        self.world
+            .verify_government_invariants(tag)
+            .map_err(ScriptError::from)?;
+        self.clear_script_caches();
+        Ok(())
+    }
+
+    fn run_add_government_reform(
+        &mut self,
+        c: &mut ScopeContext,
+        reform_id: &str,
+        depth: u8,
+    ) -> Result {
+        let tag = c
+            .current
+            .country()
+            .ok_or(crate::GovernmentReformBlock::InvalidScope)?
+            .to_owned();
+        let Some(plan) = self
+            .world
+            .plan_select_government_reform(&tag, reform_id, self.date, false)
+            .map_err(ScriptError::from)?
+        else {
+            return Ok(());
+        };
+        let baseline = self.government_removal_stack.len();
+        let result = (|| -> Result {
+            if let Some(previous) = &plan.previous {
+                if self.government_removal_stack.contains(previous) {
+                    return Err(ScriptError::from(
+                        crate::GovernmentReformBlock::RecursionCycle,
+                    ));
+                }
+                self.government_removal_stack.push(previous.clone());
+                if !plan.removed_effect.is_empty() {
+                    self.run(c, &plan.removed_effect, depth + 1)?;
+                }
+                self.clear_script_caches();
+            }
+            let Some(change) = self
+                .world
+                .commit_selected_reform_state(&tag, reform_id, self.date)
+                .map_err(ScriptError::from)?
+            else {
+                return Ok(());
+            };
+            self.clear_script_caches();
+            self.reconcile_estates(c, &tag, depth)?;
+            self.emit(EventKind::GovernmentReformChanged {
+                country: tag.clone(),
+                tier_id: change.tier_key,
+                previous: change.previous,
+                current: Some(reform_id.to_owned()),
+            });
+            if !plan.effect.is_empty() {
+                self.run(c, &plan.effect, depth + 1)?;
+                self.clear_script_caches();
+            }
+            if !plan.post_removed_effect.is_empty() {
+                self.run(c, &plan.post_removed_effect, depth + 1)?;
+                self.clear_script_caches();
+            }
+            self.finish_government_transaction(c, &tag, depth)?;
+            Ok(())
+        })();
+        while self.government_removal_stack.len() > baseline {
+            self.government_removal_stack.pop();
+        }
+        result
+    }
+
+    fn enact_government_reform(
+        &mut self,
+        country: &str,
+        reform_id: &str,
+        expected_government: Option<&str>,
+        expected_current: Option<&str>,
+        expected_cost_milli: Option<i64>,
+    ) -> Result {
+        use crate::GovernmentReformBlock as Block;
+        let block = |block: Block| ScriptError::from(crate::GovernmentError::from(block));
+        if !self.world.is_playable_country(country) {
+            return Err(block(Block::NoPermission));
+        }
+        let quote = self
+            .world
+            .quote_government_reform(country, reform_id, self.date, self.humans);
+        if let Some(reason) = quote.reason {
+            match reason {
+                Block::UnknownCountry
+                | Block::NoGovernment
+                | Block::UnknownGovernment
+                | Block::UnknownReform
+                | Block::NotApplicable
+                | Block::LegacyNotSelectable
+                | Block::LegacyConversionUnsupported
+                | Block::Hidden => return Err(block(reason)),
+                _ => {}
+            }
+        }
+        if quote.expected_government.as_deref() != expected_government
+            || quote.expected_current.as_deref() != expected_current
+            || quote.expected_cost_milli != expected_cost_milli
+        {
+            return Err(block(Block::QuoteChanged));
+        }
+        if let Some(reason) = quote.reason {
+            return Err(block(reason));
+        }
+        let cost = quote.cost_milli.ok_or_else(|| block(Block::InvalidCost))?;
+        let Some(plan) = self
+            .world
+            .plan_select_government_reform(country, reform_id, self.date, true)
+            .map_err(ScriptError::from)?
+        else {
+            return Err(block(Block::AlreadySelected));
+        };
+        self.world
+            .deduct_reform_progress(country, cost)
+            .map_err(ScriptError::from)?;
+        self.clear_script_caches();
+        let baseline = self.government_removal_stack.len();
+        let result = (|| -> Result {
+            let mut c = ScopeContext::country(country);
+            if let Some(previous) = &plan.previous {
+                if self.government_removal_stack.contains(previous) {
+                    return Err(block(Block::RecursionCycle));
+                }
+                self.government_removal_stack.push(previous.clone());
+                if !plan.removed_effect.is_empty() {
+                    self.run(&mut c, &plan.removed_effect, 1)?;
+                }
+                self.clear_script_caches();
+            }
+            let Some(change) = self
+                .world
+                .commit_selected_reform_state(country, reform_id, self.date)
+                .map_err(ScriptError::from)?
+            else {
+                return Ok(());
+            };
+            self.clear_script_caches();
+            self.reconcile_estates(&mut c, country, 1)?;
+            self.emit(EventKind::GovernmentReformChanged {
+                country: country.to_owned(),
+                tier_id: change.tier_key,
+                previous: change.previous,
+                current: Some(reform_id.to_owned()),
+            });
+            if !plan.effect.is_empty() {
+                self.run(&mut c, &plan.effect, 1)?;
+                self.clear_script_caches();
+            }
+            if !plan.post_removed_effect.is_empty() {
+                self.run(&mut c, &plan.post_removed_effect, 1)?;
+                self.clear_script_caches();
+            }
+            self.finish_government_transaction(&mut c, country, 1)?;
+            Ok(())
+        })();
+        while self.government_removal_stack.len() > baseline {
+            self.government_removal_stack.pop();
+        }
+        result
+    }
+
+    fn run_remove_government_reform(
+        &mut self,
+        c: &mut ScopeContext,
+        reform_id: &str,
+        depth: u8,
+    ) -> Result {
+        let tag = c
+            .current
+            .country()
+            .ok_or(crate::GovernmentReformBlock::InvalidScope)?
+            .to_owned();
+        let Some(plan) = self
+            .world
+            .plan_remove_government_reform(&tag, reform_id, self.date)
+            .map_err(ScriptError::from)?
+        else {
+            return Ok(());
+        };
+        if self.government_removal_stack.contains(&plan.reform_id) {
+            return Err(ScriptError::from(
+                crate::GovernmentReformBlock::RecursionCycle,
+            ));
+        }
+        let baseline = self.government_removal_stack.len();
+        self.government_removal_stack.push(plan.reform_id.clone());
+        let result = (|| -> Result {
+            if !plan.removed_effect.is_empty() {
+                self.run(c, &plan.removed_effect, depth + 1)?;
+                self.clear_script_caches();
+            }
+            let Some((tier_key, previous)) = self
+                .world
+                .commit_removed_reform_state(&tag, &plan.reform_id)
+                .map_err(ScriptError::from)?
+            else {
+                return Ok(());
+            };
+            self.clear_script_caches();
+            self.reconcile_estates(c, &tag, depth)?;
+            self.emit(EventKind::GovernmentReformChanged {
+                country: tag.clone(),
+                tier_id: tier_key,
+                previous: Some(previous),
+                current: None,
+            });
+            if !plan.post_removed_effect.is_empty() {
+                self.run(c, &plan.post_removed_effect, depth + 1)?;
+                self.clear_script_caches();
+            }
+            self.finish_government_transaction(c, &tag, depth)?;
+            Ok(())
+        })();
+        while self.government_removal_stack.len() > baseline {
+            self.government_removal_stack.pop();
+        }
+        result
+    }
+
+    fn run_change_government(&mut self, c: &mut ScopeContext, kind: &str, depth: u8) -> Result {
+        let tag = c
+            .current
+            .country()
+            .ok_or(crate::GovernmentReformBlock::InvalidScope)?
+            .to_owned();
+        let Some(plan) = self
+            .world
+            .plan_change_government(&tag, kind, self.date)
+            .map_err(ScriptError::from)?
+        else {
+            return Ok(());
+        };
+        if plan
+            .lost
+            .iter()
+            .any(|hook| self.government_removal_stack.contains(&hook.id))
+        {
+            return Err(ScriptError::from(
+                crate::GovernmentReformBlock::RecursionCycle,
+            ));
+        }
+        let baseline = self.government_removal_stack.len();
+        let result = (|| -> Result {
+            for hook in &plan.lost {
+                self.government_removal_stack.push(hook.id.clone());
+                if !hook.removed_effect.is_empty() {
+                    self.run(c, &hook.removed_effect, depth + 1)?;
+                    self.clear_script_caches();
+                }
+            }
+            self.world
+                .commit_change_government_state(&tag, &plan)
+                .map_err(ScriptError::from)?;
+            self.clear_script_caches();
+            self.reconcile_estates(c, &tag, depth)?;
+            self.emit(EventKind::GovernmentChanged {
+                country: tag.clone(),
+                previous: plan.previous_kind.clone(),
+                current: plan.new_kind.clone(),
+            });
+            for hook in &plan.lost {
+                if !hook.post_removed_effect.is_empty() {
+                    self.run(c, &hook.post_removed_effect, depth + 1)?;
+                    self.clear_script_caches();
+                }
+            }
+            self.finish_government_transaction(c, &tag, depth)?;
+            Ok(())
+        })();
+        while self.government_removal_stack.len() > baseline {
+            self.government_removal_stack.pop();
+        }
+        result
     }
 
     fn roll(&mut self) -> u64 {
@@ -747,6 +1070,70 @@ impl Runner<'_> {
                     let pos = s.scheduled_events.partition_point(|e| e.fire_on <= fire_on);
                     s.scheduled_events.insert(pos, event);
                 }
+                AddGovernmentReform(reform_id) => {
+                    self.ensure_no_unsupported_companion()?;
+                    self.run_add_government_reform(c, reform_id, depth)?;
+                    self.clear_script_caches();
+                    self.government_action_executed = true;
+                }
+                RemoveGovernmentReform(reform_id) => {
+                    self.ensure_no_unsupported_companion()?;
+                    self.run_remove_government_reform(c, reform_id, depth)?;
+                    self.clear_script_caches();
+                    self.government_action_executed = true;
+                }
+                ChangeGovernment(kind) => {
+                    self.ensure_no_unsupported_companion()?;
+                    self.run_change_government(c, kind, depth)?;
+                    self.clear_script_caches();
+                    self.government_action_executed = true;
+                }
+                ChangeGovernmentReformProgress(delta) => {
+                    self.ensure_no_unsupported_companion()?;
+                    let Some(tag) = c.current.country() else {
+                        return Err(ScriptError::from(
+                            crate::GovernmentReformBlock::InvalidScope,
+                        ));
+                    };
+                    let changed = self
+                        .world
+                        .apply_government_progress_delta(tag, *delta)
+                        .map_err(ScriptError::from)?;
+                    if changed {
+                        self.clear_script_caches();
+                    }
+                    self.government_action_executed = true;
+                }
+                UnlockGovernmentReform(reform_id) => {
+                    self.ensure_no_unsupported_companion()?;
+                    let Some(tag) = c.current.country() else {
+                        return Err(ScriptError::from(
+                            crate::GovernmentReformBlock::InvalidScope,
+                        ));
+                    };
+                    let changed = self
+                        .world
+                        .unlock_government_reform_state(tag, reform_id)
+                        .map_err(ScriptError::from)?;
+                    if changed {
+                        self.clear_script_caches();
+                    }
+                    self.government_action_executed = true;
+                }
+                InvalidGovernmentEffect(_) => {
+                    return Err(ScriptError::from(
+                        crate::GovernmentReformBlock::InvalidEffect,
+                    ));
+                }
+                UnsupportedNamed(_) => {}
+                UnsupportedGovernment(_) => {
+                    if self.government_action_executed {
+                        return Err(ScriptError::from(
+                            crate::GovernmentReformBlock::CompanionUnsupported,
+                        ));
+                    }
+                    self.unsupported_government_action = true;
+                }
                 _ => {
                     self.world.script_change(c, stmt, self.date)?;
                     // The next branch can observe this effect's changes.
@@ -1115,6 +1502,9 @@ impl World {
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
             cache: Some(EvaluationCache::default()),
+            government_removal_stack: Vec::new(),
+            government_action_executed: false,
+            unsupported_government_action: false,
         }
         .day(monthly)
     }
@@ -1140,6 +1530,9 @@ impl World {
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
             cache: None,
+            government_removal_stack: Vec::new(),
+            government_action_executed: false,
+            unsupported_government_action: false,
         }
         .attempt(|r| {
             prepare(r.world);
@@ -1181,6 +1574,9 @@ impl World {
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
             cache: None,
+            government_removal_stack: Vec::new(),
+            government_action_executed: false,
+            unsupported_government_action: false,
         }
         .attempt(|r| r.fire(def, tag, None, None, Default::default(), false));
     }
@@ -1200,6 +1596,9 @@ impl World {
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
             cache: None,
+            government_removal_stack: Vec::new(),
+            government_action_executed: false,
+            unsupported_government_action: false,
         }
         .attempt(|r| r.run(&mut context, effects, 0));
     }
@@ -1220,6 +1619,9 @@ impl World {
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
             cache: None,
+            government_removal_stack: Vec::new(),
+            government_action_executed: false,
+            unsupported_government_action: false,
         }
         .attempt(|r| r.fire(def, tag, province, None, Default::default(), true))
     }
@@ -1243,6 +1645,9 @@ impl World {
             remaining: MAX_EFFECT_STEPS,
             income: IncomeCache::default(),
             cache: None,
+            government_removal_stack: Vec::new(),
+            government_action_executed: false,
+            unsupported_government_action: false,
         };
         match command {
             Command::CompleteMission {
@@ -1306,6 +1711,19 @@ impl World {
                     widget_name,
                 })
             }
+            Command::EnactGovernmentReform {
+                country,
+                reform_id,
+                expected_government,
+                expected_current,
+                expected_cost_milli,
+            } => r.enact_government_reform(
+                &country,
+                &reform_id,
+                expected_government.as_deref(),
+                expected_current.as_deref(),
+                expected_cost_milli,
+            )?,
             _ => unreachable!(),
         }
         *self = next;

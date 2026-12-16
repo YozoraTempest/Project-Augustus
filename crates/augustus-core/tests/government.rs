@@ -5,14 +5,19 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use augustus_core::{
-    BuildingDefinition, ConditionalGate, Country, GameDate, GovernmentDef, GovernmentHistory,
-    GovernmentHistoryOp, GovernmentInvariantViolation, GovernmentProgressError,
-    GovernmentProgressRules, GovernmentPublic, GovernmentRankDef, GovernmentReformAction,
-    GovernmentReformBlock, GovernmentReplayIssueKind, GovernmentRules, ModifierKey as K,
-    ModifierSource, ModifierValue, Money, PoliticsRules, PreDharmaMapping, Province, ProvinceKind,
-    REBEL_TAG, ReformConditional, ReformDef, ReformFlags, ReformPermits, ReformTier, Simulation,
-    World, replay_government_history,
-    script::{Evaluator, ScopeContext, TriBool, TriggerExpr as T},
+    AbsolutismAction, ActiveEstateAgenda, AgeDef, AgeRules, BuildingDefinition, Command,
+    CommandOutcome, ConditionalGate, Country, CountryEstateSlot, CountryEstateState, DirtyDomains,
+    EstateDef, EstatePrivilegeDef, EstateRules, EstateState, EventKind, EventSink, GameDate,
+    GovernmentDef, GovernmentHistory, GovernmentHistoryOp, GovernmentInvariantViolation,
+    GovernmentMechanicDef, GovernmentProgressError, GovernmentProgressRules, GovernmentPublic,
+    GovernmentRankDef, GovernmentReformAction, GovernmentReformBlock, GovernmentReplayIssueKind,
+    GovernmentRules, GrantedPrivilege, ModifierKey as K, ModifierSource, ModifierValue, Money,
+    PoliticsRules, PreDharmaMapping, Province, ProvinceKind, REBEL_TAG, ReformConditional,
+    ReformDef, ReformFlags, ReformPermits, ReformTier, Simulation, World,
+    replay_government_history,
+    script::{
+        DecisionDef, Evaluator, Metric, ScopeContext, ScriptCatalog, TriBool, TriggerExpr as T,
+    },
 };
 
 fn day(year: i16, month: u8, day: u8) -> GameDate {
@@ -1344,4 +1349,980 @@ fn invalid_government_state_is_reported_by_structural_invariants() {
                     if tag == "WRONG" && *tier_index == 1 && reform == "alpha_reform"
             ))
     );
+}
+
+fn command_rules() -> GovernmentRules {
+    let mut rules = rules();
+    for (id, annual_tax) in [
+        ("alpha_reform", 12),
+        ("beta_reform", 36),
+        ("gamma_reform", 24),
+        ("delta_reform", 60),
+        ("council_alt", 120),
+        ("locked_old", 48),
+        ("tier3_reform", 240),
+    ] {
+        rules.reforms.get_mut(id).unwrap().modifiers.push((
+            K::GlobalTaxIncome,
+            ModifierValue::Flat(Money::from(annual_tax)),
+        ));
+    }
+    rules
+        .reforms
+        .get_mut("beta_reform")
+        .unwrap()
+        .permits
+        .allow_normal_conversion = None;
+    rules
+}
+
+fn command_world(
+    rules: GovernmentRules,
+    balance: i64,
+    slots: [Option<&str>; 3],
+    opened: &[&str],
+    ever: &[&str],
+    unlocked: &[&str],
+) -> World {
+    let mut aaa = country_with("AAA", 1, slots, None);
+    aaa.capital = Some(1);
+    aaa.reform_progress_milli = balance;
+    let mut bbb = country_with("BBB", 1, [Some("alpha_reform"), None, None], None);
+    bbb.capital = Some(2);
+    let histories = BTreeMap::from([
+        (
+            "AAA".to_owned(),
+            GovernmentHistory {
+                ever: ever.iter().map(|id| (*id).to_owned()).collect(),
+                unlocked: unlocked.iter().map(|id| (*id).to_owned()).collect(),
+                opened: opened.iter().map(|id| (*id).to_owned()).collect(),
+                remainder: 0,
+            },
+        ),
+        (
+            "BBB".to_owned(),
+            history(&["crown"], &["alpha_reform", "crown_mechanic"]),
+        ),
+    ]);
+    World::new(
+        [aaa, bbb, Country::new(REBEL_TAG)],
+        [
+            (1, owned_province("AAA", (2, 1, 1), 0)),
+            (2, owned_province("BBB", (2, 1, 1), 0)),
+        ]
+        .into(),
+        [1, 2],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_age_rules(common::age_rules(), day(1450, 1, 2))
+    .with_government_rules(rules)
+    .with_government_history(histories)
+}
+
+fn quoted_command(
+    reform_id: &str,
+    expected_government: Option<&str>,
+    expected_current: Option<&str>,
+    expected_cost_milli: Option<i64>,
+) -> Command {
+    Command::EnactGovernmentReform {
+        country: "AAA".into(),
+        reform_id: reform_id.into(),
+        expected_government: expected_government.map(str::to_owned),
+        expected_current: expected_current.map(str::to_owned),
+        expected_cost_milli,
+    }
+}
+
+#[test]
+fn enact_reform_command_rejects_short_balance_and_charges_exact_quote() {
+    let date = day(1450, 1, 2);
+    let humans = Some(&["AAA"][..]);
+    let short = command_world(
+        command_rules(),
+        99_999,
+        [Some("alpha_reform"), None, None],
+        &["crown"],
+        &["alpha_reform", "crown_mechanic"],
+        &["delta_reform"],
+    );
+    let quote = short.quote_government_reform("AAA", "gamma_reform", date, humans);
+    assert_eq!(quote.action, Some(GovernmentReformAction::Advance));
+    assert_eq!(quote.cost_milli, Some(100_000));
+    assert_eq!(
+        quote.reason,
+        Some(GovernmentReformBlock::InsufficientProgress)
+    );
+    let revision = short.change_log().revision;
+    let mut sink = EventSink::for_commit();
+    let mut short = short;
+    let error = short
+        .execute_with_events(
+            quoted_command("gamma_reform", Some("monarchy"), None, Some(100_000)),
+            date,
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "government.insufficient_progress");
+    assert_eq!(short.country("AAA").unwrap().reform_progress_milli, 99_999);
+    assert_eq!(short.government("AAA").unwrap().slots[1], None);
+    assert_eq!(short.change_log().revision, revision);
+    assert_eq!(sink.drain().count(), 0);
+
+    let exact = command_world(
+        command_rules(),
+        100_000,
+        [Some("alpha_reform"), None, None],
+        &["crown"],
+        &["alpha_reform", "crown_mechanic"],
+        &["delta_reform"],
+    );
+    let income_before = exact.country_monthly_budget("AAA").unwrap().total_income();
+    let quote = exact.quote_government_reform("AAA", "gamma_reform", date, humans);
+    assert_eq!(quote.reason, None);
+    assert!(quote.available);
+    assert_eq!(quote.expected_government.as_deref(), Some("monarchy"));
+    assert_eq!(quote.expected_current, None);
+    assert_eq!(quote.expected_cost_milli, Some(100_000));
+    let mut exact = exact;
+    let mut sink = EventSink::for_commit();
+    let outcome = exact
+        .execute_with_events(
+            quoted_command(
+                "gamma_reform",
+                quote.expected_government.as_deref(),
+                quote.expected_current.as_deref(),
+                quote.expected_cost_milli,
+            ),
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(outcome, CommandOutcome::Applied);
+    assert_eq!(exact.country("AAA").unwrap().reform_progress_milli, 0);
+    assert_eq!(
+        exact.government("AAA").unwrap().slots[1].as_deref(),
+        Some("gamma_reform")
+    );
+    let income_after = exact.country_monthly_budget("AAA").unwrap().total_income();
+    assert_eq!(income_after - income_before, Money::from(2));
+    let (_, sources) = government_flat(&exact, "AAA", K::GlobalTaxIncome);
+    assert!(sources.contains(&ModifierSource::GovernmentReform {
+        id: "gamma_reform".into()
+    }));
+    let events: Vec<_> = sink.drain().map(|event| event.kind).collect();
+    assert_eq!(
+        events,
+        vec![EventKind::GovernmentReformChanged {
+            country: "AAA".into(),
+            tier_id: "council".into(),
+            previous: None,
+            current: Some("gamma_reform".into()),
+        }]
+    );
+    assert_eq!(exact.government_invariant_violations(), Vec::new());
+
+    let revision = exact.change_log().revision;
+    let balance = exact.country("AAA").unwrap().reform_progress_milli;
+    let mut sink = EventSink::for_commit();
+    let stale = exact
+        .execute_with_events(
+            quoted_command("gamma_reform", Some("monarchy"), None, Some(100_000)),
+            date,
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(stale.error_code(), "government.quote_changed");
+    let fresh = exact
+        .execute_with_events(
+            quoted_command(
+                "gamma_reform",
+                Some("monarchy"),
+                Some("gamma_reform"),
+                Some(0),
+            ),
+            date,
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(fresh.error_code(), "government.already_selected");
+    assert_eq!(exact.country("AAA").unwrap().reform_progress_milli, balance);
+    assert_eq!(exact.change_log().revision, revision);
+    assert_eq!(sink.drain().count(), 0);
+}
+
+#[test]
+fn enact_reform_command_replaces_tax_source_and_rejects_stale_quote() {
+    let date = day(1450, 1, 2);
+    let humans = Some(&["AAA"][..]);
+    let world = command_world(
+        command_rules(),
+        150_000,
+        [Some("alpha_reform"), None, None],
+        &["crown", "council"],
+        &["alpha_reform", "crown_mechanic"],
+        &[],
+    );
+    let income_before = world.country_monthly_budget("AAA").unwrap().total_income();
+    let quote = world.quote_government_reform("AAA", "beta_reform", date, humans);
+    assert_eq!(quote.action, Some(GovernmentReformAction::Replace));
+    assert_eq!(quote.cost_milli, Some(50_000));
+    assert_eq!(quote.reason, None);
+    assert_eq!(quote.expected_current.as_deref(), Some("alpha_reform"));
+    let mut world = world;
+    let mut sink = EventSink::for_commit();
+    assert_eq!(
+        world
+            .execute_with_events(
+                quoted_command(
+                    "beta_reform",
+                    quote.expected_government.as_deref(),
+                    quote.expected_current.as_deref(),
+                    quote.expected_cost_milli,
+                ),
+                date,
+                Some(&mut sink),
+            )
+            .unwrap(),
+        CommandOutcome::Applied
+    );
+    assert_eq!(world.country("AAA").unwrap().reform_progress_milli, 100_000);
+    assert_eq!(
+        world.government("AAA").unwrap().slots[0].as_deref(),
+        Some("beta_reform")
+    );
+    let (_, before_sources) = government_flat(&world, "BBB", K::GlobalTaxIncome);
+    assert!(!before_sources.contains(&ModifierSource::GovernmentReform {
+        id: "beta_reform".into()
+    }));
+    let (_, sources) = government_flat(&world, "AAA", K::GlobalTaxIncome);
+    assert!(!sources.contains(&ModifierSource::GovernmentReform {
+        id: "alpha_reform".into()
+    }));
+    assert!(sources.contains(&ModifierSource::GovernmentReform {
+        id: "beta_reform".into()
+    }));
+    let income_after = world.country_monthly_budget("AAA").unwrap().total_income();
+    assert_eq!(income_after - income_before, Money::from(2));
+    assert_eq!(world.has_reform("AAA", "alpha_reform"), Some(false));
+    assert_eq!(world.have_had_reform("AAA", "alpha_reform"), Some(true));
+    assert_eq!(world.has_reform("AAA", "beta_reform"), Some(true));
+    let events: Vec<_> = sink.drain().map(|event| event.kind).collect();
+    assert_eq!(
+        events,
+        vec![EventKind::GovernmentReformChanged {
+            country: "AAA".into(),
+            tier_id: "crown".into(),
+            previous: Some("alpha_reform".into()),
+            current: Some("beta_reform".into()),
+        }]
+    );
+    let revision = world.change_log().revision;
+    let mut sink = EventSink::for_commit();
+    let stale = world
+        .execute_with_events(
+            quoted_command(
+                "beta_reform",
+                Some("monarchy"),
+                Some("alpha_reform"),
+                Some(50_000),
+            ),
+            date,
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(stale.error_code(), "government.quote_changed");
+    assert_eq!(world.country("AAA").unwrap().reform_progress_milli, 100_000);
+    assert_eq!(world.change_log().revision, revision);
+    assert_eq!(sink.drain().count(), 0);
+    assert_eq!(world.government_invariant_violations(), Vec::new());
+}
+
+#[test]
+fn locked_tier_rejects_while_adjacent_open_tier_can_be_bought() {
+    let date = day(1450, 1, 2);
+    let humans = Some(&["AAA"][..]);
+    let world = command_world(
+        command_rules(),
+        200_000,
+        [Some("alpha_reform"), Some("locked_old"), None],
+        &["crown", "council"],
+        &["alpha_reform", "locked_old", "crown_mechanic"],
+        &[],
+    );
+    let locked = world.quote_government_reform("AAA", "council_alt", date, humans);
+    assert_eq!(locked.action, Some(GovernmentReformAction::Replace));
+    assert_eq!(locked.reason, Some(GovernmentReformBlock::Locked));
+    let mut world = world;
+    let mut sink = EventSink::for_commit();
+    let error = world
+        .execute_with_events(
+            quoted_command(
+                "council_alt",
+                Some("monarchy"),
+                Some("locked_old"),
+                locked.expected_cost_milli,
+            ),
+            date,
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "government.locked");
+    assert_eq!(world.country("AAA").unwrap().reform_progress_milli, 200_000);
+    assert_eq!(
+        world.government("AAA").unwrap().slots[1].as_deref(),
+        Some("locked_old")
+    );
+    assert_eq!(sink.drain().count(), 0);
+
+    let adjacent = world.quote_government_reform("AAA", "tier3_reform", date, humans);
+    assert_eq!(adjacent.action, Some(GovernmentReformAction::Advance));
+    assert_eq!(adjacent.cost_milli, Some(140_000));
+    assert_eq!(adjacent.reason, None);
+    assert_eq!(
+        world
+            .execute_with_events(
+                quoted_command(
+                    "tier3_reform",
+                    adjacent.expected_government.as_deref(),
+                    adjacent.expected_current.as_deref(),
+                    adjacent.expected_cost_milli,
+                ),
+                date,
+                Some(&mut sink),
+            )
+            .unwrap(),
+        CommandOutcome::Applied
+    );
+    assert_eq!(world.country("AAA").unwrap().reform_progress_milli, 60_000);
+    assert_eq!(
+        world.government("AAA").unwrap().slots[1].as_deref(),
+        Some("locked_old")
+    );
+    assert_eq!(
+        world.government("AAA").unwrap().slots[2].as_deref(),
+        Some("tier3_reform")
+    );
+    assert_eq!(world.government_invariant_violations(), Vec::new());
+}
+
+#[test]
+fn removed_tier_keeps_history_and_refill_is_free() {
+    let date = day(1450, 1, 2);
+    let humans = Some(&["AAA"][..]);
+    let world = command_world(
+        command_rules(),
+        150_000,
+        [Some("alpha_reform"), Some("gamma_reform"), None],
+        &["crown", "council"],
+        &["alpha_reform", "gamma_reform", "crown_mechanic"],
+        &["delta_reform"],
+    );
+    let mut catalog: ScriptCatalog = world.script_catalog().clone();
+    catalog.decisions.insert(
+        "strip_council".to_owned(),
+        DecisionDef {
+            id: "strip_council".into(),
+            title_key: "strip_council_title".into(),
+            desc_key: "strip_council_desc".into(),
+            major: false,
+            potential: T::Always(true),
+            allow: T::Always(true),
+            effect: vec![augustus_core::script::EffectStmt::RemoveGovernmentReform(
+                "gamma_reform".into(),
+            )],
+            ai_will_do: Default::default(),
+        },
+    );
+    let mut world = world.with_script_catalog(catalog);
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "strip_council".into(),
+            },
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    let history = world.government_history("AAA").unwrap();
+    assert!(history.ever.contains("gamma_reform"));
+    assert!(history.opened.contains("council"));
+    assert!(history.unlocked.contains("delta_reform"));
+    assert_eq!(world.has_reform("AAA", "gamma_reform"), Some(false));
+    assert_eq!(world.have_had_reform("AAA", "gamma_reform"), Some(true));
+    assert_eq!(world.country("AAA").unwrap().reform_progress_milli, 150_000);
+    let events: Vec<_> = sink.drain().map(|event| event.kind).collect();
+    assert_eq!(
+        events,
+        vec![
+            EventKind::GovernmentReformChanged {
+                country: "AAA".into(),
+                tier_id: "council".into(),
+                previous: Some("gamma_reform".into()),
+                current: None,
+            },
+            EventKind::DecisionEnacted {
+                country: "AAA".into(),
+                decision_id: "strip_council".into(),
+            },
+        ]
+    );
+
+    let quote = world.quote_government_reform("AAA", "council_alt", date, humans);
+    assert_eq!(quote.action, Some(GovernmentReformAction::Select));
+    assert_eq!(quote.cost_milli, Some(0));
+    assert_eq!(quote.reason, None);
+    assert_eq!(quote.expected_current, None);
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            quoted_command(
+                "council_alt",
+                quote.expected_government.as_deref(),
+                quote.expected_current.as_deref(),
+                quote.expected_cost_milli,
+            ),
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    assert_eq!(world.country("AAA").unwrap().reform_progress_milli, 150_000);
+    assert_eq!(
+        world.government("AAA").unwrap().slots[1].as_deref(),
+        Some("council_alt")
+    );
+    assert_eq!(world.government_invariant_violations(), Vec::new());
+}
+
+fn estate_governance_rules() -> GovernmentRules {
+    let mut rules = command_rules();
+    let mut takeover = reform("guild_takeover");
+    takeover.custom_attributes = vec![("disables_estate_guilds".into(), true)];
+    let mut restore = reform("guild_restore");
+    restore.custom_attributes = vec![("disables_estate_guilds".into(), false)];
+    rules.reforms.insert(takeover.id.clone(), takeover);
+    rules.reforms.insert(restore.id.clone(), restore);
+    let monarchy = rules.governments.get_mut("monarchy").unwrap();
+    monarchy.tiers[0]
+        .reforms
+        .extend(["guild_takeover".to_owned(), "guild_restore".to_owned()]);
+    monarchy.reform_tiers.insert("guild_takeover".into(), 0);
+    monarchy.reform_tiers.insert("guild_restore".into(), 0);
+    rules
+}
+
+fn estate_definition(id: &str, attribute: &str) -> EstateDef {
+    EstateDef {
+        id: id.into(),
+        icon_index: 0,
+        color_rgb: [0, 0, 0],
+        trigger: T::Not(Box::new(T::HasGovernmentAttribute(attribute.into()))),
+        base_influence_milli: 0,
+        influence_from_dev_permille: 0,
+        country_modifier_happy: Default::default(),
+        country_modifier_neutral: Default::default(),
+        country_modifier_angry: Default::default(),
+        land_ownership_modifier: Default::default(),
+        influence_modifiers: Vec::new(),
+        loyalty_modifiers: Vec::new(),
+        privileges: vec!["guild_charter".into()],
+        agendas: vec!["guild_agenda".into()],
+    }
+}
+
+fn guild_privilege(
+    on_revoked: Vec<augustus_core::script::EffectStmt>,
+    on_invalid: Vec<augustus_core::script::EffectStmt>,
+) -> EstatePrivilegeDef {
+    EstatePrivilegeDef {
+        id: "guild_charter".into(),
+        estate_id: "estate_guilds".into(),
+        icon_id: String::new(),
+        loyalty_milli: 0,
+        influence_milli: 0,
+        land_share_milli: 0,
+        max_absolutism: 0,
+        cooldown_years: 0,
+        mechanics: Default::default(),
+        is_valid: T::Always(true),
+        can_select: T::Always(true),
+        can_revoke: T::Always(true),
+        benefits: Default::default(),
+        penalties: Default::default(),
+        modifier_by_land_ownership: Default::default(),
+        conditional_modifiers: Vec::new(),
+        on_granted: Vec::new(),
+        on_revoked,
+        on_invalid,
+        on_cooldown_expires: Vec::new(),
+        ai_will_do: Default::default(),
+    }
+}
+
+fn estate_world(
+    on_revoked: Vec<augustus_core::script::EffectStmt>,
+    on_invalid: Vec<augustus_core::script::EffectStmt>,
+    grant_privilege: bool,
+    active_agenda: bool,
+) -> World {
+    let mut estate_rules = EstateRules {
+        known_government_attributes: [
+            "disables_estate_guilds".to_owned(),
+            "disables_estate_nobles".to_owned(),
+        ]
+        .into_iter()
+        .collect(),
+        definitions: vec![
+            estate_definition("estate_guilds", "disables_estate_guilds"),
+            estate_definition("estate_nobles", "disables_estate_nobles"),
+        ],
+        ..Default::default()
+    };
+    estate_rules.privileges.insert(
+        "guild_charter".into(),
+        guild_privilege(on_revoked, on_invalid),
+    );
+    let mut state = EstateState::default();
+    let mut country = CountryEstateState {
+        crown_land_milli: 60_000,
+        ..Default::default()
+    };
+    let mut guilds = CountryEstateSlot {
+        loyalty_milli: 55_000,
+        land_share_milli: 20_000,
+        ..Default::default()
+    };
+    if grant_privilege {
+        guilds.privileges.push(GrantedPrivilege {
+            id: "guild_charter".into(),
+            granted_on: day(1450, 1, 2),
+            cooldown_until: Some(day(1455, 1, 2)),
+        });
+    }
+    country.slots.insert("estate_guilds".into(), guilds);
+    country.slots.insert(
+        "estate_nobles".into(),
+        CountryEstateSlot {
+            loyalty_milli: 70_000,
+            land_share_milli: 20_000,
+            ..Default::default()
+        },
+    );
+    if active_agenda {
+        country.active_agenda = Some(ActiveEstateAgenda {
+            estate_id: "estate_guilds".into(),
+            agenda_id: "guild_agenda".into(),
+            started_on: day(1450, 1, 2),
+            expires_on: day(1451, 1, 2),
+            target_province: None,
+        });
+    }
+    state.countries.insert("AAA".into(), country);
+    command_world(
+        estate_governance_rules(),
+        50_000,
+        [None, None, None],
+        &["crown", "council"],
+        &["crown_mechanic"],
+        &[],
+    )
+    .with_estates(estate_rules, state)
+}
+
+#[test]
+fn government_reform_reconciles_estate_eligibility_and_land_shares() {
+    let date = day(1450, 1, 2);
+    let humans = Some(&["AAA"][..]);
+    let world = estate_world(Vec::new(), Vec::new(), true, false);
+    let quote = world.quote_government_reform("AAA", "guild_takeover", date, humans);
+    assert_eq!(quote.reason, None);
+    let mut world = world;
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            quoted_command(
+                "guild_takeover",
+                quote.expected_government.as_deref(),
+                quote.expected_current.as_deref(),
+                quote.expected_cost_milli,
+            ),
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    let estates = &world.estates().countries["AAA"];
+    assert!(!estates.slots.contains_key("estate_guilds"));
+    assert_eq!(estates.crown_land_milli, 80_000);
+    let nobles = &estates.slots["estate_nobles"];
+    assert_eq!(nobles.land_share_milli, 20_000);
+    assert_eq!(nobles.loyalty_milli, 70_000);
+    assert_eq!(
+        world.has_disabled_estate("AAA", "estate_guilds"),
+        Some(true)
+    );
+    assert_eq!(sink.drain().count(), 1);
+
+    let quote = world.quote_government_reform("AAA", "guild_restore", date, humans);
+    assert_eq!(quote.action, Some(GovernmentReformAction::Replace));
+    assert_eq!(quote.reason, None);
+    let mut sink = EventSink::for_commit();
+    world
+        .execute_with_events(
+            quoted_command(
+                "guild_restore",
+                quote.expected_government.as_deref(),
+                quote.expected_current.as_deref(),
+                quote.expected_cost_milli,
+            ),
+            date,
+            Some(&mut sink),
+        )
+        .unwrap();
+    let estates = &world.estates().countries["AAA"];
+    let guilds = &estates.slots["estate_guilds"];
+    assert_eq!(guilds.land_share_milli, 0);
+    assert_eq!(guilds.loyalty_milli, 50_000);
+    assert!(guilds.privileges.is_empty());
+    assert_eq!(estates.crown_land_milli, 80_000);
+    assert_eq!(estates.slots["estate_nobles"].land_share_milli, 20_000);
+    assert_eq!(
+        world.has_disabled_estate("AAA", "estate_guilds"),
+        Some(false)
+    );
+    assert_eq!(world.government_invariant_violations(), Vec::new());
+}
+
+#[test]
+fn government_reform_refuses_unsafe_estate_losses() {
+    let date = day(1450, 1, 2);
+    let humans = Some(&["AAA"][..]);
+    let agenda_world = estate_world(Vec::new(), Vec::new(), true, true);
+    let quote = agenda_world.quote_government_reform("AAA", "guild_takeover", date, humans);
+    assert_eq!(
+        quote.reason,
+        Some(GovernmentReformBlock::EstateAgendaActive)
+    );
+    let mut agenda_world = agenda_world;
+    let revision = agenda_world.change_log().revision;
+    let mut sink = EventSink::for_commit();
+    let error = agenda_world
+        .execute_with_events(
+            quoted_command("guild_takeover", Some("monarchy"), None, Some(0)),
+            date,
+            Some(&mut sink),
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "government.estate_agenda_active");
+    assert_eq!(agenda_world.change_log().revision, revision);
+    assert_eq!(sink.drain().count(), 0);
+    assert!(
+        agenda_world.estates().countries["AAA"]
+            .slots
+            .contains_key("estate_guilds")
+    );
+
+    let mut catalog = agenda_world.script_catalog().clone();
+    catalog.decisions.insert(
+        "force_guild_takeover".into(),
+        DecisionDef {
+            id: "force_guild_takeover".into(),
+            title_key: "force_guild_takeover_title".into(),
+            desc_key: "force_guild_takeover_desc".into(),
+            major: false,
+            potential: T::Always(true),
+            allow: T::Always(true),
+            effect: vec![
+                augustus_core::script::EffectStmt::SetCountryFlag("agenda_attempt".into()),
+                augustus_core::script::EffectStmt::AddGovernmentReform("guild_takeover".into()),
+            ],
+            ai_will_do: Default::default(),
+        },
+    );
+    let mut scripted = agenda_world.with_script_catalog(catalog);
+    let error = scripted
+        .execute(
+            Command::EnactDecision {
+                country: "AAA".into(),
+                decision_id: "force_guild_takeover".into(),
+            },
+            date,
+        )
+        .unwrap_err();
+    assert_eq!(error.error_code(), "government.estate_agenda_active");
+    assert!(
+        !scripted
+            .script_state()
+            .country_flags
+            .get("AAA")
+            .is_some_and(|flags| flags.contains("agenda_attempt"))
+    );
+    assert!(
+        scripted.estates().countries["AAA"]
+            .slots
+            .contains_key("estate_guilds")
+    );
+
+    for (on_revoked, on_invalid) in [
+        (
+            vec![augustus_core::script::EffectStmt::SetCountryFlag(
+                "revoked_special".into(),
+            )],
+            Vec::new(),
+        ),
+        (
+            Vec::new(),
+            vec![augustus_core::script::EffectStmt::Unsupported],
+        ),
+    ] {
+        let world = estate_world(on_revoked, on_invalid, true, false);
+        let quote = world.quote_government_reform("AAA", "guild_takeover", date, humans);
+        assert_eq!(
+            quote.reason,
+            Some(GovernmentReformBlock::EstatePrivilegeUnsupported)
+        );
+    }
+}
+
+#[test]
+fn government_runtime_triggers_resolve_flags_mechanics_and_unknown_under_not() {
+    let mut rules = rules();
+    let alpha = rules.reforms.get_mut("alpha_reform").unwrap();
+    alpha.government_abilities.extend([
+        "open_mech".to_owned(),
+        "dlc_mech".to_owned(),
+        "false_mech".to_owned(),
+        "unknown_mech".to_owned(),
+        "missing_decl_mech".to_owned(),
+    ]);
+    rules
+        .reforms
+        .get_mut("gamma_reform")
+        .unwrap()
+        .flags
+        .revolutionary = Some(true);
+    for (id, declared, available) in [
+        ("open_mech", true, T::Always(true)),
+        ("dlc_mech", true, T::HasDlc("Winter".into())),
+        ("false_mech", true, T::Always(false)),
+        ("unknown_mech", true, T::Unsupported),
+        ("ungranted_mech", true, T::Always(true)),
+        ("missing_decl_mech", false, T::Always(true)),
+    ] {
+        rules.mechanics.insert(
+            id.into(),
+            GovernmentMechanicDef {
+                id: id.into(),
+                declared_available: declared,
+                available,
+                unsupported_keys: Vec::new(),
+            },
+        );
+    }
+    let world = world_with_governments().with_government_rules(rules);
+    let eval = Evaluator::new(&world, day(1450, 1, 2), None);
+    let aaa = ScopeContext::country("AAA");
+    let gap = ScopeContext::country("GAP");
+    let hhh = ScopeContext::country("HHH");
+    for (trigger, expected) in [
+        (T::IsRevolutionary, TriBool::True),
+        (T::HasParliament, TriBool::True),
+        (T::HasGovernmentMechanic("open_mech".into()), TriBool::True),
+        (
+            T::HasGovernmentMechanic("dlc_mech".into()),
+            TriBool::Unknown,
+        ),
+        (
+            T::HasGovernmentMechanic("false_mech".into()),
+            TriBool::False,
+        ),
+        (
+            T::HasGovernmentMechanic("unknown_mech".into()),
+            TriBool::Unknown,
+        ),
+        (
+            T::HasGovernmentMechanic("missing_decl_mech".into()),
+            TriBool::Unknown,
+        ),
+        (
+            T::HasGovernmentMechanic("ungranted_mech".into()),
+            TriBool::False,
+        ),
+        (
+            T::Not(Box::new(T::HasGovernmentMechanic("unknown_mech".into()))),
+            TriBool::Unknown,
+        ),
+        (
+            T::Not(Box::new(T::Government("nowhere".into()))),
+            TriBool::Unknown,
+        ),
+        (T::HasReformOnLevel(0), TriBool::True),
+        (T::HasReformOnLevel(1), TriBool::True),
+        (T::HasReformOnLevel(2), TriBool::False),
+        (T::HasReformOnLevel(3), TriBool::Unknown),
+        (T::Not(Box::new(T::HasReformOnLevel(3))), TriBool::Unknown),
+        (T::HasReform("beta_reform".into()), TriBool::False),
+        (T::HaveHadReform("beta_reform".into()), TriBool::True),
+        (T::HaveHadReform("delta_reform".into()), TriBool::False),
+        (
+            T::HasUnlockedGovernmentReform("delta_reform".into()),
+            TriBool::True,
+        ),
+        (
+            T::HasUnlockedGovernmentReform("gamma_reform".into()),
+            TriBool::False,
+        ),
+        (
+            T::HasUnlockedGovernmentReform("unknown_reform".into()),
+            TriBool::Unknown,
+        ),
+        (
+            T::Not(Box::new(T::HasUnlockedGovernmentReform(
+                "unknown_reform".into(),
+            ))),
+            TriBool::Unknown,
+        ),
+        (
+            T::HasGovernmentAttribute("never_declared".into()),
+            TriBool::Unknown,
+        ),
+        (
+            T::Not(Box::new(T::HasGovernmentAttribute("never_declared".into()))),
+            TriBool::Unknown,
+        ),
+        (
+            T::Compare(
+                Metric::GovernmentReformProgress,
+                augustus_core::script::CompareOp::Ge,
+                0,
+            ),
+            TriBool::True,
+        ),
+        (
+            T::Compare(
+                Metric::GovernmentReformProgress,
+                augustus_core::script::CompareOp::Ge,
+                1,
+            ),
+            TriBool::False,
+        ),
+        (
+            T::Compare(
+                Metric::GovernmentRank,
+                augustus_core::script::CompareOp::Ge,
+                2,
+            ),
+            TriBool::True,
+        ),
+        (
+            T::Compare(Metric::ReformLevel, augustus_core::script::CompareOp::Ge, 2),
+            TriBool::True,
+        ),
+    ] {
+        assert_eq!(eval.eval_tri(&aaa, &trigger), expected, "{trigger:?}");
+    }
+    assert_eq!(eval.eval_tri(&gap, &T::IsRevolutionary), TriBool::False);
+    assert_eq!(eval.eval_tri(&gap, &T::HasReformOnLevel(0)), TriBool::False);
+    assert_eq!(eval.eval_tri(&gap, &T::HasReformOnLevel(1)), TriBool::True);
+    assert_eq!(
+        eval.eval_tri(
+            &gap,
+            &T::Compare(Metric::ReformLevel, augustus_core::script::CompareOp::Ge, 1)
+        ),
+        TriBool::False
+    );
+    assert_eq!(eval.eval_tri(&hhh, &T::HasParliament), TriBool::False);
+    assert_eq!(
+        eval.eval_tri(&hhh, &T::HasGovernmentMechanic("open_mech".into())),
+        TriBool::True
+    );
+    assert_eq!(
+        eval.eval_tri(
+            &ScopeContext::country("NOGOV"),
+            &T::HasGovernmentMechanic("open_mech".into())
+        ),
+        TriBool::False
+    );
+}
+
+#[test]
+fn reform_replacement_clamps_absolutism_once_against_final_cap() {
+    let date = day(1450, 1, 2);
+    let humans = Some(&["AAA"][..]);
+    let mut rules = command_rules();
+    rules.reforms.get_mut("alpha_reform").unwrap().modifiers =
+        vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(4)))];
+    rules.reforms.get_mut("crown_alt").unwrap().modifiers =
+        vec![(K::MaxAbsolutism, ModifierValue::Flat(Money::from(1)))];
+    let mut aaa = country_with("AAA", 1, [Some("alpha_reform"), None, None], None);
+    aaa.capital = Some(1);
+    aaa.reform_progress_milli = 50_000;
+    aaa.absolutism_milli = 5_000;
+    let mut bbb = country_with("BBB", 1, [Some("alpha_reform"), None, None], None);
+    bbb.capital = Some(2);
+    let histories = BTreeMap::from([
+        (
+            "AAA".to_owned(),
+            history(&["crown"], &["alpha_reform", "crown_mechanic"]),
+        ),
+        (
+            "BBB".to_owned(),
+            history(&["crown"], &["alpha_reform", "crown_mechanic"]),
+        ),
+    ]);
+    let age_rules = AgeRules {
+        definitions: vec![AgeDef {
+            id: "dawn".into(),
+            start_year: 1400,
+            can_start: T::Always(true),
+            religious_conflicts: false,
+            papacy_factor_permille: 1000,
+            absolutism_actions: BTreeMap::from([(AbsolutismAction::Stability, 1)]),
+            objectives: Vec::new(),
+            abilities: Vec::new(),
+        }],
+        base_max_absolutism: 0,
+        ..Default::default()
+    };
+    let mut world = World::new(
+        [aaa, bbb, Country::new(REBEL_TAG)],
+        [
+            (1, owned_province("AAA", (2, 1, 1), 0)),
+            (2, owned_province("BBB", (2, 1, 1), 0)),
+        ]
+        .into(),
+        [1, 2],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_age_rules(age_rules, date)
+    .with_government_rules(rules)
+    .with_government_history(histories);
+    assert_eq!(world.max_absolutism("AAA"), 5);
+    assert_eq!(world.country("AAA").unwrap().absolutism_milli, 5_000);
+    let quote = world.quote_government_reform("AAA", "crown_alt", date, humans);
+    assert_eq!(quote.action, Some(GovernmentReformAction::Replace));
+    assert_eq!(quote.reason, None);
+    world
+        .execute(
+            quoted_command(
+                "crown_alt",
+                quote.expected_government.as_deref(),
+                quote.expected_current.as_deref(),
+                quote.expected_cost_milli,
+            ),
+            date,
+        )
+        .unwrap();
+    assert_eq!(world.max_absolutism("AAA"), 1);
+    assert_eq!(world.country("AAA").unwrap().absolutism_milli, 1_000);
+    assert!(world.change_log().domains.contains(DirtyDomains::AGES));
+    assert_eq!(world.country("BBB").unwrap().absolutism_milli, 0);
+    assert_eq!(world.government_invariant_violations(), Vec::new());
 }

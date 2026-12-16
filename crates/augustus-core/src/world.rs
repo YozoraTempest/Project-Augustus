@@ -65,12 +65,13 @@ use crate::{
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision, WarDiplomacyChoice};
 pub use government::{
-    GovernmentDiagnostic, GovernmentHistory, GovernmentHistoryOp, GovernmentInvariantViolation,
-    GovernmentModifierLine, GovernmentProgressBreakdown, GovernmentProgressError,
-    GovernmentProgressPolicy, GovernmentProgressRules, GovernmentProgressSource, GovernmentPublic,
-    GovernmentReformAction, GovernmentReformBlock, GovernmentReformQuote, GovernmentReplay,
-    GovernmentReplayIssue, GovernmentReplayIssueKind, GovernmentSourceSummary, default_base_rank,
-    default_government_history, effective_rank_for, replay_government_history,
+    GovernmentDiagnostic, GovernmentError, GovernmentHistory, GovernmentHistoryOp,
+    GovernmentInvariantViolation, GovernmentModifierLine, GovernmentProgressBreakdown,
+    GovernmentProgressError, GovernmentProgressPolicy, GovernmentProgressRules,
+    GovernmentProgressSource, GovernmentPublic, GovernmentReformAction, GovernmentReformBlock,
+    GovernmentReformQuote, GovernmentReplay, GovernmentReplayIssue, GovernmentReplayIssueKind,
+    GovernmentSourceSummary, default_base_rank, default_government_history, effective_rank_for,
+    replay_government_history,
 };
 pub use peace_ai::{PeaceAiAction, PeaceAiDecision};
 pub use supply::SupplyForecast;

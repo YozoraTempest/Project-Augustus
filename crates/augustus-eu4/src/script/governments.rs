@@ -6,9 +6,10 @@ use super::{Compiler, Field, Macros, ScriptDiagnostic, declarations};
 use crate::content::ContentStack;
 use augustus_core::{
     ConditionalGate, DeclaredFlag, DuplicateReformDeclaration, GovernmentAssemblyIssue,
-    GovernmentAssemblyReport, GovernmentDeclarationSource, GovernmentDef, GovernmentRankDef,
-    GovernmentRules, ModifierKey, ModifierValue, PreDharmaMapping, ReformConditional, ReformDef,
-    ReformFlags, ReformPermits, ReformTier, classify_conditional_gate,
+    GovernmentAssemblyReport, GovernmentDeclarationSource, GovernmentDef, GovernmentMechanicDef,
+    GovernmentRankDef, GovernmentRules, ModifierKey, ModifierValue, PreDharmaMapping,
+    ReformConditional, ReformDef, ReformFlags, ReformHookSupport, ReformPermits, ReformTier,
+    classify_conditional_gate,
     script::{EffectStmt, TriggerExpr, WeightSpec},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -113,6 +114,48 @@ pub(crate) fn compile(
         },
     );
 
+    declarations(
+        stack,
+        "common/government_mechanics",
+        macros,
+        diagnostics,
+        |c, f| {
+            let id = f.key.clone();
+            if f.value.is_some() || f.non_object {
+                c.invalid(f);
+                rules.mechanics.insert(
+                    id.clone(),
+                    GovernmentMechanicDef {
+                        id,
+                        declared_available: false,
+                        available: TriggerExpr::Always(true),
+                        unsupported_keys: Vec::new(),
+                    },
+                );
+                return;
+            }
+            let (declared_available, available) = match f.get("available") {
+                None => (false, TriggerExpr::Always(true)),
+                Some(block) if block.value.is_none() && !block.non_object => {
+                    (true, c.conditions(block, &[], false))
+                }
+                Some(block) => {
+                    c.invalid(block);
+                    (false, TriggerExpr::Always(true))
+                }
+            };
+            rules.mechanics.insert(
+                id.clone(),
+                GovernmentMechanicDef {
+                    id,
+                    declared_available,
+                    available,
+                    unsupported_keys: Vec::new(),
+                },
+            );
+        },
+    );
+
     for (legacy_id, government, legacy_government) in mapping_candidates {
         if let (Some(government), Some(legacy_government)) = (government, legacy_government) {
             rules.pre_dharma_mapping.insert(
@@ -129,6 +172,12 @@ pub(crate) fn compile(
         rules.governments.insert(id, def);
     }
     validate(&mut rules, &mut report);
+    let support: BTreeMap<String, ReformHookSupport> = rules
+        .reforms
+        .iter()
+        .map(|(id, reform)| (id.clone(), rules.analyze_reform_hooks(reform)))
+        .collect();
+    rules.hook_support = support;
     (rules, report)
 }
 
@@ -155,6 +204,17 @@ fn validate(rules: &mut GovernmentRules, report: &mut GovernmentAssemblyReport) 
                     })
             }
             Some(_) => {}
+        }
+        if let Some(base) = government.basic_reform.as_deref()
+            && let Some(reform) = reforms.get(base)
+            && !reform.hooks_are_empty()
+        {
+            report
+                .issues
+                .push(GovernmentAssemblyIssue::BaseReformHasHooks {
+                    government: government_id.clone(),
+                    reform_id: base.to_owned(),
+                });
         }
         if government.tiers.is_empty() {
             report
