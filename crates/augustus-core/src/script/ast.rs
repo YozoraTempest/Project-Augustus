@@ -619,6 +619,11 @@ pub struct ScriptCatalog {
     pub decisions: BTreeMap<String, DecisionDef>,
     pub events: BTreeMap<String, EventDef>,
     pub custom_guis: BTreeMap<String, CustomGuiDef>,
+    #[serde(default)]
+    pub government_rules: crate::GovernmentRules,
+    // 装配报告只含路径、来源序号与诊断，不进入内容序列化或指纹。
+    #[serde(skip)]
+    pub government_report: crate::GovernmentAssemblyReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
