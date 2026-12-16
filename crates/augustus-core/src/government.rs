@@ -3,7 +3,7 @@
 //! 政府与改革声明层：只描述内容加载得到的定义、覆盖顺序和装配报告，
 //! 不保存任何国家运行时状态。
 
-use crate::script::{EffectStmt, TriggerExpr, WeightSpec};
+use crate::script::{EffectStmt, GovernmentEffectRef, TriggerExpr, WeightSpec};
 use crate::{ModifierKey, ModifierValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -324,6 +324,63 @@ impl ReformDef {
             .iter()
             .any(|conditional| conditional.gate.is_dynamic())
     }
+
+    /// 入退钩子是否全部为空；基础项带任何钩子都属于未约定行为。
+    pub fn hooks_are_empty(&self) -> bool {
+        self.effect.is_empty()
+            && self.removed_effect.is_empty()
+            && self.post_removed_effect.is_empty()
+    }
+
+    pub fn hook_effects(&self, kind: ReformHookKind) -> &[EffectStmt] {
+        match kind {
+            ReformHookKind::Effect => &self.effect,
+            ReformHookKind::RemovedEffect => &self.removed_effect,
+            ReformHookKind::PostRemovedEffect => &self.post_removed_effect,
+        }
+    }
+}
+
+/// 政府机制的生效资格；只描述 `available` 门，不包含资源积累或交互动作。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct GovernmentMechanicDef {
+    pub id: String,
+    /// 声明中是否存在 `available` 块；缺失时不能确认资格。
+    #[serde(default)]
+    pub declared_available: bool,
+    #[serde(default = "always_true")]
+    pub available: TriggerExpr,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_keys: Vec<String>,
+}
+
+/// 改革钩子种类；编译期安全阻断按此记录位置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReformHookKind {
+    Effect,
+    RemovedEffect,
+    PostRemovedEffect,
+}
+
+/// 钩子中未支持的语句键与所在钩子。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct UnsupportedHookWrite {
+    pub hook: ReformHookKind,
+    pub key: String,
+}
+
+/// 一个改革三段钩子的可执行性记录；编译期写入，运行时可回退重算。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ReformHookSupport {
+    pub effect_supported: bool,
+    pub removed_effect_supported: bool,
+    pub post_removed_effect_supported: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported: Vec<UnsupportedHookWrite>,
 }
 
 /// 政体内的一层改革槽位。
@@ -399,6 +456,12 @@ pub struct GovernmentRules {
     /// 内容中承担默认层的改革 ID（通常为 `defaults_reform`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_reform: Option<String>,
+    /// 政府机制声明及其 `available` 资格门。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub mechanics: BTreeMap<String, GovernmentMechanicDef>,
+    /// 编译期记录的改革入退钩子支持情况与未支持项。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hook_support: BTreeMap<String, ReformHookSupport>,
 }
 
 impl GovernmentRules {
@@ -422,6 +485,83 @@ impl GovernmentRules {
 
     pub fn pre_dharma(&self, legacy_id: &str) -> Option<&PreDharmaMapping> {
         self.pre_dharma_mapping.get(legacy_id)
+    }
+
+    pub fn mechanic(&self, id: &str) -> Option<&GovernmentMechanicDef> {
+        self.mechanics.get(id)
+    }
+
+    /// 返回效果树中首个未支持写入或无效政府引用的说明；全部可执行时返回 None。
+    pub fn effect_support_issue(&self, effects: &[EffectStmt]) -> Option<String> {
+        for effect in effects {
+            let mut writes = Vec::new();
+            effect.unsupported_writes(&mut writes);
+            if let Some(key) = writes.into_iter().next() {
+                return Some(key);
+            }
+            let mut refs = Vec::new();
+            effect.government_effect_refs(&mut refs);
+            for reference in refs {
+                match reference {
+                    GovernmentEffectRef::AddReform(id)
+                    | GovernmentEffectRef::RemoveReform(id)
+                    | GovernmentEffectRef::UnlockReform(id) => {
+                        if self.reform(&id).is_none() {
+                            return Some(format!("unknown_reform:{id}"));
+                        }
+                    }
+                    GovernmentEffectRef::ChangeGovernment(kind) => {
+                        if kind == "native_sponsor_scope" {
+                            return Some("native_sponsor_scope".into());
+                        }
+                        if self.government(&kind).is_none() {
+                            return Some(format!("unknown_government:{kind}"));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn effects_supported(&self, effects: &[EffectStmt]) -> bool {
+        self.effect_support_issue(effects).is_none()
+    }
+
+    /// 动态分析一个改革的入退钩子；声明校验后与编译期记录等价。
+    pub fn analyze_reform_hooks(&self, reform: &ReformDef) -> ReformHookSupport {
+        let mut unsupported = Vec::new();
+        let mut check = |kind: ReformHookKind| {
+            let effects = reform.hook_effects(kind);
+            if let Some(key) = self.effect_support_issue(effects) {
+                unsupported.push(UnsupportedHookWrite { hook: kind, key });
+                false
+            } else {
+                true
+            }
+        };
+        let effect_supported = check(ReformHookKind::Effect);
+        let removed_effect_supported = check(ReformHookKind::RemovedEffect);
+        let post_removed_effect_supported = check(ReformHookKind::PostRemovedEffect);
+        ReformHookSupport {
+            effect_supported,
+            removed_effect_supported,
+            post_removed_effect_supported,
+            unsupported,
+        }
+    }
+
+    pub fn reform_hook_support(&self, id: &str) -> Option<ReformHookSupport> {
+        if let Some(recorded) = self.hook_support.get(id) {
+            return Some(recorded.clone());
+        }
+        self.reform(id)
+            .map(|reform| self.analyze_reform_hooks(reform))
+    }
+
+    /// 基础项只提供常驻能力；带任何入退钩子都按未支持处理。
+    pub fn base_reform_hooks_supported(&self, id: &str) -> bool {
+        self.reform(id).is_some_and(ReformDef::hooks_are_empty)
     }
 
     /// 所有已声明改革（含未选中项及条件载荷）出现过的属性名。
@@ -571,6 +711,11 @@ pub enum GovernmentAssemblyIssue {
     },
     InvalidRank {
         rank: String,
+    },
+    /// 基础改革只提供常驻能力；带入退钩子属于未约定行为，禁止自动执行。
+    BaseReformHasHooks {
+        government: String,
+        reform_id: String,
     },
 }
 

@@ -84,5 +84,7 @@ events!(
     52 => AnnexationStarted { overlord, subject, total_dip_milli },
     53 => AnnexationCancelled { overlord, subject, reason },
     54 => AnnexationCompleted { overlord, subject, provinces },
-    55 => ColonialNationFormed { overlord, colony, region, capital, provinces }
+    55 => ColonialNationFormed { overlord, colony, region, capital, provinces },
+    56 => GovernmentReformChanged { country, tier_id, previous, current },
+    57 => GovernmentChanged { country, previous, current }
 );

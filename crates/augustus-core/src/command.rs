@@ -467,6 +467,14 @@ pub enum Command {
         target: String,
         provinces: Vec<u32>,
     },
+    EnactGovernmentReform {
+        country: String,
+        reform_id: String,
+        expected_government: Option<String>,
+        /// 所选层此前的可空 ID；None 区分空槽与已占槽。
+        expected_current: Option<String>,
+        expected_cost_milli: Option<i64>,
+    },
 }
 
 impl Command {
@@ -575,6 +583,7 @@ impl Command {
             | Self::MakePeaceTreaty { proposer, .. }
             | Self::MakePeaceWithDucats { proposer, .. }
             | Self::MakePeace { proposer, .. } => proposer,
+            Self::EnactGovernmentReform { country, .. } => country,
         }
     }
 }
@@ -663,6 +672,8 @@ pub enum CommandError {
     Peace(#[from] PeaceError),
     #[error(transparent)]
     Economy(#[from] EconomyError),
+    #[error(transparent)]
+    Government(#[from] crate::GovernmentError),
 }
 
 impl From<crate::peace::TreatyError> for CommandError {
@@ -713,6 +724,7 @@ impl CommandError {
             Self::War(error) => error.error_code(),
             Self::Peace(error) => error.error_code(),
             Self::Economy(error) => error.error_code(),
+            Self::Government(error) => error.error_code(),
         }
     }
 }
@@ -770,7 +782,8 @@ impl World {
             Command::CompleteMission { .. }
             | Command::EnactDecision { .. }
             | Command::ResolveEventOption { .. }
-            | Command::TriggerCustomGui { .. } => {
+            | Command::TriggerCustomGui { .. }
+            | Command::EnactGovernmentReform { .. } => {
                 Ok(self.script_command(command, date, humans, sink)?)
             }
             Command::SelectLandUnit {

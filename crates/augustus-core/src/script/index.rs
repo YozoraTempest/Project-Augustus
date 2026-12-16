@@ -231,6 +231,14 @@ fn owner_local(e: &TriggerExpr) -> bool {
                 | AcceptedCulture(_)
                 | Government(_)
                 | HasReform(_)
+                | HaveHadReform(_)
+                | HasReformOnLevel(_)
+                | HasGovernmentMechanic(_)
+                | HasUnlockedGovernmentReform(_)
+                | IsRevolutionary
+                | HasParliament
+                | HasGovernmentAttribute(_)
+                | HasDisabledEstate(_)
                 | TechnologyGroup(_)
                 | IsAtWar
                 | IsBankrupt
@@ -251,7 +259,10 @@ fn owner_local(e: &TriggerExpr) -> bool {
                     | Metric::Mil
                     | Metric::AdmTech
                     | Metric::DipTech
-                    | Metric::MilTech,
+                    | Metric::MilTech
+                    | Metric::GovernmentReformProgress
+                    | Metric::GovernmentRank
+                    | Metric::ReformLevel,
                 _,
                 _
             )
@@ -272,6 +283,14 @@ fn cheap_local(e: &TriggerExpr) -> bool {
                 | HasProvinceModifier(_)
                 | Government(_)
                 | HasReform(_)
+                | HaveHadReform(_)
+                | HasReformOnLevel(_)
+                | HasGovernmentMechanic(_)
+                | HasUnlockedGovernmentReform(_)
+                | IsRevolutionary
+                | HasParliament
+                | HasGovernmentAttribute(_)
+                | HasDisabledEstate(_)
                 | TechnologyGroup(_)
                 | Religion(_)
                 | ReligionGroup(_)
@@ -296,7 +315,10 @@ fn cheap_local(e: &TriggerExpr) -> bool {
                         | Metric::BaseTax
                         | Metric::BaseProduction
                         | Metric::BaseManpower
-                        | Metric::Development,
+                        | Metric::Development
+                        | Metric::GovernmentReformProgress
+                        | Metric::GovernmentRank
+                        | Metric::ReformLevel,
                     _,
                     _
                 )

@@ -619,6 +619,12 @@ impl<'a> Evaluator<'a> {
                 .is_some_and(|a| x.as_ref().is_none_or(|id| a.agenda_id == *id)),
             HasEstateAgendaAutoCompletion => flag("auto_complete_estate_agenda_all")?,
             HasDisabledEstate(x) => w.has_disabled_estate(tag?, x)?,
+            IsRevolutionary => w.is_revolutionary(tag?)?,
+            HasParliament => w.has_parliament(tag?)?,
+            HasReformOnLevel(level) => w.has_reform_on_level(tag?, *level)?,
+            HasGovernmentMechanic(id) => w.has_government_mechanic(tag?, id)?,
+            HasUnlockedGovernmentReform(id) => w.has_unlocked_government_reform(tag?, id)?,
+            HaveHadReform(id) => w.have_had_reform(tag?, id)?,
             HasGovernmentAttribute(x) => {
                 if w.has_government_content() {
                     let value = w.has_attribute(tag?, x)?;
@@ -885,6 +891,8 @@ impl<'a> Evaluator<'a> {
                 if w.has_government_content() {
                     let t = tag?;
                     w.country(t)?;
+                    // 未知政体 ID 不能退化为确定否定，否则 NOT 会越权为真。
+                    w.government_rules().government(x)?;
                     w.government(t)
                         .is_some_and(|government| government.kind == *x)
                 } else {
@@ -1226,6 +1234,14 @@ impl<'a> Evaluator<'a> {
                 .filter(|id| w.rebels.province_occupiers.contains_key(id))
                 .count() as i64,
             Unrest => milli(w.province_unrest(p?, self.date)?)?,
+            GovernmentReformProgress => {
+                if !w.has_government_content() {
+                    return None;
+                }
+                a()?.reform_progress_milli
+            }
+            GovernmentRank => w.effective_rank(t?)?.into(),
+            ReformLevel => i64::try_from(w.reform_level(t?)?).ok()?,
         })
     }
 

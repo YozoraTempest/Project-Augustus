@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::script::{Evaluator, ScopeContext, TriBool, TriggerExpr};
+use crate::script::{EffectStmt, Evaluator, ScopeContext, TriBool, TriggerExpr};
 use crate::{
     ConditionalGate, DirtyDomains as D, GameDate, GovernmentDef, GovernmentRules,
     ModifierAccumulator, ModifierBreakdown, ModifierEntry, ModifierKey, ModifierScope,
@@ -826,6 +826,23 @@ pub enum GovernmentReformBlock {
     InvalidRemainder,
     NoLand,
     InsufficientProgress,
+    NoPermission,
+    QuoteChanged,
+    UnsupportedEffect,
+    UnsupportedBaseReform,
+    ReformNotInGovernment,
+    AmbiguousReform,
+    BaseReformNotRemovable,
+    NativeSponsorScopeUnsupported,
+    RecursionCycle,
+    CompanionUnsupported,
+    RemapConflict,
+    EstateAgendaActive,
+    EstatePrivilegeUnsupported,
+    EstateLandTransferUnsupported,
+    InvalidEffect,
+    InvalidScope,
+    InvariantViolation,
 }
 
 impl GovernmentReformBlock {
@@ -851,7 +868,45 @@ impl GovernmentReformBlock {
             Self::InvalidRemainder => "government.invalid_remainder",
             Self::NoLand => "government.no_land",
             Self::InsufficientProgress => "government.insufficient_progress",
+            Self::NoPermission => "government.no_permission",
+            Self::QuoteChanged => "government.quote_changed",
+            Self::UnsupportedEffect => "government.unsupported_effect",
+            Self::UnsupportedBaseReform => "government.unsupported_base_reform",
+            Self::ReformNotInGovernment => "government.reform_not_in_government",
+            Self::AmbiguousReform => "government.ambiguous_reform",
+            Self::BaseReformNotRemovable => "government.base_reform_not_removable",
+            Self::NativeSponsorScopeUnsupported => "government.native_sponsor_scope_unsupported",
+            Self::RecursionCycle => "government.recursion_cycle",
+            Self::CompanionUnsupported => "government.unsupported_companion",
+            Self::RemapConflict => "government.remap_conflict",
+            Self::EstateAgendaActive => "government.estate_agenda_active",
+            Self::EstatePrivilegeUnsupported => "government.estate_privilege_unsupported",
+            Self::EstateLandTransferUnsupported => "government.estate_land_transfer_unsupported",
+            Self::InvalidEffect => "government.invalid_effect",
+            Self::InvalidScope => "government.invalid_scope",
+            Self::InvariantViolation => "government.invariant_violation",
         }
+    }
+}
+
+/// 政府事务的稳定失败分类；脚本效果、命令与报价共用同一错误码表。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{}", self.error_code())]
+pub enum GovernmentError {
+    Block(GovernmentReformBlock),
+}
+
+impl GovernmentError {
+    pub fn error_code(self) -> &'static str {
+        match self {
+            Self::Block(block) => block.error_code(),
+        }
+    }
+}
+
+impl From<GovernmentReformBlock> for GovernmentError {
+    fn from(block: GovernmentReformBlock) -> Self {
+        Self::Block(block)
     }
 }
 
@@ -905,6 +960,7 @@ enum ResolvedFlag {
 
 thread_local! {
     static CONDITIONAL_STACK: RefCell<Vec<(String, usize)>> = const { RefCell::new(Vec::new()) };
+    static MECHANIC_STACK: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn conditional_applies(
@@ -1234,6 +1290,79 @@ pub enum GovernmentInvariantViolation {
     },
 }
 
+impl GovernmentInvariantViolation {
+    pub fn tag(&self) -> Option<&str> {
+        Some(match self {
+            Self::UnknownGovernment { tag, .. }
+            | Self::UnknownReform { tag, .. }
+            | Self::MissingHistory { tag }
+            | Self::OrphanHistory { tag }
+            | Self::HistoryForUnknownCountry { tag }
+            | Self::ProgressWithoutGovernment { tag }
+            | Self::NegativeProgress { tag }
+            | Self::InvalidRemainder { tag, .. }
+            | Self::SlotCount { tag, .. }
+            | Self::SlotWrongTier { tag, .. }
+            | Self::LegacyConflict { tag, .. }
+            | Self::SlotOpenedMissing { tag, .. }
+            | Self::FirstTierNotOpened { tag, .. }
+            | Self::CurrentEverMissing { tag, .. }
+            | Self::UnknownUnlocked { tag, .. }
+            | Self::DuplicateSelected { tag, .. } => tag,
+        })
+    }
+}
+
+/// 选择/替换一个改革槽位前的预检计划。
+#[derive(Debug, Clone)]
+pub(crate) struct ReformSelectionPlan {
+    pub tier_index: usize,
+    pub tier_key: String,
+    pub previous: Option<String>,
+    pub legacy_install: bool,
+    pub removed_effect: Vec<EffectStmt>,
+    pub post_removed_effect: Vec<EffectStmt>,
+    pub effect: Vec<EffectStmt>,
+}
+
+/// 移除已选项的预检计划。
+#[derive(Debug, Clone)]
+pub(crate) struct ReformRemovalPlan {
+    pub reform_id: String,
+    pub removed_effect: Vec<EffectStmt>,
+    pub post_removed_effect: Vec<EffectStmt>,
+}
+
+/// 失项改革需在切换前后运行的钩子。
+#[derive(Debug, Clone)]
+pub(crate) struct LostReformHook {
+    pub id: String,
+    pub removed_effect: Vec<EffectStmt>,
+    pub post_removed_effect: Vec<EffectStmt>,
+}
+
+/// 一次跨政体切换计划：失项按旧层从高到低，保留项按新位置放置。
+#[derive(Debug, Clone)]
+pub(crate) struct GovernmentChangePlan {
+    pub previous_kind: String,
+    pub new_kind: String,
+    pub lost: Vec<LostReformHook>,
+}
+
+/// 槽位安装后的可观察变化，用于暂存事件记录。
+#[derive(Debug, Clone)]
+pub(crate) struct CommittedReformChange {
+    pub tier_key: String,
+    pub previous: Option<String>,
+}
+
+/// 保留项的新层位置与是否为旧制替代。
+type RetainedPlacement = (String, usize, bool);
+/// 失项及旧层下标。
+type LostTier = (String, usize);
+/// 一次跨政体映射结果。
+type MappedSelection = (Vec<RetainedPlacement>, Vec<LostTier>);
+
 impl World {
     pub fn government_rules(&self) -> &GovernmentRules {
         &self.script_catalog.government_rules
@@ -1412,6 +1541,85 @@ impl World {
             ResolvedFlag::Known(value) => Some(value),
             ResolvedFlag::Unknown => None,
         }
+    }
+
+    /// 只由有效 `revolutionary` 载荷决定，不以时代、目标、热忱或名称猜测。
+    pub fn is_revolutionary(&self, tag: &str) -> Option<bool> {
+        self.government_flag(tag, "revolutionary")
+    }
+
+    /// 只由有效 `has_parliament` 载荷决定；议题、席位与两派进度不在本条件内。
+    pub fn has_parliament(&self, tag: &str) -> Option<bool> {
+        self.government_flag(tag, "has_parliament")
+    }
+
+    /// 精确查询当前政体某层位置是否有已选项；旧制占首层。
+    pub fn has_reform_on_level(&self, tag: &str, level: u32) -> Option<bool> {
+        if !self.has_government_content() {
+            return None;
+        }
+        self.country(tag)?;
+        let Some(government) = self.government(tag) else {
+            return Some(false);
+        };
+        let def = self.government_rules().government(&government.kind)?;
+        let level = usize::try_from(level).ok()?;
+        if level >= def.tiers.len() || level >= government.slots.len() {
+            return None;
+        }
+        if level == 0 {
+            return Some(
+                government.legacy.is_some()
+                    || government.slots.first().is_some_and(Option::is_some),
+            );
+        }
+        Some(government.slots.get(level).is_some_and(Option::is_some))
+    }
+
+    /// 机制资格：已声明、当前授予且 `available` 确定通过。资源与动作仍为未知。
+    pub fn has_government_mechanic(&self, tag: &str, id: &str) -> Option<bool> {
+        self.country(tag)?;
+        if !self.has_government_content() {
+            return None;
+        }
+        if !self.has_ability(tag, id)? {
+            return Some(false);
+        }
+        let mechanic = self.government_rules().mechanic(id)?;
+        if !mechanic.declared_available {
+            return None;
+        }
+        let key = (tag.to_owned(), id.to_owned());
+        if MECHANIC_STACK.with(|stack| stack.borrow().contains(&key)) {
+            return None;
+        }
+        MECHANIC_STACK.with(|stack| stack.borrow_mut().push(key.clone()));
+        let result = Evaluator::new(self, self.government_eval_date(), None)
+            .eval_tri(&ScopeContext::country(tag), &mechanic.available);
+        MECHANIC_STACK.with(|stack| {
+            let mut stack = stack.borrow_mut();
+            if let Some(position) = stack.iter().rposition(|entry| entry == &key) {
+                stack.remove(position);
+            }
+        });
+        match result {
+            TriBool::True => Some(true),
+            TriBool::False => Some(false),
+            TriBool::Unknown => None,
+        }
+    }
+
+    /// 只查私有 `unlocked` 集合；仅授予许可不改变当前槽位或修正。
+    pub fn has_unlocked_government_reform(&self, tag: &str, id: &str) -> Option<bool> {
+        self.country(tag)?;
+        if !self.has_government_content() || self.government_rules().reform(id).is_none() {
+            return None;
+        }
+        Some(
+            self.government_history
+                .get(tag)
+                .is_some_and(|history| history.unlocked.contains(id)),
+        )
     }
 
     pub fn government_flag(&self, tag: &str, key: &str) -> Option<bool> {
@@ -2149,7 +2357,7 @@ impl World {
             GovernmentReformAction::Advance
         };
         quote.tier_index = Some(tier_index);
-        quote.tier_key = Some(tier_key);
+        quote.tier_key = Some(tier_key.clone());
         quote.replace = occupant.clone();
         quote.action = Some(action);
         quote.expected_current = occupant.clone();
@@ -2176,6 +2384,29 @@ impl World {
             .cost_milli
             .is_some_and(|cost| quote.balance_milli < cost);
 
+        let mut unsupported_effect = rules
+            .reform_hook_support(reform_id)
+            .is_some_and(|support| !support.effect_supported);
+        if action == GovernmentReformAction::Replace
+            && let Some(old) = occupant.as_deref()
+            && let Some(support) = rules.reform_hook_support(old)
+            && (!support.removed_effect_supported || !support.post_removed_effect_supported)
+        {
+            unsupported_effect = true;
+        }
+        let estate_block = if !quote.hidden
+            && !self.estate_rules.definitions.is_empty()
+            && self.estates.countries.contains_key(tag)
+        {
+            let mut probe = self.clone();
+            match probe.set_candidate_selection(tag, reform_id, false, tier_index, &tier_key) {
+                Ok(()) => self.estate_transition_plan(&probe, tag, date).err(),
+                Err(_) => Some(GovernmentReformBlock::NotApplicable),
+            }
+        } else {
+            None
+        };
+
         let reason = if legacy_conversion {
             Some(GovernmentReformBlock::LegacyConversionUnsupported)
         } else if locked {
@@ -2192,6 +2423,10 @@ impl World {
             Some(GovernmentReformBlock::TriggerUnmet)
         } else if trigger == TriBool::Unknown {
             Some(GovernmentReformBlock::UnknownCondition)
+        } else if unsupported_effect {
+            Some(GovernmentReformBlock::UnsupportedEffect)
+        } else if estate_block.is_some() {
+            estate_block
         } else if let Err(block) = cost {
             Some(block)
         } else if insufficient {
@@ -2612,5 +2847,699 @@ impl World {
             }
         }
         issues
+    }
+
+    fn ensure_government_history(&mut self, tag: &str) {
+        if self.government_history.contains_key(tag) {
+            return;
+        }
+        let Some(government) = self.government(tag).cloned() else {
+            return;
+        };
+        let history = default_government_history(self.government_rules(), &government);
+        self.government_history.insert(tag.to_owned(), history);
+    }
+
+    fn set_candidate_selection(
+        &mut self,
+        tag: &str,
+        reform_id: &str,
+        legacy_install: bool,
+        tier_index: usize,
+        tier_key: &str,
+    ) -> Result<(), GovernmentError> {
+        let Self {
+            script_catalog,
+            government_history,
+            countries,
+            ..
+        } = self;
+        let rules = &script_catalog.government_rules;
+        let country = countries
+            .get_mut(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?;
+        let government = country
+            .government
+            .as_mut()
+            .ok_or(GovernmentReformBlock::NoGovernment)?;
+        if legacy_install {
+            government.legacy = Some(reform_id.to_owned());
+            if let Some(slot) = government.slots.first_mut() {
+                *slot = None;
+            }
+        } else {
+            if tier_index == 0 {
+                government.legacy = None;
+            }
+            let Some(slot) = government.slots.get_mut(tier_index) else {
+                return Err(GovernmentReformBlock::NotApplicable.into());
+            };
+            *slot = Some(reform_id.to_owned());
+        }
+        if !government_history.contains_key(tag) {
+            let history = default_government_history(rules, government);
+            government_history.insert(tag.to_owned(), history);
+        }
+        if let Some(history) = government_history.get_mut(tag) {
+            history.ever.insert(reform_id.to_owned());
+            history.opened.insert(tier_key.to_owned());
+        }
+        Ok(())
+    }
+
+    fn set_candidate_removal(&mut self, tag: &str, reform_id: &str) {
+        let Some(country) = self.countries.get_mut(tag) else {
+            return;
+        };
+        let Some(government) = country.government.as_mut() else {
+            return;
+        };
+        if government.legacy.as_deref() == Some(reform_id) {
+            government.legacy = None;
+        }
+        for slot in &mut government.slots {
+            if slot.as_deref() == Some(reform_id) {
+                *slot = None;
+            }
+        }
+    }
+
+    fn selected_items(government: &GovernmentPublic) -> Vec<(String, usize)> {
+        let mut items = Vec::new();
+        if let Some(legacy) = government.legacy.as_deref() {
+            items.push((legacy.to_owned(), 0));
+        }
+        for (index, slot) in government.slots.iter().enumerate() {
+            if let Some(id) = slot.as_deref()
+                && !items.iter().any(|(existing, _)| existing == id)
+            {
+                items.push((id.to_owned(), index));
+            }
+        }
+        items
+    }
+
+    fn map_old_selection(
+        rules: &GovernmentRules,
+        new_def: &GovernmentDef,
+        old_government: &GovernmentPublic,
+    ) -> Result<MappedSelection, GovernmentReformBlock> {
+        let mut retained = Vec::new();
+        let mut lost = Vec::new();
+        let mut used_tiers = BTreeSet::new();
+        for (id, old_tier) in Self::selected_items(old_government) {
+            let placement = if let Some(tier) = new_def.tier_of_reform(&id) {
+                if rules.reform(&id).is_none() {
+                    return Err(GovernmentReformBlock::UnknownReform);
+                }
+                Some((tier, false))
+            } else if new_def.legacy_reforms.iter().any(|legacy| legacy == &id) {
+                if rules.reform(&id).is_none() {
+                    return Err(GovernmentReformBlock::UnknownReform);
+                }
+                Some((0, true))
+            } else if new_def.is_ambiguous(&id) {
+                return Err(GovernmentReformBlock::AmbiguousReform);
+            } else {
+                None
+            };
+            match placement {
+                Some((tier, legacy)) => {
+                    if tier >= new_def.tiers.len() || !used_tiers.insert(tier) {
+                        return Err(GovernmentReformBlock::RemapConflict);
+                    }
+                    retained.push((id, tier, legacy));
+                }
+                None => lost.push((id, old_tier)),
+            }
+        }
+        Ok((retained, lost))
+    }
+
+    fn build_government_with_retained(
+        new_def: &GovernmentDef,
+        old_government: &GovernmentPublic,
+        retained: &[(String, usize, bool)],
+    ) -> GovernmentPublic {
+        let mut government = GovernmentPublic {
+            kind: new_def.id.clone(),
+            base_rank: old_government.base_rank,
+            slots: vec![None; new_def.tiers.len()],
+            legacy: None,
+        };
+        for (id, tier, legacy) in retained {
+            if *legacy {
+                government.legacy = Some(id.clone());
+                if *tier == 0
+                    && let Some(slot) = government.slots.first_mut()
+                {
+                    *slot = None;
+                }
+            } else if let Some(slot) = government.slots.get_mut(*tier) {
+                *slot = Some(id.clone());
+            }
+        }
+        government
+    }
+
+    fn has_exclusive_conflict(def: &GovernmentDef, government: &GovernmentPublic) -> bool {
+        let mut selected = BTreeSet::new();
+        if let Some(legacy) = &government.legacy {
+            selected.insert(legacy.as_str());
+        }
+        for slot in government.slots.iter().flatten() {
+            selected.insert(slot.as_str());
+        }
+        def.exclusive_groups.iter().any(|group| {
+            group
+                .iter()
+                .filter(|member| selected.contains(member.as_str()))
+                .count()
+                > 1
+        })
+    }
+
+    /// 校验并规划一次改革选择/替换；返回 None 表示已是基础项或当前已选。
+    pub(crate) fn plan_select_government_reform(
+        &self,
+        tag: &str,
+        reform_id: &str,
+        date: GameDate,
+        manual: bool,
+    ) -> Result<Option<ReformSelectionPlan>, GovernmentError> {
+        let country = self
+            .country(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?;
+        if !self.has_government_content() {
+            return Err(GovernmentReformBlock::NoGovernment.into());
+        }
+        let government = country
+            .government
+            .as_ref()
+            .ok_or(GovernmentReformBlock::NoGovernment)?;
+        let rules = self.government_rules();
+        let def = rules
+            .government(&government.kind)
+            .ok_or(GovernmentReformBlock::UnknownGovernment)?;
+        let reform = rules
+            .reform(reform_id)
+            .ok_or(GovernmentReformBlock::UnknownReform)?;
+        if def.basic_reform.as_deref() == Some(reform_id) {
+            return if manual {
+                Err(GovernmentReformBlock::AlreadySelected.into())
+            } else {
+                Ok(None)
+            };
+        }
+        if government.has_selected(reform_id) {
+            return if manual {
+                Err(GovernmentReformBlock::AlreadySelected.into())
+            } else {
+                Ok(None)
+            };
+        }
+        let legacy_install = def.legacy_reforms.iter().any(|id| id == reform_id);
+        let tier_index = if legacy_install {
+            if manual {
+                return Err(GovernmentReformBlock::LegacyNotSelectable.into());
+            }
+            0usize
+        } else if let Some(tier) = def.tier_of_reform(reform_id) {
+            tier
+        } else if def.is_ambiguous(reform_id) {
+            return Err(GovernmentReformBlock::AmbiguousReform.into());
+        } else {
+            return Err(GovernmentReformBlock::ReformNotInGovernment.into());
+        };
+        let tier_key = def
+            .tiers
+            .get(tier_index)
+            .map(|tier| tier.name.clone())
+            .ok_or(GovernmentReformBlock::NotApplicable)?;
+        if exclusive_conflict(def, government, reform_id, tier_index).is_some() {
+            return Err(GovernmentReformBlock::ExclusiveConflict.into());
+        }
+        let previous = current_tier_occupant(government, tier_index);
+        let support = rules
+            .reform_hook_support(reform_id)
+            .ok_or(GovernmentReformBlock::UnknownReform)?;
+        if !support.effect_supported {
+            return Err(GovernmentReformBlock::UnsupportedEffect.into());
+        }
+        let (removed_effect, post_removed_effect) = if let Some(prev) = &previous {
+            let prev_def = rules
+                .reform(prev)
+                .ok_or(GovernmentReformBlock::UnknownReform)?;
+            let prev_support = rules
+                .reform_hook_support(prev)
+                .ok_or(GovernmentReformBlock::UnknownReform)?;
+            if !prev_support.removed_effect_supported || !prev_support.post_removed_effect_supported
+            {
+                return Err(GovernmentReformBlock::UnsupportedEffect.into());
+            }
+            (
+                prev_def.removed_effect.clone(),
+                prev_def.post_removed_effect.clone(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if !self.estate_rules.definitions.is_empty() && self.estates.countries.contains_key(tag) {
+            let mut probe = self.clone();
+            probe.set_candidate_selection(tag, reform_id, legacy_install, tier_index, &tier_key)?;
+            if let Err(block) = self.estate_transition_plan(&probe, tag, date) {
+                return Err(block.into());
+            }
+        }
+        Ok(Some(ReformSelectionPlan {
+            tier_index,
+            tier_key,
+            previous,
+            legacy_install,
+            removed_effect,
+            post_removed_effect,
+            effect: reform.effect.clone(),
+        }))
+    }
+
+    /// 规划一次已选改革的移除；未在位返回 None。
+    pub(crate) fn plan_remove_government_reform(
+        &self,
+        tag: &str,
+        reform_id: &str,
+        date: GameDate,
+    ) -> Result<Option<ReformRemovalPlan>, GovernmentError> {
+        let country = self
+            .country(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?;
+        if !self.has_government_content() {
+            return Err(GovernmentReformBlock::NoGovernment.into());
+        }
+        let government = country
+            .government
+            .as_ref()
+            .ok_or(GovernmentReformBlock::NoGovernment)?;
+        let rules = self.government_rules();
+        let def = rules
+            .government(&government.kind)
+            .ok_or(GovernmentReformBlock::UnknownGovernment)?;
+        let reform = rules
+            .reform(reform_id)
+            .ok_or(GovernmentReformBlock::UnknownReform)?;
+        if def.basic_reform.as_deref() == Some(reform_id) {
+            return Err(GovernmentReformBlock::BaseReformNotRemovable.into());
+        }
+        let selected = government.legacy.as_deref() == Some(reform_id)
+            || government
+                .slots
+                .iter()
+                .any(|slot| slot.as_deref() == Some(reform_id));
+        if !selected {
+            return Ok(None);
+        }
+        let support = rules
+            .reform_hook_support(reform_id)
+            .ok_or(GovernmentReformBlock::UnknownReform)?;
+        if !support.removed_effect_supported || !support.post_removed_effect_supported {
+            return Err(GovernmentReformBlock::UnsupportedEffect.into());
+        }
+        if !self.estate_rules.definitions.is_empty() && self.estates.countries.contains_key(tag) {
+            let mut probe = self.clone();
+            probe.set_candidate_removal(tag, reform_id);
+            if let Err(block) = self.estate_transition_plan(&probe, tag, date) {
+                return Err(block.into());
+            }
+        }
+        Ok(Some(ReformRemovalPlan {
+            reform_id: reform_id.to_owned(),
+            removed_effect: reform.removed_effect.clone(),
+            post_removed_effect: reform.post_removed_effect.clone(),
+        }))
+    }
+
+    /// 规划一次政体切换；同政体返回 None。
+    pub(crate) fn plan_change_government(
+        &self,
+        tag: &str,
+        kind: &str,
+        date: GameDate,
+    ) -> Result<Option<GovernmentChangePlan>, GovernmentError> {
+        let country = self
+            .country(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?;
+        if !self.has_government_content() {
+            return Err(GovernmentReformBlock::NoGovernment.into());
+        }
+        let government = country
+            .government
+            .as_ref()
+            .ok_or(GovernmentReformBlock::NoGovernment)?;
+        let rules = self.government_rules();
+        let old_def = rules
+            .government(&government.kind)
+            .ok_or(GovernmentReformBlock::UnknownGovernment)?;
+        if kind == "native_sponsor_scope" {
+            return Err(GovernmentReformBlock::NativeSponsorScopeUnsupported.into());
+        }
+        let new_def = rules
+            .government(kind)
+            .ok_or(GovernmentReformBlock::UnknownGovernment)?;
+        if kind == government.kind {
+            return Ok(None);
+        }
+        if let Some(base) = old_def.basic_reform.as_deref()
+            && !rules.base_reform_hooks_supported(base)
+        {
+            return Err(GovernmentReformBlock::UnsupportedBaseReform.into());
+        }
+        if let Some(base) = new_def.basic_reform.as_deref()
+            && !rules.base_reform_hooks_supported(base)
+        {
+            return Err(GovernmentReformBlock::UnsupportedBaseReform.into());
+        }
+        let (retained, mut lost) = Self::map_old_selection(rules, new_def, government)?;
+        let candidate = Self::build_government_with_retained(new_def, government, &retained);
+        if Self::has_exclusive_conflict(new_def, &candidate) {
+            return Err(GovernmentReformBlock::ExclusiveConflict.into());
+        }
+        let mut lost_hooks = Vec::with_capacity(lost.len());
+        for (id, old_tier) in lost.drain(..) {
+            let reform = rules
+                .reform(&id)
+                .ok_or(GovernmentReformBlock::UnknownReform)?;
+            let support = rules
+                .reform_hook_support(&id)
+                .ok_or(GovernmentReformBlock::UnknownReform)?;
+            if !support.removed_effect_supported || !support.post_removed_effect_supported {
+                return Err(GovernmentReformBlock::UnsupportedEffect.into());
+            }
+            lost_hooks.push((
+                old_tier,
+                LostReformHook {
+                    id,
+                    removed_effect: reform.removed_effect.clone(),
+                    post_removed_effect: reform.post_removed_effect.clone(),
+                },
+            ));
+        }
+        lost_hooks.sort_by_key(|(tier, _)| std::cmp::Reverse(*tier));
+        if !self.estate_rules.definitions.is_empty() && self.estates.countries.contains_key(tag) {
+            let mut probe = self.clone();
+            if let Some(country) = probe.countries.get_mut(tag) {
+                country.government = Some(candidate);
+            }
+            if let Err(block) = self.estate_transition_plan(&probe, tag, date) {
+                return Err(block.into());
+            }
+        }
+        Ok(Some(GovernmentChangePlan {
+            previous_kind: government.kind.clone(),
+            new_kind: kind.to_owned(),
+            lost: lost_hooks.into_iter().map(|(_, hook)| hook).collect(),
+        }))
+    }
+
+    /// 将已预检的选择落到当前世界；后续 hook 读取的始终是最新状态。
+    pub(crate) fn commit_selected_reform_state(
+        &mut self,
+        tag: &str,
+        reform_id: &str,
+        date: GameDate,
+    ) -> Result<Option<CommittedReformChange>, GovernmentError> {
+        let Some(plan) = self.plan_select_government_reform(tag, reform_id, date, false)? else {
+            return Ok(None);
+        };
+        self.ensure_government_history(tag);
+        let Self {
+            countries,
+            government_history,
+            change_log,
+            ..
+        } = self;
+        let country = countries
+            .get_mut(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?;
+        let government = country
+            .government
+            .as_mut()
+            .ok_or(GovernmentReformBlock::NoGovernment)?;
+        let live_previous = current_tier_occupant(government, plan.tier_index);
+        if live_previous.as_deref() == Some(reform_id) {
+            return Ok(None);
+        }
+        if plan.legacy_install {
+            government.legacy = Some(reform_id.to_owned());
+            if let Some(slot) = government.slots.first_mut() {
+                *slot = None;
+            }
+        } else {
+            if plan.tier_index == 0 {
+                government.legacy = None;
+            }
+            let Some(slot) = government.slots.get_mut(plan.tier_index) else {
+                return Err(GovernmentReformBlock::NotApplicable.into());
+            };
+            *slot = Some(reform_id.to_owned());
+        }
+        let history = government_history
+            .get_mut(tag)
+            .ok_or(GovernmentReformBlock::InvariantViolation)?;
+        history.ever.insert(reform_id.to_owned());
+        if let Some(previous) = &live_previous {
+            history.ever.insert(previous.clone());
+        }
+        history.opened.insert(plan.tier_key.clone());
+        change_log.country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT, tag);
+        Ok(Some(CommittedReformChange {
+            tier_key: plan.tier_key,
+            previous: live_previous,
+        }))
+    }
+
+    /// 从当前世界移除已选项；不在位返回 None。
+    pub(crate) fn commit_removed_reform_state(
+        &mut self,
+        tag: &str,
+        reform_id: &str,
+    ) -> Result<Option<(String, String)>, GovernmentError> {
+        self.ensure_government_history(tag);
+        let Self {
+            countries,
+            change_log,
+            script_catalog,
+            ..
+        } = self;
+        let rules = &script_catalog.government_rules;
+        let country = countries
+            .get_mut(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?;
+        let government = country
+            .government
+            .as_mut()
+            .ok_or(GovernmentReformBlock::NoGovernment)?;
+        let def = rules
+            .government(&government.kind)
+            .ok_or(GovernmentReformBlock::UnknownGovernment)?;
+        let tier_index = if government.legacy.as_deref() == Some(reform_id) {
+            government.legacy = None;
+            0
+        } else if let Some(index) = government
+            .slots
+            .iter()
+            .position(|slot| slot.as_deref() == Some(reform_id))
+        {
+            government.slots[index] = None;
+            index
+        } else {
+            return Ok(None);
+        };
+        let tier_key = def
+            .tiers
+            .get(tier_index)
+            .map(|tier| tier.name.clone())
+            .ok_or(GovernmentReformBlock::NotApplicable)?;
+        change_log.country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT, tag);
+        Ok(Some((tier_key, reform_id.to_owned())))
+    }
+
+    /// 将已预检的政体切换落到当前世界。
+    pub(crate) fn commit_change_government_state(
+        &mut self,
+        tag: &str,
+        plan: &GovernmentChangePlan,
+    ) -> Result<(), GovernmentError> {
+        self.ensure_government_history(tag);
+        let Self {
+            script_catalog,
+            countries,
+            government_history,
+            change_log,
+            ..
+        } = self;
+        let rules = &script_catalog.government_rules;
+        let new_def = rules
+            .government(&plan.new_kind)
+            .ok_or(GovernmentReformBlock::UnknownGovernment)?;
+        let country = countries
+            .get_mut(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?;
+        let old_government = country
+            .government
+            .clone()
+            .ok_or(GovernmentReformBlock::NoGovernment)?;
+        if old_government.kind != plan.previous_kind {
+            return Err(GovernmentReformBlock::RecursionCycle.into());
+        }
+        let (retained, live_lost) = Self::map_old_selection(rules, new_def, &old_government)?;
+        let mut planned: Vec<&str> = plan.lost.iter().map(|hook| hook.id.as_str()).collect();
+        let mut live: Vec<&str> = live_lost.iter().map(|(id, _)| id.as_str()).collect();
+        planned.sort_unstable();
+        live.sort_unstable();
+        if planned != live {
+            return Err(GovernmentReformBlock::RecursionCycle.into());
+        }
+        let mut next = Self::build_government_with_retained(new_def, &old_government, &retained);
+        if Self::has_exclusive_conflict(new_def, &next) {
+            return Err(GovernmentReformBlock::ExclusiveConflict.into());
+        }
+        // 保留旧项的已选项始终位于新位置；空位不继承旧制付费资格。
+        if let Some(legacy) = &old_government.legacy
+            && !retained.iter().any(|(id, _, _)| id == legacy)
+        {
+            next.legacy = None;
+        }
+        let history = government_history
+            .get_mut(tag)
+            .ok_or(GovernmentReformBlock::InvariantViolation)?;
+        history.opened.clear();
+        if let Some(first) = new_def.tiers.first() {
+            history.opened.insert(first.name.clone());
+        }
+        if let Some(base) = new_def.basic_reform.as_deref()
+            && rules.reform(base).is_some()
+        {
+            history.ever.insert(base.to_owned());
+        }
+        for (id, tier, legacy) in &retained {
+            history.ever.insert(id.clone());
+            if *legacy {
+                if let Some(first) = new_def.tiers.first() {
+                    history.opened.insert(first.name.clone());
+                }
+            } else if let Some(tier) = new_def.tiers.get(*tier) {
+                history.opened.insert(tier.name.clone());
+            }
+        }
+        country.government = Some(next);
+        change_log.country(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT, tag);
+        Ok(())
+    }
+
+    /// 在最终状态收敛一次专制上限并复核结构不变量。
+    pub(crate) fn converge_government_absolutism(&mut self, tag: &str) {
+        if self.country(tag).is_some() {
+            self.adjust_absolutism(tag, 0);
+        }
+    }
+
+    pub(crate) fn verify_government_invariants(&self, tag: &str) -> Result<(), GovernmentError> {
+        let violation = self
+            .government_invariant_violations()
+            .into_iter()
+            .find(|violation| violation.tag() == Some(tag));
+        match violation {
+            Some(_) => Err(GovernmentReformBlock::InvariantViolation.into()),
+            None => Ok(()),
+        }
+    }
+
+    /// 有符号进度增减：正数按精确千分点累加，负数按可用量扣至零；零点或饱和无变化。
+    pub(crate) fn apply_government_progress_delta(
+        &mut self,
+        tag: &str,
+        delta_milli: i64,
+    ) -> Result<bool, GovernmentError> {
+        let country = self
+            .country(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?;
+        if !self.has_government_content() {
+            return Err(GovernmentReformBlock::NoGovernment.into());
+        }
+        if country.government.is_none() {
+            return Err(GovernmentReformBlock::NoGovernment.into());
+        }
+        let old = country.reform_progress_milli;
+        let next = old
+            .checked_add(delta_milli)
+            .ok_or(GovernmentReformBlock::Overflow)?
+            .max(0);
+        if next == old {
+            return Ok(false);
+        }
+        self.countries
+            .get_mut(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?
+            .reform_progress_milli = next;
+        self.change_log.country(D::GOVERNMENT, tag);
+        Ok(true)
+    }
+
+    /// 手动采用时在暂存世界扣除报价费用；余额不足或溢出拒绝。
+    pub(crate) fn deduct_reform_progress(
+        &mut self,
+        tag: &str,
+        cost_milli: i64,
+    ) -> Result<(), GovernmentReformBlock> {
+        if cost_milli < 0 {
+            return Err(GovernmentReformBlock::InvalidCost);
+        }
+        let country = self
+            .country(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?;
+        if cost_milli == 0 {
+            return Ok(());
+        }
+        let balance = country.reform_progress_milli;
+        let next = balance
+            .checked_sub(cost_milli)
+            .ok_or(GovernmentReformBlock::Overflow)?;
+        if next < 0 || balance < cost_milli {
+            return Err(GovernmentReformBlock::InsufficientProgress);
+        }
+        self.countries
+            .get_mut(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?
+            .reform_progress_milli = next;
+        self.change_log.country(D::GOVERNMENT, tag);
+        Ok(())
+    }
+
+    /// 记录明确授予的改革许可；重复幂等，不占槽、不付费、不改当前修正。
+    pub(crate) fn unlock_government_reform_state(
+        &mut self,
+        tag: &str,
+        id: &str,
+    ) -> Result<bool, GovernmentError> {
+        let country = self
+            .country(tag)
+            .ok_or(GovernmentReformBlock::UnknownCountry)?;
+        if !self.has_government_content() {
+            return Err(GovernmentReformBlock::NoGovernment.into());
+        }
+        if country.government.is_none() {
+            return Err(GovernmentReformBlock::NoGovernment.into());
+        }
+        if self.government_rules().reform(id).is_none() {
+            return Err(GovernmentReformBlock::UnknownReform.into());
+        }
+        self.ensure_government_history(tag);
+        let Some(history) = self.government_history.get_mut(tag) else {
+            return Err(GovernmentReformBlock::InvariantViolation.into());
+        };
+        if !history.unlocked.insert(id.to_owned()) {
+            return Ok(false);
+        }
+        self.change_log.country(D::GOVERNMENT, tag);
+        Ok(true)
     }
 }

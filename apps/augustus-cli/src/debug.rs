@@ -366,6 +366,15 @@ pub(crate) fn observe_campaign(
                     EventKind::AnnexationCancelled { .. } => "annexation_cancelled".into(),
                     EventKind::AnnexationCompleted { .. } => "annexation_completed".into(),
                     EventKind::ColonialNationFormed { .. } => "colonial_nation_formed".into(),
+                    EventKind::GovernmentReformChanged {
+                        current: Some(id), ..
+                    } => {
+                        format!("reform:{id}")
+                    }
+                    EventKind::GovernmentReformChanged { .. } => "reform_changed".into(),
+                    EventKind::GovernmentChanged { current, .. } => {
+                        format!("government:{current}")
+                    }
                     _ => continue,
                 };
                 *activity.entry(action).or_default() += 1;

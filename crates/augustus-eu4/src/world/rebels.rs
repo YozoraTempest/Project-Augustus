@@ -97,7 +97,15 @@ fn compile(c: &mut Compiler<'_>, f: &Field) -> RebelTypeDef {
             .map(|x| {
                 c.effects(x, &[])
                     .into_iter()
-                    .filter(|e| !matches!(e, EffectStmt::Unsupported))
+                    .filter(|e| {
+                        !matches!(
+                            e,
+                            EffectStmt::Unsupported
+                                | EffectStmt::UnsupportedNamed(_)
+                                | EffectStmt::UnsupportedGovernment(_)
+                                | EffectStmt::InvalidGovernmentEffect(_)
+                        )
+                    })
                     .collect()
             })
             .unwrap_or_default()

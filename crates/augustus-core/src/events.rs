@@ -293,6 +293,19 @@ pub enum EventKind {
         from: i8,
         to: i8,
     },
+    /// 同一政体内某层槽位的一次增删或替换。
+    GovernmentReformChanged {
+        country: String,
+        tier_id: String,
+        previous: Option<String>,
+        current: Option<String>,
+    },
+    /// 一次完整政体切换；保留与丢失项由本国前后状态对比得出。
+    GovernmentChanged {
+        country: String,
+        previous: String,
+        current: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,6 +367,8 @@ pub enum EventType {
     LoanRepaid,
     BankruptcyDeclared,
     StabilityChanged,
+    GovernmentReformChanged,
+    GovernmentChanged,
 }
 
 impl EventKind {
@@ -415,6 +430,8 @@ impl EventKind {
             Self::LoanRepaid { .. } => EventType::LoanRepaid,
             Self::BankruptcyDeclared { .. } => EventType::BankruptcyDeclared,
             Self::StabilityChanged { .. } => EventType::StabilityChanged,
+            Self::GovernmentReformChanged { .. } => EventType::GovernmentReformChanged,
+            Self::GovernmentChanged { .. } => EventType::GovernmentChanged,
         }
     }
 
@@ -519,7 +536,9 @@ impl EventKind {
             | Self::LoanTaken { country, .. }
             | Self::LoanRepaid { country, .. }
             | Self::BankruptcyDeclared { country, .. }
-            | Self::StabilityChanged { country, .. } => country == tag,
+            | Self::StabilityChanged { country, .. }
+            | Self::GovernmentReformChanged { country, .. }
+            | Self::GovernmentChanged { country, .. } => country == tag,
         }
     }
 }

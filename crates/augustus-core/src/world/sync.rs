@@ -1006,7 +1006,9 @@ impl View<'_> {
             | LoanTaken { country, .. }
             | LoanRepaid { country, .. }
             | BankruptcyDeclared { country, .. }
-            | StabilityChanged { country, .. } => self.own(country),
+            | StabilityChanged { country, .. }
+            | GovernmentReformChanged { country, .. }
+            | GovernmentChanged { country, .. } => self.own(country),
         }
     }
 }
