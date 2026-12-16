@@ -95,11 +95,17 @@ pub struct Country {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic_meta: Option<DynamicCountryMeta>,
     /// 当前政体与已选改革；无政府内容或尚未初始化时为 None。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "present_government")]
     pub government: Option<GovernmentPublic>,
     /// 当前可用改革进度，单位为千分点（0.001 点）；始终为非负值。
-    #[serde(default)]
     pub reform_progress_milli: i64,
+}
+
+fn present_government<'de, D>(deserializer: D) -> Result<Option<GovernmentPublic>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<GovernmentPublic>::deserialize(deserializer)
 }
 
 fn default_mercantilism_milli() -> u32 {

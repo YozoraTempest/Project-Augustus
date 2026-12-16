@@ -7,9 +7,9 @@ mod events;
 use super::invalid;
 use augustus_core::{
     ActiveEstateAgenda, AnnexationProgress, CountryEstateSlot, CountryEstateState, DietAgendaOffer,
-    DynamicCountryKind, DynamicCountryMeta, Fleet, FleetMission, GameDate, GrantedPrivilege,
-    HreReformTrack, Money, MonthlyBudget, ShipCondition, ShipKind, TimedEstateModifier, TimedTask,
-    UnitKind, Voyage, World, sync::*,
+    DynamicCountryKind, DynamicCountryMeta, Fleet, FleetMission, GameDate, GovernmentHistory,
+    GovernmentPublic, GrantedPrivilege, HreReformTrack, Money, MonthlyBudget, ShipCondition,
+    ShipKind, TimedEstateModifier, TimedTask, UnitKind, Voyage, World, sync::*,
 };
 use binary::{Reader, Writer};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::DeflateEncoder};
@@ -57,6 +57,20 @@ impl WireDictionary {
         extra.extend(script.events.keys());
         extra.extend(script.decisions.keys());
         extra.extend(w.institution_rules().definitions.iter().map(|d| &d.id));
+        let governments = w.government_rules();
+        extra.extend(governments.governments.keys());
+        for government in governments.governments.values() {
+            extra.extend(government.tiers.iter().map(|tier| &tier.name));
+            extra.extend(government.legacy_reforms.iter());
+        }
+        extra.extend(governments.reforms.keys());
+        extra.extend(governments.pre_dharma_mapping.keys());
+        extra.extend(
+            governments
+                .pre_dharma_mapping
+                .values()
+                .flat_map(|mapping| [&mapping.government, &mapping.legacy_government]),
+        );
         let hre = w.hre_rules();
         extra.extend(hre.nodlc_reforms.iter().map(|d| &d.id));
         extra.extend(hre.emperor_reforms.iter().map(|d| &d.id));
@@ -172,6 +186,7 @@ const MAX_ESTATE_TIMED_MODIFIERS: usize = 256;
 const MAX_ESTATE_OFFERS: usize = 32;
 const MAX_ESTATE_COOLDOWNS: usize = 256;
 const MAX_SYNC_COLLECTION: usize = 4096;
+const MAX_GOVERNMENT_SLOTS: usize = 64;
 
 fn bounded_count(r: &mut Reader, max: usize) -> Result<usize> {
     let count = r.count()?;
@@ -220,6 +235,135 @@ fn write_optional_date(w: &mut Writer, value: Option<GameDate>) {
 fn read_optional_date(r: &mut Reader) -> Result<Option<GameDate>> {
     Ok(if read_bool(r)? {
         Some(read_date(r)?)
+    } else {
+        None
+    })
+}
+
+fn write_optional_government(w: &mut Writer, value: &Option<GovernmentPublic>) -> Result<()> {
+    match value {
+        Some(government) => {
+            write_bool(w, true);
+            government.encode(w)?;
+        }
+        None => write_bool(w, false),
+    }
+    Ok(())
+}
+
+fn read_optional_government(r: &mut Reader) -> Result<Option<GovernmentPublic>> {
+    Ok(if read_bool(r)? {
+        Some(GovernmentPublic::decode(r)?)
+    } else {
+        None
+    })
+}
+
+fn write_name_set(w: &mut Writer, set: &BTreeSet<String>) -> Result<()> {
+    if set.len() > MAX_SYNC_COLLECTION {
+        return Err(invalid());
+    }
+    w.var(set.len() as u64);
+    for name in set {
+        w.name(name);
+    }
+    Ok(())
+}
+
+fn read_name_set(r: &mut Reader) -> Result<BTreeSet<String>> {
+    let mut set = BTreeSet::new();
+    for _ in 0..bounded_count(r, MAX_SYNC_COLLECTION)? {
+        if !set.insert(r.name()?) {
+            return Err(invalid());
+        }
+    }
+    Ok(set)
+}
+
+impl Record for GovernmentPublic {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        if self.slots.len() > MAX_GOVERNMENT_SLOTS {
+            return Err(invalid());
+        }
+        w.name(&self.kind);
+        w.bytes.push(self.base_rank);
+        let occupied = self.slots.iter().filter(|slot| slot.is_some()).count();
+        w.var(self.slots.len() as u64);
+        w.var(occupied as u64);
+        for (index, slot) in self.slots.iter().enumerate() {
+            if let Some(id) = slot {
+                w.var(index as u64);
+                w.name(id);
+            }
+        }
+        write_optional_name(w, &self.legacy);
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let kind = r.name()?;
+        let base_rank = r.byte()?;
+        let slots_len = bounded_count(r, MAX_GOVERNMENT_SLOTS)?;
+        let occupied = bounded_count(r, MAX_GOVERNMENT_SLOTS)?;
+        if occupied > slots_len {
+            return Err(invalid());
+        }
+        let mut slots = vec![None; slots_len];
+        let mut previous = None;
+        for _ in 0..occupied {
+            let index = usize::try_from(r.var()?).map_err(|_| invalid())?;
+            if index >= slots_len || previous.is_some_and(|prior| index <= prior) {
+                return Err(invalid());
+            }
+            previous = Some(index);
+            slots[index] = Some(r.name()?);
+        }
+        let legacy = read_optional_name(r)?;
+        Ok(Self {
+            kind,
+            base_rank,
+            slots,
+            legacy,
+        })
+    }
+}
+
+impl Record for GovernmentHistory {
+    fn encode(&self, w: &mut Writer) -> Result<()> {
+        write_name_set(w, &self.ever)?;
+        write_name_set(w, &self.unlocked)?;
+        write_name_set(w, &self.opened)?;
+        write_signed(w, self.remainder);
+        Ok(())
+    }
+
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(Self {
+            ever: read_name_set(r)?,
+            unlocked: read_name_set(r)?,
+            opened: read_name_set(r)?,
+            remainder: read_signed(r)?,
+        })
+    }
+}
+
+fn write_optional_government_history(
+    w: &mut Writer,
+    value: &Option<GovernmentHistory>,
+) -> Result<()> {
+    match value {
+        Some(history) => {
+            write_bool(w, true);
+            history.encode(w)?;
+        }
+        None => write_bool(w, false),
+    }
+    Ok(())
+}
+
+fn read_optional_government_history(r: &mut Reader) -> Result<Option<GovernmentHistory>> {
+    Ok(if read_bool(r)? {
+        Some(GovernmentHistory::decode(r)?)
     } else {
         None
     })
@@ -890,6 +1034,12 @@ macro_rules! field_value_write {
     (papacy_state, $w:expr, $v:expr) => {
         $v.encode($w)?
     };
+    (government, $w:expr, $v:expr) => {
+        write_optional_government($w, $v)?
+    };
+    (own_government_history, $w:expr, $v:expr) => {
+        write_optional_government_history($w, $v)?
+    };
     ($key:ident, $w:expr, $v:expr) => {
         $w.field($v)?
     };
@@ -910,6 +1060,12 @@ macro_rules! field_value_read {
     };
     (papacy_state, $r:expr) => {
         PapacySyncState::decode($r)?
+    };
+    (government, $r:expr) => {
+        read_optional_government($r)?
+    };
+    (own_government_history, $r:expr) => {
+        read_optional_government_history($r)?
     };
     ($key:ident, $r:expr) => {
         $r.field()?
@@ -1010,13 +1166,15 @@ fields!(CountryPublicPatch,
     16 => war_exhaustion_milli,
     17 => military,
     18 => absolutism_milli,
-    19 => mercantilism_milli
+    19 => mercantilism_milli,
+    20 => government
 );
 
 fields!(CountryOwnPatch,
     0 => finances,
     1 => monarch_power,
-    2 => manpower
+    2 => manpower,
+    3 => reform_progress_milli
 );
 
 fields!(ListPatch,
@@ -1049,7 +1207,8 @@ fields!(ListPatch,
     26 => papacy_state,
     27 => dynamic_countries,
     28 => own_annexations,
-    29 => country_flag_dates
+    29 => country_flag_dates,
+    30 => own_government_history
 );
 
 macro_rules! tables {

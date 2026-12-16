@@ -5,7 +5,7 @@ use super::{
     link::V4Link,
     wire::{ClockState, Frame},
 };
-use augustus_core::sync::{AuthoritativeDelta, SyncEvent};
+use augustus_core::sync::{AuthoritativeDelta, SeatSyncTarget, SyncEvent};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io::Result,
@@ -19,6 +19,9 @@ pub struct CoalescedDelta {
 impl CoalescedDelta {
     /// A stream always belongs to one view. Switching focus starts a new stream.
     pub fn merge(&mut self, n: AuthoritativeDelta) {
+        if self.delta.target != n.target {
+            return;
+        }
         let d = &mut self.delta;
         d.date = n.date;
         d.month_ticked |= n.month_ticked;
@@ -55,6 +58,7 @@ impl CoalescedDelta {
 
 #[derive(Default)]
 pub struct ClientSyncQueue {
+    target: Option<SeatSyncTarget>,
     pending: Option<CoalescedDelta>,
     // TCP delivers queued frames in order. Forgotten countries keep their
     // registered stubs until a new baseline replaces the entire view.
@@ -88,11 +92,17 @@ impl ClientSyncQueue {
         }
     }
     pub fn begin(&mut self, tick: u64, resume: Option<u64>) -> Vec<SyncEvent> {
+        self.begin_inner(tick, resume, false)
+    }
+    fn begin_inner(&mut self, tick: u64, resume: Option<u64>, drop_events: bool) -> Vec<SyncEvent> {
         self.registered.clear();
         self.sync_tick = Some(tick);
         self.outstanding.clear();
         self.queued_ticks = 0;
         let pending = self.pending.take();
+        if drop_events {
+            return Vec::new();
+        }
         if let Some(seq) = resume {
             return self
                 .recent
@@ -109,7 +119,13 @@ impl ClientSyncQueue {
         resume: Option<u64>,
         initial: &mut AuthoritativeDelta,
     ) {
-        initial.events = self.begin(tick, resume);
+        let changed = self.target.as_ref() != Some(&initial.target);
+        if changed {
+            self.recent.clear();
+            self.pending = None;
+        }
+        self.target = Some(initial.target.clone());
+        initial.events = self.begin_inner(tick, resume, changed);
         self.register(initial);
     }
 
@@ -129,10 +145,21 @@ impl ClientSyncQueue {
         link: &V4Link,
         shared: Option<&mut codec::PublicTickDelta>,
     ) -> Result<bool> {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|target| target != &delta.target)
+        {
+            return Ok(true);
+        }
+        self.target.get_or_insert_with(|| delta.target.clone());
         // Discovery and loss in the same unsent batch can leave a province
         // referring to a tag the receiver has never registered. Restart the
         // view instead of forwarding stale metadata or an orphaned tombstone.
         if let Some(p) = &mut self.pending {
+            if p.delta.target != delta.target {
+                return Ok(true);
+            }
             let reset = p
                 .delta
                 .lists
@@ -211,5 +238,71 @@ impl ClientSyncQueue {
             self.queued_ticks = 0;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use augustus_core::{EventKind, GameDate, SimulationEvent};
+
+    fn delta(target: SeatSyncTarget, date: GameDate) -> AuthoritativeDelta {
+        AuthoritativeDelta {
+            target,
+            date,
+            month_ticked: false,
+            visibility: vec![],
+            provinces: Default::default(),
+            province_progress: Default::default(),
+            countries: Default::default(),
+            forgotten: Default::default(),
+            bankrupt_until: Default::default(),
+            own: None,
+            budget: None,
+            tables: Default::default(),
+            lists: Default::default(),
+            events: vec![],
+        }
+    }
+
+    fn event(date: GameDate) -> SimulationEvent {
+        SimulationEvent {
+            date,
+            seq: 0,
+            kind: EventKind::GovernmentReformChanged {
+                country: "FRA".into(),
+                tier_id: "crown".into(),
+                previous: None,
+                current: Some("alpha".into()),
+            },
+        }
+    }
+
+    #[test]
+    fn resume_event_ring_does_not_cross_views() {
+        let date = GameDate::new(1444, 11, 11).unwrap();
+        let mut queue = ClientSyncQueue::default();
+        let mut first = [event(date)];
+        queue.remember(&mut first);
+        assert_eq!(first[0].seq, 1);
+
+        let mut fra = delta(SeatSyncTarget::Country("FRA".into()), date);
+        queue.begin_baseline(1, None, &mut fra);
+        assert!(fra.events.is_empty());
+
+        let mut eng = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(2, Some(1), &mut eng);
+        assert!(eng.events.is_empty());
+
+        let mut second = [event(date)];
+        queue.remember(&mut second);
+        assert_eq!(second[0].seq, 2);
+        let mut eng_replay = delta(SeatSyncTarget::Country("ENG".into()), date);
+        queue.begin_baseline(3, Some(1), &mut eng_replay);
+        assert_eq!(eng_replay.events, second);
+
+        let mut fra_again = delta(SeatSyncTarget::Country("FRA".into()), date);
+        queue.begin_baseline(4, Some(1), &mut fra_again);
+        assert!(fra_again.events.is_empty());
     }
 }

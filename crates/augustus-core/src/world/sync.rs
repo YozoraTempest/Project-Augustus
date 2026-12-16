@@ -126,6 +126,7 @@ fields!(
     military: Option<CountryMilitary>,
     absolutism_milli: u32,
     mercantilism_milli: u32,
+    government: Option<GovernmentPublic>,
 );
 
 fields!(
@@ -134,6 +135,7 @@ fields!(
     finances: CountryFinances,
     monarch_power: MonarchPowerPool,
     manpower: Option<ManpowerPool>,
+    reform_progress_milli: i64,
 );
 
 /// Keyed upserts and tombstones. The baseline contains only upserts.
@@ -380,6 +382,7 @@ struct Lists {
     papacy_state: PapacySyncState,
     dynamic_countries: Map<String, DynamicCountryMeta>,
     own_annexations: Map<String, AnnexationProgress>,
+    own_government_history: Option<GovernmentHistory>,
 }
 
 fields!(
@@ -415,6 +418,7 @@ fields!(
     papacy_state: PapacySyncState,
     dynamic_countries: Map<String, DynamicCountryMeta>,
     own_annexations: Map<String, AnnexationProgress>,
+    own_government_history: Option<GovernmentHistory>,
 );
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -784,6 +788,7 @@ impl View<'_> {
             country_flag_dates: self.private(&s.country_flag_dates),
             country_variables: self.private(&s.country_variables),
             enacted_decisions: self.private(&s.enacted_decisions),
+            own_government_history: self.private(&w.government_history),
             hre_state: self.hre_state(w),
             papacy_state: self.papacy_state(w),
         }
@@ -1036,6 +1041,7 @@ fn prune_country(c: &mut Country) {
     c.finances.bankrupt_until = until;
     c.monarch_power = MonarchPowerPool::default();
     c.manpower = None;
+    c.reform_progress_milli = 0;
 }
 
 /// Inputs from the same committed simulation tick. Supply the entire human
@@ -1218,6 +1224,7 @@ impl World {
                 list_patch.own_had_golden_age = Some(lists.own_had_golden_age);
                 list_patch.own_disaster_progress = Some(lists.own_disaster_progress.clone());
                 list_patch.own_estates = Some(lists.own_estates.clone());
+                list_patch.own_government_history = Some(lists.own_government_history.clone());
             }
             list_patch.hre_state = Some(lists.hre_state.clone());
             list_patch.papacy_state = Some(lists.papacy_state.clone());
@@ -1259,13 +1266,18 @@ impl World {
 pub struct InvalidPatch;
 
 impl AuthoritativeDelta {
-    fn validate(&self, w: &World, len: usize) -> Result<(), InvalidPatch> {
+    fn validate(&self, w: &World, baseline_states: Option<&[u8]>) -> Result<(), InvalidPatch> {
+        let baseline = baseline_states.is_some();
+        let len = baseline_states.map_or_else(|| w.player_visibility().len(), <[u8]>::len);
+        let mut states =
+            baseline_states.map_or_else(|| w.player_visibility().to_vec(), <[u8]>::to_vec);
+        let observer = self.target.observer();
+        let own = self.target.own();
         let dynamic = self.lists.dynamic_countries.as_ref();
         if let Some(entries) = dynamic {
             for (tag, meta) in entries {
                 if !is_valid_dynamic_colonial_tag(tag, w.colony_rules().max_colonial_nations)
                     || meta.parent_tag == *tag
-                    || !w.countries.contains_key(&meta.parent_tag)
                     || meta.name_key.trim().is_empty()
                     || meta.colonial_region.trim().is_empty()
                     || meta.founded_on > self.date
@@ -1280,33 +1292,56 @@ impl AuthoritativeDelta {
                     return Err(InvalidPatch);
                 }
             }
+            for tag in entries.keys() {
+                let mut seen = Set::new();
+                let mut current = tag.as_str();
+                while !w.countries.contains_key(current) {
+                    let Some(meta) = entries.get(current) else {
+                        return Err(InvalidPatch);
+                    };
+                    if !seen.insert(current) {
+                        return Err(InvalidPatch);
+                    }
+                    current = meta.parent_tag.as_str();
+                }
+            }
         }
-        let registered = |tag: &String| {
-            w.countries.contains_key(tag)
-                || self.countries.contains_key(tag)
-                || dynamic.is_some_and(|m| m.contains_key(tag))
-        };
-        if self
-            .target
-            .own()
-            .is_some_and(|tag| !w.countries.contains_key(tag) && !self.countries.contains_key(tag))
-            || self
-                .visibility
-                .iter()
-                .any(|&(id, v)| id as usize >= len || v > 2 || !w.provinces.contains_key(&id))
+        let dynamic_contains = |tag: &str| dynamic.is_some_and(|m| m.contains_key(tag));
+        let registered = |tag: &str| w.countries.contains_key(tag) || dynamic_contains(tag);
+        for &(id, v) in &self.visibility {
+            if id as usize >= len || v > 2 || !w.provinces.contains_key(&id) {
+                return Err(InvalidPatch);
+            }
+            states[id as usize] = v;
+        }
+        if own.is_some_and(|tag| !registered(tag))
             || self.bankrupt_until.keys().any(|tag| !registered(tag))
-            || self
-                .forgotten
-                .iter()
-                .any(|tag| !w.countries.contains_key(tag))
-            || self.countries.iter().any(|(tag, fields)| {
+            || self.forgotten.iter().any(|tag| {
                 !w.countries.contains_key(tag)
-                    && (!dynamic.is_some_and(|m| m.contains_key(tag))
-                        || fields.capital.is_none()
-                        || fields.absolutism_milli.is_none())
+                    || self.countries.contains_key(tag)
+                    || own == Some(tag.as_str())
             })
         {
             return Err(InvalidPatch);
+        }
+        for (tag, fields) in &self.countries {
+            if !registered(tag) {
+                return Err(InvalidPatch);
+            }
+            if !w.countries.contains_key(tag) {
+                if fields.capital.is_none()
+                    || fields.absolutism_milli.is_none()
+                    || fields.government.is_none()
+                {
+                    return Err(InvalidPatch);
+                }
+            } else if w.country(tag).is_some_and(|c| c.dynamic_meta.is_some())
+                && fields.capital.is_some()
+                && fields.absolutism_milli.is_some()
+                && fields.government.is_none()
+            {
+                return Err(InvalidPatch);
+            }
         }
         for (id, row) in &self.provinces {
             let old = w.provinces.get(id).ok_or(InvalidPatch)?;
@@ -1322,6 +1357,136 @@ impl AuthoritativeDelta {
                         .is_none())
             {
                 return Err(InvalidPatch);
+            }
+        }
+        let mut known = Set::new();
+        if let Some(tag) = own {
+            known.insert(tag.to_owned());
+        }
+        if !observer {
+            for (index, state) in states.iter().copied().enumerate() {
+                if state == 0 {
+                    continue;
+                }
+                let Ok(id) = u32::try_from(index) else {
+                    continue;
+                };
+                let Some(old) = w.provinces.get(&id) else {
+                    continue;
+                };
+                let owner = self
+                    .provinces
+                    .get(&id)
+                    .and_then(|row| row.owner.as_ref())
+                    .unwrap_or(&old.owner);
+                if let Some(owner) = owner {
+                    known.insert(owner.clone());
+                }
+            }
+        }
+        let known = |tag: &str| observer || known.contains(tag);
+        if self.forgotten.iter().any(|tag| known(tag))
+            || self
+                .countries
+                .iter()
+                .any(|(tag, fields)| fields.government.is_some() && !known(tag))
+            || (own.is_none() && self.own.is_some())
+            || (own.is_none() && self.lists.own_government_history.is_some())
+        {
+            return Err(InvalidPatch);
+        }
+        if let Some(entries) = dynamic {
+            for tag in entries.keys() {
+                let placeholder = !w.countries.contains_key(tag)
+                    || w.country(tag)
+                        .is_some_and(|country| country.capital.is_none());
+                if placeholder
+                    && known(tag)
+                    && !self.countries.get(tag).is_some_and(|fields| {
+                        fields.capital.is_some()
+                            && fields.absolutism_milli.is_some()
+                            && fields.government.is_some()
+                    })
+                {
+                    return Err(InvalidPatch);
+                }
+            }
+        }
+        if own.is_none() {
+            let lists = &self.lists;
+            if lists.own_age_splendor.is_some()
+                || lists.own_age_objectives.is_some()
+                || lists.own_had_golden_age.is_some()
+                || lists.own_disaster_progress.is_some()
+                || lists.own_estates.is_some()
+                || lists.diplomats.is_some()
+                || lists.sailors.is_some()
+                || lists.expedition.is_some()
+                || lists.colonists.is_some()
+                || lists.tolerance_penalty_until.is_some()
+                || lists.country_flags.is_some()
+                || lists.country_flag_dates.is_some()
+                || lists.country_variables.is_some()
+                || lists.enacted_decisions.is_some()
+                || lists.pending_events.is_some()
+            {
+                return Err(InvalidPatch);
+            }
+        }
+        let rules = w.government_rules();
+        for fields in self.countries.values() {
+            if let Some(Some(government)) = &fields.government {
+                validate_public_government(rules, government)?;
+            }
+        }
+        if let Some(tag) = own {
+            if baseline
+                && (!self
+                    .countries
+                    .get(tag)
+                    .is_some_and(|f| f.government.is_some())
+                    || !self
+                        .own
+                        .as_ref()
+                        .is_some_and(|o| o.reform_progress_milli.is_some())
+                    || self.lists.own_government_history.is_none())
+            {
+                return Err(InvalidPatch);
+            }
+            let government = match self.countries.get(tag).and_then(|f| f.government.clone()) {
+                Some(government) => government,
+                None if baseline => None,
+                None => w.country(tag).and_then(|c| c.government.clone()),
+            };
+            let base_progress = if baseline {
+                0
+            } else {
+                w.country(tag)
+                    .map_or(0, |country| country.reform_progress_milli)
+            };
+            let progress = self
+                .own
+                .as_ref()
+                .and_then(|o| o.reform_progress_milli)
+                .unwrap_or(base_progress);
+            if progress < 0 {
+                return Err(InvalidPatch);
+            }
+            let history = match &self.lists.own_government_history {
+                Some(history) => history.clone(),
+                None if baseline => None,
+                None => w.government_history.get(tag).cloned(),
+            };
+            match &government {
+                Some(government) => {
+                    let history = history.as_ref().ok_or(InvalidPatch)?;
+                    validate_own_government_history(rules, government, history, progress)?;
+                }
+                None => {
+                    if progress != 0 || history.is_some() {
+                        return Err(InvalidPatch);
+                    }
+                }
             }
         }
         for (&id, a) in self
@@ -1350,6 +1515,115 @@ impl AuthoritativeDelta {
     }
 }
 
+fn valid_government_rank(rules: &crate::government::GovernmentRules, rank: u8) -> bool {
+    rank == 1 || rules.ranks.contains_key(&rank)
+}
+
+fn validate_public_government(
+    rules: &crate::government::GovernmentRules,
+    government: &GovernmentPublic,
+) -> Result<(), InvalidPatch> {
+    let Some(def) = rules.government(&government.kind) else {
+        return Err(InvalidPatch);
+    };
+    if !valid_government_rank(rules, government.base_rank)
+        || government.slots.len() != def.tiers.len()
+    {
+        return Err(InvalidPatch);
+    }
+    let mut selected = Set::new();
+    if let Some(legacy) = government.legacy.as_deref()
+        && (!def.legacy_reforms.iter().any(|id| id == legacy)
+            || rules.reform(legacy).is_none()
+            || government.slots.first().is_some_and(Option::is_some)
+            || !selected.insert(legacy))
+    {
+        return Err(InvalidPatch);
+    }
+    for (index, slot) in government.slots.iter().enumerate() {
+        let Some(id) = slot.as_deref() else {
+            continue;
+        };
+        let Some(tier) = def.tiers.get(index) else {
+            return Err(InvalidPatch);
+        };
+        if rules.reform(id).is_none()
+            || def.is_ambiguous(id)
+            || def.reform_tiers.get(id).copied() != Some(index)
+            || !tier.reforms.iter().any(|reform| reform == id)
+            || !selected.insert(id)
+        {
+            return Err(InvalidPatch);
+        }
+    }
+    if let Some(base) = def.basic_reform.as_deref()
+        && (rules.reform(base).is_none() || selected.contains(base))
+    {
+        return Err(InvalidPatch);
+    }
+    for group in &def.exclusive_groups {
+        if group
+            .iter()
+            .filter(|id| selected.contains(id.as_str()))
+            .count()
+            > 1
+        {
+            return Err(InvalidPatch);
+        }
+    }
+    if !valid_government_rank(rules, crate::effective_rank_for(rules, government)) {
+        return Err(InvalidPatch);
+    }
+    Ok(())
+}
+
+fn validate_own_government_history(
+    rules: &crate::government::GovernmentRules,
+    government: &GovernmentPublic,
+    history: &GovernmentHistory,
+    progress: i64,
+) -> Result<(), InvalidPatch> {
+    validate_public_government(rules, government)?;
+    if progress < 0
+        || !(0..super::government::REFORM_PROGRESS_REMAINDER_DENOMINATOR)
+            .contains(&history.remainder)
+    {
+        return Err(InvalidPatch);
+    }
+    let def = rules.government(&government.kind).ok_or(InvalidPatch)?;
+    let tier_names: Set<&str> = def.tiers.iter().map(|tier| tier.name.as_str()).collect();
+    if history
+        .opened
+        .iter()
+        .any(|name| !tier_names.contains(name.as_str()))
+        || def
+            .tiers
+            .first()
+            .is_some_and(|first| !history.opened.contains(&first.name))
+        || history.ever.iter().any(|id| rules.reform(id).is_none())
+        || history.unlocked.iter().any(|id| rules.reform(id).is_none())
+    {
+        return Err(InvalidPatch);
+    }
+    if let Some(legacy) = government.legacy.as_deref()
+        && !history.ever.contains(legacy)
+    {
+        return Err(InvalidPatch);
+    }
+    for (index, slot) in government.slots.iter().enumerate() {
+        let Some(id) = slot.as_deref() else {
+            continue;
+        };
+        let Some(tier) = def.tiers.get(index) else {
+            return Err(InvalidPatch);
+        };
+        if !history.ever.contains(id) || !history.opened.contains(&tier.name) {
+            return Err(InvalidPatch);
+        }
+    }
+    Ok(())
+}
+
 impl World {
     /// Rebuild from the immutable bookmark, including for a hot resync or change
     /// of focus. The caller retains the authoritative budget and option masks.
@@ -1364,7 +1638,7 @@ impl World {
         {
             return Err(InvalidPatch);
         }
-        base.initial.validate(opening, base.states.len())?;
+        base.initial.validate(opening, Some(&base.states))?;
         let mut fresh = opening.clone();
         fresh.change_log = WorldChangeLog {
             revision: self.change_log.revision,
@@ -1393,8 +1667,11 @@ impl World {
         fresh.script_state = Default::default();
         for c in fresh.countries.values_mut() {
             prune_country(c);
+            c.government = None;
             c.absolutism_milli = 0;
         }
+        fresh.government_history.clear();
+        fresh.government_diagnostics.clear();
         for p in fresh.provinces.values_mut() {
             prune_province(p, false);
         }
@@ -1402,6 +1679,7 @@ impl World {
         fresh.culture_conversions.clear();
         fresh.replace_shadow_sight(base.states.clone(), self.player_visibility_revision());
         fresh.commit_patch(opening, &base.initial, true);
+        fresh.shadow_target = Some(base.initial.target.clone());
         fresh.control_changed = true;
         *self = fresh;
         Ok(())
@@ -1414,7 +1692,14 @@ impl World {
         opening: &World,
         patch: &AuthoritativeDelta,
     ) -> Result<(), InvalidPatch> {
-        patch.validate(self, self.player_visibility().len())?;
+        if self
+            .shadow_target
+            .as_ref()
+            .is_some_and(|target| target != &patch.target)
+        {
+            return Err(InvalidPatch);
+        }
+        patch.validate(self, None)?;
         self.commit_patch(opening, patch, false);
         Ok(())
     }
@@ -1449,7 +1734,10 @@ impl World {
             } else {
                 *country = Country::new(name);
             }
+            country.government = None;
+            country.reform_progress_milli = 0;
             country.absolutism_milli = 0;
+            self.government_history.remove(name);
             self.ages.countries.remove(name);
             self.disasters.active.remove(name);
             self.disasters.progress.remove(name);
@@ -1459,7 +1747,14 @@ impl World {
                 .insert(D::AGES | D::DISASTERS | D::ESTATES | D::PAPACY);
             prune_country(country);
             log.country(
-                D::MODIFIERS | D::DIPLOMACY | D::TRADE | D::MILITARY | D::ESTATES | D::PAPACY,
+                D::MODIFIERS
+                    | D::DIPLOMACY
+                    | D::TRADE
+                    | D::MILITARY
+                    | D::ESTATES
+                    | D::PAPACY
+                    | D::GOVERNMENT
+                    | D::SCRIPT,
                 name,
             );
         }
@@ -1477,6 +1772,9 @@ impl World {
             }
             if fields.mercantilism_milli.is_some() {
                 domains.insert(D::TRADE | D::PROVINCE_ECO);
+            }
+            if fields.government.is_some() {
+                domains.insert(D::GOVERNMENT | D::MODIFIERS | D::SCRIPT);
             }
             log.country(domains, name);
         }
@@ -1499,6 +1797,9 @@ impl World {
                 }
                 if own.monarch_power.is_some() {
                     log.country(D::MONARCH_PWR, tag);
+                }
+                if own.reform_progress_milli.is_some() {
+                    log.country(D::GOVERNMENT | D::SCRIPT, tag);
                 }
             }
             if p.budget.is_some() {
@@ -1644,10 +1945,10 @@ impl World {
         if !t.wars.is_empty() {
             self.war_state.reindex();
         }
+        self.commit_lists(tag, &p.lists);
         if reindex {
             self.reindex_owned_land();
         }
-        self.commit_lists(tag, &p.lists);
     }
 
     fn commit_lists(&mut self, tag: Option<&str>, lists: &ListPatch) {
@@ -1783,6 +2084,18 @@ impl World {
         if let Some(pending) = &lists.pending_events {
             self.script_state.pending_events = pending.iter().map(|p| p.event.clone()).collect();
             self.change_log.country(D::SCRIPT, tag);
+        }
+        if let Some(history) = &lists.own_government_history {
+            match history {
+                Some(history) => {
+                    self.government_history
+                        .insert(tag.to_owned(), history.clone());
+                }
+                None => {
+                    self.government_history.remove(tag);
+                }
+            }
+            self.change_log.country(D::GOVERNMENT | D::SCRIPT, tag);
         }
         macro_rules! pool {
             ($key:ident,$dest:expr,$bit:ident) => {

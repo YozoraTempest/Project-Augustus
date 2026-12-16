@@ -70,24 +70,25 @@ impl Default for GovernmentProgressRules {
     }
 }
 
-fn default_base_rank_value() -> u8 {
-    1
-}
-
 /// 公开可见的当前政府：政体、历史等级、每层槽位与兼容旧制项。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct GovernmentPublic {
     pub kind: String,
     /// 历史国家等级；固定等级覆盖只影响有效等级，不改写这个值。
-    #[serde(default = "default_base_rank_value")]
     pub base_rank: u8,
     /// 按当前政体层数排列的已选项，最多每层一项。
-    #[serde(default)]
     pub slots: Vec<Option<String>>,
     /// 旧制改革占用首层位置，与现代首槽互斥。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "present_legacy_government")]
     pub legacy: Option<String>,
+}
+
+fn present_legacy_government<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
 }
 
 impl GovernmentPublic {
@@ -139,16 +140,12 @@ impl GovernmentPublic {
 #[serde(rename_all = "snake_case")]
 pub struct GovernmentHistory {
     /// 当前、已移除和过去政体中曾采用过的改革（含基础项与兼容旧制项）。
-    #[serde(default)]
     pub ever: BTreeSet<String>,
     /// 仅由明确授权写入的永久许可。
-    #[serde(default)]
     pub unlocked: BTreeSet<String>,
     /// 当前政体中已开放的层键（按 `ReformTier.name`）。
-    #[serde(default)]
     pub opened: BTreeSet<String>,
     /// 进度余数，始终位于 `[0, 12 × 1000)`。
-    #[serde(default)]
     pub remainder: i64,
 }
 

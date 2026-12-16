@@ -12,13 +12,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    Country, DiplomacyState, GameClock, GameDate, GameSpeed, MilitaryState, MonarchPowerPool,
-    Province, Simulation, WarState, World, WorldError,
+    Country, DiplomacyState, GameClock, GameDate, GameSpeed, GovernmentHistory, MilitaryState,
+    MonarchPowerPool, Province, Simulation, WarState, World, WorldError,
 };
 
 /// Save schema version used by every core save envelope.
-pub const SAVE_SCHEMA_VERSION: u32 = 11;
+pub const SAVE_SCHEMA_VERSION: u32 = 12;
 pub const MIN_SUPPORTED_SAVE_SCHEMA_VERSION: u32 = 1;
+
+/// First schema version whose saves carry authoritative government state.
+const GOVERNMENT_SCHEMA_VERSION: u32 = 12;
 
 pub type SaveEnvelope = augustus_engine::save::SaveEnvelope<SavedGame>;
 
@@ -45,6 +48,18 @@ pub(crate) struct DiplomacyRestore {
 pub(crate) struct InstitutionRestore {
     pub state: crate::InstitutionState,
     pub replay_history: bool,
+}
+
+pub(crate) struct GovernmentRestore {
+    pub history: BTreeMap<String, GovernmentHistory>,
+    pub legacy: bool,
+}
+
+pub(crate) struct WorldRestore {
+    pub government: GovernmentRestore,
+    pub script: ScriptRestore,
+    pub diplomacy: DiplomacyRestore,
+    pub institutions: InstitutionRestore,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +91,10 @@ pub struct SavedGame {
     legacy_estates: bool,
     estates: crate::EstateState,
     enabled_religions: BTreeSet<String>,
+    /// Old saves decode with an empty map and rebuild from their opening seed.
+    #[serde(skip)]
+    legacy_government: bool,
+    government_history: BTreeMap<String, GovernmentHistory>,
 
     #[serde(default, skip_serializing_if = "crate::InstitutionState::is_empty")]
     institutions: crate::InstitutionState,
@@ -131,6 +150,8 @@ pub enum SaveError {
     InvalidWar,
     #[error("save exploration references unknown countries or inactive provinces")]
     InvalidExploration,
+    #[error("save government state is invalid")]
+    InvalidGovernment,
     #[error("save world state is invalid: {0}")]
     InvalidWorld(#[from] WorldError),
 }
@@ -165,6 +186,8 @@ impl SavedGame {
             ages: world.ages.clone(),
             disasters: world.disasters.clone(),
             estates: world.estates.clone(),
+            legacy_government: false,
+            government_history: world.government_histories().clone(),
             hre: Some(world.hre.clone()),
             papacy: Some(world.papacy.clone()),
             monarch_rng: Some(world.monarch_rng.clone()),
@@ -216,25 +239,31 @@ impl SavedGame {
             self.countries,
             self.provinces,
             self.clock.date,
-            ScriptRestore {
-                state: self.script,
-                hre: self.hre,
-                papacy: self.papacy,
-                missions: self.missions,
-                legacy_ages: self.legacy_ages,
-                legacy_estates: self.legacy_estates,
-                ages: self.ages,
-                disasters: self.disasters,
-                estates: self.estates,
-                enabled_religions: self.enabled_religions,
-            },
-            DiplomacyRestore {
-                state: self.diplomacy,
-                rules: self.diplomacy_rules,
-            },
-            InstitutionRestore {
-                state: self.institutions,
-                replay_history: self.legacy_institutions,
+            WorldRestore {
+                government: GovernmentRestore {
+                    history: self.government_history,
+                    legacy: self.legacy_government,
+                },
+                script: ScriptRestore {
+                    state: self.script,
+                    hre: self.hre,
+                    papacy: self.papacy,
+                    missions: self.missions,
+                    legacy_ages: self.legacy_ages,
+                    legacy_estates: self.legacy_estates,
+                    ages: self.ages,
+                    disasters: self.disasters,
+                    estates: self.estates,
+                    enabled_religions: self.enabled_religions,
+                },
+                diplomacy: DiplomacyRestore {
+                    state: self.diplomacy,
+                    rules: self.diplomacy_rules,
+                },
+                institutions: InstitutionRestore {
+                    state: self.institutions,
+                    replay_history: self.legacy_institutions,
+                },
             },
         )?;
         if let Some(rng) = self.monarch_rng {
@@ -279,10 +308,27 @@ impl SavedGame {
 impl SaveCodec {
     pub fn encode_json(envelope: &SaveEnvelope) -> Result<Vec<u8>, SaveCodecError> {
         ensure_schema_version(envelope.schema_version)?;
+        if envelope.game.legacy_government {
+            return Err(SaveCodecError::Encode(
+                <serde_json::Error as serde::ser::Error>::custom(
+                    "decoded legacy saves must be restored and captured before encoding",
+                ),
+            ));
+        }
         encode_json_pretty(envelope)
     }
 
     pub fn decode_json(bytes: &[u8]) -> Result<SaveEnvelope, SaveCodecError> {
+        #[derive(Deserialize)]
+        struct Header {
+            schema_version: u32,
+        }
+        let header: Header = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
+        if (MIN_SUPPORTED_SAVE_SCHEMA_VERSION..SAVE_SCHEMA_VERSION).contains(&header.schema_version)
+        {
+            let value: Value = serde_json::from_slice(bytes).map_err(SaveCodecError::Decode)?;
+            validate_legacy_government_fields(&value)?;
+        }
         let mut source_version = SAVE_SCHEMA_VERSION;
         let mut envelope: SaveEnvelope = decode_envelope_with_migration(
             bytes,
@@ -302,6 +348,7 @@ impl SaveCodec {
                         8 => migrate_v8_to_v9(value),
                         9 => migrate_v9_to_v10(value),
                         10 => migrate_v10_to_v11(value),
+                        11 => migrate_v11_to_v12(value),
                         _ => unreachable!(),
                     };
                 }
@@ -314,6 +361,7 @@ impl SaveCodec {
         envelope.game.legacy_morale = source_version < 6;
         envelope.game.legacy_institutions =
             source_version < 7 && envelope.game.institutions.origins.is_empty();
+        envelope.game.legacy_government = source_version < GOVERNMENT_SCHEMA_VERSION;
         Ok(envelope)
     }
 
@@ -330,6 +378,39 @@ impl SaveCodec {
     pub fn read_file(path: &Path) -> Result<SaveEnvelope, SaveCodecError> {
         Self::decode_json(&read_bytes(path)?)
     }
+}
+
+fn validate_legacy_government_fields(value: &Value) -> Result<(), SaveCodecError> {
+    let conflict = |detail: &'static str| {
+        SaveCodecError::Decode(<serde_json::Error as serde::de::Error>::custom(format!(
+            "legacy save contains conflicting government state: {detail}"
+        )))
+    };
+    let Some(game) = value.get("game").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    if let Some(history) = game.get("government_history")
+        && !history.is_null()
+        && !history.as_object().is_some_and(serde_json::Map::is_empty)
+    {
+        return Err(conflict("government_history"));
+    }
+    if let Some(countries) = game.get("countries").and_then(Value::as_array) {
+        for country in countries.iter().filter_map(Value::as_object) {
+            if country
+                .get("government")
+                .is_some_and(|value| !value.is_null())
+            {
+                return Err(conflict("country.government"));
+            }
+            if let Some(progress) = country.get("reform_progress_milli")
+                && progress.as_i64() != Some(0)
+            {
+                return Err(conflict("country.reform_progress_milli"));
+            }
+        }
+    }
+    Ok(())
 }
 
 // Preserve state written by later v1 builds while filling fields absent in older saves.
@@ -464,6 +545,22 @@ fn ensure_schema_version(found: u32) -> Result<(), SaveCodecError> {
     Ok(())
 }
 
+fn migrate_v11_to_v12(mut envelope: Value) -> Value {
+    envelope["schema_version"] = json!(12);
+    if let Some(game) = envelope.get_mut("game").and_then(Value::as_object_mut) {
+        if game.get("government_history").is_none_or(Value::is_null) {
+            game.insert("government_history".into(), json!({}));
+        }
+        if let Some(countries) = game.get_mut("countries").and_then(Value::as_array_mut) {
+            for country in countries.iter_mut().filter_map(Value::as_object_mut) {
+                country.entry("government").or_insert(Value::Null);
+                country.entry("reform_progress_milli").or_insert(json!(0));
+            }
+        }
+    }
+    envelope
+}
+
 fn migrate_v10_to_v11(mut envelope: Value) -> Value {
     // Serde defaults fill missing colony and annexation fields without overwriting saved state.
     envelope["schema_version"] = json!(11);
@@ -585,6 +682,7 @@ impl SaveError {
             Self::InvalidNaval => "save.invalid_naval",
             Self::InvalidWar => "save.invalid_war",
             Self::InvalidExploration => "save.invalid_exploration",
+            Self::InvalidGovernment => "save.invalid_government",
             Self::InvalidWorld(_) => "save.invalid_world",
         }
     }

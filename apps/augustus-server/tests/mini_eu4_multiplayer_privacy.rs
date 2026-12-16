@@ -2606,6 +2606,7 @@ fn foreign_annexations_and_unexplored_dynamic_nations_are_redacted() {
         let c = setup.initial.countries.entry(tag.into()).or_default();
         c.capital = Some(Some(id));
         c.absolutism_milli = Some(0);
+        c.government = Some(None);
         setup
             .initial
             .lists
@@ -2833,4 +2834,681 @@ fn foreign_annexations_and_unexplored_dynamic_nations_are_redacted() {
             !registered
         );
     }
+}
+
+fn government_sync_rules() -> augustus_core::GovernmentRules {
+    serde_json::from_value(json!({
+        "governments": {
+            "monarchy": {
+                "id": "monarchy",
+                "basic_reform": "crown_mechanic",
+                "tiers": [
+                    {"name": "crown", "reforms": ["alpha_reform", "beta_reform"]},
+                    {"name": "council", "reforms": ["gamma_reform"]}
+                ],
+                "exclusive_groups": [["alpha_reform", "beta_reform"]],
+                "legacy_reforms": ["legacy_a"],
+                "reform_tiers": {
+                    "alpha_reform": 0,
+                    "beta_reform": 0,
+                    "gamma_reform": 1
+                }
+            }
+        },
+        "reforms": {
+            "crown_mechanic": {
+                "id": "crown_mechanic",
+                "flags": {"basic_reform": true, "monarchy": true}
+            },
+            "alpha_reform": {"id": "alpha_reform", "flags": {"monarchy": true}},
+            "beta_reform": {"id": "beta_reform", "flags": {"monarchy": true}},
+            "gamma_reform": {"id": "gamma_reform", "flags": {"monarchy": true}},
+            "legacy_a": {"id": "legacy_a", "flags": {"legacy_government": true}}
+        },
+        "ranks": {
+            "2": {"rank": 2},
+            "3": {"rank": 3}
+        }
+    }))
+    .unwrap()
+}
+
+fn government_sync_world() -> (World, GameDate) {
+    use augustus_core::{
+        GovernmentHistory, GovernmentProgressRules, GovernmentPublic, SAVE_SCHEMA_VERSION,
+        SaveCodec, SaveEnvelope, SavedGame, Simulation,
+    };
+    let opening = OpeningWorld::load(ROOT).unwrap();
+    let base = opening
+        .state()
+        .clone()
+        .with_government_rules(government_sync_rules())
+        .with_government_progress_rules(GovernmentProgressRules::default());
+    let date = opening.start_date();
+    let simulation = Simulation::new(date);
+    let bytes = SaveCodec::encode_json(&SaveEnvelope {
+        schema_version: SAVE_SCHEMA_VERSION,
+        module_id: "test".into(),
+        content_root: "test".into(),
+        debug_tainted: false,
+        opening_date: date,
+        game: SavedGame::capture(&base, &simulation, "FRA"),
+    })
+    .unwrap();
+    let mut value: Value = serde_json::from_slice(&bytes).unwrap();
+    for (tag, progress, slots) in [
+        ("FRA", 100_000, vec!["alpha_reform", "000000"]),
+        ("ENG", 54_321, vec!["beta_reform", "000000"]),
+    ] {
+        let country = value["game"]["countries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|country| country["tag"] == tag)
+            .unwrap();
+        country["reform_progress_milli"] = json!(progress);
+        country["government"] = json!({
+            "kind": "monarchy",
+            "base_rank": 2,
+            "slots": slots
+                .into_iter()
+                .map(|id| if id == "000000" { Value::Null } else { json!(id) })
+                .collect::<Vec<_>>(),
+            "legacy": null,
+        });
+    }
+    value["game"]["government_history"] = json!({
+        "FRA": {
+            "ever": ["crown_mechanic", "alpha_reform"],
+            "unlocked": ["gamma_reform"],
+            "opened": ["crown"],
+            "remainder": 777
+        },
+        "ENG": {
+            "ever": ["crown_mechanic", "beta_reform"],
+            "unlocked": ["gamma_reform"],
+            "opened": ["crown"],
+            "remainder": 111
+        }
+    });
+    let envelope = SaveCodec::decode_json(&serde_json::to_vec(&value).unwrap()).unwrap();
+    let world = envelope.game.restore(&base).unwrap().world;
+    assert_eq!(
+        world.government("FRA"),
+        Some(&GovernmentPublic {
+            kind: "monarchy".into(),
+            base_rank: 2,
+            slots: vec![Some("alpha_reform".into()), None],
+            legacy: None,
+        })
+    );
+    assert_eq!(
+        world.government_history("FRA"),
+        Some(&GovernmentHistory {
+            ever: ["crown_mechanic", "alpha_reform"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            unlocked: ["gamma_reform"].into_iter().map(String::from).collect(),
+            opened: ["crown"].into_iter().map(String::from).collect(),
+            remainder: 777,
+        })
+    );
+    (world, date)
+}
+
+fn sight(states: &[(u32, u8)]) -> Vec<u8> {
+    let mut out = vec![0; 7];
+    for &(id, value) in states {
+        out[id as usize] = value;
+    }
+    out
+}
+
+#[test]
+fn government_public_and_private_fields_follow_seat_visibility() {
+    use augustus_core::{
+        GovernmentHistory, GovernmentPublic, SightDelta,
+        sync::{CountryOwnPatch, CountryPublicPatch},
+    };
+    use augustus_net::v4::codec;
+    let (opening, date) = government_sync_world();
+    let base = opening.clone();
+    let dict = WireDictionary::new(&base).unwrap();
+    let fra_sight = sight(&[(1, 2), (2, 2), (3, 2), (4, 0)]);
+    let all_sight = vec![2; 7];
+
+    let (fra_baseline, mut fra_cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &fra_sight,
+        frame(date),
+    );
+    let fra_wire = codec::encode_baseline(&dict, &fra_baseline).unwrap();
+    let fra_decoded = codec::decode_baseline(&dict, &fra_wire).unwrap();
+    assert_eq!(
+        fra_decoded
+            .initial
+            .own
+            .as_ref()
+            .unwrap()
+            .reform_progress_milli,
+        Some(100_000)
+    );
+    assert_eq!(
+        fra_decoded.initial.lists.own_government_history,
+        Some(Some(GovernmentHistory {
+            ever: ["crown_mechanic", "alpha_reform"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            unlocked: ["gamma_reform"].into_iter().map(String::from).collect(),
+            opened: ["crown"].into_iter().map(String::from).collect(),
+            remainder: 777,
+        }))
+    );
+    assert!(
+        fra_decoded
+            .initial
+            .countries
+            .get("FRA")
+            .unwrap()
+            .government
+            .is_some()
+    );
+    assert!(!fra_decoded.initial.countries.contains_key("ENG"));
+    let mut fra_shadow = base.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&base, &fra_decoded)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().reform_progress_milli,
+        100_000
+    );
+    assert_eq!(
+        fra_shadow.government_history("FRA"),
+        base.government_history("FRA")
+    );
+    assert!(fra_shadow.country("ENG").unwrap().government.is_none());
+    assert_eq!(fra_shadow.country("ENG").unwrap().reform_progress_milli, 0);
+    assert!(fra_shadow.government_history("ENG").is_none());
+    assert_eq!(
+        fra_shadow.government("FRA"),
+        Some(&GovernmentPublic {
+            kind: "monarchy".into(),
+            base_rank: 2,
+            slots: vec![Some("alpha_reform".into()), None],
+            legacy: None,
+        })
+    );
+
+    let (eng_baseline, _eng_cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Country("ENG".into()),
+        &all_sight,
+        frame(date),
+    );
+    let eng_decoded = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &eng_baseline).unwrap(),
+    )
+    .unwrap();
+    let mut eng_shadow = base.clone();
+    eng_shadow
+        .apply_authoritative_baseline(&base, &eng_decoded)
+        .unwrap();
+    assert_eq!(
+        eng_shadow.country("ENG").unwrap().reform_progress_milli,
+        54_321
+    );
+    assert_eq!(
+        eng_shadow.government_history("ENG"),
+        base.government_history("ENG")
+    );
+    assert!(eng_shadow.country("FRA").unwrap().government.is_some());
+    assert_eq!(eng_shadow.country("FRA").unwrap().reform_progress_milli, 0);
+    assert!(eng_shadow.government_history("FRA").is_none());
+
+    let (observer_baseline, _observer_cursor) = base.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(date),
+    );
+    let observer_decoded = codec::decode_baseline(
+        &dict,
+        &codec::encode_baseline(&dict, &observer_baseline).unwrap(),
+    )
+    .unwrap();
+    assert!(observer_decoded.initial.own.is_none());
+    assert!(
+        observer_decoded
+            .initial
+            .lists
+            .own_government_history
+            .is_none()
+    );
+    assert!(
+        observer_decoded.initial.countries["FRA"]
+            .government
+            .is_some()
+    );
+    assert!(
+        observer_decoded.initial.countries["ENG"]
+            .government
+            .is_some()
+    );
+    let mut observer_shadow = base.clone();
+    observer_shadow
+        .apply_authoritative_baseline(&base, &observer_decoded)
+        .unwrap();
+    assert_eq!(
+        observer_shadow
+            .country("FRA")
+            .unwrap()
+            .reform_progress_milli,
+        0
+    );
+    assert_eq!(
+        observer_shadow
+            .country("ENG")
+            .unwrap()
+            .reform_progress_milli,
+        0
+    );
+    assert!(observer_shadow.government_history("FRA").is_none());
+    assert!(observer_shadow.government_history("ENG").is_none());
+    assert!(observer_shadow.country("FRA").unwrap().government.is_some());
+    assert!(observer_shadow.country("ENG").unwrap().government.is_some());
+
+    // Discovery in the same frame is valid only with explicit public fields.
+    let reveal = SightDelta {
+        revision: 2,
+        changes: vec![(4, 2)],
+        discovered: vec![],
+    };
+    let discovery = base.extract_seat_delta(
+        &mut fra_cursor,
+        frame(date),
+        &Default::default(),
+        Some(&reveal),
+    );
+    assert!(discovery.countries["ENG"].government.is_some());
+    let discovery =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &discovery).unwrap()).unwrap();
+    let mut corrupt = discovery.clone();
+    corrupt.visibility.clear();
+    corrupt.provinces.remove(&4);
+    let revision = fra_shadow.change_log().revision;
+    assert!(
+        fra_shadow
+            .apply_authoritative_patch(&base, &corrupt)
+            .is_err()
+    );
+    assert_eq!(fra_shadow.change_log().revision, revision);
+    assert!(fra_shadow.country("ENG").unwrap().government.is_none());
+    fra_shadow
+        .apply_authoritative_patch(&base, &discovery)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("ENG").unwrap().government,
+        base.country("ENG").unwrap().government
+    );
+    assert_eq!(fra_shadow.country("ENG").unwrap().reform_progress_milli, 0);
+    assert!(fra_shadow.government_history("ENG").is_none());
+
+    let log = Default::default();
+    let loss = SightDelta {
+        revision: 3,
+        changes: vec![(4, 0)],
+        discovered: vec![],
+    };
+    let lost = base.extract_seat_delta(&mut fra_cursor, frame(date), &log, Some(&loss));
+    assert!(lost.forgotten.contains("ENG"));
+    assert!(!lost.countries.contains_key("ENG"));
+    let lost = codec::decode_delta(&dict, &codec::encode_delta(&dict, &lost).unwrap()).unwrap();
+    fra_shadow.apply_authoritative_patch(&base, &lost).unwrap();
+    assert!(fra_shadow.country("ENG").unwrap().government.is_none());
+    assert_eq!(fra_shadow.country("ENG").unwrap().reform_progress_milli, 0);
+    assert!(fra_shadow.government_history("ENG").is_none());
+    let regain = SightDelta {
+        revision: 4,
+        changes: vec![(4, 2)],
+        discovered: vec![],
+    };
+    let regained = base.extract_seat_delta(&mut fra_cursor, frame(date), &log, Some(&regain));
+    assert!(regained.countries["ENG"].government.is_some());
+    let regained =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &regained).unwrap()).unwrap();
+    fra_shadow
+        .apply_authoritative_patch(&base, &regained)
+        .unwrap();
+    assert_eq!(
+        fra_shadow.country("ENG").unwrap().government,
+        base.country("ENG").unwrap().government
+    );
+    assert_eq!(fra_shadow.country("ENG").unwrap().reform_progress_milli, 0);
+    assert!(fra_shadow.government_history("ENG").is_none());
+
+    // Explicit clear and zero balance survive the wire; omitting the clear
+    // while leaving history or balance behind is rejected before commit.
+    let fra_government = base.country("FRA").unwrap().government.clone();
+    let clear = augustus_core::sync::AuthoritativeDelta {
+        target: SeatSyncTarget::Country("FRA".into()),
+        date,
+        month_ticked: false,
+        visibility: vec![],
+        provinces: Default::default(),
+        province_progress: Default::default(),
+        countries: BTreeMap::from([(
+            "FRA".into(),
+            CountryPublicPatch {
+                government: Some(None),
+                ..Default::default()
+            },
+        )]),
+        forgotten: Default::default(),
+        bankrupt_until: Default::default(),
+        own: Some(CountryOwnPatch {
+            reform_progress_milli: Some(0),
+            ..Default::default()
+        }),
+        budget: None,
+        tables: Default::default(),
+        lists: augustus_core::sync::ListPatch {
+            own_government_history: Some(None),
+            ..Default::default()
+        },
+        events: vec![],
+    };
+    assert!(fra_government.is_some());
+    let clear_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &clear).unwrap()).unwrap();
+    let mut bad_clear = clear_wire.clone();
+    bad_clear.lists.own_government_history = None;
+    let revision = fra_shadow.change_log().revision;
+    assert!(
+        fra_shadow
+            .apply_authoritative_patch(&base, &bad_clear)
+            .is_err()
+    );
+    assert_eq!(fra_shadow.change_log().revision, revision);
+    assert!(fra_shadow.country("FRA").unwrap().government.is_some());
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().reform_progress_milli,
+        100_000
+    );
+    fra_shadow
+        .apply_authoritative_patch(&base, &clear_wire)
+        .unwrap();
+    assert!(fra_shadow.country("FRA").unwrap().government.is_none());
+    assert_eq!(fra_shadow.country("FRA").unwrap().reform_progress_milli, 0);
+    assert!(fra_shadow.government_history("FRA").is_none());
+
+    // A seat change replaces the view and rejects a patch bound to the old target.
+    fra_shadow
+        .apply_authoritative_baseline(&base, &eng_decoded)
+        .unwrap();
+    assert!(fra_shadow.government_history("FRA").is_none());
+    assert_eq!(
+        fra_shadow.government_history("ENG"),
+        base.government_history("ENG")
+    );
+    let mut wrong_target = clear_wire.clone();
+    wrong_target.target = SeatSyncTarget::Country("FRA".into());
+    let revision = fra_shadow.change_log().revision;
+    assert!(
+        fra_shadow
+            .apply_authoritative_patch(&base, &wrong_target)
+            .is_err()
+    );
+    assert_eq!(fra_shadow.change_log().revision, revision);
+}
+
+#[test]
+fn dynamic_country_registration_requires_explicit_government_public_state() {
+    use augustus_core::sync::AuthoritativeBaseline;
+    use augustus_core::{DynamicCountryKind, DynamicCountryMeta, GovernmentPublic};
+    use augustus_net::v4::codec;
+    let (base, date) = government_sync_world();
+    let dict = WireDictionary::new(&base).unwrap();
+    let sight = vec![2; 7];
+    let (mut setup, _) = base.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &sight,
+        frame(date),
+    );
+    let province = setup.initial.provinces.get_mut(&6).unwrap();
+    province.owner = Some(Some("C00".into()));
+    province.controller = province.owner.clone();
+    let country = setup.initial.countries.entry("C00".into()).or_default();
+    country.capital = Some(Some(6));
+    country.absolutism_milli = Some(0);
+    country.government = Some(Some(GovernmentPublic {
+        kind: "monarchy".into(),
+        base_rank: 2,
+        slots: vec![Some("alpha_reform".into()), None],
+        legacy: None,
+    }));
+    setup
+        .initial
+        .lists
+        .dynamic_countries
+        .get_or_insert_default()
+        .insert(
+            "C00".into(),
+            DynamicCountryMeta {
+                kind: DynamicCountryKind::ColonialNation,
+                parent_tag: "ENG".into(),
+                colonial_region: "region_c00".into(),
+                color_rgb: [1, 2, 3],
+                name_key: "name_c00".into(),
+                founded_on: date,
+            },
+        );
+    let wire =
+        codec::decode_baseline(&dict, &codec::encode_baseline(&dict, &setup).unwrap()).unwrap();
+    let mut malformed = wire.initial.clone();
+    malformed.countries.get_mut("C00").unwrap().government = None;
+    let mut shadow = base.clone();
+    assert!(
+        shadow
+            .apply_authoritative_baseline(
+                &base,
+                &AuthoritativeBaseline {
+                    states: wire.states.clone(),
+                    initial: malformed,
+                }
+            )
+            .is_err()
+    );
+    assert!(shadow.country("C00").is_none());
+    shadow.apply_authoritative_baseline(&base, &wire).unwrap();
+    assert_eq!(
+        shadow.country("C00").unwrap().government,
+        Some(GovernmentPublic {
+            kind: "monarchy".into(),
+            base_rank: 2,
+            slots: vec![Some("alpha_reform".into()), None],
+            legacy: None,
+        })
+    );
+}
+
+#[test]
+fn government_reform_delta_is_private_and_coalesces_without_double_progress() {
+    use augustus_core::{EventKind, GovernmentReformAction, SimulationEvent};
+    use augustus_net::v4::{coalesce::CoalescedDelta, codec};
+    let (opening, date) = government_sync_world();
+    let mut world = opening.clone();
+    let dict = WireDictionary::new(&world).unwrap();
+    let all_sight = vec![2; 7];
+    let fra_sight = sight(&[(1, 2), (2, 2), (3, 2), (4, 2)]);
+    let (fra_baseline, mut fra_cursor) = world.extract_seat_baseline(
+        SeatSyncTarget::Country("FRA".into()),
+        &fra_sight,
+        frame(date),
+    );
+    let (eng_baseline, mut eng_cursor) = world.extract_seat_baseline(
+        SeatSyncTarget::Country("ENG".into()),
+        &all_sight,
+        frame(date),
+    );
+    let (observer_baseline, mut observer_cursor) = world.extract_seat_baseline(
+        SeatSyncTarget::Observer { focus: None },
+        &all_sight,
+        frame(date),
+    );
+    let mut fra_shadow = opening.clone();
+    fra_shadow
+        .apply_authoritative_baseline(&opening, &fra_baseline)
+        .unwrap();
+    let mut eng_shadow = opening.clone();
+    eng_shadow
+        .apply_authoritative_baseline(&opening, &eng_baseline)
+        .unwrap();
+    let mut observer_shadow = opening.clone();
+    observer_shadow
+        .apply_authoritative_baseline(&opening, &observer_baseline)
+        .unwrap();
+    let quote = world.quote_government_reform("FRA", "gamma_reform", date, None);
+    assert!(quote.available, "{:?}", quote.reason);
+    assert_eq!(quote.action, Some(GovernmentReformAction::Advance));
+    assert_eq!(quote.cost_milli, Some(100_000));
+    world
+        .execute(
+            Command::EnactGovernmentReform {
+                country: "FRA".into(),
+                reform_id: "gamma_reform".into(),
+                expected_government: quote.expected_government.clone(),
+                expected_current: quote.expected_current.clone(),
+                expected_cost_milli: quote.expected_cost_milli,
+            },
+            date,
+        )
+        .unwrap();
+    assert_eq!(world.country("FRA").unwrap().reform_progress_milli, 0);
+    let events = [SimulationEvent {
+        date,
+        seq: 1,
+        kind: EventKind::GovernmentReformChanged {
+            country: "FRA".into(),
+            tier_id: "council".into(),
+            previous: None,
+            current: Some("gamma_reform".into()),
+        },
+    }];
+    let log = world.take_change_log();
+    let frame = || SeatFrame {
+        date,
+        humans: &["FRA", "ENG"],
+        events: &events,
+    };
+    let fra_delta = world.extract_seat_delta(&mut fra_cursor, frame(), &log, None);
+    let fra_delta =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &fra_delta).unwrap()).unwrap();
+    assert_eq!(
+        fra_delta.own.as_ref().unwrap().reform_progress_milli,
+        Some(0)
+    );
+    assert_eq!(
+        fra_delta.lists.own_government_history,
+        Some(Some(world.government_history("FRA").unwrap().clone()))
+    );
+    assert_eq!(fra_delta.events, events);
+    assert_eq!(
+        fra_delta.countries["FRA"].government,
+        Some(world.country("FRA").unwrap().government.clone())
+    );
+    let mut coalesced = CoalescedDelta {
+        server_tick: 1,
+        clock: Default::default(),
+        delta: fra_delta.clone(),
+    };
+    coalesced.merge(fra_delta.clone());
+    assert_eq!(
+        coalesced.delta.own.as_ref().unwrap().reform_progress_milli,
+        Some(0)
+    );
+    fra_shadow
+        .apply_authoritative_patch(&opening, &fra_delta)
+        .unwrap();
+    assert_eq!(fra_shadow.country("FRA").unwrap().reform_progress_milli, 0);
+    assert_eq!(
+        fra_shadow.government_history("FRA"),
+        world.government_history("FRA")
+    );
+    assert_eq!(
+        fra_shadow.country("FRA").unwrap().government,
+        world.country("FRA").unwrap().government
+    );
+
+    let eng_delta = world.extract_seat_delta(&mut eng_cursor, frame(), &log, None);
+    let observer_delta = world.extract_seat_delta(&mut observer_cursor, frame(), &log, None);
+    let eng_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &eng_delta).unwrap()).unwrap();
+    let observer_wire =
+        codec::decode_delta(&dict, &codec::encode_delta(&dict, &observer_delta).unwrap()).unwrap();
+    assert!(eng_wire.events.is_empty());
+    assert!(observer_wire.events.is_empty());
+    assert!(eng_wire.own.is_none());
+    assert!(observer_wire.own.is_none());
+    assert!(observer_wire.lists.own_government_history.is_none());
+    assert!(eng_wire.lists.own_government_history.is_none());
+    assert_eq!(
+        eng_wire.countries["FRA"].government,
+        Some(world.country("FRA").unwrap().government.clone())
+    );
+    assert_eq!(
+        observer_wire.countries["FRA"].government,
+        Some(world.country("FRA").unwrap().government.clone())
+    );
+    eng_shadow
+        .apply_authoritative_patch(&opening, &eng_wire)
+        .unwrap();
+    observer_shadow
+        .apply_authoritative_patch(&opening, &observer_wire)
+        .unwrap();
+    assert_eq!(
+        eng_shadow.country("FRA").unwrap().government,
+        world.country("FRA").unwrap().government
+    );
+    assert_eq!(eng_shadow.country("FRA").unwrap().reform_progress_milli, 0);
+    assert!(eng_shadow.government_history("FRA").is_none());
+    assert_eq!(
+        observer_shadow.country("FRA").unwrap().government,
+        world.country("FRA").unwrap().government
+    );
+    assert_eq!(
+        observer_shadow
+            .country("FRA")
+            .unwrap()
+            .reform_progress_milli,
+        0
+    );
+    assert!(observer_shadow.government_history("FRA").is_none());
+
+    let mut leaked = observer_wire.clone();
+    leaked.lists.own_government_history = Some(world.government_history("FRA").cloned());
+    let revision = observer_shadow.change_log().revision;
+    assert!(
+        observer_shadow
+            .apply_authoritative_patch(&opening, &leaked)
+            .is_err()
+    );
+    assert_eq!(observer_shadow.change_log().revision, revision);
+    let mut foreign_patch = eng_wire.clone();
+    foreign_patch.target = SeatSyncTarget::Country("FRA".into());
+    assert!(
+        eng_shadow
+            .apply_authoritative_patch(&opening, &foreign_patch)
+            .is_err()
+    );
+
+    // Cross-view coalescing is refused instead of mixing two private views.
+    let mut cross = CoalescedDelta {
+        server_tick: 1,
+        clock: Default::default(),
+        delta: fra_delta.clone(),
+    };
+    let before = cross.delta.clone();
+    cross.merge(eng_wire.clone());
+    assert_eq!(cross.delta, before);
 }
