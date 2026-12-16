@@ -428,6 +428,33 @@ pub fn decode(kind: &str, values: &Map<String, Value>, country: &str) -> Result<
                 },
             }
         }
+        "enact_government_reform" => {
+            if let Some(explicit) = args.optional::<String>("country")?
+                && explicit != country
+            {
+                return Err(Failure::new(
+                    "government.no_permission",
+                    "Only the active player country can enact its own reform",
+                ));
+            }
+            let optional_text = |field: &str| -> Result<Option<String>, Failure> {
+                match args.optional::<String>(field)? {
+                    Some(value) if value.trim().is_empty() => Err(args.invalid(field)),
+                    other => Ok(other),
+                }
+            };
+            let expected_cost_milli = match args.optional::<i64>("expected_cost_milli")? {
+                Some(cost) if cost < 0 => return Err(invalid("expected_cost_milli")),
+                other => other,
+            };
+            Command::EnactGovernmentReform {
+                country,
+                reform_id: text("reform_id")?,
+                expected_government: optional_text("expected_government")?,
+                expected_current: optional_text("expected_current")?,
+                expected_cost_milli,
+            }
+        }
         _ => {
             return Err(Failure::new(
                 "command.unknown_kind",

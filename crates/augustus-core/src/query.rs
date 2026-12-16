@@ -6,12 +6,14 @@
 mod ages;
 mod disasters;
 mod estates;
+mod government;
 mod hre;
 mod naval;
 mod papacy;
 pub use ages::*;
 pub use disasters::*;
 pub use estates::*;
+pub use government::*;
 pub use hre::*;
 mod ledger;
 pub use naval::*;
@@ -59,6 +61,8 @@ pub enum QueryRequest {
     AgesOverview,
     DisastersOverview,
     EstatesOverview,
+    GovernmentOverview,
+    GovernmentSummary,
     HreOverview,
     PapacyOverview,
     FleetTradeMissionQuote {
@@ -101,6 +105,8 @@ pub enum QueryResponse {
     AgesOverview(AgesOverview),
     DisastersOverview(DisastersOverview),
     EstatesOverview(EstatesOverview),
+    GovernmentOverview(Box<GovernmentOverview>),
+    GovernmentSummary(Box<GovernmentSummary>),
     HreOverview(HreOverview),
     PapacyOverview(PapacyOverview),
     FleetTradeMissionQuote(Vec<ProtectTradeNodeQuote>),
@@ -238,6 +244,12 @@ impl View<'_> {
             }
             QueryRequest::EstatesOverview => {
                 QueryResponse::EstatesOverview(self.estates_overview(self.actor()?))
+            }
+            QueryRequest::GovernmentOverview => {
+                QueryResponse::GovernmentOverview(Box::new(self.government_overview(self.actor()?)))
+            }
+            QueryRequest::GovernmentSummary => {
+                QueryResponse::GovernmentSummary(Box::new(self.government_summary(self.actor()?)))
             }
             QueryRequest::HreOverview => {
                 QueryResponse::HreOverview(self.hre_overview(self.actor()?))

@@ -306,6 +306,10 @@ impl SessionRead<'_> {
     fn country(&self, tag: &str) -> Result {
         let mut data = report::country_report(self.world, tag, &(self.country_name)(tag))
             .map_err(|e| Failure::new("query.unknown_country", e))?;
+        let date = self.simulation.clock().date();
+        data["government"] =
+            report::government_report(self.world, tag, self.player == Some(tag), date)
+                .map_err(|e| Failure::new("query.unknown_country", e))?;
         for branch in crate::TECHNOLOGY_BRANCHES {
             if let Ok(quote) =
                 self.world
@@ -453,6 +457,11 @@ impl SessionRead<'_> {
                 args.optional::<String>("scope_country")?.as_deref(),
                 args.optional("scope_province")?,
             )),
+            "government" => {
+                let tag = tag()?;
+                report::government_report(world, &tag, self.player == Some(tag.as_str()), date)
+                    .map_err(|e| Failure::new("query.unknown_country", e))
+            }
             "clock" => Ok(report::clock_report(self.simulation)),
             "country" => self.country(&tag()?),
             "province" => {

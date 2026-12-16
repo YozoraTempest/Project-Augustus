@@ -11,14 +11,19 @@ use augustus_core::{
     GovernmentDef, GovernmentHistory, GovernmentHistoryOp, GovernmentInvariantViolation,
     GovernmentMechanicDef, GovernmentProgressError, GovernmentProgressRules, GovernmentPublic,
     GovernmentRankDef, GovernmentReformAction, GovernmentReformBlock, GovernmentReplayIssueKind,
-    GovernmentRules, GrantedPrivilege, ModifierKey as K, ModifierSource, ModifierValue, Money,
-    PoliticsRules, PreDharmaMapping, Province, ProvinceKind, REBEL_TAG, ReformConditional,
-    ReformDef, ReformFlags, ReformPermits, ReformTier, Simulation, World,
+    GovernmentRules, GrantedPrivilege, LedgerPolicy, ModifierKey as K, ModifierSource,
+    ModifierValue, Money, PoliticsRules, PreDharmaMapping, Province, ProvinceKind, QueryRequest,
+    QueryResponse, REBEL_TAG, ReformConditional, ReformDef, ReformFlags, ReformPermits, ReformTier,
+    Simulation, World,
+    debug::protocol::{SessionEvents, SessionRead},
     replay_government_history,
     script::{
-        DecisionDef, Evaluator, Metric, ScopeContext, ScriptCatalog, TriBool, TriggerExpr as T,
+        DecisionDef, EffectStmt, Evaluator, Metric, ScopeContext, ScriptCatalog, TriBool,
+        TriggerExpr as T,
     },
+    sync::SeatSyncTarget,
 };
+use serde_json::{Map, Value, json};
 
 fn day(year: i16, month: u8, day: u8) -> GameDate {
     GameDate::new(year, month, day).unwrap()
@@ -2325,4 +2330,441 @@ fn reform_replacement_clamps_absolutism_once_against_final_cap() {
     assert!(world.change_log().domains.contains(DirtyDomains::AGES));
     assert_eq!(world.country("BBB").unwrap().absolutism_milli, 0);
     assert_eq!(world.government_invariant_violations(), Vec::new());
+}
+
+#[test]
+fn government_query_keeps_selected_reform_and_reports_unknown_and_last_tier_boundaries() {
+    let mut rules = rules();
+    rules.reforms.get_mut("alpha_reform").unwrap().potential = T::Always(false);
+    let mut unknown = reform("unknown_potential_form");
+    unknown.potential = T::Unsupported;
+    unknown.icon = Some("unknown".into());
+    rules.reforms.insert(unknown.id.clone(), unknown);
+    let mut disabled = reform("disabled_trigger_form");
+    disabled.trigger = T::Always(false);
+    disabled.icon = Some("disabled".into());
+    rules.reforms.insert(disabled.id.clone(), disabled);
+    let def = rules.governments.get_mut("monarchy").unwrap();
+    def.tiers[0].reforms.extend([
+        "unknown_potential_form".into(),
+        "disabled_trigger_form".into(),
+    ]);
+    def.reform_tiers.insert("unknown_potential_form".into(), 0);
+    def.reform_tiers.insert("disabled_trigger_form".into(), 0);
+    let world = world_with_governments().with_government_rules(rules.clone());
+    let date = day(1450, 1, 2);
+    let request = QueryRequest::GovernmentOverview;
+    let QueryResponse::GovernmentOverview(overview) = world.execute_query(
+        &SeatSyncTarget::Country("AAA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        date,
+        &request,
+    ) else {
+        panic!("expected government overview");
+    };
+    assert_eq!(overview.country, "AAA");
+    assert_eq!(overview.government_kind.as_deref(), Some("monarchy"));
+    assert_eq!(overview.base_reform.as_deref(), Some("crown_mechanic"));
+    assert_eq!(overview.base_rank, Some(1));
+    assert_eq!(overview.effective_rank, Some(2));
+    assert_eq!(overview.fixed_rank, Some(2));
+    assert_eq!(overview.tier_count, 3);
+    assert_eq!(overview.reform_level, 2);
+    assert_eq!(overview.legacy, None);
+    let crown = &overview.tiers[0];
+    assert_eq!(
+        crown.selected.as_ref().map(|reform| reform.id.as_str()),
+        Some("alpha_reform")
+    );
+    let alpha = crown.selected.as_ref().unwrap();
+    assert!(alpha.selected);
+    assert_eq!(alpha.potential_met, Some(false));
+    assert_eq!(
+        alpha.action_kind,
+        Some(GovernmentReformAction::AlreadySelected)
+    );
+    assert!(
+        crown
+            .visible_reforms
+            .iter()
+            .any(|reform| reform.id == "alpha_reform" && reform.selected)
+    );
+    assert!(
+        !crown
+            .visible_reforms
+            .iter()
+            .any(|reform| reform.id == "crown_mechanic")
+    );
+    assert!(overview.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "government.potential_unknown"
+            && diagnostic.tier_index == Some(0)
+            && diagnostic.reform_id.as_deref() == Some("unknown_potential_form")
+    }));
+    let visible_ids: Vec<_> = crown
+        .visible_reforms
+        .iter()
+        .map(|reform| reform.id.as_str())
+        .collect();
+    assert!(!visible_ids.contains(&"secret_reform"));
+    assert!(!visible_ids.contains(&"unknown_potential_form"));
+    assert!(
+        !overview
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.reform_id.as_deref() == Some("secret_reform"))
+    );
+    let disabled = crown
+        .visible_reforms
+        .iter()
+        .find(|reform| reform.id == "disabled_trigger_form")
+        .unwrap();
+    assert_eq!(
+        disabled.quote.reason,
+        Some(GovernmentReformBlock::TriggerUnmet)
+    );
+    assert_eq!(
+        disabled.disabled_reason_code.as_deref(),
+        Some("government.trigger_unmet")
+    );
+    assert_eq!(disabled.potential_met, Some(true));
+    let serialized = serde_json::to_string(&overview).unwrap();
+    assert!(!serialized.contains("secret_reform"));
+    assert!(!serialized.contains("secret_flag"));
+
+    let mut legacy_country = country_with("LEG", 2, [None, None, None], Some("legacy_a"));
+    legacy_country.capital = Some(1);
+    let legacy_world = World::new(
+        [legacy_country],
+        [(1, owned_province("LEG", (2, 1, 1), 0))].into(),
+        [1],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_age_rules(common::age_rules(), date)
+    .with_government_rules(rules.clone())
+    .with_government_history(BTreeMap::from([(
+        "LEG".to_owned(),
+        history(&["crown"], &["legacy_a", "crown_mechanic"]),
+    )]));
+    let QueryResponse::GovernmentOverview(legacy) = legacy_world.execute_query(
+        &SeatSyncTarget::Country("LEG".into()),
+        &[],
+        LedgerPolicy::Standard,
+        date,
+        &request,
+    ) else {
+        panic!("expected legacy overview");
+    };
+    assert_eq!(legacy.legacy.as_deref(), Some("legacy_a"));
+    assert_eq!(legacy.reform_level, 1);
+    let legacy_selected = legacy.tiers[0].selected.as_ref().expect("legacy selected");
+    assert_eq!(legacy_selected.id, "legacy_a");
+    assert!(legacy_selected.is_legacy);
+    assert!(legacy_selected.selected);
+    assert!(
+        !legacy.tiers[0]
+            .visible_reforms
+            .iter()
+            .any(|reform| reform.id == "legacy_a")
+    );
+
+    let mut full = country_with(
+        "FULL",
+        1,
+        [
+            Some("alpha_reform"),
+            Some("gamma_reform"),
+            Some("tier3_reform"),
+        ],
+        None,
+    );
+    full.capital = Some(1);
+    let full_history = history(
+        &["crown", "council", "administration"],
+        &[
+            "alpha_reform",
+            "gamma_reform",
+            "tier3_reform",
+            "crown_mechanic",
+        ],
+    );
+    let full_world = World::new(
+        [full],
+        [(1, owned_province("FULL", (2, 1, 1), 0))].into(),
+        [1],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_age_rules(common::age_rules(), date)
+    .with_government_rules(rules.clone())
+    .with_government_history(BTreeMap::from([("FULL".to_owned(), full_history)]));
+    let QueryResponse::GovernmentOverview(full_overview) = full_world.execute_query(
+        &SeatSyncTarget::Country("FULL".into()),
+        &[],
+        LedgerPolicy::Standard,
+        date,
+        &request,
+    ) else {
+        panic!("expected full overview");
+    };
+    assert_eq!(full_overview.reform_level, 3);
+    assert!(full_overview.is_last_tier);
+    assert_eq!(full_overview.current_tier, None);
+    assert!(full_overview.next_tier.is_none());
+    assert_eq!(full_overview.next_cost_milli, None);
+    assert!(!full_overview.can_afford_next_tier);
+    assert_eq!(full_overview.progress_ratio_permille, None);
+
+    let stale_world = world
+        .clone()
+        .with_government_progress_rules(GovernmentProgressRules {
+            yearly_base_progress_milli: 0,
+            ..Default::default()
+        });
+    let QueryResponse::GovernmentOverview(no_growth) = stale_world.execute_query(
+        &SeatSyncTarget::Country("AAA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        date,
+        &request,
+    ) else {
+        panic!("expected no-growth overview");
+    };
+    let next = no_growth.next_tier.as_ref().expect("next tier");
+    assert_eq!(next.cost_milli, Some(140_000));
+    assert_eq!(next.months_to_afford, None);
+    assert_eq!(next.expected_date, None);
+    assert_eq!(
+        no_growth.progress.as_ref().unwrap().annual_net_millionths,
+        0
+    );
+
+    let empty = world
+        .clone()
+        .with_government_rules(GovernmentRules::default());
+    let QueryResponse::GovernmentOverview(empty_overview) = empty.execute_query(
+        &SeatSyncTarget::Country("AAA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        date,
+        &request,
+    ) else {
+        panic!("expected empty overview");
+    };
+    assert!(!empty_overview.has_government_content);
+    assert_eq!(empty_overview.government_kind, None);
+    assert!(empty_overview.tiers.is_empty());
+    let QueryResponse::GovernmentSummary(empty_summary) = empty.execute_query(
+        &SeatSyncTarget::Country("AAA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::GovernmentSummary,
+    ) else {
+        panic!("expected empty summary");
+    };
+    assert!(!empty_summary.has_government_content);
+    assert_eq!(empty_summary.next_cost_milli, None);
+    let observer = world.execute_query(
+        &SeatSyncTarget::Observer { focus: None },
+        &[],
+        LedgerPolicy::Standard,
+        date,
+        &request,
+    );
+    assert!(matches!(observer, QueryResponse::Error(_)));
+}
+
+#[test]
+fn government_legal_reports_stable_codes_for_hidden_locked_and_unsupported_reforms() {
+    let mut rules = rules();
+    let mut unsupported = reform("unsupported_effect_form");
+    unsupported.effect = vec![EffectStmt::Unsupported];
+    rules.reforms.insert(unsupported.id.clone(), unsupported);
+    let mut hidden_a = reform("hidden_a_form");
+    hidden_a.potential = T::Always(false);
+    rules.reforms.insert(hidden_a.id.clone(), hidden_a);
+    let mut hidden_b = reform("hidden_b_form");
+    hidden_b.potential = T::And(vec![
+        T::Tag("BBB".into()),
+        T::HasCountryFlag("secret_flag".into()),
+    ]);
+    rules.reforms.insert(hidden_b.id.clone(), hidden_b);
+    let def = rules.governments.get_mut("monarchy").unwrap();
+    def.tiers[0].reforms.extend([
+        "unsupported_effect_form".into(),
+        "hidden_a_form".into(),
+        "hidden_b_form".into(),
+    ]);
+    def.reform_tiers.insert("unsupported_effect_form".into(), 0);
+    def.reform_tiers.insert("hidden_a_form".into(), 0);
+    def.reform_tiers.insert("hidden_b_form".into(), 0);
+    let date = day(1450, 1, 2);
+    let simulation = Simulation::new(date);
+    let mut world = world_with_governments().with_government_rules(rules.clone());
+    let legal_action = |world: &World, player: Option<&str>, reform_id: &str| -> Value {
+        let country_name = |tag: &str| tag.to_owned();
+        let province_name = |id: u32| id.to_string();
+        let mut args = Map::new();
+        args.insert("reform_id".into(), json!(reform_id));
+        let mut menu = SessionRead {
+            world,
+            simulation: &simulation,
+            player,
+            events: None,
+            status: Value::Null,
+            country_name: &country_name,
+            province_name: &province_name,
+        }
+        .legal("government", &args)
+        .unwrap();
+        menu["actions"].as_array_mut().unwrap().remove(0)
+    };
+    let country_name = |tag: &str| tag.to_owned();
+    let province_name = |id: u32| id.to_string();
+    let menu = SessionRead {
+        world: &world,
+        simulation: &simulation,
+        player: Some("AAA"),
+        events: None,
+        status: Value::Null,
+        country_name: &country_name,
+        province_name: &province_name,
+    }
+    .legal("government", &Map::new())
+    .unwrap();
+    let default_ids: Vec<_> = menu["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|action| action["args"]["reform_id"].as_str().unwrap())
+        .collect();
+    assert!(default_ids.contains(&"alpha_reform"));
+    assert!(!default_ids.contains(&"hidden_a_form"));
+    assert!(!default_ids.contains(&"hidden_b_form"));
+    let hidden_a = legal_action(&world, Some("AAA"), "hidden_a_form");
+    let hidden_b = legal_action(&world, Some("AAA"), "hidden_b_form");
+    for action in [&hidden_a, &hidden_b] {
+        assert_eq!(action["available"], false);
+        assert_eq!(action["error_code"], "government.hidden");
+        assert_eq!(action["quote"]["hidden"], true);
+        assert_eq!(action["quote"]["reason"], "hidden");
+        assert!(action["quote"]["tier_index"].is_null());
+        assert!(action["quote"]["cost_milli"].is_null());
+        assert!(action["quote"]["expected_current"].is_null());
+        assert!(action["quote"]["expected_cost_milli"].is_null());
+    }
+    let mut quote_a = hidden_a["quote"].clone();
+    let mut quote_b = hidden_b["quote"].clone();
+    quote_a.as_object_mut().unwrap().remove("reform_id");
+    quote_b.as_object_mut().unwrap().remove("reform_id");
+    assert_eq!(quote_a, quote_b);
+    let hidden_text = serde_json::to_string(&hidden_b).unwrap();
+    assert!(!hidden_text.contains("secret_flag"));
+    assert!(!hidden_text.contains("tag"));
+    let before_balance = world.country("AAA").unwrap().reform_progress_milli;
+    let before_slots = world.government("AAA").unwrap().slots.clone();
+    let hidden_error = SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("AAA"),
+            hidden_b["kind"].as_str().unwrap(),
+            hidden_b["args"].as_object().unwrap(),
+        )
+        .err()
+        .expect("hidden reform must fail");
+    assert_eq!(hidden_error.code, "government.hidden");
+    assert_eq!(
+        world.country("AAA").unwrap().reform_progress_milli,
+        before_balance
+    );
+    assert_eq!(world.government("AAA").unwrap().slots, before_slots);
+    let selected = legal_action(&world, Some("AAA"), "gamma_reform");
+    assert_eq!(selected["error_code"], "government.already_selected");
+    assert_eq!(selected["quote"]["selected"], true);
+    let unsupported_action = legal_action(&world, Some("AAA"), "unsupported_effect_form");
+    assert_eq!(
+        unsupported_action["error_code"],
+        "government.unsupported_effect"
+    );
+    assert_eq!(unsupported_action["quote"]["reason"], "unsupported_effect");
+    assert_eq!(unsupported_action["quote"]["cost_milli"], 50_000);
+    let mut no_permission_args = Map::new();
+    no_permission_args.insert("reform_id".into(), json!("hidden_a_form"));
+    let no_permission = SessionRead {
+        world: &world,
+        simulation: &simulation,
+        player: Some("NOGOV"),
+        events: None,
+        status: Value::Null,
+        country_name: &country_name,
+        province_name: &province_name,
+    }
+    .legal("government", &no_permission_args)
+    .unwrap_err();
+    assert_eq!(no_permission.code, "government.no_permission");
+    let mut locked = country_with(
+        "LOCK",
+        1,
+        [Some("alpha_reform"), Some("locked_old"), None],
+        None,
+    );
+    locked.capital = Some(1);
+    let lock_history = history(
+        &["crown", "council"],
+        &["alpha_reform", "locked_old", "crown_mechanic"],
+    );
+    let lock_world = World::new(
+        [locked],
+        [(1, owned_province("LOCK", (2, 1, 1), 0))].into(),
+        [1],
+        [],
+        common::military_rules(),
+        [],
+    )
+    .unwrap()
+    .with_age_rules(common::age_rules(), date)
+    .with_government_rules(rules)
+    .with_government_history(BTreeMap::from([("LOCK".to_owned(), lock_history)]));
+    let locked_action = legal_action(&lock_world, Some("LOCK"), "delta_reform");
+    assert_eq!(locked_action["available"], false);
+    assert_eq!(locked_action["error_code"], "government.locked");
+    assert_eq!(locked_action["quote"]["reason"], "locked");
+    let QueryResponse::GovernmentOverview(lock_overview) = lock_world.execute_query(
+        &SeatSyncTarget::Country("LOCK".into()),
+        &[],
+        LedgerPolicy::Standard,
+        date,
+        &QueryRequest::GovernmentOverview,
+    ) else {
+        panic!("expected lock overview");
+    };
+    assert!(lock_overview.tiers[1].locked);
+    assert_eq!(
+        lock_overview.tiers[1].lock_reason_code.as_deref(),
+        Some("government.locked")
+    );
+    assert_eq!(
+        lock_overview.tiers[1].selected_id.as_deref(),
+        Some("locked_old")
+    );
+    let mut lock_args = Map::new();
+    lock_args.insert("reform_id".into(), json!("delta_reform"));
+    let observer = SessionRead {
+        world: &world,
+        simulation: &simulation,
+        player: None,
+        events: None,
+        status: Value::Null,
+        country_name: &country_name,
+        province_name: &province_name,
+    };
+    let observer_error = observer.legal("government", &lock_args).unwrap_err();
+    assert_eq!(observer_error.code, "session.no_player");
 }

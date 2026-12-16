@@ -133,6 +133,17 @@ impl GovernmentPublic {
         self.legacy.as_deref() == Some(id)
             || self.slots.iter().flatten().any(|selected| selected == id)
     }
+
+    /// 指定层当前生效项；首层的兼容旧制项优先于现代槽位。
+    pub fn tier_occupant(&self, tier_index: usize) -> Option<&str> {
+        if tier_index == 0 {
+            self.legacy
+                .as_deref()
+                .or_else(|| self.slots.first().and_then(Option::as_deref))
+        } else {
+            self.slots.get(tier_index).and_then(Option::as_deref)
+        }
+    }
 }
 
 /// 私有政府履历：国家曾经、许可、已开放层与进度余数。
@@ -743,7 +754,7 @@ impl GovernmentProgressError {
 }
 
 /// 进度分项来源，保留到具体修正来源以便解释月增。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernmentProgressSource {
     pub key: ModifierKey,
     pub source: ModifierSource,
@@ -751,7 +762,7 @@ pub struct GovernmentProgressSource {
 }
 
 /// 当月改革进度分项与统一舍入后的年化净额；报价与月结读取同一结果。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernmentProgressBreakdown {
     pub country: String,
     pub balance_milli: i64,
@@ -773,14 +784,14 @@ pub struct GovernmentProgressBreakdown {
 }
 
 /// 当前政府修正来源摘要。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernmentModifierLine {
     pub source: ModifierSource,
     pub key: ModifierKey,
     pub value: ModifierValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernmentSourceSummary {
     pub government_kind: String,
     pub base_reform: Option<String>,
@@ -908,7 +919,7 @@ impl From<GovernmentReformBlock> for GovernmentError {
 }
 
 /// 只读改革报价；隐藏项不会返回私有条件、未知他国 ID 或原始脚本参数。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GovernmentReformQuote {
     pub country: String,
     pub reform_id: String,
@@ -934,6 +945,30 @@ pub struct GovernmentReformQuote {
 }
 
 impl GovernmentReformQuote {
+    pub fn error_code(&self) -> Option<&'static str> {
+        self.reason.map(GovernmentReformBlock::error_code)
+    }
+}
+
+/// 最早缺失层的只读推进报价；与候选项共用同一费用和预计日期算法。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct GovernmentNextTierQuote {
+    pub tier_index: usize,
+    pub tier_key: String,
+    pub action: Option<GovernmentReformAction>,
+    pub cost_milli: Option<i64>,
+    pub balance_milli: i64,
+    pub affordable: bool,
+    pub months_to_afford: Option<u32>,
+    pub expected_date: Option<GameDate>,
+    pub expected_government: Option<String>,
+    pub expected_current: Option<String>,
+    pub expected_cost_milli: Option<i64>,
+    pub reason: Option<GovernmentReformBlock>,
+}
+
+impl GovernmentNextTierQuote {
     pub fn error_code(&self) -> Option<&'static str> {
         self.reason.map(GovernmentReformBlock::error_code)
     }
@@ -1035,13 +1070,7 @@ fn reform_permits_normal_conversion(rules: &GovernmentRules, reform: &ReformDef)
 }
 
 fn current_tier_occupant(government: &GovernmentPublic, tier: usize) -> Option<String> {
-    if tier == 0 {
-        return government
-            .legacy
-            .clone()
-            .or_else(|| government.slots.first().cloned().flatten());
-    }
-    government.slots.get(tier).cloned().flatten()
+    government.tier_occupant(tier).map(str::to_owned)
 }
 
 fn previous_tiers_filled(government: &GovernmentPublic, tier: usize) -> bool {
@@ -2121,7 +2150,7 @@ impl World {
         })
     }
 
-    fn government_source_summary(&self, tag: &str) -> Option<GovernmentSourceSummary> {
+    pub fn government_source_summary(&self, tag: &str) -> Option<GovernmentSourceSummary> {
         let country = self.country(tag)?;
         let government = country.government.as_ref()?;
         let rules = self.government_rules();
@@ -2207,6 +2236,85 @@ impl World {
             }
             GovernmentReformAction::AlreadySelected => Ok(0),
         }
+    }
+
+    fn reform_action_at(
+        &self,
+        tag: &str,
+        tier_index: usize,
+        tier_key: &str,
+        occupied: bool,
+    ) -> GovernmentReformAction {
+        if occupied {
+            GovernmentReformAction::Replace
+        } else if tier_index == 0
+            || self
+                .government_history
+                .get(tag)
+                .is_some_and(|history| history.opened.contains(tier_key))
+        {
+            GovernmentReformAction::Select
+        } else {
+            GovernmentReformAction::Advance
+        }
+    }
+
+    /// 报价最早缺失层的费用、可负担性与预计日期；末层、无政府或未知政体返回 None。
+    pub fn quote_government_next_tier(
+        &self,
+        tag: &str,
+        date: GameDate,
+    ) -> Option<GovernmentNextTierQuote> {
+        if !self.has_government_content() || tag == REBEL_TAG {
+            return None;
+        }
+        let country = self.country(tag)?;
+        let government = country.government.as_ref()?;
+        let rules = self.government_rules();
+        let def = rules.government(&government.kind)?;
+        let tier_index = (0..def.tiers.len())
+            .find(|&index| current_tier_occupant(government, index).is_none())?;
+        let tier_key = def.tiers.get(tier_index)?.name.clone();
+        let action = self.reform_action_at(tag, tier_index, &tier_key, false);
+        let balance = country.reform_progress_milli;
+        let mut quote = GovernmentNextTierQuote {
+            tier_index,
+            tier_key,
+            action: Some(action),
+            cost_milli: None,
+            balance_milli: balance,
+            affordable: false,
+            months_to_afford: None,
+            expected_date: None,
+            expected_government: Some(government.kind.clone()),
+            expected_current: None,
+            expected_cost_milli: None,
+            reason: None,
+        };
+        match self.quote_cost_milli(action, tier_index) {
+            Ok(cost) => {
+                quote.cost_milli = Some(cost);
+                quote.expected_cost_milli = Some(cost);
+                quote.affordable = balance >= cost;
+                if balance >= cost {
+                    quote.months_to_afford = Some(0);
+                } else if let Ok(breakdown) = self.reform_progress_breakdown(tag)
+                    && let Some(months) = projected_months(
+                        balance,
+                        breakdown.remainder,
+                        cost,
+                        breakdown.annual_net_millionths,
+                    )
+                {
+                    quote.months_to_afford = Some(months);
+                    if months > 0 {
+                        quote.expected_date = expected_date_after_months(date, months);
+                    }
+                }
+            }
+            Err(block) => quote.reason = Some(block),
+        }
+        Some(quote)
     }
 
     pub fn quote_government_reform(
@@ -2341,18 +2449,7 @@ impl World {
         let trigger = eval.eval_tri(&scope, &reform.trigger);
 
         let legacy_occupant = tier_index == 0 && government.legacy.is_some();
-        let action = if occupant.is_some() {
-            GovernmentReformAction::Replace
-        } else if tier_index == 0
-            || self
-                .government_history
-                .get(tag)
-                .is_some_and(|history| history.opened.contains(&tier_key))
-        {
-            GovernmentReformAction::Select
-        } else {
-            GovernmentReformAction::Advance
-        };
+        let action = self.reform_action_at(tag, tier_index, &tier_key, occupant.is_some());
         quote.tier_index = Some(tier_index);
         quote.tier_key = Some(tier_key.clone());
         quote.replace = occupant.clone();
@@ -2456,7 +2553,7 @@ impl World {
         quote
     }
 
-    fn push_government_diagnostic(
+    pub(crate) fn push_government_diagnostic(
         &mut self,
         tag: &str,
         date: GameDate,
