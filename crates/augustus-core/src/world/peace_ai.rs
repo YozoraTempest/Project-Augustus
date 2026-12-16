@@ -8,7 +8,11 @@ use std::{
 
 use serde::Serialize;
 
-use crate::{CasusBelli, Command, GameDate, Money, MonthlyBudget, UnitKind, economy::AnnualBudget};
+use crate::script::{Evaluator, ScopeContext, TriBool, WeightSpec};
+use crate::{
+    CasusBelli, Command, CommandError, GameDate, GovernmentReformAction, Money, MonthlyBudget,
+    UnitKind, economy::AnnualBudget,
+};
 
 use crate::EventSink;
 use crate::compute::{BatchSize, per_owner};
@@ -20,6 +24,33 @@ use super::World;
 pub struct PeaceAiTrace {
     pub evaluated_targets: Vec<String>,
     pub skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub government: Option<GovernmentAiTrace>,
+}
+
+/// Monthly AI government progress evaluation trace; codes are stable identifiers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+pub struct GovernmentAiTrace {
+    pub tier_index: Option<usize>,
+    pub tier_key: Option<String>,
+    pub balance_before_milli: Option<i64>,
+    pub cost_milli: Option<i64>,
+    pub action_kind: Option<GovernmentReformAction>,
+    pub candidates: Vec<GovernmentAiCandidateTrace>,
+    pub selected: Option<String>,
+    pub charged_milli: Option<i64>,
+    pub balance_after_milli: Option<i64>,
+    pub skipped: Vec<String>,
+}
+
+/// One visible candidate considered for the next missing reform tier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
+pub struct GovernmentAiCandidateTrace {
+    pub id: String,
+    pub weight_milli: Option<u64>,
+    pub eligible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -125,6 +156,44 @@ pub enum PeaceAiAction {
     JoinCoalition {
         target: String,
     },
+    EnactGovernmentReform {
+        reform_id: String,
+        tier_index: usize,
+        expected_government: Option<String>,
+        expected_current: Option<String>,
+        expected_cost_milli: Option<i64>,
+    },
+}
+
+/// 按现有 `WeightSpec` 定点规则求权；未知零权条件保守标记跳过。
+fn government_ai_weight(
+    eval: &Evaluator<'_>,
+    scope: &ScopeContext,
+    ai: &WeightSpec,
+) -> (u64, bool) {
+    let mut weight = u128::from(ai.base_milli);
+    if weight == 0 {
+        return (0, false);
+    }
+    let mut conservative = false;
+    for modifier in &ai.modifiers {
+        match eval.eval_tri(scope, &modifier.trigger) {
+            TriBool::True => {
+                if modifier.factor_milli == 0 {
+                    return (0, false);
+                }
+                weight = weight.saturating_mul(u128::from(modifier.factor_milli)) / 1000;
+                weight = weight.max(1);
+            }
+            TriBool::False => {}
+            TriBool::Unknown => {
+                if modifier.factor_milli == 0 {
+                    conservative = true;
+                }
+            }
+        }
+    }
+    (u64::try_from(weight).unwrap_or(u64::MAX), conservative)
 }
 
 impl PeaceAiDecision {
@@ -147,14 +216,23 @@ impl PeaceAiDecision {
         sink: Option<&mut EventSink>,
         humans: Option<&[&str]>,
     ) {
+        if let Ok(action) = self.commit_order(world, action, sink, humans) {
+            self.actions.push(action);
+        }
+    }
+
+    fn commit_order(
+        &mut self,
+        world: &mut World,
+        action: PeaceAiAction,
+        sink: Option<&mut EventSink>,
+        humans: Option<&[&str]>,
+    ) -> Result<PeaceAiAction, CommandError> {
         let country = self.country.clone();
         if let PeaceAiAction::DeclareWarWithAllies { defender, allies } = &action {
-            if let Some(action) =
-                world.declare_war_with_allies(&country, defender, allies, self.date, sink)
-            {
-                self.actions.push(action);
-            }
-            return;
+            return world
+                .declare_war_with_allies(&country, defender, allies, self.date, sink)
+                .ok_or(CommandError::Unavailable);
         }
         let command = match &action {
             PeaceAiAction::ArmyMaintenance { ratio_permille } => Command::SetArmyMaintenance {
@@ -284,13 +362,23 @@ impl PeaceAiDecision {
                 country,
                 target: target.clone(),
             },
+            PeaceAiAction::EnactGovernmentReform {
+                reform_id,
+                expected_government,
+                expected_current,
+                expected_cost_milli,
+                ..
+            } => Command::EnactGovernmentReform {
+                country,
+                reform_id: reform_id.clone(),
+                expected_government: expected_government.clone(),
+                expected_current: expected_current.clone(),
+                expected_cost_milli: *expected_cost_milli,
+            },
         };
-        if world
+        world
             .execute_with_seats(command, self.date, sink, humans)
-            .is_ok()
-        {
-            self.actions.push(action);
-        }
+            .map(|_| action)
     }
 }
 
@@ -403,6 +491,17 @@ impl World {
             let target = limit.saturating_mul(3).div_ceil(5);
             let count = regiments.get(&tag).copied().unwrap_or(0);
             let mut decision = PeaceAiDecision::new(tag.clone(), date);
+            let government_trace = if date.day() == 1 {
+                Some(self.manage_government_reform(
+                    &tag,
+                    date,
+                    humans,
+                    &mut decision,
+                    sink.as_deref_mut(),
+                ))
+            } else {
+                None
+            };
             if date.day() == 1 {
                 if !at_war {
                     self.manage_cultures_and_trade(&tag, date, humans, sink.as_deref_mut());
@@ -574,14 +673,197 @@ impl World {
                     decision.trace = Some(trace);
                 }
             }
-            if self.ai_trace_enabled() && decision.trace.is_none() {
-                decision.trace = Some(PeaceAiTrace::default());
+            if self.ai_trace_enabled() {
+                let trace = decision.trace.get_or_insert_with(PeaceAiTrace::default);
+                trace.government = government_trace;
             }
             if !decision.actions.is_empty() || decision.trace.is_some() {
                 decisions.push(decision);
             }
         }
         decisions
+    }
+
+    /// 月度改革 AI：只在最早缺失层内从可负担候选中按权重确定性选择并提交一层。
+    fn manage_government_reform(
+        &mut self,
+        tag: &str,
+        date: GameDate,
+        humans: &[&str],
+        decision: &mut PeaceAiDecision,
+        sink: Option<&mut EventSink>,
+    ) -> GovernmentAiTrace {
+        let mut trace = GovernmentAiTrace::default();
+        let trace_enabled = self.ai_trace_enabled();
+        if !self.has_government_content() {
+            trace.skipped.push("no_content".to_owned());
+            return trace;
+        }
+        let Some(country) = self.country(tag) else {
+            trace.skipped.push("no_country".to_owned());
+            return trace;
+        };
+        trace.balance_before_milli = Some(country.reform_progress_milli);
+        let Some(government) = country.government.clone() else {
+            trace.skipped.push("no_government".to_owned());
+            return trace;
+        };
+        if self.owned_land_provinces(tag).next().is_none() {
+            trace.skipped.push("no_land".to_owned());
+            return trace;
+        }
+        let (tier_index, tier_key, tier_reforms) = {
+            let rules = self.government_rules();
+            let Some(def) = rules.government(&government.kind) else {
+                trace.skipped.push("unknown_government".to_owned());
+                return trace;
+            };
+            let Some(tier_index) =
+                (0..def.tiers.len()).find(|&index| government.tier_occupant(index).is_none())
+            else {
+                trace.skipped.push("no_next_tier".to_owned());
+                return trace;
+            };
+            let tier = &def.tiers[tier_index];
+            (tier_index, tier.name.clone(), tier.reforms.clone())
+        };
+        trace.tier_index = Some(tier_index);
+        trace.tier_key = Some(tier_key.clone());
+        let Some(next) = self.quote_government_next_tier(tag, date) else {
+            trace.skipped.push("next_tier_unavailable".to_owned());
+            return trace;
+        };
+        trace.cost_milli = next.cost_milli;
+        trace.action_kind = next.action;
+        if let Some(block) = next.reason {
+            trace
+                .skipped
+                .push(format!("next_tier:{}", block.error_code()));
+            return trace;
+        }
+        let Some(next_cost) = next.cost_milli else {
+            trace.skipped.push("next_tier_cost_missing".to_owned());
+            return trace;
+        };
+        if !next.affordable {
+            trace.skipped.push("not_affordable".to_owned());
+            return trace;
+        }
+        let mut evaluated: Vec<(u64, usize, String, crate::GovernmentReformQuote)> = Vec::new();
+        let mut visible = 0usize;
+        let mut available_count = 0usize;
+        let mut positive_count = 0usize;
+        {
+            let eval = Evaluator::new(self, date, Some(humans));
+            let scope = ScopeContext::country(tag);
+            let rules = self.government_rules();
+            let mut seen = BTreeSet::new();
+            for (declaration_index, reform_id) in tier_reforms.iter().enumerate() {
+                if !seen.insert(reform_id.as_str()) {
+                    continue;
+                }
+                let Some(reform) = rules.reform(reform_id) else {
+                    continue;
+                };
+                if eval.eval_tri(&scope, &reform.potential) != TriBool::True {
+                    continue;
+                }
+                let quote = self.quote_government_reform(tag, reform_id, date, Some(humans));
+                if quote.hidden {
+                    continue;
+                }
+                visible += 1;
+                let mut candidate = GovernmentAiCandidateTrace {
+                    id: reform_id.clone(),
+                    weight_milli: None,
+                    eligible: false,
+                    error_code: quote.error_code().map(str::to_owned),
+                };
+                let actionable = quote.available
+                    && matches!(
+                        quote.action,
+                        Some(GovernmentReformAction::Select | GovernmentReformAction::Advance)
+                    )
+                    && quote.tier_index == Some(tier_index);
+                if actionable {
+                    available_count += 1;
+                    let (weight, conservative) = government_ai_weight(&eval, &scope, &reform.ai);
+                    candidate.weight_milli = Some(weight);
+                    if conservative {
+                        candidate.error_code = Some("government.ai_unknown_zero_weight".to_owned());
+                    } else if weight == 0 {
+                        candidate.error_code = Some("government.ai_zero_weight".to_owned());
+                    } else {
+                        candidate.eligible = true;
+                        candidate.error_code = None;
+                        positive_count += 1;
+                        evaluated.push((weight, declaration_index, reform_id.clone(), quote));
+                    }
+                } else if quote.available {
+                    candidate.error_code = Some("government.ai_unexpected_action".to_owned());
+                }
+                if trace_enabled {
+                    trace.candidates.push(candidate);
+                }
+            }
+        }
+        evaluated.sort_by(|left, right| {
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| left.1.cmp(&right.1))
+                .then_with(|| left.2.cmp(&right.2))
+        });
+        if let Some((_, _, selected_id, quote)) = evaluated.into_iter().next() {
+            trace.selected = Some(selected_id.clone());
+            let action = PeaceAiAction::EnactGovernmentReform {
+                reform_id: selected_id.clone(),
+                tier_index,
+                expected_government: quote.expected_government.clone(),
+                expected_current: quote.expected_current.clone(),
+                expected_cost_milli: quote.expected_cost_milli,
+            };
+            match decision.commit_order(self, action, sink, Some(humans)) {
+                Ok(committed) => {
+                    trace.charged_milli = quote.cost_milli;
+                    trace.balance_after_milli = self
+                        .country(tag)
+                        .map(|country| country.reform_progress_milli);
+                    decision.actions.push(committed);
+                }
+                Err(error) => {
+                    trace.skipped.push(format!("apply:{}", error.error_code()));
+                    self.push_government_diagnostic(
+                        tag,
+                        date,
+                        "government.ai_apply_failed",
+                        format!(
+                            "tier={tier_index} tier_key={tier_key} reform={selected_id} error={}",
+                            error.error_code()
+                        ),
+                    );
+                }
+            }
+            return trace;
+        }
+        let code = if visible == 0 {
+            "government.ai_no_visible_candidate"
+        } else if available_count == 0 {
+            "government.ai_all_candidates_unavailable"
+        } else {
+            "government.ai_no_positive_weight"
+        };
+        trace.skipped.push(code.to_owned());
+        self.push_government_diagnostic(
+            tag,
+            date,
+            code,
+            format!(
+                "tier={tier_index} tier_key={tier_key} balance_milli={} cost_milli={next_cost} visible={visible} available={available_count} positive={positive_count}",
+                trace.balance_before_milli.unwrap_or(0),
+            ),
+        );
+        trace
     }
 
     fn choose_age_rewards(

@@ -303,6 +303,40 @@ impl SessionRead<'_> {
                 ),
             };
             actions.push(quote);
+        } else if scope == "government" {
+            if !world.is_playable_country(country) {
+                return Err(Failure::new(
+                    crate::GovernmentReformBlock::NoPermission.error_code(),
+                    "Country cannot enact government reforms",
+                ));
+            }
+            let filter = args.optional::<String>("reform_id")?;
+            if filter.as_deref().is_some_and(|id| id.trim().is_empty()) {
+                return Err(args.invalid("reform_id"));
+            }
+            let humans = [country];
+            let candidates = match filter {
+                Some(id) => vec![id.trim().to_owned()],
+                None => crate::query::visible_reform_ids(world, country, date, Some(&humans)),
+            };
+            for reform_id in candidates {
+                let quote = world.quote_government_reform(country, &reform_id, date, Some(&humans));
+                let action_args = json!({
+                    "reform_id": reform_id,
+                    "expected_government": quote.expected_government.clone(),
+                    "expected_current": quote.expected_current.clone(),
+                    "expected_cost_milli": quote.expected_cost_milli,
+                });
+                let result = if quote.available {
+                    Ok(json!({}))
+                } else {
+                    let code = quote.error_code().unwrap_or("government.unavailable");
+                    Err(Failure::new(code, code))
+                };
+                let mut entry = action("enact_government_reform", action_args, result);
+                entry["quote"] = json!(quote);
+                actions.push(entry);
+            }
         } else {
             return Err(args.invalid("scope"));
         }

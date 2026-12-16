@@ -4,17 +4,23 @@ use std::{cell::Cell, fs, path::Path, time::Instant};
 
 use augustus_cli::HeadlessRun;
 use augustus_core::{
-    Command, DirtyDomains, GameDate, GovernmentReformAction, GovernmentReformBlock, ModifierKey,
-    ModifierSource, Money, PoliticsRules, ProvinceKind, SAVE_SCHEMA_VERSION, SaveCodec,
-    SaveEnvelope, SavedGame, Simulation, UnitKind, World,
-    debug::protocol::{SessionEvents, SessionRead},
+    Command, DirtyDomains, EventKind, EventSink, GameDate, GovernmentProgressRules,
+    GovernmentReformAction, GovernmentReformBlock, LedgerPolicy, ModifierKey, ModifierSource,
+    Money, PoliticsRules, ProvinceKind, QueryRequest, QueryResponse, SAVE_SCHEMA_VERSION,
+    SaveCodec, SaveEnvelope, SavedGame, Simulation, UnitKind, World,
+    debug::{
+        DebugContext,
+        protocol::{SessionEvents, SessionRead},
+    },
+    query::QueryError,
+    sync::SeatSyncTarget,
 };
 use augustus_eu4::{
     assets::validate_eu4_install,
     content::{ContentLayer, ContentStack, LayerKind, MountSource},
     world::OpeningWorld,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tempfile::tempdir;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/mini_eu4");
@@ -607,4 +613,1117 @@ fn zero_growth_rate_and_fixed_monthly_progress_coexist() {
     assert_eq!(progress_state(&world, "FRA"), (24_000, 0));
     assert_eq!(progress_state(&world, "ENG"), (24_000, 0));
     assert_eq!(world.government_invariant_violations(), Vec::new());
+}
+
+const T7_REFORMS: &str = r#"
+defaults_reform = {
+    allow_normal_conversion = yes
+    lock_level_when_selected = no
+    fixed_rank = 0
+}
+crown_mechanic = {
+    basic_reform = yes
+    monarchy = yes
+    custom_attributes = { enables_aristocratic_idea_group = yes }
+}
+alpha_reform = {
+    icon = "alpha"
+    allow_normal_conversion = yes
+    fixed_rank = 2
+    modifiers = { max_absolutism = -5 }
+    custom_attributes = { crown_privilege = yes }
+    ai = { factor = 1 }
+}
+beta_reform = {
+    icon = "beta"
+    allow_normal_conversion = yes
+    modifiers = {
+        governing_capacity = 50
+        max_absolutism = -1
+    }
+    ai = { factor = 0 }
+}
+delta_reform = {
+    icon = "delta"
+    allow_normal_conversion = yes
+    modifiers = { max_absolutism = -2 }
+    ai = { factor = 1 }
+}
+gamma_reform = {
+    icon = "gamma"
+    allow_normal_conversion = yes
+    has_parliament = yes
+    modifiers = { max_absolutism = 4 }
+    government_abilities = { open_mechanic missing_mechanic }
+    ai = { factor = 2 }
+}
+zeta_reform = {
+    icon = "zeta"
+    allow_normal_conversion = yes
+    modifiers = { max_absolutism = 2 }
+    ai = { factor = 1 }
+}
+epsilon_reform = {
+    icon = "epsilon"
+    allow_normal_conversion = yes
+    modifiers = { max_absolutism = 1 }
+    ai = { factor = 1 }
+}
+blocked_reform = {
+    icon = "blocked"
+    allow_normal_conversion = yes
+    trigger = { always = no }
+    ai = { factor = 1 }
+}
+hidden_reform = {
+    icon = "hidden"
+    allow_normal_conversion = yes
+    potential = { tag = ENG }
+    ai = { factor = 1 }
+}
+unknown_potential_reform = {
+    icon = "unknown"
+    allow_normal_conversion = yes
+    potential = { some_unknown_trigger = yes }
+    ai = { factor = 1 }
+}
+legacy_alpha = {
+    icon = "legacy"
+    legacy_government = yes
+}
+"#;
+
+fn government_t7_opening(
+    tier0: &[&str],
+    fra_initial: &[&str],
+    eng_initial: &[&str],
+    extra_reforms: &str,
+) -> OpeningWorld {
+    let overlay = tempdir().unwrap();
+    let write = |relative: &str, text: &str| {
+        let file = overlay.path().join(relative);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    write("common/defines/government.lua", GOVERNMENT_DEFINES);
+    write(
+        "common/governments/mini.txt",
+        &format!(
+            r#"
+monarchy = {{
+    basic_reform = crown_mechanic
+    reform_levels = {{
+        crown = {{ reforms = {{ {} }} }}
+        council = {{ reforms = {{ gamma_reform zeta_reform }} }}
+        administration = {{ reforms = {{ epsilon_reform }} }}
+    }}
+    legacy_government = {{ legacy_alpha }}
+}}
+"#,
+            tier0.join(" ")
+        ),
+    );
+    write(
+        "common/government_reforms/mini.txt",
+        &format!("{T7_REFORMS}{extra_reforms}"),
+    );
+    write("common/government_ranks/mini.txt", GOVERNMENT_RANKS);
+    write(
+        "common/government_mechanics/mini.txt",
+        "open_mechanic = { available = { always = yes } }\n",
+    );
+    let history = |capital: u32, reforms: &[&str]| {
+        let mut text =
+            format!("government = monarchy\ncapital = {capital}\ntechnology_group = belt\n");
+        for reform in reforms {
+            text.push_str(&format!("add_government_reform = {reform}\n"));
+        }
+        text
+    };
+    write("history/countries/FRA - Fen.txt", &history(2, fra_initial));
+    write(
+        "history/countries/ENG - Ember.txt",
+        &history(5, eng_initial),
+    );
+    write("history/provinces/4 - Rose.txt", AUTONOMOUS_PROVINCE);
+    write("history/provinces/6 - Moss.txt", AUTONOMOUS_PROVINCE);
+    let mut layers = ContentStack::single_base(ROOT).layers().to_vec();
+    layers.push(ContentLayer {
+        id: "mod:government_t7".into(),
+        kind: LayerKind::Mod,
+        source: MountSource::Directory(overlay.path().to_owned()),
+        replace_paths: vec![],
+    });
+    OpeningWorld::load_from_stack(&ContentStack::from_layers(layers)).unwrap()
+}
+
+fn t7_ai_progress_rules() -> GovernmentProgressRules {
+    GovernmentProgressRules {
+        base_cost_milli: 100_000,
+        cost_increase_milli: 40_000,
+        change_progress_cost_milli: 50_000,
+        yearly_base_progress_milli: 12_000_000,
+        ..Default::default()
+    }
+}
+
+fn t7_ai_world(
+    tier0: &[&str],
+    fra_initial: &[&str],
+    eng_initial: &[&str],
+    extra_reforms: &str,
+) -> (World, Simulation) {
+    let opening = government_t7_opening(tier0, fra_initial, eng_initial, extra_reforms);
+    let start = opening.start_date();
+    let world =
+        fixed_autonomy(opening.into_world()).with_government_progress_rules(t7_ai_progress_rules());
+    (world, Simulation::new(start))
+}
+
+fn next_month_start(date: GameDate) -> GameDate {
+    let (year, month) = if date.month() == 12 {
+        (date.year() + 1, 1)
+    } else {
+        (date.year(), date.month() + 1)
+    };
+    GameDate::new(year, month, 1).unwrap()
+}
+
+fn days_until(from: GameDate, to: GameDate) -> u32 {
+    u32::try_from(from.days_until(to)).unwrap()
+}
+
+fn country_label(tag: &str) -> String {
+    tag.to_owned()
+}
+
+fn province_label(id: u32) -> String {
+    id.to_string()
+}
+
+fn session_read<'a>(
+    world: &'a World,
+    simulation: &'a Simulation,
+    player: Option<&'a str>,
+) -> SessionRead<'a> {
+    SessionRead {
+        world,
+        simulation,
+        player,
+        events: None,
+        status: Value::Null,
+        country_name: &country_label,
+        province_name: &province_label,
+    }
+}
+
+#[test]
+fn government_overview_reports_own_state_and_hides_private_candidates() {
+    let opening = government_t7_opening(
+        &[
+            "alpha_reform",
+            "beta_reform",
+            "blocked_reform",
+            "hidden_reform",
+            "unknown_potential_reform",
+        ],
+        &["alpha_reform"],
+        &["alpha_reform"],
+        "",
+    );
+    let start = opening.start_date();
+    let world = fixed_autonomy(opening.state().clone());
+    let simulation = Simulation::new(start);
+    let revision_before_queries = world.change_log().revision;
+    let diagnostics_before_queries = world.government_diagnostics().len();
+    let history_before_queries = world.government_history("FRA").unwrap().clone();
+    let slots_before_queries = world.government("FRA").unwrap().slots.clone();
+    let request = QueryRequest::GovernmentOverview;
+    let first = world.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        start,
+        &request,
+    );
+    let QueryResponse::GovernmentOverview(overview) = first.clone() else {
+        panic!("expected government overview");
+    };
+    assert_eq!(overview.country, "FRA");
+    assert!(overview.has_government_content);
+    assert_eq!(overview.government_kind.as_deref(), Some("monarchy"));
+    assert_eq!(
+        overview.government_name_key.as_deref(),
+        Some("monarchy_name")
+    );
+    assert_eq!(overview.government_type_icon_frame, None);
+    assert_eq!(overview.base_reform.as_deref(), Some("crown_mechanic"));
+    assert_eq!(overview.base_reform_icon_key, None);
+    assert_eq!(overview.base_rank, Some(2));
+    assert_eq!(overview.effective_rank, Some(2));
+    assert_eq!(overview.fixed_rank, Some(2));
+    assert_eq!(overview.rank_name_key.as_deref(), Some("gov_rank_2"));
+    assert_eq!(overview.tier_count, 3);
+    assert_eq!(overview.reform_level, 1);
+    assert_eq!(overview.legacy, None);
+    assert_eq!(overview.reform_progress_milli, 0);
+    let progress = overview.progress.as_ref().expect("progress breakdown");
+    assert_eq!(progress.country, "FRA");
+    assert_eq!(progress.remainder, 0);
+    assert!(progress.annual_net_millionths > 0);
+    assert!(overview.sources.is_some());
+    let expected_next = world.quote_government_next_tier("FRA", start).unwrap();
+    assert_eq!(overview.next_tier.as_ref(), Some(&expected_next));
+    assert_eq!(overview.next_cost_milli, Some(15_000));
+    assert_eq!(expected_next.tier_index, 1);
+    assert_eq!(expected_next.tier_key, "council");
+    assert_eq!(expected_next.action, Some(GovernmentReformAction::Advance));
+    assert_eq!(expected_next.cost_milli, Some(15_000));
+    assert!(!expected_next.affordable);
+    assert!(
+        expected_next
+            .months_to_afford
+            .is_some_and(|months| months > 0)
+    );
+    assert!(expected_next.expected_date.is_some());
+    assert_eq!(
+        expected_next.expected_government.as_deref(),
+        Some("monarchy")
+    );
+    assert_eq!(expected_next.expected_current, None);
+    assert_eq!(expected_next.expected_cost_milli, Some(15_000));
+    assert_eq!(overview.progress_ratio_permille, Some(0));
+    assert_eq!(overview.monthly_net_milli, Some(583));
+    assert_eq!(overview.current_tier, Some(1));
+    assert!(!overview.is_last_tier);
+    assert_eq!(
+        overview.next_cost_months_to_afford,
+        expected_next.months_to_afford
+    );
+    assert_eq!(
+        overview.next_cost_expected_date,
+        expected_next.expected_date
+    );
+    assert!(!overview.can_afford_next_tier);
+    assert_eq!(overview.tiers.len(), 3);
+    let crown = &overview.tiers[0];
+    assert_eq!(crown.tier_index, 0);
+    assert_eq!(crown.tier_key, "crown");
+    assert!(crown.opened);
+    assert!(!crown.locked);
+    assert_eq!(crown.lock_reason_code, None);
+    assert_eq!(crown.selected_id.as_deref(), Some("alpha_reform"));
+    let alpha = crown.selected.as_ref().expect("selected alpha");
+    assert_eq!(alpha.id, "alpha_reform");
+    assert_eq!(
+        alpha.action_kind,
+        Some(GovernmentReformAction::AlreadySelected)
+    );
+    assert_eq!(alpha.icon_key.as_deref(), Some("alpha"));
+    assert_eq!(alpha.name_key, None);
+    assert_eq!(alpha.desc_key, None);
+    assert!(alpha.selected);
+    assert!(!alpha.is_legacy);
+    assert!(!alpha.can_select);
+    assert!(!alpha.available);
+    assert_eq!(alpha.potential_met, Some(true));
+    assert_eq!(alpha.cost_milli, Some(0));
+    assert_eq!(alpha.balance_milli, 0);
+    assert!(alpha.affordable);
+    assert_eq!(alpha.expected_government.as_deref(), Some("monarchy"));
+    assert_eq!(alpha.expected_current.as_deref(), Some("alpha_reform"));
+    assert_eq!(alpha.expected_cost_milli, Some(0));
+    assert_eq!(
+        alpha.disabled_reason_code.as_deref(),
+        Some("government.already_selected")
+    );
+    assert!(alpha.quote.selected);
+    assert_eq!(
+        alpha.quote.expected_current.as_deref(),
+        Some("alpha_reform")
+    );
+    assert_eq!(alpha.quote.expected_cost_milli, Some(0));
+    assert_eq!(alpha.quote.cost_milli, Some(0));
+    assert!(!alpha.quote.available);
+    assert_eq!(
+        alpha.quote.reason,
+        Some(GovernmentReformBlock::AlreadySelected)
+    );
+    assert_eq!(
+        alpha.modifiers,
+        vec![(
+            ModifierKey::MaxAbsolutism,
+            augustus_core::ModifierValue::Flat(Money::from(-5))
+        )]
+    );
+    assert_eq!(alpha.attributes.get("crown_privilege"), Some(&true));
+    assert!(!alpha.conditional_effects_unknown);
+    let visible: Vec<_> = crown
+        .visible_reforms
+        .iter()
+        .map(|reform| reform.id.as_str())
+        .collect();
+    assert_eq!(visible, ["alpha_reform", "beta_reform", "blocked_reform"]);
+    let beta = &crown.visible_reforms[1];
+    assert_eq!(beta.action_kind, Some(GovernmentReformAction::Replace));
+    assert_eq!(beta.quote.cost_milli, Some(6_000));
+    assert_eq!(
+        beta.quote.reason,
+        Some(GovernmentReformBlock::InsufficientProgress)
+    );
+    assert_eq!(
+        beta.disabled_reason_code.as_deref(),
+        Some("government.insufficient_progress")
+    );
+    assert_eq!(
+        beta.modifiers,
+        vec![(
+            ModifierKey::MaxAbsolutism,
+            augustus_core::ModifierValue::Flat(Money::from(-1))
+        )]
+    );
+    assert_eq!(beta.unsupported_modifiers, ["governing_capacity"]);
+    assert!(!beta.available);
+    assert_eq!(beta.cost_milli, Some(6_000));
+    assert!(!beta.affordable);
+    assert_eq!(beta.expected_government.as_deref(), Some("monarchy"));
+    assert_eq!(beta.expected_current.as_deref(), Some("alpha_reform"));
+    assert_eq!(beta.expected_cost_milli, Some(6_000));
+    assert_eq!(beta.potential_met, Some(true));
+    assert_eq!(beta.months_to_afford, beta.quote.months_to_afford);
+    assert_eq!(beta.expected_date, beta.quote.expected_date);
+    let blocked = &crown.visible_reforms[2];
+    assert_eq!(
+        blocked.quote.reason,
+        Some(GovernmentReformBlock::TriggerUnmet)
+    );
+    assert_eq!(
+        blocked.disabled_reason_code.as_deref(),
+        Some("government.trigger_unmet")
+    );
+    let serialized = serde_json::to_string(&overview).unwrap();
+    assert!(!serialized.contains("hidden_reform"));
+    assert!(!serialized.contains("some_unknown_trigger"));
+    assert!(!serialized.contains("tag = ENG"));
+    assert!(overview.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "government.potential_unknown"
+            && diagnostic.tier_index == Some(0)
+            && diagnostic.reform_id.as_deref() == Some("unknown_potential_reform")
+    }));
+    assert_eq!(overview.tiers[1].selected, None);
+    let gamma = overview.tiers[1]
+        .visible_reforms
+        .iter()
+        .find(|reform| reform.id == "gamma_reform")
+        .unwrap();
+    assert_eq!(gamma.supported_abilities, ["open_mechanic"]);
+    assert_eq!(gamma.unsupported_abilities, ["missing_mechanic"]);
+    assert_eq!(
+        gamma.government_abilities,
+        ["missing_mechanic", "open_mechanic"]
+    );
+    assert_eq!(gamma.effective_flags.get("has_parliament"), Some(&true));
+    assert_eq!(gamma.can_select, gamma.quote.available);
+
+    let second = world.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        start,
+        &request,
+    );
+    assert_eq!(
+        serde_json::to_string(&first).unwrap(),
+        serde_json::to_string(&second).unwrap()
+    );
+    let roundtrip: QueryResponse =
+        serde_json::from_str(&serde_json::to_string(&first).unwrap()).unwrap();
+    assert_eq!(roundtrip, first);
+    let QueryResponse::GovernmentSummary(summary) = world.execute_query(
+        &SeatSyncTarget::Country("FRA".into()),
+        &[],
+        LedgerPolicy::Standard,
+        start,
+        &QueryRequest::GovernmentSummary,
+    ) else {
+        panic!("expected government summary");
+    };
+    assert_eq!(summary.country, "FRA");
+    assert_eq!(summary.reform_progress_milli, 0);
+    assert_eq!(summary.next_cost_milli, Some(15_000));
+    assert_eq!(summary.next_tier.as_ref(), overview.next_tier.as_ref());
+    assert_eq!(summary.progress_ratio_permille, Some(0));
+    assert_eq!(summary.current_tier, Some(1));
+    assert!(!summary.is_last_tier);
+    let summary_json = serde_json::to_value(&summary).unwrap();
+    assert!(summary_json.get("tiers").is_none());
+    assert!(summary_json.get("visible_reforms").is_none());
+
+    // Observer without own seat has no country, so no government payload.
+    let observer = world.execute_query(
+        &SeatSyncTarget::Observer { focus: None },
+        &[],
+        LedgerPolicy::Standard,
+        start,
+        &request,
+    );
+    assert_eq!(observer, QueryResponse::Error(QueryError::NoCountry));
+
+    // The state report exposes balance and next cost only to the own seat.
+    let fra_session = session_read(&world, &simulation, Some("FRA"));
+    let own = fra_session.query("government", &Map::new()).unwrap();
+    assert_eq!(own["country"], "FRA");
+    assert_eq!(own["reform_progress_milli"], 0);
+    assert_eq!(own["next_cost_milli"], 15_000);
+    assert!(own.get("tiers").is_none());
+    let mut foreign_args = Map::new();
+    foreign_args.insert("tag".into(), json!("ENG"));
+    let foreign = fra_session.query("government", &foreign_args).unwrap();
+    assert_eq!(foreign["country"], "ENG");
+    assert_eq!(foreign["government_kind"], "monarchy");
+    assert!(foreign.get("reform_progress_milli").is_none());
+    assert!(foreign.get("next_cost_milli").is_none());
+    assert!(foreign.get("next_tier").is_none());
+    assert!(foreign.get("progress").is_none());
+    let foreign_country = fra_session.query("country", &foreign_args).unwrap();
+    assert!(
+        foreign_country["government"]
+            .get("reform_progress_milli")
+            .is_none()
+    );
+    assert_eq!(foreign_country["government"]["government_kind"], "monarchy");
+    let own_country = fra_session.query("country", &Map::new()).unwrap();
+    assert_eq!(own_country["government"]["reform_progress_milli"], 0);
+    assert_eq!(own_country["government"]["next_cost_milli"], 15_000);
+    let observer_session = session_read(&world, &simulation, None);
+    let missing_player = observer_session
+        .query("government", &Map::new())
+        .unwrap_err();
+    assert_eq!(missing_player.code, "session.no_player");
+    let observer_foreign = observer_session.query("government", &foreign_args).unwrap();
+    assert!(observer_foreign.get("reform_progress_milli").is_none());
+    assert!(observer_foreign.get("next_cost_milli").is_none());
+    assert_eq!(world.change_log().revision, revision_before_queries);
+    assert_eq!(
+        world.government_diagnostics().len(),
+        diagnostics_before_queries
+    );
+    assert_eq!(
+        world.government_history("FRA").unwrap(),
+        &history_before_queries
+    );
+    assert_eq!(world.government("FRA").unwrap().slots, slots_before_queries);
+    assert_eq!(world.country("FRA").unwrap().reform_progress_milli, 0);
+}
+
+#[test]
+fn government_legal_actions_match_quotes_and_execute_exactly() {
+    let opening = government_t7_opening(
+        &[
+            "alpha_reform",
+            "beta_reform",
+            "blocked_reform",
+            "hidden_reform",
+            "unknown_potential_reform",
+        ],
+        &[],
+        &["alpha_reform"],
+        "",
+    );
+    let start = opening.start_date();
+    let mut world =
+        fixed_autonomy(opening.into_world()).with_government_progress_rules(t7_ai_progress_rules());
+    let mut simulation = Simulation::new(start);
+    let menu = session_read(&world, &simulation, Some("FRA"))
+        .legal("government", &Map::new())
+        .unwrap();
+    let actions = menu["actions"].as_array().unwrap();
+    let kinds: Vec<_> = actions
+        .iter()
+        .map(|action| action["args"]["reform_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "alpha_reform",
+            "beta_reform",
+            "blocked_reform",
+            "gamma_reform",
+            "zeta_reform",
+            "epsilon_reform"
+        ]
+    );
+    let alpha_action = &actions[0];
+    assert_eq!(alpha_action["kind"], "enact_government_reform");
+    assert_eq!(alpha_action["available"], true);
+    assert!(alpha_action["error_code"].is_null());
+    assert_eq!(actions[1]["available"], true);
+    assert_eq!(actions[2]["available"], false);
+    assert_eq!(actions[2]["error_code"], "government.trigger_unmet");
+    assert_eq!(actions[2]["quote"]["reason"], "trigger_unmet");
+    assert_eq!(actions[3]["available"], false);
+    assert_eq!(
+        actions[3]["error_code"],
+        "government.previous_tier_required"
+    );
+    assert_eq!(actions[3]["quote"]["reason"], "previous_tier_required");
+    let alpha_quote = world.quote_government_reform("FRA", "alpha_reform", start, Some(&["FRA"]));
+    assert_eq!(
+        alpha_action["quote"],
+        serde_json::to_value(&alpha_quote).unwrap()
+    );
+    assert_eq!(alpha_action["args"]["expected_government"], "monarchy");
+    assert_eq!(alpha_action["args"]["expected_current"], Value::Null);
+    assert_eq!(alpha_action["args"]["expected_cost_milli"], 0);
+    let reply = SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            alpha_action["kind"].as_str().unwrap(),
+            alpha_action["args"].as_object().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        world.government("FRA").unwrap().slots,
+        [Some("alpha_reform".into()), None, None]
+    );
+    assert_eq!(world.country("FRA").unwrap().reform_progress_milli, 0);
+    assert!(
+        world
+            .government_history("FRA")
+            .unwrap()
+            .opened
+            .contains("crown")
+    );
+    assert!(reply.events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::GovernmentReformChanged {
+            country,
+            tier_id,
+            previous,
+            current,
+        } if country == "FRA"
+            && tier_id == "crown"
+            && previous.is_none()
+            && current.as_deref() == Some("alpha_reform")
+    )));
+
+    let target = next_month_start(start);
+    simulation.advance_days(&mut world, days_until(start, target), Some("FRA"));
+    assert_eq!(simulation.clock().date(), target);
+    let balance_before = world.country("FRA").unwrap().reform_progress_milli;
+    assert_eq!(balance_before, 1_000_000);
+    let menu = session_read(&world, &simulation, Some("FRA"))
+        .legal("government", &Map::new())
+        .unwrap();
+    let actions = menu["actions"].as_array().unwrap();
+    let alpha_again = actions
+        .iter()
+        .find(|action| action["args"]["reform_id"] == "alpha_reform")
+        .unwrap();
+    assert_eq!(alpha_again["available"], false);
+    assert_eq!(alpha_again["error_code"], "government.already_selected");
+    assert_eq!(alpha_again["quote"]["selected"], true);
+    let gamma = actions
+        .iter()
+        .find(|action| action["args"]["reform_id"] == "gamma_reform")
+        .unwrap();
+    assert_eq!(gamma["available"], true);
+    assert!(gamma["error_code"].is_null());
+    assert_eq!(gamma["args"]["expected_current"], Value::Null);
+    assert_eq!(gamma["args"]["expected_cost_milli"], 100_000);
+    let gamma_quote = world.quote_government_reform("FRA", "gamma_reform", target, Some(&["FRA"]));
+    assert_eq!(gamma["quote"], serde_json::to_value(&gamma_quote).unwrap());
+    let gamma_kind = gamma["kind"].as_str().unwrap().to_owned();
+    let gamma_args = gamma["args"].as_object().unwrap().clone();
+    let slots_before = world.government("FRA").unwrap().slots.clone();
+    let history_before = world.government_history("FRA").unwrap().clone();
+    let revision_before = world.change_log().revision;
+    let mut forged = gamma_args.clone();
+    forged.insert("expected_cost_milli".into(), json!(0));
+    let stale = SessionEvents::default()
+        .execute(&mut world, &simulation, Some("FRA"), &gamma_kind, &forged)
+        .err()
+        .expect("stale expected cost");
+    assert_eq!(stale.code, "government.quote_changed");
+    let mut foreign = gamma_args.clone();
+    foreign.insert("country".into(), json!("ENG"));
+    let foreign_error = SessionEvents::default()
+        .execute(&mut world, &simulation, Some("FRA"), &gamma_kind, &foreign)
+        .err()
+        .expect("foreign country argument");
+    assert_eq!(foreign_error.code, "government.no_permission");
+    let mut missing = gamma_args.clone();
+    missing.remove("reform_id");
+    let missing_error = SessionEvents::default()
+        .execute(&mut world, &simulation, Some("FRA"), &gamma_kind, &missing)
+        .err()
+        .expect("missing reform id");
+    assert_eq!(missing_error.code, "command.invalid_argument");
+    let mut negative = gamma_args.clone();
+    negative.insert("expected_cost_milli".into(), json!(-1));
+    let negative_error = SessionEvents::default()
+        .execute(&mut world, &simulation, Some("FRA"), &gamma_kind, &negative)
+        .err()
+        .expect("negative expected cost");
+    assert_eq!(negative_error.code, "command.invalid_argument");
+    assert_eq!(
+        world.country("FRA").unwrap().reform_progress_milli,
+        balance_before
+    );
+    assert_eq!(world.government("FRA").unwrap().slots, slots_before);
+    assert_eq!(world.government_history("FRA").unwrap(), &history_before);
+    assert_eq!(world.change_log().revision, revision_before);
+
+    let reply = SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            &gamma_kind,
+            &gamma_args,
+        )
+        .unwrap();
+    assert_eq!(
+        world.country("FRA").unwrap().reform_progress_milli,
+        balance_before - 100_000
+    );
+    assert_eq!(
+        world.government("FRA").unwrap().slots,
+        [
+            Some("alpha_reform".into()),
+            Some("gamma_reform".into()),
+            None
+        ]
+    );
+    assert!(
+        world
+            .government_history("FRA")
+            .unwrap()
+            .opened
+            .contains("council")
+    );
+    assert!(reply.events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::GovernmentReformChanged {
+            country,
+            tier_id,
+            previous,
+            current,
+        } if country == "FRA"
+            && tier_id == "council"
+            && previous.is_none()
+            && current.as_deref() == Some("gamma_reform")
+    )));
+    let replay = SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            &gamma_kind,
+            &gamma_args,
+        )
+        .err()
+        .expect("replayed command");
+    assert_eq!(replay.code, "government.quote_changed");
+    assert_eq!(
+        world.country("FRA").unwrap().reform_progress_milli,
+        balance_before - 100_000
+    );
+
+    let mut hidden_args = Map::new();
+    hidden_args.insert("reform_id".into(), json!("hidden_reform"));
+    let hidden_menu = session_read(&world, &simulation, Some("FRA"))
+        .legal("government", &hidden_args)
+        .unwrap();
+    let hidden_action = &hidden_menu["actions"][0];
+    assert_eq!(hidden_action["available"], false);
+    assert_eq!(hidden_action["error_code"], "government.hidden");
+    assert_eq!(hidden_action["quote"]["hidden"], true);
+    assert_eq!(hidden_action["quote"]["reason"], "hidden");
+    assert!(hidden_action["quote"]["tier_index"].is_null());
+    assert!(hidden_action["quote"]["cost_milli"].is_null());
+    assert!(hidden_action["quote"]["expected_current"].is_null());
+    assert!(hidden_action["quote"]["expected_cost_milli"].is_null());
+    let hidden_error = SessionEvents::default()
+        .execute(
+            &mut world,
+            &simulation,
+            Some("FRA"),
+            hidden_action["kind"].as_str().unwrap(),
+            hidden_action["args"].as_object().unwrap(),
+        )
+        .err()
+        .expect("hidden reform command");
+    assert_eq!(hidden_error.code, "government.hidden");
+    assert_eq!(
+        world.country("FRA").unwrap().reform_progress_milli,
+        balance_before - 100_000
+    );
+    let no_permission = session_read(&world, &simulation, Some("ZZZ"))
+        .legal("government", &hidden_args)
+        .unwrap_err();
+    assert_eq!(no_permission.code, "government.no_permission");
+    let observer_error = session_read(&world, &simulation, None)
+        .legal("government", &Map::new())
+        .unwrap_err();
+    assert_eq!(observer_error.code, "session.no_player");
+}
+
+#[test]
+fn government_ai_skips_zero_weight_and_breaks_ties_by_declaration_order() {
+    let run = |tier0: &[&str]| {
+        let (mut world, mut simulation) = t7_ai_world(tier0, &[], &["alpha_reform"], "");
+        let start = simulation.clock().date();
+        let target = next_month_start(start);
+        let advance = simulation.advance_days(&mut world, days_until(start, target), Some("ENG"));
+        assert_eq!(simulation.clock().date(), target);
+        assert_eq!(
+            world.government("ENG").unwrap().slots,
+            [Some("alpha_reform".into()), None, None]
+        );
+        assert_eq!(
+            world.country("FRA").unwrap().reform_progress_milli,
+            1_000_000
+        );
+        let slots = world.government("FRA").unwrap().slots.clone();
+        let mut host_world = world.clone();
+        let host = augustus_core::lockstep::Host::local(&mut host_world, 1, Some("ENG")).unwrap();
+        let fingerprint = host.fingerprint(&world, &simulation).unwrap();
+        (
+            slots,
+            serde_json::to_value(&advance.peace_decisions).unwrap(),
+            serde_json::to_value(fingerprint).unwrap(),
+        )
+    };
+    let (slots_a, decisions_a, fingerprint_a) =
+        run(&["beta_reform", "alpha_reform", "delta_reform"]);
+    assert_eq!(slots_a, [Some("alpha_reform".into()), None, None]);
+    let (slots_b, decisions_b, fingerprint_b) =
+        run(&["beta_reform", "delta_reform", "alpha_reform"]);
+    assert_eq!(slots_b, [Some("delta_reform".into()), None, None]);
+    let (slots_c, decisions_c, fingerprint_c) =
+        run(&["beta_reform", "delta_reform", "alpha_reform"]);
+    assert_eq!(slots_c, slots_b);
+    assert_eq!(decisions_c, decisions_b);
+    assert_eq!(fingerprint_c, fingerprint_b);
+    assert_ne!(fingerprint_a, fingerprint_b);
+    assert_ne!(decisions_a, decisions_b);
+}
+
+#[test]
+fn government_ai_fills_one_missing_tier_without_replacing_and_records_trace() {
+    const OMEGA: &str = r#"
+omega_reform = {
+    icon = "omega"
+    allow_normal_conversion = yes
+    modifiers = { max_absolutism = 10 }
+    ai = { factor = 100 }
+}
+"#;
+    let (mut world, mut simulation) = t7_ai_world(
+        &["omega_reform", "alpha_reform"],
+        &["alpha_reform"],
+        &["alpha_reform"],
+        OMEGA,
+    );
+    let mut player = Some("ENG".to_owned());
+    let mut tainted = false;
+    {
+        let _trace = DebugContext::when_enabled(
+            true,
+            &mut world,
+            &mut simulation,
+            &mut player,
+            &mut tainted,
+        )
+        .unwrap();
+    }
+    let start = simulation.clock().date();
+    let target = next_month_start(start);
+    let mut sink = EventSink::for_commit();
+    let advance = simulation.advance_days_with_events(
+        &mut world,
+        days_until(start, target),
+        Some("ENG"),
+        Some(&mut sink),
+    );
+    assert_eq!(simulation.clock().date(), target);
+    assert_eq!(
+        world.government("FRA").unwrap().slots,
+        [
+            Some("alpha_reform".into()),
+            Some("gamma_reform".into()),
+            None
+        ]
+    );
+    assert_eq!(world.country("FRA").unwrap().reform_progress_milli, 900_000);
+    assert_eq!(
+        world.government("ENG").unwrap().slots,
+        [Some("alpha_reform".into()), None, None]
+    );
+    let events: Vec<_> = sink.drain().collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                &event.kind,
+                EventKind::GovernmentReformChanged { country, .. } if country == "FRA"
+            ))
+            .count(),
+        1
+    );
+    assert!(!events.iter().any(|event| matches!(
+        &event.kind,
+        EventKind::GovernmentReformChanged { country, .. } if country == "ENG"
+    )));
+    let decision = advance
+        .peace_decisions
+        .iter()
+        .find(|decision| decision.country == "FRA" && decision.date == target)
+        .expect("FRA AI decision");
+    let action = decision.actions.iter().find_map(|action| match action {
+        augustus_core::PeaceAiAction::EnactGovernmentReform {
+            reform_id,
+            expected_government,
+            expected_current,
+            expected_cost_milli,
+            ..
+        } => Some((
+            reform_id.clone(),
+            expected_government.clone(),
+            expected_current.clone(),
+            *expected_cost_milli,
+        )),
+        _ => None,
+    });
+    assert_eq!(
+        action,
+        Some((
+            "gamma_reform".into(),
+            Some("monarchy".into()),
+            None,
+            Some(100_000)
+        ))
+    );
+    let trace = decision
+        .trace
+        .as_ref()
+        .unwrap()
+        .government
+        .as_ref()
+        .unwrap();
+    assert_eq!(trace.tier_index, Some(1));
+    assert_eq!(trace.tier_key.as_deref(), Some("council"));
+    assert_eq!(trace.balance_before_milli, Some(1_000_000));
+    assert_eq!(trace.cost_milli, Some(100_000));
+    assert_eq!(trace.action_kind, Some(GovernmentReformAction::Advance));
+    assert_eq!(trace.selected.as_deref(), Some("gamma_reform"));
+    assert_eq!(trace.charged_milli, Some(100_000));
+    assert_eq!(trace.balance_after_milli, Some(900_000));
+    assert_eq!(trace.candidates.len(), 2);
+    let gamma = trace
+        .candidates
+        .iter()
+        .find(|candidate| candidate.id == "gamma_reform")
+        .unwrap();
+    assert_eq!(gamma.weight_milli, Some(2_000));
+    assert!(gamma.eligible);
+    let zeta = trace
+        .candidates
+        .iter()
+        .find(|candidate| candidate.id == "zeta_reform")
+        .unwrap();
+    assert_eq!(zeta.weight_milli, Some(1_000));
+    assert!(zeta.eligible);
+    assert!(trace.skipped.is_empty());
+
+    let second_target = next_month_start(target);
+    simulation.advance_days(&mut world, days_until(target, second_target), Some("ENG"));
+    assert_eq!(simulation.clock().date(), second_target);
+    assert_eq!(
+        world.government("FRA").unwrap().slots,
+        [
+            Some("alpha_reform".into()),
+            Some("gamma_reform".into()),
+            Some("epsilon_reform".into())
+        ]
+    );
+    assert_eq!(
+        world.country("FRA").unwrap().reform_progress_milli,
+        900_000 + 1_000_000 - 140_000
+    );
+    assert_eq!(
+        world.government("ENG").unwrap().slots,
+        [Some("alpha_reform".into()), None, None]
+    );
+}
+
+#[test]
+fn government_ai_reports_idle_diagnostics_for_gray_candidates() {
+    let (mut world, mut simulation) = t7_ai_world(&["beta_reform"], &[], &[], "");
+    let start = simulation.clock().date();
+    let target = next_month_start(start);
+    simulation.advance_days(&mut world, days_until(start, target), Some("ENG"));
+    assert_eq!(simulation.clock().date(), target);
+    assert_eq!(world.government("FRA").unwrap().slots, [None, None, None]);
+    assert_eq!(
+        world.country("FRA").unwrap().reform_progress_milli,
+        1_000_000
+    );
+    let diagnostic = world
+        .government_diagnostics()
+        .iter()
+        .rev()
+        .find(|diagnostic| diagnostic.tag == "FRA")
+        .expect("idle diagnostic");
+    assert_eq!(diagnostic.code, "government.ai_no_positive_weight");
+    assert!(diagnostic.message.contains("tier=0"));
+    assert!(diagnostic.message.contains("visible=1"));
+    assert!(diagnostic.message.contains("available=1"));
+    assert!(diagnostic.message.contains("positive=0"));
+
+    let (mut hidden_world, mut hidden_simulation) = t7_ai_world(&["hidden_reform"], &[], &[], "");
+    let hidden_start = hidden_simulation.clock().date();
+    hidden_simulation.advance_days(
+        &mut hidden_world,
+        days_until(hidden_start, next_month_start(hidden_start)),
+        Some("ENG"),
+    );
+    assert_eq!(
+        hidden_world.government("FRA").unwrap().slots,
+        [None, None, None]
+    );
+    assert_eq!(
+        hidden_world.country("FRA").unwrap().reform_progress_milli,
+        1_000_000
+    );
+    let hidden_diagnostic = hidden_world
+        .government_diagnostics()
+        .iter()
+        .rev()
+        .find(|diagnostic| diagnostic.tag == "FRA")
+        .expect("hidden idle diagnostic");
+    assert_eq!(hidden_diagnostic.code, "government.ai_no_visible_candidate");
+    assert!(hidden_diagnostic.message.contains("visible=0"));
+
+    let opening = government_t7_opening(&["alpha_reform"], &["alpha_reform"], &[], "");
+    let start = opening.start_date();
+    let mut poor = fixed_autonomy(opening.into_world()).with_government_progress_rules(
+        GovernmentProgressRules {
+            yearly_base_progress_milli: 0,
+            ..t7_ai_progress_rules()
+        },
+    );
+    let mut poor_simulation = Simulation::new(start);
+    poor_simulation.advance_days(
+        &mut poor,
+        days_until(start, next_month_start(start)),
+        Some("ENG"),
+    );
+    assert_eq!(poor.country("FRA").unwrap().reform_progress_milli, 0);
+    assert_eq!(
+        poor.government("FRA").unwrap().slots,
+        [Some("alpha_reform".into()), None, None]
+    );
+    assert!(
+        !poor
+            .government_diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.tag == "FRA"
+                && diagnostic.code.starts_with("government.ai_"))
+    );
+}
+
+#[test]
+fn government_ai_applies_known_weight_modifiers_and_skips_unknown_zero_branch() {
+    const OVERRIDES: &str = r#"
+alpha_reform = {
+    icon = "alpha"
+    allow_normal_conversion = yes
+    ai = {
+        factor = 1
+        modifier = { factor = 5 some_unknown_trigger = yes }
+    }
+}
+beta_reform = {
+    icon = "beta"
+    allow_normal_conversion = yes
+    ai = {
+        factor = 5
+        modifier = { factor = 0 some_unknown_trigger = yes }
+    }
+}
+delta_reform = {
+    icon = "delta"
+    allow_normal_conversion = yes
+    ai = {
+        factor = 1
+        modifier = { factor = 2 always = yes }
+    }
+}
+"#;
+    let (mut world, mut simulation) = t7_ai_world(
+        &["beta_reform", "alpha_reform", "delta_reform"],
+        &[],
+        &["alpha_reform"],
+        OVERRIDES,
+    );
+    let mut player = Some("ENG".to_owned());
+    let mut tainted = false;
+    {
+        let _trace = DebugContext::when_enabled(
+            true,
+            &mut world,
+            &mut simulation,
+            &mut player,
+            &mut tainted,
+        )
+        .unwrap();
+    }
+    let start = simulation.clock().date();
+    let target = next_month_start(start);
+    let advance = simulation.advance_days(&mut world, days_until(start, target), Some("ENG"));
+    assert_eq!(
+        world.government("FRA").unwrap().slots,
+        [Some("delta_reform".into()), None, None]
+    );
+    let trace = advance
+        .peace_decisions
+        .iter()
+        .find(|decision| decision.country == "FRA" && decision.date == target)
+        .unwrap()
+        .trace
+        .as_ref()
+        .unwrap()
+        .government
+        .as_ref()
+        .unwrap();
+    assert_eq!(trace.selected.as_deref(), Some("delta_reform"));
+    let beta = trace
+        .candidates
+        .iter()
+        .find(|candidate| candidate.id == "beta_reform")
+        .unwrap();
+    assert_eq!(beta.weight_milli, Some(5_000));
+    assert!(!beta.eligible);
+    assert_eq!(
+        beta.error_code.as_deref(),
+        Some("government.ai_unknown_zero_weight")
+    );
+    let alpha = trace
+        .candidates
+        .iter()
+        .find(|candidate| candidate.id == "alpha_reform")
+        .unwrap();
+    assert_eq!(alpha.weight_milli, Some(1_000));
+    assert!(alpha.eligible);
+    let delta = trace
+        .candidates
+        .iter()
+        .find(|candidate| candidate.id == "delta_reform")
+        .unwrap();
+    assert_eq!(delta.weight_milli, Some(2_000));
+    assert!(delta.eligible);
 }

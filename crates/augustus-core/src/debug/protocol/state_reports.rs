@@ -82,6 +82,35 @@ pub fn clock_report(simulation: &Simulation) -> Value {
     })
 }
 
+/// 政府状态报告；余额、费用、分项与预计日期仅向本国座位给出。
+pub fn government_report(
+    world: &World,
+    tag: &str,
+    own: bool,
+    date: GameDate,
+) -> Result<Value, String> {
+    if world.country(tag).is_none() {
+        return Err("Unknown country".to_owned());
+    }
+    if own {
+        return Ok(json!(crate::query::build_government_summary(
+            world, tag, date
+        )));
+    }
+    let government = world.government(tag);
+    Ok(json!({
+        "country": tag,
+        "has_government_content": world.has_government_content(),
+        "government_kind": government.map(|government| government.kind.clone()),
+        "base_rank": government.map(|government| government.base_rank),
+        "effective_rank": world.effective_rank(tag),
+        "reform_level": world.reform_level(tag),
+        "tier_count": government.map(|government| government.tier_count()),
+        "legacy": government.and_then(|government| government.legacy.clone()),
+        "slots": government.map(|government| government.slots.clone()),
+    }))
+}
+
 pub fn country_report(world: &World, tag: &str, name: &str) -> Result<Value, String> {
     let country = world.country(tag).ok_or("Unknown country")?;
     let budget = world.country_monthly_budget(tag).map(budget_value);
