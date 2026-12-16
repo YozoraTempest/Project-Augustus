@@ -39,6 +39,7 @@ impl World {
         target.field("ages", &self.ages)?;
         target.field("disasters", &self.disasters)?;
         target.field("estates", &self.estates)?;
+        target.field("government_history", &self.government_history)?;
         target.field("hre", &self.hre)?;
         target.field("papacy", &self.papacy)?;
         target.field("monarch_rng", &self.monarch_rng)?;
@@ -66,8 +67,7 @@ impl World {
         target.field("mission_catalog", &*self.mission_catalog)?;
         target.field("age_rules", &self.age_rules)?;
         target.field("disaster_rules", &self.disaster_rules)?;
-        target.field("country_disabled_estates", &self.country_disabled_estates)?;
-        target.field("government_attributes", &self.government_attributes)?;
+        target.field("government_progress_rules", self.government_progress_rules)?;
         target.field("culture_rules", &self.culture_rules)?;
         target.field("estate_rules", &self.estate_rules)?;
         target.field("diplomacy_rules", &*self.diplomacy_rules)?;

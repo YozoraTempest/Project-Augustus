@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+use std::path::PathBuf;
+
 use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
 use std::collections::{BTreeMap, BTreeSet};
 
-use augustus_core::{BuildingDefinition, Country, CourtPerson, GameDate, Money, Province};
+use augustus_core::{
+    BuildingDefinition, Country, CourtPerson, GameDate, GovernmentHistory, GovernmentHistoryOp,
+    GovernmentRules, Money, Province, replay_government_history,
+};
 
 use super::province_chronicle;
 use super::{ColonyHistory, CountryPresentation, DiplomaticTie};
@@ -29,6 +34,20 @@ pub(super) struct CountryHistory {
     /// 开局日期及之前仍然立着的国家旗。历史没写过的旗不在这里。
     pub flags: BTreeMap<String, BTreeSet<String>>,
     pub presentations: BTreeMap<String, CountryPresentation>,
+    pub government_operations: BTreeMap<String, GovernmentOperationRecord>,
+    pub government_operation_conflicts: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GovernmentOperation {
+    pub date: Option<Date>,
+    pub op: GovernmentHistoryOp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GovernmentOperationRecord {
+    pub path: PathBuf,
+    pub operations: Vec<GovernmentOperation>,
 }
 
 pub(super) struct CountryGroups {
@@ -80,6 +99,8 @@ pub(super) fn apply_countries(
                 groups: BTreeMap::new(),
                 flags: BTreeMap::new(),
                 presentations: BTreeMap::new(),
+                government_operations: BTreeMap::new(),
+                government_operation_conflicts: BTreeSet::new(),
             });
         }
         Err(error) => return Err(error),
@@ -91,6 +112,8 @@ pub(super) fn apply_countries(
     let mut groups = BTreeMap::new();
     let mut flags = BTreeMap::new();
     let mut presentations = BTreeMap::new();
+    let mut government_operations: BTreeMap<String, GovernmentOperationRecord> = BTreeMap::new();
+    let mut government_operation_conflicts = BTreeSet::new();
     for path in files {
         let file = content.read(path)?;
         let tag = history_id(&file)?;
@@ -104,6 +127,7 @@ pub(super) fn apply_countries(
         let default_mercantilism = country.mercantilism_milli;
         let mut elector = false;
         let mut presentation = CountryPresentation::default();
+        let mut government_ops: Vec<GovernmentOperation> = Vec::new();
         let mut technology_group = None;
         let mut unit_type = None;
         let tape = script::parse(&file)?;
@@ -205,9 +229,16 @@ pub(super) fn apply_countries(
                     country
                         .add_prestige_milli(integer(&value, &file)?.clamp(-200, 200) as i32 * 1000);
                 } else if name == "government_rank" {
-                    presentation.government_rank = u8::try_from(integer(&value, &file)?)
+                    let rank = u8::try_from(integer(&value, &file)?)
                         .ok()
                         .filter(|rank| *rank > 0);
+                    if let Some(rank) = rank {
+                        government_ops.push(GovernmentOperation {
+                            date: day,
+                            op: GovernmentHistoryOp::SetRank(rank),
+                        });
+                    }
+                    presentation.government_rank = rank;
                 } else {
                     let text = optional_text(&value, &file)?;
                     match name.as_ref() {
@@ -226,10 +257,26 @@ pub(super) fn apply_countries(
                         "secondary_religion" => country.secondary_religion = text,
                         "technology_group" => technology_group = text,
                         "unit_type" => unit_type = text,
-                        "government" => presentation.government = text,
-                        "remove_government_reform" => presentation
-                            .government_reforms
-                            .retain(|r| Some(r) != text.as_ref()),
+                        "government" => {
+                            if let Some(kind) = text.as_deref() {
+                                government_ops.push(GovernmentOperation {
+                                    date: day,
+                                    op: GovernmentHistoryOp::SetGovernment(kind.to_owned()),
+                                });
+                            }
+                            presentation.government = text;
+                        }
+                        "remove_government_reform" => {
+                            if let Some(reform) = text.as_deref() {
+                                government_ops.push(GovernmentOperation {
+                                    date: day,
+                                    op: GovernmentHistoryOp::RemoveReform(reform.to_owned()),
+                                });
+                            }
+                            presentation
+                                .government_reforms
+                                .retain(|r| Some(r) != text.as_ref());
+                        }
                         "remove_historical_friend" | "remove_historical_rival" => {
                             let label = name.trim_start_matches("remove_");
                             presentation.diplomacy.retain(|tie| {
@@ -245,6 +292,10 @@ pub(super) fn apply_countries(
                         }
                         "government_reform" | "add_government_reform" => {
                             if let Some(reform) = text {
+                                government_ops.push(GovernmentOperation {
+                                    date: day,
+                                    op: GovernmentHistoryOp::AddReform(reform.clone()),
+                                });
                                 presentation.government_reforms.push(reform);
                             }
                         }
@@ -303,6 +354,13 @@ pub(super) fn apply_countries(
             presentations.insert(tag.clone(), presentation);
             groups.insert(tag.clone(), origin);
             flags.insert(tag.clone(), country_flags);
+            government_operations.insert(
+                tag.clone(),
+                GovernmentOperationRecord {
+                    path: file.path.clone(),
+                    operations: government_ops,
+                },
+            );
         } else {
             let previous = groups.get(&tag).expect("重复历史仍有第一次的科技组");
             if previous.technology_group != origin.technology_group
@@ -360,7 +418,14 @@ pub(super) fn apply_countries(
                 .expect("duplicate history has an initial presentation");
             if *previous_presentation != presentation {
                 *previous_presentation = CountryPresentation::default();
-                conflicts.insert(tag);
+                conflicts.insert(tag.clone());
+            }
+            let same_operations = government_operations
+                .get(&tag)
+                .is_some_and(|record| record.operations == government_ops);
+            if !same_operations {
+                government_operations.remove(&tag);
+                government_operation_conflicts.insert(tag);
             }
         }
     }
@@ -375,7 +440,99 @@ pub(super) fn apply_countries(
         groups,
         flags,
         presentations,
+        government_operations,
+        government_operation_conflicts,
     })
+}
+
+/// 用正式政体与改革声明重放历史顺序操作，生成国家运行态种子与私有履历行。
+pub(super) fn apply_governments(
+    countries: &mut BTreeMap<String, Country>,
+    history: &mut CountryHistory,
+    rules: &GovernmentRules,
+    diagnostics: &mut Vec<crate::ScriptDiagnostic>,
+) -> BTreeMap<String, GovernmentHistory> {
+    let mut world_history = BTreeMap::new();
+    if rules.governments.is_empty() {
+        return world_history;
+    }
+    let CountryHistory {
+        government_operations,
+        government_operation_conflicts,
+        presentations,
+        ..
+    } = history;
+    for tag in government_operation_conflicts.iter() {
+        if let Some(country) = countries.get_mut(tag) {
+            country.government = None;
+            country.reform_progress_milli = 0;
+        }
+        if let Some(presentation) = presentations.get_mut(tag) {
+            presentation.government = None;
+            presentation.government_reforms.clear();
+        }
+        diagnostics.push(crate::ScriptDiagnostic::File {
+            path: PathBuf::from("history/countries"),
+            message: format!(
+                "country {tag} has conflicting government history across duplicate files; no government seeded"
+            ),
+        });
+    }
+    for (tag, record) in government_operations.iter() {
+        let ops: Vec<GovernmentHistoryOp> = record
+            .operations
+            .iter()
+            .map(|entry| entry.op.clone())
+            .collect();
+        let replay = replay_government_history(rules, &ops);
+        for issue in &replay.issues {
+            let date = record
+                .operations
+                .get(issue.index)
+                .and_then(|entry| entry.date)
+                .map_or_else(
+                    || "opening".to_owned(),
+                    |day| format!("{}.{}.{}", day.year(), day.month(), day.day()),
+                );
+            diagnostics.push(crate::ScriptDiagnostic::File {
+                path: record.path.clone(),
+                message: format!(
+                    "country {tag} government history at {date}: {} ({:?})",
+                    issue.kind.message(),
+                    issue.op
+                ),
+            });
+        }
+        let Some(country) = countries.get_mut(tag) else {
+            continue;
+        };
+        match replay.government {
+            Some(government) => {
+                country.government = Some(government.clone());
+                country.reform_progress_milli = 0;
+                if let Some(history_row) = replay.history {
+                    world_history.insert(tag.clone(), history_row);
+                }
+                if let Some(presentation) = presentations.get_mut(tag) {
+                    presentation.government = Some(government.kind.clone());
+                    presentation.government_reforms = government
+                        .selected_reforms()
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
+                }
+            }
+            None => {
+                country.government = None;
+                country.reform_progress_milli = 0;
+                if let Some(presentation) = presentations.get_mut(tag) {
+                    presentation.government = None;
+                    presentation.government_reforms.clear();
+                }
+            }
+        }
+    }
+    world_history
 }
 
 /// 每省只保存改变归属或控制权的历史节点。开局时建立一次，切日期时直接二分。

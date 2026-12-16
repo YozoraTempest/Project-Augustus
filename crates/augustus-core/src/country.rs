@@ -2,7 +2,9 @@
 
 //! 国家实体的标识与状态，由 World 统一持有。
 
-use crate::{CountryFinances, CountryMilitary, GameDate, ManpowerPool, MonarchPowerPool};
+use crate::{
+    CountryFinances, CountryMilitary, GameDate, GovernmentPublic, ManpowerPool, MonarchPowerPool,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -92,6 +94,12 @@ pub struct Country {
     pub military: Option<CountryMilitary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic_meta: Option<DynamicCountryMeta>,
+    /// 当前政体与已选改革；无政府内容或尚未初始化时为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub government: Option<GovernmentPublic>,
+    /// 当前可用改革进度，单位为千分点（0.001 点）；始终为非负值。
+    #[serde(default)]
+    pub reform_progress_milli: i64,
 }
 
 fn default_mercantilism_milli() -> u32 {
@@ -141,6 +149,8 @@ impl Country {
             manpower: None,
             military: None,
             dynamic_meta: None,
+            government: None,
+            reform_progress_milli: 0,
         }
     }
 

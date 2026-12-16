@@ -2,17 +2,10 @@
 
 //! 省名与州窗口入口的原版数据，所有书签共享一份。
 
-use crate::encoding::{Eu4Tape, Utf8OrWindows1252};
-use crate::{
-    Error,
-    content::{ContentRoot, ContentStack},
-    script,
-};
+use crate::encoding::Eu4Tape;
+use crate::{Error, content::ContentRoot, script};
 use augustus_core::Country;
-use jomini::text::ObjectReader;
-use std::collections::{BTreeMap, BTreeSet};
-
-type Object<'a, 'b> = ObjectReader<'a, 'b, Utf8OrWindows1252>;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Default)]
 pub(super) struct Catalog {
@@ -24,13 +17,11 @@ pub(super) struct Catalog {
         BTreeMap<String, Vec<(augustus_core::ModifierKey, augustus_core::ModifierValue)>>,
     pub modifier_pictures: BTreeMap<String, String>,
     names: BTreeMap<String, BTreeMap<u32, String>>,
-    reforms: BTreeMap<String, [Option<bool>; 2]>,
 }
 
 impl Catalog {
     pub(super) fn load(
         content: &ContentRoot,
-        stack: &ContentStack,
         geography: super::geography::Attributes,
     ) -> Result<Self, Error> {
         let mut catalog = Self {
@@ -94,25 +85,6 @@ impl Catalog {
                 catalog.names.insert(key.to_owned(), names);
             }
         }
-        let dlcs = crate::assets::load_dlcs(stack)?
-            .entries
-            .into_iter()
-            .map(|d| d.name)
-            .collect();
-        for path in content.text_files("common/government_reforms")? {
-            let file = content.read(path)?;
-            let tape = script::parse(&file)?;
-            for (key, _, val) in tape.eu4_reader().fields() {
-                let Ok(body) = val.read_object() else {
-                    continue;
-                };
-                let mut actions = [None; 2];
-                read_actions(&body, &dlcs, &mut actions);
-                if actions != [None; 2] {
-                    catalog.reforms.insert(key.read_str().into_owned(), actions);
-                }
-            }
-        }
         Ok(catalog)
     }
 
@@ -127,59 +99,4 @@ impl Catalog {
         .flatten()
         .find_map(|k| self.names.get(k)?.get(&id).map(String::as_str))
     }
-
-    pub(super) fn actions(&self, reforms: &[String]) -> (bool, bool) {
-        let mut flags = [false; 2];
-        for r in reforms.iter().filter_map(|k| self.reforms.get(k)) {
-            for (active, rule) in flags.iter_mut().zip(r) {
-                if let Some(value) = rule {
-                    *active = *value;
-                }
-            }
-        }
-        (flags[0], flags[1])
-    }
-}
-
-fn read_actions(body: &Object, dlcs: &BTreeSet<String>, actions: &mut [Option<bool>; 2]) {
-    for (key, _, val) in body.fields() {
-        match key.read_str().as_ref() {
-            flag @ ("has_pashas" | "has_janissaries") => {
-                actions[usize::from(flag == "has_janissaries")] =
-                    val.read_scalar().ok().and_then(|s| s.to_bool().ok());
-            }
-            "custom_attributes" => {
-                if let Ok(block) = val.read_object() {
-                    read_actions(&block, dlcs, actions);
-                }
-            }
-            "conditional" => {
-                if let Ok(block) = val.read_object()
-                    && block
-                        .fields()
-                        .filter(|(k, _, _)| k.read_str() == "allow")
-                        .all(|(_, _, v)| {
-                            v.read_object().ok().and_then(|o| dlc_condition(&o, dlcs)) == Some(true)
-                        })
-                {
-                    read_actions(&block, dlcs, actions);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn dlc_condition(body: &Object, dlcs: &BTreeSet<String>) -> Option<bool> {
-    for (key, _, val) in body.fields() {
-        let matches = match key.read_str().as_ref() {
-            "has_dlc" => dlcs.contains(&val.read_string().ok()?),
-            "NOT" => !dlc_condition(&val.read_object().ok()?, dlcs)?,
-            _ => return None,
-        };
-        if !matches {
-            return Some(false);
-        }
-    }
-    Some(true)
 }

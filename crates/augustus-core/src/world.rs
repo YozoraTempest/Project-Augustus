@@ -11,6 +11,7 @@ mod diplomacy;
 mod disasters;
 mod economy;
 mod estates;
+mod government;
 mod hre;
 mod ideas;
 mod papacy;
@@ -63,6 +64,14 @@ use crate::{
 };
 
 pub use ai::{ArmyChoice, PeaceChoice, RecruitChoice, WarAiDecision, WarDiplomacyChoice};
+pub use government::{
+    GovernmentDiagnostic, GovernmentHistory, GovernmentHistoryOp, GovernmentInvariantViolation,
+    GovernmentModifierLine, GovernmentProgressBreakdown, GovernmentProgressError,
+    GovernmentProgressPolicy, GovernmentProgressRules, GovernmentProgressSource, GovernmentPublic,
+    GovernmentReformAction, GovernmentReformBlock, GovernmentReformQuote, GovernmentReplay,
+    GovernmentReplayIssue, GovernmentReplayIssueKind, GovernmentSourceSummary, default_base_rank,
+    default_government_history, effective_rank_for, replay_government_history,
+};
 pub use peace_ai::{PeaceAiAction, PeaceAiDecision};
 pub use supply::SupplyForecast;
 pub use technology::{
@@ -169,6 +178,9 @@ pub struct World {
     pub(crate) culture_rules: Shared<crate::CultureRules>,
     pub(crate) government_attributes: Shared<BTreeMap<String, BTreeSet<String>>>,
     pub(crate) country_disabled_estates: Shared<BTreeMap<String, BTreeSet<String>>>,
+    pub(crate) government_history: BTreeMap<String, crate::GovernmentHistory>,
+    government_progress_rules: crate::GovernmentProgressRules,
+    pub(crate) government_diagnostics: Vec<crate::GovernmentDiagnostic>,
     pub(crate) ages: crate::AgeState,
     pub(crate) disasters: crate::DisasterState,
     pub(crate) enabled_religions: BTreeSet<String>,
@@ -454,6 +466,9 @@ impl World {
             culture_rules: Default::default(),
             government_attributes: Default::default(),
             country_disabled_estates: Default::default(),
+            government_history: BTreeMap::new(),
+            government_progress_rules: crate::GovernmentProgressRules::default(),
+            government_diagnostics: Vec::new(),
             ages: Default::default(),
             disasters: Default::default(),
             enabled_religions: Default::default(),
@@ -896,6 +911,7 @@ impl World {
         self.collect_imperial_modifiers(tag, key, modifiers);
         self.collect_papal_modifiers(tag, key, modifiers);
         self.collect_estate_modifiers(tag, key, modifiers);
+        self.collect_government_modifiers(tag, key, modifiers);
         self.collect_age_modifiers(tag, key, modifiers);
         self.collect_timed_country_modifiers(tag, key, modifiers);
         self.collect_institution_modifiers(tag, key, modifiers);
