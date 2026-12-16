@@ -213,6 +213,7 @@ pub struct World {
     visibility: visibility::FogOfWar,
     // Texture refreshes and change-log readers consume the same change independently.
     control_changed: bool,
+    pub(crate) shadow_target: Option<crate::sync::SeatSyncTarget>,
 }
 
 impl World {
@@ -497,6 +498,7 @@ impl World {
             change_log: WorldChangeLog::default(),
             visibility: visibility::FogOfWar::default(),
             control_changed: false,
+            shadow_target: None,
         };
         world.reindex_owned_land();
         world.reset_capital_autonomies();

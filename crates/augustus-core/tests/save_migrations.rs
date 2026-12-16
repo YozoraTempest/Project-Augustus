@@ -1305,6 +1305,35 @@ mod government_persistence {
         government_realm_with(2, 0, 0)
     }
 
+    fn open_tier_realm() -> World {
+        let mut aaa = Country::new("AAA");
+        aaa.capital = Some(1);
+        aaa.monarch_power.adm = 500;
+        aaa.government = Some(GovernmentPublic {
+            kind: "monarchy".into(),
+            base_rank: 2,
+            slots: vec![Some("alpha_reform".into()), None],
+            legacy: None,
+        });
+        let history = history(
+            &["crown", "council"],
+            &["crown_mechanic", "alpha_reform", "gamma_reform"],
+            &["gamma_reform"],
+        );
+        World::new(
+            [aaa],
+            [(1, owned_province("AAA"))].into(),
+            [1],
+            [],
+            common::military_rules(),
+            [],
+        )
+        .unwrap()
+        .with_government_rules(rules())
+        .with_government_history(BTreeMap::from([("AAA".to_owned(), history)]))
+        .with_government_progress_rules(GovernmentProgressRules::default())
+    }
+
     fn progressed() -> (World, World, Simulation, Value) {
         let opening_world = government_realm();
         let mut world = opening_world.clone();
@@ -1431,6 +1460,64 @@ mod government_persistence {
             again.world.government("AAA"),
             restored.world.government("AAA")
         );
+    }
+
+    #[test]
+    fn legacy_save_can_enact_real_reform_from_rebuilt_opening_state() {
+        let opening_world = open_tier_realm();
+        let mut world = opening_world.clone();
+        let mut simulation = Simulation::new(opening());
+        simulation.advance_days(&mut world, 5, None);
+        let save = captured_save(&world, &simulation, Some("AAA"));
+        let legacy = previous_schema_without_government(save);
+        let envelope = decode_save(&legacy).unwrap();
+        assert!(matches!(
+            SaveCodec::encode_json(&envelope),
+            Err(SaveCodecError::Encode(_))
+        ));
+        let mut restored = envelope.game.restore(&opening_world).unwrap();
+        assert_eq!(restored.world.government("AAA").unwrap().slots[1], None);
+        assert_eq!(
+            restored.world.country("AAA").unwrap().reform_progress_milli,
+            0
+        );
+        let date = restored.simulation.clock().date();
+        let quote = restored
+            .world
+            .quote_government_reform("AAA", "gamma_reform", date, None);
+        assert!(quote.available, "reform quote blocked: {:?}", quote.reason);
+        assert_eq!(quote.cost_milli, Some(0));
+        restored
+            .world
+            .execute(
+                Command::EnactGovernmentReform {
+                    country: "AAA".into(),
+                    reform_id: "gamma_reform".into(),
+                    expected_government: quote.expected_government.clone(),
+                    expected_current: quote.expected_current.clone(),
+                    expected_cost_milli: quote.expected_cost_milli,
+                },
+                date,
+            )
+            .unwrap();
+        assert_eq!(
+            restored.world.government("AAA").unwrap().slots[1].as_deref(),
+            Some("gamma_reform")
+        );
+        assert_eq!(
+            restored.world.country("AAA").unwrap().reform_progress_milli,
+            0
+        );
+        let again = resave(&restored.world, &restored.simulation, &opening_world);
+        assert_eq!(
+            again.world.government("AAA"),
+            restored.world.government("AAA")
+        );
+        assert_eq!(
+            again.world.government_history("AAA"),
+            restored.world.government_history("AAA")
+        );
+        assert_eq!(again.world.country("AAA").unwrap().reform_progress_milli, 0);
     }
 
     #[test]
