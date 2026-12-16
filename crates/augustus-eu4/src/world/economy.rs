@@ -12,7 +12,7 @@ use crate::{
     script,
 };
 
-use super::{CountryPresentation, prices};
+use super::prices;
 
 pub(super) type ModifierValues = BTreeMap<ModifierKey, ModifierValue>;
 
@@ -35,12 +35,9 @@ pub(super) fn modifier_values(
 
 pub(super) fn load_country_modifiers(
     rules: &mut EconomyRules,
-    content: &ContentRoot,
     countries: &BTreeMap<String, Country>,
-    presentations: &BTreeMap<String, CountryPresentation>,
     religions: &BTreeMap<String, ModifierValues>,
 ) -> Result<(), Error> {
-    let reforms = reform_modifiers(content)?;
     for (tag, country) in countries {
         let mut entries = Vec::new();
         let mut add = |rates: &ModifierValues, source: ModifierSource| {
@@ -50,17 +47,6 @@ pub(super) fn load_country_modifiers(
                     .map(|(&key, &rate)| (key, source.clone(), rate)),
             );
         };
-        if let Some(presentation) = presentations.get(tag) {
-            for id in presentation
-                .government_reforms
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-            {
-                if let Some(rates) = reforms.get(id) {
-                    add(rates, ModifierSource::GovernmentReform { id: id.clone() });
-                }
-            }
-        }
         if let Some(id) = &country.religion
             && let Some(rates) = religions.get(id)
         {
@@ -71,39 +57,6 @@ pub(super) fn load_country_modifiers(
         }
     }
     Ok(())
-}
-
-fn reform_modifiers(content: &ContentRoot) -> Result<BTreeMap<String, ModifierValues>, Error> {
-    let files = match content.text_files("common/government_reforms") {
-        Ok(files) => files,
-        Err(Error::Read { source, .. }) if source.kind() == ErrorKind::NotFound => {
-            return Ok(BTreeMap::new());
-        }
-        Err(error) => return Err(error),
-    };
-    let mut reforms = BTreeMap::new();
-    for path in files {
-        let file = content.read(path)?;
-        let tape = script::parse(&file)?;
-        for (key, _, value) in tape.eu4_reader().fields() {
-            let Ok(reform) = value.read_object() else {
-                continue;
-            };
-            for (_, _, value) in reform
-                .fields()
-                .filter(|(key, _, _)| key.read_str() == "modifiers")
-            {
-                let modifiers = value
-                    .read_object()
-                    .map_err(|error| Error::invalid(&file.path, error.to_string()))?;
-                reforms.insert(
-                    key.read_str().into_owned(),
-                    modifier_values(&file, &modifiers)?,
-                );
-            }
-        }
-    }
-    Ok(reforms)
 }
 
 pub(super) fn load(content: &ContentRoot, defines: &crate::Defines) -> Result<EconomyRules, Error> {

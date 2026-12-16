@@ -23,26 +23,18 @@ pub(super) fn load(
     history: &CountryHistory,
     cultures: &BTreeMap<String, String>,
     faiths: &BTreeMap<String, Faith>,
+    government_rules: &augustus_core::GovernmentRules,
 ) -> Result<BTreeMap<String, Names>, Error> {
-    let mut fixed = BTreeMap::new();
-    for path in optional_files(content, "common/government_reforms")? {
-        let file = content.read(path)?;
-        let tape = script::parse(&file)?;
-        for (id, _, value) in tape.eu4_reader().fields() {
-            let Ok(fields) = value.read_object() else {
-                continue;
-            };
-            for (name, _, value) in fields.fields() {
-                if name.read_str() == "fixed_rank"
-                    && let Ok(value) = value.read_string()
-                    && let Ok(rank) = value.parse::<u8>()
-                    && rank > 0
-                {
-                    fixed.insert(id.read_str().into_owned(), rank);
-                }
-            }
-        }
-    }
+    let fixed: BTreeMap<&str, u8> = government_rules
+        .reforms
+        .iter()
+        .filter_map(|(id, reform)| {
+            reform
+                .fixed_rank
+                .filter(|rank| *rank > 0)
+                .map(|rank| (id.as_str(), rank))
+        })
+        .collect();
     let mut rules = Vec::new();
     for path in optional_files(content, "common/government_names")? {
         let file = content.read(path)?;
@@ -81,19 +73,42 @@ pub(super) fn load(
         let Some(p) = history.presentations.get(tag) else {
             continue;
         };
-        let Some(government) = p.government.as_deref() else {
-            continue;
+        let default_rank = if government_rules.ranks.contains_key(&2) {
+            2
+        } else {
+            1
         };
-        // EU4 history leaves the middle rank implicit; an active reform may fix another rank.
-        let rank = p
-            .government_reforms
-            .iter()
-            .find_map(|reform| fixed.get(reform))
-            .copied()
-            .or(p.government_rank)
-            .unwrap_or(2);
-        let mut reforms = p.government_reforms.clone();
-        reforms.push(format!("{government}_mechanic"));
+        // 正式政府内容由运行态种子计算有效等级与当前改革；旧夹具回退到展示列表。
+        let (government, rank, reforms): (&str, u8, Vec<String>) =
+            if let Some(seed) = nation.government.as_ref() {
+                let Some(def) = government_rules.government(&seed.kind) else {
+                    continue;
+                };
+                let rank = augustus_core::effective_rank_for(government_rules, seed);
+                let mut reforms = Vec::new();
+                if let Some(base) = def.basic_reform.as_deref() {
+                    reforms.push(base.to_owned());
+                }
+                for id in seed.selected_reforms() {
+                    if !reforms.iter().any(|existing| existing == id) {
+                        reforms.push(id.to_owned());
+                    }
+                }
+                (seed.kind.as_str(), rank, reforms)
+            } else {
+                let Some(government) = p.government.as_deref() else {
+                    continue;
+                };
+                let rank = p
+                    .government_reforms
+                    .iter()
+                    .find_map(|reform| fixed.get(reform.as_str()).copied())
+                    .or(p.government_rank)
+                    .unwrap_or(default_rank);
+                let mut reforms = p.government_reforms.clone();
+                reforms.push(format!("{government}_mechanic"));
+                (government, rank, reforms)
+            };
         let subject = ideas::IdeaSubject {
             tag,
             culture: nation.primary_culture.as_deref(),

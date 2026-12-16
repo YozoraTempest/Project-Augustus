@@ -45,47 +45,55 @@ pub(crate) fn attach(
         },
     );
     let mut reforms = BTreeMap::new();
-    declarations(
-        stack,
-        "common/government_reforms",
-        macros,
-        diagnostics,
-        |_, f| {
-            let mut attrs = BTreeSet::new();
-            for attr in f.named("custom_attributes").flat_map(|v| &v.fields) {
-                rules.known_government_attributes.insert(attr.key.clone());
-                if attr.value.as_deref() == Some("yes") {
-                    attrs.insert(attr.key.clone());
+    if world.government_rules().governments.is_empty() {
+        declarations(
+            stack,
+            "common/government_reforms",
+            macros,
+            diagnostics,
+            |_, f| {
+                let mut attrs = BTreeSet::new();
+                for attr in f.named("custom_attributes").flat_map(|v| &v.fields) {
+                    rules.known_government_attributes.insert(attr.key.clone());
+                    if attr.value.as_deref() == Some("yes") {
+                        attrs.insert(attr.key.clone());
+                    }
                 }
-            }
-            if f.yes("nomad") {
-                attrs.insert("is_nomad".into());
-            }
-            reforms.insert(f.key.clone(), attrs);
-        },
-    );
+                if f.yes("nomad") {
+                    attrs.insert("is_nomad".into());
+                }
+                reforms.insert(f.key.clone(), attrs);
+            },
+        );
+    }
+    rules
+        .known_government_attributes
+        .extend(world.government_rules().known_custom_attributes());
     let mut attributes = BTreeMap::new();
     let mut disabled = BTreeMap::new();
-    for (tag, ids) in &world.institution_rules().reforms {
-        let attrs: BTreeSet<_> = ids
-            .iter()
-            .filter_map(|id| reforms.get(id))
-            .flatten()
-            .cloned()
-            .collect();
-        let blocked: BTreeSet<_> = attrs
-            .iter()
-            .filter_map(|k| {
-                k.strip_prefix("disables_")
-                    .filter(|id| id.starts_with("estate_"))
-                    .map(str::to_owned)
-            })
-            .collect();
-        if !attrs.is_empty() {
-            attributes.insert(tag.clone(), attrs);
-        }
-        if !blocked.is_empty() {
-            disabled.insert(tag.clone(), blocked);
+    // 只有尚未装配正式政府规则的旧夹具才消费由展示列表转换出的静态属性种子。
+    if world.government_rules().governments.is_empty() {
+        for (tag, ids) in &world.institution_rules().reforms {
+            let attrs: BTreeSet<_> = ids
+                .iter()
+                .filter_map(|id| reforms.get(id))
+                .flatten()
+                .cloned()
+                .collect();
+            let blocked: BTreeSet<_> = attrs
+                .iter()
+                .filter_map(|k| {
+                    k.strip_prefix("disables_")
+                        .filter(|id| id.starts_with("estate_"))
+                        .map(str::to_owned)
+                })
+                .collect();
+            if !attrs.is_empty() {
+                attributes.insert(tag.clone(), attrs);
+            }
+            if !blocked.is_empty() {
+                disabled.insert(tag.clone(), blocked);
+            }
         }
     }
     declarations(stack, "common/estates", macros, diagnostics, |c, f| {

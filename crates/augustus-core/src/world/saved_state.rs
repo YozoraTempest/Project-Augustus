@@ -789,6 +789,8 @@ impl World {
         restored.age_rules = self.age_rules.clone();
         restored.disaster_rules = self.disaster_rules.clone();
         restored.institution_rules = self.institution_rules.clone();
+        restored.government_progress_rules = self.government_progress_rules;
+        restored.restore_government_history_fallback();
         // Historical triggers can read the current age, disasters and enabled faiths.
         restored.ages = script.ages;
         restored.disasters = script.disasters;

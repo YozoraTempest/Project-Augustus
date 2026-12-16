@@ -27,6 +27,7 @@ enum System {
     MonthlyFinances = 202,
     Manpower = 203,
     Politics = 204,
+    Government = 215,
     Institutions = 209,
     Colonies = 210,
     Ages = 211,
@@ -134,7 +135,8 @@ const SYSTEMS: &[Node] = {
         (Sailors, &[Manpower], Monthly),
         (Estates, &[Sailors], Monthly),
         (Politics, &[Estates], Monthly),
-        (Hre, &[Politics], Monthly),
+        (Government, &[Politics], Monthly),
+        (Hre, &[Government], Monthly),
         (Papacy, &[Hre], Monthly),
         (Institutions, &[Papacy], Monthly),
         (Ages, &[Institutions], Monthly),
@@ -360,6 +362,7 @@ pub(super) fn run_day(
                 world.settle_monthly_politics();
                 world.settle_monthly_monarch_mortality(date, sink.as_deref_mut());
             }
+            Government => world.settle_monthly_government(date),
             Hre => world.settle_hre(date, sink.as_deref_mut()),
             Papacy => world.settle_papacy(date, sink.as_deref_mut()),
             Institutions => world.settle_institutions(date),
