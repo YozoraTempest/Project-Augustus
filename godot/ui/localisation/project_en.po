@@ -389,3 +389,60 @@ msgstr "Curia Treasury: {treasury} ({tithe}/month)"
 
 msgid "AUG_PAPACY_FALLBACK_REFORM_DESIRE"
 msgstr "Reform Desire: {value}"
+
+msgid "AUG_GOV_TITLE"
+msgstr "Government Reforms"
+
+msgid "AUG_GOV_LOADING"
+msgstr "Loading government reforms..."
+
+msgid "AUG_GOV_UNAVAILABLE"
+msgstr "No government reform information is available."
+
+msgid "AUG_GOV_FALLBACK_TYPE"
+msgstr "Government type: {type}"
+
+msgid "AUG_GOV_FALLBACK_RANK"
+msgstr "Rank: {rank}"
+
+msgid "AUG_GOV_FALLBACK_PROGRESS"
+msgstr "Reform progress: {points}/{required}"
+
+msgid "AUG_GOV_FALLBACK_NEXT"
+msgstr "Next tier: {tier}"
+
+msgid "AUG_GOV_FALLBACK_CANDIDATES"
+msgstr "Reforms"
+
+msgid "AUG_GOV_FALLBACK_BACK"
+msgstr "Back"
+
+msgid "AUG_GOV_CLOSE"
+msgstr "Close"
+
+msgid "AUG_GOV_EXPAND_ADMIN_DISABLED"
+msgstr "Expand Administration is not available yet."
+
+msgid "AUG_GOV_CAPACITY_EXCEEDED"
+msgstr "This tier has more visible reforms than the original layout can hold ({count}/{capacity})."
+
+msgid "AUG_GOV_NO_GOVERNMENT"
+msgstr "This country has no active government."
+
+msgid "AUG_GOV_REFORM_UNAVAILABLE"
+msgstr "Unavailable"
+
+msgid "AUG_GOV_SELECTED"
+msgstr "Selected"
+
+msgid "AUG_GOV_TIER_LABEL"
+msgstr "Tier {tier}"
+
+msgid "AUG_GOV_UNKNOWN_KIND"
+msgstr "Unknown government type"
+
+msgid "AUG_GOV_ENACT"
+msgstr "Enact"
+
+msgid "AUG_GOV_CANCEL"
+msgstr "Cancel"

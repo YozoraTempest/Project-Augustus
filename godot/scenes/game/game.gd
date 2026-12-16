@@ -66,6 +66,7 @@ var _shipyard_province := 0
 var _macrobuilder := preload("res://scenes/game/binders/eu4_macrobuilder.gd").new()
 var _ledger := preload("res://scenes/game/binders/eu4_ledger.gd").new()
 var _ages := preload("res://scenes/game/binders/eu4_ages_view.gd").new()
+var _government_reforms := preload("res://scenes/game/binders/eu4_government_reforms_view.gd").new()
 var _hre := preload("res://scenes/game/binders/eu4_hre_view.gd").new()
 var _papacy := preload("res://scenes/game/binders/eu4_papacy_view.gd").new()
 var _province_refresh_id := 0
@@ -231,6 +232,10 @@ func _ready() -> void:
 	move_child(_ages, menu_layer.get_index())
 	_ages.setup(directory)
 	_topbar_binder.ages_requested.connect(_ages.toggle)
+	add_child(_government_reforms)
+	move_child(_government_reforms, menu_layer.get_index())
+	_government_reforms.setup(directory)
+	_topbar_binder.reforms_requested.connect(_government_reforms.toggle)
 	add_child(_hre)
 	move_child(_hre, menu_layer.get_index())
 	_hre.setup(directory)
@@ -299,6 +304,7 @@ func _layout_hud() -> void:
 	_macrobuilder.layout(size, factor)
 	_ledger.layout(size, factor)
 	_ages.layout(size, factor)
+	_government_reforms.layout(size, factor)
 	_hre.layout(size, factor)
 	_papacy.layout(size, factor)
 	if _court.available:
@@ -452,6 +458,9 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if _ages != null and _ages.handle_key(event):
+		get_viewport().set_input_as_handled()
+		return
+	if _government_reforms != null and _government_reforms.handle_key(event):
 		get_viewport().set_input_as_handled()
 		return
 	if event.is_action_pressed("ui_cancel") and not menu_layer.visible and _music_player.close():

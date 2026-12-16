@@ -16,7 +16,15 @@ pub(super) fn diplomatic_actor(opening: &OpeningWorld, tag: &str) -> VarDictiona
         crate::info::text(&mut actor, "religion_key", country.religion.as_deref());
         crate::info::number(&mut actor, "dip_tech", country.dip_tech.map(u64::from));
     }
-    if let Some(presentation) = opening.country_presentation(tag) {
+    if let Some(government) = opening.state().government(tag) {
+        crate::info::text(&mut actor, "government_key", Some(government.kind.as_str()));
+        let reforms = government
+            .selected_reforms()
+            .into_iter()
+            .map(GString::from)
+            .collect::<Array<GString>>();
+        actor.set("government_reforms", &reforms);
+    } else if let Some(presentation) = opening.country_presentation(tag) {
         crate::info::text(
             &mut actor,
             "government_key",
@@ -487,6 +495,8 @@ pub(super) fn topbar(
         .count();
     summary.set("diplomats_available", available as i64);
     summary.set("diplomats_total", pool.tasks().len() as i64);
+    let government = super::government::light_summary(opening, tag, date);
+    summary.set("government", &government);
     age_summary(opening, tag, date, &mut summary);
     summary
 }

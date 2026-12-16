@@ -4,10 +4,12 @@ extends Control
 
 signal macrobuilder_requested
 signal ages_requested
+signal reforms_requested
 
 const HudChanges := preload("res://scenes/game/hud_changes.gd")
 const STOCK_DIALOG := preload("res://scenes/save/stock_dialog.gd")
 const STOCK_GLOW := preload("res://ui/runtime/ui_stock_glow.gd")
+const Progress := preload("res://ui/runtime/ui_progress.gd")
 const TOOLTIPS := {
 	"treasury": {"id": "finance.treasury", "scope": "player"},
 	"manpower": {"id": "country.manpower", "scope": "player"},
@@ -56,6 +58,9 @@ var _alert_banners: Dictionary = {}
 var _alert_origin: Vector2
 var _alert_step: Vector2
 var _stock := false
+var _reforms_button: BaseButton
+var _reforms_bar: TextureProgressBar
+var _reforms_disabled_art: TextureRect
 
 
 func setup(directory: String, toggle_economy: Callable = Callable(), toggle_court: Callable = Callable(),
@@ -100,6 +105,7 @@ func setup(directory: String, toggle_economy: Callable = Callable(), toggle_cour
 			view.set_button_text(slot, GameSession.assets.localise_eu4(BUTTON_CAPTIONS[slot]))
 		view.bind_button("open_economy", _open_economy)
 	_bind_age_button()
+	_setup_reforms_controls()
 	view.bind_button("open_build_interface_button", macrobuilder_requested.emit)
 	view.set_tooltip("open_build_interface_button", GameText.label("MACRO_OPEN_INTERFACE_TOOLTIP"))
 	view.bind_button("boost_stability", _boost_stability)
@@ -128,7 +134,7 @@ func _set_tip(slot: String, id: String) -> void:
 
 
 func _matches_commit(change: Dictionary) -> bool:
-	const DOMAINS := HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS
+	const DOMAINS := HudChanges.ECONOMY | HudChanges.COUNTRY | HudChanges.POLITICS | HudChanges.ARMIES | AugustusSession.DIRTY_COLONIES | HudChanges.AGES | HudChanges.DISASTERS | AugustusSession.DIRTY_GOVERNMENT
 	return change.get("date_changed", false) or HudChanges.has_domain(change, DOMAINS)
 
 
@@ -157,6 +163,7 @@ func _refresh(change: Dictionary) -> void:
 	_update_missionaries(data)
 	_update_sailor_tip(data)
 	_update_age(data)
+	_update_government(data.get("government", {}))
 	if _stock:
 		_update_colonists(data.get("colonists", {}))
 		var epoch := int(change.epoch) if change.has("epoch") else int(GameSession.session.get_ui_read_version().epoch)
@@ -256,6 +263,8 @@ func _setup_fallback(mounted: bool) -> void:
 			buttons.append(UiSpec.button(name))
 	if not mounted or not runtime.view.has_control("current_age_button"):
 		buttons.append(UiSpec.button("open_ages_button", {"text": GameText.label("AGE")}))
+	if not mounted or not runtime.view.has_control("government_reforms_button"):
+		buttons.append(UiSpec.button("government_reforms_button", {"text": GameText.label("CATEGORY_GOVERNMENT")}))
 	if not mounted:
 		_open_slots(runtime, rows, buttons)
 	elif not rows.is_empty() or not buttons.is_empty():
@@ -274,7 +283,7 @@ func _setup_fallback(mounted: bool) -> void:
 func _setup_original_art(toggle_court: Callable) -> void:
 	_flags = UiFlagCache.new(GameSession.assets)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for name in ["pause_window", "powerprojection_topbar", "liberty_desire_topbar", "government_reforms_progress"]:
+	for name in ["pause_window", "powerprojection_topbar", "liberty_desire_topbar"]:
 		runtime.set_named_visible(name, false)
 	# 政体指标共用一个槽位。当前显示正统度。
 	for suffix in ["dev", "meritocracy", "rep", "unity"]:
@@ -283,14 +292,13 @@ func _setup_original_art(toggle_court: Callable) -> void:
 	for suffix in ["sailors", "corruption", "merchants", "diplomats", "missionaries"]:
 		if view.has_control("text_" + suffix):
 			view.set_text("text_" + suffix, "")
-	for name in ["great_power_button",
-			"government_reforms_button", "icon_merchant", "icon_settler", "icon_diplomat",
+	for name in ["great_power_button", "icon_merchant", "icon_settler", "icon_diplomat",
 			"icon_missionary"]:
 		var button := view.get_control(name) as BaseButton
 		if button != null:
 			button.disabled = true
 			button.focus_mode = Control.FOCUS_NONE
-			button.mouse_filter = Control.MOUSE_FILTER_STOP if name in ["great_power_button", "government_reforms_button"] else Control.MOUSE_FILTER_IGNORE
+			button.mouse_filter = Control.MOUSE_FILTER_STOP if name == "great_power_button" else Control.MOUSE_FILTER_IGNORE
 	var shield := view.get_control("player_shield") as Button
 	if shield != null:
 		shield.disabled = not toggle_court.is_valid()
@@ -304,22 +312,66 @@ func _setup_original_art(toggle_court: Callable) -> void:
 				event.keycode = key
 				shield.shortcut = Shortcut.new()
 				shield.shortcut.events = [event]
-	var reforms := view.get_control("government_reforms_button") as Button
-	var red_crown := runtime.font_cache.inline_icon("GFX_government_reforms_button_disabled")
-	if reforms != null and red_crown != null:
-		# 保留原版红皇冠底图；白圆覆盖层仍由 button_overlay 的禁用态绘制。
-		var base := TextureRect.new()
-		base.texture = red_crown
-		base.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		base.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		base.show_behind_parent = true
-		reforms.add_child(base)
-		base.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_place_action("boost_stability", "icon_stability", "text_stability", GameSession.assets.localise_eu4("BOOST"))
 	var glow := view.get_control("player_shield_glow")
 	if glow != null:
 		glow.hide()
 		STOCK_GLOW.shield(glow, GameSession.assets.load_eu4_shield_glow_range(_directory))
+
+
+func _setup_reforms_controls() -> void:
+	if view == null:
+		return
+	_reforms_button = view.get_control("government_reforms_button") as BaseButton
+	if _reforms_button == null:
+		return
+	_reforms_button.disabled = false
+	_reforms_button.focus_mode = Control.FOCUS_ALL
+	_reforms_button.mouse_filter = Control.MOUSE_FILTER_STOP
+	_reforms_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_reforms_button.accessibility_name = GameText.label("GOTO_GOVERNMENT_REFORM_VIEW")
+	if _stock:
+		var red_crown := runtime.font_cache.inline_icon("GFX_government_reforms_button_disabled")
+		if red_crown != null:
+			_reforms_disabled_art = TextureRect.new()
+			_reforms_disabled_art.texture = red_crown
+			_reforms_disabled_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			_reforms_disabled_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_reforms_disabled_art.show_behind_parent = true
+			_reforms_disabled_art.visible = false
+			_reforms_button.add_child(_reforms_disabled_art)
+			_reforms_disabled_art.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		var meter := view.get_control("government_reforms_progress") as TextureRect
+		if meter != null:
+			runtime.set_named_visible("government_reforms_progress", true)
+			_reforms_bar = Progress.attach(meter, runtime.font_cache)
+	view.bind_button("government_reforms_button", reforms_requested.emit)
+
+
+func _update_government(value: Variant) -> void:
+	var government: Dictionary = value if value is Dictionary else {}
+	var enabled := bool(government.get("has_government_content", false)) and not government.is_empty()
+	if _reforms_button != null:
+		_reforms_button.disabled = not enabled
+		_reforms_button.focus_mode = Control.FOCUS_ALL if enabled else Control.FOCUS_NONE
+		_reforms_button.mouse_filter = Control.MOUSE_FILTER_STOP
+		_reforms_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if enabled else Control.CURSOR_ARROW
+		var tip := str(government.get("tooltip", ""))
+		if tip.is_empty() and not enabled:
+			tip = GameSession.assets.localisation_source("GOTO_GOVERNMENT_REFORM_VIEW_DESC")
+		GameSession.ui_tooltip_manager.set_text_tooltip(_reforms_button, tip)
+	if _reforms_disabled_art != null:
+		_reforms_disabled_art.visible = not enabled
+	if _reforms_bar != null:
+		var permille: Variant = government.get("progress_ratio_permille")
+		var ratio := 0.0
+		if permille != null:
+			ratio = clampf(float(permille) / 1000.0, 0.0, 1.0)
+		elif bool(government.get("can_afford_next_tier", false)) or bool(government.get("is_last_tier", false)):
+			ratio = 1.0
+		_reforms_bar.visible = enabled
+		_reforms_bar.max_value = 1000.0
+		_reforms_bar.value = ratio * 1000.0
 
 
 func _place_action(action: String, icon: String, value: String, description: String) -> void:

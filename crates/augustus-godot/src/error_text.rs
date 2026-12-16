@@ -559,6 +559,11 @@ pub(crate) fn project(code: &str, fields: &[(&str, &str)]) -> String {
     )
 }
 
+/// 渲染政府改革报价/命令的结构化英文错误；核心政府错误码均已在英文回退表登记。
+pub(crate) fn government_error(code: &str) -> String {
+    project(code, &[])
+}
+
 fn command(world: &OpeningWorld, error: &CommandError) -> String {
     use augustus_core::IdeaError;
 

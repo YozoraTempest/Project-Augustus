@@ -54,6 +54,19 @@ impl AugustusSession {
             let Some((req, _)) = cache.flight.remove(&id) else {
                 continue;
             };
+            // A newer reply for the same request or an existing fresher entry
+            // wins; an outdated answer must not roll the read model back.
+            if cache
+                .flight
+                .iter()
+                .any(|(other_id, (other, _))| *other == req && *other_id > id)
+                || cache
+                    .entries
+                    .iter()
+                    .any(|entry| entry.0 == req && entry.1 >= tick)
+            {
+                continue;
+            }
             let domain = match req {
                 QueryRequest::LedgerPage { .. } => {
                     if let Some(ledger) = self.ledger.get_mut() {
@@ -64,6 +77,9 @@ impl AugustusSession {
                 QueryRequest::AgesOverview => DirtyDomains::AGES,
                 QueryRequest::DisastersOverview => DirtyDomains::DISASTERS,
                 QueryRequest::EstatesOverview => DirtyDomains::ESTATES,
+                QueryRequest::GovernmentOverview | QueryRequest::GovernmentSummary => {
+                    DirtyDomains::GOVERNMENT | DirtyDomains::MODIFIERS
+                }
                 QueryRequest::HreOverview => DirtyDomains::HRE | DirtyDomains::DIPLOMACY,
                 QueryRequest::PapacyOverview => DirtyDomains::PAPACY | DirtyDomains::AGES,
                 QueryRequest::FleetTradeMissionQuote { .. } => {
