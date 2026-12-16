@@ -15,7 +15,7 @@
 3. **返回省上下文**：普通行军记录最近跨边起点和当前控制区返回省（走进堡垒再退回前沿不丢失外层返程）；启用要塞覆盖原本自由的驻地时，以最近跨边起点作为退路。旧档缺上下文时能从已走路段补上则用之，否则只放行相邻己方控制地或允许进入的覆盖敌堡。
 4. **豁免场景**：对非敌对堡垒无此限制；战斗撤退绕过控制区（仍受原有撤退、外交和地形规则约束）；停战后失去站立权的流亡军保留原有回国通道。
 5. **同源复核**：新路线、途中改道、追加路点与 AI 批量路价共用同一跨边规则。
-6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v10 保存，不保存派生的控制区。
+6. **逐边重验与存档**：抵达每条边前按当前战争、控制与封存状态复核，失效则停在本边起点并清空余下路线；已排路线及必要上下文沿用 `SaveCodec` v11 保存，不保存派生的控制区。
 
 ### 1.2 科技研究与陆军型号换装
 
@@ -68,8 +68,8 @@
 
 ### 3.1 理念组与国家理念
 
-- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v10 只保存已选组顺序与各组购买数量，读档由内容重算修正。
-- **统一修正体系（98 键 `ModifierKey`）**：`IdeaEffect` 支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 涵盖基础 57 键与后续扩展的叛军、思潮/种田（含 `DevelopmentCost`）、殖民、时代/专制主义（如 `MaxAbsolutism`、`YearlyAbsolutism`）、阶级/文化/护航（如 `NumAcceptedCultures`、`GlobalShipTradePower`、`AllEstateLoyaltyEquilibrium`、`AllEstateInfluenceModifier`）及神罗/教廷（如 `ImperialAuthority`、`ImperialAuthorityValue`、`PapalInfluence`）等共 **98 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
+- **槽位与费用**：复用行政科技表，EU4 1.37.5 开局无空槽，**首槽为 ADM 5**；选组不扣点，购买依组别消耗 ADM/DIP/MIL，基础价读取 `PS_BUY_IDEA`（原版 400）；每累计购买 **3 项**解锁 1 项国家理念，购齐全部国家理念启用野心，组内购满启用组奖励；开局传统不依赖购买。`SaveCodec` v11 只保存已选组顺序与各组购买数量，读档由内容重算修正。
+- **统一修正体系（99 键 `ModifierKey`）**：`IdeaEffect` 支持 `ModifierValue`（`Flat` + `Permille`），消除早期 `ideas.rs` 的 6 键硬截断；`event_modifiers` / `ideas` / `buildings` / `economy` / `religions` / `technologies` 共用 [`parse_modifier_value`](../crates/augustus-eu4/src/script/event_modifiers.rs) 统一解析，[`ModifierKey`](../crates/augustus-core/src/modifier.rs) 涵盖基础 57 键与后续扩展的叛军、思潮/种田（含 `DevelopmentCost`）、殖民、外交吞并（`DiplomaticAnnexationCost`）、时代/专制主义（如 `MaxAbsolutism`、`YearlyAbsolutism`）、阶级/文化/护航（如 `NumAcceptedCultures`、`GlobalShipTradePower`、`AllEstateLoyaltyEquilibrium`、`AllEstateInfluenceModifier`）及神罗/教廷（如 `ImperialAuthority`、`ImperialAuthorityValue`、`PapalInfluence`）等共 **99 个真实消费变体**并全部绑定对应玩法公式与 Tooltip 拆解。**已知简化**：不支持带动态触发条件的选组、同系比例限制、弃组、政策或历史年份赠送理念。
 - **AI 口径**：和平 AI 先为一年内可研究的科技保留预算，再从含已支持效果的组中选组并逐项购买。
 
 ### 3.2 宗教统一度与传教
@@ -95,7 +95,7 @@
 
 - **三值逻辑与步数上限**：[`crates/augustus-core/src/script/`](../crates/augustus-core/src/script/mod.rs) 采用 `TriBool` 三值逻辑求值触发器（`Unsupported` 不等同于 `false`）；执行受限 `EffectStmt` 效果集，单次效果执行受 `MAX_EFFECT_STEPS` 步数上限约束；`DirtyDomains::SCRIPT` 参与 UI 失效。
 - **参数化宏展开与覆盖率审计**：[`Compiler`](../crates/augustus-eu4/src/script/compiler.rs) 支持 `$PARAM$` 替换与 `[[PARAM]]` / `[[!PARAM]]` 条件内联展开，受 `MAX_MACRO_DEPTH = 8` 与 `MAX_MACRO_NODES = 4096` 预算保护；[`augustus scripts-audit`](../apps/augustus-cli/src/scripts_audit.rs) 提供只读分类 Top-N 未知键与 Clean / Partial / Blocked 覆盖率统计。
-- **扩展作用域、分桶剪枝与缓存**：支持 `Overlord`、`EventTarget`、`GlobalEventTarget`、`any/all/every/random_country`、`neighbor`、`subject` 作用域与确定性迭代，`event_targets` 跨延迟事件与存档保留；[`ScriptIndex`](../crates/augustus-core/src/script/index.rs) 执行静态三值剪枝与按 `tag` 分桶，[`income.rs`](../crates/augustus-core/src/script/income.rs) 按次缓存脚本查询中的收入与贸易值，保持存档逐字节一致。
+- **扩展作用域、分桶剪枝与缓存**：支持 `Overlord`、`EventTarget`、`GlobalEventTarget`、`any/all/every/random_country`、`neighbor`、`subject` 作用域与确定性迭代，`event_targets` 跨延迟事件与存档保留；[`ScriptIndex`](../crates/augustus-core/src/script/index.rs) 执行静态三值剪枝与按 `tag` 分桶，[`cache.rs`](../crates/augustus-core/src/script/cache.rs) 按次缓存脚本查询中的收入与贸易值，保持存档逐字节一致。
 - **定点脚本变量与动态 `scripted_gui` 帧**：[`ScriptState`](../crates/augustus-core/src/script/state.rs) 维护纯千分位 `i64` 定点变量（`country_variables` / `province_variables`，支持 `set/change/multiply/divide/check_variable`，零浮点、除零 no-op、零值清键）；`CustomGuiDef::frames` 按原版首条命中帧语义求值（默认 `1`）并泛化省份宿主 `.gui` 扫描。
 - **MTTH 与事件自动结算**：平均触发时间（MTTH）采用纯整数毫秒基（`MtthSpec.base_days_milli`：`days×1000`、`months×30000`、`years×365000`，`total == 0` 判非法）；事件弹出后若在 `triggered_on + 120 天` 内未响应，默认自动按首选项结算。
 - **独立随机流与限时修正**：脚本层使用独立 `RandomStream`（种子 `0x5343_5249_5054_1444`，原语位于 `augustus_engine::rng`），与战斗/围城随机流隔离；`TimedModifier` 经 `ModifierSource::TimedModifier` 接入分层修正聚合，并在每日日初 `105 TimedModifiers` 节点按日过期清理。
@@ -106,7 +106,7 @@
 ## 5. 威望与正统度闭环
 
 - **威望（`prestige_milli`）**：范围 `[-100_000, 100_000]`，月度衰减合入 `204 Politics` 节点，接入战斗、和谈与原版静态修正来源，消费 `YearlyPrestige` 与 `PrestigeDecay` 修正键并在顶栏展示拆解。
-- **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v10 持久化。
+- **正统度（`legitimacy_milli`）**：接入 `YearlyLegitimacy` 修正驱动并联动 `GlobalUnrest` 与 `DiplomaticReputation`，在顶栏与宫廷 `election_info` 面板提供 Tooltip 拆解；两者随 `SaveCodec` v11 持久化。
 
 ---
 
@@ -135,16 +135,36 @@
 
 ---
 
-## 9. 母国直属殖民闭环（殖民领留待后续扩展）
+## 9. 母国直属殖民、殖民领动态国家与成国闭环
 
-- **数据与修正**：加载 `common/natives/00_natives.txt`（7 组原住民）、`00_colonial_regions.txt`（12 殖民区）与气候修正；消费 `Colonists`、`GlobalColonialGrowth`、`ColonialRange`、`ColonistPlacementChance`、`NativeUprisingChance` 5 个殖民修正键（其中 `TechnologyLevel::colonial_range` 基础殖民距离与理念百分比 `ModifierKey::ColonialRange` 物理隔离）。
-- **行程、维护费与成长**：支持 `SendColonist`、`RecallColonist`、`AbandonColony`；`106 ColonistTasks` 推进殖民者行程，`210 Colonies` 推进月度人口增长与殖民者概率增员；超出殖民者上限按 `2 * (1 + k²)` 计算二次维护费并入 `BudgetForecast`/`MonthlyFinances` 与经济页。
-- **商品、起义与成城**：殖民地满 400 人口由 [`colonial_goods.rs`](../crates/augustus-eu4/src/world/colonial_goods.rs) 按殖民区/地形等权重确定性抽定商品；原住民起义复用叛军战斗管线（`NATIVE_RAID_KIND`）；满 1000 人口自动转化为母国直属城市（母国核心/主流文化/国教/对应自治度）；和平 AI 在空余殖民者与距离允许时自动殖民。
-- **界面与清债**：激活 `colonisationpanel.gui` 进度与按钮、顶栏 `icon_settler`/`text_settlers`，并彻底清偿 [`eu4_colonial_window.gd`](../godot/scenes/game/binders/eu4_colonial_window.gd) 全部 6 处 UI 硬编码红线违例。**已知边界**：殖民领（Colonial Nations）留待后续阶段扩展。
+- **数据与修正**：加载 `common/natives`（原版 7 组原住民）与 `common/colonial_regions`（原版 12 个有效殖民区；同名声明由后加载文件覆盖，跨区重复省份按加载顺序归属，解析配色、带触发条件的本地化国名模板及税收/原住民/商品/文化/宗教权重字段）与省份气候；读取 `common/static_modifiers` 中的 `subject_nation`（作用于属国）与 `large_colonial_nation`（作用于拥有大型殖民领的宗主国）；消费 `Colonists`、`GlobalColonialGrowth`、`ColonialRange`、`ColonistPlacementChance`、`NativeUprisingChance` 5 个殖民修正键（其中 `TechnologyLevel::colonial_range` 基础殖民距离与理念百分比 `ModifierKey::ColonialRange` 物理隔离）。`defines.lua` 控制初始人口、年增长、殖民者行程、成城最低自治、起义冷却与概率等参数（缺省时使用引擎默认值：初始殖民地 10 人口、年增长 25、行程系数 300‰/距离、成城最低自治 50%、起义冷却 12 个月）。
+- **行程、维护费与成长**：支持 `SendColonist`、`RecallColonist`、`AbandonColony`；目标须为有发展度数据、无主或本国已有的可殖民陆地，已探索且在有效殖民距离内（与本国已核心化陆地相邻为 0，否则取与本国核心港口海运可达的最短海距，须不超过科技基础殖民距离乘以 `ColonialRange` 修正）。行程天数 = 距离 × 行程系数 / 1000（至少 1 天），召回按同距离返程；`106 ColonistTasks` 推进殖民者行程与到达，`210 Colonies` 推进月度人口增长与殖民者概率增员。月度成长把年增长按 12 个月均摊并按月份补齐余数；驻留殖民者的月度额外增员概率 = 50% + 人口 × 0.5% + `ColonistPlacementChance` 修正 × 1% − 气候惩罚（热带/干旱 1%、极地 2%），限制在 0%–100%，命中额外 +25 人口；破产期间按 `BANKRUPTCY_COLONIAL_GROWTH_PENALTY` 扣减年增长。进行中的殖民地每个每月承担 2 金币基础维护；殖民地数超过殖民者上限时，再按超限序号的平方和追加 `2 × Σ_{k=1..超限数} k²` 金币/月，并入 `BudgetForecast`/`MonthlyFinances` 与经济页。
+- **商品、起义与成城**：殖民地满 400 人口由 [`colonial_goods.rs`](../crates/augustus-eu4/src/world/colonial_goods.rs) 与殖民区/地形等权重确定性抽定商品并揭示；原住民起义按攻击性 × 基础概率 × `NativeUprisingChance` 计算月度概率（本国非行军、非流亡驻军在场时不触发），触发后进入 12 个月冷却并以 `NATIVE_RAID_KIND` 叛军战斗管线结算，破袭成功按每千原住民减少 100 移民；满 1000 人口自动转化为母国直属城市（母国核心、主流文化、国教；与首都陆地相连时自治 0，否则取 `COLONY_MIN_AUTONOMY`，原版默认 50%）。
+- **殖民领成国阈值与自动划转**：
+  - 母国须为非动态国家、自身不是殖民领属国，且首都位于殖民区之外；按每个殖民区统计母国所有已建城并持有核心的省份。
+  - 同一殖民区内母国直属城市不超过 `MAX_CROWN_COLONIES`（原版默认 4）时维持母国直属；**达到 5 个城市时立即建立殖民领**，这 5 个省份一并划归新殖民领。该区一旦存在母国的殖民领，**第 6 省起**新成城或新核心化的省份自动划归该殖民领；尚未成城的直属殖民地在达到 1000 人口成城后同样自动划转，其他殖民区不受影响。
+  - 动态殖民领标签按 `C00..C74` 顺序分配（受 `MAX_COLONIAL_NATIONS` 限制，原版默认 75、引擎硬上限 100）；每月殖民结算以及殖民者抵达、成城、造核完成与和约割地等时点都会触发建国/划转检查。
+- **殖民领国名、配色与国家属性**：首都取殖民区内发展度最高的城市；国名取殖民区 `names` 中在母国作用域下首个触发条件命中的本地化键，支持 `[Root.GetName]`/`[Root.GetAdjective]` 展开，未命中时回退殖民区 ID；配色取殖民区声明颜色并在同区已有殖民领配色冲突时按确定性步进避让；殖民领沿用母国主流文化、宗教、三系科技、军事配置与已拥抱思潮，获得一位能力 1–6 的本地总督、50 金币初始国库、满额人力与对殖民区全部活跃省份的探索记忆；自动登记为母国的殖民领属国（不占用外交关系槽位，母国与殖民领互享基础好感加成）。
+- **殖民领关税、贸易转移、自治与独立倾向**：母国按 `subject_nation` 静态修正让殖民领获得属国修正；殖民领每月按“基础税率 10% × 宗主 `GlobalTariffs` 修正”（截断 0–100%，含修正）以自身税收的一部分向宗主上缴关税，并把有效贸易权重的 50% 转移给宗主（双方预算与贸易投影同口径结算）。殖民领在成城时保留其自治度（新成城按 0% 或 50% 判定，划转不重置既有自治）；独立倾向按属国与宗主兵力比（统计宗主全部属国军队）、属国发展度权重（由 `common/subject_types` 的 `liberty_desire_development_ratio` 提供）、属国对宗主的好感、`ReducedLibertyDesire` 与 `LibertyDesireFromSubjectDevelopment` 修正计算，范围为 0–100；该独立倾向同时参与外交吞并的发起与推进判定。
+- **大型殖民领修正**：殖民领拥有至少 `LARGE_COLONIAL_NATION_LIMIT`（原版默认 10）个城市省份时，其宗主获得 `common/static_modifiers` 中 `large_colonial_nation` 声明的全部修正，来源标注对应殖民领。
+- **AI 殖民行为边界**：和平 AI 仅在非战争、非破产且月度财政预测为正时，于每月 1 日评估殖民；当在途/驻留殖民者已达殖民者容量、现有殖民地与待建殖民地合计达到容量，或月结余不足以覆盖新增殖民地维护费（`2 × (待建殖民地数 + 1)` 金币）时不发起新殖民；候选目标限定为已探索、无主、非极地且在殖民距离内的省份，始终遵守殖民距离、探索与维护费规则，并优先选择发展度最高、航程最近（同分按省份 ID）的省份。
+- **界面与清债**：激活 `colonisationpanel.gui` 进度与按钮、顶栏 `icon_settler`/`text_settlers`；属国页与地图已接入殖民领展示（本地化国名、染图、半拼旗与殖民区/关税，详见 [GUI与渲染现状及余项](./GUI与渲染现状及余项.md)）。[`eu4_colonial_window.gd`](../godot/scenes/game/binders/eu4_colonial_window.gd) 已清偿全部 6 处 UI 硬编码红线违例。
 
 ---
 
-## 10. 时代与专制主义
+## 10. 外交吞并
+
+- **可发起条件**：只能对本国附庸（`SubjectKind::Vassal`）发起，且目标未处于吞并中；属国自建立起须满 `INTEGRATE_VASSAL_MIN_YEARS`（原版默认 10 年，无建立日期视为满足）；属国对宗主的好感须不低于 190（100 分制，引擎默认 `annex_min_opinion = 190`）；属国独立倾向须低于 `DIPLOANNEX_LIBERTY_THRESHOLD`（原版默认 50）；宗主与属国均不处于任何战争；宗主须有空闲外交官槽位。命令为 `StartAnnexation` / `CancelAnnexation`，属国页与外交页均复用原版吞并入口。
+- **总点数（按当前发展度重算）**：基础为属国当前拥有的陆地省份发展度合计，**剔除宗主已持有核心的省份**；每点发展度基准 **8 外交点**（`annex_dip_per_dev` 默认），再乘组合系数（千分比）。组合系数 = `(1000 + DiplomaticAnnexationCost) × (1000 − clamp(AdministrativeEfficiency, 0, 900)) × (1000 + AllPowerCost) / 1,000,000`（逐级整数取整，`DiplomaticAnnexationCost` 与 `AllPowerCost` 系数下限 100‰，行政效率最多抵减 90%），且不低于 `annex_min_cost_permille`（默认 100‰，即折后不低于原价 10%）。总价（以千分之一外交点计）= 有效发展度 × 8 × 组合系数（千分比），下限为 1 外交点；属国发展度、宗主已有核心或修正变化时，每月结算都会重算总价。
+- **月度 DIP 速率与暂停**：每月按 **基础 2 + floor(外交声誉加成) + 同宗教 1（双方均有宗教且相同）+ 同文化组 1（主流文化相同或同文化组）** 计算月速率（下限 0）；实际支付取“月速率、当前可用 DIP、付清剩余所需点数”三者最小值，进度以千分点记账，扣至 0 为止，付满即完成。以下任一条件成立即暂停推进并保留已付进度，解除后自动恢复：宗主或属国处于战争；宗主或属国有军队正在战斗；属国独立倾向达到或超过阈值；属国未控制自身首都；宗主可用 DIP 不足以支付当月进度或月速率为 0。暂停期间若重算总价低于已付进度，总价保持不低于已付进度，保证存档往返一致。
+- **取消、自动终止与恢复**：宗主可主动 `CancelAnnexation`，清除进度并把占用的外交官转入返程（15 天后归队）；属国灭亡、属国关系消失或属国类型改变（不再是附庸）时自动取消并释放外交官；属国若正在吞并其他国家，随属国一并取消并释放其外交官。重新发起从 0 进度开始。
+- **完成继承**：吞并完成时，属国全部省份并入宗主并加入宗主核心；取消属国正在进行的造核、传教、转文化与招募队列，控制者由属国改为宗主（被第三方占领的省份保留占领状态）；每省本地自治度至少提高到 `AUTONOMY_AT_DIPLO_ANNEX`（原版默认 60%），并按新归属同步要塞状态；进行中的殖民地转归宗主、召回殖民者并结束原住民袭击；未在战斗中的属国陆军、将领、舰队（含货载陆军）转归宗主，若舰队护航任务与宗主既有任务在同一贸易节点冲突则取消该任务；属国的外交关系、同盟、军通、好感、宣称、包围网成员资格与外交官任务清理，正在改善与属国关系的外交官返程。宗主获得 `ANNEX_OR_INTEGRATE_PRESTIGE`（原版默认 +5）威望，并获得持续 **10 年**的 **−3 外交声誉**修正（`annexed_penalty_years = 10`、`annexed_dip_rep_penalty = -3`）。AI 在惩罚期内不会发起新的吞并；玩家仍可发起（好感、独立倾向等条件照常受修正影响）。`AnnexationStarted` / `AnnexationCancelled` / `AnnexationCompleted` 事件按当事方可见性广播。
+- **AI 行为边界**：和平 AI 在非战争、无外交声誉惩罚、当前 DIP ≥ 200 时评估附庸吞并：从外交报价合法且可接受的附庸中选择独立倾向最低者发起；若唯一/可用外交官正用于改善与目标关系，则先召回再发起；属国建立满（最低建属年限 − 2 年）后若好感仍未达门槛，AI 会优先对其改善关系；已暂停的吞并不阻塞宗主在有空闲外交官时对另一附庸并行发起吞并。AI 不会对殖民领、联合统治或其他非附庸属国发起外交吞并。
+- **存档与恢复**：v11 存档保存 `DiplomacyRules`、进行中的吞并、外交官任务与外交声誉惩罚到期日；读档时校验附庸关系、建属年限、外交官归属、开始日期、总价与进度关系及惩罚到期上限，非法状态拒绝载入（校验口径见 [ARCHITECTURE.md](./ARCHITECTURE.md)）。
+
+---
+
+## 11. 时代与专制主义
 
 - **时代数据与推进**：数据驱动加载原版 4 个时代、30 条目标、44 项能力与过渡倒计时（`defines.lua`）；每月 `211 Ages` 节点推进辉煌点累计、目标达成追踪、时代过渡与黄金时代到期。宗教改革时代已切换为教廷动态宗教改革欲望（`reform_desire`）驱动衔接。
 - **能力解锁与黄金时代**：支持消耗辉煌点解锁时代能力与开启持续 50 年的黄金时代；和平期 AI 按权重解锁时代能力并择机开启黄金时代。
@@ -153,7 +173,7 @@
 
 ---
 
-## 11. 灾难
+## 12. 灾难
 
 - **灾难数据与周期闭环**：完整支持 55 个原版灾难数据解析与月度酝酿、进度增减、爆发、月度随机事件、结束及叛军破国联动闭环（`408 Disasters` 节点）。
 - **原版兼容与安全降级**：原版核心通用与大国经典灾难（如农民战争、内战、内部冲突、法国宗教战争、玫瑰战争、卡斯蒂利亚内战、宫廷与国家等）已原生跑通；依赖尚未实装子系统的专属灾难按三值脚本逻辑（`TriBool`）安全降级。
@@ -161,7 +181,7 @@
 
 ---
 
-## 12. 阶级、王领与特权
+## 13. 阶级、王领与特权
 
 - **数据驱动与土地守恒**：数据驱动加载原版阶级定义、特权与议程（覆盖教士、贵族、市民三大通用阶级并支持可扩展阶级）。开局默认保留 **30%** 王领份额，剩余份额按各阶级权重分配，王领与所有阶级土地份额总和严格保持 **100%** 守恒；并随特权授予、王领互动与脚本土地份额变更严格保持 **100%** 守恒再平衡。
 - **忠诚度与影响力**：每月 `212 Estates` 节点推进各阶级忠诚度向当前忠诚度均衡点回归；影响力按基础值、土地份额、特权与修正聚合计算，依据忠诚度与影响力划分三档加成档位并实时注入国家修正。
@@ -171,7 +191,7 @@
 
 ---
 
-## 13. 神圣罗马帝国（HRE）
+## 14. 神圣罗马帝国（HRE）
 
 - **选举与皇帝传承**：维护选帝侯集合、选帝侯投票（`CastImperialVote`）与投票冷却期；君主死亡时按选帝侯得票重新选举皇帝，支持世袭制锁定（`inheritable`）与帝国解散（`DismantleHre`）。
 - **帝国权威与双轨改革**：每月 `213 Hre` 节点结算帝国权威（`authority_milli`）增减（含自由市、选帝侯、内部和平、异端成员与 `ImperialAuthority` 修正等因子），支持颁布主线与分歧线双轨帝国改革（`EnactImperialReform`）。
@@ -180,7 +200,7 @@
 
 ---
 
-## 14. 教廷与动态宗教改革欲望
+## 15. 教廷与动态宗教改革欲望
 
 - **教廷控制与影响力投资**：每月 `214 Papacy` 节点推进教廷影响力累计与枢机主教省份维护；天主教国家可消耗影响力投资教廷席位争夺控制者（`InvestPapalInfluence`），或购买赦罪券（`BuyIndulgence`）及触发 9 项教廷互动（按条件过滤，`TriggerPapalAction`）。
 - **教廷控制者特权**：教廷控制者可颁布黄金诏书（`PickGoldenBull`）、对异教/异端发起十字军（`CallCrusade`）及对天主教国家施加或解除绝罚（`ExcommunicateRuler` / `LiftExcommunication`）。

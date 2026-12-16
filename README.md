@@ -7,8 +7,8 @@ Project Augustus 是基于 **Rust + Godot 4** 构建的开源通用大战略游�
 ## 核心特性
 
 - **通用引擎与 EU4 模块解耦**：纯 Rust 虚拟文件系统支持基础游戏、DLC 与 `.mod` 拓扑叠加，兼容原版编码与 UTF-8 汉化 Mod，同时通过独立示例模块验证引擎与具体规则解耦。
-- **确定性大战略模拟内核**：覆盖多书签历史开局、内政经济与威望正统、阶级/王领/特权与议会、多边外交与联盟战争、立体陆战与海陆联动、轻舰护航贸易、科技/理念/宗教/文化晋升与降级、叛军与分离主义、思潮与种田、任务树、母国直属殖民、时代与专制主义、灾难、神圣罗马帝国与教廷（含动态宗教改革欲望）及 Clausewitz 脚本执行，支持跨版本存档迁移与多年离线确定性对拍。
-- **服务端权威多人联机与独立专用服**：基于纯标准库 TCP 增量同步实现房间托管与瘦客户端驱动，支持慢客合批不拖全房、断线热重连、多席战争迷雾防开图、竞技总账、旁观切国、掉线 AI 接管与干净存档开房。
+- **确定性大战略模拟内核**：覆盖多书签历史开局、内政经济与威望正统、阶级/王领/特权与议会、多边外交、联盟战争与外交吞并、立体陆战与海陆联动、轻舰护航贸易、科技/理念/宗教/文化晋升与降级、叛军与分离主义、思潮与种田、任务树、殖民体系与殖民领动态国家（本地化国名、配色、半拼旗、关税与独立倾向）、时代与专制主义、灾难、神圣罗马帝国与教廷（含动态宗教改革欲望）及 Clausewitz 脚本执行，支持跨版本存档迁移与多年离线确定性对拍。
+- **服务端权威多人联机与独立专用服**：基于纯标准库 TCP 增量同步与同步 TLS 公网中继（`relay://` 明文 / `relays://` 加密、6 位房间码）实现房间托管与瘦客户端驱动，支持慢客合批不拖全房、断线热重连、多席战争迷雾防开图、竞技总账、旁观切国、掉线 AI 接管与干净存档开房。
 - **原版 UI 驱动与视听表现**：单轨声明式运行时直接读取原版 `.gui`/`.gfx` 与着色器效果，支持动态覆盖、Macrobuilder 与总账面板、3D 兵模与舰船动画、条件加权动态音乐及交互音效。
 - **无头工具链与自动化验证**：提供离线推演 CLI、无头专用服探针与 MCP 调试接口，配套轻量化双平台公共 CI 门禁与本机只读 EU4 实资产护栏。
 
@@ -44,6 +44,10 @@ cargo run --release --locked -p augustus-cli -- headless-sim --game-dir "<EU4_DI
 # 启动独立无头专用服务端 / 运行内置联机验收探针
 cargo run --release --locked -p augustus-server -- serve --game-dir "<EU4_DIR>" --bind 0.0.0.0:47845 --name "Augustus Dedicated"
 cargo run --release --locked -p augustus-server -- probe --game-dir "<EU4_DIR>" --case all
+
+# 启动公网中继（公网监听请同时配置 TLS 证书与私钥）与经中继开房的专用服
+cargo run --release --locked -p augustus-server -- relay --bind 0.0.0.0:17780 --tls-cert relay-cert.pem --tls-key relay-key.pem
+cargo run --release --locked -p augustus-server -- serve --game-dir "<EU4_DIR>" --relay relays://relay.example:17780 --tls-ca relay-ca.pem
 ```
 
 常用启动与开局参数说明：
@@ -52,14 +56,15 @@ cargo run --release --locked -p augustus-server -- probe --game-dir "<EU4_DIR>" 
 | --- | --- | --- |
 | `headless-sim` / Godot | `--start-date` / `--bookmark` | 指定开局日期（如 `1618.5.23`）或书签名，二者互斥；省略时采用当前内容默认书签，`--load-save` 沿用存档日期。 |
 | `headless-sim` / Godot | `--no-scripts` / `--mod` / `--overlays` | 关闭脚本事件决议、挂载 Mod 目录或加载外置 UI 覆盖补丁（`augustus-cli` 另含 `ui inspect`/`window` 与 13 项 MCP 工具）。 |
-| [`augustus-server`](apps/augustus-server/src/main.rs) | `--bookmark` / `--save` | `--bookmark` 同时接受日期或书签名；省略时选用当前内容默认书签（仅空目录回退 `1444.11.11`），显式传日期则作手动开局。`--save` 仅接受干净 v10 存档且与 `--bookmark` 互斥。 |
-| `augustus-server serve` | `--mods` / `--playset` / `--no-scripts` | 通过逗号分隔 Mod 或读取 Paradox Playset 配置内容栈；另支持 `--bind`、`--password`、`--admin-password`、`--max-humans`、`--observers`、`--limited-ledger`、`--auto-start-when-ready`、`--autosave-months`。 |
+| [`augustus-server`](apps/augustus-server/src/main.rs) | `--bookmark` / `--save` | `--bookmark` 同时接受日期或书签名；省略时选用当前内容默认书签（仅空目录回退 `1444.11.11`），显式传日期则作手动开局。`--save` 仅接受干净 v11 存档且与 `--bookmark` 互斥。 |
+| `augustus-server serve` | `--mods` / `--playset` / `--no-scripts` | 通过逗号分隔 Mod 或读取 Paradox Playset 配置内容栈；另支持 `--bind` 或互斥的 `--relay relay(s)://host:port`（可配 `--tls-ca`）、`--password`、`--admin-password`、`--max-humans`、`--observers`、`--limited-ledger`、`--auto-start-when-ready`、`--autosave-months`。 |
+| `augustus-server relay` | `--bind` / `--tls-cert` / `--tls-key` | 在主机与客户端之间配对并透明转发 v4 字节流；默认仅监听 `127.0.0.1:17780`，对外监听须同时提供证书与私钥。另支持 `--max-rooms`、`--max-rooms-per-source`、`--max-peers-per-room`、`--pending-timeout`、`--idle-timeout`。 |
 
-> **书签与联机安全提示**：书签按名称优先匹配，顶层脚本 ID 仅在目录内唯一时作别名（重复顶层键会被拒绝）。专用服与 Godot 联机大厅之间的直连 TCP 为明文传输，仅适用于可信网络，建议设置房间密码与管理员口令。
+> **书签与联机安全提示**：书签按名称优先匹配，顶层脚本 ID 仅在目录内唯一时作别名（重复顶层键会被拒绝）。直连 TCP 与 `relay://` 中继为明文传输，仅适用于可信网络；公网联机请使用 `relays://` 同步 TLS 与可信中继（自签证书可通过 `--tls-ca` 指定 CA），并设置房间密码与管理员口令，仅向参与者分享 6 位房间码。Godot 客户端启动参数 `--host` / `--join` 支持直连地址与 `relay(s)://host:port[/CODE]` URI。
 
 ### 测试与验证
 
-公共 CI 与本机护栏命令如下，测试分层、共享夹具与治理规范详见 [CONTRIBUTING.md](CONTRIBUTING.md)：
+公共 CI 当前包含 84 项工作区公开契约测试与 5 项 Godot 无头校验；测试分层、共享夹具与治理规范详见 [CONTRIBUTING.md](CONTRIBUTING.md)，常用命令如下：
 
 ```bash
 python scripts/check_architecture.py
@@ -72,13 +77,13 @@ python scripts/verify_real_eu4.py --mode quick --game-dir "<EU4_DIR>" --godot "<
 
 | 目录 | 职责说明 |
 | --- | --- |
-| `crates/` | 核心 Rust 工作区：包含通用引擎原语 `augustus-engine`、大战略模拟核心 `augustus-core`、TCP 权威传输层 `augustus-net`、EU4 内容适配层 `augustus-eu4` 与 GDExtension 桥接层 `augustus-godot`。 |
-| `apps/` | 无头可运行程序：`augustus-cli`（离线推演、脚本审计、UI 检查与 MCP 调试服务）与 `augustus-server`（独立专用服务端与联机验收探针）。 |
+| `crates/` | 核心 Rust 工作区：包含通用引擎原语 `augustus-engine`、大战略模拟核心 `augustus-core`、TCP 权威传输与公网中继层 `augustus-net`、EU4 内容适配层 `augustus-eu4` 与 GDExtension 桥接层 `augustus-godot`。 |
+| `apps/` | 无头可运行程序：`augustus-cli`（离线推演、脚本审计、UI 检查与 MCP 调试服务）与 `augustus-server`（独立专用服务端、公网中继与联机验收探针）。 |
 | `godot/` | Godot 4.7.2 前端项目：包含单轨声明式 UI 运行时、按逻辑名绑定的业务页面、2D/3D 地图视图与局内调试壳。 |
 | `examples/` | 非 EU4 独立示例模块 `sample-module`，用于验证通用引擎的独立性与存档往返。 |
 | `tests/fixtures/` | 100% 原创共享测试夹具（位于 `godot/` 导入树之外）：纯模拟微世界 `mini_eu4` 与离线原创正弦音频 `audio`。 |
 | `scripts/` | 工程自动化脚本：13 类架构守卫 `check_architecture.py`、CI 无头 Godot 校验 `godot_ci_check.py` 与本机实资产护栏 `verify_real_eu4.py`。 |
-| `docs/` | 架构规范、分阶段路线图、玩法数值口径、模拟与联机框架及 UI/渲染接入规范。 |
+| `docs/` | 架构规范、开发路线图、玩法数值口径、模拟与联机框架及 UI/渲染接入规范。 |
 
 ## 文档导航
 
@@ -93,7 +98,7 @@ python scripts/verify_real_eu4.py --mode quick --game-dir "<EU4_DIR>" --godot "<
 ### 架构与路线
 
 - [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)
-- [分阶段路线图（docs/ROADMAP.md）](docs/ROADMAP.md)
+- [开发路线图（docs/ROADMAP.md）](docs/ROADMAP.md)
 - [模拟与联机框架（docs/模拟与联机框架.md）](docs/模拟与联机框架.md)
 
 ### 玩法与界面细则

@@ -8,11 +8,11 @@
 | --- | --- |
 | `crates/augustus-engine` | 零 EU4/Godot 依赖的通用引擎原语：纯 Rust VFS、引擎无关 UI IR、基础时钟历法、通用脏位与并发计算原语。 |
 | `crates/augustus-core` | 大战略模拟核心：单一真相源 `World`、确定性日结、统一命令与错误、脚本核、多席视野与存档编解码。 |
-| `crates/augustus-net` | 纯 `std::net`（零 `tokio`）服务端权威 TCP 传输层：二进制增量同步、慢客合批、断线热重连与按需查询 RPC。 |
+| `crates/augustus-net` | 纯 `std::net`（零 `tokio`/`async-std`）服务端权威 TCP 传输层与同步 `rustls` 公网中继：二进制增量同步、慢客合批、断线热重连、按需查询 RPC 及直连/`relay://`/`relays://` 房间码配对与 TLS。 |
 | `crates/augustus-eu4` | EU4 游戏内容与适配层：Mod/Playset 拓扑加载、地图/历史/规则/书签/DLC、脚本编译、`defines.lua`、UI/FX 源解析与音视频/舰船资产适配（0 行 `.gdshader`）。 |
 | `crates/augustus-godot` | 薄 GDExtension 桥接层：提供会话、地图与资产三大桥接实例，负责有界读模型、Mod/DLC 桥接、动态 `.gdshader` 发射与资源缓存。 |
 | `apps/augustus-cli` | 无头 CLI 与调试工具（workspace 默认构建成员）：地图/UI 检查、脚本审计、多年无头推演与 MCP 调试服务（不依赖进程内 Godot 与 `augustus-net`）。 |
-| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve` 房间托管（含定期干净自动存档）与 `probe` 联机验收探针。 |
+| `apps/augustus-server` | 独立零 `tokio` / 零 `rmcp` 无头专用服务端：`serve` 房间托管（直连或 `--relay` 中继、定期干净 v11 自动存档）、`relay` 独立明文/TLS 中继与 `probe` 联机验收探针。 |
 | `examples/sample-module` | 最小非 EU4 示例模块（仅依赖 `augustus-engine`），用于验证引擎独立性、VFS 与存档往返。 |
 | `tests/fixtures/` | 100% 原创共享测试夹具（位于 `godot/` 导入树之外，不含 EU4 版权资产）：纯模拟微世界 `mini_eu4/` 与离线原创正弦音频 `audio/`。 |
 | `godot/` | Godot 表现层：单轨声明式 UI 运行时、按逻辑 `name` 绑定的薄 Binder、启动器 Mod 管理器、2D/3D 地图与局内调试壳。 |
@@ -22,7 +22,7 @@
 - [AI 协作与开发最高准则（AGENTS.md）](AGENTS.md)：协作与开发底线、测试硬约束与按任务文档路由。
 - [测试规范（docs/测试规范.md）](docs/测试规范.md)：五层测试体系、准入矩阵、命名规范与防无效测试反模式。
 - [架构规范（docs/ARCHITECTURE.md）](docs/ARCHITECTURE.md)：分层边界、单轨 UI/FX/本地化架构、10 条核心铁律与 13 类自动门禁索引。
-- [分阶段路线图（docs/ROADMAP.md）](docs/ROADMAP.md)：各阶段演进与当前已合入能力总览。
+- [开发路线图（docs/ROADMAP.md）](docs/ROADMAP.md)：演进与当前已合入能力总览。
 - [核心玩法与数值规则口径（docs/GAMEPLAY_RULES.md）](docs/GAMEPLAY_RULES.md)：已合入玩法的数值公式与简化边界。
 
 ## 2. 本地开发环境与 EU4 资产边界
@@ -76,7 +76,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 ```
 
 说明：
-- **`cargo test --workspace --locked`（26 项公开契约测试）**：`augustus-engine` 10 项（VFS/时间/存档）+ 书签解析 3 项 + 音乐目录 2 项 + `mini_eu4` CLI 4 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍）+ `mini_eu4` 进程内房间权限/双席位视野与 `LimitedLedger` 隐私 3 项 + `v3`/`v5`/`v6` 存档语义迁移与版本拒收 4 项。
+- **`cargo test --workspace --locked`（84 项公开契约测试）**：`augustus-engine` 10 项（VFS 5、时间 3、存档 2，含封套原子写与受支持版本迁移机制）+ `augustus-eu4` 24 项（书签解析 3、音乐目录 2、脚本与规则解析 19）+ `augustus-core` 集成测试 34 项（时代与灾难 5、殖民领与外交吞并 2、阶级贸易文化 4、神罗教廷与宗教改革 6、存档迁移/版本拒收/非法动态国家与吞并状态拒收 15、脚本 2，覆盖 `v3`/`v5`/`v6`/`v7`/`v8`/`v9`/`v10→v11` 语义迁移并验证 `v1..v11` 迁移链）+ `mini_eu4` CLI 4 项（加载与单字段覆盖、跨月续跑对拍、双开局确定性、`legal_actions` 招兵对拍）+ `augustus-net` 中继传输 1 项（明文与 TLS 多客端命令及断线恢复）+ `mini_eu4` 进程内房间权限/双席位视野与隐私 11 项（含 `LimitedLedger`、动态殖民领与吞并进度遮挡）。
 - **`scripts/godot_ci_check.py`**（严判退出码、180s 超时、错误/泄漏日志及唯一完成标记，预先写入 `extension_list.cfg` 规避冷启动退出崩溃 `godotengine/godot#111645`）顺序执行 5 项校验：
   1. `import`（headless 导入刷新）
   2. `load check`（加载全部受版控生产 `.gd` 与 5 个核心 `.tscn`）
@@ -96,7 +96,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
   # 快速护栏（~30s，高风险 PR 合入前推荐）：冷启动进 FRA HUD 恢复暂停后直退（防止单机退出崩溃与泄漏回归）+ 原版/Mod 书签与音频抽检
   python scripts/verify_real_eu4.py --mode quick --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
 
-  # 完整护栏（~127s，发版前必跑）：额外执行 release augustus-server probe --case all（4 项 JSON 全绿、v2 leaks == 0、v5 恢复判定）与 headless-sim 365 天存读档对拍
+  # 完整护栏（~127s，发版前必跑）：额外执行 release augustus-server probe --case all（4 项 JSON 全绿、V2 隐私审计含动态国家/吞并且 leaks == 0、V5 恢复判定）与 headless-sim 365 天存读档对拍
   python scripts/verify_real_eu4.py --mode full --game-dir "<EU4_DIR>" --godot "<GODOT_4_7_2_EXECUTABLE>"
   ```
   脚本只读传入游戏目录，隔离临时用户目录与 Godot 副本，支持 `--mods "目录一,目录二"` 与 `--skip-build`；缺少有效游戏目录时打印 `SKIPPED / NOT RUN` 并以退出码 `2` 退出。
@@ -120,7 +120,7 @@ python scripts/godot_ci_check.py --godot "<GODOT_4_7_2_EXECUTABLE>"
 - **`augustus-eu4` 着色器纯净性**：`crates/augustus-eu4/src/` 严禁出现 `.gdshader`/`.gdshaderinc` 或 Godot 着色器语法（`shader_type`、`render_mode`、`uniform sampler2D` 等）；动态 `.gdshader` 发射集中于 `crates/augustus-godot/src/fx/`。
 - **禁止恢复退役文件、符号或孤儿脚本**：严禁恢复 [`scripts/check_architecture.py`](scripts/check_architecture.py) `FORBIDDEN_PATHS`（21 条已退役路径）或 `RETIRED_SYMBOLS`（23 个符号与 4 个退役 UID，扫描范围含 `examples/`）；严禁在 `godot/scenes/` 新增未被场景/脚本引用的孤儿玩法脚本。
 - **场景节点树**：`godot/scenes/` 中的 `reparent()` 与 `remove_child()`（含隐式 `self` 调用）按文件、函数和方法冻结现有 9 个文件的 11 处调用，未登记或超出次数即拦截。动态内容使用 `mount_template` 或 `UiListController`。
-- **`country_select.gd` 行数红线**：`godot/scenes/country_select/country_select.gd` 不得超过 **450 行**（当前 417 行）。
+- **`country_select.gd` 行数红线**：`godot/scenes/country_select/country_select.gd` 不得超过 **450 行**（当前 420 行）。
 
 ## 6. UI / Binder 单轨编写铁律
 
