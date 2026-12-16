@@ -569,7 +569,7 @@ fn economy(r: &mut LedgerRow, s: &World, p: &ProvinceRollup, f: &Forces, trade: 
 }
 
 // TradeGraph retains membership and edges, but the map anchor is presentation data.
-fn centers(stack: &ContentStack) -> HashMap<String, u32> {
+pub(crate) fn trade_node_centers(stack: &ContentStack) -> HashMap<String, (u32, bool)> {
     let mut centers = HashMap::new();
     for path in stack
         .list_files("common/tradenodes", "txt", false)
@@ -588,11 +588,22 @@ fn centers(stack: &ContentStack) -> HashMap<String, u32> {
                 && let UiValue::Integer(id) = field.value
                 && let Ok(id) = u32::try_from(id)
             {
-                centers.insert(node.key, id);
+                let inland = fields
+                    .iter()
+                    .find(|f| f.key == "inland")
+                    .is_some_and(|f| matches!(f.value, UiValue::Bool(true)));
+                centers.insert(node.key, (id, inland));
             }
         }
     }
     centers
+}
+
+fn centers(stack: &ContentStack) -> HashMap<String, u32> {
+    trade_node_centers(stack)
+        .into_iter()
+        .map(|(node, (province, _))| (node, province))
+        .collect()
 }
 
 fn trade(

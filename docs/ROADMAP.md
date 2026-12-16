@@ -69,7 +69,7 @@ flowchart LR
 ### 5. 原版 UI、视听表现与地图渲染
 
 - **单轨 UI 与 `scripted_gui`**：全面收口至 `poll_simulation()` / `world_committed` + `UiRefreshController` + 有界只读查询 + `UiTooltipManager` + L5 声明式运行时；支持 `UiRuntime.register_templates_from` 伴生模板只读登记、`augustus/ui_overlays/*.json` 外置补丁与动态帧 `CustomGuiDef::frames` 挂接 5 处宿主面板；`eu4_decisions_view.gd`、`eu4_event_window.gd`（单人自动暂停）及全场景 GUI 红线均已清零；读取 `.gfx` `bitmapfont.color` 默认字体色，修复事件羊皮纸等深色文字显色。
-- **高频 QoL 面板、动态国家界面与视听**：接入原版 Macrobuilder（`macrobuildinterface_override.gui` + `macrobuildinterface.gui`，8 个生产/内政页 + 外交 4 子类与地图点击联动）、Ledger 总账（`ledger.gui` 5 大章节 7 页 + 20 行虚拟滚动池）、属国页吞并与殖民领展示（`countrysubjectsview.gui`）、外交页影响力组吞并/取消动作、时代面板（`ages_view.gui`）、稳定页灾难子视图（`countrystabilityview.gui`）、政府页专制主义与文化晋升区（`countrygovernmentview.gui`）、阶级主页与特权弹窗（`countryestatesview.gui` + `estate_privileges.gui`）、神圣罗马帝国与选侯投票弹窗（`hre.gui` + `hre_vote.gui`）、教廷面板（`papacy.gui`）、右下角 `menubar` 浮条入口（`f_button_1` 教廷 / `f_button_2` 神罗）与 `provinceview` 帝国省份按钮（`hre_button`）、舰队护航按钮与贸易节点选单（`unitpanel_main.gui` + `navalmissions.gui`，无原版资产时上述面板均提供 `UiSpec` 可交互备用界面，顶栏显示真实时代状态与灾难警报）、动态殖民领国名标签与首都标签（按渲染编号裁剪战争迷雾）、殖民领半拼旗缓存（`ui_flag_cache.gd`）、3D 舰船模型与航行/海战动画（`assets/ships.rs` / `ship_assets.rs`）及 `songs.txt` 战时/殖民加权动态选曲（`assets/music.rs`）与高频音效。
+- **高频 QoL 面板、动态国家界面与视听**：接入原版 Macrobuilder（`macrobuildinterface_override.gui` + `macrobuildinterface.gui`，8 个生产/内政页 + 外交 4 子类与地图点击联动）、Ledger 总账（`ledger.gui` 5 大章节 7 页 + 20 行虚拟滚动池）、属国页吞并与殖民领展示（`countrysubjectsview.gui`）、外交页影响力组吞并/取消动作、时代面板（`ages_view.gui`）、稳定页灾难子视图（`countrystabilityview.gui`）、政府页专制主义与文化晋升区（`countrygovernmentview.gui`）、阶级主页与特权弹窗（`countryestatesview.gui` + `estate_privileges.gui`）、神圣罗马帝国与选侯投票弹窗（`hre.gui` + `hre_vote.gui`）、教廷面板（`papacy.gui`）、右下角 `menubar` 浮条入口（`f_button_1` 教廷 / `f_button_2` 神罗）与 `provinceview` 帝国省份按钮（`hre_button`）、舰队面板 `unitpanel_card.gui`（`embarked_unit`/`naval_units`/`unitstrength_ship`）、地图图标（`mapicons.gui` 的 `fort_mapicon`/`construction_progress_mapicon`/`trade_mapicon`/`battle_mapicon` 及完整 `navy_combat_mapicon`）、财政通胀折线 FX（`linechart.shader` 源驱动转译与真实历史采样）、舰队护航按钮与贸易节点选单（`unitpanel_main.gui` + `navalmissions.gui`，无原版资产时上述面板均提供 `UiSpec` 可交互备用界面，顶栏显示真实时代状态与灾难警报）、动态殖民领国名标签与首都标签（按渲染编号裁剪战争迷雾）、殖民领半拼旗缓存（`ui_flag_cache.gd`）、3D 舰船模型与航行/海战动画（`assets/ships.rs` / `ship_assets.rs`）及 `songs.txt` 战时/殖民加权动态选曲（`assets/music.rs`）与高频音效。
 - **FX 隔离与地图局部脏刷新**：13 个动态 `.gdshader` 发射器集中于 `augustus-godot/src/fx/` 并由 `fx_shader.gd` 统一编译（`augustus-eu4` 保留 0 行 `.gdshader`，另有 29 个静态手写着色器位于 `godot/`）；`AugustusMapRenderer::refresh_dirty_provinces` 与 256 宽 60 KB 政治调色板 LUT 实现局部脏刷新（实机 EU4 验收单省占领 P95 10 μs、割让 P95 59 μs，月度自治度衰减触发 0 次纹理上传），并修复冷开局 Mapfont 加载与山坡裁切。已接与未接原版 `.gui` 清单见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md)。
 
 ### 6. 无头工具链与四层测试体系
@@ -87,6 +87,6 @@ flowchart LR
 以下能力按功能域列为后续演进方向，均尚未合入主干：
 
 - **高阶大战略机制扩展**：国家宗教与政府改革、天朝等专属政府机制，以及依赖尚未实装子系统的专属灾难、事件链与脚本覆盖补齐。
-- **UI 与视听细节补完**：原版音乐播放器窗口、部分海战/地图图标组件（`unitpanel_card.gui`/`mapicons.gui` 细分项）及少数保留为项目常数的界面/后处理着色器项（详见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md#4-尚未接入或局部保留的原版余项清单)）。
+- **UI 与视听细节补完**：部分原版面板细分项、肖像 `portrait.shader`（项目当前无对应入口与肖像场景）及少数保留为项目常数的界面/后处理着色器项（含后处理链、天空、贸易路线、粒子与尾流等，详见 [GUI与渲染现状及余项.md](./GUI与渲染现状及余项.md#4-尚未接入或局部保留的原版余项清单)）。
 - **公网联机体验**：在现有直连与 `relay://`/`relays://` 中继之上，推进 NAT 穿透与自动发现、跨主机延迟与弱网稳定性实测，进一步降低跨网开房门槛。
 - **架构演进前瞻**：关于早期模拟并行度与联机演进讨论的历史提案，参见 [模拟并行与联机架构革新方案](./模拟并行与联机架构革新方案.md)（现行框架以 [模拟与联机框架](./模拟与联机框架.md) 为准）。

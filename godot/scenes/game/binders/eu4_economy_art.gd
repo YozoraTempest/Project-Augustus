@@ -20,6 +20,7 @@ const RATE_FIELDS := {
 }
 const SLIDER_TEMPLATE := "countryeconomyview_listitem_slider"
 const SCROLLBAR := preload("res://ui/runtime/ui_horizontal_scrollbar.gd")
+const LINECHART := preload("res://scenes/game/binders/eu4_linechart.gd")
 const UNSUPPORTED := {
 	"repay_all_loans": "CV_ECONOMY_LOAN_REPAY_ALL_TITLE", "debase_currency": "CV_DEBASE_CURRENCY",
 	"raise_wartaxes": "CV_RAISE_WARTAX_DIALOG_TITLE", "combat_inflation": "CV_COMBAT_INFLATION",
@@ -45,8 +46,6 @@ static func finish_window(view: UiView) -> void:
 			button.disabled = true
 			button.material = GameSession.ui_feedback.disabled_material()
 			view.set_tooltip(name, _text(UNSUPPORTED[name]))
-	if view.has_control("inflation_linechart"):
-		view.set_visible("inflation_linechart", false)
 	for name in ["inflation_info", "war_exhaustion", "development_base"]:
 		if view.has_control(name):
 			view.set_text(name, "—")
@@ -127,6 +126,26 @@ static func present_totals(view: UiView, economy: Dictionary) -> void:
 	view.set_rich_text("take_loan_sum", "—" if loan == null else _template("TAKE_LOAN_SUM", "$SUM|Y$", GameSession.assets.colorize_text("%.0f" % float(loan), "highlight")))
 	if view.has_control("title"):
 		view.set_rich_text("title", _template("CV_REPAY_LOAN_TITLE", "$VAL$", str(economy.get("loans_count", 0))))
+	present_inflation(view, economy)
+
+
+static func present_inflation(view: UiView, economy: Dictionary) -> void:
+	if view.has_control("inflation_info"):
+		view.set_text("inflation_info", str(economy.get("inflation", "—")))
+	var chart := view.get_control("inflation_linechart")
+	if chart == null:
+		return
+	chart.visible = true
+	var painter: Control = null
+	if chart.has_meta("eu4_linechart_painter"):
+		painter = chart.get_meta("eu4_linechart_painter") as Control
+	if painter == null or not is_instance_valid(painter):
+		painter = LINECHART.new()
+		painter.name = "InflationPainter"
+		chart.add_child(painter)
+		painter.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		chart.set_meta("eu4_linechart_painter", painter)
+	painter.call("present", economy.get("inflation_history", []), float(economy.get("inflation_value", 0.0)))
 
 
 static func prepare_loan_list(view: UiView, template: Control) -> void:

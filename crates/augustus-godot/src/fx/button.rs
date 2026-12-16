@@ -295,16 +295,21 @@ impl<'s> Expression<'s, '_> {
             self.number()?
         } else {
             let name = self.word()?;
-            if self.take(&['(']).is_some() {
+            let mut value = if self.take(&['(']).is_some() {
                 let (function, arity) = match name {
                     "float" => ("float", 1),
                     "float2" | "vec2" => ("vec2", 0),
                     "float3" | "vec3" => ("vec3", 0),
                     "float4" | "vec4" => ("vec4", 0),
+                    "int" => ("int", 1),
+                    "int2" | "ivec2" => ("ivec2", 0),
+                    "int3" | "ivec3" => ("ivec3", 0),
+                    "int4" | "ivec4" => ("ivec4", 0),
                     "frac" | "fract" => ("fract", 1),
                     "lerp" | "mix" => ("mix", 3),
                     "sin" | "cos" | "abs" | "sqrt" | "floor" | "ceil" | "normalize" => (name, 1),
                     "dot" | "min" | "max" | "pow" | "step" => (name, 2),
+                    "mul" => ("mul", 2),
                     "clamp" | "smoothstep" => (name, 3),
                     "tex2D" => ("texture", 2),
                     "saturate" => ("clamp", 1),
@@ -321,14 +326,39 @@ impl<'s> Expression<'s, '_> {
                 if name == "saturate" {
                     args.extend(["0.0".into(), "1.0".into()]);
                 }
-                format!("{function}({})", args.join(", "))
+                if function == "int" || function.starts_with("ivec") {
+                    let converted = args
+                        .iter()
+                        .map(|argument| format!("int({argument})"))
+                        .collect::<Vec<_>>();
+                    format!("{function}({})", converted.join(", "))
+                } else {
+                    format!("{function}({})", args.join(", "))
+                }
             } else if let Some(value) = self.binding(name) {
                 value.to_owned()
             } else {
                 self.take(&['.'])?;
                 let field = self.word()?;
                 self.binding(&format!("{name}.{field}"))?.to_owned()
+            };
+            while self.take(&['[']).is_some() {
+                let index = self.sum()?;
+                self.take(&[']'])?;
+                value.push_str(&format!("[{index}]"));
             }
+            if self.take(&['.']).is_some() {
+                let swizzle = self.word()?;
+                if swizzle.len() > 4
+                    || ![b"rgba", b"xyzw"]
+                        .iter()
+                        .any(|axes| swizzle.bytes().all(|b| axes.contains(&b)))
+                {
+                    return None;
+                }
+                value.push_str(&format!(".{swizzle}"));
+            }
+            return Some(value);
         };
         if self.take(&['.']).is_some() {
             let swizzle = self.word()?;

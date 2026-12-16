@@ -11,6 +11,7 @@ signal diplomacy_requested(tag: String)
 signal peace_province_picked(province: int)
 signal player_visibility_changed
 signal macrobuilder_province_clicked(province_id: int, secondary: bool)
+signal trade_requested(node_id: String)
 
 enum PeaceTermState { NONE, AVAILABLE, OVER_LIMIT, SELECTED }
 
@@ -49,6 +50,7 @@ var selected_province := 0
 var selected_country := ""
 var selected_fleet := 0
 var fleet_markers: Control
+var map_markers: Control
 var _unit_assets: UnitAssets
 var _fleet_figures: FleetFigures
 var selected_army := 0
@@ -131,7 +133,17 @@ func _ready() -> void:
 			elif change.domains & (AugustusMapRenderer.DIRTY_INSTITUTIONS | AugustusSession.DIRTY_MAP_CONTROL):
 				_renderer.refresh_institution_palette(change.provinces)
 				_institution_hover = -1
-		if change.date_changed: _update_season())
+		if change.date_changed: _update_season()
+		var domains := int(change.get("domains", 0))
+		var markers_changed: bool = change.get("reset", false) or change.date_changed \
+				or (domains & (AugustusSession.DIRTY_CONSTRUCTION | AugustusSession.DIRTY_MILITARY
+					| AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_PROVINCE_ECO
+					| AugustusSession.DIRTY_MAP_CONTROL)) != 0
+		if markers_changed:
+			var trade_changed: bool = change.get("reset", false) \
+					or (domains & (AugustusSession.DIRTY_TRADE | AugustusSession.DIRTY_MAP_CONTROL)) != 0
+			refresh_map_markers(trade_changed))
+	player_visibility_changed.connect(func() -> void: refresh_map_markers(true))
 	GameSession.scenario_finished.connect(_on_scenario_finished)
 	_names.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_names)
@@ -681,6 +693,21 @@ func enable_fleet_markers() -> void:
 	_fleet_figures.refresh(fleet_markers.fleets)
 
 
+func enable_map_markers() -> void:
+	if map_markers != null:
+		return
+	map_markers = preload("res://scenes/map/map_markers.gd").new()
+	add_child(map_markers)
+	var below := fleet_markers.get_index() if fleet_markers != null else army_markers.get_index()
+	move_child(map_markers, below)
+	map_markers.setup(self)
+
+
+func refresh_map_markers(trade_changed := true) -> void:
+	if map_markers != null:
+		map_markers.refresh(trade_changed)
+
+
 func refresh_fleets() -> void:
 	if fleet_markers == null: return
 	fleet_markers.refresh()
@@ -777,6 +804,8 @@ func set_peace_map_active(active: bool) -> void:
 	army_markers.mouse_behavior_recursive = mouse_behavior
 	if fleet_markers != null:
 		fleet_markers.mouse_behavior_recursive = mouse_behavior
+	if map_markers != null:
+		map_markers.mouse_behavior_recursive = mouse_behavior
 	_flat_material().set_shader_parameter("peace_map_active", active)
 	_apply_surface()
 	if active:
@@ -1466,6 +1495,8 @@ func _process(delta: float) -> void:
 	if fleet_markers != null:
 		fleet_markers.update_positions()
 		_fleet_figures.sync(delta)
+	if map_markers != null:
+		map_markers.update_positions()
 	if _exploration_pending and _apply_exploration_update(_renderer.poll_exploration_surface()):
 		army_markers.refresh()
 		if _models != null: _models.invalidate()

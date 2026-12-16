@@ -998,6 +998,38 @@ impl AugustusAssetBridge {
         }
     }
 
+    /// 返回 linechart 原版 FX 转译后的画布着色器源码，或源加载失败的原因。
+    #[func]
+    fn load_eu4_linechart_effect(&self) -> VarDictionary {
+        let Some(session) = self.ui() else {
+            return godot::builtin::vdict! { "status" => "missing" };
+        };
+        let mut cache = self.fx.borrow_mut();
+        let program = cache
+            .entry(session.view.id)
+            .or_default()
+            .linechart
+            .get_or_insert_with(
+                || match FxSource::load(&session.view.stack, "linechart.shader") {
+                    Ok(source) => match Programs(&source).linechart_shader() {
+                        Some(shader) => Ok(shader),
+                        None => Err(("unsupported", String::new())),
+                    },
+                    Err(FxLoadError::Missing(_)) => Err(("missing", String::new())),
+                    Err(FxLoadError::LegacyLua(_)) => Err(("legacy_lua", String::new())),
+                    Err(error) => Err(("invalid", error.to_string())),
+                },
+            );
+        match program {
+            Ok(shader) => {
+                godot::builtin::vdict! { "status" => "supported", "shader" => shader.as_str() }
+            }
+            Err((status, error)) => {
+                godot::builtin::vdict! { "status" => *status, "error" => error.as_str() }
+            }
+        }
+    }
+
     /// 根据 FX 路径返回各旗帜状态的蒙版倍率与颜色运算，或源加载失败的原因。
     #[func]
     fn load_eu4_flag_mask_effect(&self, root: GString, effect_file: GString) -> VarDictionary {
@@ -1117,7 +1149,8 @@ impl AugustusAssetBridge {
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("dds"))
         {
-            let decoded = augustus_eu4::assets::decode_dds_bytes(&path, &bytes).ok()?;
+            let mut decoded = augustus_eu4::assets::decode_dds_bytes(&path, &bytes).ok()?;
+            restore_dxt1_transparency(&bytes, &mut decoded);
             let width = i32::try_from(decoded.width).ok()?;
             let height = i32::try_from(decoded.height).ok()?;
             let pixels = PackedByteArray::from(decoded.rgba8.as_slice());
@@ -1226,6 +1259,47 @@ impl AugustusAssetBridge {
     }
 }
 
+/// DXT1 透明模式（color0 <= color1）的索引 3 在 EU4 贴图中用作抠空点击层；补齐透明通道。
+fn restore_dxt1_transparency(bytes: &[u8], image: &mut augustus_eu4::assets::DecodedImage) {
+    if bytes.len() < 128 || &bytes[84..88] != b"DXT1" {
+        return;
+    }
+    let width = image.width as usize;
+    let height = image.height as usize;
+    let blocks_x = width.div_ceil(4);
+    let blocks_y = height.div_ceil(4);
+    if bytes.len() < 128 + blocks_x * blocks_y * 8 {
+        return;
+    }
+    let mut offset = 128;
+    for block_y in 0..blocks_y {
+        for block_x in 0..blocks_x {
+            let color0 = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+            let color1 = u16::from_le_bytes([bytes[offset + 2], bytes[offset + 3]]);
+            let indices = u32::from_le_bytes([
+                bytes[offset + 4],
+                bytes[offset + 5],
+                bytes[offset + 6],
+                bytes[offset + 7],
+            ]);
+            offset += 8;
+            if color0 > color1 {
+                continue;
+            }
+            for pixel in 0..16 {
+                if (indices >> (pixel * 2)) & 3 != 3 {
+                    continue;
+                }
+                let x = block_x * 4 + pixel % 4;
+                let y = block_y * 4 + pixel / 4;
+                if x < width && y < height {
+                    image.rgba8[(y * width + x) * 4 + 3] = 0;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct ViewFx {
     shadow_cutoff: Option<Option<f64>>,
@@ -1233,9 +1307,12 @@ struct ViewFx {
     ink: Option<MapInk>,
     strait: Option<String>,
     models: Option<ModelPrograms>,
+    linechart: Option<LinechartResult>,
     progress: HashMap<(String, bool, bool), ProgressProgram>,
     buttons: HashMap<String, ButtonProgram>,
 }
+
+type LinechartResult = Result<String, (&'static str, String)>;
 
 struct MapInk {
     arrows: Vec<crate::fx::MapArrow>,
@@ -1597,6 +1674,39 @@ pub(crate) fn resolve_sprite(sessions: &[&UiSession], name: &str) -> VarDictiona
             }
             Some(SpriteSize::Radius(radius)) => info.set("size", radius),
             None => {}
+        }
+        if sprite.kind.eq_ignore_ascii_case("linecharttype") {
+            let property = |key: &str| {
+                sprite
+                    .properties
+                    .iter()
+                    .find(|field| field.key.eq_ignore_ascii_case(key))
+                    .map(|field| &field.value)
+            };
+            if let Some(augustus_eu4::interface::UiValue::Object(fields)) = property("size") {
+                let axis = |name: &str| {
+                    fields
+                        .iter()
+                        .find(|field| field.key.eq_ignore_ascii_case(name))
+                        .and_then(|field| {
+                            augustus_eu4::interface::UiScalar::from_value(&field.value)
+                        })
+                        .and_then(|value| value.to_text().trim().parse::<f32>().ok())
+                };
+                if let (Some(x), Some(y)) = (axis("x"), axis("y"))
+                    && x > 0.0
+                    && y > 0.0
+                {
+                    info.set("size", Vector2::new(x, y));
+                }
+            }
+            if let Some(width) = property("linewidth")
+                .and_then(augustus_eu4::interface::UiScalar::from_value)
+                .and_then(|value| value.to_text().trim().parse::<f32>().ok())
+                .filter(|value| *value > 0.0)
+            {
+                info.set("line_width", f64::from(width));
+            }
         }
         if let Some([x, y]) = sprite.declared_border_size() {
             info.set(

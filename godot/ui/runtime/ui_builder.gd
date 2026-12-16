@@ -324,7 +324,7 @@ func _set_button_art(button: Button, data: Dictionary) -> void:
 		var style := _texture_style(texture, border)
 		for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 			button.add_theme_stylebox_override(state, style)
-		button.flat = not baseline_layout and border == null
+		button.flat = false
 	elif baseline_layout:
 		button.flat = false
 		var empty := StyleBoxEmpty.new()
@@ -666,6 +666,17 @@ func _apply_geometry(control: Control, data: Dictionary, parent: Control, fixed_
 	if orientation.is_empty():
 		orientation = "UPPER_LEFT"
 	var origo := _extension_text(data.extensions, "origo").to_upper()
+	# 文档根与模板根按中心对齐父原点；窗口内的 CENTER 子控件与 baseline 一致，
+	# 以父中心为参考点放置左上角，不能再减去自身半宽高。
+	var root_layout := parent == null or parent.has_meta("ui_document_host") \
+		or parent.has_meta("ui_template_host")
+	if not root_layout and orientation == "CENTER":
+		control.set_anchors_preset(Control.PRESET_TOP_LEFT)
+		var parent_center := parent.size * 0.5
+		_place_geometry(control, data, parent_center + _shown_offset(control, data),
+			Vector2(width, height), origo)
+		_fit_dialog_background(control, data, parent)
+		return
 	var anchor := _baseline_reference(orientation, Vector2.ONE)
 	control.anchor_left = anchor.x
 	control.anchor_right = anchor.x
@@ -805,7 +816,7 @@ func _placed_texture(sprite: String, frame_number: int) -> Texture2D:
 	return assets.inline_icon(sprite, frame_number) if _sprite_frames(_sprite_info(sprite)) > 1 else _full_texture(sprite)
 
 func _frame_texture(full: Texture2D, frames: int, frame: int) -> Texture2D:
-	if (baseline_layout or flow_layout) and full != null and frames > 1:
+	if full != null and frames > 1:
 		return assets.atlas_frame(full, frames, clampi(frame, 1, frames) - 1)
 	return full
 

@@ -105,6 +105,7 @@ func _ready() -> void:
 	map_view.fleet_movement_requested.connect(_move_fleet)
 	GameSession.army_move_failed.connect(func(message: String) -> void: _show_notice("ARMY", message))
 	map_view.diplomacy_requested.connect(_open_diplomacy)
+	map_view.trade_requested.connect(_open_trade_map_icon)
 	_army.fleet_requested.connect(_select_transport)
 	_army.focus_requested.connect(map_view.focus_army)
 	_army.close_requested.connect(map_view.clear_selection)
@@ -129,6 +130,7 @@ func _ready() -> void:
 		map_view.show_map(backend, GameSession.renderer)
 		map_view.set_mode(MapMode.Type.PROVINCE)
 	map_view.enable_fleet_markers()
+	map_view.enable_map_markers()
 	if staged:
 		await get_tree().process_frame
 	var directory := str(backend.get_game_directory())
@@ -383,6 +385,12 @@ func _open_diplomacy(tag: String) -> void:
 	if not _court.is_shown() or _court.active_page != "diplomacy":
 		map_view.clear_selection()
 	_court.open_page("diplomacy", tag)
+
+
+func _open_trade_map_icon(_node_id: String) -> void:
+	if _court.is_shown() and _court.active_page == "trade":
+		return
+	_toggle_country_page("trade")
 
 
 func _on_war_overview_opened() -> void:

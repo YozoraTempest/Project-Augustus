@@ -22,8 +22,8 @@ use augustus_core::debug::{
 };
 use augustus_core::{
     AutonomyAction, Command, CommandOutcome, ConstructionRefund, DiplomatTask, DirtyDomains,
-    EventKind, EventSink, EventType, GameDate, GameSpeed, ModifierKey, SavedGame, Simulation,
-    WorldChangeLog,
+    EventKind, EventSink, EventType, GameDate, GameSpeed, ModifierKey, Money, ProvinceKind,
+    SavedGame, ShipKind, Simulation, WorldChangeLog,
 };
 use augustus_eu4::{
     content::{ContentLayer, ContentStack, LayerKind, MountSource, ZipLayer},
@@ -60,6 +60,8 @@ mod script_views;
 mod ui_version;
 use runtime::{Receipt, Runtime};
 
+type InflationHistory = BTreeMap<String, Vec<(i16, u8, f64)>>;
+
 #[derive(GodotClass)]
 #[class(init, base = RefCounted)]
 pub(crate) struct AugustusSession {
@@ -68,6 +70,7 @@ pub(crate) struct AugustusSession {
     ui_read_version: ui_version::ReadVersion,
     ui_budget: RefCell<UiBudgetCache>,
     ledger: RefCell<Option<crate::ledger::LedgerCache>>,
+    inflation_history: RefCell<InflationHistory>,
     opening_state: Option<augustus_core::World>,
     map_colors_changed: bool,
     texture: Option<Gd<ImageTexture>>,
@@ -858,6 +861,7 @@ impl AugustusSession {
     #[func]
     fn return_to_opening(&mut self) {
         self.stop_runtime();
+        self.clear_inflation_history();
         if let (Some(world), Some(initial)) = (&mut self.world, self.opening_state.take()) {
             *world.state_mut() = initial;
         }
@@ -944,6 +948,7 @@ impl AugustusSession {
             return project_message("net.denied");
         }
 
+        self.clear_inflation_history();
         match self.restore_saved_game(Path::new(&path.to_string())) {
             Ok(()) => GString::new(),
             Err(error) => error.as_str().into(),
@@ -1480,6 +1485,11 @@ impl AugustusSession {
         let mut result = VarDictionary::new();
         self.poll_room(&mut result);
         self.collect_synchronous_changes();
+        if self.simulation.is_some()
+            && let (Some(world), Some(tag)) = (&self.world, self.player_country.as_deref())
+        {
+            self.record_inflation_sample(world, tag);
+        }
         let reset = self.ui_read_version.take_reset();
         let clock_changed = std::mem::take(&mut self.runtime_clock_changed) || reset;
         if clock_changed {
@@ -1796,10 +1806,24 @@ impl AugustusSession {
             return VarDictionary::new();
         };
         let tag = tag.to_string();
+        if self.simulation.is_some() {
+            self.record_inflation_sample(world, &tag);
+        }
         let date = self.world_date(world);
         let budget = self.budget(world, &tag, date);
         budget.map_or_else(VarDictionary::new, |budget| {
-            crate::economy::country_economy_with_budget(world.state(), &tag, date, &budget)
+            let mut info =
+                crate::economy::country_economy_with_budget(world.state(), &tag, date, &budget);
+            let history = self.inflation_history.borrow();
+            let values: Vec<f64> = history
+                .get(&tag)
+                .map(|points| points.iter().map(|point| point.2).collect())
+                .unwrap_or_default();
+            info.set(
+                "inflation_history",
+                &PackedFloat64Array::from(values.as_slice()),
+            );
+            info
         })
     }
 
@@ -4600,6 +4624,200 @@ impl AugustusSession {
         rows
     }
 
+    /// 返回当前可见的原版地图图标数据：要塞、施工/招募/造船进度、贸易节点与进行中的战斗。
+    #[func]
+    fn get_map_icons(&self, include_trade: bool) -> VarDictionary {
+        let mut data = VarDictionary::new();
+        let (Some(world), Some(player)) = (&self.world, self.player_country.as_deref()) else {
+            return data;
+        };
+        let state = world.state();
+        let date = self.world_date(world);
+        let sight = state.player_visibility();
+        let visible = |id: u32| sight.is_empty() || sight.get(id as usize) == Some(&2);
+        let anchor = |id: u32| -> Vector2 {
+            world
+                .map()
+                .province_anchor(id)
+                .map_or(Vector2::new(-1.0, -1.0), |[x, y]| {
+                    Vector2::new(x as f32 + 0.5, y as f32 + 0.5)
+                })
+        };
+
+        let mut forts = Array::<VarDictionary>::new();
+        let mut construction = Array::<VarDictionary>::new();
+        let mut battles = Array::<VarDictionary>::new();
+        for &id in world.map().mapped_province_ids() {
+            if !visible(id) {
+                continue;
+            }
+            let Some(province) = state.province(id) else {
+                continue;
+            };
+            let position = anchor(id);
+            if position.x < 0.0 {
+                continue;
+            }
+            match province.kind {
+                ProvinceKind::Land => {
+                    if state.province_is_fortified(id) {
+                        let mut row = VarDictionary::new();
+                        row.set("province", i64::from(id));
+                        row.set("position", position);
+                        row.set("name", world.province_name(id).as_str());
+                        row.set("owner", province.owner.as_deref().unwrap_or(""));
+                        row.set("level", i64::from(state.province_fort_level(id)));
+                        row.set("mothballed", province.fort_mothballed);
+                        forts.push(&row);
+                    }
+                    let building = province
+                        .construction
+                        .as_ref()
+                        .map(|project| f64::from(project.progress(date).progress_permille) / 10.0);
+                    let army = state
+                        .recruitment_queue(id)
+                        .first()
+                        .and_then(|order| (order.started_on <= date).then(|| order.progress(date)));
+                    let naval = state.ship_queue(id).first().and_then(|order| {
+                        (order.task.started_on <= date)
+                            .then(|| f64::from(order.task.progress(date).progress_permille) / 10.0)
+                    });
+                    if building.is_some() || army.is_some() || naval.is_some() {
+                        let mut row = VarDictionary::new();
+                        row.set("province", i64::from(id));
+                        row.set("position", position);
+                        row.set("name", world.province_name(id).as_str());
+                        if let Some(progress) = building {
+                            row.set("building", progress);
+                        }
+                        if let Some(progress) = army {
+                            row.set("army", progress);
+                        }
+                        if let Some(progress) = naval {
+                            row.set("naval", progress);
+                        }
+                        construction.push(&row);
+                    }
+                    if state.battle_in_province(id).is_some() {
+                        let mut row = VarDictionary::new();
+                        row.set("kind", "land");
+                        row.set("province", i64::from(id));
+                        row.set("position", position);
+                        row.set("name", world.province_name(id).as_str());
+                        battles.push(&row);
+                    }
+                }
+                ProvinceKind::Sea if state.naval_battle_at(id) => {
+                    let mut row = VarDictionary::new();
+                    row.set("kind", "naval");
+                    row.set("province", i64::from(id));
+                    row.set("position", position);
+                    row.set("name", world.province_name(id).as_str());
+                    battles.push(&row);
+                }
+                _ => {}
+            }
+        }
+        data.set("forts", &forts);
+        data.set("construction", &construction);
+        data.set("battles", &battles);
+        if !include_trade {
+            return data;
+        }
+
+        let mut trade = Array::<VarDictionary>::new();
+        let locations = self
+            .content_view
+            .as_ref()
+            .map(|view| crate::ledger::trade_node_centers(&view.stack))
+            .unwrap_or_default();
+        let projection = state.trade_projection();
+        for (id, node) in state.trade_graph().nodes() {
+            let Some((location, inland)) = locations.get(id).copied().or_else(|| {
+                node.members
+                    .iter()
+                    .next()
+                    .map(|province| (*province, false))
+            }) else {
+                continue;
+            };
+            if !visible(location) {
+                continue;
+            }
+            let Some(flow) = projection.nodes.get(id) else {
+                continue;
+            };
+            let position = anchor(location);
+            if position.x < 0.0 {
+                continue;
+            }
+            let total_value = flow.local + flow.incoming;
+            let own_power = flow.powers.get(player).copied().unwrap_or_default();
+            let total_power: Money = flow.powers.values().copied().sum();
+            let collected = flow.collected.get(player).copied().unwrap_or_default();
+            let potential = if total_value > Money::ZERO {
+                (collected / total_value * Money::from(100))
+                    .to_string()
+                    .parse::<f64>()
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            let ships: i64 = state
+                .fleets()
+                .values()
+                .filter(|fleet| {
+                    fleet.country == player
+                        && matches!(
+                            &fleet.mission,
+                            Some(augustus_core::FleetMission::ProtectTrade { node_id })
+                                if node_id == id
+                        )
+                })
+                .flat_map(|fleet| fleet.ships.values())
+                .filter(|model| {
+                    state
+                        .ship_definition(model)
+                        .is_some_and(|definition| definition.kind == ShipKind::Light)
+                })
+                .count() as i64;
+            let merchant = state
+                .country(player)
+                .is_some_and(|country| country.merchants.contains_key(id));
+            let mut row = VarDictionary::new();
+            row.set("id", id.as_str());
+            row.set("name", world.display_name(id).as_str());
+            row.set("province", i64::from(location));
+            row.set("position", position);
+            row.set("inland", inland);
+            row.set("has_power", own_power > Money::ZERO);
+            row.set(
+                "total_value",
+                total_value.round_dp(1).normalize().to_string().as_str(),
+            );
+            row.set(
+                "influence",
+                format!(
+                    "{}/{}",
+                    own_power.round_dp(0).normalize(),
+                    total_power.round_dp(0).normalize()
+                )
+                .as_str(),
+            );
+            row.set(
+                "collection",
+                collected.round_dp(1).normalize().to_string().as_str(),
+            );
+            row.set("potential", potential);
+            row.set("merchant", merchant);
+            row.set("ships", ships);
+            trade.push(&row);
+        }
+        data.set("trade", &trade);
+        data
+    }
+
     #[func]
     fn get_embark_offer(&self, army: i64) -> VarDictionary {
         let (Some(world), Some(player), Ok(id)) =
@@ -5683,6 +5901,35 @@ impl AugustusSession {
         )
     }
 
+    fn record_inflation_sample(&self, world: &OpeningWorld, tag: &str) {
+        let Some(country) = world.state().country(tag) else {
+            return;
+        };
+        let date = self.world_date(world);
+        let value = country
+            .finances
+            .inflation
+            .to_string()
+            .parse::<f64>()
+            .unwrap_or(0.0);
+        let mut histories = self.inflation_history.borrow_mut();
+        let history = histories.entry(tag.to_owned()).or_default();
+        match history.last_mut() {
+            Some(last) if last.0 == date.year() && last.1 == date.month() => last.2 = value,
+            _ => {
+                history.push((date.year(), date.month(), value));
+                if history.len() > 40 {
+                    let excess = history.len() - 40;
+                    history.drain(..excess);
+                }
+            }
+        }
+    }
+
+    fn clear_inflation_history(&self) {
+        self.inflation_history.borrow_mut().clear();
+    }
+
     pub(crate) fn map_context(&self) -> Option<(&OpeningWorld, Option<&str>)> {
         Some((self.world.as_ref()?, self.player_country.as_deref()))
     }
@@ -5943,6 +6190,7 @@ impl AugustusSession {
         };
         // 全部完成后再替换，读取失败时保留当前会话。
         self.stop_runtime();
+        self.clear_inflation_history();
         join_job(&mut self.lettering);
         self.recent_openings.clear();
         self.preview_pixels.clear();
