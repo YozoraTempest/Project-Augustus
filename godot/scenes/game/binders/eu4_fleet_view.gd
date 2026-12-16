@@ -31,6 +31,7 @@ var _fleet: Dictionary
 var _others: Array[int] = []
 var _reorg: REORG
 var _cargo_button: Button
+var _cargo_button2: Button
 var _cargo_menu: PopupMenu
 var _mission_view: Control
 var _mission_button: BaseButton
@@ -142,6 +143,10 @@ func _open_original(directory: String) -> bool:
 			if _cargo_button != null:
 				_cargo_button.mouse_filter = Control.MOUSE_FILTER_STOP
 				_cargo_button.pressed.connect(_land)
+			_cargo_button2 = _ui.view.get_control_in(_card, "button_embarked2") as Button
+			if _cargo_button2 != null:
+				_cargo_button2.mouse_filter = Control.MOUSE_FILTER_STOP
+				_cargo_button2.pressed.connect(_land)
 	_panel.hide()
 	_header.hide()
 	for name in ["regiment_bg", "multiselect_bg"]:
@@ -202,9 +207,6 @@ func _naval_card(directory: String) -> Dictionary:
 	for part: String in parts:
 		if _child(actual, part).is_empty():
 			return {}
-	var embarked := _child(actual, "embarked_unit")
-	embarked.children = embarked.children.filter(func(child: Dictionary) -> bool:
-		return child.name in ["icon_embarked", "button_embarked", "regiment_count", "free_count"])
 	actual.children = actual.children.filter(func(child: Dictionary) -> bool: return child.name in parts)
 	card.children = [actual]
 	return card
@@ -515,18 +517,53 @@ func _fallback_mission_command(kind: String, args: Dictionary) -> void:
 func _present_card(load: String, units: PackedStringArray) -> void:
 	var view := _ui.view
 	view.set_text_in_any(_card, ["unitstrength_ship"], str(_fleet.ships.size()))
-	for index in NAVY_SLOTS.size():
-		view.set_text_in_any(_card, ["unit%d_count" % (index + 1)], str(_fleet.counts[KINDS.find(NAVY_SLOTS[index])]))
+	var naval := view.get_control_in(_card, "naval_units")
+	var slot_titles := ["BIGSHIP", "SMALLSHIP", "GALLEY", "TRANSPORT"]
+	if naval != null:
+		for index in NAVY_SLOTS.size():
+			view.set_text_in_any(naval, ["unit%d_count" % (index + 1)],
+				str(_fleet.counts[KINDS.find(NAVY_SLOTS[index])]))
+			var slot := view.get_control_in(naval, "unit%d_type" % (index + 1)) as BaseButton
+			if slot != null:
+				slot.mouse_filter = Control.MOUSE_FILTER_PASS
+				GameSession.ui_tooltip_manager.set_text_tooltip(slot,
+					GameSession.assets.localise_eu4(slot_titles[index]))
 	var embarked := view.get_control_in(_card, "embarked_unit")
 	embarked.visible = _fleet.capacity > 0 or _fleet.loaded > 0
+	var tip := ""
 	if embarked.visible:
 		view.set_text_in_any(embarked, ["regiment_count"], str(_fleet.loaded))
 		view.set_text_in_any(embarked, ["free_count"], str(maxi(0, _fleet.capacity - _fleet.loaded)))
 		embarked.mouse_filter = Control.MOUSE_FILTER_PASS
-		embarked.tooltip_text = "\n".join(PackedStringArray([load]) + units)
+		var lines := PackedStringArray([load])
+		lines.append_array(units)
+		var original := _embarked_tooltip()
+		if not original.is_empty():
+			lines.append(original)
+		tip = "\n".join(lines)
+		GameSession.ui_tooltip_manager.set_text_tooltip(embarked, tip)
 	if _cargo_button != null:
 		_cargo_button.disabled = _land_button.disabled
-		_cargo_button.tooltip_text = embarked.tooltip_text
+		GameSession.ui_tooltip_manager.set_text_tooltip(_cargo_button, tip)
+	if _cargo_button2 != null:
+		_cargo_button2.disabled = _fleet.cargo.is_empty() or _land_button.disabled
+		GameSession.ui_tooltip_manager.set_text_tooltip(_cargo_button2, tip)
+
+
+func _embarked_tooltip() -> String:
+	var loaded := int(_fleet.get("loaded", 0))
+	var free := maxi(0, int(_fleet.get("capacity", 0)) - loaded)
+	var units := str(_fleet.get("cargo", []).size())
+	var first := GameSession.assets.localise_eu4("EMBARKED_UNITS") \
+		.replace("$REGIMENTS$", str(loaded)).replace("$UNITS$", units)
+	var second := GameSession.assets.localise_eu4("EMBARKED_UNITS_FREE_SLOTS") \
+		.replace("$VAL|Y$", str(free))
+	var lines := PackedStringArray()
+	if not first.is_empty() and not first.begins_with("EMBARKED_UNITS"):
+		lines.append(first)
+	if not second.is_empty() and not second.begins_with("EMBARKED_UNITS"):
+		lines.append(second)
+	return "\n".join(lines)
 
 func _bind_ship(row: Control, ship: Dictionary, is_new: bool) -> void:
 	if is_new: row.custom_minimum_size.y = row.size.y

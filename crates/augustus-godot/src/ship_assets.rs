@@ -27,8 +27,13 @@ pub(crate) fn marker_fields(
     world: &OpeningWorld,
     fleet: &Fleet,
     engaged: bool,
+    player: &str,
 ) {
     identity(row, world, fleet);
+    row.set(
+        "stance",
+        crate::military::country_stance(world, Some(player), &fleet.country).name(),
+    );
     row.set("engaged", engaged);
     let state = if engaged {
         // Only the player's group is selectable. Show one opposing fleet across the battle.
@@ -41,6 +46,22 @@ pub(crate) fn marker_fields(
             let mut opponent = VarDictionary::new();
             opponent.set("id", i64::from(id));
             identity(&mut opponent, world, enemy);
+            opponent.set(
+                "stance",
+                crate::military::country_stance(world, Some(player), &enemy.country).name(),
+            );
+            opponent.set("ships", enemy.ships.len() as i64);
+            let morale = if enemy.ships.is_empty() {
+                0.0
+            } else {
+                let total: u32 = enemy
+                    .ships
+                    .keys()
+                    .map(|ship| enemy.ship_condition(*ship).morale)
+                    .sum();
+                f64::from(total) / (enemy.ships.len() as f64 * 1_000.0)
+            };
+            opponent.set("morale", morale);
             row.set("opponent", &opponent);
         }
         "attack"

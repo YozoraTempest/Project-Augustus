@@ -91,7 +91,7 @@ pub(crate) fn fleets(world: &OpeningWorld, player: &str, date: GameDate) -> Arra
         row.set("position", position(fleet.province));
         row.set("location", world.province_name(fleet.province).as_str());
         row.set("in_port", state.port_sea(fleet.province).is_some());
-        crate::ship_assets::marker_fields(&mut row, world, fleet, state.fleet_engaged(id));
+        crate::ship_assets::marker_fields(&mut row, world, fleet, state.fleet_engaged(id), player);
         row.set("retreating", fleet.retreating);
         let load = state.transport_load(id).unwrap();
         row.set("capacity", load.capacity as i64);

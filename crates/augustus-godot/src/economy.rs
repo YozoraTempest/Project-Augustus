@@ -59,6 +59,9 @@ pub(crate) fn country_economy_with_budget(
     for (key, percentage) in income_percentages(world, tag) {
         info.set(key, percentage.as_str());
     }
+    let inflation = finances.inflation.to_string().parse::<f64>().unwrap_or(0.0);
+    info.set("inflation", format!("{inflation:.1}%").as_str());
+    info.set("inflation_value", inflation);
     signed_money(&mut info, "monthly_balance", budget.balance());
     info.set("treasury_negative", treasury < Money::ZERO);
     info.set("in_deficit", budget.balance() < Money::ZERO);

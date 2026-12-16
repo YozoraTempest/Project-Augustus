@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{Programs, translate_expression};
+use super::{Programs, hlsl_lower::without_comments, translate_expression};
 
 impl Programs<'_> {
     /// 将原版进度条选中的颜色或纹理入口转换为 Godot 画布程序。
@@ -71,6 +71,206 @@ void fragment() {{
 "
         ))
     }
+
+    /// 将 linechart 入口的顶点线段挤出与像素颜色入口转换为画布程序。
+    /// 顶点以 UV.x/UV.y 提供点序号与邻点方向、COLOR.r 提供线段两侧；缺少入口或声明不符返回空。
+    pub fn linechart_shader(&self) -> Option<String> {
+        let effect = self.effect("linechart")?;
+        if !effect.defines.is_empty() {
+            return None;
+        }
+        let code = without_comments(&self.units.last()?.text)?;
+        let uniforms = linechart_uniforms(&code)?;
+        let vertex = without_comments(effect.vertex?)?;
+        let vertex = main_body(&vertex)?;
+        let bindings = [
+            ("nOffsetInt", "nOffsetInt"),
+            ("vColorHeight", "vColorHeight"),
+            ("vScreenPosWidthHeight", "vScreenPosWidthHeight"),
+            ("vHalfLineWidthScale", "vHalfLineWidthScale"),
+            ("vHeight", "vHeight"),
+            ("vOtherHeight", "vOtherHeight"),
+            ("vLineVec", "vLineVec"),
+            ("vCenterPoint", "vCenterPoint"),
+            ("UV.x", "UV.x"),
+            ("UV.y", "UV.y"),
+            ("COLOR.r", "COLOR.r"),
+            ("InverseView", "mat4(1.0)"),
+        ];
+        let mut body = String::new();
+        let mut declared_offset = false;
+        let mut position = false;
+        let mut color = false;
+        for statement in vertex
+            .split(';')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+        {
+            let statement = statement
+                .replace("v.nOffset.x", "UV.x")
+                .replace("v.nOffset.y", "UV.y")
+                .replace("v.nOffset.z", "(COLOR.r * 2.0 - 1.0)")
+                .replace("v.nOffset.w", "0.0");
+            if statement == "VS_OUTPUT Out" || statement == "return Out" {
+                continue;
+            }
+            if let Some(value) = statement.strip_prefix("Out.vPosition =") {
+                let expr = translate_expression(value, &bindings)?;
+                body.push_str(&format!("    VERTEX = ({expr}).xy;\n"));
+                position = true;
+                continue;
+            }
+            if let Some(value) = statement.strip_prefix("Out.vColor =") {
+                let expr = translate_expression(value, &bindings)?;
+                body.push_str(&format!("    eu4_line_color = {expr};\n"));
+                color = true;
+                continue;
+            }
+            let (left, right) = statement.split_once('=')?;
+            let right = translate_expression(right, &bindings)?;
+            let left = left.trim();
+            if let Some((operator, target)) = left
+                .strip_suffix(['+', '-', '*', '/'])
+                .map(|target| (&left[left.len() - 1..], target.trim()))
+            {
+                let target = translate_expression(target, &bindings)?;
+                body.push_str(&format!("    {target} {operator}= {right};\n"));
+                continue;
+            }
+            let parts: Vec<_> = left.split_whitespace().collect();
+            if let [ty, name] = parts.as_slice()
+                && let Some(glsl) = linechart_type(ty)
+                && identifier_text(name)
+            {
+                body.push_str(&format!("    {glsl} {name} = {right};\n"));
+                if *name == "nOffsetInt" {
+                    declared_offset = true;
+                }
+                continue;
+            }
+            if let Some(target) = linechart_target(left) {
+                let target = translate_expression(target, &bindings)?;
+                body.push_str(&format!("    {target} = {right};\n"));
+                continue;
+            }
+            return None;
+        }
+        if !declared_offset || !position || !color {
+            return None;
+        }
+        let (input, expression) = pixel_return(effect.pixel?)?;
+        let binding = format!("{input}.vColor");
+        let color = translate_expression(&expression, &[(binding.as_str(), "eu4_line_color")])?;
+        Some(format!(
+            "shader_type canvas_item;\nrender_mode unshaded;\n{uniforms}\
+             varying vec3 eu4_line_color;\n\
+             vec4 mul(vec4 value, mat4 matrix) {{ return matrix * value; }}\n\
+             void vertex() {{\n{body}}}\n\
+             void fragment() {{\n    COLOR = {color};\n}}\n"
+        ))
+    }
+}
+
+fn linechart_uniforms(code: &str) -> Option<String> {
+    let start = code.find("ConstantBuffer")?;
+    let open = code[start..].find('{')? + start;
+    let close = matching_brace(code, open)?;
+    let mut output = String::new();
+    let mut found = std::collections::BTreeSet::new();
+    for declaration in code[open + 1..close]
+        .split(';')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+    {
+        let mut tokens = declaration.split_whitespace();
+        let ty = tokens.next()?;
+        let name = tokens.next()?;
+        let (name, array) = match name.split_once('[') {
+            Some((name, rest)) => {
+                let count = rest.strip_suffix(']')?;
+                if count.is_empty() || !count.chars().all(|ch| ch.is_ascii_digit()) {
+                    return None;
+                }
+                (name, Some(count))
+            }
+            None => (name, None),
+        };
+        let glsl = match (name, ty, array) {
+            ("InverseView", "float4x4", None) => "mat4",
+            ("vColorHeight", "float4", Some(_)) => "vec4",
+            ("vScreenPosWidthHeight", "float4", None) => "vec4",
+            ("vHalfLineWidthScale", "float2", None) => "vec2",
+            _ => continue,
+        };
+        if !identifier_text(name) || name == "InverseView" {
+            continue;
+        }
+        found.insert(name);
+        match array {
+            Some(count) => output.push_str(&format!("uniform {glsl} {name}[{count}];\n")),
+            None => output.push_str(&format!("uniform {glsl} {name};\n")),
+        }
+    }
+    found
+        .contains("vColorHeight")
+        .then_some(output)
+        .filter(|_| {
+            found.contains("vScreenPosWidthHeight") && found.contains("vHalfLineWidthScale")
+        })
+}
+
+fn matching_brace(code: &str, open: usize) -> Option<usize> {
+    let mut depth = 0;
+    for (offset, ch) in code[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn main_body(source: &str) -> Option<&str> {
+    let source = source.trim();
+    let open = source.find('{')?;
+    let close = source.rfind('}')?;
+    (open < close && source[close + 1..].trim().is_empty()).then(|| &source[open + 1..close])
+}
+
+fn linechart_type(ty: &str) -> Option<&'static str> {
+    Some(match ty {
+        "float" => "float",
+        "float2" => "vec2",
+        "float3" => "vec3",
+        "float4" => "vec4",
+        "int" => "int",
+        "int2" => "ivec2",
+        "int3" => "ivec3",
+        "int4" => "ivec4",
+        _ => return None,
+    })
+}
+
+fn linechart_target(target: &str) -> Option<&str> {
+    matches!(
+        target,
+        "vLineVec" | "vCenterPoint" | "vCenterPoint.x" | "vCenterPoint.y" | "vLineVec.xy"
+    )
+    .then_some(target)
+}
+
+fn identifier_text(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 fn without_line_comments(source: &str) -> String {

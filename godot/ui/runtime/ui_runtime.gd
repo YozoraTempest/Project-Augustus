@@ -34,6 +34,7 @@ var _dynamic_overlays: Dictionary = {}
 var _refresh_ids: Array[int] = []
 
 func _init() -> void:
+	set_meta("ui_document_host", true)
 	diagnostics = DIAGNOSTICS_SCRIPT.new()
 	tree_exited.connect(_release_refresh)
 
@@ -259,6 +260,7 @@ func top_level_template(template_name: String) -> Control:
 	if _template_specs.has(template_name):
 		if _template_host == null:
 			_template_host = Control.new()
+			_template_host.set_meta("ui_template_host", true)
 			_template_host.hide()
 			add_child(_template_host, false, Node.INTERNAL_MODE_BACK)
 		var template := _builder.build_node(_template_specs[template_name], _template_host)

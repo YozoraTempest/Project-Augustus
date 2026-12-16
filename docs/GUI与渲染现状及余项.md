@@ -65,12 +65,11 @@
 
 ## 4. 尚未接入或局部保留的原版余项清单
 
-以下列明**仍未完整接入**或**参数仍为项目内置常量**的项目（已修复的贸易分档、战争总览指针偏移、`msg_filters.gui`、破产/省份/贸易复用 `DefaultConfirm`、决议页、`eu4_event_window.gd` 事件窗、Macrobuilder、Ledger、3D 舰船模型、大厅外交关系行模板、属国吞并与殖民领展示、外交页吞并入口、中继大厅/对话框与全场景红线清债已从余项移除）：
+以下列明**仍未完整接入**或**参数仍为项目内置常量**的项目（已修复的贸易分档、战争总览指针偏移、`msg_filters.gui`、破产/省份/贸易复用 `DefaultConfirm`、决议页、`eu4_event_window.gd` 事件窗、Macrobuilder、Ledger、3D 舰船模型、大厅外交关系行模板、属国吞并与殖民领展示、外交页吞并入口、中继大厅/对话框、舰队面板 `embarked_unit`/`naval_units`/`unitstrength_ship`、`navy_combat_mapicon`、`mapicons.gui` 四类根图标、财政 `linechart.shader` 与全场景红线清债已从余项移除）：
 
 1. **未接入或局部手工的界面声明**：
-   - **舰队/海战部分组件**：`unitpanel_card.gui` 的 `embarked_unit`/`naval_units`/`unitstrength_ship` 与 `mapicons.gui` 的 `navy_combat_mapicon` 未接完整；`construction_progress_mapicon`、`fort_mapicon`、`trade_mapicon`、`battle_mapicon` 尚未按根名接入。
    - **低分辨率与局部混合**：`settings_dialog.gd` 新增的 VSync 行部分固定定位（无同名原版行）；[`eu4_minimap.gd`](../godot/scenes/game/binders/eu4_minimap.gd) 已支持 10 种地图模式与 `eu4_minimap_category_modes.gd` 四分类列表，但部分颜色常数仍待与原版配置对齐。
 2. **原版 FX / `defines.lua` 参数**：
-   - **未接 UI/地图 FX**：财政 `linechart.shader`（`inflation_linechart` 当前显式隐藏）、肖像 `portrait.shader`、书签推荐光晕透明度曲线（原精灵未声明曲线，保留项目动画）、全屏后处理链（`downsample`/`bloom`/`restorescene`）、独立 `sky.shader`、`traderoute.shader`、`particle.shader` 及舰船尾流（注：`strait_marks.gdshader`、`eu4_message_flash.gdshader` 等静态着色器与 3D 舰船模型已在 `godot/` 落地）。
+   - **未接 UI/地图 FX**：肖像 `portrait.shader`（项目当前无对应入口与肖像场景，保留为余项）、书签推荐光晕透明度曲线（原精灵未声明曲线，保留项目动画）、全屏后处理链（`downsample`/`bloom`/`restorescene`）、独立 `sky.shader`、`traderoute.shader`、`particle.shader` 及舰船尾流（注：`strait_marks.gdshader`、`eu4_message_flash.gdshader` 等静态着色器与 3D 舰船模型已在 `godot/` 落地）。
    - 地图光照、小地图单位颜色、冬季强度、省名绘制距离和细节距离已全部经共享 [`lua_defines.rs`](../crates/augustus-eu4/src/script/lua_defines.rs) 动态读取，并支持 `common/defines/*.lua` 补丁覆写。
 3. **尚未按名接入的原版 `.gui` 系统**：天朝、国家宗教/政府改革、`government_mechanics/*` 等按需接入（任务树、殖民面板、Macrobuilder、Ledger、阶级与特权、政府页文化晋升、神罗与选侯投票、教廷、舰队护航选单、属国吞并与殖民领展示、外交页吞并动作及中继大厅/对话框已接入）。

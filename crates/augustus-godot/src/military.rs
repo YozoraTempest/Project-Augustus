@@ -18,7 +18,7 @@ pub(crate) enum Stance {
 }
 
 impl Stance {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Own => "own",
             Self::Ally => "ally",
@@ -50,7 +50,7 @@ pub(crate) fn stance(world: &OpeningWorld, player: Option<&str>, army: &Army) ->
     country_stance(world, player, &army.country)
 }
 
-fn country_stance(world: &OpeningWorld, player: Option<&str>, country: &str) -> Stance {
+pub(crate) fn country_stance(world: &OpeningWorld, player: Option<&str>, country: &str) -> Stance {
     match player {
         Some(player) if player == country => Stance::Own,
         Some(player) if world.state().at_war(player, country) => Stance::Enemy,
